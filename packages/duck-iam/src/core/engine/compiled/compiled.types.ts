@@ -1,8 +1,8 @@
 import type { AccessControl } from '../../types'
 
 /**
- * How one (action, resource) cell is answered: `CONST_*` is settled at compile time and needs a bit test;
- * `DYNAMIC` (conditions or targeting) evaluates the cell's groups per request.
+ * How the flat policies answer one (action, resource) cell: `CONST_*` is settled at compile time, `DYNAMIC`
+ * (conditions, role targets, or an allow and a deny) evaluates the cell's groups per request.
  */
 export enum CellKind {
   CONST_DENY = 0,
@@ -15,9 +15,9 @@ export enum CellKind {
  * WARN: folded into the single RBAC vote by `rbacVote()`, never a separate voter; see `CompiledTable.rbacResidual`.
  */
 export interface RbacGrant {
-  /** Literal scope required, if any (`perm.scope ?? role.scope`, excluding `undefined`/`'*'`). */
+  /** The scope it needs, if any. See `effectiveScopeOf`. */
   readonly scope?: string
-  /** `perm.conditions`, if any. */
+  /** The conditions it needs, if any. See `conditionsOf`. */
   readonly conditions?: AccessControl.IConditionGroup
   /** The last vote that tried this grant, which a subject meets once per held role that has or inherits it. */
   triedBy: number
@@ -52,7 +52,7 @@ export interface CompiledTable {
   readonly scopeMode: 'flat' | 'hierarchical'
   /** idx = actionId(a) * nResources + resourceId(r) indexes every array below. */
   readonly kind: Uint8Array
-  /** 0 means the flat layer has no vote at this cell (defaultEffect applies). */
+  /** 0 means no flat policy has a rule at this cell, so that layer does not vote. */
   readonly touched: Uint8Array
   /** The cell's row of `allow`, or `-1` when no role grants the cell outright. Filled regardless of `kind`. */
   readonly allowRow: Int32Array
@@ -79,8 +79,8 @@ export interface CompiledTable {
    */
   readonly rbacResidual: AccessControl.IPolicy | null
   /**
-   * Policies outside the flat model (targeted, or with a non-literal action/resource), run per request via
-   * `evaluatePolicyFast`. Excludes RBAC; see `rbacResidual`.
+   * Policies outside the flat model, run per request via `evaluatePolicyFast`; see `isResidualPolicy` for what keeps
+   * one out. Excludes RBAC; see `rbacResidual`.
    */
   readonly residualPolicies: readonly AccessControl.IPolicy[]
 }

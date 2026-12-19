@@ -166,26 +166,22 @@ export function deepFreezePolicy<TPolicy extends AccessControl.IPolicy>(policy: 
   for (const rule of policy.rules) {
     if (Array.isArray(rule.actions)) Object.freeze(rule.actions)
     if (Array.isArray(rule.resources)) Object.freeze(rule.resources)
-    if (rule.conditions) freezeConditionGroup(rule.conditions)
+    freezeConditions(rule.conditions)
     Object.freeze(rule)
   }
   Object.freeze(policy.rules)
   return Object.freeze(policy)
 }
 
-function freezeConditionGroup(group: AccessControl.IConditionGroup): void {
-  if ('all' in group) freezeConditionArray(group.all)
-  if ('any' in group) freezeConditionArray(group.any)
-  if ('none' in group) freezeConditionArray(group.none)
-  Object.freeze(group)
-}
-
-function freezeConditionArray(arr: ReadonlyArray<AccessControl.ICondition | AccessControl.IConditionGroup>): void {
-  for (const item of arr) {
-    if ('field' in item) Object.freeze(item)
-    else freezeConditionGroup(item)
-  }
-  Object.freeze(arr)
+/**
+ * Freezes a condition, or a group and everything in it.
+ * NOTE: a stored row can hold anything here. The evaluator refuses what it cannot read, for that rule alone; an error
+ * from here would fail every check.
+ */
+function freezeConditions(node: unknown): void {
+  if (typeof node !== 'object' || node === null) return
+  if (!('field' in node)) Object.values(node).forEach(freezeConditions)
+  Object.freeze(node)
 }
 
 /** Accepted `IConfig.mode` values; the constructor refuses anything else, as it does for `policyCombine`. */
@@ -488,7 +484,8 @@ export function scopeCovers(
 ): boolean {
   // WARN: the exact-match arm must stay `matchesScope`, which owns the scope contract (including `'*'` as global).
   if (matchesScope(declared, requestScope)) return true
-  if (requestScope === undefined) return false
+  // NOTE: not `=== undefined`: untyped callers pass `null` for "no scope", and a throw here denies the whole check.
+  if (typeof requestScope !== 'string') return false
   return scopeMode === 'hierarchical' && requestScope.startsWith(`${declared}.`)
 }
 

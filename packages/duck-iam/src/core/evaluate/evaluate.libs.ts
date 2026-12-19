@@ -182,13 +182,10 @@ const indexCache = new WeakMap<
 >()
 
 /** Push `entry` onto `map.get(key)`, creating the bucket on first use. */
-function addToBucket(map: Map<string, Evaluate.IIndexedRule[]>, key: string, entry: Evaluate.IIndexedRule): void {
-  let bucket = map.get(key)
-  if (!bucket) {
-    bucket = []
-    map.set(key, bucket)
-  }
-  bucket.push(entry)
+export function addToBucket<TKey, TEntry>(map: Map<TKey, TEntry[]>, key: TKey, entry: TEntry): void {
+  const bucket = map.get(key)
+  if (bucket) bucket.push(entry)
+  else map.set(key, [entry])
 }
 
 /**

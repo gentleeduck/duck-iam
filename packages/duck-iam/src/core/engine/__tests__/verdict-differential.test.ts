@@ -60,6 +60,13 @@ const WILDCARD_ACTIONS = ['*', 'post:*', 'view:*', 'admin.*'] as const
 const WILDCARD_RESOURCES = ['*', 'org.*', 'org:*'] as const
 const SCOPES = ['org-1', 'org-2', 'org-1.team-a', 'org-1.team-a.sub', ''] as const
 const DEPTS = ['eng', 'sales', 'ops'] as const
+/**
+ * For the many-role sweep alone: texts that a condition would look up in the request, and the `null` of a nullable
+ * column, which the types do not allow. A role's scope is only ever compared.
+ */
+const ODD_SCOPES = [...SCOPES, '$scope', '$subject.attributes.dept', null] as readonly string[]
+/** What those match as they are written, and what they would match if they were looked up. */
+const ODD_REQUEST_SCOPES = [...ODD_SCOPES, '$subject.attributes.dept.sub', ...DEPTS] as readonly string[]
 const TAGS = ['vip', 'trial', 'internal'] as const
 const SUBJECT_IDS = ['u0', 'u1', 'u2', 'u3', 'u4', 'u5'] as const
 const ALGORITHMS = ['deny-overrides', 'allow-overrides', 'first-match', 'highest-priority'] as const
@@ -70,7 +77,10 @@ interface ISweep {
   readonly configs: number
   /** Role counts, cycled. */
   readonly roleCounts: readonly number[]
-  /** A third of the people hold anything up to the whole catalog, and wildcard grants get scopes and conditions. */
+  /**
+   * A third of the people hold anything up to the whole catalog, and wildcard grants get scopes and conditions. Some
+   * ids and scopes start with `$`, and some scopes are `null`.
+   */
   readonly manyRoles: boolean
 }
 
@@ -97,6 +107,8 @@ interface IStats {
   deny: number
   roleCounts: Map<number, number>
   heldOver32: number
+  oddRoleId: number
+  oddScope: number
   wildcardPerm: number
   conditionedWildcardPerm: number
   scopedPerm: number
@@ -146,6 +158,8 @@ function newStats(): IStats {
     hierarchicalMode: 0,
     literalTargetedPolicy: 0,
     nonFinitePriority: 0,
+    oddRoleId: 0,
+    oddScope: 0,
     rbacDynamicCells: 0,
     residualPolicies: 0,
     roleCounts: new Map<number, number>(),
@@ -235,6 +249,13 @@ function randomCondition(rng: () => number, stats: IStats): AccessControl.ICondi
   }
 }
 
+/** A role's or a permission's scope. One draw in both sweeps, so the small catalogs stay what they were. */
+function genScope(rng: () => number, manyRoles: boolean, stats: IStats): string {
+  const scope = pick(rng, manyRoles ? ODD_SCOPES : SCOPES)
+  if (scope === null || scope.startsWith('$')) stats.oddScope++
+  return scope
+}
+
 function genPermission(rng: () => number, manyRoles: boolean, stats: IStats): AccessControl.IPermission {
   const roll = rng()
   if (roll < 0.15) {
@@ -243,7 +264,7 @@ function genPermission(rng: () => number, manyRoles: boolean, stats: IStats): Ac
       ? { action: pick(rng, WILDCARD_ACTIONS), resource: pick(rng, RESOURCES) }
       : { action: pick(rng, ACTIONS), resource: pick(rng, WILDCARD_RESOURCES) }
     if (!manyRoles) return wildcard
-    const scope = randBool(rng, 0.3) ? { scope: pick(rng, SCOPES) } : {}
+    const scope = randBool(rng, 0.3) ? { scope: genScope(rng, manyRoles, stats) } : {}
     if (randBool(rng)) return { ...wildcard, ...scope }
     stats.conditionedWildcardPerm++
     return { ...wildcard, ...scope, conditions: randomCondition(rng, stats) }
@@ -251,7 +272,7 @@ function genPermission(rng: () => number, manyRoles: boolean, stats: IStats): Ac
   const base = { action: pick(rng, ACTIONS), resource: pick(rng, RESOURCES) }
   if (roll < 0.35) {
     stats.scopedPerm++
-    return { ...base, scope: pick(rng, SCOPES) }
+    return { ...base, scope: genScope(rng, manyRoles, stats) }
   }
   if (roll < 0.5) {
     stats.conditionedPerm++
@@ -260,14 +281,18 @@ function genPermission(rng: () => number, manyRoles: boolean, stats: IStats): Ac
   if (roll < 0.56) {
     stats.scopedPerm++
     stats.conditionedPerm++
-    return { ...base, conditions: randomCondition(rng, stats), scope: pick(rng, SCOPES) }
+    return { ...base, conditions: randomCondition(rng, stats), scope: genScope(rng, manyRoles, stats) }
   }
   return base
 }
 
 /** Roles with chains, diamonds and (10% of catalogs) a cycle, which both walkers must cut identically. */
 function genRoles(rng: () => number, count: number, manyRoles: boolean, stats: IStats): AccessControl.IRole[] {
-  const ids = Array.from({ length: count }, (_, i) => `role-${i}`)
+  const ids = Array.from({ length: count }, (_, i) => {
+    const odd = manyRoles && randBool(rng, 0.05)
+    if (odd) stats.oddRoleId++
+    return odd ? `$role-${i}` : `role-${i}`
+  })
   const roles: AccessControl.IRole[] = ids.map((id, idx) => {
     const permissions = Array.from({ length: randInt(rng, 0, 3) }, () => genPermission(rng, manyRoles, stats))
     const role: AccessControl.IRole = { id, name: id, permissions }
@@ -281,7 +306,7 @@ function genRoles(rng: () => number, count: number, manyRoles: boolean, stats: I
     }
     if (randBool(rng, 0.12)) {
       stats.roleLevelScope++
-      out = { ...out, scope: pick(rng, SCOPES) }
+      out = { ...out, scope: genScope(rng, manyRoles, stats) }
     }
     return out
   })
@@ -439,7 +464,7 @@ interface IGeneratedRequest {
   scope?: string
 }
 
-function genRequest(rng: () => number): IGeneratedRequest {
+function genRequest(rng: () => number, manyRoles: boolean): IGeneratedRequest {
   const subjectId = pick(rng, SUBJECT_IDS)
   const action = randBool(rng, 0.85) ? pick(rng, ACTIONS) : `unknown-action-${randInt(rng, 0, 5)}`
   const resourceRoll = rng()
@@ -455,7 +480,7 @@ function genRequest(rng: () => number): IGeneratedRequest {
     resourceAttributes: { ownerId, status: pick(rng, ['active', 'archived'] as const) },
     resourceId: randBool(rng, 0.3) ? `res-${randInt(rng, 0, 4)}` : undefined,
     resourceType,
-    scope: randBool(rng, 0.45) ? pick(rng, SCOPES) : undefined,
+    scope: randBool(rng, 0.45) ? pick(rng, manyRoles ? ODD_REQUEST_SCOPES : SCOPES) : undefined,
     subjectId,
   }
 }
@@ -550,7 +575,7 @@ describe('E2E verdict parity: compiled table vs interpreter over generated catal
           mode: 'development',
         })
 
-        const requests = Array.from({ length: REQUESTS_PER_CONFIG }, () => genRequest(rng))
+        const requests = Array.from({ length: REQUESTS_PER_CONFIG }, () => genRequest(rng, sweep.manyRoles))
         for (const [ri, r] of requests.entries()) {
           const resource = { attributes: r.resourceAttributes, id: r.resourceId, type: r.resourceType }
           context = () => repro(i, iterSeed, cfg, { kind: 'can/check', request: r, requestIndex: ri })
@@ -609,7 +634,8 @@ describe('E2E verdict parity: compiled table vs interpreter over generated catal
           action: r.action,
           resource: r.resourceType,
           resourceId: r.resourceId,
-          scope: r.scope,
+          // A permission key has no spelling for `null`.
+          scope: r.scope ?? undefined,
         }))
         const subjectId = pick(rng, SUBJECT_IDS)
         const prodMap = await production.permissions(subjectId, batch)
@@ -679,7 +705,7 @@ describe('E2E verdict parity: compiled table vs interpreter over generated catal
       'wildcardPerm',
       'wildcardRulePattern',
       'wildcardTargetedPolicy',
-      ...(sweep.manyRoles ? (['conditionedWildcardPerm', 'heldOver32'] as const) : []),
+      ...(sweep.manyRoles ? (['conditionedWildcardPerm', 'heldOver32', 'oddRoleId', 'oddScope'] as const) : []),
     ]
     for (const key of mustBeNonZero) {
       const value = stats[key]

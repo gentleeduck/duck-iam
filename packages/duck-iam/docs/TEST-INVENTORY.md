@@ -189,7 +189,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine.hooks.test.ts` | 7 | safeHookCall |
 | `core/engine/__tests__/engine.invalidation.test.ts` | 34 | invalidateAll |
 | `core/engine/__tests__/engine.libs.enrich-scope.test.ts` | 19 | enrichSubjectWithScopedRoles |
-| `core/engine/__tests__/engine.libs.test.ts` | 28 | ensureEnvNow |
+| `core/engine/__tests__/engine.libs.test.ts` | 29 | ensureEnvNow |
 | `core/engine/__tests__/engine.lifecycle.test.ts` | 11 | runHealthCheck |
 | `core/engine/__tests__/engine.loaders.test.ts` | 29 | loadPolicies |
 | `core/engine/__tests__/engine.mutation-events.test.ts` | 16 | engine.admin emits a mutation event per write |
@@ -217,7 +217,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/rule-excluded-by-its-own-policy.test.ts` | 10 | a rule its own policy’s targets never admit is reported |
 | `core/engine/__tests__/rule-unreachable-from-its-own-contents.test.ts` | 14 | a rule no request can reach, for reasons wholly inside the rule |
 | `core/engine/__tests__/scope-config-guards.test.ts` | 14 | scopeMode and scopeCombine are checked at boot, like policyCombine |
-| `core/engine/__tests__/scope-covers-contract.test.ts` | 45 | scopeCovers agrees with matchesScope on the flat axis |
+| `core/engine/__tests__/scope-covers-contract.test.ts` | 47 | scopeCovers agrees with matchesScope on the flat axis |
 | `core/engine/__tests__/scope-deny-follows-no-hierarchy.test.ts` | 6 | a scope condition does not inherit the hierarchy a grant has |
 | `core/engine/__tests__/subject-cache-vs-role-snapshot.test.ts` | 4 | a subject entry does not outlive the role snapshot it was resolved against |
 | `core/engine/__tests__/subject-holds-undefined-role.test.ts` | 8 | a subject holding a role nothing defines is reported, not silent |
@@ -278,6 +278,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/rbac/__tests__/rbac-scope-inheritance.test.ts` | 27 | a permission inherited across a scope boundary keeps its declarer scope |
 | `core/rbac/__tests__/rbac.test.ts` | 26 | resolveEffectiveRoles() |
 | `core/rbac/__tests__/role-declared-scope-hierarchy.test.ts` | 20 |  |
+| `core/rbac/__tests__/role-rows-read-alike.test.ts` | 46 | one condition where a permission needs a group of them |
 | `core/resolve/__tests__/empty-scope-contract.test.ts` | 16 | matchesScope treats an empty scope as a value, not a wildcard |
 | `core/resolve/__tests__/resolve-attribute-value-contract.test.ts` | 19 | resolve() returns only values that conform to AttributeValue |
 | `core/resolve/__tests__/resolve-own-properties.test.ts` | 21 | resolve reads own properties only |
@@ -306,7 +307,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 66 | validateRoles() |
-| **Subtotal** | **3074** | |
+| **Subtotal** | **3123** | |
 
 ---
 
@@ -450,7 +451,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 11 | 196 |
 | Adapters | 57 | 1693 |
 | Clients | 11 | 139 |
-| Core | 184 | 3074 |
+| Core | 185 | 3123 |
 | Devtools | 9 | 201 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
@@ -458,4 +459,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 141 |
 | Package surface | 12 | 124 |
 | Other | 1 | 4 |
-| **Total** | **340** | **6625** |
+| **Total** | **341** | **6674** |

@@ -1,4 +1,5 @@
 import type { AccessControl } from '../types'
+import { effectiveScopeOf, textCondition } from './rbac.libs'
 /**
  * Max inheritance depth walked by {@link collectPermissions} and {@link resolveEffectiveRoles}.
  * WARN: bounds the resolved role set only; `rolesToPolicy` walks from every role, so a past-cap permission can still be
@@ -74,23 +75,15 @@ export function rolesToPolicy(
 
     for (const { owner, perm } of allPerms) {
       const baseConditions: (AccessControl.ICondition | AccessControl.IConditionGroup)[] = [
-        { field: 'subject.roles', operator: 'contains' as const, value: role.id },
+        textCondition('subject.roles', 'contains', role.id),
       ]
 
-      // SECURITY: scope comes from the declaring role. Only `undefined` and `'*'` are global, so `''` is a real scope
-      // (same as `effectiveScopeOf` in `compiled.compile.ts`); a truthiness test would make `''` grant everywhere.
-      const effectiveScope = perm.scope ?? owner.scope
-      if (effectiveScope !== undefined && effectiveScope !== '*') {
+      const scope = effectiveScopeOf(perm, owner)
+      if (scope !== undefined) {
+        const exact = textCondition('scope', 'eq', scope)
         // Hierarchical: the exact scope or anything under `scope + '.'`, as `scopeAncestors` does for assignments.
         baseConditions.push(
-          scopeMode === 'hierarchical'
-            ? {
-                any: [
-                  { field: 'scope', operator: 'eq' as const, value: effectiveScope },
-                  { field: 'scope', operator: 'starts_with' as const, value: `${effectiveScope}.` },
-                ],
-              }
-            : { field: 'scope', operator: 'eq' as const, value: effectiveScope },
+          scopeMode === 'hierarchical' ? { any: [exact, textCondition('scope', 'starts_with', `${scope}.`)] } : exact,
         )
       }
 
