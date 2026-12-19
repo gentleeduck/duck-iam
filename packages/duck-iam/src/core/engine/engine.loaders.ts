@@ -150,7 +150,8 @@ const roleIndexes = new WeakMap<readonly AccessControl.IRole[], ReadonlyMap<stri
 function rolesById(roles: readonly AccessControl.IRole[]): ReadonlyMap<string, AccessControl.IRole> {
   const known = roleIndexes.get(roles)
   if (known) return known
-  const index = new Map(roles.map((r) => [r.id, r]))
+  // A row that is not an object is passed over here: the table refuses it by name, and answers nothing until it is gone.
+  const index = new Map(roles.filter(Boolean).map((r) => [r.id, r]))
   roleIndexes.set(roles, index)
   return index
 }

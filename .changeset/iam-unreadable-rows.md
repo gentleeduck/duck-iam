@@ -2,6 +2,36 @@
 '@gentleduck/iam': major
 ---
 
+**Check your stored rows before you upgrade.** A role or policy with a broken shape now stops the table from being built,
+and every check is denied until you fix it. 5.x refused some of these rows and passed over others, so a deny could go
+missing without a word, and production and development could give different answers. These are refused now, with any
+number of roles:
+
+- a role without a text `id` or a list of `permissions`, or whose `inherits` is not a list
+- a permission whose `action` or `resource` is missing or not text
+- a policy without a list of `rules`, or a rule without a list of `actions` and `resources`
+- `actions`, `resources` or `targets` that hold anything but lists of text
+- a row that is not an object at all, such as `null`
+
+The file, HTTP, Redis, Prisma and Drizzle adapters already refuse such a row when they read it, so this is about
+`IamMemoryAdapter` and adapters of your own. These lines name every broken row, and they run on 5.x too:
+
+```ts
+import { validatePolicy, validateRole } from '@gentleduck/iam/core/validate'
+
+for (const role of await adapter.listRoles()) {
+  const { valid, issues } = validateRole(role)
+  if (!valid) console.log(role, issues)
+}
+for (const policy of await adapter.listPolicies()) {
+  const { valid, issues } = validatePolicy(policy)
+  if (!valid) console.log(policy, issues)
+}
+```
+
+A table that cannot be built is also printed now, once, when you set no `onPolicyError`. The line names the policy or the
+role, or its place in the list when it has no `id`. A policy without `rules` used to deny every check without a word.
+
 **Conditions that cannot be read never grant.** On a role permission, `conditions` of `''`, `0` or `false` counted as no
 conditions, so everyone with the role got the permission. They now skip it, like any other `conditions` that cannot be
 read. Leaving `conditions` out, or `null`, still means there are none.

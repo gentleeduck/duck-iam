@@ -23,33 +23,7 @@ holding no roles, which skipped every deny that targets a role. `explain()` thro
 and the rest of the list counts. Wildcard grants, and with more than 32 roles every grant, used to be lost with it.
 Development still refuses the check, with `IAM_ENGINE_INTERPRETER_DISAGREEMENT`.
 
-**With more than 32 roles, check your stored rows before you upgrade.** A role or policy with a broken shape, such as a
-permission without an `action` or a policy without `rules`, stops the table from being built, and every check is denied
-until you fix it. That was already true with up to 32 roles. With more, 5.x could skip the broken part and answer the
-rest. The file, HTTP, Redis, Prisma and Drizzle adapters already refuse such a row when they read it, so this is about
-`IamMemoryAdapter` and adapters of your own. These lines name every broken row, and they run on 5.x too:
-
-```ts
-import { validatePolicy, validateRole } from '@gentleduck/iam/core/validate'
-
-for (const role of await adapter.listRoles()) {
-  const { valid, issues } = validateRole(role)
-  if (!valid) console.log(role.id, issues)
-}
-for (const policy of await adapter.listPolicies()) {
-  const { valid, issues } = validatePolicy(policy)
-  if (!valid) console.log(policy.id, issues)
-}
-```
-
-A table that cannot be built is also printed now, once, when you set no `onPolicyError`. The line names the policy or the
-role. A policy without `rules` used to deny every check without a word.
-
-Two broken shapes now deny less. With more than 32 roles, a role permission with broken `conditions` or a policy whose
-`targets.roles` is not a list denied every check. Now the permission is skipped and `onPolicyError` gets the error, and
-the policy denies only the actions and resources it has rules for. With up to 32 roles it already worked that way.
-
-**With more than 32 roles, look at how many actions and resources you have too.** The table takes 21 bytes for every
+**With more than 32 roles, look at how many actions and resources you have.** The table takes 21 bytes for every
 action paired with every resource. 200 actions and 500 resources take 2 MB. Roles that each bring their own action and
 their own resource take far more: 84 MB for 2,000 of them, 525 MB for 5,000. If yours do, let them share action names
 before you upgrade.
@@ -63,8 +37,8 @@ before you upgrade.
 - A `scope` of `null` is no scope, so the grant counts in every scope.
 - One condition where `conditions` needs a group is read as that condition.
 - `conditions` that cannot be read skip that one permission. They used to make `preload()` throw and `permissions()` deny
-  the whole batch. In development they also denied every check for everybody, and `explain()` threw.
-  `preload({ validator: true })` still throws and names the role.
+  the whole batch. In development, and with more than 32 roles, they also denied every check for everybody, and
+  `explain()` threw. `preload({ validator: true })` still throws and names the role.
 
 **A deny that targets an inherited role applies when that role's `scope` is `'*'`.** Take a person who holds `editor` in
 one org, where `editor` inherits `base`. With `scope: '*'` on `base`, 5.x dropped `base` from the person's roles there.

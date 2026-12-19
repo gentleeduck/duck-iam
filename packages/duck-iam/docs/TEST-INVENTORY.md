@@ -19,7 +19,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | File | Tests | Covers |
 |---|---|---|
-| `core/engine/compiled/__tests__/compiled-interpreter-parity.test.ts` | 25 | compiled table / interpreter parity (round 13) |
+| `core/engine/compiled/__tests__/compiled-interpreter-parity.test.ts` | 61 | compiled table / interpreter parity (round 13) |
 | `core/engine/compiled/__tests__/compiled-interpreter-shape-differential.test.ts` | 4 | the compiled table and the interpreter answer every shape the same |
 | `core/engine/compiled/__tests__/compiled.boundary.test.ts` | 33 | boundary: no role grants anything |
 | `core/engine/compiled/__tests__/compiled.combine-invariance.test.ts` | 4 | wildcard action/resource patterns are separator-bound, not raw substring prefixes (confirmation) |
@@ -32,7 +32,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/compiled/__tests__/compiled.patterns.test.ts` | 7 | PatternMap finds what trying every pattern would |
 | `core/engine/compiled/__tests__/compiled.property-fuzz.test.ts` | 1 | property fuzz: production (compiled table) vs development (interpreter) agree |
 | `core/engine/compiled/__tests__/compiled.votes.test.ts` | 4 |  |
-| **Subtotal** | **225** | |
+| **Subtotal** | **261** | |
 
 ---
 
@@ -160,8 +160,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/admin-write-cache-coherence.test.ts` | 7 | a long-lived engine after every admin write |
 | `core/engine/__tests__/admin.batch.test.ts` | 12 | IAdmin batch writes |
 | `core/engine/__tests__/broken-adapter-fail-closed.test.ts` | 5 | a broken store read |
-| `core/engine/__tests__/compile-failure-is-reported.test.ts` | 19 | a compile failure fails closed and is reported |
-| `core/engine/__tests__/compiled.errors.test.ts` | 10 | compileTable throws IAM_POLICY_COMPILE_FAILED for a shape it cannot walk |
+| `core/engine/__tests__/compile-failure-is-reported.test.ts` | 24 | a compile failure fails closed and is reported |
+| `core/engine/__tests__/compiled.errors.test.ts` | 30 | compileTable throws IAM_POLICY_COMPILE_FAILED for a shape it cannot walk |
 | `core/engine/__tests__/condition-path-dead-on-arrival.test.ts` | 11 | a condition reading a path that can never resolve is reported |
 | `core/engine/__tests__/dead-rule-reports-do-not-suppress-each-other.test.ts` | 1 | a rule dead for two unrelated reasons at once reports both |
 | `core/engine/__tests__/decision-failure-discriminant.test.ts` | 6 | IDecision distinguishes a policy deny from a broken engine |
@@ -294,7 +294,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/operand-type-matrix.test.ts` | 196 | operator x operand type |
 | `core/validate/__tests__/policy-declared-vocabulary.test.ts` | 16 | a rule action outside the declared vocabulary |
 | `core/validate/__tests__/policy-optional-field-types.test.ts` | 23 | policy.description |
-| `core/validate/__tests__/policy-target-entry-types.test.ts` | 23 | a non-string target entry is what the engine cannot survive |
+| `core/validate/__tests__/policy-target-entry-types.test.ts` | 25 | a non-string target entry is what the engine cannot survive |
 | `core/validate/__tests__/policy-targets-types.test.ts` | 22 | every key of targets is type-checked, not just the first two |
 | `core/validate/__tests__/resolvable-path-parity.test.ts` | 12 | isResolvablePath agrees with resolve about what will not resolve |
 | `core/validate/__tests__/role-grant-wildcards.test.ts` | 10 | a prefix grant the engine honours is not unreachable |
@@ -310,7 +310,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 66 | validateRoles() |
-| **Subtotal** | **3236** | |
+| **Subtotal** | **3263** | |
 
 ---
 
@@ -451,10 +451,10 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | Area | Files | Tests |
 |---|---|---|
-| Core / compiled engine | 13 | 225 |
+| Core / compiled engine | 13 | 261 |
 | Adapters | 57 | 1693 |
 | Clients | 11 | 139 |
-| Core | 186 | 3236 |
+| Core | 186 | 3263 |
 | Devtools | 9 | 201 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
@@ -462,4 +462,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 145 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **344** | **6819** |
+| **Total** | **344** | **6882** |

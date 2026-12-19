@@ -25,34 +25,55 @@ function targetRolesOf(policy: AccessControl.IPolicy): readonly string[] | undef
   return policy.targets?.roles?.length ? policy.targets.roles : undefined
 }
 
+/** What stops `list` from being read as a list of text, if anything. */
+function textListProblem(name: string, list: unknown): string | undefined {
+  if (!Array.isArray(list)) return `\`${name}\` is not an array`
+  // SECURITY: anything else matches no request, so a deny on it would never apply. `entries()` also sees a hole.
+  for (const [i, item] of list.entries()) if (typeof item !== 'string') return `\`${name}[${i}]\` is not a string`
+  return undefined
+}
+
+/** What stops the compiler from reading a policy, if anything. */
+function policyProblem(policy: AccessControl.IPolicy): string | undefined {
+  if (!Array.isArray(policy.rules)) return '`rules` is missing or not an array'
+  if (policy.targets != null) {
+    // SECURITY: read as "no targets", the policy would apply to everyone.
+    if (typeof policy.targets !== 'object' || Array.isArray(policy.targets)) return '`targets` is not an object'
+    for (const key of ['actions', 'resources', 'roles'] as const) {
+      const list = policy.targets[key]
+      const problem = list == null ? undefined : textListProblem(`targets.${key}`, list)
+      if (problem !== undefined) return problem
+    }
+  }
+  for (const [index, rule] of policy.rules.entries()) {
+    const at = typeof rule?.id === 'string' ? `rule ${JSON.stringify(rule.id)}` : `rule at index ${index}`
+    if (rule === null || typeof rule !== 'object') return `${at} is not an object`
+    const problem = textListProblem('actions', rule.actions) ?? textListProblem('resources', rule.resources)
+    if (problem !== undefined) return `${at}: ${problem}`
+  }
+  return undefined
+}
+
 /**
- * Rejects, by policy id, a shape the compiler cannot walk: `rules`, `actions` or `resources` not an array.
+ * Refuses, by its id or its place, a policy the compiler cannot read.
  * Runs first, since adapter rows and hand-written configs do not honour the types. See `IAM_POLICY_COMPILE_FAILED`.
  */
-function assertCompilablePolicy(policy: AccessControl.IPolicy): void {
-  const policyId = typeof policy.id === 'string' ? policy.id : '<unnamed>'
-  if (!Array.isArray(policy.rules)) {
-    throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId, detail: '`rules` is missing or not an array' })
+function assertCompilablePolicy(policy: AccessControl.IPolicy, index: number): void {
+  const at = `policy at index ${index}`
+  if (policy === null || typeof policy !== 'object') {
+    throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId: '<unnamed>', detail: `${at} is not an object` })
   }
-  let index = 0
-  for (const rule of policy.rules) {
-    const at = typeof rule?.id === 'string' ? `rule ${JSON.stringify(rule.id)}` : `rule at index ${index}`
-    index++
-    if (rule === null || typeof rule !== 'object') {
-      throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId, detail: `${at} is not an object` })
-    }
-    if (!Array.isArray(rule.actions)) {
-      throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId, detail: `${at}: \`actions\` is not an array` })
-    }
-    if (!Array.isArray(rule.resources)) {
-      throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId, detail: `${at}: \`resources\` is not an array` })
-    }
-  }
+  const detail = policyProblem(policy)
+  if (detail === undefined) return
+  if (typeof policy.id === 'string') throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId: policy.id, detail })
+  throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId: '<unnamed>', detail: `${at}: ${detail}` })
 }
 
 /** What stops the compiler from walking a role, if anything. */
 function roleProblem(role: AccessControl.IRole): string | undefined {
   if (role === null || typeof role !== 'object') return ' is not an object'
+  // SECURITY: without one it would be held by whoever has `undefined` among their roles.
+  if (typeof role.id !== 'string') return ': `id` is not a string'
   if (!Array.isArray(role.permissions)) return ': `permissions` is not an array'
   // SECURITY: text can be walked too, one parent per letter, and a role with that id would lend its permissions.
   if (role.inherits != null && !Array.isArray(role.inherits)) return ': `inherits` is not an array'
@@ -140,8 +161,8 @@ export function compileTable(
 ): CompiledTable {
   const flatPolicies: AccessControl.IPolicy[] = []
   const residualPolicies: AccessControl.IPolicy[] = []
+  policies.forEach(assertCompilablePolicy)
   for (const policy of policies) {
-    assertCompilablePolicy(policy)
     if (!isResidualPolicy(policy)) flatPolicies.push(policy)
     // A list of its own, since `indexPolicy` knows a policy's rules by their list. An adapter may hand out one it edits
     // in place, and this table would go on reading the index an earlier one made.

@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../../adapters/memory'
-import { hasIamErrorCode } from '../../../errors'
+import { hasIamErrorCode, IamError, metaOf } from '../../../errors'
 import { evaluate } from '../../../evaluate/evaluate'
 import { rolesToPolicy } from '../../../rbac'
 import type { AccessControl, IamRequest } from '../../../types'
+import { validatePolicy, validateRole } from '../../../validate'
 import { IamEngine } from '../../engine'
 import { compileTable } from '../compiled.compile'
 import { lookup } from '../compiled.lookup'
+import type { CompiledTable } from '../compiled.types'
 
 // The table is the verdict in both modes, so a table/interpreter divergence ships unseen by development runs.
 // Each case asserts agreement AND the agreed value, so agreeing on the wrong answer still fails.
@@ -232,6 +234,163 @@ describe('compiled table / interpreter parity (round 13)', () => {
           errors: ['IAM_VALIDATION_FAILED'],
         })
       }
+    })
+  })
+
+  // Nothing checks what an adapter returns. Production answers from the table alone, so the table has to refuse a row
+  // it cannot read, by name, or read it as the interpreter does.
+  describe('a stored row with one wrong value', () => {
+    const ROLE = ['roles', 1]
+    const PERMISSION = [...ROLE, 'permissions', 0]
+    const POLICY = ['policies', 0]
+    const RULE = [...POLICY, 'rules', 0]
+    const CONDITION = [...RULE, 'conditions', 'all', 0]
+    const FIELDS = [
+      ROLE,
+      ...['id', 'inherits', 'scope', 'permissions'].map((key) => [...ROLE, key]),
+      [...ROLE, 'inherits', 0],
+      PERMISSION,
+      ...['action', 'resource', 'scope', 'conditions'].map((key) => [...PERMISSION, key]),
+      POLICY,
+      ...['id', 'algorithm', 'targets', 'rules'].map((key) => [...POLICY, key]),
+      ...['roles', 'actions', 'resources'].flatMap((key) => [
+        [...POLICY, 'targets', key],
+        [...POLICY, 'targets', key, 0],
+      ]),
+      RULE,
+      ...['id', 'effect', 'priority', 'actions', 'resources', 'conditions'].map((key) => [...RULE, key]),
+      [...RULE, 'actions', 0],
+      [...RULE, 'resources', 0],
+      [...RULE, 'conditions', 'all'],
+      CONDITION,
+      ...['field', 'operator', 'value'].map((key) => [...CONDITION, key]),
+    ]
+    const CONDITIONS = [
+      { all: [] },
+      { any: [] },
+      { none: [] },
+      { all: [null] },
+      { all: [], any: [] },
+      { field: 'subject.id', operator: 'eq', value: 'u' },
+    ]
+    const WRONG: unknown[] = [
+      undefined,
+      null,
+      '',
+      'edit',
+      '*',
+      0,
+      5,
+      Number.NaN,
+      true,
+      false,
+      {},
+      [],
+      '$subject.id',
+    ].concat([[null], [5], ['edit'], ['*'], [['edit']], [{}], ...CONDITIONS])
+    /** The action and the resource of the role's grant and of the policy's rule: wildcards are read by other code. */
+    const PATTERNS = [
+      ['edit', 'doc', 'edit', 'doc'],
+      ['*', 'doc', 'edit', 'doc'],
+      ['edit', 'doc', '*', 'doc'],
+      ['edit', '*', '*', '*'],
+    ] as const
+    type Rows = { roles: AccessControl.IRole[]; policies: AccessControl.IPolicy[] }
+
+    const rows = (pattern: (typeof PATTERNS)[number], effect: 'allow' | 'deny', algorithm: string): Rows => ({
+      policies: [
+        {
+          algorithm: algorithm as AccessControl.CombiningAlgorithm,
+          id: 'p',
+          name: 'P',
+          rules: [
+            {
+              actions: [pattern[2]],
+              conditions: { all: [{ field: 'subject.id', operator: 'eq', value: 'u' }] },
+              effect,
+              id: 'r0',
+              priority: 2,
+              resources: [pattern[3]],
+            },
+            { actions: ['edit'], conditions: { all: [] }, effect: 'allow', id: 'r1', priority: 1, resources: ['doc'] },
+          ],
+          targets: { actions: [pattern[2]], resources: [pattern[3]], roles: ['staff'] },
+        },
+      ],
+      roles: [
+        { id: 'base', name: 'Base', permissions: [{ action: 'view', resource: 'doc' }] },
+        { id: 'staff', inherits: ['base'], name: 'Staff', permissions: [{ action: pattern[0], resource: pattern[1] }] },
+      ],
+    })
+
+    const change = (root: Rows, path: (string | number)[], value: unknown): Rows => {
+      const copy = structuredClone(root)
+      const parent = path.slice(0, -1).reduce<object>((node, key) => Reflect.get(node, key), copy)
+      Reflect.set(parent, path.at(-1) as string, value)
+      return copy
+    }
+    const nameOf = (path: (string | number)[]): string =>
+      path.join('.').replace('roles.1', 'role').replace('policies.0', 'policy')
+
+    const requestsOf = (...held: string[][]): IamRequest.IAccessRequest[] =>
+      held.flatMap((roles) =>
+        ['view', 'edit'].map((action) => ({
+          action,
+          environment: { now: 1 },
+          resource: { attributes: {}, type: 'doc' },
+          subject: { attributes: {}, id: 'u', roles },
+        })),
+      )
+
+    /** What is wrong with how the changed row is read, if anything. */
+    const problemWith = (
+      { policies, roles }: Rows,
+      kind: string | number | undefined,
+      requests: IamRequest.IAccessRequest[],
+    ): string | undefined => {
+      let table: CompiledTable
+      try {
+        table = compileTable(roles, policies, 'and', 'flat')
+      } catch (err) {
+        if (!(err instanceof IamError) || err.code !== 'IAM_POLICY_COMPILE_FAILED') return `ends the build with ${err}`
+        const { detail, policyId } = metaOf(err, 'IAM_POLICY_COMPILE_FAILED')
+        const ofRole = kind === 'roles'
+        const named = ofRole ? /^role ("staff"|at index 1)/.test(detail) : policyId === 'p' || /at index 0/.test(detail)
+        if (!named) return `is refused without saying which row it is in: ${policyId}: ${detail}`
+        const { valid } = ofRole ? validateRole(roles[1]) : validatePolicy(policies[0])
+        return valid ? `is refused although the validator accepts it: ${detail}` : undefined
+      }
+      const rbac = rolesToPolicy(roles, 'flat')
+      const all = rbac.rules.length === 0 ? policies : [rbac, ...policies]
+      for (const request of requests) {
+        for (const defaultEffect of ['deny', 'allow'] as const) {
+          const compiled = lookup(table, request.action, 'doc', request, defaultEffect)
+          const interpreted = evaluate(all, request, defaultEffect, 'and').allowed
+          if (compiled === interpreted) continue
+          return `makes the table say ${compiled} and the interpreter ${interpreted}: ${JSON.stringify({ defaultEffect, policies, request, roles })}`
+        }
+      }
+      return undefined
+    }
+
+    it.each(FIELDS.map((path) => [nameOf(path), path] as const))('%s', (_name, path) => {
+      const problems = new Map<string, string>()
+      for (const value of WRONG) {
+        // Somebody who holds the very id that is wrong.
+        const holdsIt = path === FIELDS[1] ? [[value as string]] : []
+        const requests = requestsOf(['base'], ['staff', 'base'], [], ...holdsIt)
+        for (const pattern of PATTERNS) {
+          for (const algorithm of ['deny-overrides', 'allow-overrides', 'first-match'] as const) {
+            for (const effect of ['allow', 'deny'] as const) {
+              const changed = change(rows(pattern, effect, algorithm), path, value)
+              const problem = problemWith(changed, path[0], requests)
+              const shown = typeof value === 'number' ? String(value) : (JSON.stringify(value) ?? 'undefined')
+              if (problem !== undefined && !problems.has(shown)) problems.set(shown, problem)
+            }
+          }
+        }
+      }
+      expect([...problems].map(([value, problem]) => `${value} ${problem}`)).toEqual([])
     })
   })
 
