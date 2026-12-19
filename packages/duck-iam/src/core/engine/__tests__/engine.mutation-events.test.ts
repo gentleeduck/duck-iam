@@ -184,7 +184,9 @@ describe('engine.admin emits a mutation event per write', () => {
 
       await expect(engine.admin.assignRole('u1', 'admin')).resolves.not.toThrow()
       expect(await engine.getEffectiveRoles('u1')).toContain('admin')
-      expect(consoleErr).toHaveBeenCalled()
+      expect(consoleErr.mock.calls.map(([text]) => text)).toEqual([
+        '[@gentleduck/iam:engine] onMutation hook threw - swallowed to preserve decision',
+      ])
     } finally {
       consoleErr.mockRestore()
     }

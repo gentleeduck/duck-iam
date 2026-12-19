@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { iamCreateMetricsAggregator } from '../../../observability/metrics'
-import type { AccessControl } from '../../types'
+import type { AccessControl, IamRequest } from '../../types'
 import type { IamEngineTypes } from '../engine.types'
 import { IamEngine } from '../index'
 
@@ -65,6 +65,24 @@ describe('a deny the engine returned without evaluating is still observed', () =
     expect(seen.metrics.map((m) => m.allowed)).toEqual([true, false])
   })
 
+  it('hands the observers a deny, with the time it took', async () => {
+    const { adapter, engine, seen } = await make()
+    const before = performance.now()
+    await engine.can('', 'read', POST)
+    adapter.broken = true
+    await engine.can('u1', 'read', POST)
+    const elapsed = performance.now() - before
+    expect(seen.deny).toEqual(seen.after)
+    expect(seen.deny.map(({ duration: _duration, timestamp: _timestamp, ...d }) => d)).toEqual([
+      { allowed: false, effect: 'deny', failure: 'input', reason: 'invalid subjectId' },
+      { allowed: false, effect: 'deny', failure: 'resolution', reason: 'Subject resolution error' },
+    ])
+    for (const { duration } of seen.deny) {
+      expect(duration).toBeGreaterThanOrEqual(0)
+      expect(duration).toBeLessThanOrEqual(elapsed)
+    }
+  })
+
   it('can() reports a malformed subject id as a deny', async () => {
     const { engine, seen } = await make()
     expect(await engine.can('', 'read', POST)).toBe(false)
@@ -103,6 +121,57 @@ describe('a deny the engine returned without evaluating is still observed', () =
     expect(seen.error).toBe(1)
     expect(seen.deny).toHaveLength(2)
     expect(seen.metrics).toHaveLength(2)
+  })
+
+  it('permissions() hands each hook the request it is about when the load fails', async () => {
+    const adapter = new Breakable()
+    adapter.broken = true
+    const requests: Record<'deny' | 'error', IamRequest.IAccessRequest[]> = { deny: [], error: [] }
+    const engine = new IamEngine({
+      adapter,
+      hooks: {
+        onDeny: (req) => void requests.deny.push(req),
+        onError: (_err, req) => void requests.error.push(req),
+      },
+      mode: 'production',
+    })
+    const environment = { ip: '10.0.0.1' }
+    const subject = { attributes: {}, id: 'u1', roles: [] }
+    await engine.permissions(
+      'u1',
+      [
+        { action: 'read', attributes: { ownerId: 'u1' }, resource: 'post', resourceId: 'p1', scope: 'org-1' },
+        { action: 'write', resource: 'page' },
+      ],
+      environment,
+    )
+    expect(requests.deny).toEqual([
+      {
+        action: 'read',
+        environment,
+        resource: { attributes: { ownerId: 'u1' }, id: 'p1', type: 'post' },
+        scope: 'org-1',
+        subject,
+      },
+      { action: 'write', environment, resource: { attributes: {}, type: 'page' }, subject },
+    ])
+    // One error for the whole batch, named after its first check.
+    expect(requests.error).toEqual([
+      { action: 'read', environment, resource: { attributes: {}, type: 'post' }, subject },
+    ])
+
+    await engine.permissions('u1', [], environment)
+    expect(requests.error[1]).toEqual({ action: '', environment, resource: { attributes: {}, type: '' }, subject })
+  })
+
+  it('permissions() calls it a failed load, not a failed evaluation, when there are too many roles to read', async () => {
+    const adapter = new IamMemoryAdapter({ roles: ['r1', 'r2'].map((id) => ({ id, name: id, permissions: [] })) })
+    const failures: unknown[] = []
+    const onDeny = (_req: unknown, d: AccessControl.IDecision) => void failures.push(d.failure)
+    const engine = new IamEngine({ adapter, hooks: { onDeny }, maxRoles: 1, mode: 'production' })
+    await engine.permissions('u1', [{ action: 'read', resource: 'post' }])
+    await engine.can('u1', 'read', POST)
+    expect(failures).toEqual(['resolution', 'resolution'])
   })
 
   it('permissions() reports the per-check failure too', async () => {

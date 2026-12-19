@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IamLRUCache } from '../../../shared/cache'
 import type { AccessControl, IamRequest } from '../../types'
 import { disposeInvalidator, preloadEngine, runHealthCheck } from '../engine.lifecycle'
@@ -14,12 +14,15 @@ function caches(): IIamCachesForStats {
   }
 }
 
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
 describe('runHealthCheck', () => {
-  it('returns ok=true when the probe succeeds', async () => {
+  it('reports a probe that succeeds, how long it took, and no error', async () => {
+    vi.spyOn(performance, 'now').mockReturnValueOnce(1_000).mockReturnValueOnce(1_042.4)
     const h = await runHealthCheck(caches(), async () => {})
-    expect(h.ok).toBe(true)
-    expect(h.adapter).toBe('ok')
-    expect(h.lastError).toBeUndefined()
+    expect(h).toStrictEqual({ adapter: 'ok', adapterLatencyMs: 42, cacheHitRate: 0, ok: true })
   })
 
   it('returns ok=false + lastError when the probe throws', async () => {
@@ -92,11 +95,25 @@ describe('disposeInvalidator', () => {
     expect(out.unsub).toBeNull()
   })
 
-  it('swallows unsub throws (tear-down must not throw)', () => {
-    expect(() =>
-      disposeInvalidator(() => {
-        throw new Error('boom')
-      }),
-    ).not.toThrow()
+  const broken = () => {
+    throw new Error('boom')
+  }
+
+  it('says when the unsub fn throws, and does not throw itself', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(disposeInvalidator(broken)).toEqual({ unsub: null })
+    expect(warn.mock.calls).toEqual([
+      [
+        '[@gentleduck/iam:engine] the invalidator teardown threw; this engine may keep receiving invalidations ' +
+          'after being released. (boom)',
+      ],
+    ])
+  })
+
+  it('does not throw when the console does either', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {
+      throw new Error('stdout closed')
+    })
+    expect(disposeInvalidator(broken)).toEqual({ unsub: null })
   })
 })

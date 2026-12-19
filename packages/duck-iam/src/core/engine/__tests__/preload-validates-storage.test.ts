@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
-import { type IamError, metaOf } from '../../errors'
+import { hasIamErrorCode, type IamError, metaOf } from '../../errors'
 import type { AccessControl } from '../../types'
 import { IamEngine } from '../index'
 
@@ -9,7 +9,10 @@ function preloadFailure(promise: Promise<unknown>): Promise<IamError<'IAM_ENGINE
     () => {
       throw new Error('expected preload() to throw')
     },
-    (err: unknown) => err as IamError<'IAM_ENGINE_PRELOAD_VALIDATION_FAILED'>,
+    (err: unknown) => {
+      expect(hasIamErrorCode(err, 'IAM_ENGINE_PRELOAD_VALIDATION_FAILED')).toBe(true)
+      return err as IamError<'IAM_ENGINE_PRELOAD_VALIDATION_FAILED'>
+    },
   )
 }
 
@@ -115,6 +118,16 @@ describe('preload is the only check on rows the write path never saw', () => {
     expect(meta.count).toBe(12)
     expect(meta.problems).toHaveLength(10)
     expect(meta.problems.every((p) => p.includes('policy "planted-'))).toBe(true)
+  })
+
+  it('gives every reason a row is refused for', async () => {
+    const adapter = new Planted()
+    const permissions = ['read\n', 'write\n'].map((action) => ({ action, resource: 'post' }))
+    adapter.extraRoles.push({ ...INVALID_ROLE, permissions })
+    const err = await preloadFailure(engineOn(adapter).preload({ validator: true }))
+    const { problems } = metaOf(err, 'IAM_ENGINE_PRELOAD_VALIDATION_FAILED')
+    const reasons = problems.filter((p) => p.startsWith('role ')).map((p) => p.split('; ').length)
+    expect(reasons).toEqual([2])
   })
 
   it('reports the errors on an offending row, not its warnings', async () => {

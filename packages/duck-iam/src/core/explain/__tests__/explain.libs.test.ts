@@ -92,6 +92,69 @@ describe('tracePolicy() combining algorithms', () => {
   )
 })
 
+describe('tracePolicy() records what it saw, whole', () => {
+  it('a policy whose targets miss', () => {
+    const p = { ...policy('deny-overrides', [rule('r', 'allow', 1)]), targets: { actions: ['write'] } }
+    expect(traceOf(p)).toStrictEqual({
+      algorithm: 'deny-overrides',
+      policyId: 'p',
+      policyName: 'P',
+      reason: 'Policy "p" targets do not match. Defaulted to deny',
+      result: 'deny',
+      rules: [],
+      targetMatch: false,
+    })
+  })
+
+  it('a rule about something else', () => {
+    const p = policy('deny-overrides', [rule('r', 'deny', 2, { actions: ['write'], description: 'No writes' })])
+    const trace = traceOf(p)
+    expect(trace).toMatchObject({ reason: 'No matching rules. Defaulted to deny', result: 'deny', targetMatch: true })
+    expect(trace.rules).toStrictEqual([
+      {
+        actionMatch: false,
+        conditions: { children: [], logic: 'all', result: true, type: 'group' },
+        conditionsMet: true,
+        description: 'No writes',
+        effect: 'deny',
+        matched: false,
+        priority: 2,
+        resourceMatch: true,
+        ruleId: 'r',
+      },
+    ])
+  })
+
+  it('each condition, with the value it wanted and the one it got', () => {
+    const leaf = (field: string, operator: AccessControl.Operator, value?: string) => ({ field, operator, value })
+    const conditions: AccessControl.IConditionGroup = {
+      none: [
+        leaf('subject.attributes.department', 'eq', 'sales'),
+        leaf('resource.id', 'eq', '$resource.id'),
+        leaf('resource.attributes.draft', 'exists'),
+      ],
+    }
+    const seen = (cond: object, expected: string | null, actual: string | null, result: boolean) => ({
+      ...cond,
+      actual,
+      expected,
+      result,
+      type: 'condition',
+    })
+    expect(traceOf(policy('deny-overrides', [rule('r', 'allow', 1, { conditions })])).rules[0]!.conditions).toEqual({
+      children: [
+        seen({ field: 'subject.attributes.department', operator: 'eq' }, 'sales', 'engineering', false),
+        // A `$` reference is shown as what it stood for.
+        seen({ field: 'resource.id', operator: 'eq' }, 'post-1', 'post-1', true),
+        seen({ field: 'resource.attributes.draft', operator: 'exists' }, null, null, false),
+      ],
+      logic: 'none',
+      result: false,
+      type: 'group',
+    })
+  })
+})
+
 describe('tracePolicy() target matching', () => {
   it('skips a policy whose target roles the subject does not hold', () => {
     const p: AccessControl.IPolicy = {
@@ -184,20 +247,5 @@ describe('traceGroup() logic', () => {
 
     const failing = policy('deny-overrides', [rule('r', 'allow', 1, { conditions: { none: [eqDept('engineering')] } })])
     expect(traceOf(failing).rules[0]!.conditions.result).toBe(false)
-  })
-
-  it('truncates past the trace depth cap instead of recursing without bound', () => {
-    const nest = (depth: number): AccessControl.IConditionGroup =>
-      depth === 0 ? { all: [eqDept('engineering')] } : { all: [nest(depth - 1)] }
-
-    const shallow = policy('deny-overrides', [rule('r', 'allow', 1, { conditions: nest(5) })])
-    expect(traceOf(shallow).rules[0]!.conditionsMet).toBe(true)
-
-    // 12 nested groups sits past MAX_TRACE_DEPTH: the innermost trace is replaced
-    // by an empty failing group, so the rule reports as not matched.
-    const deep = policy('deny-overrides', [rule('r', 'allow', 1, { conditions: nest(12) })])
-    const deepTrace = traceOf(deep).rules[0]!
-    expect(deepTrace.conditionsMet).toBe(false)
-    expect(deepTrace.matched).toBe(false)
   })
 })

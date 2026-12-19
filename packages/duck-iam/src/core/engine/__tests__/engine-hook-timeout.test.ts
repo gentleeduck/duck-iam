@@ -159,6 +159,22 @@ describe('hookTimeoutMs', () => {
     expect(timed()).toBe(1)
   })
 
+  // A timer that is still set keeps the process alive for as long as it runs.
+  it('leaves no timer behind once the hooks have answered', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const timers: number[] = []
+    const engine = engineWith({
+      beforeEvaluate: async (req) => {
+        timers.push(vi.getTimerCount())
+        return req
+      },
+      onDeny: async () => void timers.push(vi.getTimerCount()),
+    })
+    await engine.can('u1', 'delete', post)
+    expect(timers).toEqual([0, 0])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('defaults to 5 seconds', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     let called = false

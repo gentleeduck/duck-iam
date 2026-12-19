@@ -11,6 +11,7 @@ import type { IamEngineTypes } from '../engine.types'
 
 const roles: AccessControl.IRole[] = [
   { id: 'editor', name: 'Editor', permissions: [{ action: 'update', resource: 'post' }] },
+  { id: 'viewer', name: 'Viewer', permissions: [] },
 ]
 const policies: AccessControl.IPolicy[] = [
   {
@@ -30,7 +31,12 @@ const policies: AccessControl.IPolicy[] = [
   },
 ]
 const adapterOf = () =>
-  new IamMemoryAdapter({ assignments: { 'user-1': ['editor'] }, attributes: { 'user-1': {} }, policies, roles })
+  new IamMemoryAdapter({
+    assignments: { 'user-1': ['editor', 'viewer'] },
+    attributes: { 'user-1': {} },
+    policies,
+    roles,
+  })
 
 const devEngine = (hooks?: IamEngineTypes.IHooks) =>
   new IamEngine({ adapter: adapterOf(), defaultEffect: 'deny', hooks, mode: 'development' })
@@ -131,15 +137,20 @@ describe('a table/interpreter disagreement is a loud development failure', () =>
       // closed with a generic deny, so the diagnostic must still reach both console and `onError`.
       const decision = await engine.check('user-1', 'update', { attributes: {}, type: 'post' })
       expect(decision.allowed).toBe(false)
-      expect(String(error.mock.calls[0]?.[0])).toMatch(
-        /compiled table and interpreter disagree on update post for roles \[editor\]: table=deny, interpreter=allow/,
-      )
+      const message =
+        '[@gentleduck/iam:engine] compiled table and interpreter disagree on update post for roles [editor, viewer]: ' +
+        'table=deny, interpreter=allow (interpreter reason: Allowed by rule "__rbac__#0"). This is a duck-iam bug - ' +
+        'production would have answered "deny" while this development run says "allow". ' +
+        'Please report it with the policy set that reproduces it.'
+      expect(error.mock.calls).toEqual([[message]])
       expect(seen).toHaveLength(1)
-      const meta = metaOf(
-        seen[0] as IamError<'IAM_ENGINE_INTERPRETER_DISAGREEMENT'>,
-        'IAM_ENGINE_INTERPRETER_DISAGREEMENT',
-      )
-      expect(meta.detail).toMatch(/table=deny, interpreter=allow/)
+      const err = seen[0] as IamError<'IAM_ENGINE_INTERPRETER_DISAGREEMENT'>
+      expect(err.code).toBe('IAM_ENGINE_INTERPRETER_DISAGREEMENT')
+      expect(metaOf(err, 'IAM_ENGINE_INTERPRETER_DISAGREEMENT')).toEqual({
+        compiled: false,
+        detail: message,
+        interpreted: true,
+      })
     } finally {
       error.mockRestore()
     }
@@ -150,7 +161,7 @@ describe('a table/interpreter disagreement is a loud development failure', () =>
     try {
       const engine = await devWithForcedLookup(false)
       await engine.check('user-1', 'update', { attributes: {}, id: 'p1', type: 'post' }, undefined, 'org-1')
-      expect(String(error.mock.calls[0]?.[0])).toContain('disagree on update post:p1 @org-1 for roles [editor]')
+      expect(String(error.mock.calls[0]?.[0])).toContain('disagree on update post:p1 @org-1 for roles [editor, viewer]')
     } finally {
       error.mockRestore()
     }
@@ -162,7 +173,9 @@ describe('a table/interpreter disagreement is a loud development failure', () =>
       const engine = await devWithForcedLookup(true)
       // The dangerous direction: production would allow while this development run denies.
       expect((await engine.check('user-1', 'delete', { attributes: {}, type: 'post' })).allowed).toBe(false)
-      expect(String(error.mock.calls[0]?.[0])).toMatch(/table=allow, interpreter=deny/)
+      const message = String(error.mock.calls[0]?.[0])
+      expect(message).toContain('table=allow, interpreter=deny')
+      expect(message).toContain('production would have answered "allow" while this development run says "deny"')
     } finally {
       error.mockRestore()
     }

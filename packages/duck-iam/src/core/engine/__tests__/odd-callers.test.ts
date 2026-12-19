@@ -37,6 +37,26 @@ describe('a subject id that is not one', () => {
     expect(await engine.getEffectiveRoles(subjectId)).toEqual([])
   })
 
+  // Both answer more than a boolean, so they throw, and the error names the call.
+  it.each(IDS)('%s: permissions() and explain() throw', async (_name, id) => {
+    const subjectId = id as string
+    const engine = new IamEngine<string, string, string, string, 'development'>({
+      adapter: adapterOf(),
+      mode: 'development',
+    })
+    for (const [name, call] of [
+      ['permissions(): subjectId', () => engine.permissions(subjectId, [{ action: 'read', resource: 'post' }])],
+      ['explain(): subjectId', () => engine.explain(subjectId, 'read', POST)],
+    ] as const) {
+      const err = await call().then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID')).toBe(true)
+      expect(metaOf(err as IamError<'IAM_ENGINE_PARAM_INVALID'>, 'IAM_ENGINE_PARAM_INVALID')).toMatchObject({ name })
+    }
+  })
+
   it('CONTROL: an id at the cap is looked up like any other', async () => {
     const id = 'x'.repeat(1024)
     const adapter = new IamMemoryAdapter({ assignments: { [id]: ['reader'] }, roles: ROLES })

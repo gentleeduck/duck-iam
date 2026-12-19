@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
+import type { AccessControl, IamRequest } from '../../types'
 import { IamEngine } from '../engine'
 
 describe('Engine subject.roles type-confusion defense', () => {
@@ -96,6 +97,27 @@ describe('Engine subject.roles type-confusion defense', () => {
     ).resolves.toBe(false)
   })
 
+  it('replaces nothing but the roles', async () => {
+    const seen: IamRequest.IAccessRequest[] = []
+    const engine = new IamEngine<string, string, string, string, 'production'>({
+      adapter: new IamMemoryAdapter(),
+      hooks: {
+        beforeEvaluate: (req) => {
+          seen.push(req)
+          return req
+        },
+      },
+    })
+    const request = {
+      action: 'read',
+      resource: { type: 'post', id: 'p1', attributes: { ownerId: 'u1' } },
+      scope: 'org-1',
+      subject: { id: 'u1', roles: 'admin' as unknown as string[], attributes: { team: 'a' } },
+    }
+    await engine.authorize(request)
+    expect(seen).toEqual([{ ...request, subject: { ...request.subject, roles: [] } }])
+  })
+
   it('legitimate array-typed roles still match policies correctly (no regression)', async () => {
     const adapter = new IamMemoryAdapter<string, string, string, string>({
       policies: [
@@ -166,3 +188,45 @@ describe('Engine subject.roles type-confusion defense', () => {
     expect(decision.allowed).toBe(false)
   })
 })
+
+// Walked like a list, the text `a-team` holds a role `a`. Compared as text, it starts with `a`.
+it.each(['production', 'development'] as const)(
+  'text is never walked or compared as the roles (mode: %s)',
+  async (mode) => {
+    const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({
+      adapter: new IamMemoryAdapter({
+        policies: [
+          {
+            algorithm: 'deny-overrides',
+            id: 'p1',
+            name: 'p1',
+            rules: [
+              {
+                actions: ['edit'],
+                conditions: { all: [{ field: 'subject.roles', operator: 'starts_with', value: 'a' }] },
+                effect: 'allow',
+                id: 'r1',
+                priority: 0,
+                resources: ['post'],
+              },
+            ],
+          },
+        ],
+        roles: [{ id: 'a', name: 'A', permissions: [{ action: 'read', resource: 'post' }] }],
+      }),
+      mode,
+    })
+    const allowed = async (action: string, roles: unknown): Promise<boolean> => {
+      const answer: boolean | AccessControl.IDecision = await engine.authorize({
+        action,
+        resource: { attributes: {}, type: 'post' },
+        subject: { attributes: {}, id: 'u1', roles: roles as string[] },
+      })
+      return typeof answer === 'boolean' ? answer : answer.allowed
+    }
+    expect(await allowed('read', 'a-team')).toBe(false)
+    expect(await allowed('edit', 'a-team')).toBe(false)
+    // Control: the role itself grants the read.
+    expect(await allowed('read', ['a'])).toBe(true)
+  },
+)

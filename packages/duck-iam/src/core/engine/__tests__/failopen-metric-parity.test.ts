@@ -84,9 +84,11 @@ async function check(
     mode,
   })
   await engine.can('u1', 'read', { attributes: { pattern: 'u1' }, type: 'doc' })
+  await engine.permissions('u1', [{ action: 'read', attributes: { pattern: 'u1' }, resource: 'doc' }])
   // Read off the metrics event, as `can()`'s return type depends on a runtime `mode`; the control checks the boolean.
-  const event = onMetrics.mock.calls[0]?.[0]
-  return { allowed: event?.allowed === true, failOpen: event?.failOpen === true }
+  const [single, batch] = onMetrics.mock.calls.map(([e]) => ({ allowed: e.allowed, failOpen: e.failOpen }))
+  expect(batch).toEqual(single)
+  return { allowed: single?.allowed === true, failOpen: single?.failOpen === true }
 }
 
 describe('failOpen metric: development and production agree', () => {

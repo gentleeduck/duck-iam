@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { AccessControl, IamRequest } from '../../types'
 import { type Explain, iamEscapeHtml } from '..'
 import { explainEvaluation } from '../explain'
@@ -138,22 +138,45 @@ describe('explainEvaluation()', () => {
     expect(result.subject.roles).toEqual(['editor'])
   })
 
-  it('generates a human-readable summary', () => {
-    const result = explainEvaluation([allowReadPolicy], makeReq(), 'deny', subjectInfo)
-    expect(result.summary).toContain('ALLOWED')
-    expect(result.summary).toContain('user-1')
-    expect(result.summary).toContain('read')
-    expect(result.summary).toContain('post')
+  it('the summary has a line for the request, the roles, each policy and the result', () => {
+    const [read] = allowReadPolicy.rules
+    const unmet = { all: [{ field: 'subject.id', operator: 'eq' as const, value: 'nobody' }] }
+    const result = explainEvaluation(
+      [
+        { ...denyAllPolicy, id: 'no-writes', targets: { actions: ['write'] } },
+        { ...allowReadPolicy, rules: [read!, { ...read!, conditions: unmet, id: 'r2' }] },
+      ],
+      makeReq(),
+      'deny',
+      { ...subjectInfo, originalRoles: ['editor', 'author'] },
+    )
+    expect(result.summary.split('\n')).toEqual([
+      'ALLOWED: "user-1" attempting read on post',
+      '  Roles: [editor, author]',
+      '  no-writes: not applicable to this request',
+      '  allow-read [deny-overrides]: Allowed by rule "r1" (1/2 rules matched)',
+      '  Result: Allowed by rule "r1"',
+    ])
   })
 
-  it('summary reports DENIED for denied requests', () => {
-    const result = explainEvaluation([denyAllPolicy], makeReq(), 'deny', subjectInfo)
-    expect(result.summary).toContain('DENIED')
+  it('the summary of a scoped request names the scope and the roles it added', () => {
+    const result = explainEvaluation([denyAllPolicy], makeReq({ scope: 'org-1' }), 'deny', {
+      originalRoles: ['editor', 'author'],
+      scopedRolesApplied: ['owner', 'admin'],
+      subjectId: 'user-1',
+    })
+    expect(result.summary.split('\n')).toEqual([
+      'DENIED: "user-1" attempting read on post [scope: org-1]',
+      '  Roles: [editor, author] + scoped: [owner, admin]',
+      '  deny-all [deny-overrides]: Denied by rule "r-deny" (1/1 rules matched)',
+      '  Result: Denied by rule "r-deny"',
+    ])
   })
 
   it('handles no policies', () => {
     const result = explainEvaluation([], makeReq(), 'deny', subjectInfo)
     expect(result.decision.allowed).toBe(false)
+    expect(result.decision.reason).toBe('No policies configured')
     expect(result.policies).toHaveLength(0)
   })
 
@@ -174,16 +197,14 @@ describe('explainEvaluation()', () => {
   })
 
   it('includes timing information', () => {
-    const result = explainEvaluation([allowReadPolicy], makeReq(), 'deny', subjectInfo)
-    expect(result.decision.duration).toBeGreaterThanOrEqual(0)
-    expect(result.decision.timestamp).toBeGreaterThan(0)
-  })
-
-  it('includes scoped roles in summary', () => {
-    const scopedInfo = { ...subjectInfo, scopedRolesApplied: ['org-editor'] }
-    const result = explainEvaluation([allowReadPolicy], makeReq(), 'deny', scopedInfo)
-    expect(result.summary).toContain('scoped')
-    expect(result.summary).toContain('org-editor')
+    const now = vi.spyOn(performance, 'now').mockReturnValueOnce(1000).mockReturnValueOnce(1003)
+    try {
+      const { decision } = explainEvaluation([allowReadPolicy], makeReq(), 'deny', subjectInfo)
+      expect(decision.duration).toBe(3)
+      expect(decision.timestamp).toBeGreaterThan(0)
+    } finally {
+      now.mockRestore()
+    }
   })
 
   it('traces conditions inside rules', () => {

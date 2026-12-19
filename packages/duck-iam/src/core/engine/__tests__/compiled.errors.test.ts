@@ -33,32 +33,41 @@ describe('compileTable throws IAM_ROLE_LIMIT_EXCEEDED past the role cap', () => 
 })
 
 describe('compileTable throws IAM_POLICY_COMPILE_FAILED for a shape it cannot walk', () => {
-  it('rules missing entirely', () => {
-    const policy = { id: 'p1', name: 'P1', algorithm: 'deny-overrides' } as unknown as AccessControl.IPolicy
-    try {
-      compileTable([], [policy], 'and')
-      expect.unreachable()
-    } catch (err) {
-      const meta = metaOf(err as IamError<'IAM_POLICY_COMPILE_FAILED'>, 'IAM_POLICY_COMPILE_FAILED')
-      expect(meta.policyId).toBe('p1')
-      expect(meta.detail).toBe('`rules` is missing or not an array')
-    }
+  const rule = (extra: object = {}) => ({
+    actions: ['read'],
+    effect: 'allow',
+    priority: 0,
+    resources: ['doc'],
+    ...extra,
   })
 
-  it('a rule missing "actions"', () => {
-    const policy: AccessControl.IPolicy = {
-      id: 'p2',
-      name: 'P2',
-      algorithm: 'deny-overrides',
-      rules: [{ id: 'r1', effect: 'allow', priority: 0, resources: ['doc'] } as never],
-    }
+  // A policy or a rule without an id is named by what there is: nothing, or its place in the list.
+  it.each<[string, object, { policyId: string; detail: string }]>([
+    ['with no `rules`', { id: 'p' }, { detail: '`rules` is missing or not an array', policyId: 'p' }],
+    ['with no `rules` and no id', {}, { detail: '`rules` is missing or not an array', policyId: '<unnamed>' }],
+    [
+      'with a rule that has no `actions`',
+      { id: 'p', rules: [rule({ actions: undefined, id: 'r1' })] },
+      { detail: 'rule "r1": `actions` is not an array', policyId: 'p' },
+    ],
+    [
+      'with a second rule that has no `resources` and no id',
+      { id: 'p', rules: [rule(), rule({ resources: undefined })] },
+      { detail: 'rule at index 1: `resources` is not an array', policyId: 'p' },
+    ],
+    [
+      'with a third rule that is text',
+      { id: 'p', rules: [rule(), rule(), 'allow read'] },
+      { detail: 'rule at index 2 is not an object', policyId: 'p' },
+    ],
+  ])('a policy %s', (_label, shape, expected) => {
+    const policy = { algorithm: 'deny-overrides', name: 'P', ...shape } as unknown as AccessControl.IPolicy
     try {
       compileTable([], [policy], 'and')
       expect.unreachable()
     } catch (err) {
       const meta = metaOf(err as IamError<'IAM_POLICY_COMPILE_FAILED'>, 'IAM_POLICY_COMPILE_FAILED')
-      expect(meta.policyId).toBe('p2')
-      expect(meta.detail).toBe('rule "r1": `actions` is not an array')
+      expect(meta).toEqual(expected)
     }
   })
 })
