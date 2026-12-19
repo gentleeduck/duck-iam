@@ -17,7 +17,7 @@ Redis adapter and shares no code with it.
 
 ## 1. The contract
 
-`IamAdapter.IAdapter` (`src/core/types/adapter.ts:293`) is three interfaces
+`IamAdapter.IAdapter` (`src/core/types/adapter.ts`) is three interfaces
 merged, plus one optional method:
 
 ```ts
@@ -30,7 +30,7 @@ export interface IAdapter<TAction, TResource, TRole, TScope>
 ```
 
 Every method is `async`. Every read takes an optional
-`IReadOptions { signal?: AbortSignal }` (`src/core/types/adapter.ts:28`); only
+`IReadOptions { signal?: AbortSignal }` (`src/core/types/adapter.ts`); only
 `IamHttpAdapter` does anything with it — the rest accept it for interface
 compatibility and name the parameter `_opts` to say so.
 
@@ -61,11 +61,11 @@ compatibility and name the parameter `_opts` to say so.
 Indices rather than rows from `assignRoleMany` so two rows asking for the same
 write stay distinguishable; `core/batch`'s `creditWrites` credits a write to the
 first row that accounts for it, so a write that happened once is never reported
-twice (`src/core/types/adapter.ts:244`).
+twice (`src/core/types/adapter.ts`).
 
 ### 1.2 Who implements what
 
-`src/adapters/__compliance__/optional-support.ts:35` is the authoritative
+`src/adapters/__compliance__/optional-support.ts` is the authoritative
 matrix. It is *declared*, not derived from the instances:
 
 | Optional method | memory | file | http | redis | drizzle | prisma |
@@ -93,7 +93,7 @@ contract. Five adapters used to accept `assignRole(..., { expiresAt })` and
 throw it away, so a break-glass grant issued with a one-hour expiry was
 permanent and the batch API still reported `applied: 1`. Now an adapter that
 cannot store an option throws `IAM_ASSIGN_OPTIONS_UNSUPPORTED`
-(`src/shared/assign-options.ts:33`), and its `meta` names the adapter and the
+(`src/shared/assign-options.ts`), and its `meta` names the adapter and the
 options: `{ adapter: 'memory', fields: ['expiresAt'] }`. Use the drizzle adapter
 for a grant with a time window or attributes of its own, or revoke the role when
 it should end.
@@ -108,8 +108,8 @@ this from `fk_iam_assignments_role`; memory, file and redis check before
 writing; http delegates to the operator's server. The refusal is the same on
 every adapter that owns its roles: `IAM_ROLE_NOT_FOUND`, with only the adapter's
 name in `meta`. It deliberately does not echo the role id back, because it
-reaches operator logs (`iamUnknownRoleError`, `src/shared/assignment-target.ts:45`;
-the adapters reach it through `iamAssertRoleExists` at `:31`).
+reaches operator logs (`iamUnknownRoleError` in `src/shared/assignment-target.ts`;
+the adapters reach it through `iamAssertRoleExists`).
 
 **`deleteRole` cascades.** The SQL schemas take the grants with the role, so
 every other adapter must too, or one call gives two answers. Keeping the orphan
@@ -117,7 +117,7 @@ is not the harmless option: it still reads as a grant, and a role later
 recreated under the reused id hands it back to everyone who once held it with
 nobody granting anything.
 
-**Scope spelling** (`src/shared/scope.ts:60`). `undefined` is a global grant.
+**Scope spelling** (`src/shared/scope.ts`). `undefined` is a global grant.
 The empty string is refused everywhere, on assign and on revoke — the encodings
 spell "no scope" as an empty tail, so an empty scope would decode as global,
 which is strictly more power than was granted. `'*'` is refused on a *grant* and
@@ -161,7 +161,7 @@ export function runAdapterCompliance(
 ): void
 ```
 
-`src/adapters/__compliance__/compliance.ts:116`. The factory must return a
+`src/adapters/__compliance__/compliance.ts`. The factory must return a
 **fresh, empty** adapter on every call — its sixty cases each construct one. Clause groups: `IPolicyStore`, `IRoleStore`, cross-adapter edge cases,
 `ISubjectStore`.
 
@@ -213,7 +213,7 @@ export function runEngineCapabilityCompliance(
 ): void
 ```
 
-`src/adapters/__compliance__/engine-capability.ts:90`. One rung up: it wraps the
+`src/adapters/__compliance__/engine-capability.ts`. One rung up: it wraps the
 adapter in an `IamEngine` with an `onMutation` hook and asserts
 `engine.admin.updateAssignmentScope`, `moveRoleScopes`, `assignRoles` and
 `revokeRoles`. Because the engine falls back for the three optional writes,
@@ -279,7 +279,7 @@ const adapter = new IamMemoryAdapter({
 })
 ```
 
-`IamMemory.IInit` (`src/adapters/memory/index.ts:20`) is the whole surface:
+`IamMemory.IInit` (`src/adapters/memory/index.ts`) is the whole surface:
 `policies`, `roles`, `assignments` (subject id to **unscoped** role ids only —
 the seed has no way to express a scope), `attributes`. `iamMemoryAdapter(init)`
 is the same thing without `new`.
@@ -306,8 +306,8 @@ adapter's own methods forbid:
   matching `setSubjectAttributes`, which builds a fresh object on every write.
 
 `getSubjectAttributes` returns a copy for the same reason
-(`src/adapters/memory/index.ts:313`), built by `iamCopyAttributes`
-(`src/shared/attributes.ts:132`). The copy goes one level into each value: the
+(`src/adapters/memory/index.ts`), built by `iamCopyAttributes`
+(`src/shared/attributes.ts`). The copy goes one level into each value: the
 bag is rebuilt, an array value is rebuilt with `[...value]`, and a record value
 with `{ ...value }`. That is exactly as deep as `IamPrimitives.AttributeValue`
 goes — a scalar, an array of scalars, or a flat record of scalars — so the
@@ -322,8 +322,8 @@ Everything is per-process and lost on exit. `updateAssignmentScope` is
 implemented and merges rather than duplicating when the destination scope is
 already held. There is no `withClient`, so `IamEngine.withTransaction` throws.
 
-Copying runs in **both** directions. The constructor seed (`index.ts:97`),
-`getSubjectAttributes` (`:326`) and `setSubjectAttributes` (`:343`) all route
+Copying runs in **both** directions. The constructor seed (`index.ts`),
+`getSubjectAttributes` and `setSubjectAttributes` all route
 through `iamCopyAttributes`, so neither the object you pass in nor the one you
 read back stays connected to stored state. Mutating a caller-side array after
 the write returns leaves the store unchanged.
@@ -350,7 +350,7 @@ const adapter = new IamFileAdapter({
 })
 ```
 
-`IamFile.IInit` (`src/adapters/file/index.ts:49`):
+`IamFile.IInit` (`src/adapters/file/index.ts`):
 
 | Option | Required | Notes |
 | --- | --- | --- |
@@ -359,7 +359,7 @@ const adapter = new IamFileAdapter({
 | `rootDir` | no | Containment root. `path` must resolve inside it, and — when the driver has `realpath` — must still be inside it after symlink resolution. Omitting it emits a one-shot `console.warn` per process and accepts any absolute path. |
 | `onPolicyError` | no | `(err, { adapter: 'file', rowId }) => void`. Called for every malformed row. Without it the row is named through `console.warn`. |
 
-`IamFile.IFS` (`src/adapters/file/index.ts:23`) needs `readFile`, `writeFile`
+`IamFile.IFS` (`src/adapters/file/index.ts`) needs `readFile`, `writeFile`
 and `mkdir`; `realpath` and `rename` are optional and each disables a protection
 when absent. `mkdir` is always called **without options**, so only the immediate
 parent is created — a typo in `path` cannot silently build a deep tree, and a
@@ -381,7 +381,7 @@ is a global grant; `scope` must be a non-empty string when present.
 
 ### Load-time behaviour
 
-`_loadState` (`src/adapters/file/index.ts:254`) dedupes concurrent loads through
+`_loadState` (`src/adapters/file/index.ts`) dedupes concurrent loads through
 `_loadInFlight` and clears that latch on **any** throw, so a symlink-escape or a
 read error cannot pin the adapter in permanent failure until restart.
 
@@ -408,7 +408,7 @@ back a row missing the entry nobody could read. Repair that one by editing the
 file — the raw row is still there.
 
 The raw corrupt value is written back out verbatim on every flush
-(`_serializableState`, `src/adapters/file/index.ts:367`) and the marker itself
+(`_serializableState`, `src/adapters/file/index.ts`) and the marker itself
 never reaches the file — otherwise an unrelated write would quietly repair a
 store the adapter had refused to read, and the `Map` would serialise as `{}` (it
 has no enumerable own properties). `deleteRole` cannot sweep a corrupt row for
@@ -417,7 +417,7 @@ swept them.
 
 ### Attribute reads are copied
 
-`getSubjectAttributes` (`src/adapters/file/index.ts:594`) returns
+`getSubjectAttributes` (`src/adapters/file/index.ts`) returns
 `iamCopyAttributes(s.attributes[id])`, not the cached object itself. That
 matters more here than on any other adapter: `_loadState` caches parsed state
 for the process's lifetime, so the bag in `_cache` *is* the store, and every
@@ -427,7 +427,7 @@ one-level-into-each-value rebuild described in §3, so nothing mutable is shared
 Measured: pushing to a returned `groups` array and reassigning a returned scalar
 both leave the stored bag intact.
 
-`setSubjectAttributes` copies the other direction too (`index.ts:823`): the
+`setSubjectAttributes` copies the other direction too (`index.ts`): the
 patch goes through `iamCopyAttributes` before it is merged onto the stored bag,
 so an array you pass in and then mutate does not follow into the store.
 
@@ -446,7 +446,7 @@ stateDiagram-v2
     Rejected --> [*]: throws did-not-reach-the-store
 ```
 
-With `rename` available, `_writeState` (`src/adapters/file/index.ts:399`) writes
+With `rename` available, `_writeState` (`src/adapters/file/index.ts`) writes
 `${path}.${base36-time}-${random}.tmp` and renames it over the store. A crash
 mid-write leaves the previous file intact instead of a truncated one that would
 load as zero policies — that is, as if every deny had been deleted. Without
@@ -455,7 +455,7 @@ documented on `IamFile.IFS.rename` and is the reason to pass the real
 `node:fs/promises`.
 
 A **failed** flush discards `_cache` (`_flushNow`,
-`src/adapters/file/index.ts:380`). Before that, a rejected write left its
+`src/adapters/file/index.ts`). Before that, a rejected write left its
 mutation in memory: the caller was told the write failed, with the driver's
 `ENOSPC` on the rejection, and the adapter then answered every later read as
 though it had succeeded. Worse, the next successful write of any kind
@@ -560,8 +560,8 @@ of them by spreading, so a `Headers` instance carrying `Authorization` spread to
 **Response handling.** A `>= 500` is thrown as *transient* (retryable); any
 other non-2xx throws `IAM_HTTP_RESPONSE_ERROR` (`{ status, body }`) after reading
 at most 4 KB of the body and cutting `body` to 200 characters
-(`readBodyCapped`, `src/adapters/http/index.ts:949`). Success bodies are read
-through `readJsonCapped` (`:1006`) with a 4 MiB cap; `204`, `205` and an empty
+(`readBodyCapped`, `src/adapters/http/index.ts`). Success bodies are read
+through `readJsonCapped` with a 4 MiB cap; `204`, `205` and an empty
 body yield `undefined`. A list endpoint that answers a non-array is reported, and
 the read throws `IAM_HTTP_LIST_INVALID` (`{ path, got }`): read as an empty list,
 an unreadable `/policies` would drop every deny while the role grants stayed. A
@@ -571,7 +571,7 @@ it got.
 ### 5.2 Numeric options, validated at construction
 
 Commit `ebc38e8a` moved these from `config.x ?? default` to a checked read
-(`_number`, `src/adapters/http/index.ts:437`), because the silent failures were
+(`_number`, `src/adapters/http/index.ts`), because the silent failures were
 severe. `retries: NaN` made `while (attempt <= this._retries)` false
 immediately, so `_fetchWithRetry` issued **no request at all** and then threw
 the `lastError` it never assigned — `undefined`, cast to `Error` on the way out.
@@ -597,16 +597,16 @@ that is where an operator can still see it. It is `IAM_HTTP_OPTION_INVALID`, and
 
 One entry in that table deserves spelling out: **the breaker has no disable
 switch.** `circuitBreakerThreshold` is read through
-`_number(..., { integer: true, min: 1 })` (`src/adapters/http/index.ts:400`), so
+`_number(..., { integer: true, min: 1 })` (`src/adapters/http/index.ts`), so
 `circuitBreakerThreshold: 0` throws the same `IAM_HTTP_OPTION_INVALID`. There are
-`_cbThreshold <= 0` branches inside `_circuitState` (`:524`) and the trip check
-(`:537`), but no accepted config value reaches them; they are a total function
+`_cbThreshold <= 0` branches inside `_circuitState` and the trip check, but no
+accepted config value reaches them; they are a total function
 over the field, not a supported off switch. To make the breaker effectively
 inert, set a high threshold.
 
 ### 5.3 SSRF and path-segment defences
 
-`_validateBaseUrl` (`src/adapters/http/index.ts:464`) requires `http:` or
+`_validateBaseUrl` (`src/adapters/http/index.ts`) requires `http:` or
 `https:`, refuses a `baseUrl` carrying a query string or fragment, strips one
 trailing slash, refuses a hostname in a
 private, loopback or reserved range (IPv4 `0.0.0.0/8`, `10.0.0.0/8`,
@@ -623,7 +623,7 @@ matches only that port. Omitting `allowedHosts` warns once per
 process. DNS names are not resolved (that would need sync I/O at init), so a
 name pointing at a private address is constrained only by `allowedHosts`.
 
-`segment()` (`src/adapters/http/index.ts:295`) refuses an empty id, a `/` or
+`segment()` (`src/adapters/http/index.ts`) refuses an empty id, a `/` or
 `\`, an all-dots segment, and anything over `MAX_ID_LENGTH = 1024` before
 encoding. Encoding alone is not enough: `encodeURIComponent` leaves `.` alone,
 and servers differ on whether they decode `%2F` before routing. The length cap
@@ -640,7 +640,7 @@ which PUT to a collection URL and so never reach `segment` themselves.
 Retries apply to *transient* failures only: `>= 500`, network errors, and the
 `AbortError` from a per-request timeout. 4xx is never retried. The sleep before
 retry N is `min(backoffMs * 2^N, 60_000)` plus jitter of up to
-`min(backoffMs, 5000)`, where N counts from **zero** (`index.ts:685`) — so the
+`min(backoffMs, 5000)`, where N counts from **zero** (`index.ts`) — so the
 first retry waits `backoffMs` itself, 100 ms by default, not double it; the
 cap keeps a misconfigured retry count from driving the delay past `setTimeout`'s
 range.
@@ -683,9 +683,9 @@ const adapter = new IamRedisAdapter({
 })
 ```
 
-`IamRedis.IConfig` (`src/adapters/redis/index.ts:50`): `client` (required),
+`IamRedis.IConfig` (`src/adapters/redis/index.ts`): `client` (required),
 `keyPrefix`, `onPolicyError`, `migrateLegacyAssignments`. `IamRedis.ILike`
-(`:23`) is the minimal client surface — `get set del hset hget hdel hkeys hvals
+is the minimal client surface — `get set del hset hget hdel hkeys hvals
 hgetall sadd srem smembers`, plus optional `eval` and optional `keys`. Both
 ioredis and node-redis v4+ satisfy it, so the package takes no hard dependency
 on either.
@@ -707,20 +707,20 @@ expiry in this package belongs to the engine's own `cacheTTL` and to the Redis
 *invalidator* — a separate module, documented in
 [`operations.md`](./operations.md).
 
-**Member encoding.** `_encodeAssignment` (`:252`) joins role and scope with
+**Member encoding.** `_encodeAssignment` joins role and scope with
 `\0`. A NUL in either half is refused outright, because it is the separator: a
 space-separated encoding once let `'admin user'` round-trip as
 `('admin', 'user ')`. An empty scope is refused at the encoder as well as at the
 shared boundary, since the empty string is exactly how this encoding spells "no
 scope" — a literal empty scope would decode as a global grant. `_decodeAssignment`
-(`:266`) splits on the first NUL; an empty tail (`role\0`) and no separator at
+splits on the first NUL; an empty tail (`role\0`) and no separator at
 all both decode as global. Role ids validate against control characters
-(`src/core/validate/validate.ts:407`), so `saveRole` refuses a NUL id rather
+(`src/core/validate/validate.ts`), so `saveRole` refuses a NUL id rather
 than storing a role that `assignRole` would then refuse to grant.
 
 **Prefix rules.** The prefix is free text and appears literally in every key.
 The one place it meets a *pattern* is the `deleteRole` sweep, and there it is
-escaped: `globLiteral` (`:698`) backslash-escapes `\ * ? [ ]`, the metacharacters
+escaped: `globLiteral` backslash-escapes `\ * ? [ ]`, the metacharacters
 Redis's `KEYS` matcher understands.
 
 ```ts
@@ -749,7 +749,7 @@ async deleteRole(id: string): Promise<void> {
 }
 ```
 
-`_revokeEverywhere` (`:497`) runs `KEYS ${globLiteral(prefix)}assignments:*` and,
+`_revokeEverywhere` runs `KEYS ${globLiteral(prefix)}assignments:*` and,
 for each key, reads the members, filters those whose decoded role matches, and
 `SREM`s them — each key's rewrite going through `_runSerialised` so a concurrent
 `assignRole` on that subject cannot land between the read and the removal. It is
@@ -774,7 +774,7 @@ node-redis, while `keys(pattern)` is spelled identically on both.
 
 ### 6.3 Serialisation and the legacy migration
 
-`_runSerialised` (`:291`) chains async tasks per assignments key, so
+`_runSerialised` chains async tasks per assignments key, so
 read-modify-write sequences against one subject cannot interleave in-process.
 The lock is deleted only when the stored promise is still the one that settled —
 inverting that identity check drops a *concurrent* writer's lock and lets a

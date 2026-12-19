@@ -14,21 +14,21 @@ linked, not repeated.
 
 ## 1. File map
 
-| File | Lines | Owns |
-| --- | --- | --- |
-| `engine.ts` | 1383 | The `IamEngine` class: config validation, mode branch, verdict path, hooks, the compiled-table lifecycle |
-| `engine.types.ts` | 510 | `IamEngineTypes` — `IConfig`, `IHooks`, `IAdmin`, `IInvalidator`, `IMutationEvent`, `IHealth`. Type-only |
-| `engine.libs.ts` | 1020 | `enrichSubjectWithScopedRoles`, `scopeCovers`/`scopeAncestors`, `ensureEnvNow`, single-flight helpers, `createAdmin` |
-| `engine.loaders.ts` | 303 | `loadPolicies`, `loadRoles`, `loadRbacPolicy`, `loadAllPolicies`, `resolveSubject` — cache-fronted adapter reads |
-| `engine.invalidation.ts` | 284 | `invalidateAll/Policies/Roles/Subject`, `applyInvalidateEvent`, the cache + in-flight bags |
-| `engine.bound.ts` | 138 | `withTransaction`'s facade: fresh caches, buffered invalidation, buffered mutation events |
-| `engine.lifecycle.ts` | 100 | `preloadEngine`, `runHealthCheck`, `disposeInvalidator` |
-| `engine.hooks.ts` | 96 | `safeHookCall`, `emitMetrics` — both swallow user throws |
-| `engine.stats.ts` | 62 | `statsSnapshot`, `resetStats`, `aggregateCacheHitRate` |
-| `compiled/compiled.compile.ts` | 309 | `compileTable()` — the bake |
-| `compiled/compiled.lookup.ts` | 245 | `lookup()`, `flatVotes`, `rbacVote`, `residualVotes` — request time |
-| `compiled/compiled.types.ts` | 86 | `CompiledTable`, `CellKind`, `DynamicPolicyGroup`, `RbacGrant` |
-| `compiled/compiled.patterns.ts` | 69 | `PatternMap` — finds the wildcard role grants that match a request |
+| File | Owns |
+| --- | --- |
+| `engine.ts` | The `IamEngine` class: config validation, mode branch, verdict path, hooks, the compiled-table lifecycle |
+| `engine.types.ts` | `IamEngineTypes` — `IConfig`, `IHooks`, `IAdmin`, `IInvalidator`, `IMutationEvent`, `IHealth`. Type-only |
+| `engine.libs.ts` | `enrichSubjectWithScopedRoles`, `scopeCovers`/`scopeAncestors`, `ensureEnvNow`, single-flight helpers, `createAdmin` |
+| `engine.loaders.ts` | `loadPolicies`, `loadRoles`, `loadRbacPolicy`, `loadAllPolicies`, `resolveSubject` — cache-fronted adapter reads |
+| `engine.invalidation.ts` | `invalidateAll/Policies/Roles/Subject`, `applyInvalidateEvent`, the cache + in-flight bags |
+| `engine.bound.ts` | `withTransaction`'s facade: fresh caches, buffered invalidation, buffered mutation events |
+| `engine.lifecycle.ts` | `preloadEngine`, `runHealthCheck`, `disposeInvalidator` |
+| `engine.hooks.ts` | `safeHookCall`, `emitMetrics` — both swallow user throws |
+| `engine.stats.ts` | `statsSnapshot`, `resetStats`, `aggregateCacheHitRate` |
+| `compiled/compiled.compile.ts` | `compileTable()` — the bake |
+| `compiled/compiled.lookup.ts` | `lookup()`, `flatVotes`, `rbacVote`, `residualVotes` — request time |
+| `compiled/compiled.types.ts` | `CompiledTable`, `CellKind`, `DynamicPolicyGroup`, `RbacGrant` |
+| `compiled/compiled.patterns.ts` | `PatternMap` — finds the wildcard role grants that match a request |
 
 The public barrel (`src/core/engine/index.ts`) exports exactly five names:
 
@@ -54,13 +54,13 @@ const engine = new IamEngine({
 })
 ```
 
-`iamEngine(config)` (`engine.ts:1483`) is the same thing for callers who prefer
+`iamEngine(config)` (`engine.ts`) is the same thing for callers who prefer
 a function. It forwards the config unchanged and propagates every construction
 throw — it does not swallow them.
 
 ### 2.1 Every option
 
-All fields live on `IamEngineTypes.IConfig` (`engine.types.ts:482`).
+All fields live on `IamEngineTypes.IConfig` (`engine.types.ts`).
 
 | Option | Default | What it changes at runtime |
 | --- | --- | --- |
@@ -70,7 +70,7 @@ All fields live on `IamEngineTypes.IConfig` (`engine.types.ts:482`).
 | `allowFailOpen` | `false` | Opt-in gate for `defaultEffect: 'allow'`, in **both** modes. |
 | `policyCombine` | `'and'` | Cross-policy fold. `'and'` → every applicable vote must allow; `'allow-overrides'` → any allow wins; `'first-applicable'` → interpreter only. |
 | `cacheTTL` | `60` (seconds) | TTL for all five LRU caches *and* the compiled table. `0` means "do not cache": every LRU entry is expired the moment it is written, and the compiled table is rebuilt on every request. Non-finite or negative values throw from `IamLRUCache`'s constructor. |
-| `maxCacheSize` | `1000` | Subject-cache capacity only. The other four caches are hard-coded single-entry (`engine.ts:279-282`). Non-finite or `< 1` throws from `IamLRUCache`'s constructor. |
+| `maxCacheSize` | `1000` | Subject-cache capacity only. The other four caches are hard-coded single-entry (`engine.ts`). Non-finite or `< 1` throws from `IamLRUCache`'s constructor. |
 | `maxPolicies` | `10_000` | Ceiling on `listPolicies()` results. Over-cap throws at cache fill, not per request. |
 | `maxRoles` | `10_000` | Same for `listRoles()`. |
 | `adapterTimeoutMs` | `5_000` | Per-adapter-call timeout, enforced with a fresh `AbortController` per call. Covers the decision path *and* every `engine.admin` call, read or write; a write cannot take the signal, so the timeout frees the caller while the write runs on. `0` disables. The transaction-bound admin is deliberately unbounded — see §5.4. |
@@ -87,10 +87,10 @@ in behaviour, not just in types.
 `mode` defaults to `'production'`. It used to default to `'development'`, so a
 consumer who never set it ran a production authorization engine that allocated a
 full `IDecision` on every call; rich objects are now opt-in
-(`engine.types.ts:499-514`, CHANGELOG entry `8c131a4`).
+(`engine.types.ts`, CHANGELOG entry `8c131a4`).
 
 `maxConcurrentSubjectLoads` defaults to `512`, not `0`. The comment on
-`DEFAULT_MAX_CONCURRENT_SUBJECT_LOADS` (`engine.ts:31-49`) explains why: at `0`
+`DEFAULT_MAX_CONCURRENT_SUBJECT_LOADS` (`engine.ts`) explains why: at `0`
 the cap was "a safety limit that protected nobody: the cold-cache thundering
 herd its own documentation describes was permitted by default, and only an
 operator who had already read that paragraph was protected from it."
@@ -237,8 +237,7 @@ evaluates each check through the same `_evaluateOnce` the single path uses.
 
 ### 3.2 `authorize`, step by step
 
-`engine.ts:751`. The order matters and several steps exist because of a specific
-past failure.
+The order matters and several steps exist because of a specific past failure.
 
 ```mermaid
 flowchart TD
@@ -261,7 +260,7 @@ flowchart TD
 `ensureEnvNow` runs *after* `beforeEvaluate` so a hook-pinned clock (tests,
 replay) survives while an ordinary request still gets a real one. It returns the
 request object unchanged when `environment.now` is already set — including
-`now: 0` — and only allocates on the inject path (`engine.libs.ts:26`). This is
+`now: 0` — and only allocates on the inject path (`engine.libs.ts`). This is
 what makes `before`/`after` operators and `$environment.now` work without the
 caller threading a clock through every call (`engine-temporal-now.test.ts`).
 
@@ -294,8 +293,8 @@ export function iamIsReservedRefusal(value: unknown): boolean {
 ```
 
 The check runs in three places, and the three agree by construction:
-`authorize` (`engine.ts:795`), the separate `permissions` loop
-(`engine.ts:1238`), and `explainEvaluation` (`explain.ts:55`). All three produce
+`authorize` and the separate `permissions` loop (`engine.ts`), and
+`explainEvaluation` (`explain.ts`). All three produce
 `failure: 'input'` and the same reason string. `authorize` and `permissions`
 refuse before consulting any policy; `explainEvaluation` collects the traces
 first and then overrides the summary, so a reader can still see which wildcard
@@ -405,9 +404,8 @@ Assigned roles closed over `inherits`, plus scoped assignments matching `scope`
 — the same merge `can`/`check` do internally, served from the same subject
 cache. Note the asymmetry with `can`/`check`: an invalid `subjectId` returns
 `[]`, but **an adapter failure rejects**. There is no try/catch around
-`_resolveSubject` here (`engine.ts:985`, and `explain` at `engine.ts:1080` is
-the same — those two are the read methods that reject rather than deny).
-Callers wiring either into a UI need their own catch.
+`_resolveSubject` here, nor in `explain` — those two are the read methods that
+reject rather than deny. Callers wiring either into a UI need their own catch.
 
 Unlike `can`/`check`/`explain`, `getEffectiveRoles` calls
 `enrichSubjectWithScopedRoles` unconditionally; the function itself returns the
@@ -492,7 +490,7 @@ evidence it compared nothing.
 `afterEvaluate` and `onDeny` used to be development-only, "which put a denial
 log — a production concern if there is one — out of reach exactly where
 operators need it." The verdict-only decision is built by `_verdictOnlyDecision`
-(`engine.ts:896`) and **only when one of the two hooks is wired**, so an install
+(`engine.ts`) and **only when one of the two hooks is wired**, so an install
 that leaves them unset still pays no allocation. `permissions()` fires the same
 two hooks per check, in both modes, from the same synthesised decision.
 
@@ -618,7 +616,7 @@ stays a decision.
 ## 6. The caches
 
 Six caches, five of them `IamLRUCache` instances built in the constructor
-(`engine.ts:279-283`), plus the compiled table which is a plain field.
+(`engine.ts`), plus the compiled table which is a plain field.
 
 | Cache | Key | Capacity | Expires at | Filled by |
 | --- | --- | --- | --- | --- |
@@ -672,7 +670,7 @@ without touching LRU order or the hit/miss counters — "this is bookkeeping abo
 an entry, not a read of it, and counting it would make the stats lie."
 
 The compiled table has no `notAfter`, so it computes the same thing itself.
-`_derivedBuiltAt` (`engine.ts:686`) stamps the table with **the moment its
+`_derivedBuiltAt` (`engine.ts`) stamps the table with **the moment its
 oldest input was read**, not `Date.now()`:
 
 ```ts
@@ -764,7 +762,7 @@ not stay absent past its `startsAt`.
 
 ### 6.4 Invalidation
 
-The `cache` facet (`engine.ts:173`) is the public surface. Every method takes
+The `cache` facet (`engine.ts`) is the public surface. Every method takes
 `{ broadcast?: boolean }`.
 
 | Call | Drops | Nulls the table | Publishes |
@@ -889,7 +887,7 @@ every *other* invalidator is code the engine has never seen.
 
 `IConfig.invalidator` is constructor-only, but engines are commonly built at
 module import time — before any request-scoped or replica-specific Redis client
-exists. `setInvalidator(invalidator | null)` (`engine.ts:368`) closes that gap:
+exists. `setInvalidator(invalidator | null)` (`engine.ts`) closes that gap:
 
 ```ts
 const engine = new IamEngine({ adapter })   // at import time
@@ -900,7 +898,7 @@ engine.setInvalidator(
 ```
 
 `createIamRedisInvalidator` takes **one config object**
-(`IamRedisInvalidator.IConfig`, `invalidators/redis/index.ts:44`), never
+(`IamRedisInvalidator.IConfig`, `invalidators/redis/index.ts`), never
 positional arguments: `client` is required and is anything implementing
 `publish(channel, message)` / `subscribe(channel, handler)`; `channel`
 (defaults to `'duck-iam:invalidate'`), `tenantId`, `secret` and
@@ -950,8 +948,8 @@ was already released.
 ### 6.7 Single-flight
 
 Four single-slot flights (`policies`, `roles`, `rbac`, `merged`) plus a keyed map
-for subjects. `runSingleFlight` / `runSingleFlightKeyed` (`engine.libs.ts:67`,
-`:93`) share one pattern: identity-compare the slot against the pending promise
+for subjects. `runSingleFlight` / `runSingleFlightKeyed` (`engine.libs.ts`)
+share one pattern: identity-compare the slot against the pending promise
 before writing the cache, so an `invalidate*()` that nulls the slot mid-await
 prevents the late resolver from repopulating what was just cleared — and does
 not clobber a *newer* in-flight promise for the same key.
@@ -967,7 +965,7 @@ export function iamFlushSharedCaches(): void {
 
 Clears the **process-global** regex and dot-path caches — the fallbacks used by
 direct `evaluate()` / operator calls and by `explain()`. Every `can()` path uses
-the engine's own per-instance `_caches` (`engine.ts:160`), which this does not
+the engine's own per-instance `_caches` (`engine.ts`), which this does not
 touch. It is therefore **not** a multi-tenancy mitigation and needs no periodic
 schedule. Multi-tenant deployments instantiate one engine per tenant; each owns
 its own regex and path maps and cannot be evicted by hostile-tenant pattern
@@ -1354,7 +1352,7 @@ simultaneously is in a herd, not serving traffic normally."
 
 ### 9.3 `enrichSubjectWithScopedRoles`
 
-`engine.libs.ts:274`. Applied by `authorize` only when the request carries a
+`engine.libs.ts`. Applied by `authorize` only when the request carries a
 `scope` **and** the subject has non-empty `scopedRoles`; by `permissions` per
 check on the same terms (memoised per scope); by `explain` on the same terms;
 and by `getEffectiveRoles` unconditionally. It returns the **original subject
@@ -1413,8 +1411,8 @@ request scope. `''` is an ordinary scope value, never a wildcard.
 
 ### `admin`
 
-`engine.admin` is lazily built on first access (`engine.ts:1280`) by
-`createAdmin` (`engine.libs.ts:367`). It is the write surface: policies, roles,
+`engine.admin` is lazily built on first access (`engine.ts`) by
+`createAdmin` (`engine.libs.ts`). It is the write surface: policies, roles,
 assignments, attributes, `export`/`import`. Every write validates its input
 first, calls the adapter, invalidates the matching cache, and only then emits its
 `onMutation` event — in that order, so a write that threw emits nothing and a

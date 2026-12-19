@@ -24,10 +24,10 @@ before the API:
 
 - **Nothing validates the map.** It arrives as `JSON.parse` output typed as
   `IamClient.PartialPermissionMap`, and the type is erased. `iamPermissionGranted`
-  (`src/shared/permission-map.ts:15`) therefore tests `=== true`, never
+  (`src/shared/permission-map.ts`) therefore tests `=== true`, never
   truthiness — `{"read:post": "false"}` is a plausible thing for a server to
   emit and is truthy. Every reader agrees on this: `can()`, `allowedActions()`
-  and `hasAnyOn()` all require the literal boolean. `src/client/__tests__/client-parity.test.ts:187`
+  and `hasAnyOn()` all require the literal boolean. `src/client/__tests__/client-parity.test.ts`
   drives the same hostile map through all three clients.
 - **A missing key is a deny, everywhere.** There is no widening: a map holding
   `@org-1:read:post` does not answer `can('read', 'post')`. The shape of the
@@ -45,9 +45,9 @@ before the API:
 ## Where the map comes from
 
 The server calls `engine.permissions(subjectId, checks)`
-(`src/core/engine/engine.ts:1138`) with an explicit batch of checks, and gets
+(`src/core/engine/engine.ts`) with an explicit batch of checks, and gets
 back one key per check. Next.js users can call `getIamPermissions(engine, id, checks)`
-(`src/server/next/index.ts:291`), which is a thin pass-through to the same method.
+(`src/server/next/index.ts`), which is a thin pass-through to the same method.
 
 ```ts
 const permissions = await engine.permissions(session.user.id, [
@@ -70,7 +70,7 @@ than an access decision.
 
 ### Key format
 
-Keys are built by `iamBuildPermissionKey` (`src/shared/keys.ts:22`) on both
+Keys are built by `iamBuildPermissionKey` (`src/shared/keys.ts`) on both
 sides of the wire, and the clients call it on every check. Four shapes:
 
 | Fields | Key |
@@ -87,21 +87,21 @@ segment, `:` and `\` are backslash-escaped and a leading `@` is escaped, so a
 resource literally named `a:b` keys as `read:a\:b`.
 
 That escaping is why the map must never be introspected with `key.split(':')`.
-`iamAllowedActions` and `iamHasAnyOn` (`src/shared/permission-map.ts:38`, `:60`)
+`iamAllowedActions` and `iamHasAnyOn` (`src/shared/permission-map.ts`)
 route through `iamParsePermissionKey`, which rejects anything not in the image
 of the builder — a lone backslash, an unescaped `@`, an unrecognised `\x`
-sequence — by re-encoding the parsed tuple and comparing (`src/shared/keys.ts:60`).
+sequence — by re-encoding the parsed tuple and comparing (`src/shared/keys.ts`).
 Without that round-trip check the parser and `can()` disagreed on the same map:
 `can()` builds a canonical key and misses, while `allowedActions()` parses the
 raw key and hits. A menu then offers an action the same client's `can()` denies.
 
-`src/client/__tests__/client-parity.test.ts:160` pins the naive-split answers as
+`src/client/__tests__/client-parity.test.ts` pins the naive-split answers as
 explicitly wrong: `allowedActions('42')` and `allowedActions('b')` return `[]`,
 because neither `42` nor `b` names a real resource in that map.
 
 `iamBuildPermissionKey` treats `''` as a real segment, so an empty-string action
 or scope is distinct from an absent one, and all three readers honour it
-(`src/client/vanilla/__tests__/vanilla-fail-closed.test.ts:46`).
+(`src/client/vanilla/__tests__/vanilla-fail-closed.test.ts`).
 
 ## React
 
@@ -113,7 +113,7 @@ export const { AccessContext, AccessProvider, useAccess, usePermissions, Can, Ca
   createIamAccessControl(React)
 ```
 
-React is injected rather than imported (`src/client/react/index.ts:199`). The
+React is injected rather than imported (`src/client/react/index.ts`). The
 module never bundles its own copy, and the injected object only has to satisfy
 `ReactLike` — `createContext`, `useContext`, `useMemo`, `useCallback`,
 `createElement`, `useState`, `useEffect`. Call the factory once and export the
@@ -138,12 +138,12 @@ for them.
 | `children` | `ReactNode` | yes |
 
 The provider copies the prop into a snapshot and answers every check from that
-snapshot (`src/client/react/index.ts:232`); the context value is memoised on
-`[permissions]` by identity (`:245`). Pass a new object when the grants change.
+snapshot (`src/client/react/index.ts`); the context value is memoised on
+`[permissions]` by identity. Pass a new object when the grants change.
 Mutating the object you already passed does nothing: it does not re-render the
 tree, and — because the provider is reading its own copy — it does not change
 what `can()` answers either
-(`src/client/react/__tests__/react-shared-and-stale-closures.test.ts:194`). See
+(`src/client/react/__tests__/react-shared-and-stale-closures.test.ts`). See
 [Map ownership](#the-reload-and-map-ownership-contract) for how the three
 clients compare.
 
@@ -180,7 +180,7 @@ surfacing it. Narrow with your own predicate if you need the union back.
 ### Calling `useAccess()` outside a provider
 
 The context default is not an empty map with permissive stubs. Every member is
-a gate (`src/client/react/index.ts:208`):
+a gate (`src/client/react/index.ts`):
 
 | `NODE_ENV` | `can` | `cannot` | `allowedActions` | `hasAnyOn` |
 | --- | --- | --- | --- | --- |
@@ -193,12 +193,12 @@ correctly-configured user with no permissions.
 
 The polarity is deliberately the opposite of the devtools guard: only an
 explicit `'development'` signal throws. `isDevelopment()`
-(`src/client/react/index.ts:163`) walks `process` with checked `Reflect.get`
+(`src/client/react/index.ts`) walks `process` with checked `Reflect.get`
 steps rather than asserting a shape, because `process` in a browser bundle is
 whatever the bundler shimmed — possibly an object with no `env` at all. Anything
 that is not literally the string `'development'` answers `false`, so a
 raw-browser bundle that never shimmed `process` denies instead of throwing out
-of a render. `src/client/__tests__/client-parity.test.ts:232` pins all three
+of a render. `src/client/__tests__/client-parity.test.ts` pins all three
 rows, including a control that a correctly-wired provider inside the same
 development build still answers from its map.
 
@@ -228,12 +228,12 @@ would have thrown.
 | `fallback` | optional, defaults to `null` | **not supported** |
 
 Both read `useAccess()`, so both are subject to the missing-provider table
-above. `Can` returns `children` or `fallback` (`src/client/react/index.ts:272`);
-`Cannot` returns `children` or `null` (`:290`).
+above. `Can` returns `children` or `fallback` (`src/client/react/index.ts`);
+`Cannot` returns `children` or `null`.
 
 ### `usePermissions(fetchFn, deps?)`
 
-Loads a map into React state. Signature at `src/client/react/index.ts:316`.
+Loads a map into React state. Signature in `src/client/react/index.ts`.
 
 ```tsx
 function App({ userId }: { userId: string }) {
@@ -267,24 +267,24 @@ id never reloads when that id changes. List whatever the fetcher closes over if
 you want the change alone to trigger a load.
 
 `deps` does not decide **what** gets fetched. Every render writes the current
-`fetchFn` into the hook's run box (`src/client/react/index.ts:348`) and the
-loader calls `run.fn()` (`:363`), so `refetch()` runs the closure the component
+`fetchFn` into the hook's run box (`src/client/react/index.ts`) and the
+loader calls `run.fn()`, so `refetch()` runs the closure the component
 holds at the moment it is called, whatever `deps` says — on an account switch,
 `refetch()` fetches the new subject
-(`src/client/react/__tests__/react-shared-and-stale-closures.test.ts:160`).
+(`src/client/react/__tests__/react-shared-and-stale-closures.test.ts`).
 
 `error` is normalised at the rejection site: `err instanceof Error ? err : new Error(String(err))`
-(`src/client/react/index.ts:375`). A rejected fetch chain can carry a string or
+(`src/client/react/index.ts`). A rejected fetch chain can carry a string or
 a `Response`, and the state is declared `Error | null`, so a bare `Promise.reject('gateway said no')`
 becomes `new Error('gateway said no')` rather than making the declaration false
-(`src/client/react/__tests__/react-use-permissions-stale.test.ts:221`).
+(`src/client/react/__tests__/react-use-permissions-stale.test.ts`).
 
 #### What renders while permissions are unknown
 
 `permissions` starts as the empty map and `can()` therefore answers `false`. A
 gate written as `can(...) && <Button/>` renders nothing during load and after a
 failed load — it fails closed, which is what
-`src/client/react/__tests__/react.test.ts:268` pins ("denies while the first
+`src/client/react/__tests__/react.test.ts` pins ("denies while the first
 fetch is still in flight", "denies after the fetch rejects", plus a control that
 the same wiring does grant on success).
 
@@ -310,9 +310,9 @@ Two real UI hazards follow from that, and neither is a bug in the hook:
 ### `createIamPermissionChecker(permissions)`
 
 A React-free checker for event handlers, utilities and tests
-(`src/client/react/index.ts:333`). Returns `{ can, cannot, allowedActions, hasAnyOn, permissions }`,
+(`src/client/react/index.ts`). Returns `{ can, cannot, allowedActions, hasAnyOn, permissions }`,
 where `permissions` is the caller's own object, by reference
-(`src/client/react/__tests__/react.test.ts:250` asserts `.toBe(map)`).
+(`src/client/react/__tests__/react.test.ts` asserts `.toBe(map)`).
 
 Unlike `AccessProvider` and Vue's `createAccessState`, this function does not
 copy. Every check reads the live argument, so writing into that map after
@@ -367,16 +367,16 @@ const access = await IamAccessClient.fromServer('/api/permissions', {
 
 `Content-Type: application/json` is merged in first and the caller's headers
 merge over it, so passing `{'Content-Type': 'text/plain'}` wins
-(`src/client/vanilla/__tests__/vanilla.test.ts:184`). The rest of `init` passes
+(`src/client/vanilla/__tests__/vanilla.test.ts`). The rest of `init` passes
 through, method included — this is not GET-only. A non-2xx status throws
 `Failed to fetch permissions: ${status}` **before** the body is read, so a
 non-JSON error page never reaches `res.json()`
-(`src/client/vanilla/__tests__/vanilla.test.ts:204`).
+(`src/client/vanilla/__tests__/vanilla.test.ts`).
 
 ### Subscription and teardown
 
 `subscribe` adds to a `Set` and returns a closure that deletes from it
-(`src/client/vanilla/index.ts:188`). There is no `unsubscribeAll`, no `destroy`,
+(`src/client/vanilla/index.ts`). There is no `unsubscribeAll`, no `destroy`,
 and no automatic teardown — a listener that outlives its component keeps the
 component's closure alive. Call the returned function.
 
@@ -384,7 +384,7 @@ Notification happens inside `update` (and therefore inside `merge`, which
 delegates). Each listener is called in a `try`/`catch`; a throwing listener is
 logged as `[@gentleduck/iam:client] listener threw - continuing to notify others`
 and the remaining listeners still run
-(`src/client/vanilla/__tests__/vanilla.test.ts:134`). Nothing is notified by the
+(`src/client/vanilla/__tests__/vanilla.test.ts`). Nothing is notified by the
 constructor or by the `permissions` getter.
 
 ## Vue
@@ -400,13 +400,13 @@ export const {
 } = createIamVueAccess({ ref, computed, inject, provide, defineComponent, h })
 ```
 
-Vue is injected the same way React is (`src/client/vue/index.ts:102`), and only
+Vue is injected the same way React is (`src/client/vue/index.ts`), and only
 `ref`, `inject`, `provide` and `defineComponent` are actually destructured —
 `computed` and `h` are required by the `VueLike` interface but unused by the
 current implementation.
 
 `IAM_ACCESS_INJECTION_KEY` is `Symbol.for('@gentleduck/iam:access')`
-(`src/client/vue/index.ts:48`), registry-global rather than a plain `Symbol()`.
+(`src/client/vue/index.ts`), registry-global rather than a plain `Symbol()`.
 The package ships ESM and CJS builds; a plain symbol is per-module-instance, so
 a mixed load would have `provide` and `inject` using different keys and report
 "useAccess() called without provideAccess()" for a correctly wired app.
@@ -424,7 +424,7 @@ returns `{ install(app) }`, which does the same via `app.provide` and also sets
 ```
 
 `useAccess()` injects the state and **always throws** when nothing was provided
-(`src/client/vue/index.ts:121`), with no environment gate — this is the
+(`src/client/vue/index.ts`), with no environment gate — this is the
 behaviour React's development mode was aligned to.
 
 `update(newPerms)` stores a frozen copy of the argument, exactly as the
@@ -434,12 +434,12 @@ state: there is no `merge`, and no fetch.
 
 ### Vue's `usePermissions(fetchFn)`
 
-Same intent as React's, different surface (`src/client/vue/index.ts:141`):
+Same intent as React's, different surface (`src/client/vue/index.ts`):
 
 | | React | Vue |
 | --- | --- | --- |
 | dependency list | second argument, defaults to `[]` | none |
-| first load | inside `useEffect` | `void refetch()` **synchronously in the composable body** (`:206`) |
+| first load | inside `useEffect` | `void refetch()` **synchronously in the composable body** |
 | `permissions`, `loading`, `error` | plain values, re-read per render | `Ref`s — use `.value` |
 | unmount guard | `run.unmounted`, set by the effect's cleanup | none |
 | supersession guard | monotonic `run.latest` | monotonic `latestRun` |
@@ -468,7 +468,7 @@ Slot-based, props `action`, `resource`, `resourceId`, `scope`:
 Both call `useAccess()` in `setup`, so both throw outside a provider. `Can`
 renders the `default` slot when allowed and the `fallback` slot when denied —
 and when denied with no `fallback` slot it returns `undefined`, not `null`
-(`src/client/vue/__tests__/vue.test.ts:159`). `Cannot` renders `default` when
+(`src/client/vue/__tests__/vue.test.ts`). `Cannot` renders `default` when
 denied and `null` otherwise.
 
 Neither component is wired to `usePermissions`; like React, they read the
@@ -495,7 +495,7 @@ reload is an assignment of a different object:
 
 The important part is the *first* assignment. Both `usePermissions`
 implementations reset to the empty map at the **start** of every load, before
-the fetch is awaited (`src/client/react/index.ts:359`, `src/client/vue/index.ts:184`).
+the fetch is awaited (`src/client/react/index.ts`, `src/client/vue/index.ts`).
 `error` is cleared at the same point, because a stale error outlives the failure
 that caused it.
 
@@ -508,8 +508,8 @@ user's grants. So:
 - **During any reload, everything is denied.** Consumers that want the old UI to
   persist across a refresh must gate on `loading`, not on the permissions.
 - **After a failed reload, everything is denied**, and `error` is populated
-  (`src/client/react/__tests__/react-use-permissions-stale.test.ts:101`,
-  `src/client/__tests__/client-parity.test.ts:323`).
+  (`src/client/react/__tests__/react-use-permissions-stale.test.ts`,
+  `src/client/__tests__/client-parity.test.ts`).
 - **A consumer holding a reference to the previous map across a reload keeps
   the previous map.** It is a detached object; nothing writes into it again. In
   React and Vue the re-render/reactivity hands you the new one, so this only
@@ -527,7 +527,7 @@ top of the later one and `can()` serves the previous subject's grants
 indefinitely.
 
 React's stale check is `run.unmounted || id !== run.latest`
-(`src/client/react/index.ts:362`) — the run id covers supersession, the
+(`src/client/react/index.ts`) — the run id covers supersession, the
 `unmounted` flag covers teardown, and neither covers the other. The `run` box is
 a lazily-initialised `useState` object rather than a `useRef` on purpose:
 `ReactLike` is a shim consumers hand-build, and adding `useRef` to it would
@@ -551,9 +551,9 @@ stateDiagram-v2
     end note
 ```
 
-Pinned by `src/client/react/__tests__/react-use-permissions-stale.test.ts:180`
+Pinned by `src/client/react/__tests__/react-use-permissions-stale.test.ts`
 ("a superseded slow refetch never overwrites a newer one") and
-`src/client/__tests__/client-parity.test.ts:342` (the same scenario on Vue).
+`src/client/__tests__/client-parity.test.ts` (the same scenario on Vue).
 Note the React test has to retire the effect's own initial load before gating
 the two overlapping refetches — the effect fires one load of its own on mount.
 
@@ -573,9 +573,9 @@ This is where the four surfaces still differ, and the difference is not
 cosmetic.
 
 **Vanilla copies in both directions.** The constructor does `{ ...permissions }`
-and `update` does the same (`src/client/vanilla/index.ts:81`, `:161`). The
+and `update` does the same (`src/client/vanilla/index.ts`). The
 `permissions` getter returns `{ ...this._permissions }` — a fresh object on
-every read (`src/client/vanilla/__tests__/vanilla-fail-closed.test.ts:86`
+every read (`src/client/vanilla/__tests__/vanilla-fail-closed.test.ts`
 asserts `c.permissions !== c.permissions`).
 
 `Readonly<...>` erases at runtime, which is why both directions are guarded
@@ -607,18 +607,18 @@ subscriber uninformed, so the rendered UI and the client would disagree about
 the same map.
 
 **Listeners receive the caller's object, not the client's copy.** `update`
-notifies with the argument it was given (`src/client/vanilla/index.ts:111`), and
+notifies with the argument it was given (`src/client/vanilla/index.ts`), and
 what a listener does to that object is between the listener and the caller — it
 can no longer reach what the client decides from
-(`vanilla-map-ownership.test.ts:46`). For `merge`, the notified object is the
+(`vanilla-map-ownership.test.ts`). For `merge`, the notified object is the
 freshly built merged literal, which does include the previously stored keys
-(`src/client/vanilla/__tests__/vanilla.test.ts:252`).
+(`src/client/vanilla/__tests__/vanilla.test.ts`).
 
 **React's provider copies in; its standalone checker does not.**
 `AccessProvider` builds `{ ...permissions }` inside the memo and every member of
-the context value reads that snapshot (`src/client/react/index.ts:171`), so a
+the context value reads that snapshot (`src/client/react/index.ts`), so a
 mutation of the map you passed simply does not apply — the same answer vanilla
-gives. `createIamPermissionChecker` (`:333`) is the other half of the React
+gives. `createIamPermissionChecker` is the other half of the React
 surface and still reads the caller's live object, which is also what it hands
 back as `permissions`.
 
@@ -636,8 +636,8 @@ checker.can('manage', 'billing') // true
 ```
 
 **Vue copies in and freezes.** `createAccessState` stores
-`Object.freeze({ ...map })` (`src/client/vue/index.ts:88`) and `update` stores
-another one (`:100`), so neither the map you passed nor the one
+`Object.freeze({ ...map })` (`src/client/vue/index.ts`) and `update` stores
+another one, so neither the map you passed nor the one
 `permissions.value` hands back can be edited into a grant. The freeze is what
 closes the second direction, because the `Ref` does hand out the stored object:
 without it a write through `permissions.value` would change what `can()` answers
@@ -699,7 +699,7 @@ key (Vue); a `deps` list on the async loader and an unmount guard (React).
   with `deps: []` will not reload by itself, and will reload correctly the
   moment you call `refetch()`.
 - **The empty map is shared and frozen.** `EMPTY_PERMISSIONS`
-  (`src/client/react/index.ts:304`) is one object per `createIamAccessControl`
+  (`src/client/react/index.ts`) is one object per `createIamAccessControl`
   call, and every `usePermissions` instance from that factory holds it while
   loading. `Object.freeze` makes writing into it a `TypeError` in strict mode —
   which is every ES module, so every bundled React component — and a silent

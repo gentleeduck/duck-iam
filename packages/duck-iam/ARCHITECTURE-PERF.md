@@ -170,7 +170,7 @@ this finding describes 5.6.0.
 
 **Impact: about 50% of a warm check. This is the biggest single item.**
 
-`IamLRUCache.get()` (`src/shared/cache.ts:33`) does this on every hit:
+`IamLRUCache.get()` (`src/shared/cache.ts`) does this on every hit:
 
 ```ts
 this._map.delete(key)     // remove
@@ -398,7 +398,7 @@ request for the same reason.
 applies `perm.scope ?? role.scope`, so an inherited permission picks up the
 *inheriting* role's scope. `2b243350` (2026-09-03) changed that:
 `rolesToPolicy` now applies `perm.scope ?? owner.scope`
-(`src/core/rbac/rbac.ts:127`), where `owner` is the role that *declared* the
+(`src/core/rbac/rbac.ts`), where `owner` is the role that *declared* the
 permission. The emitted scope is already the defining role's, in both the
 flattened copy and the original, so the asymmetry this paragraph was built on is
 gone. That removes the objection; it does not on its own prove the flattening
@@ -449,7 +449,7 @@ Do it after findings 1, 2, and 4.
 
 ### Finding 6: `mode` defaulted to `'development'` - resolved
 
-**Resolved in `8c131a42` (2026-09-03).** `engine.ts:212` now reads
+**Resolved in `8c131a42` (2026-09-03).** `engine.ts` now reads
 `config.mode ?? 'production'`. The default flipped rather than being derived
 from `NODE_ENV`, and no startup warning was added; the recommendation below is
 kept as the record of what was considered. Everything from here to the end of
@@ -501,7 +501,7 @@ That snippet was already out of date when this was written. `a49db03f`
 (2026-08-28) split the flat `wildcardAny` array into three buckets keyed by
 whichever side is literal, so a request only scans the wildcards whose literal
 side already matched. The per-policy bail-out survived the split as
-`hasNoWildcards && precomputable` (`src/core/evaluate/evaluate.libs.ts:398-410`),
+`hasNoWildcards && precomputable` (`src/core/evaluate/evaluate.libs.ts`),
 which is the behaviour measured below, but the 2.98x is against the pre-bucket
 scan and the fix sketched here has to be rewritten against the bucketed shape.
 As with finding 4, production runs this code only for the policies the table

@@ -63,7 +63,7 @@ mirror that nothing compares is a mirror that drifts.
 
 ### 2.1 `iam_policies`
 
-Stored ABAC policies. `src/adapters/drizzle/pg/pg.schema.ts:40`.
+Stored ABAC policies. `src/adapters/drizzle/pg/pg.schema.ts`.
 
 | Column | Postgres | MySQL | SQLite | Null | Default |
 | --- | --- | --- | --- | --- | --- |
@@ -86,7 +86,7 @@ SQLite alone carries `ch_iam_policies_algorithm_valid`, because it has no enum
 type — the other two encode the closed set in the column type.
 
 **There is deliberately no unique index on `name`.** The schema comment says why
-(`pg.schema.ts:60`): nothing in the engine resolves a policy by name, `id` is
+(`pg.schema.ts`): nothing in the engine resolves a policy by name, `id` is
 the key everywhere, so uniqueness bought a label nobody reads at the cost of
 making Postgres the one adapter where a second policy with a duplicate name is
 impossible. "Two adapters disagreeing about whether a write succeeds is the
@@ -95,7 +95,7 @@ failure this schema must not have." The same reasoning removes the
 
 ### 2.2 `iam_roles`
 
-`pg.schema.ts:73`.
+`pg.schema.ts`.
 
 | Column | Postgres | MySQL | SQLite | Null | Default |
 | --- | --- | --- | --- | --- | --- |
@@ -118,14 +118,14 @@ has no partial indexes); `ch_iam_roles_name_not_blank`;
 `inherits` needs its default spelled three ways: `sql`'[]'::jsonb`` on Postgres,
 `sql`('[]')`` on MySQL (an expression default is the only form MySQL accepts for
 a JSON column, 8.0.13+), and the literal `'[]'` on SQLite. The MySQL comment at
-`mysql.schema.ts:76` records why the expression form matters: without it,
+`mysql.schema.ts` records why the expression form matters: without it,
 `inherits` was the one column an insert had to supply on MySQL and nowhere else
 — exactly the class of divergence the parity test's "requires the same columns
 on insert" clause now catches.
 
 ### 2.3 `iam_assignments`
 
-Subject-to-role grants. `pg.schema.ts:142`. A NULL `scope` is a global
+Subject-to-role grants. `pg.schema.ts`. A NULL `scope` is a global
 (unscoped) grant; NULL `starts_at`/`expires_at` means unbounded in that
 direction, so a row with both NULL behaves exactly as every assignment did
 before those columns existed.
@@ -164,21 +164,21 @@ Constraints on every dialect:
 differently.** SQL unique indexes treat NULLs as distinct, so a plain
 `UNIQUE (subject_id, role_id, scope)` does not stop two identical *unscoped*
 grants. Postgres uses `NULLS NOT DISTINCT` (`.nullsNotDistinct()`,
-`pg.schema.ts:169`); MySQL and SQLite have no such clause and index the
+`pg.schema.ts`); MySQL and SQLite have no such clause and index the
 coalesced value instead — `(coalesce(scope, ''))`
-(`mysql.schema.ts:132`, `sqlite.schema.ts:130`). Both spellings mean the same
+(`mysql.schema.ts`, `sqlite.schema.ts`). Both spellings mean the same
 thing, and both are load-bearing: the adapter's insert-or-skip depends on the
 database catching the duplicate, not on a read that raced.
 
 `idx_iam_assignments_subject_scope` and `idx_iam_assignments_expires_at` are
 partial (`WHERE ... IS NOT NULL`) on Postgres and SQLite and unfiltered on
-MySQL, which has no partial indexes. The comment at `mysql.schema.ts:136` says
+MySQL, which has no partial indexes. The comment in `mysql.schema.ts` says
 the composite is still needed there: the scoped-subject lookup wants it rather
 than a subject scan plus a filter.
 
 ### 2.4 `iam_subject_attrs`
 
-One row per subject, holding the ABAC attribute bag. `pg.schema.ts:184`.
+One row per subject, holding the ABAC attribute bag. `pg.schema.ts`.
 
 | Column | Postgres | MySQL | SQLite | Null | Default |
 | --- | --- | --- | --- | --- | --- |
@@ -289,7 +289,7 @@ const adapter = new IamDrizzleAdapter<Action, Resource, Role, Scope, IamDrizzle.
 })
 ```
 
-`dialect` defaults to `'pg'` (`index.ts:319`), and nothing inspects `db` to
+`dialect` defaults to `'pg'` (`index.ts`), and nothing inspects `db` to
 detect the dialect for you. Omitting `dialect: 'mysql'` sends
 `onConflictDoUpdate()` and `onConflictDoNothing()` to a MySQL insert builder that
 has neither, so every method that inserts fails at runtime: `savePolicy`,
@@ -333,7 +333,7 @@ const adapter = new IamDrizzleAdapter<Action, Resource, Role, Scope, IamDrizzle.
 `targets`, `permissions`, `inherits`, `metadata`, `attributes` and `data`
 columns are all TEXT typed `$type<string>()`, and `'native'` mode hands the
 driver a live object. The requirement is stated in the schema docblock
-(`sqlite.schema.ts:8`) and checked nowhere: the constructor (`index.ts:318`)
+(`sqlite.schema.ts`) and checked nowhere: the constructor (`index.ts`)
 reads `config.json ?? 'native'` without looking at `dialect` or at the tables,
 `IConfig`'s `json` field is independent of its `TType` parameter, and the
 `tables` type is `SQLiteTableWithColumns<any>`, whose columns are `any`. No
@@ -343,9 +343,9 @@ is the whole of the diagnosis you get.
 
 `dialect: 'sqlite'` and `dialect: 'pg'` take identical code paths today: the
 four runtime branches in the adapter are all `!== 'mysql'` /
-`=== 'mysql'` tests (`index.ts:371`, `index.ts:389`, `index.ts:887`,
-`index.ts:928`). Pass `'sqlite'` anyway; it is what makes the config type match
-the tables and it is the field a future divergence would branch on.
+`=== 'mysql'` tests in `index.ts`. Pass `'sqlite'` anyway; it is what makes the
+config type match the tables and it is the field a future divergence would
+branch on.
 
 ### 3.4 Prisma
 
@@ -365,7 +365,7 @@ makes goes to `console.warn` (§8.3).
 
 ## 4. `IamDrizzle.IConfig`
 
-`src/adapters/drizzle/index.ts:32`.
+`src/adapters/drizzle/index.ts`.
 
 | Field | Type | Default | Effect |
 | --- | --- | --- | --- |
@@ -382,7 +382,7 @@ makes goes to `console.warn` (§8.3).
 ### The two optional operators are gates, not decorations
 
 Both omissions are correct but degraded, and silently so, which is why the
-adapter warns at construction (`warnMissingOps`, `index.ts:188`):
+adapter warns at construction (`warnMissingOps`, `index.ts`):
 
 ```
 [@gentleduck/iam:drizzle] running on a degraded path; ops is missing
@@ -393,12 +393,12 @@ Pass them through from drizzle-orm: `ops: { eq, and, isNull, or }`.
 
 Neither can be derived. `eq(col, null)` is not `IS NULL` in SQL, and there is no
 way to synthesise an `OR` builder from `eq` and `and`. Without `isNull`,
-`updateAssignmentScope` returns `false` on its first line (`index.ts:961`) and
+`updateAssignmentScope` returns `false` on its first line (`index.ts`) and
 the engine falls back to revoke + assign: two writes, and a window where the
 subject holds nothing.
 
 The warning set is **module-level**, not per-instance
-(`warnedMissingOps`, `index.ts:155`). `withClient` re-constructs the adapter for
+(`warnedMissingOps`, `index.ts`). `withClient` re-constructs the adapter for
 every transaction, so a per-instance flag would turn one misconfiguration into
 one warning per transaction — which is how a startup diagnostic becomes log
 noise operators filter out.
@@ -417,8 +417,8 @@ one was dark outside the Docker e2e tier.
 | Concern | Postgres | MySQL | SQLite | Adapter behaviour |
 | --- | --- | --- | --- | --- |
 | JSON columns | `jsonb` | `json` | `TEXT` | `json: 'native'` for pg/mysql, `json: 'string'` for sqlite. Read path accepts both shapes on all three. |
-| Upsert | `onConflictDoUpdate({ target })` | select-then-branch | `onConflictDoUpdate({ target })` | `_upsert`, `index.ts:361` |
-| Insert-or-skip | `.values().onConflictDoNothing()` | `.ignore().values()` | `.values().onConflictDoNothing()` | `_insertOrSkip`, `index.ts:388` |
+| Upsert | `onConflictDoUpdate({ target })` | select-then-branch | `onConflictDoUpdate({ target })` | `_upsert`, `index.ts` |
+| Insert-or-skip | `.values().onConflictDoNothing()` | `.ignore().values()` | `.values().onConflictDoNothing()` | `_insertOrSkip`, `index.ts` |
 | `RETURNING` | yes | **no** | yes | `assignRoleMany` / `revokeRoleMany` return `null` on MySQL |
 | Unique over NULL scope | `NULLS NOT DISTINCT` | `(coalesce(scope,''))` index | `coalesce(scope,'')` index | schema, not adapter |
 | Partial indexes | yes | **no** | yes | MySQL indexes are unfiltered |
@@ -438,7 +438,7 @@ collides on some *other* unique index silently overwrite that unrelated row —
 id included — where the `target`-scoped `onConflictDoUpdate` on pg/sqlite
 throws, because the conflict is not on the column it was told to expect. So on
 MySQL the adapter probes by `target` first and issues a plain `UPDATE` or a
-plain `INSERT` (`index.ts:371-380`), and a genuine secondary-index collision
+plain `INSERT` (`index.ts`), and a genuine secondary-index collision
 surfaces as a thrown duplicate-entry error, matching the fail-closed behaviour
 of the other two.
 
@@ -447,7 +447,7 @@ On the shipped schemas that collision cannot arise: `iam_policies` and
 branch protects today is a consumer table that declares a secondary unique index
 of its own, which `config.tables` allows — and the shipped schemas regaining one,
 which would bring the silent-overwrite behaviour back with no change to the
-adapter. The `_upsert` docblock (`index.ts:339`) states both.
+adapter. The `_upsert` docblock (`index.ts`) states both.
 
 Consequence for the caller: the MySQL upsert is a read-then-write, so two
 concurrent `saveRole` calls for the same new id can both see nothing and both
@@ -459,7 +459,7 @@ but it is a failure a pg/sqlite deployment does not see.
 `assignRoleMany` and `revokeRoleMany` report *which input rows this statement
 actually changed*, by reading the rows back off the same write via `RETURNING`
 and matching them against the request with `creditWrites`
-(`src/core/batch/batch.ts:49`). MySQL has no `RETURNING` on either statement, so
+(`src/core/batch/batch.ts`). MySQL has no `RETURNING` on either statement, so
 both methods return `null` there.
 
 `null` is not "nothing was written". Both suites pin this
@@ -474,9 +474,9 @@ everywhere) credits itself rather than the narrower row it already covers.
 
 ### 5.4 Timestamps
 
-Three storage shapes reach `epochMs` (`index.ts:226`), which normalises them:
+Three storage shapes reach `epochMs` (`index.ts`), which normalises them:
 `Date` → `getTime()`, string → `new Date(...)`, and a non-finite number passed
-through as itself. `_isActive` (`index.ts:560`) then answers
+through as itself. `_isActive` (`index.ts`) then answers
 `[startsAt, expiresAt)` — inclusive lower bound, exclusive upper, pinned to the
 millisecond by the fake-clock cases in
 `drizzle-assignment-expiry-attributes.test.ts`.
@@ -493,14 +493,14 @@ a `Date`. Drizzle's own `timestamp()` maps every driver value through
 indistinguishable from a genuinely corrupt column, which the adapter reads as
 "bound unreadable, row inactive". A grant written to mean *always* read back as
 *expired*: a wrong DENY on the exact value an operator writes to prevent one. So
-the pg schema declares a `customType` (`pg.schema.ts:117`) that keeps
+the pg schema declares a `customType` (`pg.schema.ts`) that keeps
 `±Infinity` as numbers; the SQL type is unchanged, so this is not a migration.
 The comparisons then give all four spellings the right answer with no special
 case: `now < -Infinity` is false, so a `-infinity` start has always begun;
 `now >= Infinity` is false, so an `infinity` expiry never lapses.
 
 `_isActive` uses `Number.isNaN`, not `!Number.isFinite`, for exactly this reason
-(`index.ts:567`): only an *unreadable* bound makes a row inactive on sight.
+(`index.ts`): only an *unreadable* bound makes a row inactive on sight.
 `±Infinity` is readable.
 
 MySQL and SQLite have no infinity value. On those dialects, "never expires" is
@@ -592,7 +592,7 @@ what the column's `'[]'` default produces for a role saved without one. Anything
 else, *including a value that is not an array*, is passed straight to
 `parseRoleRow` to refuse — a corrupt column must not be normalised away.
 
-Prisma's `toRole` (`prisma/index.ts:666`) applies the identical rule, and
+Prisma's `toRole` (`prisma/index.ts`) applies the identical rule, and
 `prisma.test.ts` pins the round trip: a role saved as three keys comes back as
 exactly those three.
 
@@ -603,7 +603,7 @@ exists and holds anything other than a JSON object of scalar values throws
 `IAM_ATTRIBUTES_CORRUPT` (`{ adapter, subjectId, reason }`). `reason` is
 `'parse-failed'` when the text is not JSON and `'not-object'` otherwise.
 
-There is deliberately no `data === null → {}` short circuit (`index.ts:1016`).
+There is deliberately no `data === null → {}` short circuit (`index.ts`).
 `data` is `NOT NULL` in all three shipped schemas, so a row that exists cannot
 carry an absent value — a `null` arriving here is `'null'::jsonb`, a stored
 value, and the shape an import or a hand-written migration produces from a
@@ -634,7 +634,7 @@ wrote `{0:'a',1:'b',2:'c'}` on the two SQL adapters while the other four threw.
 
 `iam_assignments.attributes` is surfaced onto each `IScopedRole` from
 `getSubjectScopedRoles`. Corruption there drops **just the field**, reported and
-not thrown (`_parseAssignmentAttributes`, `index.ts:579`) — unlike subject
+not thrown (`_parseAssignmentAttributes`, `index.ts`) — unlike subject
 attributes, a bad value here should not fail the whole role list. A clean row
 for the same subject is unaffected. The key is omitted entirely when the column
 is NULL, and an empty object `{}` is surfaced as `{}` rather than treated as
@@ -685,7 +685,7 @@ has ended or has not started, does not count as a duplicate: it is deleted first
 so the new grant takes its place.
 
 An unknown `roleId` is refused by `fk_iam_assignments_role` and translated:
-`_refusingUnknownRole` (`index.ts:819`) catches the driver error and throws
+`_refusingUnknownRole` (`index.ts`) catches the driver error and throws
 `IAM_ROLE_NOT_FOUND` with that error kept as `cause`. The database is the check
 here — checking first would leave a window where the role is deleted before the
 insert lands — but drizzle buries the constraint on `.cause` under a
@@ -707,7 +707,7 @@ both were wired these columns were null for every request-driven write, and
 Clears the rows whose window is not open, as `assignRole` does, then runs one
 multi-row insert. One subtlety worth stating: a multi-row insert builds its
 column list from the value objects, so if *any* row names an actor, **every** row
-carries `createdBy` — `null` where it has none (`index.ts:870`). Otherwise no row
+carries `createdBy` — `null` where it has none (`index.ts`). Otherwise no row
 carries the column at all.
 
 ### 7.4 `revokeRoleMany`
@@ -724,7 +724,7 @@ Moves a grant to a different scope with one `UPDATE`, preserving the row's `id`
 and `created_at` instead of delete + create. Returning `false` is the signal the
 engine uses to fall back to revoke + assign.
 
-Drizzle (`index.ts:954`):
+Drizzle (`index.ts`):
 
 1. `if (!this._isNull) return false` — the unscoped case needs `IS NULL`.
 2. Select the source row. Absent → `false`.
@@ -733,7 +733,7 @@ Drizzle (`index.ts:954`):
    answer. Present with a window that is not open → delete that row and go on.
 4. Otherwise `UPDATE ... SET scope = ?`, plus `updated_by` when an actor is named.
 
-Prisma (`prisma/index.ts:521`) has no time windows, so it deletes the *target*
+Prisma (`prisma/index.ts`) has no time windows, so it deletes the *target*
 row when there is one and then moves the source row onto that scope, with
 `findMany`/`deleteMany`/`updateMany`. That delete carries a hard-won correction.
 It used to guard the source row with `NOT: { scope: fromScope }`, and on a
@@ -749,7 +749,7 @@ readings of `NOT` so it stays that way.
 
 `created_by` answers "who first put this here" and must not move on a later
 edit; `updated_by` answers "who touched it last" and must. `provenance(actor)`
-(`index.ts:180`, `prisma/index.ts:164`) returns two disjoint records and the
+(`index.ts`, `prisma/index.ts`) returns two disjoint records and the
 upsert spreads one into `create`/`insert` and the other into `update`/`set`.
 Getting this backwards silently rewrites who authored a policy every time
 somebody edits it. Both are spread rather than written as `null`, so a table
@@ -793,7 +793,7 @@ model AccessAssignment {
 ```
 
 The client is typed **structurally** against `IamPrisma.ILike`
-(`prisma/index.ts:56`), not imported from `@prisma/client`. That keeps the
+(`prisma/index.ts`), not imported from `@prisma/client`. That keeps the
 generated client — which every project generates differently — out of this
 package's dependency graph, and it is also why a transaction handle is accepted
 wherever the base client is.
@@ -823,7 +823,7 @@ e2e suite measures it: twenty concurrent identical unscoped grants left **three*
 rows under the plain index and leave exactly one under `NULLS NOT DISTINCT`.
 
 The adapter keeps the read as its fast path and treats the `P2002` a racing
-writer causes as success (`isUniqueConstraintViolation`, `prisma/index.ts:137`) —
+writer causes as success (`isUniqueConstraintViolation`, `prisma/index.ts`) —
 the row the caller asked for exists, which is the whole of what `assignRole`
 promises. Twenty concurrent identical *scoped* grants used to produce nine
 rejections. Do not replace the read-then-write with a bare `create`: without the
@@ -921,7 +921,7 @@ in full. Three points it makes that this layer is responsible for:
 1. **`withTransaction` throws without `withClient`.** Memory, file, redis and
    http do not implement it — they have no transaction to join — and the engine
    refuses rather than silently leaving the writes outside yours
-   (`engine.ts:1322`). Drizzle and Prisma are the two that do.
+   (`engine.ts`). Drizzle and Prisma are the two that do.
 2. **Reads on the bound view run against transaction-local caches**, so a
    read-after-write inside the transaction sees the transaction's own uncommitted
    grants; the shared engine keeps answering from its warm caches, which the

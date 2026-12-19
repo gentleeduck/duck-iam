@@ -27,13 +27,13 @@ There are three evaluator entry points.
 | `evaluate` | `AccessControl.IDecision` | policy set | `IamEngine` in `mode: 'development'` |
 | `evaluatePolicyFast` | `boolean \| null` | one policy | `lookup()` for residual policies |
 
-`evaluatePolicy` (`src/core/evaluate/evaluate.ts:65`) walks `policy.rules`
+`evaluatePolicy` (`src/core/evaluate/evaluate.ts`) walks `policy.rules`
 linearly, collects every rule that applies, hands the matches to the policy's
 combining algorithm, and returns a decision carrying the winning rule, a reason
 string, a duration and a timestamp. It is the reference implementation. Nothing
 about it is indexed or memoized.
 
-`evaluatePolicyFast` (`evaluate.ts:344`) answers the same question against a
+`evaluatePolicyFast` (`evaluate.ts`) answers the same question against a
 memoized per-policy rule index and returns a bare tri-state: `true` allow,
 `false` deny, `null` NotApplicable. It allocates nothing, builds no reason
 string, and calls `performance.now()` never.
@@ -61,7 +61,7 @@ in which no policy delegated. The delegation itself is pinned separately by
 ### Public names carry a fail-open gate
 
 The raw three are internal. `src/core/evaluate/evaluate.public.ts` wraps each one
-with `assertFailOpenOptIn` (`evaluate.public.ts:30`) and exports it under an
+with `assertFailOpenOptIn` (`evaluate.public.ts`) and exports it under an
 `iam` prefix:
 
 ```ts
@@ -100,9 +100,9 @@ last two is the single most common way to get this subsystem wrong.
 `evaluatePolicy` produces NotApplicable in exactly two places:
 
 1. `policyApplies(policy, request)` is false — a `targets` dimension did not
-   match (`evaluate.ts:74`).
+   match (`evaluate.ts`).
 2. No rule of the policy shape-matches the request's action/resource at all
-   (`evaluate.ts:91`): *"a policy about `update` has nothing to say about `read`
+   (`evaluate.ts`): *"a policy about `update` has nothing to say about `read`
    and must not fold in as a defaultEffect vote just because its `targets` were
    silent."*
 
@@ -124,7 +124,7 @@ existence is itself a shape match) and set inside the wildcard loops when
 ### Shape first, conditions second
 
 ```ts
-// evaluate.libs.ts:20
+// evaluate.libs.ts
 export function ruleTargetsMatch(rule: AccessControl.IRule, req: IamRequest.IAccessRequest): boolean {
   const actionMatch = rule.actions.some((a) => matchesAction(a, req.action))
   if (!actionMatch) return false
@@ -136,7 +136,7 @@ export function ruleTargetsMatch(rule: AccessControl.IRule, req: IamRequest.IAcc
 }
 ```
 
-`ruleApplies` (`evaluate.libs.ts:37`) is `ruleTargetsMatch` AND
+`ruleApplies` (`evaluate.libs.ts`) is `ruleTargetsMatch` AND
 `evalConditionGroup`. Keeping the two separate is what lets the evaluator tell
 *"this rule has nothing to do with the request"* from *"the rule considered it
 and its condition said no"*, which §2 needs.
@@ -145,7 +145,7 @@ A rule's `actions` and `resources` are OR-lists: any alternative matching is
 enough. A rule may mix literal and wildcard alternatives in one list
 (`actions: ['read', 'admin:*']`) and both alternatives stay live —
 `indexPolicy` buckets such a rule by its wildcard side, and
-`candidateShapeMatches` (`evaluate.ts:23`) re-checks every alternative rather
+`candidateShapeMatches` (`evaluate.ts`) re-checks every alternative rather
 than trusting the bucket.
 
 ### Wildcard semantics
@@ -156,8 +156,8 @@ tests, not globs.
 | Pattern | Function | Matches | Does **not** match |
 |---|---|---|---|
 | `'*'` | all three | anything | — |
-| `'posts:*'` (action) | `matchesAction` (`resolve.ts:139`) | `posts:read`, `posts:a:b` | `comments:read`, `posts` |
-| `'org:*'` (resource) | `matchesResource` (`resolve.ts:158`) | `org:project`, `org:project:doc` | `team:project`, `org` |
+| `'posts:*'` (action) | `matchesAction` (`resolve.ts`) | `posts:read`, `posts:a:b` | `comments:read`, `posts` |
+| `'org:*'` (resource) | `matchesResource` (`resolve.ts`) | `org:project`, `org:project:doc` | `team:project`, `org` |
 | `'dashboard.*'` (resource) | `matchesResource` | `dashboard.users`, `dashboard.users.settings` | `reports.summary`, bare `dashboard` |
 | `'dashboard'` (bare literal) | either | `dashboard` only | `dashboard.users`, `dashboard:x` |
 
@@ -183,7 +183,7 @@ Three consequences worth internalising:
 `policy.targets` is a pre-filter over the whole policy, checked before any rule.
 
 ```ts
-// evaluate.libs.ts:53 — the action/resource half, request-independent
+// evaluate.libs.ts — the action/resource half, request-independent
 export function policyTargetsActionResource(policy, action, resource): boolean {
   const targets = policy.targets
   if (!targets) return true
@@ -193,7 +193,7 @@ export function policyTargetsActionResource(policy, action, resource): boolean {
 }
 ```
 
-`policyApplies` (`evaluate.libs.ts:72`) is that plus the roles dimension.
+`policyApplies` (`evaluate.libs.ts`) is that plus the roles dimension.
 Details that bite:
 
 - **An empty array is "unconstrained", not "matches nothing".** The guard is
@@ -225,7 +225,7 @@ Details that bite:
 Nothing outside the combining algorithms picks a winner. There is no implicit
 "deny wins" anywhere in this module.
 
-**Within one policy** — `combiners` (`evaluate.libs.ts:129`), keyed by
+**Within one policy** — `combiners` (`evaluate.libs.ts`), keyed by
 `policy.algorithm`:
 
 | Algorithm | Rule |
@@ -236,7 +236,7 @@ Nothing outside the combining algorithms picks a winner. There is no implicit
 | `highest-priority` | identical ranking to `first-match`; only the reported `reason` differs |
 
 `first-match` and `highest-priority` are one algorithm with two labels — they
-share `topByPriority` (`evaluate.libs.ts:80`) rather than two copies that could
+share `topByPriority` (`evaluate.libs.ts`) rather than two copies that could
 drift, and `algorithm-alias-precompute.test.ts` agrees them across 3000
 generated rule sets in both engines. The names are kept because the `reason`
 string is what an operator reads in an audit log.
@@ -246,7 +246,7 @@ Ties fall to source order via a strict `>` in `topByPriority`. Source order is
 both engines agree on the answer for any given order, but the order itself is
 the adapter's to guarantee.
 
-`rulePriority` (`evaluate.libs.ts:241`) refuses a priority that is not a finite
+`rulePriority` (`evaluate.libs.ts`) refuses a priority that is not a finite
 number instead of ranking it:
 
 ```ts
@@ -275,7 +275,7 @@ the ranked algorithms refuse. `deny-overrides` and `allow-overrides` never call
 `rulePriority`, so a bad priority on one of those changes nothing.
 
 **Across policies** — `combine`, one of `'and'`, `'allow-overrides'`,
-`'first-applicable'` (`VALID_POLICY_COMBINES`, `evaluate.libs.ts:94`):
+`'first-applicable'` (`VALID_POLICY_COMBINES`, `evaluate.libs.ts`):
 
 | `combine` | Rule |
 |---|---|
@@ -290,7 +290,7 @@ silently dropping deny-overrides semantics. TypeScript refuses one; a
 config-driven or plain-JS caller does not.
 
 `first-applicable` tests `applicable === false` and nothing else
-(`evaluate.ts:307`). It used to gate on `decision.rule !== undefined` — "the
+(`evaluate.ts`). It used to gate on `decision.rule !== undefined` — "the
 first policy that names a rule" — which dropped two real votes: an applicable
 policy whose rules all evaluated false (no rule, but a real `defaultEffect`
 vote) and the Indeterminate deny synthesized by `safeEval` (also rule-less). A
@@ -305,7 +305,7 @@ applicable to any action/resource pair *any* role grants, including one this
 subject does not hold, so it decided both ways it should not have: a role holder
 got the allow and never reached the ABAC deny beside it, and a non-holder got
 the RBAC policy's `defaultEffect` deny and never reached the ABAC allow.
-`firstApplicableOrder` (`evaluate.libs.ts:19`) moves it to the end, and both
+`firstApplicableOrder` (`evaluate.libs.ts`) moves it to the end, and both
 `evaluate` and `explain`'s `decideFinal` call it so the trace cannot name a
 different policy than the decision. The remaining order is the stored policies'
 own, which is the adapter's row order — the same guarantee rule order carries,
@@ -319,7 +319,7 @@ in production, and in development the interpreter answers it alone.
 
 ## 4. The rule index and the fast path's decision order
 
-`indexPolicy` (`evaluate.libs.ts:341`) builds a
+`indexPolicy` (`evaluate.libs.ts`) builds a
 `Evaluate.IPolicyRuleIndex` once per rules array and memoizes it in a `WeakMap`.
 The bucket layout, the `O(A + R + B)` cost argument and a worked example are in
 [`../compiled-engine-explained.md`](../compiled-engine-explained.md#4-deep-dive-wildcard-buckets)
@@ -331,7 +331,7 @@ and are not repeated here. What matters at this level:
   keying on the policy served a stale index for the object's whole lifetime, and
   the divergence was always prod-allows/dev-denies.
 - **The literal bucket map is two levels deep** (`addToPairBucket`,
-  `evaluate.libs.ts:237`), not one map keyed `` `${a}\0${r}` ``. Literal hits
+  `evaluate.libs.ts`), not one map keyed `` `${a}\0${r}` ``. Literal hits
   skip `candidateShapeMatches` entirely, so a non-injective key was enough to
   fire a rule for an unrelated request: action `read\0post` / resource `x`
   collided with action `read` / resource `post\0x`, in production only.
@@ -361,7 +361,7 @@ flowchart TD
   J -->|yes| K["voteSource.fromDefault = true; return defaultEffect === 'allow'"]
 ```
 
-The unknown-algorithm guard (`evaluate.ts:374`) mirrors the interpreter's
+The unknown-algorithm guard (`evaluate.ts`) mirrors the interpreter's
 NotApplicable test before throwing, because the interpreter only reaches
 `combiners[policy.algorithm]` for a policy that is applicable at all. Without
 the guard the final ranked scan silently ran as `first-match`, so one
@@ -403,7 +403,7 @@ A rule's `conditions` is an `AccessControl.IConditionGroup`: exactly one of
 `ICondition`s or nested groups.
 
 ```ts
-// conditions.ts:65
+// conditions.ts
 export function evalConditionGroup(req, group, depth = 0, caches?): boolean {
   if (depth >= MAX_CONDITION_DEPTH) throwIamError('IAM_CONDITION_GROUP_INVALID', { reason: 'depth', ... })
   if (group === null || typeof group !== 'object') throwIamError('IAM_CONDITION_GROUP_INVALID', { reason: 'unknown-keys', ... })
@@ -422,7 +422,7 @@ Behaviours that follow from that shape:
   The validator reports a multi-key group; the evaluator does not.
 - **`{}` is unconditionally true.** So is `{ all: [] }` (`.every` on empty) and
   `{ none: [] }`. `{ any: [] }` is unconditionally **false** — `.some` on empty.
-- **`MAX_CONDITION_DEPTH` is 10** (`conditions.libs.ts:825`) and the comparison
+- **`MAX_CONDITION_DEPTH` is 10** (`conditions.libs.ts`) and the comparison
   is `>=`, so a tree exactly 10 groups deep evaluates and 11 throws. Role
   permissions start at depth `IAM_RBAC_CONDITION_DEPTH = 1`, not 0, because
   `rolesToPolicy` wraps them one level down; anything evaluating a permission's
@@ -440,7 +440,7 @@ Behaviours that follow from that shape:
 ### `matchesUnconditionally`
 
 ```ts
-// conditions.ts:148
+// conditions.ts
 export function matchesUnconditionally(group: AccessControl.IConditionGroup | undefined): boolean {
   if (group === null || typeof group !== 'object') return false
   if ('all' in group) return Array.isArray(group.all) && group.all.length === 0
@@ -452,7 +452,7 @@ export function matchesUnconditionally(group: AccessControl.IConditionGroup | un
 
 This is the single answer to *"may a caller treat this rule as matching without
 running the evaluator?"* — `indexPolicy` asks it (as `needsConditionEval`,
-`evaluate.libs.ts:277`) and so does `compileTable`. The contract is
+`evaluate.libs.ts`) and so does `compileTable`. The contract is
 one-directional: `true` promises `evalConditionGroup` would also answer `true`;
 `false` promises only "ask the evaluator". `{ any: [] }` is request-independently
 false, which is not the same as unconditional — skipping the evaluator for it
@@ -465,7 +465,7 @@ and every divergence ran prod-allows / dev-denies.
 ## 6. The request context conditions read from
 
 A condition's `field` is a dot-path resolved by `resolve`
-(`src/core/resolve/resolve.ts:79`) against the
+(`src/core/resolve/resolve.ts`) against the
 `IamRequest.IAccessRequest`. Roots are fixed.
 
 | Path | Reads |
@@ -489,7 +489,7 @@ Two properties of `resolve` that determine what "missing" means:
    function on any object, and an `exists`-gated allow fired against a subject
    with no attributes at all. `exists` asks whether the request *carries* the
    attribute, which is an own-property question.
-2. **The result is narrowed, not asserted.** `isAttributeValue` accepts a
+2. **The result is narrowed, not asserted.** `iamIsAttributeValue` accepts a
    scalar, an array of scalars, or a plain object whose values are all scalars.
    A `Date`, a nested object, a function from a live `getSubjectAttributes` —
    all resolve to `null`.
@@ -514,7 +514,7 @@ per operator; the operators that answer `true` on an absent field are
 `$`-reference:
 
 ```ts
-// conditions.libs.ts:606
+// conditions.libs.ts
 if (isUserSourcedValue(cond.value) && condVal === null) {
   throwIamError('IAM_CONDITION_OPERAND_TYPE', {
     field: cond.field,
@@ -531,7 +531,7 @@ the validator cannot type a `$`-reference, so it had nothing to say. A literal
 `value: null` is an author explicitly testing for null and still works.
 
 The engine injects `environment.now = Date.now()` (`ensureEnvNow`,
-`engine.libs.ts:26`) after `beforeEvaluate`, so a hook-pinned clock survives. A
+`engine.libs.ts`) after `beforeEvaluate`, so a hook-pinned clock survives. A
 request built by hand and passed straight to `iamEvaluate` gets no such
 injection — a temporal rule against `$environment.now` on such a request throws
 `IAM_CONDITION_OPERAND_TYPE` by the rule above.
@@ -572,7 +572,7 @@ never by string-matching `err.name`.
 
 ### What a throw becomes
 
-**At the rule level** (`evaluate.ts:137`) a throw normally propagates out of
+**At the rule level** (`evaluate.ts`) a throw normally propagates out of
 `evaluatePolicy`. The one exception is `rulesAbstainOnThrow`:
 
 ```ts
@@ -591,8 +591,9 @@ every allow-only policy makes the interpreter disagree with the table in the
 other direction. `rbac-abstain-scope.test.ts` pins both halves — the same rules
 under two different `id`s produce opposite outcomes.
 
-**At the policy level** (`safeEval`, `evaluate.ts:224` and its exact mirror at
-`evaluate.ts:577`) a throw is **Indeterminate, never NotApplicable**:
+**At the policy level** (`safeEval` in `evaluate.ts`, and `voteOfThrown` in
+`compiled.lookup.ts` for the table) a throw is **Indeterminate, never
+NotApplicable**:
 
 | Policy shape | Vote | Applicable? |
 |---|---|---|
@@ -607,7 +608,7 @@ past 2048 characters is enough to make a `matches` rule throw, and no validator
 sees request attributes.
 
 **The error hook cannot change the decision.** Every catch site calls
-`safeErrorReport` (`evaluate.libs.ts:531`) rather than the hook directly,
+`safeErrorReport` (`evaluate.libs.ts`) rather than the hook directly,
 because these sites are *inside* the catch that implements the Indeterminate
 contract — a hook that throws (a metrics backend that is down) would propagate
 out of it, the vote would never be cast, and the padded field would take the
@@ -617,13 +618,13 @@ transiently broken hook permanently silence a different tenant's.
 
 ### `mayThrow`: why the fast path delegates
 
-`conditionMayThrow` (`evaluate.libs.ts:302`) walks a rule's condition tree at
+`conditionMayThrow` (`evaluate.libs.ts`) walks a rule's condition tree at
 index time and flags the policy if anything under it could throw. When
 `idx.mayThrow` is set, `evaluatePolicyFast` hands the whole policy to
 `evaluatePolicy`:
 
 ```ts
-// evaluate.ts:390
+// evaluate.ts
 if (idx.mayThrow) {
   const decision = evaluatePolicy(policy, request, defaultEffect, caches, onRuleError)
   return decision.applicable === false ? null : decision.allowed
@@ -664,7 +665,7 @@ with the index.
 
 ## 8. The operator table
 
-Nineteen operators, `ops` at `conditions.libs.ts:751`. `f` is the resolved
+Nineteen operators, `ops` in `conditions.libs.ts`. `f` is the resolved
 field value, `v` the resolved operand.
 
 Dispatch is **own-property only**. `ops` is an object literal, so
@@ -674,7 +675,7 @@ check that was supposed to catch an unknown operator — let them through.
 `constructor` then answered a boxed object and `toString` the string
 `"[object Undefined]"`, both truthy, so a rule whose condition never matched
 fired anyway: an allow rule granted, and a deny under a `none` guard was
-retired. `conditionMayThrow` (`evaluate.libs.ts:244`) had it right all along —
+retired. `conditionMayThrow` (`evaluate.libs.ts`) had it right all along —
 it tests `Object.hasOwn(ops, operator)` and classified these as "will throw".
 `evalCondition` then did not throw. Both sides now use `Object.hasOwn`, as does
 `iamEvaluateOperator`, and the write-path validator already refused these names
@@ -738,7 +739,7 @@ Notes per family:
 - **`exists`/`not_exists` are `VALUELESS_OPERATORS`** and skip the operand guard
   entirely: any `value` on them, including a `$`-reference that resolves to
   nothing, is ignored rather than refused.
-- **`before`/`after` coerce with `toEpoch`** (`conditions.libs.ts:744`): numbers
+- **`before`/`after` coerce with `toEpoch`** (`conditions.libs.ts`): numbers
   pass through as epoch ms, strings go through `Date.parse`, anything else is
   `NaN`. Both operands are checked with `Number.isFinite`, so `Infinity` fails
   too — a `NaN`-only guard let those through. Pair with the engine-injected
@@ -746,7 +747,7 @@ Notes per family:
 
 ### `evaluateOperator` is not the decision path
 
-`evaluateOperator` (`conditions.ts:31`, exported as `iamEvaluateOperator`) calls
+`evaluateOperator` (`conditions.ts`, exported as `iamEvaluateOperator`) calls
 `ops[op]` directly. It carries **none** of `evalCondition`'s guards apart from
 the own-property check: no operand typing, no `$`-pattern refusal for
 `matches`, and the process-wide regex cache rather than a per-Engine one. Anything deciding or *reporting* access must call
@@ -755,7 +756,7 @@ consequently showed a condition as satisfied that the engine had refused. It is
 kept exported for a policy linter or a condition preview.
 
 `ops` itself and `regexCache` are deliberately absent from the barrel
-(`src/core/conditions/index.ts:1`). Neither is frozen at runtime, so withholding
+(`src/core/conditions/index.ts`). Neither is frozen at runtime, so withholding
 them is the only thing keeping them internal — `ops.eq = () => false` would
 retire every `eq` deny rule in both evaluation modes.
 
@@ -763,7 +764,7 @@ retire every `eq` deny rule in both evaluation modes.
 
 ## 9. The operand-type guard, and commit `366e3b49`
 
-`evalCondition` (`conditions.libs.ts:575`) runs four checks before it dispatches
+`evalCondition` (`conditions.libs.ts`) runs four checks before it dispatches
 to an operator.
 
 ```mermaid
@@ -791,7 +792,7 @@ The guard exists at read time, not only in the validator, because
 `validatePolicy` guards `savePolicy` and `import` and **nothing guards a row
 that was seeded through an adapter constructor, migrated, or written by direct
 SQL**. `loadPolicies` does not validate. `OPERAND_TYPES`
-(`conditions.libs.ts:166`) is imported by `validate.libs` so write-time and
+(`conditions.libs.ts`) is imported by `validate.libs` so write-time and
 read-time cannot drift apart — one table, two call sites.
 
 Note that `condVal` is the **resolved** operand, which is what the validator
@@ -844,7 +845,7 @@ deny rule with `value: 42` under `defaultEffect: 'allow'` now denies and calls
 
 ### The field side is never refused
 
-`evalMatchesOp` (`conditions.libs.ts:977`) is explicit about the asymmetry:
+`evalMatchesOp` (`conditions.libs.ts`) is explicit about the asymmetry:
 
 ```ts
 // The FIELD not being a string is a miss, not a refusal: the operator can
@@ -861,7 +862,7 @@ unreachable through `evalCondition` and exists for direct callers.
 
 ### Regex safety
 
-`detectCatastrophicRegex` (`conditions.libs.ts:321`) is the single predicate
+`detectCatastrophicRegex` (`conditions.libs.ts`) is the single predicate
 both `getCachedRegex` and the validator run, so a pattern accepted at import
 time can never be refused at evaluation time or the reverse
 (`regex-safety-agreement.test.ts`). It refuses, in order of specificity:
@@ -893,7 +894,7 @@ written in: a blanket ban on any quantifier inside a lookaround (so
 `not_contains`), and a body scan that stripped escapes but not character
 classes, so the literal `*` in `^([a-z0-9*-])+$` read as a quantifier.
 
-`getCachedRegex` (`conditions.libs.ts:711`) is an LRU of 256, re-inserting on
+`getCachedRegex` (`conditions.libs.ts`) is an LRU of 256, re-inserting on
 hit so eviction drops the least *recently used* rather than the oldest inserted.
 A refused pattern never reaches `new RegExp` and is never cached.
 
@@ -901,7 +902,7 @@ A refused pattern never reaches `new RegExp` and is never cached.
 
 ## 10. Signals: `failOpen` and `IVoteSource`
 
-`IEvalSignals` (`evaluate.ts:635`) is an out-parameter both multi-policy entry
+`IEvalSignals` (`evaluate.ts`) is an out-parameter both multi-policy entry
 points accept.
 
 ```ts
@@ -933,7 +934,7 @@ fired. Both engines raise it identically —
 defaultEffect × policy set, because a metric that moves in development and not
 in production is worse than no metric.
 
-`IVoteSource` (`evaluate.ts:330`) is the per-policy half of the same mechanism:
+`IVoteSource` (`evaluate.ts`) is the per-policy half of the same mechanism:
 `evaluatePolicyFast` cannot carry "this vote came from the fallback" in a
 boolean return, so `lookup()` passes one object, reused across the votes, and
 every voter resets `fromDefault` on entry.

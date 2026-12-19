@@ -40,8 +40,8 @@ still gets a working panel. Pick v2 when the host *is* a duck-ui (or any
 shadcn-token) app on Tailwind v4 and you want the devtool to inherit its theme,
 radius, font and dark mode rather than sitting in the page as a foreign window.
 
-`src/dt/v2/index.ts:1-52` is the module docblock stating this contract; the
-changeset in `CHANGELOG.md` at line 358 restates it for the release notes.
+The module docblock of `src/dt/v2/index.ts` states this contract; the changeset in
+`CHANGELOG.md` restates it for the release notes.
 
 ### What v2 needs from the host
 
@@ -57,7 +57,7 @@ The host must also define the duck-ui token set — `--background`, `--card`,
 `--border`, `--foreground`, `--muted-foreground`, `--primary`, `--ring`,
 `--destructive`, `--accent` — which any duck-ui or shadcn theme already does.
 
-The five verdict colours are the exception, pinned in `src/dt/v2/lib/tone.ts:22-62`
+The five verdict colours are the exception, pinned in `src/dt/v2/lib/tone.ts`
 rather than taken from the host. duck-ui ships `destructive` and `warning` and
 has no success token, and "the rule allowed this" is not a shade a theme gets to
 reinterpret: an allow rendered in the host's primary hue is unreadable beside a
@@ -72,39 +72,39 @@ Two test files hold both halves in place, and neither can pass vacuously.
 `src/dt/__tests__/dt-selfcontained.test.tsx` sweeps every non-test module under
 `src/dt`, **skipping `v2/`**, and fails on:
 
-- any `import … from '@gentleduck/registry-ui…'` or `'@gentleduck/libs…'` (line 96);
-- any `var(--…)` in the injected stylesheet that is not `--iam-dt-*` (line 148);
+- any `import … from '@gentleduck/registry-ui…'` or `'@gentleduck/libs…'`;
+- any `var(--…)` in the injected stylesheet that is not `--iam-dt-*`;
 - a token block that is not root-scoped with `:not(.iam-dt *)` — exactly three
   are expected: the dark default, the `prefers-color-scheme` light block and the
-  `[data-iam-dt-theme="light"]` block (line 155);
+  `[data-iam-dt-theme="light"]` block;
 - any `iam-dt-*` class a component emits that has no rule in the sheet shipped
-  beside it (line 166).
+  beside it.
 
 `src/dt/v2/__tests__/v2-contract.test.tsx` asserts the same boundary from the
 other side, so the exclusion cannot silently become a hole where a v1 module
 goes to dodge the peer rule:
 
-| Assertion | Line | What it stops |
-| --- | --- | --- |
-| `src/dt/v2` holds ≥ 12 modules | 44 | deleting v2 and leaving the exclusion behind |
-| ≥ 6 v2 modules import `@gentleduck/registry-ui/*` | 49 | v2 quietly ceasing to be a duck-ui build |
-| v2 imports `@gentleduck/libs/cn` and `lucide-react` | 59 | v2 reimplementing what the peers provide |
-| v1's sweep contains no `v2/` path, and still sees ≥ 18 v1 modules | 65 | the exclusion widening, or both sides going empty |
-| every name in `REQUIRED_DUCK_UI` is imported | 149 | v2 replacing a duck-ui component with a lookalike |
-| no v2 module contains `<table`, `<progress` or `role="progressbar"` | 160 | hand-rolling a component duck-ui ships |
-| no v2 module emits an `iam-dt-*` class | 179 | borrowing a v1 class that has no rule in a v2 build |
-| no v2 module calls `useIamDevtoolsStyles()` / `ensureStylesInjected()` | 188 | v2 injecting v1's stylesheet |
-| no v2 module reads a `--iam-dt-*` token | 195 | v2 reading a token only v1 declares |
-| `package.json` exports both `./dt` and `./dt/v2` | 211 | collapsing the two subpaths |
-| all three v2 peers are declared **optional** | 218 | making v1 unusable for the consumers it exists for |
+| Assertion | What it stops |
+| --- | --- |
+| `src/dt/v2` holds ≥ 12 modules | deleting v2 and leaving the exclusion behind |
+| ≥ 6 v2 modules import `@gentleduck/registry-ui/*` | v2 quietly ceasing to be a duck-ui build |
+| v2 imports `@gentleduck/libs/cn` and `lucide-react` | v2 reimplementing what the peers provide |
+| v1's sweep contains no `v2/` path, and still sees ≥ 18 v1 modules | the exclusion widening, or both sides going empty |
+| every name in `REQUIRED_DUCK_UI` is imported | v2 replacing a duck-ui component with a lookalike |
+| no v2 module contains `<table`, `<progress` or `role="progressbar"` | hand-rolling a component duck-ui ships |
+| no v2 module emits an `iam-dt-*` class | borrowing a v1 class that has no rule in a v2 build |
+| no v2 module calls `useIamDevtoolsStyles()` / `ensureStylesInjected()` | v2 injecting v1's stylesheet |
+| no v2 module reads a `--iam-dt-*` token | v2 reading a token only v1 declares |
+| `package.json` exports both `./dt` and `./dt/v2` | collapsing the two subpaths |
+| all three v2 peers are declared **optional** | making v1 unusable for the consumers it exists for |
 
-`REQUIRED_DUCK_UI` (line 123) is the named component set v2 must keep using:
+`REQUIRED_DUCK_UI` is the named component set v2 must keep using:
 `alert`, `avatar`, `badge`, `button`, `button-group`, `card`, `empty`, `field`,
 `input`, `input-group`, `item`, `kbd`, `label`, `progress`, `scroll-area`,
 `separator`, `skeleton`, `switch`, `table`, `tabs`, `textarea`, `tooltip`.
 
 The class and token scans read *string literals with comments stripped*
-(`codeOf` / `literalsOf`, lines 84-99), not raw text. Both files that document
+(`codeOf` / `literalsOf`), not raw text. Both files that document
 the split — `v2/index.ts` and `v2/lib/tone.ts` — name v1's classes and tokens in
 prose, correctly and on purpose, and a raw-text sweep would have to be either
 satisfied by an accident of punctuation or silenced by exempting the two files
@@ -114,7 +114,7 @@ that explain the rule.
 
 ## 2. The production guard
 
-`isDevtoolsAllowed(engine)` in `src/dt/lib/guard.ts:21` is the single gate. It is
+`isDevtoolsAllowed(engine)` in `src/dt/lib/guard.ts` is the single gate. It is
 **default-block**: it returns `true` only when an explicit positive development
 signal is present, and either production signal blocks unconditionally.
 
@@ -146,8 +146,8 @@ production-mode engine must not mount it. Absence of a signal blocks because a
 raw-browser bundle that does not shim `process`, in front of an engine that does
 not surface `mode`, would otherwise fail open (CWE-200 / CWE-489).
 
-`readNodeEnv` (`guard.ts:49`) treats "no `process`" and "a `process` whose `env`
-is unreadable" as the same absence. `readEngineMode` (`guard.ts:67`) reads
+`readNodeEnv` (`guard.ts`) treats "no `process`" and "a `process` whose `env`
+is unreadable" as the same absence. `readEngineMode` reads
 `engine.mode ?? engine.config.mode ?? engine._mode` — `_mode` is a
 TypeScript-`private` field on the real engine, which is a plain own property at
 runtime. The `??` chain is positional rather than "first valid wins": an engine
@@ -158,7 +158,7 @@ There is **no prop escape hatch, by design**. To use the devtools in a deployed
 environment, run a development build behind an admin-only route.
 
 Since 5.9.0 the engine's `mode` defaults to `'production'`, so an engine built
-without one blocks the devtools (`devtools-engine-contract.test.tsx:85`).
+without one blocks the devtools (`devtools-engine-contract.test.tsx`).
 Devtools must now be opted into with an explicit `mode: 'development'`.
 
 ### Where the guard runs
@@ -168,13 +168,13 @@ placed *below every hook* so the hook order is unconditional on both branches:
 
 | Component | Guard site |
 | --- | --- |
-| `IamDevtools` | `src/dt/iam-devtools-panel.tsx:112` (thin wrapper) |
-| `IamDevtoolsInner` | `src/dt/iam-devtools.tsx:48` (thin wrapper) |
-| `IamDecisionInspector` | `src/dt/panels/decision.tsx:64` |
-| `IamPoliciesPanel` | `src/dt/panels/policies.tsx:44` |
-| `IamRolesPanel` | `src/dt/panels/roles.tsx:43` |
-| `IamSubjectsPanel` | `src/dt/panels/subjects.tsx:48` |
-| `IamMetricsPanel` | `src/dt/panels/metrics.tsx:55` |
+| `IamDevtools` | `src/dt/iam-devtools-panel.tsx` (thin wrapper) |
+| `IamDevtoolsInner` | `src/dt/iam-devtools.tsx` (thin wrapper) |
+| `IamDecisionInspector` | `src/dt/panels/decision.tsx` |
+| `IamPoliciesPanel` | `src/dt/panels/policies.tsx` |
+| `IamRolesPanel` | `src/dt/panels/roles.tsx` |
+| `IamSubjectsPanel` | `src/dt/panels/subjects.tsx` |
+| `IamMetricsPanel` | `src/dt/panels/metrics.tsx` |
 | every v2 equivalent | same position, same call |
 
 Duplicating it is deliberate. `src/dt/index.ts` names each panel as its own
@@ -190,7 +190,7 @@ nothing; running it zero times cost the whole protection.
 `IamFlowPanel` and `IamTraceTree` (and their v2 twins) are the two exceptions.
 They take a recorder and an already-computed result, never an engine, so there is
 nothing for a guard to protect. This is enforced by source sweep rather than by
-name: `panels-render.test.tsx:191` and `v2-render.test.tsx` read every panel
+name: `panels-render.test.tsx` and `v2-render.test.tsx` read every panel
 module, and any that matches `\bengine\.` and does not contain
 `isDevtoolsAllowed(engine)` fails the build.
 
@@ -239,14 +239,14 @@ registry — the reference you pass is the engine they read, and the same object
 what `isDevtoolsAllowed` interrogates for its mode.
 
 `afterEvaluate` takes exactly two arguments, `(request, decision)`
-(`src/core/engine/engine.types.ts:408`). Latency comes from `decision.duration`;
+(`src/core/engine/engine.types.ts`). Latency comes from `decision.duration`;
 policy and rule provenance (`decision.policy`, `decision.rule`) are populated in
 development mode only, because production evaluates through the compiled table
 where policy identity is erased at compile time — see
 [`core-engine.md`](./core-engine.md).
 
-`IIamDevtoolsProps` (`src/dt/iam-devtools-panel.tsx:26`) extends
-`IIamDevtoolsInnerProps` (`src/dt/iam-devtools.tsx:24`):
+`IIamDevtoolsProps` (`src/dt/iam-devtools-panel.tsx`) extends
+`IIamDevtoolsInnerProps` (`src/dt/iam-devtools.tsx`):
 
 | Prop | Type | Default | Notes |
 | --- | --- | --- | --- |
@@ -273,7 +273,7 @@ import { IamDevtoolsV2, iamCreateFlowRecorder } from '@gentleduck/iam/dt/v2'
 <IamDevtoolsV2 engine={engine} flow={flow} metrics={metrics} position="bottom" />
 ```
 
-`IIamDevtoolsV2Props` (`src/dt/v2/iam-devtools-v2.tsx:25`) is the same shape
+`IIamDevtoolsV2Props` (`src/dt/v2/iam-devtools-v2.tsx`) is the same shape
 minus `theme` (v2 has no palette to pin) and minus `inset`, with
 `storagePrefix` defaulting to `'__GENTLEDUCK_IAM_DEVTOOLS_V2'`. Everything else —
 `engine`, `metrics`, `flow`, `initialPanel`, `defaultRequest`, `pollMs`,
@@ -349,7 +349,7 @@ exports from those two barrels*, not one subpath per panel.
 ## 4. The panels
 
 Six tabs, keyed by `IamPanelKey = 'flow' | 'decision' | 'policies' | 'roles' |
-'subjects' | 'metrics'` (`src/dt/lib/types.ts:84`). The open tab is ordinary
+'subjects' | 'metrics'` (`src/dt/lib/types.ts`). The open tab is ordinary
 component state in each shell — nothing writes it to `localStorage`, so a
 remount reopens `initialPanel` (default `'flow'`), not whatever you last had
 open. The docblock beside the type calls it "the persisted key"; the shells do
@@ -357,7 +357,7 @@ not persist it.
 
 ### Flow — the live decision log
 
-`src/dt/panels/flow.tsx:56` · `src/dt/v2/panels/flow.tsx:121`
+`src/dt/panels/flow.tsx` · `src/dt/v2/panels/flow.tsx`
 
 Every authorization check the recorder captured, newest first. This is the panel
 you leave open while clicking around the app: it answers "what did the engine
@@ -399,7 +399,7 @@ http) is swallowed in both builds — the button just does not report "copied".
 
 ### Decision — the ad-hoc inspector
 
-`src/dt/panels/decision.tsx:44` · `src/dt/v2/panels/decision.tsx:73`
+`src/dt/panels/decision.tsx` · `src/dt/v2/panels/decision.tsx`
 
 A form that runs one authorization check and renders the full reasoning. Use it
 to answer "would this subject be allowed to do this", and more usefully "why
@@ -412,7 +412,7 @@ production erases policy identity at compile time.
 Seven fields, all strings: `subject id`, `action`, `scope`, `resource type`,
 `resource id`, `resource.attributes (JSON)` and `environment (JSON)`. Every
 field is a string, including the two JSON boxes, because a half-typed object has
-to be a legal state of the form (`IamIDecisionInput`, `src/dt/lib/types.ts:73`).
+to be a legal state of the form (`IamIDecisionInput`, `src/dt/lib/types.ts`).
 Parsing happens at submit and a syntax error is shown, not thrown.
 
 The submit path is worth reading in full, because two of its steps exist to fix
@@ -424,7 +424,7 @@ bugs that produced *confidently wrong answers*:
    attribute bag — `[1,2]` and `"hello"` both parse — and the value is about to
    be handed to the engine as one. `null` back means
    `expected an object of scalar values`.
-3. `narrowRecord` on the environment, the weaker check: an object that is
+3. `narrowEnvironment` on the environment, the weaker check: an object that is
    neither `null` nor an array.
 4. `engine.explain(subjectId, action, resource, environment, scope || undefined)`
    — **`scope` positionally, as the fifth argument**. It used to be folded into
@@ -432,7 +432,7 @@ bugs that produced *confidently wrong answers*:
    rendered a confident trace whose own `request.scope` said `undefined` and
    whose `scopedRolesApplied` was empty, so an operator debugging a scoped grant
    was shown DENY for a request the engine allows — and the obvious repair is to
-   widen the policy. `devtools-engine-contract.test.tsx:121-157` pins all three
+   widen the policy. `devtools-engine-contract.test.tsx` pins all three
    cases: scope carried, scope smuggled, scope wrong.
 
 The result pane shows the verdict chip and the request echoed back, then
@@ -445,7 +445,7 @@ a legitimate keystroke. (The comment on that handler says "six".)
 
 ### The trace tree
 
-`src/dt/panels/trace-tree.tsx:91` · `src/dt/v2/panels/trace.tsx:86`
+`src/dt/panels/trace-tree.tsx` · `src/dt/v2/panels/trace.tsx`
 
 Rendered by the Decision Inspector in both builds — it is the only caller —
 and exported on its own so you can render an `Explain.IResult` you obtained
@@ -470,7 +470,7 @@ rendering an `Explain.IResult`:
   `expected` beside `actual`, with `actual` coloured by the result. This row is
   where a debugging session usually ends.
 
-Values are rendered by `formatAttrValue` (`src/dt/lib/format.ts:14`), which
+Values are rendered by `formatAttrValue` (`src/dt/lib/format.ts`), which
 **never throws**. `JSON.stringify` throws on a self-referential value and on a
 `BigInt`, both reachable from a caller-controlled request attribute bag, and this
 runs inside a React render — so the throw took out the panel, or the whole host
@@ -480,7 +480,7 @@ strings are quoted so an empty or whitespace value stays visible.
 
 ### Policies — the ABAC corpus
 
-`src/dt/panels/policies.tsx:17` · `src/dt/v2/panels/policies.tsx:55`
+`src/dt/panels/policies.tsx` · `src/dt/v2/panels/policies.tsx`
 
 Browses what `engine.admin.listPolicies()` currently returns. Read-only, and
 re-fetched on every refresh — so what it shows is the live model, not a copy the
@@ -503,7 +503,7 @@ from "Nothing matches the filter".
 
 ### Roles — the RBAC catalog
 
-`src/dt/panels/roles.tsx:16` · `src/dt/v2/panels/roles.tsx:53`
+`src/dt/panels/roles.tsx` · `src/dt/v2/panels/roles.tsx`
 
 The counterpart to Policies for the RBAC half of the model, over
 `engine.admin.listRoles()`. Read-only; assigning and revoking lives in Subjects.
@@ -522,7 +522,7 @@ compiles into `rbacDynamic` rather than being baked into the allow bitmask.
 
 ### Subjects — the one that writes
 
-`src/dt/panels/subjects.tsx:34` · `src/dt/v2/panels/subjects.tsx:40`
+`src/dt/panels/subjects.tsx` · `src/dt/v2/panels/subjects.tsx`
 
 Inspects one subject and, unlike every other panel, edits it. Enter a subject id
 and **load**; the panel calls `engine.admin.getAttributes(subjectId)` and shows
@@ -551,7 +551,7 @@ condition nobody wrote.
 
 ### Metrics / Telemetry — cache and decision counters
 
-`src/dt/panels/metrics.tsx:27` · `src/dt/v2/panels/metrics.tsx:51`
+`src/dt/panels/metrics.tsx` · `src/dt/v2/panels/metrics.tsx`
 
 The tab is labelled *Metrics*; the pane titles itself *Telemetry*. It re-reads
 `engine.stats.get()` — and `metrics.snapshot()` when an aggregator was passed —
@@ -566,7 +566,7 @@ allow rate as a percentage — captioned `N allow / M deny` in v1, `N allowed ·
 M denied of T` in v2 — then `evals` (v2: `evaluations`) for the lifetime total,
 `window` (v2: `samples`) for the rolling sample count, `deny` (v2: `denied`),
 and `max` / `p50` / `p95` / `p99` latency in ms, read from
-`IamMetrics.ISnapshot` (`src/observability/metrics/index.ts:32`). v2 adds a
+`IamMetrics.ISnapshot` (`src/observability/metrics/index.ts`). v2 adds a
 `refresh` tile echoing `pollMs`. Without
 an aggregator it says so, rather than rendering zeroes that look like real
 measurements. Neither build surfaces `snapshot.failOpen`, the count of allows
@@ -577,7 +577,7 @@ policy-set breakage, read it from the aggregator yourself.
 cache, each showing the cache name, its hit rate, its entry count and the raw
 `hits / misses`. The rate is banded — green above 80%, blue above 50%, amber
 below — so a cold cache is visible without reading the number. A real engine
-reports five caches (`devtools-engine-contract.test.tsx:210`).
+reports five caches (`devtools-engine-contract.test.tsx`).
 
 **reset** calls `engine.stats.reset()` and `metrics?.reset()`. This is a write:
 it clears the running engine's real counters, which is why this panel carries the
@@ -590,7 +590,7 @@ Subjects any more.
 is an object, which threw from a `useState` initializer and took the whole
 devtools overlay down the moment an operator opened Telemetry — and every
 devtools test at the time handed in a hand-rolled mock implementing the dead
-shape, so nothing noticed (`src/dt/lib/types.ts:31-43`).
+shape, so nothing noticed (`src/dt/lib/types.ts`).
 
 v2 renders the allow rate and each cache rate on a real duck-ui `Progress` bar
 carrying `role="progressbar"`, its aria value triple and an accessible name
@@ -600,7 +600,7 @@ carrying `role="progressbar"`, its aria value triple and an accessible name
 
 ## 5. The flow recorder
 
-`iamCreateFlowRecorder(options?)` (`src/dt/lib/flow.ts:78`) builds the in-memory
+`iamCreateFlowRecorder(options?)` (`src/dt/lib/flow.ts`) builds the in-memory
 decision log the Flow panel renders. It is exported from both `./dt` and
 `./dt/v2` — the same function, not two copies.
 
@@ -648,12 +648,12 @@ Nothing is persisted and nothing leaves the process.
 ## 6. v1's styling contract
 
 `src/dt/lib/styles.ts` is the entire visual layer of v1, as one CSS string of
-about 570 lines (`styles.ts:35-604`) injected as a single `<style id="__iam_dt_styles__">`.
+about 570 lines (`styles.ts`) injected as a single `<style id="__iam_dt_styles__">`.
 
-`ensureStylesInjected()` (`styles.ts:615`, exported publicly as
+`ensureStylesInjected()` (`styles.ts`, exported publicly as
 `iamEnsureDevtoolsStyles`) is guarded on both `document` — so an SSR render is a
 no-op instead of a crash — and the existing tag id, so mounting several panels
-does not stack duplicates. `useIamDevtoolsStyles()` (`styles.ts:650`) is the hook
+does not stack duplicates. `useIamDevtoolsStyles()` (`styles.ts`) is the hook
 form, and **every panel calls it**, not just the two shells: each panel is a
 separate export, and one mounted on its own used to render with no stylesheet in
 the document at all.
@@ -665,16 +665,16 @@ have a CSS pipeline for a component most builds drop entirely.
 ### Tokens
 
 Every colour in the sheet is an `--iam-dt-*` custom property. (Nine verdict and
-tab dots are the exception: the six tab dots in `iam-devtools.tsx:36-41` and the
-list-row dots in `flow.tsx:137`, `policies.tsx:69` and `roles.tsx:68` are inline
+tab dots are the exception: the six tab dots in `iam-devtools.tsx` and the
+list-row dots in `flow.tsx`, `policies.tsx` and `roles.tsx` are inline
 hex on a `style` attribute, so no token overrides them.) Three token blocks, all
 scoped with `.iam-dt:not(.iam-dt *)` — "no `.iam-dt` above me", which is exactly the
 condition for being a root:
 
-1. `styles.ts:42` — the dark default.
-2. `styles.ts:72` — `@media (prefers-color-scheme: light)`, skipped when
+1. The dark default.
+2. `@media (prefers-color-scheme: light)`, skipped when
    `[data-iam-dt-theme="dark"]` is present.
-3. `styles.ts:100` — `[data-iam-dt-theme="light"]`, which wins outright.
+3. `[data-iam-dt-theme="light"]`, which wins outright.
 
 The root scoping matters because every panel carries `.iam-dt` (each is
 individually exported, so each must be able to be its own root) — a second token
@@ -687,10 +687,10 @@ background pairs already worked out in both directions, not for looking like
 GitHub. The previous hardcoded `#60a5fa` / `#fbbf24` / `#84cc16` were tuned
 against a dark ground and dropped to roughly 2:1 against a white one.
 
-`iamDevtoolsThemeAttr(theme)` (`styles.ts:638`) returns `undefined` for
+`iamDevtoolsThemeAttr(theme)` (`styles.ts`) returns `undefined` for
 `'auto'`, not `'auto'`. The attribute has to be *absent*, not set to a value the
 CSS ignores, because the light palette keys off `prefers-color-scheme` only when
-no explicit value is present — `dt-selfcontained.test.tsx:260` pins this.
+no explicit value is present — `dt-selfcontained.test.tsx` pins this.
 
 ### Restyling it from the host
 
@@ -704,7 +704,7 @@ is appended to `document.head` after most host stylesheets, so go one higher:
 ```
 
 That is the whole surface. Everything is namespaced under `.iam-dt`, which also
-carries a scoped reset (`styles.ts:127-156`) broad enough that a host's
+carries a scoped reset (`styles.ts`) broad enough that a host's
 `button {}` or `* { font-family }` cannot reach inside — and, symmetrically,
 nothing in the sheet touches the host page. There is no class-level API: the
 `iam-dt-*` names are internal, and the cross-check test exists to keep the
@@ -719,11 +719,11 @@ right edge stays usable; the launcher sits at `z-index: 99998` and the panel at
 
 ### Assets and helpers
 
-`src/dt/lib/logo.ts:4` is the gentleduck logo inlined as an 18 KB base64 data
+`src/dt/lib/logo.ts` is the gentleduck logo inlined as an 18 KB base64 data
 URL, so the devtool ships self-contained with no asset fetches. `components/icons.tsx`
 hand-inlines nine SVG icons for the same reason — an icon package would land in
 the dependency tree of every consumer of `@gentleduck/iam`, for artwork most
-builds drop entirely. `src/dt/lib/cn.ts:15` is a four-line class join that
+builds drop entirely. `src/dt/lib/cn.ts` is a four-line class join that
 deliberately does not merge conflicting Tailwind utilities, because nothing in v1
 emits Tailwind utilities and two `iam-dt-*` classes never collide.
 
@@ -734,7 +734,7 @@ emits Tailwind utilities and two `iam-dt-*` classes never collide.
 The inverse. `src/dt/v2/components/chrome.tsx` is the layout vocabulary — 21
 components composing duck-ui and Tailwind, owning no stylesheet at all.
 
-`IamV2Root` (`chrome.tsx:54`) is the outermost element of anything mountable on
+`IamV2Root` (`chrome.tsx`) is the outermost element of anything mountable on
 its own. It carries `data-iam-dt-v2` — the only handle a host has for finding,
 styling or hiding the devtool from its own CSS without knowing a class name of
 ours — and it is also where `TooltipProvider` goes, because every panel is
@@ -759,9 +759,9 @@ cannot cover:
 
 Two accessibility fixes are worth knowing about because they contradict the
 component defaults. duck-ui's `Alert` hard-codes `role="alert"`; `IamV2Alert`
-(`chrome.tsx:452`) passes `role` after the spread so only a failure keeps the
+(`chrome.tsx`) passes `role` after the spread so only a failure keeps the
 assertive role and a successful attribute save does not interrupt a screen reader.
-`IamV2Meter` (`chrome.tsx:366`) leaves the announcement to `Progress`'s own
+`IamV2Meter` (`chrome.tsx`) leaves the announcement to `Progress`'s own
 `role="progressbar"` and value triple, so the caption beside it is plain text
 rather than a second live region.
 
@@ -786,7 +786,7 @@ also throw-proof for the same reason v1's formatter is.
 
 The three v2 peers are optional because `./dt` must keep installing without them.
 A required peer would make v1 unusable for the consumers it exists for, and npm
-would warn on every install — `v2-contract.test.tsx:218` asserts all three are
+would warn on every install — `v2-contract.test.tsx` asserts all three are
 declared *and* marked optional.
 
 Commit `f016f9c6`, *"make the devtools survive being installed without their
@@ -841,7 +841,7 @@ not a leak.
 component in all three blocking states — production engine, `NODE_ENV=production`,
 no signal at all — with a fourth case asserting it *does* render under
 `NODE_ENV=development` so the other three cannot pass vacuously. Both builds
-(`panels-render.test.tsx:157`, `v2-render.test.tsx:149`).
+(`panels-render.test.tsx`, `v2-render.test.tsx`).
 
 **Tree-shaking.** `package.json` sets `"sideEffects": false`, and the root
 `src/index.ts` does **not** re-export the devtools — `./dt` and `./dt/v2` are
@@ -855,7 +855,7 @@ What is *not* tree-shaken: within an entry, importing one panel pulls the barrel
 `dist/dt/index.js`, and while a modern bundler can drop the unreferenced panels,
 `lib/styles.ts` and `lib/logo.ts` are reachable from any panel you keep.
 
-**Cost.** The README's "Module sizes (gzipped)" table (line 336) lists the
+**Cost.** The README's "Module sizes (gzipped)" table lists the
 core engine, `core/validate`, `core/builder`, `core/explain`, adapters, server
 middleware and clients — and has **no row for either devtools entry**. Measured
 from the 5.9.0 build:
@@ -888,9 +888,9 @@ not the module from being bundled.
 - **Persisted state beats your props — except `position`.** `initialIsOpen` and
   the panel size are seeded from `localStorage` and the stored value wins. The
   dock edge is seeded the same way, but an effect re-applies the `position` prop
-  right after mount (`iam-devtools-panel.tsx:158`, `iam-devtools-v2.tsx:162`), so
+  right after mount (`iam-devtools-panel.tsx`, `iam-devtools-v2.tsx`), so
   a passed `position` wins and the stored edge only applies when you pass none.
-  Every read is validated (`loadState`, `iam-devtools-panel.tsx:68`) because
+  Every read is validated (`loadState`, `iam-devtools-panel.tsx`) because
   `localStorage` is editable, shared across every page of the origin and survives
   a version upgrade — a stale entry once put a string into `size` (`NaN` into a
   CSS length, panel collapsed) or an unknown name into `position` (no matching

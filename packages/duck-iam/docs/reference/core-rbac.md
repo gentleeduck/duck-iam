@@ -38,7 +38,7 @@ stable API.
 Two independent records, and confusing them is the origin of most of §2.
 
 A **role definition** is catalog data — one row per role, the same for every
-subject (`src/core/types/access-control.ts:219`):
+subject (`src/core/types/access-control.ts`):
 
 ```typescript
 interface IRole<TAction, TResource, TId, TScope> {
@@ -64,7 +64,7 @@ interface IPermission<TAction, TResource, TScope> {
 An **assignment** is subject data — one row per `(subjectId, roleId, scope?)`
 triple, written through `admin.assignRole` / `admin.assignRoles`. The adapter
 surfaces it in two halves, and the split is contractual
-(`src/core/types/adapter.ts:183`):
+(`src/core/types/adapter.ts`):
 
 - `getSubjectRoles(subjectId)` returns **only global (unscoped)** role ids.
   Scoped assignments must not be collapsed into this list.
@@ -91,13 +91,13 @@ into `roles` for the scope being asked about. Full sequence in §4.
 
 ### Inheritance
 
-`resolveEffectiveRoles(assignedRoles, allRoles)` (`src/core/rbac/rbac.ts:200`)
+`resolveEffectiveRoles(assignedRoles, allRoles)` (`src/core/rbac/rbac.ts`)
 walks `inherits` from each assigned id and returns the closed set. Three rules
 that are not obvious:
 
 **Shallowest-depth memo, not a visited set.** `bestDepth` records the shallowest
 depth each role was reached at, and a re-reach at the same-or-greater depth
-short-circuits (`rbac.ts:230`). A plain `visited` set pins a role to whatever
+short-circuits (`rbac.ts`). A plain `visited` set pins a role to whatever
 depth it was *first* reached at, so a role reached near the depth cut down a long
 chain blocks a later, shallower path from expanding its ancestors — and then two
 set-equal `inherits` arrays in different orders resolve to different permissions.
@@ -106,8 +106,8 @@ reaches a hinge both at depth 1 and at depth 31) and pins that both orders agree
 The same memo cuts cycles: `a inherits b inherits a` terminates with `['a','b']`.
 
 **A dangling inherited id is dropped; a dangling *assigned* id is kept.**
-`rbac.ts:228` is `if (role === undefined && depth > 0) return`. An `inherits`
-entry no role defines never reaches `subject.roles`. That matters because a role
+The guard in `rbac.ts` is `if (role === undefined && depth > 0) return`. An
+`inherits` entry no role defines never reaches `subject.roles`. That matters because a role
 id in `subject.roles` is not only a permission carrier — a hand-written ABAC rule
 `subject.roles contains 'ghost'` fires on it. `validateRoles` calls this catalog
 state `DANGLING_INHERIT` with `type: 'error'`. Depth 0 — the subject's own
@@ -128,12 +128,12 @@ that named the role, the same way it sweeps the grants (`compliance.ts`,
 drop to catch is a hand-edited or partially-readable catalog, where reporting —
 `Invalid role "x"` from the adapter's read path — is the operator's signal.
 
-**Depth is bounded at `MAX_INHERITANCE_DEPTH = 32`** (`rbac.ts:16`). Not
+**Depth is bounded at `MAX_INHERITANCE_DEPTH = 32`** (`rbac.ts`). Not
 configurable, deliberately: one hard limit keeps every adapter and validator in
 agreement. A 1000-deep linear chain resolves to ~33 roles and does not blow the
 stack.
 
-`collectPermissions` (`rbac.ts:32`) is the permission-side twin, with the same
+`collectPermissions` (`rbac.ts`) is the permission-side twin, with the same
 memo and the same bound, and it returns `{ owner, perm }` pairs — **the role that
 declared each permission travels with it**. That attribution is load-bearing for
 scope (§3.4).
@@ -141,7 +141,7 @@ scope (§3.4).
 **The bound is a traversal bound, and the two twins are rooted differently.**
 `resolveEffectiveRoles` walks from the roles a *subject* holds, so at depth > 32
 from an assigned role an id stops entering `subject.roles`. `rolesToPolicy` runs
-`collectPermissions` from **every role in the catalog** (`rbac.ts:114`), so a
+`collectPermissions` from **every role in the catalog** (`rbac.ts`), so a
 role sitting past the cut from `r0` is still within 32 of some shallower role the
 subject also holds — and that shallower role's rule carries the permission. In a
 34-role linear chain assigned at `r0`, `getEffectiveRoles` omits `r33` while
@@ -178,7 +178,7 @@ function rolesToPolicy(
 ): AccessControl.IPolicy
 ```
 
-`src/core/rbac/rbac.ts:102`. One rule per `(role, permission)` pair — including
+`src/core/rbac/rbac.ts`. One rule per `(role, permission)` pair — including
 inherited permissions, flattened — inside a single policy:
 
 | Field | Value |
@@ -210,7 +210,7 @@ Four details in the condition construction that each fixed a silent bug:
    silently became unconditional. The shared `evalConditionGroup` reads an unknown
    group as `false`, so it fails closed instead. `rbac-scope-attribution.test.ts`
    pins `{"nome":[]}` surviving into the rule.
-2. **The base conditions get their own `all` wrapper** (`rbac.ts:157`), so the
+2. **The base conditions get their own `all` wrapper** (`rbac.ts`), so the
    author's group always sits one level down whatever its key is. Splicing an
    `all` body in-line was depth-neutral while `any`/`none` had to be nested, so
    the identical tree crossed `MAX_CONDITION_DEPTH` in one shape and not the
@@ -219,7 +219,7 @@ Four details in the condition construction that each fixed a silent bug:
    `permission-condition-depth-parity.test.ts` checks every nesting level from 1
    to `MAX_CONDITION_DEPTH + 1` for `all` vs `any` parity, against both the
    evaluator and `validateRole`.
-3. **`IAM_RBAC_CONDITION_DEPTH = 1`** (`rbac.ts:86`) is the depth at which a
+3. **`IAM_RBAC_CONDITION_DEPTH = 1`** (`rbac.ts`) is the depth at which a
    permission's own condition group starts, because of that wrapper. Anything
    evaluating or checking a permission's conditions *outside* the generated
    policy must start there, not at `0`. The compiled table starting at `0` handed
@@ -366,7 +366,7 @@ the grant. That is the same silent success `iamAssertNoAssignOptions` refuses fo
 a dropped `expiresAt` and `iamAssertRoleExists` refuses for an unknown role id.
 
 The guard is `iamAssertAssignableScope(adapter, scope, intent)`
-(`src/shared/scope.ts:60`). It also refuses `''`, which five of the six adapters
+(`src/shared/scope.ts`). It also refuses `''`, which five of the six adapters
 accepted with five different outcomes.
 
 **Lookups are exempt.** `intent: 'lookup'` allows `'*'`, because a revoke
@@ -377,8 +377,8 @@ has to be able to delete them:
 await engine.admin.revokeRole('u2', 'admin', '*')   // still works
 ```
 
-The engine wraps it as `assertAssignableScope` (`engine.libs.ts:406`) and calls it
-from `assertTriple` (`engine.libs.ts:409`), whose `intent` parameter defaults to
+The engine wraps it as `assertAssignableScope` (`engine.libs.ts`) and calls it
+from `assertTriple`, whose `intent` parameter defaults to
 `'grant'`. Where each intent applies:
 
 | Call | `scope` argument intent |
@@ -389,7 +389,7 @@ from `assertTriple` (`engine.libs.ts:409`), whose `intent` parameter defaults to
 | `updateAssignmentScope` / `moveRoleScopes` `toScope` | `grant` |
 
 A move reads one scope and writes the other, so `'*'` may be moved *off*, never
-*to* (`engine.libs.ts:616`, and `engine.libs.ts:680` for the batch form).
+*to* (`engine.libs.ts`, for one move and for a batch of them).
 
 The check runs in `createAdmin` as a **pre-pass over the whole batch** before any
 row is written, not per row. The adapters guard their own `assignRole`, which for
@@ -400,7 +400,7 @@ caller who reaches the adapter directly (all six adapters have it).
 
 ### 3.2 `scopeMode` and `scopeCombine`
 
-`enrichSubjectWithScopedRoles` (`src/core/engine/engine.libs.ts:274`) merges the
+`enrichSubjectWithScopedRoles` (`src/core/engine/engine.libs.ts`) merges the
 scoped assignments that match this request's scope into `subject.roles`:
 
 ```typescript
@@ -458,7 +458,7 @@ iamScopeCovers('org-1', 'org-1.team-2', 'hierarchical')  // true
 iamScopeCovers('org-1', 'org-1.team-2', 'flat')          // false
 ```
 
-`scopeCovers` (`engine.libs.ts:234`) routes its exact-match arm through
+`scopeCovers` (`engine.libs.ts`) routes its exact-match arm through
 `matchesScope` rather than re-implementing `===`. The scope contract was
 documented in `resolve.ts` and enforced by three unrelated expressions elsewhere,
 which is how the truth tables came to disagree.
@@ -477,7 +477,7 @@ org-a" on real Postgres — `'org-b'`, `undefined`, `''`, `'*'`, `'org-ab'`,
 
 This is the part that produces answers people do not expect, so it is worth
 stating precisely. Inside `resolveSubject`
-(`src/core/engine/engine.loaders.ts:210`):
+(`src/core/engine/engine.loaders.ts`):
 
 ```typescript
 const scopedRoles = assignedScopedRoles?.flatMap((sr) =>
@@ -533,7 +533,7 @@ The consequences, each pinned in `e2e-scope-inheritance.e2e.test.ts`:
 
 ## 4. `resolveSubject` and scoped-role enrichment
 
-`resolveSubject(deps, subjectId)` (`src/core/engine/engine.loaders.ts:148`) is
+`resolveSubject(deps, subjectId)` (`src/core/engine/engine.loaders.ts`) is
 the full authorization picture for one subject. It is not a plain cached read.
 
 ```mermaid
@@ -621,7 +621,7 @@ Three distinct outcomes, and they are not the same:
 An unresolvable subject is never a throw to the caller of `can`/`check` and never
 an implicit allow: it is an empty subject, or a fail-closed deny.
 
-`can` (`src/core/engine/engine.ts:943`) and `check` (`engine.ts:1001`) each wrap
+`can` and `check` (`src/core/engine/engine.ts`) each wrap
 `_resolveSubject` in their own try/catch, because those errors escape
 `authorize()`'s catch. In development the decision carries `failure`, so a caller
 can answer 503 for `'resolution'` and 403 for an ordinary deny; production
@@ -636,11 +636,10 @@ path.
 
 `enrichSubjectWithScopedRoles` runs per request, not per resolve — the cached
 `ISubject` carries `roles` and `scopedRoles` separately, and the merge is a
-function of *this* request's scope (§3.2). It runs in `authorize`
-(`engine.ts:771`, only when `req.scope` is set and `scopedRoles` is non-empty),
-in `getEffectiveRoles` (`engine.ts:986`), in `explain` (`engine.ts:1085`), and
-once per distinct scope in the `permissions()` batch, memoized in
-`enrichedByScope` (`engine.ts:1206`). `can` and `check` do not call it
+function of *this* request's scope (§3.2). It runs in `authorize` (only when
+`req.scope` is set and `scopedRoles` is non-empty), in `getEffectiveRoles`, in
+`explain`, and once per distinct scope in the `permissions()` batch, memoized in
+`enrichedByScope`. `can` and `check` do not call it
 themselves — they reach it through `authorize`. It returns the
 original subject object unchanged when nothing matches, and the callers compare
 by identity to avoid a needless request clone.
@@ -652,7 +651,7 @@ else: a bare string would substring-match a `contains <role>` condition.
 
 ## 5. `src/core/resolve`: field paths and pattern matching
 
-`resolve(request, path, caches?)` (`src/core/resolve/resolve.ts:79`) is the field
+`resolve(request, path, caches?)` (`src/core/resolve/resolve.ts`) is the field
 resolver every condition goes through.
 
 ```typescript
@@ -674,13 +673,13 @@ split and validated once, then memoized:
   path is rejected once at parse time rather than walked per request.
 
 `BLOCKED_SEGMENTS` is exported for exactly one consumer: `isResolvablePath` in
-`src/core/validate/validate.libs.ts:94`, which must refuse what the resolver
+`src/core/validate/validate.libs.ts`, which must refuse what the resolver
 refuses. It shared only `ALLOWED_ROOTS`, so `subject.__proto__.x` passed
 validation with no issue and then resolved to `null` — the inert condition the
 validator exists to catch. On a `deny` rule that is a rule that can never fire.
 
 **Own properties only.** The walk is `Object.hasOwn(node, seg) ? Reflect.get(node, seg) : undefined`
-(`resolve.ts:101`). `Reflect.get` alone resolves through the prototype chain, so
+(`resolve.ts`). `Reflect.get` alone resolves through the prototype chain, so
 `toString`, `valueOf`, `hasOwnProperty`, `__defineGetter__` and every other
 `Object.prototype` member resolved to a *function* on any object — and an
 `exists`-gated allow fired against a subject with no attributes at all. `exists`
@@ -688,8 +687,8 @@ asks whether the request *carries* the attribute, which is an own-property
 question. A subject attribute literally named `toString` still resolves; the fix
 is about ownership, not about the name.
 
-**The return type is established, not asserted.** `isAttributeValue`
-(`resolve.ts:122`) narrows the resolved node: scalars, arrays of scalars, and
+**The return type is established, not asserted.** `iamIsAttributeValue`
+narrows the resolved node: scalars, arrays of scalars, and
 plain (or null-prototype) objects whose values are all scalars. A `Date`, a `Map`,
 a class instance, a function, a doubly-nested object or a mixed array all resolve
 to `null`. Adapters deserialize JSON and hand the result straight through, so
@@ -711,7 +710,7 @@ resolve(request, 'subject.attributes.tier', { path: myEngineCache })
 ```
 
 `pathCache` and `ALLOWED_ROOTS` are deliberately **not** re-exported from
-`src/core/resolve/index.ts:1`. Handing out the mutable `Map` lets a consumer seat
+`src/core/resolve/index.ts`. Handing out the mutable `Map` lets a consumer seat
 a bogus segment list under a path a deny rule resolves; `ALLOWED_ROOTS` is typed
 `ReadonlySet` but erases to a live `Set`, so `.delete('subject')` makes every
 `subject.*` path unresolvable — and `pathCache` memoizes that, so it sticks.
@@ -773,7 +772,7 @@ happen, and must not emit `role.assigned` for a grant the database threw away.
 Reads on the bound view still see the transaction's own uncommitted writes,
 because `buildBoundEngine` gives the local engine *fresh, empty* caches that
 always miss through to the transaction-bound adapter
-(`src/core/engine/engine.bound.ts:75`). Each admin write hits two sinks: the
+(`src/core/engine/engine.bound.ts`). Each admin write hits two sinks: the
 local caches drop the entry immediately with `broadcast: false`, and the pending
 buffer records it for the shared caches.
 
@@ -794,7 +793,7 @@ function createPending<TRole extends string = string, TScope extends string = st
 expects for its second argument, which is what lets a buffering sink stand in for
 a real engine with no change to `createAdmin`.
 
-`Pending.Effects` is what a consumer holds (`src/core/pending/pending.types.ts:38`):
+`Pending.Effects` is what a consumer holds (`src/core/pending/pending.types.ts`):
 
 | Member | Contract |
 | --- | --- |
@@ -813,7 +812,7 @@ inject or reorder entries in it.
 
 Invalidations de-duplicate by cache key, so a long transaction touching one
 subject a thousand times flushes one invalidation. `sameEntry`
-(`src/core/pending/pending.ts:5`) treats `{kind:'roles', roleId:'admin'}`,
+(`src/core/pending/pending.ts`) treats `{kind:'roles', roleId:'admin'}`,
 `{kind:'roles', roleId:'editor'}` and a bare `{kind:'roles'}` as three distinct
 entries.
 
@@ -855,7 +854,7 @@ are not re-broadcast. A flush with nothing buffered is a no-op.
 ### The API
 
 `engine.admin` exposes four list-taking methods
-(`src/core/engine/engine.types.ts:122`):
+(`src/core/engine/engine.types.ts`):
 
 ```typescript
 assignRoles(rows: readonly IAssignRow[]): Promise<Batch.Result<IAssignRow, Batch.Change>>
@@ -888,7 +887,7 @@ result.outcomes[0].value  // { changed: true } | { changed: false } | {}
 type Outcome<TRow, T = void> = { row: TRow; ok: true; value: T }
 ```
 
-`src/core/batch/batch.types.ts:38`. This is **not** a discriminated union. There
+`src/core/batch/batch.types.ts`. This is **not** a discriminated union. There
 is no `ok: false` arm and no `FailureReason`. Both role writes are idempotent, so
 a row the statement did not move is still applied — the postcondition ("the
 subject does / does not hold this role here") holds either way — and reporting it
@@ -920,7 +919,7 @@ type Change = { readonly changed?: boolean }
 Absent on MySQL (no `RETURNING`) and on every adapter that loops the single-row
 methods, which return `void`. Neither pays an extra read to find out.
 
-`creditWrites(requested, written, accountsFor)` (`src/core/batch/batch.ts:49`)
+`creditWrites(requested, written, accountsFor)` (`src/core/batch/batch.ts`)
 implements the rule: requested rows are walked in order and each claims **one**
 write not already claimed. So:
 
@@ -952,11 +951,11 @@ Every failure is **hard**: a constraint violation or driver error throws. iam ha
 no optimistic-lock miss to soften, so an error means the write genuinely failed
 and the caller's transaction should abort rather than the batch reporting a
 per-row failure and carrying on. `loopFallback`
-(`src/core/batch/batch.ts:24`) awaits serially and rejects on the first throw —
+(`src/core/batch/batch.ts`) awaits serially and rejects on the first throw —
 row three is never attempted after row two fails.
 
-The pre-pass (`assertTriple` per row, `engine.libs.ts:624` for `assignRoles`,
-`:653` for `revokeRoles`, `:675` for `moveRoleScopes`) validates
+The pre-pass (`assertTriple` per row in `engine.libs.ts`, for `assignRoles`,
+`revokeRoles` and `moveRoleScopes`) validates
 `subjectId`, `roleId`, `scope` and the `'*'`/`''` scope rules *before* the write
 loop. It is a pre-pass and not a per-row check because a caller who fixes a
 malformed row and retries would otherwise double-apply every row that had already
@@ -965,7 +964,7 @@ landed.
 ### Partial-batch failure semantics
 
 When the write loop throws part-way, `settlePartialBatch`
-(`engine.libs.ts:464`) runs before the error propagates:
+(`engine.libs.ts`) runs before the error propagates:
 
 - **Every requested subject is invalidated**, not just the landed ones. On the
   set-based path the adapter cannot say how far it got, and dropping a cache
@@ -994,7 +993,7 @@ When the write loop throws part-way, `settlePartialBatch`
 two rows asking for the same write stay distinguishable and an implementation is
 not silently required to return the very objects it was handed. `null` means
 "written, but I cannot say which rows moved" — an honest answer that costs no
-extra round trip. See `src/core/types/adapter.ts:247` for the full contract and
+extra round trip. See `src/core/types/adapter.ts` for the full contract and
 [`adapters-sql.md`](./adapters-sql.md) for the SQL.
 
 `moveRoleScopes` has no set-based form to fall back *from*: it delegates per row
@@ -1041,9 +1040,9 @@ any of them is unsettled.
    assign at.
 4. **A role-level `scope: '*'` is honoured as global at runtime, but the field
    is typed `TScope`.** `IPermission.scope` is `TScope | '*'`
-   (`src/core/types/access-control.ts:204`); `IRole.scope` is `TScope`
-   (`:232`). `effectiveScopeOf`, which both engines use, reads `'*'` at either
-   level as global, and `rbac.test.ts:185` pins that a role-level `'*'` emits no
+   (`src/core/types/access-control.ts`); `IRole.scope` is `TScope`.
+   `effectiveScopeOf`, which both engines use, reads `'*'` at either
+   level as global, and `rbac.test.ts` pins that a role-level `'*'` emits no
    scope condition. The
    consequence is only for the type checker: under a narrowed `TScope` union,
    `scope: '*'` type-checks on a permission and does not on a role. **Do:**
@@ -1052,8 +1051,8 @@ any of them is unsettled.
 
 Two notes on the test suite rather than on behaviour:
 
-- `empty-scope-contract.test.ts:43` says "`matchesScope` documents the contract
-  but no production path calls it". `scopeCovers` (`engine.libs.ts:245`) has
+- `empty-scope-contract.test.ts` says "`matchesScope` documents the contract
+  but no production path calls it". `scopeCovers` (`engine.libs.ts`) has
   since been routed through `matchesScope` deliberately, so that comment no
   longer describes the code around it.
 - `pending.test.ts` covers the invalidation buffer exhaustively, including every

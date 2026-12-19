@@ -74,11 +74,10 @@ step between "policies loaded" and "answer returned" is different.
 longer runs per request):
 
 - The two-level `Map<action, Map<resource, rules>>` bucket lookup + per-bucket
-  rule scan in
-  `evaluate.ts` (`literalBuckets`, `evaluate.ts:265-321`) — replaced by a
-  direct array index, no hashing, no scanning a bucket's rules.
+  rule scan in `evaluate.ts` (`literalBuckets`) — replaced by a direct array
+  index, no hashing, no scanning a bucket's rules.
 - `rolesToPolicy` regenerating `subject.roles contains X` RBAC rules on every
-  role-cache refresh (`rbac.ts:46-102`, every ~60s by default) — roles scatter
+  role-cache refresh (`rbac.ts`, every ~60s by default) — roles scatter
   straight into `allow`/`deny` bits at compile time instead; the generated
   rules never exist.
 - Per-request wildcard expansion (`admin:*` matched against the live action
@@ -406,7 +405,7 @@ Single-role edits already go through `admin.saveRole()`, which always passes the
 edited role's id to `invalidateRoles(roleId)` — that path already scans and
 evicts only subjects holding that role, not the whole cache. The no-id form that
 calls `subjectCache.clear()` on *every* cached subject is reached from exactly
-one place: the bulk snapshot import, `admin.import()` (`engine.libs.ts:775`),
+one place: the bulk snapshot import, `admin.import()` (`engine.libs.ts`),
 after a snapshot import touches many roles at once and invalidating everything is
 the conservative-but-correct call when you don't know which subjects any of them
 affect. (Still true in 5.9.0; the section originally named this path

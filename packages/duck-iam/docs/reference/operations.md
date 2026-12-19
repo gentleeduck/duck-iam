@@ -28,7 +28,7 @@ suite does exactly that. Nothing routes between them.
 ## 1. Metrics: the event
 
 The engine emits one `IMetricsEvent` per evaluation, through
-`hooks.onMetrics`. `src/core/engine/engine.types.ts:223`:
+`hooks.onMetrics`. `src/core/engine/engine.types.ts`:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -44,7 +44,7 @@ The engine emits one `IMetricsEvent` per evaluation, through
 It is `true` only when the verdict was allow *and* the vote carrying it was the
 engine's `defaultEffect` fallback — either no policy was applicable, or one was
 and every rule of it evaluated false. An explicit allow rule sets it `false`;
-so does every deny. The comment on `engine.hooks.ts:37-40` states the reason:
+so does every deny. The comment in `engine.hooks.ts` states the reason:
 "an allow the policies produced and an allow the engine produced because its
 adapter was unreachable must never be read off the same counter." A `failOpen`
 rate that climbs without a deploy means the policy set stopped arriving —
@@ -52,9 +52,9 @@ broken adapter, mass deletion, rules dropped by the ReDoS guard — and the
 boolean verdict alone hides all three.
 
 Emission is cheap by construction. The engine samples its clock only when a
-hook that needs it is wired (`engine.ts:757`), and a throwing `onMetrics` is
+hook that needs it is wired (`engine.ts`), and a throwing `onMetrics` is
 caught and logged rather than allowed to rewrite the decision
-(`engine.hooks.ts:69`).
+(`engine.hooks.ts`).
 
 ### Where events are *not* emitted
 
@@ -77,7 +77,7 @@ export function iamCreateMetricsAggregator(
 
 `IConfig` has one field, `sampleSize?: number`, default `1000`. It must be a
 positive integer; `0`, `-1`, `1.5`, `NaN` and `Infinity` all throw
-`IAM_METRICS_SAMPLE_SIZE_INVALID` (`metrics/index.ts:86-87`). The validation is not
+`IAM_METRICS_SAMPLE_SIZE_INVALID` (`metrics/index.ts`). The validation is not
 decoration — `sampleSize: 0` turns the ring buffer's `head % cap` into `NaN` and
 silently swallows every sample.
 
@@ -107,20 +107,20 @@ docblock and README both spell it.
 `samples < min(total, sampleSize)` is a real signal, not rounding.
 The decision is always counted; only the latency sample can be refused. A
 `durationMs` that is `NaN`, `±Infinity` or negative is dropped
-(`metrics/index.ts:112`) because one such value in a `Float64Array` makes the
+(`metrics/index.ts`) because one such value in a `Float64Array` makes the
 percentile sort's comparator inconsistent and returns `NaN` for every quantile
 until the ring rolls over — a `/metrics` route then serialises that as `null`
 and the latency dashboard flatlines. Zero is kept: it is a legitimate duration
-for a cache hit, and `metrics-hostile-durations.test.ts:52` pins the boundary so
+for a cache hit, and `metrics-hostile-durations.test.ts` pins the boundary so
 the guard cannot be widened to `> 0`. Such values reach the aggregator from a
 clock that went backwards, or from a caller forwarding a hand-built event.
 
-Percentiles are nearest-rank (`metrics/index.ts:150`) over a sorted copy of
-the live region (`:125`), computed per `snapshot()` at `O(n log n)`. At the
+Percentiles are nearest-rank (`metrics/index.ts`) over a sorted copy of
+the live region, computed per `snapshot()` at `O(n log n)`. At the
 default cap of 1000 that is a few microseconds and avoids a streaming-quantile
 dependency. The window is a ring: `max` reports the *window* max, so a 100 ms
 outlier disappears once `sampleSize` newer samples have arrived
-(`metrics.test.ts:94`).
+(`metrics.test.ts`).
 
 ## 3. Wiring metrics into a collector
 
@@ -222,11 +222,11 @@ export function createIamRedisInvalidator<TRole extends string = string>(
 ```
 
 Every engine's admin write clears its own caches and calls
-`invalidator.publish(event)` (`engine.invalidation.ts:70,94,117,178`). Every
+`invalidator.publish(event)` (`engine.invalidation.ts`). Every
 engine subscribed to the same channel receives the event and applies the
 matching local eviction with `broadcast: false` — a received event is never
 re-published, or fleet traffic would grow with the square of the fleet
-(`engine.invalidation.ts:185`).
+(`engine.invalidation.ts`).
 
 ### Configuration
 
@@ -260,7 +260,7 @@ my-app:iam:tenant:acme                     # both
 The tenant regex exists to stop a pub/sub wildcard or a separator from reaching
 the channel name through an attacker-controlled tenant identifier. An id with a
 space, a `*`, or the empty string throws at construction
-(`redis-invalidator.test.ts:212`).
+(`redis-invalidator.test.ts`).
 
 Channel routing decides who Redis *delivers* to. It says nothing about what a
 node *accepts* from someone who publishes to its channel directly — which is why
@@ -274,7 +274,7 @@ Redis pub/sub is fire-and-forget, and this module adds no store-and-forward. So:
   idempotent, so re-applying the same event is harmless. Out-of-order delivery
   converges too: every event is a *drop*, never a grant, so any order of
   revoke/grant/revoke ends at the store's answer
-  (`e2e-invalidation-cross-instance.e2e.test.ts:305`).
+  (`e2e-invalidation-cross-instance.e2e.test.ts`).
 - **Zero-times for a replica that was down, disconnected, or not yet
   subscribed.** There is no replay, no backlog, no sequence number. A replica
   that misses a message never learns about it.
@@ -285,10 +285,10 @@ Redis pub/sub is fire-and-forget, and this module adds no store-and-forward. So:
 **How long a missed invalidation can serve a stale decision: one `cacheTTL`.**
 That is the only backstop, and it covers all of it — the subject cache, the role
 cache, the policy cache and the compiled table
-(`e2e-invalidation-failure-modes.e2e.test.ts:282` measures each). `cacheTTL`
+(`e2e-invalidation-failure-modes.e2e.test.ts` measures each). `cacheTTL`
 defaults to 60 seconds. A time-boxed grant can expire earlier, because
 `IamLRUCache.set` caps the entry at the grant's own `notAfter`
-(`shared/cache.ts:106`) — but nothing shortens the window for an ordinary
+(`shared/cache.ts`) — but nothing shortens the window for an ordinary
 revoke. Both directions are possible, because a grant publishes
 `{kind:'subject'}` exactly as a revoke does: the deaf replica serves a stale
 **allow** for a revoked role, and a stale **deny** for a freshly granted one,
@@ -300,16 +300,16 @@ Nothing throws and no request errors.
 failover, or a Redis restart therefore leaves the node deaf *unless the client
 library resubscribes on reconnect* — ioredis and node-redis v4 do; a hand-rolled
 client may not. Both halves are pinned:
-`e2e-invalidation-failure-modes.e2e.test.ts:250` proves duck-iam re-issues
-nothing, and `:364` proves a self-resubscribing client converges again. Nothing
+`e2e-invalidation-failure-modes.e2e.test.ts` proves duck-iam re-issues
+nothing, and that a self-resubscribing client converges again. Nothing
 in duck-iam notices either way, and **`engine.healthCheck()` reports `ok: true`
-while permanently deaf** (`:359`). Do not treat healthCheck as invalidation
+while permanently deaf**. Do not treat healthCheck as invalidation
 liveness; monitor `PUBSUB NUMSUB <channel>` instead.
 
 A *rejected* first subscribe is different from a killed connection: it is
 reported through `onSubscribeError` and **retried on the next `subscribe()`
 call**, because `subscribed` is only latched after the promise resolves
-(`invalidators/redis/index.ts:530`; the two flags are declared at `:505-506`). That two-latch shape replaced a version
+(`invalidators/redis/index.ts`). That two-latch shape replaced a version
 that set the flag before the call could fail, which left a node deaf for its
 whole lifetime with the rejection unhandled.
 
@@ -344,7 +344,7 @@ accepted only when `secret` is `null`.
 `{kind:'policies'}`, `{kind:'roles', roleId?}`, `{kind:'subject', subjectId}`.
 The vocabulary is drop-only. There is no verb that grants anything, so no forged
 message can produce an allow the store does not have
-(`e2e-invalidation-failure-modes.e2e.test.ts:614`). The worst a forger achieves
+(`e2e-invalidation-failure-modes.e2e.test.ts`). The worst a forger achieves
 is a cache wipe.
 
 ### Why the channel is inside the signature
@@ -359,7 +359,7 @@ compares it with the channel the message arrived on.
 
 `acceptLegacyUnboundEnvelopes` re-opens exactly that hole, knowingly, and warns
 once per channel at construction while it is on. The warning is gated on a
-`secret` being set as well (`invalidators/redis/index.ts:422`) — with no secret
+`secret` being set as well (`invalidators/redis/index.ts`) — with no secret
 there is no signature to unbind, and the flag changes nothing. It exists for the middle of a
 rolling upgrade, where a v1 node's invalidations would otherwise be dropped —
 and a dropped invalidation is a cache honouring a revoked grant until its TTL,
@@ -381,7 +381,7 @@ the live object emitted the literal token `undefined` for a property
 and the signature could never match. `cache.invalidateRoles()` with no argument
 publishes exactly that shape — `{kind:'roles', roleId: undefined}` — so a
 blanket role revoke stopped propagating the moment signing was enabled
-(`redis-invalidator-signed-preimage.test.ts:52`). Round-tripping first also
+(`redis-invalidator-signed-preimage.test.ts`). Round-tripping first also
 covers `Date`, `toJSON`, functions, symbols and array holes without enumerating
 them, and is byte-identical for any value that survives JSON unchanged.
 
@@ -431,14 +431,14 @@ flowchart TD
 Notes on individual gates:
 
 - The size cap is measured in **bytes**, not `String.length` — a surrogate-heavy
-  payload sneaks past a `.length` check (`redis-invalidator.test.ts:317`).
+  payload sneaks past a `.length` check (`redis-invalidator.test.ts`).
 - The depth/key walk is iterative, so the guard itself cannot stack-overflow on
-  a 100 000-deep payload (`:381`). Everything before the HMAC is pre-auth and
+  a 100 000-deep payload. Everything before the HMAC is pre-auth and
   has to be cheap and stack-safe.
 - Signature compare is `timingSafeEqual` over decoded hex, with a length check
   first so a mismatched length cannot short-circuit into a timing oracle. A
   static test asserts the `node:crypto` import so nobody refactors it back to
-  `===` (`:253`).
+  `===`.
 - The replay window is ±30 s and **symmetric**. A node whose clock is more than
   30 seconds off its peers drops every inbound envelope with
   `'replay window exceeded'`. Keep NTP healthy; this is the failure that looks
@@ -451,11 +451,11 @@ Notes on individual gates:
   consequence: a node that publishes the same event twice inside one millisecond
   produces one envelope twice, and peers apply it once, which is the same wipe
   (`envelope-replay.test.ts`,
-  `e2e-invalidation-failure-modes.e2e.test.ts:479`).
+  `e2e-invalidation-failure-modes.e2e.test.ts`).
 - A `v:1` envelope is refused in unsigned mode rather than accepted as
   best-effort: honouring it would let an attacker forge `instanceId`, and a
   forged match against the receiver's own id would *suppress* legitimate
-  invalidations (`redis-invalidator.test.ts:218`).
+  invalidations (`redis-invalidator.test.ts`).
 - Self-echo filtering is by the per-instance UUID in the payload. Without it,
   every local invalidate would come back through the subscriber and re-clear the
   caches the node just rebuilt.
@@ -484,7 +484,7 @@ directions, for the whole rollout. Caches never converge. The failure is stale
 *allow*: a revoked role keeps working on every node until its own TTL retires
 it. Nothing threw, no request errored, and one log line a minute said so. The
 e2e suite reproduces the split fleet against a real Redis
-(`e2e-invalidation-failure-modes.e2e.test.ts:427`).
+(`e2e-invalidation-failure-modes.e2e.test.ts`).
 
 The full set of `reason` strings:
 
@@ -526,7 +526,7 @@ Three properties of the hook are deliberate:
   throws takes the client's listener down with it.
 
 The hook *replaces* the console warning rather than doubling it
-(`redis-invalidator-drop-reporting.test.ts:135`). And note the last row of the
+(`redis-invalidator-drop-reporting.test.ts`). And note the last row of the
 table: if you wire `onMessageDropped` but not `onPublishError`, publish failures
 arrive at `onMessageDropped` too, with a `publish failed (...)` reason, because
 `reportPublishFailure` falls through to the same reporter.
@@ -538,7 +538,7 @@ warning for a broker outage happening at the same time — the report an operato
 needs most, suppressed by traffic anyone with PUBLISH rights can generate. The
 key now carries the kind (`'inbound\0<channel>'` vs `'publish\0<channel>'`), and
 a NUL cannot occur in a channel name so the namespaces cannot collide
-(`redis-invalidator-drop-reporting.test.ts:190`).
+(`redis-invalidator-drop-reporting.test.ts`).
 
 **What an operator should do about a drop.** Read the reason, not the count:
 
@@ -562,7 +562,7 @@ onSubscribeError?: (err: Error, channel: string) => void
 Both receive the effective (tenant-namespaced) channel, and a non-`Error` thrown
 value is wrapped before it reaches the hook. Both are fail-soft: a throwing hook
 is swallowed. When no hook is wired, each warns instead — the failure is never
-silent (`redis-invalidator-publish-failure.test.ts:71`).
+silent (`redis-invalidator-publish-failure.test.ts`).
 
 `onPublishError` catches both a synchronous throw **and a rejected promise**.
 Only the first used to be caught, and a real client does not fail that way:
@@ -594,7 +594,7 @@ tenant, so the second and every later unsigned invalidator constructed in
 silence — and the single warning that did fire named no channel, leaving an
 operator who fixed "the" unsigned invalidator no way to learn the other forty
 were still unsigned. Two tenants on one base channel now report separately, and
-one tenant reports once (`redis-invalidator.test.ts:137,171`).
+one tenant reports once (`redis-invalidator.test.ts`).
 
 **What this changes for an operator reading logs:** a warning that fires once per
 instance is a *configuration* statement, not an event stream. Its absence after
@@ -612,7 +612,7 @@ denies if it carries any deny rule, otherwise it casts `defaultEffect`. Skipping
 it is what would turn a throw into an allow under `combine: 'and'`.
 
 Every call site routes through `safeErrorReport`
-(`src/core/evaluate/evaluate.libs.ts:531`), which exists because the hook is
+(`src/core/evaluate/evaluate.libs.ts`), which exists because the hook is
 invoked from *inside* the catch that implements that Indeterminate contract:
 called raw, a hook that throws propagates out of that catch, the vote is never
 cast, and the evaluation unwinds — the padded field that defeated the deny rule
@@ -670,7 +670,7 @@ SHA-256 — a digest rather than a `[redacted]` marker because operators still
 need to tell two tenants' warnings apart. It is unsalted, deliberately: a
 per-process salt would redact just as well and be useless, because the same
 tenant would read differently on every host and nobody could correlate an
-incident across replicas. `redis-invalidator-channel-redaction.test.ts:69` pins
+incident across replicas. `redis-invalidator-channel-redaction.test.ts` pins
 the no-salt property for exactly that reason.
 
 This is not a confidentiality boundary. A small tenant-id space enumerates
@@ -688,7 +688,7 @@ yourself.
 setInvalidator(invalidator: IamEngineTypes.IInvalidator<TRole> | null): void
 ```
 
-`src/core/engine/engine.ts:368`. Added in duck-iam **5.8.1**.
+`src/core/engine/engine.ts`. Added in duck-iam **5.8.1**.
 
 `IConfig.invalidator` is constructor-only, and engines are commonly built at
 module import time — before any request-scoped or replica-specific Redis client
@@ -738,7 +738,7 @@ Contract:
 
 - **Validated, not trusted.** Anything that is neither `null` nor an object with
   `publish` and `subscribe` **functions** throws
-  `IAM_ENGINE_INVALIDATOR_SHAPE_INVALID` (`engine.ts:370`). An invalidator
+  `IAM_ENGINE_INVALIDATOR_SHAPE_INVALID` (`engine.ts`). An invalidator
   arriving after construction comes from wherever the caller's client was built;
   a missing `subscribe` would otherwise surface much later as invalidations that
   silently never arrive.
@@ -749,7 +749,7 @@ Contract:
   called.
 - **`null` detaches** and returns the engine to local-only invalidation.
 - **`IConfig.invalidator` routes through this same method**
-  (`engine.ts:287`), so the constructor path and the late-attach path validate
+  (`engine.ts`), so the constructor path and the late-attach path validate
   and subscribe identically. Use the constructor field when the client already
   exists at construction; that is its whole remaining purpose.
 - **A `withTransaction` view is unaffected.** A transaction-bound view
@@ -798,7 +798,7 @@ never yields an entry `get` would refuse. `stats` gives `{hits, misses, size}`;
 `\` are backslash-escaped, and a leading `@` is escaped because `@` is the scope
 marker — that marker is what disambiguates a three-segment key. Without it
 `('read','doc','42')` and `('doc','42',undefined,'read')` both produced
-`read:doc:42`, so two different checks in one `checkMany` shared a map entry and
+`read:doc:42`, so two different checks in one batch shared a map entry and
 one could answer for the other. `iamParsePermissionKey` returns `null` unless
 the key re-encodes to itself, because "well-formed" has to mean "in the image of
 the builder": a hand-built key that merely *splits* left the client disagreeing
@@ -908,7 +908,7 @@ sweep in the wrong place.
   label.
 - `secret` set from the same source on every replica. Without it, anyone with
   PUBLISH rights on the channel wipes every node's caches
-  (`e2e-invalidation-failure-modes.e2e.test.ts:599`).
+  (`e2e-invalidation-failure-modes.e2e.test.ts`).
 - `engine.dispose()` in your shutdown path.
 
 ### Monitor
