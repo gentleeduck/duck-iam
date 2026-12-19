@@ -2,10 +2,10 @@
 import { evalConditionGroup } from '../../conditions/conditions'
 import { evaluatePolicyFast, type IVoteSource } from '../../evaluate/evaluate'
 import { combiners, policyHasDenyRule, safeErrorReport } from '../../evaluate/evaluate.libs'
-import { IAM_RBAC_CONDITION_DEPTH } from '../../rbac/rbac'
+import { IAM_RBAC_CONDITION_DEPTH, rolesToPolicy } from '../../rbac/rbac'
 import type { AccessControl, IamRequest } from '../../types'
 import { scopeCovers } from '../engine.libs'
-import { CellKind, type CompiledTable, type DynamicPolicyGroup } from './compiled.types'
+import { CellKind, type CompiledTable, type DynamicPolicyGroup, type RbacGrant } from './compiled.types'
 
 type Caches = { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> }
 
@@ -26,10 +26,9 @@ function evaluateDynamicCell(
   const perPolicy: boolean[] = []
   // Parallel to `perPolicy`: whether that group's allow came from `defaultEffect`, not a rule that fired.
   const fromDefault: boolean[] = []
-  const subjectRoles = Array.isArray(req.subject.roles) ? req.subject.roles : []
   for (const group of groups) {
     // A subject without a targeted role gets no vote from the group, as in policyApplies().
-    if (group.targetRoles && !group.targetRoles.some((r) => subjectRoles.includes(r))) continue
+    if (group.targetRoles && !group.targetRoles.some((r) => req.subject.roles.includes(r))) continue
     try {
       const matched = group.rules
         .filter((rule) => evalConditionGroup(req, rule.conditions, 0, caches))
@@ -86,13 +85,53 @@ function abacFlatVote(
   return evaluateDynamicCell(groups, req, defaultEffect, table.policyCombine, caches, onPolicyError, voteSource)
 }
 
+/** The policy a bad role permission is reported under, as the interpreter does. Never evaluated. */
+const RBAC_POLICY: AccessControl.IPolicy = Object.freeze(rolesToPolicy([]))
+
+/** Numbers the RBAC votes, for {@link RbacGrant.triedBy}. */
+let votes = 0
+
+/**
+ * Whether a grant in `byRole` that the subject holds applies to the request. Each is caught on its own, so a bad
+ * permission skips only itself (as `rulesAbstainOnThrow`).
+ * NOTE: abstaining per grant loses no deny, because role permissions are allow-only.
+ */
+function heldGrantApplies(
+  byRole: ReadonlyMap<string, readonly RbacGrant[]>,
+  req: IamRequest.IAccessRequest,
+  scopeMode: 'flat' | 'hierarchical',
+  caches?: Caches,
+  onPolicyError?: AccessControl.PolicyErrorHandler,
+): boolean {
+  const vote = ++votes
+  const { roles } = req.subject
+  for (let i = 0; i < roles.length; i++) {
+    const grants = byRole.get(roles[i]!)
+    if (!grants) continue
+    for (let k = 0; k < grants.length; k++) {
+      const g = grants[k]!
+      if (g.triedBy === vote) continue
+      g.triedBy = vote
+      if (g.scope !== undefined && !scopeCovers(g.scope, req.scope, scopeMode)) continue
+      if (!g.conditions) return true
+      try {
+        // NOTE: not depth `0`: `rolesToPolicy` nests `perm.conditions` one level down, and the limits must match.
+        if (evalConditionGroup(req, g.conditions, IAM_RBAC_CONDITION_DEPTH, caches)) return true
+      } catch (err) {
+        safeErrorReport(onPolicyError, err, RBAC_POLICY)
+      }
+    }
+  }
+  return false
+}
+
 /**
  * RBAC's single vote, OR'd over `allow`, `rbacDynamic` and `rbacResidual`. A miss votes `defaultEffect` only when
  * some role grants this exact pair; otherwise `null`. See `CompiledTable.rbacResidual` for why it is ONE vote.
+ * PERF: only the roles the subject holds are looked at, so the cost does not grow with the catalog.
  */
 function rbacVote(
   table: CompiledTable,
-  mask: number,
   action: string,
   resource: string,
   req: IamRequest.IAccessRequest,
@@ -104,28 +143,31 @@ function rbacVote(
   if (voteSource) voteSource.fromDefault = false
   if (!table.hasRbacSource) return null
 
+  const { roles } = req.subject
+  // Whether any role at all grants this exact pair, this subject's or not.
+  let granted = false
+
   // NOTE: `actionId`/`resourceId` are shared with ABAC, so a known dimension does not mean some role grants it.
   const a = table.actionId.get(action)
   const r = table.resourceId.get(resource)
-  const idx = a !== undefined && r !== undefined ? a * table.nResources + r : undefined
-  const cellAllow = idx !== undefined ? table.allow[idx]! : 0
-  if ((mask & cellAllow) !== 0) return true
+  if (a !== undefined && r !== undefined) {
+    const idx = a * table.nResources + r
 
-  // Scoped/conditioned grants, caught per group so one bad permission skips only itself (as `rulesAbstainOnThrow`).
-  // NOTE: abstaining per grant loses no deny, because role permissions are allow-only.
-  const groups = idx !== undefined ? table.rbacDynamic[idx] : undefined
-  if (groups) {
-    for (const g of groups) {
-      if ((mask & g.roleMask) === 0) continue
-      if (g.scope !== undefined && !scopeCovers(g.scope, req.scope, table.scopeMode)) continue
-      try {
-        // NOTE: not depth `0`: `rolesToPolicy` nests `perm.conditions` one level down, and the limits must match.
-        if (g.conditions && !evalConditionGroup(req, g.conditions, IAM_RBAC_CONDITION_DEPTH, caches)) continue
-      } catch (err) {
-        safeErrorReport(onPolicyError, err, g.policy)
-        continue
+    const row = table.allowRow[idx]!
+    if (row !== -1) {
+      granted = true
+      const { allow, roleId } = table
+      const base = row * table.words
+      for (let i = 0; i < roles.length; i++) {
+        const role = roleId.get(roles[i]!)
+        if (role !== undefined && (allow[base + (role >> 5)]! & (1 << (role & 31))) !== 0) return true
       }
-      return true // role permissions are allow-only - first match wins
+    }
+
+    const byRole = table.rbacDynamic[idx]
+    if (byRole) {
+      granted = true
+      if (heldGrantApplies(byRole, req, table.scopeMode, caches, onPolicyError)) return true
     }
   }
 
@@ -145,9 +187,7 @@ function rbacVote(
   }
 
   // No source matched. A grant here held by any role, even one this subject lacks, still makes this a real vote.
-  // SECURITY: skip `roleMask === 0` groups (shadowed duplicate role ids); counting them fails open on default allow.
-  const hasAnyGrant = cellAllow !== 0 || groups?.some((g) => g.roleMask !== 0) === true
-  if (!hasAnyGrant) return null
+  if (!granted) return null
   if (voteSource) voteSource.fromDefault = true
   return defaultEffect === 'allow'
 }
@@ -158,7 +198,6 @@ function rbacVote(
  */
 export function lookup(
   table: CompiledTable,
-  mask: number,
   action: string,
   resource: string,
   req: IamRequest.IAccessRequest,
@@ -178,7 +217,7 @@ export function lookup(
   }
 
   push(abacFlatVote(table, action, resource, req, defaultEffect, caches, onPolicyError, voteSource))
-  push(rbacVote(table, mask, action, resource, req, defaultEffect, caches, onPolicyError, voteSource))
+  push(rbacVote(table, action, resource, req, defaultEffect, caches, onPolicyError, voteSource))
 
   for (const policy of table.residualPolicies) {
     try {

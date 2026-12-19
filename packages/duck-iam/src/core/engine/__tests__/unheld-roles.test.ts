@@ -4,10 +4,10 @@ import { mulberry32 } from '../../../test/mulberry32'
 import type { AccessControl, IamAdapter } from '../../types'
 import { IamEngine } from '../engine'
 
-// Past the compiled table's 32-role mask the engine drops to the interpreter for every check. Padding a store with
-// roles nobody holds must not move a single verdict: a tenant that grows past the limit changes evaluator, not
-// answers. `verdict-differential` compares the two evaluators on synthetic requests; this one compares them
-// through the engine, with real role resolution behind the verdict.
+// Padding a store with roles nobody holds must not move a single verdict: a tenant that grows gets the same answers.
+// The padding comes first, so it pushes the roles that matter past the first 32-bit word of the grant masks.
+// `verdict-differential` compares the two evaluators on synthetic requests; this one compares two stores through the
+// engine, with real role resolution behind the verdict.
 
 const pick = <T>(rng: () => number, xs: readonly T[]): T => xs[Math.floor(rng() * xs.length)] as T
 
@@ -125,29 +125,24 @@ async function compare(seed: number, pad: number, starveSecond = false): Promise
         for (const resource of RESOURCES) {
           for (const scope of SCOPES) {
             const res = { attributes: {}, type: resource }
-            const compiled = await leanEngine.can(subject, action, res, undefined, scope)
-            const interpreted = await paddedEngine.can(subject, action, res, undefined, scope)
-            if (compiled) out.allows++
-            if (compiled !== interpreted) {
+            const expected = await leanEngine.can(subject, action, res, undefined, scope)
+            const actual = await paddedEngine.can(subject, action, res, undefined, scope)
+            if (expected) out.allows++
+            if (expected !== actual) {
               out.divergences.push(
-                `i=${i} ${ops[opIndex]?.name} ${subject}/${action}/${resource}/${scope} compiled=${compiled} interpreter=${interpreted}`,
+                `i=${i} ${ops[opIndex]?.name} ${subject}/${action}/${resource}/${scope} lean=${expected} padded=${actual}`,
               )
             }
           }
         }
       }
     }
-
-    const health = await paddedEngine.healthCheck()
-    if (health.compiledTable?.reason !== 'role-limit-exceeded') {
-      out.divergences.push(`i=${i} the second engine is not on the role-limit fallback`)
-    }
   }
   return out
 }
 
-describe('the compiled table and the interpreter it falls back to', () => {
-  it.each(SEEDS)('answer the same through the engine (seed %i)', async (seed) => {
+describe('40 roles nobody holds', () => {
+  it.each(SEEDS)('move no verdict (seed %i)', async (seed) => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const run = await compare(seed, PAD)
     expect(run.divergences.slice(0, 3)).toEqual([])
@@ -157,12 +152,6 @@ describe('the compiled table and the interpreter it falls back to', () => {
   it('the decision matrix reports a store the writes did not reach', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const run = await compare(1, PAD, true)
-    expect(run.divergences[0], 'a store that missed every attribute write still agreed').toMatch(/compiled=/)
-  })
-
-  it('it is the padding that puts the second engine on the fallback', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const run = await compare(1, 0)
-    expect(run.divergences[0], 'an unpadded store claimed the role-limit fallback').toMatch(/not on the role-limit/)
+    expect(run.divergences[0], 'a store that missed every attribute write still agreed').toMatch(/lean=/)
   })
 })

@@ -8,7 +8,6 @@
  * console.log before/after each call so you can see request -> decision.
  *
  * Drop your own `console.log(...)` anywhere in the engine while this runs:
- *   - maskFromRoles()        src/core/engine/compiled/compiled.lookup.ts
  *   - lookup()                src/core/engine/compiled/compiled.lookup.ts
  *   - rbacVote()               src/core/engine/compiled/compiled.lookup.ts
  *   - evaluateDynamicCell()    src/core/engine/compiled/compiled.lookup.ts
@@ -34,9 +33,9 @@ type TRole = 'viewer' | 'editor' | 'admin'
 type TScope = 'org-1'
 
 // ---------------------------------------------------------------------------
-// 1. Roles — a 3-level inherits chain, so maskFromRoles/compileTable both
-//    have something to fold. `admin`'s mask bit alone should be enough to
-//    satisfy every permission below it in the chain.
+// 1. Roles — a 3-level inherits chain, so compileTable has something to fold.
+//    Holding `admin` alone should be enough to satisfy every permission below
+//    it in the chain.
 // ---------------------------------------------------------------------------
 const roles: AccessControl.IRole<TAction, TResource, TRole, TScope>[] = [
   { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },

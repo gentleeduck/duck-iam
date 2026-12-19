@@ -99,3 +99,45 @@ describe('an invalidation drops in-flight subject loads', () => {
     },
   )
 })
+
+describe('invalidateRoles outdates a table that is still being built', () => {
+  it('a permission dropped mid-build is gone from the next check', async () => {
+    // 40 roles ahead of it put `editor` past the first 32-bit word of the grant masks.
+    const pads = Array.from({ length: 40 }, (_, i) => ({ id: `pad-${i}`, name: 'Pad', permissions: [] }))
+    const editor = { id: 'editor', name: 'Editor' }
+    const adapter = new IamMemoryAdapter({
+      assignments: { u1: ['editor'] },
+      roles: [...pads, { ...editor, permissions: [{ action: 'read', resource: 'post' }] }],
+    })
+    const engine = new IamEngine({ adapter })
+    const read = () => engine.check('u1', 'read', { attributes: {}, type: 'post' })
+    expect(await read()).toBe(true)
+
+    let parked = (): void => {}
+    let release = (): void => {}
+    const isParked = new Promise<void>((resolve) => {
+      parked = resolve
+    })
+    const isReleased = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const listPolicies = adapter.listPolicies.bind(adapter)
+    adapter.listPolicies = async (opts) => {
+      adapter.listPolicies = listPolicies
+      parked()
+      await isReleased
+      return listPolicies(opts)
+    }
+
+    // Only the table needs rebuilding now. It reads the cached roles, then waits for the policies.
+    engine.cache.invalidatePolicies()
+    const inFlight = read()
+    await isParked
+    await adapter.saveRole({ ...editor, permissions: [] })
+    engine.cache.invalidateRoles()
+    release()
+    await inFlight
+
+    expect(await read()).toBe(false)
+  })
+})

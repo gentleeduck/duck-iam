@@ -185,7 +185,7 @@ describe('an inherited name is not an operator', () => {
     const table = compileTable([], [policy], 'and')
     expect(table.residualPolicies.map((p) => p.id)).toEqual(['c'])
     const req = { ...REQ, subject: { ...REQ.subject, attributes: { tier: 'gold' } } }
-    const allowed = lookup(table, 0, 'delete', 'post', req as never, 'deny', (err) => seen.push(err))
+    const allowed = lookup(table, 'delete', 'post', req as never, 'deny', (err) => seen.push(err))
     expect(allowed).toBe(false)
     expect(seen).toHaveLength(1)
     const meta = metaOf(seen[0] as IamError<'IAM_EVALUATE_ALGORITHM_UNKNOWN'>, 'IAM_EVALUATE_ALGORITHM_UNKNOWN')
@@ -197,7 +197,7 @@ describe('an inherited name is not an operator', () => {
     const table = compileTable([], [planted('c', 'eq', 'allow', 'all')], 'and')
     expect(table.residualPolicies).toEqual([])
     const req = { ...REQ, subject: { ...REQ.subject, attributes: { tier: 'gold' } } }
-    expect(lookup(table, 0, 'delete', 'post', req as never, 'deny', (err) => seen.push(err.message))).toBe(true)
+    expect(lookup(table, 'delete', 'post', req as never, 'deny', (err) => seen.push(err.message))).toBe(true)
     expect(seen).toEqual([])
   })
 

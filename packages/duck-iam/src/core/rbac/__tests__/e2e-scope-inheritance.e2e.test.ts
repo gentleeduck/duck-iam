@@ -416,9 +416,7 @@ suite('E2E scope: cross-scope inheritance on real Postgres', () => {
       }
     }
 
-    it('a permission at depth 31 (inside the cap, compiled table still active) is granted', async () => {
-      // 32 roles keeps the catalog inside IAM_MAX_COMPILED_ROLES, so both the
-      // compiled table and the interpreter answer this one.
+    it('a permission at depth 31 (inside the cap) is granted', async () => {
       await seedChain(32, { 31: [{ action: 'read', resource: 'doc' }] })
       await seedAssignment('u1', 'r0', 'org-a')
       const engine = makeEngine()

@@ -74,10 +74,7 @@ interface ISweep {
   readonly manyRoles: boolean
 }
 
-/**
- * 31/32 sit at the 32-bit grant mask's capacity; past it `compileTable` throws and both modes fall back to the
- * interpreter. The second sweep crosses each word boundary a wider mask would have.
- */
+/** A grant mask has one 32-bit word per 32 roles, so both sweeps sit on either side of a full word. */
 const SWEEPS: readonly ISweep[] = [
   {
     configs: CONFIG_COUNT,
@@ -100,7 +97,6 @@ interface IStats {
   deny: number
   roleCounts: Map<number, number>
   heldOver32: number
-  tableUnavailable: number
   wildcardPerm: number
   conditionedWildcardPerm: number
   scopedPerm: number
@@ -157,7 +153,6 @@ function newStats(): IStats {
     roleTargetedPolicy: 0,
     scopedAssignment: 0,
     scopedPerm: 0,
-    tableUnavailable: 0,
     throwingOperator: 0,
     unknownAlgorithm: 0,
     unknownGroupKey: 0,
@@ -478,21 +473,14 @@ async function buildAdapter(cfg: IGeneratedConfig): Promise<IamMemoryAdapter> {
 
 /** Records the compiled table's shape, so catalog variety is asserted on structure rather than generator intent. */
 function recordTableShape(cfg: IGeneratedConfig, stats: IStats): void {
-  let table: ReturnType<typeof compileTable>
-  try {
-    table = compileTable(cfg.roles, cfg.policies, cfg.policyCombine, cfg.scopeMode)
-  } catch {
-    // Past 32 roles both modes fall back to the interpreter; counted as its own shape.
-    stats.tableUnavailable++
-    return
-  }
+  const table = compileTable(cfg.roles, cfg.policies, cfg.policyCombine, cfg.scopeMode)
   for (let i = 0; i < table.kind.length; i++) {
     if (table.touched[i] === 0) continue
     if (table.kind[i] === CellKind.CONST_ALLOW) stats.constAllowCells++
     else if (table.kind[i] === CellKind.CONST_DENY) stats.constDenyCells++
     else stats.dynamicCells++
   }
-  for (const g of table.rbacDynamic) if (g !== undefined) stats.rbacDynamicCells += g.length
+  for (const byRole of table.rbacDynamic) if (byRole !== undefined) stats.rbacDynamicCells++
   stats.residualPolicies += table.residualPolicies.length
 }
 
@@ -684,7 +672,6 @@ describe('E2E verdict parity: compiled table vs interpreter over generated catal
       'roleTargetedPolicy',
       'scopedAssignment',
       'scopedPerm',
-      'tableUnavailable',
       'throwingOperator',
       'unknownAlgorithm',
       'unknownGroupKey',
@@ -698,7 +685,7 @@ describe('E2E verdict parity: compiled table vs interpreter over generated catal
       const value = stats[key]
       expect(typeof value === 'number' ? value : 0, `generator never produced "${key}"`).toBeGreaterThan(0)
     }
-    // The role-limit fallback and fail-open defaultEffect both warn, so zero means the stub never ran.
+    // A fail-open defaultEffect warns, so zero means the stub never ran.
     expect(warnCount).toBeGreaterThan(0)
 
     // One sample per distinct shape, so a frequent divergence cannot hide a rarer one.

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../../adapters/memory'
 import { iamBuildPermissionKey } from '../../../../shared/keys'
+import type { AccessControl } from '../../../types'
 import { IamEngine } from '../../engine'
 
 // Production (compiled table) vs development (interpreter) verdicts over the same data, per `policyCombine`.
@@ -176,52 +177,81 @@ describe('production mode: mixed simple+residual RBAC on one role (regression)',
   })
 })
 
-describe('role count beyond the 32-bit mask capacity', () => {
-  // `1 << 32` wraps to bit 0, so role-32 would borrow role-0's grants. Past 32 roles the engine uses the interpreter.
-  const tooManyRoles = Array.from({ length: 33 }, (_, i) => ({
+describe('a subject handed straight to authorize()', () => {
+  // Nothing has deduplicated or resolved these roles, unlike a subject the engine loads itself.
+  const broken = { all: [{ field: 'resource.attributes.blob', operator: 'matches' as const, value: '^a+$' }] }
+  const roles = [
+    { id: 'reader', name: 'Reader', permissions: [{ action: 'read', resource: 'post' }] },
+    { id: 'editor', name: 'Editor', permissions: [{ action: 'edit', conditions: broken, resource: 'post' }] },
+  ]
+
+  it.each(['development', 'production'] as const)(
+    'may repeat a role or name an unknown one (mode: %s)',
+    async (mode) => {
+      const reported: string[] = []
+      const engine = new IamEngine({
+        adapter: new IamMemoryAdapter({ roles }),
+        hooks: { onPolicyError: (_err, policyId) => reported.push(policyId) },
+        mode,
+      })
+      const allowed = async (action: string, held: string[]) => {
+        const answer: boolean | AccessControl.IDecision = await engine.authorize({
+          action,
+          resource: { attributes: { blob: 'a'.repeat(4096) }, type: 'post' },
+          subject: { attributes: {}, id: 'u1', roles: held },
+        })
+        return typeof answer === 'boolean' ? answer : answer.allowed
+      }
+      expect(await allowed('read', ['ghost', 'reader', 'reader'])).toBe(true)
+      expect(await allowed('read', ['ghost', 'ghost'])).toBe(false)
+      expect(reported).toEqual([])
+      expect(await allowed('edit', ['editor', 'ghost', 'editor'])).toBe(false)
+      expect(reported).toEqual(['__rbac__'])
+    },
+  )
+
+  it.each(['development', 'production'] as const)(
+    'may have no scopedRoles, also when the request has a scope (mode: %s)',
+    async (mode) => {
+      const engine = new IamEngine({ adapter: new IamMemoryAdapter({ roles }), mode })
+      const answer: boolean | AccessControl.IDecision = await engine.authorize({
+        action: 'read',
+        resource: { attributes: {}, type: 'post' },
+        scope: 'org-1',
+        subject: { attributes: {}, id: 'u1', roles: ['reader'] },
+      })
+      expect(typeof answer === 'boolean' ? answer : answer.allowed).toBe(true)
+    },
+  )
+})
+
+describe('more roles than one 32-bit word holds', () => {
+  // `1 << 32` wraps to bit 0, so role-32 must get a word of its own or it borrows role-0's grants.
+  const roles33 = Array.from({ length: 33 }, (_, i) => ({
     id: `role-${i}`,
     name: `Role ${i}`,
     permissions: i === 0 ? [{ action: 'delete', resource: 'secret' }] : [],
   }))
-  const overLimitAdapter = () =>
+  const adapterOf33 = () =>
     new IamMemoryAdapter({
-      roles: tooManyRoles,
+      roles: roles33,
       policies: [],
       assignments: { guest: ['role-32'], root: ['role-0'] },
       attributes: { guest: {}, root: {} },
     })
 
-  const engineOf = (mode: 'development' | 'production') =>
-    new IamEngine({ adapter: overLimitAdapter(), defaultEffect: 'deny', mode })
-
   it.each(['development', 'production'] as const)('does not alias role-32 onto role-0 (mode: %s)', async (mode) => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      const engine = engineOf(mode)
-      const secret = { type: 'secret', attributes: {} }
-      // role-32 has no permissions of its own, so this must deny.
-      expect(await engine.can('guest', 'delete', secret)).toBe(false)
-      // Not a blanket deny: role-0's real grant still works over the same config.
-      expect(await engine.can('root', 'delete', secret)).toBe(true)
-    } finally {
-      warn.mockRestore()
-    }
+    const engine = new IamEngine({ adapter: adapterOf33(), defaultEffect: 'deny', mode })
+    const secret = { type: 'secret', attributes: {} }
+    // role-32 has no permissions of its own, so this must deny.
+    expect(await engine.can('guest', 'delete', secret)).toBe(false)
+    // Not a blanket deny: role-0's real grant still works over the same config.
+    expect(await engine.can('root', 'delete', secret)).toBe(true)
   })
 
-  it('production and development agree over an over-limit config', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      const production = engineOf('production')
-      // Not `engineOf('development')`: its `TMode` union drops `check()`'s development-only `IDecision` type.
-      const development = new IamEngine({ adapter: overLimitAdapter(), defaultEffect: 'deny', mode: 'development' })
-      const secret = { type: 'secret', attributes: {} }
-      for (const subject of ['guest', 'root']) {
-        expect(await production.can(subject, 'delete', secret)).toBe(
-          (await development.check(subject, 'delete', secret)).allowed,
-        )
-      }
-    } finally {
-      warn.mockRestore()
-    }
+  it('answers from the table in production, without loading the interpreter policies', async () => {
+    const engine = new IamEngine({ adapter: adapterOf33(), defaultEffect: 'deny', mode: 'production' })
+    expect(await engine.can('root', 'delete', { type: 'secret', attributes: {} })).toBe(true)
+    expect(engine.stats.get().mergedPolicies.misses).toBe(0)
   })
 })

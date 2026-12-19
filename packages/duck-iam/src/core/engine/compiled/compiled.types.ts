@@ -11,18 +11,16 @@ export enum CellKind {
 }
 
 /**
- * A literal-action/resource role permission with a scope and/or conditions, pre-filtered to one cell.
+ * A literal-action/resource role permission with a scope and/or conditions, listed under every role that holds it.
  * WARN: folded into the single RBAC vote by `rbacVote()`, never a separate voter; see `CompiledTable.rbacResidual`.
  */
-export interface RbacRuleGroup {
-  /** One bit per role holding this permission, inheritance-expanded like the `allow` mask. */
-  readonly roleMask: number
+export interface RbacGrant {
   /** Literal scope required, if any (`perm.scope ?? role.scope`, excluding `undefined`/`'*'`). */
   readonly scope?: string
   /** `perm.conditions`, if any. */
   readonly conditions?: AccessControl.IConditionGroup
-  /** Synthetic policy shared by every rbacDynamic group so a bad condition reaches `onPolicyError`. Never evaluated. */
-  readonly policy: AccessControl.IPolicy
+  /** The last vote that tried this grant, which a subject meets once per held role that has or inherits it. */
+  triedBy: number
 }
 
 /** One policy's pre-filtered candidate rules for a single (action, resource) cell. */
@@ -38,7 +36,8 @@ export interface DynamicPolicyGroup {
 
 /**
  * The model baked into flat arrays indexed by `actionId * nResources + resourceId`, so most checks are a bit test.
- * NOTE: never mutated; replaced wholesale on invalidation so a request already reading it sees one consistent model.
+ * NOTE: never mutated, {@link RbacGrant.triedBy} aside; replaced wholesale on invalidation so a request already
+ * reading it sees one consistent model.
  */
 export interface CompiledTable {
   readonly nResources: number
@@ -47,7 +46,7 @@ export interface CompiledTable {
   readonly roleId: ReadonlyMap<string, number>
   readonly policyCombine: AccessControl.PolicyCombine
   /**
-   * `IConfig.scopeMode`, baked in because {@link RbacRuleGroup} scopes are matched at lookup;
+   * `IConfig.scopeMode`, baked in because {@link RbacGrant} scopes are matched at lookup;
    * `'hierarchical'` also matches descendant scopes.
    */
   readonly scopeMode: 'flat' | 'hierarchical'
@@ -55,15 +54,21 @@ export interface CompiledTable {
   readonly kind: Uint8Array
   /** 0 means the flat layer has no vote at this cell (defaultEffect applies). */
   readonly touched: Uint8Array
-  /** RBAC grant mask, one bit per role (see `roleId`), filled regardless of `kind`. Read only by `rbacVote()`. */
+  /** The cell's row of `allow`, or `-1` when no role grants the cell outright. Filled regardless of `kind`. */
+  readonly allowRow: Int32Array
+  /**
+   * RBAC grant masks, `words` numbers per row and one bit per role: role r (see `roleId`) is bit `r & 31` of word
+   * `r >> 5`. Read only by `rbacVote()`.
+   */
   readonly allow: Uint32Array
+  readonly words: number
   /** Valid when kind === DYNAMIC. */
   readonly dynamic: (readonly DynamicPolicyGroup[] | undefined)[]
   /**
-   * Scoped and/or conditioned literal role permissions per cell. `rbacVote()` checks them after the mask misses
-   * and before `rbacResidual`, as part of the one RBAC vote.
+   * Scoped and/or conditioned literal role permissions per cell, by the id of the role holding them. `rbacVote()`
+   * checks them after the mask misses and before `rbacResidual`, as part of the one RBAC vote.
    */
-  readonly rbacDynamic: (readonly RbacRuleGroup[] | undefined)[]
+  readonly rbacDynamic: (ReadonlyMap<string, readonly RbacGrant[]> | undefined)[]
   /** True when any flat-eligible ABAC policy exists (RBAC is tracked separately - see `hasRbacSource`). */
   readonly hasFlatSource: boolean
   /** True when any role grants a permission; only then does RBAC vote in `lookup()`. */

@@ -24,15 +24,6 @@ const REQ: IamRequest.IAccessRequest = {
 const COMBINES: AccessControl.PolicyCombine[] = ['allow-overrides', 'and', 'first-applicable']
 const EFFECTS: AccessControl.Effect[] = ['deny', 'allow']
 
-function maskOf(table: ReturnType<typeof compileTable>, roles: readonly string[]): number {
-  let mask = 0
-  for (const r of roles) {
-    const bit = table.roleId.get(r)
-    if (bit !== undefined) mask |= 1 << bit
-  }
-  return mask
-}
-
 /** The compiled side of the comparison, injectable so the sweep can be run against a saboteur and shown to fail. */
 type SecondOpinion = (
   policy: AccessControl.IPolicy,
@@ -45,7 +36,7 @@ type SecondOpinion = (
 const compiledVerdict: SecondOpinion = (policy, req, combine, def, mode) => {
   try {
     const table = compileTable(ROLES, [policy], combine, mode)
-    return String(lookup(table, maskOf(table, req.subject.roles), req.action, req.resource.type, req, def))
+    return String(lookup(table, req.action, req.resource.type, req, def))
   } catch (err) {
     return `throw:${(err as Error).constructor.name}`
   }

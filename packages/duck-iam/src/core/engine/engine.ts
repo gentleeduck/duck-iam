@@ -125,16 +125,6 @@ function assertFiniteAtLeast(field: string, value: number, min: number, constrai
   }
 }
 
-/** One bit per directly held role; `compileTable` already folds inherited grants into `table.allow`. */
-function maskFromRoles(table: CompiledTable, roles: readonly string[]): number {
-  let mask = 0
-  for (const roleName of roles) {
-    const idx = table.roleId.get(roleName)
-    if (idx !== undefined) mask |= 1 << idx
-  }
-  return mask
-}
-
 /**
  * Evaluates access requests against RBAC roles and ABAC policies loaded and cached from its adapter.
  * Decisions combine across policies per `policyCombine` (default `'and'`; see {@link AccessControl.PolicyCombine}).
@@ -598,7 +588,6 @@ export class IamEngine<
 
     const compiled = lookup(
       table,
-      maskFromRoles(table, req.subject.roles),
       req.action,
       req.resource.type,
       req,

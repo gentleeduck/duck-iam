@@ -19,7 +19,7 @@ import { compileTable } from '../src/core/engine/compiled/compiled.compile'
 
 const CHECKS = 100
 const ROLE_COUNTS = [14, 32, 33, 100, 1_000, 10_000] as const
-/** The interpreter takes about a second a sample at the largest count, so the fewest iterations has to stay low. */
+/** The fewest iterations stays low for the slow rows, such as a recompile at 10,000 roles. */
 const RUN = { iterations: 12, time: 1_000, warmupIterations: 3, warmupTime: 250 }
 
 const ACTIONS = ['read', 'create', 'update', 'delete', 'publish', 'archive', 'comment', 'approve', 'export', 'share']
@@ -211,11 +211,9 @@ test('Table memory', () => {
     const { arrayBuffers, heapUsed } = process.memoryUsage()
     return heapUsed + arrayBuffers
   }
-  // `compileTable` throws past 32 roles, so there is no table to weigh past there.
-  const counts = ROLE_COUNTS.filter((count) => count <= 32)
   console.table(
     CATALOGS.flatMap(([name, rolesFor]) =>
-      counts.map((count) => {
+      ROLE_COUNTS.map((count) => {
         const roles = rolesFor(count)
         // A small table is lost in the noise of the heap, so weigh a thousand roles' worth of them.
         const copies = Math.ceil(1_000 / count)
