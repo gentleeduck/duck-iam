@@ -212,7 +212,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/policy-targets-dead-vocabulary.test.ts` | 18 | a policy whose action/resource targets no rule can match is reported |
 | `core/engine/__tests__/policy-targets-unknown-role.test.ts` | 9 | a policy targeting a role nothing defines is reported, not silent |
 | `core/engine/__tests__/preload-surfaces-compile-error.test.ts` | 6 |  |
-| `core/engine/__tests__/preload-validates-storage.test.ts` | 10 | preload is the only check on rows the write path never saw |
+| `core/engine/__tests__/preload-validates-storage.test.ts` | 12 | preload is the only check on rows the write path never saw |
 | `core/engine/__tests__/role-created-after-subject-cached.test.ts` | 4 | a role created after a subject was cached |
 | `core/engine/__tests__/role-limit-fallback-parity.test.ts` | 5 | the compiled table and the interpreter it falls back to |
 | `core/engine/__tests__/role-limit-latch.test.ts` | 6 | the role-limit latch clears when the role set changes |
@@ -307,7 +307,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 66 | validateRoles() |
-| **Subtotal** | **3065** | |
+| **Subtotal** | **3067** | |
 
 ---
 
@@ -451,7 +451,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 11 | 161 |
 | Adapters | 57 | 1693 |
 | Clients | 11 | 139 |
-| Core | 185 | 3065 |
+| Core | 185 | 3067 |
 | Devtools | 9 | 201 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
@@ -459,4 +459,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 141 |
 | Package surface | 12 | 124 |
 | Other | 1 | 4 |
-| **Total** | **341** | **6581** |
+| **Total** | **341** | **6583** |

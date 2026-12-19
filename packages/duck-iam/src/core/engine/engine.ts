@@ -1372,7 +1372,11 @@ export class IamEngine<
   async preload(opts: { validator?: boolean } = {}): Promise<void> {
     await preloadEngine({
       buildCompiledTable: () => this._getCompiledTable(),
-      loadAllPolicies: () => this._loadAllPolicies(),
+      // Hands back the stored policies alone: the one generated from the roles may hold more rules than an operator's.
+      loadAllPolicies: async () => {
+        const [stored] = await Promise.all([loadPolicies(this._loaderDeps()), this._loadAllPolicies()])
+        return stored
+      },
       loadAllRoles: () => loadRoles(this._loaderDeps()),
       loadValidator: opts.validator === true,
     })
