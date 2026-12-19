@@ -856,8 +856,8 @@ What is *not* tree-shaken: within an entry, importing one panel pulls the barrel
 `lib/styles.ts` and `lib/logo.ts` are reachable from any panel you keep.
 
 **Cost.** The README's "Module sizes (gzipped)" table lists the
-core engine, `core/validate`, `core/builder`, `core/explain`, adapters, server
-middleware and clients — and has **no row for either devtools entry**. Measured
+core engine, `core/validate`, `core/builder`, adapters, server middleware and
+clients — and has **no row for either devtools entry**. Measured
 from the 5.9.0 build:
 
 | Entry | Raw | Gzipped |

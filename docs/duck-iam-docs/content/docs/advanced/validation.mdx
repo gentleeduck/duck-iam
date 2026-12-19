@@ -18,15 +18,13 @@ type is forwarded:
 
 ```ts
 // core/index.ts
-// validate is intentionally NOT re-exported. Import it via
-// `@gentleduck/iam/core/validate` to opt in to the 12 KB validator chunk.
+// PERF: validate is not re-exported; import `@gentleduck/iam/core/validate` to opt in to its 7 KB.
 export type { IamValidate } from './validate'
 ```
 
 So `import { validatePolicy } from '@gentleduck/iam'` does not compile. The functions live
-behind the `./core/validate` subpath entry so an app that never validates untrusted rows
-never ships the validator. `IamValidate` is a type-only namespace, which costs nothing, and
-is therefore available from both places.
+behind the `./core/validate` subpath entry. `IamValidate` is a type-only namespace, which
+costs nothing, and is therefore available from both places.
 </Callout>
 
 ```ts

@@ -262,7 +262,7 @@ await engine.preload()
 server.listen(PORT)
 ```
 
-`{ validator: true }` additionally imports the lazy validator chunk (about 12 KB gzipped), which is otherwise loaded on the first `admin.savePolicy` / `admin.saveRole` / `admin.import`. Read-only services can leave it off. Available since 2.2.0.
+`{ validator: true }` additionally imports the lazy validator chunk (about 7 KB gzipped), which is otherwise loaded on the first `admin.savePolicy` / `admin.saveRole` / `admin.import`. Read-only services can leave it off. Available since 2.2.0.
 
 Both modes evaluate through the table, so both build it here. In development `preload` also warms the merged-policy cache the interpreter reads. That is not only warm-up: a policy the table cannot compile makes `preload()` throw, at boot, where an orchestrator sees a failed start, rather than inside the first authorization request.
 

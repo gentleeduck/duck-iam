@@ -196,7 +196,7 @@ The typed and untyped builders produce the same `AccessControl.IPolicy` object, 
 
 ## Gotchas
 
-- **`createIam` is not free in bundle terms.** The root entry point withholds the validator functions so the roughly 12 KB chunk stays opt-in, but `createIam` closes over `validatePolicy` and `validateRoles` to expose them as methods. A browser bundle that calls `createIam` carries the validator whether or not it validates anything.
+- **`createIam` is not free in bundle terms.** The root entry point withholds the validator functions so that its 7 KB stay opt-in, but `createIam` closes over `validatePolicy` and `validateRoles` to expose them as methods. A browser bundle that calls `createIam` carries the validator whether or not it validates anything.
 - **`as const` is easy to forget and silent when missed.** An array that widened to `string[]` produces a config where everything compiles - the same code you had before the migration, minus the checks. Grep for `createIam(` and confirm each array.
 - **Typed does not mean validated.** Nothing about `createIam` runs at runtime. Data crossing a trust boundary still needs `validatePolicy()`.
 

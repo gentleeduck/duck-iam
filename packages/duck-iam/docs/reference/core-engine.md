@@ -729,8 +729,8 @@ them. `get` moves an entry to the recent end by changing a few links, and a full
 cache drops the entry at the other end. The `Map` alone could keep that order, by
 deleting and adding a key on every read, and did until 6.0.0. But a `Map` leaves a
 dead slot behind for every delete, and a later read of the same key walks over
-them, so the busiest subjects were the slowest to check: about 30us a check with
-10,000 subjects cached, against 0.35us now. `bun run bench people-count` measures it.
+them, so the busiest subjects were the slowest to check: over 30us a check with
+10,000 subjects cached, against 0.4us now. `bun run bench people-count` measures it.
 
 ### 6.2 `entries()` and `get()` agree at the expiry millisecond
 
@@ -1462,8 +1462,8 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   Interleaving meant an invalid row halfway through left the store half-applied —
   and in `replace` mode the deletions had already landed, so deny policies could
   be gone with nothing written back.
-- **The validator is lazily imported** (~12 KB gzipped) and memoised, so a
-  read-only service never pays for it.
+- **The validator is lazily imported** (~7 KB gzipped) and memoised, so only the
+  first admin write waits for it.
 
 ### `withTransaction(client)`
 

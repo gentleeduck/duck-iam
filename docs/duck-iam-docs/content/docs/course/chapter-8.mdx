@@ -175,7 +175,7 @@ await engine.preload({ validator: true })
 
 `engine.healthCheck()` does one timed adapter round-trip (`listPolicies`) and returns `{ ok, adapter: 'ok' | 'fail', cacheHitRate, adapterLatencyMs, lastError? }`. It is cheap enough for a readiness probe, and `ok: false` tells your orchestrator to pull the instance.
 
-`engine.preload()` loads the policies and roles and builds the compiled table, so the first request after boot does not pay for either. `{ validator: true }` also loads the lazy 12 KB validator chunk up front - worth it on any instance that serves admin writes, skippable on read-only instances.
+`engine.preload()` loads the policies and roles and builds the compiled table, so the first request after boot does not pay for either. `{ validator: true }` also loads the validator up front - worth it on any instance that serves admin writes, skippable on read-only instances.
 
 ## Step 5: validate before you ship
 

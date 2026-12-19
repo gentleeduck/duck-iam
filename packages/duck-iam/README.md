@@ -79,20 +79,20 @@ different things get measured - keep them separate.
 
 | Library | checks/sec | vs CASL |
 |---------|------------|---------|
-| @casl/ability | ~82M | baseline |
-| **@gentleduck/iam** `iamEvaluatePolicyFast()` | ~48M | 1.7x slower |
-| easy-rbac | ~27M | 3.1x slower |
-| @rbac/rbac | ~13M | 6.5x slower |
-| accesscontrol | ~1.8M | 46x slower |
-| casbin | ~640K | 130x slower |
+| @casl/ability | ~75M | baseline |
+| **@gentleduck/iam** `iamEvaluatePolicyFast()` | ~45M | 1.7x slower |
+| easy-rbac | ~24M | 3.1x slower |
+| @rbac/rbac | ~12M | 6.5x slower |
+| accesscontrol | ~1.7M | 44x slower |
+| casbin | ~590K | 130x slower |
 
 **`engine.can()`** - the real entry point, full stack (adapter + hooks +
 subject resolution + the compiled table):
 
 | Mode | checks/sec | vs CASL |
 |------|------------|---------|
-| `mode: 'production'` (compiled table) | ~2.2M | ~36x slower |
-| @casl/ability (ability pre-built, `.can()`) | ~80M | baseline |
+| `mode: 'production'` (compiled table) | ~2.7M | ~28x slower |
+| @casl/ability (ability pre-built, `.can()`) | ~75M | baseline |
 
 `mode: 'development'` runs the same compiled table for the verdict and *also*
 runs the interpreter, to recover the `reason`/`policy`/`rule` provenance the
@@ -107,7 +107,7 @@ across N named policies), RBAC role inheritance, an adapter/cache/
 invalidation layer, and lifecycle hooks - and it's `async`. That gap is
 the cost of that surface, not inefficiency to chase down.
 
-In practice it isn't the bottleneck: ~2.2M checks/sec is ~0.45µs per check
+In practice it isn't the bottleneck: ~2.7M checks/sec is ~0.37µs per check
 on one core - network, DB, and serialization around it cost more than
 the check itself in any real request. Throughput doesn't degrade with
 the number of roles either: a check looks only at the roles the person
@@ -127,17 +127,16 @@ import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
 import { iamAdminRouter } from '@gentleduck/iam/server/express'
 import { createIamAccessControl } from '@gentleduck/iam/client/react'
 
-// Validator (12 KB) - lazy-loaded by engine.admin.savePolicy on first
-// call, or imported directly for standalone validation tooling
+// Validator (7 KB) - loaded by engine.admin.savePolicy on first call,
+// or imported directly for standalone validation tooling
 import { validatePolicy } from '@gentleduck/iam/core/validate'
 
 // Fluent builder (9 KB) - config-time only, separate subpath
 import { definePolicy, defineRole } from '@gentleduck/iam/core/builder'
 ```
 
-`import * from '@gentleduck/iam'` pulls the everything-barrel (~41 KB
-gzipped). Real deployments using subpath imports + tree-shaking come in
-at 15-25 KB.
+The engine is about 30 KB gzipped, and each adapter or server integration adds
+1 to 4 KB. See [Module sizes](#module-sizes-gzipped).
 
 ## Features
 
@@ -340,25 +339,21 @@ See the [production deployment guide](https://gentleduck.org/duck-iam/duck-iam/g
 
 ## Module sizes (gzipped)
 
-Measured at 5.6.0, same run as the performance figures above.
+What an app ships for each import, bundled and minified by esbuild, without your
+framework and database driver.
 
 | Module | Size |
 |--------|------|
-| Core engine (typical import) | ~15 KB |
-| `core/validate` (admin only, lazy-loaded) | 12 KB |
-| `core/builder` (config-time only) | 9 KB |
-| `core/explain` (dev-mode trace) | separate chunk |
-| Each adapter | 1.7 - 6 KB |
-| Each server middleware | 2.4 - 3.7 KB |
-| Each client library | 1.2 - 2.0 KB |
+| `IamEngine`, with the compiled table the first check loads | ~31 KB |
+| Each adapter, on top of the engine | 1 - 4 KB |
+| Each server middleware, on top of the engine | 2.5 - 3.5 KB |
+| Each client library, on its own | 2.3 - 2.8 KB |
+| `core/validate`, on its own | ~7 KB |
+| `core/builder`, on its own (config-time only) | ~9 KB |
+| Everything the root exports | ~34 KB |
 
-The "full" bundle headline in benchmarks (~41 KB) is the worst-case
-"import everything" number - what `import * from '@gentleduck/iam'`
-would pull. Realistic deployments end up at 15-25 KB because adapters,
-server middleware, and clients live behind subpath imports and the
-validator is lazy-loaded only when admin write paths run. See the
-[benchmarks page](https://gentleduck.org/duck-iam/duck-iam/benchmarks)
-for per-profile measurements.
+The [benchmarks page](https://gentleduck.org/duck-iam/duck-iam/benchmarks) has
+the sizes of whole apps.
 
 ## Docs
 

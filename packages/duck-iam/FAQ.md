@@ -134,8 +134,8 @@ orders would then resolve to different permissions.
 
 - `performance.now()` is sampled only when `onMetrics`, `afterEvaluate` or
   `onDeny` is wired. With none of the three, a check never times itself.
-- `explain()` is a dynamic `import()`, so production bundles never include it.
-- The 12 KB validator is lazy-loaded on the first admin write, not at boot.
+- `explain()` is a dynamic `import()`, so production never loads it.
+- The validator is loaded on the first admin write, not at boot.
 - Adapters, server middleware, and client wrappers are separate entry points and
   tree-shake away.
 
@@ -143,7 +143,7 @@ orders would then resolve to different permissions.
 
 `engine.permissions(subjectId, checks)` resolves the subject and loads policies
 **once** for the whole batch and memoizes scoped-role enrichment per scope. That
-is where the win is: ~380 ns per check against ~465 ns for a loop of 20 `can()`
+is where the win is: ~360 ns per check against ~400 ns for a loop of 20 `can()`
 calls. `{ telemetry: false }` additionally skips the per-check `onMetrics`
 emission, so it only helps when that hook is wired - not a throughput
 multiplier. Batches over 1024 checks are refused.
@@ -181,7 +181,7 @@ so a stale figure is visible as one. Kept in one place here instead of duplicate
 second copy is a second thing to go stale when the benchmark is re-run.
 
 The short version: `engine.can()` in `mode: 'production'` runs at roughly
-2M checks/sec - half a microsecond each, invisible next to a single database
+2.7M checks/sec - 0.37 microseconds each, invisible next to a single database
 round trip in any real request.
 
 Run it yourself: `bun run bench` in `packages/duck-iam`.
@@ -195,7 +195,7 @@ message invalidates the cache), so it carries a few more `Map` lookups and a
 cache-validity check per call.
 
 That is the rule-matching row of the README table - `iamEvaluatePolicyFast()`
-against a pre-built CASL ability, roughly 21ns a check against 12ns. The
+against a pre-built CASL ability, roughly 22ns a check against 13ns. The
 `engine.can()` row is a wider gap because it is measuring a wider job: adapter,
 hooks, subject resolution and cache checks are in that number and are not in
 CASL's. If your rules are static and known at build time, CASL is the better
@@ -220,11 +220,9 @@ Admin writes through `engine.admin` invalidate the relevant caches for you.
 
 ### How big is it?
 
-Core engine as typically imported is about 15 KB gzipped. Each adapter is
-1.7 to 6 KB, each server middleware 2.4 to 3.7 KB, each client 1.2 to 2.0 KB.
-The 41 KB headline is the worst case where you `import * from '@gentleduck/iam'`
-and pull the whole barrel. Use subpath imports and real deployments land at
-15 to 25 KB.
+`IamEngine` is about 30 KB gzipped, with the compiled table included. An adapter
+adds 1 to 4 KB and a server middleware about 3 KB. A client for the browser is
+under 3 KB on its own and needs no engine.
 
 ### What does it depend on?
 
@@ -266,8 +264,8 @@ Because the optimization only applies to production mode. In development mode
 `engine.explain()` returns the full trace: which policies were considered, which
 rules matched, which conditions passed or failed with actual versus expected
 values, and a readable summary. `explain()` throws in production mode by design,
-and its code is a separate lazy chunk, so the debug affordance costs the
-production bundle nothing.
+and its code is loaded on the first `explain()`, so the debug affordance costs
+a production check nothing.
 
 ### Is it safe for multi-tenant deployments?
 

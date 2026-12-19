@@ -126,7 +126,7 @@ Two smaller libraries appear in the benchmark suite without a column here, becau
 Feature rows are not weighted. Casbin's twenty-plus adapters matter more than duck-iam's six if you are on a database duck-iam has no adapter for, and the "one pipeline" row matters not at all if you only ever needed RBAC. Match the row to your problem before counting them.
 </Callout>
 
-- duck-iam's check costs the same however many roles exist, but it does grow with how many roles one **person** holds. Someone holding a thousand roles that all miss takes about 11 microseconds instead of half of one.
+- duck-iam's check costs the same however many roles exist, but it does grow with how many roles one **person** holds. Someone holding a thousand roles that all miss takes about 11 microseconds instead of 0.4.
 - Competitor versions above are the ones the benchmark suite pins. A newer release of any of them can move the numbers, so re-run `bun run bench` rather than trusting the table's age.
 
 ## See also

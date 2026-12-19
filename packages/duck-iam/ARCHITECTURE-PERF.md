@@ -165,7 +165,7 @@ rewrote itself on every read.
 **Resolved in 6.0.0**, with a linked list rather than the counter proposed below.
 The `Map` now only finds an entry, and the entries are linked in order of last
 use, so a read changes a few links and eviction still costs the same however many
-entries there are. A check costs about 0.35us whether one person asks or
+entries there are. A check costs about 0.4us whether one person asks or
 thousands do (`bun run bench people-count`). Everything from here to the end of
 this finding describes 5.6.0.
 

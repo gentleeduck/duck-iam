@@ -609,12 +609,12 @@ does, RBAC does not vote: not "no", just "not applicable", the same distinction
 this on the way, because a row, a Map at the cell, or a matching pattern
 exists only when some role grants the pair.
 
-**Speed, honestly.** `engine.can()` in `mode: 'production'` measures ~2.2M
-checks/sec full-stack (adapter + hooks + compiled table), ~36x behind CASL's
-~80M. CASL is a narrower tool (one flat rule set, sync, no persistence
+**Speed, honestly.** `engine.can()` in `mode: 'production'` measures ~2.7M
+checks/sec full-stack (adapter + hooks + compiled table), ~28x behind CASL's
+~75M. CASL is a narrower tool (one flat rule set, sync, no persistence
 layer); duck-iam runs a policy engine, RBAC inheritance, an adapter/cache
 layer, and hooks inside that same call, and it's `async`. Neither number is
-the bottleneck in a real deployment (~0.45µs per check vs. the
+the bottleneck in a real deployment (~0.37µs per check vs. the
 network/DB/serialization around it), and throughput doesn't degrade with
 the number of roles: `lookup()` reads only the grants of the roles the
 subject holds. What actually constrains scale is catalog *shape*: very wide

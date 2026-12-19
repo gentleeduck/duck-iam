@@ -113,12 +113,12 @@ Measured at 6.0.0 through the full stack - subject resolution, hooks, scope enri
 
 | Request shape | `'production'` | `'development'` | Ratio |
 | --- | --- | --- | --- |
-| A role grant | ~2.2M ops/s | ~0.54M ops/s | ~4x |
-| A policy with a condition | ~1.5M ops/s | ~0.58M ops/s | ~2.7x |
+| A role grant | ~2.7M ops/s | ~0.61M ops/s | ~4.4x |
+| A policy with a condition | ~1.8M ops/s | ~0.68M ops/s | ~2.6x |
 
 Development's number is the table lookup **plus** the interpreter run, since both execute on every development check. That is where the gap comes from: it is the price of provenance and of the cross-check, not two different qualities of evaluator. It widens with the number of roles and rules the interpreter has to walk.
 
-The more useful framing: a fully warm production check costs roughly 450 nanoseconds, and working out the answer is less than a tenth of that. The rest is the subject cache, the promise chain and building the request. If authorization is genuinely your bottleneck, the number of adapter round trips is where the time is.
+The more useful framing: a fully warm production check costs roughly 370 nanoseconds, and working out the answer is less than a tenth of that. The rest is the subject cache, the promise chain and building the request. If authorization is genuinely your bottleneck, the number of adapter round trips is where the time is.
 
 Throughput does not degrade with the number of roles in production: a check looks only at the roles the person holds. What constrains production is catalog *shape*: very wide action-by-resource grids, and policies that cannot compile because they use wildcards. See [benchmarks](/duck-iam/benchmarks) for methodology and cross-library comparisons.
 

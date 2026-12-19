@@ -350,7 +350,7 @@ await engine.preload()
 server.listen(PORT)
 ```
 
-Pass `{ validator: true }` to also eagerly load the lazy 12 KB validator chunk, so an operator front-loads that cost at boot instead of paying it on the first admin write. Read-only services can leave it off.
+Pass `{ validator: true }` to also load the validator, about 7 KB, at boot instead of on the first admin write. Read-only services can leave it off.
 
 ## Shared cache flushing (multi-tenant)
 
@@ -396,12 +396,12 @@ Published figures from `bun run bench` (vitest bench against five competing libr
 
 | Path | Throughput |
 |---|---|
-| `iamEvaluatePolicyFast()` raw, no engine wrapper | ~48 M ops/s |
-| `engine.can()`, `mode: 'production'`, cache-warm | ~2.2 M ops/s |
-| `engine.can()`, `mode: 'development'`, cache-warm | ~460 K ops/s |
+| `iamEvaluatePolicyFast()` raw, no engine wrapper | ~45 M ops/s |
+| `engine.can()`, `mode: 'production'`, cache-warm | ~2.7 M ops/s |
+| `engine.can()`, `mode: 'development'`, cache-warm | ~520 K ops/s |
 | Adapter cold miss | adapter-bound |
 
-Absolute numbers are machine-specific; the ratios are the point. Roughly 2.2 M ops/s is about 0.45 µs per check on one core - the network, the database, and serialization around it all cost more. Throughput does not degrade with the number of roles, because a check looks only at the roles the person holds. What constrains scale is catalog *shape*: very wide action x resource grids, which take memory, and policies with wildcards, which are evaluated on every request.
+Absolute numbers are machine-specific; the ratios are the point. Roughly 2.7 M ops/s is about 0.37 µs per check on one core - the network, the database, and serialization around it all cost more. Throughput does not degrade with the number of roles, because a check looks only at the roles the person holds. What constrains scale is catalog *shape*: very wide action x resource grids, which take memory, and policies with wildcards, which are evaluated on every request.
 
 Target a `engine.can()` p95 under 1 ms at sustained QPS. If you breach it:
 

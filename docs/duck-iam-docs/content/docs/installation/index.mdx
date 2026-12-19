@@ -140,9 +140,9 @@ Subpaths group into six families. Nothing in one family pulls in another.
 | --- | --- | --- | --- |
 | `@gentleduck/iam` | Everything from `core`, plus `IamLRUCache`, `iamLRUCache`, `iamBuildPermissionKey`, `iamParsePermissionKey`, `iamSplitPermissionKey` | none | Pulls the whole core barrel; prefer `core` plus subpaths. |
 | `@gentleduck/iam/core` | `createIam`, `IamEngine`, `iamEngine`, `iamFlushSharedCaches`, `defineRole`, `definePolicy`, `defineRule`, `when`, `iamEvaluate`, `iamEvaluatePolicy`, `iamEvaluatePolicyFast`, `iamIndexPolicy`, `rolesToPolicy`, `resolveEffectiveRoles`, `MAX_INHERITANCE_DEPTH`, `resolve`, `matchesAction`, `matchesResource`, `explainEvaluation`, `POLICY_JSON_SCHEMA`, all type namespaces | none | Runs anywhere with ES2022. `core/validate` is intentionally not re-exported here. |
-| `@gentleduck/iam/core/validate` | `validatePolicy`, `validateRole`, `validateRoles`, `parsePolicyRow`, `parseRoleRow`, `detectCatastrophicRegex`, `POLICY_LIMITS`, `VALID_ALGORITHMS`, `VALID_EFFECTS`, `VALID_OPERATORS`, `IamValidate` | none | Roughly 12 KB. Lazily loaded by `engine.admin` write paths; import directly only for standalone validation tooling. |
-| `@gentleduck/iam/core/builder` | `PolicyBuilder`, `RoleBuilder`, `RuleBuilder`, `When`, `definePolicy`, `defineRole`, `defineRule`, `when` | none | Roughly 9 KB, config-time only. Apps that store policies as JSON never need it. |
-| `@gentleduck/iam/core/explain` | `explainEvaluation`, `escapeHtml`, `Explain` | none | Development-mode tracer, a separate chunk. `escapeHtml` exists because trace strings carry request-supplied values. |
+| `@gentleduck/iam/core/validate` | `validatePolicy`, `validateRole`, `validateRoles`, `parsePolicyRow`, `parseRoleRow`, `detectCatastrophicRegex`, `POLICY_LIMITS`, `VALID_ALGORITHMS`, `VALID_EFFECTS`, `VALID_OPERATORS`, `IamValidate` | none | About 7 KB. The engine loads it on the first `engine.admin` write; import it yourself only for standalone validation tooling. |
+| `@gentleduck/iam/core/builder` | `PolicyBuilder`, `RoleBuilder`, `RuleBuilder`, `When`, `definePolicy`, `defineRole`, `defineRule`, `when` | none | About 9 KB, config-time only. Apps that store policies as JSON never need it. |
+| `@gentleduck/iam/core/explain` | `explainEvaluation`, `escapeHtml`, `Explain` | none | Development-mode tracer. The engine loads it on the first `explain()`. `escapeHtml` exists because trace strings carry request-supplied values. |
 | `@gentleduck/iam/core/schema` | `POLICY_JSON_SCHEMA` | none | JSON Schema Draft 2020-12 document for `AccessControl.IPolicy`. |
 | `@gentleduck/iam/adapters/memory` | `IamMemoryAdapter`, `iamMemoryAdapter`, `IamMemory` | none | In-process. Tests, demos, small single-node apps. |
 | `@gentleduck/iam/adapters/file` | `IamFileAdapter`, `iamFileAdapter`, `IamFile` | none | You inject the filesystem driver, for example `await import('node:fs/promises')`. Statically imports `node:path`, so non-Node runtimes need that alias. |
@@ -285,7 +285,7 @@ console.log(await engine.healthCheck())
 `@gentleduck/iam` re-exports `core` plus `IamLRUCache`, `iamLRUCache`, `iamBuildPermissionKey`, `iamParsePermissionKey`, and `iamSplitPermissionKey`. Importing `IamMemoryAdapter`, middleware, or a client from the root fails. Use the subpath.
 </Callout>
 
-- Barrel imports cost roughly 41 KB gzipped. Subpath imports plus tree-shaking land real deployments at 15 to 25 KB; see [benchmarks](/duck-iam/benchmarks).
+- `IamEngine` is about 30 KB gzipped, and each adapter or server integration adds 1 to 4 KB. See [benchmarks](/duck-iam/benchmarks#bundle-size).
 - `mode` defaults to `'production'` since 5.8.1 (it used to default to `'development'`). Pass `mode: 'development'` explicitly to get rich `AccessControl.IDecision` objects and `explain()`; see [modes](/duck-iam/advanced/engine/modes).
 - SQLite Drizzle deployments must pass `json: 'string'` to the adapter, because the SQLite schema stores JSON columns as text.
 - The devtools entries pull React for real, and `dt/v2` pulls duck-ui and `lucide-react` on top. Keep either behind a development-only import so it cannot reach a production bundle.
