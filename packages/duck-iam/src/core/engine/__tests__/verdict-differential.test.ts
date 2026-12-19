@@ -10,6 +10,7 @@ import { hasIamErrorCode } from '../../errors'
 import type { AccessControl, IamPrimitives } from '../../types'
 import { CellKind, compileTable } from '../compiled/compiled.compile'
 import { IamEngine } from '../engine'
+import type { IamEngineTypes } from '../engine.types'
 
 /** Independent, deterministic per-iteration seed derived from the master seed. */
 function seedFor(base: number, i: number): number {
@@ -117,6 +118,7 @@ interface IStats {
   cyclicInherits: number
   diamondInherits: number
   emptyAnyCondition: number
+  failOpenAllow: number
   deepCondition: number
   unknownGroupKey: number
   throwingOperator: number
@@ -154,6 +156,7 @@ function newStats(): IStats {
     diamondInherits: 0,
     dynamicCells: 0,
     emptyAnyCondition: 0,
+    failOpenAllow: 0,
     heldOver32: 0,
     hierarchicalMode: 0,
     literalTargetedPolicy: 0,
@@ -561,7 +564,15 @@ describe('E2E verdict parity: compiled table vs interpreter over generated catal
           scopeCombine: cfg.scopeCombine,
           scopeMode: cfg.scopeMode,
         }
-        const production = new IamEngine({ adapter: await buildAdapter(cfg), ...common, mode: 'production' })
+        // Whether each answer is an allow that rests on `defaultEffect`, which the answer itself does not show.
+        const failOpen: Record<AccessControl.Mode, boolean[]> = { development: [], production: [] }
+        const onMetrics = (e: IamEngineTypes.IMetricsEvent): void => void failOpen[e.mode].push(e.failOpen)
+        const production = new IamEngine({
+          adapter: await buildAdapter(cfg),
+          ...common,
+          hooks: { onMetrics },
+          mode: 'production',
+        })
         const development = new IamEngine({
           adapter: await buildAdapter(cfg),
           ...common,
@@ -571,6 +582,7 @@ describe('E2E verdict parity: compiled table vs interpreter over generated catal
                 disagreements.push(`${err.meta.detail}\n${context()}`)
               }
             },
+            onMetrics,
           },
           mode: 'development',
         })
@@ -665,6 +677,11 @@ describe('E2E verdict parity: compiled table vs interpreter over generated catal
           }
         }
 
+        stats.failOpenAllow += failOpen.production.filter(Boolean).length
+        if (failOpen.production.join() !== failOpen.development.join()) {
+          mismatches.push(repro(i, iterSeed, cfg, { ...failOpen, batch, kind: 'failOpen', requests }))
+        }
+
         production.dispose()
         development.dispose()
       }
@@ -689,6 +706,7 @@ describe('E2E verdict parity: compiled table vs interpreter over generated catal
       'diamondInherits',
       'dynamicCells',
       'emptyAnyCondition',
+      'failOpenAllow',
       'hierarchicalMode',
       'literalTargetedPolicy',
       'nonFinitePriority',

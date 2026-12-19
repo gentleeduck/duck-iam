@@ -33,8 +33,8 @@ export namespace IamMetrics {
     /** Number of deny verdicts. */
     readonly deny: number
     /**
-     * Allow verdicts from the `defaultEffect: 'allow'` fallback alone, a subset of {@link allow}.
-     * WARN: chart this - a rise means no policy is firing, which is silent policy-set breakage.
+     * Allow verdicts that rest on the `defaultEffect: 'allow'` fallback instead of a rule, a subset of {@link allow}.
+     * WARN: chart this - a rise means policies stopped deciding, which is silent policy-set breakage.
      */
     readonly failOpen: number
     /** p50 latency in milliseconds over the rolling window. */
