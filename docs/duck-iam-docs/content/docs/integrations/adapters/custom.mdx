@@ -206,6 +206,8 @@ async listPolicies(): Promise<AccessControl.IPolicy[]> {
 }
 ```
 
+If a broken row reaches the engine anyway, the engine refuses to build its table, names the row, and denies every check until it is repaired. That is the safety net and not the plan: your adapter knows which table and which key the row came from, and the engine does not.
+
 `parsePolicyRow` returns the typed policy or `null`; it does not return a result object, so test it against `null` rather than reading an `ok` field. `parseRoleRow` mirrors it. See the [Validation](/duck-iam/advanced/validation) page for the full contract. These are the same helpers the file, redis, http, prisma, and drizzle adapters use.
 
 ## Sketches

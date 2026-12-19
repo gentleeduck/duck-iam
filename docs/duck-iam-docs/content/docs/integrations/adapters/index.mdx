@@ -101,7 +101,7 @@ Which adapter implements what is declared once, in `src/adapters/__compliance__/
 
 ### Thrown errors
 
-The engine treats any rejection from an adapter as a hard failure and routes it through its fail-closed path (`onError`, then the configured `defaultEffect`). These throws are expected, and the last three come from the engine rather than from the adapter:
+The engine treats any rejection from an adapter as a hard failure and routes it through its fail-closed path (`onError`, then the configured `defaultEffect`). These throws are expected, and the last four come from the engine rather than from the adapter:
 
 | Situation | Who throws | `IamError` code (`meta`) |
 |---|---|---|
@@ -115,6 +115,7 @@ The engine treats any rejection from an adapter as a hard failure and routes it 
 | `engine.withTransaction(tx)` on an adapter with no `withClient` | the **engine** | `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL` - refuses rather than silently writing outside your transaction |
 | The read exceeded `adapterTimeoutMs` | the **engine**, not the adapter | still a plain `Error`, not a coded `IamError`: `` `[@gentleduck/iam:engine] <label> timed out after <N>ms` `` |
 | More than `maxPolicies` / `maxRoles` rows came back | the **engine**, when filling the cache | `IAM_ENGINE_ROW_CAP_EXCEEDED` (`meta: { noun, count, cap, capField }`); raise the cap rather than paginating inside the adapter |
+| A policy or role came back that the engine cannot read | the **engine**, when building its table | `IAM_POLICY_COMPILE_FAILED` (`meta: { policyId, detail }`) - every check is denied until the row is repaired, see [the compiled table](/duck-iam/advanced/engine/compiled#lifecycle) |
 
 The shape guard on `setSubjectAttributes` is shared: every built-in adapter calls the same `iamAssertAttributesParam` helper, so a string like `'admin=true'` cannot spread into per-character attribute keys. A rejected call leaves existing attributes untouched.
 

@@ -207,9 +207,11 @@ Four details in the condition construction that each fixed a silent bug:
 1. **The author's group is passed through whole**, never enumerated. Reading
    `any`/`none` by hand and falling through to `[]` for anything else dropped an
    unrecognised group — a typo'd key, a hand-edited row — and a conditional grant
-   silently became unconditional. The shared `evalConditionGroup` reads an unknown
-   group as `false`, so it fails closed instead. `rbac-scope-attribution.test.ts`
-   pins `{"nome":[]}` surviving into the rule.
+   silently became unconditional. The shared `evalConditionGroup` refuses an unknown
+   group, so that one grant is skipped instead. `rbac-scope-attribution.test.ts`
+   pins `{"nome":[]}` surviving into the rule. Only a missing or `null` value means
+   there are no conditions: `''`, `0` and `false` are conditions nobody can read,
+   and until 6.0.0 they granted to everyone with the role.
 2. **The base conditions get their own `all` wrapper** (`rbac.ts`), so the
    author's group always sits one level down whatever its key is. Splicing an
    `all` body in-line was depth-neutral while `any`/`none` had to be nested, so
@@ -584,9 +586,10 @@ directly assigned ids alone.
 - **The `ISubject`**, keyed by `subjectId`, in `deps.subjectCache`.
 - **The role catalog**, under one key in `deps.roleCache`, shared by every
   subject.
-- The generated `__rbac__` policy in `rbacPolicyCache`, for the interpreter, so
-  not in production. It is deep-frozen before caching so a caller mutating a rule
-  in place cannot silently rewrite the authorization model for everyone.
+- The generated `__rbac__` policy in `rbacPolicyCache`, for `explain()` and
+  `'first-applicable'`, so not in production. It is deep-frozen before caching so a
+  caller mutating a rule in place cannot silently rewrite the authorization model
+  for everyone.
 
 Two mechanisms guard the subject cache:
 
@@ -603,8 +606,7 @@ back-pressure.
 **The grant boundary.** When the adapter can say when this subject's grants next
 change (a time-boxed assignment about to expire, or one about to start), the
 entry is cached only until then rather than for the full TTL. The read is
-advisory: if it *throws*, `cacheable = false` and the subject is resolved but not
-cached at all. A `null` boundary means "nothing changes for a while" and buys a
+advisory: if it *throws*, the subject is resolved but not cached at all. A `null` boundary means "nothing changes for a while" and buys a
 full TTL — which is precisely the stale allow the boundary exists to prevent, so
 "the store could not answer" must not be spelled the same way.
 

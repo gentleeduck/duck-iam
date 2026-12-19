@@ -242,6 +242,7 @@ For production, move to [Prisma](/duck-iam/integrations/adapters/prisma), [Drizz
 - **Seeded assignments are unscoped.** A test that seeds `{ alice: ['admin'] }` and then asserts a scoped decision is testing a global grant.
 - **Seeded role objects are stored by reference.** Reusing one role object across two adapters in a test suite means a mutation in one test leaks into another. Build fresh objects per test, or per compliance-factory call.
 - **A dangling role id throws.** Seeding `{ u1: ['ghost'] }` with no `ghost` role, or calling `assignRole('u1', 'ghost')`, is refused. It used to produce a live grant that `resolveEffectiveRoles` kept and a hand-written ABAC rule testing `subject.roles contains 'ghost'` fired on - measured, an ALLOW.
+- **Seeded policies and roles are not validated.** One with a broken shape, such as a rule without `actions`, goes in as it is. The engine then cannot build its table, so it denies every check and names the row. `defineRole`, `definePolicy` and `preload({ validator: true })` catch it earlier.
 - **`revokeRole` without a scope is broader than it looks.** It clears the global grant *and* every scoped one.
 
 ## See also

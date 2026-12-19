@@ -618,8 +618,9 @@ transiently broken hook permanently silence a different tenant's.
 
 ### `mayThrow`: why the fast path delegates
 
-`conditionMayThrow` (`evaluate.libs.ts`) walks a rule's condition tree at
-index time and flags the policy if anything under it could throw. When
+`conditionsMayThrow` (`evaluate.libs.ts`) walks a rule's condition tree at
+index time, the way `evalConditionGroup` walks it later, and flags the policy if
+anything under it could throw. When
 `idx.mayThrow` is set, `evaluatePolicyFast` hands the whole policy to
 `evaluatePolicy`:
 
@@ -639,12 +640,13 @@ throw-injection fuzz found 71 such divergences, every one prod-allows /
 dev-denies. Delegating makes the two modes agree by construction rather than by
 two implementations being kept in step.
 
-`conditionMayThrow` deliberately over-approximates. It flags:
+It deliberately over-approximates. It flags:
 
 | Shape | Why |
 |---|---|
 | depth `>= MAX_CONDITION_DEPTH` | matches `evalConditionGroup`'s own `>=` |
 | `operator` not a string, or absent from `ops` | unknown operator throws |
+| `field` not a string | `evalCondition` reads it as text |
 | `operator === 'matches'` | can throw on input size or pattern refusal whatever the operand looks like |
 | `value` absent on a non-valueless operator | `ICondition.value` is optional in the type, so this is a *type-valid* policy |
 | `value` is a `$`-string | its resolved type is unknowable at index time |
@@ -652,10 +654,12 @@ two implementations being kept in step.
 | a non-object node: `null`, a primitive, a function | `evalConditionGroup` refuses it, and `conditions` is a required field |
 | non-array `all`/`any`/`none` body | `assertItems` throws |
 | a node with keys but none recognised | `evalConditionGroup` refuses it |
+| one condition, or a list of them, where a rule's group belongs | the same: at the top neither has an `all`, `any` or `none` |
 
 Flagging only `matches` and unknown operators missed three shapes that throw on
 a perfectly well-known operator, and each one let the fast path return an allow
 from a literal bucket without reaching the wildcard deny that would have thrown.
+That last row and the one about `field` were added in 6.0.0, for the same reason.
 
 The cost is one interpreter pass for any policy that uses `matches` or an
 unrecognised operator; `mayThrow` is computed once per rules array and cached
@@ -1100,7 +1104,7 @@ const denyBots: AccessControl.IPolicy = {
 Request: `environment.userAgent` is 2052 characters — a header the caller
 controls, which no catalog validator ever sees.
 
-1. `indexPolicy(denyBots)`: `conditionMayThrow` sees `operator === 'matches'`
+1. `indexPolicy(denyBots)`: `conditionsMayThrow` sees `operator === 'matches'`
    and sets `mayThrow = true`. The rule has a wildcard action *and* resource, so
    it lands in `wildcardBoth`; `precomputed` stays empty.
 2. `evaluatePolicyFast` reaches the `mayThrow` branch and delegates to
@@ -1143,7 +1147,7 @@ cast `defaultEffect` — still applicable, still not skippable.
   `combine: 'and'` with `defaultEffect: 'deny'`, an over-broad `*`/`*` deny rule
   that does not fire denies everything.
 - **A rule's `conditions` is a required object, and the fast path must know
-  that.** `conditionMayThrow` read a non-object node as a leaf that cannot
+  that.** `conditionsMayThrow` read a non-object node as a leaf that cannot
   throw, so `evaluatePolicyFast` scanned a policy the interpreter refuses; on a
   residual policy under `allow-overrides` it returned the first allow and
   production allowed what development denied. Anything that is not an object is

@@ -328,9 +328,9 @@ Behaviour worth knowing:
   caller bug, not a fail-closed deny.
 - **The table is built up front**, alongside `resolveSubject`, so a failure to
   load or compile denies the whole batch, and is reported once, instead of
-  surfacing on whichever check happened to run first. Outside production the
-  merged policies are loaded there too. Nothing binds the result —
-  `_evaluateOnce` reads it back from where this call left it.
+  surfacing on whichever check happened to run first. `'first-applicable'` has no
+  table, so there the merged policies are loaded instead. Nothing binds the
+  result — `_evaluateOnce` reads it back from where this call left it.
 - **Scoped enrichment is memoised per scope** (`enrichedByScope`), so N checks
   sharing a scope rebuild the merged role list once.
 - **`{ telemetry: false }`** skips the per-check `onMetrics` emission for hot UI
@@ -446,7 +446,7 @@ Development also runs the interpreter, because the table cannot explain itself:
 bits, so policy identity is erased at compile time. That erasure is the
 optimisation.
 
-Three details of the development run that are easy to get wrong:
+Four details of the development run that are easy to get wrong:
 
 1. **The explanatory run is observationally silent.** It is passed
    `onPolicyError: undefined`, because the authoritative run above already
@@ -462,6 +462,9 @@ Three details of the development run that are easy to get wrong:
    right verdict and a useless diagnostic — so the message also goes to
    `console.error`, unbounded on purpose. `unified-verdict-path.test.ts` forces a
    divergence by mocking `lookup` and pins both directions of the message.
+4. **It reads the rows the table was built from**, kept beside the table (§7.1),
+   and not the caches. When it read the caches, a row that changed in the store
+   between the two gave a disagreement that was nobody's bug.
 
 Production does **not** run the interpreter and therefore cannot detect a
 disagreement. That asymmetry is deliberate: the second evaluator is the cost the
@@ -625,33 +628,35 @@ Six caches, five of them `IamLRUCache` instances built in the constructor
 | --- | --- | --- | --- | --- |
 | `_policyCache` | `'all'` | 1 | `now + cacheTTL` | `loadPolicies` |
 | `_roleCache` | `'all'` | 1 | `now + cacheTTL` | `loadRoles` |
-| `_rbacPolicyCache` | `'rbac'` | 1 | `min(now + cacheTTL, roleCache.expiresAt('all'))` | `loadRbacPolicy`, development only |
-| `_mergedPolicyCache` | `'merged'` | 1 | `min(now + cacheTTL, policyCache.expiresAt, rbacPolicyCache.expiresAt)` | `loadAllPolicies`, development only |
-| `_subjectCache` | `subjectId` | `maxCacheSize` | `min(now + cacheTTL, grantBoundary, roleCache.expiresAt('all'))` | `resolveSubject` |
-| `_compiledTable` | — | 1 | `_derivedBuiltAt + cacheTTL` | `_rebuildCompiledTable` |
+| `_rbacPolicyCache` | `'rbac'` | 1 | with the role list it was built from | `loadRbacPolicy`, for `explain()` and `'first-applicable'` |
+| `_mergedPolicyCache` | `'merged'` | 1 | with the first of the role and policy lists to lapse | `loadAllPolicies`, for the same two |
+| `_subjectCache` | `subjectId` | `maxCacheSize` | at the grant boundary, or with the role list it was resolved against | `resolveSubject` |
+| `_compiledTable` | — | 1 | with the first of the role and policy lists to lapse | `_rebuildCompiledTable` |
 
 ```mermaid
 flowchart LR
     ADAPTER["adapter"] --> PC["policyCache 'all'"]
     ADAPTER --> RC["roleCache 'all'"]
-    ADAPTER --> SC["subjectCache subjectId<br/>notAfter = min(grantBoundary, roleCache.expiresAt)"]
+    ADAPTER --> SC["subjectCache subjectId<br/>notAfter = min(grantBoundary, expiryOf(roles))"]
     RC --> SC
-    RC --> RBAC["rbacPolicyCache 'rbac'<br/>notAfter = roleCache.expiresAt"]
-    PC --> MERGED["mergedPolicyCache 'merged'<br/>notAfter = min(policyCache, rbacPolicyCache)"]
+    RC --> RBAC["rbacPolicyCache 'rbac'<br/>notAfter = expiryOf(roles)"]
+    PC --> MERGED["mergedPolicyCache 'merged'<br/>notAfter = expiryOf(policies, rbacPolicy)"]
     RBAC --> MERGED
-    PC --> TABLE["_compiledTable<br/>builtAt = min(now, oldest input's read time)"]
+    PC --> TABLE["_compiledTable<br/>expiresAt = expiryOf(roles, policies)"]
     RC --> TABLE
-    MERGED --> INTERP["interpreter path, development only"]
-    TABLE --> LOOKUP["lookup()"]
+    MERGED --> INTERP["explain() and 'first-applicable'"]
+    TABLE --> LOOKUP["lookup(), and development's interpreter"]
 ```
 
-The two marked "development only" hold the roles turned into policy rules, which
-only the interpreter reads. Production never fills them, so `stats.get()` reports
-`rbacPolicy` and `mergedPolicies` as zero there.
+`_rbacPolicyCache` and `_mergedPolicyCache` hold the roles turned into policy
+rules, which only the interpreter reads. `explain()` and `'first-applicable'` are
+the two that need them, and neither runs in production, so `stats.get()` reports
+`rbacPolicy` and `mergedPolicies` as zero there. An ordinary development check
+leaves them alone too: its interpreter reads the rows kept beside the table.
 
 ### 6.1 A derived cache is never fresher than its oldest input
 
-This is the invariant that four separate fixes converge on. `IamLRUCache.set`
+This is the invariant that five separate fixes converge on. `IamLRUCache.set`
 takes an optional `notAfter`:
 
 ```ts
@@ -672,27 +677,35 @@ already in the past stores nothing. `expiresAt(key)` reads a live entry's expiry
 without touching LRU order or the hit/miss counters — "this is bookkeeping about
 an entry, not a read of it, and counting it would make the stats lie."
 
-The compiled table has no `notAfter`, so it computes the same thing itself.
-`_derivedBuiltAt` (`engine.ts`) stamps the table with **the moment its
-oldest input was read**, not `Date.now()`:
+Whatever is built from a cached value asks `expiryOf` (`engine.loaders.ts`) when
+that value lapses, and passes the answer on:
 
 ```ts
-const oldestExpiry = Math.min(
-  deps.roleCache.expiresAt('all') ?? Number.POSITIVE_INFINITY,
-  deps.policyCache.expiresAt('all') ?? Number.POSITIVE_INFINITY,
-)
-if (!Number.isFinite(oldestExpiry)) return now
-return Math.min(now, oldestExpiry - this._cacheTTL)
+/** When each cached value lapses. See {@link expiryOf}. */
+const expiries = new WeakMap<object, number>()
+
+export function expiryOf(...sources: readonly object[]): number {
+  return Math.min(...sources.map((source) => expiries.get(source) ?? 0))
+}
 ```
 
-The two clocks separate whenever something nulls the table *without* clearing
-`roleCache` — which is exactly what `savePolicy`, `deletePolicy` and an inbound
-`{kind: 'policies'}` event all do. Measured at `cacheTTL: 60`: a revoke written
-at t=1s still answered allow at t=111s, converging at t=119s. An input with no
-cache entry imposes no cap, because it was read live and so is as fresh as now.
-`engine-compiled-table-ttl.test.ts` covers both directions in both modes,
-including the counterweight — a table built from genuinely fresh inputs must
-keep its whole TTL.
+The compiled table is a plain field and not a cache entry, so it keeps the same
+number as `expiresAt` and `_getCompiledTable` compares it with the clock. The case
+that shows why: `savePolicy`, `deletePolicy` and an inbound `{kind: 'policies'}`
+event drop the table and leave `roleCache` alone, so the next table is built from a
+role list that is already old. Dated from its own build, a table served a revoke
+written at t=1s as an allow at t=111s, with `cacheTTL: 60`.
+
+**`expiryOf` asks the value, not the cache.** While one list is being read, another
+can lapse or be replaced. The cache then knows no expiry for the old list, or a later
+one. Until 6.0.0 the cache was asked, and "no expiry" read as "fresh", so a table
+built from a lapsed role list lasted a second full `cacheTTL`. A value that was never
+cached, because an invalidation overtook its load, has expiry `0`, and so nothing
+built from it is kept either.
+
+`one-ttl-with-slow-reads.test.ts` runs both modes with slow and fast reads in every
+order. `engine-compiled-table-ttl.test.ts` has the counterweight — a table built from
+genuinely fresh inputs must keep its whole TTL.
 
 The fourth consumer is the subject entry, and it is the one that reads least
 like a derived cache. `resolveSubject` stores `{id, roles, scopedRoles,
@@ -706,8 +719,8 @@ took a fresh sixty: measured at the default `cacheTTL`, a subject resolved at
 t=50s still held a role's inherited permission at t=61s, eleven seconds after
 the engine had already re-read the role graph without that edge and was
 answering deny for every subject resolved since. Capping the entry at
-`min(grantBoundary, roleCache.expiresAt('all'))` costs nothing when the snapshot
-is fresh, since the two caps are then the same instant.
+`min(grantBoundary, expiryOf(allRoles))` costs nothing when the snapshot is fresh,
+since the two caps are then the same instant.
 `subject-cache-vs-role-snapshot.test.ts` covers it, including the counterweight
 that the tighter grant boundary still wins.
 
@@ -753,7 +766,7 @@ never on "grant longer" and never on "the subject is now undecidable":
 | `null` | Full TTL. Means "nothing changes for a while" |
 | `NaN`, `±Infinity` | Ignored, full TTL |
 | A bound already past (including `0`, the epoch) | Nothing is cached; next call re-reads |
-| The method **throws** | `cacheable = false`: the subject is resolved but not cached at all, plus one `console.warn` naming the subject and the method |
+| The method **throws** | Read as `0`, a bound long past: the subject is resolved but not cached at all, plus one `console.warn` naming the subject and the method |
 
 The throw case is the one to internalise. A boundary the store could not produce
 is not a boundary of `null` — treating it as one buys the entry a full TTL,
@@ -985,13 +998,17 @@ flooding.
 check), from `preload()`, and from `healthCheck()`.
 
 ```ts
-private async _getCompiledTable(): Promise<CompiledTable | null> {
+private async _getCompiledTable(): Promise<IBuiltTable | null> {
   if (this._policyCombine === 'first-applicable') return null
-  const table = this._compiledTable
-  if (table !== null && !this._compiledTableExpired()) return table
+  const built = this._compiledTable
+  if (built !== null && Date.now() < built.expiresAt) return built
   return this._rebuildCompiledTable()
 }
 ```
+
+An `IBuiltTable` is the table, the moment it lapses (§6.1), and in development the
+policies and role rules it was built from, for the interpreter that double-checks
+it. In production that last list is empty.
 
 `null` means one thing: `policyCombine: 'first-applicable'`. `lookup()` needs one
 allow for `'allow-overrides'` and no deny for everything else, so
@@ -1008,7 +1025,7 @@ a bug, and answering it with a slower correct path would hide it.
 | Trigger | Mechanism |
 | --- | --- |
 | First request / `preload()` / `healthCheck()` | `_compiledTable === null` |
-| `cacheTTL` elapsed since `_derivedBuiltAt` | `Date.now() - builtAt >= cacheTTL` |
+| The first of the lists it was built from lapses | `Date.now() >= expiresAt` |
 | `cache.invalidate()` / `invalidatePolicies()` / `invalidateRoles()` | `_dropCompiledTable()`: the table and the build in flight are both nulled |
 | An inbound `{kind:'all'\|'policies'\|'roles'}` invalidator event | `_applyInvalidateEvent` does the same |
 | An inbound event the engine cannot apply | applied as `all`, so the table is dropped too |
@@ -1040,40 +1057,43 @@ identical adapter. "The two modes are meant to differ in speed, not in
 consistency."
 
 The other direction of the same cost: **`cacheTTL: 0` rebuilds the table on
-every request**. `_compiledTableExpired()` is `Date.now() - builtAt >= cacheTTL`,
-which at `0` is true the instant a table is committed — the same reading
-`IamLRUCache` gives `0`. Every request therefore re-reads `listRoles` and
-`listPolicies` and re-runs `compileTable`. That is correct and very slow. Use it
-in tests, not in production.
+every request**. `IamLRUCache` keeps nothing at `0`, so neither list has an expiry
+and the table built from them has lapsed by the time it is done. Every request
+therefore re-reads `listRoles` and `listPolicies` and re-runs `compileTable`. That
+is correct and very slow. Use it in tests, not in production.
 
 ### 7.4 Compile failures
 
-```ts
-function assertCompilablePolicy(policy: AccessControl.IPolicy): void {
-  const policyId = typeof policy.id === 'string' ? policy.id : '<unnamed>'
-  if (!Array.isArray(policy.rules)) {
-    throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId, detail: '`rules` is missing or not an array' })
-  }
-  …per rule: not an object, `actions` not an array, `resources` not an array
-}
+`assertCompilablePolicy` and `assertCompilableRole` (`compiled.compile.ts`) go over
+every row before the compiler walks any of them, and throw
+`IAM_POLICY_COMPILE_FAILED` for the first one it could not read:
 
-function assertCompilableRole(role: AccessControl.IRole, index: number): void {
-  …not an object, `permissions` not an array, `inherits` present and not an array,
-   a permission that is not an object, or whose `action` or `resource` is not a string
-}
-```
+| Row | Refused when |
+| --- | --- |
+| a policy | it is not an object; `rules` is not an array; `targets` is there and is not an object; `targets.actions`, `targets.resources` or `targets.roles` is there and is not a list of strings |
+| a rule | it is not an object; `actions` or `resources` is not a list of strings |
+| a role | it is not an object; `id` is not a string; `permissions` is not an array; `inherits` is there and is not an array |
+| a permission | it is not an object; `action` or `resource` is not a string |
 
-This runs before the compiler walks anything. The types claim all three are
-arrays, "which is exactly the claim that does not survive a policy arriving from
-an adapter, a database row, or a hand-written config." Without it, a malformed
-policy threw from wherever the walk happened to touch it first, with a message
-like `policy.rules is not iterable` and no hint as to which of the tenant's
-policies was broken. A role is reported under `__rbac__`, the id of the policy the
-interpreter turns roles into, and the detail names the role.
+`null` in an optional field counts as left out. `conditions` are not on the list:
+those that cannot be read cost a role one permission (§5.1) and make a policy
+Indeterminate.
 
-Text in `inherits` is the one that would not throw by itself. It can be walked
-like a list, one parent per letter, and a role with that one-letter id would lend
-its permissions.
+The types already claim all of this, and that claim does not survive a row from an
+adapter, a database or a hand-written config. Few of these shapes throw by
+themselves. Most match nothing, or too much: a rule whose `actions` is `[null]` is a
+deny that never applies, `targets: 'editors'` read as "no targets" is a policy for
+everyone, and text in `inherits` can be walked like a list, one parent per letter, so
+that a role with a one-letter id lends its permissions. Refusing the row keeps
+production, development and the author's intent from being three different answers.
+
+The detail says what is wrong and where, as in ``rule "no-drafts": `actions[1]` is
+not a string``. A role is reported under `__rbac__`, the id of the policy the
+interpreter turns roles into, and the detail names the role. A row without an `id` is
+named by its place in the list.
+
+The compiler runs before the checks for rules that can never match (§8.1), so a row
+nobody can read is named as such and does not break one of those first.
 
 `_compileOrReport` then routes the two cases apart:
 
@@ -1475,8 +1495,8 @@ call `pending.discard()` to say so explicitly.
 ### `preload(opts?)`
 
 Loads the policies and roles and builds the compiled table, so the first request
-pays for neither. In development it also warms `mergedPolicyCache` for the
-interpreter. Roughly 15× faster first call than cold.
+pays for neither. `'first-applicable'` has no table, so there it warms
+`mergedPolicyCache` instead. Roughly 15× faster first call than cold.
 
 A table that cannot be built makes `preload()` throw, so a broken policy or role
 shows up at boot and not as denied requests.

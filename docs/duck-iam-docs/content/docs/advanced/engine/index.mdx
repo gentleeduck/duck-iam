@@ -59,7 +59,7 @@ One `engine.can()` call goes through these stages.
     G --> H["ensureEnvNow: default environment.now"]
     H --> I["lookup(compiledTable, ...) - the verdict, in both modes"]
     I --> J{"mode?"}
-    J -- "development" --> K["evaluate(mergedPolicies, request) again, for provenance"]
+    J -- "development" --> K["evaluate(the same rows, request) again, for provenance"]
     K --> L{"verdicts agree?"}
     L -- "no" --> N["console.error + throw, caught as a fail-closed deny"]
     L -- "yes" --> M["afterEvaluate, onDeny, onMetrics"]

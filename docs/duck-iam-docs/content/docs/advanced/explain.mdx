@@ -54,6 +54,11 @@ shared policy/role loaders.
 
 `explain()` also runs **no validator**. It reads whatever the loaders handed over.
 
+It does not use the [compiled table](/duck-iam/advanced/engine/compiled) either. If a stored
+role or policy is so broken that the table cannot be built, every check is denied, while
+`explain()` can still answer `allow`. The error that names the row goes to `onPolicyError`
+and `onError`.
+
 ### The reserved refusal token
 
 The engine denies any request naming the reserved token `'unknown'` before consulting a

@@ -13,15 +13,17 @@ Each is an `IamLRUCache`: a `Map`, a linked list that keeps the entries in order
 | --- | --- | --- | --- | --- |
 | Policy | `'all'` | 1 | `now + cacheTTL` | Raw `AccessControl.IPolicy[]` from `adapter.listPolicies()` |
 | Role | `'all'` | 1 | `now + cacheTTL` | Raw `AccessControl.IRole[]` from `adapter.listRoles()` |
-| RBAC policy | `'rbac'` | 1 | `min(now + cacheTTL, roleCache.expiresAt)` | The deep-frozen synthetic `__rbac__` policy built by `rolesToPolicy()` |
-| Merged policies | `'merged'` | 1 | `min(now + cacheTTL, policyCache.expiresAt, rbacPolicyCache.expiresAt)` | `[rbacPolicy, ...policies]`, or just `policies` when RBAC produced no rules |
-| Subject | subject ID | `maxCacheSize` (default `1000`) | `min(now + cacheTTL, grantBoundary)` | `IamRequest.ISubject` - resolved roles, scoped roles, attributes |
+| RBAC policy | `'rbac'` | 1 | with the role list it was built from | The deep-frozen synthetic `__rbac__` policy built by `rolesToPolicy()` |
+| Merged policies | `'merged'` | 1 | with the first of the role and policy lists to lapse | `[rbacPolicy, ...policies]`, or just `policies` when RBAC produced no rules |
+| Subject | subject ID | `maxCacheSize` (default `1000`) | at the next grant boundary, or with the role list it was resolved against | `IamRequest.ISubject` - resolved roles, scoped roles, attributes |
 
-A sixth, the compiled table, is a plain field rather than an LRU. It expires `cacheTTL` after the moment its oldest input was read.
+A sixth, the compiled table, is a plain field rather than an LRU. It expires with the first of the two lists it was built from, the roles and the policies.
 
-The RBAC and merged-policy caches exist for the interpreter, so production never fills them: the table is built from the roles and the raw policies.
+The RBAC and merged-policy caches are for `explain()` and `policyCombine: 'first-applicable'`, so production never fills them. The table is built from the roles and the raw policies. In development the interpreter checks the table against those same rows, which the engine keeps beside it.
 
-The `min(...)` column is the invariant three separate bugs converged on: **a derived cache is never fresher than its oldest input.** `IamLRUCache.set` takes an optional `notAfter` that only ever *shortens* an entry: a non-finite value is ignored, and a value already in the past stores nothing at all. The compiled table computes the same bound itself, stamping the moment its oldest input was read rather than `Date.now()`. Without that, the two clocks separate whenever something nulls the table without clearing the role cache, which is exactly what `savePolicy`, `deletePolicy` and an inbound `{kind: 'policies'}` event all do: measured at `cacheTTL: 60`, a revoke written at t=1s still answered allow at t=111s.
+The "Expires at" column is the invariant several separate bugs converged on: **what is built from a cached list never outlives that list.** So a change that another process makes to your store is seen within one `cacheTTL`, whichever of the caches was filled last. `IamLRUCache.set` takes an optional `notAfter` that only ever *shortens* an entry: a non-finite value is ignored, and a value already in the past stores nothing at all.
+
+The engine remembers the expiry of each list by the list itself, not by asking the cache again later. While one list is being read another can lapse, and the cache would then know nothing about the old one. Until 6.0.0 that read as "fresh", and what was built from the lapsed list lasted a second full `cacheTTL`.
 
 `cacheTTL` is in **seconds** and is multiplied by 1000 when the caches are constructed. Only the subject cache is sized by `maxCacheSize`; the other four hold one whole collection each, so a single slot is enough and a save overwrites the entry under the same key.
 
@@ -44,9 +46,9 @@ The `min(...)` column is the invariant three separate bugs converged on: **a der
 | Compiled table, and the build in flight | Per engine, **both** modes | Every `invalidate*` except `invalidateSubject` |
 | Regex + dot-path `Map`s | **Per engine instance** | Nothing; they are bounded by pattern variety, not TTL |
 | Process-wide regex + dot-path caches | Per process, shared by every engine | `iamFlushSharedCaches()` only |
-| Rule index | A `WeakMap` keyed on the policy object itself | Garbage collection, when the policy array is replaced |
+| Rule index | A `WeakMap` keyed on a policy's `rules` array | Garbage collection, once the table that uses it is replaced |
 
-The per-instance regex and path caches are a multi-tenant safety property: one engine per tenant means a hostile tenant flooding patterns cannot evict another tenant's compiled regexes. The rule index needs no invalidation at all - a cache refresh produces new policy objects, which get fresh index entries while the old ones are collected.
+The per-instance regex and path caches are a multi-tenant safety property: one engine per tenant means a hostile tenant flooding patterns cannot evict another tenant's compiled regexes. The rule index needs no invalidation at all - each build of the table hands it a new copy of the rules, which gets a fresh entry while the old one is collected. So a policy your adapter edits in place is read again too.
 
 ## The read path
 

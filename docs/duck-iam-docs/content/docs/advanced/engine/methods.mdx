@@ -393,7 +393,7 @@ setInterval(() => {
 }, 60_000)
 ```
 
-`rbacPolicy` and `mergedPolicies` count the two caches only the interpreter reads, so in production they stay at zero.
+`rbacPolicy` and `mergedPolicies` count the two caches that `explain()` and `policyCombine: 'first-applicable'` read. In production they stay at zero.
 
 ### engine.admin
 

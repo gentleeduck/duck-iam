@@ -84,7 +84,8 @@ The built-in adapters that read from storage refuse a malformed row themselves. 
 left are the rows of a custom adapter that does not validate, and memory-adapter fixtures:
 those are evaluated as authored, including shapes `savePolicy` refuses. What closes that gap
 is the engine refusing to answer. A policy or role the compiled table cannot read stops the
-table from being built (`IAM_POLICY_COMPILE_FAILED`), and every request is denied. Inside a
+table from being built (`IAM_POLICY_COMPILE_FAILED`), and every request is denied. `validatePolicy`
+and `validateRole` find every such row, so run them over stored rows you are not sure of. Inside a
 condition, `evalCondition` re-applies the operand-type table and throws the coded `IamError`
 `IAM_CONDITION_OPERAND_TYPE`, a bad `matches` pattern throws `IAM_CONDITION_PATTERN_REFUSED`,
 and an over-deep group refuses rather than returning `false`. All three become Indeterminate

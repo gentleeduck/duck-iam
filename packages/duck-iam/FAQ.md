@@ -79,12 +79,13 @@ wildcard could override the cached answer).
 
 - policies (single entry)
 - roles (single entry)
-- the generated RBAC policy (single entry)
-- the merged policy list handed to the evaluator (single entry)
+- the generated RBAC policy (single entry, for `explain()`)
+- the merged policy list (single entry, for `explain()`)
 - resolved subjects (default 1000 entries)
 
-Default TTL is 60 seconds, tunable with `cacheTTL`. A steady-state request hits
-cache five times out of five and never calls the adapter.
+Default TTL is 60 seconds, tunable with `cacheTTL`. A steady-state request reads the
+subject cache and the table compiled from the roles and policies, and never calls the
+adapter.
 
 ### 5. Concurrent cache misses collapse into one adapter call
 

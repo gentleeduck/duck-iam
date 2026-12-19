@@ -268,11 +268,11 @@ Five caches sit in front of the adapter. Four of them hold a single entry; only 
 | --- | --- | --- | --- |
 | `policies` | `'all'` | 1 | `cacheTTL` (default 60s) |
 | `roles` | `'all'` | 1 | `cacheTTL` |
-| `rbacPolicy` | `'rbac'` | 1 | `cacheTTL` |
-| `mergedPolicies` | `'merged'` | 1 | `cacheTTL` |
-| `subjects` | `subjectId` | `maxCacheSize` (default 1000) | `cacheTTL` |
+| `rbacPolicy` | `'rbac'` | 1 | as long as the role list it was built from |
+| `mergedPolicies` | `'merged'` | 1 | as long as the two lists it was built from |
+| `subjects` | `subjectId` | `maxCacheSize` (default 1000) | `cacheTTL`, or less when the role list lapses or a timed grant changes first |
 
-`rbacPolicy` and `mergedPolicies` are read by the interpreter alone, so production leaves them empty. The compiled table is kept beside these caches, for as long as the policies and roles it was built from.
+`rbacPolicy` and `mergedPolicies` are there for `explain()` and `'first-applicable'`, so production leaves them empty. The compiled table is kept beside these caches, for as long as the policies and roles it was built from.
 
 `engine.admin.*` writes invalidate the right caches automatically. Manual control is on the `engine.cache` facet: `invalidate()`, `invalidatePolicies()`, `invalidateRoles(roleId?)`, `invalidateSubject(subjectId)`, each taking an optional `{ broadcast?: boolean }`. `engine.stats.get()` reports hits, misses, and size per cache.
 

@@ -397,7 +397,7 @@ Only `evaluatePolicyFast` uses these buckets. The interpreter walks a policy's r
 
 The table is built lazily on the first `authorize()` or `permissions()` call - in either mode - from the current roles and the **raw** adapter policies, deliberately not the RBAC-merged view. `compileTable` derives its own RBAC representation from the roles, so feeding it a pre-merged `__rbac__` policy would double-count every role grant. The compiler itself is pulled in with a dynamic `import()`, so the bake lands in its own chunk.
 
-It also expires on its own: `Date.now() - builtAt >= cacheTTL`, where `builtAt` is stamped at **the moment the table's oldest input was read**, not at `Date.now()`. Without an invalidator wired - the default - that TTL is the only convergence window for a write another process made against the same store. At `cacheTTL: 0` the table is rebuilt on every request, which re-reads `listRoles` and `listPolicies` and re-runs `compileTable` each time: correct, and very slow.
+It also expires on its own, together with the first of the two lists it was built from. A role list that was already 40 seconds old leaves the table 20 seconds, not a fresh `cacheTTL`. Without an invalidator wired - the default - that is the only convergence window for a write another process made against the same store, and it is one `cacheTTL` at most. At `cacheTTL: 0` the table is rebuilt on every request, which re-reads `listRoles` and `listPolicies` and re-runs `compileTable` each time: correct, and very slow.
 
 Every invalidation - `invalidate`, `invalidatePolicies`, `invalidateRoles`, or any of them arriving from a peer via the invalidator - drops the table, and the build in flight with it. `invalidateSubject` does not, because no subject data is compiled in.
 
@@ -412,7 +412,16 @@ Concurrent cold callers share one build. When an invalidation lands in the middl
   boot, and `healthCheck()` answers `ok: false`.
 </Callout>
 
-`IAM_POLICY_COMPILE_FAILED` is raised by the pre-pass that checks the shape of every policy and role: that `rules`, `actions` and `resources` are arrays, that a role's `permissions` and `inherits` are too, and that every permission names an `action` and a `resource`. The types claim all of that, which is exactly the claim that does not survive a row arriving from a database. A role is reported under the id `__rbac__`, and `meta.detail` names it.
+`IAM_POLICY_COMPILE_FAILED` is raised by the pre-pass that checks the shape of every row:
+
+- a policy is an object with a list of `rules`, and each rule has `actions` and `resources` that are lists of text;
+- `targets` is an object, or left out, and what it names is a list of text;
+- a role is an object with a text `id`, a list of `permissions`, and a list in `inherits` when it has one;
+- every permission has an `action` and a `resource`, both text.
+
+The types claim all of that, which is exactly the claim that does not survive a row arriving from a database. Refusing the row is the safe answer, because a broken row does not stay quiet in a safe way: a deny whose `actions` is `[null]` would never apply to anything, and nobody would hear about it. A role is reported under the id `__rbac__`. `meta.detail` says what is wrong and names the role, the rule, or the row's place in the list.
+
+Broken `conditions` are the one thing the pre-pass leaves alone. On a role's permission they skip that permission, and in a policy they make the policy vote as described under [when something throws](#when-something-throws).
 
 ## Gotchas
 

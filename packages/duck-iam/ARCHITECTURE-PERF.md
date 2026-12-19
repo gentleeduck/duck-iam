@@ -98,17 +98,18 @@ They are easy to confuse because they solve different problems:
 | Layer | Where | Keyed by | Lifetime |
 |-------|-------|----------|----------|
 | Data caches | `IamLRUCache` in the engine | `'all'`, `'merged'`, subject id | TTL, default 60s |
-| Rule index | `WeakMap` in `evaluate.libs.ts` | the policy object itself | until the policy is GC'd |
+| Rule index | `WeakMap` in `evaluate.libs.ts` | the policy's `rules` array | until that array is GC'd |
 | String memos | `Map` for regex and dot paths | pattern / path string | until capacity, then evicted |
-| Compiled table | plain field on the engine | the whole role + policy model | `cacheTTL` from `_derivedBuiltAt`, or an invalidation |
+| Compiled table | plain field on the engine | the whole role + policy model | until the first of the two lists it was built from lapses, or an invalidation |
 
 The compiled table is not in the 5.6.0 measurements below; it did not yet carry
 the verdict. `docs/reference/core-engine.md` §6 enumerates all six caches with
 their keys and expiry rules.
 
-The rule index is the well designed one. Keying a `WeakMap` on the policy object
-means a new policy array from a cache refresh automatically gets a fresh index
-and the old one is collected, with no invalidation code to get wrong.
+The rule index is the well designed one. Keying a `WeakMap` on the rules means a
+new list automatically gets a fresh index and the old one is collected, with no
+invalidation code to get wrong. The table hands it a copy of the rules, so an adapter
+that edits a policy in place gets a fresh index too.
 
 ---
 

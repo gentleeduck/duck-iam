@@ -29,20 +29,64 @@ so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` to
   `stats.get().rbacPolicy` and `stats.get().mergedPolicies` count those rules and stay at zero in production. Take them
   off your production dashboards.
 
-  **A role permission with broken `conditions` no longer stops `preload()` and `permissions()`.** In production they skip
-  that permission, as `can()` does. `preload({ validator: true })` still throws and names the role, and it checks every
-  stored role and policy.
+  **`permissions()` reports a broken policy once.** When the table cannot be built, `onError` and `onPolicyError` used to fire
+  for every check in the batch. They now fire once. `onDeny` still fires for every check.
 
   **5.x gets no more fixes.** Security fixes go to the latest minor version only, and that is now 6.0.
 
+- **Check your stored rows before you upgrade.** A role or policy with a broken shape now stops the table from being built,
+  and every check is denied until you fix it. 5.x refused some of these rows and passed over others, so a deny could go
+  missing without a word, and production and development could give different answers. These are refused now, with any
+  number of roles:
+
+  - a role without a text `id` or a list of `permissions`, or whose `inherits` is not a list
+  - a permission whose `action` or `resource` is missing or not text
+  - a policy without a list of `rules`, or a rule without a list of `actions` and `resources`
+  - `actions`, `resources` or `targets` that hold anything but lists of text
+  - a row that is not an object at all, such as `null`
+
+  The file, HTTP, Redis, Prisma and Drizzle adapters already refuse such a row when they read it, so this is about
+  `IamMemoryAdapter` and adapters of your own. These lines name every broken row, and they run on 5.x too:
+
+  ```ts
+  import { validatePolicy, validateRole } from '@gentleduck/iam/core/validate'
+
+  for (const role of await adapter.listRoles()) {
+    const { valid, issues } = validateRole(role)
+    if (!valid) console.log(role, issues)
+  }
+  for (const policy of await adapter.listPolicies()) {
+    const { valid, issues } = validatePolicy(policy)
+    if (!valid) console.log(policy, issues)
+  }
+  ```
+
+  A table that cannot be built is also printed now, once, when you set no `onPolicyError`. The line names the policy or the
+  role, or its place in the list when it has no `id`. A policy without `rules` used to deny every check without a word.
+
+  **Conditions that cannot be read never grant.** On a role permission, `conditions` of `''`, `0` or `false` counted as no
+  conditions, so everyone with the role got the permission. They now skip it, like any other `conditions` that cannot be
+  read. Leaving `conditions` out, or `null`, still means there are none.
+
+  **A broken rule is not passed over.** In an `allow-overrides` policy with a wildcard, production could allow on one rule
+  and never look at a deny whose `conditions` it cannot read. Development denied. Both now deny, and `onPolicyError` gets
+  the error.
+
+  **`admin.saveRole()` finishes when another stored role is broken.** It saved the role and then threw, so your other
+  servers were not told. That save is often the one that repairs the row.
+
 - **`iamEvaluateFast` is gone.** Use `iamEvaluate(...).allowed`, which takes the same arguments and gives the same answer.
-  The engine stopped calling it when the compiled table took over. Two things to know when you switch:
+  The engine stopped calling it when the compiled table took over. Three things to know when you switch:
 
   - `iamEvaluate` also builds the reason for its answer, so it takes longer: about 0.2us instead of 0.04us on one small
     policy. If you have a single policy, `iamEvaluatePolicyFast` is still there. It returns `null` when the policy does
     not apply.
+  - `iamEvaluateFast` could pass over a deny whose `conditions` it cannot read, and allow. `iamEvaluate` denies.
   - With `first-applicable`, `iamEvaluateFast` combined the policies as `and`. `iamEvaluate` takes the first policy that
     applies.
+
+  **The rules in what `iamIndexPolicy` returns no longer carry `resources`.** Nothing read that set. Each one still has its
+  `rule`, so use `rule.resources`.
 
 ### Minor Changes
 
@@ -67,32 +111,9 @@ so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` to
   and the rest of the list counts. Wildcard grants, and with more than 32 roles every grant, used to be lost with it.
   Development still refuses the check, with `IAM_ENGINE_INTERPRETER_DISAGREEMENT`.
 
-  **With more than 32 roles, check your stored rows before you upgrade.** A role or policy with a broken shape, such as a
-  permission without an `action` or a policy without `rules`, stops the table from being built, and every check is denied
-  until you fix it. That was already true with up to 32 roles. With more, 5.x could skip the broken part and answer the
-  rest. The file, HTTP, Redis, Prisma and Drizzle adapters already refuse such a row when they read it, so this is about
-  `IamMemoryAdapter` and adapters of your own. These lines name every broken row, and they run on 5.x too:
-
-  ```ts
-  import { validatePolicy, validateRole } from '@gentleduck/iam/core/validate'
-
-  for (const role of await adapter.listRoles()) {
-    const { valid, issues } = validateRole(role)
-    if (!valid) console.log(role.id, issues)
-  }
-  for (const policy of await adapter.listPolicies()) {
-    const { valid, issues } = validatePolicy(policy)
-    if (!valid) console.log(policy.id, issues)
-  }
-  ```
-
-  Two broken shapes now deny less. With more than 32 roles, a role permission with broken `conditions` or a policy whose
-  `targets.roles` is not a list denied every check. Now the permission is skipped and `onPolicyError` gets the error, and
-  the policy denies only the actions and resources it has rules for. With up to 32 roles it already worked that way.
-
-  **With more than 32 roles, look at how many actions and resources you have too.** The table takes 22 bytes for every
+  **With more than 32 roles, look at how many actions and resources you have.** The table takes 21 bytes for every
   action paired with every resource. 200 actions and 500 resources take 2 MB. Roles that each bring their own action and
-  their own resource take far more: 90 MB for 2,000 of them, 550 MB for 5,000. If yours do, let them share action names
+  their own resource take far more: 84 MB for 2,000 of them, 525 MB for 5,000. If yours do, let them share action names
   before you upgrade.
 
   **A stored role means the same thing everywhere.** Development, `explain()`, wildcard grants and production with up to
@@ -103,6 +124,18 @@ so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` to
     `{ all: [{ field: 'scope', operator: 'eq', value: '$subject.attributes.org' }] }`.
   - A `scope` of `null` is no scope, so the grant counts in every scope.
   - One condition where `conditions` needs a group is read as that condition.
+  - `conditions` that cannot be read skip that one permission. They used to make `preload()` throw and `permissions()` deny
+    the whole batch. In development, and with more than 32 roles, they also denied every check for everybody, and
+    `explain()` threw. `preload({ validator: true })` still throws and names the role.
+
+  **A deny that targets an inherited role applies when that role's `scope` is `'*'`.** Take a person who holds `editor` in
+  one org, where `editor` inherits `base`. With `scope: '*'` on `base`, 5.x dropped `base` from the person's roles there.
+  What `base` grants still worked, but a policy with `targets: { roles: ['base'] }` did not apply to them. `'*'` now means
+  what it means everywhere else: every scope. 5.x also found `base` for a request that sends `'*'` itself as its scope, and
+  let it through. That person holds no role in a scope called `'*'`, so the request is now denied.
+
+  **A request with `scope: null` is a request without a scope.** Under `scopeMode: 'hierarchical'`, 5.x could throw on one
+  and deny it.
 
   **`onMetrics` reports every fail-open allow.** With `defaultEffect: 'allow'`, production left `failOpen` at `false`
   when the answer came from a wildcard policy whose rules did not match and whose conditions use `matches` or a `$` value.
@@ -114,10 +147,49 @@ so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` to
   made it slower. They are now looked up by pattern. With 14 to 32 such roles a check is two to six times faster, and with
   10,000 it costs about what it does with 14.
 
-  **A request whose `action` or `resource.type` is not text gets one answer.** Both are required, but a caller without type
-  checking can leave one out. A grant on `*` still covers such a request. If any role also grants a pattern such as
-  `org.*`, the answer used to depend on the order of the roles. The check is now denied, and `onError` gets
-  `IAM_VALIDATION_FAILED`.
+  **A request whose `action` or `resource.type` is not text no longer depends on the order of your roles.** Both are
+  required, but a caller without type checking can leave one out. A grant on `*` still covers such a request. If any role
+  also grants a pattern such as `org.*`, the check is now denied, and `onError` gets `IAM_VALIDATION_FAILED`. It used to be
+  allowed when the role with `*` came first. With more than 32 roles, a deny on a pattern such as `posts:*` also stopped
+  such a request when it asked for another resource. Now, as with fewer roles, it does not.
+
+- **A check does less work.** The compiled table keeps the votes of a check in one number instead of several lists. With
+  14 or 32 roles a check takes between the same time and 40% less than in 5.13.0, depending on what the roles grant.
+
+  **The people who ask most are no longer the slowest to check.** The subject cache moved an entry to the end of a `Map`
+  on every read, and that gets slower the more often one key moves. With 1,000 people cached, which is the default limit,
+  a check for one busy person goes from 1.8us to 0.35us. With 10,000 cached it goes from about 30us to 0.35us. The order
+  is now a linked list, so `IamLRUCache.entries()` yields entries in the order they were stored, not last read.
+
+  **A grant that asks nothing is found first.** When one held role grants something outright and another grants it under a
+  condition, production no longer runs the condition. If that condition is broken, `onPolicyError` no longer hears about it
+  on a check that did not need it.
+
+- **A changed role or policy is seen within one `cacheTTL`.** When something else changes your store, the engine has to
+  notice by itself within one `cacheTTL`. It could take two. If the cached roles lapsed while the policies were still
+  being read, or the other way round, what was built from the old list was kept for another full `cacheTTL`. A right you
+  had taken away lasted that much longer. Everything built from a list now lapses with that list.
+
+  **Development no longer reports a disagreement that is not there.** It checks the table against the interpreter. When
+  the store changed between the two, they could read different rows, and the check was denied with
+  `IAM_ENGINE_INTERPRETER_DISAGREEMENT`. Both now read the same rows. So in development too, `stats.get().rbacPolicy` and
+  `stats.get().mergedPolicies` count only what `explain()` and `'first-applicable'` read.
+
+  **A policy that your adapter edits in place is read again after `invalidate()`.** If the policy had a wildcard, an edited
+  rule kept the actions, resources and conditions it had before.
+
+- **`explain()` agrees with the engine about a condition that cannot be evaluated.** The engine reads the conditions of a
+  group in order and stops as soon as the answer is known. `explain()` read on, and when a later condition failed, it called
+  the whole policy an error. With `any: [<true>, <broken>]` the engine allowed and `explain()` said denied. It now gives the
+  engine's answer, and leaves out a failing condition that the engine never asked.
+
+  **The summary says why a policy voted as it did.** `explain().summary` printed "no matching rules" for a policy that could
+  not be evaluated. It now prints the `reason` of every policy that applies, and how many of its rules matched.
+
+- **The console no longer says a malformed row was dropped.** The file, Redis, HTTP and Drizzle adapters refuse a policy
+  or role row they cannot read, and the read throws. For roles that is so since 5.11.0. The warning they print when you
+  set no `onPolicyError` still said `dropped malformed row "<id>"`. It now says `malformed row "<id>"`. If a log alert
+  looks for the old words, change it.
 
 ## 5.13.0
 
