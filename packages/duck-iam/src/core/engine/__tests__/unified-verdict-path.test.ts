@@ -145,6 +145,17 @@ describe('a table/interpreter disagreement is a loud development failure', () =>
     }
   })
 
+  it('names the resource and the scope it was about', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const engine = await devWithForcedLookup(false)
+      await engine.check('user-1', 'update', { attributes: {}, id: 'p1', type: 'post' }, undefined, 'org-1')
+      expect(String(error.mock.calls[0]?.[0])).toContain('disagree on update post:p1 @org-1 for roles [editor]')
+    } finally {
+      error.mockRestore()
+    }
+  })
+
   it('reports the allow-in-production direction too', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {

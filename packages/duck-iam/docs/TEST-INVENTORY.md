@@ -155,7 +155,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/admin-adapter-timeout.test.ts` | 39 | adapterTimeoutMs bounds the admin facade, not only the decision path |
 | `core/engine/__tests__/admin-star-scope.test.ts` | 7 | admin refuses a "*" scope on a grant |
 | `core/engine/__tests__/admin-write-cache-coherence.test.ts` | 7 | a long-lived engine after every admin write |
-| `core/engine/__tests__/admin.batch.test.ts` | 9 | IAdmin batch writes |
+| `core/engine/__tests__/admin.batch.test.ts` | 12 | IAdmin batch writes |
 | `core/engine/__tests__/broken-adapter-fail-closed.test.ts` | 5 | a broken store read |
 | `core/engine/__tests__/compile-failure-is-reported.test.ts` | 12 | a role count past the compiled table capacity falls back and says so |
 | `core/engine/__tests__/compiled.errors.test.ts` | 7 | compileTable throws IAM_ROLE_LIMIT_EXCEEDED past the role cap |
@@ -169,7 +169,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/e2e-resilience-redis.e2e.test.ts` | 6 | E2E fail-closed: the Redis the decision is READ from |
 | `core/engine/__tests__/e2e-verdict-pg-fallback.e2e.test.ts` | 13 |  |
 | `core/engine/__tests__/e2e-verdict-rbac-divergence.e2e.test.ts` | 4 | E2E verdict divergence: RBAC role permissions |
-| `core/engine/__tests__/engine-admin-input-validation.test.ts` | 33 | engine.admin input validation |
+| `core/engine/__tests__/engine-admin-input-validation.test.ts` | 38 | engine.admin input validation |
 | `core/engine/__tests__/engine-admin-reads.test.ts` | 8 | engine.admin readers return what was written |
 | `core/engine/__tests__/engine-check-invalid-subject.test.ts` | 2 | engine.check() with an invalid subjectId |
 | `core/engine/__tests__/engine-compiled-table-ttl.test.ts` | 12 |  |
@@ -177,21 +177,21 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine-cross-scope-inheritance.test.ts` | 6 | Engine.can() - cross-scope role inheritance |
 | `core/engine/__tests__/engine-eval-error-fails-closed.test.ts` | 10 |  |
 | `core/engine/__tests__/engine-hook-timeout.test.ts` | 16 | a hook whose promise never settles does not hold the call open |
-| `core/engine/__tests__/engine-import-error-cap.test.ts` | 8 | engine.admin.import schemaVersion error interpolation cap |
+| `core/engine/__tests__/engine-import-error-cap.test.ts` | 9 | engine.admin.import schemaVersion error interpolation cap |
 | `core/engine/__tests__/engine-permissions-key-collision.test.ts` | 1 | permissions() key collisions |
 | `core/engine/__tests__/engine-priority-nonfinite.test.ts` | 32 |  |
 | `core/engine/__tests__/engine-subject-load-shed.test.ts` | 7 | IamEngine constructor: maxConcurrentSubjectLoads validation |
 | `core/engine/__tests__/engine-subject-roles-type-confusion.test.ts` | 5 | Engine subject.roles type-confusion defense |
 | `core/engine/__tests__/engine-temporal-now.test.ts` | 4 | engine auto-injects environment.now for temporal policies |
-| `core/engine/__tests__/engine.bound.test.ts` | 12 | IamEngine.withTransaction |
+| `core/engine/__tests__/engine.bound.test.ts` | 13 | IamEngine.withTransaction |
 | `core/engine/__tests__/engine.factory.test.ts` | 3 | iamEngine factory |
 | `core/engine/__tests__/engine.hooks.test.ts` | 7 | safeHookCall |
 | `core/engine/__tests__/engine.invalidation.test.ts` | 15 | invalidateAll |
 | `core/engine/__tests__/engine.libs.enrich-scope.test.ts` | 19 | enrichSubjectWithScopedRoles |
-| `core/engine/__tests__/engine.libs.test.ts` | 27 | ensureEnvNow |
+| `core/engine/__tests__/engine.libs.test.ts` | 28 | ensureEnvNow |
 | `core/engine/__tests__/engine.lifecycle.test.ts` | 10 | runHealthCheck |
 | `core/engine/__tests__/engine.loaders.test.ts` | 23 | loadPolicies |
-| `core/engine/__tests__/engine.mutation-events.test.ts` | 13 | engine.admin emits a mutation event per write |
+| `core/engine/__tests__/engine.mutation-events.test.ts` | 16 | engine.admin emits a mutation event per write |
 | `core/engine/__tests__/engine.production-hooks.test.ts` | 18 | afterEvaluate / onDeny fire in production too |
 | `core/engine/__tests__/engine.stats.test.ts` | 5 | statsSnapshot |
 | `core/engine/__tests__/engine.test.ts` | 86 | Engine.can() - basic RBAC |
@@ -204,10 +204,11 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/invalidator-publish-cannot-fail-the-write.test.ts` | 6 | an invalidator whose publish fails |
 | `core/engine/__tests__/mode-config-guard.test.ts` | 17 | mode is checked at boot, like policyCombine |
 | `core/engine/__tests__/mode-type-argument-does-not-set-mode.test.ts` | 3 | the mode type argument does not set the mode |
+| `core/engine/__tests__/odd-callers.test.ts` | 15 | a subject id that is not one |
 | `core/engine/__tests__/partial-batch-invalidation.test.ts` | 6 | a batch that fails part-way still settles the rows that landed |
 | `core/engine/__tests__/permission-map-resource-attributes.test.ts` | 5 | a permission check and the instance it names |
 | `core/engine/__tests__/policy-combine-validation.test.ts` | 11 | policyCombine validation |
-| `core/engine/__tests__/policy-targets-dead-vocabulary.test.ts` | 14 | a policy whose action/resource targets no rule can match is reported |
+| `core/engine/__tests__/policy-targets-dead-vocabulary.test.ts` | 18 | a policy whose action/resource targets no rule can match is reported |
 | `core/engine/__tests__/policy-targets-unknown-role.test.ts` | 9 | a policy targeting a role nothing defines is reported, not silent |
 | `core/engine/__tests__/preload-surfaces-compile-error.test.ts` | 6 |  |
 | `core/engine/__tests__/preload-validates-storage.test.ts` | 9 | preload is the only check on rows the write path never saw |
@@ -215,7 +216,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/role-limit-fallback-parity.test.ts` | 5 | the compiled table and the interpreter it falls back to |
 | `core/engine/__tests__/role-limit-latch.test.ts` | 6 | the role-limit latch clears when the role set changes |
 | `core/engine/__tests__/rule-excluded-by-its-own-policy.test.ts` | 10 | a rule its own policy’s targets never admit is reported |
-| `core/engine/__tests__/rule-unreachable-from-its-own-contents.test.ts` | 12 | a rule no request can reach, for reasons wholly inside the rule |
+| `core/engine/__tests__/rule-unreachable-from-its-own-contents.test.ts` | 13 | a rule no request can reach, for reasons wholly inside the rule |
 | `core/engine/__tests__/scope-config-guards.test.ts` | 14 | scopeMode and scopeCombine are checked at boot, like policyCombine |
 | `core/engine/__tests__/scope-covers-contract.test.ts` | 45 | scopeCovers agrees with matchesScope on the flat axis |
 | `core/engine/__tests__/scope-deny-follows-no-hierarchy.test.ts` | 6 | a scope condition does not inherit the hierarchy a grant has |
@@ -226,7 +227,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/two-node-convergence.test.ts` | 4 | two nodes on one store |
 | `core/engine/__tests__/unevaluable-condition-group.test.ts` | 7 | a condition group nobody can evaluate does not retire the deny holding it |
 | `core/engine/__tests__/unevaluated-deny-is-observed.test.ts` | 10 | a deny the engine returned without evaluating is still observed |
-| `core/engine/__tests__/unified-verdict-path.test.ts` | 11 | development keeps the rich decision while the table supplies the verdict |
+| `core/engine/__tests__/unified-verdict-path.test.ts` | 12 | development keeps the rich decision while the table supplies the verdict |
 | `core/engine/__tests__/unvalidated-policy-operand.test.ts` | 12 | a policy that never passed the validator still cannot over-grant |
 | `core/engine/__tests__/verdict-differential.test.ts` | 3 | E2E verdict parity: compiled table vs interpreter over generated catalogs |
 | `core/engine/__tests__/write-that-lands-after-its-timeout.test.ts` | 12 | a write that lands after its own timeout |
@@ -266,7 +267,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/explain/__tests__/explain-reserved-refusal-parity.test.ts` | 6 | explain() refuses the reserved token the way the decision path does |
 | `core/explain/__tests__/explain.libs.test.ts` | 22 | tracePolicy() combining algorithms |
 | `core/explain/__tests__/explain.test.ts` | 26 | iamEscapeHtml |
-| `core/pending/__tests__/pending.test.ts` | 23 | createPending |
+| `core/pending/__tests__/pending.test.ts` | 26 | createPending |
 | `core/rbac/__tests__/e2e-scope-inheritance.e2e.test.ts` | 25 |  |
 | `core/rbac/__tests__/e2e-scope-modes-and-order.e2e.test.ts` | 15 |  |
 | `core/rbac/__tests__/e2e-scope-prod-parity.e2e.test.ts` | 12 |  |
@@ -305,7 +306,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 12 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 65 | validateRoles() |
-| **Subtotal** | **2935** | |
+| **Subtotal** | **2973** | |
 
 ---
 
@@ -403,13 +404,13 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 |---|---|---|
 | `shared/__tests__/assignment-target.test.ts` | 12 | iamIsForeignKeyViolation recognises every dialect its docblock claims |
 | `shared/__tests__/attribute-narrowing.test.ts` | 23 | iamIsAttributeValue |
-| `shared/__tests__/cache.test.ts` | 27 | IamLRUCache |
+| `shared/__tests__/cache.test.ts` | 29 | IamLRUCache |
 | `shared/__tests__/keys-canonical-image.test.ts` | 17 | iamParsePermissionKey rejects anything outside the builder image |
 | `shared/__tests__/keys.test.ts` | 28 | iamBuildPermissionKey() |
 | `shared/__tests__/permission-map-scope-blindness.test.ts` | 6 | allowedActions and hasAnyOn ignore scope and record id; can() does not |
 | `shared/__tests__/row-error-reporter.test.ts` | 2 | iamRowErrorReporter |
 | `shared/__tests__/shared-errors.test.ts` | 13 | iamAssertAssignableScope |
-| **Subtotal** | **128** | |
+| **Subtotal** | **130** | |
 
 ---
 
@@ -449,12 +450,12 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 11 | 153 |
 | Adapters | 57 | 1693 |
 | Clients | 11 | 139 |
-| Core | 183 | 2935 |
+| Core | 184 | 2973 |
 | Devtools | 9 | 201 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
 | Server | 30 | 881 |
-| Shared | 8 | 128 |
+| Shared | 8 | 130 |
 | Package surface | 12 | 124 |
 | Other | 1 | 4 |
-| **Total** | **339** | **6427** |
+| **Total** | **340** | **6467** |

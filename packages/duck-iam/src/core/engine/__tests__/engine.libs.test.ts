@@ -113,6 +113,14 @@ describe('deepFreezePolicy', () => {
     expect(Object.isFrozen(p.rules[0]?.resources)).toBe(true)
   })
 
+  // What such a row means is the evaluator's to refuse, with the policy's id on it; loading it must not throw first.
+  it('freezes what there is of a rule that came out of storage half written', () => {
+    const rule = { actions: 'read', effect: 'deny', id: 'r1', priority: 0 } as unknown as AccessControl.IRule
+    const p = deepFreezePolicy(policy({ rules: [rule] }))
+    expect(p.rules).toEqual([rule])
+    expect(Object.isFrozen(p.rules[0])).toBe(true)
+  })
+
   it('freezes the condition group and its leaves', () => {
     const p = deepFreezePolicy(policy())
     const conditions = p.rules[0]?.conditions

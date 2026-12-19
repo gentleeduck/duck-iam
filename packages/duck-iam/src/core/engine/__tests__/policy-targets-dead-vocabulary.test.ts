@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import type { AccessControl } from '../../types'
 import { IamEngine } from '../engine'
+import { reportDeadPolicyTargets } from '../engine.libs'
 
 // The sibling of the unreachable role target, one dimension over. `targets.actions` and `targets.resources` are
 // matched against the request, not against a catalogue, so an entry no rule of the policy could ever match makes
@@ -151,6 +152,20 @@ describe('a policy whose action/resource targets no rule can match is reported',
     } finally {
       warn.mockRestore()
     }
+  })
+
+  // Guessing here would blame the targets for a fault in the rule, which has a report of its own.
+  it.each([
+    ['a list that is text', { actions: 'delete' }],
+    ['a pattern that is not text', { actions: [7, 'delete'] }],
+    ['no list at all', { actions: undefined }],
+    ['an empty list', { actions: [] }],
+  ])('says nothing about the targets when the rule has %s', (_name, broken) => {
+    const policy = guard({ actions: ['delete'] })
+    const rules = [{ ...policy.rules[0], ...broken }] as unknown as AccessControl.IRule[]
+    const report = vi.fn()
+    reportDeadPolicyTargets([{ ...policy, rules }], new Set(), report)
+    expect(report).not.toHaveBeenCalled()
   })
 
   it('the interpreter-only path reports it too', async () => {

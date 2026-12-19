@@ -152,6 +152,43 @@ describe('IamLRUCache', () => {
     })
   })
 
+  describe('peek() and expiresAt()', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.setSystemTime(1_000)
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('answer for a live entry, and nothing for a missing or a lapsed one', () => {
+      const cache = new IamLRUCache<string>(2, 100)
+      cache.set('a', '1')
+      expect(cache.peek('a')).toBe('1')
+      expect(cache.expiresAt('a')).toBe(1_100)
+      expect(cache.peek('b')).toBeUndefined()
+      expect(cache.expiresAt('b')).toBeUndefined()
+
+      vi.setSystemTime(1_100)
+      expect(cache.peek('a')).toBeUndefined()
+      expect(cache.expiresAt('a')).toBeUndefined()
+    })
+
+    it('are not reads: stats and LRU order stay as they were', () => {
+      const cache = new IamLRUCache<string>(2, 100)
+      cache.set('a', '1')
+      cache.set('b', '2')
+      cache.peek('a')
+      cache.expiresAt('a')
+      cache.set('c', '3') // should evict 'a'
+      expect([...cache.entries()]).toEqual([
+        ['b', '2'],
+        ['c', '3'],
+      ])
+      expect(cache.stats).toMatchObject({ hits: 0, misses: 0 })
+    })
+  })
+
   describe('stats', () => {
     it('counts hits and misses', () => {
       const cache = new IamLRUCache<string>(10, 60000)

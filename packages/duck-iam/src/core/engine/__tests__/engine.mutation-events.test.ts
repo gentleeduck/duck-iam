@@ -103,6 +103,60 @@ describe('engine.admin emits a mutation event per write', () => {
     expect(events.every((e) => e.actor === 'admin-1')).toBe(true)
   })
 
+  it.each(['merge', 'replace'] as const)(
+    'a %s import reports every row it wrote, and what it deleted',
+    async (mode) => {
+      const { events, onMutation } = recorder()
+      const policy = (id: string) => ({ algorithm: 'first-match' as const, id, name: id, rules: [] })
+      const adapter = new IamMemoryAdapter({ policies: [policy('old'), policy('kept')], roles: GRANTABLE })
+      const engine = new IamEngine({ adapter, hooks: { onMutation } })
+
+      const result = await engine.admin.import(
+        {
+          exportedAt: new Date(0).toISOString(),
+          policies: [policy('kept'), policy('new')],
+          roles: [{ id: 'editor', name: 'Editor', permissions: [] }],
+          schemaVersion: 1,
+        },
+        { mode },
+        { actor: 'admin-1' },
+      )
+
+      const deleted = mode === 'replace' ? ['policy.deleted old', 'role.deleted admin'] : []
+      const name = (e: IamEngineTypes.IMutationEvent): string =>
+        'policyId' in e ? e.policyId : 'roleId' in e ? e.roleId : ''
+      expect(events.map((e) => `${e.type} ${name(e)}`)).toEqual([
+        ...deleted,
+        'policy.saved kept',
+        'policy.saved new',
+        'role.saved editor',
+      ])
+      expect(events.every((e) => e.actor === 'admin-1')).toBe(true)
+      expect(result).toEqual({
+        policiesAdded: 2,
+        policiesDeleted: mode === 'replace' ? 1 : 0,
+        rolesAdded: 1,
+        rolesDeleted: mode === 'replace' ? 1 : 0,
+      })
+    },
+  )
+
+  // Half a history would read as a finished import.
+  it('an import that fails part way reports nothing', async () => {
+    const { events, onMutation } = recorder()
+    const adapter = new IamMemoryAdapter({ roles: GRANTABLE })
+    vi.spyOn(adapter, 'saveRole').mockRejectedValue(new Error('store down'))
+    const engine = new IamEngine({ adapter, hooks: { onMutation } })
+    const snapshot = {
+      exportedAt: new Date(0).toISOString(),
+      policies: [{ algorithm: 'first-match' as const, id: 'p1', name: 'P', rules: [] }],
+      roles: GRANTABLE,
+      schemaVersion: 1 as const,
+    }
+    await expect(engine.admin.import(snapshot)).rejects.toThrow('store down')
+    expect(events).toEqual([])
+  })
+
   it('attributes.set carries the key names and never the values', async () => {
     const { events, onMutation } = recorder()
     const engine = new IamEngine({ adapter: new IamMemoryAdapter({ roles: GRANTABLE }), hooks: { onMutation } })

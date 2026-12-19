@@ -84,6 +84,19 @@ describe('a rule no request can reach, for reasons wholly inside the rule', () =
     expect(reported[0]).toContain('holding an item that is true for every request')
   })
 
+  it('a "none" group is dead only through an item that is always true', async () => {
+    const tagged = { field: 'resource.attributes.tags', value: [] as string[] }
+    const always = build({ conditions: { none: [{ ...tagged, operator: 'nin' }] } })
+    expect(await always.engine.can('u1', 'delete', POST)).toBe(true)
+    expect(always.reported).toHaveLength(1)
+
+    for (const operator of ['in', 'subset_of'] as const) {
+      const sometimes = build({ conditions: { none: [{ ...tagged, operator }] } })
+      expect(await sometimes.engine.can('u1', 'delete', POST)).toBe(false)
+      expect(sometimes.reported).toEqual([])
+    }
+  })
+
   it('follows an "all" chain down to the dead item', async () => {
     const { engine, reported } = build({
       conditions: { all: [{ all: [{ field: 'subject.id', operator: 'eq', value: 'u1' }, { any: [] }] }] },

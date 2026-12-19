@@ -114,6 +114,34 @@ describe('IamEngine.withTransaction', () => {
   })
 })
 
+describe('the bound facade answers from inside the transaction', () => {
+  const READ_POST = { action: 'read', resource: 'post' }
+  const post = { attributes: {}, type: 'post' }
+
+  it('every read sees a write the shared engine does not see yet', async () => {
+    const engine = new IamEngine({
+      adapter: bindable(new IamMemoryAdapter({ assignments: { u1: ['admin'] }, roles: GRANTABLE })),
+      mode: 'development',
+    })
+    expect(await engine.can('u1', 'read', post)).toBe(false)
+
+    const perms = engine.withTransaction({})
+    await perms.admin.saveRole({ id: 'admin', name: 'Admin', permissions: [READ_POST] })
+
+    const subject = { attributes: {}, id: 'u1', roles: ['admin'] }
+    expect(await perms.can('u1', 'read', post)).toBe(true)
+    expect((await perms.check('u1', 'read', post)).allowed).toBe(true)
+    expect((await perms.authorize({ action: 'read', resource: post, subject })).allowed).toBe(true)
+    expect((await perms.explain('u1', 'read', post)).decision.allowed).toBe(true)
+    expect(await perms.permissions('u1', [READ_POST])).toEqual({ 'read:post': true })
+
+    // The shared caches still hold the old role, and only a flush drops them.
+    expect(await engine.can('u1', 'read', post)).toBe(false)
+    await perms.pending.flush()
+    expect(await engine.can('u1', 'read', post)).toBe(true)
+  })
+})
+
 describe('the bound facade exposes one write surface', () => {
   let engine: IamEngine
 
