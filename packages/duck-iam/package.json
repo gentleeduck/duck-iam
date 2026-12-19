@@ -293,7 +293,7 @@
     "SECURITY.md"
   ],
   "scripts": {
-    "bench": "vitest bench",
+    "bench": "tsdown && vitest bench",
     "benchmark": "bun run scripts/benchmark.ts",
     "debug": "bun run scripts/debug.ts",
     "build": "tsdown",

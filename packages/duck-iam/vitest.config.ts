@@ -12,6 +12,9 @@ export default mergeConfig(
   defineConfig({
     test: {
       globalSetup: ['src/test/e2e-containers.ts'],
+      // The role-count benchmark times the built package. Node has to load it natively: Vitest's module runner would put
+      // a getter in front of every import.
+      server: { deps: { external: [/\/packages\/duck-iam\/dist\//] } },
       exclude: [
         '**/node_modules/**',
         '**/dist/**',
