@@ -1255,6 +1255,29 @@ describe('Engine - cache invalidation', () => {
     expect(await engine.can('user-1', 'create', { type: 'post', attributes: {} })).toBe(true)
   })
 
+  // A policy with a wildcard is kept whole and its rules are indexed, so it has an index to go stale.
+  it.each(['read', '*'])('invalidatePolicies() sees a rule on %j that the adapter edits in place', async (action) => {
+    const lock: AccessControl.IPolicy = {
+      id: 'lock',
+      name: 'Lock',
+      algorithm: 'deny-overrides',
+      rules: [
+        { id: 'r', effect: 'deny', priority: 1, actions: [action], resources: ['comment'], conditions: { all: [] } },
+      ],
+    }
+    const adapter = new IamMemoryAdapter<Action, ResourceType, RoleId, Scope>({
+      roles: [viewerRole],
+      assignments: { 'user-1': ['viewer'] as RoleId[] },
+    })
+    adapter.listPolicies = async () => [lock] as AccessControl.IPolicy<Action, ResourceType, RoleId>[]
+    const engine = new IamEngine<Action, ResourceType, RoleId, Scope>({ adapter })
+    expect(await engine.can('user-1', 'read', { type: 'post', attributes: {} })).toBe(true)
+
+    Object.assign(lock.rules[0]!, { resources: ['post'] })
+    engine.cache.invalidatePolicies()
+    expect(await engine.can('user-1', 'read', { type: 'post', attributes: {} })).toBe(false)
+  })
+
   it('invalidateRoles(roleId) keeps subjects without that role cached', async () => {
     // Two subjects: only one holds the role we're about to mutate.
     // The unrelated subject's cache entry must survive.

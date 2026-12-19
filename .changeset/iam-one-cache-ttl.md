@@ -12,3 +12,6 @@ adapter of your own answers `getSubjectGrantBoundary` with something that is no 
 the store changed between the two, they could read different rows, and the check was denied with
 `IAM_ENGINE_INTERPRETER_DISAGREEMENT`. Both now read the same rows. So in development too, `stats.get().rbacPolicy` and
 `stats.get().mergedPolicies` count only what `explain()` and `'first-applicable'` read.
+
+**A policy that your adapter edits in place is read again after `invalidate()`.** If the policy had a wildcard, an edited
+rule kept the actions, resources and conditions it had before.
