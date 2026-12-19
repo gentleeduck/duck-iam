@@ -204,8 +204,8 @@ Subject-resolution errors, adapter timeouts, and per-policy evaluation errors al
 deny). In any deployment where the engine guards user-facing surfaces,
 keep `defaultEffect: 'deny'` and let your policies grant explicitly. Wire
 `onMetrics` and chart `failOpen` - any non-zero rate under
-`defaultEffect: 'allow'` means a request landed with no applicable
-policy and was allowed by fallback.
+`defaultEffect: 'allow'` means requests were allowed by the fallback,
+not by a rule.
 </Callout>
 
 ## Bounding the cold-start herd
@@ -337,7 +337,7 @@ app.get('/metrics', (_, res) => res.json(metrics.snapshot()))
 
 `sampleSize` must be a positive integer and defaults to `1000`; anything else throws `IAM_METRICS_SAMPLE_SIZE_INVALID` (`meta: { got }`). The buffer is a fixed-size `Float64Array` ring - memory does not grow with traffic, and percentiles are computed over the most recent `sampleSize` durations. Push the snapshot into your Prometheus or OTel pipeline at your scrape interval.
 
-`failOpen` counts allow verdicts that fired solely because the `defaultEffect: 'allow'` fallback matched with no applicable policy. Chart it to detect silent policy-set breakage - a broken adapter, a mass deletion, rules dropped by a ReDoS guard - that the boolean verdict alone hides. Under `defaultEffect: 'deny'` it stays at zero. Detail: [metrics aggregator](/duck-iam/integrations/observability/metrics).
+`failOpen` counts the allows that rest on `defaultEffect: 'allow'` instead of a rule. Chart it to detect silent policy-set breakage - a broken adapter, a mass deletion, rules dropped by a ReDoS guard - that the boolean verdict alone hides. Under `defaultEffect: 'deny'` it stays at zero. Detail: [metrics aggregator](/duck-iam/integrations/observability/metrics).
 
 For per-cache detail, `engine.stats.get()` returns `{ hits, misses, size }` for each of `policies`, `roles`, `rbacPolicy`, `mergedPolicies`, and `subjects`; `engine.stats.reset()` zeroes them.
 

@@ -147,7 +147,7 @@ interface IMetricsEvent {
 ```
 
 <Callout tone="warning" title="Chart failOpen">
-`failOpen` is `true` only when the verdict was allow *solely* because `defaultEffect: 'allow'` fired with no applicable policy. A rising `failOpen` rate is how you notice a broken adapter or a mass policy deletion that the allow/deny ratio alone would hide.
+`failOpen` is `true` when an allow rests on `defaultEffect: 'allow'`: nothing applied to the request, or a policy that applied did not decide. A rising `failOpen` rate is how you notice a broken adapter or a mass policy deletion that the allow/deny ratio alone would hide.
 </Callout>
 
 ### `beforeEvaluate` earns its keep

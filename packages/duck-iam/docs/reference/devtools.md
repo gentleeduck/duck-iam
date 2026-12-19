@@ -570,8 +570,8 @@ and `max` / `p50` / `p95` / `p99` latency in ms, read from
 `refresh` tile echoing `pollMs`. Without
 an aggregator it says so, rather than rendering zeroes that look like real
 measurements. Neither build surfaces `snapshot.failOpen`, the count of allows
-attributable solely to `defaultEffect: 'allow'`; if you are watching for silent
-policy-set breakage, read it from the aggregator yourself.
+that rest on `defaultEffect: 'allow'`; if you are watching for silent policy-set
+breakage, read it from the aggregator yourself.
 
 **Caches** needs nothing extra: it reads the engine's own counters. One card per
 cache, each showing the cache name, its hit rate, its entry count and the raw

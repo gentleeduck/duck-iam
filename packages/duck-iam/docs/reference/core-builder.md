@@ -687,7 +687,7 @@ the full picture, and `combine` then decides which trace produced the verdict.
 | `result` | This policy's vote (`'allow'` \| `'deny'`), after its combining algorithm. |
 | `reason` | Why, in words: `Allowed by rule "x"`, `Denied by rule "x"`, `First match: rule "x" (deny)`, `Highest priority: rule "x" (p=50)`, `No matching rules. Defaulted to deny`, `Policy "p" targets do not match. Defaulted to deny`, `Policy evaluation error - denied (indeterminate)` when the policy carries a deny rule, or `Policy evaluation error - defaulted to deny (indeterminate)` when it does not. |
 | `decidingRuleId?` | Absent when the policy fell through to `defaultEffect`. |
-| `decidingRule?` | The full `IRule` object for that id. |
+| `decidingRule?` | The rule that decided, as a full `IRule`. |
 
 ### 5.3 `Explain.IRuleTrace`
 
@@ -709,6 +709,11 @@ absorbs those as Indeterminate; `traceRule` records the message here and
 otherwise `defaultEffect`. The rule then reads `matched: false` while the
 *policy* result reflects the Indeterminate vote, so those two fields
 legitimately disagree.
+
+Only a condition the engine asked counts. It reads a group's items in order and
+stops at the one that settles it. The trace shows the items after that one too,
+but one that cannot be evaluated is left out of `children` and sets no
+`conditionError`, because it changed nothing.
 
 ### 5.4 `Explain.IGroupTrace` and `Explain.ILeafTrace`
 
@@ -739,9 +744,9 @@ tracer used to call the raw operator table, which skips the refusal of `matches`
 against a `$`-sourced operand, so a trace reported a leaf as satisfied that the
 engine had refused outright.
 
-Note the trace's own depth cap (`MAX_TRACE_DEPTH = 10`, `explain.libs.ts`)
-mirrors `MAX_CONDITION_DEPTH`, and a group too deep raises rather than reading
-`false`, for the same reason: `false` is only fail-closed for an *allow* rule.
+A group's `result` is `evalConditionGroup`'s own answer for the same reason. That
+includes the depth cap, `MAX_CONDITION_DEPTH` (10): a group nested too deep raises
+rather than reading `false`, because `false` is only fail-closed for an *allow* rule.
 
 ### 5.5 Reading a trace
 
@@ -768,7 +773,7 @@ is `sales`, and she asks to `update` a document she owns, at 12:00, in `org-a`:
 ```
 DENIED: "alice" attempting update on doc [scope: org-a]
   Roles: [editor, viewer]
-  __rbac__ [allow-overrides]: no matching rules. Defaulted to deny (0/8 rules evaluated)
+  __rbac__ [allow-overrides]: No matching rules. Defaulted to deny (0/8 rules matched)
   drafts: not applicable to this request
   change-window [deny-overrides]: Allowed by rule "otherwise-defer" (1/2 rules matched)
   Result: No matching rules. Defaulted to deny

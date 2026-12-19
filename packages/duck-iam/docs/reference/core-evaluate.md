@@ -911,9 +911,8 @@ export interface IEvalSignals {
 }
 ```
 
-It is set to `true` only when the verdict is `allow` **and** the vote carrying
-that allow came from `defaultEffect` rather than from a rule. Three shapes
-qualify:
+It is set to `true` only when the verdict is `allow` **and** a vote behind that
+allow came from `defaultEffect` rather than from a rule. Three shapes qualify:
 
 1. no policy was applicable at all — including the empty policy list (the rare
    one),
@@ -928,11 +927,18 @@ catch: an attribute rename, an adapter returning empty conditions, or a
 condition dropped for being oversized makes every deny rule stop matching, the
 system opens up, and the boolean verdict hides it.
 
-`failOpen` is never set on a deny verdict and never when an explicit allow rule
-fired. Both engines raise it identically —
+`failOpen` is never set on a deny verdict. An allow rule in one policy does not
+clear it for another: under `'and'` every vote has to be an allow, so one that
+fell back is enough.
+
+`onMetrics` gets the same flag in both modes, because a metric that moves in
+development and not in production is worse than no metric.
 `failopen-signal.test.ts` runs a 28-case dev/prod parity matrix over combine ×
-defaultEffect × policy set, because a metric that moves in development and not
-in production is worse than no metric.
+defaultEffect × policy set, and the random comparison in
+`verdict-differential.test.ts` covers the rest. Under `'allow-overrides'` the
+interpreter stops at the first allow, while the table reads every vote and so can
+raise the flag for a policy the interpreter never reached. Development reports
+what either of them raised.
 
 `IVoteSource` (`evaluate.ts`) is the per-policy half of the same mechanism:
 `evaluatePolicyFast` cannot carry "this vote came from the fallback" in a

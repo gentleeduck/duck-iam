@@ -138,7 +138,7 @@ const businessHours = access
   .build()
 ```
 
-`target({ actions })` makes the whole policy NotApplicable for `read`, so reads never consult it - the explain trace below shows that as `targets don't match`. The three priorities are explicit and distinct, which is what makes `first-match` read top-to-bottom. See [targets](/duck-iam/core/policies/targets) and [combining algorithms](/duck-iam/core/policies/combining-algorithms#first-match).
+`target({ actions })` makes the whole policy NotApplicable for `read`, so reads never consult it - the explain trace below shows that as `not applicable to this request`. The three priorities are explicit and distinct, which is what makes `first-match` read top-to-bottom. See [targets](/duck-iam/core/policies/targets) and [combining algorithms](/duck-iam/core/policies/combining-algorithms#first-match).
 
 ## Policy 3: tenant isolation (`highest-priority`)
 
@@ -283,7 +283,7 @@ ALLOWED: "u-ed" attempting read on post [scope: org-alpha]
   Roles: [editor, viewer]
   __rbac__ [allow-overrides]: Allowed by rule "__rbac__#0" (3/17 rules matched)
   content-guardrails [deny-overrides]: Allowed by rule "allow-otherwise" (1/4 rules matched)
-  business-hours: targets don't match (deny)
+  business-hours: not applicable to this request
   tenant-isolation [highest-priority]: Highest priority: rule "same-tenant" (p=10) (1/2 rules matched)
   Result: Highest priority: rule "same-tenant" (p=10)
 ```
@@ -292,7 +292,7 @@ How to read a trace:
 
 - **`Roles:`** is the effective set after inheritance - `editor` plus the inherited `viewer`. Scoped roles, when any applied, are listed after a `+ scoped:` marker.
 - **`__rbac__#6`** is the synthetic rule id `rolesToPolicy()` generated; ids are a monotonic `__rbac__#N` counter, and `17` is the total number of permission rules across all three roles. The rule's `description` names the role and permission it came from.
-- **`business-hours: targets don't match (deny)`** is a NotApplicable policy. The `(deny)` in parentheses is the placeholder effect carried on the decision object, not a vote - the combine skips it.
+- **`business-hours: not applicable to this request`** is a NotApplicable policy: its targets leave out `read`, so the combine skips it. A policy with no rule about the request gets the same line.
 - **`Result:`** is the cross-policy verdict. On an allow it is the reason from the **last** applicable allowing policy, which is why row 1 and row 4 both name `tenant-isolation` rather than the RBAC policy.
 
 Field-by-field breakdown of `Explain.IResult` on [explain and debug](/duck-iam/advanced/explain).

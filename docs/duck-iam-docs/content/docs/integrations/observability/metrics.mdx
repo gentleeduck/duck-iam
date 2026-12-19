@@ -30,12 +30,12 @@ interface IMetricsEvent<TAction extends string = string, TResource extends strin
 | `allowed` | `boolean` | Final verdict |
 | `durationMs` | `number` | Wall-clock evaluation time from `performance.now()`, sub-millisecond precision |
 | `mode` | `'development' \| 'production'` | Engine mode in effect |
-| `failOpen` | `boolean` | `true` only when the verdict was `allow` purely because `defaultEffect: 'allow'` fired with no applicable policy |
+| `failOpen` | `boolean` | `true` when an allow rests on `defaultEffect: 'allow'`: nothing applied to the request, or a policy that applied did not decide |
 
 The aggregator reads three of these - `allowed`, `durationMs`, `failOpen` - and ignores `subjectId`, `action`, `resource`, and `mode`. If you want per-action or per-resource breakdowns, read them off the event yourself in the hook; see [Multiple aggregators](#multiple-aggregators).
 
 <Callout tone="info" title="The timer only runs when you ask for it">
-The engine takes `performance.now()` at the top of an evaluation only if `hooks.onMetrics` is configured. Without the hook there is no clock read at all, so leaving metrics unwired costs nothing.
+The engine takes `performance.now()` at the top of an evaluation only if a hook needs it: `onMetrics`, `afterEvaluate` or `onDeny`. Without them there is no clock read at all, so leaving metrics unwired costs nothing.
 </Callout>
 
 ## Every metric in a snapshot
@@ -47,7 +47,7 @@ The engine takes `performance.now()` at the top of an evaluation only if `hooks.
 | `total` | `number` | counter | Events recorded since construction or the last `reset()`. Not capped by `sampleSize` |
 | `allow` | `number` | counter | Allow verdicts. `allow + deny === total` always |
 | `deny` | `number` | counter | Deny verdicts, including fail-closed denies from evaluation errors |
-| `failOpen` | `number` | counter | Allows attributable solely to `defaultEffect: 'allow'`. A strict subset of `allow` |
+| `failOpen` | `number` | counter | Allows that rest on `defaultEffect: 'allow'` instead of a rule. A subset of `allow` |
 | `p50` | `number` (ms) | gauge | Median `durationMs` over the rolling window |
 | `p95` | `number` (ms) | gauge | 95th percentile over the rolling window |
 | `p99` | `number` (ms) | gauge | 99th percentile over the rolling window |

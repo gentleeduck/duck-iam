@@ -168,7 +168,7 @@ await engine.preload({ validator: true })
 `metrics.snapshot()` returns `total`, `allow`, `deny`, `failOpen`, `p50`, `p95`, `p99`, `max`, and `samples` over a rolling ring buffer (default 1000 samples, evicting oldest). `reset()` zeroes it.
 
 <Callout tone="info" title="Chart failOpen">
-`failOpen` counts allow verdicts attributable **solely** to `defaultEffect: 'allow'` - no policy actually fired. On a correctly configured deny-by-default engine it is always zero, which makes it the cheapest possible alarm for a policy set that silently failed to load.
+`failOpen` counts the allows that rest on `defaultEffect: 'allow'` instead of a rule. A deny-by-default engine keeps it at zero. With `defaultEffect: 'allow'` it is the cheapest alarm for a policy set that silently failed to load.
 </Callout>
 
 `engine.stats.get()` returns `{ hits, misses, size }` for each of the five caches - `policies`, `roles`, `rbacPolicy`, `mergedPolicies`, `subjects`. Counters accumulate from construction; `engine.stats.reset()` zeroes them. A collapsing `subjects` hit rate usually means `maxCacheSize` is too small for your active user count.

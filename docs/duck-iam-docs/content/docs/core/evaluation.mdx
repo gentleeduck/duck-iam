@@ -329,7 +329,7 @@ function indexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRuleIndex
 | `evaluatePolicyFast` | `boolean \| null` | `null` means NotApplicable. |
 | `indexPolicy` | `Evaluate.IPolicyRuleIndex` | Builds (and `WeakMap`-caches) the rule index the fast path uses. |
 
-The optional `signals` parameter is an out-parameter, not a returned value. The evaluator sets `signals.failOpen = true` when - and only when - the result is an allow produced by the `defaultEffect` fallback with no applicable policy. Chart it: it is the signal that a policy set has silently gone missing.
+The optional `signals` parameter is an out-parameter, not a returned value. The evaluator sets `signals.failOpen = true` when an allow rests on `defaultEffect`: no policy applied, or one that applied had no matching rule or could not be evaluated. It is never set on a deny. Chart it: it is the signal that a policy set has silently gone missing.
 
 `Evaluate` is the namespace holding the index types:
 

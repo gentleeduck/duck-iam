@@ -250,10 +250,12 @@ flowchart TD
     E -->|no| G
     F --> G["hooks.beforeEvaluate(req) — may replace the request"]
     G --> H["ensureEnvNow — default environment.now AFTER the hook"]
-    H --> I{"action or resource.type is the reserved refusal token?"}
-    I -->|yes| J["_reservedRefusalDecision — failure:'input', hooks fire, return"]
-    I -->|no| K["_evaluateOnce(req, onPolicyError, signals)"]
+    H --> I["_evaluateOnce(req, onPolicyError, signals)"]
+    I --> J{"action or resource.type is the reserved refusal token?"}
+    J -->|yes| K["deny with failure:'input', no policy read"]
+    J -->|no| N["compiled table, and the interpreter in development"]
     K --> L["trailing hooks OUTSIDE the try: afterEvaluate, then onDeny if denied"]
+    N --> L
     L --> M["_emitMetrics(req, allowed, t0, failOpen)"]
 ```
 
@@ -292,16 +294,15 @@ export function iamIsReservedRefusal(value: unknown): boolean {
 }
 ```
 
-The check runs in three places, and the three agree by construction:
-`authorize` and the separate `permissions` loop (`engine.ts`), and
-`explainEvaluation` (`explain.ts`). All three produce
-`failure: 'input'` and the same reason string. `authorize` and `permissions`
-refuse before consulting any policy; `explainEvaluation` collects the traces
-first and then overrides the summary, so a reader can still see which wildcard
-rule *would* have matched. It is placed **inside**
-`authorize`'s try so `onDeny` / `afterEvaluate` / `onMetrics` see the denial like
-any other. The cost of reserving the token is that a resource type or action
-genuinely named `'unknown'` can no longer be granted.
+The check runs in two places: `_evaluateOnce` (`engine.ts`), which `authorize`
+and every check of `permissions` go through, and `explainEvaluation`
+(`explain.ts`). Both produce `failure: 'input'` and the same reason string.
+`_evaluateOnce` refuses before consulting any policy; `explainEvaluation`
+collects the traces first and then overrides the summary, so a reader can still
+see which wildcard rule *would* have matched. The denial is an answer, not an
+error, so `onDeny` / `afterEvaluate` / `onMetrics` see it like any other. The
+cost of reserving the token is that a resource type or action genuinely named
+`'unknown'` can no longer be granted.
 
 ### 3.4 `permissions`
 
@@ -392,7 +393,9 @@ rule-target test, and reports them as the Indeterminate vote `conditionError`
 already produced. The rest of the copies are gone. `tracePolicy` asks
 `policyApplies` whether the targets match, and hands the matched rules to
 `evaluate`'s own `combiners`, so the trace cannot name another rule than the one
-that decided.
+that decided. `traceGroup` takes a group's answer from `evalConditionGroup`, so a
+condition that fails after the group is already settled no longer turns the
+policy into an error that the engine never saw.
 
 ### 3.6 `getEffectiveRoles`
 

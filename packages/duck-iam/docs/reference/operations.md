@@ -41,10 +41,10 @@ The engine emits one `IMetricsEvent` per evaluation, through
 | `failOpen` | `boolean` | The allow came from `defaultEffect: 'allow'`, not from a rule |
 
 `failOpen` is the one field that is not obvious and the one worth a dashboard.
-It is `true` only when the verdict was allow *and* the vote carrying it was the
-engine's `defaultEffect` fallback — either no policy was applicable, or one was
-and every rule of it evaluated false. An explicit allow rule sets it `false`;
-so does every deny. The comment in `engine.hooks.ts` states the reason:
+It is `true` when an allow rests on the engine's `defaultEffect` fallback: no
+policy was applicable, or one that was had no matching rule or could not be
+evaluated. It is always `false` for a deny. The comment in `engine.hooks.ts`
+states the reason:
 "an allow the policies produced and an allow the engine produced because its
 adapter was unreachable must never be read off the same counter." A `failOpen`
 rate that climbs without a deploy means the policy set stopped arriving —

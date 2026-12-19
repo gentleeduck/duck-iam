@@ -96,7 +96,7 @@ down to the summary string.
     G -- "yes" --> I["traceRule for every rule"]
     I --> J["matchesAction and matchesResource"]
     I --> K["traceGroup on rule.conditions, depth capped at 10"]
-    K --> L["traceLeaf: resolve actual, iamResolveConditionValue expected, iamEvaluateOperator"]
+    K --> L["traceLeaf: resolve actual, iamResolveConditionValue expected, iamEvalCondition"]
     J --> M["the evaluator's combining algorithm on the matched rules"]
     K --> M
     M --> N["IPolicyTrace with result, reason, decidingRuleId, decidingRule"]
@@ -111,8 +111,9 @@ Three things in that graph are easy to miss:
 - `tracePolicy` runs for **every** policy, including ones whose targets do not match. A
   non-matching policy still produces an `IPolicyTrace`, with `targetMatch: false`, an empty
   `rules` array, and `result` set to the engine's `defaultEffect`.
-- `traceGroup` is depth-capped at `MAX_TRACE_DEPTH = 10`, and past it it **throws** the coded
-  `IamError` `IAM_CONDITION_GROUP_INVALID` rather than returning `false`. `traceRule` catches
+- `traceGroup` takes a group's `result` from the engine's own evaluator, so it **throws** where
+  the engine refuses to answer. Groups nested more than 10 deep throw the coded `IamError`
+  `IAM_CONDITION_GROUP_INVALID` rather than returning `false`, for example. `traceRule` catches
   that, records its message - the bare code, since an `IamError`'s `message` is just its
   `code` and the detail lives on `meta` - on the rule trace's `conditionError` field, and
   leaves `conditions` as an empty failing `all` group. `tracePolicy` then casts the
@@ -311,6 +312,7 @@ The exact `reason` strings:
 | `first-match` picked a rule | `First match: rule "<ruleId>" (<effect>)` |
 | `highest-priority` picked a rule | `Highest priority: rule "<ruleId>" (p=<priority>)` |
 | No rule matched | `No matching rules. Defaulted to <defaultEffect>` |
+| The policy could not be evaluated | See [when a condition cannot be traced](#when-a-condition-cannot-be-traced) |
 
 `first-match` is not "the first rule in the array": it scans the matched rules and keeps the
 one with the highest `rulePriority`, so it agrees with the fast and compiled paths.
@@ -346,7 +348,7 @@ failed on `actionMatch` still shows you what its conditions would have done.
 
 #### When a condition cannot be traced
 
-A condition can be unanswerable rather than false: a group nested past `MAX_TRACE_DEPTH`, an
+A condition can be unanswerable rather than false: a group nested more than 10 deep, an
 operand of the wrong type, a `matches` pattern read from request data, a pattern that will
 not compile. `traceRule` catches the throw, puts the message on `conditionError`, and sets
 `conditions` to an empty failing `all` group, so `matched` reads `false` on that rule.
@@ -359,7 +361,12 @@ Do not read that as "the rule did not apply". `tracePolicy` checks for any rule 
 | at least one `deny` rule | `deny` | `Policy evaluation error - denied (indeterminate)` |
 | allow rules only | the engine `defaultEffect` | `Policy evaluation error - defaulted to <effect> (indeterminate)` |
 
-That is the same vote the decision path casts, computed with the same `policyHasDenyRule`
+Only a condition the engine asked counts. It reads the items of a group in order and stops at
+the one that settles it, such as a `true` in an `any`. The trace still shows the items after
+that one, so you can see what they would have said. If one of them cannot be answered, it
+changed nothing, so it is left out of `children` and sets no `conditionError`.
+
+The vote is the one the decision path casts, computed with the same `policyHasDenyRule`
 helper rather than a second reading of the rule list. Reporting a deny rule as merely "not
 matching" would make the trace disagree with the engine on exactly the request the operator
 opened it to understand.
@@ -391,13 +398,13 @@ type Trace = ILeafTrace | IGroupTrace
 | `all` | `children.every(c => c.result)` |
 | `any` | `children.some(c => c.result)` |
 | `none` | `children.every(c => !c.result)` |
-| unknown key, or depth `>= 10` | the group throws; the rule trace records `conditionError` and shows `logic: 'all'`, `result: false`, no children |
+| unknown key, or nested more than 10 deep | the group throws; the rule trace records `conditionError` and shows `logic: 'all'`, `result: false`, no children |
 
 On a leaf, `actual` is `resolve(request, cond.field)` and `expected` is
 `iamResolveConditionValue(request, cond.value ?? null)`. That means `expected` is the value
 *after* `$`-path resolution: a condition written `value: '$subject.id'` shows the resolved
-subject id, not the literal `'$subject.id'`. `result` is
-`iamEvaluateOperator(cond.operator, actual, expected)`.
+subject id, not the literal `'$subject.id'`. `result` is the answer of
+`iamEvalCondition(request, cond)`, the function the engine decides with.
 
 ### `Explain.ISubjectInfo`
 
@@ -450,7 +457,8 @@ const trace = await engine.explain('u-42', 'update', {
 })
 ```
 
-The trace comes back as:
+The trace comes back as below. Each policy also carries `decidingRule`, the whole rule it
+names in `decidingRuleId`, left out here to keep it short.
 
 ```json
 {
@@ -654,9 +662,8 @@ The exact templates:
 | Header | `<ALLOWED\|DENIED>: "<subjectId>" attempting <action> on <resourceType>` plus ` [scope: <scope>]` when a scope was passed |
 | Roles, no scoped roles | `  Roles: [<originalRoles>]` |
 | Roles, with scoped roles | `  Roles: [<originalRoles>] + scoped: [<scopedRolesApplied>]` |
-| Policy, targets excluded it | `  <policyId>: targets don't match (<result>)` |
-| Policy, a rule decided | `  <policyId> [<algorithm>]: <reason> (<matched>/<total> rules matched)` |
-| Policy, no rule decided | `  <policyId> [<algorithm>]: no matching rules. Defaulted to <result> (0/<total> rules evaluated)` |
+| A policy that does not apply | `  <policyId>: not applicable to this request` |
+| Any other policy | `  <policyId> [<algorithm>]: <reason> (<matched>/<total> rules matched)` |
 | Footer | `  Result: <decision.reason>` |
 
 <Callout tone="warning" title="INFO-B: the summary is unescaped">
@@ -739,9 +746,10 @@ Output for the trace above:
 
 ### The request was denied and I do not know why
 
-Print `trace.summary` first. If it says `no matching rules` for every policy, the subject
-holds no role granting the action: check `trace.subject.roles`. If a specific policy
-denies, open that policy's `decidingRuleId` and read its rule trace.
+Print `trace.summary` first. If `__rbac__` says `No matching rules`, or is not applicable, no
+role the subject holds grants the action: check `trace.subject.roles`. If a policy says
+`Policy evaluation error`, look for `conditionError` on its rules. If a policy denies, open
+its `decidingRuleId` and read that rule's trace.
 
 ### The request was allowed and should not have been
 
@@ -790,15 +798,15 @@ means the dot-path does not resolve: either the root is wrong (only `subject`, `
   are trying to debug.
 - **`expected` is post-resolution.** A `$`-reference is already resolved in the trace. If
   you need the literal, read the policy, not the trace.
-- **Depth 10 is Indeterminate, not false.** A condition tree nested deeper than
-  `MAX_TRACE_DEPTH` sets `conditionError` on the rule and makes the whole *policy* vote
+- **Too deep is Indeterminate, not false.** A condition tree nested more than 10 deep sets
+  `conditionError` on the rule and makes the whole *policy* vote
   Indeterminate: deny if it holds any deny rule, otherwise the default effect. The rule's
   own `matched: false` is not the story; read `conditionError`.
 - **A trace can disagree with a single policy's `result`.** The reserved refusal token
   forces `decision.effect: 'deny'` while leaving the policy traces intact. Check
   `decision.failure === 'input'` before reading a policy's allow as the answer.
-- **Duplicate rule ids blur the trace.** `decidingRule` is looked up by id with
-  `policy.rules.find`, so with duplicate ids the first match wins. `validatePolicy` emits
+- **Duplicate rule ids blur the trace.** `decidingRule` is the rule that decided, but
+  `decidingRuleId` and `reason` then fit more than one rule. `validatePolicy` emits
   `DUPLICATE_RULE_ID` as a warning for exactly this reason: evaluation still works, but
   the breadcrumb gets ambiguous.
 - **`decision.rule` *is* populated.** The deciding rule is threaded from the policy trace
@@ -811,4 +819,4 @@ means the dot-path does not resolve: either the root is wrong (only `subject`, `
 - [Validation](/duck-iam/advanced/validation): catch the config mistakes a trace exposes.
 - [Engine modes](/duck-iam/advanced/engine/modes): why `explain()` is development-only.
 - [Evaluation pipeline](/duck-iam/core/evaluation): the non-tracing path.
-- [Utility helpers](/duck-iam/advanced/utilities): `resolve`, `iamEvaluateOperator`, and the matchers the tracer calls.
+- [Utility helpers](/duck-iam/advanced/utilities): `resolve`, `iamEvalCondition`, and the matchers the tracer calls.

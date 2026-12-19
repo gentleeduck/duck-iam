@@ -869,13 +869,12 @@ be denied". Neither was true. `'*'` matches every string, sentinels included, so
 a wildcard rule — `.on('*').of('*')`, the ordinary shape of an admin role —
 turned both refusals back into allows, on exactly the paths built to refuse.
 
-A string cannot carry a denial, so the denial moved into the engine. Three
-entry points now force the same verdict before any policy is consulted:
+A string cannot carry a denial, so the denial moved into the engine. Every
+entry point now forces the same verdict before any policy is consulted:
 
 | Entry point | Where | Result |
 |---|---|---|
-| `authorize()` / `can()` | `engine.ts` | `_reservedRefusalDecision()` — `allowed: false`, `effect: 'deny'`, `failure: 'input'`, reason `Denied: the request names the reserved refusal token, which no policy can grant`. Placed inside the try, so `onDeny` / `afterEvaluate` / `onMetrics` see it like any other denial |
-| `permissions()` | `engine.ts` | the same decision. `permissions()` does not route through `authorize()`, so the refusal is repeated rather than inherited |
+| `authorize()` / `check()` / `can()` / `permissions()` | `_evaluateOnce` in `engine.ts`, which all of them go through | `allowed: false`, `effect: 'deny'`, `failure: 'input'`, reason `Denied: the request names the reserved refusal token, which no policy can grant`. `onDeny` / `afterEvaluate` / `onMetrics` see it like any other denial |
 | `explain()` | `explain.ts` | forces `deny`, clears `finalPolicy` / `finalRule`, sets `failure: 'input'` — **but keeps the policy traces** |
 
 `explain()` was the last to get it (commit `e15213c0`, 2026-09-06). Before that
@@ -887,8 +886,8 @@ understand a decision disagreed with the decision.
 The traces are kept rather than dropped deliberately: seeing which wildcard rule
 *would* have matched is the whole reason to open `explain()` on a refused
 request. What must not happen is the summary disagreeing with the engine. Note
-that all three call `iamIsReservedRefusal` rather than comparing the string —
-the fourth drift between these paths came from a hand-copy.
+that both call `iamIsReservedRefusal` rather than comparing the string — the
+fourth drift between these paths came from a hand-copy.
 
 The cost of reserving it, stated in the docblock: a resource type or action
 genuinely named `'unknown'` can no longer be granted.
