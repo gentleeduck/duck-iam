@@ -5,8 +5,7 @@ one pins down.
 
 **This file is generated.** Do not edit it by hand - run
 `bun run gen:test-inventory` from `packages/duck-iam/`. The suite fails if it
-is stale (`src/__tests__/test-inventory-freshness.test.ts`), so it cannot
-drift the way the hand-maintained version did.
+is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | Column | Meaning |
 |---|---|

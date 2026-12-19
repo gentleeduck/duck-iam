@@ -24,7 +24,7 @@ import EasyRBAC from 'easy-rbac'
 import { test } from 'vitest'
 import { IamMemoryAdapter } from '../src/adapters/memory'
 import { IamEngine } from '../src/core/engine/engine'
-import { evaluate, evaluateFast, evaluatePolicy, evaluatePolicyFast } from '../src/core/evaluate'
+import { evaluate, evaluateFast, evaluatePolicy, evaluatePolicyFast } from '../src/core/evaluate/evaluate'
 import type { AccessControl as DuckAccessControl, IamRequest } from '../src/core/types'
 
 const simplePolicy: DuckAccessControl.IPolicy = {
