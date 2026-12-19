@@ -78,7 +78,7 @@ drift the way the hand-maintained version did.
 | `adapters/http/__tests__/http-subject-partial-row.test.ts` | 8 | a partial subject grant list does not silently retire the denies it carries |
 | `adapters/http/__tests__/http-subject-shape.test.ts` | 18 | IamHttpAdapter subject-data shape validation |
 | `adapters/http/__tests__/http-timeout-timer.test.ts` | 2 | IamHttpAdapter per-request timeout timer |
-| `adapters/http/__tests__/http.test.ts` | 64 | IamHttpAdapter |
+| `adapters/http/__tests__/http.test.ts` | 69 | IamHttpAdapter |
 | `adapters/memory/__tests__/memory-input-shape.test.ts` | 8 | IamMemoryAdapter direct-call input shape |
 | `adapters/memory/__tests__/memory-seed-parity.test.ts` | 11 | the memory adapter seed agrees with the equivalent write |
 | `adapters/memory/__tests__/memory.test.ts` | 107 | IamMemoryAdapter |
@@ -96,7 +96,7 @@ drift the way the hand-maintained version did.
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 8 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
 | `adapters/redis/__tests__/redis.test.ts` | 130 | IamRedisAdapter |
-| **Subtotal** | **1688** | |
+| **Subtotal** | **1693** | |
 
 ---
 
@@ -104,7 +104,7 @@ drift the way the hand-maintained version did.
 
 | File | Tests | Covers |
 |---|---|---|
-| `client/__tests__/client-parity.test.ts` | 33 | the three clients answer the same map identically |
+| `client/__tests__/client-parity.test.ts` | 36 | the three clients answer the same map identically |
 | `client/react/__tests__/react-shared-and-stale-closures.test.ts` | 7 | the loading placeholder is not shared writable state |
 | `client/react/__tests__/react-use-permissions-stale.test.ts` | 6 | usePermissions does not serve a previous subject |
 | `client/react/__tests__/react.test.ts` | 22 | createIamAccessControl |
@@ -115,7 +115,7 @@ drift the way the hand-maintained version did.
 | `client/vue/__tests__/vue-partial-map.test.ts` | 1 | createIamVueAccess partial permission map |
 | `client/vue/__tests__/vue-reactivity-triggers.test.ts` | 5 | every vue state change the client makes is one a real ref would notify on |
 | `client/vue/__tests__/vue.test.ts` | 14 | createIamVueAccess - createAccessState |
-| **Subtotal** | **136** | |
+| **Subtotal** | **139** | |
 
 ---
 
@@ -170,7 +170,7 @@ drift the way the hand-maintained version did.
 | `core/engine/__tests__/e2e-resilience-redis.e2e.test.ts` | 6 | E2E fail-closed: the Redis the decision is READ from |
 | `core/engine/__tests__/e2e-verdict-pg-fallback.e2e.test.ts` | 13 |  |
 | `core/engine/__tests__/e2e-verdict-rbac-divergence.e2e.test.ts` | 4 | E2E verdict divergence: RBAC role permissions |
-| `core/engine/__tests__/engine-admin-input-validation.test.ts` | 21 | engine.admin input validation |
+| `core/engine/__tests__/engine-admin-input-validation.test.ts` | 33 | engine.admin input validation |
 | `core/engine/__tests__/engine-admin-reads.test.ts` | 8 | engine.admin readers return what was written |
 | `core/engine/__tests__/engine-check-invalid-subject.test.ts` | 2 | engine.check() with an invalid subjectId |
 | `core/engine/__tests__/engine-compiled-table-ttl.test.ts` | 12 |  |
@@ -229,7 +229,7 @@ drift the way the hand-maintained version did.
 | `core/engine/__tests__/unevaluated-deny-is-observed.test.ts` | 10 | a deny the engine returned without evaluating is still observed |
 | `core/engine/__tests__/unified-verdict-path.test.ts` | 11 | development keeps the rich decision while the table supplies the verdict |
 | `core/engine/__tests__/unvalidated-policy-operand.test.ts` | 12 | a policy that never passed the validator still cannot over-grant |
-| `core/engine/__tests__/verdict-differential.test.ts` | 2 | E2E verdict parity: compiled table vs interpreter over generated catalogs |
+| `core/engine/__tests__/verdict-differential.test.ts` | 3 | E2E verdict parity: compiled table vs interpreter over generated catalogs |
 | `core/engine/__tests__/write-that-lands-after-its-timeout.test.ts` | 12 | a write that lands after its own timeout |
 | `core/errors/__tests__/errors.codes.test.ts` | 4 | IAM_ERRORS |
 | `core/errors/__tests__/errors.kit-wiring.test.ts` | 1 | IamError is both the class and a code-parameterized type |
@@ -306,7 +306,7 @@ drift the way the hand-maintained version did.
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 12 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 65 | validateRoles() |
-| **Subtotal** | **2914** | |
+| **Subtotal** | **2927** | |
 
 ---
 
@@ -364,7 +364,7 @@ drift the way the hand-maintained version did.
 
 | File | Tests | Covers |
 |---|---|---|
-| `server/__tests__/adapter-failure-mode-parity.test.ts` | 13 | a throwing getUserId denies through the adapter, not the framework |
+| `server/__tests__/adapter-failure-mode-parity.test.ts` | 16 | a throwing getUserId denies through the adapter, not the framework |
 | `server/__tests__/admin-actor-parity.test.ts` | 16 | the actor an admin router authenticated |
 | `server/__tests__/admin-cross-adapter.test.ts` | 84 |  |
 | `server/__tests__/admin-request-validation-parity.test.ts` | 15 | the four admin routers answer one bad request the same way |
@@ -379,7 +379,7 @@ drift the way the hand-maintained version did.
 | `server/generic/__tests__/admin-audit-target-id.test.ts` | 9 | admin audit targetId is read, not asserted |
 | `server/generic/__tests__/admin-authorize-actor-typing.test.ts` | 6 | an admin authorize may return the actor, in the type as well as at runtime |
 | `server/generic/__tests__/admin-body-status.test.ts` | 18 | IamError for a validation failure |
-| `server/generic/__tests__/admin-shared.test.ts` | 29 | iamDefaultCsrfCheck |
+| `server/generic/__tests__/admin-shared.test.ts` | 32 | iamDefaultCsrfCheck |
 | `server/generic/__tests__/extract-environment-ua-cap.test.ts` | 2 | iamExtractEnvironment user-agent cap |
 | `server/generic/__tests__/extract-environment-xff.test.ts` | 20 | iamExtractEnvironment XFF normalization under trustProxy |
 | `server/generic/__tests__/generic.test.ts` | 22 | generateIamPermissionMap() |
@@ -394,7 +394,7 @@ drift the way the hand-maintained version did.
 | `server/next/__tests__/next-middleware-environment.test.ts` | 8 | createIamNextMiddleware environment |
 | `server/next/__tests__/next-middleware-rule-matching.test.ts` | 4 | next middleware: a string rule pattern matches as a prefix |
 | `server/next/__tests__/next.test.ts` | 31 | withIamAccess |
-| **Subtotal** | **875** | |
+| **Subtotal** | **881** | |
 
 ---
 
@@ -421,7 +421,7 @@ drift the way the hand-maintained version did.
 | `__tests__/doc-prose-accuracy.test.ts` | 17 | JSDoc names third-party frameworks correctly |
 | `__tests__/docs-import-parity.test.ts` | 8 | documented imports resolve |
 | `__tests__/entrypoint-naming.test.ts` | 25 | every subpath entrypoint is Iam-namespaced |
-| `__tests__/evaluator-fail-open-gate.test.ts` | 12 | the evaluator applies the same fail-open opt-in as the engine |
+| `__tests__/evaluator-fail-open-gate.test.ts` | 11 | the evaluator applies the same fail-open opt-in as the engine |
 | `__tests__/log-prefix-convention.test.ts` | 3 | every log prefix names its module |
 | `__tests__/package-exports-parity.test.ts` | 7 | every built module is importable, and every import is built |
 | `__tests__/public-error-and-type-surface.test.ts` | 9 | IamError construction |
@@ -430,7 +430,7 @@ drift the way the hand-maintained version did.
 | `__tests__/shipped-docs-parity.test.ts` | 5 | the docs the README points at are the docs that ship |
 | `__tests__/test-command-partition.test.ts` | 5 | the two test commands partition every test file |
 | `__tests__/test-inventory-freshness.test.ts` | 5 | test inventory stays honest |
-| **Subtotal** | **125** | |
+| **Subtotal** | **124** | |
 
 ---
 
@@ -448,14 +448,14 @@ drift the way the hand-maintained version did.
 | Area | Files | Tests |
 |---|---|---|
 | Core / compiled engine | 11 | 153 |
-| Adapters | 57 | 1688 |
-| Clients | 11 | 136 |
-| Core | 183 | 2914 |
+| Adapters | 57 | 1693 |
+| Clients | 11 | 139 |
+| Core | 183 | 2927 |
 | Devtools | 9 | 201 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
-| Server | 30 | 875 |
+| Server | 30 | 881 |
 | Shared | 8 | 128 |
-| Package surface | 12 | 125 |
+| Package surface | 12 | 124 |
 | Other | 1 | 4 |
-| **Total** | **339** | **6393** |
+| **Total** | **339** | **6419** |

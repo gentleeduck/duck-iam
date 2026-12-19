@@ -26,7 +26,8 @@ function hex(n: number): string {
 
 const SEED = Number(process.env.DUCKIAM_VERDICT_SEED ?? 0x51ded00d) >>> 0
 // 6000 catalogs x 16 comparisons ~= 96k verdict pairs. WARN: keep it past iterations 1369 and 4710, which
-// reproduced divergences under the default seed, or the sweep goes green without reaching them.
+// reproduced divergences under the default seed, or the sweep goes green without reaching them. For the same reason,
+// the generator may only make a new random draw behind `ISweep.manyRoles`: one extra draw reshuffles every later one.
 const CONFIG_COUNT = Number(process.env.DUCKIAM_VERDICT_CONFIGS ?? 6000)
 const REQUESTS_PER_CONFIG = 12
 /** `explain()` traces every policy without short-circuiting, so a subset of each catalog's requests is compared. */
@@ -63,11 +64,34 @@ const TAGS = ['vip', 'trial', 'internal'] as const
 const SUBJECT_IDS = ['u0', 'u1', 'u2', 'u3', 'u4', 'u5'] as const
 const ALGORITHMS = ['deny-overrides', 'allow-overrides', 'first-match', 'highest-priority'] as const
 
+/** One run over generated catalogs. */
+interface ISweep {
+  readonly name: string
+  readonly configs: number
+  /** Role counts, cycled. */
+  readonly roleCounts: readonly number[]
+  /** A third of the people hold anything up to the whole catalog, and wildcard grants get scopes and conditions. */
+  readonly manyRoles: boolean
+}
+
 /**
- * Role counts, cycled. 31/32 sit at the 32-bit grant mask's capacity; 33/64/65 exceed it, so `compileTable`
- * throws and both modes fall back to the interpreter.
+ * 31/32 sit at the 32-bit grant mask's capacity; past it `compileTable` throws and both modes fall back to the
+ * interpreter. The second sweep crosses each word boundary a wider mask would have.
  */
-const ROLE_COUNT_PLAN = [0, 1, 2, 3, 5, 8, 31, 32, 33, 64, 65] as const
+const SWEEPS: readonly ISweep[] = [
+  {
+    configs: CONFIG_COUNT,
+    manyRoles: false,
+    name: 'small catalogs',
+    roleCounts: [0, 1, 2, 3, 5, 8, 31, 32, 33, 64, 65],
+  },
+  {
+    configs: Math.ceil(CONFIG_COUNT / 8),
+    manyRoles: true,
+    name: 'up to 1,000 roles',
+    roleCounts: [1, 31, 32, 33, 63, 64, 65, 100, 1000],
+  },
+]
 
 /** Counters for the distribution assertions, which fail a generator that keeps emitting one trivial catalog. */
 interface IStats {
@@ -75,8 +99,10 @@ interface IStats {
   allow: number
   deny: number
   roleCounts: Map<number, number>
+  heldOver32: number
   tableUnavailable: number
   wildcardPerm: number
+  conditionedWildcardPerm: number
   scopedPerm: number
   roleLevelScope: number
   conditionedPerm: number
@@ -110,6 +136,7 @@ function newStats(): IStats {
     combineAllowOverrides: 0,
     comparisons: 0,
     conditionedPerm: 0,
+    conditionedWildcardPerm: 0,
     constAllowCells: 0,
     constDenyCells: 0,
     cyclicInherits: 0,
@@ -119,6 +146,7 @@ function newStats(): IStats {
     diamondInherits: 0,
     dynamicCells: 0,
     emptyAnyCondition: 0,
+    heldOver32: 0,
     hierarchicalMode: 0,
     literalTargetedPolicy: 0,
     nonFinitePriority: 0,
@@ -212,13 +240,18 @@ function randomCondition(rng: () => number, stats: IStats): AccessControl.ICondi
   }
 }
 
-function genPermission(rng: () => number, stats: IStats): AccessControl.IPermission {
+function genPermission(rng: () => number, manyRoles: boolean, stats: IStats): AccessControl.IPermission {
   const roll = rng()
   if (roll < 0.15) {
     stats.wildcardPerm++
-    return randBool(rng)
+    const wildcard = randBool(rng)
       ? { action: pick(rng, WILDCARD_ACTIONS), resource: pick(rng, RESOURCES) }
       : { action: pick(rng, ACTIONS), resource: pick(rng, WILDCARD_RESOURCES) }
+    if (!manyRoles) return wildcard
+    const scope = randBool(rng, 0.3) ? { scope: pick(rng, SCOPES) } : {}
+    if (randBool(rng)) return { ...wildcard, ...scope }
+    stats.conditionedWildcardPerm++
+    return { ...wildcard, ...scope, conditions: randomCondition(rng, stats) }
   }
   const base = { action: pick(rng, ACTIONS), resource: pick(rng, RESOURCES) }
   if (roll < 0.35) {
@@ -238,10 +271,10 @@ function genPermission(rng: () => number, stats: IStats): AccessControl.IPermiss
 }
 
 /** Roles with chains, diamonds and (10% of catalogs) a cycle, which both walkers must cut identically. */
-function genRoles(rng: () => number, count: number, stats: IStats): AccessControl.IRole[] {
+function genRoles(rng: () => number, count: number, manyRoles: boolean, stats: IStats): AccessControl.IRole[] {
   const ids = Array.from({ length: count }, (_, i) => `role-${i}`)
   const roles: AccessControl.IRole[] = ids.map((id, idx) => {
-    const permissions = Array.from({ length: randInt(rng, 0, 3) }, () => genPermission(rng, stats))
+    const permissions = Array.from({ length: randInt(rng, 0, 3) }, () => genPermission(rng, manyRoles, stats))
     const role: AccessControl.IRole = { id, name: id, permissions }
     const priors = ids.slice(0, idx)
     let out = role
@@ -344,10 +377,10 @@ interface IGeneratedConfig {
   roleCount: number
 }
 
-function genConfig(rng: () => number, i: number, stats: IStats): IGeneratedConfig {
-  const roleCount = ROLE_COUNT_PLAN[i % ROLE_COUNT_PLAN.length]!
+function genConfig(rng: () => number, i: number, sweep: ISweep, stats: IStats): IGeneratedConfig {
+  const roleCount = sweep.roleCounts[i % sweep.roleCounts.length]!
   stats.roleCounts.set(roleCount, (stats.roleCounts.get(roleCount) ?? 0) + 1)
-  const roles = genRoles(rng, roleCount, stats)
+  const roles = genRoles(rng, roleCount, sweep.manyRoles, stats)
   const roleIds = roles.map((r) => r.id)
 
   const policies = Array.from({ length: randInt(rng, 0, 4) }, (_, idx) =>
@@ -358,7 +391,9 @@ function genConfig(rng: () => number, i: number, stats: IStats): IGeneratedConfi
   const scopedAssignments: Array<{ subjectId: string; role: string; scope: string }> = []
   const attributes: Record<string, IamPrimitives.Attributes> = {}
   for (const sid of SUBJECT_IDS) {
-    const n = roleIds.length === 0 ? 0 : randInt(rng, 0, Math.min(3, roleIds.length))
+    const most = sweep.manyRoles && randBool(rng, 0.33) ? roleIds.length : Math.min(3, roleIds.length)
+    const n = roleIds.length === 0 ? 0 : randInt(rng, 0, most)
+    if (n > 32) stats.heldOver32++
     assignments[sid] = n === 0 ? [] : pickN(rng, roleIds, n)
     if (roleIds.length > 0 && randBool(rng, 0.3)) {
       stats.scopedAssignment++
@@ -479,10 +514,8 @@ function repro(i: number, iterSeed: number, cfg: IGeneratedConfig, extra: unknow
 // table-denies direction, since development's disagreement throw fails closed to `allowed: false`.
 const DISAGREE_MARKER = 'compiled table and interpreter disagree'
 
-describe('E2E verdict parity: compiled table vs interpreter over generated catalogs', () => {
-  it(`finds no table/interpreter disagreement across ${CONFIG_COUNT} generated catalogs (SEED=${hex(SEED)})`, {
-    timeout: 600_000,
-  }, async () => {
+describe('E2E verdict parity: compiled table vs interpreter over generated catalogs', { timeout: 600_000 }, () => {
+  it.each(SWEEPS)(`agrees across $configs generated catalogs, $name (SEED=${hex(SEED)})`, async (sweep) => {
     const stats = newStats()
     const disagreements: string[] = []
     const mismatches: string[] = []
@@ -502,10 +535,10 @@ describe('E2E verdict parity: compiled table vs interpreter over generated catal
     }
 
     try {
-      for (let i = 0; i < CONFIG_COUNT; i++) {
+      for (let i = 0; i < sweep.configs; i++) {
         const iterSeed = seedFor(SEED, i)
         const rng = mulberry32(iterSeed)
-        const cfg = genConfig(rng, i, stats)
+        const cfg = genConfig(rng, i, sweep, stats)
         recordTableShape(cfg, stats)
 
         const common = {
@@ -627,10 +660,10 @@ describe('E2E verdict parity: compiled table vs interpreter over generated catal
     }
 
     // Guard against a green differential over trivial catalogs: assert table structure and verdict spread.
-    expect(stats.comparisons).toBeGreaterThanOrEqual(CONFIG_COUNT * (REQUESTS_PER_CONFIG + 4))
+    expect(stats.comparisons).toBeGreaterThanOrEqual(sweep.configs * (REQUESTS_PER_CONFIG + 4))
     expect(stats.allow).toBeGreaterThan(stats.comparisons * 0.05)
     expect(stats.deny).toBeGreaterThan(stats.comparisons * 0.05)
-    for (const count of ROLE_COUNT_PLAN) expect(stats.roleCounts.get(count) ?? 0).toBeGreaterThan(0)
+    for (const count of sweep.roleCounts) expect(stats.roleCounts.get(count) ?? 0).toBeGreaterThan(0)
     const mustBeNonZero: Array<keyof IStats> = [
       'combineAllowOverrides',
       'conditionedPerm',
@@ -659,6 +692,7 @@ describe('E2E verdict parity: compiled table vs interpreter over generated catal
       'wildcardPerm',
       'wildcardRulePattern',
       'wildcardTargetedPolicy',
+      ...(sweep.manyRoles ? (['conditionedWildcardPerm', 'heldOver32'] as const) : []),
     ]
     for (const key of mustBeNonZero) {
       const value = stats[key]

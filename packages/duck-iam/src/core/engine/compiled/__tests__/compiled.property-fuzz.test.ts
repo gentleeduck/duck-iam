@@ -67,8 +67,9 @@ const SCOPES = ['org-1', 'org-2', 'org-3'] as const
 const DEPTS = ['eng', 'sales', 'ops'] as const
 const TAGS = ['vip', 'trial', 'internal'] as const
 const SUBJECT_IDS = ['u0', 'u1', 'u2', 'u3', 'u4', 'u5', 'u6', 'u7'] as const
-// Role counts cycled across iterations: none, one, a handful, and the full 32-bit mask. Everything else is random.
-const ROLE_COUNT_PLAN = [0, 1, 3, 4, 5, 32] as const
+// Role counts cycled across iterations: none, one, a handful, one full 32-bit word, and just past one, two and three.
+// Everything else is random.
+const ROLE_COUNT_PLAN = [0, 1, 3, 4, 5, 32, 33, 65, 100] as const
 
 function randomCondition(rng: () => number): AccessControl.IConditionGroup {
   switch (randInt(rng, 0, 6)) {
@@ -115,12 +116,21 @@ function genPermission(rng: () => number): AccessControl.IPermission {
   const action = pick(rng, ACTIONS)
   const resource = pick(rng, RESOURCES)
   // Weighted so plain (mask-eligible) permissions are the common case, with
-  // scoped and conditioned (residual) permissions well represented too.
-  switch (pick(rng, ['plain', 'plain', 'plain', 'scoped', 'conditioned'] as const)) {
+  // scoped, conditioned and wildcard permissions well represented too.
+  switch (pick(rng, ['plain', 'plain', 'plain', 'scoped', 'conditioned', 'wildcard'] as const)) {
     case 'scoped':
       return { action, resource, scope: pick(rng, SCOPES) }
     case 'conditioned':
       return { action, resource, conditions: randomCondition(rng) }
+    case 'wildcard':
+      // A pattern has no cell of its own, so it is answered apart from the rest. It can carry a scope or conditions too.
+      return {
+        ...(randBool(rng)
+          ? { action: pick(rng, ['*', ...WILDCARD_ACTIONS]), resource }
+          : { action, resource: pick(rng, ['*', ...WILDCARD_RESOURCES]) }),
+        ...(randBool(rng, 0.3) ? { scope: pick(rng, SCOPES) } : {}),
+        ...(randBool(rng, 0.3) ? { conditions: randomCondition(rng) } : {}),
+      }
     default:
       return { action, resource }
   }
@@ -215,7 +225,8 @@ function genConfig(rng: () => number, iterationIndex: number): IGeneratedConfig 
   const assignments: Record<string, string[]> = {}
   const attributes: Record<string, IamPrimitives.Attributes> = {}
   for (const sid of SUBJECT_IDS) {
-    const maxRoles = Math.min(3, roleIds.length)
+    // A third of the people may hold most of the catalogue, so roles from different words meet in one subject.
+    const maxRoles = randBool(rng, 0.33) ? roleIds.length : Math.min(3, roleIds.length)
     const n = maxRoles === 0 ? 0 : randInt(rng, 0, maxRoles)
     assignments[sid] = n === 0 ? [] : pickN(rng, roleIds, n)
     attributes[sid] = genSubjectAttributes(rng)
