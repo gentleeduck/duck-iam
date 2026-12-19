@@ -303,7 +303,7 @@
     "test:all": "bun run test && bun run test:e2e",
     "gen:test-inventory": "bun run scripts/gen-test-inventory.ts",
     "mutation": "DUCKIAM_VERDICT_CONFIGS=600 stryker run",
-    "check-types": "tsc -p tsconfig.json --noEmit --pretty false --skipLibCheck",
+    "check-types": "tsc -p tsconfig.json --noEmit --pretty false --skipLibCheck && tsc -p tsconfig.bench.json --noEmit --pretty false --skipLibCheck",
     "lint": "biome lint --write ./",
     "format": "biome format --write ./",
     "clean": "rimraf dist .cache .turbo node_modules"

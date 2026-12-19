@@ -11,7 +11,7 @@
     "check-types": {
       "cache": true,
       "dependsOn": ["^check-types"],
-      "inputs": ["src/**", "package.json", "tsconfig*.json"]
+      "inputs": ["src/**", "test/**", "package.json", "tsconfig*.json"]
     },
     "dev": {
       "cache": false,

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "compilerOptions": {
+    "paths": {
+      "@gentleduck/iam": ["./src/index.ts"],
+      "@gentleduck/iam/*": ["./src/*/index.ts"]
+    },
+    "rootDir": "."
+  },
+  "exclude": ["node_modules", "dist"],
+  "extends": "./tsconfig.json",
+  "include": ["test/**/*.ts"]
+}
