@@ -631,11 +631,10 @@ Behaviour, as pinned by `src/dt/__tests__/flow.test.ts`:
 | `list()` | a **copy** — the declared `readonly` erases, and returning the live array let a caller push into the recorder's own buffer |
 | `subscribe` | returns its own unsubscribe; fires on every `record` and on `clear` |
 | a throwing listener | logged to `console.error`, the remaining listeners still run, `record` still returns the entry |
-| bad `bufferSize` | `RangeError` at construction |
+| bad `bufferSize` | `IAM_DT_FLOW_BUFFER_SIZE_INVALID` at construction |
 
 `bufferSize` must be a positive integer. `0`, `-1`, `1.5`, `NaN` and `Infinity`
-all throw `RangeError: [@gentleduck/iam:dt:flow] bufferSize must be a positive
-integer (got <value>)`.
+all throw `IAM_DT_FLOW_BUFFER_SIZE_INVALID` (`{ got }`).
 Unchecked, `NaN`/`Infinity` make the `buffer.length > bufferSize` trim
 permanently false so the "ring buffer" grows without bound, and a negative throws
 `Invalid array length` from inside `record()` — which the engine's

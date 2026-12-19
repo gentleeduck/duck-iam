@@ -448,7 +448,7 @@ export const DELETE = h.revokeRole
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `authorize` | `(req) => unknown \| Promise<unknown>` | **required** | Runs on every handler, read and write. A falsy return (`false`, `0`, `''`, `null`, `undefined`, `NaN`) is 401; a throw is 500. Return the actor itself, not `true`: `true` authorizes and records `actor: undefined` with a one-time `console.warn`. |
-| `csrfCheck` | `((req) => boolean) \| false` | `iamDefaultCsrfCheck` | Runs on **every** admin request, reads included. `false` disables the phase. |
+| `csrfCheck` | `((req) => boolean \| Promise<boolean>) \| false` | `iamDefaultCsrfCheck` | Runs on **every** admin request, reads included. `false` disables the phase. |
 | `onUnauthorized` | `(req) => Response` | `401 { error: 'Unauthorized' }` | Replaces the falsy-`authorize` response. |
 | `onError` | `(err, req) => Response` | `500 { error: 'Internal server error' }` | Wraps a throwing `authorize`, param resolution, or handler. |
 | `onAdminMutation` | `IamAdminAudit.Hook` | none | Fire-and-forget, fires on success and failure, never on a read. |

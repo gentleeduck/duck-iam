@@ -67,9 +67,7 @@ with `assertFailOpenOptIn` (`evaluate.public.ts:30`) and exports it under an
 ```ts
 function assertFailOpenOptIn(defaultEffect: AccessControl.Effect, allowFailOpen: boolean): void {
   if (defaultEffect === 'allow' && !allowFailOpen) {
-    throw new Error(
-      "[@gentleduck/iam:evaluate] defaultEffect 'allow' is a fail-open footgun. Pass `allowFailOpen: true` to confirm intent.",
-    )
+    throwIamError('IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED')
   }
 }
 ```
@@ -254,7 +252,7 @@ number instead of ranking it:
 ```ts
 export function rulePriority(rule: { readonly priority: number }): number {
   if (!Number.isFinite(rule.priority)) {
-    throw new Error(`[@gentleduck/iam:evaluate] Rule priority must be a finite number, got ...`)
+    throwIamError('IAM_EVALUATE_RULE_PRIORITY_INVALID', { priority: rule.priority })
   }
   return rule.priority
 }

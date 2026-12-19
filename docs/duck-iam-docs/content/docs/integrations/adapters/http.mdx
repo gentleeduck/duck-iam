@@ -58,7 +58,7 @@ const engine = new IamEngine({ adapter })
 `undefined` takes the default; anything else must be a number the adapter can act on, and a value outside the bounds above throws `IAM_HTTP_OPTION_INVALID` immediately (`meta: { field: 'retries', got: 'null', constraint: 'finite integer >= 0' }`). The failures being guarded against were severe and silent. `retries: NaN` made the retry loop's condition false on the first evaluation, so the adapter issued **no request at all** and then threw the `lastError` it had never assigned. `timeoutMs: NaN` is the same shape one layer down: `setTimeout(fn, NaN)` fires on the next tick, so every request aborts before it can answer. `NaN` arrives the ordinary way, from `Number(process.env.IAM_HTTP_RETRIES)` on an unset variable.
 
 <Callout tone="warning" title="`circuitBreakerThreshold: 0` throws">
-  The `IamHttp.IConfig` docblock still says "Set to `0` to disable". The constructor is what runs, and it reads the field with `{ integer: true, min: 1 }`, so `0` throws `IAM_HTTP_OPTION_INVALID` (`meta: { field: 'circuitBreakerThreshold', got: '0', constraint: 'finite integer >= 1' }`). There is an internal disable path, but no accepted config value reaches it. To effectively turn the breaker off, set a threshold higher than any burst you expect.
+  `0` does not turn the breaker off. The constructor reads the field with `{ integer: true, min: 1 }`, so `0` throws `IAM_HTTP_OPTION_INVALID` (`meta: { field: 'circuitBreakerThreshold', got: '0', constraint: 'finite integer >= 1' }`). There is an internal disable path, but no accepted config value reaches it. To effectively turn the breaker off, set a threshold higher than any burst you expect.
 </Callout>
 
 ## Wire protocol
@@ -67,7 +67,7 @@ Fourteen endpoints, all relative to `baseUrl`. Every path segment interpolated f
 
 | Method | Path | Request body | Success response | Notes |
 | --- | --- | --- | --- | --- |
-| `GET` | `/policies` | — | JSON array of `AccessControl.IPolicy` | A non-array body is reported once and treated as `[]`. |
+| `GET` | `/policies` | — | JSON array of `AccessControl.IPolicy` | A body that is not an array is reported, and the read throws `IAM_HTTP_LIST_INVALID`. |
 | `GET` | `/policies/{id}` | — | one `IPolicy`, or `404` | `404` maps to `null`, the interface's "not found". |
 | `PUT` | `/policies` | the full `IPolicy` | any 2xx; body ignored | Upsert keyed on `policy.id`. The id is in the body, not the path. |
 | `DELETE` | `/policies/{id}` | — | any 2xx; body ignored | Must be idempotent: a `404` here **throws**, it is not treated as success. |
@@ -105,7 +105,7 @@ Two of these obligations are the reason the compliance suite gives this adapter 
     Adapter->>Adapter: "transient: back off, retry"
     Adapter->>API: "GET /policies"
     API-->>Adapter: "200 [ ... ]"
-    Adapter-->>Engine: "policies, bad role rows dropped, a bad policy row throws"`} />
+    Adapter-->>Engine: "policies, or a throw when a row cannot be read"`} />
 
 ### The unscoped-roles contract
 
@@ -266,16 +266,16 @@ The adapter refuses obviously bad input before it reaches the wire, and refuses 
 | `assignRole` with `scope: ''` or `scope: '*'`, or with `startsAt` / `expiresAt` / `attributes` | throws, naming the option; this adapter stores none of them |
 | `setSubjectAttributes` with a non-object `attrs` | throws `IAM_ATTRIBUTES_INVALID` (`meta: { adapter: 'http', subjectId, reason: 'not-object', got }`) - the same shared guard every adapter uses |
 | `setSubjectAttributes` with a `__proto__` own key in `attrs` | throws the same `IAM_ATTRIBUTES_INVALID`, but `meta.reason: 'forbidden-key'` - `__proto__` cannot round-trip through `JSON.parse` intact, so it is refused rather than silently mishandled |
-| `GET /policies` or `/roles` returns a non-array | reported through `onPolicyError` with `rowId` set to the path, treated as `[]` |
+| `GET /policies` or `/roles` returns a non-array, such as an envelope or an empty body | reported through `onPolicyError` with `rowId` set to the path, then the read **throws** `IAM_HTTP_LIST_INVALID` (`meta: { path, got }`). Read as `[]`, an unreadable `/policies` would drop every deny while the role grants stayed |
 | A **policy** row fails `parsePolicyRow` | reported, then the whole read **throws** `IAM_UNREADABLE_POLICY` (`meta: { adapter: 'http', policyId, detail }`) - a dropped policy may be the one that denies |
-| A **role** row fails `parseRoleRow` | dropped and reported; the rest of the catalog is returned. The row's own `id` is used as the `rowId` when present, else `"/roles[3]"` |
+| A **role** row fails `parseRoleRow` | reported, then the whole read **throws** `IAM_UNREADABLE_ROLE` (`meta: { adapter: 'http', roleId, detail }`). For both kinds of row the `rowId` is the row's own `id` when it has one, else its place in the list, such as `"/roles[3]"` |
 | `GET /subjects/{id}/roles` returns a non-array | throws `IAM_HTTP_SUBJECT_ROLES_INVALID` (`meta: { subjectId, reason: 'not-array', got }`) |
-| An entry in it is not a non-empty string | silently skipped |
+| An entry in it is not a non-empty string | throws the same code with `reason: 'entry-invalid'` and the `index` of the entry |
 | `GET /subjects/{id}/scoped-roles` returns a non-array | throws `IAM_HTTP_SUBJECT_SCOPED_ROLES_INVALID` (`meta: { subjectId, reason: 'not-array', got }`) |
-| An entry lacks a non-empty string `role` **and** `scope` | silently skipped: a scoped role with no scope is not a global grant |
+| An entry is not an object, or lacks a non-empty string `role` or `scope` | throws the same code with `reason: 'entry-not-object'` or `'entry-fields-invalid'` and the `index` of the entry. A scoped role with no scope is not a global grant |
 | `GET /subjects/{id}/attributes` returns an array, `null`, or a scalar | throws `IAM_ATTRIBUTES_CORRUPT` (`meta: { adapter: 'http', subjectId, reason: 'not-object' }`) - the same shared read-path guard every adapter uses, which also fires on a stored `__proto__`-keyed bag |
 
-The asymmetry is deliberate and matches the other adapters. A bad *role* row is dropped, because role permissions are allow-only and losing one can only cost a subject a grant. A bad *policy* row and bad *subject* data both throw, because silently returning `[]` or `{}` would strip a deny rule and change decisions with no signal. See the same rule in a different store on the [Redis](/duck-iam/integrations/adapters/redis#row-validation) and [Prisma](/duck-iam/integrations/adapters/prisma#row-validation) pages.
+Every one of these throws, as it does on the other adapters. Returning the part that could be read would change decisions with no signal: a lost policy may be the one that denies, a lost role or grant may be what a deny selects on, and an empty attribute bag retires every deny rule that tests an attribute. See the same rule in a different store on the [Redis](/duck-iam/integrations/adapters/redis#row-validation) and [Prisma](/duck-iam/integrations/adapters/prisma#row-validation) pages.
 
 ## Gotchas
 

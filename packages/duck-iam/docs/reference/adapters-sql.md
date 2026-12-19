@@ -536,37 +536,37 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
 
 ## 6. The read path
 
-### 6.1 A bad policy row is refused; a bad role row is dropped
+### 6.1 A bad row is refused, policy or role
 
-This asymmetry is deliberate, it is shared by every adapter in the package, and
-it is the single most important thing to know about operating these tables.
+Every adapter in the package does this, and it is the single most important
+thing to know about operating these tables.
 
 ```ts
-// index.ts:450 - _safeParsePolicy
-this._reportPolicyError(detail, row.id)
-throw iamUnreadablePolicy('drizzle', row.id, detail.message)
+// src/adapters/drizzle/index.ts - _safeParsePolicy
+this._reportPolicyError(new Error(`Invalid policy "${row.id}": ${issues}`), row.id)
+throw iamUnreadablePolicy('drizzle', row.id, issues)
 ```
 
-```
-[@gentleduck/iam:drizzle] policy "p7" cannot be read and will not be skipped -
-a dropped policy may be the one that denies. Repair or delete the row. (...)
-```
+That is `IAM_UNREADABLE_POLICY`, with `{ adapter: 'drizzle', policyId, detail }`
+in `meta`, where `detail` is what the validator said. `_safeParseRole` does the
+same with `IAM_UNREADABLE_ROLE` and `{ adapter, roleId, detail }`.
 
-One unreadable policy row therefore fails **every** read of the policy table and
-the engine denies everything until it is repaired. That cost is the point.
-`src/shared/rows.ts:120` gives the reasoning: a dropped policy may have been the
-rule saying NO, and under `policyCombine: 'and'` even an allow-only policy votes
-deny when none of its rules match — so there is no subset of policies an adapter
-can safely drop without knowing a combine mode it cannot see.
+One unreadable row therefore fails **every** read of its table and the engine
+denies everything until it is repaired. That cost is the point. A dropped policy
+may have been the rule saying NO, and under `policyCombine: 'and'` even an
+allow-only policy votes deny when none of its rules match — so there is no
+subset of policies an adapter can safely drop without knowing a combine mode it
+cannot see.
 
-A role row is skipped instead, and the rest are returned, because role
-permissions are allow-only: losing one can only cost a subject a grant.
-`_safeParseRole` (`index.ts:474`) reports through `onPolicyError` and returns
-`null`.
+A dropped role looks harmless, because a role only grants. It is not: a deny can
+select on a role's *id*, through `targets.roles` or a `subject.roles contains`
+condition, and dropping the row takes that id, or the ids it inherits, out of
+what the subject holds. The deny stops applying while the grants from the
+subject's other roles stand. Until 5.11.0 the adapters did drop it.
 
-`getPolicy` on a corrupt row throws rather than returning `null`. `null` is the
-answer for a row that is not there, and a corrupt row must not be able to
-impersonate a deleted one.
+`getPolicy` and `getRole` on a corrupt row throw rather than returning `null`.
+`null` is the answer for a row that is not there, and a corrupt row must not be
+able to impersonate a deleted one.
 
 Both halves of the parse are covered: a JSON column that will not parse, and a
 column that parses into the wrong shape. The second is the nastier one —
@@ -599,12 +599,9 @@ exactly those three.
 ### 6.3 Subject attributes: corruption is not emptiness
 
 `getSubjectAttributes` returns `{}` only when there is **no row**. A row that
-exists and holds anything other than a JSON object of scalar values throws:
-
-```
-[@gentleduck/iam:drizzle] corrupted attributes for "u1" (not a JSON object)
-[@gentleduck/iam:drizzle] corrupted attributes for "u1" (JSON parse failed)
-```
+exists and holds anything other than a JSON object of scalar values throws
+`IAM_ATTRIBUTES_CORRUPT` (`{ adapter, subjectId, reason }`). `reason` is
+`'parse-failed'` when the text is not JSON and `'not-object'` otherwise.
 
 There is deliberately no `data === null → {}` short circuit (`index.ts:1016`).
 `data` is `NOT NULL` in all three shipped schemas, so a row that exists cannot
@@ -613,26 +610,23 @@ value, and the shape an import or a hand-written migration produces from a
 missing field. Answering `{}` for it read as "this subject has no attributes"
 and silently retired every deny rule that tests one; Prisma's adapter threw on
 the identical row. Arrays, numbers, booleans and strings are refused the same
-way. The error message never echoes the column value — that is pinned by a test,
-because these strings reach operator logs.
+way. The error never carries the column value — that is pinned by a test, because
+errors reach operator logs.
 
 `setSubjectAttributes` reads-merges-writes, and it deliberately *recovers* from
-a corrupt existing bag: the read is wrapped, a failure is reported through
-`onPolicyError` (drizzle, `index.ts:1066`) or `console.warn` (prisma,
-`prisma/index.ts:613`), and the write proceeds with `existing = {}`. The
+a corrupt existing bag: it is reported through `onPolicyError` (drizzle) or
+`console.warn` (prisma), and the write proceeds with `existing = {}`. The
 alternative is an operator locked out of repairing the row by the row they are
 repairing.
 
-On both SQL adapters that `catch` is **unconditional**, so it also takes a read
-that failed for an unrelated reason — a dropped connection — and the write then
-replaces the subject's whole bag with the keys in this call. Wire the handler and
-treat a report from here as a possibly-truncated bag rather than a logged
-curiosity. The redis adapter narrows the same `catch` to the corrupt-blob case
-and rethrows a driver failure ([`adapters-runtime.md`](./adapters-runtime.md)
-§6.4); drizzle and prisma do not.
+Corruption is the only failure it recovers from. A read that fails for another
+reason, such as a dropped connection, rejects and nothing is written, because
+merging onto `{}` would replace the subject's whole bag with the keys in this
+call. The redis adapter draws the same line
+([`adapters-runtime.md`](./adapters-runtime.md) §6.4).
 
 Both adapters run `iamAssertAttributesParam` first, so a non-object `attrs`
-throws `must be a plain object` before anything is written. Before that guard
+throws `IAM_ATTRIBUTES_INVALID` before anything is written. Before that guard
 existed, `setSubjectAttributes(id, 'abc')` spread into per-character keys and
 wrote `{0:'a',1:'b',2:'c'}` on the two SQL adapters while the other four threw.
 
@@ -686,21 +680,19 @@ revocation is the worse of the two outcomes.
 ### 7.2 `assignRole`
 
 Insert-or-skip. A duplicate `(subject, role, scope)` is a no-op, matching every
-other adapter. An unknown `roleId` is refused by `fk_iam_assignments_role` and
-translated: `_refusingUnknownRole` (`index.ts:819`) catches the driver error and
-rethrows
+other adapter. On drizzle a stored row whose time window is not open, because it
+has ended or has not started, does not count as a duplicate: it is deleted first,
+so the new grant takes its place.
 
-```
-[@gentleduck/iam:drizzle] cannot assign a role that is not stored; save the role before granting it
-```
-
-with the driver error kept as `cause`. The database is the check here — checking
-first would leave a window where the role is deleted before the insert lands —
-but drizzle buries the constraint on `.cause` under a `Failed query: <sql>`
-message, so without the translation an operator sees the statement and never the
-reason. `iamIsForeignKeyViolation` walks the cause chain and matches on the
-constraint text (portable across all three drivers) plus Postgres's SQLSTATE
-`23503`.
+An unknown `roleId` is refused by `fk_iam_assignments_role` and translated:
+`_refusingUnknownRole` (`index.ts:819`) catches the driver error and throws
+`IAM_ROLE_NOT_FOUND` with that error kept as `cause`. The database is the check
+here — checking first would leave a window where the role is deleted before the
+insert lands — but drizzle buries the constraint on `.cause` under a
+`Failed query: <sql>` message, so without the translation an operator sees the
+statement and never the reason. `iamIsForeignKeyViolation` walks the cause chain
+and matches on the constraint text (portable across all three drivers) plus
+Postgres's SQLSTATE `23503`.
 
 `opts.actor` is written to `created_by` **by spread**, so an insert against a
 table that predates the column names no such column unless an actor is supplied.
@@ -712,7 +704,8 @@ both were wired these columns were null for every request-driven write, and
 
 ### 7.3 `assignRoleMany` and the column list
 
-One multi-row insert. One subtlety worth stating: a multi-row insert builds its
+Clears the rows whose window is not open, as `assignRole` does, then runs one
+multi-row insert. One subtlety worth stating: a multi-row insert builds its
 column list from the value objects, so if *any* row names an actor, **every** row
 carries `createdBy` — `null` where it has none (`index.ts:870`). Otherwise no row
 carries the column at all.
@@ -735,14 +728,16 @@ Drizzle (`index.ts:954`):
 
 1. `if (!this._isNull) return false` — the unscoped case needs `IS NULL`.
 2. Select the source row. Absent → `false`.
-3. Select the target row. Present → delete the *source* and return `true`; the
-   target scope is already granted, so collapsing onto it is the answer.
+3. Select the target row. Present and active → delete the *source* and return
+   `true`; the target scope is already granted, so collapsing onto it is the
+   answer. Present with a window that is not open → delete that row and go on.
 4. Otherwise `UPDATE ... SET scope = ?`, plus `updated_by` when an actor is named.
 
-Prisma (`prisma/index.ts:521`) does the same with `findMany`/`deleteMany`/
-`updateMany`, and its conflict-drop carries a hard-won correction. It used to
-guard the source row with `NOT: { scope: fromScope }`, and on a nullable column
-that is three-valued logic: moving `org-1` to global asked for
+Prisma (`prisma/index.ts:521`) has no time windows, so it deletes the *target*
+row when there is one and then moves the source row onto that scope, with
+`findMany`/`deleteMany`/`updateMany`. That delete carries a hard-won correction.
+It used to guard the source row with `NOT: { scope: fromScope }`, and on a
+nullable column that is three-valued logic: moving `org-1` to global asked for
 `scope IS NULL AND NOT (scope = 'org-1')`, whose second half is `NULL` for
 exactly the rows the first half selected. The global row was never deleted, the
 update left two of them, and which reading Prisma emitted for `NOT` had varied
@@ -836,30 +831,16 @@ read, every repeat grant costs a round trip and a caught error.
 
 ### 8.3 An unreadable role row on Prisma
 
-`src/adapters/prisma/__tests__/prisma-unreadable-role.test.ts` pins the current
-behaviour, which is a recent correction. The row is **skipped, and named**:
+`src/adapters/prisma/__tests__/prisma-unreadable-role.test.ts` pins this. The row
+is **refused, and named**, as on every other adapter (§6.1):
 
-- `listRoles` drops it, returns the readable rows, and warns once per bad row.
-- `getRole` returns `null` and warns.
+- `listRoles` warns for the first bad row and throws `IAM_UNREADABLE_ROLE`; the
+  readable rows are not returned without it.
+- `getRole` warns and throws the same, rather than answering `null`.
 - The warning is
   `[@gentleduck/iam:prisma] unreadable role row "broken": <issues from validateRole>` —
   the actual validation issues, not just "it was bad".
 - A fully readable catalog produces no warning at all.
-- It still *skips* rather than throws. The fix changed the reporting, not the
-  control flow; a policy is refused, a role is not (§6.1).
-
-Before this, `listRoles` dropped the row with a bare `if (role !== null)` and
-`getRole` returned `null`, with nothing written anywhere — so the same corrupt
-row named itself on file, redis, http and drizzle and vanished on Prisma, while
-Prisma's own *policy* path both threw and warned. Within one adapter the two
-halves of "this row is unreadable" disagreed.
-
-What an operator saw without the warning, quoted from `_readRole`
-(`prisma/index.ts:345`): the role's permissions stop applying, every role
-inheriting it silently loses that branch, and — because `resolveEffectiveRoles`
-keeps a directly assigned id whether or not the catalog defines it — subjects
-still *hold* the role id while it grants nothing. A support ticket with no log
-line behind it.
 
 Reporting is `console.warn` and not `onPolicyError` for a structural reason:
 this adapter takes no options object, so there is nowhere to wire a handler

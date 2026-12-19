@@ -630,22 +630,22 @@ class MyAdapter implements IamAdapter.IAdapter {
 `parsePolicyRow` returns `null` on any error-level validation failure; warnings still return
 the row, and on success it returns the identical object rather than a copy.
 
-<Callout tone="warning" title="Refuse a policy row, drop a role row">
-The shipped file, HTTP, Redis, Drizzle and Prisma adapters treat the two asymmetrically, and
-a custom adapter should too.
+<Callout tone="warning" title="Refuse a bad row, policy or role">
+The shipped file, HTTP, Redis, Drizzle and Prisma adapters report a malformed row and then
+**throw**: `IAM_UNREADABLE_POLICY` for a policy, `IAM_UNREADABLE_ROLE` for a role. One bad
+row denies every request until it is repaired. A custom adapter should do the same.
 
-A malformed **policy** row is reported and then **throws** `iamUnreadablePolicy`, so one bad
-row denies every request until it is repaired. A malformed **role** row is reported and
-dropped. The reason is which direction each can fail in: `rolesToPolicy` emits `allow` and
-nothing else, so a lost role can only cost a subject a grant, while a lost policy may have
-been the rule saying no, and under `policyCombine: 'and'` even an allow-only policy votes
-deny when none of its rules match. There is no subset of policies an adapter can safely drop
-without knowing the combine mode, which it does not.
+A skipped policy may have been the rule saying no, and under `policyCombine: 'and'` even an
+allow-only policy votes deny when none of its rules match. A skipped role looks harmless,
+because a role only grants. It is not: a deny can select on a role's **id**, through
+`targets.roles` or a `subject.roles contains` condition, and skipping the row can take that
+id, or the ids it inherits, out of what the subject holds.
 
 Reporting goes through `onPolicyError` on drizzle, redis, file and http. Prisma's
 constructor takes no options object, so it reports through `console.warn`.
 
-The memory adapter does neither: it validates on neither read nor constructor seed.
+The memory adapter hands back what it holds. It checks what `savePolicy` and `saveRole` are
+given, but not the rows you pass to its constructor.
 </Callout>
 
 Typical reasons to need this:

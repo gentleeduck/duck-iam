@@ -195,7 +195,7 @@ The context default is not a permissive stub, and it is not a uniform deny eithe
 | `'development'` | throws | throws | throws | throws |
 | anything else, or no `process` | `false` | `true` | `[]` | `false` |
 
-The thrown message names the fix: wrap the tree in `<AccessProvider permissions={...}>`, or use `createIamPermissionChecker()`. A silent deny looks exactly like a correctly-configured user with no permissions, which is why development is loud - Vue [always throws](/duck-iam/integrations/client/vue#useaccess) for the same wiring bug, and React was aligned to it.
+It throws the coded `IamError` `IAM_CLIENT_PROVIDER_MISSING`, and `meta.detail` names the fix: wrap the tree in `<AccessProvider permissions={...}>`, or use `createIamPermissionChecker()`. A silent deny looks exactly like a correctly-configured user with no permissions, which is why development is loud - Vue [always throws](/duck-iam/integrations/client/vue#useaccess) for the same wiring bug, and React was aligned to it.
 
 Only the literal string `'development'` throws. `isDevelopment` walks `process` with checked `Reflect.get` steps rather than asserting a shape, because `process` in a browser bundle is whatever the bundler shimmed - possibly an object with no `env`. A raw-browser bundle that never shimmed it denies rather than throwing out of a render.
 

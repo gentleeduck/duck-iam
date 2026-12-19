@@ -290,7 +290,7 @@ clear, so give each tenant its own engine. See `SECURITY.md`.
 | `hookTimeoutMs` | 5000 | bound on a promise a hook returns; `0` waits indefinitely |
 | `maxPolicies` / `maxRoles` | 10,000 | load-time caps, fail closed when exceeded |
 | role inheritance depth | 32 | how far the `inherits` walk descends. Not a cap on how many roles a catalog may hold |
-| `MAX_CONDITION_DEPTH` | 10 | a group nested deeper throws `IamConditionGroupError`, which resolves to deny |
+| `MAX_CONDITION_DEPTH` | 10 | a group nested deeper throws `IAM_CONDITION_GROUP_INVALID`, which resolves to deny |
 | `permissions()` batch | 1024 checks | refuses larger batches |
 
 ### What frameworks and databases work with it?

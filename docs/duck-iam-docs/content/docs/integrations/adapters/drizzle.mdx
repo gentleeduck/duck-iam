@@ -69,7 +69,7 @@ import type { Pg } from '@gentleduck/iam/adapters/drizzle/pg'
       db,
       tables: { policies: iamPolicies, roles: iamRoles, assignments: iamAssignments, attrs: iamSubjectAttrs },
       ops: { eq, and, isNull, or },
-      onPolicyError: (err, ctx) => logger.error({ err, ...ctx }, 'iam row dropped'),
+      onPolicyError: (err, ctx) => logger.error({ err, ...ctx }, 'unreadable iam row'),
     })
 
     const engine = new IamEngine({ adapter })
@@ -96,7 +96,7 @@ import type { Pg } from '@gentleduck/iam/adapters/drizzle/pg'
 | `ops.or` | `(...conds) => SQL \| undefined` | `undefined` | Drizzle's `or`. Collapses `revokeRoleMany` into one `DELETE`; without it, one `DELETE` per row. There is no way to synthesise an `OR` builder from `eq` and `and`. |
 | `dialect` | `'pg' \| 'mysql' \| 'sqlite'` | `'pg'` | Which conflict API to use on writes. `'pg'` and `'sqlite'` share one; `'mysql'` takes a different path (see [Upserts](#upserts-and-the-mysql-branch)). |
 | `json` | `'native' \| 'string'` | `'native'` | How payload columns are encoded on write. `'native'` hands plain objects to `jsonb`/`json`; `'string'` runs `JSON.stringify` first, required for SQLite's TEXT columns. The read path accepts both, so switching is migration-safe. |
-| `onPolicyError` | `(err, ctx: { adapter: 'drizzle'; rowId: string }) => void` | `console.warn` | Called for every row dropped on a parse or shape failure, and for a corrupt attribute blob. Without it the adapter logs `[@gentleduck/iam:drizzle] dropped malformed row "<id>": <reason>`. |
+| `onPolicyError` | `(err, ctx: { adapter: 'drizzle'; rowId: string }) => void` | `console.warn` | Called for every row that does not parse or has the wrong shape, and for a corrupt attribute blob. Without it the adapter logs `[@gentleduck/iam:drizzle] malformed row "<id>": <reason>`. |
 
 Row-shape types are exported too: `IamDrizzle.PolicyRow`, `RoleRow`, `AssignmentRow`, `AttrRow` are the cross-dialect unions, and `Pg`, `Mysql`, `Sqlite` (from the dialect subpaths) are the concrete `$inferSelect` shapes if you are pinned to one database.
 
@@ -292,7 +292,7 @@ On the shipped schemas that collision cannot arise: `iam_policies` and `iam_role
 
 So on MySQL the adapter checks for the row by `id` first and issues a plain `UPDATE` or `INSERT`. A genuine secondary-unique collision then surfaces as a thrown duplicate-entry error from the `INSERT`, matching the fail-closed behaviour of the other two dialects instead of corrupting a neighbouring row. The cost is the extra `SELECT` and the loss of atomicity noted in the table above: two concurrent `saveRole` calls for the same new id can both see nothing and both insert. The primary key rejects the loser, loudly, which is the right failure, but it is a failure a pg or sqlite deployment does not see.
 
-`assignRole` takes the same shape at a smaller scale: `insert().values().onConflictDoNothing()` on pg and sqlite, `insert().ignore().values()` on MySQL, because MySQL's insert-ignore is a builder-order modifier rather than a trailing call. Either way a repeated `(subject, role, scope)` is a no-op, which is the idempotency the compliance suite requires.
+`assignRole` takes the same shape at a smaller scale: `insert().values().onConflictDoNothing()` on pg and sqlite, `insert().ignore().values()` on MySQL, because MySQL's insert-ignore is a builder-order modifier rather than a trailing call. Either way a repeated `(subject, role, scope)` is a no-op, which is the idempotency the compliance suite requires. A row whose time window is not open, because it has ended or has not started, does not count as a repeat: it is deleted first, so the new grant takes its place.
 
 ## Scope
 
@@ -309,7 +309,7 @@ rows.filter((r) => r.scope != null && isActive(r, now)).map((r) => ({ role: r.ro
 ```
 
 <Callout tone="warning" title="SEC-059: `getSubjectRoles` returns unscoped roles only">
-  Before 2.1.0 the SQL adapters collapsed scoped and unscoped assignments into one list while memory and file returned unscoped only, so the same subject decided differently depending on the backend. All five adapters now return unscoped roles from `getSubjectRoles` and scoped ones from `getSubjectScopedRoles`. If you swap in your own assignment table, keep that split: see [Custom adapter](/duck-iam/integrations/adapters/custom#subject-store).
+  Before 2.1.0 the SQL adapters collapsed scoped and unscoped assignments into one list while memory and file returned unscoped only, so the same subject decided differently depending on the backend. All six adapters now return unscoped roles from `getSubjectRoles` and scoped ones from `getSubjectScopedRoles`. If you swap in your own assignment table, keep that split: see [Custom adapter](/duck-iam/integrations/adapters/custom#subject-store).
 </Callout>
 
 `revokeRole` is the mirror image and does filter in SQL: with a `scope` it deletes only `(subject, role, scope)`; without one it deletes every row for `(subject, role)`, scoped and unscoped alike.
@@ -318,7 +318,7 @@ rows.filter((r) => r.scope != null && isActive(r, now)).map((r) => ({ role: r.ro
 
 `updateAssignmentScope(subjectId, roleId, fromScope, toScope, actor?)` (since 5.5.0) moves a grant in place, preserving the row's `id` and `created_at` instead of destroying and recreating it. It returns `false` (and the engine transparently falls back to `revokeRole` + `assignRole`) in two cases: `ops.isNull` was not configured, or nothing matched `fromScope`.
 
-When the target scope already has its own row, the source row is deleted rather than updated, because an `UPDATE` would violate `uq_iam_assignments_subject_role_scope`. The method still returns `true`: the caller asked for "this subject holds this role at `toScope`", and afterwards they do. `actor`, when given, lands in `updated_by`.
+When the target scope already has its own active row, the source row is deleted rather than updated, because an `UPDATE` would violate `uq_iam_assignments_subject_role_scope`. If that row's time window is not open, it is the one deleted, and the source row moves into its place. The method returns `true` either way: the caller asked for "this subject holds this role at `toScope`", and afterwards they do. `actor`, when given, lands in `updated_by`.
 
 ### Temporal grants and per-grant attributes
 
@@ -340,9 +340,9 @@ The three values go to `starts_at`, `expires_at`, and `attributes`. Both reads t
 
 ## Row validation
 
-Every read runs each row through `parsePolicyRow` / `parseRoleRow` from `@gentleduck/iam/core/validate`, and every failure is reported through `onPolicyError` with `{ adapter: 'drizzle', rowId }` and the joined validator issues. What happens next is not symmetric.
+Every read runs each row through `parsePolicyRow` / `parseRoleRow` from `@gentleduck/iam/core/validate`, and every failure is reported through `onPolicyError` with `{ adapter: 'drizzle', rowId }` and the joined validator issues. Then the read throws.
 
-A bad **role** row is dropped and the rest of the catalog is returned, because role permissions are allow-only: losing one can only cost a subject a grant. A bad **policy** row makes the read **throw** (`policy "p7" cannot be read and will not be skipped - a dropped policy may be the one that denies`) so one unreadable row fails every read of the policy table and the engine denies everything until it is repaired. That cost is the point: under `policyCombine: 'and'` even an allow-only policy votes deny when none of its rules match, so there is no subset of policies an adapter can safely drop without knowing a combine mode it cannot see. `getPolicy` on a corrupt row throws rather than returning `null`, because a corrupt row must not be able to impersonate a deleted one.
+A bad **policy** row throws `IAM_UNREADABLE_POLICY` (`meta: { adapter: 'drizzle', policyId, detail }`) and a bad **role** row throws `IAM_UNREADABLE_ROLE` (`meta: { adapter: 'drizzle', roleId, detail }`), so one unreadable row fails every read of its table and the engine denies everything until it is repaired. That cost is the point. A dropped policy may be the one that denies, and under `policyCombine: 'and'` even an allow-only policy votes deny when none of its rules match, so there is no subset of policies an adapter can safely drop without knowing a combine mode it cannot see. A dropped role can take its id, or the ids it inherits, out of what a subject holds, and a deny can select on those ids through `targets.roles` or a `subject.roles contains` condition. `getPolicy` and `getRole` on a corrupt row throw rather than returning `null`, because a corrupt row must not be able to impersonate a deleted one.
 
 Both halves of the parse are covered: a JSON column that will not parse, and one that parses into the wrong shape. The second is the nastier: `rules: '[]'` stored as a raw string reads loosely like a policy with no rules, which under `deny-overrides` is a policy that denies nothing.
 
@@ -352,7 +352,7 @@ Subject attributes are the deliberate exception.
   `getSubjectAttributes` throws `IAM_ATTRIBUTES_CORRUPT` (`meta: { adapter: 'drizzle', subjectId, reason: 'parse-failed' | 'not-object' }`) when the stored `data` will not parse or is not a plain object. Returning `{}` would silently strip every ABAC condition and flip decisions without any operator signal. The engine routes the throw through `onError`, fails closed with a deny, and records it on `onMetrics`. Since 2.1.0.
 </Callout>
 
-`setSubjectAttributes` is the one path that recovers instead: it catches a corrupt read, reports it, and merges onto `{}` so an operator can always overwrite a broken row rather than being locked out of fixing it.
+`setSubjectAttributes` is the one path that recovers instead: it reports a corrupt bag and merges onto `{}`, so an operator can always overwrite a broken row rather than being locked out of fixing it. A query that fails is not corruption: the call rejects and nothing is written.
 
 ## Migrations
 

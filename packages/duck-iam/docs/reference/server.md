@@ -394,7 +394,7 @@ The decorator writes the metadata **twice**: through `Reflect.defineMetadata(IAM
 
 | Field | Type | Effect |
 | --- | --- | --- |
-| `action` | `string?` | The action asked about, when `infer` is not set. Falls back to `'read'`. |
+| `action` | `string?` | The action asked about, when `infer` is not set. Falls back to the one for the HTTP method, as `infer` does. |
 | `resource` | `string?` | The resource type asked about, when `infer` is not set. Falls back to `'unknown'`. |
 | `scope` | `string?` | Wins over the guard's `getScope`. |
 | `infer` | `boolean?` | When `true`, action comes from the HTTP method and resource from the route. |
@@ -429,20 +429,20 @@ flowchart TD
     C -->|no| ERR["onError(Error) — default false"]
     C -->|yes| D["getUserId(request)"]
     D --> E{"iamIsSubjectId?"}
-    E -->|no| DENY["return false"]
+    E -->|no| DENY["throw onUnauthorized(request) — default 401"]
     E -->|yes| F{"meta.infer?"}
     F -->|true| G["action = iamActionForMethod(request.method)<br/>resource = inferResource(request)"]
-    F -->|false| H["action = meta.action ?? 'read'<br/>resource = meta.resource ?? 'unknown'"]
+    F -->|false| H["action = meta.action ?? iamActionForMethod(request.method)<br/>resource = meta.resource ?? 'unknown'"]
     G --> I["scope = meta.scope ?? getScope?.(request)"]
     H --> I
-    I --> J["attributes = await getResourceAttributes?.(request, {action, resource, scope}) ?? {}"]
+    I --> J["attributes = await getResourceAttributes?.(request, {action, resource, resourceId, scope}) ?? {}"]
     J --> K["engine.can(userId, action, {type, id: getResourceId(request), attributes}, env, scope)"]
     K -.->|throws| ERR
 ```
 
-Guard defaults (`src/server/nest/index.ts:315`): `getUserId` is `req.user?.id ?? req.user?.sub ?? null`; `getEnvironment` is `iamExtractEnvironment(req)` (so `ip` is `undefined` even though express-backed Nest has `req.ip`); `getResourceId` is `req.params?.id`; `onError` returns `false`.
+Guard defaults (`src/server/nest/index.ts:315`): `getUserId` is `req.user?.id ?? req.user?.sub ?? null`; `getEnvironment` is `iamExtractEnvironment(req)` (so `ip` is `undefined` even though express-backed Nest has `req.ip`); `getResourceId` is `req.params?.id`; `onUnauthorized` builds an `Error` with `status`/`statusCode` 401; `onError` returns `false`.
 
-A missing subject id returns `false` — the guard has no way to distinguish 401 from 403, so Nest's own filter decides. `getResourceAttributes` receives the resolved `{ action, resource, scope }` because the right attributes depend on which resource and scope the check runs against; values must be `AttributeValue`, so use `null` for "absent", never `undefined`.
+A missing subject id throws what `onUnauthorized` returns, so a client sees 401 for "not logged in" and Nest's 403 for a denied check, as on the other adapters. `getResourceAttributes` receives the resolved `{ action, resource, resourceId, scope }` because the right attributes depend on which resource and scope the check runs against; values must be `AttributeValue`, so use `null` for "absent", never `undefined`.
 
 ### 5.5 `inferResource`
 
@@ -622,7 +622,7 @@ flowchart TD
 
 **CSRF is on by default and applies to reads.** `iamDefaultCsrfCheck` (`src/server/generic/index.ts:265`) reads `Sec-Fetch-Site` and refuses `cross-site` / `cross-origin`; every other value, and the header's absence, passes. The header is set by the user agent and cannot be forged by page script, which is what makes it worth reading; its absence means a non-browser caller (curl, server-to-server, an old browser), and bearer tokens or mTLS decide that case. The lookup is case-insensitive across three shapes — a fetch `Headers` (via `.get`), an express/nest `Record` (own keys only, compared lowercased, first string of an array value), and a hono context (`c.req.header`). Matching only the lowercase spelling let a cross-site request through whenever the runtime preserved the wire casing.
 
-`csrfCheck: false` disables the phase; a function replaces it (e.g. an `Origin` allowlist). A predicate that **throws** is `forbidden`, not a 500: a predicate that cannot answer has not said yes, and `authorize` is never called. Reads run the same phase as mutations — nest was the only adapter CSRF-checking reads, and the four now agree rather than three changing to match the looser one.
+`csrfCheck: false` disables the phase; a function replaces it (e.g. an `Origin` allowlist) and may be async. A predicate that **throws** or rejects is `forbidden`, not a 500: a predicate that cannot answer has not said yes, and `authorize` is never called. Reads run the same phase as mutations — nest was the only adapter CSRF-checking reads, and the four now agree rather than three changing to match the looser one.
 
 On first admin-router construction with no `csrfCheck` supplied, one `console.info` fires per process announcing the 2.1.0 default. Passing any `csrfCheck` — including `false` — suppresses it.
 
@@ -697,7 +697,7 @@ Hardening options, shared by all four adapters via `IamAdminAudit.IOptions`:
 | `includeErrorMessage` | `false` | Write `err.message` into `event.error` instead of the class name. |
 | `csrfCheck` | `iamDefaultCsrfCheck` | See §7.3. |
 
-`event.error` defaults to the **class name** (`'TypeError'`, `'PolicyValidationError'`) because downstream DB-driver errors carry credentials, query fragments and SQL inside their message; `iamErrorToAuditString` (`:548`) handles non-`Error` throws too: by default a thrown string, number or object is recorded as its bare `typeof` (`'string'`, `'number'`, `'object'`), and under `includeErrorMessage: true` it is tagged `<non-Error string> …` and capped at 256 chars so a thrown secret is not exfiltrated whole. `includeErrorMessage` governs the audit string only — it never changes what the caller receives.
+`event.error` defaults to the **class name** (`'TypeError'`, `'IamError'`) because downstream DB-driver errors carry credentials, query fragments and SQL inside their message; `iamErrorToAuditString` (`:548`) handles non-`Error` throws too: by default a thrown string, number or object is recorded as its bare `typeof` (`'string'`, `'number'`, `'object'`), and under `includeErrorMessage: true` it is tagged `<non-Error string> …` and capped at 256 chars so a thrown secret is not exfiltrated whole. `includeErrorMessage` governs the audit string only — it never changes what the caller receives.
 
 Two path facts:
 

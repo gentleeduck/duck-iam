@@ -302,7 +302,7 @@ export namespace IamAdminAudit {
     redactPath?: (path: string) => string
     onAuditHookError?: (err: unknown, event: IEvent) => void
     includeErrorMessage?: boolean
-    csrfCheck?: ((req: unknown) => boolean) | false
+    csrfCheck?: ((req: unknown) => boolean | Promise<boolean>) | false
   }
 }
 ```
@@ -311,7 +311,7 @@ export namespace IamAdminAudit {
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `csrfCheck` | `((req) => boolean) \| false` | `iamDefaultCsrfCheck` | Run before `authorize` on **every** admin request, reads included. `false` disables the phase; a function replaces it. A predicate that throws is a refusal, not a 500. |
+| `csrfCheck` | `((req) => boolean \| Promise<boolean>) \| false` | `iamDefaultCsrfCheck` | Run before `authorize` on **every** admin request, reads included. `false` disables the phase; a function replaces it and may be async. A predicate that throws or rejects is a refusal, not a 500. |
 | `redactPath` | `(path: string) => string` | identity | Rewrites `event.path` before the hook sees it. The raw path includes expanded route parameters (subject IDs, role IDs, tenant IDs). |
 | `onAuditHookError` | `(err, event) => void` | `console.error` | Sink for a throwing or rejecting `onAdminMutation`. Errors thrown by the sink itself are last-resort logged and never propagate. |
 | `includeErrorMessage` | `boolean` | `false` | When `true`, `event.error` is `err.message`. Default is the error class name only, because driver errors can carry SQL or credentials. |
@@ -363,7 +363,7 @@ Logs one `console.info` line per process the first time an admin factory is cons
 ```ts
 export async function iamRunAdminAuthz<TReq>(
   req: TReq,
-  csrfCheck: ((req: TReq) => boolean) | null,
+  csrfCheck: ((req: TReq) => boolean | Promise<boolean>) | null,
   authorize: (req: TReq) => unknown | Promise<unknown>,
 ): Promise<IamIAdminAuthzResult>
 

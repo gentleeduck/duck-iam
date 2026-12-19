@@ -114,7 +114,7 @@ The root entry re-exports everything in `@gentleduck/iam/core`, so `AccessContro
 | `IamAdapter.IRoleStore` | interface | `listRoles`, `getRole`, `saveRole`, `deleteRole` |
 | `IamAdapter.ISubjectStore` | interface | Role assignments and attributes; `getSubjectScopedRoles` and `updateAssignmentScope` are optional |
 | `IamAdapter.IAdapter` | interface | The three stores combined - what `IamEngineTypes.IConfig.adapter` expects |
-| `IamAdapter.RowErrorHandler` | type | Callback for a stored row that fails to parse, so one bad row does not sink a list read |
+| `IamAdapter.RowErrorHandler` | type | Callback that hears about a stored row an adapter could not read |
 | `IamAdapter.ITripleRow` | interface | The `(subjectId, roleId, scope)` triple shared by the batch assignment shapes |
 | `IamAdapter.IAssignRow` / `IRevokeRow` | interface | One row of a batch `assignRoles` / `revokeRoles` call |
 | `IamAdapter.IRevokeOptions` | interface | Revoke-side counterpart of `IAssignOptions` |

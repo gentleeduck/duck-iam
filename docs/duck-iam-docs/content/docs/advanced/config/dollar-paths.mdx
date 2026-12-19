@@ -106,7 +106,7 @@ The value parameter of a builder method is typed `... | DotPath.FlexibleDollarPa
 | `isOwner(ownerField?)` | argument is the *field*, not the value | yes | Always emits `value: '$subject.id'` |
 
 <Callout tone="warning" title="SEC - matches never accepts a $-resolved pattern">
-`evalCondition` short-circuits to `false` whenever the operator is `matches` and the value is a `$`-prefixed string. If a `$` pattern were resolved, anyone who could write a subject, resource, or environment attribute could plant a catastrophic regex and stall the evaluation thread. The refusal is unconditional - it does not matter where the attribute came from. Regex patterns must be literals in the policy, and they are additionally capped at `MAX_REGEX_LENGTH` (128 characters) with the subject string capped at 2048.
+`evalCondition` throws `IAM_CONDITION_USER_SOURCED_PATTERN` whenever the operator is `matches` and the value is a `$`-prefixed string. If a `$` pattern were resolved, anyone who could write a subject, resource, or environment attribute could plant a catastrophic regex and stall the evaluation thread. The refusal is unconditional - it does not matter where the attribute came from. Regex patterns must be literals in the policy, and they are additionally capped at `MAX_REGEX_LENGTH` (128 characters) with the subject string capped at 2048.
 </Callout>
 
 <Callout tone="warning" title="$ inside an in() array is not resolved">

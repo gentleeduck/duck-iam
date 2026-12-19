@@ -27,7 +27,7 @@ import { IamRedisAdapter } from '@gentleduck/iam/adapters/redis'
 const adapter = new IamRedisAdapter({
   client: new Redis(process.env.REDIS_URL!),
   keyPrefix: 'iam:',
-  onPolicyError: (err, ctx) => logger.error({ err, ...ctx }, 'iam row dropped'),
+  onPolicyError: (err, ctx) => logger.error({ err, ...ctx }, 'unreadable iam row'),
 })
 
 const engine = new IamEngine({ adapter })
@@ -60,7 +60,7 @@ const adapter = new IamRedisAdapter({ client: Redis.fromEnv(), keyPrefix: 'iam:'
 | --- | --- | --- | --- |
 | `client` | `TClient extends IamRedis.ILike` | required | Any client exposing the twelve commands below. Not typed against ioredis or node-redis specifically, so a shim or a test double works. |
 | `keyPrefix` | `string` | `''` | Prepended verbatim to every key. Include your own separator: `'iam:'` gives `iam:policies`, `'iam'` gives `iampolicies`. Glob metacharacters are escaped where the prefix meets a pattern; see [`deleteRole` and the sweep](#deleterole-and-the-sweep). |
-| `onPolicyError` | `(err, ctx: { adapter: 'redis'; rowId: string }) => void` | `console.warn` | Called for every row dropped on a parse or shape failure, for a corrupt attribute blob, for a `deleteRole` that could not sweep, and for a failed legacy migration. |
+| `onPolicyError` | `(err, ctx: { adapter: 'redis'; rowId: string }) => void` | `console.warn` | Called for every row that does not parse or has the wrong shape, for a corrupt attribute blob, for a `deleteRole` that could not sweep, and for a failed legacy migration. |
 | `migrateLegacyAssignments` | `boolean` | `false` | Rewrite space-separated assignment members into the NUL encoding on read. Off by default and should usually stay off - see [Legacy assignment encoding](#legacy-assignment-encoding). |
 
 ### The client interface
@@ -200,7 +200,7 @@ Redis commands are individually atomic; the adapter groups nothing into `MULTI`.
   The merge is `{ ...existing, ...attrs }` computed between a `GET` and a `SET`, so two concurrent patches to the same subject can leave only one of them. Use a Lua script or `WATCH`/`MULTI`/`EXEC` against `${p}attrs:${subjectId}` if you patch attributes under contention.
 </Callout>
 
-Connection failures surface on every read and on every write except `setSubjectAttributes`: they reject with the driver's error rather than degrading to `[]`, `null` or a reported success.
+Connection failures surface on every read and on every write: they reject with the driver's error rather than degrading to `[]`, `null` or a reported success.
 
 ## Scope
 
@@ -226,7 +226,7 @@ await adapter.getSubjectScopedRoles('alice')  // [{ role: 'admin', scope: 'org-1
 
 `IamAdapter.IAssignOptions` (`startsAt` / `expiresAt` / per-grant `attributes`) is likewise not implemented, and `assignRole` **throws** on those options rather than accepting the grant and dropping them: a break-glass grant issued with a one-hour expiry against an adapter that discards it is permanent. Grants in Redis never expire on their own and scoped roles from this adapter carry no `attributes`. Use the [Drizzle adapter](/duck-iam/integrations/adapters/drizzle#temporal-grants-and-per-grant-attributes) if you need either.
 
-`assignRole` also refuses a role the hash does not hold, and refuses `scope: ''` and `scope: '*'` on a grant. The empty string is exactly how this encoding spells "no scope", so an empty scope would decode as a global grant; `'*'` is matched literally, so a grant stored there would answer only a request whose own scope is the string `"*"`. Both are accepted on a lookup, so an operator can still delete rows written before the guards existed.
+`assignRole` also refuses a role the hash does not hold, and refuses `scope: ''` and `scope: '*'` on a grant. The empty string is exactly how this encoding spells "no scope", so an empty scope would decode as a global grant; `'*'` is matched literally, so a grant stored there would answer only a request whose own scope is the string `"*"`. A lookup such as `revokeRole` still accepts `'*'`, so an operator can delete rows written before the guard existed; `''` is refused there too.
 
 ## Multi-tenancy
 
@@ -250,19 +250,17 @@ await tenant2.getPolicy('p1') // null
 
 ## Row validation
 
-`listPolicies`, `getPolicy`, `listRoles`, and `getRole` parse each stored blob and then run it through `parsePolicyRow` / `parseRoleRow` from `@gentleduck/iam/core/validate`. Every failure is reported through `onPolicyError` with `{ adapter: 'redis', rowId }` and the joined validator issues, but what happens next depends on which table it came from.
+`listPolicies`, `getPolicy`, `listRoles`, and `getRole` parse each stored blob and then run it through `parsePolicyRow` / `parseRoleRow` from `@gentleduck/iam/core/validate`. Every failure is reported through `onPolicyError` with `{ adapter: 'redis', rowId }` and the joined validator issues, and then the read throws.
 
-A bad **role** row is dropped and the rest of the hash is returned, because role permissions are allow-only: losing one can only cost a subject a grant. A bad **policy** row makes the read **throw** `IAM_UNREADABLE_POLICY` (`meta: { adapter: 'redis', policyId, detail }`), and the engine denies until it is repaired, because a dropped policy may be the one that says NO. `getPolicy` on a corrupt row throws rather than returning `null`: `null` is the answer for a row that is not there, and a corrupt row must not be able to impersonate a deleted one.
+A bad **policy** row throws `IAM_UNREADABLE_POLICY` (`meta: { adapter: 'redis', policyId, detail }`) and a bad **role** row throws `IAM_UNREADABLE_ROLE` (`meta: { adapter: 'redis', roleId, detail }`), and the engine denies until it is repaired. A dropped policy may be the one that says NO. A dropped role can take its id, or the ids it inherits, out of what a subject holds, and a deny can select on those ids. `getPolicy` and `getRole` on a corrupt row throw rather than returning `null`: `null` is the answer for a row that is not there, and a corrupt row must not be able to impersonate a deleted one.
 
 A `__proto__` key inside a stored bag is refused rather than read past, and a row stored under the id `__proto__` is returned rather than dropped, verified against a real server, because that is where a client's own `out[field] = value` materialisation would invoke the inherited setter.
-
-Subject attributes are the deliberate exception.
 
 <Callout tone="warning" title="SEC-058: a corrupt attribute blob throws, it does not return `{}`">
   `getSubjectAttributes` throws `IAM_ATTRIBUTES_CORRUPT` (`meta: { adapter: 'redis', subjectId, reason: 'parse-failed' | 'not-object' }`) when the stored string will not parse or parses to a non-object - including a stored `__proto__`-keyed object, which `iamNarrowAttributes` also refuses. Returning `{}` would silently strip every ABAC condition and flip decisions with no operator signal. The engine routes the throw through `onError`, fails closed with a deny, and records it on `onMetrics`. A missing key is still an ordinary `{}`. Since 2.1.0.
 </Callout>
 
-`setSubjectAttributes` is the one path that tolerates a failing read: it catches, reports through `onPolicyError`, and merges onto `{}` so an operator can always overwrite a broken key. The catch is **not** narrowed to the corrupt-blob case, though. When the `GET` fails transiently and the `SET` then succeeds, the stored bag is replaced by the patch alone and every key the patch does not name is gone. Pass an `onPolicyError` and treat a report from here as a write that may have truncated the bag, not as a logged curiosity.
+`setSubjectAttributes` is the one path that tolerates a corrupt blob: it reports it through `onPolicyError` and merges onto `{}`, so an operator can always overwrite a broken key. It tolerates nothing else. When the `GET` fails for another reason, such as a dropped connection, the call rejects with the driver's error and nothing is written, because merging onto `{}` would delete every key the patch does not name.
 
 It also guards its own argument: a non-object `attrs`, or one carrying a `__proto__` own key, throws `IAM_ATTRIBUTES_INVALID` (`meta: { adapter: 'redis', subjectId, reason: 'not-object' | 'forbidden-key', got? }`) rather than spreading a string into per-character keys.
 

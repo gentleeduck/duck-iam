@@ -206,10 +206,10 @@ below does.
 `.build()` refuses a policy whose target names a pair no allow rule covers:
 
 ```
-[@gentleduck/iam:builder] PolicyBuilder.build("p") rejected by validator -
-UNREACHABLE_TARGET at "targets": Target admits "write" but no allow rule covers
-it, so every request matching it is denied by this policy. Add a rule that
-allows it, or narrow the target.
+IamError: IAM_VALIDATION_FAILED
+meta.issues: ['UNREACHABLE_TARGET at "targets": Target admits "write" but no allow rule covers
+it, so every request matching it is denied by this policy. Add a rule that allows it, or narrow
+the target.']
 ```
 
 A policy with no rules at all builds fine: `definePolicy('p').build()` returns
@@ -504,13 +504,9 @@ defineRule('post.update').allow().on('update').of('post')
 
 `iamChosenWhen(given, returned)` (`when.ts:532`) now resolves this: the returned
 builder wins. A callback that both chains onto its argument **and** returns a
-different builder is refused, because no reading keeps both:
-
-```
-[@gentleduck/iam:builder] a condition callback added conditions to the builder
-it was given and returned a different one; both cannot be kept. Chain onto the
-builder passed in, or return a group built elsewhere - not both.
-```
+different builder is refused with `IAM_BUILDER_WHEN_GROUP_CONFLICT`, because no
+reading keeps both. Chain onto the builder passed in, or return a group built
+elsewhere, not both.
 
 `PolicyBuilder.rule()` (`policy.ts:174-176`) has the same contract for its
 `RuleBuilder` callback: a returned builder that is a `RuleBuilder` is used;
@@ -525,10 +521,8 @@ can never fire, so the guard the author wrote is simply not there, and the
 policy validates clean because the shape is legal.
 
 ```
-[@gentleduck/iam:builder] When.roles() was called with no arguments, which
-builds a condition that can never match: on a deny rule it removes the guard
-entirely. Pass at least one value, or use `.in(field, list)` if the list is
-computed and may legitimately be empty.
+IamError: IAM_BUILDER_WHEN_EMPTY_LIST
+meta: { method: 'roles' }
 ```
 
 Only the zero-argument *call* is refused. `w.in(field, list)` with a list that

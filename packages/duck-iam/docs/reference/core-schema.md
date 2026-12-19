@@ -627,8 +627,8 @@ flowchart TD
 
     subgraph READ["Read path (per adapter)"]
         RD["drizzle / prisma / redis / file / http<br/>listPolicies, getPolicy, listRoles, getRole"]
-        RD -->|parsePolicyRow null| PX["throw iamUnreadablePolicy"]
-        RD -->|parseRoleRow null| RX["warn, then throw iamUnreadableRole"]
+        RD -->|parsePolicyRow null| PX["report, then throw IAM_UNREADABLE_POLICY"]
+        RD -->|parseRoleRow null| RX["report, then throw IAM_UNREADABLE_ROLE"]
     end
 
     subgraph NONE["No validation at all"]
@@ -646,30 +646,31 @@ flowchart TD
 
 | Entry point | Runs | On failure |
 |---|---|---|
-| `PolicyBuilder.build()` (`builder/policy.ts:233`) | `validatePolicy` | throws `[@gentleduck/iam:builder] PolicyBuilder.build("id") rejected by validator - CODE at "path": message; …` |
-| `RoleBuilder.build()` (`builder/role.ts:380`) | `validateRole` | throws `[@gentleduck/iam:builder] RoleBuilder.build(): role rejected by validator - CODE at "path"; …`. Same prefix, but unlike the policy message it names neither the role id nor the issue text — read the id off the object you passed |
-| `RuleBuilder.build()` (`builder/rule.ts:373`) | `validateRuleShape` only — the rule in isolation, so no policy-level or target check | throws |
+| `PolicyBuilder.build()` (`builder/policy.ts:233`) | `validatePolicy` | throws `IAM_VALIDATION_FAILED` with `{ kind: 'policy', issues }`. Each issue reads `CODE at "path": message`. The id is not among them — read it off the object you passed |
+| `RoleBuilder.build()` (`builder/role.ts:380`) | `validateRole` | throws the same with `kind: 'role'` |
+| `RuleBuilder.build()` (`builder/rule.ts:373`) | `validateRuleShape` only — the rule in isolation, so no policy-level or target check | throws the same with `kind: 'rule'`; a rule that was never configured throws `IAM_BUILDER_RULE_UNCONFIGURED` |
 | `engine.admin.savePolicy()` (`engine.libs.ts:539`) | `validatePolicy` | throws `IamError` with code `IAM_VALIDATION_FAILED`, `kind: 'policy'`, `issues: string[]`, `status` |
 | `engine.admin.saveRole()` (`engine.libs.ts:559`) | `validateRole` | throws `IamError` with code `IAM_VALIDATION_FAILED`, `kind: 'role'` |
 | `engine.admin.import()` (`engine.libs.ts:735`) | `validatePolicy` on **every** policy and `validateRole` on every role, **before touching the adapter** | throws before any write. Interleaving used to leave the store half-applied — in `replace` mode the deletions had already landed, so deny policies could be gone with nothing written back |
-| `adapter.savePolicy()` / `adapter.saveRole()`, all six adapters | `iamAssertSavablePolicy` / `iamAssertSavableRole` (`shared/rows.ts`) | throws `[@gentleduck/iam:<adapter>] refusing to save invalid <kind> "<id>": <messages>` |
+| `adapter.savePolicy()` / `adapter.saveRole()`, all six adapters | `iamAssertSavablePolicy` / `iamAssertSavableRole` (`shared/rows.ts`) | throws the same `IAM_VALIDATION_FAILED` |
 | `createIam(...).validateRoles(roles)` | `validateRoles` **plus** the declared-vocabulary pass | returns `IResult` |
 | `createIam(...).validatePolicy(policy)` | `validatePolicy` **plus** the declared-vocabulary pass | returns `IResult` |
-| drizzle / prisma / redis / file / http **read** of a policy | `parsePolicyRow`, then `validatePolicy` for the messages | reports the row, then **throws** `iamUnreadablePolicy` — one bad policy row denies every request until it is repaired. Reported through `onPolicyError` on drizzle / redis / file / http; prisma's constructor takes no options object, so it reports through `console.warn` (`prisma/index.ts:262`) |
-| the same five, reading a role | `parseRoleRow`, then `validateRole` | warns naming the row, then **throws** `iamUnreadableRole` — one bad role row denies every request until it is repaired |
+| drizzle / prisma / redis / file / http **read** of a policy | `parsePolicyRow`, then `validatePolicy` for the messages | reports the row, then **throws** `IAM_UNREADABLE_POLICY` — one bad policy row denies every request until it is repaired. Reported through `onPolicyError` on drizzle / redis / file / http; prisma's constructor takes no options object, so it reports through `console.warn` (`prisma/index.ts:262`) |
+| the same five, reading a role | `parseRoleRow`, then `validateRole` | the same with `IAM_UNREADABLE_ROLE` — one bad role row denies every request until it is repaired |
 | `engine.can()` / `authorize()` / `permissions()` / `explain()` | **nothing** | — |
 | `loadPolicies()` / `loadRoles()` (`engine.loaders.ts:64`, `:101`) | **nothing** — the only gate is a `maxPolicies` / `maxRoles` count guard on the returned array (`engine.loaders.ts:80`, `:117`) | throws naming the count and the limit when the adapter returns more rows than the cap; otherwise the rows go to the cache exactly as the adapter handed them over |
 | `IamMemoryAdapter` reads | **nothing** — it hands back what it holds | — |
 | `new IamMemoryAdapter({ policies, roles })` | **no validator.** Seeded policies do go through `iamNormalizePolicy` (`memory/index.ts:68`), which defaults `version` to `1` and drops keys outside `IPolicy`; roles are stored as given. Seeded *assignments* are checked against the stored roles (`iamAssertRoleExists`) | — |
 
-The policy/role asymmetry on the read path is stated at `shared/rows.ts:114`
-and is a deliberate trade. A malformed *role* row can only cost a subject a
-grant, because `rolesToPolicy` emits `effect: 'allow'` and nothing else. A
+The read path refuses both kinds of row, and `shared/rows.ts` says why. A
 malformed *policy* row may have been the rule saying NO, and under
 `policyCombine: 'and'` even an allow-only policy votes deny when none of its
 rules match — so there is no subset of policies an adapter can safely drop
-without knowing the combine mode, which it does not. Hence: refuse, fail the
-read, deny.
+without knowing the combine mode, which it does not. A malformed *role* row only
+ever granted, but a deny can select on a role's *id*, through `targets.roles` or
+a `subject.roles contains` condition, and without the row that id, or the ids it
+inherits, can fall out of what the subject holds. Hence, for both: refuse, fail
+the read, deny.
 
 ### 4.3 The read path that does not validate
 

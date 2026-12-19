@@ -76,8 +76,8 @@ export function iamCreateMetricsAggregator(
 ```
 
 `IConfig` has one field, `sampleSize?: number`, default `1000`. It must be a
-positive integer; `0`, `-1`, `1.5`, `NaN` and `Infinity` all throw a
-`RangeError` naming `sampleSize` (`metrics/index.ts:86-87`). The validation is not
+positive integer; `0`, `-1`, `1.5`, `NaN` and `Infinity` all throw
+`IAM_METRICS_SAMPLE_SIZE_INVALID` (`metrics/index.ts:86-87`). The validation is not
 decoration — `sampleSize: 0` turns the ring buffer's `head % cap` into `NaN` and
 silently swallows every sample.
 
@@ -737,10 +737,11 @@ makes a NOAUTH or a bad ACL reach `onSubscribeError` instead of vanishing.
 Contract:
 
 - **Validated, not trusted.** Anything that is neither `null` nor an object with
-  `publish` and `subscribe` **functions** throws a `TypeError`
-  (`engine.ts:370`). An invalidator arriving after construction comes from
-  wherever the caller's client was built; a missing `subscribe` would otherwise
-  surface much later as invalidations that silently never arrive.
+  `publish` and `subscribe` **functions** throws
+  `IAM_ENGINE_INVALIDATOR_SHAPE_INVALID` (`engine.ts:370`). An invalidator
+  arriving after construction comes from wherever the caller's client was built;
+  a missing `subscribe` would otherwise surface much later as invalidations that
+  silently never arrive.
 - **Replacing unsubscribes the previous one first**, unconditionally and before
   the new `subscribe` runs, so an exception from the new one cannot leave the
   old subscription attached to an invalidator the engine no longer considers
@@ -815,10 +816,10 @@ renamed, as `IAM_UNKNOWN_ACTION` / `IAM_UNKNOWN_RESOURCE` from `server/generic`.
 | --- | --- | --- |
 | `reserved.ts` | `IAM_RESERVED_REFUSAL`, `iamIsReservedRefusal` | The token adapters emit for an unmappable method or path. Refused by `authorize`/`permissions` *before* any policy is consulted, because `'*'` matches every string and a wildcard admin rule turned the refusal back into an allow. Re-exported as `IAM_UNKNOWN_ACTION` / `IAM_UNKNOWN_RESOURCE` from `server/generic`. |
 | `assign-options.ts` | `iamAssertNoAssignOptions`, `iamAssertValidAssignWindow` | Five of six adapters cannot store `startsAt`/`expiresAt`/`attributes` and used to drop them while reporting `ok: true, applied: 1`. Also refuses `startsAt >= expiresAt` and `Invalid Date`. |
-| `assignment-target.ts` | `iamAssertRoleExists`, `iamUnknownRoleError`, `iamIsForeignKeyViolation` | Granting a role that does not exist throws on every adapter, worded identically. The FK detector walks the `cause` chain, because drizzle buries the constraint error under `Failed query: …`. |
+| `assignment-target.ts` | `iamAssertRoleExists`, `iamUnknownRoleError`, `iamIsForeignKeyViolation` | Granting a role that does not exist throws on every adapter, with the same code. The FK detector walks the `cause` chain, because drizzle buries the constraint error under `Failed query: …`. |
 | `scope.ts` | `iamAssertAssignableScope` | `''` and `'*'` are refused as *assignment* scopes. `'*'` is the trap: a scoped assignment is matched literally, so the row lands and answers only a request whose own scope is the string `'*'`. Lookups (`revokeRole`) are exempt so pre-guard rows can be deleted. |
 | `attributes.ts` | `iamAssertAttributesParam`, `iamIsAttributeValue`, `iamNarrowAttributes` | Attribute-bag narrowing. Refuses `__proto__` on both write and read, and refuses a whole corrupt bag rather than stripping keys — an attribute that reads as *absent* retires every deny rule that tests it. |
-| `rows.ts` | `iamAssertSavablePolicy`, `iamAssertSavableRole`, `iamNormalizePolicy`, `iamUnreadablePolicy` | Write-path validation and shape normalisation so all six adapters round-trip one shape. An unreadable *policy* row fails the read rather than being skipped: a dropped policy may be the one that denies. |
+| `rows.ts` | `iamAssertSavablePolicy`, `iamAssertSavableRole`, `iamNormalizePolicy`, `iamUnreadablePolicy`, `iamUnreadableRole` | Write-path validation and shape normalisation so all six adapters round-trip one shape. An unreadable policy or role row fails the read rather than being skipped: a dropped policy may be the one that denies, and a deny can select on a role's id. |
 | `permission-map.ts` | `iamPermissionGranted` (+ the two public ones) | A value is a grant only when it is literally `true`; a truthiness test reads the string `"false"` as a grant. |
 | `tenant-literals.ts` | `iamAsRoleLiteral`, `iamAsScopeLiteral`, `iamAsActionLiteral`, `iamAsResourceLiteral`, `iamResourceAtCallerType` | The one admitted narrowing in the package: a store returns plain strings, the consumer declared a union, and no runtime check can close that gap. Centralised so the boundary is greppable rather than eighteen bare casts. |
 

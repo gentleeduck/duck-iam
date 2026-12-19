@@ -43,7 +43,7 @@ The right-hand path is the reason the typed config exists. A misspelled action d
 
 ### Both
 
-- Corrupt stored rows. On the *read* path, an adapter that cannot parse a row runs `validatePolicy` / `validateRole` on it to name what is wrong: file, redis, http, drizzle and prisma all do this. A policy row that will not parse throws; a role row is skipped after a warning. Nothing validates on the way in - `savePolicy` and `saveRole` write what you give them.
+- Corrupt stored rows. On the *read* path, an adapter that cannot parse a row runs `validatePolicy` / `validateRole` on it to name what is wrong: file, redis, http, drizzle and prisma all do this, and the read then throws, for a policy and for a role. On the way in, `savePolicy` and `saveRole` refuse a malformed row with `IAM_VALIDATION_FAILED`, through `engine.admin` and on every built-in adapter.
 - Role-graph problems via `validateRoles()`: duplicate IDs, dangling `inherits`, over-deep chains.
 - Structural problems in externally sourced policies via `validatePolicy()`: bad algorithm, malformed condition group, unknown operator, unresolvable field root, catastrophic regex.
 - Every runtime guard rail in the engine - `MAX_CONDITION_DEPTH`, `MAX_INHERITANCE_DEPTH`, the regex caps, the adapter timeout.

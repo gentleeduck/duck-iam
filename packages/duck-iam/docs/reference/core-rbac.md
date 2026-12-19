@@ -346,9 +346,7 @@ there.
 
 ```typescript
 await engine.admin.assignRole('u1', 'admin', '*')
-// Error: [@gentleduck/iam:engine] scope must not be "*"; a scoped assignment is
-// matched literally, so this grant would be stored and answer only a request
-// whose own scope is the string "*". Omit the scope for a global assignment.
+// IamError: IAM_SCOPE_INVALID, with { adapter: 'engine', reason: 'wildcard-on-grant' }
 ```
 
 **Write it as `assignRole('u1', 'admin')` instead.** Omitting the scope is how
@@ -545,7 +543,7 @@ flowchart TD
     B -->|no| C{"inFlight.subjects has key?"}
     C -->|yes| Y["join that promise"]
     C -->|no| D{"inFlight.size >= maxConcurrentSubjectLoads?"}
-    D -->|yes| E["throw: subject load shed"]
+    D -->|yes| E["throw IAM_ENGINE_SUBJECT_LOAD_SHED"]
     D -->|no| F["Promise.all"]
     F --> G["getSubjectRoles(id)"]
     F --> H["getSubjectAttributes(id)"]

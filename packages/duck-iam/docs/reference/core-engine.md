@@ -111,8 +111,8 @@ config is a failed start rather than a surprise on the first request.
 | `adapterTimeoutMs` non-finite or `< 0` | `IamError: IAM_ENGINE_INVALID_CONFIG` |
 | `hookTimeoutMs` non-finite or `< 0` | `IamError: IAM_ENGINE_INVALID_CONFIG` |
 | `maxConcurrentSubjectLoads` non-finite, or neither `0` nor `>= 1` | `IamError: IAM_ENGINE_INVALID_CONFIG` |
-| `cacheTTL` non-finite or negative | `RangeError` from `IamLRUCache` (`ttlMs must be a finite number >= 0`) |
-| `maxCacheSize` non-finite or `< 1` | `RangeError` from `IamLRUCache` (`maxSize must be a finite number >= 1`) |
+| `cacheTTL` non-finite or negative | `IamError: IAM_CACHE_CONFIG_INVALID` (`field: 'ttlMs'`), from `IamLRUCache` |
+| `maxCacheSize` non-finite or `< 1` | `IamError: IAM_CACHE_CONFIG_INVALID` (`field: 'maxSize'`), from `IamLRUCache` |
 | `scopeMode` not in `VALID_SCOPE_MODES` | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field: 'scopeMode'`) |
 | `scopeCombine` not in `VALID_SCOPE_COMBINES` | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field: 'scopeCombine'`) |
 
@@ -552,7 +552,7 @@ precisely because role permissions are allow-only — there is no deny to lose.
 | Call | Throws when |
 | --- | --- |
 | `new IamEngine(...)` | Any of the config guards in §2.2 |
-| `setInvalidator(x)` | `x` is neither `null` nor an object with `publish` **and** `subscribe` methods (`TypeError`) |
+| `setInvalidator(x)` | `x` is neither `null` nor an object with `publish` **and** `subscribe` methods (`IAM_ENGINE_INVALIDATOR_SHAPE_INVALID`) |
 | `explain()` | Engine is in production mode, `subjectId` is malformed, or the adapter read fails (no catch on this path either) |
 | `permissions()` | `subjectId` malformed, or `checks.length > 1024` |
 | `getEffectiveRoles()` | The adapter read fails (no catch on this path) |
@@ -913,9 +913,9 @@ rights on the channel can then wipe caches.
 Four guarantees:
 
 1. **Validated, not trusted.** `isInvalidatorLike` checks for callable `publish`
-   and `subscribe` and throws `TypeError` otherwise. A malformed one "would
-   otherwise fail later, at the first mutation, as a lost broadcast rather than
-   a bad argument."
+   and `subscribe` and throws `IAM_ENGINE_INVALIDATOR_SHAPE_INVALID` otherwise. A
+   malformed one would fail later, at the first mutation, as a lost broadcast
+   rather than as a bad argument.
 2. **At most one subscription, ever.** The previous unsubscribe runs first and
    unconditionally, so an exception from the new `subscribe` cannot leave the old
    subscription attached to an invalidator this engine no longer considers
@@ -1123,7 +1123,7 @@ interface IHooks<TAction, TResource, TScope, TRole> {
 | `afterEvaluate` | after every verdict, both modes, evaluated or not | no |
 | `onDeny` | after `afterEvaluate`, only when denied, both modes | no |
 | `onError` | on the fail-closed error paths | no |
-| `onPolicyError` | when one policy throws, a policy fails to compile, a policy's targets make it unreachable, a rule can never match, or a subject holds a role nothing defines | no |
+| `onPolicyError` | when one policy throws, a policy or a role fails to compile, a policy's targets make it unreachable, a rule can never match, or a subject holds a role nothing defines | no |
 | `onMetrics` | once per verdict (per check in a batch, unless `telemetry: false`) | no |
 | `onMutation` | after every `engine.admin` write lands and caches are invalidated | no |
 
@@ -1212,9 +1212,9 @@ but it cannot walk what that id inherits, because there is no row to read
 while quietly holding none of the roles it conferred, and a deny targeting one
 of *those* stops applying. Round 58's check does not see this: the role the
 policy targets is stored and perfectly healthy; it is the intermediate row that
-is missing. Every adapter that drops a malformed role row rather than refusing
-it — prisma, http, file, drizzle — can produce exactly this state, which is what
-makes the drop tolerable: the grant left pointing at nothing is reported here.
+is missing. The shipped adapters refuse a malformed role row rather than dropping
+it, so there this state means the definition was deleted by something other than
+`deleteRole`; a custom adapter that skips rows it cannot read produces it too.
 It is de-duplicated per role id rather than per `(subject, role)` pair, since
 the absent definition is the thing to repair and every holder shares it, and
 that also keeps the set bounded by the catalogue rather than by traffic. With no
@@ -1340,7 +1340,7 @@ scope when the inherited role declares none, or `'*'`, which means the same.
 
 ```ts
 if (deps.maxConcurrentSubjectLoads > 0 && deps.inFlight.subjects.size >= deps.maxConcurrentSubjectLoads) {
-  throw new Error(`[@gentleduck/iam:engine] subject load shed: … rejecting new load for "${subjectId}"`)
+  throwIamError('IAM_ENGINE_SUBJECT_LOAD_SHED', { subjectId, inFlight: deps.inFlight.subjects.size, cap: deps.maxConcurrentSubjectLoads })
 }
 ```
 
@@ -1496,12 +1496,9 @@ That is not a theoretical risk, because the two failure modes differ:
 
 `preload({ validator: true })` loads the validate chunk and runs
 `validatePolicy` / `validateRole` over every stored policy and role, then throws
-once with the exact number of offending rows and up to ten of them named:
-
-```
-[@gentleduck/iam:engine] preload({ validator: true }): 12 stored row(s) are invalid:
-policy "planted-0": Action must not contain control characters | … (+2 more)
-```
+`IAM_ENGINE_PRELOAD_VALIDATION_FAILED` once. `meta.count` is the exact number of
+offending rows, and `meta.problems` names up to ten of them, such as
+`policy "planted-0": Action must not contain control characters`.
 
 Only `type: 'error'` issues count; a `BROAD_ALLOW` warning is not a boot failure.
 Without the flag `preload()` runs no validator, so the cost is opt-in — but so is

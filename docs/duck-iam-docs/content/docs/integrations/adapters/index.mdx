@@ -101,7 +101,7 @@ Which adapter implements what is declared once, in `src/adapters/__compliance__/
 
 ### Thrown errors
 
-The engine treats any rejection from an adapter as a hard failure and routes it through its fail-closed path (`onError`, then the configured `defaultEffect`). These throws are expected, and the last two come from the engine rather than from the adapter:
+The engine treats any rejection from an adapter as a hard failure and routes it through its fail-closed path (`onError`, then the configured `defaultEffect`). These throws are expected, and the last three come from the engine rather than from the adapter:
 
 | Situation | Who throws | `IamError` code (`meta`) |
 |---|---|---|
@@ -109,6 +109,7 @@ The engine treats any rejection from an adapter as a hard failure and routes it 
 | `attrs` is not a plain object, or carries a `__proto__` own key, in `setSubjectAttributes` | the adapter, before writing | `IAM_ATTRIBUTES_INVALID` (`meta: { adapter, subjectId, reason: 'not-object' \| 'forbidden-key', got? }`) |
 | A stored attributes blob is corrupt | the adapter, on read | `IAM_ATTRIBUTES_CORRUPT` (`meta: { adapter, subjectId, reason: 'parse-failed' \| 'not-object' }`) - same shared code on every backend, `meta.adapter` distinguishes them |
 | A stored **policy** row will not parse | the adapter, on read, after reporting it | `IAM_UNREADABLE_POLICY` (`meta: { adapter, policyId, detail }`) - a dropped policy may be the one that denies |
+| A stored **role** row will not parse | the adapter, on read, after reporting it | `IAM_UNREADABLE_ROLE` (`meta: { adapter, roleId, detail }`) - a deny can select on a role's id, so it can stop applying when the role is dropped |
 | `assignRole` names a role the store does not hold | the adapter, before writing | `IAM_ROLE_NOT_FOUND` (`meta: { adapter }` - deliberately no role id, it reaches operator logs) |
 | `assignRole` is given an option the adapter cannot store | the adapter, before writing | `IAM_ASSIGN_OPTIONS_UNSUPPORTED` (`meta: { adapter, fields: string[] }`) |
 | `engine.withTransaction(tx)` on an adapter with no `withClient` | the **engine** | `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL` - refuses rather than silently writing outside your transaction |
