@@ -150,10 +150,6 @@ export function compileTable(
   // count as "some role grants this", or a default allow fails open.
   const roles = [...new Map(roleRows.map((role) => [role.id, role])).values()]
 
-  const hasRbacSource = roles.some((role) => role.permissions.length > 0)
-
-  const hasFlatSource = flatPolicies.length > 0
-
   const actionSet = new Set<string>()
   const resourceSet = new Set<string>()
   for (const role of roles) {
@@ -257,7 +253,7 @@ export function compileTable(
       }
     }
     for (const [idx, rules] of policyRules) {
-      addToBucket(groupsByIdx, idx, { policyId: policy.id, algorithm: policy.algorithm, rules, policy, targetRoles })
+      addToBucket(groupsByIdx, idx, { rules, policy, targetRoles })
     }
   }
 
@@ -287,8 +283,6 @@ export function compileTable(
     rbacDynamic,
     rbacWildcard,
     rbacWildcardResources,
-    hasFlatSource,
-    hasRbacSource,
     residualPolicies,
   }
 }

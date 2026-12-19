@@ -78,8 +78,8 @@ export function policyApplies(policy: AccessControl.IPolicy, req: IamRequest.IAc
 
 /**
  * The cross-policy combine strategies both engines implement.
- * SECURITY: refuse anything else at construction - `evaluate` falls through to `first-applicable` and
- * `evaluateFast` to `'and'`, and TypeScript cannot stop a config-driven or plain-JS caller.
+ * SECURITY: refuse anything else at construction - `evaluate` falls through to `first-applicable` and the compiled
+ * table to `'and'`, and TypeScript cannot stop a config-driven or plain-JS caller.
  */
 export const VALID_POLICY_COMBINES: readonly AccessControl.PolicyCombine[] = [
   'and',
@@ -321,7 +321,6 @@ export function indexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRule
     const entry: Evaluate.IIndexedRule = {
       rule,
       actions,
-      resources,
       hasConditions,
       order,
     }

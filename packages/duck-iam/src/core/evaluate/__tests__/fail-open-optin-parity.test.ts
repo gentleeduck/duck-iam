@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { hasIamErrorCode, iamEvaluate, iamEvaluateFast, iamEvaluatePolicy, iamEvaluatePolicyFast } from '../../..'
+import { hasIamErrorCode, iamEvaluate, iamEvaluatePolicy, iamEvaluatePolicyFast } from '../../..'
 import type { AccessControl, IamRequest } from '../../types'
 
 // SECURITY: the `allowFailOpen` gate belongs on every public evaluator entry point or none; these tests pin all
-// four together so a future export cannot skip it.
+// three together so a future export cannot skip it.
 const REQUEST: IamRequest.IAccessRequest = {
   action: 'read',
   environment: {},
@@ -39,10 +39,6 @@ describe('fail-open opt-in is required by every public evaluator entry point', (
     expect(isFootgun(() => iamEvaluate([POLICY], REQUEST, 'allow'))).toBe(true)
   })
 
-  it('iamEvaluateFast refuses defaultEffect "allow" without the opt-in', () => {
-    expect(isFootgun(() => iamEvaluateFast([POLICY], REQUEST, 'allow'))).toBe(true)
-  })
-
   it('iamEvaluatePolicy refuses defaultEffect "allow" without the opt-in', () => {
     expect(isFootgun(() => iamEvaluatePolicy(POLICY, REQUEST, 'allow'))).toBe(true)
   })
@@ -58,14 +54,12 @@ describe('fail-open opt-in is required by every public evaluator entry point', (
 
   it('the opt-in still works on every entry point', () => {
     expect(iamEvaluate([POLICY], REQUEST, 'allow', 'and', undefined, undefined, undefined, true).allowed).toBe(true)
-    expect(iamEvaluateFast([POLICY], REQUEST, 'allow', 'and', undefined, undefined, undefined, true)).toBe(true)
     expect(iamEvaluatePolicy(POLICY, REQUEST, 'allow', undefined, undefined, true).allowed).toBe(true)
     expect(iamEvaluatePolicyFast(POLICY, REQUEST, 'allow', undefined, undefined, undefined, true)).not.toBe(false)
   })
 
   it('defaultEffect "deny" needs no opt-in anywhere', () => {
     expect(() => iamEvaluate([POLICY], REQUEST, 'deny')).not.toThrow()
-    expect(() => iamEvaluateFast([POLICY], REQUEST, 'deny')).not.toThrow()
     expect(() => iamEvaluatePolicy(POLICY, REQUEST, 'deny')).not.toThrow()
     expect(() => iamEvaluatePolicyFast(POLICY, REQUEST, 'deny')).not.toThrow()
     expect(iamEvaluatePolicy(POLICY, REQUEST, 'deny').allowed).toBe(false)

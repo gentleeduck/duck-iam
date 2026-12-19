@@ -929,8 +929,8 @@ describe('Engine - empty RBAC + explicit ABAC allow', () => {
 
 describe('Engine - construction guards', () => {
   it("throws when mode='production' is combined with policyCombine='first-applicable'", () => {
-    // evaluateFast cannot tell "rule fired" from "default applied", so first-applicable would degrade to AND.
-    // The constructor refuses it at boot rather than at request time.
+    // The table keeps no order between policies, so first-applicable would degrade to AND. The constructor refuses it
+    // at boot rather than at request time.
     const adapter = new IamMemoryAdapter<Action, ResourceType, RoleId, Scope>({})
     expect(
       () =>

@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
+import { tableVerdict } from '../../../test/table-verdict'
 import { compileTable } from '../../engine/compiled/compiled.compile'
 import { lookup } from '../../engine/compiled/compiled.lookup'
 import { IamEngine } from '../../engine/engine'
 import { hasIamErrorCode } from '../../errors'
 import type { AccessControl, IamRequest } from '../../types'
 import { validatePolicy } from '../../validate'
-import { evaluate, evaluateFast } from '../evaluate'
+import { evaluate } from '../evaluate'
 import { policyHasDenyRule } from '../evaluate.libs'
 
 /** Malformed: an effect casing no validator would accept. */
@@ -48,26 +49,26 @@ describe('an unrecognised rule effect is Indeterminate, never an abstention', ()
 
   it('CONTROL: the sibling allow is what a correctly spelled deny has to beat', () => {
     expect({
-      allowAlone: evaluateFast(
+      allowAlone: tableVerdict(
         [{ ...mixedPolicy('deny-overrides', 'allow'), rules: [rule('allow', 'allow', ['*'])] }],
         REQUEST,
         'deny',
       ),
-      withDeny: evaluateFast([mixedPolicy('deny-overrides', 'deny')], REQUEST, 'deny'),
+      withDeny: tableVerdict([mixedPolicy('deny-overrides', 'deny')], REQUEST, 'deny'),
     }).toEqual({ allowAlone: true, withDeny: false })
   })
 
   it('a mistyped deny no longer lets its sibling allow through', () => {
     expect({
-      fast: evaluateFast([mixedPolicy('deny-overrides', BOGUS_EFFECT)], REQUEST, 'deny'),
+      fast: tableVerdict([mixedPolicy('deny-overrides', BOGUS_EFFECT)], REQUEST, 'deny'),
       slow: evaluate([mixedPolicy('deny-overrides', BOGUS_EFFECT)], REQUEST, 'deny').allowed,
     }).toEqual({ fast: false, slow: false })
   })
 
   it('deny-overrides: a deny-only policy does not become an allow on the fast path', () => {
     expect({
-      bogus: evaluateFast([denyOnlyPolicy('deny-overrides', BOGUS_EFFECT)], REQUEST, 'deny'),
-      control: evaluateFast([denyOnlyPolicy('deny-overrides', 'deny')], REQUEST, 'deny'),
+      bogus: tableVerdict([denyOnlyPolicy('deny-overrides', BOGUS_EFFECT)], REQUEST, 'deny'),
+      control: tableVerdict([denyOnlyPolicy('deny-overrides', 'deny')], REQUEST, 'deny'),
     }).toEqual({ bogus: false, control: false })
   })
 
@@ -76,9 +77,9 @@ describe('an unrecognised rule effect is Indeterminate, never an abstention', ()
   // the fail-open half of the same coin.
   it('allow-overrides: a bogus effect denies rather than casting `defaultEffect: allow`', () => {
     expect({
-      bogus: evaluateFast([denyOnlyPolicy('allow-overrides', BOGUS_EFFECT)], REQUEST, 'allow'),
-      controlAllow: evaluateFast([denyOnlyPolicy('allow-overrides', 'allow')], REQUEST, 'deny'),
-      controlDeny: evaluateFast([denyOnlyPolicy('allow-overrides', 'deny')], REQUEST, 'allow'),
+      bogus: tableVerdict([denyOnlyPolicy('allow-overrides', BOGUS_EFFECT)], REQUEST, 'allow'),
+      controlAllow: tableVerdict([denyOnlyPolicy('allow-overrides', 'allow')], REQUEST, 'deny'),
+      controlDeny: tableVerdict([denyOnlyPolicy('allow-overrides', 'deny')], REQUEST, 'allow'),
     }).toEqual({ bogus: false, controlAllow: true, controlDeny: false })
   })
 
@@ -92,7 +93,7 @@ describe('an unrecognised rule effect is Indeterminate, never an abstention', ()
     const disagreements = algorithms.flatMap((algorithm) =>
       (['allow', 'deny'] as const).flatMap((defaultEffect) =>
         [denyOnlyPolicy(algorithm, BOGUS_EFFECT), mixedPolicy(algorithm, BOGUS_EFFECT)].flatMap((policy) => {
-          const fast = evaluateFast([policy], REQUEST, defaultEffect)
+          const fast = tableVerdict([policy], REQUEST, defaultEffect)
           const slow = evaluate([policy], REQUEST, defaultEffect).allowed
           return fast === slow ? [] : [`${algorithm}/${defaultEffect}/${policy.id}: fast=${fast} slow=${slow}`]
         }),
@@ -111,7 +112,7 @@ describe('an unrecognised rule effect is Indeterminate, never an abstention', ()
     const allowed = algorithms.flatMap((algorithm) =>
       (['allow', 'deny'] as const).flatMap((defaultEffect) =>
         [denyOnlyPolicy(algorithm, BOGUS_EFFECT), mixedPolicy(algorithm, BOGUS_EFFECT)]
-          .filter((policy) => evaluateFast([policy], REQUEST, defaultEffect))
+          .filter((policy) => tableVerdict([policy], REQUEST, defaultEffect))
           .map((policy) => `${algorithm}/${defaultEffect}/${policy.id}`),
       ),
     )

@@ -35,7 +35,7 @@ function evaluateDynamicCell(
         .map((rule) => ({ rule, effect: rule.effect }))
       // NOTE: `isResidualPolicy` keeps an unknown or inherited algorithm out of the table, so this index is
       // always an own property; `evaluatePolicyFast` is what refuses one.
-      const decision = combiners[group.algorithm](matched, defaultEffect)
+      const decision = combiners[group.policy.algorithm](matched, defaultEffect)
       perPolicy.push(decision.effect === 'allow')
       fromDefault.push(decision.rule === undefined)
     } catch (err) {
@@ -67,8 +67,6 @@ function abacFlatVote(
   voteSource?: IVoteSource,
 ): boolean | null {
   if (voteSource) voteSource.fromDefault = false
-  if (!table.hasFlatSource) return null
-
   const a = table.actionId.get(action)
   const r = table.resourceId.get(resource)
   if (a === undefined || r === undefined) return null
@@ -141,7 +139,6 @@ function rbacVote(
   voteSource?: IVoteSource,
 ): boolean | null {
   if (voteSource) voteSource.fromDefault = false
-  if (!table.hasRbacSource) return null
 
   const { roles } = req.subject
   // Whether any role at all grants this pair, this subject's or not.
@@ -195,7 +192,7 @@ function rbacVote(
 
 /**
  * Answers every request, with no fallthrough: combines the ABAC flat vote, the RBAC vote and each residual policy.
- * Mirrors `evaluateFast`'s combine, error handling and `failOpen` signal.
+ * Must reach the interpreter's verdict. Raises `failOpen` when any allowing vote rests on `defaultEffect`.
  */
 export function lookup(
   table: CompiledTable,

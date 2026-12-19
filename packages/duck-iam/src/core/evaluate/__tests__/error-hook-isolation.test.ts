@@ -4,7 +4,7 @@ import { compileTable } from '../../engine/compiled/compiled.compile'
 import { lookup } from '../../engine/compiled/compiled.lookup'
 import { IAM_RBAC_POLICY_ID } from '../../rbac/rbac'
 import type { AccessControl, IamRequest } from '../../types'
-import { evaluate, evaluateFast } from '../evaluate'
+import { evaluate } from '../evaluate'
 
 // Error hooks run inside the catch that casts the Indeterminate vote; a throwing hook (say, a metrics backend
 // that is down) must not unwind that vote.
@@ -57,18 +57,12 @@ describe('a throwing onPolicyError does not unwind the evaluation', () => {
     expect(onPolicyError).toHaveBeenCalledOnce()
   })
 
-  it('fast path: still returns the Indeterminate deny', () => {
-    const onPolicyError = vi.fn(boom)
-    expect(evaluateFast([allowAll, denyBots], request(OVERSIZED), 'deny', 'and', onPolicyError)).toBe(false)
-    expect(onPolicyError).toHaveBeenCalledOnce()
-  })
-
   // Through `lookup`, not `engine.can`, whose own catch answers `false` for any throw and would hide the escape.
   it('compiled lookup: still casts the Indeterminate deny vote', () => {
     const onPolicyError = vi.fn(boom)
     const table = compileTable([], [allowAll, denyBots], 'and')
     expect(lookup(table, 'read', 'post', request(OVERSIZED), 'deny', onPolicyError)).toBe(false)
-    expect(onPolicyError).toHaveBeenCalled()
+    expect(onPolicyError).toHaveBeenCalledOnce()
   })
 })
 

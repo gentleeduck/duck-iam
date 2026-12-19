@@ -21,9 +21,9 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 |---|---|---|
 | `core/engine/compiled/__tests__/compiled-interpreter-parity.test.ts` | 22 | compiled table / interpreter parity (round 13) |
 | `core/engine/compiled/__tests__/compiled-interpreter-shape-differential.test.ts` | 4 | the compiled table and the interpreter answer every shape the same |
-| `core/engine/compiled/__tests__/compiled.boundary.test.ts` | 33 | boundary: 0 roles - no RBAC source at all |
+| `core/engine/compiled/__tests__/compiled.boundary.test.ts` | 33 | boundary: no role grants anything |
 | `core/engine/compiled/__tests__/compiled.combine-invariance.test.ts` | 4 | wildcard action/resource patterns are separator-bound, not raw substring prefixes (confirmation) |
-| `core/engine/compiled/__tests__/compiled.compile.test.ts` | 43 | compileTable: basic classification |
+| `core/engine/compiled/__tests__/compiled.compile.test.ts` | 37 | compileTable: basic classification |
 | `core/engine/compiled/__tests__/compiled.differential.test.ts` | 25 | differential: isWildcard fix - action/resource prefix patterns are not silently inert |
 | `core/engine/compiled/__tests__/compiled.dynamic.test.ts` | 27 | compileTable: DYNAMIC cells |
 | `core/engine/compiled/__tests__/compiled.engine-wiring.test.ts` | 15 | production mode: 'and'-mode soundness - an irrelevant untargeted policy no longer vetoes a role grant |
@@ -31,7 +31,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/compiled/__tests__/compiled.lookup.test.ts` | 12 | lookup: RBAC mask (fast path) + CONST_ALLOW + CONST_DENY, differential vs evaluate() |
 | `core/engine/compiled/__tests__/compiled.patterns.test.ts` | 7 | PatternMap finds what trying every pattern would |
 | `core/engine/compiled/__tests__/compiled.property-fuzz.test.ts` | 1 | property fuzz: production (compiled table) vs development (interpreter) agree |
-| **Subtotal** | **211** | |
+| **Subtotal** | **205** | |
 
 ---
 
@@ -237,7 +237,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/errors/__tests__/errors.test.ts` | 15 | IamError construction |
 | `core/errors/__tests__/errors.validation.test.ts` | 4 | throwIamValidationFailed |
 | `core/evaluate/__tests__/algorithm-alias-precompute.test.ts` | 9 | precompute covers every algorithm that can be precomputed |
-| `core/evaluate/__tests__/error-hook-isolation.test.ts` | 6 | a throwing onPolicyError does not unwind the evaluation |
+| `core/evaluate/__tests__/error-hook-isolation.test.ts` | 5 | a throwing onPolicyError does not unwind the evaluation |
 | `core/evaluate/__tests__/evaluate-error-indeterminate.test.ts` | 15 | evaluate ('and') with a throwing deny policy |
 | `core/evaluate/__tests__/evaluate-fast-caches.test.ts` | 2 |  |
 | `core/evaluate/__tests__/evaluate-missing-conditions.test.ts` | 4 | indexPolicy with a rule missing `conditions` |
@@ -246,14 +246,14 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/evaluate/__tests__/evaluate-priority-tie-source-order.test.ts` | 9 | priority ties resolve by source order on both evaluation paths |
 | `core/evaluate/__tests__/evaluate.libs.test.ts` | 19 | ruleTargetsMatch() |
 | `core/evaluate/__tests__/evaluate.test.ts` | 54 | evaluatePolicy() |
-| `core/evaluate/__tests__/fail-open-optin-parity.test.ts` | 8 | fail-open opt-in is required by every public evaluator entry point |
+| `core/evaluate/__tests__/fail-open-optin-parity.test.ts` | 7 | fail-open opt-in is required by every public evaluator entry point |
 | `core/evaluate/__tests__/failopen-signal.test.ts` | 67 | failOpen on an applicable policy whose rules all evaluated false |
 | `core/evaluate/__tests__/fast-path-throwable-delegation.test.ts` | 6 | a policy that can throw is decided by the interpreter, whatever the fast path would have said |
 | `core/evaluate/__tests__/first-applicable-rbac-order.test.ts` | 13 | a role grant no longer retires the operator’s deny |
 | `core/evaluate/__tests__/first-applicable.test.ts` | 7 | first-applicable: an applicable policy that votes its default |
 | `core/evaluate/__tests__/index-cache-and-nul-keys.test.ts` | 8 | indexPolicy memo tracks the rules array, not the policy object |
 | `core/evaluate/__tests__/malformed-conditions-object.test.ts` | 43 | a condition group that is not an object |
-| `core/evaluate/__tests__/oracle.test.ts` | 6 | property oracle: evaluate == evaluateFast |
+| `core/evaluate/__tests__/oracle.test.ts` | 6 | property oracle: evaluate, evaluatePolicyFast and the table agree |
 | `core/evaluate/__tests__/priority-tie-parity.test.ts` | 16 | priority ties resolve identically in the interpreter and the fast path |
 | `core/evaluate/__tests__/rbac-abstain-scope.test.ts` | 5 | only the generated RBAC union lets a throwing rule abstain |
 | `core/evaluate/__tests__/resource-separator-parity.test.ts` | 50 | a resource pattern means the same thing everywhere |
@@ -308,7 +308,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 66 | validateRoles() |
-| **Subtotal** | **3164** | |
+| **Subtotal** | **3162** | |
 
 ---
 
@@ -423,7 +423,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `__tests__/doc-prose-accuracy.test.ts` | 18 | JSDoc names third-party frameworks correctly |
 | `__tests__/docs-import-parity.test.ts` | 8 | documented imports resolve |
 | `__tests__/entrypoint-naming.test.ts` | 25 | every subpath entrypoint is Iam-namespaced |
-| `__tests__/evaluator-fail-open-gate.test.ts` | 11 | the evaluator applies the same fail-open opt-in as the engine |
+| `__tests__/evaluator-fail-open-gate.test.ts` | 9 | the evaluator applies the same fail-open opt-in as the engine |
 | `__tests__/log-prefix-convention.test.ts` | 3 | every log prefix names its module |
 | `__tests__/package-exports-parity.test.ts` | 7 | every built module is importable, and every import is built |
 | `__tests__/public-error-and-type-surface.test.ts` | 9 | IamError construction |
@@ -432,7 +432,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `__tests__/shipped-docs-parity.test.ts` | 5 | the docs the README points at are the docs that ship |
 | `__tests__/test-command-partition.test.ts` | 5 | the two test commands partition every test file |
 | `__tests__/test-inventory-freshness.test.ts` | 5 | test inventory stays honest |
-| **Subtotal** | **125** | |
+| **Subtotal** | **123** | |
 
 ---
 
@@ -449,15 +449,15 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | Area | Files | Tests |
 |---|---|---|
-| Core / compiled engine | 12 | 211 |
+| Core / compiled engine | 12 | 205 |
 | Adapters | 57 | 1693 |
 | Clients | 11 | 139 |
-| Core | 185 | 3164 |
+| Core | 185 | 3162 |
 | Devtools | 9 | 201 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
 | Server | 30 | 884 |
 | Shared | 8 | 141 |
-| Package surface | 12 | 125 |
+| Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **342** | **6731** |
+| **Total** | **342** | **6721** |

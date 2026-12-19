@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { mulberry32 } from '../../../test/mulberry32'
+import { tableVerdict } from '../../../test/table-verdict'
 import { MAX_REGEX_INPUT_LENGTH } from '../../conditions/conditions.libs'
 import type { AccessControl, IamRequest } from '../../types'
-import { evaluate, evaluateFast, evaluatePolicyFast } from '../evaluate'
+import { evaluate, evaluatePolicyFast } from '../evaluate'
 import { indexPolicy } from '../evaluate.libs'
 
-// Seeded fuzz of `evaluate(...).allowed === evaluateFast(...)`. Throwable policies delegate to the interpreter,
-// so only iterations without one compare two implementations; those get a floor below.
+// Seeded fuzz: `evaluatePolicyFast` on each policy, combined by hand, against `evaluate` and the compiled table.
+// `evaluatePolicyFast` hands a throwable policy to the interpreter, so only iterations without one compare it with a
+// second implementation; those get a floor below.
 
 const ACTIONS = ['read', 'write', 'delete', 'posts:read', 'posts:write']
 const RESOURCES = ['post', 'comment', 'user', 'org', 'org:project', 'dashboard.users']
@@ -129,20 +131,19 @@ function makeRequest(rng: () => number, forceOversized = false): IamRequest.IAcc
   }
 }
 
-describe('property oracle: evaluate == evaluateFast', () => {
+describe('property oracle: evaluate, evaluatePolicyFast and the table agree', () => {
   // 1000 fuzz iterations per (combine, default) pair. Each pair covers small,
   // medium, and large policy sets; total suite cost stays under ~200ms.
   const ITERATIONS = 1000
 
-  /**
-   * Reference for `first-applicable`, which `evaluateFast` cannot represent: the first policy that is not
-   * NotApplicable wins, and an evaluation error is Indeterminate, never a skip.
-   */
-  function firstApplicableReference(
+  /** The expected answer. A policy that cannot be evaluated is Indeterminate, never a skip. */
+  function reference(
     policies: AccessControl.IPolicy[],
     request: IamRequest.IAccessRequest,
     defaultEffect: AccessControl.Effect,
+    combine: AccessControl.PolicyCombine,
   ): boolean {
+    const votes: boolean[] = []
     for (const policy of policies) {
       let vote: boolean | null
       try {
@@ -150,10 +151,12 @@ describe('property oracle: evaluate == evaluateFast', () => {
       } catch {
         vote = policy.rules.some((r) => r.effect === 'deny') ? false : defaultEffect === 'allow'
       }
-      if (vote === null) continue
-      return vote
+      if (vote !== null) votes.push(vote)
     }
-    return defaultEffect === 'allow'
+    const [first] = votes
+    if (first === undefined) return defaultEffect === 'allow'
+    if (combine === 'first-applicable') return first
+    return combine === 'and' ? votes.every(Boolean) : votes.some(Boolean)
   }
 
   /**
@@ -183,7 +186,7 @@ describe('property oracle: evaluate == evaluateFast', () => {
       it(`combine="${combine}" default="${defaultEffect}"`, () => {
         const rng = mulberry32(0xdec1ded ^ defaultEffect.length ^ combine.length)
         let thrown = 0
-        /** Iterations where no policy delegates, so two implementations really did run. */
+        /** Iterations where no policy delegates, so `evaluatePolicyFast` gave its own answer. */
         let independent = 0
         const onPolicyError = () => {
           thrown++
@@ -196,14 +199,16 @@ describe('property oracle: evaluate == evaluateFast', () => {
           if (poisoned) policies.push(poisonPolicy(rng() < 0.5 ? 'allow' : 'deny', numPolicies))
           const request = makeRequest(rng, poisoned)
           if (!policies.some((policy) => indexPolicy(policy).mayThrow)) independent++
-          const fullDecision = evaluate(policies, request, defaultEffect, combine, onPolicyError)
-          const fastBool =
+          const expected = reference(policies, request, defaultEffect, combine)
+          const interpreter = evaluate(policies, request, defaultEffect, combine, onPolicyError).allowed
+          // Production refuses `first-applicable`, so the table has no answer for it.
+          const table =
             combine === 'first-applicable'
-              ? firstApplicableReference(policies, request, defaultEffect)
-              : evaluateFast(policies, request, defaultEffect, combine, onPolicyError)
-          if (fullDecision.allowed !== fastBool) {
+              ? expected
+              : tableVerdict(policies, request, defaultEffect, combine, onPolicyError)
+          if (interpreter !== expected || table !== expected) {
             throw new Error(
-              `Divergence at iter ${i}: evaluate=${fullDecision.allowed}, evaluateFast=${fastBool}\n` +
+              `Divergence at iter ${i}: expected=${expected}, evaluate=${interpreter}, table=${table}\n` +
                 `combine=${combine} default=${defaultEffect}\n` +
                 `policies=${JSON.stringify(policies, null, 2)}\n` +
                 `request=${JSON.stringify(request)}`,

@@ -5,29 +5,6 @@
 import type React from 'react'
 import { cn } from '../lib/cn'
 
-/** A titled box; the header renders only when there is a `title` or `actions`. */
-export function Card({
-  title,
-  children,
-  actions,
-}: {
-  title?: string
-  children: React.ReactNode
-  actions?: React.ReactNode
-}) {
-  return (
-    <div className="iam-dt-card">
-      {(title || actions) && (
-        <div className="iam-dt-card__head">
-          {title && <span className="iam-dt-card__title">{title}</span>}
-          {actions}
-        </div>
-      )}
-      <div className="iam-dt-card__body">{children}</div>
-    </div>
-  )
-}
-
 const BUTTON_VARIANT = {
   danger: 'iam-dt-btn--danger',
   default: '',

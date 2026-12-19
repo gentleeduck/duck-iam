@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
+import { tableVerdict } from '../../../test/table-verdict'
 import { IamError, metaOf } from '../../errors'
-import { evaluate, evaluateFast } from '../../evaluate/evaluate'
+import { evaluate } from '../../evaluate/evaluate'
 import type { AccessControl, IamRequest } from '../../types'
 import { evalConditionGroup } from '../conditions'
 import { evalCondition } from '../conditions.libs'
@@ -85,7 +86,7 @@ describe('`matches` refuses a $-resolved pattern', () => {
       ],
     }
     const req = request('^curl', 'curl/8.0')
-    expect(evaluateFast([policy], req, 'deny', 'and', vi.fn())).toBe(
+    expect(tableVerdict([policy], req, 'deny', 'and', vi.fn())).toBe(
       evaluate([policy], req, 'deny', 'and', vi.fn()).allowed,
     )
   })
@@ -132,8 +133,8 @@ describe('`matches` refuses a $-resolved pattern', () => {
     }
     const req = request('^curl', 'curl/8.0')
     expect(evaluate([policy], req, 'deny', 'and', vi.fn()).allowed).toBe(false)
-    // The fast engine agrees.
-    expect(evaluateFast([policy], req, 'deny', 'and', vi.fn())).toBe(false)
+    // The table agrees.
+    expect(tableVerdict([policy], req, 'deny', 'and', vi.fn())).toBe(false)
   })
 
   it('reports the refusal rather than swallowing it', () => {

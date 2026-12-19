@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { mulberry32 } from '../../../test/mulberry32'
 import type { AccessControl, IamRequest } from '../../types'
-import { evaluate, evaluateFast } from '../evaluate'
+import { evaluate, evaluatePolicyFast } from '../evaluate'
 import { indexPolicy } from '../evaluate.libs'
 
 // `first-match` and `highest-priority` rank identically, so both must use the precomputed table.
@@ -40,7 +40,7 @@ describe('precompute covers every algorithm that can be precomputed', () => {
       const policy = policyOf(algorithm, UNCONDITIONAL)
       const precomputed = indexPolicy(policy).precomputed.get('read')?.get('post')
       expect(precomputed).toBe(evaluate([policy], request, 'deny', 'and').allowed)
-      expect(precomputed).toBe(evaluateFast([policy], request, 'deny', 'and'))
+      expect(precomputed).toBe(evaluatePolicyFast(policy, request, 'deny'))
     }
   })
 
@@ -89,10 +89,10 @@ describe('first-match and highest-priority are one algorithm', () => {
       if (slow !== evaluate([hp], request, 'deny', 'and').allowed) {
         throw new Error(`Divergence at ${i} (interpreter):\n${JSON.stringify(rules, null, 2)}`)
       }
-      if (evaluateFast([fm], request, 'deny', 'and') !== evaluateFast([hp], request, 'deny', 'and')) {
+      if (evaluatePolicyFast(fm, request, 'deny') !== evaluatePolicyFast(hp, request, 'deny')) {
         throw new Error(`Divergence at ${i} (fast path):\n${JSON.stringify(rules, null, 2)}`)
       }
-      if (evaluateFast([fm], request, 'deny', 'and') !== slow) {
+      if (evaluatePolicyFast(fm, request, 'deny') !== slow) {
         throw new Error(`Slow/fast divergence at ${i}:\n${JSON.stringify(rules, null, 2)}`)
       }
     }

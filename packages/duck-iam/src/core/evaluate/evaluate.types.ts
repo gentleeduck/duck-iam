@@ -11,11 +11,10 @@ export namespace Evaluate {
     defaultEffect: AccessControl.Effect,
   ) => { rule?: AccessControl.IRule; effect: AccessControl.Effect; reason: string }
 
-  /** A rule plus its `action` / `resource` pattern sets, as held inside a {@link IPolicyRuleIndex}. */
+  /** A rule plus its set of `action` patterns, as held inside a {@link IPolicyRuleIndex}. */
   export interface IIndexedRule {
     readonly rule: AccessControl.IRule
     readonly actions: Set<string>
-    readonly resources: Set<string>
     /** Pre-computed `!matchesUnconditionally(rule.conditions)`. PERF: decided once per index, not per request. */
     readonly hasConditions: boolean
     /**

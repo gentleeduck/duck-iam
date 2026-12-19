@@ -126,6 +126,13 @@ function assertFiniteAtLeast(field: string, value: number, min: number, constrai
   }
 }
 
+/** The reason on a deny the engine returned without evaluating; `IDecision.failure` carries the same three names. */
+const UNEVALUATED_DENY_REASON = {
+  evaluation: 'Evaluation error',
+  input: 'invalid subjectId',
+  resolution: 'Subject resolution error',
+} as const
+
 /**
  * Evaluates access requests against RBAC roles and ABAC policies loaded and cached from its adapter.
  * Decisions combine across policies per `policyCombine` (default `'and'`; see {@link AccessControl.PolicyCombine}).
@@ -145,13 +152,6 @@ function assertFiniteAtLeast(field: string, value: number, min: number, constrai
  * const trace = await engine.explain('user-1', 'delete', post)
  * ```
  */
-/** The reason on a deny the engine returned without evaluating; `IDecision.failure` carries the same three names. */
-const UNEVALUATED_DENY_REASON = {
-  evaluation: 'Evaluation error',
-  input: 'invalid subjectId',
-  resolution: 'Subject resolution error',
-} as const
-
 export class IamEngine<
   TAction extends string = string,
   TResource extends string = string,
@@ -294,7 +294,7 @@ export class IamEngine<
       })
     }
 
-    // evaluateFast can't represent first-applicable; fail at construction.
+    // The table cannot represent first-applicable; fail at construction.
     if (this._mode === 'production' && this._policyCombine === 'first-applicable') {
       throwIamError('IAM_ENGINE_POLICY_COMBINE_INCOMPATIBLE', { mode: this._mode, policyCombine: this._policyCombine })
     }
@@ -729,7 +729,7 @@ export class IamEngine<
   ): Promise<AccessControl.ModeResult<TMode>> {
     let req = request
     // Also for `afterEvaluate`/`onDeny`, whose production decision needs a real `duration`.
-    const t0 = this._hooks.onMetrics || this._hooks.afterEvaluate || this._hooks.onDeny ? performance.now() : 0
+    const t0 = this._observerT0()
 
     // Trailing hooks run outside the evaluation try; a thrown hook must not
     // rewrite an allow into deny via the catch.

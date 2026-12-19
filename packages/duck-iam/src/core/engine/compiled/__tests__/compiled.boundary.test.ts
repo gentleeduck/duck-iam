@@ -29,13 +29,11 @@ const OVERSIZED = 'a'.repeat(4096)
 
 // 1. Boundary role counts
 
-describe('boundary: 0 roles - no RBAC source at all', () => {
-  it('hasRbacSource is false for an empty role list (compileTable)', () => {
-    const t = compileTable([], [], 'and')
-    expect(t.hasRbacSource).toBe(false)
-  })
-
-  it('RBAC casts no vote at all (not even a defaultEffect vote) - distinct from voting defaultEffect', () => {
+describe('boundary: no role grants anything', () => {
+  it.each<[string, AccessControl.IRole[]]>([
+    ['no roles', []],
+    ['a role without permissions', [{ id: 'empty', name: 'Empty', permissions: [] }]],
+  ])('%s: RBAC casts no vote at all - distinct from voting defaultEffect', (_label, roles) => {
     // ABAC votes an unconditional allow here; an RBAC defaultEffect vote instead of an abstain would flip 'and'.
     const policies: AccessControl.IPolicy[] = [
       {
@@ -47,10 +45,8 @@ describe('boundary: 0 roles - no RBAC source at all', () => {
         ],
       },
     ]
-    const t = compileTable([], policies, 'and')
-    expect(t.hasRbacSource).toBe(false)
-    const request = req([], 'read', 'doc')
-    expect(lookup(t, 'read', 'doc', request, 'deny')).toBe(true)
+    const t = compileTable(roles, policies, 'and')
+    expect(lookup(t, 'read', 'doc', req(['empty'], 'read', 'doc'), 'deny')).toBe(true)
   })
 })
 

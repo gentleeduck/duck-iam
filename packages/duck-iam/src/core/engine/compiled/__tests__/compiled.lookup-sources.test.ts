@@ -4,7 +4,7 @@ import { compileTable } from '../compiled.compile'
 import { lookup } from '../compiled.lookup'
 
 // Each test flips under a named mutant of `compiled.lookup.ts`: skipping `rbacWildcard`,
-// `targetRoles.some` -> `.every`, `granted` -> `false`, or `hasFlatSource` -> `false`.
+// `targetRoles.some` -> `.every`, `granted` -> `false`, or the flat policies' vote -> `null`.
 function req(subjectRoles: readonly string[], action: string, resource: string): IamRequest.IAccessRequest {
   return {
     action,

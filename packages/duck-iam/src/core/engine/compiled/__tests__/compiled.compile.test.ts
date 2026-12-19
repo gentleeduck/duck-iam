@@ -274,18 +274,7 @@ describe('compileTable: a wildcarded role permission is never a residual policy 
       { id: 'super', name: 'Super', permissions: [{ action: '*', resource: 'post' }] },
     ]
     const t = compileTable(wildRoles, [], 'and')
-    expect(t.hasRbacSource).toBe(true)
     expect(t.residualPolicies).toHaveLength(0)
-  })
-})
-
-describe('compileTable: hasRbacSource is true from rbacDynamic-only permissions (no simple, no wildcard)', () => {
-  it('a role with only a scoped permission still reports hasRbacSource', () => {
-    const scopedRoles: AccessControl.IRole[] = [
-      { id: 'org-admin', name: 'Org Admin', permissions: [{ action: 'update', resource: 'org', scope: 'org-1' }] },
-    ]
-    const t = compileTable(scopedRoles, [], 'and')
-    expect(t.hasRbacSource).toBe(true)
   })
 })
 
@@ -349,46 +338,5 @@ describe('compileTable: the size of the grant masks', () => {
     expect(rowOf('read', 'post')).toBe(0)
     expect(rowOf('update', 'org')).toBe(-1) // scoped, so it is in rbacDynamic
     expect(rowOf('read', 'comment')).toBe(-1) // an ABAC policy's, not a role's
-  })
-})
-
-describe('compileTable: hasFlatSource / hasRbacSource bookkeeping', () => {
-  it('a table with only residual policies has no ABAC flat source', () => {
-    const targeted: AccessControl.IPolicy[] = [{ ...policies[0]!, id: 'targeted', targets: { actions: ['*'] } }]
-    const t = compileTable([], targeted, 'and')
-    expect(t.hasFlatSource).toBe(false)
-  })
-
-  it('a table with a flat-eligible ABAC policy has a flat source', () => {
-    const t = compileTable([], policies, 'and')
-    expect(t.hasFlatSource).toBe(true)
-  })
-
-  it('hasRbacSource is false when no role has any permission', () => {
-    const t = compileTable([{ id: 'empty', name: 'Empty', permissions: [] }], [], 'and')
-    expect(t.hasRbacSource).toBe(false)
-  })
-
-  it('hasRbacSource is true from a simple permission alone', () => {
-    const t = compileTable(roles, [], 'and')
-    expect(t.hasRbacSource).toBe(true)
-  })
-
-  it('hasRbacSource is true from a conditioned (rbacDynamic-only) permission alone', () => {
-    const conditionalRoles: AccessControl.IRole[] = [
-      {
-        id: 'owner',
-        name: 'Owner',
-        permissions: [
-          {
-            action: 'update',
-            resource: 'post',
-            conditions: { all: [{ field: 'subject.id', operator: 'eq', value: '$resource.attributes.ownerId' }] },
-          },
-        ],
-      },
-    ]
-    const t = compileTable(conditionalRoles, [], 'and')
-    expect(t.hasRbacSource).toBe(true)
   })
 })
