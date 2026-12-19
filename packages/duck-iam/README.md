@@ -111,13 +111,11 @@ the cost of that surface, not inefficiency to chase down.
 In practice it isn't the bottleneck: ~1.15M ops/sec is ~0.87µs per check
 on one core - network, DB, and serialization around it cost more than
 the check itself in any real request. Throughput doesn't degrade with
-catalog size either; the compiled table is an O(1) index lookup
-regardless of how many roles or policies exist. What actually
-constrains scale is catalog *shape* - role count, very wide
+the number of roles either: a check looks only at the roles the person
+holds, so it costs the same with 10,000 roles defined as with 14. What
+actually constrains scale is catalog *shape* - very wide
 action x resource grids, and deeply nested hierarchical resource types -
-not raw request throughput. Past 32 roles the 32-bit grant mask can no
-longer address them all, so the engine warns once and falls back to the
-interpreter: still correct, no longer O(1).
+not raw request throughput.
 
 For the smallest bundle, import only what you use via subpaths:
 

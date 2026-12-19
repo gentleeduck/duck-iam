@@ -159,7 +159,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/admin-write-cache-coherence.test.ts` | 7 | a long-lived engine after every admin write |
 | `core/engine/__tests__/admin.batch.test.ts` | 12 | IAdmin batch writes |
 | `core/engine/__tests__/broken-adapter-fail-closed.test.ts` | 5 | a broken store read |
-| `core/engine/__tests__/compile-failure-is-reported.test.ts` | 17 | a compile failure fails closed and is reported |
+| `core/engine/__tests__/compile-failure-is-reported.test.ts` | 19 | a compile failure fails closed and is reported |
 | `core/engine/__tests__/compiled.errors.test.ts` | 10 | compileTable throws IAM_POLICY_COMPILE_FAILED for a shape it cannot walk |
 | `core/engine/__tests__/condition-path-dead-on-arrival.test.ts` | 11 | a condition reading a path that can never resolve is reported |
 | `core/engine/__tests__/dead-rule-reports-do-not-suppress-each-other.test.ts` | 1 | a rule dead for two unrelated reasons at once reports both |
@@ -191,7 +191,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine.invalidation.test.ts` | 34 | invalidateAll |
 | `core/engine/__tests__/engine.libs.enrich-scope.test.ts` | 19 | enrichSubjectWithScopedRoles |
 | `core/engine/__tests__/engine.libs.test.ts` | 29 | ensureEnvNow |
-| `core/engine/__tests__/engine.lifecycle.test.ts` | 11 | runHealthCheck |
+| `core/engine/__tests__/engine.lifecycle.test.ts` | 12 | runHealthCheck |
 | `core/engine/__tests__/engine.loaders.test.ts` | 29 | loadPolicies |
 | `core/engine/__tests__/engine.mutation-events.test.ts` | 16 | engine.admin emits a mutation event per write |
 | `core/engine/__tests__/engine.production-hooks.test.ts` | 33 | afterEvaluate / onDeny fire in production too |
@@ -201,7 +201,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/grant-expiry-vs-cache.test.ts` | 13 | a grant that expires stops granting, whatever the cache thinks |
 | `core/engine/__tests__/import-validates-before-write.test.ts` | 4 | admin.import validates the whole snapshot before writing |
 | `core/engine/__tests__/inbound-invalidation-that-cannot-be-applied.test.ts` | 7 | an inbound invalidation the engine cannot apply |
-| `core/engine/__tests__/invalidate-roles-inflight.test.ts` | 5 | an invalidation drops in-flight subject loads |
+| `core/engine/__tests__/invalidate-roles-inflight.test.ts` | 6 | an invalidation drops in-flight subject loads |
 | `core/engine/__tests__/invalidator-attached-in-one-direction.test.ts` | 8 | an invalidator attached in one direction only |
 | `core/engine/__tests__/invalidator-publish-cannot-fail-the-write.test.ts` | 6 | an invalidator whose publish fails |
 | `core/engine/__tests__/mode-config-guard.test.ts` | 17 | mode is checked at boot, like policyCombine |
@@ -226,7 +226,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/transaction.pg.e2e.test.ts` | 17 |  |
 | `core/engine/__tests__/two-node-convergence.test.ts` | 4 | two nodes on one store |
 | `core/engine/__tests__/unevaluable-condition-group.test.ts` | 7 | a condition group nobody can evaluate does not retire the deny holding it |
-| `core/engine/__tests__/unevaluated-deny-is-observed.test.ts` | 13 | a deny the engine returned without evaluating is still observed |
+| `core/engine/__tests__/unevaluated-deny-is-observed.test.ts` | 17 | a deny the engine returned without evaluating is still observed |
 | `core/engine/__tests__/unheld-roles.test.ts` | 4 | 40 roles nobody holds |
 | `core/engine/__tests__/unified-verdict-path.test.ts` | 12 | development keeps the rich decision while the table supplies the verdict |
 | `core/engine/__tests__/unvalidated-policy-operand.test.ts` | 12 | a policy that never passed the validator still cannot over-grant |
@@ -308,7 +308,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 66 | validateRoles() |
-| **Subtotal** | **3156** | |
+| **Subtotal** | **3164** | |
 
 ---
 
@@ -420,7 +420,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | File | Tests | Covers |
 |---|---|---|
-| `__tests__/doc-prose-accuracy.test.ts` | 17 | JSDoc names third-party frameworks correctly |
+| `__tests__/doc-prose-accuracy.test.ts` | 18 | JSDoc names third-party frameworks correctly |
 | `__tests__/docs-import-parity.test.ts` | 8 | documented imports resolve |
 | `__tests__/entrypoint-naming.test.ts` | 25 | every subpath entrypoint is Iam-namespaced |
 | `__tests__/evaluator-fail-open-gate.test.ts` | 11 | the evaluator applies the same fail-open opt-in as the engine |
@@ -432,7 +432,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `__tests__/shipped-docs-parity.test.ts` | 5 | the docs the README points at are the docs that ship |
 | `__tests__/test-command-partition.test.ts` | 5 | the two test commands partition every test file |
 | `__tests__/test-inventory-freshness.test.ts` | 5 | test inventory stays honest |
-| **Subtotal** | **124** | |
+| **Subtotal** | **125** | |
 
 ---
 
@@ -452,12 +452,12 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 12 | 211 |
 | Adapters | 57 | 1693 |
 | Clients | 11 | 139 |
-| Core | 185 | 3156 |
+| Core | 185 | 3164 |
 | Devtools | 9 | 201 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
 | Server | 30 | 884 |
 | Shared | 8 | 141 |
-| Package surface | 12 | 124 |
+| Package surface | 12 | 125 |
 | Other | 1 | 4 |
-| **Total** | **342** | **6722** |
+| **Total** | **342** | **6731** |

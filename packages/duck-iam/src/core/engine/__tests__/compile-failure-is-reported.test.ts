@@ -225,6 +225,38 @@ describe('a compile failure fails closed and is reported', () => {
     }
   })
 
+  it.each(['production', 'development'] as const)(
+    '%s: permissions() reports it once and denies every check',
+    async (mode) => {
+      const errors: Error[] = []
+      const policyErrors: Error[] = []
+      const denies: unknown[] = []
+      const engine = new IamEngine({
+        adapter: new IamMemoryAdapter({
+          assignments: { u1: ['role-0'] },
+          roles: [...rolesOf(1), { id: 'bad', name: 'bad' } as unknown as AccessControl.IRole],
+        }),
+        hooks: {
+          onDeny: (_req, decision) => {
+            denies.push(decision.failure)
+          },
+          onError: (err) => {
+            errors.push(err)
+          },
+          onPolicyError: (err) => {
+            policyErrors.push(err)
+          },
+        },
+        mode,
+      })
+      const checks = ['post', 'page', 'file'].map((resource) => ({ action: 'read', resource }))
+      expect(Object.values(await engine.permissions('u1', checks))).toEqual([false, false, false])
+      expect(errors.map((err) => (err as IamError).code)).toEqual(['IAM_POLICY_COMPILE_FAILED'])
+      expect(policyErrors).toEqual(errors)
+      expect(denies).toEqual(['evaluation', 'evaluation', 'evaluation'])
+    },
+  )
+
   it('does not let a throwing onPolicyError hook replace the deny', async () => {
     const error = spyError()
     try {

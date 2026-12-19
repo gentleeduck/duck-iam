@@ -11,12 +11,6 @@ import { isResolvablePath } from '../validate/validate.libs'
 import type { IamValidate } from '../validate/validate.types'
 import type { IamEngineTypes } from './engine.types'
 
-/**
- * Role cap for the compiled table: a role's bit is `1 << index`, so a 33rd role would alias an earlier one.
- * NOTE: lives here so the engine can check it without statically importing the compiled chunk.
- */
-export const IAM_MAX_COMPILED_ROLES = 32
-
 /** Stands in for the engine's abort signal when an admin facade was built without a timeout. */
 const NEVER_ABORTED: AbortSignal = new AbortController().signal
 

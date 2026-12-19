@@ -101,17 +101,18 @@ describe('an invalidation drops in-flight subject loads', () => {
 })
 
 describe('invalidateRoles outdates a table that is still being built', () => {
-  it('a permission dropped mid-build is gone from the next check', async () => {
-    // 40 roles ahead of it put `editor` past the first 32-bit word of the grant masks.
-    const pads = Array.from({ length: 40 }, (_, i) => ({ id: `pad-${i}`, name: 'Pad', permissions: [] }))
-    const editor = { id: 'editor', name: 'Editor' }
-    const adapter = new IamMemoryAdapter({
-      assignments: { u1: ['editor'] },
-      roles: [...pads, { ...editor, permissions: [{ action: 'read', resource: 'post' }] }],
-    })
+  const READ_POST = [{ action: 'read', resource: 'post' }]
+  // 40 roles ahead of another put it past the first 32-bit word of the grant masks.
+  const pads = Array.from({ length: 40 }, (_, i) => ({ id: `pad-${i}`, name: 'Pad', permissions: [] }))
+
+  /** Runs `change` while a check waits for its table to be built, and returns the answers before and after it. */
+  async function changeMidBuild(
+    adapter: IamMemoryAdapter,
+    change: () => Promise<void>,
+  ): Promise<{ after: boolean; before: boolean }> {
     const engine = new IamEngine({ adapter })
     const read = () => engine.check('u1', 'read', { attributes: {}, type: 'post' })
-    expect(await read()).toBe(true)
+    const before = await read()
 
     let parked = (): void => {}
     let release = (): void => {}
@@ -133,11 +134,30 @@ describe('invalidateRoles outdates a table that is still being built', () => {
     engine.cache.invalidatePolicies()
     const inFlight = read()
     await isParked
-    await adapter.saveRole({ ...editor, permissions: [] })
+    await change()
     engine.cache.invalidateRoles()
     release()
     await inFlight
+    return { after: await read(), before }
+  }
 
-    expect(await read()).toBe(false)
+  it('a permission dropped mid-build is gone from the next check', async () => {
+    const editor = { id: 'editor', name: 'Editor' }
+    const adapter = new IamMemoryAdapter({
+      assignments: { u1: ['editor'] },
+      roles: [...pads, { ...editor, permissions: READ_POST }],
+    })
+    const drop = () => adapter.saveRole({ ...editor, permissions: [] })
+    expect(await changeMidBuild(adapter, drop)).toEqual({ after: false, before: true })
+  })
+
+  it('a role added mid-build, past the 32nd, counts in the next check', async () => {
+    const first: AccessControl.IRole = { id: 'first', name: 'First', permissions: READ_POST }
+    const adapter = new IamMemoryAdapter({ roles: [first] })
+    const grow = async () => {
+      for (const role of [...pads, { id: 'late', name: 'Late', permissions: READ_POST }]) await adapter.saveRole(role)
+      await adapter.assignRole('u1', 'late')
+    }
+    expect(await changeMidBuild(adapter, grow)).toEqual({ after: true, before: false })
   })
 })

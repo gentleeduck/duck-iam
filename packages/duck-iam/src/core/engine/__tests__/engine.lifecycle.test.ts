@@ -53,32 +53,31 @@ describe('runHealthCheck', () => {
 })
 
 describe('preloadEngine', () => {
-  const loadAllRoles = async () => []
+  const loaders = () => ({
+    loadForChecks: vi.fn(async () => {}),
+    loadPolicies: vi.fn(async () => []),
+    loadRoles: vi.fn(async () => []),
+  })
 
-  it('runs loadAllPolicies; skips the roles read when the validator flag is false', async () => {
-    const loadAllPolicies = vi.fn(async () => [])
-    const roles = vi.fn(loadAllRoles)
-    await preloadEngine({ loadAllPolicies, loadAllRoles: roles, loadValidator: false })
-    expect(loadAllPolicies).toHaveBeenCalledTimes(1)
-    expect(roles).not.toHaveBeenCalled()
+  it('gets the checks ready and reads the policies; skips the roles when the validator flag is false', async () => {
+    const load = loaders()
+    await preloadEngine({ ...load, loadValidator: false })
+    expect(load.loadForChecks).toHaveBeenCalledTimes(1)
+    expect(load.loadPolicies).toHaveBeenCalledTimes(1)
+    expect(load.loadRoles).not.toHaveBeenCalled()
   })
 
   it('reads roles too when the validator flag is true', async () => {
-    const loadAllPolicies = vi.fn(async () => [])
-    const roles = vi.fn(loadAllRoles)
-    await preloadEngine({ loadAllPolicies, loadAllRoles: roles, loadValidator: true })
-    expect(loadAllPolicies).toHaveBeenCalledTimes(1)
-    expect(roles).toHaveBeenCalledTimes(1)
+    const load = loaders()
+    await preloadEngine({ ...load, loadValidator: true })
+    expect(load.loadForChecks).toHaveBeenCalledTimes(1)
+    expect(load.loadPolicies).toHaveBeenCalledTimes(1)
+    expect(load.loadRoles).toHaveBeenCalledTimes(1)
   })
 
-  it('rejects when loadAllPolicies rejects', async () => {
-    await expect(
-      preloadEngine({
-        loadAllPolicies: async () => Promise.reject(new Error('boom')),
-        loadAllRoles,
-        loadValidator: false,
-      }),
-    ).rejects.toThrow('boom')
+  it.each(['loadForChecks', 'loadPolicies'] as const)('rejects when %s rejects', async (name) => {
+    const broken = { ...loaders(), [name]: async () => Promise.reject(new Error('boom')) }
+    await expect(preloadEngine({ ...broken, loadValidator: false })).rejects.toThrow('boom')
   })
 })
 

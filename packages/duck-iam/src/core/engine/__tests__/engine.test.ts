@@ -1429,7 +1429,14 @@ describe('Engine - cache invalidation', () => {
       roles: [viewerRole],
       assignments: { 'user-1': ['viewer'] as RoleId[] },
     })
-    const engine = new IamEngine<Action, ResourceType, RoleId, Scope>({ adapter, cacheTTL: 60 })
+    // Only the interpreter reads the merged list. Under 'first-applicable' no table is built, so the merged load is
+    // the one that waits for the policies.
+    const engine = new IamEngine<Action, ResourceType, RoleId, Scope, 'development'>({
+      adapter,
+      cacheTTL: 60,
+      mode: 'development',
+      policyCombine: 'first-applicable',
+    })
     // Warm the subject cache so the batch's pre-loop `Promise.all` is waiting
     // on the merged load alone.
     await engine.permissions('user-1', [{ action: 'read', resource: 'post' }])
@@ -1442,7 +1449,7 @@ describe('Engine - cache invalidation', () => {
     }
 
     // NOTE: `permissions()` with no checks, not `can()`: it awaits the merged load once and reloads nothing after,
-    // so an empty cache is the honest assertion. `can()` pre-warms that load while building the compiled table.
+    // so an empty cache is the honest assertion.
     const internals = engine as unknown as { _inFlight: { merged: { value: Promise<unknown> | null } } }
     const pending = engine.permissions('user-1', [])
     // Poll on a macrotask, because the stub waits on a `setTimeout` that a

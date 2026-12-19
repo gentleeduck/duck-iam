@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { iamCreateMetricsAggregator } from '../../../observability/metrics'
 import type { AccessControl, IamRequest } from '../../types'
@@ -20,7 +20,7 @@ type Seen = {
   metrics: IamEngineTypes.IMetricsEvent[]
 }
 
-async function make(mode: 'production' | 'development' = 'production') {
+async function make(mode: 'production' | 'development' = 'production', cacheTTL = 0) {
   const adapter = new Breakable()
   await adapter.saveRole({
     description: '',
@@ -33,7 +33,7 @@ async function make(mode: 'production' | 'development' = 'production') {
   const seen: Seen = { after: [], deny: [], error: 0, metrics: [] }
   const engine = new IamEngine({
     adapter,
-    cacheTTL: 0,
+    cacheTTL,
     hooks: {
       afterEvaluate: (_req, d) => {
         seen.after.push(d)
@@ -121,6 +121,29 @@ describe('a deny the engine returned without evaluating is still observed', () =
     expect(seen.error).toBe(1)
     expect(seen.deny).toHaveLength(2)
     expect(seen.metrics).toHaveLength(2)
+  })
+
+  it.each([
+    ['production', 'listPolicies'],
+    ['production', 'listRoles'],
+    ['development', 'listPolicies'],
+    ['development', 'listRoles'],
+  ] as const)('permissions() in %s denies the whole batch, with one error, when only %s fails', async (mode, read) => {
+    const { adapter, engine, seen } = await make(mode, 60)
+    const checks = [
+      { action: 'read', resource: 'post' },
+      { action: 'write', resource: 'post' },
+    ]
+    await engine.permissions('u1', checks)
+    // `u1` does not hold this role and stays cached, so nothing but the batch itself reads the store again.
+    engine.cache.invalidateRoles('someone-elses')
+    engine.cache.invalidatePolicies()
+    vi.spyOn(adapter, read).mockRejectedValue(new Error('adapter down'))
+    seen.deny.length = 0
+
+    expect(Object.values(await engine.permissions('u1', checks))).toEqual([false, false])
+    expect(seen.error).toBe(1)
+    expect(seen.deny.map((d) => d.failure)).toEqual(['resolution', 'resolution'])
   })
 
   it('permissions() hands each hook the request it is about when the load fails', async () => {

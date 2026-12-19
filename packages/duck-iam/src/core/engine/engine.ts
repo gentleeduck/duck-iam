@@ -32,6 +32,7 @@ import {
   reportDeadPolicyTargets,
   reportUnmatchableRules,
   reportUnreachableRoleTargets,
+  runSingleFlight,
   VALID_MODES,
   VALID_SCOPE_COMBINES,
   VALID_SCOPE_MODES,
@@ -399,12 +400,7 @@ export class IamEngine<
    */
   private _applyInvalidateEvent(event: unknown): void {
     const applied = applyInvalidateEvent(this._cacheBag(), event)
-    if (applied === 'all' || applied === 'policies' || applied === 'roles') {
-      this._compiledTable = null
-      this._compiledTableGen++
-    }
-    // Replicas drop the role-limit latch too, or only the instance that deleted roles would recover.
-    if (applied === 'all' || applied === 'roles') this._clearRoleLimitLatch()
+    if (applied === 'all' || applied === 'policies' || applied === 'roles') this._dropCompiledTable()
   }
 
   /**
@@ -529,51 +525,44 @@ export class IamEngine<
     return loadRoles(this._loaderDeps())
   }
 
+  /**
+   * Gets ready what every check needs, so a batch that would fail fails once.
+   * The table comes first: its error names the policy or role that is broken.
+   * PERF: only the interpreter reads the roles as policy rules, and production never runs it.
+   */
+  private async _loadForChecks(): Promise<void> {
+    await this._getCompiledTable()
+    if (this._mode !== 'production') await this._loadAllPolicies()
+  }
+
   /** `cacheTTL` in ms, kept for the compiled table - the LRU caches hold their own copy. */
   private _cacheTTL: number
 
-  /** In-flight rebuild, so concurrent cold callers share one compile. */
+  /** The build in flight, so concurrent cold callers share one compile. */
   private _compiledTableBuild: Promise<CompiledTable> | null = null
-  /** The generation `_compiledTableBuild` was started under - see `_rebuildCompiledTable`. */
-  private _compiledTableBuildGen = -1
-  /** Bumped by every invalidation, so a build started earlier cannot overwrite the cleared table with stale data. */
-  private _compiledTableGen = 0
+
+  /** Drops the table, and the build in flight with it, so a build that read the old rows is never kept. */
+  private _dropCompiledTable(): void {
+    this._compiledTable = null
+    this._compiledTableBuild = null
+  }
 
   /**
-   * The current compiled table, rebuilt when missing or past `cacheTTL`; `null` routes the caller to the interpreter.
-   * `null` means over 32 roles or `'first-applicable'`. SECURITY: any other compile failure throws, and so denies.
+   * The current compiled table, rebuilt when missing or past `cacheTTL`. `null` under `'first-applicable'`, which only
+   * development accepts. SECURITY: a table that cannot be built throws, and so denies.
    */
   private async _getCompiledTable(): Promise<CompiledTable | null> {
-    if (this._roleLimitExceeded) return null
     // `lookup()` would fold 'first-applicable' as 'and', and development takes the table as authoritative,
     // so the interpreter takes the whole combine.
     if (this._policyCombine === 'first-applicable') return null
     const table = this._compiledTable
     if (table !== null && !this._compiledTableExpired()) return table
-    const genAtStart = this._compiledTableGen
-    try {
-      return await this._rebuildCompiledTable()
-    } catch (err) {
-      if (!(err instanceof IamError && err.code === 'IAM_ROLE_LIMIT_EXCEEDED')) throw err
-      // The same generation guard `_rebuildCompiledTable` puts on the table write: an invalidation that landed
-      // while this build was parked already retired its role count, so latching on it would pin the engine to the
-      // interpreter and report a count the store no longer holds.
-      if (this._compiledTableGen !== genAtStart) return null
-      this._roleLimitExceeded = true
-      const meta = metaOf(err, 'IAM_ROLE_LIMIT_EXCEEDED')
-      this._roleLimitDetail = { limit: meta.limit, roleCount: meta.roleCount }
-      if (!this._roleLimitReported) {
-        this._roleLimitReported = true
-        // Once, not per request, so the slower path is never silent.
-        console.warn(err.message)
-      }
-      return null
-    }
+    return this._rebuildCompiledTable()
   }
 
   /**
    * One evaluation. The compiled table gives the verdict in both modes; development also runs the interpreter
-   * for `reason`/`policy`/`rule`, and throws if they disagree. With no table, both modes use the interpreter alone.
+   * for `reason`/`policy`/`rule`, and throws if they disagree. Under `'first-applicable'` it runs the interpreter alone.
    */
   private async _evaluateOnce(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
@@ -584,7 +573,7 @@ export class IamEngine<
 
     if (table === null) {
       const decision = await this._interpret(req, onPolicyError, signals)
-      return this._mode === 'production' ? { allowed: decision.allowed } : { allowed: decision.allowed, decision }
+      return { allowed: decision.allowed, decision }
     }
 
     const compiled = lookup(
@@ -635,11 +624,6 @@ export class IamEngine<
     return evaluate(allPolicies, req, this._defaultEffect, this._policyCombine, onPolicyError, signals, this._caches)
   }
 
-  /** Set once the role count has outrun the compiled table; see {@link IamEngine._getCompiledTable}. */
-  private _roleLimitExceeded = false
-  private _roleLimitReported = false
-  private _roleLimitDetail: { roleCount: number; limit: number } | null = null
-
   /** `cacheTTL: 0` means "do not cache", the same reading `IamLRUCache` gives it. */
   private _compiledTableExpired(): boolean {
     return Date.now() - this._compiledTableBuiltAt >= this._cacheTTL
@@ -651,15 +635,9 @@ export class IamEngine<
   /**
    * Compiles, or reports why it cannot, since every request then denies. Every failure is rethrown.
    * A broken policy or role goes to `onPolicyError` when that is set; anything else is logged, once until a build works.
-   * Not reported: `IAM_ROLE_LIMIT_EXCEEDED`, which falls back.
    */
   private _compileOrReport(
-    compileTable: (
-      roles: readonly AccessControl.IRole[],
-      policies: readonly AccessControl.IPolicy[],
-      policyCombine: AccessControl.PolicyCombine,
-      scopeMode: 'flat' | 'hierarchical',
-    ) => CompiledTable,
+    compileTable: typeof import('./compiled/compiled.compile').compileTable,
     roles: AccessControl.IRole[],
     policies: AccessControl.IPolicy[],
   ): CompiledTable {
@@ -668,7 +646,6 @@ export class IamEngine<
       this._compileFailureReported = false
       return table
     } catch (err) {
-      if (err instanceof IamError && err.code === 'IAM_ROLE_LIMIT_EXCEEDED') throw err
       let why = toErrorMessage(err)
       if (err instanceof IamError && err.code === 'IAM_POLICY_COMPILE_FAILED') {
         const { detail, policyId } = metaOf(err, 'IAM_POLICY_COMPILE_FAILED')
@@ -709,37 +686,26 @@ export class IamEngine<
     return Math.min(now, oldestExpiry - this._cacheTTL)
   }
 
-  /**
-   * Builds the table from roles and raw policies (not the RBAC-merged view, which would double-count `__rbac__`).
-   * NOTE: an in-flight build is reused only within its generation, so no caller gets pre-invalidation data.
-   */
+  /** Builds the table from roles and raw policies (not the RBAC-merged view, which would double-count `__rbac__`). */
   private _rebuildCompiledTable(): Promise<CompiledTable> {
-    if (this._compiledTableBuild && this._compiledTableBuildGen === this._compiledTableGen) {
-      return this._compiledTableBuild
-    }
-    const gen = this._compiledTableGen
+    if (this._compiledTableBuild) return this._compiledTableBuild
     const deps = this._loaderDeps()
-    const build = (async () => {
-      const [roles, policies] = await Promise.all([this._loadRoles(), loadPolicies(deps)])
-      this._reportPolicyTargetProblems(policies, roles)
-      const { compileTable } = await import('./compiled/compiled.compile')
-      const table = this._compileOrReport(compileTable, roles, policies)
-      // An invalidation that landed mid-build wins; do not store this table.
-      if (this._compiledTableGen === gen) {
+    return runSingleFlight(
+      () => this._compiledTableBuild,
+      (build) => {
+        this._compiledTableBuild = build
+      },
+      async () => {
+        const [roles, policies] = await Promise.all([this._loadRoles(), loadPolicies(deps)])
+        this._reportPolicyTargetProblems(policies, roles)
+        const { compileTable } = await import('./compiled/compiled.compile')
+        return this._compileOrReport(compileTable, roles, policies)
+      },
+      (table) => {
         this._compiledTable = table
         this._compiledTableBuiltAt = this._derivedBuiltAt(deps)
-      }
-      return table
-    })()
-    this._compiledTableBuild = build
-    this._compiledTableBuildGen = gen
-    // INFO: an unawaited `.finally()` chain re-reports the rejection as unhandled, so catch it here.
-    build
-      .finally(() => {
-        if (this._compiledTableBuild === build) this._compiledTableBuild = null
-      })
-      .catch(() => {})
-    return build
+      },
+    )
   }
 
   /** Bridges the runtime `this._mode` branch to `AccessControl.ModeResult<TMode>`; the one place that asserts it. */
@@ -1171,8 +1137,8 @@ export class IamEngine<
     // Outer try synthesises all-deny on subject/policy load failure.
     let subject: IamRequest.ISubject
     try {
-      // Load policies up front so a failure denies the whole batch; `_evaluateOnce` reads the warmed cache.
-      ;[subject] = await Promise.all([this._resolveSubject(subjectId), this._loadAllPolicies()])
+      // Up front, so a failure denies the whole batch; `_evaluateOnce` reads the warmed cache.
+      ;[subject] = await Promise.all([this._resolveSubject(subjectId), this._loadForChecks()])
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error))
       const failClosed: Record<string, boolean> = {}
@@ -1186,11 +1152,13 @@ export class IamEngine<
         environment,
       }
       await this._safeHookCall(() => this._hooks.onError?.(err, errReq), 'onError')
+      // A table that cannot be built is no adapter outage, and `can()` names it the same way.
+      const failure = err instanceof IamError && err.code === 'IAM_POLICY_COMPILE_FAILED' ? 'evaluation' : 'resolution'
       // One observed deny per map entry, as the evaluated path emits, so a batch under an outage is countable.
       const t0 = this._observerT0()
       for (const c of checks) {
         const denyReq = this._checkRequest({ id: subjectId, roles: [], attributes: {} }, c, environment)
-        await this._emitUnevaluatedDeny(denyReq, 'resolution', t0, telemetry)
+        await this._emitUnevaluatedDeny(denyReq, failure, t0, telemetry)
       }
       return this._asPermissionMap(failClosed)
     }
@@ -1326,9 +1294,7 @@ export class IamEngine<
   /** @internal Clear all caches + in-flight resolvers. Reached via `cache.invalidate`. */
   private _invalidateAll(opts: { broadcast?: boolean } = {}): void {
     invalidateAll(this._cacheBag(), opts)
-    this._compiledTable = null
-    this._compiledTableGen++
-    this._clearRoleLimitLatch()
+    this._dropCompiledTable()
   }
 
   /** @internal Clear one subject's cached data. Reached via `cache.invalidateSubject`. */
@@ -1339,71 +1305,41 @@ export class IamEngine<
   /** @internal Clear cached policies. Reached via `cache.invalidatePolicies`. */
   private _invalidatePolicies(opts: { broadcast?: boolean } = {}): void {
     invalidatePolicies(this._cacheBag(), opts)
-    this._compiledTable = null
-    this._compiledTableGen++
-  }
-
-  /**
-   * Lets the compiled table be retried, and a new excursion warned about, once the role set may have changed.
-   * NOTE: only role invalidations call this; otherwise the fallback outlives the role count that caused it.
-   */
-  private _clearRoleLimitLatch(): void {
-    this._roleLimitExceeded = false
-    this._roleLimitReported = false
-    this._roleLimitDetail = null
+    this._dropCompiledTable()
   }
 
   /** @internal Clear cached roles + selectively drop affected subjects. Reached via `cache.invalidateRoles`. */
   private _invalidateRoles(roleId?: TRole, opts: { broadcast?: boolean } = {}): void {
     invalidateRoles(this._cacheBag(), roleId, opts)
-    this._compiledTable = null
-    this._compiledTableGen++
-    this._clearRoleLimitLatch()
+    this._dropCompiledTable()
   }
 
   /**
    * Warms policies and the compiled permission table (read in both modes) at startup; call once.
-   * A policy the table cannot compile throws here, at boot; over 32 roles warns and falls back.
+   * A policy or role the table cannot compile throws here, at boot.
    * `validator: true` also loads the validators and runs them over every stored policy and role, throwing on the
    * first boot where any is invalid — the only check on rows that did not arrive through `engine.admin`.
    */
   async preload(opts: { validator?: boolean } = {}): Promise<void> {
     await preloadEngine({
-      buildCompiledTable: () => this._getCompiledTable(),
-      // Hands back the stored policies alone: the one generated from the roles may hold more rules than an operator's.
-      loadAllPolicies: async () => {
-        const [stored] = await Promise.all([loadPolicies(this._loaderDeps()), this._loadAllPolicies()])
-        return stored
-      },
-      loadAllRoles: () => loadRoles(this._loaderDeps()),
+      loadForChecks: () => this._loadForChecks(),
+      // The stored ones alone: the policy generated from the roles may hold more rules than an operator's.
+      loadPolicies: () => loadPolicies(this._loaderDeps()),
+      loadRoles: () => this._loadRoles(),
       loadValidator: opts.validator === true,
     })
   }
 
   /**
    * Health probe for `/healthz`: one timed `listPolicies` plus a table build; `ok: false` when either fails.
-   * `compiledTable` and `invalidator` report degradations without failing it, and are absent when healthy.
+   * `invalidator` reports a degradation without failing it, and is absent when healthy.
    */
   async healthCheck(): Promise<IamEngineTypes.IHealth> {
     const health = await runHealthCheck(this._cachesForStats(), async () => {
       await this._withTimeout((opts) => this._adapter.listPolicies(opts), 'healthCheck.listPolicies')
-      // A table that cannot build denies every check, so it fails the probe. The role-limit fallback returns null.
+      // A table that cannot build denies every check, so it fails the probe.
       await this._getCompiledTable()
     })
-    const detail = this._roleLimitDetail
-    // Annotated, so `available: false` is not widened to `boolean` in the ternary.
-    const withTable: IamEngineTypes.IHealth =
-      detail === null
-        ? health
-        : {
-            ...health,
-            compiledTable: {
-              available: false,
-              limit: detail.limit,
-              reason: 'role-limit-exceeded',
-              roleCount: detail.roleCount,
-            },
-          }
     // The adapter probe cannot see a failed subscription; `ok` is left alone, see `IHealth.invalidator`.
     const status = readInvalidatorSubscribed(this._invalidator)
     if (!status.ok) {
@@ -1413,10 +1349,10 @@ export class IamEngine<
           '[@gentleduck/iam:engine] healthCheck: the attached invalidator has a `status` that is not a function returning `{ subscribed: boolean }`. Its subscription state is omitted from the health report, so a node that stops receiving invalidations will look healthy.',
         )
       }
-      return withTable
+      return health
     }
-    if (status.subscribed) return withTable
-    return { ...withTable, invalidator: { subscribed: false } }
+    if (status.subscribed) return health
+    return { ...health, invalidator: { subscribed: false } }
   }
 }
 

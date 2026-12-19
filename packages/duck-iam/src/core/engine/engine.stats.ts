@@ -12,7 +12,10 @@ export interface IIamCachesForStats {
   subjectCache: IamLRUCache<IamRequest.ISubject>
 }
 
-/** One reading of every cache's hit/miss counters and current size. */
+/**
+ * One reading of every cache's hit/miss counters and current size.
+ * NOTE: `rbacPolicy` and `mergedPolicies` hold what the interpreter reads, so they stay at zero in production.
+ */
 export interface IStatsSnapshot {
   policies: { hits: number; misses: number; size: number }
   roles: { hits: number; misses: number; size: number }

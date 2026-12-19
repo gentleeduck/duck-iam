@@ -155,15 +155,13 @@ throughput multiplier. Batches over 1024 checks are refused.
 
 ### 11. `preload()` removes the cold first request
 
-`await engine.preload()` at boot warms the merged policy cache. The first real
+`await engine.preload()` at boot loads your policies and roles. The first real
 request then runs at steady-state speed instead of paying load plus index cost.
 
 It also builds the compiled permission table - in both modes, since the table
-now produces the verdict everywhere. A config with more than 32 roles cannot be
-represented in it, and `preload()` is where you find that out: the engine warns
-once, falls back to the interpreter, and `healthCheck().compiledTable` reports
-the table as unavailable from then on. The answers stay correct; only the
-throughput changes.
+now produces the verdict everywhere. A policy the table cannot compile makes
+`preload()` throw, so you find out at boot instead of from denied requests. Any
+number of roles compiles.
 
 `preload({ validator: true })` does one more thing, and it is the only place the
 package does it: it validates every stored policy and role. The write path

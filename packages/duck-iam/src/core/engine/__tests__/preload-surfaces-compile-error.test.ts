@@ -50,7 +50,6 @@ describe.each(['development', 'production'] as const)('mode: %s', (mode) => {
       await expect(engine.preload()).resolves.toBeUndefined()
       const health = await engine.healthCheck()
       expect(health.ok).toBe(true)
-      expect(health.compiledTable).toBeUndefined()
       expect(warn).not.toHaveBeenCalled()
     } finally {
       warn.mockRestore()
