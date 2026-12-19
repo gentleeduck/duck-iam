@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
+import { IAM_RESERVED_REFUSAL } from '../../../shared/reserved'
 import { hasIamErrorCode } from '../../errors'
 import type { AccessControl } from '../../types'
 import { IamEngine } from '../engine'
@@ -133,24 +134,36 @@ describe('permissions() fires afterEvaluate / onDeny in production too', () => {
     { action: 'read', resource: 'post' },
   ] as const
   const hooksInto = (into: unknown[]): IamEngineTypes.IHooks<Action, ResourceType> => ({
-    afterEvaluate: (req, d) =>
-      void into.push({ action: req.action, allowed: d.allowed, effect: d.effect, reason: d.reason }),
+    afterEvaluate: (req, { duration: _duration, timestamp: _timestamp, ...d }) =>
+      void into.push({ action: req.action, ...d }),
     onDeny: (req) => void into.push({ denied: req.action }),
   })
 
-  it('fires per check, with the decisions the single checks get', async () => {
-    const single: unknown[] = []
-    const batch: unknown[] = []
-    const one = new IamEngine<Action, ResourceType, RoleId>({ adapter: adapter(), hooks: hooksInto(single) })
-    const many = new IamEngine<Action, ResourceType, RoleId>({ adapter: adapter(), hooks: hooksInto(batch) })
+  it.each(['production', 'development'] as const)(
+    '%s: fires per check, with the decisions the single checks get',
+    async (mode) => {
+      const single: unknown[] = []
+      const batch: unknown[] = []
+      const engineInto = (into: unknown[]) =>
+        new IamEngine<Action, ResourceType, RoleId, string, typeof mode>({
+          adapter: adapter(),
+          hooks: hooksInto(into),
+          mode,
+        })
+      const one = engineInto(single)
+      // The token an unreadable method maps to, which is refused before any policy and says so.
+      const refused = IAM_RESERVED_REFUSAL as Action
 
-    await one.can('u1', 'delete', { attributes: {}, type: 'post' })
-    await one.can('u1', 'read', { attributes: {}, type: 'post' })
-    expect(await many.permissions('u1', checks)).toEqual({ 'delete:post': false, 'read:post': true })
+      for (const action of ['delete', 'read', refused] as const)
+        await one.can('u1', action, { attributes: {}, type: 'post' })
+      const map = await engineInto(batch).permissions('u1', [...checks, { action: refused, resource: 'post' }])
 
-    expect(single).toHaveLength(3)
-    expect(batch).toEqual(single)
-  })
+      expect(map).toEqual({ 'delete:post': false, 'read:post': true, 'unknown:post': false })
+      expect(single).toHaveLength(5)
+      expect(single).toContainEqual(expect.objectContaining({ action: refused, failure: 'input' }))
+      expect(batch).toEqual(single)
+    },
+  )
 
   it('hands over a verdict-only decision timed from the check', async () => {
     const decisions: AccessControl.IDecision[] = []

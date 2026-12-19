@@ -235,10 +235,7 @@ export function compileTable(
         for (const res of rule.resources) {
           // Literal targets.actions/resources, resolved once here instead of per request as in policyApplies().
           if (!policyTargetsActionResource(policy, act, res)) continue
-          const a = actionId.get(act)
-          const r = resourceId.get(res)
-          if (a === undefined || r === undefined) continue
-          const idx = a * nR + r
+          const idx = actionId.get(act)! * nR + resourceId.get(res)!
           touched[idx] = 1
           if (conditional) {
             kind[idx] = CellKind.DYNAMIC

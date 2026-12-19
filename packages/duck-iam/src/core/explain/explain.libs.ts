@@ -2,14 +2,7 @@ import { evalConditionGroup, resolveConditionValue } from '../conditions/conditi
 import { evalCondition } from '../conditions/conditions.libs'
 import { throwIamError } from '../errors'
 import { toErrorMessage } from '../errors/normalize'
-import {
-  combiners,
-  isRuleEffect,
-  policyApplies,
-  policyHasDenyRule,
-  ranksByPriority,
-  rulePriority,
-} from '../evaluate/evaluate.libs'
+import { combiners, isRuleEffect, policyApplies, policyHasDenyRule, ranksByPriority } from '../evaluate/evaluate.libs'
 import { IAM_RBAC_POLICY_ID } from '../rbac/rbac'
 import { matchesAction, matchesResource, resolve } from '../resolve'
 import type { AccessControl, IamRequest } from '../types'
@@ -115,82 +108,12 @@ function traceRule(rule: AccessControl.IRule, req: IamRequest.IAccessRequest): E
   }
 }
 
-/** No rule in the matched set decided the policy; every combiner reports this the same way. */
-function noMatchResult(defaultEffect: AccessControl.Effect): { effect: AccessControl.Effect; reason: string } {
-  return { effect: defaultEffect, reason: `No matching rules. Defaulted to ${defaultEffect}` }
-}
-
-/**
- * `deny-overrides`/`allow-overrides` share one shape: prefer a rule with `primary`'s effect, else `secondary`'s,
- * else the algorithm's default. Only which effect is preferred first differs between the two.
- */
-function overrideResult(
-  matched: readonly Explain.IRuleTrace[],
-  primary: AccessControl.Effect,
-  secondary: AccessControl.Effect,
-  defaultEffect: AccessControl.Effect,
-): { effect: AccessControl.Effect; reason: string; decidingRuleId?: string } {
-  const rule = matched.find((r) => r.effect === primary) ?? matched.find((r) => r.effect === secondary)
-  if (rule === undefined) return noMatchResult(defaultEffect)
-  const verb = rule.effect === 'deny' ? 'Denied' : 'Allowed'
-  return { effect: rule.effect, reason: `${verb} by rule "${rule.ruleId}"`, decidingRuleId: rule.ruleId }
-}
-
-/**
- * The matched rule with the highest {@link rulePriority}; the earliest rule wins a tie.
- * NOTE: `first-match` and `highest-priority` resolve to this same rule - only the reported reason differs.
- */
-function highestPriorityRule(matched: readonly Explain.IRuleTrace[]): Explain.IRuleTrace | undefined {
-  let top: Explain.IRuleTrace | undefined
-  for (const cur of matched) {
-    if (top === undefined || rulePriority(cur) > rulePriority(top)) top = cur
-  }
-  return top
-}
-
-/** Apply a combining algorithm to matched rule traces, mirroring the evaluate module. */
-function applyCombiner(
-  algorithm: AccessControl.CombiningAlgorithm,
-  matched: readonly Explain.IRuleTrace[],
-  defaultEffect: AccessControl.Effect,
-): { effect: AccessControl.Effect; reason: string; decidingRuleId?: string } {
-  switch (algorithm) {
-    case 'deny-overrides':
-      return overrideResult(matched, 'deny', 'allow', defaultEffect)
-    case 'allow-overrides':
-      return overrideResult(matched, 'allow', 'deny', defaultEffect)
-    case 'first-match': {
-      const first = highestPriorityRule(matched)
-      if (first === undefined) return noMatchResult(defaultEffect)
-      return {
-        effect: first.effect,
-        reason: `First match: rule "${first.ruleId}" (${first.effect})`,
-        decidingRuleId: first.ruleId,
-      }
-    }
-    case 'highest-priority': {
-      const top = highestPriorityRule(matched)
-      if (top === undefined) return noMatchResult(defaultEffect)
-      return {
-        effect: top.effect,
-        reason: `Highest priority: rule "${top.ruleId}" (p=${top.priority})`,
-        decidingRuleId: top.ruleId,
-      }
-    }
-  }
-}
-
 /**
  * The decision path's policy-level refusals, in the order `evaluate` applies them; `undefined` when it would answer.
  * SECURITY: without these the trace reports an allow for a policy the engine refuses, which is what `explain()` is
- * read to understand. Gated on the rule-target test both evaluators run first, so it refuses the same requests.
+ * read to understand. Like both evaluators, only for a policy with a rule about this request.
  */
-function policyRefusal(
-  policy: AccessControl.IPolicy,
-  matched: readonly Explain.IRuleTrace[],
-  targeted: boolean,
-): string | undefined {
-  if (!targeted) return undefined
+function policyRefusal(policy: AccessControl.IPolicy, matched: readonly AccessControl.IRule[]): string | undefined {
   if (!Object.hasOwn(combiners, policy.algorithm)) {
     return `unknown combining algorithm "${String(policy.algorithm)}"`
   }
@@ -198,7 +121,7 @@ function policyRefusal(
     return 'a rule priority is not a finite number'
   }
   const badEffect = matched.find((rule) => !isRuleEffect(rule.effect))
-  return badEffect === undefined ? undefined : `unknown effect on rule "${badEffect.ruleId}"`
+  return badEffect === undefined ? undefined : `unknown effect on rule "${badEffect.id}"`
 }
 
 /** The 3 fields every {@link Explain.IPolicyTrace} carries regardless of outcome. */
@@ -232,7 +155,17 @@ export function tracePolicy(
   }
 
   const ruleTraces = policy.rules.map((rule) => traceRule(rule, req))
-  const matched = ruleTraces.filter((r) => r.matched)
+  // No rule is about this request, so the policy has no say in it, and nothing else about it is looked at.
+  if (!ruleTraces.some((r) => r.actionMatch && r.resourceMatch)) {
+    return {
+      ...policyTraceHeader(policy),
+      targetMatch: true,
+      rules: ruleTraces,
+      result: defaultEffect,
+      reason: `No matching rules. Defaulted to ${defaultEffect}`,
+    }
+  }
+  const matched = policy.rules.filter((_, i) => ruleTraces[i]?.matched)
 
   // SECURITY: a rule that threw, or a policy the decision path refuses, is Indeterminate rather than "did not
   // match"; combining the survivors would report an allow the decision path never gives. Uses `evaluate`'s own
@@ -243,13 +176,7 @@ export function tracePolicy(
   const abstainOnThrow = policy.id === IAM_RBAC_POLICY_ID && !policyHasDenyRule(policy)
   const threw =
     !abstainOnThrow && ruleTraces.some((r) => r.conditionError !== undefined && r.actionMatch && r.resourceMatch)
-  const cause = threw
-    ? undefined
-    : policyRefusal(
-        policy,
-        matched,
-        ruleTraces.some((r) => r.actionMatch && r.resourceMatch),
-      )
+  const cause = threw ? undefined : policyRefusal(policy, matched)
   if (threw || cause !== undefined) {
     const hasDeny = policyHasDenyRule(policy)
     const detail = cause === undefined ? '' : `: ${cause}`
@@ -263,20 +190,12 @@ export function tracePolicy(
         : `Policy evaluation error${detail} - defaulted to ${defaultEffect} (indeterminate)`,
     }
   }
-  // Every combiner answers `defaultEffect` for an empty set, and a policy that matched no rule is NotApplicable to
-  // the cross-policy combine, so the algorithm is never consulted - an unvalidated one would have no arm here.
-  if (matched.length === 0) {
-    return {
-      ...policyTraceHeader(policy),
-      targetMatch: true,
-      rules: ruleTraces,
-      result: defaultEffect,
-      reason: `No matching rules. Defaulted to ${defaultEffect}`,
-    }
-  }
 
-  const { effect, reason, decidingRuleId } = applyCombiner(policy.algorithm, matched, defaultEffect)
-  const decidingRule = decidingRuleId ? policy.rules.find((r) => r.id === decidingRuleId) : undefined
+  // SECURITY: `evaluate`'s own combiner, so the trace cannot name another rule than the one that decided.
+  const { effect, reason, rule } = combiners[policy.algorithm](
+    matched.map((rule) => ({ rule, effect: rule.effect })),
+    defaultEffect,
+  )
 
   return {
     ...policyTraceHeader(policy),
@@ -284,7 +203,7 @@ export function tracePolicy(
     rules: ruleTraces,
     result: effect,
     reason,
-    decidingRuleId,
-    decidingRule,
+    decidingRuleId: rule?.id,
+    decidingRule: rule,
   }
 }

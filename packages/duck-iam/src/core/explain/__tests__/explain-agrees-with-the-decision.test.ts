@@ -102,7 +102,9 @@ describe('explain() agrees with the decision path', () => {
         defaultEffect: 'allow',
         mode: 'development',
       })
-      await expect(dev.explain('u1', 'read' as never, RESOURCE)).resolves.toBeDefined()
+      // Nothing about it is refused either: the engine never got to its algorithm.
+      const { policies } = await dev.explain('u1', 'read' as never, RESOURCE)
+      expect(policies.find((trace) => trace.policyId === 'p1')?.reason).toBe('No matching rules. Defaulted to allow')
       const r = await ask(adapter)
       expect(r.explained).toBe(r.can)
     })

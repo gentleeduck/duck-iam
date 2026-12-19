@@ -1,6 +1,7 @@
 // Cache and in-flight invalidation, kept out of the engine class. Each function takes its caches explicitly.
 
 import { toErrorMessage } from '../errors/normalize'
+import { addToBucket } from '../evaluate/evaluate.libs'
 import type { AccessControl, IamRequest } from '../types'
 import { isThenable } from './engine.hooks'
 import type { IIamCachesForStats } from './engine.stats'
@@ -123,22 +124,12 @@ export function invalidatePolicies<TRole extends string>(
 function rolesReaching(roles: readonly AccessControl.IRole[], roleId: string): Set<string> {
   const inheritors = new Map<string, string[]>()
   for (const role of roles) {
-    for (const parent of role.inherits ?? []) {
-      const known = inheritors.get(parent)
-      if (known) known.push(role.id)
-      else inheritors.set(parent, [role.id])
-    }
+    for (const parent of role.inherits ?? []) addToBucket(inheritors, parent, role.id)
   }
+  // Walking a Set also visits what is added on the way, so every chain is followed to its end, once.
   const reaching = new Set<string>([roleId])
-  const queue = [roleId]
-  while (queue.length > 0) {
-    const current = queue.pop()
-    if (current === undefined) continue
-    for (const inheritor of inheritors.get(current) ?? []) {
-      if (reaching.has(inheritor)) continue
-      reaching.add(inheritor)
-      queue.push(inheritor)
-    }
+  for (const current of reaching) {
+    for (const inheritor of inheritors.get(current) ?? []) reaching.add(inheritor)
   }
   return reaching
 }

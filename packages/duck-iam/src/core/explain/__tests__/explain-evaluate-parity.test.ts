@@ -76,3 +76,45 @@ describe.each(COMBINES)('explain and evaluate agree under combine=%s', (combine)
     })
   })
 })
+
+// Several rules can decide alike; the one named is what an operator goes and edits.
+describe('explain and evaluate name the same rule', () => {
+  const PRIORITIES = [0, 1, 1]
+  const EFFECTS = ['allow', 'deny'] as const
+
+  it.each(['deny-overrides', 'allow-overrides', 'first-match', 'highest-priority'] as const)('%s', (algorithm) => {
+    // Every choice of effect and priority for three rules, the middle one sometimes off.
+    for (let mask = 0; mask < 8; mask++) {
+      for (let shift = 0; shift < 3; shift++) {
+        for (const met of [true, false]) {
+          const rules = [0, 1, 2].map(
+            (i): AccessControl.IRule => ({
+              actions: ['delete'],
+              conditions:
+                i === 1 && !met ? { all: [{ field: 'subject.id', operator: 'eq', value: 'nobody' }] } : { all: [] },
+              effect: EFFECTS[(mask >> i) & 1] ?? 'deny',
+              id: `r${i}`,
+              priority: PRIORITIES[(i + shift) % 3] ?? 0,
+              resources: ['org'],
+            }),
+          )
+          const policy: AccessControl.IPolicy = { algorithm, id: 'p', name: 'p', rules }
+          const { decision } = explainEvaluation([policy], request, 'deny', subjectInfo)
+          const evaluated = evaluate([policy], request, 'deny')
+          expect(decision.rule, JSON.stringify(rules)).toBe(evaluated.rule)
+          expect(decision.reason).toBe(evaluated.reason)
+        }
+      }
+    }
+  })
+
+  it('the one that matched, when two rules share an id', () => {
+    const rule = allowAll.rules[0]
+    if (rule === undefined) throw new Error('no rule')
+    const other = { ...rule, actions: ['write'] }
+    const policy = { ...allowAll, rules: [other, rule] }
+    const { decision } = explainEvaluation([policy], request, 'deny', subjectInfo)
+    expect(decision.rule).toBe(rule)
+    expect(evaluate([policy], request, 'deny').rule).toBe(rule)
+  })
+})
