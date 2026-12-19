@@ -4,6 +4,7 @@ import type { IamLRUCache } from '../../shared/cache'
 import { throwIamError } from '../errors'
 import { toErrorMessage } from '../errors/normalize'
 import { resolveEffectiveRoles, rolesToPolicy } from '../rbac'
+import { namedScope } from '../rbac/rbac.libs'
 import type { AccessControl, IamAdapter, IamRequest } from '../types'
 import type { IEngineInFlightBag, ISingleFlightSlot } from './engine.invalidation'
 import { deepFreezePolicy, runSingleFlight, runSingleFlightKeyed } from './engine.libs'
@@ -218,7 +219,8 @@ export async function resolveSubject<
       // `rolesToPolicy` gates them), else the row's; the directly assigned role keeps `sr.scope`.
       const scopedRoles = assignedScopedRoles?.flatMap((sr) =>
         resolveEffectiveRoles([sr.role], byId, (roleId) => deps.reportUndefinedAssignedRole(subjectId, roleId)).map(
-          (role) => (role === sr.role ? { ...sr, role } : { ...sr, role, scope: byId.get(role)?.scope ?? sr.scope }),
+          (role) =>
+            role === sr.role ? { ...sr, role } : { ...sr, role, scope: namedScope(byId.get(role)?.scope) ?? sr.scope },
         ),
       )
       // Passed to the cache write below, not returned, so waiters still get a plain `Promise<ISubject>`.

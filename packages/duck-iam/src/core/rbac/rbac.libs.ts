@@ -2,13 +2,17 @@ import { isCondition, isUserSourcedValue } from '../conditions/conditions.libs'
 import type { AccessControl } from '../types'
 
 /**
- * The scope a permission needs: its own, or its declaring role's. `undefined` when it grants in every scope.
+ * The scope a stored role or permission names. `undefined` when it counts in every scope.
  * SECURITY: only no scope and `'*'` do that. `''` is a real scope, so a truthiness test would make it grant everywhere.
+ * NOTE: `null` is no scope: a nullable column, passed on by an adapter that does not validate its rows.
  */
+export function namedScope(scope: string | null | undefined): string | undefined {
+  return scope === '*' ? undefined : (scope ?? undefined)
+}
+
+/** The scope a permission needs: its own, or its declaring role's. */
 export function effectiveScopeOf(perm: AccessControl.IPermission, owner: AccessControl.IRole): string | undefined {
-  // NOTE: `null` is no scope: a nullable column, passed on by an adapter that does not validate its rows.
-  const scope = perm.scope ?? owner.scope ?? undefined
-  return scope === '*' ? undefined : scope
+  return namedScope(perm.scope ?? owner.scope)
 }
 
 /**

@@ -67,6 +67,12 @@ before you upgrade.
   the whole batch. In development they also denied every check for everybody, and `explain()` threw.
   `preload({ validator: true })` still throws and names the role.
 
+**A deny that targets an inherited role applies when that role's `scope` is `'*'`.** Take a person who holds `editor` in
+one org, where `editor` inherits `base`. With `scope: '*'` on `base`, 5.x dropped `base` from the person's roles there.
+What `base` grants still worked, but a policy with `targets: { roles: ['base'] }` did not apply to them. `'*'` now means
+what it means everywhere else: every scope. 5.x also found `base` for a request that sends `'*'` itself as its scope, and
+let it through. That person holds no role in a scope called `'*'`, so the request is now denied.
+
 **A request with `scope: null` is a request without a scope.** Under `scopeMode: 'hierarchical'`, 5.x could throw on one
 and deny it.
 
