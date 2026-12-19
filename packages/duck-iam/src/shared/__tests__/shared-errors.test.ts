@@ -103,14 +103,22 @@ describe('iamAssertNoAssignOptions / iamAssertValidAssignWindow', () => {
     expect(() => iamAssertValidAssignWindow('drizzle', { startsAt: now, expiresAt: now })).toThrow(IamError)
   })
 
-  it('IAM_ASSIGN_WINDOW_INVALID_DATE names the offending field', () => {
-    try {
-      iamAssertValidAssignWindow('drizzle', { startsAt: new Date('not-a-date') })
-      expect.unreachable()
-    } catch (err) {
-      expect(metaOf(err as IamError<'IAM_ASSIGN_WINDOW_INVALID_DATE'>, 'IAM_ASSIGN_WINDOW_INVALID_DATE').field).toBe(
-        'startsAt',
-      )
+  // The text of a date is what a JSON body carries when nobody revived it.
+  it.each([
+    ['a date that is not one', new Date('not-a-date')],
+    ['the text of a date', '2026-01-01T00:00:00.000Z'],
+    ['a number', 1_767_225_600_000],
+  ])('IAM_ASSIGN_WINDOW_INVALID_DATE names the field holding %s', (_label, value) => {
+    for (const field of ['startsAt', 'expiresAt'] as const) {
+      try {
+        iamAssertValidAssignWindow('drizzle', { [field]: value as Date })
+        expect.unreachable()
+      } catch (err) {
+        expect(metaOf(err as IamError<'IAM_ASSIGN_WINDOW_INVALID_DATE'>, 'IAM_ASSIGN_WINDOW_INVALID_DATE')).toEqual({
+          adapter: 'drizzle',
+          field,
+        })
+      }
     }
   })
 })

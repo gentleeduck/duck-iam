@@ -126,7 +126,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/__tests__/policy-error-handler-shapes.test.ts` | 6 | the evaluator hands its handler the policy object |
 | `core/batch/__tests__/credit-writes.test.ts` | 9 | creditWrites |
 | `core/batch/__tests__/loop-fallback.test.ts` | 6 | loopFallback |
-| `core/builder/__tests__/builder-authoring-hazards.test.ts` | 23 | a condition callback that returns a different builder |
+| `core/builder/__tests__/builder-authoring-hazards.test.ts` | 24 | a condition callback that returns a different builder |
 | `core/builder/__tests__/builder-composition-and-aliasing.test.ts` | 18 | RuleBuilder: repeated condition groups |
 | `core/builder/__tests__/builder-fuzz-authoring.test.ts` | 2 | a random condition tree means the same thing to everyone who reads it |
 | `core/builder/__tests__/builder.test.ts` | 72 | When (condition builder) |
@@ -136,14 +136,15 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/builder/__tests__/rule-untouched-refusal.test.ts` | 16 | RuleBuilder refuses an untouched builder |
 | `core/conditions/__tests__/conditions-polynomial-redos.test.ts` | 19 | detectCatastrophicRegex: adjacent unbounded quantifiers |
 | `core/conditions/__tests__/conditions-scalar-narrowing.test.ts` | 16 | condition ops Scalar narrowing |
-| `core/conditions/__tests__/conditions-temporal.test.ts` | 8 | temporal operators: after / before |
+| `core/conditions/__tests__/conditions-temporal.test.ts` | 10 | temporal operators: after / before |
 | `core/conditions/__tests__/conditions.errors.test.ts` | 9 | evalMatchesOp throws IamError with the real field the first time |
-| `core/conditions/__tests__/conditions.test.ts` | 57 | condition operators |
+| `core/conditions/__tests__/conditions.test.ts` | 58 | condition operators |
 | `core/conditions/__tests__/dangling-operand-reference.test.ts` | 9 | B-F1 a $-reference that resolves to nothing has no operand |
 | `core/conditions/__tests__/inherited-operator-names.test.ts` | 43 | an inherited name is not an operator |
 | `core/conditions/__tests__/matches-operand-type.test.ts` | 10 | `matches` is bound by the operand-type guard |
 | `core/conditions/__tests__/matches-user-sourced-value.test.ts` | 13 | `matches` refuses a $-resolved pattern |
 | `core/conditions/__tests__/redos-separated-quantifiers.test.ts` | 8 | unbounded quantifiers separated by characters they can match |
+| `core/conditions/__tests__/regex-detector-corners.test.ts` | 9 | the pattern screen reads every spelling of a quantifier |
 | `core/conditions/__tests__/regex-detector-false-positives.test.ts` | 20 | detectCatastrophicRegex accepts safe lookaround guards |
 | `core/conditions/__tests__/regex-safety-agreement.test.ts` | 17 | regex safety: one predicate, two call sites |
 | `core/conditions/__tests__/unrecognised-node.test.ts` | 9 | an unrecognised condition node does not read as "no conditions" |
@@ -216,7 +217,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/role-limit-fallback-parity.test.ts` | 5 | the compiled table and the interpreter it falls back to |
 | `core/engine/__tests__/role-limit-latch.test.ts` | 6 | the role-limit latch clears when the role set changes |
 | `core/engine/__tests__/rule-excluded-by-its-own-policy.test.ts` | 10 | a rule its own policy’s targets never admit is reported |
-| `core/engine/__tests__/rule-unreachable-from-its-own-contents.test.ts` | 13 | a rule no request can reach, for reasons wholly inside the rule |
+| `core/engine/__tests__/rule-unreachable-from-its-own-contents.test.ts` | 14 | a rule no request can reach, for reasons wholly inside the rule |
 | `core/engine/__tests__/scope-config-guards.test.ts` | 14 | scopeMode and scopeCombine are checked at boot, like policyCombine |
 | `core/engine/__tests__/scope-covers-contract.test.ts` | 45 | scopeCovers agrees with matchesScope on the flat axis |
 | `core/engine/__tests__/scope-deny-follows-no-hierarchy.test.ts` | 6 | a scope condition does not inherit the hierarchy a grant has |
@@ -301,12 +302,12 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-role-scope.test.ts` | 9 | validateRole: role-level scope |
 | `core/validate/__tests__/validate-roles-untrusted-input.test.ts` | 14 | validateRoles on input it does not trust |
 | `core/validate/__tests__/validate-rows.test.ts` | 35 | parsePolicyRow() |
-| `core/validate/__tests__/validate-rule-conditions.test.ts` | 4 | validateRuleShape - conditions |
+| `core/validate/__tests__/validate-rule-conditions.test.ts` | 5 | validateRuleShape - conditions |
 | `core/validate/__tests__/validate-unknown-keys.test.ts` | 13 | unknown fields |
-| `core/validate/__tests__/validate-unreachable-target.test.ts` | 12 | validatePolicy() - unreachable targets |
+| `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
-| `core/validate/__tests__/validate.test.ts` | 65 | validateRoles() |
-| **Subtotal** | **2973** | |
+| `core/validate/__tests__/validate.test.ts` | 66 | validateRoles() |
+| **Subtotal** | **2990** | |
 
 ---
 
@@ -403,14 +404,14 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | File | Tests | Covers |
 |---|---|---|
 | `shared/__tests__/assignment-target.test.ts` | 12 | iamIsForeignKeyViolation recognises every dialect its docblock claims |
-| `shared/__tests__/attribute-narrowing.test.ts` | 23 | iamIsAttributeValue |
+| `shared/__tests__/attribute-narrowing.test.ts` | 24 | iamIsAttributeValue |
 | `shared/__tests__/cache.test.ts` | 29 | IamLRUCache |
 | `shared/__tests__/keys-canonical-image.test.ts` | 17 | iamParsePermissionKey rejects anything outside the builder image |
 | `shared/__tests__/keys.test.ts` | 28 | iamBuildPermissionKey() |
 | `shared/__tests__/permission-map-scope-blindness.test.ts` | 6 | allowedActions and hasAnyOn ignore scope and record id; can() does not |
 | `shared/__tests__/row-error-reporter.test.ts` | 2 | iamRowErrorReporter |
-| `shared/__tests__/shared-errors.test.ts` | 13 | iamAssertAssignableScope |
-| **Subtotal** | **130** | |
+| `shared/__tests__/shared-errors.test.ts` | 15 | iamAssertAssignableScope |
+| **Subtotal** | **133** | |
 
 ---
 
@@ -450,12 +451,12 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 11 | 153 |
 | Adapters | 57 | 1693 |
 | Clients | 11 | 139 |
-| Core | 184 | 2973 |
+| Core | 185 | 2990 |
 | Devtools | 9 | 201 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
 | Server | 30 | 881 |
-| Shared | 8 | 130 |
+| Shared | 8 | 133 |
 | Package surface | 12 | 124 |
 | Other | 1 | 4 |
-| **Total** | **340** | **6467** |
+| **Total** | **341** | **6487** |

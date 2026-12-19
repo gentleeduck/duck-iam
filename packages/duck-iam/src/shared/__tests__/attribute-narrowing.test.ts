@@ -51,6 +51,12 @@ describe('iamNarrowAttributes', () => {
     expect(iamNarrowAttributes({ nested: { deep: { deeper: 1 } }, tier: 'gold' })).toBeNull()
   })
 
+  // Only `JSON.parse` makes `__proto__` an own key, which is how a stored row carries one.
+  it('refuses the whole bag when it has a `__proto__` key', () => {
+    expect(iamNarrowAttributes(JSON.parse('{"__proto__": {"admin": true}, "tier": "gold"}'))).toBeNull()
+    expect(iamNarrowAttributes(JSON.parse('{"__proto__": 1}'))).toBeNull()
+  })
+
   it('control: the same bag without the bad key is accepted', () => {
     expect(iamNarrowAttributes({ tier: 'gold' })).toEqual({ tier: 'gold' })
   })
