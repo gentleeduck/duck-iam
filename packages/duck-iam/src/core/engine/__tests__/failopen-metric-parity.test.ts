@@ -35,6 +35,37 @@ const allowRule: AccessControl.IPolicy<Action, ResourceType, RoleId> = {
   ],
 }
 
+/** One allow rule on `resource`, decided by its condition, so its table cell cannot hold a fixed answer. */
+function allowWhen(
+  id: string,
+  condition: AccessControl.ICondition,
+  resource: ResourceType | '*' = 'doc',
+): AccessControl.IPolicy<Action, ResourceType, RoleId> {
+  return {
+    algorithm: 'first-match',
+    id,
+    name: id,
+    rules: [
+      {
+        actions: ['read'],
+        conditions: { all: [condition] },
+        effect: 'allow',
+        id: `r-${id}`,
+        priority: 1,
+        resources: [resource],
+      },
+    ],
+  }
+}
+
+const HOLDS: AccessControl.ICondition = { field: 'subject.id', operator: 'eq', value: 'u1' }
+/** A pattern taken from the request is refused, so evaluating this throws. */
+const THROWS: AccessControl.ICondition = {
+  field: 'subject.id',
+  operator: 'matches',
+  value: '$resource.attributes.pattern',
+}
+
 async function check(
   policies: Array<AccessControl.IPolicy<Action, ResourceType, RoleId>>,
   mode: AccessControl.Mode,
@@ -52,7 +83,7 @@ async function check(
     hooks: { onMetrics },
     mode,
   })
-  await engine.can('u1', 'read', { attributes: {}, type: 'doc' })
+  await engine.can('u1', 'read', { attributes: { pattern: 'u1' }, type: 'doc' })
   // Read off the metrics event, as `can()`'s return type depends on a runtime `mode`; the control checks the boolean.
   const event = onMetrics.mock.calls[0]?.[0]
   return { allowed: event?.allowed === true, failOpen: event?.failOpen === true }
@@ -64,6 +95,10 @@ describe('failOpen metric: development and production agree', () => {
     ['an explicit allow rule', [allowRule], false],
     ['the defaulting policy alongside an explicit allow', [denyBanned, allowRule], true],
     ['no policies at all', [], true],
+    ['a conditional allow rule that held', [allowWhen('p-holds', HOLDS)], false],
+    ['a conditional allow rule that held, over every resource', [allowWhen('p-holds', HOLDS, '*')], false],
+    ['an allow rule that could not be evaluated', [allowWhen('p-throws', THROWS)], true],
+    ['an allow rule that could not be evaluated, over every resource', [allowWhen('p-throws', THROWS, '*')], true],
   ] as const)('%s', async (_name, policies, expected) => {
     const dev = await check([...policies], 'development')
     const prod = await check([...policies], 'production')
