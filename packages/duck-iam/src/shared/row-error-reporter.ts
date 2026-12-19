@@ -2,7 +2,7 @@ import type { IamAdapter } from '../core/types'
 
 /**
  * Builds an adapter's `_reportPolicyError`: routes a bad row to `onPolicyError`, or warns when no handler is set,
- * so a dropped row never vanishes unseen. Shared by every adapter whose config carries `onPolicyError`.
+ * so something always names it. Shared by every adapter whose config carries `onPolicyError`.
  */
 export function iamRowErrorReporter<TAdapter extends string>(
   adapter: TAdapter,
@@ -13,6 +13,6 @@ export function iamRowErrorReporter<TAdapter extends string>(
       onPolicyError(err, { adapter, rowId })
       return
     }
-    console.warn(`[@gentleduck/iam:${adapter}] dropped malformed row "${rowId}": ${err.message}`)
+    console.warn(`[@gentleduck/iam:${adapter}] malformed row "${rowId}": ${err.message}`)
   }
 }

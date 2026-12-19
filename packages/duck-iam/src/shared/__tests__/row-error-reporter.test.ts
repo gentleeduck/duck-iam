@@ -8,7 +8,7 @@ describe('iamRowErrorReporter', () => {
       const report = iamRowErrorReporter('file', undefined)
       report(new Error('bad json'), 'row-1')
       expect(warn).toHaveBeenCalledTimes(1)
-      expect(warn).toHaveBeenCalledWith('[@gentleduck/iam:file] dropped malformed row "row-1": bad json')
+      expect(warn).toHaveBeenCalledWith('[@gentleduck/iam:file] malformed row "row-1": bad json')
     } finally {
       warn.mockRestore()
     }

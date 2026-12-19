@@ -12,7 +12,7 @@ function assertValid(kind: 'policy' | 'role', issues: readonly IamValidate.IIssu
 }
 
 /**
- * Refuses a policy the read path would drop.
+ * Refuses a policy the read path could not read back.
  *
  * @param adapter - Adapter name, kept for parity with this package's other adapter-boundary guards;
  *   `IAM_VALIDATION_FAILED` does not carry it.
@@ -25,7 +25,7 @@ export function iamAssertSavablePolicy(adapter: string, policy: unknown): void {
 }
 
 /**
- * Refuses a role the read path would drop.
+ * Refuses a role the read path could not read back.
  *
  * @param adapter - Adapter name, kept for parity with this package's other adapter-boundary guards;
  *   `IAM_VALIDATION_FAILED` does not carry it.

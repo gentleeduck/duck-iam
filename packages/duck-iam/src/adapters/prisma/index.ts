@@ -127,7 +127,7 @@ function provenance(actor: string | undefined): {
 
 /**
  * Prisma-backed adapter; expects `accessPolicy`, `accessRole`, `accessAssignment`, `accessSubjectAttr` models.
- * SECURITY: a malformed role row is warned and skipped; a malformed policy row is warned and throws.
+ * SECURITY: a malformed policy or role row is warned about and throws.
  *
  * @template TAction - Constrains valid action strings.
  * @template TResource - Constrains valid resource strings.
