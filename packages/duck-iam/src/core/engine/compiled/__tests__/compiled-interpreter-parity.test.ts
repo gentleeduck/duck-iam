@@ -247,6 +247,22 @@ describe('compiled table / interpreter parity (round 13)', () => {
     expect(both(roles, [], { ...REQUEST, scope: 'org1' })).toEqual({ compiled: true, interpreted: true })
   })
 
+  // SECURITY: whoever wrote them meant to limit the grant. Read as no conditions, it would be given to every holder.
+  it.each([
+    ['plain', {}],
+    ['scoped', { scope: 'org1' }],
+    ['wildcard', { action: '*' }],
+  ])('a %s grant whose stored conditions cannot be read is no grant', (_, extra) => {
+    for (const unreadable of ['', 0, false, Number.NaN, 'admin', 5, true]) {
+      const conditions = unreadable as unknown as AccessControl.IConditionGroup
+      const roles = [
+        { id: 'admin', name: 'admin', permissions: [{ action: 'read', conditions, resource: 'post', ...extra }] },
+      ]
+      const request = { ...REQUEST, scope: 'org1' }
+      expect(both(roles, [], request), `${unreadable}`).toEqual({ compiled: false, interpreted: false })
+    }
+  })
+
   describe('A-F4 a duplicate role id casts no phantom RBAC vote', () => {
     // `compileTable` reads permissions positionally from the array, but roleId is
     // last-wins - so the middle entry's grant is held by nobody.

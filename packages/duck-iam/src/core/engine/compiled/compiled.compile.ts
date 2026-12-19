@@ -193,7 +193,7 @@ export function compileTable(
     for (const perm of role.permissions) {
       const scope = effectiveScopeOf(perm, role)
       const group = conditionsOf(perm)
-      const conditions = group && !matchesUnconditionally(group) ? group : undefined
+      const conditions = group === undefined || matchesUnconditionally(group) ? undefined : group
 
       let byRole: Map<string, RbacGrant[]>
       if (isWildcardPermission(perm)) {

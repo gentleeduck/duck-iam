@@ -19,7 +19,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | File | Tests | Covers |
 |---|---|---|
-| `core/engine/compiled/__tests__/compiled-interpreter-parity.test.ts` | 22 | compiled table / interpreter parity (round 13) |
+| `core/engine/compiled/__tests__/compiled-interpreter-parity.test.ts` | 25 | compiled table / interpreter parity (round 13) |
 | `core/engine/compiled/__tests__/compiled-interpreter-shape-differential.test.ts` | 4 | the compiled table and the interpreter answer every shape the same |
 | `core/engine/compiled/__tests__/compiled.boundary.test.ts` | 33 | boundary: no role grants anything |
 | `core/engine/compiled/__tests__/compiled.combine-invariance.test.ts` | 4 | wildcard action/resource patterns are separator-bound, not raw substring prefixes (confirmation) |
@@ -32,7 +32,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/compiled/__tests__/compiled.patterns.test.ts` | 7 | PatternMap finds what trying every pattern would |
 | `core/engine/compiled/__tests__/compiled.property-fuzz.test.ts` | 1 | property fuzz: production (compiled table) vs development (interpreter) agree |
 | `core/engine/compiled/__tests__/compiled.votes.test.ts` | 4 |  |
-| **Subtotal** | **222** | |
+| **Subtotal** | **225** | |
 
 ---
 
@@ -451,7 +451,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | Area | Files | Tests |
 |---|---|---|
-| Core / compiled engine | 13 | 222 |
+| Core / compiled engine | 13 | 225 |
 | Adapters | 57 | 1693 |
 | Clients | 11 | 139 |
 | Core | 186 | 3230 |
@@ -462,4 +462,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 145 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **344** | **6810** |
+| **Total** | **344** | **6813** |
