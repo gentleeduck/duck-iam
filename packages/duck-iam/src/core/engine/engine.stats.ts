@@ -14,7 +14,8 @@ export interface IIamCachesForStats {
 
 /**
  * One reading of every cache's hit/miss counters and current size.
- * NOTE: `rbacPolicy` and `mergedPolicies` hold what the interpreter reads, so they stay at zero in production.
+ * NOTE: `rbacPolicy` and `mergedPolicies` hold what `explain()` and `'first-applicable'` read, so they stay at zero in
+ * production.
  */
 export interface IStatsSnapshot {
   policies: { hits: number; misses: number; size: number }

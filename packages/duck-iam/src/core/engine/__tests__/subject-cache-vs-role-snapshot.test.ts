@@ -125,6 +125,26 @@ describe('a subject entry does not outlive the role snapshot it was resolved aga
     expect(adapter.roleReads).toBe(1)
   })
 
+  it.each([
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['-Infinity', Number.NEGATIVE_INFINITY],
+  ])('a grant boundary of %s does not lift the cap', async (_label, boundary) => {
+    const adapter = new MutableRoleAdapter(WITH_EDGE)
+    const withBoundary = Object.assign(adapter, {
+      getSubjectGrantBoundary: async (): Promise<number | null> => boundary,
+    })
+    const engine = new IamEngine({ adapter: withBoundary })
+
+    expect(await engine.can('alice', 'delete', POST)).toBe(true)
+    vi.setSystemTime(T0 + 50_000)
+    expect(await engine.can('bob', 'delete', POST)).toBe(true)
+
+    adapter.roles = WITHOUT_EDGE
+    vi.setSystemTime(T0 + TTL)
+    expect(await engine.can('bob', 'delete', POST)).toBe(false)
+  })
+
   it('a role cache that never caches does not pin a subject entry open', async () => {
     const adapter = new MutableRoleAdapter(WITH_EDGE)
     const engine = new IamEngine({ adapter, cacheTTL: 0 })

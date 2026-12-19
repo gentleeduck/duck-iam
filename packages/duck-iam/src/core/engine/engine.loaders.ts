@@ -46,29 +46,48 @@ export interface IIamLoaderDeps<
   withTimeout: <T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, label: string) => Promise<T>
 }
 
+/** When each cached value lapses. See {@link expiryOf}. */
+const expiries = new WeakMap<object, number>()
+
+/**
+ * Epoch ms at which the first of `sources` lapses; `0` when one was never cached. What is built from them lapses then.
+ * SECURITY: asked of the value, not of the cache. While one list is read another can lapse or be replaced, and the
+ * cache then knows no expiry or a later one, so what was built from the old list would last a second full `cacheTTL`.
+ */
+export function expiryOf(...sources: readonly object[]): number {
+  return Math.min(...sources.map((source) => expiries.get(source) ?? 0))
+}
+
 /**
  * Cache-or-load-once for a single key: a cache hit returns immediately, an in-flight load is joined, and
  * everything else runs exactly once through {@link runSingleFlight}. Shared by {@link loadAllCapped},
  * {@link loadRbacPolicy} and {@link loadAllPolicies}, which differ only in which cache/key/slot they read and
- * what `build`/`onSuccess` do.
+ * what `build` does. What is built from other cached values names their {@link expiryOf} as `notAfter`.
  */
-async function cacheOrBuild<T>(opts: {
+async function cacheOrBuild<T extends object>(opts: {
   cache: IamLRUCache<T>
   key: string
   slot: ISingleFlightSlot<T>
-  build: () => Promise<T>
-  onSuccess: (value: T) => void
+  build: () => Promise<{ value: T; notAfter?: number }>
 }): Promise<T> {
   const cached = opts.cache.get(opts.key)
   if (cached) return cached
   if (opts.slot.value) return opts.slot.value
+  let notAfter: number | undefined
   return runSingleFlight(
     () => opts.slot.value,
     (p) => {
       opts.slot.value = p
     },
-    opts.build,
-    opts.onSuccess,
+    async () => {
+      const built = await opts.build()
+      notAfter = built.notAfter
+      return built.value
+    },
+    (value) => {
+      opts.cache.set(opts.key, value, notAfter)
+      expiries.set(value, opts.cache.expiresAt(opts.key) ?? 0)
+    },
   )
 }
 
@@ -77,6 +96,8 @@ async function cacheOrBuild<T>(opts: {
  * only on success. Shared by {@link loadPolicies} and {@link loadRoles}, which differ only in which cache/slot/
  * adapter call/cap they use.
  * NOTE: throws above `cap` instead of caching, so e.g. a lost tenant filter is not pinned in memory for a TTL.
+ * The list is a copy: an adapter may return one array every time and edit it in place, and {@link rolesById} and
+ * {@link expiryOf} know a list by its identity.
  */
 async function loadAllCapped<T>(opts: {
   cache: IamLRUCache<T[]>
@@ -91,7 +112,7 @@ async function loadAllCapped<T>(opts: {
     key: 'all',
     slot: opts.slot,
     build: async () => {
-      const items = await opts.fetch()
+      const items = [...(await opts.fetch())]
       if (items.length > opts.cap) {
         throwIamError('IAM_ENGINE_ROW_CAP_EXCEEDED', {
           noun: opts.noun,
@@ -100,10 +121,7 @@ async function loadAllCapped<T>(opts: {
           capField: opts.capField,
         })
       }
-      return items
-    },
-    onSuccess: (items) => {
-      opts.cache.set('all', items)
+      return { value: items }
     },
   })
 }
@@ -150,8 +168,7 @@ export async function loadRoles<
   return loadAllCapped({
     cache: deps.roleCache,
     slot: deps.inFlight.roles,
-    // A copy, since an adapter may return one array every time and edit it in place; see `rolesById`.
-    fetch: async () => [...(await deps.withTimeout((opts) => deps.adapter.listRoles(opts), 'listRoles'))],
+    fetch: () => deps.withTimeout((opts) => deps.adapter.listRoles(opts), 'listRoles'),
     cap: deps.maxRoles,
     capField: 'maxRoles',
     noun: 'roles',
@@ -160,8 +177,8 @@ export async function loadRoles<
 
 /**
  * One subject's effective roles, scoped roles and attributes, single-flighted per id.
- * Throws past `maxConcurrentSubjectLoads`, and caches only until the role snapshot expires or, when the adapter
- * reports one, the subject's next grant boundary - whichever comes first.
+ * Throws past `maxConcurrentSubjectLoads`, and caches only until the role list it was resolved against lapses or, when
+ * the adapter reports one, the subject's next grant boundary - whichever comes first.
  */
 export async function resolveSubject<
   TAction extends string,
@@ -180,9 +197,8 @@ export async function resolveSubject<
       cap: deps.maxConcurrentSubjectLoads,
     })
   }
-  let boundary: number | null = null
-  // SECURITY: a failed boundary read is not `null` (which buys a full TTL); it means do not cache at all.
-  let cacheable = true
+  // Set by the load and read by the cache write below, not returned, so waiters still get a plain `Promise<ISubject>`.
+  let notAfter = 0
   return runSingleFlightKeyed(
     deps.inFlight.subjects,
     subjectId,
@@ -198,12 +214,12 @@ export async function resolveSubject<
               .withTimeout((opts) => boundaryFn.call(deps.adapter, subjectId, opts), 'getSubjectGrantBoundary')
               .catch((err: unknown) => {
                 // Advisory: the failure decides nothing, but the answer must not outlive a bound nobody can name.
-                cacheable = false
                 console.warn(
                   `[@gentleduck/iam:engine] getSubjectGrantBoundary failed for "${subjectId}"; ` +
                     `not caching this subject: ${toErrorMessage(err)}`,
                 )
-                return null
+                // SECURITY: not `null`, which is "no boundary" and buys a full TTL. One long past is never cached.
+                return 0
               })
           : Promise.resolve(null),
       ])
@@ -223,28 +239,37 @@ export async function resolveSubject<
             role === sr.role ? { ...sr, role } : { ...sr, role, scope: namedScope(byId.get(role)?.scope) ?? sr.scope },
         ),
       )
-      // Passed to the cache write below, not returned, so waiters still get a plain `Promise<ISubject>`.
-      boundary = grantBoundary
+      const rolesLapse = expiryOf(allRoles)
+      const nextChange = Math.min(grantBoundary ?? Number.POSITIVE_INFINITY, rolesLapse)
+      // A boundary that is no moment, such as `NaN`, is ignored; the role list still lapses when it does.
+      notAfter = Number.isFinite(nextChange) ? nextChange : rolesLapse
       const subject: IamRequest.ISubject = { id: subjectId, roles, scopedRoles, attributes }
       return subject
     },
-    (subject) => {
-      if (!cacheable) return
-      // `roles` and `scopedRoles` are resolved against the role snapshot, so the entry expires with it too.
-      // An absent entry (`Infinity`) was read live and imposes no cap, as it does for the merged policies.
-      deps.subjectCache.set(
-        subjectId,
-        subject,
-        Math.min(boundary ?? Number.POSITIVE_INFINITY, deps.roleCache.expiresAt('all') ?? Number.POSITIVE_INFINITY),
-      )
-    },
+    (subject) => deps.subjectCache.set(subjectId, subject, notAfter),
   )
 }
 
 /**
  * The synthetic policy role definitions compile to, so RBAC and ABAC share one evaluation path.
- * SECURITY: deep-frozen before caching; every evaluation shares it, so an in-place mutation would rewrite the model.
+ * SECURITY: deep-frozen; every evaluation shares it, so an in-place mutation would rewrite the model.
  */
+export function rbacPolicyOf(roles: AccessControl.IRole[], scopeMode: 'flat' | 'hierarchical'): AccessControl.IPolicy {
+  return deepFreezePolicy(rolesToPolicy(roles, scopeMode))
+}
+
+/**
+ * What the interpreter reads: the roles' policy, then the explicit ones.
+ * PERF: the first is left out when it has no rules, so a deployment without roles skips an empty policy.
+ */
+export function mergePolicies(
+  rbacPolicy: AccessControl.IPolicy,
+  policies: readonly AccessControl.IPolicy[],
+): AccessControl.IPolicy[] {
+  return rbacPolicy.rules.length === 0 ? [...policies] : [rbacPolicy, ...policies]
+}
+
+/** {@link rbacPolicyOf} the cached roles, memoized. */
 export async function loadRbacPolicy<
   TAction extends string,
   TResource extends string,
@@ -257,19 +282,12 @@ export async function loadRbacPolicy<
     slot: deps.inFlight.rbac,
     build: async () => {
       const roles = await loadRoles(deps)
-      return deepFreezePolicy(rolesToPolicy(roles, deps.scopeMode))
-    },
-    onSuccess: (built) => {
-      // Expire with the role snapshot it was built from; a fresh TTL would outlive its input.
-      deps.rbacPolicyCache.set('rbac', built, deps.roleCache.expiresAt('all'))
+      return { notAfter: expiryOf(roles), value: rbacPolicyOf(roles, deps.scopeMode) }
     },
   })
 }
 
-/**
- * Explicit policies plus the RBAC policy, memoized so the merge is not redone per check.
- * PERF: RBAC is prepended only when it has rules, so a deployment without roles skips an empty policy.
- */
+/** {@link mergePolicies} for the cached roles and policies, memoized. */
 export async function loadAllPolicies<
   TAction extends string,
   TResource extends string,
@@ -288,18 +306,7 @@ export async function loadAllPolicies<
         loadRoles(deps),
       ])
       deps.reportPolicyTargetProblems(policies, roles)
-      return rbacPolicy.rules.length === 0 ? policies : [rbacPolicy, ...policies]
-    },
-    onSuccess: (merged) => {
-      // Expire with the older input. An absent entry (`Infinity`) was read live and imposes no cap.
-      deps.mergedPolicyCache.set(
-        'merged',
-        merged,
-        Math.min(
-          deps.policyCache.expiresAt('all') ?? Number.POSITIVE_INFINITY,
-          deps.rbacPolicyCache.expiresAt('rbac') ?? Number.POSITIVE_INFINITY,
-        ),
-      )
+      return { notAfter: expiryOf(policies, rbacPolicy), value: mergePolicies(rbacPolicy, policies) }
     },
   })
 }
