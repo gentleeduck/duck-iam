@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
+import { type IamError, metaOf } from '../../errors'
 import type { AccessControl, IamRequest } from '../../types'
 import { IamEngine } from '../engine'
 
@@ -230,3 +231,74 @@ it.each(['production', 'development'] as const)(
     expect(await allowed('read', ['a'])).toBe(true)
   },
 )
+
+describe('a beforeEvaluate hook that loses the role list', () => {
+  const policy = (
+    id: string,
+    effect: AccessControl.Effect,
+    action: string,
+    roles?: string[],
+  ): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id,
+    name: id,
+    rules: [{ actions: [action], conditions: { all: [] }, effect, id, priority: 0, resources: ['post'] }],
+    ...(roles && { targets: { roles } }),
+  })
+
+  const engineWith = <TMode extends 'development' | 'production'>(
+    mode: TMode,
+    policyCombine: AccessControl.PolicyCombine,
+    denied: string,
+    roles: unknown,
+  ): IamEngine<string, string, string, string, TMode> =>
+    new IamEngine<string, string, string, string, TMode>({
+      adapter: new IamMemoryAdapter({
+        assignments: { u1: ['banned'] },
+        policies: [policy('guard', 'deny', denied, ['banned']), policy('open', 'allow', 'read')],
+        roles: [{ id: 'banned', name: 'Banned', permissions: [] }],
+      }),
+      hooks: { beforeEvaluate: (r) => ({ ...r, subject: { ...r.subject, roles: roles as string[] } }) },
+      mode,
+      policyCombine,
+    })
+  const LOST = [undefined, null, 'banned', { 0: 'banned' }, 7]
+
+  // Reading it as "no roles" would skip the deny that targets `banned`, and everyone else may read.
+  it.each([
+    ['development', 'and', 'read'],
+    ['development', 'and', '*'],
+    ['development', 'first-applicable', 'read'],
+    ['production', 'and', 'read'],
+    ['production', 'and', '*'],
+  ] as const)('is denied, not read as holding no roles (mode: %s, %s, deny on %s)', async (mode, combine, denied) => {
+    const canRead = async (roles: unknown): Promise<[boolean, boolean]> => {
+      const engine = engineWith(mode, combine, denied, roles)
+      const batch: Record<string, boolean> = await engine.permissions('u1', [{ action: 'read', resource: 'post' }])
+      return [await engine.can('u1', 'read', { attributes: {}, type: 'post' }), batch['read:post']!]
+    }
+
+    for (const lost of LOST) expect(await canRead(lost)).toEqual([false, false])
+    // Controls: the same store answers a real list, empty or not.
+    expect(await canRead(['banned'])).toEqual([false, false])
+    expect(await canRead([])).toEqual([true, true])
+  })
+
+  it('makes explain() throw, where a trace would show an answer no check gives', async () => {
+    const explain = (roles: unknown): Promise<unknown> =>
+      engineWith('development', 'and', 'read', roles).explain('u1', 'read', { attributes: {}, type: 'post' })
+
+    for (const lost of LOST) {
+      const err = await explain(lost).then(
+        () => undefined,
+        (e: unknown) => e as IamError<'IAM_VALIDATION_FAILED'>,
+      )
+      expect(err?.code).toBe('IAM_VALIDATION_FAILED')
+      expect(err && metaOf(err, 'IAM_VALIDATION_FAILED')).toEqual({
+        issues: ['`beforeEvaluate` returned a `subject.roles` that is not an array'],
+        kind: 'request',
+      })
+    }
+    await expect(explain([])).resolves.toMatchObject({ decision: { allowed: true } })
+  })
+})

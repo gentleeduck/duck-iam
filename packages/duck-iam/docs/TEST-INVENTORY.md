@@ -182,7 +182,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine-permissions-key-collision.test.ts` | 1 | permissions() key collisions |
 | `core/engine/__tests__/engine-priority-nonfinite.test.ts` | 32 |  |
 | `core/engine/__tests__/engine-subject-load-shed.test.ts` | 7 | IamEngine constructor: maxConcurrentSubjectLoads validation |
-| `core/engine/__tests__/engine-subject-roles-type-confusion.test.ts` | 8 | Engine subject.roles type-confusion defense |
+| `core/engine/__tests__/engine-subject-roles-type-confusion.test.ts` | 14 | Engine subject.roles type-confusion defense |
 | `core/engine/__tests__/engine-temporal-now.test.ts` | 4 | engine auto-injects environment.now for temporal policies |
 | `core/engine/__tests__/engine.bound.test.ts` | 13 | IamEngine.withTransaction |
 | `core/engine/__tests__/engine.factory.test.ts` | 3 | iamEngine factory |
@@ -307,7 +307,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 66 | validateRoles() |
-| **Subtotal** | **3059** | |
+| **Subtotal** | **3065** | |
 
 ---
 
@@ -451,7 +451,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 11 | 161 |
 | Adapters | 57 | 1693 |
 | Clients | 11 | 139 |
-| Core | 185 | 3059 |
+| Core | 185 | 3065 |
 | Devtools | 9 | 201 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
@@ -459,4 +459,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 141 |
 | Package surface | 12 | 124 |
 | Other | 1 | 4 |
-| **Total** | **341** | **6575** |
+| **Total** | **341** | **6581** |

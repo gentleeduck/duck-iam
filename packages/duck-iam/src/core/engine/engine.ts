@@ -949,12 +949,20 @@ export class IamEngine<
   /**
    * Runs `beforeEvaluate` if wired, then defaults the request's evaluation clock; the hook runs first so a
    * hook-pinned `now` wins. Shared by `authorize()`, `explain()` and `permissions()`'s per-check loop.
+   * Throws when the hook returns a request without a role list.
    */
   private async _runBeforeEvaluateAndDefaultClock(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
   ): Promise<IamRequest.IAccessRequest<TAction, TResource, TScope>> {
     if (this._hooks.beforeEvaluate) {
       req = await this._runBeforeEvaluate(req)
+      // SECURITY: a hook can lose the role list. Read as "no roles", every deny that targets a role is skipped.
+      if (!Array.isArray(req.subject.roles)) {
+        throwIamError('IAM_VALIDATION_FAILED', {
+          kind: 'request',
+          issues: ['`beforeEvaluate` returned a `subject.roles` that is not an array'],
+        })
+      }
     }
     return ensureEnvNow(req)
   }
