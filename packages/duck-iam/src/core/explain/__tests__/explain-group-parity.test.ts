@@ -85,6 +85,40 @@ describe('a traced condition group agrees with the group the engine decided on',
     expect(groups.map(decidedGroupResult)).toEqual([nine, ten, 'refused'])
   })
 
+  const yes: AccessControl.ICondition = { field: 'action', operator: 'eq', value: 'read' }
+  const no: AccessControl.ICondition = { ...yes, value: 'write' }
+  const fails = { ...yes, operator: 'no-such-operator' } as unknown as AccessControl.ICondition
+
+  // The engine stops at the item that settles a group, so one that fails counts only if it was asked.
+  it.each<[string, AccessControl.IConditionGroup, boolean | 'refused', boolean[]]>([
+    ['all of: no, fails', { all: [no, fails] }, false, [false]],
+    ['all of: yes, fails', { all: [yes, fails] }, 'refused', []],
+    ['all of: fails, no', { all: [fails, no] }, 'refused', []],
+    ['any of: yes, fails', { any: [yes, fails] }, true, [true]],
+    ['any of: no, fails', { any: [no, fails] }, 'refused', []],
+    ['any of: fails, yes', { any: [fails, yes] }, 'refused', []],
+    ['none of: yes, fails', { none: [yes, fails] }, false, [true]],
+    ['none of: no, fails', { none: [no, fails] }, 'refused', []],
+    ['none of: fails, yes', { none: [fails, yes] }, 'refused', []],
+    ['any of: yes, (all of: yes, fails), no', { any: [yes, { all: [yes, fails] }, no] }, true, [true, false]],
+    ['all of: (any of: yes, fails), yes', { all: [{ any: [yes, fails] }, yes] }, true, [true, true]],
+    ['all of: no, (all of: text)', { all: [no, malformedGroup('{"all":"text"}')] }, false, [false]],
+    ['any of: yes, ten groups deep in all', { any: [yes, nested('all', 9)] }, true, [true, true]],
+    ['any of: yes, eleven groups deep in all', { any: [yes, nested('all', 10)] }, true, [true]],
+  ])('%s. Answered as the engine answers it, and shows what can be shown', (_label, group, answer, shown) => {
+    expect(decidedGroupResult(group)).toBe(answer)
+    expect(tracedGroupResult(group)).toBe(answer)
+    expect(tracedGroup(group).conditions.children.map((child) => child.result)).toEqual(shown)
+  })
+
+  it.each(['null', '""', '"text"', '7', '{}'])('%s in place of the items is refused by name', (items) => {
+    for (const key of ['all', 'any', 'none']) {
+      const group = malformedGroup(`{"${key}":${items}}`)
+      expect(decidedGroupResult(group)).toBe('refused')
+      expect(tracedGroup(group).conditionError).toBe('IAM_CONDITION_ITEMS_NOT_ARRAY')
+    }
+  })
+
   it('the empty object specifically is true on both paths, not false', () => {
     // Pinned as an absolute: two paths agreeing on the wrong answer would satisfy the parity check above.
     const empty = malformedGroup('{}')

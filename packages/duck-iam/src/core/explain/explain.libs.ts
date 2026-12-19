@@ -1,20 +1,11 @@
 import { evalConditionGroup, resolveConditionValue } from '../conditions/conditions'
-import { evalCondition } from '../conditions/conditions.libs'
-import { throwIamError } from '../errors'
+import { evalCondition, isCondition } from '../conditions/conditions.libs'
 import { toErrorMessage } from '../errors/normalize'
 import { combiners, isRuleEffect, policyApplies, policyHasDenyRule, ranksByPriority } from '../evaluate/evaluate.libs'
 import { IAM_RBAC_POLICY_ID } from '../rbac/rbac'
 import { matchesAction, matchesResource, resolve } from '../resolve'
 import type { AccessControl, IamRequest } from '../types'
 import type { Explain } from './explain.types'
-
-/** Maximum nesting depth for traced condition groups. */
-const MAX_TRACE_DEPTH = 10
-
-/** Distinguishes a flat {@link AccessControl.ICondition} from a nested {@link AccessControl.IConditionGroup}. */
-function isCondition(item: AccessControl.ICondition | AccessControl.IConditionGroup): item is AccessControl.ICondition {
-  return 'field' in item
-}
 
 /**
  * Trace a single leaf condition, capturing actual vs expected values and the result.
@@ -28,53 +19,37 @@ function traceLeaf(req: IamRequest.IAccessRequest, cond: AccessControl.IConditio
   return { type: 'condition', field: cond.field, operator: cond.operator, expected, actual, result }
 }
 
-/** Trace a single condition item, dispatching to leaf or group tracer. */
-function traceItem(
-  req: IamRequest.IAccessRequest,
-  item: AccessControl.ICondition | AccessControl.IConditionGroup,
-  depth: number,
-): Explain.Trace {
-  return isCondition(item) ? traceLeaf(req, item) : traceGroup(req, item, depth)
+/** A group's items, and the key the engine reads them under. `{}` is no conditions, the same as an empty `all`. */
+function itemsOf(
+  group: AccessControl.IConditionGroup,
+): [Explain.IGroupTrace['logic'], ReadonlyArray<AccessControl.ICondition | AccessControl.IConditionGroup>] {
+  if ('all' in group) return ['all', group.all]
+  if ('any' in group) return ['any', group.any]
+  if ('none' in group) return ['none', group.none]
+  return ['all', []]
 }
 
-/** Recursively trace a condition group, producing child traces for each item. */
+/**
+ * Recursively trace a condition group, producing child traces for each item.
+ * SECURITY: `result` is what the engine answers, and what the engine refuses throws the same error here.
+ * NOTE: items after the one that settled the group are traced too. The engine never asked those, so one it could not
+ * have answered says nothing about the decision and is left out.
+ */
 function traceGroup(
   req: IamRequest.IAccessRequest,
   group: AccessControl.IConditionGroup,
   depth = 0,
 ): Explain.IGroupTrace {
-  if (depth >= MAX_TRACE_DEPTH) {
-    // SECURITY: same contract as `evalConditionGroup` - too deep is Indeterminate, not `false`. `traceRule` records
-    // it as a `conditionError` so the trace casts the vote the decision path casts.
-    throwIamError('IAM_CONDITION_GROUP_INVALID', {
-      reason: 'depth',
-      detail: `condition nesting exceeds ${MAX_TRACE_DEPTH}`,
-    })
-  }
-
-  // `in` raises a bare TypeError on a non-object, so hand that case to the function that names it.
-  if (group === null || typeof group !== 'object') {
-    return { type: 'group', logic: 'all', result: evalConditionGroup(req, group, depth), children: [] }
-  }
-
-  if ('all' in group) {
-    const children = group.all.map((item) => traceItem(req, item, depth + 1))
-    return { type: 'group', logic: 'all', result: children.every((c) => c.result), children }
-  }
-
-  if ('any' in group) {
-    const children = group.any.map((item) => traceItem(req, item, depth + 1))
-    return { type: 'group', logic: 'any', result: children.some((c) => c.result), children }
-  }
-
-  if ('none' in group) {
-    const children = group.none.map((item) => traceItem(req, item, depth + 1))
-    return { type: 'group', logic: 'none', result: children.every((c) => !c.result), children }
-  }
-
-  // No `all`/`any`/`none`: `{}` is unconditionally true and an unrecognised key is refused. Delegated rather than
-  // reimplemented, since there are no children to trace and a hand-copy would drift from the decision path.
-  return { type: 'group', logic: 'all', result: evalConditionGroup(req, group, depth), children: [] }
+  const result = evalConditionGroup(req, group, depth)
+  const [logic, items] = itemsOf(group)
+  const children = items.flatMap((item): Explain.Trace[] => {
+    try {
+      return [isCondition(item) ? traceLeaf(req, item) : traceGroup(req, item, depth + 1)]
+    } catch {
+      return []
+    }
+  })
+  return { type: 'group', logic, result, children }
 }
 
 /** Trace a single rule evaluation: action match, resource match, and condition tree. */

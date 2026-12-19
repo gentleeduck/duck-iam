@@ -260,14 +260,14 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/evaluate/__tests__/unconditional-agreement.test.ts` | 47 | matchesUnconditionally agrees with evalConditionGroup |
 | `core/evaluate/__tests__/unknown-algorithm.test.ts` | 6 | a policy with an unrecognised combining algorithm |
 | `core/evaluate/__tests__/unknown-effect-fail-closed.test.ts` | 12 | an unrecognised rule effect is Indeterminate, never an abstention |
-| `core/explain/__tests__/explain-agrees-with-the-decision.test.ts` | 14 | explain() agrees with the decision path |
+| `core/explain/__tests__/explain-agrees-with-the-decision.test.ts` | 16 | explain() agrees with the decision path |
 | `core/explain/__tests__/explain-evaluate-parity.test.ts` | 35 | explain and evaluate name the same rule |
-| `core/explain/__tests__/explain-group-parity.test.ts` | 12 | a traced condition group agrees with the group the engine decided on |
+| `core/explain/__tests__/explain-group-parity.test.ts` | 31 | a traced condition group agrees with the group the engine decided on |
 | `core/explain/__tests__/explain-indeterminate-parity.test.ts` | 28 | explain() absorbs a throwing rule exactly as the decision path does |
 | `core/explain/__tests__/explain-leaf-parity.test.ts` | 2 | a traced leaf agrees with the leaf the engine decided on |
 | `core/explain/__tests__/explain-reserved-refusal-parity.test.ts` | 6 | explain() refuses the reserved token the way the decision path does |
 | `core/explain/__tests__/explain.libs.test.ts` | 24 | tracePolicy() combining algorithms |
-| `core/explain/__tests__/explain.test.ts` | 25 | iamEscapeHtml |
+| `core/explain/__tests__/explain.test.ts` | 26 | iamEscapeHtml |
 | `core/pending/__tests__/pending.test.ts` | 26 | createPending |
 | `core/rbac/__tests__/e2e-scope-inheritance.e2e.test.ts` | 25 |  |
 | `core/rbac/__tests__/e2e-scope-modes-and-order.e2e.test.ts` | 15 |  |
@@ -308,7 +308,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 66 | validateRoles() |
-| **Subtotal** | **3168** | |
+| **Subtotal** | **3190** | |
 
 ---
 
@@ -452,7 +452,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 12 | 205 |
 | Adapters | 57 | 1693 |
 | Clients | 11 | 139 |
-| Core | 185 | 3168 |
+| Core | 185 | 3190 |
 | Devtools | 9 | 201 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
@@ -460,4 +460,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 141 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **342** | **6727** |
+| **Total** | **342** | **6749** |

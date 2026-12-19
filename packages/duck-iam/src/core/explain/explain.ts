@@ -133,18 +133,12 @@ function buildSummary(
   }
 
   for (const pt of policyTraces) {
-    const matched = pt.rules.filter((r) => r.matched).length
-    const total = pt.rules.length
-
     if (!traceIsApplicable(pt)) {
       parts.push(`  ${pt.policyId}: not applicable to this request`)
-    } else if (pt.decidingRuleId) {
-      parts.push(`  ${pt.policyId} [${pt.algorithm}]: ${pt.reason} (${matched}/${total} rules matched)`)
-    } else {
-      parts.push(
-        `  ${pt.policyId} [${pt.algorithm}]: no matching rules. Defaulted to ${pt.result} (0/${total} rules evaluated)`,
-      )
+      continue
     }
+    const matched = pt.rules.filter((r) => r.matched).length
+    parts.push(`  ${pt.policyId} [${pt.algorithm}]: ${pt.reason} (${matched}/${pt.rules.length} rules matched)`)
   }
 
   parts.push(`  Result: ${decision.reason}`)
