@@ -78,6 +78,20 @@ describe('resolveEffectiveRoles()', () => {
 })
 
 // A phantom inherited id would match ABAC `subject.roles contains` rules. Directly assigned ids stay (pinned above).
+describe('resolveEffectiveRoles() over a map of roles by id', () => {
+  it('answers and reports exactly as it does over the list', () => {
+    const list = [viewer, editor, admin]
+    const byId = new Map(list.map((role) => [role.id, role]))
+    for (const assigned of [['admin'], ['viewer', 'editor'], ['ghost', 'editor'], []]) {
+      const reported: Record<'list' | 'map', string[]> = { list: [], map: [] }
+      const fromList = resolveEffectiveRoles(assigned, list, (id) => reported.list.push(id))
+      const fromMap = resolveEffectiveRoles(assigned, byId, (id) => reported.map.push(id))
+      expect(fromMap).toEqual(fromList)
+      expect(reported.map).toEqual(reported.list)
+    }
+  })
+})
+
 describe('resolveEffectiveRoles() drops inherited ids that no role defines', () => {
   const ghostParent: AccessControl.IRole = { id: 'r', inherits: ['ghost'], name: 'R', permissions: [] }
 

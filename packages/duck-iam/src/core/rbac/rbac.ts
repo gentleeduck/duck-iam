@@ -130,17 +130,18 @@ export function rolesToPolicy(
  * {@link MAX_INHERITANCE_DEPTH}. Inherited IDs with no definition are dropped; assigned IDs are kept.
  *
  * @param assignedRoles Role IDs directly assigned to the subject.
- * @param allRoles      Every role definition, used to resolve `inherits`.
+ * @param allRoles      Every role definition, used to resolve `inherits`: a list, or a map by id, which spares
+ *   indexing the list again when many subjects are resolved against one.
  * @param reportUndefinedAssigned Called with an assigned ID no role defines. Kept as an effective role, but its
  *   `inherits` cannot be walked, so every role it would have conferred is absent with nothing else to show it.
  * @returns Closed set of effective role IDs (assigned + defined inherited).
  */
 export function resolveEffectiveRoles(
   assignedRoles: string[],
-  allRoles: AccessControl.IRole[],
+  allRoles: AccessControl.IRole[] | ReadonlyMap<string, AccessControl.IRole>,
   reportUndefinedAssigned?: (roleId: string) => void,
 ): string[] {
-  const rolesMap = new Map(allRoles.map((r) => [r.id, r]))
+  const rolesMap = Array.isArray(allRoles) ? new Map(allRoles.map((r) => [r.id, r])) : allRoles
   const effective = new Set<string>()
   // NOTE: shallowest depth per role (see `collectPermissions`). `effective` can't be the visited set: it would pin a
   // role to the depth it was first reached at.

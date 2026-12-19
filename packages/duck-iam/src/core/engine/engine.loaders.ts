@@ -124,6 +124,18 @@ export async function loadPolicies<
   })
 }
 
+/** The roles of each loaded list by id, so that loading a subject does not walk the whole catalog. */
+const roleIndexes = new WeakMap<readonly AccessControl.IRole[], ReadonlyMap<string, AccessControl.IRole>>()
+
+/** `roles` by id, the last of two with one id winning. WARN: built once per list, so never edit a list it was given. */
+function rolesById(roles: readonly AccessControl.IRole[]): ReadonlyMap<string, AccessControl.IRole> {
+  const known = roleIndexes.get(roles)
+  if (known) return known
+  const index = new Map(roles.map((r) => [r.id, r]))
+  roleIndexes.set(roles, index)
+  return index
+}
+
 /**
  * Every role definition, loaded like {@link loadPolicies} and capped by `maxRoles`.
  * Loaded whole, not per subject, because expanding `inherits` needs the full graph.
@@ -137,7 +149,8 @@ export async function loadRoles<
   return loadAllCapped({
     cache: deps.roleCache,
     slot: deps.inFlight.roles,
-    fetch: () => deps.withTimeout((opts) => deps.adapter.listRoles(opts), 'listRoles'),
+    // A copy, since an adapter may return one array every time and edit it in place; see `rolesById`.
+    fetch: async () => [...(await deps.withTimeout((opts) => deps.adapter.listRoles(opts), 'listRoles'))],
     cap: deps.maxRoles,
     capField: 'maxRoles',
     noun: 'roles',
@@ -193,7 +206,8 @@ export async function resolveSubject<
               })
           : Promise.resolve(null),
       ])
-      const roles = resolveEffectiveRoles(assignedRoles, allRoles, (roleId) =>
+      const byId = rolesById(allRoles)
+      const roles = resolveEffectiveRoles(assignedRoles, byId, (roleId) =>
         deps.reportUndefinedAssignedRole(subjectId, roleId),
       )
       const scopedRolesFn = deps.adapter.getSubjectScopedRoles
@@ -202,11 +216,9 @@ export async function resolveSubject<
         : undefined
       // Scoped assignments close over `inherits` too. Inherited roles take their own `IRole.scope` (as
       // `rolesToPolicy` gates them), else the row's; the directly assigned role keeps `sr.scope`.
-      const rolesById = new Map(allRoles.map((r) => [r.id, r]))
       const scopedRoles = assignedScopedRoles?.flatMap((sr) =>
-        resolveEffectiveRoles([sr.role], allRoles, (roleId) => deps.reportUndefinedAssignedRole(subjectId, roleId)).map(
-          (role) =>
-            role === sr.role ? { ...sr, role } : { ...sr, role, scope: rolesById.get(role)?.scope ?? sr.scope },
+        resolveEffectiveRoles([sr.role], byId, (roleId) => deps.reportUndefinedAssignedRole(subjectId, roleId)).map(
+          (role) => (role === sr.role ? { ...sr, role } : { ...sr, role, scope: byId.get(role)?.scope ?? sr.scope }),
         ),
       )
       // Passed to the cache write below, not returned, so waiters still get a plain `Promise<ISubject>`.

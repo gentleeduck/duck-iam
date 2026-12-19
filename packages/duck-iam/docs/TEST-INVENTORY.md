@@ -191,7 +191,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine.libs.enrich-scope.test.ts` | 19 | enrichSubjectWithScopedRoles |
 | `core/engine/__tests__/engine.libs.test.ts` | 28 | ensureEnvNow |
 | `core/engine/__tests__/engine.lifecycle.test.ts` | 11 | runHealthCheck |
-| `core/engine/__tests__/engine.loaders.test.ts` | 27 | loadPolicies |
+| `core/engine/__tests__/engine.loaders.test.ts` | 29 | loadPolicies |
 | `core/engine/__tests__/engine.mutation-events.test.ts` | 16 | engine.admin emits a mutation event per write |
 | `core/engine/__tests__/engine.production-hooks.test.ts` | 33 | afterEvaluate / onDeny fire in production too |
 | `core/engine/__tests__/engine.stats.test.ts` | 5 | statsSnapshot |
@@ -277,7 +277,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/rbac/__tests__/permission-condition-depth-parity.test.ts` | 19 | an `any` permission condition costs the same depth as an `all` one |
 | `core/rbac/__tests__/rbac-scope-attribution.test.ts` | 6 | rolesToPolicy() scope attribution |
 | `core/rbac/__tests__/rbac-scope-inheritance.test.ts` | 27 | a permission inherited across a scope boundary keeps its declarer scope |
-| `core/rbac/__tests__/rbac.test.ts` | 25 | resolveEffectiveRoles() |
+| `core/rbac/__tests__/rbac.test.ts` | 26 | resolveEffectiveRoles() |
 | `core/rbac/__tests__/role-declared-scope-hierarchy.test.ts` | 20 |  |
 | `core/resolve/__tests__/empty-scope-contract.test.ts` | 16 | matchesScope treats an empty scope as a value, not a wildcard |
 | `core/resolve/__tests__/resolve-attribute-value-contract.test.ts` | 19 | resolve() returns only values that conform to AttributeValue |
@@ -307,7 +307,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 66 | validateRoles() |
-| **Subtotal** | **3067** | |
+| **Subtotal** | **3070** | |
 
 ---
 
@@ -451,7 +451,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 11 | 161 |
 | Adapters | 57 | 1693 |
 | Clients | 11 | 139 |
-| Core | 185 | 3067 |
+| Core | 185 | 3070 |
 | Devtools | 9 | 201 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
@@ -459,4 +459,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 141 |
 | Package surface | 12 | 124 |
 | Other | 1 | 4 |
-| **Total** | **341** | **6583** |
+| **Total** | **341** | **6586** |
