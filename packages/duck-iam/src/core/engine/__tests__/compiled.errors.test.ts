@@ -43,6 +43,27 @@ describe('compileTable throws IAM_POLICY_COMPILE_FAILED for a shape it cannot wa
       expect(meta).toEqual(expected)
     }
   })
+
+  // Without an id to name it by, a role is named by its place in the list.
+  it.each([
+    ['is not an object', null, 'role at index 1 is not an object'],
+    ['is text', 'editor', 'role at index 1 is not an object'],
+    ['has no id and no permissions', {}, 'role at index 1: `permissions` is not an array'],
+    [
+      'has text for its second permission',
+      { id: 'r', permissions: [{ action: 'read', resource: 'doc' }, 'read:doc'] },
+      'role "r": permission at index 1 is not an object',
+    ],
+  ])('a role that %s', (_label, role, detail) => {
+    const good: AccessControl.IRole = { id: 'r', name: 'R', permissions: [] }
+    try {
+      compileTable([good, role as unknown as AccessControl.IRole], [], 'and')
+      expect.unreachable()
+    } catch (err) {
+      const meta = metaOf(err as IamError<'IAM_POLICY_COMPILE_FAILED'>, 'IAM_POLICY_COMPILE_FAILED')
+      expect(meta).toEqual({ detail, policyId: '__rbac__' })
+    }
+  })
 })
 
 describe('IamEngine: IAM_POLICY_COMPILE_FAILED reaches onPolicyError, still typed, then fails closed', () => {

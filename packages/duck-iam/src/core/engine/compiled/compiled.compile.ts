@@ -3,7 +3,7 @@
 import { matchesUnconditionally } from '../../conditions/conditions'
 import { throwIamError } from '../../errors'
 import { combiners, isRuleEffect, policyTargetsActionResource, ranksByPriority } from '../../evaluate/evaluate.libs'
-import { MAX_INHERITANCE_DEPTH, rolesToPolicy } from '../../rbac'
+import { IAM_RBAC_POLICY_ID, MAX_INHERITANCE_DEPTH, rolesToPolicy } from '../../rbac'
 import type { AccessControl } from '../../types'
 import { CellKind, type CompiledTable, type DynamicPolicyGroup, type RbacGrant } from './compiled.types'
 
@@ -48,6 +48,29 @@ function assertCompilablePolicy(policy: AccessControl.IPolicy): void {
       throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId, detail: `${at}: \`resources\` is not an array` })
     }
   }
+}
+
+/** What stops the compiler from walking a role, if anything. */
+function roleProblem(role: AccessControl.IRole): string | undefined {
+  if (role === null || typeof role !== 'object') return ' is not an object'
+  if (!Array.isArray(role.permissions)) return ': `permissions` is not an array'
+  // SECURITY: text can be walked too, one parent per letter, and a role with that id would lend its permissions.
+  if (role.inherits != null && !Array.isArray(role.inherits)) return ': `inherits` is not an array'
+  for (let i = 0; i < role.permissions.length; i++) {
+    const perm = role.permissions[i]
+    if (perm === null || typeof perm !== 'object') return `: permission at index ${i} is not an object`
+    if (typeof perm.action !== 'string') return `: permission at index ${i}: \`action\` is not a string`
+    if (typeof perm.resource !== 'string') return `: permission at index ${i}: \`resource\` is not a string`
+  }
+  return undefined
+}
+
+/** As {@link assertCompilablePolicy}, for a role. It is reported under the policy the interpreter turns roles into. */
+function assertCompilableRole(role: AccessControl.IRole, index: number): void {
+  const problem = roleProblem(role)
+  if (problem === undefined) return
+  const at = typeof role?.id === 'string' ? `role ${JSON.stringify(role.id)}` : `role at index ${index}`
+  throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId: IAM_RBAC_POLICY_ID, detail: `${at}${problem}` })
 }
 
 /**
@@ -120,7 +143,7 @@ function holdersOf(roles: readonly AccessControl.IRole[], roleId: ReadonlyMap<st
 
 /**
  * Compiles roles and policies into a flat lookup table. ABAC and RBAC stay separate votes, combined in `lookup()`.
- * Throws `IAM_POLICY_COMPILE_FAILED` on a malformed policy.
+ * Throws `IAM_POLICY_COMPILE_FAILED` on a malformed policy or role.
  */
 export function compileTable(
   roles: readonly AccessControl.IRole[],
@@ -135,6 +158,7 @@ export function compileTable(
     if (isResidualPolicy(policy)) residualPolicies.push(policy)
     else flatPolicies.push(policy)
   }
+  for (let i = 0; i < roles.length; i++) assertCompilableRole(roles[i]!, i)
 
   // RBAC's residual source: only wildcarded permissions, with ids/inherits/scope kept so inheritance resolves.
   // Not in `residualPolicies`: it is one of three sources of the single RBAC vote (see compiled.types.ts).

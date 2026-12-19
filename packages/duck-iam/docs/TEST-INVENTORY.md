@@ -158,8 +158,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/admin-write-cache-coherence.test.ts` | 7 | a long-lived engine after every admin write |
 | `core/engine/__tests__/admin.batch.test.ts` | 12 | IAdmin batch writes |
 | `core/engine/__tests__/broken-adapter-fail-closed.test.ts` | 5 | a broken store read |
-| `core/engine/__tests__/compile-failure-is-reported.test.ts` | 6 | a compile failure fails closed and is reported |
-| `core/engine/__tests__/compiled.errors.test.ts` | 6 | compileTable throws IAM_POLICY_COMPILE_FAILED for a shape it cannot walk |
+| `core/engine/__tests__/compile-failure-is-reported.test.ts` | 17 | a compile failure fails closed and is reported |
+| `core/engine/__tests__/compiled.errors.test.ts` | 10 | compileTable throws IAM_POLICY_COMPILE_FAILED for a shape it cannot walk |
 | `core/engine/__tests__/condition-path-dead-on-arrival.test.ts` | 11 | a condition reading a path that can never resolve is reported |
 | `core/engine/__tests__/dead-rule-reports-do-not-suppress-each-other.test.ts` | 1 | a rule dead for two unrelated reasons at once reports both |
 | `core/engine/__tests__/decision-failure-discriminant.test.ts` | 6 | IDecision distinguishes a policy deny from a broken engine |
@@ -211,7 +211,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/policy-combine-validation.test.ts` | 11 | policyCombine validation |
 | `core/engine/__tests__/policy-targets-dead-vocabulary.test.ts` | 18 | a policy whose action/resource targets no rule can match is reported |
 | `core/engine/__tests__/policy-targets-unknown-role.test.ts` | 9 | a policy targeting a role nothing defines is reported, not silent |
-| `core/engine/__tests__/preload-surfaces-compile-error.test.ts` | 10 |  |
+| `core/engine/__tests__/preload-surfaces-compile-error.test.ts` | 12 |  |
 | `core/engine/__tests__/preload-validates-storage.test.ts` | 12 | preload is the only check on rows the write path never saw |
 | `core/engine/__tests__/role-created-after-subject-cached.test.ts` | 4 | a role created after a subject was cached |
 | `core/engine/__tests__/rule-excluded-by-its-own-policy.test.ts` | 10 | a rule its own policy’s targets never admit is reported |
@@ -306,7 +306,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 66 | validateRoles() |
-| **Subtotal** | **3057** | |
+| **Subtotal** | **3074** | |
 
 ---
 
@@ -450,7 +450,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 11 | 196 |
 | Adapters | 57 | 1693 |
 | Clients | 11 | 139 |
-| Core | 184 | 3057 |
+| Core | 184 | 3074 |
 | Devtools | 9 | 201 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
@@ -458,4 +458,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 141 |
 | Package surface | 12 | 124 |
 | Other | 1 | 4 |
-| **Total** | **340** | **6608** |
+| **Total** | **340** | **6625** |

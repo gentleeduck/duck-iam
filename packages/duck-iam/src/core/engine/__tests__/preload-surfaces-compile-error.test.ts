@@ -26,6 +26,21 @@ describe.each(['development', 'production'] as const)('mode: %s', (mode) => {
     expect(health.lastError).toBe('IAM_POLICY_COMPILE_FAILED')
   })
 
+  // Walked as a list, the text 'viewer' is six parents, one of them the role `v`.
+  it('a role that inherits by text grants nobody anything, and says so', async () => {
+    const roles = [
+      { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },
+      { id: 'editor', inherits: 'viewer', name: 'Editor', permissions: [{ action: 'edit', resource: 'post' }] },
+      { id: 'v', name: 'V', permissions: [{ action: 'delete', resource: 'post' }] },
+    ] as unknown as AccessControl.IRole[]
+    const engine = new IamEngine({ adapter: new IamMemoryAdapter({ assignments: { u1: ['editor'] }, roles }), mode })
+    for (const action of ['delete', 'read', 'edit']) {
+      expect(await engine.can('u1', action, { attributes: {}, type: 'post' }), action).toBe(false)
+    }
+    expect(await engine.healthCheck()).toMatchObject({ lastError: 'IAM_POLICY_COMPILE_FAILED', ok: false })
+    await expect(engineOf([], roles).preload()).rejects.toThrow()
+  })
+
   it.each([1, 32, 33, 1_000])('%i roles preload, report healthy and say nothing', async (count) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {

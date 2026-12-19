@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
-import { type IamError, metaOf } from '../../errors'
+import { type IamError, metaOf, throwIamError } from '../../errors'
 import type { AccessControl } from '../../types'
 import { IamEngine } from '../engine'
 
@@ -90,6 +90,136 @@ describe('a compile failure fails closed and is reported', () => {
       expect(metaOf(seen[0]?.err as IamError<'IAM_POLICY_COMPILE_FAILED'>, 'IAM_POLICY_COMPILE_FAILED').detail).toBe(
         expected,
       )
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it.each([
+    ['no `permissions`', {}, 'role "bad": `permissions` is not an array'],
+    ['text for `inherits`', { inherits: 'role-0', permissions: [] }, 'role "bad": `inherits` is not an array'],
+    [
+      'a permission that is not an object',
+      { permissions: [null] },
+      'role "bad": permission at index 0 is not an object',
+    ],
+    [
+      'a permission with no `action`',
+      { permissions: [{ action: 'read', resource: 'post' }, { resource: 'post' }] },
+      'role "bad": permission at index 1: `action` is not a string',
+    ],
+    [
+      'a permission whose `resource` is a number',
+      { permissions: [{ action: 'read', resource: 7 }] },
+      'role "bad": permission at index 0: `resource` is not a string',
+    ],
+  ])('names the role for %s', async (_label, shape, expected) => {
+    const error = spyError()
+    const seen: Array<{ id: string; err: Error }> = []
+    try {
+      const bad = { id: 'bad', name: 'bad', ...shape } as unknown as AccessControl.IRole
+      const engine = new IamEngine({
+        adapter: new IamMemoryAdapter({ assignments: { u1: ['role-0'] }, policies: [], roles: [...rolesOf(1), bad] }),
+        hooks: {
+          onPolicyError: (err, id) => {
+            seen.push({ id, err })
+          },
+        },
+        mode: 'production',
+      })
+      expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(false)
+      // Roles are one generated policy to a hook, whichever of them is at fault.
+      expect(seen[0]?.id).toBe('__rbac__')
+      expect(metaOf(seen[0]?.err as IamError<'IAM_POLICY_COMPILE_FAILED'>, 'IAM_POLICY_COMPILE_FAILED').detail).toBe(
+        expected,
+      )
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  const CANNOT_BUILD =
+    '[@gentleduck/iam:engine] the compiled table could not be built; every request will be denied until this is fixed. '
+
+  it.each([
+    ['policy', { policies: malformed(), roles: rolesOf(1) }, 'Policy "bad": `rules` is missing or not an array'],
+    [
+      'role',
+      { policies: [], roles: [...rolesOf(1), { id: 'bad', name: 'bad' } as unknown as AccessControl.IRole] },
+      'Policy "__rbac__": role "bad": `permissions` is not an array',
+    ],
+  ])('prints one line for a broken %s when no onPolicyError is set', async (_kind, stored, why) => {
+    const error = spyError()
+    try {
+      const adapter = new IamMemoryAdapter({ assignments: { u1: ['role-0'] }, ...stored })
+      const engine = new IamEngine({ adapter, mode: 'production' })
+      expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(false)
+      expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(false)
+      expect(error.mock.calls).toEqual([[CANNOT_BUILD + why]])
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it.each([
+    [
+      'an error without a code',
+      () => {
+        throw new Error('row is gone')
+      },
+      'row is gone',
+    ],
+    [
+      'an error with another code',
+      () => throwIamError('IAM_VALIDATION_FAILED', { issues: [], kind: 'role' }),
+      'IAM_VALIDATION_FAILED',
+    ],
+  ])('prints %s itself, as no policy can be named to onPolicyError', async (_name, read, why) => {
+    const error = spyError()
+    const onPolicyError = vi.fn()
+    try {
+      const adapter = new IamMemoryAdapter({ assignments: { u1: ['role-0'] }, roles: rolesOf(1) })
+      adapter.listRoles = async () => [
+        {
+          id: 'role-0',
+          name: 'Role 0',
+          get permissions() {
+            return read()
+          },
+        },
+      ]
+      const engine = new IamEngine({ adapter, hooks: { onPolicyError }, mode: 'production' })
+      expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(false)
+      expect(error.mock.calls).toEqual([[CANNOT_BUILD + why]])
+      expect(onPolicyError).not.toHaveBeenCalled()
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it('prints again when a table that was repaired breaks again', async () => {
+    const error = spyError()
+    try {
+      const adapter = new IamMemoryAdapter({ assignments: { u1: ['role-0'] }, policies: [], roles: rolesOf(1) })
+      const engine = new IamEngine({ adapter, mode: 'production' })
+      const answers: boolean[] = []
+      for (const policies of [malformed(), [], malformed()]) {
+        adapter.listPolicies = async () => policies
+        engine.cache.invalidate()
+        answers.push(await engine.can('u1', 'read', { attributes: {}, type: 'post' }))
+      }
+      expect(answers).toEqual([false, true, false])
+      expect(error).toHaveBeenCalledTimes(2)
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it('prints nothing when onPolicyError hears about it', async () => {
+    const error = spyError()
+    try {
+      await brokenEngine({ onPolicyError: () => {} }).can('u1', 'read', { attributes: {}, type: 'post' })
+      expect(error).not.toHaveBeenCalled()
     } finally {
       error.mockRestore()
     }
