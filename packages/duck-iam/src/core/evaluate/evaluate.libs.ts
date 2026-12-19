@@ -247,39 +247,35 @@ function needsConditionEval(c: AccessControl.IConditionGroup | undefined): boole
   return !matchesUnconditionally(c)
 }
 
+/** Whether evaluating one condition can throw: see {@link conditionsMayThrow}. */
+function conditionMayThrow(condition: object): boolean {
+  const field = Reflect.get(condition, 'field')
+  const operator = Reflect.get(condition, 'operator')
+  if (typeof field !== 'string' || typeof operator !== 'string' || !Object.hasOwn(ops, operator)) return true
+  // `matches` can throw on an oversized input or a refused pattern whatever its operand looks like.
+  if (operator === 'matches') return true
+  if (VALUELESS_OPERATORS.has(operator)) return false
+  const value = Reflect.get(condition, 'value')
+  if (typeof value === 'string' && value.startsWith('$')) return true
+  const expected = OPERAND_TYPES.get(operator)
+  return value === undefined || expected === undefined || !operandHasType(expected, value)
+}
+
 /**
- * Whether any condition under `item` can throw at evaluation, so the policy is handed to the interpreter.
- * SECURITY: covers every throw site in `evalCondition` / `assertItems` - unknown operator, `matches`, absent
- * `value`, operand-type mismatch, `$`-reference, non-array group body, depth, unknown keys - and errs toward `true`.
+ * Whether evaluating a rule's conditions can throw, so that the policy is handed to the interpreter.
+ * SECURITY: goes through them as `evalConditionGroup` does, and covers every throw site there and in `evalCondition`.
+ * Missing one would answer a rule the interpreter throws on; one too many only costs a delegation.
  */
-function conditionMayThrow(item: unknown, depth = 0): boolean {
-  // `>=`, matching `evalConditionGroup`: under-approximating would answer a group the interpreter throws on,
-  // over-approximating only costs a delegation.
-  if (depth >= MAX_CONDITION_DEPTH) return true
-  // SECURITY: `evalConditionGroup` throws on a non-object, so this is a throw site, not a leaf that cannot throw.
-  if (item === null || typeof item !== 'object') return true
-  if (Array.isArray(item)) return item.some((child) => conditionMayThrow(child, depth + 1))
-  if ('operator' in item) {
-    const { operator } = item
-    if (typeof operator !== 'string' || !Object.hasOwn(ops, operator)) return true
-    // `matches` can throw on an oversized input or a refused pattern whatever its operand looks like.
-    if (operator === 'matches') return true
-    if (VALUELESS_OPERATORS.has(operator)) return false
-    const value = Reflect.get(item, 'value')
-    if (value === undefined) return true
-    const expected = OPERAND_TYPES.get(operator)
-    if (expected === undefined) return false
-    if (typeof value === 'string' && value.startsWith('$')) return true
-    return !operandHasType(expected, value)
-  }
-  for (const key of ['all', 'any', 'none']) {
-    if (!(key in item)) continue
-    const body = Reflect.get(item, key)
-    if (!Array.isArray(body)) return true
-    return conditionMayThrow(body, depth + 1)
-  }
-  // No recognised key: `{}` is unconditionally true, anything else is Indeterminate and must be handed over.
-  return Object.keys(item).length !== 0
+function conditionsMayThrow(group: unknown, depth = 0): boolean {
+  if (depth >= MAX_CONDITION_DEPTH || group === null || typeof group !== 'object') return true
+  const key = (['all', 'any', 'none'] as const).find((name) => name in group)
+  if (key === undefined) return Object.keys(group).length !== 0
+  const items: unknown = Reflect.get(group, key)
+  if (!Array.isArray(items)) return true
+  return items.some((item: unknown) => {
+    const isLeaf = item !== null && typeof item === 'object' && 'field' in item
+    return isLeaf ? conditionMayThrow(item) : conditionsMayThrow(item, depth + 1)
+  })
 }
 
 /** Builds, or retrieves from cache, the {@link Evaluate.IPolicyRuleIndex} for a policy. */
@@ -297,7 +293,7 @@ export function indexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRule
   for (const [order, rule] of policy.rules.entries()) {
     // An unrecognised effect throws in the interpreter, so the fast path must delegate rather than scan past it.
     // NOTE: a non-finite priority needs no flag here; `evaluatePolicyFast` refuses one before it builds the index.
-    if (!mayThrow && (conditionMayThrow(rule.conditions) || !isRuleEffect(rule.effect))) {
+    if (!mayThrow && (conditionsMayThrow(rule.conditions) || !isRuleEffect(rule.effect))) {
       mayThrow = true
     }
     const actions = new Set<string>(rule.actions)
