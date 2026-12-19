@@ -120,6 +120,64 @@ describe('IamLRUCache', () => {
     expect(cache.get('d')).toBe('4')
   })
 
+  // More keys than places, so a wrong order shows within a few steps as the wrong entry evicted.
+  it('holds what a plain list would over any mix of operations', () => {
+    const KEYS = ['a', 'b', 'c', 'd', 'e']
+    let seed = 1
+    const next = (below: number): number => {
+      seed = (seed * 48271) % 2147483647
+      return seed % below
+    }
+    for (const maxSize of [1, 2, 3, 4]) {
+      const cache = new IamLRUCache<number>(maxSize, 60000)
+      // Least recently used first.
+      let list: [string, number][] = []
+      for (let step = 0; step < 5000; step++) {
+        const key = KEYS[next(KEYS.length)]!
+        const held = list.find(([k]) => k === key)
+        const without = list.filter(([k]) => k !== key)
+        const op = next(20)
+        if (op === 0) {
+          cache.clear()
+          list = []
+        } else if (op <= 2) {
+          expect(cache.delete(key)).toBe(held !== undefined)
+          list = without
+        } else if (op === 3) {
+          // Already past its end: stored as nothing, and what was there goes.
+          cache.set(key, step, 1)
+          list = without
+        } else if (op <= 8) {
+          cache.set(key, step)
+          list = [...without.slice(Math.max(0, without.length - maxSize + 1)), [key, step]]
+        } else {
+          expect(cache.get(key)).toBe(held?.[1])
+          if (held) list = [...without, held]
+        }
+        expect(new Map(cache.entries())).toEqual(new Map(list))
+      }
+    }
+  })
+
+  // A `Map` keeps a dead slot for every key deleted, so a cache that orders its map has to walk past thousands of them.
+  it.each<[string, (cache: IamLRUCache<number>, i: number) => void]>([
+    ['reading two keys in turn', (cache, i) => cache.get(`key-${i % 2}`)],
+    ['storing a new key when full', (cache, i) => cache.set(`new-${i}`, i)],
+  ])('%s costs about the same however many entries are held', (_name, use) => {
+    const timeWith = (held: number): number => {
+      const times = Array.from({ length: 5 }, () => {
+        const cache = new IamLRUCache<number>(held, 60000)
+        for (let i = 0; i < held; i++) cache.set(`key-${i}`, i)
+        const started = performance.now()
+        for (let i = 0; i < 20000; i++) use(cache, i)
+        return performance.now() - started
+      })
+      return Math.min(...times)
+    }
+    timeWith(10) // warm up
+    expect(timeWith(50000)).toBeLessThan(timeWith(10) * 20)
+  })
+
   describe('TTL expiration', () => {
     beforeEach(() => {
       vi.useFakeTimers()
@@ -142,8 +200,8 @@ describe('IamLRUCache', () => {
       const cache = new IamLRUCache<string>(10, 100)
       cache.set('a', '1')
       vi.advanceTimersByTime(150)
-      cache.get('a') // triggers cleanup
       expect(cache.get('a')).toBeUndefined()
+      expect(cache.size).toBe(0)
     })
 
     // A grant that runs out has to leave the cache with it, and one that lasts longer must not keep its entry longer.
@@ -257,6 +315,18 @@ describe('IamLRUCache', () => {
         ['a', '1'],
         ['b', '2'],
       ])
+    })
+
+    it('yields each entry once, whatever the loop reads or deletes', () => {
+      const cache = new IamLRUCache<string>(10, 60000)
+      for (const key of ['a', 'b', 'c', 'd']) cache.set(key, key)
+      const seen: string[] = []
+      for (const [key] of cache.entries()) {
+        seen.push(key)
+        if (key === 'a') cache.get(key)
+        if (key === 'b') cache.delete(key)
+      }
+      expect(seen).toEqual(['a', 'b', 'c', 'd'])
     })
 
     it('does not count as a read: stats and LRU order are untouched', () => {

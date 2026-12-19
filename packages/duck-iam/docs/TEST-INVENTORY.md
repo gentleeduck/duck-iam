@@ -407,13 +407,13 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 |---|---|---|
 | `shared/__tests__/assignment-target.test.ts` | 12 | iamIsForeignKeyViolation recognises every dialect its docblock claims |
 | `shared/__tests__/attribute-narrowing.test.ts` | 24 | iamIsAttributeValue |
-| `shared/__tests__/cache.test.ts` | 37 | IamLRUCache |
+| `shared/__tests__/cache.test.ts` | 41 | IamLRUCache |
 | `shared/__tests__/keys-canonical-image.test.ts` | 17 | iamParsePermissionKey rejects anything outside the builder image |
 | `shared/__tests__/keys.test.ts` | 28 | iamBuildPermissionKey() |
 | `shared/__tests__/permission-map-scope-blindness.test.ts` | 6 | allowedActions and hasAnyOn ignore scope and record id; can() does not |
 | `shared/__tests__/row-error-reporter.test.ts` | 2 | iamRowErrorReporter |
 | `shared/__tests__/shared-errors.test.ts` | 15 | iamAssertAssignableScope |
-| **Subtotal** | **141** | |
+| **Subtotal** | **145** | |
 
 ---
 
@@ -458,7 +458,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
 | Server | 30 | 884 |
-| Shared | 8 | 141 |
+| Shared | 8 | 145 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **343** | **6766** |
+| **Total** | **343** | **6770** |
