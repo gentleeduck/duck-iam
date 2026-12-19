@@ -175,10 +175,9 @@ export function compileTable(
 
   const n = actions.length * nR
   const kind = new Uint8Array(n)
-  const touched = new Uint8Array(n)
   const dynamic: (readonly DynamicPolicyGroup[] | undefined)[] = new Array(n)
 
-  // Fills only the RBAC sources; `kind`/`touched` stay ABAC-only, and RBAC votes separately in `lookup()`.
+  // Fills only the RBAC sources; `kind` stays ABAC-only, and RBAC votes separately in `lookup()`.
   const holders = holdersOf(roles, roleId)
   const words = Math.ceil(roles.length / 32)
   const allowRow = new Int32Array(n).fill(-1)
@@ -219,8 +218,6 @@ export function compileTable(
     for (const holder of grant.holders) allow[grant.row * words + (holder >> 5)]! |= 1 << (holder & 31)
   }
 
-  const allowIndices = new Set<number>()
-  const denyIndices = new Set<number>()
   // Every rule touching a cell, conditional or not, grouped per policy, so conflicted cells have groups too.
   const groupsByIdx = new Map<number, DynamicPolicyGroup[]>()
 
@@ -231,20 +228,18 @@ export function compileTable(
     for (const rule of policy.rules) {
       // SECURITY: wider than "has a condition": a group that never matches, or with unknown keys, is not always true.
       const conditional = !matchesUnconditionally(rule.conditions) || targetRoles !== undefined
+      const ruleKind = conditional
+        ? CellKind.DYNAMIC
+        : rule.effect === 'allow'
+          ? CellKind.CONST_ALLOW
+          : CellKind.CONST_DENY
       for (const act of rule.actions) {
         for (const res of rule.resources) {
           // Literal targets.actions/resources, resolved once here instead of per request as in policyApplies().
           if (!policyTargetsActionResource(policy, act, res)) continue
           const idx = actionId.get(act)! * nR + resourceId.get(res)!
-          touched[idx] = 1
-          if (conditional) {
-            kind[idx] = CellKind.DYNAMIC
-          } else if (rule.effect === 'allow') {
-            allowIndices.add(idx)
-            if (kind[idx] !== CellKind.DYNAMIC) kind[idx] = CellKind.CONST_ALLOW
-          } else {
-            denyIndices.add(idx)
-          }
+          // Allow and deny on one cell: DYNAMIC, so each policy's combiner and then the cross-policy combine decide.
+          kind[idx] = kind[idx] === CellKind.NONE || kind[idx] === ruleKind ? ruleKind : CellKind.DYNAMIC
           addToBucket(policyRules, idx, rule)
         }
       }
@@ -254,12 +249,6 @@ export function compileTable(
     }
   }
 
-  // Allow and deny on one cell: DYNAMIC, so each policy's combiner and then the cross-policy combine decide.
-  for (const idx of allowIndices) {
-    if (denyIndices.has(idx)) kind[idx] = CellKind.DYNAMIC
-  }
-
-  // Only policies with a rule at this cell vote here (see abacFlatVote's `touched === 0` -> null).
   for (const [idx, groups] of groupsByIdx) {
     if (kind[idx] === CellKind.DYNAMIC) dynamic[idx] = groups
   }
@@ -272,7 +261,6 @@ export function compileTable(
     policyCombine,
     scopeMode,
     kind,
-    touched,
     allowRow,
     allow,
     words,

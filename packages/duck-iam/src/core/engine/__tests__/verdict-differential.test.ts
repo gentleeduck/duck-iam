@@ -531,7 +531,7 @@ async function buildAdapter(cfg: IGeneratedConfig): Promise<IamMemoryAdapter> {
 function recordTableShape(cfg: IGeneratedConfig, stats: IStats): void {
   const table = compileTable(cfg.roles, cfg.policies, cfg.policyCombine, cfg.scopeMode)
   for (let i = 0; i < table.kind.length; i++) {
-    if (table.touched[i] === 0) continue
+    if (table.kind[i] === CellKind.NONE) continue
     if (table.kind[i] === CellKind.CONST_ALLOW) stats.constAllowCells++
     else if (table.kind[i] === CellKind.CONST_DENY) stats.constDenyCells++
     else stats.dynamicCells++

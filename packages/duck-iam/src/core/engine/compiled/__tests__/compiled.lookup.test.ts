@@ -165,6 +165,34 @@ describe('lookup: rbacDynamic (scoped/conditioned role permissions), differentia
     expect(lookup(t, 'update', 'org', { ...req(['org2-admin'], 'update', 'org'), scope: 'org-2' }, 'deny')).toBe(true)
   })
 
+  // Conditions are the slow part, and one that throws is reported. Neither is needed when another held role settles it.
+  it.each([
+    ['the broken one first', ['broken', 'scoped']],
+    ['the broken one last', ['scoped', 'broken']],
+  ])('a held grant without conditions answers before any condition is asked: %s', (_, held) => {
+    const conditions = {
+      all: [{ field: 'action', operator: 'nope', value: 1 }],
+    } as unknown as AccessControl.IConditionGroup
+    const t = compileTable(
+      [
+        { id: 'broken', name: 'Broken', permissions: [{ action: 'update', resource: 'org', conditions }] },
+        { id: 'scoped', name: 'Scoped', permissions: [{ action: 'update', resource: 'org', scope: 'org-1' }] },
+      ],
+      [],
+      'and',
+    )
+    const errors: string[] = []
+    const onError = (_err: Error, policy: AccessControl.IPolicy): void => {
+      errors.push(policy.id)
+    }
+    const inScope = { ...req(held, 'update', 'org'), scope: 'org-1' }
+    expect(lookup(t, 'update', 'org', inScope, 'deny', onError)).toBe(true)
+    expect(errors).toEqual([])
+    // Elsewhere only the broken one is left, so it is asked, reported and skipped.
+    expect(lookup(t, 'update', 'org', { ...inScope, scope: 'org-2' }, 'deny', onError)).toBe(false)
+    expect(errors).toEqual(['__rbac__'])
+  })
+
   it('a plain mask hit still short-circuits before rbacDynamic is even consulted', () => {
     // A simple grant at a different cell from the role's scoped grant is unaffected by it.
     const roles: AccessControl.IRole[] = [

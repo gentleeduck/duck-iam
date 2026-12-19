@@ -3,8 +3,8 @@ import { IamMemoryAdapter } from '../../../adapters/memory'
 import type { AccessControl } from '../../types'
 import { IamEngine } from '../engine'
 
-// Production runs the compiled table, so the `failOpen` metric must also flow through `abacFlatVote`, `rbacVote` and
-// `evaluateDynamicCell`, or it stays flat in the mode that serves traffic.
+// Production runs the compiled table, so every vote there must also say when it came from `defaultEffect`, or the
+// `failOpen` metric stays flat in the mode that serves traffic.
 type Action = 'read'
 type ResourceType = 'doc'
 type RoleId = 'reader'
