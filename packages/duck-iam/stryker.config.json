@@ -14,6 +14,9 @@
   "mutate": [
     "src/core/engine/engine.ts",
     "src/core/engine/engine.libs.ts",
+    "src/core/engine/compiled/compiled.compile.ts",
+    "src/core/engine/compiled/compiled.lookup.ts",
+    "src/core/rbac/rbac.ts",
     "src/core/evaluate/evaluate.ts",
     "src/core/evaluate/evaluate.libs.ts",
     "src/core/conditions/conditions.ts",
