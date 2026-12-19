@@ -33,8 +33,8 @@ off the engine's lifecycle.
 Design and internals, not duplicated in the pages above:
 
 - [`../compiled-engine-explained.md`](../compiled-engine-explained.md) — wildcard buckets,
-  role bitmasks and the `CompiledTable` layout, with diagrams and worked examples.
-- [`../engine-rewrite.md`](../engine-rewrite.md) — design history, the 32-role cap, the two
+  role grants and the `CompiledTable` layout, with diagrams and worked examples.
+- [`../engine-rewrite.md`](../engine-rewrite.md) — design history, the limits on roles, the two
   scope mechanisms, and the benchmark log.
 - [`../TEST-INVENTORY.md`](../TEST-INVENTORY.md) — generated inventory of the suite.
 - [`../../README.md`](../../README.md) — install, quick start, performance tables.

@@ -57,7 +57,7 @@ One `engine.can()` call goes through these stages.
     E --> F["enrichSubjectWithScopedRoles(scope)"]
     F --> G["beforeEvaluate hook"]
     G --> H["ensureEnvNow: default environment.now"]
-    H --> I["lookup(compiledTable, roleMask, ...) - the verdict, in both modes"]
+    H --> I["lookup(compiledTable, ...) - the verdict, in both modes"]
     I --> J{"mode?"}
     J -- "development" --> K["evaluate(mergedPolicies, request) again, for provenance"]
     K --> L{"verdicts agree?"}
@@ -77,7 +77,7 @@ The `subjectId` guard at `B` rejects anything that is not a string of 1 to 1024 
 | [Caching and invalidation](/duck-iam/advanced/engine/caching) | The five LRU caches, every key, single-flight, every invalidation trigger and its ordering |
 | [Hooks](/duck-iam/advanced/engine/hooks) | The seven hooks, their arguments, firing order, and error semantics |
 | [Development vs production mode](/duck-iam/advanced/engine/modes) | What each mode returns, which hooks fire, which options are refused |
-| [Compiled table](/duck-iam/advanced/engine/compiled) | Production's data structure: role bitmasks, the 32-role cap, residual policies |
+| [Compiled table](/duck-iam/advanced/engine/compiled) | The data structure both modes answer from: role grants, wildcard grants, residual policies |
 | [Admin API](/duck-iam/advanced/engine/admin) | `engine.admin.*` CRUD, input validation, snapshot export and import |
 
 ## API reference

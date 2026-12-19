@@ -3,7 +3,7 @@
 `src/core/evaluate` decides whether one request is allowed by one policy set;
 `src/core/conditions` decides whether one condition tree holds against one
 request. Between them they are the whole ABAC decision path — the compiled table
-and the RBAC bitmask are optimisations layered over these two modules, and both
+and its role grants are optimisations layered over these two modules, and both
 call back into them for anything they could not bake in. This document covers
 the two interpreters, rule and target matching, the complete operator table, the
 operand-type guard, and the fail-closed contract that decides what happens when
@@ -13,20 +13,19 @@ Companion docs, not duplicated here: [`core-engine.md`](./core-engine.md) for
 engine lifecycle, caching, hooks and modes, and
 [`../compiled-engine-explained.md`](../compiled-engine-explained.md) for how a
 conditional rule becomes a `DYNAMIC` cell, how the wildcard buckets are laid
-out, and how role bitmasks work.
+out, and how role grants are stored.
 
 ---
 
 ## 1. Two interpreters, one contract
 
-There are four evaluator entry points, in two pairs.
+There are three evaluator entry points.
 
 | Function | Returns | Scope | Used by |
 |---|---|---|---|
 | `evaluatePolicy` | `AccessControl.IDecision` | one policy | `evaluate`, and the fast path's own delegation |
 | `evaluate` | `AccessControl.IDecision` | policy set | `IamEngine` in `mode: 'development'` |
-| `evaluatePolicyFast` | `boolean \| null` | one policy | `lookup()` for residual policies and `rbacResidual` |
-| `evaluateFast` | `boolean` | policy set | public API only — nothing in the package calls it |
+| `evaluatePolicyFast` | `boolean \| null` | one policy | `lookup()` for residual policies |
 
 `evaluatePolicy` (`src/core/evaluate/evaluate.ts:65`) walks `policy.rules`
 linearly, collects every rule that applies, hands the matches to the policy's
@@ -49,20 +48,19 @@ request in production. The invariant that matters is that they never disagree:
 > `null` exactly when `evaluatePolicy(...).applicable === false`, and otherwise
 > returns `evaluatePolicy(...).allowed`.
 
-`oracle.test.ts` exercises the set-level consequence of that invariant across
-6000 generated policy sets (3 `combine`s × 2 `defaultEffect`s × 1000 iterations),
-asserting `evaluate(...).allowed === evaluateFast(...)`; it reaches
-`evaluatePolicyFast` directly only through the reference implementation it uses
-for `first-applicable`. The file's own docblock is explicit that roughly half
-those iterations prove less than they look (see §7 — a throwable policy is
-handed straight back to the interpreter, so the oracle compares the interpreter
-with itself); the run asserts a floor of 300 iterations in which no policy
-delegated. The delegation itself is pinned separately by
+`oracle.test.ts` exercises that invariant across 6000 generated policy sets (3
+`combine`s × 2 `defaultEffect`s × 1000 iterations). It combines the votes of
+`evaluatePolicyFast` by hand and asserts that `evaluate(...).allowed` and the
+compiled table both give the same answer. The file's own docblock is explicit
+that roughly half those iterations prove less than they look (see §7 — a
+throwable policy is handed straight back to the interpreter, so the oracle
+compares the interpreter with itself); the run asserts a floor of 300 iterations
+in which no policy delegated. The delegation itself is pinned separately by
 `fast-path-throwable-delegation.test.ts`.
 
 ### Public names carry a fail-open gate
 
-The raw four are internal. `src/core/evaluate/evaluate.public.ts` wraps each one
+The raw three are internal. `src/core/evaluate/evaluate.public.ts` wraps each one
 with `assertFailOpenOptIn` (`evaluate.public.ts:30`) and exports it under an
 `iam` prefix:
 
@@ -76,14 +74,14 @@ function assertFailOpenOptIn(defaultEffect: AccessControl.Effect, allowFailOpen:
 }
 ```
 
-The exported names are `iamEvaluate`, `iamEvaluateFast`, `iamEvaluatePolicy`,
-`iamEvaluatePolicyFast`. All four are gated, and
+The exported names are `iamEvaluate`, `iamEvaluatePolicy` and
+`iamEvaluatePolicyFast`. All three are gated, and
 `fail-open-optin-parity.test.ts` pins them together. The first version of this
-file gated only the two multi-policy entries while `evaluate/index.ts` still
+file gated only the multi-policy entry points while `evaluate/index.ts` still
 re-exported the raw single-policy pair, so `iamEvaluatePolicy(policy, req,
 'allow')` off the package root answered `allowed: true` with no opt-in. A
 half-gated boundary is what made the "only route to the evaluator" claim false
-the first time; do not add a fifth export without the gate.
+the first time; do not add an export without the gate.
 
 Internal callers import from `./evaluate` directly, so the gate is off the
 per-request hot path.
@@ -315,9 +313,9 @@ different policy than the decision. The remaining order is the stored policies'
 own, which is the adapter's row order — the same guarantee rule order carries,
 and no adapter orders `listPolicies`.
 
-`evaluateFast` implements `'and'` and `'allow-overrides'` only; anything else
-falls through to the `'and'` branch. The engine constructor blocks
-`first-applicable` for production for that reason.
+The compiled table implements `'and'` and `'allow-overrides'` only; anything else
+would be answered as `'and'`. So the engine constructor refuses `first-applicable`
+in production, and in development the interpreter answers it alone.
 
 ---
 
@@ -590,7 +588,7 @@ must not poison the others, and before this gate a conditional permission that
 threw denied a subject their unconditional grant from a different role while the
 compiled table answered allow. An operator's own allow-only policy is the
 opposite case: a single authored unit whose rules were meant to be read
-together, which `evaluateDynamicCell` also treats as one, so widening this to
+together, which the table also treats as one (`flatVotes`), so widening this to
 every allow-only policy makes the interpreter disagree with the table in the
 other direction. `rbac-abstain-scope.test.ts` pins both halves — the same rules
 under two different `id`s produce opposite outcomes.
@@ -939,8 +937,8 @@ in production is worse than no metric.
 
 `IVoteSource` (`evaluate.ts:330`) is the per-policy half of the same mechanism:
 `evaluatePolicyFast` cannot carry "this vote came from the fallback" in a
-boolean return, so `evaluateFast` passes one object, reused across the loop, and
-every entry point resets `fromDefault` on entry.
+boolean return, so `lookup()` passes one object, reused across the votes, and
+every voter resets `fromDefault` on entry.
 
 ---
 

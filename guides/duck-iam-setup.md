@@ -815,6 +815,6 @@ const warnings = result.issues.filter((i) => i.type === 'warning')
   at construction.
 - **Typed dot-paths**: passing `context: {} as unknown as AppContext` to `createIam` enables IntelliSense on `.env()` and `.attr()` condition paths. No runtime cost.
 - **GitOps policies**: export your policy snapshot on every prod deploy and check it into git. Use `import(snapshot, { mode: 'merge' })` — the default — on startup to keep the DB in sync without wiping runtime-assigned subject data. Both modes validate every policy and role before touching the adapter, so a bad snapshot throws with the store untouched.
-- **Past 32 roles**: the compiled fast path stops, but the engine does not. It warns once, falls back to the interpreter, and reports it on `healthCheck()`. It is not a cap on your catalog and it is not a deny.
+- **How many roles**: as many as you like. A check looks only at the roles the person holds, so it costs the same with 10,000 roles defined as with 14. The one thing to watch is `maxRoles`, 10,000 unless you set it: past it the role load fails and every check is denied.
 - **Multi-tenant scoping**: assign roles with a `scope` argument (`assignRole(userId, 'editor', 'org:acme')`). The engine evaluates scoped roles only when the request carries a matching scope.
 - **RBAC-only?** Skip `definePolicy`. Define roles, assign them, and `can()` just reads from the merged RBAC rule set. You can add ABAC policies later without changing how you call `can()`.

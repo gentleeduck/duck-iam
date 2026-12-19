@@ -18,11 +18,12 @@ are what matter.
 **What has changed since.** Every measurement below predates the compiled lookup
 table becoming the engine's verdict path. At 5.6.0 a production check ran
 `evaluateFast` over the merged policy array. Since `8c131a42` (2026-09-03) both
-modes take their verdict from `lookup()` on the compiled table, `evaluateFast`
-is no longer reached from any engine request path, and `mode` defaults to
-`'production'`. Findings 1, 2, 3 and 8 concern code that has not moved.
-Findings 4 and 7 now describe the interpreter path only. Finding 5's scope
-caveat was overtaken by `2b243350` (2026-09-03). Finding 6 is resolved.
+modes take their verdict from `lookup()` on the compiled table, and `mode`
+defaults to `'production'`. 6.0.0 removed `evaluateFast`, and production no
+longer runs the interpreter at all. It also resolved finding 1, and with it most
+of finding 2. Findings 3 and 8 concern code that has not moved. Findings 4 and 7
+now describe the interpreter path only. Finding 5 is resolved for production.
+Finding 6 is resolved.
 Each is annotated in place. Re-measure before acting on any figure here.
 
 ---
@@ -68,9 +69,7 @@ There are five layers. A check falls through all of them.
 ```
 
 That diagram is the 5.6.0 shape. Today layer 4 is one `lookup()` against the
-compiled table; the per-policy walk shown above runs only in development, or
-when the table is unavailable because the catalog has more roles than the 32-bit
-mask can address.
+compiled table; the per-policy walk shown above runs only in development.
 
 Layer 4 is the part everyone thinks about and the part the README benchmarks.
 Layers 1 to 3 are where the time actually goes.
@@ -87,8 +86,8 @@ production.
 Both halves of that changed in `8c131a42` (2026-09-03). The verdict in *both*
 modes now comes from `lookup()` on the compiled table; development additionally
 runs `evaluate` to recover the `reason`/`policy`/`rule` the table erases at
-compile time, and throws if the two disagree. `evaluateFast` survives only as a
-standalone public export. `mode` defaults to `'production'`. The split the rest
+compile time, and throws if the two disagree. `evaluateFast` is gone since
+6.0.0. `mode` defaults to `'production'`. The split the rest
 of this document assumes is therefore not the split the engine has today - see
 `docs/reference/core-engine.md` §4.
 
@@ -128,10 +127,10 @@ attribution rather than a profiler trace, but it accounts for the total closely.
 | `ensureEnvNow` spread plus `Date.now()` | ~34 ns | 4% |
 | Request object, signals object, guards | ~40 ns | 4% |
 
-Two of those lines no longer describe a production check: the merged policy
-cache and `evaluateFast` are both on the interpreter path, which production
-reaches only when the compiled table is unavailable. The subject cache read and
-the promise chain - 79% between them - are untouched by that change.
+Three of those lines no longer describe a production check. The merged policy
+cache and `evaluateFast` were both on the interpreter path, which production no
+longer takes. The subject cache read costs next to nothing since 6.0.0 (finding
+1). The promise chain is what is left.
 
 **The evaluator was 7% of a real check.** The README optimises and advertises
 the 7%. The other 93% is cache bookkeeping and promise machinery.
@@ -153,14 +152,21 @@ canSync()             9,589,000 ops/s   9.5x faster
 ```
 
 Nothing about authorization requires that 9.5x. It is the cost of routing a
-fully cached answer through four `async` functions and an LRU that rewrites
-itself on every read.
+fully cached answer through four `async` functions and an LRU that, until 6.0.0,
+rewrote itself on every read.
 
 ---
 
 ## 3. Findings, worst first
 
-### Finding 1: the subject cache rewrites its own Map on every read
+### Finding 1: the subject cache rewrote its own Map on every read - resolved
+
+**Resolved in 6.0.0**, with a linked list rather than the counter proposed below.
+The `Map` now only finds an entry, and the entries are linked in order of last
+use, so a read changes a few links and eviction still costs the same however many
+entries there are. A check costs about 0.35us whether one person asks or
+thousands do (`bun run bench people-count`). Everything from here to the end of
+this finding describes 5.6.0.
 
 **Impact: about 50% of a warm check. This is the biggest single item.**
 
@@ -172,8 +178,9 @@ this._map.set(key, entry) // re-insert at the end, so iteration order = recency
 ```
 
 That is the standard trick for LRU on a `Map`, and on a small map it is fine.
-On a map holding hundreds of entries, deleting and re-inserting on every single
-read makes V8 repeatedly churn the map's backing store.
+But a `Map` keeps a dead slot for every delete until it grows or is rebuilt, and
+a lookup walks over the dead slots of its own key. So the more entries a map
+holds and the more often one key is read, the more each read of it costs.
 
 Measured, on a 500-entry map:
 
@@ -188,10 +195,7 @@ hot key it is a smaller but still real 2.5x (9.9M/s vs 24.9M/s). The hot key cas
 is not artificial: it is exactly what one busy subject making many requests looks
 like.
 
-The default `maxCacheSize` is 1000, so this is the default configuration.
-`IamLRUCache.get` still does the `delete` + `set` at 5.9.0, and the subject
-cache is still read on every `can()`, so this finding is unaffected by the
-compiled table.
+The default `maxCacheSize` is 1000, so this was the default configuration.
 
 **Fix.** Stop mutating the Map on read. Store `used` on the entry and bump it:
 
@@ -217,6 +221,10 @@ change is eviction order under memory pressure, which is not part of the
 contract.
 
 ### Finding 2: four of the five caches hold one entry and still do LRU work
+
+**Mostly resolved in 6.0.0.** Reading the newest entry moves nothing, and the only
+entry is always the newest. Production no longer reads the merged policy cache
+either. What is left is a `Date.now()` and a hash. The rest describes 5.6.0.
 
 **Impact: about 9% of a warm check.**
 
@@ -310,11 +318,10 @@ run.
 
 **Impact: 4x at 50 policies, 40x at 200. Grows without bound.**
 
-**Scope at 5.9.0.** This is a property of `evaluateFast` / `evaluate` over a
-policy array. The engine reaches that code in development, when the compiled
-table is unavailable, and through the `iamEvaluateFast` public export. A
-production check that the table can answer does not walk the policy array at
-all.
+**Scope since 6.0.0.** This is a property of the interpreter, which walks a
+policy array. Only development runs it, and code that calls `iamEvaluate`
+itself. A production check walks only the policies with a wildcard, which have no
+cell in the table.
 
 `evaluateFast` loops every policy in the array and calls `evaluatePolicyFast` on
 each. A policy targeted at `billing:*` still costs a function call, a WeakMap
@@ -357,6 +364,11 @@ into the always-check list. Property test it against the current implementation
 over random policy sets.
 
 ### Finding 5: RBAC rule count is quadratic in inheritance depth
+
+**Resolved for production.** The compiled table reads role grants directly, and
+since 6.0.0 production never builds the generated rules. Only development does,
+for the interpreter. Everything from here to the end of this finding describes
+5.6.0.
 
 **Impact: structural. Gets worse as the role hierarchy grows.**
 
@@ -492,8 +504,8 @@ side already matched. The per-policy bail-out survived the split as
 `hasNoWildcards && precomputable` (`src/core/evaluate/evaluate.libs.ts:398-410`),
 which is the behaviour measured below, but the 2.98x is against the pre-bucket
 scan and the fix sketched here has to be rewritten against the bucketed shape.
-As with finding 4, production only reaches this code when the compiled table
-cannot answer.
+As with finding 4, production runs this code only for the policies the table
+leaves out, and those almost always have a wildcard anyway.
 
 One wildcard rule anywhere in a policy, even one that provably cannot match the
 request, drops the whole policy off the O(1) path. Measured with a policy of 51
@@ -538,9 +550,8 @@ subject once and loads policies once, which is why it beats a loop of `can()`:
 | `permissions()` x20 | 473 ns |
 | `permissions()` x20, `telemetry: false` | 457 ns |
 
-Note that `telemetry: false` buys 3%, not the "~2x throughput" claimed for it.
-The README no longer makes that claim; it now survives only as a source comment
-at `src/core/engine/engine.ts:1153`.
+Note that `telemetry: false` buys 3%, not the "~2x throughput" once claimed for
+it.
 
 Inside the loop each check allocates a resource object, a request object, and
 then `ensureEnvNow` spreads both the request and its environment again. Four
@@ -577,8 +588,9 @@ ops/s, plain bracket access loop 25,930,000 ops/s. Statistically identical. Keep
 **The per-call dependency bag is free.** `_loaderDeps()` and `_cacheBag()` build a
 fresh 10-field object on every call and I assumed that was garbage per request.
 Building it: 34,003,000 ops/s. Reusing a frozen one: 33,723,000 ops/s. V8's escape
-analysis removes it entirely. **Leave them alone**, they are good for readability
-and cost nothing.
+analysis removes it entirely. They are good for readability and cost nothing.
+(Since 6.0.0 the engine keeps one `_loaderDeps()` object, as nothing in it
+changes.)
 
 **The rule index itself is well built.** `indexPolicy` on a cache hit runs at
 24,384,000 ops/s, and rule count inside a policy barely matters: 5 rules
@@ -603,8 +615,8 @@ represents.
 | # | Change | Expected | Risk | Scope |
 |---|--------|----------|------|-------|
 | 0 | ~~Fix `MemoryAdapter` in the benchmark and docs~~ | unblocks measurement | none | **done** - see §0 |
-| 1 | Stop Map churn on `IamLRUCache.get` (finding 1) | ~40% off a warm check | low | one class |
-| 2 | `SingleSlot` for the four 1-entry caches (finding 2) | ~5% more | very low | one class |
+| 1 | ~~Stop Map churn on `IamLRUCache.get` (finding 1)~~ | ~40% off a warm check | low | **done** in 6.0.0 |
+| 2 | ~~A single slot for the four 1-entry caches (finding 2)~~ | ~5% more | very low | not needed after step 1 |
 | 3 | ~~Default `mode` from `NODE_ENV`, or warn (finding 6)~~ | ~2.5x for anyone who forgot | low | **done** - defaulted to `'production'` in `8c131a42` |
 | 4 | Cross-policy target index (finding 4) | 2.7x at 10, 38x at 200 policies | low-med | loaders plus evaluator |
 | 5 | Hoist request building in `permissions()` (finding 8) | ~7% of batched checks | very low | one loop |
@@ -626,13 +638,14 @@ The engine's evaluator is genuinely good and does not need work. Rule indexing,
 the `WeakMap` keying, precompute, and single-flight are all correct and fast, and
 rule count inside a policy is essentially free from 5 rules to 500.
 
-The costs are everywhere else. Half of a warm check is an LRU cache rewriting its
-own backing Map on every read. A third is promise machinery wrapped around values
-that are already in memory. Scaling is linear in total policy count rather than
-matching policy count, and the RBAC layer generates a quadratic number of rules
-that then cannot use the fast path it would most benefit from.
+At 5.6.0 the costs were everywhere else. Half of a warm check was an LRU cache
+rewriting its own backing Map on every read. A third was promise machinery wrapped
+around values already in memory. Scaling was linear in total policy count rather
+than matching policy count, and the RBAC layer generated a quadratic number of
+rules that could not use the fast path they would most have benefited from.
+
+The compiled table and 6.0.0 took care of all of those but the promises.
 
 None of that was visible in the 5.6.0 benchmarks, because they called
-`evaluateFast` directly and never touched the layers that cost the money. That
-gap is wider now, not narrower: `evaluateFast` is no longer on any engine
-request path, so a benchmark of it measures code the engine does not run.
+`evaluateFast` directly and never touched the layers that cost the money. To know
+what a check costs, time `engine.can()`.

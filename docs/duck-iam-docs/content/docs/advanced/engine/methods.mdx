@@ -88,7 +88,7 @@ if (!(await engine.can('user-1', 'update', { type: 'post', attributes: {} }))) {
 }
 ```
 
-Returns `false` without touching the adapter when `subjectId` is not a string, is empty, or exceeds 1024 characters, and fires **no hook at all** on that path, not even `onError`, so a dashboard built on `onError` will not see it. Subject-resolution failures *are* caught, routed to `onError` with a synthetic request carrying `roles: []`, and returned as `false`.
+Returns `false` without touching the adapter when `subjectId` is not a string, is empty, or exceeds 1024 characters. Nothing failed, so `onError` does not fire and a dashboard built on it will not see this. `afterEvaluate`, `onDeny` and `onMetrics` do fire, with `failure: 'input'`. A subject that cannot be loaded goes to `onError` with a synthetic request carrying `roles: []`, then to the same three hooks with `failure: 'resolution'`, and the answer is `false`.
 
 ### check
 
@@ -199,16 +199,17 @@ Inside a segment, `:` and `\` are backslash-escaped, and a leading `@` is escape
   under a plain `Record<string, boolean>`.
 </Callout>
 
-`opts.telemetry` defaults to `true`. Passing `{ telemetry: false }` skips the per-check `onMetrics` emission and its `performance.now()` calls, which roughly doubles throughput on hot UI gates where an outer `authorize()` already records the signal. Available since 2.2.0.
+`opts.telemetry` defaults to `true`. Passing `{ telemetry: false }` skips the per-check `onMetrics` emission and its `performance.now()` calls, for hot UI gates where an outer `authorize()` already records the signal. It saves about a tenth of the time with the package's own metrics aggregator wired, and nothing when the hook is not. Available since 2.2.0.
 
 Throws - unlike `can` and `check`, an invalid batch is a caller bug, not a fail-closed deny:
 
-| Condition | Message |
+| Condition | Throws |
 | --- | --- |
-| `subjectId` not a string, empty, or over 1024 chars | `permissions(): subjectId must be a non-empty string <=1024 chars` |
-| `checks.length > 1024` | `permissions() refuses batches >1024 checks` |
+| `subjectId` not a string or empty | `IAM_ENGINE_PARAM_INVALID`, `meta.reason: 'empty'` |
+| `subjectId` over 1024 chars | `IAM_ENGINE_PARAM_INVALID`, `meta.reason: 'too-long'` |
+| `checks.length > 1024` | `IAM_ENGINE_BATCH_TOO_LARGE`, `meta: { count, limit }` |
 
-If subject resolution or the policy load fails, it does **not** throw: it returns an all-`false` map covering every requested key and fires `onError` once. If a single check throws mid-loop, only that key becomes `false` and the loop continues.
+If the subject or the policies cannot be loaded, or the table cannot be built, it does **not** throw: it returns an all-`false` map covering every requested key and fires `onError` once. If a single check throws mid-loop, only that key becomes `false` and the loop continues. Either way each denied check reaches `afterEvaluate`, `onDeny` and `onMetrics`: see [hooks](/duck-iam/advanced/engine/hooks#in-permissions).
 
 ### explain
 
@@ -237,10 +238,10 @@ console.log(trace.summary)
 
 The `this` parameter pins the method to a development-mode engine, so calling it on an engine declared `IamEngine<..., 'production'>` is a compile error. At runtime it throws regardless of the static type.
 
-| Condition | Message |
+| Condition | Throws |
 | --- | --- |
-| engine is in production mode | throws the coded `IAM_ENGINE_EXPLAIN_UNAVAILABLE` |
-| `subjectId` invalid | `explain(): subjectId must be a non-empty string <=1024 chars` |
+| engine is in production mode | `IAM_ENGINE_EXPLAIN_UNAVAILABLE` |
+| `subjectId` invalid | `IAM_ENGINE_PARAM_INVALID`, as in `permissions` |
 
 Hook behaviour is deliberately narrow: `beforeEvaluate` **runs** because it changes the evaluation, and nothing else fires - not `afterEvaluate`, `onDeny`, `onError`, or `onMetrics`. Explain is read-only diagnostics.
 
@@ -254,7 +255,7 @@ The trace also reports scope work: it captures the subject's roles before enrich
 preload(opts?: { validator?: boolean }): Promise<void>
 ```
 
-Warms the merged-policy cache so the first request after boot does not pay the `listPolicies` + `listRoles` + `rolesToPolicy` + index-build cost. Call once at startup.
+Loads the policies and roles and builds the compiled table, so the first request after boot does not pay for any of it. Call once at startup.
 
 ```ts
 await engine.preload()
@@ -263,7 +264,7 @@ server.listen(PORT)
 
 `{ validator: true }` additionally imports the lazy validator chunk (about 12 KB gzipped), which is otherwise loaded on the first `admin.savePolicy` / `admin.saveRole` / `admin.import`. Read-only services can leave it off. Available since 2.2.0.
 
-`preload` also builds the compiled table, concurrently with the policy load, in **both** modes; both evaluate through it. That is not only warm-up: a role set the table cannot represent surfaces here, at boot, where an orchestrator sees a failed start, rather than inside the first authorization request. An over-limit role count is the one compile failure `preload()` does *not* rethrow, because the interpreter can still serve; every other compile failure propagates.
+Both modes evaluate through the table, so both build it here. In development `preload` also warms the merged-policy cache the interpreter reads. That is not only warm-up: a policy the table cannot compile makes `preload()` throw, at boot, where an orchestrator sees a failed start, rather than inside the first authorization request.
 
 ### healthCheck
 
@@ -280,11 +281,8 @@ interface IHealth {
   readonly cacheHitRate: number
   readonly adapterLatencyMs: number
   readonly lastError?: string
-  readonly compiledTable?: {
-    readonly available: false
-    readonly reason: 'role-limit-exceeded'
-    readonly roleCount: number
-    readonly limit: number
+  readonly invalidator?: {
+    readonly subscribed: false
   }
 }
 ```
@@ -296,7 +294,7 @@ interface IHealth {
 | `cacheHitRate` | Hits divided by hits plus misses, summed across all five caches. `0` when there has been no traffic. |
 | `adapterLatencyMs` | Probe round trip, rounded to a whole millisecond. |
 | `lastError` | The probe's error message. Present only when `adapter === 'fail'`. |
-| `compiledTable` | Present only when the role count outran the table's 32-bit grant mask and the engine dropped to the interpreter. `ok` stays `true`: the interpreter answers every question correctly, and what was lost is throughput. Reported here rather than only warned once at startup, where a long-lived process would have scrolled the warning away. |
+| `invalidator` | Present only when the attached invalidator says it is not receiving, so a revocation made on another node stays cached here for up to `cacheTTL`. `ok` stays `true`, since failing every replica at once would be an outage. A subscription that drops later is not noticed. |
 
 ```ts
 app.get('/healthz', async (_req, res) => {
@@ -395,7 +393,7 @@ setInterval(() => {
 }, 60_000)
 ```
 
-Note that `stats.get()` names the merged-policy cache `mergedPolicies` and the RBAC cache `rbacPolicy`, singular - the names do not match the internal field names exactly.
+`rbacPolicy` and `mergedPolicies` count the two caches only the interpreter reads, so in production they stay at zero.
 
 ### engine.admin
 
@@ -410,7 +408,7 @@ A lazily-constructed CRUD facet over the adapter that invalidates the right cach
 - **`can()` returns `boolean` in both modes; `check()` does not.** `check()` follows the engine's mode.
 - **`permissions()` throws where `can()` denies.** An invalid `subjectId` is a fail-closed `false` from `can`, and an exception from `permissions`.
 - **`explain()` fires no telemetry.** If you count checks via `onMetrics`, explain traces are invisible to that counter.
-- **A role-limit fallback is reported, not thrown.** `healthCheck().compiledTable` is the only standing signal that an engine lost its fast path; `ok` stays `true`.
+- **An engine whose table cannot be built denies everything.** `preload()` throws it at boot and `healthCheck()` answers `ok: false`.
 - **There is no public subject resolver.** `getEffectiveRoles` is the supported way to see a subject's resolved roles.
 
 ## See also

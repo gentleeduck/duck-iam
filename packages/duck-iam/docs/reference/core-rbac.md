@@ -18,6 +18,7 @@ consumes any of this is [`core-engine.md`](./core-engine.md) and
 | Module | Public exports | Reached from |
 | --- | --- | --- |
 | `rbac/rbac.ts` | `rolesToPolicy`, `resolveEffectiveRoles`, `MAX_INHERITANCE_DEPTH`, `IAM_RBAC_POLICY_ID`, `IAM_RBAC_CONDITION_DEPTH` | `loadRbacPolicy`, `resolveSubject`, `compileTable` |
+| `rbac/rbac.libs.ts` | `effectiveScopeOf`, `conditionsOf`, `textCondition` (all internal) | `rolesToPolicy`, `compileTable` |
 | `resolve/resolve.ts` | `resolve`, `matchesAction`, `matchesResource`, `matchesResourceHierarchical`, `matchesScope`, `clearPathCache`, `PATH_CACHE_MAX` | `evaluate`, `evaluatePolicyFast`, `scopeCovers` |
 | `pending/pending.ts` | `createPending` (internal), `Pending` (type, public) | `buildBoundEngine` |
 | `batch/batch.ts` | `batchResult`, `loopFallback`, `creditWrites`, `appliedRows` (internal), `Batch` (type, public) | `createAdmin`, drizzle adapter |
@@ -153,51 +154,20 @@ What to do about it: keep role graphs well inside 32 levels, and do not read
 `getEffectiveRoles` as the enumeration of what `can()` will allow on a graph that
 deep. `can()` is the authority on a verdict.
 
-### The two 32s
+### How many roles
 
-They are unrelated numbers that happen to share a value.
+As many as you like. Depth is bounded, the number of roles is not: the compiled
+table holds any number of them, and a check reads only the grants of the roles
+the subject holds. [`compiled-engine-explained.md`](../compiled-engine-explained.md#5-deep-dive-role-grants)
+shows how. `e2e-scope-prod-parity.e2e.test.ts` adds 40 roles nobody holds to a
+live catalog and asserts that every scoped answer stays the same.
 
-| Constant | Value | Where | What it bounds |
-| --- | --- | --- | --- |
-| `MAX_INHERITANCE_DEPTH` | 32 | `src/core/rbac/rbac.ts:16` | how deep an `inherits` chain is walked |
-| `IAM_MAX_COMPILED_ROLES` | 32 | `src/core/engine/engine.libs.ts:17` | how many roles the compiled table's grant mask can address |
+Two limits are there to catch a runaway read, not to size a catalog:
 
-The second is the "32-role cap" of [`engine-rewrite.md`](../engine-rewrite.md)
-(see "The 32-role cap is a JS semantics wall, not a tuning knob"): a role's bit
-position is `1 << index`, JS bitwise operators coerce to 32-bit and wrap the
-shift amount mod 32, so role 32 would alias role 0's bit.
-
-**What happens at role 33.** Nothing denies and nothing throws to the caller.
-`compileTable` throws `IamError` with code `IAM_ROLE_LIMIT_EXCEEDED`
-(`src/core/engine/compiled/compiled.compile.ts:105`), the engine catches *that
-error specifically* (`src/core/engine/engine.ts:573`), `console.warn`s once, and
-returns `null` from `_getCompiledTable` — so **both** production and development
-drop to the interpreter for every subsequent request. Verdicts are unchanged;
-throughput is not. `healthCheck()` reports it explicitly
-(`src/core/engine/engine.ts:1387`):
-
-```typescript
-const health = await engine.healthCheck()
-health.compiledTable // { available: false, reason: 'role-limit-exceeded', roleCount: 41, limit: 32 }
-```
-
-Every other compile failure still throws and still denies — a malformed policy is
-a bug, and answering it with a slower correct path would hide it.
-
-Two consequences worth knowing. First, `e2e-scope-prod-parity.e2e.test.ts` pads a
-catalog past 32 roles mid-suite and asserts every scoped answer is identical on
-both sides of the cliff, so crossing it is safe for correctness. Second, the
-`_roleLimitExceeded` flag latches so the compile is not re-attempted (and
-re-thrown) on every request, but it is **cleared whenever the role set changes**
-by `_clearRoleLimitLatch()` (`engine.ts:1354`). Three paths call it: a local
-`cache.invalidate()` (`engine.ts:1335`), a local `cache.invalidateRoles()`
-(`engine.ts:1365`), and a received cross-instance invalidate event of kind
-`'all'` or `'roles'` (`engine.ts:426`) — so a replica drops the latch too rather
-than staying stuck while the deleting instance recovers. Deleting roles back
-under 32 and invalidating roles restores the compiled table on the next request;
-no engine restart is needed. `_roleLimitReported` is reset alongside it, so a
-second excursion over the limit warns again. Policy-only invalidation does not
-clear it: policies cannot change the role count.
+| Limit | Value | What happens past it |
+| --- | --- | --- |
+| `maxRoles` (`IConfig`) | 10,000 unless you set it | the role load throws `IAM_ENGINE_ROW_CAP_EXCEEDED`, so every check is denied |
+| the HTTP adapter's response size | 4 MiB, fixed | the read is refused, so every check is denied |
 
 ### `rolesToPolicy`: roles as one synthetic ABAC policy
 
@@ -232,7 +202,7 @@ adapter ETags and external caches key on `rule.id`. The earlier
 `rbac.${role}.${action}.${resource}.${i}` format produced ambiguous ids whenever
 any segment contained a `.`.
 
-Three details in the condition construction that each fixed a silent bug:
+Four details in the condition construction that each fixed a silent bug:
 
 1. **The author's group is passed through whole**, never enumerated. Reading
    `any`/`none` by hand and falling through to `[]` for anything else dropped an
@@ -255,32 +225,41 @@ Three details in the condition construction that each fixed a silent bug:
    policy must start there, not at `0`. The compiled table starting at `0` handed
    authors ten usable nesting levels in production and nine in development: at
    exactly `MAX_CONDITION_DEPTH` the table allowed and the interpreter denied.
+4. **One condition on its own is that condition.** The types ask for a group, but
+   a stored row can hold a bare `{ field, operator, value }`, and the interpreter
+   reads that as it reads any item of a group. `conditionsOf` (`rbac.libs.ts`)
+   gives the table the same reading. As a group it would be judged by its other
+   keys, so a stray `all: []` beside it granted without asking.
 
 ---
 
 ## 2. Scope, mechanism one: the declared scope
 
 A role or a permission **declares** a scope. This is catalog data and it
-restricts *where the permission applies*.
+restricts *where the permission applies*. Both engines read it with
+`effectiveScopeOf` (`src/core/rbac/rbac.libs.ts`):
 
 ```typescript
-const effectiveScope = perm.scope ?? owner.scope        // rbac.ts:125
+const scope = perm.scope ?? owner.scope ?? undefined
+return scope === '*' ? undefined : scope
 ```
 
 Permission-level wins over role-level. The declaring role's scope is used, not
 the inheriting role's (§3.4).
 
-**Only `undefined` and `'*'` are global.** Every other string — `''` included — is
-an ordinary scope value:
+**Only no scope and `'*'` are global.** No scope means `undefined`, or the `null`
+a nullable column gives back. Every other string — `''` included — is an ordinary
+scope value. Testing truthiness here let `scope: ''` grant everywhere.
 
-```typescript
-if (effectiveScope !== undefined && effectiveScope !== '*') { /* emit a scope condition */ }
-```
+**A scope is plain text**, and so is a role's `id`. The compiled table compares
+them as they are written. The interpreter gets them as conditions, where a value
+that starts with `$` is looked up in the request, so `rolesToPolicy` writes such a
+text as a list of one (`in`) or as a pattern (`matches`), which never are. To
+grant in the person's own org, put the reference in the permission's `conditions`:
+`{ field: 'scope', operator: 'eq', value: '$subject.attributes.org' }`.
+`role-rows-read-alike.test.ts` checks both engines.
 
-Testing truthiness here let `scope: ''` grant everywhere. The compiled table's
-`effectiveScopeOf` (`src/core/engine/compiled/compiled.compile.ts:88`) says the
-same thing, and `matchesScope` (`src/core/resolve/resolve.ts:204`) is the module
-that owns the contract:
+`matchesScope` (`src/core/resolve/resolve.ts`) is the module that owns the contract:
 
 | pattern | scope | `matchesScope` |
 | --- | --- | --- |
@@ -291,26 +270,26 @@ that owns the contract:
 | `''` | `''` | `true` |
 | `''` | `'org-1'`, `undefined` | `false` |
 
-`validateRole` rejects `scope: ''` at both the role and the permission level, and
-the shipped Postgres schema has `ch_iam_roles_scope_not_blank` /
-`ch_iam_assignments_scope_not_blank` CHECK constraints — but a permission-level
-`scope: ""` inside a `jsonb` column has no constraint, so that shape reaches the
-engine from the store. `e2e-scope-tenant-isolation.e2e.test.ts` (`describe('what
-the store will and will not hold')`) pins that it grants nothing at `undefined`,
-`''`, the assignment scope, another tenant or `'*'`, rather than reading as
-global. A permission-level `scope: null` behaves the same way; a permission-level
-`scope: '*'` is global, and only for the role that declares it.
+`validateRole` rejects `''` and `null` at both the role and the permission level,
+and the shipped Postgres schema has `ch_iam_roles_scope_not_blank` /
+`ch_iam_assignments_scope_not_blank` CHECK constraints. They do not reach inside
+the `jsonb` column that holds the permissions, so either shape can still be stored
+there, and the role parser then refuses the row.
+`e2e-scope-tenant-isolation.e2e.test.ts` (`describe('what the store will and will
+not hold')`) pins that neither grants anything at `undefined`, `''`, the
+assignment scope, another tenant or `'*'`. A permission-level `scope: '*'` is
+global, and only for the role that declares it.
 
 Under `scopeMode: 'hierarchical'`, `rolesToPolicy` widens the emitted condition
-so a declared scope covers its descendants (`rbac.ts:133`):
+so a declared scope covers its descendants:
 
 ```typescript
 scopeMode === 'hierarchical'
   ? { any: [
-      { field: 'scope', operator: 'eq', value: effectiveScope },
-      { field: 'scope', operator: 'starts_with', value: `${effectiveScope}.` },
+      { field: 'scope', operator: 'eq', value: scope },
+      { field: 'scope', operator: 'starts_with', value: `${scope}.` },
     ] }
-  : { field: 'scope', operator: 'eq', value: effectiveScope }
+  : { field: 'scope', operator: 'eq', value: scope }
 ```
 
 Without that arm one config flag meant two different things: an *assignment* at
@@ -360,7 +339,7 @@ there.
 | `'*'` means | global — no scope condition emitted | **refused on write** (see below); a stored one is the literal tenant `"*"` |
 | `''` means | an ordinary scope; `validateRole` rejects it | refused on write by `iamAssertAssignableScope` |
 | `undefined` means | global | global |
-| matched by | the `scope` condition in `__rbac__`, or `RbacRuleGroup.scope` in the table | `enrichSubjectWithScopedRoles`, literal comparison |
+| matched by | the `scope` condition in `__rbac__`, or `RbacGrant.scope` in the table | `enrichSubjectWithScopedRoles`, literal comparison |
 | `scopeMode` | widens the emitted condition to `scope.*` | widens the match to every ancestor of the request scope |
 
 ### 3.1 `'*'` is refused as an assignment scope (breaking, commit 555fa090)
@@ -504,8 +483,8 @@ stating precisely. Inside `resolveSubject`
 
 ```typescript
 const scopedRoles = assignedScopedRoles?.flatMap((sr) =>
-  resolveEffectiveRoles([sr.role], allRoles).map((role) =>
-    role === sr.role ? { ...sr, role } : { ...sr, role, scope: rolesById.get(role)?.scope ?? sr.scope },
+  resolveEffectiveRoles([sr.role], byId).map((role) =>
+    role === sr.role ? { ...sr, role } : { ...sr, role, scope: namedScope(byId.get(role)?.scope) ?? sr.scope },
   ),
 )
 ```
@@ -514,8 +493,9 @@ A scoped assignment is closed over `inherits` too, so a check at the
 inherited-into scope can see it. The **direct** assignment keeps the row's scope —
 that is the scope it was actually assigned at. Every **inherited** role is
 retagged with *its own* `IRole.scope`, falling back to the row's scope when it
-declares none. That matches how `rolesToPolicy` gates each role's rules, so the
-interpreter and the compiled table agree.
+declares none. `namedScope` reads `'*'` as none, since both mean every scope. That
+matches how `rolesToPolicy` gates each role's rules, so the interpreter and the
+compiled table agree.
 
 The consequences, each pinned in `e2e-scope-inheritance.e2e.test.ts`:
 
@@ -606,9 +586,9 @@ directly assigned ids alone.
 - **The `ISubject`**, keyed by `subjectId`, in `deps.subjectCache`.
 - **The role catalog**, under one key in `deps.roleCache`, shared by every
   subject.
-- The generated `__rbac__` policy in `rbacPolicyCache`, deep-frozen before
-  caching so a caller mutating a rule in place cannot silently rewrite the
-  authorization model for everyone.
+- The generated `__rbac__` policy in `rbacPolicyCache`, for the interpreter, so
+  not in production. It is deep-frozen before caching so a caller mutating a rule
+  in place cannot silently rewrite the authorization model for everyone.
 
 Two mechanisms guard the subject cache:
 
@@ -617,7 +597,7 @@ set of adapter reads; the rest join the in-flight promise.
 
 **Load shedding.** `maxConcurrentSubjectLoads` (default `512`; `0` means unbounded) caps the
 number of *distinct* subject loads in flight. Past it, `resolveSubject` **throws**
-`subject load shed: N concurrent subject loads already in flight (cap M)`. Cache
+`IAM_ENGINE_SUBJECT_LOAD_SHED`, with the count and the cap in its `meta`. Cache
 hits and joins onto an existing load never count against the cap. Without it, a
 cold cache hit by many distinct subjects opens one adapter call each with no
 back-pressure.
@@ -647,7 +627,8 @@ an implicit allow: it is an empty subject, or a fail-closed deny.
 `_resolveSubject` in their own try/catch, because those errors escape
 `authorize()`'s catch. In development the decision carries `failure`, so a caller
 can answer 503 for `'resolution'` and 403 for an ordinary deny; production
-returns a bare boolean and the distinction is only available through `onError`.
+returns a bare boolean, and the distinction reaches only the hooks: `onError`, and
+`failure` on the decision `afterEvaluate` and `onDeny` get.
 
 `getEffectiveRoles` does **not** catch. It returns `[]` for an invalid
 `subjectId`, but an adapter outage rejects. Wrap it if you call it on a request
@@ -1060,22 +1041,12 @@ any of them is unsettled.
    that child — §3.2, "Override shadowing". **Do:** stay on the default `union`
    unless every declared scope in the catalog sits at or above the level you
    assign at.
-4. **`_roleLimitExceeded` latches until the role set changes.** Once the catalog
-   crosses 32 roles the engine stops retrying the compile
-   (`src/core/engine/engine.ts:451` is the read of the flag), so nothing pays
-   for a re-throw per request. `_clearRoleLimitLatch()` (`engine.ts:1398`)
-   resets it on `cache.invalidate()`, on `cache.invalidateRoles()`, and on a
-   received `'all'` / `'roles'` invalidate event — not on a policy write.
-   Verdicts stay correct on the interpreter throughout. **Do:** after deleting
-   roles back under 32, invalidate roles (or all) so the next request rebuilds
-   the table; `healthCheck().compiledTable` reports `available: false` with a
-   `roleCount` only while the latch is set.
-5. **A role-level `scope: '*'` is honoured as global at runtime, but the field
+4. **A role-level `scope: '*'` is honoured as global at runtime, but the field
    is typed `TScope`.** `IPermission.scope` is `TScope | '*'`
    (`src/core/types/access-control.ts:204`); `IRole.scope` is `TScope`
-   (`:232`). Both `rolesToPolicy` (`rbac.ts:126`) and `effectiveScopeOf`
-   (`compiled.compile.ts:90`) read `'*'` at either level as global, and
-   `rbac.test.ts:185` pins that a role-level `'*'` emits no scope condition. The
+   (`:232`). `effectiveScopeOf`, which both engines use, reads `'*'` at either
+   level as global, and `rbac.test.ts:185` pins that a role-level `'*'` emits no
+   scope condition. The
    consequence is only for the type checker: under a narrowed `TScope` union,
    `scope: '*'` type-checks on a permission and does not on a role. **Do:**
    declare the global marker on the permission, or leave `IRole.scope` off

@@ -113,8 +113,8 @@ the check itself in any real request. Throughput doesn't degrade with
 the number of roles either: a check looks only at the roles the person
 holds, so it costs the same with 10,000 roles defined as with 14. What
 actually constrains scale is catalog *shape* - very wide
-action x resource grids, and deeply nested hierarchical resource types -
-not raw request throughput.
+action x resource grids, which take memory, and policies with wildcards,
+which are evaluated on every request - not raw request throughput.
 
 For the smallest bundle, import only what you use via subpaths:
 

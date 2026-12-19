@@ -17,7 +17,6 @@ flowchart TD
   B -- "yes" --> C{"Which tag?"}
   C -- "iam:engine" --> D["Config or input guard"]
   C -- "iam:builder" --> E["Validator issue codes"]
-  C -- "iam:compiled" --> F["32-role production cap"]
   C -- "adapter tag" --> G["Connectivity or row shape"]
   B -- "no" --> H{"mode development?"}
   H -- "no" --> I["Reproduce on a dev-mode replica"]
@@ -42,7 +41,7 @@ The two branches under "Did something throw?" behave differently. A throw is a c
 | `access.validateRoles()` | `(roles)` | `IamValidate.IResult` - `{ valid, issues }` with closed-set codes for the whole role catalog, including cycles and dangling parents. |
 | `access.validatePolicy()` | `(policy)` | Same shape, for one policy: unreachable targets, unresolvable fields, bad operators, limit breaches. |
 | `engine.stats.get()` | `()` | `{ policies, roles, rbacPolicy, mergedPolicies, subjects }`, each `{ hits, misses, size }`. Cache health, nothing else. |
-| `engine.healthCheck()` | `()` | `{ ok, adapter, cacheHitRate, adapterLatencyMs, lastError?, compiledTable?, invalidator? }`. Adapter reachability, the last error the engine swallowed, and - only when the table could not be built - why. `ok` never reflects invalidator health, but it does read the invalidator's own `status()`: when the invalidator reports it is not subscribed, the result gains `invalidator: { subscribed: false }` alongside an `ok: true`. |
+| `engine.healthCheck()` | `()` | `{ ok, adapter, cacheHitRate, adapterLatencyMs, lastError?, invalidator? }`. `ok: false` when the adapter does not answer or the compiled table cannot be built, with the reason in `lastError`. `ok` never reflects invalidator health, but it does read the invalidator's own `status()`: when the invalidator reports it is not subscribed, the result gains `invalidator: { subscribed: false }` alongside an `ok: true`. |
 | `engine.preload()` | `({ validator?: boolean })` | Warms the caches at boot and surfaces adapter failures before the first request. Pass `{ validator: true }` to run the validators over what the adapter returned. |
 | `engine.getEffectiveRoles()` | `(subjectId, scope?)` | The flattened role list after inheritance and scope merging - the fastest way to prove a role is or is not reaching the subject. |
 
@@ -96,7 +95,7 @@ requests for actions you have not written policies for yet.
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `IAM_ENGINE_EXPLAIN_UNAVAILABLE` | `engine.explain()` on an engine built with `mode: 'production'`. The compiled table has no trace to give. | Reproduce on a development-mode engine over the same adapter, or keep one dev-mode replica out of the load balancer for diagnosis. |
-| `IAM_ROLE_LIMIT_EXCEEDED` (`meta: { roleCount, limit: 32 }`) | Production mode packs role grants into a 32-bit mask. Beyond 32 roles the bit indices alias. | Either drop to 32 roles or fewer, or run `mode: 'development'`. The throw happens inside `authorize()`, so it surfaces through `onError` and the request **fails closed** - you get denials, not silent aliasing. Watch for it in the first minutes after adding a role. |
+| `IAM_POLICY_COMPILE_FAILED` (`meta: { policyId, detail }`) | A stored policy whose `rules`, `actions` or `resources` is not an array, or a stored role whose `permissions` or `inherits` is not one, or with a permission that has no `action` or `resource`. The compiled table cannot be built, so **every** request is denied. | Fix or delete the row. `meta.policyId` names the policy. For a role it is `__rbac__`, and `meta.detail` names the role. It reaches `onPolicyError`, and `preload()` throws it at boot. |
 | `IAM_ENGINE_BATCH_TOO_LARGE` (`meta: { count, limit: 1024 }`) | A permission map built from an unbounded list. | Chunk the checks, or narrow what the page actually needs. |
 | `IAM_ENGINE_PARAM_INVALID` (`meta: { name: 'permissions(): subjectId' \| 'explain(): subjectId', reason: 'empty' \| 'too-long', got?, length? }`) | An empty string, `undefined` coerced, or an oversized opaque id, passed to `explain()` or `permissions()`. | Resolve the identity before calling; do not pass a raw header value. |
 | A malformed `action`, `resource`, or `scope` on `can()` / `check()` | These do **not** throw. An invalid `subjectId` (empty, non-string, or over 1024 chars) is folded into the request instead and evaluates to a **deny** - the same fail-closed outcome as a throw, but silent. | If a check denies for no policy reason you can find in `explain()`, verify the caller actually resolved a real subject id first. |
@@ -105,7 +104,7 @@ requests for actions you have not written policies for yet.
 | `` `[@gentleduck/iam:engine] ${label} timed out after ${adapterTimeoutMs}ms` `` (still a plain `Error`, not a coded `IamError`) | An adapter call exceeded `adapterTimeoutMs`. | The request denies (fail-closed). Fix the adapter or raise the timeout, and alert on the rate - a slow policy store turns into a site-wide outage of allows. |
 | `IAM_ENGINE_ROW_CAP_EXCEEDED` (`meta: { noun: 'policies' \| 'roles', count, cap, capField }`) | The policy store grew past the cap, or a query lost its tenant filter and returned every tenant's rows. | Check the second cause first. Only raise `maxPolicies`/`maxRoles` once you have confirmed the count is legitimate. |
 | `IAM_ENGINE_SUBJECT_LOAD_SHED` (`meta: { subjectId, inFlight, cap }`) | `maxConcurrentSubjectLoads` back-pressure. A cold cache plus a traffic spike stampedes the adapter. | The shed request denies. Raise the cap, warm with `preload()`, raise `cacheTTL`, or fix whatever caused the mass invalidation. |
-| `IAM_CONDITION_REGEX_INPUT_TOO_LARGE` (`meta: { field, length }`) | A `matches` condition was pointed at a large attribute (a body, a blob of JSON) past `MAX_REGEX_INPUT_LENGTH` (2048 bytes). | The engine catches the throw and drops the policy as **NotApplicable**, not denied - under `policyCombine: 'and'` that means it stops voting entirely. Match against a short, bounded field. |
+| `IAM_CONDITION_REGEX_INPUT_TOO_LARGE` (`meta: { field, length }`) | A `matches` condition was pointed at a large attribute (a body, a blob of JSON) past `MAX_REGEX_INPUT_LENGTH` (2048 bytes). | The engine catches the throw, and the policy votes deny if it carries any deny rule, otherwise `defaultEffect`. So the request is usually denied. Match against a short, bounded field. |
 | `IAM_ENGINE_SNAPSHOT_VERSION_UNSUPPORTED` (`meta: { got }`) | `admin.import()` was handed a snapshot from a future version. | Export and import with matching versions. `ISnapshot.schemaVersion` is `1`. |
 
 ## Adapters and transports

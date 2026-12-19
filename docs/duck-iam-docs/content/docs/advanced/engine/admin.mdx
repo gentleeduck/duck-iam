@@ -16,7 +16,7 @@ section: Advanced
     D -- "valid" --> E["adapter write"]
     E --> F["engine.cache.invalidate* for the affected scope"]
     F --> G["invalidator.publish if one is wired"]
-    G --> H["compiled table dropped, generation bumped"]`} />
+    G --> H["compiled table dropped"]`} />
 
 Both guards at `B` and `D` run **before** the adapter is touched, so a rejected write leaves storage untouched - the engine test `does not touch the adapter when validation fails` pins that. The validator at `C` is a dynamic import of roughly 12 KB gzipped, loaded on the first write and memoised, so a read-only service never pays for it; `engine.preload({ validator: true })` front-loads it at boot instead. Step `F` is described in full on [caching and invalidation](/duck-iam/advanced/engine/caching); `H` matters in both modes, since both evaluate through the table.
 

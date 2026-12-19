@@ -419,7 +419,7 @@ When no rule matched, every algorithm returns `defaultEffect` with the reason `N
 | --- | --- |
 | `'and'` | Every applicable policy must allow. The first deny wins and short-circuits. |
 | `'allow-overrides'` | The first applicable allow wins; a deny only stands if nothing allowed. |
-| `'first-applicable'` | The first policy that actually matched a rule decides. Development mode only - the production compiled table cannot represent it, and the constructor throws if you pair them. |
+| `'first-applicable'` | The first policy that covers the request decides. Development mode only - the production compiled table cannot represent it, and the constructor throws if you pair them. |
 
 Not-applicable policies are skipped under all three. When nothing was applicable at all, the reason reads `No policy applicable. Defaulted to deny`.
 

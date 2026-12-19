@@ -142,10 +142,10 @@ orders would then resolve to different permissions.
 
 `engine.permissions(subjectId, checks)` resolves the subject and loads policies
 **once** for the whole batch and memoizes scoped-role enrichment per scope. That
-is where the win is: 473 ns per check against 858 ns for a loop of 20 `can()`
+is where the win is: ~380 ns per check against ~465 ns for a loop of 20 `can()`
 calls. `{ telemetry: false }` additionally skips the per-check `onMetrics`
-emission, worth about 3% on top (457 ns) - useful on hot UI gates, not a
-throughput multiplier. Batches over 1024 checks are refused.
+emission, so it only helps when that hook is wired - not a throughput
+multiplier. Batches over 1024 checks are refused.
 
 ### 11. `preload()` removes the cold first request
 

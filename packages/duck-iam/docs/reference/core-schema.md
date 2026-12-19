@@ -792,8 +792,8 @@ are never reported (`validate.ts:152`):
 Past those, each axis is cleared by the matcher the engine actually uses:
 `matchesAction`, `matchesResource`, `matchesScope`. The parameter type is the
 unconstrained `IRole`, so a stored grant can legitimately carry a prefix
-pattern, and `isWildcardPermission` routes one to `rbacResidual` where those
-same matchers decide. Matching the declared list with `includes` reported
+pattern, and `isWildcardPermission` routes one to `rbacWildcard`, which finds
+the patterns those same matchers would pick. Matching the declared list with `includes` reported
 `{ action: 'post:*', resource: 'org.*' }` as unreachable twice while `can()`
 granted exactly what it says. The three axes differ and one matcher will not
 do: `'admin.*'` stays reported on the action axis even with `admin.reset`

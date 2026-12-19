@@ -11,7 +11,7 @@ Three rules hold across the whole package.
 
 1. **Interfaces carry the `I` prefix** - `IPolicy`, `IRule`, `IDecision`, `IAccessRequest`, `IConfig`.
 2. **Type aliases stay bare** - `Effect`, `Operator`, `Mode`, `PolicyCombine`, `CombiningAlgorithm`, `ValidationCode`.
-3. **Runtime values are flat and `Iam`-prefixed** - `IamEngine`, `IamMemoryAdapter`, `IamLRUCache`, `iamBuildPermissionKey`. Free functions carry the prefix too (`iamEvaluateFast`, `iamIndexPolicy`, `iamResolveValue`), and constants use the screaming form (`IAM_MAX_CONDITION_DEPTH`). Namespaces are type-only; they add nothing to the bundle.
+3. **Runtime values are flat and `Iam`-prefixed** - `IamEngine`, `IamMemoryAdapter`, `IamLRUCache`, `iamBuildPermissionKey`. Free functions carry the prefix too (`iamEvaluatePolicyFast`, `iamIndexPolicy`, `iamResolveValue`), and constants use the screaming form (`IAM_MAX_CONDITION_DEPTH`). Namespaces are type-only; they add nothing to the bundle.
 
 ```ts
 import type { AccessControl, IamRequest } from '@gentleduck/iam'
@@ -175,7 +175,7 @@ The root entry re-exports everything in `@gentleduck/iam/core`, so `AccessContro
 | `IamEngineTypes.IInvalidateRoles` | interface | `{ kind: 'roles', roleId? }` |
 | `IamEngineTypes.IInvalidateSubject` | interface | `{ kind: 'subject', subjectId }` |
 | `IamEngineTypes.IInvalidateEvent` | type | Discriminated union of the four invalidate events, keyed on `kind` |
-| `IamEngineTypes.IHealth` | interface | `engine.healthCheck()` output: `ok`, `adapter`, `cacheHitRate`, `adapterLatencyMs`, optional `lastError` and `compiledTable` (present only when the 32-role limit has been tripped) |
+| `IamEngineTypes.IHealth` | interface | `engine.healthCheck()` output: `ok`, `adapter`, `cacheHitRate`, `adapterLatencyMs`, optional `lastError`, and `invalidator` when invalidations are known not to arrive |
 | `IamEngineTypes.IMutationEvent` | type | Union of the eight admin-write events, keyed on `type`: policy saved/deleted, role saved/deleted, role assigned/revoked, role scope changed, attributes set |
 | `IamEngineTypes.IMutationBase` | interface | The fields every `IMutationEvent` arm carries |
 | `IamEngineTypes.IAssignRow` / `IRevokeRow` / `IMoveRow` | type / interface | Batch rows for `admin.assignRoles`, `revokeRoles`, and scope moves |
@@ -299,7 +299,7 @@ Everything below is exported under its own name, not through a namespace.
 | `RuleBuilder` / `defineRule` | class / function | Untyped standalone rule builder and its factory |
 | `When` / `when` | class / function | Untyped condition builder and its factory |
 | `iamChosenWhen` | function | Resolves which builder a condition callback meant - the one it was given or the one it returned - and throws when both carry conditions |
-| `iamEvaluate` / `iamEvaluateFast` | function | Full and fast-path evaluation over a policy set |
+| `iamEvaluate` | function | Evaluation of a policy set, with the deciding rule and the reason |
 | `iamEvaluatePolicy` / `iamEvaluatePolicyFast` | function | Full and fast-path evaluation of a single policy |
 | `iamIndexPolicy` | function | Builds the `Evaluate.IPolicyRuleIndex` for a policy |
 | `iamMatchesUnconditionally` | function | `true` when a rule matches without evaluating conditions - the precompute test |
@@ -341,7 +341,7 @@ Everything below is exported under its own name, not through a namespace.
 | `IAM_ERRORS` | const | The registry every `IamError.Code` is a key of - status, message template, and metadata shape per code |
 
 <Callout tone="warning" title="The gated names are the public ones">
-`iamEvaluate`, `iamEvaluateFast`, `iamEvaluatePolicy`, and `iamEvaluatePolicyFast` are thin wrappers that refuse `defaultEffect: 'allow'` unless you also pass `allowFailOpen: true`, the same gate `IamEngine`'s constructor applies. The raw `evaluate` / `evaluateFast` / `evaluatePolicy` / `evaluatePolicyFast` are deliberately not re-exported from any entry point - exporting them put an ungated fail-open evaluation one import away from the package root.
+`iamEvaluate`, `iamEvaluatePolicy`, and `iamEvaluatePolicyFast` are thin wrappers that refuse `defaultEffect: 'allow'` unless you also pass `allowFailOpen: true`, the same gate `IamEngine`'s constructor applies. The raw `evaluate` / `evaluatePolicy` / `evaluatePolicyFast` are deliberately not re-exported from any entry point - exporting them put an ungated fail-open evaluation one import away from the package root.
 </Callout>
 
 The condition engine no longer throws its own error classes - a malformed condition group, a type-mismatched operand, a refused `matches` pattern, an oversized regex input, and a `$`-sourced pattern each throw the coded `IamError` with one of `IAM_CONDITION_GROUP_INVALID`, `IAM_CONDITION_OPERAND_TYPE`, `IAM_CONDITION_PATTERN_REFUSED`, `IAM_CONDITION_REGEX_INPUT_TOO_LARGE`, or `IAM_CONDITION_USER_SOURCED_PATTERN`. Catch with `hasIamErrorCode(err, '<code>')` and read the detail off `metaOf(err, '<code>')`, not off the message.

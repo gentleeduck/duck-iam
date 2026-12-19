@@ -301,7 +301,7 @@ interface IRule<TAction extends string = string, TResource extends string = stri
 | `id` | `string` | Rule identifier. Appears in `IDecision.reason` and in explain traces. |
 | `effect` | `Effect` | `'allow'` or `'deny'`. |
 | `description` | `string` (optional) | Human-readable text for audit logs and explain output. |
-| `priority` | `number` | Higher wins under `first-match` and `highest-priority`. A missing or non-finite value ranks as `0`. |
+| `priority` | `number` | Higher wins under `first-match` and `highest-priority`, where a missing or non-finite value makes the policy throw. |
 | `actions` | `readonly string[]` | Action patterns. Any entry matching is enough. |
 | `resources` | `readonly string[]` | Resource patterns. Any entry matching is enough. |
 | `conditions` | `IConditionGroup` | The condition tree. An empty object is treated as unconditional. |
@@ -388,7 +388,7 @@ interface IRole<
 }
 ```
 
-A permission's `scope` overrides the scope of the role that **declared** it, not of the role that inherited it. Only `undefined` and `'*'` are global and add no condition at all; every other string is an ordinary scope value, `''` included. Note the type asymmetry: `IPermission.scope` is `TScope | '*'` while `IRole.scope` is `TScope`, though both read `'*'` as global at runtime.
+A permission's `scope` overrides the scope of the role that **declared** it, not of the role that inherited it. Only no scope and `'*'` are global and add no condition at all; every other string is an ordinary scope value, `''` included, and is compared as it is written. Note the type asymmetry: `IPermission.scope` is `TScope | '*'` while `IRole.scope` is `TScope`, though both read `'*'` as global at runtime.
 
 `inherits` is resolved recursively, bounded by `MAX_INHERITANCE_DEPTH` (32). Cycles are cut by a shallowest-depth memo rather than a visited set, and the bound is on traversal, not on the grant. See [role inheritance](/duck-iam/core/roles/inheritance).
 
@@ -462,7 +462,7 @@ type PolicyErrorHandler<TAction extends string = string, TResource extends strin
 ) => void
 ```
 
-The shape of the second argument a throwing policy is routed to - but the shape differs by call site, and an inline arrow written for one silently compiles against the others. `iamEvaluate`/`iamEvaluateFast` pass this type, the whole `IPolicy` object; `IamEngineTypes.IHooks.onPolicyError` passes just the policy **id** as a string; an adapter's row-error handler passes `IamAdapter.RowErrorHandler`'s `{ adapter, rowId }`. The throwing policy is always treated as Indeterminate, never NotApplicable, so a malformed deny rule is not silently skipped.
+The shape of the second argument a throwing policy is routed to - but the shape differs by call site, and an inline arrow written for one silently compiles against the others. `iamEvaluate` passes this type, the whole `IPolicy` object; `IamEngineTypes.IHooks.onPolicyError` passes just the policy **id** as a string; an adapter's row-error handler passes `IamAdapter.RowErrorHandler`'s `{ adapter, rowId }`. The throwing policy is always treated as Indeterminate, never NotApplicable, so a malformed deny rule is not silently skipped.
 
 ## API reference
 

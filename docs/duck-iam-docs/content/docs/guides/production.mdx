@@ -68,7 +68,7 @@ Every option that matters in production, with its real default.
 
 ## Set `mode: 'production'`
 
-`mode` defaults to `'development'`. Development mode allocates a full `AccessControl.IDecision` per policy per request with a reason string, a duration, and a timestamp; production mode compiles roles and policies into a lookup table and returns a bare boolean.
+`mode` defaults to `'production'` since 5.8.1, so this only makes the choice visible. Both modes answer from the same compiled table. Production returns a bare boolean; development also runs the interpreter, and returns a full `AccessControl.IDecision` with a reason string, a duration, and a timestamp.
 
 ```ts
 const engine = access.createEngine({ adapter, mode: 'production' })
@@ -78,13 +78,13 @@ What changes in production mode:
 
 - `check()` and `authorize()` return `boolean` instead of `IDecision`.
 - `explain()` throws the coded `IAM_ENGINE_EXPLAIN_UNAVAILABLE`.
-- `afterEvaluate` and `onDeny` never fire - they receive a `IDecision` that is never built. `onError`, `onPolicyError`, and `onMetrics` still fire.
+- `afterEvaluate` and `onDeny` still fire, with a decision that has no `policy` or `rule` and a fixed `reason`. `onError`, `onPolicyError`, and `onMetrics` are unchanged.
 - `policyCombine: 'first-applicable'` is refused at construction; the fast path cannot represent it.
 
 See [development vs production mode](/duck-iam/advanced/engine/modes).
 
-<Callout tone="warning" title="Production mode caps the catalog at 32 roles">
-The compiled table addresses roles through a 32-bit grant mask. `compileTable()` throws when the role count exceeds 32 - role N and role N+32 would silently share a bit. The throw happens inside `authorize()`, so it is caught, routed to `onError`, and every request fails closed to deny. Count your roles before flipping the mode, and alert on `onError`. Deployments that legitimately need more roles must run `mode: 'development'`.
+<Callout tone="warning" title="Raise maxRoles before your catalog reaches it">
+Any number of roles compiles, and a check costs the same with 10,000 of them as with 14. But `maxRoles` is a guard against a runaway read, 10,000 unless you set it. Past it the role load throws, which reaches `onError`, and **every** request is denied. Alert on `onError`.
 </Callout>
 
 ## Cache TTL trade-off
@@ -196,7 +196,7 @@ Production engines refuse three footguns at construction time:
 - `defaultEffect: 'allow'` without `allowFailOpen: true` - fail-open authorization. The constructor throws ``defaultEffect 'allow' is a fail-open footgun. Pass `allowFailOpen: true` to confirm intent.`` Even with the opt-in it logs a loud startup warning on every boot, so a log grep always finds a fail-open fleet.
 - An adapter returning more rows than `maxPolicies` or `maxRoles` (defaults `10_000`) - the load throws when the cache is filled, which routes through `onError` to a fail-closed deny.
 
-Subject-resolution errors, adapter timeouts, and per-policy evaluation errors all fail closed too. A thrown error is logged through `hooks.onError` / `hooks.onPolicyError` and the request denies. A single malformed policy row is treated as NotApplicable so the rest of the policy set still evaluates - `onPolicyError` is the only signal that a stored row is broken.
+Subject-resolution errors, adapter timeouts, and per-policy evaluation errors all fail closed too. A thrown error is logged through `hooks.onError` / `hooks.onPolicyError` and the request denies. A policy that throws votes deny if it carries any deny rule, otherwise `defaultEffect`. One whose `rules`, `actions` or `resources` is not an array cannot be compiled at all, and denies every request until it is fixed. `onPolicyError` names the row in both cases.
 
 <Callout tone="warning" title="SECURITY - `defaultEffect: 'allow'` is a guard, not a default">
 `allowFailOpen: true` exists to support carefully scoped allowlist policies
@@ -216,7 +216,7 @@ policy and was allowed by fallback.
 const engine = access.createEngine({ adapter, mode: 'production', maxConcurrentSubjectLoads: 256 })
 ```
 
-The rejection message contains `subject load shed` and surfaces through the same fail-closed `catch` to `onError` path as any other resolution failure - no new wiring. A call that hits the subject cache, or joins an already-in-flight load for the same subject, never counts against the cap. This is load shedding, not a queue: shed requests deny rather than wait.
+The rejection is `IAM_ENGINE_SUBJECT_LOAD_SHED` and surfaces through the same fail-closed `catch` to `onError` path as any other resolution failure - no new wiring. A call that hits the subject cache, or joins an already-in-flight load for the same subject, never counts against the cap. This is load shedding, not a queue: shed requests deny rather than wait.
 
 ## Recommended hook set
 
@@ -311,20 +311,15 @@ Returns `IamEngineTypes.IHealth`:
   cacheHitRate: number,   // 0..1, aggregate across all five caches; 0, not NaN, with no traffic
   adapterLatencyMs: number,
   lastError?: string,     // adapter error message when adapter === 'fail'
-  compiledTable?: {       // present only when the table could not be built
-    available: false
-    reason: 'role-limit-exceeded'
-    roleCount: number
-    limit: number
-  },
+  invalidator?: { subscribed: false }, // present only when invalidations are known not to arrive
 }
 ```
 
-The probe runs one `listPolicies` under the configured `adapterTimeoutMs`, plus a compiled-table read. It never throws - a health endpoint that throws tells a load balancer nothing it can act on. Cheap enough to call every 5 to 10 seconds.
+The probe runs one `listPolicies` under the configured `adapterTimeoutMs`, plus a compiled-table build when none is cached. It never throws - a health endpoint that throws tells a load balancer nothing it can act on. Cheap enough to call every 5 to 10 seconds.
 
-`compiledTable` present means the role count outran the 32-bit grant mask and this engine dropped to the interpreter. The flag is set once and never cleared, so it keeps reporting the count observed at the trip even after roles are deleted back under 32; recovering the compiled table means constructing a new engine.
+`ok` is also `false` when the compiled table cannot be built, because that engine denies every request. `lastError` says which of the two it was.
 
-What the probe does **not** cover is the invalidator. It reports `ok: true` on a replica that never subscribed. Pair `/healthz` with a `PUBSUB NUMSUB` check - see [multi-instance cache invalidation](#multi-instance-cache-invalidation).
+What does **not** turn the probe red is the invalidator. A replica that never subscribed still answers `ok: true`, with `invalidator: { subscribed: false }` beside it, and a subscription that drops later goes unnoticed. Pair `/healthz` with a `PUBSUB NUMSUB` check - see [multi-instance cache invalidation](#multi-instance-cache-invalidation).
 
 ## Metrics aggregation
 
@@ -348,7 +343,7 @@ For per-cache detail, `engine.stats.get()` returns `{ hits, misses, size }` for 
 
 ## Cold-start warmup
 
-Boot-time `engine.preload()` primes the merged policy cache so the first request after deploy does not pay the full load and index cost - the bench shows roughly a 15x speedup on that first call.
+Boot-time `engine.preload()` loads the policies and roles and builds the permission table, so the first request after a deploy does not wait for any of it.
 
 ```ts
 await engine.preload()
@@ -391,29 +386,29 @@ const result = await prodEngine.admin.import(JSON.parse(readFileSync('iam-snapsh
 - `mode: 'merge'` (default) - upserts every snapshot entry and leaves existing rows alone.
 - `mode: 'replace'` - first deletes every existing policy and role *not* in the snapshot, then upserts. Use for a full sync from a source of truth.
 
-The snapshot carries `schemaVersion: 1` and `exportedAt`. `import()` validates the version before any write and throws `unsupported snapshot schemaVersion <n>; expected 1` on a mismatch - it never partially applies an unknown shape.
+The snapshot carries `schemaVersion: 1` and `exportedAt`. `import()` validates the version before any write and throws `IAM_ENGINE_SNAPSHOT_VERSION_UNSUPPORTED` on a mismatch - it never partially applies an unknown shape.
 
 Subject assignments are **intentionally excluded**: they are user data, they vary per environment, and most adapters cannot enumerate subjects cheaply. Migrate assignments separately. See [admin API](/duck-iam/advanced/engine/admin).
 
 ## SLO targets
 
-Published figures from `bun run bench` (vitest bench against five competing libraries, regenerated for 5.x against `mode: 'production'`):
+Published figures from `bun run bench` (vitest bench against five competing libraries, measured at 6.0.0):
 
 | Path | Throughput |
 |---|---|
-| `evaluateFast()` raw, no engine wrapper | ~7.6 M ops/s |
-| `engine.can()`, `mode: 'production'`, cache-warm | ~1.15 M ops/s |
-| `engine.can()`, `mode: 'development'`, cache-warm | ~155 K ops/s |
+| `iamEvaluatePolicyFast()` raw, no engine wrapper | ~48 M ops/s |
+| `engine.can()`, `mode: 'production'`, cache-warm | ~2.2 M ops/s |
+| `engine.can()`, `mode: 'development'`, cache-warm | ~460 K ops/s |
 | Adapter cold miss | adapter-bound |
 
-Absolute numbers are machine-specific; the ratios are the point. Roughly 1.15 M ops/s is about 0.87 µs per check on one core - the network, the database, and serialization around it all cost more. Throughput does not degrade with catalog size, because the compiled table is an O(1) index lookup. What constrains scale is catalog *shape*: role count (hard cap 32 in production mode), very wide action x resource grids, and deeply nested hierarchical resource types.
+Absolute numbers are machine-specific; the ratios are the point. Roughly 2.2 M ops/s is about 0.45 µs per check on one core - the network, the database, and serialization around it all cost more. Throughput does not degrade with the number of roles, because a check looks only at the roles the person holds. What constrains scale is catalog *shape*: very wide action x resource grids, which take memory, and policies with wildcards, which are evaluated on every request.
 
 Target a `engine.can()` p95 under 1 ms at sustained QPS. If you breach it:
 
 1. Check `engine.stats.get()` for a cache hit rate below 95% - `cacheTTL` too low, or `maxCacheSize` too small for your subject cardinality.
 2. Check `metrics.snapshot()` - is `max` far above `p99`? That is timeouts firing, not steady-state cost.
 3. Check `healthCheck().adapterLatencyMs` - the adapter is the bottleneck. Tune the driver pool, or put a Redis cache in front.
-4. Confirm `mode: 'production'` actually took effect. Development mode is roughly 7x slower on the same catalog.
+4. Confirm `mode: 'production'` actually took effect. Development mode is roughly 5x slower on the same catalog.
 
 Methodology and per-profile numbers: [benchmarks](/duck-iam/benchmarks).
 
@@ -421,7 +416,7 @@ Methodology and per-profile numbers: [benchmarks](/duck-iam/benchmarks).
 
 Each item links to the section or page that explains it.
 
-- [ ] [`mode: 'production'` set](/duck-iam/advanced/engine/modes) and the role catalog is at or under 32 roles
+- [ ] [`mode: 'production'` set](/duck-iam/advanced/engine/modes), and `maxRoles` / `maxPolicies` comfortably above your catalog
 - [ ] [`defaultEffect` left at `'deny'`](#fail-closed-defaults), or `allowFailOpen: true` justified in the PR
 - [ ] [`cacheTTL` tuned to the revocation SLA](#cache-ttl-trade-off)
 - [ ] [`IConfig.invalidator` wired](/duck-iam/integrations/invalidators/redis) if more than one instance
@@ -430,14 +425,14 @@ Each item links to the section or page that explains it.
 - [ ] [Admin routers mounted with a real `authorize` callback](/duck-iam/advanced/engine/admin), not a stub
 - [ ] [Admin CSRF default kept on](#admin-router-hardening); `csrfCheck: false` only for bearer or mTLS APIs
 - [ ] [`onError` and `onPolicyError` wired and paged on](/duck-iam/advanced/engine/hooks)
-- [ ] [`onMetrics` wired; the decision audit trail built from it in production mode](#recommended-hook-set), not from `onDeny`
+- [ ] [`onMetrics` and `onDeny` wired](#recommended-hook-set), knowing that production does not name the policy or rule that decided
 - [ ] [`onMutation` wired](#recommended-hook-set) if admin writes need an audit trail - a revocation hard-deletes the grant row
 - [ ] [`failOpen` charted](/duck-iam/integrations/observability/metrics), especially under `defaultEffect: 'allow'`
 - [ ] [`adapterTimeoutMs` at or below the upstream SLO](#adapter-timeout-and-http-adapter-tuning)
 - [ ] [HTTP adapter `allowedHosts` set and circuit breaker sized](/duck-iam/integrations/adapters/http)
 - [ ] [File adapter `rootDir` set](/duck-iam/integrations/adapters/file) if any path is request-derived
 - [ ] [`maxConcurrentSubjectLoads` set](#bounding-the-cold-start-herd) if cold-start bursts are possible
-- [ ] [`/healthz` returns `engine.healthCheck()`](#health-check-probe), and `PUBSUB NUMSUB <channel>` is monitored separately - the probe does not know whether this node is subscribed
+- [ ] [`/healthz` returns `engine.healthCheck()`](#health-check-probe), and `PUBSUB NUMSUB <channel>` is monitored separately - the probe stays green on a node that receives no invalidations
 - [ ] [`/metrics` returns the aggregator snapshot](#metrics-aggregation)
 - [ ] [`engine.preload()` at startup](#cold-start-warmup) and `engine.dispose()` on shutdown
 - [ ] [`iamFlushSharedCaches()` scheduled](#shared-cache-flushing-multi-tenant) in shared-process multi-tenant deployments

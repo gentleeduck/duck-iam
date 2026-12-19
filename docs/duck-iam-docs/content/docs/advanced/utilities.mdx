@@ -505,7 +505,9 @@ These four are exported from the package root only.
 class IamLRUCache<V> {
   constructor(maxSize: number, ttlMs: number)
   get(key: string): V | undefined
-  set(key: string, value: V): void
+  peek(key: string): V | undefined
+  expiresAt(key: string): number | undefined
+  set(key: string, value: V, notAfter?: number): void
   delete(key: string): boolean
   clear(): void
   resetStats(): void
@@ -523,11 +525,13 @@ subject caches. `iamLRUCache` is the factory form for callers who prefer functio
 | Member | Behaviour |
 |---|---|
 | `constructor` | Throws the coded `IamError` `IAM_CACHE_CONFIG_INVALID` (`meta: { field, got, constraint }`) when `maxSize` is not finite or below 1, or when `ttlMs` is not finite or negative. |
-| `get` | Refreshes recency on a hit. A miss or an expired entry returns `undefined` and increments `misses`; an expired entry is also deleted. |
-| `set` | Deletes then re-inserts, so it refreshes both recency and TTL. Evicts the oldest entry at capacity. |
+| `get` | Makes the entry the most recently used. A miss or an expired entry returns `undefined` and increments `misses`; an expired entry is also deleted. Costs the same however many entries are held. |
+| `peek` | The value without touching recency or the counters. |
+| `expiresAt` | When the entry lapses, in epoch milliseconds, or `undefined`. Touches neither recency nor the counters. |
+| `set` | Stores the value as the most recently used, with a fresh TTL. Evicts the least recently used entry at capacity. `notAfter` can only shorten the TTL, and a moment already past stores nothing. |
 | `clear` | Drops entries but keeps the hit/miss counters. |
 | `resetStats` | Zeroes the counters but keeps the entries. |
-| `entries` | Yields non-expired entries and does **not** refresh recency. |
+| `entries` | Yields non-expired entries in the order they were stored, and does **not** refresh recency. |
 
 ```ts
 import { iamLRUCache } from '@gentleduck/iam'
@@ -561,7 +565,7 @@ function iamSplitPermissionKey(key: string): string[]
 The permission-map key format is `[@scope:]action:resource[:resourceId]`. The `@` on the
 scope is load-bearing: without it, `('read', 'doc', '42')` and
 `('doc', '42', undefined, 'read')` both produced `read:doc:42`, so two different checks in
-one `checkMany` shared a map entry and one could answer for the other. A scoped key is the
+one batch shared a map entry and one could answer for the other. A scoped key is the
 only one that may start with an unescaped `@`, which is what makes the arity unambiguous.
 
 Within each segment a literal `\` becomes `\\`, a literal `:` becomes `\:`, and a leading
@@ -673,9 +677,8 @@ See [custom adapters](/duck-iam/integrations/adapters/custom) for the full inter
   independent.
 - **Engine-supplied policies are deep-frozen.** The synthetic RBAC policy the engine caches
   is recursively `Object.freeze`d: the policy, its `rules` array, each rule, each rule's
-  `actions` and `resources` arrays, and the whole condition tree. `evaluate`, `evaluateFast`,
-  and `explain` all read the same reference, so mutating one would corrupt every later
-  request. In strict mode the write throws; build your own copy instead.
+  `actions` and `resources` arrays, and the whole condition tree. Every development-mode check
+  and `explain` read the same reference, so mutating it would corrupt every later request. In strict mode the write throws; build your own copy instead.
 
 ## See also
 

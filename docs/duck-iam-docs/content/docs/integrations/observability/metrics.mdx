@@ -216,7 +216,7 @@ The same shape gives per-resource or per-action aggregators keyed out of a `Map`
 
 ### Batch checks opt out
 
-`engine.permissions(subjectId, checks)` emits one metrics event per check in the batch. A permission map built for a UI can be dozens of checks in one call, so `permissions()` accepts `{ telemetry: false }` to skip `onMetrics` entirely for hot gates - roughly double the throughput. Those checks then contribute nothing to `total`, which is worth knowing before you compare `total` against your request count.
+`engine.permissions(subjectId, checks)` emits one metrics event per check in the batch. A permission map built for a UI can be dozens of checks in one call, so `permissions()` accepts `{ telemetry: false }` to skip `onMetrics` entirely for hot gates, which saves about a tenth of the time. Those checks then contribute nothing to `total`, which is worth knowing before you compare `total` against your request count.
 
 ```ts
 const map = await engine.permissions(userId, checks, undefined, { telemetry: false })
@@ -348,7 +348,7 @@ Upgrade note: the bare aliases `IMetricsAggregator`, `IMetricsSnapshot`, and `IM
 
 ## Gotchas
 
-- **`total` is not your request count.** Batch checks through `permissions()` contribute one event per check, and `{ telemetry: false }` contributes none. A `permissions()` call that fails to load the subject or the policy set returns an all-deny map through `onError` and emits no events at all, so an adapter outage depresses the batch event rate instead of showing up as denies. The single-check path does emit on its error path, with `allowed: false, failOpen: false`.
+- **`total` is not your request count.** Batch checks through `permissions()` contribute one event per check, and `{ telemetry: false }` contributes none. A `permissions()` call that fails to load the subject or the policy set still emits one event per check, each with `allowed: false, failOpen: false`, so an adapter outage shows up as a deny spike there too.
 - **`samples` below `total` is a signal, not rounding.** Non-finite or negative durations are dropped from the window; see [Every metric in a snapshot](#every-metric-in-a-snapshot).
 - **`max` decays.** It is the window maximum, so a latency spike disappears once `sampleSize` newer samples have landed. Scrape faster than your window turns over, or track the peak in your sink.
 - **`snapshot()` does not reset.** Two consecutive snapshots with no reset in between report overlapping totals. Pick one convention - cumulative or windowed - and stick to it across dashboards.

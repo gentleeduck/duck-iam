@@ -1,12 +1,13 @@
 # Rewriting the duck-iam engine: compile the model
 
-> **Design record, 2026-08-26 to 2026-09-03. Written against 5.5.1; the package
-> is now 5.9.0.** This is the history of the compiled-table rewrite — why it was
-> proposed, what was measured at the time, and what was tried and rejected. The
-> rewrite shipped. Everything from here down to "What actually shipped"
+> **Design record, 2026-08-26 to 2026-09-03. Written against 5.5.1; last
+> updated for 6.0.0.** This is the history of the compiled-table rewrite — why
+> it was proposed, what was measured at the time, and what was tried and
+> rejected. The rewrite shipped. Everything from here down to "What actually shipped"
 > describes the engine as it stood *before* the rewrite, and the plan as it
-> stood then; read it as history. The sections from "What actually shipped"
-> onward describe the engine that exists now. For how the shipped engine
+> stood then; read it as history. It often names `evaluateFast`, the
+> interpreter's fast path, which 6.0.0 removed. The sections from "What actually
+> shipped" onward describe the engine that exists now. For how the shipped engine
 > behaves today, read [`compiled-engine-explained.md`](./compiled-engine-explained.md)
 > and [`reference/core-engine.md`](./reference/core-engine.md) instead.
 
@@ -306,10 +307,9 @@ that you need `Uint32Array`. Measured:
 All three sit at the harness floor. The difference is unmeasurable. Pick
 `Uint32Array` for density, or a sparse Set if subjects hold only a few roles.
 
-(What shipped is the single 32-bit mask, and the multi-word variant sketched
-here was never built — so the shipped engine does have a 32-role limit on its
-fast path. See "Known limits: role cap and scope" below for what happens past
-32 today.)
+(The single 32-bit mask shipped first, and up to 5.x it limited the fast path
+to 32 roles. 6.0.0 ships the `Uint32Array`. See "Known limits: roles and scope"
+below.)
 
 ---
 
@@ -1029,8 +1029,8 @@ requests take the slow path until a later phase widens it.
 
 ### What actually shipped
 
-Phase 4 as written above (`lookupScoped()` first, fall through to
-`evaluateFast` on any uncovered cell, gated to `allow-overrides` only) was
+Phase 4 as written above (`lookupScoped()` first, fall through to the
+interpreter on any uncovered cell, gated to `allow-overrides` only) was
 implemented, then explicitly rejected: production mode replaces the
 interpreter fully, unconditionally, for every `policyCombine` mode — no
 flag, no per-request fallthrough.
@@ -1066,17 +1066,16 @@ What changed from every phase above:
   simple grant it held, system-wide, under the default `policyCombine:
   'and'`. Fixed by making RBAC its own top-level vote —
   `rbacVote()` in `compiled.lookup.ts` — computed as the mask-bit fast path
-  OR (on a miss) the residual policy's own vote, falling back to
-  `defaultEffect` only when neither matches. `CellKind.ROLE_MASK` and
-  `foldRbacIntoAnd` no longer exist; `CompiledTable.rbacResidual` is its own
-  field, deliberately kept out of `residualPolicies` so it can never again
-  be double-counted as an independent voter.
-- **A 33rd role silently aliases the first role's grant bit.** The same
-  review caught that the grant mask is a plain 32-bit integer with no cap
-  on role count — `1 << 32 === 1` in JS, so role index 32 (and 64, 96, ...)
-  collides with role index 0. `compileTable()` now throws past 32 roles
-  rather than silently granting an unrelated subject's permissions to a
-  33rd role's holders.
+  OR (on a miss) the complex permissions, falling back to `defaultEffect`
+  only when neither matches. `CellKind.ROLE_MASK` and `foldRbacIntoAnd` no
+  longer exist, and no role permission goes into `residualPolicies`, so RBAC
+  can never again be double-counted as an independent voter.
+- **Role 33 shared the first role's grant bit.** The same review caught
+  that the grant mask was one 32-bit number, with nothing to stop a larger
+  catalog: `1 << 32 === 1` in JS, so role index 32 (and 64, 96, ...) collided
+  with role index 0. `compileTable()` was first made to refuse such a catalog.
+  Since 6.0.0 a cell has as many numbers as the roles need, so there is
+  nothing to collide and no limit.
 - **The engine wiring fed `compileTable` the wrong policy list.** The
   review also caught that `engine.ts` passed `compileTable` the
   RBAC-merged policy list (`loadAllPolicies()`, which already includes a
@@ -1099,10 +1098,11 @@ What changed from every phase above:
   `defaultEffect` ballot instead of abstaining when the RBAC residual
   policy threw (e.g. an oversized regex input) - unlike every other
   fail-skip path in this engine, letting one rotten RBAC policy veto an
-  unrelated ABAC allow under `'and'`. Fixed by returning `null` (abstain)
-  from that catch, and from `evaluateDynamicCell`'s equivalent
-  all-groups-threw case. Both reproduced with regression tests confirmed
-  failing against the pre-fix code before the fix landed.
+  unrelated ABAC allow under `'and'`. Fixed by abstaining there. The same
+  change let an ABAC policy that throws abstain too, which was wrong and was
+  undone later: a policy that throws now votes deny when it has a deny rule,
+  else `defaultEffect`. Role permissions only allow, so skipping a bad one
+  loses no deny.
 - **`lookupScoped()` and the scope trie (Phase 3) were deleted, not
   shipped.** They assumed a raw per-scope bitmask-grant data model that
   doesn't exist in this engine — real scoped-role grants are merged into
@@ -1155,9 +1155,10 @@ What changed from every phase above:
   policy's own rule(s) compiles to `CONST_ALLOW`/`CONST_DENY`/`DYNAMIC` same
   as an untargeted policy would; one that excludes them compiles in too,
   just leaves those cells untouched.
-- `evaluateFast`/`evaluatePolicyFast`/`evaluate`/`evaluatePolicy` remain
-  public exports — nothing was deleted from the API. What's retired is
-  `engine.ts` ever calling `evaluateFast` in production mode.
+- Nothing was deleted from the public API at the time. What was retired is
+  `engine.ts` ever calling the interpreter's fast path in production mode.
+  6.0.0 then removed that function. `evaluatePolicyFast`, `evaluate` and
+  `evaluatePolicy` are still exported.
 
 Two pre-existing correctness bugs, unrelated to any phase above, surfaced
 and were fixed during this work: `isWildcard()` only recognized bare `'*'`,
@@ -1166,8 +1167,8 @@ inert literal cells); and the role-permission compiler ignored
 `IPermission.scope`/`conditions`, granting an unconditional bit regardless
 of restriction. A third, in the interpreter itself
 (`evaluate.ts`'s `matchCandidate` skipping match verification for any
-wildcard-shaped rule, a false-ALLOW bug reachable from the public
-`evaluateFast`/`evaluatePolicyFast`) was also found and fixed.
+wildcard-shaped rule, a false-ALLOW bug reachable from the public fast
+functions) was also found and fixed.
 (`matchCandidate` itself was later deleted outright as dead code once the
 follow-up below rewrote every algorithm branch around `hasCandidate`.)
 
@@ -1202,9 +1203,10 @@ and "a rule matched, condition said no":
   rules are now bucketed" below) and returns `null` (abstain) instead of
   `defaultEffect === 'allow'` when nothing shaped for the request was ever
   found.
-- `abacFlatVote()` (`compiled.lookup.ts`) — its three `defaultEffect`
-  fallbacks (unknown dimension, untouched cell, defensive no-groups case)
-  all became `null`, matching the interpreter's NotApplicable semantics.
+- The flat policies' vote (`flatVotes()` in `compiled.lookup.ts` today): a
+  cell no rule is shaped for, or an action or resource the table does not
+  know, gives no vote instead of `defaultEffect`, matching the interpreter's
+  NotApplicable semantics.
 - `forceAndDynamic` was deleted from `compiled.compile.ts` entirely — a
   policy that doesn't touch a cell no longer gets a phantom vote group
   there, `DYNAMIC` cells hold only the groups that actually touch them.
@@ -1219,9 +1221,9 @@ and "a rule matched, condition said no":
   together in `compileTable`), so "is this a known (action, resource)
   pair" is not "does some role grant it" — an ABAC-only pair with no role
   ever granting it was wrongly treated as RBAC-known, so a mask miss fell
-  back to `defaultEffect` instead of abstaining. Fixed by checking
-  `table.allow[idx] !== 0` (the actual raw grant-mask value at that cell,
-  any role) instead of map membership.
+  back to `defaultEffect` instead of abstaining. Fixed by asking whether any
+  role grants that exact cell instead of map membership. (Today that is
+  `table.allowRow[idx] !== -1`, or grants at the cell in `rbacDynamic`.)
 
 No special-casing was added to make RBAC's residual abstain differently
 from an ABAC policy's: `rolesToPolicy()`'s synthesized `__rbac__` policy is
@@ -1236,10 +1238,9 @@ expansive (`*` / `foo:*` / `foo.*`) action or resource into one flat
 `wildcardAny` array, scanned linearly - and re-checked from scratch on
 every dimension - on every request that missed the literal
 `byActionResource` map, regardless of how many of those rules could
-possibly apply. This is on the hot path twice over: directly for any
-policy with wildcard rules, and indirectly for the compiled engine, since
-`lookup()`'s `residualPolicies` loop and `rbacVote()`'s `rbacResidual`
-both evaluate via this same function.
+possibly apply. The compiled engine is on this path too: `lookup()`'s
+`residualPolicies` loop evaluates a policy with wildcard rules through this
+same function.
 
 Replaced `wildcardAny` with three buckets, split on which side of the rule
 is still literal:
@@ -1265,7 +1266,7 @@ directly and the wildcard alternative still matches by prefix - the bucket
 only narrows which entries get visited, never which patterns they're allowed
 to match.
 
-`oracle.test.ts`'s `evaluate` vs `evaluateFast` differential fuzzer never
+`oracle.test.ts`'s differential fuzzer never
 generated a wildcard action or resource before this change (its `ACTIONS`/
 `RESOURCES` pools were all literal), so it gave zero incidental coverage of
 this path. Fixed by adding a `WILDCARD_ACTIONS`/`WILDCARD_RESOURCES` pool
@@ -1338,98 +1339,81 @@ final whole-branch review:
   import since it only runs on table (re)build, not per request.
 - The review that followed caught three release-blocking correctness bugs
   in that same wiring — RBAC double-voting under `'and'`, the engine
-  feeding `compileTable` an already-RBAC-merged policy list, and 32-bit
-  role-mask overflow past 32 roles — documented above under "What actually
-  shipped." All three are fixed and covered by new regression tests
+  feeding `compileTable` an already-RBAC-merged policy list, and roles
+  sharing a grant bit — documented above under "What actually shipped."
+  All three are fixed and covered by new regression tests
   (`compiled.engine-wiring.test.ts`, `compiled.compile.test.ts`,
   `compiled.differential.test.ts`); the numbers in the table above are
   measured *after* that fix.
 
 ---
 
-### Known limits: role cap and scope
+### Known limits: roles and scope
 
-Written 2026-08-28, updated 2026-08-29. Two design-level limits came up during
-review and are worth a fixed reference instead of re-deriving them from source
-each time. Both have moved since — the corrections are inline below.
+Written 2026-08-28, last updated for 6.0.0. Two design-level questions came up
+during review and are worth a fixed reference instead of re-deriving them from
+source each time.
 
-**The 32-role cap is a JS semantics wall, not a tuning knob.** `roleId`
-maps each role name to a bit position; `compileTable` bakes inheritance
-into `table.allow[idx]` once at compile time (`mask |= 1 << holder` for
-every holder of a permission), so a request-time check is one
-`mask & allow[idx]`. That scheme lives inside a `Uint32Array`, and JS's
-bitwise operators coerce to 32-bit ints and wrap shift amounts mod 32
-(`1 << 32 === 1 << 0`) — a 33rd role would silently alias role 0's bit,
-handing role 0's grants to anyone holding only role 33. `compileTable`
-throws `IamRoleLimitExceededError` past `MAX_ROLES`
-(`IAM_MAX_COMPILED_ROLES`, `compiled.compile.ts`) rather than risk that.
-The cap is on the *role catalog* size, not users, orgs, or resources —
-GitHub/Slack-shaped systems keep their role catalog to a handful and push
-real granularity into permissions/scope, so 32 covers them comfortably.
-A deployment that needs more than 32 roles needs no configuration change:
-`_getCompiledTable()` catches that error specifically, warns once and returns
-`null`, so **both** modes fall back to the interpreter, which has no cap.
-`healthCheck()` reports `compiledTable: { available: false, reason:
-'role-limit-exceeded' }` while staying `ok: true`. (This paragraph originally
-said the caller had to switch to `mode: 'development'` to get past the cap. That
-was true while the compiled table ran in production only; see "More roles than
-the mask can address" at the end of this page.) Un-built
-options if the fast path ever needs it: a multi-word mask
-(`Uint32Array` per cell instead of one `Uint32`), a `BigInt` mask, or
-capping the fast path at the top-N roles and routing overflow roles
-through the existing `rbacResidual` mechanism below instead of a new one.
+**The table holds any number of roles.** `roleId` gives each role a number, and
+`compileTable` works out inheritance once: every role that holds a permission
+gets a bit for it. JavaScript's bit operations work on 32 bits at a time and
+wrap past that (`1 << 32 === 1 << 0`), so a cell's grants are
+`words = Math.ceil(roles / 32)` numbers, and role *r* is bit `r & 31` of word
+`r >> 5`. A check reads one word for each role the subject holds. It never walks
+the words, so the number of roles that exist costs it nothing.
 
-**Scope has two independent mechanisms — only one of them is slow.**
-Easy to conflate; they answer different questions.
+Two limits remain, and neither is the table's:
+
+- `maxRoles`, 10,000 unless you set it. An adapter that returns more makes the
+  load fail with `IAM_ENGINE_ROW_CAP_EXCEEDED`, and every check is denied until
+  you raise it.
+- The HTTP adapter refuses a response over 4 MiB, which a large role list can
+  reach.
+
+Up to 5.x a cell was one 32-bit number, and a catalog that did not fit in it went
+to the interpreter in both modes: the right answers, but far slower.
+Nothing needs that path any more, so it is gone.
+
+**Scope has two independent mechanisms.** Easy to conflate; they answer
+different questions.
 
 1. *Subject-level scoped role grants* (`subject.scopedRoles`, e.g. "this
    user holds `editor` within `org-1`") are resolved by
    `enrichSubjectWithScopedRoles` (`engine.libs.ts`) **before** the
    compiled lookup ever runs — a matching grant is merged into
-   `subject.roles` as a plain role name. The compiled bitmask path then
-   sees an ordinary unscoped role: full bit speed, zero residual cost,
-   the table itself never learns scope was involved. This is why scope
+   `subject.roles` as a plain role name. The table then sees an ordinary
+   unscoped role and never learns scope was involved. This is why scope
    is not a table dimension for the common tenant-scoped-role case — it's
-   already collapsed into a bit before the table is consulted.
+   already a plain role before the table is consulted.
 2. *Permission-level scope restriction* (`IPermission.scope` /
    `role.scope`, e.g. "this permission only applies within scope X,
-   regardless of who holds the role") is checked by `isSimplePermission`
-   (`compiled.compile.ts`): any effective scope other than `undefined` or
-   `'*'` disqualifies the permission from the bitmask. This one can't be
+   regardless of who holds the role") keeps the permission out of `allow`:
+   `compileTable` gives a bit only to a permission whose effective scope
+   (`effectiveScopeOf`) is none or `'*'`. This one can't be
    pre-resolved at enrichment time because it depends on the *request's*
-   scope, not on which roles the subject holds — but as of the RBAC
-   scope/condition fast path (below), it no longer needs the interpreter
-   either.
+   scope, not on which roles the subject holds. It is checked per request,
+   as described next.
 
-**Update — case 2 is fast now too, for the common shape.** When this was
-written (2026-08-29) `matchesScope` was a literal-vs-literal (or `'*'`)
-comparison with no prefix concept, so a scoped grant is compilable exactly
-the way action/resource already are, it just needs one more static key.
-`compileTable` splits non-simple role permissions into two buckets instead
-of one:
+**Case 2 never needed the interpreter.** A scope is compared with the request's
+scope as a string, so a scoped grant can be filed under its action and resource
+like any other. `compileTable` puts the permissions that are not a plain bit in
+one of two places:
 
-- **Literal action+resource, scope and/or conditions** → `rbacDynamic`, a
-  per-cell array of `{ roleMask, scope?, conditions? }` groups (same idx
-  scheme as `allow`/`kind`/`dynamic`). `rbacVote()` checks these after the
-  plain bitmask misses: `mask & roleMask`, then scope equality, then
-  `evalConditionGroup` — O(groups at that cell), not a re-interpretation
-  of every role permission in the system.
-- **Wildcarded action or resource** → still `rbacResidual`, genuinely
-  irreducible (could match requests no cell was ever indexed for). This is
-  now the *only* reason a role permission stays fully residual.
+- **Literal action and resource, with a scope or conditions** → `rbacDynamic`: per
+  cell, a Map from role id to the grants that role holds. `rbacVote()` reads the
+  lists of the subject's own roles, compares the scope, then runs the conditions.
+- **Wildcard action or resource** → `rbacWildcard`: the same lists, filed by action
+  pattern and resource pattern instead of by cell. A check looks up `*`, the exact
+  value and one prefix per length in use, however many patterns there are. Until
+  6.0.0 these were a generated policy that every check evaluated rule by rule.
 
-Prefix matching arrived later and did not change that shape. As of 5.9.0 the
-comparison at an `rbacDynamic` group is `scopeCovers(g.scope, req.scope,
-table.scopeMode)` (`compiled.lookup.ts`) — still `matchesScope` under
-`scopeMode: 'flat'` (the default), plus one `startsWith` under
-`'hierarchical'`. A static key either way, still no table axis.
+The scope comparison is `scopeCovers(grant.scope, req.scope, scopeMode)`
+(`compiled.lookup.ts`): `matchesScope` under `scopeMode: 'flat'` (the default),
+plus one `startsWith` under `'hierarchical'`. No table axis either way.
 
-All three sources (`allow`, `rbacDynamic`, `rbacResidual`) are OR'd inside
-one `rbacVote()` call and still count as exactly one vote in `lookup()` —
-the "must stay one vote" invariant from "What actually shipped" above is
-unchanged, just resolved from three sources instead of two. See
-`docs/superpowers/specs/2026-08-29-rbac-scope-condition-fastpath-design.md`
-for the full design.
+All three sources (`allow`, `rbacDynamic`, `rbacWildcard`) are OR'd inside one
+`rbacVote()` call and count as exactly one vote in `lookup()` — the "must stay one
+vote" invariant from "What actually shipped" above.
 
 The overlay/trie design sketched earlier in this doc ("Scope and
 multi-tenancy", "Hierarchical scope," "Phase 3 — scope") aimed at a
@@ -1440,7 +1424,7 @@ that scope hierarchies did not exist. They do now: `scopeMode: 'hierarchical'`
 makes a dotted scope a path, so a grant at `org-1` reaches
 `org-1.team-2.repo-3` — added for assignment scope on 2026-08-28 and for
 declared scope (`scopeCovers`) on 2026-09-03. It is handled by prefix
-comparison at the `rbacDynamic` group and by `enrichSubjectWithScopedRoles`
+comparison at each scoped grant and by `enrichSubjectWithScopedRoles`
 walking ancestors, not by a table axis, so the trie is still un-built — but
 "hierarchies don't exist" is no longer the reason.
 
@@ -1496,9 +1480,9 @@ The table now produces the verdict in both modes.
 
 Development additionally runs the interpreter, because **the table cannot
 explain itself**. `CONST_ALLOW`/`CONST_DENY` cells are a single `kind` byte and
-`allow` is a raw `Uint32Array` bitmask; only `DynamicPolicyGroup` and
-`residualPolicies` still carry a `policyId`. Policy identity is erased at
-compile time, and that erasure *is* the optimisation — so the table can say
+`allow` is raw bits; only `DynamicPolicyGroup` and `residualPolicies` still hold
+the policy. For the rest its identity is erased at compile time, and that
+erasure *is* the optimisation — so the table can say
 "allow" but never "because of rule `r-owner` in policy `ownership`". Baking
 dev-only provenance into the table would just recreate the divergence one level
 down: a table built differently in the two modes is two tables.
@@ -1523,29 +1507,19 @@ Two consequences worth stating outright:
   because `onPolicyError` is notification-only: `safeEval` branches on whether
   the policy carries a deny rule, and that control flow is identical whether or
   not a handler is attached.
-- **Development is slower, on purpose.** Two evaluators cost roughly 2.4x one.
-  Production runs one.
+- **Development is slower, on purpose.** It runs two evaluators, and a check
+  costs roughly 5x a production one. Production runs one.
 
-### More roles than the mask can address
+### Nothing falls back
 
-`compileTable()` throws `IamRoleLimitExceededError` past 32 roles, because a
-32-bit grant mask cannot address a 33rd without bit-index aliasing — role N and
-role N+32 would silently share a bit.
+`policyCombine: 'first-applicable'` is the one setting the table cannot answer,
+and only development accepts it. Every other check is answered by the table, in
+both modes, with any number of roles.
 
-This used to mean the engine denied every request in the deployment. It no
-longer does: the interpreter answers the same questions correctly and has no
-such limit, so `_getCompiledTable()` catches *that* error specifically, warns
-once, and returns `null`. Both modes then run the interpreter alone.
-`healthCheck()` reports `compiledTable: { available: false, reason:
-'role-limit-exceeded', roleCount, limit }` while keeping `ok: true` — the engine
-is serving correct answers, just without the fast path, and a green probe that
-mentioned nothing is how that would go unnoticed.
-
-Every *other* compile failure still throws and still denies. A malformed policy
-is a bug, and answering it with a slower correct path would hide it. What did
-get recovered is the diagnostic: the interpreter used to isolate a rotten policy
-and name it through `onPolicyError`, and moving both modes onto the table would
-have traded that for an anonymous `policy.rules is not iterable`. So
-`assertCompilablePolicy` runs before the compiler walks anything, names the
-policy and the rule, and the engine forwards it to `onPolicyError` before
-rethrowing.
+A table that cannot be built throws, and every check is denied until it is fixed.
+A malformed policy or role is a bug, and answering it with a slower correct path
+would hide it. The interpreter used to isolate a rotten policy and name it through
+`onPolicyError`, and moving both modes onto the table would have traded that for
+an anonymous `policy.rules is not iterable`. So `assertCompilablePolicy` runs
+before the compiler walks anything, names the policy and the rule, and the engine
+forwards it to `onPolicyError` before rethrowing.

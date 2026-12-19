@@ -119,12 +119,33 @@ describe('counts and cross-references stay true', () => {
     expect(readme).toContain('runs the same compiled table for the verdict')
   })
 
-  it('no shipped doc describes a limit on the number of roles the table holds', () => {
-    for (const doc of ['README.md', 'FAQ.md']) {
-      const text = read(`packages/duck-iam/${doc}`)
-      expect(text, doc).not.toMatch(/\b32[ -]roles?\b/i)
-      expect(text, doc).not.toMatch(/falls\s+back\s+to\s+the\s+interpreter/)
+  // 6.0.0 removed the limit and everything named here. The changelogs are history, so they keep the names.
+  it('no doc describes a limit on the number of roles, or names something that is gone', async () => {
+    const gone =
+      /\b32[-\s]+roles?\b|33rd\s+role|role[-\s]limit|32-bit\s+(?:grant\s+)?mask|IAM_ROLE_LIMIT_EXCEEDED|IAM_MAX_COMPILED_ROLES|\.compiledTable\b|compiledTable\?|evaluateFast|rbacResidual|maskFromRoles|roleMask|falls?\s+back\s+to\s+the\s+interpreter|interpreter\s+fallback/gi
+    const docs = [
+      'README.md',
+      'guides/duck-iam-setup.md',
+      'skills/duck-iam/**/*.md',
+      'packages/duck-iam/*.md',
+      'packages/duck-iam/docs/**/*.md',
+      'docs/duck-iam-docs/content/docs/**/*.mdx',
+    ]
+    const found: string[] = []
+    let count = 0
+    for await (const doc of glob(docs, { cwd: REPO })) {
+      // Changelogs and the dated performance audit keep the names they were written with.
+      if (/changelog\.mdx?$|ARCHITECTURE-PERF\.md$/i.test(doc)) continue
+      count++
+      const text = read(doc)
+      // So does the rewrite's design, up to where it says what shipped.
+      const from = text.indexOf('### What actually shipped')
+      for (const m of text.matchAll(gone)) {
+        if (m.index > from) found.push(`${doc}:${text.slice(0, m.index).split('\n').length} ${m[0]}`)
+      }
     }
+    expect(count).toBeGreaterThan(100)
+    expect(found.sort()).toEqual([])
   })
 
   // `SCALING.md` lives only under the gitignored `tmp/`.

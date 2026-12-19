@@ -58,16 +58,14 @@ caught and logged rather than allowed to rewrite the decision
 
 ### Where events are *not* emitted
 
-Two gaps to know before you alert on rates:
+One gap to know before you alert on rates:
+`engine.permissions(subjectId, checks, env, { telemetry: false })` skips
+`onMetrics` entirely for the batch, which saves about a tenth of its time. A
+fleet that sets it will under-count.
 
-- `engine.permissions(subjectId, checks, env, { telemetry: false })` skips
-  `onMetrics` entirely for the batch (`engine.ts:1154`). It is documented as
-  roughly 2× throughput for hot UI gates. A fleet that sets it will under-count.
-- When `permissions()` fails to load the subject or the policy set, it returns
-  an all-deny map through `onError` and emits **no** metrics events at all
-  (`engine.ts:1159`). The single-check path (`authorize`) does emit on its error
-  path, with `allowed: false, failOpen: false`. So a broker/adapter outage
-  depresses the batch event rate rather than showing up as denies.
+A failure is not a gap. When the subject or the policy set cannot be loaded,
+every check still emits one event, with `allowed: false, failOpen: false`, in a
+batch as in a single check. So an adapter outage shows up as a deny spike.
 
 ## 2. Metrics: the aggregator
 
@@ -102,7 +100,7 @@ docblock and README both spell it.
 | `total` | Events recorded since the last `reset()` | Tracks request rate | Flatlines while traffic continues → hook detached, or `telemetry: false` |
 | `allow` / `deny` | Verdict split | Stable ratio for your app | A step change with no deploy |
 | `failOpen` | Subset of `allow` from the `defaultEffect` fallback | `0` for any fleet running `defaultEffect: 'deny'` | Anything non-zero and rising |
-| `p50` / `p95` / `p99` | Latency over the window, ms | Sub-millisecond p99 on warm caches in production mode | p99 in the tens of ms → cache misses, adapter latency, or the interpreter fallback |
+| `p50` / `p95` / `p99` | Latency over the window, ms | Sub-millisecond p99 on warm caches in production mode | p99 in the tens of ms → cache misses or adapter latency |
 | `max` | Window max, **not** all-time max | Near p99 | A `max` far above p99 is one bad request, not a trend |
 | `samples` | Window size, capped at `sampleSize` | Equal to `min(total, sampleSize)` | **Lower than that — see below** |
 
@@ -923,7 +921,7 @@ sweep in the wrong place.
 | Dropped invalidations by reason | `onMessageDropped` | `0` |
 | Publish / subscribe failures | the two hooks | `0` |
 | Subscriber count per channel | `PUBSUB NUMSUB <channel>` | Equals replica count |
-| Adapter health | `engine.healthCheck()` | `ok: true`, and `compiledTable` absent — present means the role count outran the 32-bit mask and the engine dropped to the interpreter |
+| Adapter health | `engine.healthCheck()` | `ok: true`. It goes `false` when the adapter does not answer or the compiled table cannot be built, and then every check is denied |
 | Clock skew across replicas | NTP | Well under the 30 s replay window |
 
 ### Alert

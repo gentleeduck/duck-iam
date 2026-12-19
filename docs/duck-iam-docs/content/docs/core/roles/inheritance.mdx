@@ -105,7 +105,7 @@ import { MAX_INHERITANCE_DEPTH } from '@gentleduck/iam'
 
 Both walks bail once `depth` exceeds 32. Cycles are already handled by the memo; the cap exists for a long linear chain (or a malformed import) that would otherwise grow the call stack unboundedly and make traversal cost unpredictable. It is a single hard constant with no per-engine override, so every adapter and the validator agree on the same bound. A 1000-deep linear chain resolves to roughly 33 roles and does not blow the stack.
 
-This is the same 32 as `IAM_MAX_COMPILED_ROLES` only by coincidence. That one bounds how many roles the compiled table's grant mask can address; this one bounds how deep an `inherits` chain is walked. They are unrelated numbers that happen to share a value.
+It bounds how deep a chain goes, not how many roles you may have. The catalog can hold any number: see [the compiled table](/duck-iam/advanced/engine/compiled).
 
 <Callout tone="warning" title="The cap bounds traversal, not the grant">
 It is not a cap on how many roles the catalog may hold, and `getEffectiveRoles()` and `can()` can disagree past it. The two walks are rooted differently: `resolveEffectiveRoles` starts from the roles a *subject* holds, so past depth 32 from an assigned role an id stops entering `subject.roles`. `rolesToPolicy` runs `collectPermissions` from **every role in the catalog**, so a role sitting past the cut from `r0` is still within 32 of some shallower role the subject also holds - and that shallower role's rule carries the permission. In a 34-role linear chain assigned at `r0`, `getEffectiveRoles` omits `r33` while `can()` grants `r33`'s permission through the depth-32 path from `r1`.
