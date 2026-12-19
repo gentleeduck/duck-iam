@@ -9,9 +9,10 @@ import {
   policyTargetsActionResource,
   ranksByPriority,
 } from '../../evaluate/evaluate.libs'
-import { IAM_RBAC_POLICY_ID, MAX_INHERITANCE_DEPTH, rolesToPolicy } from '../../rbac'
+import { IAM_RBAC_POLICY_ID, MAX_INHERITANCE_DEPTH } from '../../rbac'
 import { conditionsOf, effectiveScopeOf } from '../../rbac/rbac.libs'
 import type { AccessControl } from '../../types'
+import { PatternMap } from './compiled.patterns'
 import { CellKind, type CompiledTable, type DynamicPolicyGroup, type RbacGrant } from './compiled.types'
 
 /** Not a literal string: `'*'`, or an action/resource prefix pattern (`'foo:*'`, `'foo.*'`). */
@@ -94,7 +95,7 @@ function isResidualPolicy(policy: AccessControl.IPolicy): boolean {
   return false
 }
 
-/** A wildcarded action or resource cannot become fixed cells, so the permission stays in `rbacResidual`. */
+/** A wildcarded action or resource has no one cell, so the permission is filed by its patterns in `rbacWildcard`. */
 function isWildcardPermission(perm: AccessControl.IPermission): boolean {
   return isWildcard(perm.action) || isWildcard(perm.resource)
 }
@@ -149,15 +150,6 @@ export function compileTable(
   // count as "some role grants this", or a default allow fails open.
   const roles = [...new Map(roleRows.map((role) => [role.id, role])).values()]
 
-  // RBAC's residual source: only wildcarded permissions, with ids/inherits/scope kept so inheritance resolves.
-  // Not in `residualPolicies`: it is one of three sources of the single RBAC vote (see compiled.types.ts).
-  const filteredRoles: AccessControl.IRole[] = roles.map((role) => ({
-    ...role,
-    permissions: role.permissions.filter((perm) => isWildcardPermission(perm)),
-  }))
-  const rbacResidualPolicy = rolesToPolicy(filteredRoles, scopeMode)
-  const rbacResidual = rbacResidualPolicy.rules.length > 0 ? rbacResidualPolicy : null
-
   const hasRbacSource = roles.some((role) => role.permissions.length > 0)
 
   const hasFlatSource = flatPolicies.length > 0
@@ -190,30 +182,38 @@ export function compileTable(
   const touched = new Uint8Array(n)
   const dynamic: (readonly DynamicPolicyGroup[] | undefined)[] = new Array(n)
 
-  // Fills only `allow` and `rbacDynamic`; `kind`/`touched` stay ABAC-only, and RBAC votes separately in `lookup()`.
+  // Fills only the RBAC sources; `kind`/`touched` stay ABAC-only, and RBAC votes separately in `lookup()`.
   const holders = holdersOf(roles, roleId)
   const words = Math.ceil(roles.length / 32)
   const allowRow = new Int32Array(n).fill(-1)
   const plainGrants: { row: number; holders: readonly number[] }[] = []
   let rows = 0
   const rbacDynamic: (Map<string, RbacGrant[]> | undefined)[] = new Array(n)
+  const rbacWildcard = new PatternMap<Map<string, Map<string, RbacGrant[]>>>(':')
+  const rbacWildcardResources = new PatternMap<string>(':.')
   for (let i = 0; i < roles.length; i++) {
     const role = roles[i]!
     for (const perm of role.permissions) {
-      if (isWildcardPermission(perm)) continue // stays fully in rbacResidual, no cell
-      const idx = actionId.get(perm.action)! * nR + resourceId.get(perm.resource)!
       const scope = effectiveScopeOf(perm, role)
       const group = conditionsOf(perm)
       const conditions = group && !matchesUnconditionally(group) ? group : undefined
 
-      if (scope === undefined && conditions === undefined) {
-        if (allowRow[idx] === -1) allowRow[idx] = rows++
-        plainGrants.push({ row: allowRow[idx]!, holders: holders[i]! })
-        continue
+      let byRole: Map<string, RbacGrant[]>
+      if (isWildcardPermission(perm)) {
+        rbacWildcardResources.getOrAdd(perm.resource, () => perm.resource)
+        const byResource = rbacWildcard.getOrAdd(perm.action, () => new Map())
+        byRole = byResource.get(perm.resource) ?? new Map<string, RbacGrant[]>()
+        byResource.set(perm.resource, byRole)
+      } else {
+        const idx = actionId.get(perm.action)! * nR + resourceId.get(perm.resource)!
+        if (scope === undefined && conditions === undefined) {
+          if (allowRow[idx] === -1) allowRow[idx] = rows++
+          plainGrants.push({ row: allowRow[idx]!, holders: holders[i]! })
+          continue
+        }
+        byRole = rbacDynamic[idx] ??= new Map<string, RbacGrant[]>()
       }
 
-      const byRole = rbacDynamic[idx] ?? new Map<string, RbacGrant[]>()
-      rbacDynamic[idx] = byRole
       const grant: RbacGrant = { scope, conditions, triedBy: 0 }
       for (const holder of holders[i]!) addToBucket(byRole, roles[holder]!.id, grant)
     }
@@ -285,9 +285,10 @@ export function compileTable(
     words,
     dynamic,
     rbacDynamic,
+    rbacWildcard,
+    rbacWildcardResources,
     hasFlatSource,
     hasRbacSource,
-    rbacResidual,
     residualPolicies,
   }
 }

@@ -4,8 +4,7 @@
 
 **Any number of roles runs at full speed.** The compiled table could hold 32 roles. One more, and every check went to
 the interpreter, which is far slower and gets slower with every role you add. The table now holds any number of roles,
-and a check looks only at the ones the person holds, so its cost does not grow with the catalog. The exception is a
-grant on a wildcard action or resource, which still costs every check a little for each role that has one.
+and a check looks only at the ones the person holds, so its cost does not grow with the catalog.
 `IAM_ROLE_LIMIT_EXCEEDED` is no longer thrown and `healthCheck().compiledTable` is no longer set.
 
 **The first check for a person costs the same however many roles you define.** Loading a person used to go through the
