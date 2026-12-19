@@ -39,3 +39,6 @@ read. Leaving `conditions` out, or `null`, still means there are none.
 **A broken rule is not passed over.** In an `allow-overrides` policy with a wildcard, production could allow on one rule
 and never look at a deny whose `conditions` it cannot read. Development denied. Both now deny, and `onPolicyError` gets
 the error.
+
+**`admin.saveRole()` finishes when another stored role is broken.** It saved the role and then threw, so your other
+servers were not told. That save is often the one that repairs the row.
