@@ -41,12 +41,108 @@ describe('the pattern screen reads every spelling of a quantifier', () => {
   })
 })
 
+// The screen walks the pattern once per rule. A walk that ends at the first part it steps over misses what follows.
+describe('the pattern screen reads the whole pattern', () => {
+  /** One slow shape for each rule, with the reason that rule gives. */
+  const SLOW: readonly (readonly [pattern: string, reason: string])[] = [
+    ['(\\w+)\\1+', 'backref-quantifier'],
+    ['(?=(b+)+)', 'lookaround-with-quantified-group'],
+    ['(?<!\\.(b+)+)', 'lookaround-with-quantified-group'],
+    ['b{1,5000}', 'bounded-large-quantifier'],
+    ['(b+)+', 'nested quantifier'],
+    ['(b|bb)+', 'alternation inside a quantified group'],
+    ['b+c+d+e+f+', 'unbounded quantifiers exceed limit of 4'],
+    ['b+b+', 'adjacent unbounded quantifiers'],
+    ['b+-?b+-?b+', 'competing for the same characters'],
+  ]
+  /** One of each part a walk steps over. The quantifiers inside the class are plain characters. */
+  const FINE: readonly string[] = [
+    'a',
+    '\\.',
+    '\\\\',
+    '[xy]',
+    '[\\]+*+*+]',
+    '[]',
+    'a?',
+    'a{2}',
+    'a{2,}',
+    'a{1,3}',
+    'a{',
+    '(a)',
+    '(a\\))',
+    '((a)a)',
+    '(?=a)',
+    '(?<!a\\))',
+  ]
+
+  it('allows every harmless part, alone and next to each other one', () => {
+    for (const first of FINE) {
+      expect(detectCatastrophicRegex(first), first).toEqual(SAFE)
+      for (const second of FINE) {
+        if (first !== second) expect(detectCatastrophicRegex(first + second), first + second).toEqual(SAFE)
+      }
+    }
+  })
+
+  it.each(SLOW)('refuses %s behind and in front of any of them, for the same reason', (slow, reason) => {
+    expect(refused(slow)).toContain(reason)
+    for (const fine of FINE) {
+      expect(refused(fine + slow), fine + slow).toContain(reason)
+      expect(refused(slow + fine), slow + fine).toContain(reason)
+    }
+  })
+
+  it('ends a class at its first bracket, even an empty class', () => {
+    expect(refused('[]a+b+c+d+e+[x]')).toContain('5 unbounded quantifiers')
+  })
+
+  // Overlap is tried on sample characters, so each sample has to count on its own.
+  it.each([
+    ...[...' _-./@:%\t'].map((char) => [`[${char}"]`, `[${char}']`]),
+    // `a`, `Z` and `0`, none of them written out: a pattern's own letters and digits are samples too.
+    ['[^\\W\\dA-Zb-z_]', '\\w'],
+    ['[^\\W\\dA-Ya-z_]', '\\w'],
+    ['[^\\W1-9A-Za-z_]', '\\w'],
+  ])('finds the one character that %j and %j share', (one, other) => {
+    expect(refused(`${one}+${other}+`)).toContain('adjacent unbounded quantifiers')
+    expect(refused(`${one}+${other}${one}+${other}${one}+`)).toContain('competing for the same characters')
+    expect(detectCatastrophicRegex(`${one}+[']${one}+[']${one}+`)).toEqual(SAFE)
+  })
+})
+
+// Three quantifiers over the same characters are slow only when nothing between them can tell them apart.
+describe('the pattern screen weighs everything between two quantifiers', () => {
+  it('one part that separates is enough, wherever it stands', () => {
+    expect(refused('a+-?_?a+-?_?a+')).toContain('competing for the same characters')
+    for (const between of ['x-?', '-?x', '-?x_?']) {
+      expect(detectCatastrophicRegex(`a+${between}a+${between}a+`), between).toEqual(SAFE)
+    }
+  })
+
+  it('a part separates unless both neighbours can match it', () => {
+    expect(refused('[ac]+c[bc]+c[ac]+')).toContain('competing for the same characters')
+    expect(detectCatastrophicRegex('[ac]+a[bc]+b[ac]+')).toEqual(SAFE) // only the one before it, both times
+    expect(detectCatastrophicRegex('[ac]+b[bc]+a[ac]+')).toEqual(SAFE) // only the one after it
+  })
+
+  it('names all three', () => {
+    expect(refused('\\w+-?[a-z]+-?a+')).toContain('(`\\w` then `[a-z]` then `a`)')
+  })
+})
+
 describe('the pattern screen on a pattern that does not compile', () => {
   // `[b-a]` is no class, so nothing can say what it matches.
   it('counts an atom it cannot read as one that overlaps', () => {
     expect(refused('[b-a]+[d-c]+')).toContain('adjacent unbounded quantifiers')
     expect(refused('a+[b-a]a+[b-a]a+')).toContain('competing for the same characters')
+    expect(refused('a+x[b-a]+xa+')).toContain('competing for the same characters')
     expect(detectCatastrophicRegex('[a-b]+[c-d]+')).toEqual(SAFE)
+  })
+
+  it('goes on past a bracket that has no partner', () => {
+    expect(refused('(?=a(?=(b+)+)')).toBe('lookaround-with-quantified-group')
+    expect(refused('a)(b+)+')).toContain('nested quantifier')
+    expect(refused('[a+b+c+d+e+')).toContain('5 unbounded quantifiers')
   })
 
   it('is never handed back as a pattern, even when nothing in it looks slow', () => {

@@ -212,6 +212,25 @@ describe('Engine.can() - scoped role assignments via assignRole', () => {
   })
 })
 
+describe('Engine.explain() - the roles a scope added', () => {
+  it.each([
+    ['none when the request names no scope', undefined, []],
+    ['every one the subject did not already hold', 'org-1', ['admin', 'org-editor']],
+  ] as const)('%s', async (_name, scope, added) => {
+    const adapter = new IamMemoryAdapter<Action, ResourceType, RoleId, Scope>({
+      roles: [viewerRole, editorRole, adminRole, superAdminRole, orgEditorRole],
+      assignments: { 'user-1': ['editor'] as RoleId[] },
+    })
+    await adapter.assignRole('user-1', 'org-editor', 'org-1')
+    await adapter.assignRole('user-1', 'admin', 'org-1')
+    await adapter.assignRole('user-1', 'super-admin', 'org-2')
+    const engine = new IamEngine<Action, ResourceType, RoleId, Scope, 'development'>({ adapter, mode: 'development' })
+    const { subject } = await engine.explain('user-1', 'read', { type: 'post', attributes: {} }, undefined, scope)
+    expect([...subject.roles].sort()).toEqual(['editor', 'viewer'])
+    expect([...subject.scopedRolesApplied].sort()).toEqual(added)
+  })
+})
+
 describe('Engine.can() - isOwner conditions with $subject.id', () => {
   let engine: IamEngine<Action, ResourceType, RoleId, Scope, 'development'>
 
@@ -317,6 +336,34 @@ describe('Engine.permissions() - batch check', () => {
       })
     },
   )
+
+  it('a check that fails is denied alone, wherever it stands in the batch', async () => {
+    const failing = new Set(['read:post', 'update:post'])
+    const batch = new IamEngine<Action, ResourceType, RoleId, Scope>({
+      adapter: new IamMemoryAdapter({ assignments: { 'user-1': ['editor'] }, roles: [viewerRole, editorRole] }),
+      hooks: {
+        beforeEvaluate: (req) => {
+          if (failing.has(`${req.action}:${req.resource.type}`)) throw new Error('hook down')
+          return req
+        },
+        onError: () => {},
+      },
+      mode: 'production',
+    })
+    const actions = ['read', 'create', 'update', 'delete', 'publish'] as const
+    expect(
+      await batch.permissions(
+        'user-1',
+        actions.map((action) => ({ action, resource: 'post' })),
+      ),
+    ).toEqual({
+      'create:post': true,
+      'delete:post': true,
+      'publish:post': false,
+      'read:post': false,
+      'update:post': false,
+    })
+  })
 
   it('returns fail-closed all-deny map when adapter rejects', async () => {
     // A rejecting adapter must not reject the batch: every check is keyed false and onError fires once.

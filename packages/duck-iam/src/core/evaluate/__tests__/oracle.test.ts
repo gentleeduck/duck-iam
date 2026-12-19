@@ -3,7 +3,7 @@ import { mulberry32 } from '../../../test/mulberry32'
 import { tableVerdict } from '../../../test/table-verdict'
 import { MAX_REGEX_INPUT_LENGTH } from '../../conditions/conditions.libs'
 import type { AccessControl, IamRequest } from '../../types'
-import { evaluate, evaluatePolicyFast } from '../evaluate'
+import { evaluate, evaluatePolicy, evaluatePolicyFast } from '../evaluate'
 import { indexPolicy } from '../evaluate.libs'
 
 // Seeded fuzz: `evaluatePolicyFast` on each policy, combined by hand, against `evaluate` and the compiled table.
@@ -224,4 +224,66 @@ describe('property oracle: evaluate, evaluatePolicyFast and the table agree', ()
       })
     }
   }
+})
+
+// What a rule does depends on the one before it, and a random draw rarely lines the two up. Few enough to try them all.
+describe('every pair of rules that meet on one request', () => {
+  const REQUEST: IamRequest.IAccessRequest = {
+    action: 'read',
+    resource: { attributes: {}, type: 'post' },
+    subject: { attributes: {}, id: 'u1', roles: [] },
+  }
+  const CONDITIONS: Record<string, AccessControl.IConditionGroup> = {
+    always: { all: [] },
+    fails: { all: [{ field: 'subject.id', operator: 'eq', value: 'u2' }] },
+    holds: { all: [{ field: 'subject.id', operator: 'eq', value: 'u1' }] },
+  }
+  /** One for each place the index keeps a rule, then two that share a place with a match and do not match. */
+  const TARGETS: [action: string, resource: string][] = [
+    ['read', 'post'],
+    ['read', '*'],
+    ['*', 'post'],
+    ['*', '*'],
+    ['posts:*', 'post'],
+    ['read', 'org:*'],
+  ]
+  const RULES = DEFAULTS.flatMap((effect) =>
+    Object.entries(CONDITIONS).flatMap(([when, conditions]) =>
+      TARGETS.map(([action, resource]) => ({
+        // A second action and resource of its own, so nothing can rest on a list having one entry.
+        actions: ['other', action],
+        conditions,
+        effect,
+        id: `${effect} ${action}:${resource} ${when}`,
+        resources: ['other', resource],
+      })),
+    ),
+  )
+
+  it.each(ALGORITHMS)('under %s the fast path answers as the interpreter does', (algorithm) => {
+    const seen = new Set<string>()
+    for (const defaultEffect of DEFAULTS) {
+      for (const first of RULES) {
+        for (const second of RULES) {
+          for (const priority of [0, 1, 2]) {
+            const rules = [
+              { ...first, priority: 1 },
+              { ...second, priority },
+            ]
+            const policy: AccessControl.IPolicy = { algorithm, id: 'p', name: 'P', rules }
+            const decision = evaluatePolicy(policy, REQUEST, defaultEffect)
+            const expected = decision.applicable === false ? null : decision.allowed
+            const source = { fromDefault: false }
+            const label = `${first.id}, then ${second.id} at ${priority}, else ${defaultEffect}`
+            expect(indexPolicy(policy).mayThrow, label).toBe(false)
+            expect(evaluatePolicyFast(policy, REQUEST, defaultEffect, undefined, source), label).toBe(expected)
+            const fromDefault = decision.applicable !== false && decision.rule === undefined
+            expect(source.fromDefault, label).toBe(fromDefault)
+            seen.add(`${expected} ${fromDefault}`)
+          }
+        }
+      }
+    }
+    expect([...seen].sort()).toEqual(['false false', 'false true', 'null false', 'true false', 'true true'])
+  })
 })

@@ -179,6 +179,18 @@ describe('explainEvaluation()', () => {
     ])
   })
 
+  it('the summary counts every rule that matched, wherever it stands', () => {
+    const [read] = allowReadPolicy.rules
+    const unmet = { all: [{ field: 'subject.id', operator: 'eq' as const, value: 'nobody' }] }
+    const rules = [unmet, undefined, unmet, undefined, undefined].map((conditions, i) => ({
+      ...read!,
+      id: `r${i}`,
+      ...(conditions && { conditions }),
+    }))
+    const result = explainEvaluation([{ ...allowReadPolicy, rules }], makeReq(), 'deny', subjectInfo)
+    expect(result.summary).toContain('(3/5 rules matched)')
+  })
+
   it('the summary of a scoped request names the scope and the roles it added', () => {
     const result = explainEvaluation([denyAllPolicy], makeReq({ scope: 'org-1' }), 'deny', {
       originalRoles: ['editor', 'author'],

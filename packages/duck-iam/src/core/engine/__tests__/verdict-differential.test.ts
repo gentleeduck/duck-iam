@@ -86,21 +86,32 @@ interface ISweep {
    * Some conditions are groups of groups, with one that throws before or after the one that settles them.
    */
   readonly manyRoles: boolean
+  /** Whether {@link crowd} then puts most grants and requests on one action and resource. */
+  readonly crowded: boolean
 }
 
-/** A grant mask has one 32-bit word per 32 roles, so both sweeps sit on either side of a full word. */
+/** A grant mask has one 32-bit word per 32 roles, so the sweeps sit on either side of a full word. */
 const SWEEPS: readonly ISweep[] = [
   {
     configs: CONFIG_COUNT,
+    crowded: false,
     manyRoles: false,
     name: 'small catalogs',
     roleCounts: [0, 1, 2, 3, 5, 8, 31, 32, 33, 64, 65],
   },
   {
     configs: Math.ceil(CONFIG_COUNT / 8),
+    crowded: false,
     manyRoles: true,
     name: 'up to 1,000 roles',
     roleCounts: [1, 31, 32, 33, 63, 64, 65, 100, 1000],
+  },
+  {
+    configs: Math.ceil(CONFIG_COUNT / 4),
+    crowded: true,
+    manyRoles: true,
+    name: 'many grants on one resource',
+    roleCounts: [2, 3, 4, 5, 8, 33, 40],
   },
 ]
 
@@ -486,6 +497,33 @@ function genConfig(rng: () => number, i: number, sweep: ISweep, stats: IStats): 
   }
 }
 
+/**
+ * Puts every literal grant on one action and resource, and gives a condition to those that ask nothing. Spread over the
+ * whole vocabulary, one person almost never holds two grants on the same pair of which only the second applies.
+ * Some rules then name a wildcard next to something literal, and some roles inherit one that nobody defined first.
+ */
+function crowd(rng: () => number, cfg: IGeneratedConfig, stats: IStats): IGeneratedConfig {
+  const roles = cfg.roles.map((role) => ({
+    ...role,
+    inherits: role.inherits && randBool(rng, 0.3) ? ['nobody', ...role.inherits] : role.inherits,
+    permissions: role.permissions.map((perm) => ({
+      conditions: perm.scope === undefined ? randomCondition(rng, stats) : undefined,
+      ...perm,
+      action: perm.action.includes('*') ? perm.action : 'read',
+      resource: perm.resource.includes('*') ? perm.resource : 'post',
+    })),
+  }))
+  const policies = cfg.policies.map((policy) => ({
+    ...policy,
+    rules: policy.rules.map((rule) => ({
+      ...rule,
+      actions: randBool(rng, 0.2) ? [...rule.actions, pick(rng, WILDCARD_ACTIONS)] : rule.actions,
+      resources: randBool(rng, 0.2) ? [...rule.resources, pick(rng, WILDCARD_RESOURCES)] : rule.resources,
+    })),
+  }))
+  return { ...cfg, policies, roles }
+}
+
 interface IGeneratedRequest {
   subjectId: string
   action: string
@@ -582,7 +620,8 @@ describe('E2E verdict parity: compiled table vs interpreter over generated catal
       for (let i = 0; i < sweep.configs; i++) {
         const iterSeed = seedFor(SEED, i)
         const rng = mulberry32(iterSeed)
-        const cfg = genConfig(rng, i, sweep, stats)
+        const spread = genConfig(rng, i, sweep, stats)
+        const cfg = sweep.crowded ? crowd(rng, spread, stats) : spread
         recordTableShape(cfg, stats)
 
         const common = {
@@ -615,7 +654,10 @@ describe('E2E verdict parity: compiled table vs interpreter over generated catal
           mode: 'development',
         })
 
-        const requests = Array.from({ length: REQUESTS_PER_CONFIG }, () => genRequest(rng, sweep.manyRoles))
+        const requests = Array.from({ length: REQUESTS_PER_CONFIG }, () => {
+          const request = genRequest(rng, sweep.manyRoles)
+          return sweep.crowded && randBool(rng, 0.8) ? { ...request, action: 'read', resourceType: 'post' } : request
+        })
         for (const [ri, r] of requests.entries()) {
           const resource = { attributes: r.resourceAttributes, id: r.resourceId, type: r.resourceType }
           context = () => repro(i, iterSeed, cfg, { kind: 'can/check', request: r, requestIndex: ri })

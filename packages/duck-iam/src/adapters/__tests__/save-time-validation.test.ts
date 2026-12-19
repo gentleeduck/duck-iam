@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { IamError, metaOf } from '../../core/errors'
 import type { AccessControl } from '../../core/types'
+import { validatePolicy } from '../../core/validate'
 import { iamAssertSavablePolicy, iamAssertSavableRole } from '../../shared/rows'
 import { IamMemoryAdapter } from '../memory'
 
@@ -29,6 +30,26 @@ describe('every adapter refuses to save a row its reads would drop', () => {
     } catch (err) {
       expect(metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED').kind).toBe('policy')
     }
+  })
+
+  it('an error that comes after a warning still blocks the write', () => {
+    const rule = {
+      actions: ['read'],
+      conditions: { all: [] },
+      effect: 'allow',
+      id: 'r',
+      priority: 1,
+      resources: ['post'],
+    }
+    const inert = { all: [{ field: 'subject.__proto__', operator: 'exists' }] }
+    const rows = [
+      { ...rule, conditions: inert },
+      { ...rule, actions: [], id: 'r2' },
+    ]
+    const policy = { algorithm: 'deny-overrides', id: 'p1', name: 'P', rules: rows }
+    const types = validatePolicy(policy).issues.map((issue) => issue.type)
+    expect(types).toEqual(['warning', 'error'])
+    expect(() => iamAssertSavablePolicy('memory', policy)).toThrow('IAM_VALIDATION_FAILED')
   })
 
   // Controls: a well-formed row saves, and a warning-level issue (an empty role) does not block the write.
