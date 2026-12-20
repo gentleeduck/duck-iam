@@ -166,36 +166,24 @@ describe('compileTable: basic classification', () => {
     expect(t.kind[idx]).toBe(CellKind.CONST_ALLOW)
   })
 
-  it('a rule with a wildcard action (post:*) makes the whole policy residual, not silently inert', () => {
-    const wildcardPolicies: AccessControl.IPolicy[] = [
-      {
-        id: 'wild',
-        name: 'Wild',
-        algorithm: 'deny-overrides',
-        rules: [
-          { id: 'w', effect: 'allow', priority: 0, actions: ['post:*'], resources: ['thing'], conditions: { all: [] } },
-        ],
-      },
-    ]
-    const t = compileTable([], wildcardPolicies, 'and')
-    expect(t.actionId.has('post:*')).toBe(false)
-    expect(t.residualPolicies.map((p) => p.id)).toContain('wild')
-  })
-
-  it('a rule with a wildcard resource (org.*) makes the whole policy residual', () => {
-    const wildcardPolicies: AccessControl.IPolicy[] = [
-      {
-        id: 'wild',
-        name: 'Wild',
-        algorithm: 'deny-overrides',
-        rules: [
-          { id: 'w', effect: 'allow', priority: 0, actions: ['read'], resources: ['org.*'], conditions: { all: [] } },
-        ],
-      },
-    ]
-    const t = compileTable([], wildcardPolicies, 'and')
-    expect(t.resourceId.has('org.*')).toBe(false)
-    expect(t.residualPolicies.map((p) => p.id)).toContain('wild')
+  // A cell answers for the whole policy, so one rule that fits no cell keeps all of them out, wherever it stands.
+  it.each<[name: string, odd: Partial<AccessControl.IRule>]>([
+    ['a wildcard action', { actions: ['post:*'] }],
+    ['a wildcard action after another', { actions: ['read', 'post:*'] }],
+    ['a wildcard action before another', { actions: ['post:*', 'read'] }],
+    ['a wildcard resource', { resources: ['org.*'] }],
+    ['a wildcard resource after another', { resources: ['comment', 'org.*'] }],
+    ['a wildcard resource before another', { resources: ['org.*', 'comment'] }],
+    ['an unknown effect', { effect: 'maybe' as AccessControl.Effect }],
+    ['a priority that is not a number', { priority: Number.NaN }],
+  ])('%s in any one rule makes the whole policy residual, not silently inert', (_name, odd) => {
+    const rule = policies[0]!.rules[0]!
+    for (const at of [0, 1, 2]) {
+      const rules = [0, 1, 2].map((i) => ({ ...rule, id: `r${i}`, ...(i === at && odd) }))
+      const t = compileTable([], [{ ...policies[0]!, algorithm: 'first-match', rules }], 'and')
+      expect(t.residualPolicies, `rule ${at}`).toHaveLength(1)
+      expect([...t.actionId.keys(), ...t.resourceId.keys()], `rule ${at}`).toEqual([])
+    }
   })
 })
 
@@ -326,6 +314,19 @@ describe('compileTable: inheritance', () => {
     expect(isGrantedOutright(t, 'role-0', 'read', 'post')).toBe(true)
     expect(isGrantedOutright(t, 'role-22', 'read', 'post')).toBe(false)
     expect(reads).toBeLessThan(count * count)
+  })
+
+  it.each([
+    ['a role nothing defines', 'ghost'],
+    ['the role itself', 'holder'],
+    ['a role it has already', 'near'],
+  ])('%s among the parents of a role does not hide the ones after it', (_name, passedOver) => {
+    const roles: AccessControl.IRole[] = [
+      { id: 'near', name: 'Near', permissions: [] },
+      { id: 'far', name: 'Far', permissions: [{ action: 'read', resource: 'post' }] },
+      { id: 'holder', inherits: ['near', passedOver, 'far'], name: 'Holder', permissions: [] },
+    ]
+    expect(isGrantedOutright(compileTable(roles, [], 'and'), 'holder', 'read', 'post')).toBe(true)
   })
 })
 

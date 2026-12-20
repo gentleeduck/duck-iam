@@ -41,6 +41,17 @@ describe('allowedActions and hasAnyOn ignore scope and record id; can() does not
     expect(iamHasAnyOn(map, 'post')).toBe(false)
   })
 
+  it('a grant is found wherever it stands in the map', () => {
+    const map = {
+      [iamBuildPermissionKey('read', 'comment')]: true,
+      [iamBuildPermissionKey('write', 'post')]: false,
+      [iamBuildPermissionKey('read', 'post')]: true,
+      [iamBuildPermissionKey('delete', 'post')]: true,
+    }
+    expect(iamAllowedActions(map, 'post')).toEqual(['read', 'delete'])
+    expect(iamHasAnyOn(map, 'post')).toBe(true)
+  })
+
   it('another resource under the same scope is not listed', () => {
     expect(iamAllowedActions(SCOPED, 'comment')).toEqual([])
     expect(iamHasAnyOn(SCOPED, 'comment')).toBe(false)

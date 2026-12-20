@@ -261,6 +261,17 @@ describe('delete and assign are idempotent', () => {
     expect(await adapter.getSubjectScopedRoles('u1')).toEqual([{ role: 'admin', scope: 'org-1' }])
   })
 
+  it('memory: assigning or revoking one grant again leaves the others, wherever it stands', async () => {
+    const adapter = new IamMemoryAdapter({ roles: [ADMIN] })
+    const grants = ['org-1', 'org-2', 'org-3'].map((scope) => ({ role: 'admin', scope }))
+    for (const { role, scope } of grants) await adapter.assignRole('u1', role, scope)
+    for (const { role, scope } of grants) await adapter.assignRole('u1', role, scope)
+    expect(await adapter.getSubjectScopedRoles('u1')).toEqual(grants)
+    await adapter.revokeRole('u1', 'admin', 'org-2')
+    await adapter.revokeRole('u1', 'admin', 'org-2')
+    expect(await adapter.getSubjectScopedRoles('u1')).toEqual([grants[0], grants[2]])
+  })
+
   it('memory: an unscoped repeat does not accumulate either', async () => {
     const adapter = new IamMemoryAdapter({ roles: [ADMIN] })
     await adapter.assignRole('u1', 'admin')

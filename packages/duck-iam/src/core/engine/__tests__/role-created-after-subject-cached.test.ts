@@ -74,6 +74,22 @@ describe('a role created after a subject was cached', () => {
     expect(await peer.can('u2', 'write', { attributes: {}, type: 'comment' })).toBe(false)
   })
 
+  it('reaches a subject through any parent of a role, and through every role that inherits it', async () => {
+    const hot = engine(new IamMemoryAdapter())
+    await hot.admin.saveRole({ id: 'other', name: 'other', permissions: [] })
+    await hot.admin.saveRole(role('second-parent', [], ['other', 'late']))
+    await hot.admin.saveRole(role('second-heir', [], ['late']))
+    await hot.admin.saveRole(role('grandchild', [], ['second-heir']))
+    const held = ['second-parent', 'second-heir', 'grandchild']
+    for (const id of held) await hot.admin.assignRole(id, id)
+    // This caches the roles too. Without them the sweep does not know who inherits what, and drops every subject.
+    for (const id of held) expect(await hot.getEffectiveRoles(id)).not.toContain('late')
+
+    await hot.admin.saveRole(role('late', []))
+
+    for (const id of held) expect(await hot.getEffectiveRoles(id), id).toContain('late')
+  })
+
   it('leaves a subject holding an unrelated role cached', async () => {
     class CountingAdapter extends IamMemoryAdapter {
       roleReads = 0

@@ -118,7 +118,7 @@ describe('preload is the only check on rows the write path never saw', () => {
 
   it('a planted role is checked too', async () => {
     const adapter = new Planted()
-    adapter.extraRoles.push(INVALID_ROLE)
+    adapter.extraRoles.push({ ...INVALID_ROLE, id: 'good', permissions: [] }, INVALID_ROLE)
     const err = await preloadFailure(engineOn(adapter).preload({ validator: true }))
     const meta = metaOf(err, 'IAM_ENGINE_PRELOAD_VALIDATION_FAILED')
     expect(meta.problems.some((p) => p.includes('role "bad"'))).toBe(true)

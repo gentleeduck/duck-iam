@@ -50,6 +50,18 @@ describe('evalCondition throws IAM_CONDITION_OPERAND_TYPE for a wrong-typed oper
   it('a missing value on a non-valueless operator', () => {
     expect(() => evalCondition(req, { field: 'resource.type', operator: 'eq' } as never)).toThrow(IamError)
   })
+
+  it('one object in the list, wherever it stands, since nothing equals it', () => {
+    for (const value of [
+      [{}, 'a', 'b'],
+      ['a', {}, 'b'],
+      ['a', 'b', {}],
+    ]) {
+      expect(() => evalCondition(req, { field: 'resource.type', operator: 'in', value } as never)).toThrow(
+        'IAM_CONDITION_OPERAND_TYPE',
+      )
+    }
+  })
 })
 
 describe('evalConditionGroup throws IAM_CONDITION_GROUP_INVALID', () => {

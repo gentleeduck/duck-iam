@@ -158,6 +158,66 @@ describe('compiled table / interpreter parity (round 13)', () => {
     })
   })
 
+  // A person often holds several grants on the same thing, and one that applies is enough, wherever it stands.
+  describe('several grants on one action and resource', () => {
+    const when = (level: number): AccessControl.IConditionGroup => ({
+      all: [{ field: 'subject.attributes.lvl', operator: 'eq', value: level }],
+    })
+    const GRANTS: [name: string, applies: boolean, grant: Partial<AccessControl.IPermission>][] = [
+      ['plain', true, {}],
+      ['in this scope', true, { scope: 'org1' }],
+      ['in another scope', false, { scope: 'org2' }],
+      ['whose condition is met', true, { conditions: when(9) }],
+      ['whose condition is not met', false, { conditions: when(1) }],
+      ['whose condition throws', false, { conditions: THROWING_CONDITION }],
+    ]
+    /** Where each of the three grants stands. */
+    const PLACES: [name: string, places: [action: string, resource: string][]][] = [
+      ['all on the pair itself', [0, 1, 2].map(() => ['read', 'post'])],
+      ['all on one wildcard', [0, 1, 2].map(() => ['*', 'post'])],
+      ['on the pair, then on wider wildcards', ['post', 'post', '*'].map((type, i) => [i === 0 ? 'read' : '*', type])],
+      ['on wildcards, then on the pair', ['*', 'post', 'post'].map((type, i) => [i === 2 ? 'read' : '*', type])],
+    ]
+    type Holding = (grants: AccessControl.IPermission[]) => { held: string[]; roles: AccessControl.IRole[] }
+    const roleEach = (grants: AccessControl.IPermission[]): AccessControl.IRole[] =>
+      grants.map((grant, i) => ({ id: `role-${i}`, name: 'Role', permissions: [grant] }))
+    const HOLDINGS: [name: string, hold: Holding][] = [
+      ['one role has them all', (permissions) => ({ held: ['r'], roles: [{ id: 'r', name: 'Role', permissions }] })],
+      ['a held role each', (grants) => ({ held: ['role-0', 'role-1', 'role-2'], roles: roleEach(grants) })],
+      [
+        'a role each that the held one inherits',
+        (grants) => ({
+          held: ['r'],
+          roles: [
+            { id: 'r', inherits: ['role-0', 'role-1', 'role-2'], name: 'R', permissions: [] },
+            ...roleEach(grants),
+          ],
+        }),
+      ],
+    ]
+
+    describe.each(HOLDINGS)('%s', (_holding, hold) => {
+      it.each(PLACES)('%s: allowed when any of them applies', (_places, places) => {
+        for (const first of GRANTS) {
+          for (const second of GRANTS) {
+            for (const third of GRANTS) {
+              const three = [first, second, third]
+              const { held, roles } = hold(
+                three.map(([, , grant], i) => ({ action: places[i]![0], resource: places[i]![1], ...grant })),
+              )
+              const request = { ...REQUEST, scope: 'org1', subject: { ...REQUEST.subject, roles: held } }
+              const allowed = three.some(([, applies]) => applies)
+              expect(both(roles, [], request), three.map(([name]) => name).join(', ')).toEqual({
+                compiled: allowed,
+                interpreted: allowed,
+              })
+            }
+          }
+        }
+      })
+    })
+  })
+
   // `resource.type` is required, but nothing checks it. `*` covers a request without one. `org.*` cannot be compared
   // with it: the interpreter then answers by the order of the roles, so the table refuses to answer at all.
   describe('a request whose action or resource type is not a string', () => {

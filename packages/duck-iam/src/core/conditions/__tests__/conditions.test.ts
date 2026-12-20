@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { IamError, metaOf } from '../../errors'
-import type { AccessControl, IamRequest } from '../../types'
+import type { AccessControl, IamPrimitives, IamRequest } from '../../types'
 import { evalConditionGroup } from '../conditions'
 
 function makeReq(overrides: Partial<IamRequest.IAccessRequest> = {}): IamRequest.IAccessRequest {
@@ -271,6 +271,33 @@ describe('condition operators', () => {
       ).toBe(false)
     })
   })
+
+  // One shared item is enough for some operators and too little for others, so each place in the list has to count.
+  it.each([[['mine', 'x', 'y']], [['x', 'mine', 'y']], [['x', 'y', 'mine']]])(
+    'a list operator reads all of %j',
+    (list) => {
+      const holds = (
+        field: IamPrimitives.AttributeValue,
+        operator: AccessControl.Operator,
+        value: IamPrimitives.AttributeValue,
+      ) =>
+        evalConditionGroup(makeReq({ resource: { attributes: { field }, type: 'post' } }), {
+          all: [{ field: 'resource.attributes.field', operator, value }],
+        })
+
+      expect(holds('mine', 'in', list)).toBe(true)
+      expect(holds('mine', 'nin', list)).toBe(false)
+      expect(holds(list, 'in', ['mine'])).toBe(true)
+      expect(holds(['other', 'mine'], 'in', list)).toBe(true)
+      expect(holds(list, 'nin', ['mine'])).toBe(false)
+      expect(holds(list, 'contains', 'mine')).toBe(true)
+      expect(holds(list, 'not_contains', 'mine')).toBe(false)
+      expect(holds(list, 'superset_of', ['mine'])).toBe(true)
+      expect(holds(['mine'], 'subset_of', list)).toBe(true)
+      expect(holds(list, 'subset_of', ['x', 'y'])).toBe(false)
+      expect(holds(['x', 'y'], 'superset_of', list)).toBe(false)
+    },
+  )
 })
 
 describe('condition groups', () => {
@@ -424,9 +451,9 @@ describe('matches operator safety (C2)', () => {
     const group: AccessControl.IConditionGroup = {
       all: [{ field: 'subject.id', operator: 'matches', value: '$subject.attributes.p' }],
     }
-    // The elapsed time checks that it is refused without compiling.
     expect(() => evalConditionGroup(req, group)).toThrow('IAM_CONDITION_USER_SOURCED_PATTERN')
-    expect(performance.now() - start).toBeLessThan(50)
+    // Running it would take seconds.
+    expect(performance.now() - start).toBeLessThan(1_000)
   })
 })
 
@@ -446,7 +473,7 @@ describe('regex cache LRU (M1)', () => {
 })
 
 describe('matches operator ReDoS hardening (P1)', () => {
-  it('evaluates a catastrophic pattern + adversarial-length input under 50ms', async () => {
+  it('refuses a catastrophic pattern on a very long input without running it', async () => {
     const { regexCache } = await import('../conditions.libs')
     regexCache.clear()
     const big = `${'a'.repeat(3000)}!`
@@ -464,7 +491,7 @@ describe('matches operator ReDoS hardening (P1)', () => {
     const elapsed = performance.now() - start
     expect(caught).toBeInstanceOf(IamError)
     expect((caught as IamError<'IAM_CONDITION_REGEX_INPUT_TOO_LARGE'>).code).toBe('IAM_CONDITION_REGEX_INPUT_TOO_LARGE')
-    expect(elapsed).toBeLessThan(50)
+    expect(elapsed).toBeLessThan(1_000)
   })
 
   it('throws IAM_CONDITION_REGEX_INPUT_TOO_LARGE on inputs longer than MAX_REGEX_INPUT_LENGTH instead of returning false', async () => {

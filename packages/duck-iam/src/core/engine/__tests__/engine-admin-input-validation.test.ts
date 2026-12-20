@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { hasIamErrorCode, type IamError, metaOf } from '../../errors'
 import type { AccessControl, IamPrimitives } from '../../types'
+import { type IamValidate, validatePolicy, validateRole } from '../../validate'
 import { IamEngine } from '../engine'
 
 function buildEngine() {
@@ -133,6 +134,50 @@ describe('engine.admin input validation', () => {
     })
   })
 
+  // SECURITY: the refusal goes back to the caller as a 400, and some messages quote the value that was sent.
+  describe('a refused policy or role', () => {
+    const SENT = 'what-the-caller-sent'
+    const condition = { field: 'subject.id', operator: SENT, value: 1 }
+    const badPolicy = {
+      algorithm: SENT,
+      id: 'p',
+      name: 'P',
+      rules: [
+        {
+          actions: ['read'],
+          conditions: { all: [condition] },
+          effect: SENT,
+          id: 'r',
+          priority: 1,
+          resources: ['post'],
+        },
+      ],
+    }
+    const conditions = { all: [condition, condition, condition] }
+    const badRole = { id: 'r', name: 'R', permissions: [{ action: 'read', conditions, resource: 'post' }] }
+
+    it.each<[string, (admin: ReturnType<typeof buildEngine>['engine']['admin']) => Promise<unknown>, unknown]>([
+      ['savePolicy', (admin) => admin.savePolicy(badPolicy as never), validatePolicy(badPolicy)],
+      ['saveRole', (admin) => admin.saveRole(badRole as never), validateRole(badRole)],
+      [
+        'import',
+        (admin) => admin.import({ exportedAt: '', policies: [badPolicy], roles: [], schemaVersion: 1 } as never),
+        validatePolicy(badPolicy),
+      ],
+    ])('%s says what is wrong and where, never what was sent', async (_name, write, found) => {
+      const said = (found as IamValidate.IResult).issues.filter((issue) => issue.type === 'error')
+      expect(said.filter((issue) => issue.message.includes(SENT)).length).toBeGreaterThan(2)
+
+      const err = await write(buildEngine().engine.admin).then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')).toBe(true)
+      const { issues } = metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED')
+      expect(issues).toEqual(said.map((issue) => `${issue.code} at "${issue.path}"`))
+    })
+  })
+
   describe('setAttributes', () => {
     it('rejects array attrs', async () => {
       const { engine } = buildEngine()
@@ -187,6 +232,12 @@ describe('engine.admin input validation', () => {
       expect(await refused(17)).toEqual({ depth: 17, reason: 'too-deep' })
       // Deep enough to overflow a walk that does not stop by itself.
       expect(await refused(50_000)).toEqual({ depth: 33, reason: 'too-deep' })
+      // Under any key and any list item, not only the first.
+      const buried = { shallow: 1, list: [1, nested(15)] } as IamPrimitives.Attributes
+      expect(await attributesParamInvalid(engine.admin.setAttributes('user-1', buried))).toEqual({
+        depth: 17,
+        reason: 'too-deep',
+      })
 
       await engine.admin.setAttributes('user-1', nested(16))
       expect(await adapter.getSubjectAttributes('user-1')).toEqual(nested(16))

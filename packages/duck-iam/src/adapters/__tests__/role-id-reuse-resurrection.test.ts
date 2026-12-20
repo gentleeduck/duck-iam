@@ -96,11 +96,18 @@ describe.each(ADAPTERS)('%s: a recreated role id does not resurrect an inherits 
     expect(await can(a, 'delete')).toBe(true)
   })
 
-  it('an unrelated edge on the same role survives the sweep', async () => {
-    const a = await seeded(make)
-    await a.saveRole({ id: 'other', name: 'Other', permissions: [] })
-    await a.saveRole({ id: 'staff', inherits: ['ghost', 'other'], name: 'Staff', permissions: [] })
-    await a.deleteRole('ghost')
-    expect((await a.getRole('staff'))?.inherits).toEqual(['other'])
+  it('an unrelated edge on the same role survives the sweep, wherever it stands', async () => {
+    for (const inherits of [
+      ['ghost', 'one', 'two'],
+      ['one', 'ghost', 'two'],
+      ['one', 'two', 'ghost'],
+    ]) {
+      const a = await seeded(make)
+      await a.saveRole({ id: 'one', name: 'One', permissions: [] })
+      await a.saveRole({ id: 'two', name: 'Two', permissions: [] })
+      await a.saveRole({ id: 'staff', inherits, name: 'Staff', permissions: [] })
+      await a.deleteRole('ghost')
+      expect((await a.getRole('staff'))?.inherits, inherits.join()).toEqual(['one', 'two'])
+    }
   })
 })

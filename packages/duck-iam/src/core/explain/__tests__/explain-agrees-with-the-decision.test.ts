@@ -71,6 +71,15 @@ describe('explain() agrees with the decision path', () => {
       expect(r.reason).toMatch(/unknown effect on rule "r-deny"/)
     })
 
+    it('an unrecognised effect is found in any of the rules that matched', async () => {
+      for (const bad of [0, 1, 2]) {
+        const rules = [0, 1, 2].map((i) => allow({ id: `r${i}`, ...(i === bad && { effect: 'ALLOW' }) }))
+        const r = await ask(withPolicy(policy('deny-overrides', rules)))
+        expect(r, `rule ${bad}`).toMatchObject({ can: false, explained: false })
+        expect(r.reason).toMatch(new RegExp(`unknown effect on rule "r${bad}"`))
+      }
+    })
+
     it('a non-finite priority, on a rule that matched: both deny', async () => {
       const r = await ask(withPolicy(policy('highest-priority', [allow(), deny({ priority: null })])))
       expect(r.can).toBe(false)
