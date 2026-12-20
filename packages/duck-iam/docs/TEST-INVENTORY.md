@@ -23,15 +23,16 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/compiled/__tests__/compiled-interpreter-shape-differential.test.ts` | 4 | the compiled table and the interpreter answer every shape the same |
 | `core/engine/compiled/__tests__/compiled.boundary.test.ts` | 33 | boundary: no role grants anything |
 | `core/engine/compiled/__tests__/compiled.combine-invariance.test.ts` | 4 | wildcard action/resource patterns are separator-bound, not raw substring prefixes (confirmation) |
-| `core/engine/compiled/__tests__/compiled.compile.test.ts` | 37 | compileTable: basic classification |
+| `core/engine/compiled/__tests__/compiled.compile.test.ts` | 48 | compileTable: basic classification |
 | `core/engine/compiled/__tests__/compiled.differential.test.ts` | 25 | differential: isWildcard fix - action/resource prefix patterns are not silently inert |
 | `core/engine/compiled/__tests__/compiled.dynamic.test.ts` | 27 | compileTable: DYNAMIC cells |
 | `core/engine/compiled/__tests__/compiled.engine-wiring.test.ts` | 15 | production mode: 'and'-mode soundness - an irrelevant untargeted policy no longer vetoes a role grant |
 | `core/engine/compiled/__tests__/compiled.lookup-sources.test.ts` | 18 | a wildcarded role permission grants only through `rbacWildcard` |
-| `core/engine/compiled/__tests__/compiled.lookup.test.ts` | 12 | lookup: RBAC mask (fast path) + CONST_ALLOW + CONST_DENY, differential vs evaluate() |
+| `core/engine/compiled/__tests__/compiled.lookup.test.ts` | 14 | lookup: RBAC mask (fast path) + CONST_ALLOW + CONST_DENY, differential vs evaluate() |
 | `core/engine/compiled/__tests__/compiled.patterns.test.ts` | 7 | PatternMap finds what trying every pattern would |
 | `core/engine/compiled/__tests__/compiled.property-fuzz.test.ts` | 1 | property fuzz: production (compiled table) vs development (interpreter) agree |
-| **Subtotal** | **205** | |
+| `core/engine/compiled/__tests__/compiled.votes.test.ts` | 4 |  |
+| **Subtotal** | **222** | |
 
 ---
 
@@ -406,13 +407,13 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 |---|---|---|
 | `shared/__tests__/assignment-target.test.ts` | 12 | iamIsForeignKeyViolation recognises every dialect its docblock claims |
 | `shared/__tests__/attribute-narrowing.test.ts` | 24 | iamIsAttributeValue |
-| `shared/__tests__/cache.test.ts` | 37 | IamLRUCache |
+| `shared/__tests__/cache.test.ts` | 41 | IamLRUCache |
 | `shared/__tests__/keys-canonical-image.test.ts` | 17 | iamParsePermissionKey rejects anything outside the builder image |
 | `shared/__tests__/keys.test.ts` | 28 | iamBuildPermissionKey() |
 | `shared/__tests__/permission-map-scope-blindness.test.ts` | 6 | allowedActions and hasAnyOn ignore scope and record id; can() does not |
 | `shared/__tests__/row-error-reporter.test.ts` | 2 | iamRowErrorReporter |
 | `shared/__tests__/shared-errors.test.ts` | 15 | iamAssertAssignableScope |
-| **Subtotal** | **141** | |
+| **Subtotal** | **145** | |
 
 ---
 
@@ -449,7 +450,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | Area | Files | Tests |
 |---|---|---|
-| Core / compiled engine | 12 | 205 |
+| Core / compiled engine | 13 | 222 |
 | Adapters | 57 | 1693 |
 | Clients | 11 | 139 |
 | Core | 185 | 3190 |
@@ -457,7 +458,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
 | Server | 30 | 884 |
-| Shared | 8 | 141 |
+| Shared | 8 | 145 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **342** | **6749** |
+| **Total** | **343** | **6770** |

@@ -10,7 +10,7 @@
  * Drop your own `console.log(...)` anywhere in the engine while this runs:
  *   - lookup()                src/core/engine/compiled/compiled.lookup.ts
  *   - rbacVote()               src/core/engine/compiled/compiled.lookup.ts
- *   - evaluateDynamicCell()    src/core/engine/compiled/compiled.lookup.ts
+ *   - flatVotes()              src/core/engine/compiled/compiled.lookup.ts
  *   - compileTable()           src/core/engine/compiled/compiled.compile.ts
  *   - _rebuildCompiledTable()  src/core/engine/engine.ts
  *
@@ -55,7 +55,7 @@ const roles: AccessControl.IRole<TAction, TResource, TRole, TScope>[] = [
 
 // ---------------------------------------------------------------------------
 // 2. Policies — one plain unconditional rule (CONST_ALLOW cell), one real
-//    ABAC condition (DYNAMIC cell, hits evaluateDynamicCell), one wildcard
+//    ABAC condition (DYNAMIC cell, evaluated in flatVotes), one wildcard
 //    action (residual policy, evaluated on every request).
 // ---------------------------------------------------------------------------
 const policies: AccessControl.IPolicy<TAction, TResource, TRole>[] = [

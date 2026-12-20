@@ -49,9 +49,9 @@ Two broken shapes now deny less. With more than 32 roles, a role permission with
 `targets.roles` is not a list denied every check. Now the permission is skipped and `onPolicyError` gets the error, and
 the policy denies only the actions and resources it has rules for. With up to 32 roles it already worked that way.
 
-**With more than 32 roles, look at how many actions and resources you have too.** The table takes 22 bytes for every
+**With more than 32 roles, look at how many actions and resources you have too.** The table takes 21 bytes for every
 action paired with every resource. 200 actions and 500 resources take 2 MB. Roles that each bring their own action and
-their own resource take far more: 90 MB for 2,000 of them, 550 MB for 5,000. If yours do, let them share action names
+their own resource take far more: 84 MB for 2,000 of them, 525 MB for 5,000. If yours do, let them share action names
 before you upgrade.
 
 **A stored role means the same thing everywhere.** Development, `explain()`, wildcard grants and production with up to

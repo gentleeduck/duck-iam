@@ -443,9 +443,11 @@ export class IamEngine<
     this._invalidator = undefined
   }
 
-  /** @internal Build the loader deps. */
+  private _deps: IIamLoaderDeps<TAction, TResource, TRole, TScope> | undefined
+
+  /** @internal What the loaders need. PERF: built once, since every check loads its subject through it. */
   private _loaderDeps(): IIamLoaderDeps<TAction, TResource, TRole, TScope> {
-    return {
+    this._deps ??= {
       adapter: this._adapter,
       ...this._cachesForStats(),
       inFlight: this._inFlight,
@@ -457,6 +459,7 @@ export class IamEngine<
       scopeMode: this._scopeMode,
       withTimeout: (fn, label) => this._withTimeout(fn, label),
     }
+    return this._deps
   }
 
   /** Keyed by role id, not by subject: the absent definition is the thing to repair, and every holder shares it. */

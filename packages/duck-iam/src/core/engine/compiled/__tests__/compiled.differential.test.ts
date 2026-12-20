@@ -416,9 +416,8 @@ describe('differential: untouched/unknown-cell constant-vote behavior', () => {
 })
 
 describe('CellKind sanity', () => {
-  it('re-exports CellKind for direct kind assertions', () => {
-    expect(CellKind.CONST_DENY).toBe(0)
-    expect(CellKind.CONST_ALLOW).toBe(1)
-    expect(CellKind.DYNAMIC).toBe(2)
+  // A new array is full of zeros, and a cell no policy mentions is never written.
+  it('NONE is zero', () => {
+    expect(CellKind.NONE).toBe(0)
   })
 })

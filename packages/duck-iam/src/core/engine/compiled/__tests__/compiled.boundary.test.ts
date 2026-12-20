@@ -164,7 +164,7 @@ describe('boundary: one bad condition, met more than once', () => {
   })
 })
 
-// 2. Throw paths - A: evaluateDynamicCell, B: rbacVote's catch, C: lookup()'s residual-policy loop.
+// 2. Throw paths - A: a DYNAMIC cell in flatVotes, B: rbacVote's catch, C: residualVotes.
 // Each gets an unrelated-vote case and a no-other-vote case, under both defaultEffects.
 
 const throwingFlatPolicy: AccessControl.IPolicy = {
@@ -195,7 +195,7 @@ function buildPathAAdapter(): IamMemoryAdapter {
   })
 }
 
-describe('fail-skip matrix - path A: every group at an ABAC DYNAMIC cell throws (evaluateDynamicCell)', () => {
+describe('fail-skip matrix - path A: every group at an ABAC DYNAMIC cell throws', () => {
   // SECURITY: `blob` is subject-controlled, so padding it past the regex cap must not delete the policy's vote.
   // An allow-only policy that throws still votes `defaultEffect` (deny here), and 'and' vetoes.
   it("unrelated-vote-present, defaultEffect 'deny': an allow-only throw casts its deny vote and vetoes (regression)", async () => {
@@ -389,7 +389,7 @@ function buildPathCAdapter(withRbac: boolean): IamMemoryAdapter {
   })
 }
 
-describe("fail-closed matrix - path C: lookup()'s own residual-policy loop throws", () => {
+describe('fail-closed matrix - path C: a residual policy throws', () => {
   it("unrelated-vote-present, defaultEffect 'deny': a deny rule that throws vetoes the RBAC grant", async () => {
     let reported: Error | undefined
     const production = new IamEngine({

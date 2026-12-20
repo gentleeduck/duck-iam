@@ -5,94 +5,75 @@ import { combiners, policyHasDenyRule, safeErrorReport } from '../../evaluate/ev
 import { IAM_RBAC_CONDITION_DEPTH, rolesToPolicy } from '../../rbac/rbac'
 import type { AccessControl, IamRequest } from '../../types'
 import { scopeCovers } from '../engine.libs'
-import { CellKind, type CompiledTable, type DynamicPolicyGroup, type RbacGrantsByRole } from './compiled.types'
+import { CellKind, type CompiledTable, type RbacGrantsByRole } from './compiled.types'
 
 type Caches = { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> }
 
+// Each policy votes once and the roles vote once. Only which votes were cast matters, not how many or in what order,
+// so a check keeps them as bits of one number. `0` is no vote at all.
+const ALLOW = 1
+const DENY = 2
+/** It applies, but no rule or grant decided, so it votes `defaultEffect`. */
+const UNDECIDED = 4
+
 /**
- * Folds one DYNAMIC ABAC cell's per-policy votes into one boolean; `null` when no group applies to the subject.
- * SECURITY: a throw is Indeterminate, never an abstain: deny if the policy has a deny rule, else `defaultEffect`.
+ * Reports what a policy threw and gives the vote it casts then.
+ * SECURITY: Indeterminate, as in the interpreter, never an abstain. Dropping the vote would let production over-allow.
  */
-function evaluateDynamicCell(
-  groups: readonly DynamicPolicyGroup[],
+function voteOfThrown(
+  err: unknown,
+  policy: AccessControl.IPolicy,
+  onPolicyError?: AccessControl.PolicyErrorHandler,
+): number {
+  safeErrorReport(onPolicyError, err, policy)
+  return policyHasDenyRule(policy) ? DENY : UNDECIDED
+}
+
+/** The votes of the flat policies with a rule at this cell. */
+function flatVotes(
+  table: CompiledTable,
+  idx: number,
   req: IamRequest.IAccessRequest,
   defaultEffect: AccessControl.Effect,
-  combine: AccessControl.PolicyCombine,
   caches?: Caches,
   onPolicyError?: AccessControl.PolicyErrorHandler,
-  voteSource?: IVoteSource,
-): boolean | null {
-  if (voteSource) voteSource.fromDefault = false
-  const perPolicy: boolean[] = []
-  // Parallel to `perPolicy`: whether that group's allow came from `defaultEffect`, not a rule that fired.
-  const fromDefault: boolean[] = []
-  for (const group of groups) {
-    // A subject without a targeted role gets no vote from the group, as in policyApplies().
-    if (group.targetRoles && !group.targetRoles.some((r) => req.subject.roles.includes(r))) continue
+): number {
+  const kind = table.kind[idx]
+  if (kind === CellKind.NONE) return 0
+  if (kind === CellKind.CONST_ALLOW) return ALLOW
+  if (kind === CellKind.CONST_DENY) return DENY
+
+  let votes = 0
+  for (const { policy, rules, targetRoles } of table.dynamic[idx]!) {
+    // A subject without a targeted role gets no vote from the policy, as in policyApplies().
+    if (targetRoles && !targetRoles.some((role) => req.subject.roles.includes(role))) continue
     try {
-      const matched = group.rules
+      const matched = rules
         .filter((rule) => evalConditionGroup(req, rule.conditions, 0, caches))
         .map((rule) => ({ rule, effect: rule.effect }))
       // NOTE: `isResidualPolicy` keeps an unknown or inherited algorithm out of the table, so this index is
       // always an own property; `evaluatePolicyFast` is what refuses one.
-      const decision = combiners[group.policy.algorithm](matched, defaultEffect)
-      perPolicy.push(decision.effect === 'allow')
-      fromDefault.push(decision.rule === undefined)
+      const decision = combiners[policy.algorithm](matched, defaultEffect)
+      votes |= decision.rule === undefined ? UNDECIDED : decision.effect === 'allow' ? ALLOW : DENY
     } catch (err) {
-      // WARN: ask the whole policy, as the interpreter does, not `group.rules`, which holds only this cell's rules.
-      safeErrorReport(onPolicyError, err, group.policy)
-      const hasDeny = policyHasDenyRule(group.policy)
-      perPolicy.push(hasDeny ? false : defaultEffect === 'allow')
-      fromDefault.push(!hasDeny)
+      // WARN: ask the whole policy, as the interpreter does, not `rules`, which holds only this cell's rules.
+      votes |= voteOfThrown(err, policy, onPolicyError)
     }
   }
-  if (perPolicy.length === 0) return null
-  const result = combine === 'allow-overrides' ? perPolicy.some(Boolean) : perPolicy.every(Boolean)
-  if (voteSource) voteSource.fromDefault = result && perPolicy.some((v, i) => v && fromDefault[i] === true)
-  return result
-}
-
-/**
- * The ABAC flat layer's vote at one cell. `null` when no flat policy has a rule for this action and resource,
- * or when no DYNAMIC group applies to the subject.
- */
-function abacFlatVote(
-  table: CompiledTable,
-  action: string,
-  resource: string,
-  req: IamRequest.IAccessRequest,
-  defaultEffect: AccessControl.Effect,
-  caches?: Caches,
-  onPolicyError?: AccessControl.PolicyErrorHandler,
-  voteSource?: IVoteSource,
-): boolean | null {
-  if (voteSource) voteSource.fromDefault = false
-  const a = table.actionId.get(action)
-  const r = table.resourceId.get(resource)
-  if (a === undefined || r === undefined) return null
-  const idx = a * table.nResources + r
-  if (table.touched[idx] === 0) return null
-
-  const k = table.kind[idx]
-  if (k === CellKind.CONST_ALLOW) return true
-  if (k === CellKind.CONST_DENY) return false
-
-  // DYNAMIC
-  const groups = table.dynamic[idx]
-  if (!groups) return null
-  return evaluateDynamicCell(groups, req, defaultEffect, table.policyCombine, caches, onPolicyError, voteSource)
+  return votes
 }
 
 /** The policy a bad role permission is reported under, as the interpreter does. Never evaluated. */
 const RBAC_POLICY: AccessControl.IPolicy = Object.freeze(rolesToPolicy([]))
 
-/** Numbers the RBAC votes, for {@link RbacGrant.triedBy}. */
-let votes = 0
+/** Numbers the passes over held grants, for {@link RbacGrant.triedBy}. */
+let passes = 0
 
 /**
  * Whether a grant in `byRole` that the subject holds applies to the request. Each is caught on its own, so a bad
  * permission skips only itself (as `rulesAbstainOnThrow`).
  * NOTE: abstaining per grant loses no deny, because role permissions are allow-only.
+ * PERF: conditions are the slow part, so they are asked only when no held grant applies without any.
  */
 function heldGrantApplies(
   byRole: RbacGrantsByRole,
@@ -101,55 +82,55 @@ function heldGrantApplies(
   caches?: Caches,
   onPolicyError?: AccessControl.PolicyErrorHandler,
 ): boolean {
-  const vote = ++votes
+  const pass = ++passes
   const { roles } = req.subject
+  let conditional: AccessControl.IConditionGroup[] | undefined
   for (let i = 0; i < roles.length; i++) {
     const grants = byRole.get(roles[i]!)
     if (!grants) continue
     for (let k = 0; k < grants.length; k++) {
-      const g = grants[k]!
-      if (g.triedBy === vote) continue
-      g.triedBy = vote
-      if (g.scope !== undefined && !scopeCovers(g.scope, req.scope, scopeMode)) continue
-      if (!g.conditions) return true
-      try {
-        // NOTE: not depth `0`: `rolesToPolicy` nests `perm.conditions` one level down, and the limits must match.
-        if (evalConditionGroup(req, g.conditions, IAM_RBAC_CONDITION_DEPTH, caches)) return true
-      } catch (err) {
-        safeErrorReport(onPolicyError, err, RBAC_POLICY)
-      }
+      const grant = grants[k]!
+      if (grant.triedBy === pass) continue
+      grant.triedBy = pass
+      if (grant.scope !== undefined && !scopeCovers(grant.scope, req.scope, scopeMode)) continue
+      if (!grant.conditions) return true
+      conditional ??= []
+      conditional.push(grant.conditions)
+    }
+  }
+  if (!conditional) return false
+  for (let i = 0; i < conditional.length; i++) {
+    try {
+      // NOTE: not depth `0`: `rolesToPolicy` nests `perm.conditions` one level down, and the limits must match.
+      if (evalConditionGroup(req, conditional[i]!, IAM_RBAC_CONDITION_DEPTH, caches)) return true
+    } catch (err) {
+      safeErrorReport(onPolicyError, err, RBAC_POLICY)
     }
   }
   return false
 }
 
 /**
- * RBAC's single vote, OR'd over `allow`, `rbacDynamic` and `rbacWildcard`. A miss votes `defaultEffect` only when
- * some role grants this pair; otherwise `null`. See `CompiledTable.rbacWildcard` for why it is ONE vote.
+ * The roles' single vote, OR'd over `allow`, `rbacDynamic` and `rbacWildcard`. A miss is undecided when any role
+ * grants this pair, even one this subject lacks; otherwise the roles do not vote. See `CompiledTable.rbacWildcard`
+ * for why it is ONE vote.
  * PERF: only the roles the subject holds are looked at, so the cost does not grow with the catalog.
  */
 function rbacVote(
   table: CompiledTable,
+  idx: number,
   action: string,
   resource: string,
   req: IamRequest.IAccessRequest,
-  defaultEffect: AccessControl.Effect,
   caches?: Caches,
   onPolicyError?: AccessControl.PolicyErrorHandler,
-  voteSource?: IVoteSource,
-): boolean | null {
-  if (voteSource) voteSource.fromDefault = false
-
+): number {
   const { roles } = req.subject
   // Whether any role at all grants this pair, this subject's or not.
   let granted = false
 
-  // NOTE: `actionId`/`resourceId` are shared with ABAC, so a known dimension does not mean some role grants it.
-  const a = table.actionId.get(action)
-  const r = table.resourceId.get(resource)
-  if (a !== undefined && r !== undefined) {
-    const idx = a * table.nResources + r
-
+  // NOTE: the cells are shared with ABAC, so finding one does not mean some role grants it.
+  if (idx !== -1) {
     const row = table.allowRow[idx]!
     if (row !== -1) {
       granted = true
@@ -157,14 +138,14 @@ function rbacVote(
       const base = row * table.words
       for (let i = 0; i < roles.length; i++) {
         const role = roleId.get(roles[i]!)
-        if (role !== undefined && (allow[base + (role >> 5)]! & (1 << (role & 31))) !== 0) return true
+        if (role !== undefined && (allow[base + (role >> 5)]! & (1 << (role & 31))) !== 0) return ALLOW
       }
     }
 
     const byRole = table.rbacDynamic[idx]
     if (byRole) {
       granted = true
-      if (heldGrantApplies(byRole, req, table.scopeMode, caches, onPolicyError)) return true
+      if (heldGrantApplies(byRole, req, table.scopeMode, caches, onPolicyError)) return ALLOW
     }
   }
 
@@ -180,19 +161,36 @@ function rbacVote(
       const byRole = pattern === undefined ? undefined : byResource.get(pattern)
       if (byRole === undefined) continue
       granted = true
-      if (heldGrantApplies(byRole, req, table.scopeMode, caches, onPolicyError)) return true
+      if (heldGrantApplies(byRole, req, table.scopeMode, caches, onPolicyError)) return ALLOW
     }
   }
+  return granted ? UNDECIDED : 0
+}
 
-  // No source matched. A grant here held by any role, even one this subject lacks, still makes this a real vote.
-  if (!granted) return null
-  if (voteSource) voteSource.fromDefault = true
-  return defaultEffect === 'allow'
+/** The votes of the policies that fit no cell, each run against the request. */
+function residualVotes(
+  policies: readonly AccessControl.IPolicy[],
+  req: IamRequest.IAccessRequest,
+  defaultEffect: AccessControl.Effect,
+  caches?: Caches,
+  onPolicyError?: AccessControl.PolicyErrorHandler,
+): number {
+  const source: IVoteSource = { fromDefault: false }
+  let votes = 0
+  for (const policy of policies) {
+    try {
+      const allowed = evaluatePolicyFast(policy, req, defaultEffect, caches, source, onPolicyError)
+      if (allowed !== null) votes |= source.fromDefault ? UNDECIDED : allowed ? ALLOW : DENY
+    } catch (err) {
+      votes |= voteOfThrown(err, policy, onPolicyError)
+    }
+  }
+  return votes
 }
 
 /**
- * Answers every request, with no fallthrough: combines the ABAC flat vote, the RBAC vote and each residual policy.
- * Must reach the interpreter's verdict. Raises `failOpen` when any allowing vote rests on `defaultEffect`.
+ * Answers every request, with no fallthrough: combines the votes of the flat policies, the roles and the residual
+ * policies. Must reach the interpreter's verdict. Raises `failOpen` when an allow rests on `defaultEffect`.
  */
 export function lookup(
   table: CompiledTable,
@@ -204,39 +202,18 @@ export function lookup(
   signals?: { failOpen?: boolean },
   caches?: Caches,
 ): boolean {
-  const applicable: boolean[] = []
-  // Parallel to `applicable`: whether that vote is the `defaultEffect` fallback, which is what `failOpen` reports.
-  const fromDefault: boolean[] = []
-  const voteSource: IVoteSource = { fromDefault: false }
-  const push = (vote: boolean | null): void => {
-    if (vote === null) return
-    applicable.push(vote)
-    fromDefault.push(voteSource.fromDefault)
-  }
+  const a = table.actionId.get(action)
+  const r = table.resourceId.get(resource)
+  const idx = a === undefined || r === undefined ? -1 : a * table.nResources + r
 
-  push(abacFlatVote(table, action, resource, req, defaultEffect, caches, onPolicyError, voteSource))
-  push(rbacVote(table, action, resource, req, defaultEffect, caches, onPolicyError, voteSource))
+  let votes = idx === -1 ? 0 : flatVotes(table, idx, req, defaultEffect, caches, onPolicyError)
+  votes |= rbacVote(table, idx, action, resource, req, caches, onPolicyError)
+  votes |= residualVotes(table.residualPolicies, req, defaultEffect, caches, onPolicyError)
 
-  for (const policy of table.residualPolicies) {
-    try {
-      push(evaluatePolicyFast(policy, req, defaultEffect, caches, voteSource, onPolicyError))
-    } catch (err) {
-      // SECURITY: Indeterminate, as in the interpreter's safeEval. Dropping the vote would let production over-allow.
-      safeErrorReport(onPolicyError, err, policy)
-      const hasDeny = policyHasDenyRule(policy)
-      voteSource.fromDefault = !hasDeny
-      push(hasDeny ? false : defaultEffect === 'allow')
-    }
-  }
-
-  if (applicable.length === 0) {
-    const allowed = defaultEffect === 'allow'
-    if (signals && allowed) signals.failOpen = true
-    return allowed
-  }
+  const onDefault = votes === 0 || (votes & UNDECIDED) !== 0
+  if (onDefault) votes |= defaultEffect === 'allow' ? ALLOW : DENY
   // NOTE: 'first-applicable' would fold as 'and' (stricter); `IamEngine._getCompiledTable` keeps it off this path.
-  const allowed = table.policyCombine === 'allow-overrides' ? applicable.some(Boolean) : applicable.every(Boolean)
-  // Only votes that carry the allow count toward `failOpen`; never raised on a deny.
-  if (signals && allowed && applicable.some((v, i) => v && fromDefault[i] === true)) signals.failOpen = true
+  const allowed = table.policyCombine === 'allow-overrides' ? (votes & ALLOW) !== 0 : (votes & DENY) === 0
+  if (signals && allowed && onDefault && defaultEffect === 'allow') signals.failOpen = true
   return allowed
 }

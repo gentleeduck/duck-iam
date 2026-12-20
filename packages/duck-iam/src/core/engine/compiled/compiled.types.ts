@@ -2,13 +2,15 @@ import type { AccessControl } from '../../types'
 import type { PatternMap } from './compiled.patterns'
 
 /**
- * How the flat policies answer one (action, resource) cell: `CONST_*` is settled at compile time, `DYNAMIC`
- * (conditions, role targets, or an allow and a deny) evaluates the cell's groups per request.
+ * How the flat policies answer one (action, resource) cell: none has a rule there, so they do not vote (`NONE`), it is
+ * settled at compile time (`CONST_*`), or the cell's groups are evaluated per request (`DYNAMIC`: conditions, role
+ * targets, or an allow and a deny).
  */
 export enum CellKind {
-  CONST_DENY = 0,
-  CONST_ALLOW = 1,
-  DYNAMIC = 2,
+  NONE = 0,
+  CONST_DENY = 1,
+  CONST_ALLOW = 2,
+  DYNAMIC = 3,
 }
 
 /** A role permission that takes more than a bit test, listed under the id of every role that holds it. */
@@ -17,7 +19,7 @@ export interface RbacGrant {
   readonly scope?: string
   /** The conditions it needs, if any. See `conditionsOf`. */
   readonly conditions?: AccessControl.IConditionGroup
-  /** The last vote that tried this grant, which a subject meets once per held role that has or inherits it. */
+  /** The last pass over held grants that tried it. A subject meets it once per held role that has or inherits it. */
   triedBy: number
 }
 
@@ -51,8 +53,6 @@ export interface CompiledTable {
   readonly scopeMode: 'flat' | 'hierarchical'
   /** idx = actionId(a) * nResources + resourceId(r) indexes every array below. */
   readonly kind: Uint8Array
-  /** 0 means no flat policy has a rule at this cell, so that layer does not vote. */
-  readonly touched: Uint8Array
   /** The cell's row of `allow`, or `-1` when no role grants the cell outright. Filled regardless of `kind`. */
   readonly allowRow: Int32Array
   /**

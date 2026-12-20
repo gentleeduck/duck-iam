@@ -34,13 +34,10 @@ const policies: AccessControl.IPolicy[] = [
 ]
 
 describe('compileTable: basic classification', () => {
-  it('compiles a role permission into the RBAC grant mask (kind stays untouched - RBAC is a separate vote)', () => {
+  it('compiles a role permission into the RBAC grant mask, and no kind: RBAC is a separate vote', () => {
     const t = compileTable(roles, policies, 'allow-overrides')
     const idx = t.actionId.get('read')! * t.nResources + t.resourceId.get('post')!
-    // No ABAC flat policy touches read/post, so the ABAC-only `kind`/`touched`
-    // classification never sees this cell - only the RBAC mask does.
-    expect(t.touched[idx]).toBe(0)
-    expect(t.kind[idx]).toBe(CellKind.CONST_DENY)
+    expect(t.kind[idx]).toBe(CellKind.NONE)
     expect(isGrantedOutright(t, 'viewer', 'read', 'post')).toBe(true)
   })
 
@@ -56,19 +53,49 @@ describe('compileTable: basic classification', () => {
     expect(t.kind[idx]).toBe(CellKind.CONST_ALLOW)
   })
 
-  it('marks a cell no rule or permission ever touched as untouched', () => {
+  it('marks a cell no rule or permission mentions as NONE', () => {
     const t = compileTable(roles, policies, 'allow-overrides')
     const idx = t.actionId.get('update')! * t.nResources + t.resourceId.get('comment')!
-    expect(t.touched[idx]).toBe(0)
+    expect(t.kind[idx]).toBe(CellKind.NONE)
   })
 
-  it('marks an ABAC-policy-covered cell as touched (touched is ABAC-only; RBAC-only cells stay untouched)', () => {
-    const t = compileTable(roles, policies, 'allow-overrides')
-    const idx = t.actionId.get('read')! * t.nResources + t.resourceId.get('comment')!
-    expect(t.touched[idx]).toBe(1)
+  // Settled at compile time only while every rule on the cell says the same thing without asking.
+  it.each([
+    ['allow', CellKind.CONST_ALLOW],
+    ['allow allow', CellKind.CONST_ALLOW],
+    ['deny', CellKind.CONST_DENY],
+    ['deny deny', CellKind.CONST_DENY],
+    ['allow deny', CellKind.DYNAMIC],
+    ['deny allow', CellKind.DYNAMIC],
+    ['allow deny allow', CellKind.DYNAMIC],
+    ['allow-if', CellKind.DYNAMIC],
+    ['deny-if', CellKind.DYNAMIC],
+    ['allow allow-if', CellKind.DYNAMIC],
+    ['deny-if deny', CellKind.DYNAMIC],
+    ['allow-if deny allow', CellKind.DYNAMIC],
+  ])('the rules %s give their cell the right kind, in one policy or in one each', (effects, kind) => {
+    const rules = effects.split(' ').map(
+      (word, i): AccessControl.IRule => ({
+        actions: ['read'],
+        conditions: { all: word.endsWith('-if') ? [{ field: 'action', operator: 'eq', value: 'read' }] : [] },
+        effect: word.startsWith('allow') ? 'allow' : 'deny',
+        id: `r${i}`,
+        priority: 0,
+        resources: ['post'],
+      }),
+    )
+    const policyOf = (id: string, own: AccessControl.IRule[]): AccessControl.IPolicy => ({
+      algorithm: 'deny-overrides',
+      id,
+      name: id,
+      rules: own,
+    })
+    expect(compileTable([], [policyOf('p', rules)], 'and').kind[0]).toBe(kind)
+    const each = rules.map((rule, i) => policyOf(`p${i}`, [rule]))
+    expect(compileTable([], each, 'and').kind[0]).toBe(kind)
   })
 
-  it('conflicting allow/deny cells become DYNAMIC (not untouched) with both rules represented', () => {
+  it('conflicting allow/deny cells become DYNAMIC with both rules represented', () => {
     const conflictRoles: AccessControl.IRole[] = [{ id: 'viewer', name: 'Viewer', permissions: [] }]
     const conflictPolicies: AccessControl.IPolicy[] = [
       {
@@ -83,7 +110,6 @@ describe('compileTable: basic classification', () => {
     ]
     const t = compileTable(conflictRoles, conflictPolicies, 'allow-overrides')
     const idx = t.actionId.get('read')! * t.nResources + t.resourceId.get('secret')!
-    expect(t.touched[idx]).toBe(1)
     expect(t.kind[idx]).toBe(CellKind.DYNAMIC)
     const groups = t.dynamic[idx]!
     expect(groups).toHaveLength(1)
@@ -123,13 +149,13 @@ describe('compileTable: basic classification', () => {
     expect(t.kind[idx]).toBe(CellKind.CONST_ALLOW)
   })
 
-  it("a literal target that excludes the rule's own action compiles in but leaves that cell untouched", () => {
+  it("a literal target that excludes the rule's own action compiles in but leaves that cell NONE", () => {
     // policies[0]'s rule action is 'read' - a target of only 'update' permits none of it.
     const targeted: AccessControl.IPolicy[] = [{ ...policies[0]!, id: 'targeted', targets: { actions: ['update'] } }]
     const t = compileTable([], targeted, 'and')
     expect(t.residualPolicies.map((p) => p.id)).not.toContain('targeted')
     const idx = t.actionId.get('read')! * t.nResources + t.resourceId.get('comment')!
-    expect(t.touched[idx]).toBe(0)
+    expect(t.kind[idx]).toBe(CellKind.NONE)
   })
 
   it('a literal resource target that permits the rule compiles in as flat, not residual', () => {
