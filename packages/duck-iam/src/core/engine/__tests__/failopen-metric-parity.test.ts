@@ -66,6 +66,13 @@ const THROWS: AccessControl.ICondition = {
   value: '$resource.attributes.pattern',
 }
 
+/** Compares with the request and does not hold: `u1` reads a resource whose `pattern` is `u1`. */
+const NOT_THE_OWNER: AccessControl.ICondition = {
+  field: 'subject.id',
+  operator: 'neq',
+  value: '$resource.attributes.pattern',
+}
+
 async function check(
   policies: Array<AccessControl.IPolicy<Action, ResourceType, RoleId>>,
   mode: AccessControl.Mode,
@@ -99,6 +106,8 @@ describe('failOpen metric: development and production agree', () => {
     ['no policies at all', [], true],
     ['a conditional allow rule that held', [allowWhen('p-holds', HOLDS)], false],
     ['a conditional allow rule that held, over every resource', [allowWhen('p-holds', HOLDS, '*')], false],
+    ['a rule that compares with the request and did not hold', [allowWhen('p-owner', NOT_THE_OWNER)], true],
+    ['the same rule over every resource', [allowWhen('p-owner', NOT_THE_OWNER, '*')], true],
     ['an allow rule that could not be evaluated', [allowWhen('p-throws', THROWS)], true],
     ['an allow rule that could not be evaluated, over every resource', [allowWhen('p-throws', THROWS, '*')], true],
   ] as const)('%s', async (_name, policies, expected) => {

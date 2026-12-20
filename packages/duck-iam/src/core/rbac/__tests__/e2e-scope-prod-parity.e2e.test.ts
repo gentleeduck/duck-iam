@@ -257,29 +257,26 @@ suite('E2E scope: production vs development parity on real Postgres', () => {
     await assertParity('u1')
   })
 
-  // Past `IAM_MAX_COMPILED_ROLES` both modes drop to the interpreter, a second code path entered just by adding roles.
-  it('agrees, and answers the same scoped questions, on either side of the 32-role compiled-table limit', async () => {
+  it('agrees, and answers the same scoped questions, after 40 roles nobody holds are added', async () => {
     const small: RoleSeed[] = [
       { id: 'b-admin', permissions: [{ action: 'read', resource: 'doc' }], scope: 'org-b' },
       { id: 'lead', inherits: ['b-admin'], permissions: [{ action: 'write', resource: 'doc' }], scope: 'org-a' },
     ]
     for (const r of small) await seedRole(r)
     await seedAssignment('u1', 'lead', 'org-a')
-    const withTable = await assertParity('u1')
+    const before = await assertParity('u1')
 
-    // Pad the catalog past the limit without changing what `u1` holds.
     for (let i = 0; i < 40; i++) {
       await seedRole({ id: `filler-${i}`, permissions: [{ action: 'admin', resource: 'doc' }], scope: `org-f${i}` })
     }
-    // Guard: prove the catalog crossed the limit, or both runs take the same code path.
+    // Guard: prove the fillers landed, or both runs read the same catalog.
     const n = await pool.query('SELECT count(*)::int AS n FROM iam_roles')
     expect((n.rows[0] as { n: number }).n).toBeGreaterThan(32)
     devErrors = []
-    const withoutTable = await assertParity('u1')
-    expect(withoutTable).toEqual(withTable)
-    expect(withTable['write@org-a']).toBe(true)
-    expect(withTable['read@org-b']).toBe(true)
-    expect(withTable['admin@org-a']).toBe(false)
+    expect(await assertParity('u1')).toEqual(before)
+    expect(before['write@org-a']).toBe(true)
+    expect(before['read@org-b']).toBe(true)
+    expect(before['admin@org-a']).toBe(false)
   })
 
   it('agrees when the catalog mixes an ABAC policy with scoped roles', async () => {

@@ -67,7 +67,7 @@ describe('a throwing onPolicyError does not unwind the evaluation', () => {
   it('compiled lookup: still casts the Indeterminate deny vote', () => {
     const onPolicyError = vi.fn(boom)
     const table = compileTable([], [allowAll, denyBots], 'and')
-    expect(lookup(table, 0, 'read', 'post', request(OVERSIZED), 'deny', onPolicyError)).toBe(false)
+    expect(lookup(table, 'read', 'post', request(OVERSIZED), 'deny', onPolicyError)).toBe(false)
     expect(onPolicyError).toHaveBeenCalled()
   })
 })

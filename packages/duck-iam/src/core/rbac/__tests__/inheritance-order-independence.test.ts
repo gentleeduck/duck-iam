@@ -1,6 +1,9 @@
 // Set-equal `inherits` must resolve identically: a role first reached near the depth cut must not block a shallower
 // path, or adapter row order changes authorization answers.
 import { describe, expect, it } from 'vitest'
+import { compileTable } from '../../engine/compiled/compiled.compile'
+import { lookup } from '../../engine/compiled/compiled.lookup'
+import { evaluate } from '../../evaluate/evaluate'
 import type { AccessControl } from '../../types'
 import { MAX_INHERITANCE_DEPTH, resolveEffectiveRoles, rolesToPolicy } from '../rbac'
 
@@ -45,6 +48,49 @@ describe('inheritance resolution does not depend on the order of `inherits`', ()
       rolesToPolicy(graph(order)).rules.filter((r) => r.resources.includes('secret')).length
     expect(rulesFor(DEEP_FIRST)).toBe(rulesFor(SHALLOW_FIRST))
     expect(rulesFor(DEEP_FIRST)).toBeGreaterThan(0)
+  })
+
+  it('the compiled table grants the deep tail permission either way', () => {
+    const allowed = (order: string[]) =>
+      lookup(compileTable(graph(order), [], 'and'), 'read', 'secret', {
+        action: 'read',
+        resource: { attributes: {}, type: 'secret' },
+        subject: { attributes: {}, id: 'u', roles: ['hub'] },
+      })
+    expect(allowed(DEEP_FIRST)).toBe(true)
+    expect(allowed(SHALLOW_FIRST)).toBe(true)
+  })
+
+  // A chain longer than the cut, with a shortcut into it: every role grants its own resource, and the two evaluators
+  // must agree on which of them each role reaches.
+  it('the compiled table stops exactly where the interpreter does', () => {
+    const roles: AccessControl.IRole[] = Array.from({ length: 50 }, (_, i) => ({
+      id: `c${i}`,
+      inherits: [...(i < 49 ? [`c${i + 1}`] : []), ...(i === 3 ? ['c30'] : [])],
+      name: `c${i}`,
+      permissions: [{ action: 'read', resource: `res-${i}` }],
+    }))
+    const table = compileTable(roles, [], 'and')
+    const policy = rolesToPolicy(roles)
+    const reaches = (held: number, evaluator: 'table' | 'interpreter') =>
+      roles.flatMap((_, i) => {
+        const request = {
+          action: 'read',
+          resource: { attributes: {}, type: `res-${i}` },
+          subject: { attributes: {}, id: 'u', roles: [`c${held}`] },
+        }
+        const allowed =
+          evaluator === 'table'
+            ? lookup(table, 'read', `res-${i}`, request)
+            : evaluate([policy], request, 'deny', 'and').allowed
+        return allowed ? [i] : []
+      })
+    for (let held = 0; held < roles.length; held++) {
+      expect(reaches(held, 'table'), `c${held}`).toEqual(reaches(held, 'interpreter'))
+    }
+    // c10 sees 32 steps down its own chain; c0 reaches the end of it through the shortcut at c3.
+    expect(reaches(10, 'table')).toEqual(Array.from({ length: 33 }, (_, i) => i + 10))
+    expect(reaches(0, 'table')).toEqual(Array.from({ length: 50 }, (_, i) => i))
   })
 
   // A re-reached role expands its ancestors again but must not re-emit its own permissions.

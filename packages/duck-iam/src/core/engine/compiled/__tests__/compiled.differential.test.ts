@@ -19,15 +19,6 @@ function req(
   }
 }
 
-function maskOf(table: ReturnType<typeof compileTable>, roleIds: string[]): number {
-  let m = 0
-  for (const id of roleIds) {
-    const i = table.roleId.get(id)
-    if (i !== undefined) m |= 1 << i
-  }
-  return m
-}
-
 describe('differential: isWildcard fix - action/resource prefix patterns are not silently inert', () => {
   const policies: AccessControl.IPolicy[] = [
     {
@@ -45,7 +36,7 @@ describe('differential: isWildcard fix - action/resource prefix patterns are not
     expect(t.residualPolicies.map((p) => p.id)).toContain('post-admin')
 
     const matching = req([], 'post:create', 'thing')
-    const got = lookup(t, 0, 'post:create', 'thing', matching, 'deny')
+    const got = lookup(t, 'post:create', 'thing', matching, 'deny')
     expect(got).toBe(true)
     expect(got).toBe(evaluate(policies, matching, 'deny', 'and').allowed)
   })
@@ -53,7 +44,7 @@ describe('differential: isWildcard fix - action/resource prefix patterns are not
   it('non-matching action still routes through the residual policy (not silently inert), matching evaluate()', () => {
     const t = compileTable([], policies, 'and')
     const nonMatching = req([], 'comment:create', 'thing')
-    const got = lookup(t, 0, 'comment:create', 'thing', nonMatching, 'deny')
+    const got = lookup(t, 'comment:create', 'thing', nonMatching, 'deny')
     expect(got).toBe(evaluate(policies, nonMatching, 'deny', 'and').allowed)
   })
 
@@ -72,13 +63,11 @@ describe('differential: isWildcard fix - action/resource prefix patterns are not
     expect(t.residualPolicies.map((p) => p.id)).toContain('org-admin')
 
     const matching = req([], 'read', 'org.team')
-    expect(lookup(t, 0, 'read', 'org.team', matching, 'deny')).toBe(true)
-    expect(lookup(t, 0, 'read', 'org.team', matching, 'deny')).toBe(
-      evaluate(resPolicies, matching, 'deny', 'and').allowed,
-    )
+    expect(lookup(t, 'read', 'org.team', matching, 'deny')).toBe(true)
+    expect(lookup(t, 'read', 'org.team', matching, 'deny')).toBe(evaluate(resPolicies, matching, 'deny', 'and').allowed)
 
     const nonMatching = req([], 'read', 'billing')
-    const got = lookup(t, 0, 'read', 'billing', nonMatching, 'deny')
+    const got = lookup(t, 'read', 'billing', nonMatching, 'deny')
     expect(got).toBe(evaluate(resPolicies, nonMatching, 'deny', 'and').allowed)
   })
 })
@@ -99,20 +88,15 @@ describe('differential: role scope/conditions fix - not unconditionally granted'
       },
     ]
     const t = compileTable(roles, [], 'and')
-    const mask = maskOf(t, ['owner'])
 
     const oraclePolicies = [rolesToPolicy(roles)]
     const failing = req(['owner'], 'update', 'post', { ownerId: 'someone-else' })
-    expect(lookup(t, mask, 'update', 'post', failing, 'deny')).toBe(false)
-    expect(lookup(t, mask, 'update', 'post', failing, 'deny')).toBe(
-      evaluate(oraclePolicies, failing, 'deny', 'and').allowed,
-    )
+    expect(lookup(t, 'update', 'post', failing, 'deny')).toBe(false)
+    expect(lookup(t, 'update', 'post', failing, 'deny')).toBe(evaluate(oraclePolicies, failing, 'deny', 'and').allowed)
 
     const passing = req(['owner'], 'update', 'post', { ownerId: 'u1' })
-    expect(lookup(t, mask, 'update', 'post', passing, 'deny')).toBe(true)
-    expect(lookup(t, mask, 'update', 'post', passing, 'deny')).toBe(
-      evaluate(oraclePolicies, passing, 'deny', 'and').allowed,
-    )
+    expect(lookup(t, 'update', 'post', passing, 'deny')).toBe(true)
+    expect(lookup(t, 'update', 'post', passing, 'deny')).toBe(evaluate(oraclePolicies, passing, 'deny', 'and').allowed)
   })
 
   it('a permission with a scope is denied when the request scope differs, allowed when it matches', () => {
@@ -120,7 +104,6 @@ describe('differential: role scope/conditions fix - not unconditionally granted'
       { id: 'org-admin', name: 'Org Admin', permissions: [{ action: 'update', resource: 'org', scope: 'org-1' }] },
     ]
     const t = compileTable(roles, [], 'and')
-    const mask = maskOf(t, ['org-admin'])
 
     const wrongScope: IamRequest.IAccessRequest = {
       subject: { id: 'u1', roles: ['org-admin'], attributes: {} },
@@ -129,10 +112,10 @@ describe('differential: role scope/conditions fix - not unconditionally granted'
       scope: 'org-2',
       environment: { now: 1 },
     }
-    expect(lookup(t, mask, 'update', 'org', wrongScope, 'deny')).toBe(false)
+    expect(lookup(t, 'update', 'org', wrongScope, 'deny')).toBe(false)
 
     const rightScope: IamRequest.IAccessRequest = { ...wrongScope, scope: 'org-1' }
-    expect(lookup(t, mask, 'update', 'org', rightScope, 'deny')).toBe(true)
+    expect(lookup(t, 'update', 'org', rightScope, 'deny')).toBe(true)
   })
 })
 
@@ -158,7 +141,7 @@ describe("differential: 'and'-mode soundness - an irrelevant co-located policy a
     const request = req([], 'read', 'doc')
     const oracle = evaluate([grantable, irrelevant], request, 'deny', 'and')
     expect(oracle.allowed).toBe(true)
-    expect(lookup(t, 0, 'read', 'doc', request, 'deny')).toBe(oracle.allowed)
+    expect(lookup(t, 'read', 'doc', request, 'deny')).toBe(oracle.allowed)
   })
 
   it('the same two policies under allow-overrides still allow (no regression)', () => {
@@ -166,7 +149,7 @@ describe("differential: 'and'-mode soundness - an irrelevant co-located policy a
     const request = req([], 'read', 'doc')
     const oracle = evaluate([grantable, irrelevant], request, 'deny', 'allow-overrides')
     expect(oracle.allowed).toBe(true)
-    expect(lookup(t, 0, 'read', 'doc', request, 'deny')).toBe(oracle.allowed)
+    expect(lookup(t, 'read', 'doc', request, 'deny')).toBe(oracle.allowed)
   })
 
   it('RBAC-plus-one-ABAC-policy variant: the role grant stands alone when the co-located policy is truly irrelevant', () => {
@@ -175,12 +158,11 @@ describe("differential: 'and'-mode soundness - an irrelevant co-located policy a
     ]
     const t = compileTable(roles, [irrelevant], 'and')
 
-    const mask = maskOf(t, ['editor'])
     const request = req(['editor'], 'update', 'post')
     const oracle = evaluate([rolesToPolicy(roles), irrelevant], request, 'deny', 'and')
     // 'irrelevant' has no update/post rule and abstains, so the RBAC grant is the only vote.
     expect(oracle.allowed).toBe(true)
-    expect(lookup(t, mask, 'update', 'post', request, 'deny')).toBe(oracle.allowed)
+    expect(lookup(t, 'update', 'post', request, 'deny')).toBe(oracle.allowed)
   })
 
   it('RBAC-plus-one-ABAC-policy: role grant DOES apply when the other policy is also applicable-and-allowing here', () => {
@@ -196,11 +178,10 @@ describe("differential: 'and'-mode soundness - an irrelevant co-located policy a
       ],
     }
     const t = compileTable(roles, [coApplicable], 'and')
-    const mask = maskOf(t, ['editor'])
     const request = req(['editor'], 'update', 'post')
     const oracle = evaluate([rolesToPolicy(roles), coApplicable], request, 'deny', 'and')
     expect(oracle.allowed).toBe(true)
-    expect(lookup(t, mask, 'update', 'post', request, 'deny')).toBe(oracle.allowed)
+    expect(lookup(t, 'update', 'post', request, 'deny')).toBe(oracle.allowed)
   })
 })
 
@@ -227,11 +208,10 @@ describe('differential: mixed simple+dynamic RBAC (regression - all sources of o
     expect(t.rbacResidual).toBeNull()
     const idx = t.actionId.get('update')! * t.nResources + t.resourceId.get('post')!
     expect(t.rbacDynamic[idx]).toHaveLength(1)
-    const mask = maskOf(t, ['editor'])
     const request = req(['editor'], 'read', 'post')
     const oracle = evaluate([rolesToPolicy(roles)], request, 'deny', 'and')
     expect(oracle.allowed).toBe(true)
-    expect(lookup(t, mask, 'read', 'post', request, 'deny')).toBe(oracle.allowed)
+    expect(lookup(t, 'read', 'post', request, 'deny')).toBe(oracle.allowed)
   })
 
   it("under 'and', a subject lacking the role gets neither grant", () => {
@@ -239,16 +219,15 @@ describe('differential: mixed simple+dynamic RBAC (regression - all sources of o
     const request = req([], 'read', 'post')
     const oracle = evaluate([rolesToPolicy(roles)], request, 'deny', 'and')
     expect(oracle.allowed).toBe(false)
-    expect(lookup(t, 0, 'read', 'post', request, 'deny')).toBe(oracle.allowed)
+    expect(lookup(t, 'read', 'post', request, 'deny')).toBe(oracle.allowed)
   })
 
   it('the residual permission itself still applies once its scope condition is met', () => {
     const t = compileTable(roles, [], 'and')
-    const mask = maskOf(t, ['editor'])
     const request = req(['editor'], 'update', 'post')
     const oracle = evaluate([rolesToPolicy(roles)], { ...request, scope: 'org-1' }, 'deny', 'and')
     expect(oracle.allowed).toBe(true)
-    expect(lookup(t, mask, 'update', 'post', { ...request, scope: 'org-1' }, 'deny')).toBe(oracle.allowed)
+    expect(lookup(t, 'update', 'post', { ...request, scope: 'org-1' }, 'deny')).toBe(oracle.allowed)
   })
 })
 
@@ -292,31 +271,30 @@ describe("differential: 'allow-overrides' mode - zero behavior change", () => {
   const table = compileTable(roles, policies, 'allow-overrides')
 
   it('RBAC mask-hit cell agrees with evaluate()', () => {
-    const mask = maskOf(table, ['viewer'])
     const request = req(['viewer'], 'read', 'post')
-    expect(lookup(table, mask, 'read', 'post', request, 'deny')).toBe(true)
-    expect(lookup(table, mask, 'read', 'post', request, 'deny')).toBe(
+    expect(lookup(table, 'read', 'post', request, 'deny')).toBe(true)
+    expect(lookup(table, 'read', 'post', request, 'deny')).toBe(
       evaluate([rolesToPolicy(roles), ...policies], request, 'deny', 'allow-overrides').allowed,
     )
   })
 
   it('CONST_ALLOW cell agrees with evaluate()', () => {
     const request = req([], 'read', 'comment')
-    const got = lookup(table, 0, 'read', 'comment', request, 'deny')
+    const got = lookup(table, 'read', 'comment', request, 'deny')
     expect(got).toBe(true)
     expect(got).toBe(evaluate(policies, request, 'deny', 'allow-overrides').allowed)
   })
 
   it('CONST_DENY cell agrees with evaluate()', () => {
     const request = req([], 'delete', 'user')
-    const got = lookup(table, 0, 'delete', 'user', request, 'deny')
+    const got = lookup(table, 'delete', 'user', request, 'deny')
     expect(got).toBe(false)
     expect(got).toBe(evaluate(policies, request, 'deny', 'allow-overrides').allowed)
   })
 
   it('untouched cell falls back to defaultEffect', () => {
     const request = req([], 'update', 'comment')
-    const got = lookup(table, 0, 'update', 'comment', request, 'deny')
+    const got = lookup(table, 'update', 'comment', request, 'deny')
     expect(got).toBe(false)
     expect(got).toBe(evaluate(policies, request, 'deny', 'allow-overrides').allowed)
   })
@@ -351,7 +329,7 @@ describe('differential: role-targeted policies (compiled) + wildcard rules (resi
   it('targets-scoped policy: applies for a matching role, agrees with evaluate()', () => {
     const t = compileTable([], [targeted], 'and')
     const request = req(['admin'], 'purge', 'cache')
-    const got = lookup(t, 0, 'purge', 'cache', request, 'deny')
+    const got = lookup(t, 'purge', 'cache', request, 'deny')
     expect(got).toBe(true)
     expect(got).toBe(evaluate([targeted], request, 'deny', 'and').allowed)
   })
@@ -359,7 +337,7 @@ describe('differential: role-targeted policies (compiled) + wildcard rules (resi
   it("targets-scoped policy: doesn't apply for a non-matching role, agrees with evaluate()", () => {
     const t = compileTable([], [targeted], 'and')
     const request = req(['guest'], 'purge', 'cache')
-    const got = lookup(t, 0, 'purge', 'cache', request, 'deny')
+    const got = lookup(t, 'purge', 'cache', request, 'deny')
     expect(got).toBe(false)
     expect(got).toBe(evaluate([targeted], request, 'deny', 'and').allowed)
   })
@@ -384,7 +362,7 @@ describe('differential: role-targeted policies (compiled) + wildcard rules (resi
     }
     const t = compileTable([], [untargeted, editorOnly], 'and')
     const request = req(['viewer'], 'read', 'post')
-    const got = lookup(t, 0, 'read', 'post', request, 'deny')
+    const got = lookup(t, 'read', 'post', request, 'deny')
     expect(got).toBe(true)
     expect(got).toBe(evaluate([untargeted, editorOnly], request, 'deny', 'and').allowed)
   })
@@ -392,7 +370,7 @@ describe('differential: role-targeted policies (compiled) + wildcard rules (resi
   it('wildcard-rule policy: matching action, agrees with evaluate()', () => {
     const t = compileTable([], [wildcardRule], 'and')
     const request = req([], 'view:summary', 'report')
-    const got = lookup(t, 0, 'view:summary', 'report', request, 'deny')
+    const got = lookup(t, 'view:summary', 'report', request, 'deny')
     expect(got).toBe(true)
     expect(got).toBe(evaluate([wildcardRule], request, 'deny', 'and').allowed)
   })
@@ -400,7 +378,7 @@ describe('differential: role-targeted policies (compiled) + wildcard rules (resi
   it('wildcard-rule policy: non-matching action, agrees with evaluate()', () => {
     const t = compileTable([], [wildcardRule], 'and')
     const request = req([], 'edit:summary', 'report')
-    const got = lookup(t, 0, 'edit:summary', 'report', request, 'deny')
+    const got = lookup(t, 'edit:summary', 'report', request, 'deny')
     expect(got).toBe(evaluate([wildcardRule], request, 'deny', 'and').allowed)
   })
 })
@@ -420,9 +398,9 @@ describe('differential: untouched/unknown-cell constant-vote behavior', () => {
   it('unknown action/resource votes the constant defaultEffect, matching evaluate()', () => {
     const t = compileTable([], policies, 'and')
     const denyRequest = req([], 'unknown-action', 'unknown-resource')
-    expect(lookup(t, 0, 'unknown-action', 'unknown-resource', denyRequest, 'deny')).toBe(false)
-    expect(lookup(t, 0, 'unknown-action', 'unknown-resource', denyRequest, 'allow')).toBe(true)
-    expect(lookup(t, 0, 'unknown-action', 'unknown-resource', denyRequest, 'deny')).toBe(
+    expect(lookup(t, 'unknown-action', 'unknown-resource', denyRequest, 'deny')).toBe(false)
+    expect(lookup(t, 'unknown-action', 'unknown-resource', denyRequest, 'allow')).toBe(true)
+    expect(lookup(t, 'unknown-action', 'unknown-resource', denyRequest, 'deny')).toBe(
       evaluate(policies, denyRequest, 'deny', 'and').allowed,
     )
   })
@@ -432,7 +410,7 @@ describe('differential: untouched/unknown-cell constant-vote behavior', () => {
     const t = compileTable([], targetedOnly, 'and')
     expect(t.hasFlatSource).toBe(false)
     const request = req([], 'read', 'doc')
-    const got = lookup(t, 0, 'read', 'doc', request, 'deny')
+    const got = lookup(t, 'read', 'doc', request, 'deny')
     expect(got).toBe(true)
     expect(got).toBe(evaluate(targetedOnly, request, 'deny', 'and').allowed)
   })

@@ -121,6 +121,14 @@ describe('deepFreezePolicy', () => {
     expect(Object.isFrozen(p.rules[0])).toBe(true)
   })
 
+  it('freezes what there is of conditions that came out of storage broken', () => {
+    const leaf = { field: 'subject.id', operator: 'eq', value: 'a' }
+    const conditions = { all: ['owner', null, { any: 'owner' }, leaf] }
+    const rule = { ...policy().rules[0], conditions } as unknown as AccessControl.IRule
+    deepFreezePolicy(policy({ rules: [rule] }))
+    expect([conditions, conditions.all, conditions.all[2], leaf].map(Object.isFrozen)).toEqual([true, true, true, true])
+  })
+
   it('freezes the condition group and its leaves', () => {
     const p = deepFreezePolicy(policy())
     const conditions = p.rules[0]?.conditions

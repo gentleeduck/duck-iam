@@ -125,16 +125,6 @@ function assertFiniteAtLeast(field: string, value: number, min: number, constrai
   }
 }
 
-/** One bit per directly held role; `compileTable` already folds inherited grants into `table.allow`. */
-function maskFromRoles(table: CompiledTable, roles: readonly string[]): number {
-  let mask = 0
-  for (const roleName of roles) {
-    const idx = table.roleId.get(roleName)
-    if (idx !== undefined) mask |= 1 << idx
-  }
-  return mask
-}
-
 /**
  * Evaluates access requests against RBAC roles and ABAC policies loaded and cached from its adapter.
  * Decisions combine across policies per `policyCombine` (default `'and'`; see {@link AccessControl.PolicyCombine}).
@@ -293,7 +283,8 @@ export class IamEngine<
         allowed: VALID_SCOPE_COMBINES,
       })
     }
-    // SECURITY: both evaluators treat an unknown value as first-applicable, the most permissive combine.
+    // SECURITY: the interpreter would treat an unknown value as first-applicable, the most permissive combine, and the
+    // table as 'and'.
     if (!VALID_POLICY_COMBINES.includes(this._policyCombine)) {
       throwIamError('IAM_ENGINE_INVALID_CONFIG', {
         field: 'policyCombine',
@@ -598,7 +589,6 @@ export class IamEngine<
 
     const compiled = lookup(
       table,
-      maskFromRoles(table, req.subject.roles),
       req.action,
       req.resource.type,
       req,
@@ -655,12 +645,13 @@ export class IamEngine<
     return Date.now() - this._compiledTableBuiltAt >= this._cacheTTL
   }
 
-  /** Set once a compile failure has been reported, so the log carries one line, not one per request. */
+  /** Set while the table cannot be built, so the log carries one line per failure, not one per request. */
   private _compileFailureReported = false
 
   /**
-   * Compiles, logging the first failure once, since every request then denies. Every failure is rethrown.
-   * Not logged: `IAM_ROLE_LIMIT_EXCEEDED` (it falls back) and `IAM_POLICY_COMPILE_FAILED` (`onPolicyError`).
+   * Compiles, or reports why it cannot, since every request then denies. Every failure is rethrown.
+   * A broken policy or role goes to `onPolicyError` when that is set; anything else is logged, once until a build works.
+   * Not reported: `IAM_ROLE_LIMIT_EXCEEDED`, which falls back.
    */
   private _compileOrReport(
     compileTable: (
@@ -673,20 +664,27 @@ export class IamEngine<
     policies: AccessControl.IPolicy[],
   ): CompiledTable {
     try {
-      return compileTable(roles, policies, this._policyCombine, this._scopeMode)
+      const table = compileTable(roles, policies, this._policyCombine, this._scopeMode)
+      this._compileFailureReported = false
+      return table
     } catch (err) {
       if (err instanceof IamError && err.code === 'IAM_ROLE_LIMIT_EXCEEDED') throw err
+      let why = toErrorMessage(err)
       if (err instanceof IamError && err.code === 'IAM_POLICY_COMPILE_FAILED') {
-        // Sync, so not `_safeHookCall`; a throwing hook must not replace the compile error.
-        try {
-          this._hooks.onPolicyError?.(err, metaOf(err, 'IAM_POLICY_COMPILE_FAILED').policyId)
-        } catch {}
-        throw err
+        const { detail, policyId } = metaOf(err, 'IAM_POLICY_COMPILE_FAILED')
+        if (this._hooks.onPolicyError) {
+          // Sync, so not `_safeHookCall`; a throwing hook must not replace the compile error.
+          try {
+            this._hooks.onPolicyError(err, policyId)
+          } catch {}
+          throw err
+        }
+        why = `Policy ${JSON.stringify(policyId)}: ${detail}`
       }
       if (!this._compileFailureReported) {
         this._compileFailureReported = true
         console.error(
-          `[@gentleduck/iam:engine] the compiled table could not be built; every request will be denied until this is fixed. ${toErrorMessage(err)}`,
+          `[@gentleduck/iam:engine] the compiled table could not be built; every request will be denied until this is fixed. ${why}`,
         )
       }
       throw err
@@ -949,12 +947,20 @@ export class IamEngine<
   /**
    * Runs `beforeEvaluate` if wired, then defaults the request's evaluation clock; the hook runs first so a
    * hook-pinned `now` wins. Shared by `authorize()`, `explain()` and `permissions()`'s per-check loop.
+   * Throws when the hook returns a request without a role list.
    */
   private async _runBeforeEvaluateAndDefaultClock(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
   ): Promise<IamRequest.IAccessRequest<TAction, TResource, TScope>> {
     if (this._hooks.beforeEvaluate) {
       req = await this._runBeforeEvaluate(req)
+      // SECURITY: a hook can lose the role list. Read as "no roles", every deny that targets a role is skipped.
+      if (!Array.isArray(req.subject.roles)) {
+        throwIamError('IAM_VALIDATION_FAILED', {
+          kind: 'request',
+          issues: ['`beforeEvaluate` returned a `subject.roles` that is not an array'],
+        })
+      }
     }
     return ensureEnvNow(req)
   }
@@ -1364,7 +1370,11 @@ export class IamEngine<
   async preload(opts: { validator?: boolean } = {}): Promise<void> {
     await preloadEngine({
       buildCompiledTable: () => this._getCompiledTable(),
-      loadAllPolicies: () => this._loadAllPolicies(),
+      // Hands back the stored policies alone: the one generated from the roles may hold more rules than an operator's.
+      loadAllPolicies: async () => {
+        const [stored] = await Promise.all([loadPolicies(this._loaderDeps()), this._loadAllPolicies()])
+        return stored
+      },
       loadAllRoles: () => loadRoles(this._loaderDeps()),
       loadValidator: opts.validator === true,
     })

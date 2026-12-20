@@ -1,11 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
-import { type IamError, metaOf } from '../../errors'
+import { type IamError, metaOf, throwIamError } from '../../errors'
 import type { AccessControl } from '../../types'
 import { IamEngine } from '../engine'
 
-// Over 32 roles overflows the compiled grant mask: the engine falls back to the interpreter and warns once.
-// Any other compile failure is a bug, and it fails closed and is reported.
+// A table that cannot be compiled fails closed and is reported.
 const rolesOf = (n: number): AccessControl.IRole[] =>
   Array.from({ length: n }, (_, i) => ({
     id: `role-${i}`,
@@ -13,111 +12,9 @@ const rolesOf = (n: number): AccessControl.IRole[] =>
     permissions: [{ action: 'read', resource: 'post' }],
   }))
 
-const engineOf = (roleCount: number, mode: 'development' | 'production' = 'production') =>
-  new IamEngine({
-    adapter: new IamMemoryAdapter({ assignments: { u1: ['role-0'] }, policies: [], roles: rolesOf(roleCount) }),
-    mode,
-  })
-
-const spyWarn = () => vi.spyOn(console, 'warn').mockImplementation(() => {})
 const spyError = () => vi.spyOn(console, 'error').mockImplementation(() => {})
 
-describe('a role count past the compiled table capacity falls back and says so', () => {
-  it('warns once when the first check trips the limit, and still answers the check', async () => {
-    const warn = spyWarn()
-    try {
-      const engine = engineOf(33)
-      // role-0 really grants read/post; the fallback answers rather than denying every request.
-      expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(true)
-      expect(warn).toHaveBeenCalledOnce()
-      expect(String(warn.mock.calls[0]?.[0])).toBe('IAM_ROLE_LIMIT_EXCEEDED')
-    } finally {
-      warn.mockRestore()
-    }
-  })
-
-  it('does not repeat the line on every subsequent request', async () => {
-    const warn = spyWarn()
-    try {
-      const engine = engineOf(33)
-      await engine.can('u1', 'read', { attributes: {}, type: 'post' })
-      await engine.can('u1', 'read', { attributes: {}, type: 'post' })
-      await engine.can('u1', 'read', { attributes: {}, type: 'post' })
-      expect(warn).toHaveBeenCalledOnce()
-    } finally {
-      warn.mockRestore()
-    }
-  })
-
-  it('warns once even when concurrent checks trip the limit together', async () => {
-    const warn = spyWarn()
-    try {
-      // Racing checks all reach the catch before `_roleLimitExceeded` is set, so the warning needs its own guard.
-      const engine = engineOf(33)
-      const resource = { attributes: {}, type: 'post' }
-      const verdicts = await Promise.all([
-        engine.can('u1', 'read', resource),
-        engine.can('u1', 'read', resource),
-        engine.can('u1', 'read', resource),
-        engine.can('u1', 'read', resource),
-      ])
-      expect(verdicts).toEqual([true, true, true, true])
-      expect(warn).toHaveBeenCalledOnce()
-    } finally {
-      warn.mockRestore()
-    }
-  })
-
-  it('does not route the fallback through the total-deny console.error', async () => {
-    const warn = spyWarn()
-    const error = spyError()
-    try {
-      await engineOf(33).can('u1', 'read', { attributes: {}, type: 'post' })
-      // That message says every request is denied, which is false for this cause.
-      expect(error).not.toHaveBeenCalled()
-    } finally {
-      warn.mockRestore()
-      error.mockRestore()
-    }
-  })
-
-  it('falls back in development too, so both modes take the same path', async () => {
-    const warn = spyWarn()
-    try {
-      // Inline, not `engineOf`: a mode parameter widens `TMode` to a union and loses `check()`'s `IDecision` type.
-      const engine = new IamEngine({
-        adapter: new IamMemoryAdapter({ assignments: { u1: ['role-0'] }, policies: [], roles: rolesOf(33) }),
-        mode: 'development',
-      })
-      const decision = await engine.check('u1', 'read', { attributes: {}, type: 'post' })
-      expect(decision.allowed).toBe(true)
-      // Named, not counted: development mode warns about itself too, and a count would pin the wrong thing.
-      const fallback = warn.mock.calls
-        .map((args) => args.map(String).join(' '))
-        .filter((m) => m.includes('IAM_ROLE_LIMIT_EXCEEDED'))
-      expect(fallback).toHaveLength(1)
-    } finally {
-      warn.mockRestore()
-    }
-  })
-
-  // Controls: a table that fits must neither warn nor deny.
-  it('stays silent for a role count that fits', async () => {
-    const warn = spyWarn()
-    const error = spyError()
-    try {
-      const engine = engineOf(32)
-      expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(true)
-      expect(warn).not.toHaveBeenCalled()
-      expect(error).not.toHaveBeenCalled()
-    } finally {
-      warn.mockRestore()
-      error.mockRestore()
-    }
-  })
-})
-
-describe('every other compile failure still fails closed and is still reported', () => {
+describe('a compile failure fails closed and is reported', () => {
   // `rules` missing: impossible by type but possible from a stored row, which is what the cast manufactures.
   const malformed = (): AccessControl.IPolicy[] => [
     { algorithm: 'deny-overrides', id: 'bad', name: 'bad' } as unknown as AccessControl.IPolicy,
@@ -193,6 +90,136 @@ describe('every other compile failure still fails closed and is still reported',
       expect(metaOf(seen[0]?.err as IamError<'IAM_POLICY_COMPILE_FAILED'>, 'IAM_POLICY_COMPILE_FAILED').detail).toBe(
         expected,
       )
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it.each([
+    ['no `permissions`', {}, 'role "bad": `permissions` is not an array'],
+    ['text for `inherits`', { inherits: 'role-0', permissions: [] }, 'role "bad": `inherits` is not an array'],
+    [
+      'a permission that is not an object',
+      { permissions: [null] },
+      'role "bad": permission at index 0 is not an object',
+    ],
+    [
+      'a permission with no `action`',
+      { permissions: [{ action: 'read', resource: 'post' }, { resource: 'post' }] },
+      'role "bad": permission at index 1: `action` is not a string',
+    ],
+    [
+      'a permission whose `resource` is a number',
+      { permissions: [{ action: 'read', resource: 7 }] },
+      'role "bad": permission at index 0: `resource` is not a string',
+    ],
+  ])('names the role for %s', async (_label, shape, expected) => {
+    const error = spyError()
+    const seen: Array<{ id: string; err: Error }> = []
+    try {
+      const bad = { id: 'bad', name: 'bad', ...shape } as unknown as AccessControl.IRole
+      const engine = new IamEngine({
+        adapter: new IamMemoryAdapter({ assignments: { u1: ['role-0'] }, policies: [], roles: [...rolesOf(1), bad] }),
+        hooks: {
+          onPolicyError: (err, id) => {
+            seen.push({ id, err })
+          },
+        },
+        mode: 'production',
+      })
+      expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(false)
+      // Roles are one generated policy to a hook, whichever of them is at fault.
+      expect(seen[0]?.id).toBe('__rbac__')
+      expect(metaOf(seen[0]?.err as IamError<'IAM_POLICY_COMPILE_FAILED'>, 'IAM_POLICY_COMPILE_FAILED').detail).toBe(
+        expected,
+      )
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  const CANNOT_BUILD =
+    '[@gentleduck/iam:engine] the compiled table could not be built; every request will be denied until this is fixed. '
+
+  it.each([
+    ['policy', { policies: malformed(), roles: rolesOf(1) }, 'Policy "bad": `rules` is missing or not an array'],
+    [
+      'role',
+      { policies: [], roles: [...rolesOf(1), { id: 'bad', name: 'bad' } as unknown as AccessControl.IRole] },
+      'Policy "__rbac__": role "bad": `permissions` is not an array',
+    ],
+  ])('prints one line for a broken %s when no onPolicyError is set', async (_kind, stored, why) => {
+    const error = spyError()
+    try {
+      const adapter = new IamMemoryAdapter({ assignments: { u1: ['role-0'] }, ...stored })
+      const engine = new IamEngine({ adapter, mode: 'production' })
+      expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(false)
+      expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(false)
+      expect(error.mock.calls).toEqual([[CANNOT_BUILD + why]])
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it.each([
+    [
+      'an error without a code',
+      () => {
+        throw new Error('row is gone')
+      },
+      'row is gone',
+    ],
+    [
+      'an error with another code',
+      () => throwIamError('IAM_VALIDATION_FAILED', { issues: [], kind: 'role' }),
+      'IAM_VALIDATION_FAILED',
+    ],
+  ])('prints %s itself, as no policy can be named to onPolicyError', async (_name, read, why) => {
+    const error = spyError()
+    const onPolicyError = vi.fn()
+    try {
+      const adapter = new IamMemoryAdapter({ assignments: { u1: ['role-0'] }, roles: rolesOf(1) })
+      adapter.listRoles = async () => [
+        {
+          id: 'role-0',
+          name: 'Role 0',
+          get permissions() {
+            return read()
+          },
+        },
+      ]
+      const engine = new IamEngine({ adapter, hooks: { onPolicyError }, mode: 'production' })
+      expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(false)
+      expect(error.mock.calls).toEqual([[CANNOT_BUILD + why]])
+      expect(onPolicyError).not.toHaveBeenCalled()
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it('prints again when a table that was repaired breaks again', async () => {
+    const error = spyError()
+    try {
+      const adapter = new IamMemoryAdapter({ assignments: { u1: ['role-0'] }, policies: [], roles: rolesOf(1) })
+      const engine = new IamEngine({ adapter, mode: 'production' })
+      const answers: boolean[] = []
+      for (const policies of [malformed(), [], malformed()]) {
+        adapter.listPolicies = async () => policies
+        engine.cache.invalidate()
+        answers.push(await engine.can('u1', 'read', { attributes: {}, type: 'post' }))
+      }
+      expect(answers).toEqual([false, true, false])
+      expect(error).toHaveBeenCalledTimes(2)
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it('prints nothing when onPolicyError hears about it', async () => {
+    const error = spyError()
+    try {
+      await brokenEngine({ onPolicyError: () => {} }).can('u1', 'read', { attributes: {}, type: 'post' })
+      expect(error).not.toHaveBeenCalled()
     } finally {
       error.mockRestore()
     }

@@ -1,11 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import type { AccessControl } from '../../../types'
 import { CellKind, compileTable } from '../compiled.compile'
+import type { CompiledTable } from '../compiled.types'
 
 const roles: AccessControl.IRole[] = [
   { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },
   { id: 'editor', name: 'Editor', inherits: ['viewer'], permissions: [{ action: 'update', resource: 'post' }] },
 ]
+
+/** Whether the table's bit for `roleId` is set at `(action, resource)`. */
+function isGrantedOutright(t: CompiledTable, roleId: string, action: string, resource: string): boolean {
+  const row = t.allowRow[t.actionId.get(action)! * t.nResources + t.resourceId.get(resource)!]!
+  const role = t.roleId.get(roleId)!
+  return row !== -1 && (t.allow[row * t.words + (role >> 5)]! & (1 << (role & 31))) !== 0
+}
 
 const policies: AccessControl.IPolicy[] = [
   {
@@ -33,15 +41,13 @@ describe('compileTable: basic classification', () => {
     // classification never sees this cell - only the RBAC mask does.
     expect(t.touched[idx]).toBe(0)
     expect(t.kind[idx]).toBe(CellKind.CONST_DENY)
-    const viewerBit = 1 << t.roleId.get('viewer')!
-    expect(t.allow[idx]! & viewerBit).not.toBe(0)
+    expect(isGrantedOutright(t, 'viewer', 'read', 'post')).toBe(true)
   })
 
   it("closes role inheritance: editor holds viewer's grant too", () => {
     const t = compileTable(roles, policies, 'allow-overrides')
-    const idx = t.actionId.get('read')! * t.nResources + t.resourceId.get('post')!
-    const editorBit = 1 << t.roleId.get('editor')!
-    expect(t.allow[idx]! & editorBit).not.toBe(0)
+    expect(isGrantedOutright(t, 'editor', 'read', 'post')).toBe(true)
+    expect(isGrantedOutright(t, 'viewer', 'update', 'post')).toBe(false)
   })
 
   it('compiles an unconditional ABAC allow rule to CONST_ALLOW', () => {
@@ -186,9 +192,10 @@ describe('compileTable: role scope/conditions compile into rbacDynamic (literal 
     expect(t.actionId.has('update')).toBe(true)
     expect(t.rbacResidual).toBeNull()
     const idx = t.actionId.get('update')! * t.nResources + t.resourceId.get('post')!
-    expect(t.rbacDynamic[idx]).toHaveLength(1)
-    expect(t.rbacDynamic[idx]![0]!.conditions).toBeDefined()
-    expect(t.rbacDynamic[idx]![0]!.scope).toBeUndefined()
+    const grants = t.rbacDynamic[idx]!.get('owner')!
+    expect(grants).toHaveLength(1)
+    expect(grants[0]!.conditions).toBeDefined()
+    expect(grants[0]!.scope).toBeUndefined()
   })
 
   it('a permission with a scope gets a cell and lands in rbacDynamic, not rbacResidual', () => {
@@ -199,9 +206,10 @@ describe('compileTable: role scope/conditions compile into rbacDynamic (literal 
     expect(t.actionId.has('update')).toBe(true)
     expect(t.rbacResidual).toBeNull()
     const idx = t.actionId.get('update')! * t.nResources + t.resourceId.get('org')!
-    expect(t.rbacDynamic[idx]).toHaveLength(1)
-    expect(t.rbacDynamic[idx]![0]!.scope).toBe('org-1')
-    expect(t.rbacDynamic[idx]![0]!.conditions).toBeUndefined()
+    const grants = t.rbacDynamic[idx]!.get('org-admin')!
+    expect(grants).toHaveLength(1)
+    expect(grants[0]!.scope).toBe('org-1')
+    expect(grants[0]!.conditions).toBeUndefined()
   })
 
   it('a plain permission (no scope/conditions) still takes the fast mask path, not rbacDynamic', () => {
@@ -212,6 +220,16 @@ describe('compileTable: role scope/conditions compile into rbacDynamic (literal 
     expect(t.rbacDynamic[idx]).toBeUndefined()
   })
 
+  it.each([{ all: [] }, { none: [] }])(
+    'conditions that are always true, %j, make it a plain permission',
+    (conditions) => {
+      const always = [{ id: 'r', name: 'R', permissions: [{ action: 'read', conditions, resource: 'post' }] }]
+      const t = compileTable(always, [], 'and')
+      expect(isGrantedOutright(t, 'r', 'read', 'post')).toBe(true)
+      expect(t.rbacDynamic[0]).toBeUndefined()
+    },
+  )
+
   it('a wildcarded permission (action: *) is excluded from the cell universe and stays in rbacResidual', () => {
     const wildRoles: AccessControl.IRole[] = [
       { id: 'super', name: 'Super', permissions: [{ action: '*', resource: 'post' }] },
@@ -221,29 +239,27 @@ describe('compileTable: role scope/conditions compile into rbacDynamic (literal 
     expect(t.rbacResidual).not.toBeNull()
   })
 
-  it('rbacDynamic group carries the inheritance-expanded role mask (same math as the allow bake)', () => {
+  it('an rbacDynamic grant is listed under every role that has or inherits it', () => {
     const inheritedRoles: AccessControl.IRole[] = [
       { id: 'base', name: 'Base', permissions: [{ action: 'update', resource: 'org', scope: 'org-1' }] },
       { id: 'child', name: 'Child', inherits: ['base'], permissions: [] },
     ]
     const t = compileTable(inheritedRoles, [], 'and')
     const idx = t.actionId.get('update')! * t.nResources + t.resourceId.get('org')!
-    const group = t.rbacDynamic[idx]![0]!
-    const baseBit = 1 << t.roleId.get('base')!
-    const childBit = 1 << t.roleId.get('child')!
-    expect(group.roleMask & baseBit).not.toBe(0)
-    expect(group.roleMask & childBit).not.toBe(0)
+    const grants = t.rbacDynamic[idx]!
+    expect([...grants.keys()].sort()).toEqual(['base', 'child'])
+    expect(grants.get('child')![0]).toBe(grants.get('base')![0])
   })
 
-  it('rbacDynamic groups from different roles at the same cell each carry their own scope', () => {
+  it('rbacDynamic grants from different roles at the same cell each carry their own scope', () => {
     const multiRoles: AccessControl.IRole[] = [
       { id: 'org1-admin', name: 'Org1 Admin', permissions: [{ action: 'update', resource: 'org', scope: 'org-1' }] },
       { id: 'org2-admin', name: 'Org2 Admin', permissions: [{ action: 'update', resource: 'org', scope: 'org-2' }] },
     ]
     const t = compileTable(multiRoles, [], 'and')
     const idx = t.actionId.get('update')! * t.nResources + t.resourceId.get('org')!
-    const scopes = t.rbacDynamic[idx]!.map((g) => g.scope).sort()
-    expect(scopes).toEqual(['org-1', 'org-2'])
+    expect(t.rbacDynamic[idx]!.get('org1-admin')!.map((g) => g.scope)).toEqual(['org-1'])
+    expect(t.rbacDynamic[idx]!.get('org2-admin')!.map((g) => g.scope)).toEqual(['org-2'])
   })
 })
 
@@ -269,23 +285,66 @@ describe('compileTable: hasRbacSource is true from rbacDynamic-only permissions 
   })
 })
 
-describe('compileTable: role count limit', () => {
-  it('throws when the role count exceeds the 32-bit mask capacity', () => {
-    const tooManyRoles: AccessControl.IRole[] = Array.from({ length: 33 }, (_, i) => ({
+describe('compileTable: inheritance', () => {
+  // Two roles a level, and each inherits both of the next. Path by path, 30 levels would never end.
+  it('reads a role once for each role that reaches it, however many paths lead there', () => {
+    const count = 24
+    let reads = 0
+    const diamonds = Array.from(
+      { length: count },
+      (_, i): AccessControl.IRole => ({
+        id: `role-${i}`,
+        get inherits() {
+          reads++
+          const next = i - (i % 2) + 2
+          return next < count ? [`role-${next}`, `role-${next + 1}`] : []
+        },
+        name: `Role ${i}`,
+        permissions: i === count - 1 ? [{ action: 'read', resource: 'post' }] : [],
+      }),
+    )
+    const t = compileTable(diamonds, [], 'and')
+    expect(isGrantedOutright(t, 'role-0', 'read', 'post')).toBe(true)
+    expect(isGrantedOutright(t, 'role-22', 'read', 'post')).toBe(false)
+    expect(reads).toBeLessThan(count * count)
+  })
+})
+
+describe('compileTable: the size of the grant masks', () => {
+  const countOf = (count: number): AccessControl.IRole[] =>
+    Array.from({ length: count }, (_, i) => ({
       id: `role-${i}`,
       name: `Role ${i}`,
-      permissions: [],
+      permissions: i === 0 ? [{ action: 'read', resource: 'post' }] : [],
     }))
-    expect(() => compileTable(tooManyRoles, [], 'and')).toThrow('IAM_ROLE_LIMIT_EXCEEDED')
+
+  it.each([
+    [1, 1],
+    [32, 1],
+    [33, 2],
+    [64, 2],
+    [65, 3],
+    [10_000, 313],
+  ])('%i roles take %i words a row', (count, words) => {
+    const t = compileTable(countOf(count), [], 'and')
+    expect(t.words).toBe(words)
+    expect(t.allow).toHaveLength(words)
   })
 
-  it('accepts exactly 32 roles', () => {
-    const roles32: AccessControl.IRole[] = Array.from({ length: 32 }, (_, i) => ({
-      id: `role-${i}`,
-      name: `Role ${i}`,
-      permissions: [],
-    }))
-    expect(() => compileTable(roles32, [], 'and')).not.toThrow()
+  it('only a cell some role grants outright has a row', () => {
+    const t = compileTable(
+      [
+        ...countOf(1),
+        { id: 'org-admin', name: 'A', permissions: [{ action: 'update', resource: 'org', scope: 'o1' }] },
+      ],
+      policies,
+      'and',
+    )
+    const rowOf = (action: string, resource: string): number =>
+      t.allowRow[t.actionId.get(action)! * t.nResources + t.resourceId.get(resource)!]!
+    expect(rowOf('read', 'post')).toBe(0)
+    expect(rowOf('update', 'org')).toBe(-1) // scoped, so it is in rbacDynamic
+    expect(rowOf('read', 'comment')).toBe(-1) // an ABAC policy's, not a role's
   })
 })
 

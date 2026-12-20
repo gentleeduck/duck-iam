@@ -110,6 +110,36 @@ describe('Engine.can() - cross-scope role inheritance', () => {
     expect(await engine.can('user-6', 'read', { type: 'post', attributes: {} }, undefined, 'unrelated')).toBe(false)
   })
 
+  // `'*'` grants in every scope, as no scope does. Read as a scope of its own, no request would ever match it.
+  it.each(['*', undefined, null])("tags an inherited role scoped %s with the assignment row's scope", async (scope) => {
+    const base = { id: 'base', name: 'Base', permissions: [], scope } as AccessControl.IRole
+    const adapter = new IamMemoryAdapter({
+      policies: [
+        {
+          algorithm: 'deny-overrides',
+          id: 'no-base',
+          name: 'No base',
+          rules: [
+            { actions: ['read'], conditions: { all: [] }, effect: 'deny', id: 'd', priority: 1, resources: ['post'] },
+          ],
+          targets: { roles: ['base'] },
+        },
+      ],
+      roles: [
+        base,
+        { id: 'editor', inherits: ['base'], name: 'Editor', permissions: [{ action: 'read', resource: 'post' }] },
+      ],
+    })
+    await adapter.assignRole('user-7', 'editor', 'org-1')
+    const engine = new IamEngine({ adapter })
+
+    expect(await engine.getEffectiveRoles('user-7', 'org-1')).toEqual(['editor', 'base'])
+    expect(await engine.getEffectiveRoles('user-7', 'org-2')).toEqual([])
+    expect(await engine.getEffectiveRoles('user-7', '*')).toEqual([])
+    // The deny targets a role held only through `inherits`.
+    expect(await engine.can('user-7', 'read', { type: 'post', attributes: {} }, undefined, 'org-1')).toBe(false)
+  })
+
   it('does not regress a same-scope check with no cross-scope inheritance involved', async () => {
     const { adapter, engine } = createEngine()
 

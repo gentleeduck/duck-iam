@@ -244,19 +244,17 @@ suite('E2E scope: cross-scope inheritance on real Postgres', () => {
       expect(engineErrors).toEqual([])
     })
 
-    it("an inherited role declaring scope '*' grants at the assignment scope, and is separately held at the literal '*'", async () => {
+    // `'*'` on a role means every scope, as no scope does, so the role is held wherever its holder is.
+    it("an inherited role declaring scope '*' is held at the assignment scope and nowhere else", async () => {
       await seedRole({ id: 'global', permissions: [{ action: 'read', resource: 'doc' }], scope: '*' })
       await seedRole({ id: 'a-lead', inherits: ['global'] })
       await seedAssignment('u1', 'a-lead', 'org-a')
       const engine = makeEngine()
-      // `'*'` on the ROLE axis means global, so the inherited permission carries
-      // no scope condition and answers wherever `a-lead` is held.
-      expect(await engine.getEffectiveRoles('u1', 'org-a')).toEqual(['a-lead'])
+      expect(await engine.getEffectiveRoles('u1', 'org-a')).toEqual(['a-lead', 'global'])
       expect(await engine.can('u1', 'read', DOC, undefined, 'org-a')).toBe(true)
-      // The retag also files it under the literal `'*'`, and `enrichSubjectWithScopedRoles` compares plain strings,
-      // so a request scope of `'*'` is handed a role held at no real scope.
-      expect(await engine.getEffectiveRoles('u1', '*')).toEqual(['global'])
-      expect(await engine.can('u1', 'read', DOC, undefined, '*')).toBe(true)
+      // Held under a literal `'*'`, it would answer a request that sends `'*'` as its scope.
+      expect(await engine.getEffectiveRoles('u1', '*')).toEqual([])
+      expect(await engine.can('u1', 'read', DOC, undefined, '*')).toBe(false)
       // No other tenant, and no unscoped request, sees any of it.
       expect(await engine.can('u1', 'read', DOC, undefined, 'org-b')).toBe(false)
       expect(await engine.can('u1', 'read', DOC, undefined, undefined)).toBe(false)
@@ -416,9 +414,7 @@ suite('E2E scope: cross-scope inheritance on real Postgres', () => {
       }
     }
 
-    it('a permission at depth 31 (inside the cap, compiled table still active) is granted', async () => {
-      // 32 roles keeps the catalog inside IAM_MAX_COMPILED_ROLES, so both the
-      // compiled table and the interpreter answer this one.
+    it('a permission at depth 31 (inside the cap) is granted', async () => {
       await seedChain(32, { 31: [{ action: 'read', resource: 'doc' }] })
       await seedAssignment('u1', 'r0', 'org-a')
       const engine = makeEngine()

@@ -279,6 +279,42 @@ it('every adapter call has a name, so that a timeout says which one did not answ
 })
 
 describe('resolveSubject', () => {
+  it('reads the role list once, however many subjects load', async () => {
+    let idsRead = 0
+    const role = (id: string, inherits: string[]): AccessControl.IRole => ({
+      get id() {
+        idsRead++
+        return id
+      },
+      inherits,
+      name: id,
+      permissions: [],
+    })
+    const deps = makeDeps()
+    deps.adapter.listRoles = async () => [role('admin', ['editor']), role('editor', []), role('viewer', [])]
+    deps.adapter.getSubjectRoles = async () => ['admin']
+    deps.adapter.getSubjectScopedRoles = async () => [{ role: 'viewer', scope: 'org-1' }]
+    await resolveSubject(deps, 's-1')
+    const afterOne = idsRead
+    const second = await resolveSubject(deps, 's-2')
+    expect(second.roles).toEqual(['admin', 'editor'])
+    expect(second.scopedRoles).toEqual([{ role: 'viewer', scope: 'org-1' }])
+    expect(idsRead).toBe(afterOne)
+  })
+
+  it('sees an array the adapter edits in place once the role cache is dropped', async () => {
+    const roles: AccessControl.IRole[] = [{ id: 'admin', name: 'admin', permissions: [] }]
+    const deps = makeDeps()
+    deps.adapter.listRoles = async () => roles
+    deps.adapter.getSubjectRoles = async () => ['admin']
+    expect((await resolveSubject(deps, 's-1')).roles).toEqual(['admin'])
+
+    roles[0] = { id: 'admin', inherits: ['editor'], name: 'admin', permissions: [] }
+    roles.push({ id: 'editor', name: 'editor', permissions: [] })
+    deps.roleCache.clear()
+    expect((await resolveSubject(deps, 's-2')).roles).toEqual(['admin', 'editor'])
+  })
+
   it('builds a IamRequest.ISubject from adapter calls', async () => {
     const deps = makeDeps()
     deps.adapter.getSubjectRoles = async () => ['admin']

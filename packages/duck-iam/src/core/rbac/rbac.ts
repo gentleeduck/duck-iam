@@ -1,4 +1,5 @@
 import type { AccessControl } from '../types'
+import { effectiveScopeOf, textCondition } from './rbac.libs'
 /**
  * Max inheritance depth walked by {@link collectPermissions} and {@link resolveEffectiveRoles}.
  * WARN: bounds the resolved role set only; `rolesToPolicy` walks from every role, so a past-cap permission can still be
@@ -74,23 +75,15 @@ export function rolesToPolicy(
 
     for (const { owner, perm } of allPerms) {
       const baseConditions: (AccessControl.ICondition | AccessControl.IConditionGroup)[] = [
-        { field: 'subject.roles', operator: 'contains' as const, value: role.id },
+        textCondition('subject.roles', 'contains', role.id),
       ]
 
-      // SECURITY: scope comes from the declaring role. Only `undefined` and `'*'` are global, so `''` is a real scope
-      // (same as `effectiveScopeOf` in `compiled.compile.ts`); a truthiness test would make `''` grant everywhere.
-      const effectiveScope = perm.scope ?? owner.scope
-      if (effectiveScope !== undefined && effectiveScope !== '*') {
+      const scope = effectiveScopeOf(perm, owner)
+      if (scope !== undefined) {
+        const exact = textCondition('scope', 'eq', scope)
         // Hierarchical: the exact scope or anything under `scope + '.'`, as `scopeAncestors` does for assignments.
         baseConditions.push(
-          scopeMode === 'hierarchical'
-            ? {
-                any: [
-                  { field: 'scope', operator: 'eq' as const, value: effectiveScope },
-                  { field: 'scope', operator: 'starts_with' as const, value: `${effectiveScope}.` },
-                ],
-              }
-            : { field: 'scope', operator: 'eq' as const, value: effectiveScope },
+          scopeMode === 'hierarchical' ? { any: [exact, textCondition('scope', 'starts_with', `${scope}.`)] } : exact,
         )
       }
 
@@ -130,17 +123,18 @@ export function rolesToPolicy(
  * {@link MAX_INHERITANCE_DEPTH}. Inherited IDs with no definition are dropped; assigned IDs are kept.
  *
  * @param assignedRoles Role IDs directly assigned to the subject.
- * @param allRoles      Every role definition, used to resolve `inherits`.
+ * @param allRoles      Every role definition, used to resolve `inherits`: a list, or a map by id, which spares
+ *   indexing the list again when many subjects are resolved against one.
  * @param reportUndefinedAssigned Called with an assigned ID no role defines. Kept as an effective role, but its
  *   `inherits` cannot be walked, so every role it would have conferred is absent with nothing else to show it.
  * @returns Closed set of effective role IDs (assigned + defined inherited).
  */
 export function resolveEffectiveRoles(
   assignedRoles: string[],
-  allRoles: AccessControl.IRole[],
+  allRoles: AccessControl.IRole[] | ReadonlyMap<string, AccessControl.IRole>,
   reportUndefinedAssigned?: (roleId: string) => void,
 ): string[] {
-  const rolesMap = new Map(allRoles.map((r) => [r.id, r]))
+  const rolesMap = Array.isArray(allRoles) ? new Map(allRoles.map((r) => [r.id, r])) : allRoles
   const effective = new Set<string>()
   // NOTE: shallowest depth per role (see `collectPermissions`). `effective` can't be the visited set: it would pin a
   // role to the depth it was first reached at.

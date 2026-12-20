@@ -4,16 +4,7 @@ import { compileTable } from '../compiled.compile'
 import { lookup } from '../compiled.lookup'
 
 // Each test flips under a named mutant of `compiled.lookup.ts`: skipping `rbacResidual`,
-// `targetRoles.some` -> `.every`, `hasAnyGrant` -> `false`, or `hasFlatSource` -> `false`.
-function maskOf(table: ReturnType<typeof compileTable>, roleIds: readonly string[]): number {
-  let m = 0
-  for (const id of roleIds) {
-    const i = table.roleId.get(id)
-    if (i !== undefined) m |= 1 << i
-  }
-  return m
-}
-
+// `targetRoles.some` -> `.every`, `granted` -> `false`, or `hasFlatSource` -> `false`.
 function req(subjectRoles: readonly string[], action: string, resource: string): IamRequest.IAccessRequest {
   return {
     action,
@@ -37,28 +28,24 @@ describe('a wildcarded role permission grants only through `rbacResidual`', () =
     const a = table.actionId.get('read')
     const r = table.resourceId.get('post')
     const idx = a !== undefined && r !== undefined ? a * table.nResources + r : undefined
-    expect(idx === undefined || table.allow[idx] === 0).toBe(true)
-    expect(idx === undefined || (table.rbacDynamic[idx]?.length ?? 0) === 0).toBe(true)
+    expect(idx === undefined || table.allowRow[idx] === -1).toBe(true)
+    expect(idx === undefined || table.rbacDynamic[idx] === undefined).toBe(true)
   })
 
   it('grants the action the wildcard covers', () => {
-    expect(lookup(table, maskOf(table, ['super']), 'read', 'post', req(['super'], 'read', 'post'), 'deny')).toBe(true)
+    expect(lookup(table, 'read', 'post', req(['super'], 'read', 'post'), 'deny')).toBe(true)
   })
 
   it('grants a second, unrelated action under the same wildcard', () => {
-    expect(lookup(table, maskOf(table, ['super']), 'delete', 'post', req(['super'], 'delete', 'post'), 'deny')).toBe(
-      true,
-    )
+    expect(lookup(table, 'delete', 'post', req(['super'], 'delete', 'post'), 'deny')).toBe(true)
   })
 
   it('does not grant a resource the permission does not name', () => {
-    expect(lookup(table, maskOf(table, ['super']), 'read', 'comment', req(['super'], 'read', 'comment'), 'deny')).toBe(
-      false,
-    )
+    expect(lookup(table, 'read', 'comment', req(['super'], 'read', 'comment'), 'deny')).toBe(false)
   })
 
   it('does not grant a subject that does not hold the role', () => {
-    expect(lookup(table, 0, 'read', 'post', req([], 'read', 'post'), 'deny')).toBe(false)
+    expect(lookup(table, 'read', 'post', req([], 'read', 'post'), 'deny')).toBe(false)
   })
 })
 
@@ -81,26 +68,24 @@ describe('a policy targeting two roles votes for a subject holding either one', 
   // Under `.every` the group stops voting for a subject holding a strict
   // subset, the RBAC allow is then the only vote, and the deny disappears.
   it.each(['a', 'b'])('denies a subject holding only %s', (role) => {
-    expect(lookup(table, maskOf(table, [role]), 'read', 'post', req([role], 'read', 'post'), 'deny')).toBe(false)
+    expect(lookup(table, 'read', 'post', req([role], 'read', 'post'), 'deny')).toBe(false)
   })
 
   it('denies a subject holding both', () => {
-    expect(lookup(table, maskOf(table, ['a', 'b']), 'read', 'post', req(['a', 'b'], 'read', 'post'), 'deny')).toBe(
-      false,
-    )
+    expect(lookup(table, 'read', 'post', req(['a', 'b'], 'read', 'post'), 'deny')).toBe(false)
   })
 
   // Control: the RBAC allow is real, so the denies above come from the policy.
   it('control: the same request allows once the policy is gone', () => {
     const without = compileTable(roles, [], 'and')
-    expect(lookup(without, maskOf(without, ['a']), 'read', 'post', req(['a'], 'read', 'post'), 'deny')).toBe(true)
+    expect(lookup(without, 'read', 'post', req(['a'], 'read', 'post'), 'deny')).toBe(true)
   })
 
   // Control: a subject holding neither role is outside the targets, so `.some` is not "always vote".
   it('control: a subject holding neither role gets no vote from it', () => {
     const roleC: AccessControl.IRole = { id: 'c', name: 'C', permissions: [{ action: 'read', resource: 'post' }] }
     const withC = compileTable([...roles, roleC], [twoRoleDeny], 'and')
-    expect(lookup(withC, maskOf(withC, ['c']), 'read', 'post', req(['c'], 'read', 'post'), 'deny')).toBe(true)
+    expect(lookup(withC, 'read', 'post', req(['c'], 'read', 'post'), 'deny')).toBe(true)
   })
 })
 
@@ -118,11 +103,11 @@ describe('"some role grants this, just not yours" is a vote, not silence', () =>
 
   // RBAC must vote `defaultEffect` here; if it abstained, the ABAC allow would grant a roleless subject.
   it('denies a roleless subject even though an ABAC policy allows', () => {
-    expect(lookup(table, 0, 'read', 'post', req([], 'read', 'post'), 'deny')).toBe(false)
+    expect(lookup(table, 'read', 'post', req([], 'read', 'post'), 'deny')).toBe(false)
   })
 
   it('control: the subject holding the role is allowed', () => {
-    expect(lookup(table, maskOf(table, ['editor']), 'read', 'post', req(['editor'], 'read', 'post'), 'deny')).toBe(true)
+    expect(lookup(table, 'read', 'post', req(['editor'], 'read', 'post'), 'deny')).toBe(true)
   })
 
   // The residual abstains here (its wildcard is for `comment`); returning that without falling through drops the deny.
@@ -133,7 +118,7 @@ describe('"some role grants this, just not yours" is a vote, not silence', () =>
     ]
     const t = compileTable(withWildcard, [abacAllow], 'and')
     expect(t.rbacResidual).not.toBeNull()
-    expect(lookup(t, 0, 'read', 'post', req([], 'read', 'post'), 'deny')).toBe(false)
+    expect(lookup(t, 'read', 'post', req([], 'read', 'post'), 'deny')).toBe(false)
   })
 
   // Control: at a cell no role mentions, RBAC abstains and the ABAC vote stands alone.
@@ -147,7 +132,7 @@ describe('"some role grants this, just not yours" is a vote, not silence', () =>
       ],
     }
     const t = compileTable(roles, [abacOnly], 'and')
-    expect(lookup(t, 0, 'read', 'comment', req([], 'read', 'comment'), 'deny')).toBe(true)
+    expect(lookup(t, 'read', 'comment', req([], 'read', 'comment'), 'deny')).toBe(true)
   })
 })
 
@@ -162,6 +147,6 @@ describe('the ABAC flat source is consulted', () => {
       ],
     }
     const table = compileTable([], [abacAllow], 'and')
-    expect(lookup(table, 0, 'read', 'post', req([], 'read', 'post'), 'deny')).toBe(true)
+    expect(lookup(table, 'read', 'post', req([], 'read', 'post'), 'deny')).toBe(true)
   })
 })

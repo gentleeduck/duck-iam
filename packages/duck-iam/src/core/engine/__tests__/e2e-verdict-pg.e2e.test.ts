@@ -1,4 +1,5 @@
-// E2E on real Postgres: the >32-role fallback, table TTL against another connection's write, and divergence replays.
+// E2E on real Postgres: more roles than one 32-bit word, table TTL against another connection's write, and
+// divergence replays.
 // Catalogs go in via raw SQL; drizzle re-validates on read and drops rejects, so cases assert their roles loaded.
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -24,7 +25,7 @@ async function dockerReachable(): Promise<boolean> {
   }
 }
 
-const URL = await isolatedDatabaseUrl('verdict-fallback')
+const URL = await isolatedDatabaseUrl('verdict')
 if (URL === undefined && (await dockerReachable())) {
   // Docker is up, so `globalSetup` should have provisioned Postgres; a skip here would hide a broken harness.
   throw new Error(
@@ -32,16 +33,15 @@ if (URL === undefined && (await dockerReachable())) {
       'This suite must not skip under those conditions - fix the harness (src/test/e2e-containers.ts) instead.',
   )
 }
-assertE2eReachable('verdict-pg-fallback', URL)
+assertE2eReachable('verdict-pg', URL)
 const suite = URL ? describe : describe.skip
 
 const TABLES = { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles }
 const OPS = { and, eq, or }
 
-const ROLE_LIMIT_WARNING = 'IAM_ROLE_LIMIT_EXCEEDED'
 const DISAGREE_MARKER = 'compiled table and interpreter disagree'
 
-suite('E2E compiled-table fallback and TTL on real Postgres', () => {
+suite('E2E compiled table on real Postgres', () => {
   let pool: Pool
   /** A genuinely separate connection pool, so a write here is another process as far as the engine is concerned. */
   let writer: Pool
@@ -125,69 +125,30 @@ suite('E2E compiled-table fallback and TTL on real Postgres', () => {
     expect(roles[0]?.permissions).toEqual([{ action: 'read', resource: 'doc' }])
   })
 
-  describe.each([33, 64, 65])('with %i roles loaded from Postgres', (count) => {
-    it('both modes answer correctly through the interpreter fallback', async () => {
-      await seedManyRoles(count)
-      await assign('granted', 'role-0')
-      await assign('inheritor', 'role-1')
-      await assign('other', 'role-2')
-
-      const production = new IamEngine({ adapter: adapter(), mode: 'production' })
-      const development = new IamEngine({ adapter: adapter(), mode: 'development' })
-      const { warnings } = await captureWarnings(async () => {
-        for (const subject of ['granted', 'inheritor', 'other', 'nobody']) {
-          const expected = subject === 'granted' || subject === 'inheritor'
-          // Repeated calls tell a once-per-engine warning apart from a once-per-request one.
-          for (let i = 0; i < 3; i++) {
-            expect(
-              await production.can(subject, 'read', { attributes: {}, type: 'doc' }),
-              `production ${subject}`,
-            ).toBe(expected)
-            const dev = await development.check(subject, 'read', { attributes: {}, type: 'doc' })
-            expect(dev.allowed, `development ${subject}`).toBe(expected)
-            expect(dev.failure, `development ${subject} must not be an evaluation failure`).toBeUndefined()
-          }
-        }
-      })
-
-      const limitWarnings = warnings.filter((w) => w.includes(ROLE_LIMIT_WARNING))
-      // One engine, one warning - across 12 requests each. Two engines here, so two lines.
-      // The count/limit no longer ride the bare-code message; `healthCheck reports the table unavailable`
-      // below pins those via structured meta instead.
-      expect(limitWarnings).toHaveLength(2)
-      production.dispose()
-      development.dispose()
-    })
-
-    it('healthCheck reports the table unavailable while staying ok', async () => {
-      await seedManyRoles(count)
-      const engine = new IamEngine({ adapter: adapter(), mode: 'production' })
-      const health = await captureWarnings(() => engine.healthCheck())
-      expect(health.result.ok).toBe(true)
-      expect(health.result.adapter).toBe('ok')
-      expect(health.result.compiledTable).toEqual({
-        available: false,
-        limit: 32,
-        reason: 'role-limit-exceeded',
-        roleCount: count,
-      })
-      engine.dispose()
-    })
-  })
-
-  it('32 roles still compile: healthCheck reports no fallback and emits no warning', async () => {
-    await seedManyRoles(32)
+  it.each([32, 33, 64, 65])('%i roles: both modes answer correctly, and nothing warns', async (count) => {
+    await seedManyRoles(count)
     await assign('granted', 'role-0')
-    const engine = new IamEngine({ adapter: adapter(), mode: 'production' })
-    const { result, warnings } = await captureWarnings(async () => {
-      const allowed = await engine.can('granted', 'read', { attributes: {}, type: 'doc' })
-      return { allowed, health: await engine.healthCheck() }
+    await assign('inheritor', 'role-1')
+    // It grants nothing; at 33 and 65 roles it has role-0's bit in the next word.
+    await assign('last', `role-${count - 1}`)
+
+    const production = new IamEngine({ adapter: adapter(), mode: 'production' })
+    const development = new IamEngine({ adapter: adapter(), mode: 'development' })
+    const { warnings } = await captureWarnings(async () => {
+      for (const subject of ['granted', 'inheritor', 'last', 'nobody']) {
+        const expected = subject === 'granted' || subject === 'inheritor'
+        expect(await production.can(subject, 'read', { attributes: {}, type: 'doc' }), `production ${subject}`).toBe(
+          expected,
+        )
+        const dev = await development.check(subject, 'read', { attributes: {}, type: 'doc' })
+        expect(dev.allowed, `development ${subject}`).toBe(expected)
+        expect(dev.failure, `development ${subject} must not be an evaluation failure`).toBeUndefined()
+      }
+      expect((await production.healthCheck()).ok).toBe(true)
     })
-    expect(result.allowed).toBe(true)
-    expect(result.health.ok).toBe(true)
-    expect(result.health.compiledTable).toBeUndefined()
-    expect(warnings.filter((w) => w.includes(ROLE_LIMIT_WARNING))).toEqual([])
-    engine.dispose()
+    expect(warnings).toEqual([])
+    production.dispose()
+    development.dispose()
   })
 
   it('the compiled table expires on cacheTTL and picks up another connection write', async () => {

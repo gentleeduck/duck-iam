@@ -35,6 +35,12 @@ describe('hierarchical adds descendants and nothing else', () => {
     expect(scopeCovers('org-1', undefined, 'hierarchical')).toBe(false)
   })
 
+  // Untyped callers pass `null` for "no scope", and a nullable column reads back as one. A throw here denies the
+  // whole check, unscoped grants included.
+  it.each([null, 7])('never grants on a request scope of %s, and does not throw', (requested) => {
+    expect(scopeCovers('org-1', requested as unknown as string, 'hierarchical')).toBe(false)
+  })
+
   // `'*'` reaching `scopeCovers` is global, as `matchesScope` documents.
   it("treats '*' as global in both modes", () => {
     expect(scopeCovers('*', 'anything', 'flat')).toBe(true)

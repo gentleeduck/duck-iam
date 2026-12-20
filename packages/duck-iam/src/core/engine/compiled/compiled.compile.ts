@@ -2,23 +2,21 @@
 
 import { matchesUnconditionally } from '../../conditions/conditions'
 import { throwIamError } from '../../errors'
-import { combiners, isRuleEffect, policyTargetsActionResource, ranksByPriority } from '../../evaluate/evaluate.libs'
-import { MAX_INHERITANCE_DEPTH, rolesToPolicy } from '../../rbac'
+import {
+  addToBucket,
+  combiners,
+  isRuleEffect,
+  policyTargetsActionResource,
+  ranksByPriority,
+} from '../../evaluate/evaluate.libs'
+import { IAM_RBAC_POLICY_ID, MAX_INHERITANCE_DEPTH, rolesToPolicy } from '../../rbac'
+import { conditionsOf, effectiveScopeOf } from '../../rbac/rbac.libs'
 import type { AccessControl } from '../../types'
-import { IAM_MAX_COMPILED_ROLES as MAX_ROLES } from '../engine.libs'
-import { CellKind, type CompiledTable, type DynamicPolicyGroup, type RbacRuleGroup } from './compiled.types'
+import { CellKind, type CompiledTable, type DynamicPolicyGroup, type RbacGrant } from './compiled.types'
 
 /** Not a literal string: `'*'`, or an action/resource prefix pattern (`'foo:*'`, `'foo.*'`). */
 function isWildcard(v: string): boolean {
   return v === '*' || v.endsWith(':*') || v.endsWith('.*')
-}
-
-/**
- * True unless the group matches every request unconditionally, so the rule cannot become a static cell.
- * SECURITY: wider than "has a clause": a never-matching group (`{ any: [] }`, unknown keys) is not static-true either.
- */
-function hasConditions(group: AccessControl.IConditionGroup): boolean {
-  return !matchesUnconditionally(group)
 }
 
 /** `targets.roles`, or `undefined` when the policy applies regardless of role. */
@@ -51,6 +49,29 @@ function assertCompilablePolicy(policy: AccessControl.IPolicy): void {
   }
 }
 
+/** What stops the compiler from walking a role, if anything. */
+function roleProblem(role: AccessControl.IRole): string | undefined {
+  if (role === null || typeof role !== 'object') return ' is not an object'
+  if (!Array.isArray(role.permissions)) return ': `permissions` is not an array'
+  // SECURITY: text can be walked too, one parent per letter, and a role with that id would lend its permissions.
+  if (role.inherits != null && !Array.isArray(role.inherits)) return ': `inherits` is not an array'
+  for (let i = 0; i < role.permissions.length; i++) {
+    const perm = role.permissions[i]
+    if (perm === null || typeof perm !== 'object') return `: permission at index ${i} is not an object`
+    if (typeof perm.action !== 'string') return `: permission at index ${i}: \`action\` is not a string`
+    if (typeof perm.resource !== 'string') return `: permission at index ${i}: \`resource\` is not a string`
+  }
+  return undefined
+}
+
+/** As {@link assertCompilablePolicy}, for a role. It is reported under the policy the interpreter turns roles into. */
+function assertCompilableRole(role: AccessControl.IRole, index: number): void {
+  const problem = roleProblem(role)
+  if (problem === undefined) return
+  const at = typeof role?.id === 'string' ? `role ${JSON.stringify(role.id)}` : `role at index ${index}`
+  throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId: IAM_RBAC_POLICY_ID, detail: `${at}${problem}` })
+}
+
 /**
  * True when a policy must stay out of the flat model: an unknown algorithm, or a wildcard/prefix action or resource
  * in a rule or in `targets`, which matches unindexed requests. Literal and role-only `targets` still compile.
@@ -78,33 +99,44 @@ function isWildcardPermission(perm: AccessControl.IPermission): boolean {
   return isWildcard(perm.action) || isWildcard(perm.resource)
 }
 
-/** `perm.scope ?? role.scope`, with `'*'` read as unscoped, matching `rolesToPolicy`. */
-function effectiveScopeOf(perm: AccessControl.IPermission, role: AccessControl.IRole): string | undefined {
-  const effectiveScope = perm.scope ?? role.scope
-  return effectiveScope === undefined || effectiveScope === '*' ? undefined : effectiveScope
-}
-
-/** Eligible for the `allow` mask bit: literal action and resource, no conditions, no effective scope. */
-function isSimplePermission(perm: AccessControl.IPermission, role: AccessControl.IRole): boolean {
-  if (isWildcardPermission(perm)) return false
-  if (perm.conditions && hasConditions(perm.conditions)) return false
-  return effectiveScopeOf(perm, role) === undefined
+/**
+ * For each role, the indexes of every role that holds its permissions: itself, and whatever reaches it through
+ * `inherits` within `MAX_INHERITANCE_DEPTH`.
+ */
+function holdersOf(roles: readonly AccessControl.IRole[], roleId: ReadonlyMap<string, number>): number[][] {
+  const holders: number[][] = roles.map(() => [])
+  for (const [id, holder] of roleId) {
+    // NOTE: breadth first, so a role is reached at its shallowest depth first and this walk cuts where the
+    // interpreter's does, whatever the order of `inherits`.
+    const seen = new Set([id])
+    let level = [holder]
+    for (let depth = 0; level.length > 0 && depth <= MAX_INHERITANCE_DEPTH; depth++) {
+      const next: number[] = []
+      for (const i of level) {
+        holders[i]!.push(holder)
+        for (const parent of roles[i]!.inherits ?? []) {
+          const p = roleId.get(parent)
+          if (p === undefined || seen.has(parent)) continue
+          seen.add(parent)
+          next.push(p)
+        }
+      }
+      level = next
+    }
+  }
+  return holders
 }
 
 /**
  * Compiles roles and policies into a flat lookup table. ABAC and RBAC stay separate votes, combined in `lookup()`.
- * Throws `IAM_ROLE_LIMIT_EXCEEDED` past the role cap and `IAM_POLICY_COMPILE_FAILED` on a malformed policy.
+ * Throws `IAM_POLICY_COMPILE_FAILED` on a malformed policy or role.
  */
 export function compileTable(
-  roles: readonly AccessControl.IRole[],
+  roleRows: readonly AccessControl.IRole[],
   policies: readonly AccessControl.IPolicy[],
   policyCombine: AccessControl.PolicyCombine,
   scopeMode: 'flat' | 'hierarchical' = 'flat',
 ): CompiledTable {
-  if (roles.length > MAX_ROLES) {
-    throwIamError('IAM_ROLE_LIMIT_EXCEEDED', { roleCount: roles.length, limit: MAX_ROLES })
-  }
-
   const flatPolicies: AccessControl.IPolicy[] = []
   const residualPolicies: AccessControl.IPolicy[] = []
   for (const policy of policies) {
@@ -112,6 +144,10 @@ export function compileTable(
     if (isResidualPolicy(policy)) residualPolicies.push(policy)
     else flatPolicies.push(policy)
   }
+  roleRows.forEach(assertCompilableRole)
+  // SECURITY: of two roles with one id the last counts, as in the interpreter. Nobody holds the other, so it must not
+  // count as "some role grants this", or a default allow fails open.
+  const roles = [...new Map(roleRows.map((role) => [role.id, role])).values()]
 
   // RBAC's residual source: only wildcarded permissions, with ids/inherits/scope kept so inheritance resolves.
   // Not in `residualPolicies`: it is one of three sources of the single RBAC vote (see compiled.types.ts).
@@ -122,17 +158,7 @@ export function compileTable(
   const rbacResidualPolicy = rolesToPolicy(filteredRoles, scopeMode)
   const rbacResidual = rbacResidualPolicy.rules.length > 0 ? rbacResidualPolicy : null
 
-  // RBAC's cell-dynamic source: literal permissions with a scope or conditions. The policy is never evaluated;
-  // every group shares it so a bad condition can be reported via onPolicyError.
-  const dynamicSourceRoles: AccessControl.IRole[] = roles.map((role) => ({
-    ...role,
-    permissions: role.permissions.filter((perm) => !isWildcardPermission(perm) && !isSimplePermission(perm, role)),
-  }))
-  const rbacDynamicSourcePolicy = rolesToPolicy(dynamicSourceRoles, scopeMode)
-  const hasRbacDynamic = rbacDynamicSourcePolicy.rules.length > 0
-
-  const hasSimpleRoles = roles.some((role) => role.permissions.some((perm) => isSimplePermission(perm, role)))
-  const hasRbacSource = hasSimpleRoles || hasRbacDynamic || rbacResidual !== null
+  const hasRbacSource = roles.some((role) => role.permissions.length > 0)
 
   const hasFlatSource = flatPolicies.length > 0
 
@@ -162,67 +188,40 @@ export function compileTable(
   const n = actions.length * nR
   const kind = new Uint8Array(n)
   const touched = new Uint8Array(n)
-  const allow = new Uint32Array(n)
   const dynamic: (readonly DynamicPolicyGroup[] | undefined)[] = new Array(n)
 
-  // holders[roleIdx] = every role whose effective (inherited) set includes roleIdx.
-  const byId = new Map(roles.map((r) => [r.id, r]))
-  const effective: number[][] = roles.map((r) => {
-    const out: number[] = []
-    // NOTE: shallowest depth per role and `MAX_INHERITANCE_DEPTH`, so this walk matches the interpreter's.
-    const seen = new Map<string, number>()
-    const walk = (id: string, depth: number): void => {
-      if (depth > MAX_INHERITANCE_DEPTH) return
-      const best = seen.get(id)
-      if (best !== undefined && best <= depth) return
-      if (best === undefined) {
-        const idx = roleId.get(id)
-        if (idx !== undefined) out.push(idx)
-      }
-      seen.set(id, depth)
-      for (const parent of byId.get(id)?.inherits ?? []) walk(parent, depth + 1)
-    }
-    walk(r.id, 0)
-    return out
-  })
-  const holders: number[][] = roles.map(() => [])
-  for (let i = 0; i < effective.length; i++) {
-    for (const a of effective[i]!) {
-      holders[a]!.push(i)
-    }
-  }
-
   // Fills only `allow` and `rbacDynamic`; `kind`/`touched` stay ABAC-only, and RBAC votes separately in `lookup()`.
-  const rbacDynamicGroupsByIdx = new Map<number, RbacRuleGroup[]>()
+  const holders = holdersOf(roles, roleId)
+  const words = Math.ceil(roles.length / 32)
+  const allowRow = new Int32Array(n).fill(-1)
+  const plainGrants: { row: number; holders: readonly number[] }[] = []
+  let rows = 0
+  const rbacDynamic: (Map<string, RbacGrant[]> | undefined)[] = new Array(n)
   for (let i = 0; i < roles.length; i++) {
     const role = roles[i]!
     for (const perm of role.permissions) {
       if (isWildcardPermission(perm)) continue // stays fully in rbacResidual, no cell
-      const a = actionId.get(perm.action)
-      const r = resourceId.get(perm.resource)
-      if (a === undefined || r === undefined) continue
-      const idx = a * nR + r
-      let mask = 0
-      for (const holder of holders[i]!) mask |= 1 << holder
+      const idx = actionId.get(perm.action)! * nR + resourceId.get(perm.resource)!
+      const scope = effectiveScopeOf(perm, role)
+      const group = conditionsOf(perm)
+      const conditions = group && !matchesUnconditionally(group) ? group : undefined
 
-      if (isSimplePermission(perm, role)) {
-        allow[idx]! |= mask
+      if (scope === undefined && conditions === undefined) {
+        if (allowRow[idx] === -1) allowRow[idx] = rows++
+        plainGrants.push({ row: allowRow[idx]!, holders: holders[i]! })
         continue
       }
 
-      const group: RbacRuleGroup = {
-        roleMask: mask,
-        scope: effectiveScopeOf(perm, role),
-        conditions: perm.conditions,
-        policy: rbacDynamicSourcePolicy,
-      }
-      const bucket = rbacDynamicGroupsByIdx.get(idx)
-      if (bucket) bucket.push(group)
-      else rbacDynamicGroupsByIdx.set(idx, [group])
+      const byRole = rbacDynamic[idx] ?? new Map<string, RbacGrant[]>()
+      rbacDynamic[idx] = byRole
+      const grant: RbacGrant = { scope, conditions, triedBy: 0 }
+      for (const holder of holders[i]!) addToBucket(byRole, roles[holder]!.id, grant)
     }
   }
-  const rbacDynamic: (readonly RbacRuleGroup[] | undefined)[] = new Array(n)
-  for (const [idx, groups] of rbacDynamicGroupsByIdx) rbacDynamic[idx] = groups
+  const allow = new Uint32Array(rows * words)
+  for (const grant of plainGrants) {
+    for (const holder of grant.holders) allow[grant.row * words + (holder >> 5)]! |= 1 << (holder & 31)
+  }
 
   const allowIndices = new Set<number>()
   const denyIndices = new Set<number>()
@@ -234,7 +233,8 @@ export function compileTable(
     const targetRoles = targetRolesOf(policy)
     const policyRules = new Map<number, AccessControl.IRule[]>()
     for (const rule of policy.rules) {
-      const conditional = hasConditions(rule.conditions) || targetRoles !== undefined
+      // SECURITY: wider than "has a condition": a group that never matches, or with unknown keys, is not always true.
+      const conditional = !matchesUnconditionally(rule.conditions) || targetRoles !== undefined
       for (const act of rule.actions) {
         for (const res of rule.resources) {
           // Literal targets.actions/resources, resolved once here instead of per request as in policyApplies().
@@ -252,17 +252,12 @@ export function compileTable(
           } else {
             denyIndices.add(idx)
           }
-          const bucket = policyRules.get(idx)
-          if (bucket) bucket.push(rule)
-          else policyRules.set(idx, [rule])
+          addToBucket(policyRules, idx, rule)
         }
       }
     }
     for (const [idx, rules] of policyRules) {
-      const group: DynamicPolicyGroup = { policyId: policy.id, algorithm: policy.algorithm, rules, policy, targetRoles }
-      const existing = groupsByIdx.get(idx)
-      if (existing) existing.push(group)
-      else groupsByIdx.set(idx, [group])
+      addToBucket(groupsByIdx, idx, { policyId: policy.id, algorithm: policy.algorithm, rules, policy, targetRoles })
     }
   }
 
@@ -285,7 +280,9 @@ export function compileTable(
     scopeMode,
     kind,
     touched,
+    allowRow,
     allow,
+    words,
     dynamic,
     rbacDynamic,
     hasFlatSource,

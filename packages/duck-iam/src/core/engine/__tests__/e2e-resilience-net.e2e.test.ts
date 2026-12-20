@@ -489,8 +489,8 @@ describe('E2E fail-closed: resource exhaustion', () => {
   }, 60_000)
 })
 
-describe('E2E fail-closed: oversized catalogs on the interpreter fallback', () => {
-  // More than 32 roles forces the interpreter. Its own database keeps the extra roles out of the suites above.
+describe('E2E fail-closed: a large catalog', () => {
+  // Its own database keeps the extra roles and policies out of the suites above.
   let bigPool: Pool
   let bigProxy: FaultProxy
   const BIG_DB = 'duckiam_net_big'
@@ -532,14 +532,14 @@ describe('E2E fail-closed: oversized catalogs on the interpreter fallback', () =
     await boot.admin.assignRole('big-user', 'r0')
   }, 180_000)
 
-  it('answers correctly with 40 roles and 200 policies (interpreter path)', async () => {
+  it('answers correctly with 40 roles and 200 policies', async () => {
     bigProxy.healthy()
     const engine = engineOn(adapterOn(bigPool), { adapterTimeoutMs: 10_000 })
     expect(await engine.can('big-user', 'read', { attributes: {}, type: 't0' })).toBe(true)
     expect(await engine.can('big-user', 'read', { attributes: {}, type: 't1' })).toBe(false)
   }, 90_000)
 
-  it('denies on the interpreter path when the backend hangs', async () => {
+  it('denies when the backend hangs', async () => {
     bigProxy.healthy()
     const engine = engineOn(adapterOn(bigPool), { adapterTimeoutMs: 900 })
     expect(await engine.can('big-user', 'read', { attributes: {}, type: 't0' })).toBe(true)
@@ -548,11 +548,11 @@ describe('E2E fail-closed: oversized catalogs on the interpreter fallback', () =
     const d = await engine.check('big-user', 'read', { attributes: {}, type: 't0' })
     bigProxy.healthy()
 
-    console.info(`[resilience] interpreter path, backend hung: ${d.allowed ? 'ALLOW' : 'deny'}`)
+    console.info(`[resilience] large catalog, backend hung: ${d.allowed ? 'ALLOW' : 'deny'}`)
     expect(d.allowed).toBe(false)
   }, 90_000)
 
-  it('denies on the interpreter path when the socket is reset mid-query', async () => {
+  it('denies when the socket is reset mid-query', async () => {
     bigProxy.healthy()
     const engine = engineOn(adapterOn(bigPool), { adapterTimeoutMs: 4000 })
     expect(await engine.can('big-user', 'read', { attributes: {}, type: 't0' })).toBe(true)

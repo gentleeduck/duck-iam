@@ -50,7 +50,7 @@ describe('boundary: 0 roles - no RBAC source at all', () => {
     const t = compileTable([], policies, 'and')
     expect(t.hasRbacSource).toBe(false)
     const request = req([], 'read', 'doc')
-    expect(lookup(t, 0, 'read', 'doc', request, 'deny')).toBe(true)
+    expect(lookup(t, 'read', 'doc', request, 'deny')).toBe(true)
   })
 })
 
@@ -90,6 +90,77 @@ describe('boundary: exactly 32 roles - role index 31 (the sign-bit case, `1 << 3
     const resource = { type: 'secret31', attributes: {} }
     expect(await production.can('holder31', 'read', resource)).toBe(true)
     expect(await production.can('holder0to30', 'read', resource)).toBe(false)
+  })
+})
+
+// Role r is word `r >> 5`, bit `r & 31`. A wrong word or a wrong bit hands role r what role r + 32 or r - 32 grants.
+
+const MANY = 100
+const GRANT_KINDS = ['plain', 'scoped', 'conditional', 'wildcard'] as const
+type GrantKind = (typeof GRANT_KINDS)[number]
+
+/** Role r, and only role r, can read `res-r`. */
+function oneResourceEach(kind: GrantKind): AccessControl.IRole[] {
+  const extra: Record<GrantKind, Partial<AccessControl.IPermission>> = {
+    conditional: { conditions: { all: [{ field: 'resource.attributes.open', operator: 'eq', value: true }] } },
+    plain: {},
+    scoped: { scope: 'org-1' },
+    wildcard: { action: '*' },
+  }
+  return Array.from({ length: MANY }, (_, r) => ({
+    id: `role-${r}`,
+    name: `Role ${r}`,
+    permissions: [{ action: 'read', resource: `res-${r}`, ...extra[kind] }],
+  }))
+}
+
+/** Every r whose `res-r` a subject holding `held` can read. */
+function reachable(kind: GrantKind, held: string[]): number[] {
+  const table = compileTable(oneResourceEach(kind), [], 'and')
+  return Array.from({ length: MANY }, (_, r) => r).filter((r) => {
+    const request = { ...req(held, 'read', `res-${r}`, { open: true }), scope: 'org-1' }
+    return lookup(table, 'read', `res-${r}`, request, 'deny')
+  })
+}
+
+describe.each(GRANT_KINDS)('boundary: 100 roles, one %s grant each', (kind) => {
+  it('every role reaches its own resource and no other', () => {
+    for (let r = 0; r < MANY; r++) expect(reachable(kind, [`role-${r}`])).toEqual([r])
+  })
+
+  it('roles in different words each bring their own', () => {
+    expect(reachable(kind, ['role-95', 'role-3', 'role-64'])).toEqual([3, 64, 95])
+  })
+
+  it('an unknown role and a repeated one add nothing, and no roles reach nothing', () => {
+    expect(reachable(kind, ['ghost'])).toEqual([])
+    expect(reachable(kind, ['ghost', 'role-40', 'role-40'])).toEqual([40])
+    expect(reachable(kind, [])).toEqual([])
+  })
+})
+
+describe('boundary: one bad condition, met more than once', () => {
+  const broken = {
+    action: 'read',
+    conditions: { all: [{ field: 'resource.attributes.blob', operator: 'matches' as const, value: '^a+$' }] },
+    resource: 'doc',
+  }
+  const roles: AccessControl.IRole[] = [
+    { id: 'base', name: 'Base', permissions: [broken] },
+    { id: 'child', inherits: ['base'], name: 'Child', permissions: [] },
+  ]
+
+  it.each([
+    ['a role listed twice', ['base', 'base']],
+    ['a role and the role it inherits', ['child', 'base']],
+  ])('%s: denies, and reports it once', (_, held) => {
+    const reported: string[] = []
+    const request = req(held, 'read', 'doc', { blob: OVERSIZED })
+    const allowed = lookup(compileTable(roles, [], 'and'), 'read', 'doc', request, 'deny', (_err, policy) =>
+      reported.push(policy.id),
+    )
+    expect(allowed).toBe(false)
+    expect(reported).toEqual(['__rbac__'])
   })
 })
 

@@ -137,8 +137,8 @@ describe('an unrecognised rule effect is Indeterminate, never an abstention', ()
     const control = compileTable([], [literal('deny')], 'and')
     const req = { ...REQUEST, resource: { attributes: {}, type: 'post' } }
     expect({
-      bogus: lookup(bogus, 0, 'read', 'post', req, 'deny'),
-      control: lookup(control, 0, 'read', 'post', req, 'deny'),
+      bogus: lookup(bogus, 'read', 'post', req, 'deny'),
+      control: lookup(control, 'read', 'post', req, 'deny'),
     }).toEqual({ bogus: false, control: false })
   })
 

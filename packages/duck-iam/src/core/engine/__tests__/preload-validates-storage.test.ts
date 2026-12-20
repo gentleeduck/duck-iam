@@ -102,6 +102,20 @@ describe('preload is the only check on rows the write path never saw', () => {
     expect(meta.problems[0]).toMatch(/policy "planted": .*control characters/)
   })
 
+  it.each(['development', 'production'] as const)(
+    'accepts roles with more permissions between them than one policy may have rules (mode: %s)',
+    async (mode) => {
+      // The engine folds every role permission into one generated policy, which no operator wrote or can split.
+      const roles = Array.from({ length: 400 }, (_, i) => ({
+        id: `role-${i}`,
+        name: `Role ${i}`,
+        permissions: ['read', 'write', 'share'].map((action) => ({ action, resource: `doc-${i}` })),
+      }))
+      const engine = new IamEngine({ adapter: new IamMemoryAdapter({ roles }), mode })
+      await expect(engine.preload({ validator: true })).resolves.toBeUndefined()
+    },
+  )
+
   it('a planted role is checked too', async () => {
     const adapter = new Planted()
     adapter.extraRoles.push(INVALID_ROLE)

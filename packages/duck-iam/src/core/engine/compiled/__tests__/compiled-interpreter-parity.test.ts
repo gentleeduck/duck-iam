@@ -6,18 +6,9 @@ import type { AccessControl, IamRequest } from '../../../types'
 import { IamEngine } from '../../engine'
 import { compileTable } from '../compiled.compile'
 import { lookup } from '../compiled.lookup'
-import type { CompiledTable } from '../compiled.types'
 
 // The table is the verdict in both modes, so a table/interpreter divergence ships unseen by development runs.
 // Each case asserts agreement AND the agreed value, so agreeing on the wrong answer still fails.
-function maskFromRoles(table: CompiledTable, roles: readonly string[]): number {
-  let mask = 0
-  for (const name of roles) {
-    const bit = table.roleId.get(name)
-    if (bit !== undefined) mask |= 1 << bit
-  }
-  return mask
-}
 
 function both(
   roles: AccessControl.IRole[],
@@ -27,14 +18,7 @@ function both(
   defaultEffect: AccessControl.Effect = 'deny',
 ): { interpreted: boolean; compiled: boolean } {
   const table = compileTable(roles, policies, combine, 'flat')
-  const compiled = lookup(
-    table,
-    maskFromRoles(table, request.subject.roles),
-    request.action,
-    request.resource.type,
-    request,
-    defaultEffect,
-  )
+  const compiled = lookup(table, request.action, request.resource.type, request, defaultEffect)
   const rbac = rolesToPolicy(roles, 'flat')
   const all = rbac.rules.length === 0 ? policies : [rbac, ...policies]
   const interpreted = evaluate(all, request, defaultEffect, combine).allowed
@@ -171,17 +155,37 @@ describe('compiled table / interpreter parity (round 13)', () => {
     })
   })
 
+  it.each([
+    ['plain', {}],
+    ['scoped', { scope: 'org1' }],
+    ['wildcard', { action: '*' }],
+  ])('a %s grant stored with `conditions: null` has no conditions', (_, extra) => {
+    const conditions = null as unknown as undefined
+    const roles = [
+      { id: 'admin', name: 'admin', permissions: [{ action: 'read', conditions, resource: 'post', ...extra }] },
+    ]
+    expect(both(roles, [], { ...REQUEST, scope: 'org1' })).toEqual({ compiled: true, interpreted: true })
+  })
+
   describe('A-F4 a duplicate role id casts no phantom RBAC vote', () => {
     // `compileTable` reads permissions positionally from the array, but roleId is
-    // last-wins - so the middle entry's grant is held by nobody (roleMask 0).
-    const ROLES: AccessControl.IRole[] = [
+    // last-wins - so the middle entry's grant is held by nobody.
+    const SHADOWED: [string, Partial<AccessControl.IPermission>][] = [
+      ['plain', {}],
+      ['scoped', { scope: 'org1' }],
+      ['conditional', { conditions: { all: [{ field: 'subject.id', operator: 'eq', value: 'u' }] } }],
+      ['wildcard', { action: '*' }],
+    ]
+    // 40 roles nobody holds put the duplicate past the first 32.
+    const rolesWith = (shadowed: Partial<AccessControl.IPermission>): AccessControl.IRole[] => [
+      ...Array.from({ length: 40 }, (_, i) => ({ id: `pad-${i}`, name: 'Pad', permissions: [] })),
       { id: 'real', name: 'Real', permissions: [{ action: 'write', resource: 'doc' }] },
-      { id: 'dup', name: 'Shadowed', permissions: [{ action: 'read', resource: 'post', scope: 'org1' }] },
+      { id: 'dup', name: 'Shadowed', permissions: [{ action: 'read', resource: 'post', ...shadowed }] },
       { id: 'dup', name: 'Survivor', permissions: [] },
     ]
     const request: IamRequest.IAccessRequest = { ...REQUEST, subject: { ...REQUEST.subject, roles: ['dup'] } }
 
-    it("availability: the ABAC allow is not cancelled by a grant nobody holds (defaultEffect 'deny')", () => {
+    it.each(SHADOWED)('availability: the ABAC allow is not cancelled by a %s grant nobody holds', (_, shadowed) => {
       const policies: AccessControl.IPolicy[] = [
         {
           algorithm: 'deny-overrides',
@@ -192,10 +196,10 @@ describe('compiled table / interpreter parity (round 13)', () => {
           ],
         },
       ]
-      expect(both(ROLES, policies, request, 'and', 'deny')).toEqual({ compiled: true, interpreted: true })
+      expect(both(rolesWith(shadowed), policies, request, 'and', 'deny')).toEqual({ compiled: true, interpreted: true })
     })
 
-    it("security: the phantom vote does not fail open under defaultEffect 'allow'", () => {
+    it.each(SHADOWED)("security: a %s phantom vote does not fail open under defaultEffect 'allow'", (_, shadowed) => {
       const policies: AccessControl.IPolicy[] = [
         {
           algorithm: 'deny-overrides',
@@ -206,7 +210,7 @@ describe('compiled table / interpreter parity (round 13)', () => {
           ],
         },
       ]
-      expect(both(ROLES, policies, request, 'allow-overrides', 'allow')).toEqual({
+      expect(both(rolesWith(shadowed), policies, request, 'allow-overrides', 'allow')).toEqual({
         compiled: false,
         interpreted: false,
       })

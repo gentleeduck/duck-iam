@@ -60,15 +60,15 @@ describe('compileTable: DYNAMIC cells', () => {
 
     const denyingResource: IamRequest.IResource = { type: 'post', attributes: { ownerId: 'someone-else' } }
     const denyingRequest: IamRequest.IAccessRequest = { subject, action: 'update', resource: denyingResource }
-    expect(lookup(t, 0, 'update', 'post', denyingRequest, 'deny')).toBe(false)
-    expect(lookup(t, 0, 'update', 'post', denyingRequest, 'deny')).toBe(
+    expect(lookup(t, 'update', 'post', denyingRequest, 'deny')).toBe(false)
+    expect(lookup(t, 'update', 'post', denyingRequest, 'deny')).toBe(
       evaluate(policies, denyingRequest, 'deny', 'and').allowed,
     )
 
     const allowingResource: IamRequest.IResource = { type: 'post', attributes: { ownerId: 'user1' } }
     const allowingRequest: IamRequest.IAccessRequest = { subject, action: 'update', resource: allowingResource }
-    expect(lookup(t, 0, 'update', 'post', allowingRequest, 'deny')).toBe(true)
-    expect(lookup(t, 0, 'update', 'post', allowingRequest, 'deny')).toBe(
+    expect(lookup(t, 'update', 'post', allowingRequest, 'deny')).toBe(true)
+    expect(lookup(t, 'update', 'post', allowingRequest, 'deny')).toBe(
       evaluate(policies, allowingRequest, 'deny', 'and').allowed,
     )
   })
@@ -123,7 +123,7 @@ describe('DYNAMIC cell evaluation: every operator, differential vs evaluate()', 
         resource: { type: 'res', attributes: { v: fieldVal as never } },
         environment: { now: 1 },
       }
-      const got = lookup(t, 0, 'act', 'res', request, 'deny')
+      const got = lookup(t, 'act', 'res', request, 'deny')
       expect(got).toBe(expected)
       expect(got).toBe(evaluate(opPolicies, request, 'deny', 'and').allowed)
     })
@@ -167,8 +167,8 @@ describe('DYNAMIC cell evaluation: every operator, differential vs evaluate()', 
       resource: { type: 'res', attributes: { v: 1 } },
       environment: { now: 1 },
     }
-    expect(lookup(t, 0, 'act', 'res', request, 'deny')).toBe(false)
-    expect(lookup(t, 0, 'act', 'res', request, 'deny')).toBe(
+    expect(lookup(t, 'act', 'res', request, 'deny')).toBe(false)
+    expect(lookup(t, 'act', 'res', request, 'deny')).toBe(
       evaluate([allowPolicy, denyPolicy], request, 'deny', 'and').allowed,
     )
   })
@@ -211,13 +211,13 @@ describe('DYNAMIC cell evaluation: every operator, differential vs evaluate()', 
       resource: { type: 'res', attributes: { v: 1 } },
       environment: { now: 1 },
     }
-    expect(lookup(t, 0, 'act', 'res', request, 'deny')).toBe(true)
-    expect(lookup(t, 0, 'act', 'res', request, 'deny')).toBe(
+    expect(lookup(t, 'act', 'res', request, 'deny')).toBe(true)
+    expect(lookup(t, 'act', 'res', request, 'deny')).toBe(
       evaluate([allowPolicy, denyPolicy], request, 'deny', 'allow-overrides').allowed,
     )
   })
 
-  it('role-bypass fast path: matching role mask skips condition closures entirely (allow-overrides, unforced)', () => {
+  it('role-bypass fast path: a plain grant the subject holds skips condition closures entirely (allow-overrides, unforced)', () => {
     const roles: AccessControl.IRole[] = [
       { id: 'admin', name: 'Admin', permissions: [{ action: 'act', resource: 'res' }] },
     ]
@@ -239,9 +239,8 @@ describe('DYNAMIC cell evaluation: every operator, differential vs evaluate()', 
       },
     ]
     const t = compileTable(roles, rolePolicies, 'allow-overrides')
-    const adminMask = 1 << t.roleId.get('admin')!
     expect(
-      lookup(t, adminMask, 'act', 'res', {
+      lookup(t, 'act', 'res', {
         subject: { id: 'u', roles: ['admin'], attributes: {} },
         action: 'act',
         resource: { type: 'res', attributes: {} },

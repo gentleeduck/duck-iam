@@ -340,6 +340,7 @@ export function evaluatePolicyFast(
   // a verdict before the throwing rule runs and the two modes must agree. `mayThrow` is cached with the index.
   if (idx.mayThrow) {
     const decision = evaluatePolicy(policy, request, defaultEffect, caches, onRuleError)
+    if (voteSource) voteSource.fromDefault = decision.applicable !== false && decision.rule === undefined
     return decision.applicable === false ? null : decision.allowed
   }
 
@@ -554,8 +555,8 @@ export function evaluateFast(
  */
 export interface IEvalSignals {
   /**
-   * `true` when an allow rests on the `defaultEffect` fallback: no applicable policy, or an applicable policy whose
-   * every rule evaluated false. Never set on a deny, nor when an allow rule fired.
+   * `true` when an allow rests on the `defaultEffect` fallback: no policy applied, or one that applied had no
+   * matching rule or could not be evaluated. Never set on a deny.
    */
   failOpen?: boolean
 }
