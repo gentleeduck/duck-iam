@@ -29,13 +29,12 @@ describe('compileTable: DYNAMIC cells', () => {
     expect(t.kind[idx]).toBe(CellKind.DYNAMIC)
   })
 
-  it('groups the candidate rule under its owning policy, with the policy algorithm', () => {
+  it('groups the candidate rule under its owning policy', () => {
     const t = compileTable([], policies, 'and')
     const idx = t.actionId.get('update')! * t.nResources + t.resourceId.get('post')!
     const groups = t.dynamic[idx]!
     expect(groups).toHaveLength(1)
-    expect(groups[0]!.policyId).toBe('ownership')
-    expect(groups[0]!.algorithm).toBe('deny-overrides')
+    expect(groups[0]!.policy).toBe(policies[0])
     expect(groups[0]!.rules[0]!.id).toBe('owner-update')
   })
 

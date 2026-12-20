@@ -404,10 +404,10 @@ describe('differential: untouched/unknown-cell constant-vote behavior', () => {
     )
   })
 
-  it('a table with no flat source at all (only residual policies) still answers definitively', () => {
+  it('a table with no cell at all (only residual policies) still answers definitively', () => {
     const targetedOnly: AccessControl.IPolicy[] = [{ ...policies[0]!, id: 'targeted', targets: { actions: ['*'] } }]
     const t = compileTable([], targetedOnly, 'and')
-    expect(t.hasFlatSource).toBe(false)
+    expect(t.kind).toHaveLength(0)
     const request = req([], 'read', 'doc')
     const got = lookup(t, 'read', 'doc', request, 'deny')
     expect(got).toBe(true)

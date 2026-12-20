@@ -371,20 +371,6 @@ const CSS = `
 .iam-dt-badge--info { border-color: var(--iam-dt-accent); background: var(--iam-dt-accent-soft); color: var(--iam-dt-accent); }
 .iam-dt-badge--warn { border-color: var(--iam-dt-warn); background: var(--iam-dt-warn-soft); color: var(--iam-dt-warn); }
 
-.iam-dt-card {
-  border-radius: 8px; border: 1px solid var(--iam-dt-border);
-  background: var(--iam-dt-surface); overflow: hidden;
-}
-.iam-dt-card__head {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 6px 12px; border-bottom: 1px solid var(--iam-dt-border);
-}
-.iam-dt-card__title {
-  font-size: 11px; font-weight: 600; color: var(--iam-dt-fg-muted);
-  text-transform: uppercase; letter-spacing: 0.12em;
-}
-.iam-dt-card__body { padding: 12px; font-size: 11px; }
-
 .iam-dt-alert {
   margin: 8px; padding: 6px 12px; border-radius: 6px;
   font-size: 11px; font-weight: 500; border: 1px solid transparent;

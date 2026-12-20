@@ -70,35 +70,34 @@ const allowed = await engine.can('user-1', 'read', { type: 'post', attributes: {
 ## Performance
 
 Benchmarked against 5 other JS authorization libraries using vitest bench
-(`bun run bench`). Every number in this section was measured at **5.6.0** on one
-machine in a single run and has not been re-measured since; read them as ratios
-from that run, not as a current reading of your hardware. Re-run `bun run bench`
-before quoting any of them. Two different things get measured - keep them
-separate.
+(`bun run bench`). Every number in this section was measured at **6.0.0** on one
+machine, as the median of five runs; read them as ratios, not as a current
+reading of your hardware. Re-run `bun run bench` before quoting any of them. Two
+different things get measured - keep them separate.
 
-**Rule-matching only** (no adapter, no engine wrapper), ops/sec:
+**Rule-matching only** (no adapter, no engine wrapper), checks per second:
 
-| Library | ops/sec | vs CASL |
-|---------|---------|---------|
-| @casl/ability | ~17.0M | baseline |
-| easy-rbac | ~5.0M | 3.4x slower |
-| @rbac/rbac | ~3.3M | 5.2x slower |
-| **@gentleduck/iam** `iamEvaluateFast()` | ~7.6M | 2.2x slower |
-| accesscontrol | ~1.3M | 12.8x slower |
-| casbin | ~208K | 82x slower |
+| Library | checks/sec | vs CASL |
+|---------|------------|---------|
+| @casl/ability | ~82M | baseline |
+| **@gentleduck/iam** `iamEvaluatePolicyFast()` | ~48M | 1.7x slower |
+| easy-rbac | ~27M | 3.1x slower |
+| @rbac/rbac | ~13M | 6.5x slower |
+| accesscontrol | ~1.8M | 46x slower |
+| casbin | ~640K | 130x slower |
 
 **`engine.can()`** - the real entry point, full stack (adapter + hooks +
 subject resolution + the compiled table):
 
-| Mode | ops/sec | vs CASL |
-|------|---------|---------|
-| `mode: 'production'` (compiled table) | ~1.15M | ~14x slower |
-| @casl/ability (ability pre-built, `.can()`) | ~17.0M | baseline |
+| Mode | checks/sec | vs CASL |
+|------|------------|---------|
+| `mode: 'production'` (compiled table) | ~2.2M | ~36x slower |
+| @casl/ability (ability pre-built, `.can()`) | ~80M | baseline |
 
 `mode: 'development'` runs the same compiled table for the verdict and *also*
 runs the interpreter, to recover the `reason`/`policy`/`rule` provenance the
 table erases at compile time and to assert the two agree. That costs roughly
-2.4x production on the same machine. That is the intent: development is where a
+5x production on the same machine. That is the intent: development is where a
 table/interpreter disagreement should surface, and production is where the
 second evaluator would be pure overhead.
 
@@ -108,7 +107,7 @@ across N named policies), RBAC role inheritance, an adapter/cache/
 invalidation layer, and lifecycle hooks - and it's `async`. That gap is
 the cost of that surface, not inefficiency to chase down.
 
-In practice it isn't the bottleneck: ~1.15M ops/sec is ~0.87µs per check
+In practice it isn't the bottleneck: ~2.2M checks/sec is ~0.45µs per check
 on one core - network, DB, and serialization around it cost more than
 the check itself in any real request. Throughput doesn't degrade with
 the number of roles either: a check looks only at the roles the person

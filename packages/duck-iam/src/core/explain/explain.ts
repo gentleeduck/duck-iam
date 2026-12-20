@@ -52,7 +52,7 @@ export function explainEvaluation(
     rule: finalRule,
     policy: finalPolicy,
     reason: finalReason,
-    // The same `failure` tag `_reservedRefusalDecision` carries, so a caller branching on it reads one value.
+    // The same `failure` tag the engine's refusal carries, so a caller branching on it reads one value.
     ...(isReservedRefusal ? { failure: 'input' as const } : {}),
     duration: performance.now() - start,
     timestamp: Date.now(),
@@ -94,44 +94,21 @@ function decideFinal(
   combine: AccessControl.PolicyCombine,
 ): { effect: AccessControl.Effect; reason: string; policy?: string; rule?: AccessControl.IRule } {
   const applicable = traces.filter(traceIsApplicable)
-
-  if (combine === 'and') {
-    let lastAllow: Explain.IPolicyTrace | null = null
-    for (const pt of applicable) {
-      if (pt.result !== 'allow') {
-        return { effect: 'deny', reason: pt.reason, policy: pt.policyId, rule: pt.decidingRule }
-      }
-      lastAllow = pt
-    }
-    if (lastAllow) {
-      return { effect: 'allow', reason: lastAllow.reason, policy: lastAllow.policyId, rule: lastAllow.decidingRule }
-    }
-  } else if (combine === 'allow-overrides') {
-    let lastDeny: Explain.IPolicyTrace | null = null
-    for (const pt of applicable) {
-      if (pt.result === 'allow') {
-        return { effect: 'allow', reason: pt.reason, policy: pt.policyId, rule: pt.decidingRule }
-      }
-      lastDeny = pt
-    }
-    if (lastDeny) {
-      return { effect: 'deny', reason: lastDeny.reason, policy: lastDeny.policyId, rule: lastDeny.decidingRule }
-    }
-  } else {
-    // first-applicable: the first applicable trace wins, rule or not. Gating on `decidingRule` would skip a policy
-    // that voted its `defaultEffect`, which `evaluate` counts. Same RBAC-last order `evaluate` uses.
-    const first = firstApplicableOrder(applicable, (pt) => pt.policyId)[0]
-    if (first !== undefined) {
-      return { effect: first.result, policy: first.policyId, reason: first.reason, rule: first.decidingRule }
+  // 'and' and 'allow-overrides' stop at the first vote that settles it; without one they all agree, and the last is named.
+  const settles = combine === 'and' ? 'deny' : 'allow'
+  // 'first-applicable': the first trace wins, rule or not. Gating on `decidingRule` would skip a policy that voted its
+  // `defaultEffect`, which `evaluate` counts. Same RBAC-last order `evaluate` uses.
+  const deciding =
+    combine === 'first-applicable'
+      ? firstApplicableOrder(applicable, (pt) => pt.policyId)[0]
+      : (applicable.find((pt) => pt.result === settles) ?? applicable.at(-1))
+  if (deciding === undefined) {
+    return {
+      effect: defaultEffect,
+      reason: `No applicable policy across ${traces.length} policies. Defaulted to ${defaultEffect}`,
     }
   }
-  return {
-    effect: defaultEffect,
-    reason:
-      applicable.length === 0
-        ? `No applicable policy across ${traces.length} policies. Defaulted to ${defaultEffect}`
-        : `No matching rules across ${applicable.length} applicable policies. Defaulted to ${defaultEffect}`,
-  }
+  return { effect: deciding.result, reason: deciding.reason, policy: deciding.policyId, rule: deciding.decidingRule }
 }
 
 /** Build a human-readable multi-line summary of the evaluation trace. */

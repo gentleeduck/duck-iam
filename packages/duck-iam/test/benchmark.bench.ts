@@ -22,7 +22,6 @@ import { AbilityBuilder, createMongoAbility, subject } from '@casl/ability'
 import {
   type AccessControl as DuckAccessControl,
   iamEvaluate as evaluate,
-  iamEvaluateFast as evaluateFast,
   iamEvaluatePolicy as evaluatePolicy,
   iamEvaluatePolicyFast as evaluatePolicyFast,
   IamEngine,
@@ -187,9 +186,6 @@ test('Engine.can() - cached, full stack (adapter + hooks + engine)', async ({ be
 
 test('Simple RBAC: can viewer read post?', async ({ bench }) => {
   await bench.compare(
-    bench('@gentleduck/iam - evaluateFast() [fast-path fn, not engine.can()]', () => {
-      for (let i = 0; i < N; i++) evaluateFast([simplePolicy], simpleRequest)
-    }),
     bench('@gentleduck/iam - evaluatePolicyFast() [fast-path fn, not engine.can()]', () => {
       for (let i = 0; i < N; i++) evaluatePolicyFast(simplePolicy, simpleRequest)
     }),
@@ -219,8 +215,8 @@ test('Simple RBAC: can viewer read post?', async ({ bench }) => {
 
 test('ABAC condition: can owner update own draft?', async ({ bench }) => {
   await bench.compare(
-    bench('@gentleduck/iam - evaluateFast() [fast-path fn, not engine.can()]', () => {
-      for (let i = 0; i < N; i++) evaluateFast([conditionPolicy], conditionRequest)
+    bench('@gentleduck/iam - evaluatePolicyFast() [fast-path fn, not engine.can()]', () => {
+      for (let i = 0; i < N; i++) evaluatePolicyFast(conditionPolicy, conditionRequest)
     }),
     bench('@gentleduck/iam - evaluate() [DEV]', () => {
       for (let i = 0; i < N; i++) evaluate([conditionPolicy], conditionRequest)
@@ -299,8 +295,8 @@ test('Batch: 20 permission checks', async ({ bench }) => {
   }))
 
   await bench.compare(
-    bench('@gentleduck/iam - evaluateFast() x20 [fast-path fn, not engine.can()]', () => {
-      for (const req of batchRequests) evaluateFast([simplePolicy], req)
+    bench('@gentleduck/iam - evaluatePolicyFast() x20 [fast-path fn, not engine.can()]', () => {
+      for (const req of batchRequests) evaluatePolicyFast(simplePolicy, req)
     }),
     bench('@gentleduck/iam - evaluate() x20 [DEV]', () => {
       for (const req of batchRequests) evaluate([simplePolicy], req)

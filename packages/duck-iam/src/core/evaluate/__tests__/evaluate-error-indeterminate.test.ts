@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
+import { tableVerdict } from '../../../test/table-verdict'
 import { MAX_REGEX_INPUT_LENGTH } from '../../conditions/conditions.libs'
 import type { AccessControl, IamRequest } from '../../types'
-import { evaluate, evaluateFast } from '../evaluate'
+import { evaluate, evaluatePolicyFast } from '../evaluate'
 
 // SECURITY: an evaluation error is Indeterminate, not NotApplicable; otherwise padding the field a deny rule
 // matches on (a >2048-char User-Agent) disables it and a sibling allow wins.
@@ -87,16 +88,16 @@ describe("evaluate ('and') with a throwing deny policy", () => {
   })
 })
 
-describe("evaluateFast ('and') with a throwing deny policy", () => {
+describe("the table ('and') with a throwing deny policy", () => {
   it('denies rather than skipping the deny policy', () => {
     const onPolicyError = vi.fn()
-    expect(evaluateFast([allowAll, denyBots], request(OVERSIZED), 'deny', 'and', onPolicyError)).toBe(false)
+    expect(tableVerdict([allowAll, denyBots], request(OVERSIZED), 'deny', 'and', onPolicyError)).toBe(false)
     expect(onPolicyError).toHaveBeenCalledOnce()
   })
 
-  // The fast path must match the slow path, or prod and dev disagree on this input.
+  // The table must match the interpreter, or prod and dev disagree on this input.
   it('an allow-only policy that throws still casts its defaultEffect vote', () => {
-    expect(evaluateFast([allowAll, allowOnlyThatThrows], request(OVERSIZED), 'deny', 'and')).toBe(false)
+    expect(tableVerdict([allowAll, allowOnlyThatThrows], request(OVERSIZED), 'deny', 'and')).toBe(false)
   })
 })
 
@@ -106,8 +107,8 @@ describe.each(['and', 'allow-overrides'] as const)('fail-open engine (%s), lone 
     expect(evaluate([denyBots], request(OVERSIZED), 'allow', combine).allowed).toBe(false)
   })
 
-  it('evaluateFast denies', () => {
-    expect(evaluateFast([denyBots], request(OVERSIZED), 'allow', combine)).toBe(false)
+  it('the table denies', () => {
+    expect(tableVerdict([denyBots], request(OVERSIZED), 'allow', combine)).toBe(false)
   })
 
   it('control: an allow-only throwing policy still defaults to allow', () => {
@@ -136,7 +137,7 @@ const allowThenThrowingDeny: AccessControl.IPolicy = {
 describe('a throwing rule the fast path would skip past', () => {
   it('makes both engines agree, rather than only the one that reached the rule', () => {
     const slow = evaluate([allowThenThrowingDeny], request(OVERSIZED), 'deny', 'and', vi.fn()).allowed
-    const fast = evaluateFast([allowThenThrowingDeny], request(OVERSIZED), 'deny', 'and', vi.fn())
+    const fast = tableVerdict([allowThenThrowingDeny], request(OVERSIZED), 'deny', 'and', vi.fn())
     expect(fast).toBe(slow)
     expect(fast).toBe(false)
   })
@@ -144,7 +145,7 @@ describe('a throwing rule the fast path would skip past', () => {
   // Control: without the oversized input both engines allow, so the test above is not "everything denies".
   it('still allows both ways on a normal-length user agent', () => {
     expect(evaluate([allowThenThrowingDeny], request('firefox'), 'deny', 'and').allowed).toBe(true)
-    expect(evaluateFast([allowThenThrowingDeny], request('firefox'), 'deny', 'and')).toBe(true)
+    expect(tableVerdict([allowThenThrowingDeny], request('firefox'), 'deny', 'and')).toBe(true)
   })
 
   // Control: the throwing rule is on a cell the request never touches, so delegation must not change this verdict.
@@ -166,6 +167,7 @@ describe('a throwing rule the fast path would skip past', () => {
       ],
     }
     const slow = evaluate([policy], request(OVERSIZED), 'deny', 'and', vi.fn()).allowed
-    expect(evaluateFast([policy], request(OVERSIZED), 'deny', 'and', vi.fn())).toBe(slow)
+    expect(tableVerdict([policy], request(OVERSIZED), 'deny', 'and', vi.fn())).toBe(slow)
+    expect(evaluatePolicyFast(policy, request(OVERSIZED), 'deny')).toBe(slow)
   })
 })

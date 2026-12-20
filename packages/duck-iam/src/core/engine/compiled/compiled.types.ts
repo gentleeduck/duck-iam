@@ -26,10 +26,8 @@ export type RbacGrantsByRole = ReadonlyMap<string, readonly RbacGrant[]>
 
 /** One policy's pre-filtered candidate rules for a single (action, resource) cell. */
 export interface DynamicPolicyGroup {
-  readonly policyId: string
-  readonly algorithm: AccessControl.CombiningAlgorithm
   readonly rules: readonly AccessControl.IRule[]
-  /** The policy itself, so a rotten rule can be reported via `onPolicyError`. */
+  /** The policy itself, for its algorithm and so a rotten rule can be reported via `onPolicyError`. */
   readonly policy: AccessControl.IPolicy
   /** Subject must hold one of these roles for this group to vote. `undefined` = applies to everyone. */
   readonly targetRoles?: readonly string[]
@@ -74,10 +72,6 @@ export interface CompiledTable {
   readonly rbacWildcard: PatternMap<ReadonlyMap<string, RbacGrantsByRole>>
   /** Every resource pattern in `rbacWildcard`, to find the ones that match a request. */
   readonly rbacWildcardResources: PatternMap<string>
-  /** True when any flat-eligible ABAC policy exists (RBAC is tracked separately - see `hasRbacSource`). */
-  readonly hasFlatSource: boolean
-  /** True when any role grants a permission; only then does RBAC vote in `lookup()`. */
-  readonly hasRbacSource: boolean
   /**
    * Policies outside the flat model, run per request via `evaluatePolicyFast`; see `isResidualPolicy` for what keeps
    * one out. Excludes RBAC; see `rbacWildcard`.

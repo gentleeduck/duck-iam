@@ -202,11 +202,6 @@ function eachConditionPath(node: unknown, depth: number, visit: (path: string) =
   if (typeof field === 'string') visit(field)
 }
 
-/**
- * Reports a condition naming a dot-path that can never resolve - a root outside `subject` / `resource` /
- * `environment`, or a segment the resolver refuses. `resolve` answers `null` for those on every request, so the
- * rule never matches for any input. Unlike an absent attribute, this is decidable without seeing a request.
- */
 /** Narrows a condition item to the group arm; a flat condition is the one that carries `field`. */
 function isConditionGroup(item: object): item is AccessControl.IConditionGroup {
   return !('field' in item)
@@ -332,6 +327,11 @@ export function reportUnmatchableRules(
   })
 }
 
+/**
+ * Reports a condition naming a dot-path that can never resolve - a root outside `subject` / `resource` /
+ * `environment`, or a segment the resolver refuses. `resolve` answers `null` for those on every request, so the
+ * rule never matches for any input. Unlike an absent attribute, this is decidable without seeing a request.
+ */
 export function reportDeadConditionPaths(
   policies: readonly AccessControl.IPolicy[],
   seen: Set<string>,

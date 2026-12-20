@@ -3,7 +3,7 @@ import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamEngine } from '../index'
 
 // The group counterpart of `unvalidated-policy-operand.test.ts`: `false` for an unevaluable group retires a deny.
-// `savePolicy` refuses these, but seeded adapters and the `evaluate` / `evaluateFast` exports skip validation.
+// `savePolicy` refuses these, but seeded adapters and the exported evaluators skip validation.
 type A = 'read'
 type R = 'doc'
 

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
+import { tableVerdict } from '../../../test/table-verdict'
 import { IamEngine } from '../../engine'
 import type { AccessControl, IamRequest } from '../../types'
-import { evaluate, evaluateFast, evaluatePolicy, evaluatePolicyFast } from '../evaluate'
+import { evaluate, evaluatePolicy, evaluatePolicyFast } from '../evaluate'
 
 function makeReq(overrides: Partial<IamRequest.IAccessRequest> = {}): IamRequest.IAccessRequest {
   return {
@@ -641,8 +642,8 @@ describe('NotApplicable semantics', () => {
     expect(evaluate([writesAuditPolicy], makeReq(), 'allow').effect).toBe('allow')
   })
 
-  it('evaluateFast: AND combine skips NotApplicable policies', () => {
-    expect(evaluateFast([allowReadAnywhere, writesAuditPolicy], makeReq())).toBe(true)
+  it('the table: AND combine skips NotApplicable policies', () => {
+    expect(tableVerdict([allowReadAnywhere, writesAuditPolicy], makeReq())).toBe(true)
   })
 
   it('evaluatePolicy marks NotApplicable decisions', () => {
@@ -675,22 +676,22 @@ describe('cross-policy combine', () => {
 
   it('"and" (default): any deny denies overall', () => {
     expect(evaluate([allowPolicy, denyPolicy], makeReq(), 'deny', 'and').allowed).toBe(false)
-    expect(evaluateFast([allowPolicy, denyPolicy], makeReq(), 'deny', 'and')).toBe(false)
+    expect(tableVerdict([allowPolicy, denyPolicy], makeReq(), 'deny', 'and')).toBe(false)
   })
 
   it('"and": all allow -> allow', () => {
     expect(evaluate([allowPolicy, allowPolicy], makeReq(), 'deny', 'and').allowed).toBe(true)
-    expect(evaluateFast([allowPolicy, allowPolicy], makeReq(), 'deny', 'and')).toBe(true)
+    expect(tableVerdict([allowPolicy, allowPolicy], makeReq(), 'deny', 'and')).toBe(true)
   })
 
   it('"allow-overrides": any allow allows overall', () => {
     expect(evaluate([denyPolicy, allowPolicy], makeReq(), 'deny', 'allow-overrides').allowed).toBe(true)
-    expect(evaluateFast([denyPolicy, allowPolicy], makeReq(), 'deny', 'allow-overrides')).toBe(true)
+    expect(tableVerdict([denyPolicy, allowPolicy], makeReq(), 'deny', 'allow-overrides')).toBe(true)
   })
 
   it('"allow-overrides": all deny -> deny', () => {
     expect(evaluate([denyPolicy, denyPolicy], makeReq(), 'deny', 'allow-overrides').allowed).toBe(false)
-    expect(evaluateFast([denyPolicy, denyPolicy], makeReq(), 'deny', 'allow-overrides')).toBe(false)
+    expect(tableVerdict([denyPolicy, denyPolicy], makeReq(), 'deny', 'allow-overrides')).toBe(false)
   })
 
   it('"first-applicable": first decided policy wins', () => {

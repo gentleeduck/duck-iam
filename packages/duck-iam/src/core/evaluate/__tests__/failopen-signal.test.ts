@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { tableVerdict } from '../../../test/table-verdict'
 import type { AccessControl, IamRequest } from '../../types'
-import { evaluate, evaluateFast, evaluatePolicyFast, type IEvalSignals } from '../evaluate'
+import { evaluate, evaluatePolicyFast, type IEvalSignals } from '../evaluate'
 
 // `failOpen` must also fire when an applicable policy's rules all evaluated false and `defaultEffect: 'allow'`
 // decided - the common way a policy set stops denying - not only when no policy applied.
@@ -93,7 +94,7 @@ function run(
   const slowSignals: Sig = {}
   const allowed = evaluate(policies, request('gold'), defaultEffect, combine, undefined, slowSignals).allowed
   const fastSignals: Sig = {}
-  const fast = evaluateFast(policies, request('gold'), defaultEffect, combine, undefined, fastSignals)
+  const fast = tableVerdict(policies, request('gold'), defaultEffect, combine, undefined, fastSignals)
   return {
     fast: { allowed: fast, failOpen: fastSignals.failOpen === true },
     slow: { allowed, failOpen: slowSignals.failOpen === true },
@@ -152,19 +153,22 @@ describe('failOpen is not raised where the allow is real', () => {
     expect(fast).toEqual({ allowed: false, failOpen: false })
   })
 
-  // Under allow-overrides the first allow ends the scan, so a defaulting sibling after it is never reached.
-  it('allow-overrides: the explicit allow is reached first', () => {
-    const { slow, fast } = run([allowRule, denyBanned('p1')], 'allow', 'allow-overrides')
-    expect(slow).toEqual({ allowed: true, failOpen: false })
-    expect(fast).toEqual({ allowed: true, failOpen: false })
-  })
-
   it('defaultEffect deny never raises it', () => {
     for (const combine of ['and', 'allow-overrides'] as const) {
       const { slow, fast } = run([denyBanned('p1')], 'deny', combine)
       expect(slow.failOpen).toBe(false)
       expect(fast.failOpen).toBe(false)
     }
+  })
+})
+
+// The interpreter stops at the first allow, so it never reaches a defaulting sibling after it. The table keeps no
+// order between policies: it counts every allow, and reports the sibling.
+describe('allow-overrides: an explicit allow before a defaulting policy', () => {
+  it('is raised by the table alone', () => {
+    const { slow, fast } = run([allowRule, denyBanned('p1')], 'allow', 'allow-overrides')
+    expect(slow).toEqual({ allowed: true, failOpen: false })
+    expect(fast).toEqual({ allowed: true, failOpen: true })
   })
 })
 
@@ -212,7 +216,8 @@ describe('voteSource says when defaultEffect gave the vote of one policy', () =>
   }
 })
 
-// A metric that moves in development but not in production is worse than none.
+// A metric that moves in development but not in production is worse than none. Development runs both engines and
+// reports the signal when either raises it.
 describe('dev/prod parity of the signal', () => {
   const sets: Array<[string, AccessControl.IPolicy[]]> = [
     ['defaulting only', [denyBanned('p1')]],
@@ -232,7 +237,8 @@ describe('dev/prod parity of the signal', () => {
       for (const defaultEffect of ['allow', 'deny'] as const) {
         it(`${name} / ${combine} / ${defaultEffect}`, () => {
           const { slow, fast } = run(policies, defaultEffect, combine)
-          expect(fast).toEqual(slow)
+          const development = { allowed: slow.allowed, failOpen: slow.failOpen || fast.failOpen }
+          expect(fast).toEqual(development)
         })
       }
     }

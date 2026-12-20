@@ -276,7 +276,7 @@ export namespace AccessControl {
    *
    * | Where | Second argument |
    * |---|---|
-   * | `iamEvaluate` / `iamEvaluateFast` | this type - the policy object |
+   * | `iamEvaluate` | this type - the policy object |
    * | `IamEngineTypes.IHooks.onPolicyError` | the policy **id**, a string |
    * | adapter configs | `IamAdapter.RowErrorHandler`'s `{ adapter, rowId }` |
    */

@@ -126,6 +126,13 @@ function assertFiniteAtLeast(field: string, value: number, min: number, constrai
   }
 }
 
+/** The reason on a deny the engine returned without evaluating; `IDecision.failure` carries the same three names. */
+const UNEVALUATED_DENY_REASON = {
+  evaluation: 'Evaluation error',
+  input: 'invalid subjectId',
+  resolution: 'Subject resolution error',
+} as const
+
 /**
  * Evaluates access requests against RBAC roles and ABAC policies loaded and cached from its adapter.
  * Decisions combine across policies per `policyCombine` (default `'and'`; see {@link AccessControl.PolicyCombine}).
@@ -145,13 +152,6 @@ function assertFiniteAtLeast(field: string, value: number, min: number, constrai
  * const trace = await engine.explain('user-1', 'delete', post)
  * ```
  */
-/** The reason on a deny the engine returned without evaluating; `IDecision.failure` carries the same three names. */
-const UNEVALUATED_DENY_REASON = {
-  evaluation: 'Evaluation error',
-  input: 'invalid subjectId',
-  resolution: 'Subject resolution error',
-} as const
-
 export class IamEngine<
   TAction extends string = string,
   TResource extends string = string,
@@ -294,7 +294,7 @@ export class IamEngine<
       })
     }
 
-    // evaluateFast can't represent first-applicable; fail at construction.
+    // The table cannot represent first-applicable; fail at construction.
     if (this._mode === 'production' && this._policyCombine === 'first-applicable') {
       throwIamError('IAM_ENGINE_POLICY_COMBINE_INCOMPATIBLE', { mode: this._mode, policyCombine: this._policyCombine })
     }
@@ -563,12 +563,19 @@ export class IamEngine<
   /**
    * One evaluation. The compiled table gives the verdict in both modes; development also runs the interpreter
    * for `reason`/`policy`/`rule`, and throws if they disagree. Under `'first-applicable'` it runs the interpreter alone.
+   * SECURITY: the reserved refusal token (an unmappable method or path) is denied before any policy, since a `'*'`
+   * rule would match it.
    */
   private async _evaluateOnce(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     onPolicyError: ((err: Error, policy: AccessControl.IPolicy) => void) | undefined,
     signals: { failOpen?: boolean },
   ): Promise<{ allowed: boolean; decision?: AccessControl.IDecision }> {
+    if (iamIsReservedRefusal(req.action) || iamIsReservedRefusal(req.resource?.type)) {
+      const reason = 'Denied: the request names the reserved refusal token, which no policy can grant'
+      return { allowed: false, decision: this._syntheticDenyDecision('input', reason) }
+    }
+
     const table = await this._getCompiledTable()
 
     if (table === null) {
@@ -676,14 +683,13 @@ export class IamEngine<
     roleCache: IamLRUCache<AccessControl.IRole[]>
     policyCache: IamLRUCache<AccessControl.IPolicy[]>
   }): number {
-    const now = Date.now()
     const oldestExpiry = Math.min(
       deps.roleCache.expiresAt('all') ?? Number.POSITIVE_INFINITY,
       deps.policyCache.expiresAt('all') ?? Number.POSITIVE_INFINITY,
     )
-    if (!Number.isFinite(oldestExpiry)) return now
     // An entry expiring at E was read at E - cacheTTL; a capped entry reads older still, the safe direction.
-    return Math.min(now, oldestExpiry - this._cacheTTL)
+    // One that is not cached was read just now.
+    return Math.min(Date.now(), oldestExpiry - this._cacheTTL)
   }
 
   /** Builds the table from roles and raw policies (not the RBAC-merged view, which would double-count `__rbac__`). */
@@ -729,14 +735,10 @@ export class IamEngine<
   ): Promise<AccessControl.ModeResult<TMode>> {
     let req = request
     // Also for `afterEvaluate`/`onDeny`, whose production decision needs a real `duration`.
-    const t0 = this._hooks.onMetrics || this._hooks.afterEvaluate || this._hooks.onDeny ? performance.now() : 0
+    const t0 = this._observerT0()
 
-    // Trailing hooks run outside the evaluation try; a thrown hook must not
-    // rewrite an allow into deny via the catch.
-    let result: AccessControl.ModeResult<TMode>
-    let decisionForHooks: AccessControl.IDecision | null = null
-    let allowedForMetrics = false
-    let failOpenForMetrics = false
+    const signals: { failOpen?: boolean } = {}
+    let verdict: { allowed: boolean; decision?: AccessControl.IDecision }
     try {
       // Normalise non-array roles; string would substring-match `contains <role>`.
       if (req.subject && !Array.isArray(req.subject.roles)) {
@@ -748,31 +750,7 @@ export class IamEngine<
       }
 
       req = await this._runBeforeEvaluateAndDefaultClock(req)
-
-      const onPolicyError = this._onPolicyErrorAdapter()
-
-      // SECURITY: the reserved refusal token (an unmappable method or path) denies before any policy, since a `'*'`
-      // rule would match it. Inside the try so the hooks see this denial like any other.
-      if (iamIsReservedRefusal(req.action) || iamIsReservedRefusal(req.resource?.type)) {
-        const refusal = this._reservedRefusalDecision()
-        decisionForHooks = refusal
-        result = this._asResult(this._mode === 'production' ? false : refusal)
-        allowedForMetrics = false
-        failOpenForMetrics = false
-        await this._fireTrailingHooks(req, refusal, false, t0, false, true)
-        return result
-      }
-
-      const signals: { failOpen?: boolean } = {}
-      const verdict = await this._evaluateOnce(req, onPolicyError, signals)
-      if (verdict.decision !== undefined) {
-        decisionForHooks = verdict.decision
-        result = this._asResult(verdict.decision)
-      } else {
-        result = this._asResult(verdict.allowed)
-      }
-      allowedForMetrics = verdict.allowed
-      failOpenForMetrics = signals.failOpen === true
+      verdict = await this._evaluateOnce(req, this._onPolicyErrorAdapter(), signals)
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error))
       // Wrapped, so a throwing `onError` cannot escape the fail-closed deny.
@@ -785,8 +763,9 @@ export class IamEngine<
 
     // Outside the evaluation try, each hook wrapped, so a hook throw cannot rewrite the decision or skip the others.
     // Production has no `IDecision`, so one is built from the verdict.
-    await this._fireTrailingHooks(req, decisionForHooks, allowedForMetrics, t0, failOpenForMetrics, true)
-    return result
+    const { allowed, decision = null } = verdict
+    await this._fireTrailingHooks(req, decision, allowed, t0, signals.failOpen === true, true)
+    return this._asResult(this._mode === 'production' || decision === null ? allowed : decision)
   }
 
   /** A synthesized fail-closed decision for a non-evaluation deny: engine failure, not a policy vote. */
@@ -802,14 +781,6 @@ export class IamEngine<
       duration: 0,
       timestamp: Date.now(),
     }
-  }
-
-  /** The denial for the reserved refusal token, shared by `authorize` and `permissions`; an input failure. */
-  private _reservedRefusalDecision(): AccessControl.IDecision {
-    return this._syntheticDenyDecision(
-      'input',
-      'Denied: the request names the reserved refusal token, which no policy can grant',
-    )
   }
 
   /**
@@ -967,28 +938,24 @@ export class IamEngine<
 
   /**
    * Fires `afterEvaluate`/`onDeny` (if either is wired) and `onMetrics` (if `telemetry`) for one evaluated request.
-   * Shared by `authorize()`'s reserved-refusal branch, its main tail, and `permissions()`'s per-check loop tail, so
-   * the three can never drift on when a hook fires. `req: null` no-ops both - only the `permissions()` loop passes
-   * it, for a check whose own try threw before building one.
+   * Shared by `authorize()` and `permissions()`'s per-check loop, so the two can never drift on when a hook fires.
    */
   private async _fireTrailingHooks(
-    req: IamRequest.IAccessRequest<TAction, TResource, TScope> | null,
+    req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     decisionForHooks: AccessControl.IDecision | null,
     allowed: boolean,
     t0: number,
     failOpen: boolean,
     telemetry: boolean,
   ): Promise<void> {
-    if (req === null) return
-    const r = req
     if (this._hooks.afterEvaluate || this._hooks.onDeny) {
       const d = decisionForHooks ?? this._verdictOnlyDecision(allowed, t0)
-      await this._safeHookCall(() => this._hooks.afterEvaluate?.(r, d), 'afterEvaluate')
+      await this._safeHookCall(() => this._hooks.afterEvaluate?.(req, d), 'afterEvaluate')
       if (!d.allowed) {
-        await this._safeHookCall(() => this._hooks.onDeny?.(r, d), 'onDeny')
+        await this._safeHookCall(() => this._hooks.onDeny?.(req, d), 'onDeny')
       }
     }
-    if (telemetry) this._emitMetrics(r, allowed, t0, failOpen)
+    if (telemetry) this._emitMetrics(req, allowed, t0, failOpen)
   }
 
   /**
@@ -1175,10 +1142,9 @@ export class IamEngine<
       const t0 =
         (telemetry && this._hooks.onMetrics) || this._hooks.afterEvaluate || this._hooks.onDeny ? performance.now() : 0
 
-      let decisionForHooks: AccessControl.IDecision | null = null
-      let allowedForCheck = false
-      let failOpenForCheck = false
-      let evalReq: IamRequest.IAccessRequest<TAction, TResource, TScope> | null = null
+      const signals: { failOpen?: boolean } = {}
+      let req: IamRequest.IAccessRequest<TAction, TResource, TScope>
+      let verdict: { allowed: boolean; decision?: AccessControl.IDecision }
 
       try {
         let enrichedSubject = subject
@@ -1192,22 +1158,8 @@ export class IamEngine<
           }
         }
 
-        let req = this._checkRequest(enrichedSubject, c, environment)
-
-        req = await this._runBeforeEvaluateAndDefaultClock(req)
-
-        const signals: { failOpen?: boolean } = {}
-
-        // SECURITY: same path as `authorize()`, including the reserved-refusal check, repeated since this skips it.
-        const verdict =
-          iamIsReservedRefusal(req.action) || iamIsReservedRefusal(req.resource?.type)
-            ? { allowed: false, decision: this._reservedRefusalDecision() }
-            : await this._evaluateOnce(req, onPolicyError, signals)
-        map[key] = verdict.allowed
-        if (verdict.decision !== undefined) decisionForHooks = verdict.decision
-        allowedForCheck = verdict.allowed
-        failOpenForCheck = signals.failOpen === true
-        evalReq = req
+        req = await this._runBeforeEvaluateAndDefaultClock(this._checkRequest(enrichedSubject, c, environment))
+        verdict = await this._evaluateOnce(req, onPolicyError, signals)
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error))
         const errReq = this._checkRequest(subject, c, environment)
@@ -1217,8 +1169,10 @@ export class IamEngine<
         continue
       }
 
+      map[key] = verdict.allowed
       // Outside the try, as in authorize(), so a hook throw cannot rewrite the verdict.
-      await this._fireTrailingHooks(evalReq, decisionForHooks, allowedForCheck, t0, failOpenForCheck, telemetry)
+      const { allowed, decision = null } = verdict
+      await this._fireTrailingHooks(req, decision, allowed, t0, signals.failOpen === true, telemetry)
     }
 
     return this._asPermissionMap(map)

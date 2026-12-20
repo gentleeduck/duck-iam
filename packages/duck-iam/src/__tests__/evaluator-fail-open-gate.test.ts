@@ -29,25 +29,14 @@ describe('the evaluator applies the same fail-open opt-in as the engine', () => 
     ).toBe(true)
   })
 
-  it('iamEvaluateFast throws on defaultEffect allow without the opt-in', () => {
-    expect(
-      Iam.hasIamErrorCode(
-        footgunError(() => Iam.iamEvaluateFast([], req, 'allow')),
-        'IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED',
-      ),
-    ).toBe(true)
-  })
-
   it('allows the fail-open evaluation once intent is confirmed', () => {
     expect(Iam.iamEvaluate([], req, 'allow', 'and', undefined, undefined, undefined, true).allowed).toBe(true)
-    expect(Iam.iamEvaluateFast([], req, 'allow', 'and', undefined, undefined, undefined, true)).toBe(true)
   })
 
   // Controls: the default effect is the only thing gated, and the wrappers must
   // still evaluate rather than merely guard.
   it('leaves defaultEffect deny untouched', () => {
     expect(Iam.iamEvaluate([], req, 'deny').allowed).toBe(false)
-    expect(Iam.iamEvaluateFast([], req, 'deny')).toBe(false)
   })
 
   it('still reaches a real verdict through the wrappers', () => {
@@ -60,25 +49,18 @@ describe('the evaluator applies the same fail-open opt-in as the engine', () => 
       ],
     }
     expect(Iam.iamEvaluate([policy], req, 'deny').allowed).toBe(true)
-    expect(Iam.iamEvaluateFast([policy], req, 'deny')).toBe(true)
   })
 })
 
 describe('public surface: the evaluator is exported under prefixed names only', () => {
-  for (const name of ['evaluate', 'evaluateFast', 'evaluatePolicy', 'evaluatePolicyFast', 'indexPolicy']) {
+  for (const name of ['evaluate', 'evaluatePolicy', 'evaluatePolicyFast', 'indexPolicy']) {
     it(`does not export \`${name}\``, () => {
       expect(Object.hasOwn(Iam, name)).toBe(false)
     })
   }
 
   it('exports the prefixed replacements', () => {
-    for (const name of [
-      'iamEvaluate',
-      'iamEvaluateFast',
-      'iamEvaluatePolicy',
-      'iamEvaluatePolicyFast',
-      'iamIndexPolicy',
-    ]) {
+    for (const name of ['iamEvaluate', 'iamEvaluatePolicy', 'iamEvaluatePolicyFast', 'iamIndexPolicy']) {
       expect(Object.hasOwn(Iam, name)).toBe(true)
     }
   })

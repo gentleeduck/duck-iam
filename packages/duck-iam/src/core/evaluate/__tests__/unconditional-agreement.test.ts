@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
+import { tableVerdict } from '../../../test/table-verdict'
 import { evalConditionGroup, matchesUnconditionally } from '../../conditions/conditions'
 import { IamEngine } from '../../engine/engine'
 import type { AccessControl, IamRequest } from '../../types'
-import { evaluate, evaluateFast } from '../evaluate'
+import { evaluate } from '../evaluate'
 import { indexPolicy } from '../evaluate.libs'
 
 // `matchesUnconditionally` answers "may this rule match without evaluating it" for both fast paths,
@@ -16,13 +17,13 @@ const request: IamRequest.IAccessRequest = {
 }
 
 /** Built through JSON, the way an adapter row arrives, so shapes outside `IConditionGroup` need no cast. */
-function policyWith(conditions: unknown, effect: AccessControl.Effect = 'allow'): AccessControl.IPolicy {
+function policyWith(conditions: unknown, resource = 'post'): AccessControl.IPolicy {
   const rule: Record<string, unknown> = {
     actions: ['read'],
-    effect,
+    effect: 'allow',
     id: 'r',
     priority: 1,
-    resources: ['post'],
+    resources: [resource],
   }
   if (conditions !== undefined) rule.conditions = conditions
   return JSON.parse(JSON.stringify({ algorithm: 'deny-overrides', id: 'p', name: 'p', rules: [rule] }))
@@ -84,12 +85,14 @@ describe('matchesUnconditionally agrees with evalConditionGroup', () => {
   })
 })
 
-describe('both engines reach the same verdict for every shape', () => {
+describe('every path reaches the same verdict for every shape', () => {
+  // `post` is answered from a table cell, and `*` by `evaluatePolicyFast`.
   it.each(SHAPES)('$label', ({ conditions }) => {
-    const policy = policyWith(conditions)
-    const slow = evaluate([policy], request, 'deny', 'and', vi.fn()).allowed
-    const fast = evaluateFast([policy], request, 'deny', 'and', vi.fn())
-    expect(fast).toBe(slow)
+    for (const resource of ['post', '*']) {
+      const policy = policyWith(conditions, resource)
+      const slow = evaluate([policy], request, 'deny', 'and', vi.fn()).allowed
+      expect(tableVerdict([policy], request, 'deny', 'and', vi.fn()), resource).toBe(slow)
+    }
   })
 
   // A precomputed cell is a third answer to the same question and must agree too.

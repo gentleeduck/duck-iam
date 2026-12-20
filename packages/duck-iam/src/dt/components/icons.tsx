@@ -25,7 +25,7 @@ interface StrokeIconProps {
   children: ReactNode
 }
 
-/** The `viewBox="0 0 16 16"` + stroke `base` every icon but {@link Dot} shares; only the path(s) differ. */
+/** The `viewBox="0 0 16 16"` + stroke `base` every icon shares; only the path(s) differ. */
 function StrokeIcon({ size, className, style, children }: StrokeIconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" {...base} className={className} style={style}>
@@ -95,15 +95,6 @@ export function CornerUpRight({ size = 12, className, style }: IconProps) {
     <StrokeIcon className={className} size={size} style={style}>
       <path d="M3 12V6a2 2 0 0 1 2-2h8M10 1l4 3-4 3" />
     </StrokeIcon>
-  )
-}
-
-/** A filled circle, so it skips the shared `base` stroke attributes; defaults to 4px. */
-export function Dot({ size = 4, className, style }: IconProps) {
-  return (
-    <svg aria-hidden focusable="false" width={size} height={size} viewBox="0 0 4 4" className={className} style={style}>
-      <circle cx="2" cy="2" r="2" fill="currentColor" />
-    </svg>
   )
 }
 

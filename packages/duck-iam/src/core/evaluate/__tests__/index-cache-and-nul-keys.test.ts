@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { tableVerdict } from '../../../test/table-verdict'
 import type { AccessControl, IamRequest } from '../../types'
-import { evaluate, evaluateFast } from '../evaluate'
+import { evaluate, evaluatePolicyFast } from '../evaluate'
 import { indexPolicy } from '../evaluate.libs'
 
 /** An embedded NUL, built rather than written so the file stays greppable. */
@@ -34,12 +35,12 @@ describe('indexPolicy memo tracks the rules array, not the policy object', () =>
       rules: [rule('r-allow', 'read', 'post')],
     }
     const req = request('read', 'post')
-    expect(evaluateFast([policy], req, 'deny', 'and')).toBe(true)
+    expect(evaluatePolicyFast(policy, req, 'deny')).toBe(true)
 
     Object.assign(policy, { rules: [rule('r-deny', 'read', 'post', 'deny')] })
 
     const slow = evaluate([policy], req, 'deny', 'and').allowed
-    expect(evaluateFast([policy], req, 'deny', 'and')).toBe(slow)
+    expect(evaluatePolicyFast(policy, req, 'deny')).toBe(slow)
     expect(slow).toBe(false)
   })
 
@@ -47,15 +48,15 @@ describe('indexPolicy memo tracks the rules array, not the policy object', () =>
     const rules: AccessControl.IRule[] = [rule('r-allow', 'read', 'post')]
     const policy: AccessControl.IPolicy = { algorithm: 'deny-overrides', id: 'p2', name: 'p2', rules }
     const req = request('read', 'post')
-    expect(evaluateFast([policy], req, 'deny', 'and')).toBe(true)
+    expect(evaluatePolicyFast(policy, req, 'deny')).toBe(true)
 
     rules.push(rule('r-deny', 'read', 'post', 'deny'))
 
-    expect(evaluateFast([policy], req, 'deny', 'and')).toBe(evaluate([policy], req, 'deny', 'and').allowed)
-    expect(evaluateFast([policy], req, 'deny', 'and')).toBe(false)
+    expect(evaluatePolicyFast(policy, req, 'deny')).toBe(evaluate([policy], req, 'deny', 'and').allowed)
+    expect(evaluatePolicyFast(policy, req, 'deny')).toBe(false)
   })
 
-  // The precomputed map bakes in the algorithm. Asserted on the index, since `evaluateFast` re-reads the algorithm
+  // The precomputed map bakes in the algorithm. Asserted on the index, since `evaluatePolicyFast` re-reads the algorithm
   // live for these rules and would mask a stale one.
   it('rebuilds after the combining algorithm changes', () => {
     const policy: AccessControl.IPolicy = {
@@ -94,25 +95,26 @@ describe('a NUL in an action or resource name cannot forge a bucket hit', () => 
   }
   const victim = request('read', `post${NUL}x`)
 
-  it('the fast path agrees with the interpreter that nothing applies', () => {
+  it('the fast path and the table agree with the interpreter that nothing applies', () => {
     const slow = evaluate([colliding], victim, 'deny', 'and')
     expect(slow.allowed).toBe(false)
     expect(slow.rule).toBeUndefined()
-    expect(evaluateFast([colliding], victim, 'deny', 'and')).toBe(false)
+    expect(evaluatePolicyFast(colliding, victim, 'deny')).toBeNull()
+    expect(tableVerdict([colliding], victim, 'deny', 'and')).toBe(false)
   })
 
   it('agrees under allow-overrides too', () => {
     const policy: AccessControl.IPolicy = { ...colliding, algorithm: 'allow-overrides' }
-    expect(evaluateFast([policy], victim, 'deny', 'allow-overrides')).toBe(
-      evaluate([policy], victim, 'deny', 'allow-overrides').allowed,
-    )
-    expect(evaluateFast([policy], victim, 'deny', 'allow-overrides')).toBe(false)
+    expect(evaluate([policy], victim, 'deny', 'allow-overrides').allowed).toBe(false)
+    expect(evaluatePolicyFast(policy, victim, 'deny')).toBeNull()
+    expect(tableVerdict([policy], victim, 'deny', 'allow-overrides')).toBe(false)
   })
 
   // Control: the rule did not simply fall out of the index.
   it('the rule still matches its own action and resource', () => {
     const own = request(`read${NUL}post`, 'x')
-    expect(evaluateFast([colliding], own, 'deny', 'and')).toBe(true)
+    expect(evaluatePolicyFast(colliding, own, 'deny')).toBe(true)
+    expect(tableVerdict([colliding], own, 'deny', 'and')).toBe(true)
     expect(evaluate([colliding], own, 'deny', 'and').allowed).toBe(true)
   })
 

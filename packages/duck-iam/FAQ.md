@@ -14,24 +14,18 @@ hot path is a couple of `Map` lookups.
 
 ### 1. There are two evaluators, and `mode` does not pick between them
 
-The interpreter has two entry points. `src/core/evaluate/evaluate.ts` defines
-them as `evaluate` / `evaluateFast`; the package exports them through
-`evaluate.public.ts` under their public names:
+The interpreter is `evaluate` in `src/core/evaluate/evaluate.ts`. It walks the
+policies and returns a full `IDecision`: which rule fired, why, how long it took
+and when.
 
-| Export | Returns |
-|------|---------|
-| `iamEvaluate` | full `IDecision` object (which rule fired, why, duration, timestamp) |
-| `iamEvaluateFast` | plain `boolean` |
-
-**Neither is what `engine.can()` answers from.** The compiled table
+**It is not what `engine.can()` answers from.** The compiled table
 (`core/engine/compiled/`) produces the verdict in *both* modes; `development`
 additionally runs the interpreter to attach `reason` / `policy` / `rule`
 provenance and throws if the two disagree. So `mode` buys you provenance and a
-cross-check, not a different evaluator, and the interpreter's fast path is not
-reachable from `can()` at all. See §11.
+cross-check, not a different evaluator. See §11.
 
-Both are reachable as direct exports, as are the single-policy pair
-`iamEvaluatePolicy` / `iamEvaluatePolicyFast`. All four take `defaultEffect` as
+The package exports the interpreter as `iamEvaluate`, next to the single-policy
+pair `iamEvaluatePolicy` / `iamEvaluatePolicyFast`. All three take `defaultEffect` as
 an argument and throw on `'allow'` unless you also pass `allowFailOpen: true`,
 the same gate the engine applies. That route runs no validator: the engine
 validates on `admin.savePolicy` / `admin.import` and the persistent adapters
@@ -181,12 +175,12 @@ See [`README.md`'s performance section](./README.md#performance) for the
 numbers against 5 other JS authorization libraries: the bare rule-matching
 benchmark and the real `engine.can()` entry point (adapter + hooks + subject
 resolution + compiled table), which are two different things worth keeping
-separate. They are anchored there to the version they were measured at, 5.6.0,
+separate. They are anchored there to the version they were measured at, 6.0.0,
 so a stale figure is visible as one. Kept in one place here instead of duplicated, since a
 second copy is a second thing to go stale when the benchmark is re-run.
 
 The short version: `engine.can()` in `mode: 'production'` runs at roughly
-1M+ ops/sec - sub-microsecond per check, invisible next to a single database
+2M checks/sec - half a microsecond each, invisible next to a single database
 round trip in any real request.
 
 Run it yourself: `bun run bench` in `packages/duck-iam`.
@@ -196,11 +190,11 @@ Run it yourself: `bun run bench` in `packages/duck-iam`.
 Because CASL compiles its rules into a hash table when you build the ability
 object, and that object is immutable. duck-iam supports policies that change at
 runtime (an admin edits a role, a policy is written to the database, a Redis
-message invalidates the cache), so it carries one extra `Map` lookup and a
-cache-validity check per call. That is the whole 2x.
+message invalidates the cache), so it carries a few more `Map` lookups and a
+cache-validity check per call.
 
-That 2x is the rule-matching row of the README table - `iamEvaluateFast()`
-against a pre-built CASL ability, roughly 130ns a call against 60ns. The
+That is the rule-matching row of the README table - `iamEvaluatePolicyFast()`
+against a pre-built CASL ability, roughly 21ns a check against 12ns. The
 `engine.can()` row is a wider gap because it is measuring a wider job: adapter,
 hooks, subject resolution and cache checks are in that number and are not in
 CASL's. If your rules are static and known at build time, CASL is the better

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { mulberry32 } from '../../../test/mulberry32'
+import { tableVerdict } from '../../../test/table-verdict'
 import type { AccessControl, IamRequest } from '../../types'
-import { evaluate, evaluateFast } from '../evaluate'
+import { evaluate } from '../evaluate'
 
 // Shuffled orderings for priority ties, where bucket order and source order differ. Parity across engines is a
 // guarantee; order-dependence is the documented cost of source order being the tie-break.
@@ -66,11 +67,11 @@ describe('equal-priority tie-break under shuffled rule order', () => {
           rules: shuffled(rng, rules),
         }
         const slow = evaluate([policy], request, 'deny', 'and').allowed
-        const fast = evaluateFast([policy], request, 'deny', 'and')
+        const fast = tableVerdict([policy], request, 'deny', 'and')
         checked++
         if (slow !== fast) {
           throw new Error(
-            `Divergence at multiset ${i} shuffle ${s}: evaluate=${slow} evaluateFast=${fast}\n${JSON.stringify(policy, null, 2)}`,
+            `Divergence at multiset ${i} shuffle ${s}: evaluate=${slow} table=${fast}\n${JSON.stringify(policy, null, 2)}`,
           )
         }
       }
@@ -115,7 +116,7 @@ describe('equal-priority tie-break under shuffled rule order', () => {
         rules: shuffled(rng, rules),
       }
       expect(evaluate([policy], request, 'deny', 'and').allowed).toBe(false)
-      expect(evaluateFast([policy], request, 'deny', 'and')).toBe(false)
+      expect(tableVerdict([policy], request, 'deny', 'and')).toBe(false)
     }
   })
 })

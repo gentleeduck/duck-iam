@@ -152,16 +152,6 @@ function allowedByDefaultEffect(decision: AccessControl.IDecision): boolean {
   return decision.allowed && decision.rule === undefined && decision.applicable !== false
 }
 
-/**
- * `defaultEffect === 'allow'`, flagging `signals.failOpen` when so - the "nothing voted" outcome both evaluators
- * reach when no policy decided the request.
- */
-function defaultAllowed(defaultEffect: AccessControl.Effect, signals?: IEvalSignals): boolean {
-  const allowed = defaultEffect === 'allow'
-  if (signals && allowed) signals.failOpen = true
-  return allowed
-}
-
 /** The cross-policy fallback decision {@link evaluate} returns when nothing decided; only `reason` varies by caller. */
 function defaultDecision(
   defaultEffect: AccessControl.Effect,
@@ -169,8 +159,10 @@ function defaultDecision(
   reason: string,
   signals?: IEvalSignals,
 ): AccessControl.IDecision {
+  const allowed = defaultEffect === 'allow'
+  if (signals && allowed) signals.failOpen = true
   return {
-    allowed: defaultAllowed(defaultEffect, signals),
+    allowed,
     effect: defaultEffect,
     reason,
     duration: performance.now() - start,
@@ -472,85 +464,7 @@ export function evaluatePolicyFast(
 }
 
 /**
- * Fast multi-policy evaluation returning a boolean; mirrors {@link evaluate}'s `combine` modes (no `first-applicable`).
- *
- * @param policies - All policies to evaluate.
- * @param request - The access request.
- * @param defaultEffect - Effect to use when no rule fires.
- * @param combine - Cross-policy combine strategy.
- * @param onPolicyError - Invoked when a single policy throws; the offender is Indeterminate, never NotApplicable.
- * @param signals - Optional {@link IEvalSignals} out-parameter; `failOpen` is set on a default-effect allow.
- * @param caches - Optional per-Engine regex / path caches; falls back to the module-global ones.
- * @returns `true` when the final verdict is allow, `false` otherwise.
- */
-export function evaluateFast(
-  policies: AccessControl.IPolicy[],
-  request: IamRequest.IAccessRequest,
-  defaultEffect: AccessControl.Effect = 'deny',
-  combine: AccessControl.PolicyCombine = 'and',
-  onPolicyError?: AccessControl.PolicyErrorHandler,
-  signals?: IEvalSignals,
-  caches?: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> },
-): boolean {
-  if (policies.length === 0) {
-    return defaultAllowed(defaultEffect, signals)
-  }
-
-  /**
-   * Mirrors the slow path's `safeEval`; see it for the Indeterminate contract.
-   * SECURITY: neither vote is skippable, and returning `null` here would skip it.
-   */
-  const voteSource: IVoteSource = { fromDefault: false }
-  const safeEval = (policy: AccessControl.IPolicy): boolean | null => {
-    try {
-      return evaluatePolicyFast(policy, request, defaultEffect, caches, voteSource, onPolicyError)
-    } catch (err) {
-      safeErrorReport(onPolicyError, err, policy)
-      voteSource.fromDefault = false
-      if (policyHasDenyRule(policy)) return false
-      voteSource.fromDefault = true
-      return defaultEffect === 'allow'
-    }
-  }
-
-  if (combine === 'allow-overrides') {
-    let anyApplicable = false
-    for (const policy of policies) {
-      const r = safeEval(policy)
-      if (r === null) continue
-      anyApplicable = true
-      if (r) {
-        // The policy that allowed is the only contributor under this combine.
-        if (signals && voteSource.fromDefault) signals.failOpen = true
-        return true
-      }
-    }
-    if (!anyApplicable) {
-      return defaultAllowed(defaultEffect, signals)
-    }
-    return false
-  }
-
-  // 'and' (and 'first-applicable' fall-through, which Engine ctor blocks for prod).
-  let anyApplicable = false
-  let defaultSourced = false
-  for (const policy of policies) {
-    const r = safeEval(policy)
-    if (r === null) continue
-    anyApplicable = true
-    if (!r) return false
-    if (voteSource.fromDefault) defaultSourced = true
-  }
-  if (!anyApplicable) {
-    return defaultAllowed(defaultEffect, signals)
-  }
-  // Mirrors the interpreter: every applicable policy contributed, so one resting on `defaultEffect` is fail-open.
-  if (signals && defaultSourced) signals.failOpen = true
-  return true
-}
-
-/**
- * Out-parameter for {@link evaluate} and {@link evaluateFast}: callers pass an empty object and read it after.
+ * Out-parameter for {@link evaluate}: callers pass an empty object and read it after.
  * Carries the detail a verdict cannot, for metrics.
  */
 export interface IEvalSignals {

@@ -56,7 +56,7 @@ const roles: AccessControl.IRole<TAction, TResource, TRole, TScope>[] = [
 // ---------------------------------------------------------------------------
 // 2. Policies — one plain unconditional rule (CONST_ALLOW cell), one real
 //    ABAC condition (DYNAMIC cell, hits evaluateDynamicCell), one wildcard
-//    action (residual policy, skips the mask fast path entirely).
+//    action (residual policy, evaluated on every request).
 // ---------------------------------------------------------------------------
 const policies: AccessControl.IPolicy<TAction, TResource, TRole>[] = [
   {
@@ -140,7 +140,7 @@ async function main() {
     await engine.can('bob', 'read', { type: 'post', attributes: {} }),
   )
 
-  // // --- RBAC mask miss, falls through to residual/DYNAMIC policy
+  // // --- No role grants this without a scope, so the DYNAMIC policy decides
   // log(
   //   "alice (viewer only) can update her own 'post' (DYNAMIC cell, ownership condition true)",
   //   await engine.can('bob', 'update', { type: 'post', attributes: { ownerId: 'bob' } }),
@@ -150,7 +150,7 @@ async function main() {
   //   await engine.can('bob', 'update', { type: 'post', attributes: { ownerId: 'not-bob' } }),
   // )
 
-  // // --- Wildcard residual policy: never in the mask, always falls to policy eval
+  // // --- Wildcard residual policy: never in a cell, evaluated on every request
   // log(
   //   "carol (admin) can 'admin:ban' a post (residual wildcard policy)",
   //   await engine.can('carol', 'admin:ban', { type: 'post', attributes: {} }),
