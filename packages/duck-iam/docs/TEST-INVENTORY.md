@@ -163,7 +163,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/broken-adapter-fail-closed.test.ts` | 5 | a broken store read |
 | `core/engine/__tests__/compile-failure-is-reported.test.ts` | 24 | a compile failure fails closed and is reported |
 | `core/engine/__tests__/compiled.errors.test.ts` | 30 | compileTable throws IAM_POLICY_COMPILE_FAILED for a shape it cannot walk |
-| `core/engine/__tests__/condition-path-dead-on-arrival.test.ts` | 11 | a condition reading a path that can never resolve is reported |
+| `core/engine/__tests__/condition-path-dead-on-arrival.test.ts` | 12 | a condition reading a path that can never resolve is reported |
 | `core/engine/__tests__/dead-rule-reports-do-not-suppress-each-other.test.ts` | 5 | a rule dead for two unrelated reasons at once reports both |
 | `core/engine/__tests__/decision-failure-discriminant.test.ts` | 6 | IDecision distinguishes a policy deny from a broken engine |
 | `core/engine/__tests__/development-mode-announces-itself.test.ts` | 6 | development mode announces itself |
@@ -312,7 +312,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 66 | validateRoles() |
-| **Subtotal** | **3376** | |
+| **Subtotal** | **3377** | |
 
 ---
 
@@ -456,7 +456,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 282 |
 | Adapters | 57 | 1710 |
 | Clients | 12 | 146 |
-| Core | 187 | 3376 |
+| Core | 187 | 3377 |
 | Devtools | 9 | 203 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
@@ -464,4 +464,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **346** | **7119** |
+| **Total** | **346** | **7120** |

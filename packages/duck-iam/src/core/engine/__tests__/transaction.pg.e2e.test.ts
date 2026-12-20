@@ -23,7 +23,7 @@ type Role = 'admin' | 'viewer'
 
 const TABLES = { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles }
 // The full drizzle operator bundle, so the adapter runs its deployment statements.
-// NOTE: without `or` batch revokes go one DELETE per row; without `isNull` scope moves fall back to revoke + assign.
+// NOTE: without `or` batch revokes go one DELETE per row; without `isNull` no scope is moved.
 const OPS = { and, eq, isNull, or }
 
 suite('E2E IamEngine.withTransaction on real Postgres', () => {

@@ -27,3 +27,11 @@ nothing in a production bundle, whatever the engine's mode, as the docs say.
 
 **A broken `onPolicyError` is logged once.** When the hook itself throws, the engine logged that on every check. Now it
 does so once per hook.
+
+**Four messages say what happens.** If a log alert looks for the old words, change it.
+
+- A condition on a path that can never resolve: the warning said the rule never fires. With `neq`, `nin`,
+  `not_contains` or `not_exists` the condition always holds, so an allow grants everybody.
+- A target role that nothing defines: the warning said the policy applies to nobody, also when it targets other roles.
+- `UNREACHABLE_TARGET` said the policy denies such a request. It only never allows it.
+- Drizzle without `ops.isNull`: the warning said a move falls back to revoke and assign. Nothing is moved without it.

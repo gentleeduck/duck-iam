@@ -118,7 +118,8 @@ function provenance(actor: string | undefined): {
 }
 
 /**
- * Warns once per process for each optional op left out; both fallbacks are correct but slower.
+ * Warns once per process for each optional op left out: without `isNull` no grant is moved, without `or` a batch
+ * revoke is slower.
  * INFO: neither can be derived - `eq(col, null)` is not `IS NULL` in SQL, and `or` cannot be built from `eq`/`and`.
  */
 function warnMissingOps(ops: { isNull?: unknown; or?: unknown }): void {
@@ -126,7 +127,7 @@ function warnMissingOps(ops: { isNull?: unknown; or?: unknown }): void {
   if (typeof ops.isNull !== 'function' && !warnedMissingOps.has('isNull')) {
     warnedMissingOps.add('isNull')
     missing.push(
-      '`isNull` - updateAssignmentScope() cannot match an unscoped (NULL) assignment in place and falls back to revoke + assign',
+      '`isNull` - updateAssignmentScope() cannot match an unscoped (NULL) assignment, so it moves no grant at all',
     )
   }
   if (typeof ops.or !== 'function' && !warnedMissingOps.has('or')) {
@@ -717,8 +718,8 @@ export class IamDrizzleAdapter<
   /**
    * Moves `(subjectId, roleId, fromScope)` to `toScope` in place; if `toScope` is already actively held, drops the
    * source row instead. If that hold has elapsed, it is cleared and the source row moves into its place.
-   * Returns `false` without `ops.isNull` (unscoped needs `IS NULL`) or when nothing matches, so the engine
-   * falls back to revoke + assign.
+   * Returns `false` when nothing matches, and always without `ops.isNull` (unscoped needs `IS NULL`); the engine then
+   * writes nothing.
    */
   async updateAssignmentScope(
     subjectId: string,

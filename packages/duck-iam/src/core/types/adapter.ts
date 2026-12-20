@@ -138,7 +138,7 @@ export namespace IamAdapter {
     revokeRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IRevokeOptions): Promise<void>
     /**
      * Moves a `(subjectId, roleId, fromScope)` assignment to `toScope` in one write. Returns `false` when none matches,
-     * and the engine falls back to {@link IamAdapter.ISubjectStore.assignRole}. Adapters with no in-place update omit it (revoke + assign).
+     * and the engine then writes nothing. An adapter with no in-place update omits it: the engine revokes and assigns.
      */
     updateAssignmentScope?(
       subjectId: string,

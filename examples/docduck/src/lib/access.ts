@@ -30,9 +30,9 @@ export const adapter = new IamDrizzleAdapter<AppAction, AppResource, string, str
     attrs: iamSubjectAttrs,
   },
   // `isNull` and `or` are optional to the adapter but it runs degraded without
-  // them: an unscoped assignment cannot be matched in place, so moving a role
-  // between scopes falls back to revoke + assign, and a bulk revoke issues one
-  // DELETE per row. The devtools Subjects panel does both.
+  // them: an unscoped assignment cannot be matched, so no role is moved between
+  // scopes, and a bulk revoke issues one DELETE per row. The devtools Subjects
+  // panel does both.
   ops: { eq, and, isNull, or },
 })
 

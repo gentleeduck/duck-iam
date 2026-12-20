@@ -1,5 +1,5 @@
 // INFO: `eq(col, null)` is not `IS NULL` in SQL, so `updateAssignmentScope` needs `ops.isNull` for unscoped rows.
-// Without it the method returns false and the engine falls back to revoke + assign.
+// Without it the method returns false and the engine writes nothing.
 import { beforeEach, describe, expect, it } from 'vitest'
 import { type IamDrizzle, IamDrizzleAdapter } from '../index'
 import { fakeSql } from './fake-sql'
@@ -148,7 +148,7 @@ describe('IamDrizzleAdapter.updateAssignmentScope', () => {
     expect(mock.assignments).toEqual([{ id: 'a1', subjectId: 'sub-1', roleId: 'editor', scope: 'org-1' }])
   })
 
-  it('returns false without ops.isNull, leaving the row untouched for the engine to fall back on', async () => {
+  it('returns false without ops.isNull, leaving the row untouched', async () => {
     const { isNull, ...opsWithoutIsNull } = mock.config.ops
     const adapter = new IamDrizzleAdapter<A, R, Ro, S>({ ...mock.config, ops: opsWithoutIsNull })
     const moved = await adapter.updateAssignmentScope('sub-1', 'editor', 'org-1', 'org-2')

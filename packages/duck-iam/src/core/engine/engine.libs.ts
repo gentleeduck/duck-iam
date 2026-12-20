@@ -304,8 +304,8 @@ function reportOnce(
 /**
  * Reports a rule that no request can reach, for reasons wholly inside the rule - an empty target list or a
  * condition that is false whatever the request holds.
- * SECURITY: `validatePolicy` rejects the empty lists, but nothing on the load path calls it, so a seeded or
- * migrated row carries them in silently; the condition shapes are not rejected even at write time.
+ * SECURITY: `validatePolicy` rejects the empty lists, but nothing calls it on a row seeded into a memory adapter or
+ * read by one of your own, so they arrive silently; the condition shapes are not rejected even at write time.
  */
 export function reportUnmatchableRules(
   policies: readonly AccessControl.IPolicy[],
@@ -330,7 +330,7 @@ export function reportUnmatchableRules(
 /**
  * Reports a condition naming a dot-path that can never resolve - a root outside `subject` / `resource` /
  * `environment`, or a segment the resolver refuses. `resolve` answers `null` for those on every request, so the
- * rule never matches for any input. Unlike an absent attribute, this is decidable without seeing a request.
+ * condition has one answer for any input. Unlike an absent attribute, this is decidable without seeing a request.
  */
 export function reportDeadConditionPaths(
   policies: readonly AccessControl.IPolicy[],
@@ -344,10 +344,11 @@ export function reportDeadConditionPaths(
         seen,
         `${policy.id}\u0000${rule.id}\u0000${path}`,
         policy.id,
-        `[@gentleduck/iam:engine] policy ${JSON.stringify(policy.id)} rule ${JSON.stringify(rule.id)} reads ` +
-          `${JSON.stringify(path)}, which resolves to null on every request - the root must be "subject", ` +
-          '"resource" or "environment", and no segment may be a prototype key. The condition cannot be ' +
-          `satisfied by any input, so ${rule.effect === 'deny' ? 'a deny' : 'an allow'} written this way never fires.`,
+        `[@gentleduck/iam:engine] policy ${JSON.stringify(policy.id)} rule ${JSON.stringify(rule.id)} ` +
+          `(${rule.effect}) reads ${JSON.stringify(path)}, which resolves to null on every request - the root must be ` +
+          '"subject", "resource" or "environment", and no segment may be a prototype key. So the condition gives every ' +
+          'request the same answer: never true with "eq" or "in", always true with "neq", "nin", "not_contains" or ' +
+          '"not_exists". Fix the path.',
         report,
       )
     })
@@ -440,7 +441,8 @@ export function reportDeadPolicyTargets(
 
 /**
  * Reports each `targets.roles` entry naming no stored role, once per pair. `policyApplies` matches that list by
- * equality, so the policy applies to nobody: a deny written that way never fires and nothing else reports it.
+ * equality, so the entry reaches only a subject assigned that very id: a deny written that way misses everyone it was
+ * meant for, and nothing else reports it.
  */
 export function reportUnreachableRoleTargets(
   policies: readonly AccessControl.IPolicy[],
@@ -459,8 +461,9 @@ export function reportUnreachableRoleTargets(
         `${policy.id}\u0000${roleId}`,
         policy.id,
         `[@gentleduck/iam:engine] policy ${JSON.stringify(policy.id)} targets role ${JSON.stringify(roleId)}, ` +
-          'which no stored role defines. Targets are matched by equality, so the policy applies to no subject - ' +
-          'a deny written this way never fires. Fix the id or drop the target.',
+          'which no stored role defines. Targets are matched by equality, so the entry reaches only a subject ' +
+          'assigned that very id, and a policy that targets nothing else is skipped for everyone else. ' +
+          'Fix the id or drop the target.',
         report,
       )
     }
