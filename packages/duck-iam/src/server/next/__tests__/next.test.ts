@@ -286,6 +286,18 @@ describe('createIamAdminHandlers onAdminMutation', () => {
     return new Request(url, init)
   }
 
+  it('refuses to be built without an authorize callback', () => {
+    for (const opts of [undefined, {}, { authorize: true }]) {
+      try {
+        createIamAdminHandlers(makeEngine(), opts as never)
+        throw new Error('expected IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED')
+      } catch (err) {
+        if (!hasIamErrorCode(err, 'IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED')) throw err
+        expect(err.meta).toEqual({ framework: 'next', fn: 'createIamAdminHandlers' })
+      }
+    }
+  })
+
   it('csrfCheck rejecting blocks mutation with 403, authorize never called', async () => {
     const engine = makeEngine()
     let authorizeCalled = false

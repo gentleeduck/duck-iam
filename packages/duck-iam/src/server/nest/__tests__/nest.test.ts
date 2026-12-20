@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamEngine } from '../../../core/engine'
+import { hasIamErrorCode } from '../../../core/errors'
 import type { AccessControl } from '../../../core/types'
 import {
   createIamAdminOperations,
@@ -260,6 +261,18 @@ describe('createIamAdminOperations onAdminMutation', () => {
       ReturnType<typeof createIamAdminOperations<Action, ResourceType, RoleId, Scope>>['savePolicy']
     >[0]
   }
+
+  it('refuses to be built without an authorize callback', () => {
+    for (const opts of [undefined, {}, { authorize: true }]) {
+      try {
+        createIamAdminOperations(makeEngine(), opts as never)
+        throw new Error('expected IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED')
+      } catch (err) {
+        if (!hasIamErrorCode(err, 'IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED')) throw err
+        expect(err.meta).toEqual({ framework: 'nest', fn: 'createIamAdminOperations' })
+      }
+    }
+  })
 
   it('csrfCheck rejecting throws 403 before authorize runs', async () => {
     const engine = makeEngine()

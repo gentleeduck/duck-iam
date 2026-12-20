@@ -54,20 +54,20 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/drizzle/__tests__/drizzle-native-attr-shape.test.ts` | 13 | IamDrizzleAdapter native JSONB shape validation |
 | `adapters/drizzle/__tests__/drizzle-sqlite-real-engine.test.ts` | 13 | drizzle sqlite dialect, against a real SQLite engine |
 | `adapters/drizzle/__tests__/drizzle-update-assignment-scope.test.ts` | 7 | IamDrizzleAdapter.updateAssignmentScope |
-| `adapters/drizzle/__tests__/drizzle.test.ts` | 233 | IamDrizzleAdapter |
+| `adapters/drizzle/__tests__/drizzle.test.ts` | 234 | IamDrizzleAdapter |
 | `adapters/drizzle/__tests__/ops-wiring-types.test.ts` | 3 | drizzle-orm operators satisfy the adapter ops bundle as-is |
 | `adapters/drizzle/__tests__/schema-parity.test.ts` | 33 | the dialect-only allow-list stays honest |
 | `adapters/drizzle/__tests__/with-client.test.ts` | 5 | IamAdapter.withClient |
 | `adapters/file/__tests__/file-atomic-write.test.ts` | 7 | file adapter writes atomically when the driver supports rename |
 | `adapters/file/__tests__/file-containment-window.test.ts` | 3 | file adapter containment is checked on a cache miss and on every write |
 | `adapters/file/__tests__/file-corrupt-assignments.test.ts` | 23 | file adapter: a malformed assignments row fails closed |
-| `adapters/file/__tests__/file-corrupt-attributes-persist.test.ts` | 3 | file adapter: a corrupt attributes row survives a flush |
+| `adapters/file/__tests__/file-corrupt-attributes-persist.test.ts` | 4 | file adapter: a corrupt attributes row survives a flush |
 | `adapters/file/__tests__/file-failed-write-cache.test.ts` | 5 | a write the store refused leaves no grant behind |
 | `adapters/file/__tests__/file-input-shape.test.ts` | 3 | IamFileAdapter direct-call input shape |
 | `adapters/file/__tests__/file-io-failure.test.ts` | 5 | IamFileAdapter I/O failure handling |
 | `adapters/file/__tests__/file-malformed-payload.test.ts` | 24 | IamFileAdapter malformed assignments/attributes |
 | `adapters/file/__tests__/file-rootdir-warn.test.ts` | 5 | the missing-rootDir warning, against a module whose latch has not fired |
-| `adapters/file/__tests__/file.test.ts` | 111 | IamFileAdapter |
+| `adapters/file/__tests__/file.test.ts` | 112 | IamFileAdapter |
 | `adapters/http/__tests__/http-compliance.test.ts` | 75 |  |
 | `adapters/http/__tests__/http-config-numbers.test.ts` | 13 | a numeric option that would disable what it configures is refused |
 | `adapters/http/__tests__/http-empty-body.test.ts` | 8 | a bodiless success is not a parse error |
@@ -97,7 +97,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 8 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
 | `adapters/redis/__tests__/redis.test.ts` | 130 | IamRedisAdapter |
-| **Subtotal** | **1710** | |
+| **Subtotal** | **1713** | |
 
 ---
 
@@ -342,7 +342,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `invalidators/redis/__tests__/envelope-channel-binding.test.ts` | 7 | a signed envelope is bound to the channel it was signed for |
 | `invalidators/redis/__tests__/envelope-replay.test.ts` | 9 | a signed envelope is applied at most once |
 | `invalidators/redis/__tests__/redis-invalidator-channel-redaction.test.ts` | 6 | drop warning does not disclose the tenant id |
-| `invalidators/redis/__tests__/redis-invalidator-drop-reporting.test.ts` | 8 | an inbound drop is reported to the operator, not only to the log |
+| `invalidators/redis/__tests__/redis-invalidator-drop-reporting.test.ts` | 22 | an inbound drop is reported to the operator, not only to the log |
 | `invalidators/redis/__tests__/redis-invalidator-event-shape.test.ts` | 8 | Redis invalidator event-shape validation |
 | `invalidators/redis/__tests__/redis-invalidator-handler-isolation.test.ts` | 5 | redis invalidator isolates a throwing handler |
 | `invalidators/redis/__tests__/redis-invalidator-publish-failure.test.ts` | 7 | createIamRedisInvalidator publish failure |
@@ -351,7 +351,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `invalidators/redis/__tests__/redis-invalidator.test.ts` | 20 | createIamRedisInvalidator |
 | `invalidators/redis/__tests__/redis-signed-path.test.ts` | 32 | a signed round-trip carries every event kind |
 | `invalidators/redis/__tests__/subscribe-failure-visibility.test.ts` | 10 | a redis invalidator that cannot subscribe |
-| **Subtotal** | **145** | |
+| **Subtotal** | **159** | |
 
 ---
 
@@ -395,12 +395,12 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/hono/__tests__/hono.test.ts` | 33 | iamAccessMiddleware (hono) |
 | `server/nest/__tests__/nest-authorize-meta-validation.test.ts` | 22 | a handler decorated with unreadable metadata is denied, not allowed |
 | `server/nest/__tests__/nest-infer-resource-parity.test.ts` | 23 | no route template: agrees with iamDefaultResource |
-| `server/nest/__tests__/nest.test.ts` | 28 | @IamAuthorize decorator |
+| `server/nest/__tests__/nest.test.ts` | 29 | @IamAuthorize decorator |
 | `server/next/__tests__/next-middleware-encoded-path.test.ts` | 6 | next middleware: a path with encoding residue |
 | `server/next/__tests__/next-middleware-environment.test.ts` | 8 | createIamNextMiddleware environment |
-| `server/next/__tests__/next-middleware-rule-matching.test.ts` | 4 | next middleware: a string rule pattern matches as a prefix |
-| `server/next/__tests__/next.test.ts` | 31 | withIamAccess |
-| **Subtotal** | **960** | |
+| `server/next/__tests__/next-middleware-rule-matching.test.ts` | 7 | next middleware: a string rule pattern matches as a prefix |
+| `server/next/__tests__/next.test.ts` | 32 | withIamAccess |
+| **Subtotal** | **965** | |
 
 ---
 
@@ -454,14 +454,14 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Area | Files | Tests |
 |---|---|---|
 | Core / compiled engine | 13 | 282 |
-| Adapters | 57 | 1710 |
+| Adapters | 57 | 1713 |
 | Clients | 12 | 146 |
 | Core | 187 | 3377 |
 | Devtools | 9 | 203 |
-| Invalidators | 14 | 145 |
+| Invalidators | 14 | 159 |
 | Observability | 3 | 24 |
-| Server | 30 | 960 |
+| Server | 30 | 965 |
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **346** | **7120** |
+| **Total** | **346** | **7142** |

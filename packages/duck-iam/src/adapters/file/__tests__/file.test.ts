@@ -308,6 +308,22 @@ describe('IamFileAdapter', () => {
       expect(metaOf(err as IamError<'IAM_FILE_PATH_INVALID'>, 'IAM_FILE_PATH_INVALID').reason).toBe('escapes-rootdir')
     })
 
+    it('rejects a relative rootDir, which would depend on the working directory', () => {
+      const err = thrown(
+        () =>
+          new IamFileAdapter<Action, Resource, Role, Scope>({
+            path: '/srv/iam/store.json',
+            rootDir: 'srv/iam',
+            fs: makeFakeFS(),
+          }),
+      )
+      expect(hasIamErrorCode(err, 'IAM_FILE_PATH_INVALID')).toBe(true)
+      expect(metaOf(err as IamError<'IAM_FILE_PATH_INVALID'>, 'IAM_FILE_PATH_INVALID')).toEqual({
+        reason: 'rootdir-not-absolute',
+        rootDir: 'srv/iam',
+      })
+    })
+
     // The missing-`rootDir` warning is tested in `file-rootdir-warn.test.ts`: the compliance call above trips
     // its module-level latch at collection time, so no test here could observe it.
 
