@@ -261,7 +261,10 @@ export function iamNestAccessGuard<
   TResource extends string = string,
   TRole extends string = string,
   TScope extends string = string,
->(engine: IamEngine<TAction, TResource, TRole, TScope>, opts: IamNest.IGuardOptions<TScope, TAction, TResource> = {}) {
+>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  opts: IamNest.IGuardOptions<TScope, TAction, TResource> = {},
+) {
   const {
     getUserId = (req: NestRequest) => (req.user?.id as string) ?? (req.user?.sub as string) ?? null,
     getEnvironment = (req: NestRequest) => iamExtractEnvironment(req),
@@ -363,6 +366,7 @@ export const IAM_ACCESS_ENGINE_TOKEN = 'ACCESS_ENGINE'
  * @template TResource - Constrains valid resource strings.
  * @template TRole - Constrains valid role strings.
  * @template TScope - Constrains valid scope strings.
+ * @template TMode - Inferred from `factory`, so the engine keeps the type of its mode.
  * @param factory - Provides the sync or async engine factory.
  * @returns A `{ provide, useFactory }` descriptor for NestJS DI.
  */
@@ -371,7 +375,12 @@ export function createIamEngineProvider<
   TResource extends string = string,
   TRole extends string = string,
   TScope extends string = string,
->(factory: () => IamEngine<TAction, TResource, TRole, TScope> | Promise<IamEngine<TAction, TResource, TRole, TScope>>) {
+  TMode extends AccessControl.Mode = 'production',
+>(
+  factory: () =>
+    | IamEngine<TAction, TResource, TRole, TScope, TMode>
+    | Promise<IamEngine<TAction, TResource, TRole, TScope, TMode>>,
+) {
   return {
     provide: IAM_ACCESS_ENGINE_TOKEN,
     useFactory: factory,
@@ -423,7 +432,7 @@ export function createIamAdminOperations<
   TResource extends string = string,
   TRole extends string = string,
   TScope extends string = string,
->(engine: IamEngine<TAction, TResource, TRole, TScope>, opts: IamNest.IAdminOptions) {
+>(engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>, opts: IamNest.IAdminOptions) {
   if (!opts || typeof opts.authorize !== 'function') {
     throwIamError('IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED', { framework: 'nest', fn: 'createIamAdminOperations' })
   }

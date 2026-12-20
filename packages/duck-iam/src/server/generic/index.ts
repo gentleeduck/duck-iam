@@ -591,7 +591,11 @@ export function createIamSubjectCan<
   TResource extends string = string,
   TRole extends string = string,
   TScope extends string = string,
->(engine: IamEngine<TAction, TResource, TRole, TScope>, subjectId: string, environment?: IamRequest.IEnvironment) {
+>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  subjectId: string,
+  environment?: IamRequest.IEnvironment,
+) {
   return (
     action: TAction,
     resourceType: TResource,

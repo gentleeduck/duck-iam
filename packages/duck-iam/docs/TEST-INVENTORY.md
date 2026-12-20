@@ -375,6 +375,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/__tests__/admin-cross-adapter.test.ts` | 148 |  |
 | `server/__tests__/admin-request-validation-parity.test.ts` | 15 | the four admin routers answer one bad request the same way |
 | `server/__tests__/cross-adapter.test.ts` | 111 | the path-deriving integrations build the same tuple |
+| `server/__tests__/development-engine.test.ts` | 19 | the admin helpers with an engine in development mode |
 | `server/__tests__/e2e-http-servers.e2e.test.ts` | 173 | harness |
 | `server/__tests__/guard-resource-attributes.test.ts` | 17 | a guard and the row it has not loaded |
 | `server/__tests__/guard-resource-id.test.ts` | 19 | a guard and the instance it names |
@@ -400,7 +401,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/next/__tests__/next-middleware-environment.test.ts` | 8 | createIamNextMiddleware environment |
 | `server/next/__tests__/next-middleware-rule-matching.test.ts` | 7 | next middleware: a string rule pattern matches as a prefix |
 | `server/next/__tests__/next.test.ts` | 32 | withIamAccess |
-| **Subtotal** | **965** | |
+| **Subtotal** | **984** | |
 
 ---
 
@@ -460,8 +461,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Devtools | 9 | 203 |
 | Invalidators | 14 | 159 |
 | Observability | 3 | 24 |
-| Server | 30 | 965 |
+| Server | 31 | 984 |
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **346** | **7142** |
+| **Total** | **347** | **7161** |

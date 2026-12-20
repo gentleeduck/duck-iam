@@ -18,6 +18,10 @@ do.
 its type for `h` did not fit Vue's, so the call the docs show did not compile. Both are optional now. `ref`, `inject`,
 `provide` and `defineComponent` are enough.
 
+**The server helpers take an engine in development mode in TypeScript.** Nearly all of them asked for one in production
+mode, so with `mode: 'development'` a call like `iamGuard(engine, 'read', 'post')` did not compile without a cast. It
+worked at runtime.
+
 **A role you revoke stays revoked while Redis is migrated.** With `migrateLegacyAssignments: true`, a role revoked
 between the adapter's read and its migration script was written back. The script now rewrites only what is still there.
 
