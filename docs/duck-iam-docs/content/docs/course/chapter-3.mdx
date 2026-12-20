@@ -195,6 +195,8 @@ DENIED: "bob" attempting update on document
 Remove `allow-owner-write` and Bob can no longer update *his own* document either. With only the deny rule left, the policy is still applicable for `update` on `document` - the rule's action and resource shape matches - but no rule *matched*, so `deny-overrides` falls through to `defaultEffect: 'deny'`. Under `policyCombine: 'and'` that is a deny vote, and the decision reads `No matching rules. Defaulted to deny` with `policy: 'document-ownership'` and no `rule`.
 
 A policy that can deny must also be able to consent. Give every restriction policy a low-priority catch-all allow, or narrow its `target` so tightly that it is never applicable when its deny rules cannot fire.
+
+That allow is a real grant. The roles vote only on a pair that at least one role grants, so on any other pair the catch-all is the only vote and allows everyone. `document-lifecycle` is safe because some role grants every action on `document` that the app uses. See [a catch-all allow is a real grant](/duck-iam/core/policies/combining-algorithms#when-no-rule-matched).
 </Callout>
 
 A policy is skipped entirely - `applicable: false` - in exactly two cases: its `targets` do not match the request, or none of its rules covers this action and resource at all. Anything else counts as a vote.
@@ -231,7 +233,7 @@ interface ICondition {
 | `scope` | Whole-path shorthand for the scope string, `null` when unscoped |
 
 <Callout tone="warning" title="Only three roots resolve">
-A path must start with `subject`, `resource`, or `environment` - or be exactly `action` or `scope`. Anything else resolves to `null`. The segments `__proto__`, `constructor`, and `prototype` are refused at parse time, so a condition cannot walk into the prototype chain. `validatePolicy` reports either shape as an `UNRESOLVABLE_FIELD` warning, which is worth failing your build on: a path that always resolves to `null` is a rule that can never fire, and on a deny rule that is a hole. Parsed paths are memoised, per engine when you thread a cache through, otherwise in a process-wide map.
+A path must start with `subject`, `resource`, or `environment` - or be exactly `action` or `scope`. Anything else resolves to `null`. The segments `__proto__`, `constructor`, and `prototype` are refused at parse time, so a condition cannot walk into the prototype chain. `validatePolicy` reports either shape as an `UNRESOLVABLE_FIELD` warning, which is worth failing your build on: a condition on such a path gives every request the same answer. It is never true with `eq` or `in`, and always true with `neq`, `nin`, `not_contains` or `not_exists`. Parsed paths are memoised, per engine when you thread a cache through, otherwise in a process-wide map.
 </Callout>
 
 A missing field resolves to `null`, and `null` flows into the operator like any other value. That is why `neq` against an absent `ownerId` is `true` and the deny fires: omitting data cannot buy you access.
@@ -364,11 +366,11 @@ definePolicy('example').rule('my-rule', (r) =>
 | --- | --- | --- |
 | `.allow()` / `.deny()` | `allow` | The rule's effect. |
 | `.desc(d)` | - | Surfaced in explain traces. |
-| `.priority(n)` | `10` | Ranks matches under `first-match` and `highest-priority`. A non-finite priority ranks as `0`. |
+| `.priority(n)` | `10` | Ranks matches under `first-match` and `highest-priority`. `build()` refuses `NaN` and `Infinity`. |
 | `.on(...actions)` | `['*']` | Replaces the list, does not append. |
 | `.of(...resources)` | `['*']` | Also narrows the type of `.resourceAttr()` when the config is typed. |
-| `.forScope(...scopes)` | none | Prepends `scope eq s` or `scope in [...]`. Passing only `'*'` is a no-op. |
-| `.when(fn)` / `.whenAny(fn)` | empty `all` group | `all` versus `any` semantics. The later call wins. |
+| `.forScope(...scopes)` | none | Prepends `scope eq s` or `scope in [...]`. Passing only `'*'` is a no-op; passing nothing throws. |
+| `.when(fn)` / `.whenAny(fn)` | empty `all` group | `all` versus `any` semantics. Repeated calls must all hold. |
 | `.meta(m)` | - | Never evaluated. |
 | `.build()` | - | Merges any `forScope` condition into the group, so call order does not matter. |
 
@@ -388,10 +390,10 @@ definePolicy('example').rule('my-rule', (r) =>
 | `.build()` | - | Validates the whole policy and throws on error-level issues. |
 
 <Callout tone="info" title="build() is a validation gate">
-`PolicyBuilder.build()` runs the full policy validator and throws a message naming the policy ID and every failing code, for example `INVALID_OPERATOR` or `UNRESOLVABLE_FIELD`. Warnings do not throw: `BROAD_ALLOW` fires when a rule allows `'*'` on `'*'` with no conditions, and limits are 1000 rules per policy, 100 actions and 100 resources per rule.
+`PolicyBuilder.build()` runs the full policy validator and throws the coded `IamError` `IAM_VALIDATION_FAILED`. Its `meta.issues` lists every failing code with its path, for example `INVALID_OPERATOR`. A policy may hold 1000 rules, a rule 100 actions, 100 resources and 1000 pairs of them. Warnings do not throw, so run `validatePolicy` to see them: `BROAD_ALLOW` for a rule that allows `'*'` on `'*'` with no conditions, `UNRESOLVABLE_FIELD` for a path that never resolves.
 </Callout>
 
-`targets.resources` uses the plain matcher, not the dot-aware hierarchical one that rule resources use. A target of `['document']` will not cover `document.draft`.
+`targets` use the same matcher as rules. A target of `['document']` does not cover `document.draft`; `['document.*']` does.
 
 ## Combining algorithms
 
