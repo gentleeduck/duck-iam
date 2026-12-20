@@ -32,6 +32,10 @@ for (const policy of await adapter.listPolicies()) {
 A table that cannot be built is also printed now, once, when you set no `onPolicyError`. The line names the policy or the
 role, or its place in the list when it has no `id`. A policy without `rules` used to deny every check without a word.
 
+**Drizzle refuses a policy whose `targets` it cannot read.** A column holding `''`, `0` or `false` was read as no
+targets, so a policy meant for one role applied to everybody. The lines above do not find such a row on 5.x. Store
+`null` for no targets.
+
 **Conditions that cannot be read never grant.** On a role permission, `conditions` of `''`, `0` or `false` counted as no
 conditions, so everyone with the role got the permission. They now skip it, like any other `conditions` that cannot be
 read. Leaving `conditions` out, or `null`, still means there are none.

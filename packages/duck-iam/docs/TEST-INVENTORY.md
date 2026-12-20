@@ -54,7 +54,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/drizzle/__tests__/drizzle-native-attr-shape.test.ts` | 13 | IamDrizzleAdapter native JSONB shape validation |
 | `adapters/drizzle/__tests__/drizzle-sqlite-real-engine.test.ts` | 13 | drizzle sqlite dialect, against a real SQLite engine |
 | `adapters/drizzle/__tests__/drizzle-update-assignment-scope.test.ts` | 7 | IamDrizzleAdapter.updateAssignmentScope |
-| `adapters/drizzle/__tests__/drizzle.test.ts` | 230 | IamDrizzleAdapter |
+| `adapters/drizzle/__tests__/drizzle.test.ts` | 233 | IamDrizzleAdapter |
 | `adapters/drizzle/__tests__/ops-wiring-types.test.ts` | 3 | drizzle-orm operators satisfy the adapter ops bundle as-is |
 | `adapters/drizzle/__tests__/schema-parity.test.ts` | 33 | the dialect-only allow-list stays honest |
 | `adapters/drizzle/__tests__/with-client.test.ts` | 5 | IamAdapter.withClient |
@@ -97,7 +97,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 8 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
 | `adapters/redis/__tests__/redis.test.ts` | 130 | IamRedisAdapter |
-| **Subtotal** | **1693** | |
+| **Subtotal** | **1696** | |
 
 ---
 
@@ -452,7 +452,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Area | Files | Tests |
 |---|---|---|
 | Core / compiled engine | 13 | 261 |
-| Adapters | 57 | 1693 |
+| Adapters | 57 | 1696 |
 | Clients | 11 | 139 |
 | Core | 186 | 3265 |
 | Devtools | 9 | 201 |
@@ -462,4 +462,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 145 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **344** | **6884** |
+| **Total** | **344** | **6887** |

@@ -327,7 +327,7 @@ export class IamDrizzleAdapter<
     try {
       // No cast: a native column holds whatever was written, and `parsePolicyRow` below decides it is a policy.
       parsedRules = readJsonColumn(row.rules)
-      parsedTargets = row.targets ? readJsonColumn(row.targets) : undefined
+      parsedTargets = readJsonColumn(row.targets)
     } catch (err) {
       const detail = toError(err)
       this._reportPolicyError(detail, row.id)
