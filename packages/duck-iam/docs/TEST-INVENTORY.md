@@ -197,7 +197,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine.mutation-events.test.ts` | 16 | engine.admin emits a mutation event per write |
 | `core/engine/__tests__/engine.production-hooks.test.ts` | 34 | afterEvaluate / onDeny fire in production too |
 | `core/engine/__tests__/engine.stats.test.ts` | 5 | statsSnapshot |
-| `core/engine/__tests__/engine.test.ts` | 90 | Engine.can() - basic RBAC |
+| `core/engine/__tests__/engine.test.ts` | 95 | Engine.can() - basic RBAC |
 | `core/engine/__tests__/failopen-metric-parity.test.ts` | 11 | failOpen metric: development and production agree |
 | `core/engine/__tests__/grant-expiry-vs-cache.test.ts` | 13 | a grant that expires stops granting, whatever the cache thinks |
 | `core/engine/__tests__/import-validates-before-write.test.ts` | 4 | admin.import validates the whole snapshot before writing |
@@ -208,6 +208,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/mode-config-guard.test.ts` | 17 | mode is checked at boot, like policyCombine |
 | `core/engine/__tests__/mode-type-argument-does-not-set-mode.test.ts` | 3 | the mode type argument does not set the mode |
 | `core/engine/__tests__/odd-callers.test.ts` | 19 | a subject id that is not one |
+| `core/engine/__tests__/one-ttl-with-slow-reads.test.ts` | 32 |  |
 | `core/engine/__tests__/partial-batch-invalidation.test.ts` | 6 | a batch that fails part-way still settles the rows that landed |
 | `core/engine/__tests__/permission-map-resource-attributes.test.ts` | 5 | a permission check and the instance it names |
 | `core/engine/__tests__/policy-combine-validation.test.ts` | 11 | policyCombine validation |
@@ -221,7 +222,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/scope-config-guards.test.ts` | 14 | scopeMode and scopeCombine are checked at boot, like policyCombine |
 | `core/engine/__tests__/scope-covers-contract.test.ts` | 47 | scopeCovers agrees with matchesScope on the flat axis |
 | `core/engine/__tests__/scope-deny-follows-no-hierarchy.test.ts` | 6 | a scope condition does not inherit the hierarchy a grant has |
-| `core/engine/__tests__/subject-cache-vs-role-snapshot.test.ts` | 4 | a subject entry does not outlive the role snapshot it was resolved against |
+| `core/engine/__tests__/subject-cache-vs-role-snapshot.test.ts` | 7 | a subject entry does not outlive the role snapshot it was resolved against |
 | `core/engine/__tests__/subject-holds-undefined-role.test.ts` | 8 | a subject holding a role nothing defines is reported, not silent |
 | `core/engine/__tests__/surface-parity.test.ts` | 4 | every way of asking for a verdict |
 | `core/engine/__tests__/transaction.pg.e2e.test.ts` | 17 |  |
@@ -309,7 +310,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 66 | validateRoles() |
-| **Subtotal** | **3190** | |
+| **Subtotal** | **3230** | |
 
 ---
 
@@ -453,7 +454,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 222 |
 | Adapters | 57 | 1693 |
 | Clients | 11 | 139 |
-| Core | 185 | 3190 |
+| Core | 186 | 3230 |
 | Devtools | 9 | 201 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
@@ -461,4 +462,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 145 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **343** | **6770** |
+| **Total** | **344** | **6810** |

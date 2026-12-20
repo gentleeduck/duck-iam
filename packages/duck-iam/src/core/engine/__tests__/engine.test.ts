@@ -869,10 +869,12 @@ describe('Engine - stats', () => {
       roles: [viewerRole],
       assignments: { 'user-1': ['viewer'] as RoleId[] },
     })
+    // Under 'first-applicable' there is no table, so each check reads the merged policies.
     const engine = new IamEngine<Action, ResourceType, RoleId, Scope, 'development'>({
       adapter,
       cacheTTL: 60,
       mode: 'development',
+      policyCombine: 'first-applicable',
     })
 
     // First call: every cache misses then populates.
@@ -888,6 +890,32 @@ describe('Engine - stats', () => {
     s = engine.stats.get()
     expect(s.mergedPolicies.hits).toBeGreaterThan(0)
     expect(s.subjects.hits).toBeGreaterThan(0)
+  })
+
+  // Only the interpreter's rules quote a role's `name`, and building them is work for every permission of every role.
+  it.each([
+    ['production', 0],
+    ['development', 1],
+  ] as const)('in %s a check turns the roles into rules %i times', async (mode, times) => {
+    let names = 0
+    const counted = {
+      ...viewerRole,
+      permissions: viewerRole.permissions.slice(0, 1),
+      get name() {
+        names++
+        return 'Viewer'
+      },
+    }
+    const adapter = new IamMemoryAdapter<Action, ResourceType, RoleId, Scope>({
+      roles: [viewerRole],
+      assignments: { 'user-1': ['viewer'] as RoleId[] },
+    })
+    adapter.listRoles = async () => [counted]
+    const engine = new IamEngine<Action, ResourceType, RoleId, Scope, AccessControl.Mode>({ adapter, mode })
+    await engine.preload()
+    expect(await engine.can('user-1', 'read', { type: 'post', attributes: {} })).toBe(true)
+    await engine.permissions('user-1', [{ action: 'read', resource: 'post' }])
+    expect(names).toBe(times)
   })
 
   it('resetStats zeroes counters', async () => {
@@ -1227,6 +1255,29 @@ describe('Engine - cache invalidation', () => {
     expect(await engine.can('user-1', 'create', { type: 'post', attributes: {} })).toBe(true)
   })
 
+  // A policy with a wildcard is kept whole and its rules are indexed, so it has an index to go stale.
+  it.each(['read', '*'])('invalidatePolicies() sees a rule on %j that the adapter edits in place', async (action) => {
+    const lock: AccessControl.IPolicy = {
+      id: 'lock',
+      name: 'Lock',
+      algorithm: 'deny-overrides',
+      rules: [
+        { id: 'r', effect: 'deny', priority: 1, actions: [action], resources: ['comment'], conditions: { all: [] } },
+      ],
+    }
+    const adapter = new IamMemoryAdapter<Action, ResourceType, RoleId, Scope>({
+      roles: [viewerRole],
+      assignments: { 'user-1': ['viewer'] as RoleId[] },
+    })
+    adapter.listPolicies = async () => [lock] as AccessControl.IPolicy<Action, ResourceType, RoleId>[]
+    const engine = new IamEngine<Action, ResourceType, RoleId, Scope>({ adapter })
+    expect(await engine.can('user-1', 'read', { type: 'post', attributes: {} })).toBe(true)
+
+    Object.assign(lock.rules[0]!, { resources: ['post'] })
+    engine.cache.invalidatePolicies()
+    expect(await engine.can('user-1', 'read', { type: 'post', attributes: {} })).toBe(false)
+  })
+
   it('invalidateRoles(roleId) keeps subjects without that role cached', async () => {
     // Two subjects: only one holds the role we're about to mutate.
     // The unrelated subject's cache entry must survive.
@@ -1476,7 +1527,7 @@ describe('Engine - cache invalidation', () => {
       cacheTTL: 60,
       mode: 'development',
     })
-    await engine.can('user-1', 'read', { type: 'post', attributes: {} })
+    await engine.explain('user-1', 'read', { type: 'post', attributes: {} })
     // Reach into private cache via a typed accessor on the engine for the test only.
     const cache = (engine as unknown as { _rbacPolicyCache: { get(k: string): { rules: unknown[] } | undefined } })
       ._rbacPolicyCache
@@ -1540,21 +1591,29 @@ describe('Engine - cache invalidation', () => {
     expect(calls).toBe(1)
   })
 
-  it('synthesised RBAC policy is deep-frozen (M2)', async () => {
+  it.each([
+    ['explain()', 'explain'],
+    ['a check', 'can'],
+  ] as const)('synthesised RBAC policy is deep-frozen (M2): the one %s reads', async (_name, ask) => {
     // A live TTL: with the suite's `cacheTTL: 0` the entry expires as it is written and the read races it.
     // Freezing happens on write, so the TTL does not affect what is asserted.
     const engine = createEngine({ cacheTTL: 60_000 })
-    await engine.can('user-editor', 'read', { type: 'post', attributes: {} })
-    const internal = engine as unknown as { _rbacPolicyCache: { get(k: string): AccessControl.IPolicy | undefined } }
-    const rbac = internal._rbacPolicyCache.get('rbac')
-    expect(rbac).toBeDefined()
+    await engine[ask]('user-editor', 'read', { type: 'post', attributes: {} })
+    const internal = engine as unknown as {
+      _compiledTable: { policies: AccessControl.IPolicy[] } | null
+      _rbacPolicyCache: { get(k: string): AccessControl.IPolicy | undefined }
+    }
+    const rbac = ask === 'can' ? internal._compiledTable?.policies[0] : internal._rbacPolicyCache.get('rbac')
+    expect(rbac?.id).toBe('__rbac__')
     expect(Object.isFrozen(rbac)).toBe(true)
     expect(Object.isFrozen(rbac?.rules)).toBe(true)
-    const rule = rbac!.rules[0]!
-    expect(Object.isFrozen(rule)).toBe(true)
-    expect(Object.isFrozen(rule.actions)).toBe(true)
-    expect(Object.isFrozen(rule.resources)).toBe(true)
-    if (rule.conditions) expect(Object.isFrozen(rule.conditions)).toBe(true)
+    expect(rbac?.rules.length).toBeGreaterThan(1)
+    for (const rule of rbac!.rules) {
+      expect(Object.isFrozen(rule)).toBe(true)
+      expect(Object.isFrozen(rule.actions)).toBe(true)
+      expect(Object.isFrozen(rule.resources)).toBe(true)
+      expect(Object.isFrozen(rule.conditions)).toBe(true)
+    }
   })
 
   it('RBAC rebuild is single-flighted across concurrent cold callers (M3)', async () => {

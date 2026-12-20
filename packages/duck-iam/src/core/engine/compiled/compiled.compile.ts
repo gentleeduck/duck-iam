@@ -142,8 +142,10 @@ export function compileTable(
   const residualPolicies: AccessControl.IPolicy[] = []
   for (const policy of policies) {
     assertCompilablePolicy(policy)
-    if (isResidualPolicy(policy)) residualPolicies.push(policy)
-    else flatPolicies.push(policy)
+    if (!isResidualPolicy(policy)) flatPolicies.push(policy)
+    // A list of its own, since `indexPolicy` knows a policy's rules by their list. An adapter may hand out one it edits
+    // in place, and this table would go on reading the index an earlier one made.
+    else residualPolicies.push({ ...policy, rules: [...policy.rules] })
   }
   roleRows.forEach(assertCompilableRole)
   // SECURITY: of two roles with one id the last counts, as in the interpreter. Nobody holds the other, so it must not

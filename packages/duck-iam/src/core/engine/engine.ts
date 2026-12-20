@@ -38,13 +38,31 @@ import {
   VALID_SCOPE_MODES,
 } from './engine.libs'
 import { disposeInvalidator, preloadEngine, runHealthCheck } from './engine.lifecycle'
-import { type IIamLoaderDeps, loadAllPolicies, loadPolicies, loadRoles, resolveSubject } from './engine.loaders'
+import {
+  expiryOf,
+  type IIamLoaderDeps,
+  loadAllPolicies,
+  loadPolicies,
+  loadRoles,
+  mergePolicies,
+  rbacPolicyOf,
+  resolveSubject,
+} from './engine.loaders'
 import {
   type IStatsSnapshot,
   resetStats as resetStatsHelper,
   statsSnapshot as statsSnapshotHelper,
 } from './engine.stats'
 import type { IamEngineTypes } from './engine.types'
+
+/** The compiled table, and what it was built from. */
+interface IBuiltTable {
+  readonly table: CompiledTable
+  /** The same roles and policies for development's interpreter: newer ones could rightly disagree with `table`. */
+  readonly policies: AccessControl.IPolicy[]
+  /** Epoch ms at which the first of the two cached lists lapses, and all of this with it. */
+  readonly expiresAt: number
+}
 
 /**
  * Default cap on concurrent cold-subject adapter loads; `0` means unbounded.
@@ -166,9 +184,7 @@ export class IamEngine<
   private _scopeMode: 'flat' | 'hierarchical'
   private _scopeCombine: 'union' | 'override'
   /** The verdict source in both modes. Built on first use; rebuilt after a policy/role invalidation or `cacheTTL`. */
-  private _compiledTable: CompiledTable | null = null
-  /** `Date.now()` when `_compiledTable` was committed - the TTL clock, mirroring the LRU caches'. */
-  private _compiledTableBuiltAt = 0
+  private _compiledTable: IBuiltTable | null = null
   private _hooks: IamEngineTypes.IHooks<TAction, TResource, TScope>
   private _maxPolicies: number
   private _maxRoles: number
@@ -351,7 +367,6 @@ export class IamEngine<
 
     const ttl = (config.cacheTTL ?? 60) * 1000
     const maxSize = config.maxCacheSize ?? 1000
-    this._cacheTTL = ttl
 
     this._policyCache = new IamLRUCache(1, ttl) // single entry
     this._roleCache = new IamLRUCache(1, ttl)
@@ -528,21 +543,13 @@ export class IamEngine<
     return loadRoles(this._loaderDeps())
   }
 
-  /**
-   * Gets ready what every check needs, so a batch that would fail fails once.
-   * The table comes first: its error names the policy or role that is broken.
-   * PERF: only the interpreter reads the roles as policy rules, and production never runs it.
-   */
+  /** Gets ready what every check needs, so a batch that would fail fails once. */
   private async _loadForChecks(): Promise<void> {
-    await this._getCompiledTable()
-    if (this._mode !== 'production') await this._loadAllPolicies()
+    if ((await this._getCompiledTable()) === null) await this._loadAllPolicies()
   }
 
-  /** `cacheTTL` in ms, kept for the compiled table - the LRU caches hold their own copy. */
-  private _cacheTTL: number
-
   /** The build in flight, so concurrent cold callers share one compile. */
-  private _compiledTableBuild: Promise<CompiledTable> | null = null
+  private _compiledTableBuild: Promise<IBuiltTable> | null = null
 
   /** Drops the table, and the build in flight with it, so a build that read the old rows is never kept. */
   private _dropCompiledTable(): void {
@@ -554,12 +561,12 @@ export class IamEngine<
    * The current compiled table, rebuilt when missing or past `cacheTTL`. `null` under `'first-applicable'`, which only
    * development accepts. SECURITY: a table that cannot be built throws, and so denies.
    */
-  private async _getCompiledTable(): Promise<CompiledTable | null> {
+  private async _getCompiledTable(): Promise<IBuiltTable | null> {
     // `lookup()` would fold 'first-applicable' as 'and', and development takes the table as authoritative,
     // so the interpreter takes the whole combine.
     if (this._policyCombine === 'first-applicable') return null
-    const table = this._compiledTable
-    if (table !== null && !this._compiledTableExpired()) return table
+    const built = this._compiledTable
+    if (built !== null && Date.now() < built.expiresAt) return built
     return this._rebuildCompiledTable()
   }
 
@@ -579,15 +586,15 @@ export class IamEngine<
       return { allowed: false, decision: this._syntheticDenyDecision('input', reason) }
     }
 
-    const table = await this._getCompiledTable()
+    const built = await this._getCompiledTable()
 
-    if (table === null) {
-      const decision = await this._interpret(req, onPolicyError, signals)
+    if (built === null) {
+      const decision = this._interpret(await this._loadAllPolicies(), req, onPolicyError, signals)
       return { allowed: decision.allowed, decision }
     }
 
     const compiled = lookup(
-      table,
+      built.table,
       req.action,
       req.resource.type,
       req,
@@ -602,7 +609,7 @@ export class IamEngine<
     // The explanatory run is silent: no `onPolicyError` (the table run already reported; the handler never changes
     // the verdict) and its own `signals`.
     const interpreterSignals: { failOpen?: boolean } = {}
-    const decision = await this._interpret(req, undefined, interpreterSignals)
+    const decision = this._interpret(built.policies, req, undefined, interpreterSignals)
 
     if (decision.allowed !== compiled) {
       const message =
@@ -625,18 +632,13 @@ export class IamEngine<
   }
 
   /** The interpreter path, shared by every caller so the two can never drift. */
-  private async _interpret(
+  private _interpret(
+    allPolicies: AccessControl.IPolicy[],
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     onPolicyError: ((err: Error, policy: AccessControl.IPolicy) => void) | undefined,
     signals: { failOpen?: boolean },
-  ): Promise<AccessControl.IDecision> {
-    const allPolicies = await this._loadAllPolicies()
+  ): AccessControl.IDecision {
     return evaluate(allPolicies, req, this._defaultEffect, this._policyCombine, onPolicyError, signals, this._caches)
-  }
-
-  /** `cacheTTL: 0` means "do not cache", the same reading `IamLRUCache` gives it. */
-  private _compiledTableExpired(): boolean {
-    return Date.now() - this._compiledTableBuiltAt >= this._cacheTTL
   }
 
   /** Set while the table cannot be built, so the log carries one line per failure, not one per request. */
@@ -678,41 +680,28 @@ export class IamEngine<
     }
   }
 
-  /**
-   * The build time to record: now, or when the oldest cached input was read, whichever is earlier.
-   * SECURITY: stamping `Date.now()` would give a table built from nearly expired roles a second full `cacheTTL`.
-   */
-  private _derivedBuiltAt(deps: {
-    roleCache: IamLRUCache<AccessControl.IRole[]>
-    policyCache: IamLRUCache<AccessControl.IPolicy[]>
-  }): number {
-    const oldestExpiry = Math.min(
-      deps.roleCache.expiresAt('all') ?? Number.POSITIVE_INFINITY,
-      deps.policyCache.expiresAt('all') ?? Number.POSITIVE_INFINITY,
-    )
-    // An entry expiring at E was read at E - cacheTTL; a capped entry reads older still, the safe direction.
-    // One that is not cached was read just now.
-    return Math.min(Date.now(), oldestExpiry - this._cacheTTL)
-  }
-
   /** Builds the table from roles and raw policies (not the RBAC-merged view, which would double-count `__rbac__`). */
-  private _rebuildCompiledTable(): Promise<CompiledTable> {
+  private _rebuildCompiledTable(): Promise<IBuiltTable> {
     if (this._compiledTableBuild) return this._compiledTableBuild
-    const deps = this._loaderDeps()
     return runSingleFlight(
       () => this._compiledTableBuild,
       (build) => {
         this._compiledTableBuild = build
       },
       async () => {
-        const [roles, policies] = await Promise.all([this._loadRoles(), loadPolicies(deps)])
+        const [roles, policies] = await Promise.all([this._loadRoles(), loadPolicies(this._loaderDeps())])
         this._reportPolicyTargetProblems(policies, roles)
         const { compileTable } = await import('./compiled/compiled.compile')
-        return this._compileOrReport(compileTable, roles, policies)
+        const table = this._compileOrReport(compileTable, roles, policies)
+        return {
+          expiresAt: expiryOf(roles, policies),
+          // PERF: production never runs the interpreter.
+          policies: this._mode === 'production' ? [] : mergePolicies(rbacPolicyOf(roles, this._scopeMode), policies),
+          table,
+        }
       },
-      (table) => {
-        this._compiledTable = table
-        this._compiledTableBuiltAt = this._derivedBuiltAt(deps)
+      (built) => {
+        this._compiledTable = built
       },
     )
   }
