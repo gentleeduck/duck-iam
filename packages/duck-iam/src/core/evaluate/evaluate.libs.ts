@@ -135,8 +135,8 @@ function overrideVote(
  * - `first-match`      - highest-priority match wins; ties resolved by source order.
  * - `highest-priority` - identical to `first-match`: same ranking, same source-order tie-break.
  *
- * NOTE: source order is `policy.rules` order, which for a stored policy is the adapter's row order, and two
- * equal-priority rules of opposing effect make the verdict depend on it.
+ * NOTE: source order is `policy.rules` order, and two equal-priority rules of opposing effect make the verdict depend
+ * on it.
  */
 export const combiners: Record<AccessControl.CombiningAlgorithm, Evaluate.Combiner> = {
   'deny-overrides': (matched, defaultEffect) => overrideVote(matched, 'deny', 'allow', defaultEffect),

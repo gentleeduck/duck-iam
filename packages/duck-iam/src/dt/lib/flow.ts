@@ -54,14 +54,15 @@ const DEFAULT_BUFFER = 250
  * const engine = new IamEngine({
  *   adapter,
  *   hooks: {
- *     afterEvaluate: (req, res, ms) =>
+ *     afterEvaluate: (req, decision) => {
  *       flow.record({
  *         action: req.action,
- *         allowed: res.allowed,
- *         durationMs: ms,
+ *         allowed: decision.allowed,
+ *         durationMs: decision.duration,
  *         resource: req.resource.type,
  *         subjectId: req.subject.id,
- *       }),
+ *       })
+ *     },
  *   },
  * })
  * <IamDevtools engine={engine} flow={flow} />

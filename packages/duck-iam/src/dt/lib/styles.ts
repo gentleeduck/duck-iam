@@ -3,7 +3,8 @@ import React from 'react'
 const STYLE_ID = '__iam_dt_styles__'
 
 /**
- * The devtools' whole visual layer, scoped under `.iam-dt`; hosts restyle via `:root .iam-dt { --iam-dt-*: ... }`.
+ * The devtools' whole visual layer, scoped under `.iam-dt`; hosts restyle via
+ * `:root:root:root .iam-dt { --iam-dt-*: ... }`, which outweighs the three class-level parts of the light tokens.
  * NOTE: never read host CSS vars or Tailwind here - consumers of `./dt` may have neither.
  */
 const CSS = `

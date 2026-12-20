@@ -72,7 +72,8 @@ export namespace IamFile {
   export interface IInit<TFS extends IFS = IFS> {
     /**
      * **Absolute** path of the JSON store file. Construction rejects a relative path, a `..` segment, or a path
-     * escaping {@link rootDir}. The file is created on first write; its parent directory must already exist.
+     * escaping {@link rootDir}. The file is created on first write, and its parent directory too when only that one is
+     * missing.
      */
     path: string
     /**

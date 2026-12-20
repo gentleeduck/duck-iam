@@ -16,7 +16,8 @@ export namespace IamRequest {
     /** The scope this role assignment is restricted to. */
     readonly scope?: TScope
     /**
-     * Attributes of this one grant, read by conditions as `subject.scopedRoles[].attributes`.
+     * Attributes of this one grant. A condition reads them by position only, as
+     * `subject.scopedRoles.0.attributes.department`; a path with `[]` never resolves.
      * Distinct from the subject-wide {@link ISubject.attributes}; undefined when the adapter stores none.
      */
     readonly attributes?: IamPrimitives.Attributes

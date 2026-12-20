@@ -41,9 +41,9 @@ const PRELOAD_REPORT_LIMIT = 10
 /**
  * Gets ready what every check needs, plus the lazily imported validator when it is asked for.
  * Runs everything concurrently to move first-request latency into startup.
- * SECURITY: with `loadValidator`, every stored policy and role is validated and a failure throws. Only the write
- * path validates otherwise, so a row that entered storage another way runs unchecked — a deny whose condition the
- * validator would have refused never fires.
+ * SECURITY: with `loadValidator`, every stored policy and role is validated and a failure throws. Nothing else checks
+ * a row seeded into a memory adapter or read by an adapter of your own — a deny whose condition the validator would
+ * have refused never fires.
  */
 export async function preloadEngine(args: {
   loadForChecks: () => Promise<void>
