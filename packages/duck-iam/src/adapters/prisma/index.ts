@@ -35,7 +35,8 @@ export namespace IamPrisma {
     name: string
     description: string | null
     permissions: unknown
-    inherits: string[] | null
+    /** A `string[]` where the database has arrays, JSON where it has none. */
+    inherits: unknown
     scope: string | null
     metadata: unknown | null
   }
@@ -56,16 +57,18 @@ export namespace IamPrisma {
   /**
    * Shape of a Prisma model client keyed by a plain `id`, offering exactly the ops the adapter needs.
    * NOTE: `deleteMany`, not `delete`: `delete` throws `P2025` when nothing matches, and deletes are idempotent.
+   * NOTE: methods, not function properties, because a generated client takes narrower arguments than these.
+   * NOTE: the key in `upsert` may be `undefined`, because Prisma types it so.
    */
   export interface IModelOps<TRow> {
-    findMany: (args?: unknown) => Promise<TRow[]>
-    findUnique: (args: { where: { id: string } }) => Promise<TRow | null>
-    upsert: (args: {
-      where: { id: string }
+    findMany(args?: unknown): Promise<TRow[]>
+    findUnique(args: { where: { id: string } }): Promise<TRow | null>
+    upsert(args: {
+      where: { id: string | undefined }
       create: Record<string, unknown>
       update: Record<string, unknown>
-    }) => Promise<TRow>
-    deleteMany: (args: { where: { id: string } }) => Promise<{ count: number }>
+    }): Promise<TRow>
+    deleteMany(args: { where: { id: string } }): Promise<{ count: number }>
   }
 
   /** Structural Prisma client shape, so `@prisma/client` is not a dependency; your client needs these models. */
@@ -73,24 +76,21 @@ export namespace IamPrisma {
     accessPolicy: IModelOps<IPolicyRow>
     accessRole: IModelOps<IRoleRow>
     accessAssignment: {
-      findMany: (args: {
+      findMany(args: {
         where: { subjectId: string; roleId?: string; scope?: string | null }
         take?: number
-      }) => Promise<IAssignmentRow[]>
-      create: (args: { data: Record<string, unknown> }) => Promise<IAssignmentRow>
-      deleteMany: (args: { where: Record<string, unknown> }) => Promise<{ count: number }>
-      updateMany: (args: {
-        where: Record<string, unknown>
-        data: Record<string, unknown>
-      }) => Promise<{ count: number }>
+      }): Promise<IAssignmentRow[]>
+      create(args: { data: Record<string, unknown> }): Promise<IAssignmentRow>
+      deleteMany(args: { where: Record<string, unknown> }): Promise<{ count: number }>
+      updateMany(args: { where: Record<string, unknown>; data: Record<string, unknown> }): Promise<{ count: number }>
     }
     accessSubjectAttr: {
-      findUnique: (args: { where: { subjectId: string } }) => Promise<IAttrRow | null>
-      upsert: (args: {
-        where: { subjectId: string }
+      findUnique(args: { where: { subjectId: string } }): Promise<IAttrRow | null>
+      upsert(args: {
+        where: { subjectId: string | undefined }
         create: Record<string, unknown>
         update: Record<string, unknown>
-      }) => Promise<IAttrRow>
+      }): Promise<IAttrRow>
     }
   }
 }
@@ -464,7 +464,7 @@ function fromPolicy(p: AccessControl.IPolicy): Record<string, unknown> {
 function toRole(row: IamPrisma.IRoleRow): Record<string, unknown> {
   // Omit absent columns instead of writing `undefined`, so every adapter reads a role back with the same keys.
   // An empty `inherits` counts as absent too, matching drizzle and `RoleBuilder.build()`.
-  const inherits: unknown = row.inherits
+  const inherits = row.inherits
   return {
     id: row.id,
     name: row.name,

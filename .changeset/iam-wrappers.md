@@ -22,6 +22,10 @@ its type for `h` did not fit Vue's, so the call the docs show did not compile. B
 mode, so with `mode: 'development'` a call like `iamGuard(engine, 'read', 'post')` did not compile without a cast. It
 worked at runtime.
 
+**A generated `PrismaClient` fits `IamPrismaAdapter` in TypeScript.** It did not, on Prisma 6 or 7, so
+`new IamPrismaAdapter(prisma)` needed a cast. `IamPrisma.IRoleRow.inherits` is `unknown` now instead of `string[] | null`,
+because a database without arrays keeps it as JSON.
+
 **A role you revoke stays revoked while Redis is migrated.** With `migrateLegacyAssignments: true`, a role revoked
 between the adapter's read and its migration script was written back. The script now rewrites only what is still there.
 

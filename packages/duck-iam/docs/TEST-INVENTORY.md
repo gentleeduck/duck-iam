@@ -85,6 +85,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/memory/__tests__/memory.test.ts` | 107 | IamMemoryAdapter |
 | `adapters/prisma/__tests__/prisma-actor-provenance.test.ts` | 3 | prisma definition writes record their author |
 | `adapters/prisma/__tests__/prisma-attribute-corruption.test.ts` | 18 | IamPrismaAdapter attribute corruption defense |
+| `adapters/prisma/__tests__/prisma-client-type.test.ts` | 3 | IamPrismaAdapter takes the client prisma generates |
 | `adapters/prisma/__tests__/prisma-malformed-row-drop.test.ts` | 9 | IamPrismaAdapter malformed-row handling |
 | `adapters/prisma/__tests__/prisma-null-scope-rows.test.ts` | 4 | prisma getSubjectScopedRoles |
 | `adapters/prisma/__tests__/prisma-unreadable-role.test.ts` | 6 | prisma names a role row it cannot read |
@@ -97,7 +98,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 8 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
 | `adapters/redis/__tests__/redis.test.ts` | 130 | IamRedisAdapter |
-| **Subtotal** | **1713** | |
+| **Subtotal** | **1716** | |
 
 ---
 
@@ -455,7 +456,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Area | Files | Tests |
 |---|---|---|
 | Core / compiled engine | 13 | 282 |
-| Adapters | 57 | 1713 |
+| Adapters | 58 | 1716 |
 | Clients | 12 | 146 |
 | Core | 187 | 3377 |
 | Devtools | 9 | 203 |
@@ -465,4 +466,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **347** | **7161** |
+| **Total** | **348** | **7164** |
