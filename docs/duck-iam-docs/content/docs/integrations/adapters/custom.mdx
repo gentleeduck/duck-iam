@@ -163,7 +163,7 @@ The engine never touches your adapter directly from `can()` unless the subject o
     Adapter-->>Engine: "policies, roles"
     Engine-->>App: "decision"`} />
 
-Concurrent cold calls for the same subject (or for the policy set) are collapsed into one adapter call: the engine keeps an in-flight map, so a burst of 500 requests for a fresh subject produces one `getSubjectRoles`, not 500. `maxConcurrentSubjectLoads` (default `512`; `0` restores unbounded) caps how many distinct subjects may be loading at once; past the cap a new load is rejected with an error containing `subject load shed`, which surfaces through the fail-closed `onError` path.
+Concurrent cold calls for the same subject (or for the policy set) are collapsed into one adapter call: the engine keeps an in-flight map, so a burst of 500 requests for a fresh subject produces one `getSubjectRoles`, not 500. `maxConcurrentSubjectLoads` (default `512`; `0` restores unbounded) caps how many distinct subjects may be loading at once; past the cap a new load is rejected with `IAM_ENGINE_SUBJECT_LOAD_SHED`, which surfaces through the fail-closed `onError` path.
 
 Writes go through `engine.admin` and are followed by an invalidation the adapter does not need to know about:
 
@@ -175,7 +175,7 @@ Writes go through `engine.admin` and are followed by an invalidation the adapter
 | `updateAssignmentScope` | `updateAssignmentScope` if defined and it returns `true`, else `revokeRole` + `assignRole` | that subject |
 | `setAttributes` | `setSubjectAttributes` | that subject |
 
-The admin API validates policies and roles (`validatePolicy` / `validateRole`) and checks that `attrs` is a plain object before calling you - but it is not the only way into your write methods. `engine.loadPolicies` and a direct adapter call both bypass it, so run your own guard rather than trusting the caller. See [Admin API](/duck-iam/advanced/engine/admin) and [Caching](/duck-iam/advanced/engine/caching).
+The admin API validates policies and roles (`validatePolicy` / `validateRole`) and checks that `attrs` is a plain object before calling you - but it is not the only way into your write methods. A direct adapter call bypasses it, so run your own guard rather than trusting the caller. See [Admin API](/duck-iam/advanced/engine/admin) and [Caching](/duck-iam/advanced/engine/caching).
 
 <Callout tone="info" title="IReadOptions and adapterTimeoutMs">
   Every read method receives an optional `{ signal }`. The engine aborts it when `adapterTimeoutMs` elapses and when an invalidation supersedes an in-flight load. Honour the signal if your driver supports it; if you ignore it the engine still times out, but the request keeps running in the background.
@@ -185,7 +185,7 @@ The admin API validates policies and roles (`validatePolicy` / `validateRole`) a
 
 Storage can hold rows that no longer match the current policy schema (an old deployment, a manual edit, a migration gone wrong). The built-in adapters run each row through `parsePolicyRow` / `parseRoleRow` from `@gentleduck/iam/core/validate` and report every failure through an `onPolicyError(err, { adapter, rowId })` hook; without a hook they `console.warn`.
 
-What happens next is **not** symmetric, and this is the single most important rule on the page. A malformed **policy** row is reported and then *thrown* - the whole read fails and the engine denies - because the dropped policy may be the one that says NO, and under `policyCombine: 'and'` even an allow-only policy votes deny when none of its rules match. There is no subset of policies an adapter can safely drop without knowing a combine mode it cannot see. A malformed **role** row is reported and dropped, and the rest of the catalog is returned, because role permissions are allow-only: losing one can only cost a subject a grant. A corrupt attribute bag throws for the same reason as a policy - `{}` silently retires every deny rule that tests an attribute.
+What happens next is the single most important rule on the page: the row is reported, and then the read **throws**, for a policy and for a role, so the engine denies until the row is repaired. A skipped **policy** may be the one that says NO, and under `policyCombine: 'and'` even an allow-only policy votes deny when none of its rules match, so there is no subset of policies an adapter can safely drop without knowing a combine mode it cannot see. A skipped **role** looks harmless, because a role only grants. It is not: a deny can select on a role's id, through `targets.roles` or a `subject.roles contains` condition, and skipping the row can take that id, or the ids it inherits, out of what the subject holds. A corrupt attribute bag throws for the same reason - `{}` silently retires every deny rule that tests an attribute.
 
 ```ts
 import { parsePolicyRow, parseRoleRow } from '@gentleduck/iam/core/validate'
@@ -205,6 +205,8 @@ async listPolicies(): Promise<AccessControl.IPolicy[]> {
   return out
 }
 ```
+
+If a broken row reaches the engine anyway, the engine refuses to build its table, names the row, and denies every check until it is repaired. That is the safety net and not the plan: your adapter knows which table and which key the row came from, and the engine does not.
 
 `parsePolicyRow` returns the typed policy or `null`; it does not return a result object, so test it against `null` rather than reading an `ok` field. `parseRoleRow` mirrors it. See the [Validation](/duck-iam/advanced/validation) page for the full contract. These are the same helpers the file, redis, http, prisma, and drizzle adapters use.
 
@@ -429,7 +431,7 @@ The HTTP adapter's compliance test is worth reading if you are building a remote
     **Merge attributes** and return `{}` for unknown subjects. Throw on a corrupt blob rather than returning `{}`, so a broken row cannot quietly change a decision.
   </Step>
   <Step>
-    **Validate rows on read** with `parsePolicyRow` / `parseRoleRow`, expose an `onPolicyError` hook, and get the asymmetry right: throw on a bad policy row, drop a bad role row.
+    **Validate rows on read** with `parsePolicyRow` / `parseRoleRow`, expose an `onPolicyError` hook, and throw on a row that does not parse, policy or role. Never skip one.
   </Step>
   <Step>
     **Forward `signal`** to your driver, and keep every read cheap enough to finish inside `adapterTimeoutMs`.

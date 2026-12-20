@@ -312,7 +312,7 @@ const verdict = iamEvaluatePolicyFast(strict, request, 'deny')
 // true | false | null - null means NotApplicable, the production-mode shape
 ```
 
-`iamEvaluatePolicy` takes `(policy, request, defaultEffect?, caches?)`; `defaultEffect` defaults to `'deny'`. The multi-policy entry points are `iamEvaluate` and `iamEvaluateFast`.
+`iamEvaluatePolicy` takes `(policy, request, defaultEffect?, caches?)`; `defaultEffect` defaults to `'deny'`. The multi-policy entry point is `iamEvaluate`.
 
 ## Gotchas
 

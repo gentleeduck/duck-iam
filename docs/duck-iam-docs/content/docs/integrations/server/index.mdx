@@ -51,7 +51,7 @@ Every wrapper runs the same five extraction steps before calling the engine. Thi
 
 A request with no subject fails closed before the engine is consulted. `getUserId` is typed `string | null`, but it is your code reading a session or a JWT claim, so every entry point runs `iamIsSubjectId` on whatever it returned: a non-string, an empty string, or a whitespace-only string is refused here. This is the only layer that refuses a blank id - `engine.can` guards `length === 0`, not `trim()`, so `'   '` is a perfectly good cache key to it and any assignment stored under that key grants its permissions.
 
-The 403 and 500 exits are customisable per framework (`onDenied`, `onError`); Next's middleware also exposes `onUnauthorized`, and Nest reports every outcome as a boolean instead of a response.
+The 403 and 500 exits are customisable per framework (`onDenied`, `onError`); Next's middleware and Nest's guard also expose `onUnauthorized`. Nest's guard answers with a boolean instead of a response, and throws its 401.
 
 ### Subject extraction
 
@@ -112,7 +112,7 @@ It is not an error. Write a deny rule keyed on `environment.ip` on a default wir
 
 | Situation | Express | Hono | Next.js | NestJS |
 | --- | --- | --- | --- | --- |
-| no subject | 401 `{ error: 'Unauthorized' }` | 401 `{ error: 'Unauthorized' }` | 401 `{ error: 'Unauthorized' }` | guard returns `false` |
+| no subject | 401 `{ error: 'Unauthorized' }` | 401 `{ error: 'Unauthorized' }` | 401 `{ error: 'Unauthorized' }` | guard throws a 401 via `onUnauthorized` |
 | denied | 403 `{ error: 'Forbidden' }` via `onDenied` | 403 via `onDenied` | 403 `{ error: 'Forbidden' }` | guard returns `false` |
 | engine or callback throws | 500 `{ error: 'Internal server error' }` via `onError` | 500 via `onError` | 500 `{ error: 'Internal server error' }` via `onError` | `onError(err, req)` boolean, default `false` |
 

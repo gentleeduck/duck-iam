@@ -24,10 +24,10 @@ are in [`core-evaluate.md`](./core-evaluate.md). Neither is restated here.
 
 `src/core/builder/index.ts` is four `export *` lines over `policy.ts`,
 `role.ts`, `rule.ts` and `when.ts`. `src/core/explain/index.ts` is three named
-exports; `tracePolicy` in `explain.libs.ts:209` is exported from the module but
+exports; `tracePolicy` in `explain.libs.ts` is exported from the module but
 not from the entry point, so it is not public API.
 
-`createIam()` (`src/core/config/config.ts:58-64`) returns the same four builders
+`createIam()` (`src/core/config/config.ts`) returns the same four builders
 pre-bound to your action / resource / role / scope unions. Prefer it — see §2.1.
 
 ## 2. The four builders
@@ -45,7 +45,7 @@ flowchart LR
 ```
 
 Roles and policies are not two systems. `rolesToPolicy()`
-(`src/core/rbac/rbac.ts:102`) turns every role into a synthetic ABAC policy with
+(`src/core/rbac/rbac.ts`) turns every role into a synthetic ABAC policy with
 the id `__rbac__`, so a `RoleBuilder` grant and a `RuleBuilder` rule are
 evaluated by the same code and appear side by side in an explain trace. See
 [`core-rbac.md`](./core-rbac.md).
@@ -67,7 +67,7 @@ makes `.role()` demand a scope literal.
 `TRole` fourth but handed them to `When` in the opposite slots, so `.role()`
 accepted a scope and `.scope()` accepted a role. Nothing failed at runtime; the
 typed surface simply lied, which is the only thing those generics exist for.
-Fixed and pinned in `builder-authoring-hazards.test.ts:210-231`. It is a
+Fixed and pinned in `builder-authoring-hazards.test.ts`. It is a
 breaking change only for callers who passed all four explicitly.
 
 The way to not think about any of this:
@@ -124,7 +124,7 @@ The helpers used to cast straight past `TAction`, so a config declaring
 `actions: ['view', 'edit']` still compiled a `read` grant that no request could
 ever match — a permission that looks granted and denies. The conditional
 parameter type turns that into a compile error at the call site. Export
-`IAM_CRUD_ACTIONS` (`role.ts:11`) so a config can spell its action list as
+`IAM_CRUD_ACTIONS` (`role.ts`) so a config can spell its action list as
 `[...IAM_CRUD_ACTIONS, 'publish']` and keep `grantCRUD` callable.
 
 `.scope(s)` and `.grantScoped(...)` are different tools. `.scope()` puts a scope
@@ -155,7 +155,7 @@ parent grants, write an ABAC deny policy.
 The rightmost column is the whole safety story — see §4.
 
 `.when()` and `.whenAny()` **AND onto** whatever is already there
-(`_addConditions`, `rule.ts:81`). Replacing would let a second call silently
+(`_addConditions`, `rule.ts`). Replacing would let a second call silently
 drop the first restriction, turning a narrow rule into a broad one. Two
 `.when()` calls nest:
 
@@ -171,7 +171,7 @@ defineRule('post.update')
 A single `.when()` stays flat — no wrapper is added. `.forScope()` composes
 order-independently with `.when()`: the scope condition is prepended in
 `build()`, not at call time, so `.forScope().when()` and `.when().forScope()`
-emit identical objects (`builder.test.ts:463`).
+emit identical objects (`builder.test.ts`).
 
 ### 2.4 `PolicyBuilder` — `src/core/builder/policy.ts`
 
@@ -206,10 +206,10 @@ below does.
 `.build()` refuses a policy whose target names a pair no allow rule covers:
 
 ```
-[@gentleduck/iam:builder] PolicyBuilder.build("p") rejected by validator -
-UNREACHABLE_TARGET at "targets": Target admits "write" but no allow rule covers
-it, so every request matching it is denied by this policy. Add a rule that
-allows it, or narrow the target.
+IamError: IAM_VALIDATION_FAILED
+meta.issues: ['UNREACHABLE_TARGET at "targets": Target admits "write" but no allow rule covers
+it, so every request matching it is denied by this policy. Add a rule that allows it, or narrow
+the target.']
 ```
 
 A policy with no rules at all builds fine: `definePolicy('p').build()` returns
@@ -414,7 +414,7 @@ const changeWindow = iam.definePolicy('change-window')
 ```
 
 `.forScope()` with two scopes emits one `in` condition; with one scope it emits
-`eq` (`rule.ts:230-233`). It is prepended to the `all` group, and the `whenAny`
+`eq` (`rule.ts`). It is prepended to the `all` group, and the `whenAny`
 group rides underneath as a single nested item — which is what makes "outside
 the window" a disjunction rather than "neither bound holds".
 
@@ -432,7 +432,7 @@ this package can produce.** The rule below is the reason this section exists.
 
 `PolicyBuilder.rule()` carried a comment claiming `build()` refused that shape.
 It did not — until `8a2f5146`. The validator does detect it (`BROAD_ALLOW`,
-`validate.libs.ts:582`) but as `type: 'warning'`, and `build()` keeps only
+`validate.libs.ts`) but as `type: 'warning'`, and `build()` keeps only
 `type: 'error'`, so the verdict was computed and dropped with no console output
 and no return channel. Nobody ever saw it.
 
@@ -502,17 +502,13 @@ defineRule('post.update').allow().on('update').of('post')
   .build()
 ```
 
-`iamChosenWhen(given, returned)` (`when.ts:532`) now resolves this: the returned
+`iamChosenWhen(given, returned)` (`when.ts`) now resolves this: the returned
 builder wins. A callback that both chains onto its argument **and** returns a
-different builder is refused, because no reading keeps both:
+different builder is refused with `IAM_BUILDER_WHEN_GROUP_CONFLICT`, because no
+reading keeps both. Chain onto the builder passed in, or return a group built
+elsewhere, not both.
 
-```
-[@gentleduck/iam:builder] a condition callback added conditions to the builder
-it was given and returned a different one; both cannot be kept. Chain onto the
-builder passed in, or return a group built elsewhere - not both.
-```
-
-`PolicyBuilder.rule()` (`policy.ts:174-176`) has the same contract for its
+`PolicyBuilder.rule()` (`policy.ts`) has the same contract for its
 `RuleBuilder` callback: a returned builder that is a `RuleBuilder` is used;
 otherwise the one passed in is.
 
@@ -525,10 +521,8 @@ can never fire, so the guard the author wrote is simply not there, and the
 policy validates clean because the shape is legal.
 
 ```
-[@gentleduck/iam:builder] When.roles() was called with no arguments, which
-builds a condition that can never match: on a deny rule it removes the guard
-entirely. Pass at least one value, or use `.in(field, list)` if the list is
-computed and may legitimately be empty.
+IamError: IAM_BUILDER_WHEN_EMPTY_LIST
+meta: { method: 'roles' }
 ```
 
 Only the zero-argument *call* is refused. `w.in(field, list)` with a list that
@@ -562,7 +556,7 @@ drops it. The same authored policy therefore read back unequal from two
 adapters — `Object.keys` disagreed and `'description' in policy` disagreed.
 
 All three builders spread optional fields in conditionally
-(`policy.ts:221-229`, `role.ts:369-377`, `rule.ts:360-369`):
+(`policy.ts`, `role.ts`, `rule.ts`):
 
 ```ts
 const policy = definePolicy('minimal').name('Minimal').addRule(r).build()
@@ -593,7 +587,7 @@ message carries the codes, the paths and the fix.
 `ERR_REGEX_USER_SOURCED` is from `8a2f5146`. A `$`-sourced `matches` operand is
 never compiled — a caller-supplied pattern is a ReDoS vector — so `evalCondition`
 refuses it before it resolves anything, throwing `IamError` with code
-`IAM_CONDITION_USER_SOURCED_PATTERN` (`conditions.libs.ts:583`). That is Indeterminate, not `false`: the policy denies
+`IAM_CONDITION_USER_SOURCED_PATTERN` (`conditions.libs.ts`). That is Indeterminate, not `false`: the policy denies
 if it carries any deny rule and otherwise casts `defaultEffect`, and
 `onPolicyError` fires. Answering `false` was the original behaviour and was the
 bug — a deny-when-matches rule validated clean, stored clean, and never fired.
@@ -604,7 +598,7 @@ answer, and [`core-evaluate.md`](./core-evaluate.md) §8 is the current account.
 The empty-scope case is the sibling of the same class: `grant(a, r, '')` used to
 take a falsy branch and produce a *global* permission while
 `grantScoped('', a, r)` threw. `grant` now tests `scope !== undefined`
-(`role.ts:188`), so an empty scope read from config fails instead of widening
+(`role.ts`), so an empty scope read from config fails instead of widening
 the permission.
 
 ### 4.8 What `build()` does **not** catch
@@ -626,9 +620,9 @@ the permission.
   unconfigured `RuleBuilder` is `allow` on `['*'] × ['*']` (§4), so a rule whose
   only call was `.when(w => w)` was never narrowed by anything and really does
   grant everything. A role permission has no such fallback to widen into. The
-  residual property is named in `builder-authoring-hazards.test.ts:67`.
+  residual property is named in `builder-authoring-hazards.test.ts`.
   `iamChosenWhen` covers `grantWhen` against the returned-builder hazard of §4.3
-  (`role.ts:251`), which is the defect that class actually had.
+  (`role.ts`), which is the defect that class actually had.
 - Nothing checks that a role's `inherits` target exists.
   `defineRole('a').inherits('nope').grant('read', 'doc').build()` returns
   `{id:'a', name:'a', permissions:[…], inherits:['nope']}`. A typo'd parent is a
@@ -693,7 +687,7 @@ the full picture, and `combine` then decides which trace produced the verdict.
 | `result` | This policy's vote (`'allow'` \| `'deny'`), after its combining algorithm. |
 | `reason` | Why, in words: `Allowed by rule "x"`, `Denied by rule "x"`, `First match: rule "x" (deny)`, `Highest priority: rule "x" (p=50)`, `No matching rules. Defaulted to deny`, `Policy "p" targets do not match. Defaulted to deny`, `Policy evaluation error - denied (indeterminate)` when the policy carries a deny rule, or `Policy evaluation error - defaulted to deny (indeterminate)` when it does not. |
 | `decidingRuleId?` | Absent when the policy fell through to `defaultEffect`. |
-| `decidingRule?` | The full `IRule` object for that id. |
+| `decidingRule?` | The rule that decided, as a full `IRule`. |
 
 ### 5.3 `Explain.IRuleTrace`
 
@@ -715,6 +709,11 @@ absorbs those as Indeterminate; `traceRule` records the message here and
 otherwise `defaultEffect`. The rule then reads `matched: false` while the
 *policy* result reflects the Indeterminate vote, so those two fields
 legitimately disagree.
+
+Only a condition the engine asked counts. It reads a group's items in order and
+stops at the one that settles it. The trace shows the items after that one too,
+but one that cannot be evaluated is left out of `children` and sets no
+`conditionError`, because it changed nothing.
 
 ### 5.4 `Explain.IGroupTrace` and `Explain.ILeafTrace`
 
@@ -745,9 +744,9 @@ tracer used to call the raw operator table, which skips the refusal of `matches`
 against a `$`-sourced operand, so a trace reported a leaf as satisfied that the
 engine had refused outright.
 
-Note the trace's own depth cap (`MAX_TRACE_DEPTH = 10`, `explain.libs.ts:11`)
-mirrors `MAX_CONDITION_DEPTH`, and a group too deep raises rather than reading
-`false`, for the same reason: `false` is only fail-closed for an *allow* rule.
+A group's `result` is `evalConditionGroup`'s own answer for the same reason. That
+includes the depth cap, `MAX_CONDITION_DEPTH` (10): a group nested too deep raises
+rather than reading `false`, because `false` is only fail-closed for an *allow* rule.
 
 ### 5.5 Reading a trace
 
@@ -774,7 +773,7 @@ is `sales`, and she asks to `update` a document she owns, at 12:00, in `org-a`:
 ```
 DENIED: "alice" attempting update on doc [scope: org-a]
   Roles: [editor, viewer]
-  __rbac__ [allow-overrides]: no matching rules. Defaulted to deny (0/8 rules evaluated)
+  __rbac__ [allow-overrides]: No matching rules. Defaulted to deny (0/8 rules matched)
   drafts: not applicable to this request
   change-window [deny-overrides]: Allowed by rule "otherwise-defer" (1/2 rules matched)
   Result: No matching rules. Defaulted to deny
@@ -831,7 +830,7 @@ For the same request from an `engineering` editor, `__rbac__#2` matches and the
 ### 5.6 The reserved-refusal gate
 
 `IAM_RESERVED_REFUSAL` is the literal string `'unknown'`
-(`src/shared/reserved.ts:30`). The framework adapters hand it to the engine when
+(`src/shared/reserved.ts`). The framework adapters hand it to the engine when
 an HTTP request cannot be mapped — an unmapped method, or a path the traversal
 guard refused to resolve. A sentinel *string* cannot carry a denial, because
 `'*'` matches every string: the ordinary `.on('*').of('*')` admin grant used to
@@ -840,11 +839,12 @@ turn both refusals back into allows. So the denial lives in the engine, and
 
 `explain()` did not, until `e15213c0`. It ran the combine over the traces and
 reported whatever the policies said — so the one entry point an operator opens
-to understand a decision disagreed with the decision. `explain.ts:55-60` now
+to understand a decision disagreed with the decision. `explain.ts` now
 forces the verdict:
 
 ```ts
-if (iamIsReservedRefusal(request.action) || iamIsReservedRefusal(request.resource.type)) {
+const isReservedRefusal = iamIsReservedRefusal(request.action) || iamIsReservedRefusal(request.resource.type)
+if (isReservedRefusal) {
   finalEffect = 'deny'
   finalReason = 'Denied: the request names the reserved refusal token, which no policy can grant'
   finalPolicy = undefined
@@ -893,7 +893,7 @@ fallback delegates to `evalConditionGroup`; `tracePolicy` uses
 `policyHasDenyRule`; `explainEvaluation` uses `iamIsReservedRefusal`. Three of
 the four drifts were hand-copies that fell out of step.
 
-`traceIsApplicable` (`explain.ts:108`) mirrors evaluate's two NotApplicable
+`traceIsApplicable` (`explain.ts`) mirrors evaluate's two NotApplicable
 tests: `targetMatch` **and** at least one rule whose `actionMatch &&
 resourceMatch`. A trace's per-rule booleans are `ruleTargetsMatch` by
 construction, so the second test reads off the trace and the rules stay in the
@@ -909,7 +909,7 @@ explain() is not available in production mode
 ```
 
 The import is lazy — `const { explainEvaluation } = await import('../explain')`
-(`engine.ts:1110`), after the mode check — so production builds pay zero bytes
+(`engine.ts`), after the mode check — so production builds pay zero bytes
 for the explain chunk and bundlers split it out. That is the only reason the
 throw comes first.
 
@@ -926,6 +926,9 @@ What it costs when you do call it, relative to `can()`:
 - **The compiled table is not used.** `explain()` always walks the interpreter
   path, so it is unaffected by, and tells you nothing about, the production
   lookup described in [`compiled-engine-explained.md`](../compiled-engine-explained.md).
+  That includes a table that cannot be built: every check is then denied, while
+  `explain()` can still answer `allow`. `onPolicyError` and `onError` get the error
+  that names the row.
 
 Hooks: `beforeEvaluate` **is** applied, because it changes the request being
 evaluated. `afterEvaluate`, `onDeny` and `onError` are not — `explain()` is

@@ -196,7 +196,7 @@ Adapters, server middleware, and clients live behind subpath imports; the root b
 | Integrations | [Metrics aggregator](/duck-iam/integrations/observability/metrics) | p50, p95, p99 over `onMetrics` events. |
 | Integrations | [Redis invalidator](/duck-iam/integrations/invalidators/redis) | Cross-instance cache invalidation over pub/sub. |
 | Benchmarks | [Benchmarks](/duck-iam/benchmarks) | Measured numbers, the methodology behind them, and where the time goes. |
-| Changelog | [Changelog](/duck-iam/changelog) | Every release from 1.0.0 to 5.10.0. |
+| Changelog | [Changelog](/duck-iam/changelog) | Every release from 1.0.0 to 6.0.0. |
 
 ## Gotchas
 
@@ -204,10 +204,10 @@ Adapters, server middleware, and clients live behind subpath imports; the root b
 `IamEngineTypes.IConfig.mode` defaults to `'production'`. It used to default to `'development'`, so an engine that never set it ran the interpreter alongside the table and allocated an `AccessControl.IDecision` per policy per request. Rich decisions and `explain()` are now opt-in: pass `mode: 'development'` to get them. See [modes](/duck-iam/advanced/engine/modes).
 </Callout>
 
-- `engine.explain()` throws in production mode. That is deliberate: the tracer is a lazily imported chunk that production bundles never load.
-- The root barrel `@gentleduck/iam` exports the core surface only. Adapters, server middleware, clients, invalidators, metrics, and the devtools live behind subpaths, and importing the barrel pulls roughly 41 KB gzipped where subpath imports land at 15 to 25 KB.
+- `engine.explain()` throws in production mode. That is deliberate: a trace shows policy internals and costs far more than a check.
+- The root barrel `@gentleduck/iam` exports the core surface only. Adapters, server middleware, clients, invalidators, metrics, and the devtools live behind subpaths.
 - `defaultEffect: 'allow'` throws at construction unless you also pass `allowFailOpen: true`, and even then logs a startup warning. Failing open is opt-in and loud on purpose.
-- The compiled table addresses roles with a 32-bit grant mask, so a catalog over 32 roles cannot be compiled. Nothing denies and nothing throws to the caller: the engine warns once, drops to the interpreter for every subsequent request in both modes, and reports it on `healthCheck().compiledTable`. Verdicts are unchanged; the O(1) lookup is not. The flag is latched only until the next role invalidation - `admin.saveRole()`/`deleteRole()`, locally or broadcast from another instance - clears it along with the role cache, so deleting roles back under 32 and letting that invalidation land restores the table on the next request; no new engine is required. A bare `cacheTTL` expiry does not clear it, since it does not invalidate roles.
+- The catalog can hold any number of roles, up to `maxRoles`, which is 10,000 unless you set it. Past that the role load fails and **every** request is denied, so raise it before you get there.
 
 ## See also
 

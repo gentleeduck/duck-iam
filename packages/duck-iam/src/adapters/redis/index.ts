@@ -50,7 +50,7 @@ export namespace IamRedis {
     keyPrefix?: string
     /**
      * Called when a stored row fails JSON parse or shape validation, or a migration or cascade cannot complete.
-     * NOTE: a bad role row is dropped; a bad policy row or attribute blob is reported and then thrown.
+     * SECURITY: a bad policy, role or attribute blob is reported and then throws, never skipped.
      */
     onPolicyError?: IamAdapter.RowErrorHandler<'redis'>
     /**

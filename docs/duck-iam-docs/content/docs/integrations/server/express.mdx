@@ -285,7 +285,7 @@ Mutations write `req.method` and `req.path ?? req.url ?? ''` into the audit even
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `authorize` | `(req) => unknown \| Promise<unknown>` | **required** | Runs on every endpoint, read and write. A falsy return (`false`, `0`, `''`, `null`, `undefined`, `NaN`) is 401; a throw is 500. Return the actor itself, not `true`; see below. |
-| `csrfCheck` | `((req) => boolean) \| false` | `iamDefaultCsrfCheck` | Runs on **every** admin request, reads included. `false` disables the phase. |
+| `csrfCheck` | `((req) => boolean \| Promise<boolean>) \| false` | `iamDefaultCsrfCheck` | Runs on **every** admin request, reads included. `false` disables the phase. |
 | `onUnauthorized` | `(req, res) => void` | `401 { error: 'Unauthorized' }` | Replaces the falsy-`authorize` response. |
 | `onError` | `(err, req, res) => void` | `500 { error: 'Internal server error' }` | Same three-argument shape as the gates. |
 | `onAdminMutation` | `IamAdminAudit.Hook` | none | Fire-and-forget, fires on success and failure, never on GET. |

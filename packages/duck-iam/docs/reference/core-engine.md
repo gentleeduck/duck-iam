@@ -6,7 +6,7 @@ the compiled lookup table and its rebuild lifecycle, the hook bus, and the
 fail-closed contract. This document covers the engine's own surface — every
 config option, every decision method, what each mode actually does differently,
 and every place the engine denies rather than throws. The table's internal
-layout (wildcard buckets, role bitmasks, `CompiledTable` field by field) lives
+layout (wildcard buckets, role grants, `CompiledTable` field by field) lives
 in [`compiled-engine-explained.md`](../compiled-engine-explained.md) and is
 linked, not repeated.
 
@@ -14,20 +14,21 @@ linked, not repeated.
 
 ## 1. File map
 
-| File | Lines | Owns |
-| --- | --- | --- |
-| `engine.ts` | 1493 | The `IamEngine` class: config validation, mode branch, verdict path, hooks, the compiled-table lifecycle |
-| `engine.types.ts` | 699 | `IamEngineTypes` — `IConfig`, `IHooks`, `IAdmin`, `IInvalidator`, `IMutationEvent`, `IHealth`. Type-only |
-| `engine.libs.ts` | 785 | `enrichSubjectWithScopedRoles`, `scopeCovers`/`scopeAncestors`, `ensureEnvNow`, single-flight helpers, `createAdmin` |
-| `engine.loaders.ts` | 305 | `loadPolicies`, `loadRoles`, `loadRbacPolicy`, `loadAllPolicies`, `resolveSubject` — cache-fronted adapter reads |
-| `engine.invalidation.ts` | 287 | `invalidateAll/Policies/Roles/Subject`, `applyInvalidateEvent`, the cache + in-flight bags |
-| `engine.bound.ts` | 151 | `withTransaction`'s facade: fresh caches, buffered invalidation, buffered mutation events |
-| `engine.lifecycle.ts` | 99 | `preloadEngine`, `runHealthCheck`, `disposeInvalidator` |
-| `engine.hooks.ts` | 76 | `safeHookCall`, `emitMetrics` — both swallow user throws |
-| `engine.stats.ts` | 80 | `statsSnapshot`, `resetStats`, `aggregateCacheHitRate` |
-| `compiled/compiled.compile.ts` | 326 | `compileTable()` — the bake |
-| `compiled/compiled.lookup.ts` | 260 | `lookup()`, `abacFlatVote`, `rbacVote`, `evaluateDynamicCell` — request time |
-| `compiled/compiled.types.ts` | 101 | `CompiledTable`, `CellKind`, `DynamicPolicyGroup`, `RbacRuleGroup` |
+| File | Owns |
+| --- | --- |
+| `engine.ts` | The `IamEngine` class: config validation, mode branch, verdict path, hooks, the compiled-table lifecycle |
+| `engine.types.ts` | `IamEngineTypes` — `IConfig`, `IHooks`, `IAdmin`, `IInvalidator`, `IMutationEvent`, `IHealth`. Type-only |
+| `engine.libs.ts` | `enrichSubjectWithScopedRoles`, `scopeCovers`/`scopeAncestors`, `ensureEnvNow`, single-flight helpers, `createAdmin` |
+| `engine.loaders.ts` | `loadPolicies`, `loadRoles`, `loadRbacPolicy`, `loadAllPolicies`, `resolveSubject` — cache-fronted adapter reads |
+| `engine.invalidation.ts` | `invalidateAll/Policies/Roles/Subject`, `applyInvalidateEvent`, the cache + in-flight bags |
+| `engine.bound.ts` | `withTransaction`'s facade: fresh caches, buffered invalidation, buffered mutation events |
+| `engine.lifecycle.ts` | `preloadEngine`, `runHealthCheck`, `disposeInvalidator` |
+| `engine.hooks.ts` | `safeHookCall`, `emitMetrics` — both swallow user throws |
+| `engine.stats.ts` | `statsSnapshot`, `resetStats`, `aggregateCacheHitRate` |
+| `compiled/compiled.compile.ts` | `compileTable()` — the bake |
+| `compiled/compiled.lookup.ts` | `lookup()`, `flatVotes`, `rbacVote`, `residualVotes` — request time |
+| `compiled/compiled.types.ts` | `CompiledTable`, `CellKind`, `DynamicPolicyGroup`, `RbacGrant` |
+| `compiled/compiled.patterns.ts` | `PatternMap` — finds the wildcard role grants that match a request |
 
 The public barrel (`src/core/engine/index.ts`) exports exactly five names:
 
@@ -53,13 +54,13 @@ const engine = new IamEngine({
 })
 ```
 
-`iamEngine(config)` (`engine.ts:1483`) is the same thing for callers who prefer
+`iamEngine(config)` (`engine.ts`) is the same thing for callers who prefer
 a function. It forwards the config unchanged and propagates every construction
 throw — it does not swallow them.
 
 ### 2.1 Every option
 
-All fields live on `IamEngineTypes.IConfig` (`engine.types.ts:482`).
+All fields live on `IamEngineTypes.IConfig` (`engine.types.ts`).
 
 | Option | Default | What it changes at runtime |
 | --- | --- | --- |
@@ -69,7 +70,7 @@ All fields live on `IamEngineTypes.IConfig` (`engine.types.ts:482`).
 | `allowFailOpen` | `false` | Opt-in gate for `defaultEffect: 'allow'`, in **both** modes. |
 | `policyCombine` | `'and'` | Cross-policy fold. `'and'` → every applicable vote must allow; `'allow-overrides'` → any allow wins; `'first-applicable'` → interpreter only. |
 | `cacheTTL` | `60` (seconds) | TTL for all five LRU caches *and* the compiled table. `0` means "do not cache": every LRU entry is expired the moment it is written, and the compiled table is rebuilt on every request. Non-finite or negative values throw from `IamLRUCache`'s constructor. |
-| `maxCacheSize` | `1000` | Subject-cache capacity only. The other four caches are hard-coded single-entry (`engine.ts:279-282`). Non-finite or `< 1` throws from `IamLRUCache`'s constructor. |
+| `maxCacheSize` | `1000` | Subject-cache capacity only. The other four caches are hard-coded single-entry (`engine.ts`). Non-finite or `< 1` throws from `IamLRUCache`'s constructor. |
 | `maxPolicies` | `10_000` | Ceiling on `listPolicies()` results. Over-cap throws at cache fill, not per request. |
 | `maxRoles` | `10_000` | Same for `listRoles()`. |
 | `adapterTimeoutMs` | `5_000` | Per-adapter-call timeout, enforced with a fresh `AbortController` per call. Covers the decision path *and* every `engine.admin` call, read or write; a write cannot take the signal, so the timeout frees the caller while the write runs on. `0` disables. The transaction-bound admin is deliberately unbounded — see §5.4. |
@@ -86,10 +87,10 @@ in behaviour, not just in types.
 `mode` defaults to `'production'`. It used to default to `'development'`, so a
 consumer who never set it ran a production authorization engine that allocated a
 full `IDecision` on every call; rich objects are now opt-in
-(`engine.types.ts:499-514`, CHANGELOG entry `8c131a4`).
+(`engine.types.ts`, CHANGELOG entry `8c131a4`).
 
 `maxConcurrentSubjectLoads` defaults to `512`, not `0`. The comment on
-`DEFAULT_MAX_CONCURRENT_SUBJECT_LOADS` (`engine.ts:31-49`) explains why: at `0`
+`DEFAULT_MAX_CONCURRENT_SUBJECT_LOADS` (`engine.ts`) explains why: at `0`
 the cap was "a safety limit that protected nobody: the cold-cache thundering
 herd its own documentation describes was permitted by default, and only an
 operator who had already read that paragraph was protected from it."
@@ -110,8 +111,8 @@ config is a failed start rather than a surprise on the first request.
 | `adapterTimeoutMs` non-finite or `< 0` | `IamError: IAM_ENGINE_INVALID_CONFIG` |
 | `hookTimeoutMs` non-finite or `< 0` | `IamError: IAM_ENGINE_INVALID_CONFIG` |
 | `maxConcurrentSubjectLoads` non-finite, or neither `0` nor `>= 1` | `IamError: IAM_ENGINE_INVALID_CONFIG` |
-| `cacheTTL` non-finite or negative | `RangeError` from `IamLRUCache` (`ttlMs must be a finite number >= 0`) |
-| `maxCacheSize` non-finite or `< 1` | `RangeError` from `IamLRUCache` (`maxSize must be a finite number >= 1`) |
+| `cacheTTL` non-finite or negative | `IamError: IAM_CACHE_CONFIG_INVALID` (`field: 'ttlMs'`), from `IamLRUCache` |
+| `maxCacheSize` non-finite or `< 1` | `IamError: IAM_CACHE_CONFIG_INVALID` (`field: 'maxSize'`), from `IamLRUCache` |
 | `scopeMode` not in `VALID_SCOPE_MODES` | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field: 'scopeMode'`) |
 | `scopeCombine` not in `VALID_SCOPE_COMBINES` | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field: 'scopeCombine'`) |
 
@@ -229,15 +230,14 @@ synthetic subject. It skips `resolveSubject` entirely; `can`/`check` are thin
 wrappers that resolve and then call it.
 
 `permissions` for a UI gate: one subject, many `(action, resource)` pairs. It
-resolves the subject and warms the merged policy cache once, then evaluates each
-check through the same `_evaluateOnce` the single path uses.
+resolves the subject and makes sure the compiled table is built once, then
+evaluates each check through the same `_evaluateOnce` the single path uses.
 
 `explain` for a human reading a denial. Development only.
 
 ### 3.2 `authorize`, step by step
 
-`engine.ts:751`. The order matters and several steps exist because of a specific
-past failure.
+The order matters and several steps exist because of a specific past failure.
 
 ```mermaid
 flowchart TD
@@ -250,17 +250,19 @@ flowchart TD
     E -->|no| G
     F --> G["hooks.beforeEvaluate(req) — may replace the request"]
     G --> H["ensureEnvNow — default environment.now AFTER the hook"]
-    H --> I{"action or resource.type is the reserved refusal token?"}
-    I -->|yes| J["_reservedRefusalDecision — failure:'input', hooks fire, return"]
-    I -->|no| K["_evaluateOnce(req, onPolicyError, signals)"]
+    H --> I["_evaluateOnce(req, onPolicyError, signals)"]
+    I --> J{"action or resource.type is the reserved refusal token?"}
+    J -->|yes| K["deny with failure:'input', no policy read"]
+    J -->|no| N["compiled table, and the interpreter in development"]
     K --> L["trailing hooks OUTSIDE the try: afterEvaluate, then onDeny if denied"]
+    N --> L
     L --> M["_emitMetrics(req, allowed, t0, failOpen)"]
 ```
 
 `ensureEnvNow` runs *after* `beforeEvaluate` so a hook-pinned clock (tests,
 replay) survives while an ordinary request still gets a real one. It returns the
 request object unchanged when `environment.now` is already set — including
-`now: 0` — and only allocates on the inject path (`engine.libs.ts:26`). This is
+`now: 0` — and only allocates on the inject path (`engine.libs.ts`). This is
 what makes `before`/`after` operators and `$environment.now` work without the
 caller threading a clock through every call (`engine-temporal-now.test.ts`).
 
@@ -292,16 +294,15 @@ export function iamIsReservedRefusal(value: unknown): boolean {
 }
 ```
 
-The check runs in three places, and the three agree by construction:
-`authorize` (`engine.ts:795`), the separate `permissions` loop
-(`engine.ts:1238`), and `explainEvaluation` (`explain.ts:55`). All three produce
-`failure: 'input'` and the same reason string. `authorize` and `permissions`
-refuse before consulting any policy; `explainEvaluation` collects the traces
-first and then overrides the summary, so a reader can still see which wildcard
-rule *would* have matched. It is placed **inside**
-`authorize`'s try so `onDeny` / `afterEvaluate` / `onMetrics` see the denial like
-any other. The cost of reserving the token is that a resource type or action
-genuinely named `'unknown'` can no longer be granted.
+The check runs in two places: `_evaluateOnce` (`engine.ts`), which `authorize`
+and every check of `permissions` go through, and `explainEvaluation`
+(`explain.ts`). Both produce `failure: 'input'` and the same reason string.
+`_evaluateOnce` refuses before consulting any policy; `explainEvaluation`
+collects the traces first and then overrides the summary, so a reader can still
+see which wildcard rule *would* have matched. The denial is an answer, not an
+error, so `onDeny` / `afterEvaluate` / `onMetrics` see it like any other. The
+cost of reserving the token is that a resource type or action genuinely named
+`'unknown'` can no longer be granted.
 
 ### 3.4 `permissions`
 
@@ -325,14 +326,16 @@ Behaviour worth knowing:
 
 - **Batches over 1024 checks throw.** Unlike `can`/`check`, an invalid batch is a
   caller bug, not a fail-closed deny.
-- **The policy load is awaited up front**, alongside `resolveSubject`, so a load
-  failure fails the whole batch closed instead of surfacing on whichever check
-  happened to run first. Nothing binds the result — `_evaluateOnce` reads it back
-  from the cache this call warmed.
+- **The table is built up front**, alongside `resolveSubject`, so a failure to
+  load or compile denies the whole batch, and is reported once, instead of
+  surfacing on whichever check happened to run first. `'first-applicable'` has no
+  table, so there the merged policies are loaded instead. Nothing binds the
+  result — `_evaluateOnce` reads it back from where this call left it.
 - **Scoped enrichment is memoised per scope** (`enrichedByScope`), so N checks
   sharing a scope rebuild the merged role list once.
 - **`{ telemetry: false }`** skips the per-check `onMetrics` emission for hot UI
-  gates (roughly 2× throughput). `afterEvaluate`/`onDeny` still fire.
+  gates, which saves about a tenth of the time. `afterEvaluate`/`onDeny` still
+  fire.
 - **A per-check throw** sets that key to `false`, fires `onError` with a request
   built for that check, and continues with the rest of the batch.
 - **The verdict is only as precise as the check.** A check is evaluated against
@@ -376,7 +379,7 @@ until then nothing compared the third evaluator to a verdict at all. `explain`
 reported an **allow** where `can()` denied for an unrecognised `rule.effect`
 (its combiner matches `'deny'` and `'allow'` positively, so a mistyped one voted
 for neither) and for a non-finite `rule.priority` (it never ranked the rule that
-carried one); an unknown `algorithm` fell off the end of `applyCombiner`'s
+carried one); an unknown `algorithm` fell off the end of its combiner's
 switch and raised `Cannot destructure property 'effect'` out of `explain()`
 itself. In the other direction it reported a **deny** where `can()` allowed,
 because it evaluated the conditions of rules that do not target the request —
@@ -387,10 +390,12 @@ the allow-only RBAC union.
 The shape of the fix is the one the decision path already uses: `policyRefusal`
 runs `evaluate`'s policy-level refusals in the same order, behind the same
 rule-target test, and reports them as the Indeterminate vote `conditionError`
-already produced. `tracePolicy` answers `defaultEffect` directly when no rule
-matched, so `applyCombiner` is never reached with an algorithm it has no arm
-for, and `policyTargetsMatch` is gone — `policyApplies` is the one
-implementation now.
+already produced. The rest of the copies are gone. `tracePolicy` asks
+`policyApplies` whether the targets match, and hands the matched rules to
+`evaluate`'s own `combiners`, so the trace cannot name another rule than the one
+that decided. `traceGroup` takes a group's answer from `evalConditionGroup`, so a
+condition that fails after the group is already settled no longer turns the
+policy into an error that the engine never saw.
 
 ### 3.6 `getEffectiveRoles`
 
@@ -402,9 +407,8 @@ Assigned roles closed over `inherits`, plus scoped assignments matching `scope`
 — the same merge `can`/`check` do internally, served from the same subject
 cache. Note the asymmetry with `can`/`check`: an invalid `subjectId` returns
 `[]`, but **an adapter failure rejects**. There is no try/catch around
-`_resolveSubject` here (`engine.ts:985`, and `explain` at `engine.ts:1080` is
-the same — those two are the read methods that reject rather than deny).
-Callers wiring either into a UI need their own catch.
+`_resolveSubject` here, nor in `explain` — those two are the read methods that
+reject rather than deny. Callers wiring either into a UI need their own catch.
 
 Unlike `can`/`check`/`explain`, `getEffectiveRoles` calls
 `enrichSubjectWithScopedRoles` unconditionally; the function itself returns the
@@ -421,12 +425,10 @@ alongside it.
 ```mermaid
 flowchart TD
     A["_evaluateOnce(req)"] --> B["_getCompiledTable()"]
-    B --> C{"table === null?"}
-    C -->|"role limit exceeded<br/>or policyCombine 'first-applicable'"| D["_interpret() — evaluate(), the interpreter"]
-    D --> E{"mode?"}
-    E -->|production| F["{ allowed }"]
-    E -->|development| G["{ allowed, decision }"]
-    C -->|no| H["lookup(table, maskFromRoles(...), action, resource, req, …)"]
+    B --> C{"policyCombine 'first-applicable'?<br/>(development only)"}
+    C -->|yes, there is no table| D["_interpret() — evaluate(), the interpreter"]
+    D --> G["{ allowed, decision }"]
+    C -->|no| H["lookup(table, action, resource, req, …)"]
     H --> I{"mode?"}
     I -->|production| J["{ allowed: compiled } — done"]
     I -->|development| K["_interpret() again, with onPolicyError = undefined<br/>and its OWN signals bag"]
@@ -435,19 +437,16 @@ flowchart TD
     L -->|yes| N["{ allowed: compiled, decision } — union the failOpen signals"]
 ```
 
-Why it is arranged this way, from the docblock on `_evaluateOnce`
-(`engine.ts:480-503`):
+Why it is arranged this way: production used to evaluate through the table and
+development through the interpreter, so a disagreement between the two was
+invisible until it reached production, where it was an *allow* against a
+development run that denied. Now the table produces the verdict in both modes.
+Development also runs the interpreter, because the table cannot explain itself:
+`CONST_ALLOW`/`CONST_DENY` cells are a single `kind` byte and `allow` is raw
+bits, so policy identity is erased at compile time. That erasure is the
+optimisation.
 
-> Production evaluated through the compiled table and development through the
-> interpreter, so any disagreement between the two was invisible until it
-> reached production — and it reached production as an *allow* against a dev run
-> that denied. […] Now the compiled table produces the verdict in both modes.
-> Development additionally runs the interpreter, because the table cannot
-> explain itself: `CONST_ALLOW`/`CONST_DENY` cells are a single `kind` byte and
-> `allow` is a raw bitmask, so policy identity is erased at compile time — that
-> erasure is the optimisation.
-
-Three details of the development run that are easy to get wrong:
+Four details of the development run that are easy to get wrong:
 
 1. **The explanatory run is observationally silent.** It is passed
    `onPolicyError: undefined`, because the authoritative run above already
@@ -463,6 +462,9 @@ Three details of the development run that are easy to get wrong:
    right verdict and a useless diagnostic — so the message also goes to
    `console.error`, unbounded on purpose. `unified-verdict-path.test.ts` forces a
    divergence by mocking `lookup` and pins both directions of the message.
+4. **It reads the rows the table was built from**, kept beside the table (§7.1),
+   and not the caches. When it read the caches, a row that changed in the store
+   between the two gave a disagreement that was nobody's bug.
 
 Production does **not** run the interpreter and therefore cannot detect a
 disagreement. That asymmetry is deliberate: the second evaluator is the cost the
@@ -494,7 +496,7 @@ evidence it compared nothing.
 `afterEvaluate` and `onDeny` used to be development-only, "which put a denial
 log — a production concern if there is one — out of reach exactly where
 operators need it." The verdict-only decision is built by `_verdictOnlyDecision`
-(`engine.ts:896`) and **only when one of the two hooks is wired**, so an install
+(`engine.ts`) and **only when one of the two hooks is wired**, so an install
 that leaves them unset still pays no allocation. `permissions()` fires the same
 two hooks per check, in both modes, from the same synthesised decision.
 
@@ -509,12 +511,12 @@ configuration mistake throws.
 
 | Situation | Result | Hooks |
 | --- | --- | --- |
-| `can()` / `check()` with a malformed `subjectId` | `false` / `IDecision{failure:'input', reason:'invalid subjectId'}` | none |
-| `can()` / `check()` subject resolution throws (adapter down, `listRoles` cap, load shed) | `false` / `IDecision{failure:'resolution'}` | `onError` |
+| `can()` / `check()` with a malformed `subjectId` | `false` / `IDecision{failure:'input', reason:'invalid subjectId'}` | `afterEvaluate`, `onDeny`, `onMetrics` |
+| `can()` / `check()` subject resolution throws (adapter down, `listRoles` cap, load shed) | `false` / `IDecision{failure:'resolution'}` | `onError`, then `afterEvaluate`, `onDeny`, `onMetrics` |
 | Anything thrown inside `authorize`'s try | `false` / `IDecision{failure:'evaluation', reason:'Evaluation error'}` | `onError`, `onMetrics`. **Not** `afterEvaluate`/`onDeny` |
 | Action or resource type is the reserved refusal token | `false` / `IDecision{failure:'input'}` | `afterEvaluate`, `onDeny`, `onMetrics` |
-| `permissions()` subject or policy load fails | every key `false` | `onError` once |
-| `permissions()` one check throws | that key `false`, batch continues | `onError`, `onMetrics` |
+| `permissions()` subject or policy load fails, or the table cannot be built | every key `false` | `onError` once, then `afterEvaluate`, `onDeny`, `onMetrics` per check |
+| `permissions()` one check throws | that key `false`, batch continues | `onError`, then `afterEvaluate`, `onDeny`, `onMetrics` |
 | A policy throws during evaluation | Indeterminate: deny if the **policy** carries any deny rule, else the `defaultEffect` vote | `onPolicyError` |
 | A policy's `targets.roles` names a role nothing defines | **not a deny** — the policy is NotApplicable for every request, which retires it | `onPolicyError` once per pair, else one `console.warn` |
 | A policy's `targets.actions` / `targets.resources` match no rule the policy holds | **not a deny** — the targets admit only requests no rule answers, which retires it | `onPolicyError` once per policy and dimension, else one `console.warn` |
@@ -522,25 +524,26 @@ configuration mistake throws.
 | A rule's condition reads a path that can never resolve | **not a deny** — `resolve` answers `null` for every request, so the rule never matches | `onPolicyError` once per policy, rule and path, else one `console.warn` |
 | A rule is unreachable from its own contents (empty `actions`/`resources`, an empty `any`, `in` against an empty list) | **not a deny** — no request can reach the rule | `onPolicyError` once per policy and rule, else one `console.warn` |
 | A subject holds a role nothing defines | **not a deny** — the id stays an effective role, but its `inherits` are unwalkable, so a deny targeting a role it conferred retires | `onPolicyError` once per role id, else one `console.warn` |
-| The compiled table cannot be built (malformed policy) | `false` for every request until fixed | `onPolicyError` for `IAM_POLICY_COMPILE_FAILED`; one `console.error` otherwise |
+| The compiled table cannot be built (malformed policy or role) | `false` for every request until fixed | `onError`, plus `onPolicyError` for `IAM_POLICY_COMPILE_FAILED`. Without that hook, and for anything else, one `console.error` |
 | Development table/interpreter disagreement | `false` + `console.error` | `onError` |
-| Role count exceeds 32 | **not a deny** — falls back to the interpreter, one `console.warn`, reported on `healthCheck()` | none |
+| The adapter returns more than `maxRoles` roles or `maxPolicies` policies | `false` for every request until the cap is raised | `onError` with `IAM_ENGINE_ROW_CAP_EXCEEDED` |
+| `beforeEvaluate` returns a request whose `subject.roles` is not an array | `false` — read as "no roles", it would skip every deny that targets a role | `onError` with `IAM_VALIDATION_FAILED` |
+| The action or resource type is not a string, and a role grants a pattern such as `org.*` it would be compared with | `false` | `onError` with `IAM_VALIDATION_FAILED` |
 
-The Indeterminate contract is the load-bearing one. From `evaluateDynamicCell`'s
-catch (`compiled.lookup.ts:46-53`):
-
-> An error is Indeterminate, not NotApplicable. The deny check is asked of the
-> whole *policy*, not of `group.rules` — a group holds only the rules shaped for
-> this action/resource cell, so a policy whose deny rule targets a different cell
-> reads as allow-only here and the vote is dropped. […] asking anything narrower
-> is what let production allow what development denied.
+The Indeterminate contract is the load-bearing one. `voteOfThrown`
+(`compiled.lookup.ts`) gives the vote a policy casts when it throws: deny when the
+policy carries any deny rule, undecided otherwise. Never no vote. The deny check
+is asked of the whole *policy*, not of the rules at hand: a cell holds only the
+rules shaped for its action and resource, so a policy whose deny rule targets a
+different cell would read as allow-only there. Asking anything narrower is what
+once let production allow what development denied.
 
 `engine-eval-error-fails-closed.test.ts` is the end-to-end guard: a deny rule
 whose `matches` operator throws on an oversized user-agent header must still
 deny, in both modes, *including on a fail-open engine* — which is the
 discriminating case, since abstaining there would yield an allow.
 
-The one deliberate exception is RBAC. `rbacVote` catches **per group**, not
+The one deliberate exception is RBAC. `rbacVote` catches **per grant**, not
 around the scan, because scoped/conditioned role grants are independent grants
 from separate roles that only look like one policy because `rolesToPolicy` folds
 them into a single allow-only `__rbac__`. Wrapping the whole loop "let one
@@ -553,28 +556,27 @@ precisely because role permissions are allow-only — there is no deny to lose.
 | Call | Throws when |
 | --- | --- |
 | `new IamEngine(...)` | Any of the config guards in §2.2 |
-| `setInvalidator(x)` | `x` is neither `null` nor an object with `publish` **and** `subscribe` methods (`TypeError`) |
+| `setInvalidator(x)` | `x` is neither `null` nor an object with `publish` **and** `subscribe` methods (`IAM_ENGINE_INVALIDATOR_SHAPE_INVALID`) |
 | `explain()` | Engine is in production mode, `subjectId` is malformed, or the adapter read fails (no catch on this path either) |
 | `permissions()` | `subjectId` malformed, or `checks.length > 1024` |
 | `getEffectiveRoles()` | The adapter read fails (no catch on this path) |
 | `withTransaction(client)` | The adapter has no `withClient` |
 | `engine.admin.*` | Input validation (see §9), validator rejection, adapter errors |
-| `preload()` | The policy load fails, the compile fails for any reason other than the role limit, or `{ validator: true }` finds an invalid stored policy or role |
+| `preload()` | The policy or role load fails, the table cannot be built, or `{ validator: true }` finds an invalid stored policy or role |
 
 ### 5.3 The fail-open signal
 
 `lookup` and `evaluate` both thread a `signals: { failOpen?: boolean }` bag,
-raised only when the verdict is **allow** and the vote carrying that allow came
-from the `defaultEffect` fallback rather than a rule. Under `allow-overrides`
-that is the allowing vote; under `and` it is any of them. It is never raised on
-a deny.
+raised only when the verdict is **allow** and a vote for it came from the
+`defaultEffect` fallback rather than a rule, or nothing voted at all. It is never
+raised on a deny.
 
 The value reaches `onMetrics` as `IMetricsEvent.failOpen`. Chart it: it is how
 you detect silent policy-set breakage — a broken adapter, a mass deletion,
 ReDoS-dropped rules — that the boolean verdict alone hides. Production carries
-its own copy of the vote logic through `abacFlatVote`/`rbacVote`/
-`evaluateDynamicCell`, and `failopen-metric-parity.test.ts` pins that the two
-modes report the same flag for the same policy set.
+its own copy of the vote logic, where such a vote is the `UNDECIDED` bit, and
+`failopen-metric-parity.test.ts` pins that the two modes report the same flag for
+the same policy set.
 
 ### 5.4 A wedged adapter does not wedge the caller
 
@@ -620,40 +622,46 @@ stays a decision.
 ## 6. The caches
 
 Six caches, five of them `IamLRUCache` instances built in the constructor
-(`engine.ts:279-283`), plus the compiled table which is a plain field.
+(`engine.ts`), plus the compiled table which is a plain field.
 
 | Cache | Key | Capacity | Expires at | Filled by |
 | --- | --- | --- | --- | --- |
 | `_policyCache` | `'all'` | 1 | `now + cacheTTL` | `loadPolicies` |
 | `_roleCache` | `'all'` | 1 | `now + cacheTTL` | `loadRoles` |
-| `_rbacPolicyCache` | `'rbac'` | 1 | `min(now + cacheTTL, roleCache.expiresAt('all'))` | `loadRbacPolicy` |
-| `_mergedPolicyCache` | `'merged'` | 1 | `min(now + cacheTTL, policyCache.expiresAt, rbacPolicyCache.expiresAt)` | `loadAllPolicies` |
-| `_subjectCache` | `subjectId` | `maxCacheSize` | `min(now + cacheTTL, grantBoundary, roleCache.expiresAt('all'))` | `resolveSubject` |
-| `_compiledTable` | — | 1 | `_derivedBuiltAt + cacheTTL` | `_rebuildCompiledTable` |
+| `_rbacPolicyCache` | `'rbac'` | 1 | with the role list it was built from | `loadRbacPolicy`, for `explain()` and `'first-applicable'` |
+| `_mergedPolicyCache` | `'merged'` | 1 | with the first of the role and policy lists to lapse | `loadAllPolicies`, for the same two |
+| `_subjectCache` | `subjectId` | `maxCacheSize` | at the grant boundary, or with the role list it was resolved against | `resolveSubject` |
+| `_compiledTable` | — | 1 | with the first of the role and policy lists to lapse | `_rebuildCompiledTable` |
 
 ```mermaid
 flowchart LR
     ADAPTER["adapter"] --> PC["policyCache 'all'"]
     ADAPTER --> RC["roleCache 'all'"]
-    ADAPTER --> SC["subjectCache subjectId<br/>notAfter = min(grantBoundary, roleCache.expiresAt)"]
+    ADAPTER --> SC["subjectCache subjectId<br/>notAfter = min(grantBoundary, expiryOf(roles))"]
     RC --> SC
-    RC --> RBAC["rbacPolicyCache 'rbac'<br/>notAfter = roleCache.expiresAt"]
-    PC --> MERGED["mergedPolicyCache 'merged'<br/>notAfter = min(policyCache, rbacPolicyCache)"]
+    RC --> RBAC["rbacPolicyCache 'rbac'<br/>notAfter = expiryOf(roles)"]
+    PC --> MERGED["mergedPolicyCache 'merged'<br/>notAfter = expiryOf(policies, rbacPolicy)"]
     RBAC --> MERGED
-    PC --> TABLE["_compiledTable<br/>builtAt = min(now, oldest input's read time)"]
+    PC --> TABLE["_compiledTable<br/>expiresAt = expiryOf(roles, policies)"]
     RC --> TABLE
-    MERGED --> INTERP["interpreter path"]
-    TABLE --> LOOKUP["lookup()"]
+    MERGED --> INTERP["explain() and 'first-applicable'"]
+    TABLE --> LOOKUP["lookup(), and development's interpreter"]
 ```
+
+`_rbacPolicyCache` and `_mergedPolicyCache` hold the roles turned into policy
+rules, which only the interpreter reads. `explain()` and `'first-applicable'` are
+the two that need them, and neither runs in production, so `stats.get()` reports
+`rbacPolicy` and `mergedPolicies` as zero there. An ordinary development check
+leaves them alone too: its interpreter reads the rows kept beside the table.
 
 ### 6.1 A derived cache is never fresher than its oldest input
 
-This is the invariant that four separate fixes converge on. `IamLRUCache.set`
+This is the invariant that five separate fixes converge on. `IamLRUCache.set`
 takes an optional `notAfter`:
 
 ```ts
 set(key: string, value: V, notAfter?: number): void {
-  this._map.delete(key)
+  this.delete(key)
   const now = Date.now()
   let expiresAt = now + this._ttl
   if (notAfter !== undefined && Number.isFinite(notAfter) && notAfter < expiresAt) {
@@ -669,27 +677,35 @@ already in the past stores nothing. `expiresAt(key)` reads a live entry's expiry
 without touching LRU order or the hit/miss counters — "this is bookkeeping about
 an entry, not a read of it, and counting it would make the stats lie."
 
-The compiled table has no `notAfter`, so it computes the same thing itself.
-`_derivedBuiltAt` (`engine.ts:686`) stamps the table with **the moment its
-oldest input was read**, not `Date.now()`:
+Whatever is built from a cached value asks `expiryOf` (`engine.loaders.ts`) when
+that value lapses, and passes the answer on:
 
 ```ts
-const oldestExpiry = Math.min(
-  deps.roleCache.expiresAt('all') ?? Number.POSITIVE_INFINITY,
-  deps.policyCache.expiresAt('all') ?? Number.POSITIVE_INFINITY,
-)
-if (!Number.isFinite(oldestExpiry)) return now
-return Math.min(now, oldestExpiry - this._cacheTTL)
+/** When each cached value lapses. See {@link expiryOf}. */
+const expiries = new WeakMap<object, number>()
+
+export function expiryOf(...sources: readonly object[]): number {
+  return Math.min(...sources.map((source) => expiries.get(source) ?? 0))
+}
 ```
 
-The two clocks separate whenever something nulls the table *without* clearing
-`roleCache` — which is exactly what `savePolicy`, `deletePolicy` and an inbound
-`{kind: 'policies'}` event all do. Measured at `cacheTTL: 60`: a revoke written
-at t=1s still answered allow at t=111s, converging at t=119s. An input with no
-cache entry imposes no cap, because it was read live and so is as fresh as now.
-`engine-compiled-table-ttl.test.ts` covers both directions in both modes,
-including the counterweight — a table built from genuinely fresh inputs must
-keep its whole TTL.
+The compiled table is a plain field and not a cache entry, so it keeps the same
+number as `expiresAt` and `_getCompiledTable` compares it with the clock. The case
+that shows why: `savePolicy`, `deletePolicy` and an inbound `{kind: 'policies'}`
+event drop the table and leave `roleCache` alone, so the next table is built from a
+role list that is already old. Dated from its own build, a table served a revoke
+written at t=1s as an allow at t=111s, with `cacheTTL: 60`.
+
+**`expiryOf` asks the value, not the cache.** While one list is being read, another
+can lapse or be replaced. The cache then knows no expiry for the old list, or a later
+one. Until 6.0.0 the cache was asked, and "no expiry" read as "fresh", so a table
+built from a lapsed role list lasted a second full `cacheTTL`. A value that was never
+cached, because an invalidation overtook its load, has expiry `0`, and so nothing
+built from it is kept either.
+
+`one-ttl-with-slow-reads.test.ts` runs both modes with slow and fast reads in every
+order. `engine-compiled-table-ttl.test.ts` has the counterweight — a table built from
+genuinely fresh inputs must keep its whole TTL.
 
 The fourth consumer is the subject entry, and it is the one that reads least
 like a derived cache. `resolveSubject` stores `{id, roles, scopedRoles,
@@ -703,32 +719,30 @@ took a fresh sixty: measured at the default `cacheTTL`, a subject resolved at
 t=50s still held a role's inherited permission at t=61s, eleven seconds after
 the engine had already re-read the role graph without that edge and was
 answering deny for every subject resolved since. Capping the entry at
-`min(grantBoundary, roleCache.expiresAt('all'))` costs nothing when the snapshot
-is fresh, since the two caps are then the same instant.
+`min(grantBoundary, expiryOf(allRoles))` costs nothing when the snapshot is fresh,
+since the two caps are then the same instant.
 `subject-cache-vs-role-snapshot.test.ts` covers it, including the counterweight
 that the tighter grant boundary still wins.
+
+The order of use is a linked list through the entries, beside the `Map` that finds
+them. `get` moves an entry to the recent end by changing a few links, and a full
+cache drops the entry at the other end. The `Map` alone could keep that order, by
+deleting and adding a key on every read, and did until 6.0.0. But a `Map` leaves a
+dead slot behind for every delete, and a later read of the same key walks over
+them, so the busiest subjects were the slowest to check: over 30us a check with
+10,000 subjects cached, against 0.4us now. `bun run bench people-count` measures it.
 
 ### 6.2 `entries()` and `get()` agree at the expiry millisecond
 
 `expiresAt` is an exclusive upper bound everywhere in this package: a grant is
-inactive at the exact millisecond it expires. `IamLRUCache.get` uses `>=`, and
-`entries()` was fixed to match:
+inactive at the exact millisecond it expires. Every reader asks the same
+`_isLive(entry)`, which is `now < entry.expiresAt`. When `entries()` had its own
+test, with `>` for `>=`, it yielded an entry that `get` could not then fetch — one
+millisecond wide, and only visible to whoever trusted the iterator's "non-expired"
+claim.
 
-```ts
-*entries(): IterableIterator<[string, V]> {
-  const now = Date.now()
-  for (const [key, entry] of this._map) {
-    if (now >= entry.expiresAt) continue   // was `>`
-    yield [key, entry.value]
-  }
-}
-```
-
-Under `>` the iterator yielded an entry the reader could not then fetch — one
-millisecond wide, and only visible to whoever trusted the iterator's
-"non-expired" claim. The current caller (`invalidateRoles`'s narrowed sweep)
-evicts rather than serves, so the disagreement cost nothing yet; it is the next
-caller that would have paid.
+`entries()` yields in the order the entries were stored, not the order they were
+read.
 
 ### 6.3 Time-boxed grants: `getSubjectGrantBoundary`
 
@@ -752,7 +766,7 @@ never on "grant longer" and never on "the subject is now undecidable":
 | `null` | Full TTL. Means "nothing changes for a while" |
 | `NaN`, `±Infinity` | Ignored, full TTL |
 | A bound already past (including `0`, the epoch) | Nothing is cached; next call re-reads |
-| The method **throws** | `cacheable = false`: the subject is resolved but not cached at all, plus one `console.warn` naming the subject and the method |
+| The method **throws** | Read as `0`, a bound long past: the subject is resolved but not cached at all, plus one `console.warn` naming the subject and the method |
 
 The throw case is the one to internalise. A boundary the store could not produce
 is not a boundary of `null` — treating it as one buys the entry a full TTL,
@@ -764,18 +778,18 @@ not stay absent past its `startsAt`.
 
 ### 6.4 Invalidation
 
-The `cache` facet (`engine.ts:173`) is the public surface. Every method takes
+The `cache` facet (`engine.ts`) is the public surface. Every method takes
 `{ broadcast?: boolean }`.
 
 | Call | Drops | Nulls the table | Publishes |
 | --- | --- | --- | --- |
-| `cache.invalidate()` | every cache + every in-flight slot | yes, `gen++` | `{kind:'all'}` |
-| `cache.invalidatePolicies()` | `policyCache`, `mergedPolicyCache`, their slots | yes, `gen++` | `{kind:'policies'}` |
-| `cache.invalidateRoles(roleId?)` | `roleCache`, `rbacPolicyCache`, `mergedPolicyCache`, their slots, **all** subject in-flight slots, and either the whole `subjectCache` or just the subjects whose roles reach `roleId` | yes, `gen++` | `{kind:'roles', roleId}` |
+| `cache.invalidate()` | every cache + every in-flight slot | yes | `{kind:'all'}` |
+| `cache.invalidatePolicies()` | `policyCache`, `mergedPolicyCache`, their slots | yes | `{kind:'policies'}` |
+| `cache.invalidateRoles(roleId?)` | `roleCache`, `rbacPolicyCache`, `mergedPolicyCache`, their slots, **all** subject in-flight slots, and either the whole `subjectCache` or just the subjects whose roles reach `roleId` | yes | `{kind:'roles', roleId}` |
 | `cache.invalidateSubject(id)` | that subject's cache entry and in-flight slot | **no** | `{kind:'subject', subjectId}` |
 
-`invalidateSubject` leaves the table alone on purpose: subject data is not
-compiled into it.
+Nulling the table also forgets the build in flight (§7.2). `invalidateSubject`
+leaves the table alone on purpose: subject data is not compiled into it.
 
 Two ids are validated softly. A `subjectId` that is not a sane string is
 *ignored* rather than rejected, and an unusable `roleId` degrades to `undefined`
@@ -889,7 +903,7 @@ every *other* invalidator is code the engine has never seen.
 
 `IConfig.invalidator` is constructor-only, but engines are commonly built at
 module import time — before any request-scoped or replica-specific Redis client
-exists. `setInvalidator(invalidator | null)` (`engine.ts:368`) closes that gap:
+exists. `setInvalidator(invalidator | null)` (`engine.ts`) closes that gap:
 
 ```ts
 const engine = new IamEngine({ adapter })   // at import time
@@ -900,7 +914,7 @@ engine.setInvalidator(
 ```
 
 `createIamRedisInvalidator` takes **one config object**
-(`IamRedisInvalidator.IConfig`, `invalidators/redis/index.ts:44`), never
+(`IamRedisInvalidator.IConfig`, `invalidators/redis/index.ts`), never
 positional arguments: `client` is required and is anything implementing
 `publish(channel, message)` / `subscribe(channel, handler)`; `channel`
 (defaults to `'duck-iam:invalidate'`), `tenantId`, `secret` and
@@ -913,9 +927,9 @@ rights on the channel can then wipe caches.
 Four guarantees:
 
 1. **Validated, not trusted.** `isInvalidatorLike` checks for callable `publish`
-   and `subscribe` and throws `TypeError` otherwise. A malformed one "would
-   otherwise fail later, at the first mutation, as a lost broadcast rather than
-   a bad argument."
+   and `subscribe` and throws `IAM_ENGINE_INVALIDATOR_SHAPE_INVALID` otherwise. A
+   malformed one would fail later, at the first mutation, as a lost broadcast
+   rather than as a bad argument.
 2. **At most one subscription, ever.** The previous unsubscribe runs first and
    unconditionally, so an exception from the new `subscribe` cannot leave the old
    subscription attached to an invalidator this engine no longer considers
@@ -950,8 +964,8 @@ was already released.
 ### 6.7 Single-flight
 
 Four single-slot flights (`policies`, `roles`, `rbac`, `merged`) plus a keyed map
-for subjects. `runSingleFlight` / `runSingleFlightKeyed` (`engine.libs.ts:67`,
-`:93`) share one pattern: identity-compare the slot against the pending promise
+for subjects. `runSingleFlight` / `runSingleFlightKeyed` (`engine.libs.ts`)
+share one pattern: identity-compare the slot against the pending promise
 before writing the cache, so an `invalidate*()` that nulls the slot mid-await
 prevents the late resolver from repopulating what was just cleared — and does
 not clobber a *newer* in-flight promise for the same key.
@@ -967,7 +981,7 @@ export function iamFlushSharedCaches(): void {
 
 Clears the **process-global** regex and dot-path caches — the fallbacks used by
 direct `evaluate()` / operator calls and by `explain()`. Every `can()` path uses
-the engine's own per-instance `_caches` (`engine.ts:160`), which this does not
+the engine's own per-instance `_caches` (`engine.ts`), which this does not
 touch. It is therefore **not** a multi-tenancy mitigation and needs no periodic
 schedule. Multi-tenant deployments instantiate one engine per tenant; each owns
 its own regex and path maps and cannot be evicted by hostile-tenant pattern
@@ -979,81 +993,31 @@ flooding.
 
 ### 7.1 When
 
-`_getCompiledTable()` (`engine.ts:450`) is the single read path. It is reached
-from `_evaluateOnce` (so: every `authorize`, `can`, `check`, and every
-`permissions` check), from `preload()`, and from `healthCheck()`.
+`_getCompiledTable()` is the single read path. It is reached from
+`_evaluateOnce` (so: every `authorize`, `can`, `check`, and every `permissions`
+check), from `preload()`, and from `healthCheck()`.
 
 ```ts
-private async _getCompiledTable(): Promise<CompiledTable | null> {
-  if (this._roleLimitExceeded) return null
+private async _getCompiledTable(): Promise<IBuiltTable | null> {
   if (this._policyCombine === 'first-applicable') return null
-  const table = this._compiledTable
-  if (table !== null && !this._compiledTableExpired()) return table
-  const genAtStart = this._compiledTableGen
-  try {
-    return await this._rebuildCompiledTable()
-  } catch (err) {
-    if (!(err instanceof IamError && err.code === 'IAM_ROLE_LIMIT_EXCEEDED')) throw err
-    if (this._compiledTableGen !== genAtStart) return null // invalidated mid-build; stale count, don't latch
-    …fall back to the interpreter, warn once
-  }
+  const built = this._compiledTable
+  if (built !== null && Date.now() < built.expiresAt) return built
+  return this._rebuildCompiledTable()
 }
 ```
 
-`null` means one of exactly two things, and both route the caller to the
-interpreter:
+An `IBuiltTable` is the table, the moment it lapses (§6.1), and in development the
+policies and role rules it was built from, for the interpreter that double-checks
+it. In production that last list is empty.
 
-- **`policyCombine: 'first-applicable'`.** `lookup()` folds its votes with `some`
-  for `'allow-overrides'` and `every` for everything else, so first-applicable
-  would arrive there as plain `'and'`. The constructor blocks that combine in
-  production, but `_evaluateOnce` takes the table as authoritative in development
-  too — so the one mode where the config is legal is the one where its semantics
-  is not implemented, and every request the two paths disagree on would be
-  answered `'Evaluation error'`. The interpreter implements real XACML
-  first-applicable; the whole combine is handed to it.
-- **More than 32 roles.** The `allow` mask is a `Uint32Array` and JS wraps shift
-  amounts mod 32, so a 33rd role would silently alias role 0's bit.
-  `compileTable` throws `IamError` with code `IAM_ROLE_LIMIT_EXCEEDED`; the
-  engine catches *that error specifically*, sets `_roleLimitExceeded`, warns
-  **once** (guarded separately from the short-circuit, because concurrent cold
-  callers all reach the catch), and drops to the interpreter. `healthCheck()`
-  then reports it — see §10.
+`null` means one thing: `policyCombine: 'first-applicable'`. `lookup()` needs one
+allow for `'allow-overrides'` and no deny for everything else, so
+first-applicable would arrive there as plain `'and'`. The constructor refuses that
+combine in production. Development accepts it and hands it to the interpreter,
+which implements it. So production always has a table, or an error.
 
-  Before latching, the catch re-checks `_compiledTableGen` against the
-  generation it captured before the (possibly-parked, single-flight) rebuild
-  started: an invalidation landing while this build was in flight may have
-  already changed the role count, so latching on a now-stale count would pin
-  the engine to the interpreter and report a role count the store no longer
-  holds. When the generation moved, the catch returns `null` for this call
-  without latching, and a fresh call re-derives the table on the current state.
-
-  The latch itself is not permanent. `_clearRoleLimitLatch()` (`engine.ts:1354`) resets
-  `_roleLimitExceeded`, `_roleLimitDetail` and the one-shot warning flag, and it
-  runs from exactly the paths that can change the role set:
-
-  | Path | Clears the latch |
-  | --- | --- |
-  | `cache.invalidateRoles(roleId?)` — with or without an id | yes |
-  | `cache.invalidate()` | yes |
-  | Inbound `{kind:'roles'}` or `{kind:'all'}` invalidator event | yes |
-  | Any `engine.admin` role write (`saveRole`, `deleteRole`, `import`) | yes — they route through `cache.invalidateRoles` |
-  | `cache.invalidatePolicies()`, an inbound `{kind:'policies'}` event, any policy write | **no** |
-  | `cache.invalidateSubject()` | **no** |
-
-  Policies cannot change the role count, so clearing there would buy a
-  guaranteed re-throw on every policy write. A replica clears on the inbound
-  event for the same reason the writer clears locally: otherwise the instance
-  that did the deleting recovers and its replicas stay stuck.
-
-  Clearing only re-arms the attempt — nothing is rebuilt at that moment. The
-  next call into `_getCompiledTable()` (any `can`/`check`/`permissions`,
-  `preload()`, or `healthCheck()`) retries the compile. Still over 32 and it
-  latches again with the `roleCount` seen *this* time, and because
-  `_roleLimitReported` was reset too, the second excursion gets its own
-  `console.warn` instead of being swallowed by the first one's "loud once".
-  `role-limit-latch.test.ts` pins the whole cycle.
-
-Every other compile failure still throws and still denies. A malformed policy is
+Any number of roles compiles, and a check costs the same however many there are.
+A table that cannot be built throws, and so denies. A malformed policy or role is
 a bug, and answering it with a slower correct path would hide it.
 
 ### 7.2 What triggers a rebuild
@@ -1061,21 +1025,19 @@ a bug, and answering it with a slower correct path would hide it.
 | Trigger | Mechanism |
 | --- | --- |
 | First request / `preload()` / `healthCheck()` | `_compiledTable === null` |
-| `cacheTTL` elapsed since `_derivedBuiltAt` | `Date.now() - builtAt >= cacheTTL` |
-| `cache.invalidate()` / `invalidatePolicies()` / `invalidateRoles()` | field nulled, `_compiledTableGen++` |
+| The first of the lists it was built from lapses | `Date.now() >= expiresAt` |
+| `cache.invalidate()` / `invalidatePolicies()` / `invalidateRoles()` | `_dropCompiledTable()`: the table and the build in flight are both nulled |
 | An inbound `{kind:'all'\|'policies'\|'roles'}` invalidator event | `_applyInvalidateEvent` does the same |
 | An inbound event the engine cannot apply | applied as `all`, so the table is dropped too |
 | Any `engine.admin` policy or role write | those go through the `cache` facet |
 
 `cache.invalidateSubject()` does **not** trigger one.
 
-The rebuild is single-flighted **per generation** (`_rebuildCompiledTable`,
-`engine.ts:725`). An in-flight build is reused only while `_compiledTableGen`
-has not moved since it started; a caller arriving after an invalidation bumped
-the generation starts or joins a fresh build instead, "matching what a caller
-would get with no single-flighting at all." A build that finishes under a stale
-generation still returns its table to its own awaiters but does not commit it to
-the field — an invalidation that landed mid-build must win.
+The rebuild is single-flighted (`_rebuildCompiledTable`), with the same
+`runSingleFlight` and the same identity check as the loaders (§6.7). Callers that
+arrive during a build share it. An invalidation clears the slot, so a build it
+overtakes still answers the callers already waiting on it but is not kept, and the
+next caller starts a fresh one. An invalidation that lands mid-build wins.
 
 The build reads `loadRoles()` and `loadPolicies()` — deliberately **not**
 `_loadAllPolicies()`. `compileTable` derives its own RBAC representation from
@@ -1095,57 +1057,68 @@ identical adapter. "The two modes are meant to differ in speed, not in
 consistency."
 
 The other direction of the same cost: **`cacheTTL: 0` rebuilds the table on
-every request**. `_compiledTableExpired()` is `Date.now() - builtAt >= cacheTTL`,
-which at `0` is true the instant a table is committed — the same reading
-`IamLRUCache` gives `0`. Every request therefore re-reads `listRoles` and
-`listPolicies` and re-runs `compileTable`. That is correct and very slow. Use it
-in tests, not in production.
+every request**. `IamLRUCache` keeps nothing at `0`, so neither list has an expiry
+and the table built from them has lapsed by the time it is done. Every request
+therefore re-reads `listRoles` and `listPolicies` and re-runs `compileTable`. That
+is correct and very slow. Use it in tests, not in production.
 
 ### 7.4 Compile failures
 
-```ts
-function assertCompilablePolicy(policy: AccessControl.IPolicy): void {
-  const policyId = typeof policy.id === 'string' ? policy.id : '<unnamed>'
-  if (!Array.isArray(policy.rules)) {
-    throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId, detail: '`rules` is missing or not an array' })
-  }
-  …per rule: not an object, `actions` not an array, `resources` not an array
-}
-```
+`assertCompilablePolicy` and `assertCompilableRole` (`compiled.compile.ts`) go over
+every row before the compiler walks any of them, and throw
+`IAM_POLICY_COMPILE_FAILED` for the first one it could not read:
 
-This runs before the compiler walks anything. The types claim all three are
-arrays, "which is exactly the claim that does not survive a policy arriving from
-an adapter, a database row, or a hand-written config." Without it, a malformed
-policy threw from wherever the walk happened to touch it first, with a message
-like `policy.rules is not iterable` and no hint as to which of the tenant's
-policies was broken.
+| Row | Refused when |
+| --- | --- |
+| a policy | it is not an object; `rules` is not an array; `targets` is there and is not an object; `targets.actions`, `targets.resources` or `targets.roles` is there and is not a list of strings |
+| a rule | it is not an object; `actions` or `resources` is not a list of strings |
+| a role | it is not an object; `id` is not a string; `permissions` is not an array; `inherits` is there and is not an array |
+| a permission | it is not an object; `action` or `resource` is not a string |
 
-`_compileOrReport` (`engine.ts:672`) then routes the three cases apart:
+`null` in an optional field counts as left out. `conditions` are not on the list:
+those that cannot be read cost a role one permission (§5.1) and make a policy
+Indeterminate.
+
+The types already claim all of this, and that claim does not survive a row from an
+adapter, a database or a hand-written config. Few of these shapes throw by
+themselves. Most match nothing, or too much: a rule whose `actions` is `[null]` is a
+deny that never applies, `targets: 'editors'` read as "no targets" is a policy for
+everyone, and text in `inherits` can be walked like a list, one parent per letter, so
+that a role with a one-letter id lends its permissions. Refusing the row keeps
+production, development and the author's intent from being three different answers.
+
+The detail says what is wrong and where, as in ``rule "no-drafts": `actions[1]` is
+not a string``. A role is reported under `__rbac__`, the id of the policy the
+interpreter turns roles into, and the detail names the role. A row without an `id` is
+named by its place in the list.
+
+The compiler runs before the checks for rules that can never match (§8.1), so a row
+nobody can read is named as such and does not break one of those first.
+
+`_compileOrReport` then routes the two cases apart:
 
 | Error | Reported how | Verdict |
 | --- | --- | --- |
-| `IamError` code `IAM_ROLE_LIMIT_EXCEEDED` | rethrown untouched — its own one-time warning fires upstream | interpreter fallback, no deny |
-| `IamError` code `IAM_POLICY_COMPILE_FAILED` | forwarded to `hooks.onPolicyError(err, metaOf(err, 'IAM_POLICY_COMPILE_FAILED').policyId)`, then rethrown | total deny until fixed |
-| Anything else | one `console.error`: "the compiled table could not be built; every request will be denied until this is fixed", then rethrown | total deny until fixed |
+| `IamError` code `IAM_POLICY_COMPILE_FAILED`, with `onPolicyError` set | forwarded to it with the `policyId`, on every build that fails, then rethrown | total deny until fixed |
+| The same without that hook, or anything else | one `console.error`: "the compiled table could not be built; every request will be denied until this is fixed", with the policy id and the detail or the error's own text. Then rethrown | total deny until fixed |
+
+The console line is printed once, and again only if the table breaks after it has
+worked. Every denied request reaches `onError` either way.
 
 A throwing `onPolicyError` hook cannot replace the compile error — the forward
 is wrapped in a bare try/catch, since `_safeHookCall` is async and this path is
-sync. `compile-failure-is-reported.test.ts` pins the whole matrix, including
-that the role-limit path must *not* emit the total-deny `console.error`, "that
-message says every request will be denied, which is now false for this cause;
-emitting it would send an operator hunting an outage that is not happening."
+sync. `compile-failure-is-reported.test.ts` pins the whole matrix.
 
 ### 7.5 What the table looks like
 
 Not repeated here. [`compiled-engine-explained.md`](../compiled-engine-explained.md)
-covers the wildcard buckets (§4), the role bitmask bake and the 32-role cap
-(§5), `rbacDynamic` for scoped/conditioned grants, and every `CompiledTable`
-field (§6). [`engine-rewrite.md`](../engine-rewrite.md) has the design history,
+covers the wildcard buckets (§4), the three kinds of role grant and how any
+number of roles fits (§5), and every `CompiledTable` field (§6). [`engine-rewrite.md`](../engine-rewrite.md) has the design history,
 the benchmark log, and the two scope mechanisms.
 
 The one invariant to carry over into any reading of the engine: **RBAC's three
-sources — the `allow` mask, `rbacDynamic`, and `rbacResidual` — are OR'd into a
-single vote by `rbacVote()`.** Treating them as three independent voters makes an
+sources — `allow`, `rbacDynamic` and `rbacWildcard` — are OR'd into a single vote
+by `rbacVote()`.** Treating them as three independent voters makes an
 `'and'`-combined table double-count RBAC and spuriously veto every request the
 other sources have no rule for.
 
@@ -1171,7 +1144,7 @@ interface IHooks<TAction, TResource, TScope, TRole> {
 | `afterEvaluate` | after every verdict, both modes, evaluated or not | no |
 | `onDeny` | after `afterEvaluate`, only when denied, both modes | no |
 | `onError` | on the fail-closed error paths | no |
-| `onPolicyError` | when one policy throws, a policy fails to compile, a policy's targets make it unreachable, a rule can never match, or a subject holds a role nothing defines | no |
+| `onPolicyError` | when one policy throws, a policy or a role fails to compile, a policy's targets make it unreachable, a rule can never match, or a subject holds a role nothing defines | no |
 | `onMetrics` | once per verdict (per check in a batch, unless `telemetry: false`) | no |
 | `onMutation` | after every `engine.admin` write lands and caches are invalidated | no |
 
@@ -1201,6 +1174,7 @@ They fire the observer hooks like any other verdict, with
 | `can` / `check` with a malformed `subjectId` | `'input'` | no — it is input, not a fault |
 | `can` / `check` when the subject load throws | `'resolution'` | yes |
 | `permissions` when the batch load throws | `'resolution'`, once per map entry | yes, once |
+| `permissions` when a policy or role does not compile | `'evaluation'`, once per map entry | yes, once |
 | `permissions` when one check throws | `'evaluation'` | yes |
 
 One hook fire per map entry, because there is one verdict per map entry.
@@ -1259,9 +1233,9 @@ but it cannot walk what that id inherits, because there is no row to read
 while quietly holding none of the roles it conferred, and a deny targeting one
 of *those* stops applying. Round 58's check does not see this: the role the
 policy targets is stored and perfectly healthy; it is the intermediate row that
-is missing. Every adapter that drops a malformed role row rather than refusing
-it — prisma, http, file, drizzle — can produce exactly this state, which is what
-makes the drop tolerable: the grant left pointing at nothing is reported here.
+is missing. The shipped adapters refuse a malformed role row rather than dropping
+it, so there this state means the definition was deleted by something other than
+`deleteRole`; a custom adapter that skips rows it cannot read produces it too.
 It is de-duplicated per role id rather than per `(subject, role)` pair, since
 the absent definition is the thing to repair and every holder shares it, and
 that also keeps the set bounded by the catalogue rather than by traffic. With no
@@ -1370,8 +1344,8 @@ backwards:
 
 ```ts
 const scopedRoles = assignedScopedRoles?.flatMap((sr) =>
-  resolveEffectiveRoles([sr.role], allRoles).map((role) =>
-    role === sr.role ? { ...sr, role } : { ...sr, role, scope: rolesById.get(role)?.scope ?? sr.scope },
+  resolveEffectiveRoles([sr.role], byId).map((role) =>
+    role === sr.role ? { ...sr, role } : { ...sr, role, scope: namedScope(byId.get(role)?.scope) ?? sr.scope },
   ),
 )
 ```
@@ -1380,14 +1354,14 @@ The **directly assigned** role keeps the scope it was actually assigned at — n
 the role's own declared default. Retagging it would silently grant authority at a
 scope the assignment never recorded. Only the roles reached *through*
 inheritance get retagged with their own `IRole.scope`, falling back to the row's
-scope when the inherited role declares none.
+scope when the inherited role declares none, or `'*'`, which means the same.
 `engine-cross-scope-inheritance.test.ts` pins all four corners of this.
 
 ### 9.2 Load shedding
 
 ```ts
 if (deps.maxConcurrentSubjectLoads > 0 && deps.inFlight.subjects.size >= deps.maxConcurrentSubjectLoads) {
-  throw new Error(`[@gentleduck/iam:engine] subject load shed: … rejecting new load for "${subjectId}"`)
+  throwIamError('IAM_ENGINE_SUBJECT_LOAD_SHED', { subjectId, inFlight: deps.inFlight.subjects.size, cap: deps.maxConcurrentSubjectLoads })
 }
 ```
 
@@ -1401,7 +1375,7 @@ simultaneously is in a herd, not serving traffic normally."
 
 ### 9.3 `enrichSubjectWithScopedRoles`
 
-`engine.libs.ts:274`. Applied by `authorize` only when the request carries a
+`engine.libs.ts`. Applied by `authorize` only when the request carries a
 `scope` **and** the subject has non-empty `scopedRoles`; by `permissions` per
 check on the same terms (memoised per scope); by `explain` on the same terms;
 and by `getEffectiveRoles` unconditionally. It returns the **original subject
@@ -1425,12 +1399,12 @@ any mode, and under `'override'` it does not shadow a real ancestor grant either
 ### 9.4 `scopeCovers`, and why it is exported
 
 The other kind of scope — the one a *role or permission declares* — is matched
-by `scopeCovers`, which `rbacVote` calls per `RbacRuleGroup`:
+by `scopeCovers`, which `rbacVote` calls per `RbacGrant`:
 
 ```ts
 export function scopeCovers(declared: string, requestScope: string | undefined, scopeMode: 'flat' | 'hierarchical'): boolean {
   if (matchesScope(declared, requestScope)) return true
-  if (requestScope === undefined) return false
+  if (typeof requestScope !== 'string') return false
   return scopeMode === 'hierarchical' && requestScope.startsWith(`${declared}.`)
 }
 ```
@@ -1460,8 +1434,8 @@ request scope. `''` is an ordinary scope value, never a wildcard.
 
 ### `admin`
 
-`engine.admin` is lazily built on first access (`engine.ts:1280`) by
-`createAdmin` (`engine.libs.ts:367`). It is the write surface: policies, roles,
+`engine.admin` is lazily built on first access (`engine.ts`) by
+`createAdmin` (`engine.libs.ts`). It is the write surface: policies, roles,
 assignments, attributes, `export`/`import`. Every write validates its input
 first, calls the adapter, invalidates the matching cache, and only then emits its
 `onMutation` event — in that order, so a write that threw emits nothing and a
@@ -1488,8 +1462,8 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   Interleaving meant an invalid row halfway through left the store half-applied —
   and in `replace` mode the deletions had already landed, so deny policies could
   be gone with nothing written back.
-- **The validator is lazily imported** (~12 KB gzipped) and memoised, so a
-  read-only service never pays for it.
+- **The validator is lazily imported** (~7 KB gzipped) and memoised, so only the
+  first admin write waits for it.
 
 ### `withTransaction(client)`
 
@@ -1520,13 +1494,12 @@ call `pending.discard()` to say so explicitly.
 
 ### `preload(opts?)`
 
-Warms `mergedPolicyCache` and builds the compiled table concurrently. Roughly
-15× faster first call than cold. Both modes build the table, since both evaluate
-through it.
+Loads the policies and roles and builds the compiled table, so the first request
+pays for neither. `'first-applicable'` has no table, so there it warms
+`mergedPolicyCache` instead. Roughly 15× faster first call than cold.
 
-An over-limit role count does **not** make `preload()` throw — `_getCompiledTable`
-catches the `IAM_ROLE_LIMIT_EXCEEDED` `IamError` and returns `null`, because the
-interpreter can serve. Any other compile failure does propagate.
+A table that cannot be built makes `preload()` throw, so a broken policy or role
+shows up at boot and not as denied requests.
 
 #### `{ validator: true }` — the only check on rows the write path never saw
 
@@ -1544,16 +1517,13 @@ That is not a theoretical risk, because the two failure modes differ:
 
 `preload({ validator: true })` loads the validate chunk and runs
 `validatePolicy` / `validateRole` over every stored policy and role, then throws
-once with the exact number of offending rows and up to ten of them named:
-
-```
-[@gentleduck/iam:engine] preload({ validator: true }): 12 stored row(s) are invalid:
-policy "planted-0": Action must not contain control characters | … (+2 more)
-```
+`IAM_ENGINE_PRELOAD_VALIDATION_FAILED` once. `meta.count` is the exact number of
+offending rows, and `meta.problems` names up to ten of them, such as
+`policy "planted-0": Action must not contain control characters`.
 
 Only `type: 'error'` issues count; a `BROAD_ALLOW` warning is not a boot failure.
-Without the flag `preload()` reads no roles and runs no validator, so the cost
-is opt-in — but so is ever finding out.
+Without the flag `preload()` runs no validator, so the cost is opt-in — but so is
+ever finding out.
 
 ### `healthCheck()`
 
@@ -1567,21 +1537,13 @@ interface IHealth {
   cacheHitRate: number      // pooled across all five caches; 0, not NaN, with no traffic
   adapterLatencyMs: number
   lastError?: string
-  compiledTable?: { available: false; reason: 'role-limit-exceeded'; roleCount: number; limit: number }
+  invalidator?: { subscribed: false }  // present only when invalidations are known not to arrive
 }
 ```
 
 The probe never throws — "a health endpoint that throws tells a load balancer
 nothing it can act on." An engine whose table cannot be built answers no check,
-so the probe includes the table build and goes red for it. A role-limit fallback
-is **not** a failure: `ok` stays `true` because the interpreter answers every
-question correctly, and the loss is throughput. That is reported on
-`compiledTable` rather than only warned once at startup, "where a long-lived
-process would have scrolled it away hours ago." The probe awaits
-`_getCompiledTable()` before reading the latch detail, so it reports the state
-*after* that retry: once the role set is back under 32 the `compiledTable` key
-is absent from the health object entirely, rather than reporting a stale
-`roleCount`.
+so the probe includes the table build and goes red for it.
 
 ### `stats`
 
@@ -1605,15 +1567,19 @@ and the latency spike that follows."
   `can`/`check`/`permissions` fail closed. Wrap them.
 - **`permissions()` and `explain()` throw on a malformed `subjectId`**;
   `can()`/`check()` return a deny. Two contracts, deliberately.
-- **`can()` with an invalid `subjectId` fires no hook at all** — not even
-  `onError`. A monitoring dashboard built on `onError` will not see it.
-- **`afterEvaluate` / `onDeny` do not fire on the error path** in either mode.
-  Only `onError` and `onMetrics` do. That is stated as a deliberate choice in
-  `authorize`'s catch, not an oversight.
+- **`can()` with an invalid `subjectId` does not reach `onError`.** A dashboard
+  built on that hook will not see it. `afterEvaluate`, `onDeny` and `onMetrics` do
+  (§8.1).
+- **`afterEvaluate` / `onDeny` do not fire when `authorize` catches an error**, in
+  either mode. Only `onError` and `onMetrics` do. That is a deliberate choice, not
+  an oversight. The other denies in §8.1 do reach them.
 - **Production's `IDecision` has no `policy` or `rule`.** Do not build an audit
   log that depends on them and then switch modes.
 - **`policyCombine: 'first-applicable'` silently costs you the compiled table**
   in development and is refused outright in production.
+- **More than `maxRoles` roles (10,000 by default) denies everything.** The role
+  load throws `IAM_ENGINE_ROW_CAP_EXCEEDED` before any table is built. Raise
+  `maxRoles` before the catalog gets there.
 - **`defaultEffect: 'allow'` needs `allowFailOpen: true` in *both* modes.** Since
   commit `8a2f5146` the same opt-in also gates the public `iamEvaluatePolicy` /
   `iamEvaluatePolicyFast` exports, which used to absorb a throwing rule into a
@@ -1624,10 +1590,3 @@ and the latency spike that follows."
 - **`cache.invalidateSubject` does not rebuild the compiled table.** It does not
   need to; but if you were relying on a subject invalidation to pick up a
   *policy* change, it will not.
-- **Over 32 roles is not an error.** It is a silent-until-you-look throughput
-  cliff: one `console.warn` at the trip, then `healthCheck().compiledTable`
-  until something changes the role set. Deleting roles back under 32 clears the
-  latch and the next check rebuilds the table; a *policy* write does not clear
-  it, so an engine that is still on the interpreter after you fixed the role
-  count needs a role-touching invalidation — `cache.invalidateRoles()` will do.
-  §7.1.

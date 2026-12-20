@@ -162,7 +162,7 @@ The validator uses the same constant, the same `>=` comparison, and the same sta
 | 11 | throws `IAM_CONDITION_GROUP_INVALID` (`reason: 'depth'`) | `LIMIT_EXCEEDED` |
 | 12 and deeper | throws | `LIMIT_EXCEEDED` |
 
-The error message is `condition nesting exceeds 10`; the validator's is `Condition nesting exceeds MAX_CONDITION_DEPTH (10)` at `rules[i].conditions...`.
+The error's `meta.detail` is `condition nesting exceeds 10`; the validator's message is `Condition nesting exceeds MAX_CONDITION_DEPTH (10)` at `rules[i].conditions...`.
 
 Role permissions start one level lower. `rolesToPolicy` wraps a permission's conditions one group down, so the validator checks them from `IAM_RBAC_CONDITION_DEPTH = 1`; anything evaluating a permission's conditions outside the generated policy has to start there too.
 

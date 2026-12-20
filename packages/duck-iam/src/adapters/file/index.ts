@@ -83,8 +83,10 @@ export namespace IamFile {
     /** Filesystem driver: `await import('node:fs/promises')` in Node or Bun, or any {@link IFS} for tests. */
     fs: TFS
     /**
-     * Called when a stored row fails parse or validation: a bad role row is dropped, a bad policy row throws.
-     * SECURITY: policy rows fail closed because the dropped policy could be the one that denies.
+     * Called when a stored row fails to parse or validate. A bad policy or role row then fails every read, a bad
+     * assignments or attributes row the reads of that subject.
+     * SECURITY: none is skipped - a dropped policy could be the one that denies, and a dropped role or grant is what
+     * a deny selects on.
      */
     onPolicyError?: IamAdapter.RowErrorHandler<'file'>
   }

@@ -232,7 +232,7 @@ async function refresh() {
 ```
 
 <Callout tone="warning" title="useAccess throws when nothing is provided">
-With no plugin and no `provideAccess` above it, `useAccess` throws with the message `[@gentleduck/iam:vue] useAccess() called without provideAccess(). Use provideAccess() in a parent component or install the plugin.` That is deliberate: a missing provider is a wiring bug, and a loud failure beats a silently locked-down screen. There is no environment gate here - Vue throws in production builds too. React throws only under `NODE_ENV=development` and denies otherwise; see [behaviour outside the provider](/duck-iam/integrations/client/react#behaviour-outside-the-provider).
+With no plugin and no `provideAccess` above it, `useAccess` throws the coded `IamError` `IAM_CLIENT_PROVIDER_MISSING` (`meta: { framework: 'vue', detail }`, where `detail` says to use `provideAccess()` or install the plugin). That is deliberate: a missing provider is a wiring bug, and a loud failure beats a silently locked-down screen. There is no environment gate here - Vue throws in production builds too. React throws only under `NODE_ENV=development` and denies otherwise; see [behaviour outside the provider](/duck-iam/integrations/client/react#behaviour-outside-the-provider).
 </Callout>
 
 ## usePermissions

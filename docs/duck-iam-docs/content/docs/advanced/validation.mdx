@@ -18,15 +18,13 @@ type is forwarded:
 
 ```ts
 // core/index.ts
-// validate is intentionally NOT re-exported. Import it via
-// `@gentleduck/iam/core/validate` to opt in to the 12 KB validator chunk.
+// PERF: validate is not re-exported; import `@gentleduck/iam/core/validate` to opt in to its 7 KB.
 export type { IamValidate } from './validate'
 ```
 
 So `import { validatePolicy } from '@gentleduck/iam'` does not compile. The functions live
-behind the `./core/validate` subpath entry so an app that never validates untrusted rows
-never ships the validator. `IamValidate` is a type-only namespace, which costs nothing, and
-is therefore available from both places.
+behind the `./core/validate` subpath entry. `IamValidate` is a type-only namespace, which
+costs nothing, and is therefore available from both places.
 </Callout>
 
 ```ts
@@ -53,8 +51,8 @@ on the write path. The explicit import is for *your* boundaries.
     C -- "valid false" --> D["Reject, show issues"]
     C -- "valid true" --> E["engine.admin.savePolicy"]
     E --> F["Adapter store"]
-    F --> G["Adapter read path: parsePolicyRow"]
-    G -- "null" --> H["Report, then throw iamUnreadablePolicy"]
+    F --> G["Adapter read path: parsePolicyRow, parseRoleRow"]
+    G -- "null" --> H["Report, then throw IAM_UNREADABLE_POLICY or IAM_UNREADABLE_ROLE"]
     G -- "typed row" --> I["Engine evaluation"]
     J["definePolicy(...).build()"] --> C
     J --> K["Throws at authoring time on any error"]
@@ -63,15 +61,14 @@ on the write path. The explicit import is for *your* boundaries.
 
 The validator runs at three moments: when a builder builds, when an admin writes, and when
 one of the file, HTTP, Redis, Drizzle or Prisma adapters reads a row back. `parsePolicyRow`
-is the read-path form: it returns the typed row or `null` instead of a result object.
+and `parseRoleRow` are the read-path form: they return the typed row or `null` instead of a
+result object.
 
-The two asymmetries there matter more than the shared shape.
-
-A `null` from `parsePolicyRow` is **refused, not skipped**: the adapter reports the row and
-then throws `iamUnreadablePolicy`, so one bad policy row denies every request until it is
-repaired. A `null` from `parseRoleRow` drops that role and continues. The reason is which
-direction each row can fail in: `rolesToPolicy` emits `allow` and nothing else, so a lost
-role can only cost a subject a grant, while a lost policy may have been the rule saying no.
+A `null` is **refused, not skipped**: the adapter reports the row and then throws
+`IAM_UNREADABLE_POLICY` or `IAM_UNREADABLE_ROLE`, so one bad row denies every request until it
+is repaired. A lost policy may have been the rule saying no. A lost role can switch one off: a
+deny that selects on a role id, through `targets.roles` or a `subject.roles contains`
+condition, stops applying when the row behind that id is gone.
 
 <Callout tone="warning" title="loadPolicies runs no validator">
 Validation is a **write-path gate**. `engine.loadPolicies()` and `loadRoles()` apply a
@@ -81,13 +78,16 @@ exactly as they arrived; nothing inspects a row's shape. `engine.can()`, `author
 validates on read nor on constructor seed (seeded policies go through `iamNormalizePolicy`,
 which defaults `version` to `1` and drops unknown keys; seeded roles are stored verbatim).
 
-So a row written by direct SQL, a migration, a second service, or a memory-adapter fixture
-is evaluated as authored, including shapes `savePolicy` refuses. What closes that gap is
-the evaluator refusing to answer: `evalCondition` re-applies the operand-type table and
-throws the coded `IamError` `IAM_CONDITION_OPERAND_TYPE`, a bad `matches` pattern throws
-`IAM_CONDITION_PATTERN_REFUSED`, and an over-deep group refuses rather than returning
-`false`. All three become Indeterminate and the engine fails closed. The validator makes
-that path rare; it is not the only line.
+The built-in adapters that read from storage refuse a malformed row themselves. So what is
+left are the rows of a custom adapter that does not validate, and memory-adapter fixtures:
+those are evaluated as authored, including shapes `savePolicy` refuses. What closes that gap
+is the engine refusing to answer. A policy or role the compiled table cannot read stops the
+table from being built (`IAM_POLICY_COMPILE_FAILED`), and every request is denied. `validatePolicy`
+and `validateRole` find every such row, so run them over stored rows you are not sure of. Inside a
+condition, `evalCondition` re-applies the operand-type table and throws the coded `IamError`
+`IAM_CONDITION_OPERAND_TYPE`, a bad `matches` pattern throws `IAM_CONDITION_PATTERN_REFUSED`,
+and an over-deep group refuses rather than returning `false`. All three become Indeterminate
+and the engine fails closed. The validator makes that path rare; it is not the only line.
 </Callout>
 
 ## API reference

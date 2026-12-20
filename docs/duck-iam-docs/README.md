@@ -34,6 +34,11 @@ still report as errors under 5.9 (`http/index.ts`'s `iamAsScopeLiteral` call, `d
 TS 7. `skipErrorChecking` tells TypeDoc to keep reading declarations past these version-specific
 diagnostics rather than treat them as fatal.
 
+### Why `typedoc.json` sets `disableGit`
+
+So that "Defined in" links point at `main`. Left to itself, TypeDoc links to the commit it runs on, and that
+commit is gone once the PR is squashed. In a git worktree it finds no repository at all and drops the links.
+
 ## Syncing to @duck-ui
 
 `content/docs/**` here is the source of truth. Running `bun run sync-docs` from the repo root

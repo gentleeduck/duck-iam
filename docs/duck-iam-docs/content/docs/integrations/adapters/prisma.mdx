@@ -314,13 +314,9 @@ Other behaviours the tests pin: a global assignment moves by matching `scope: nu
 
 `listPolicies`, `getPolicy`, `listRoles`, and `getRole` all run the row through `parsePolicyRow` / `parseRoleRow` from `@gentleduck/iam/core/validate` before returning it, so a policy whose `rules` no longer match the current shape never reaches the engine. This was a real gap until 3.1.0, when these four methods still returned bare casts.
 
-What happens next is not symmetric, and the difference is the whole of the design.
+A row that does not parse is refused, never skipped. It is `console.warn`'d with the actual validation issues (`` `[@gentleduck/iam:prisma] unreadable policy row "<id>": <issues>` ``, or `unreadable role row`), and the read **throws** `IAM_UNREADABLE_POLICY` (`meta: { adapter: 'prisma', policyId, detail }`) or `IAM_UNREADABLE_ROLE` (`meta: { adapter: 'prisma', roleId, detail }`), so the engine denies until the row is repaired. `getPolicy` and `getRole` throw on a corrupt row rather than returning `null`, so it cannot impersonate a deleted one.
 
-A bad **role** row is **skipped and named**: `listRoles` drops it, returns the readable rows, and warns once per bad row; `getRole` returns `null` and warns. The warning carries the actual validation issues (`[@gentleduck/iam:prisma] unreadable role row "broken": <issues from validateRole>`), not just "it was bad", and a fully readable catalog produces no warning at all. This is a recent correction: the row used to be dropped with a bare null check and nothing written anywhere, so the same corrupt row named itself on file, redis, http and drizzle and vanished on Prisma, while Prisma's own *policy* path both threw and warned. Within one adapter the two halves of "this row is unreadable" disagreed.
-
-What you saw without that warning: the role's permissions stop applying, every role inheriting it silently loses that branch, and, because `resolveEffectiveRoles` keeps a directly assigned id whether or not the catalog defines it, subjects still *hold* the role id while it grants nothing. A support ticket with no log line behind it.
-
-A bad **policy** row is refused outright: it is `console.warn`'d (`` `[@gentleduck/iam:prisma] unreadable policy row "<id>": <issues>` ``) and the read **throws** `IAM_UNREADABLE_POLICY` (`meta: { adapter: 'prisma', policyId, detail }`), so the engine denies until the row is repaired - a dropped policy may be the one that says NO. `getPolicy` on a corrupt row throws rather than returning `null`, so a corrupt row cannot impersonate a deleted one.
+A dropped policy may be the one that says NO. A dropped role looks harmless, because a role only grants, but a deny can select on a role's id, through `targets.roles` or a `subject.roles contains` condition, and dropping the row can take that id, or the ids it inherits, out of what the subject holds. Until 5.11.0 this adapter did drop it.
 
 Reporting is `console.warn` rather than `onPolicyError` for a structural reason: this adapter takes no options object, so there is nowhere to wire a handler without changing its constructor.
 
@@ -330,7 +326,7 @@ Subject attributes behave differently on purpose.
   `getSubjectAttributes` throws `IAM_ATTRIBUTES_CORRUPT` (`meta: { adapter: 'prisma', subjectId, reason: 'not-object' }`, whatever the stored value actually is - array, `null`, a bare string) rather than falling back to an empty bag. An empty bag would silently strip every ABAC condition and flip decisions with no operator signal. The engine routes the throw through `onError`, fails closed with a deny, and records it on `onMetrics`. Since 2.1.0.
 </Callout>
 
-The returned object is rebuilt key by key into a fresh `Record` rather than handed back as the Prisma-managed value, so the engine cannot hold a reference into Prisma's result. `setSubjectAttributes` is the one path that recovers from corruption: it catches the failed read and merges onto `{}`, so an operator can always overwrite a broken row instead of being locked out of fixing it.
+The returned object is rebuilt key by key into a fresh `Record` rather than handed back as the Prisma-managed value, so the engine cannot hold a reference into Prisma's result. `setSubjectAttributes` is the one path that recovers from corruption: it warns and merges onto `{}`, so an operator can always overwrite a broken row instead of being locked out of fixing it. A query that fails is not corruption: the call rejects and nothing is written.
 
 ## Gotchas
 

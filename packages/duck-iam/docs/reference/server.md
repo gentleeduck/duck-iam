@@ -27,14 +27,14 @@ Everything the four adapters disagree about was, at some point, a bug. The gener
 ### 2.1 Method → action
 
 ```ts
-// src/server/generic/index.ts:962
+// src/server/generic/index.ts
 export const IAM_METHOD_ACTION_MAP: Readonly<Record<string, string>> = {
   GET: 'read', HEAD: 'read', OPTIONS: 'read',
   POST: 'create', PUT: 'update', PATCH: 'update', DELETE: 'delete',
 }
 ```
 
-`iamActionForMethod` (`src/server/generic/index.ts:832`) uppercases first, then looks the method up. Two things about that line are load-bearing:
+`iamActionForMethod` (`src/server/generic/index.ts`) uppercases first, then looks the method up. Two things about that line are load-bearing:
 
 - **Case-insensitivity is a security property, not a nicety.** A hand-rolled client sending `delete` would miss the map and, before the uppercase, fall through to the default. The default is no longer `read`, but the uppercase stays because of the second point.
 - **The uppercase also blocks prototype walking.** `IAM_METHOD_ACTION_MAP` is an object literal, so `__proto__`, `constructor`, `toString`, `valueOf` and `hasOwnProperty` are all reachable through it — and every inherited key is lowercase, so `.toUpperCase()` is what makes the lookup miss. `src/server/generic/__tests__/http-boundary-refusal.test.ts` pins this so a "simplification" cannot turn the lookup into a function where an action string belongs.
@@ -42,7 +42,7 @@ export const IAM_METHOD_ACTION_MAP: Readonly<Record<string, string>> = {
 An unmapped method yields `IAM_UNKNOWN_ACTION`, which is **not** a string that happens to match nothing:
 
 ```ts
-// src/server/generic/index.ts:826 and src/shared/reserved.ts
+// src/server/generic/index.ts and src/shared/reserved.ts
 export const IAM_UNKNOWN_ACTION: typeof IAM_RESERVED_REFUSAL = IAM_RESERVED_REFUSAL // === 'unknown'
 ```
 
@@ -51,7 +51,7 @@ export const IAM_UNKNOWN_ACTION: typeof IAM_RESERVED_REFUSAL = IAM_RESERVED_REFU
 ### 2.2 Path → resource
 
 ```ts
-// src/server/generic/index.ts:945
+// src/server/generic/index.ts
 export function iamDefaultResource(pathname: string | undefined): {
   type: string; id: string | undefined; attributes: Record<string, never>
 }
@@ -59,8 +59,8 @@ export function iamDefaultResource(pathname: string | undefined): {
 
 Three steps, in order:
 
-1. `iamPathIsAmbiguous(raw)` (`:906`) — if the raw path contains a segment that *is* a dot-segment, contains a literal backslash, decodes into a dot-segment, or decodes into another separator/escape/NUL, return `IAM_UNKNOWN_RESOURCE` immediately. A malformed percent-escape also counts as ambiguous.
-2. `iamNormalizePathname(raw)` (`:844`) — decode once, collapse slash runs, resolve dot segments, preserve a trailing slash.
+1. `iamPathIsAmbiguous(raw)` — if the raw path contains a segment that *is* a dot-segment, contains a literal backslash, decodes into a dot-segment, or decodes into another separator/escape/NUL, return `IAM_UNKNOWN_RESOURCE` immediately. A malformed percent-escape also counts as ambiguous.
+2. `iamNormalizePathname(raw)` — decode once, collapse slash runs, resolve dot segments, preserve a trailing slash.
 3. If any surviving segment still contains `%` (double-encoding residue), return `IAM_UNKNOWN_RESOURCE`. Otherwise `{ type: parts[0] ?? 'root', id: parts[1] }`.
 
 The reason step 1 refuses rather than resolves is the whole design. A traversal has *no* safe resolution at this layer, because the routers disagree with each other. Against real servers (`src/server/__tests__/e2e-http-servers.e2e.test.ts`), express served `/admin` for `/admin/../public` while a resolving helper had authorized `public`, and nest read `admin` from a raw path that hono and next served as `/public`. Authorized as one resource, served as another. Refusing is the only answer that does not depend on guessing which framework's normalizer runs downstream.
@@ -85,7 +85,7 @@ The literal backslash case is subtle enough to be worth restating: the WHATWG UR
 ### 2.3 Subject id
 
 ```ts
-// src/server/generic/index.ts:879
+// src/server/generic/index.ts
 export function iamIsSubjectId(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
@@ -96,7 +96,7 @@ Every integration calls this on whatever `getUserId` returned, before touching t
 ### 2.4 `iamExtractEnvironment` — and the fields that are `undefined`
 
 ```ts
-// src/server/generic/index.ts:758
+// src/server/generic/index.ts
 export function iamExtractEnvironment(
   req: { ip?: string; headers?: Record<string, string | string[] | undefined> | Headers; method?: string; url?: string },
   opts?: { trustProxy?: boolean },
@@ -108,9 +108,9 @@ It returns exactly three keys.
 | Field | Default | Notes |
 | --- | --- | --- |
 | `timestamp` | `Date.now()` | Always populated. |
-| `userAgent` | the `user-agent` header | Dropped (left `undefined`) when empty or longer than 2048 chars — `MAX_USER_AGENT_LENGTH`, `src/server/generic/index.ts:802`. |
+| `userAgent` | the `user-agent` header | Dropped (left `undefined`) when empty or longer than 2048 chars — `MAX_USER_AGENT_LENGTH`, `src/server/generic/index.ts`. |
 | `ip` | **`undefined`** | Only populated when `opts.trustProxy === true`. |
-| `now` | not set here | Injected by the engine as `Date.now()` when absent (`ensureEnvNow`, `src/core/engine/engine.libs.ts:26`). |
+| `now` | not set here | Injected by the engine as `Date.now()` when absent (`ensureEnvNow`, `src/core/engine/engine.libs.ts`). |
 | anything else | never set | `IEnvironment` has a string index signature; a custom key only exists if the host's `getEnvironment` puts it there. |
 
 **`environment.ip` is `undefined` unless you ask for it.** There is no guess that is right on every deployment and the wrong one is exploitable: `X-Forwarded-For` and `X-Real-IP` are request headers like any other, so with nothing in front of the app a client sets them itself. Measured against real servers, hono, next and the generic helper each echoed a plain `X-Forwarded-For: 10.0.0.1` into `environment.ip` — and a header alone satisfied an IP-conditioned admin grant — while express and nest reported the socket peer for the same request. One policy, three answers, three of five spoofable. `req.ip` is ignored by default for the same reason: an integration may fill it from a platform header rather than a socket.
@@ -125,7 +125,7 @@ getEnvironment: (req) => ({ ...iamExtractEnvironment(req), ip: trustedClientIp(r
 getEnvironment: (req) => iamExtractEnvironment(req, { trustProxy: true })
 ```
 
-Under `trustProxy`, the chain is `req.ip` → leftmost `x-forwarded-for` hop → `x-real-ip`, each normalized by `normalizeForwardedFor` (`src/server/generic/index.ts:808`): reject the whole header above 4096 chars, take the text before the first comma, trim, reject if blank or above 256 chars. `[2001:db8::1]` and `2001:db8::1` both survive verbatim. `req.ip` goes through the same normalization, so a comma-joined `req.ip` yields its leftmost hop and a 100 KB one is dropped.
+Under `trustProxy`, the chain is `req.ip` → leftmost `x-forwarded-for` hop → `x-real-ip`, each normalized by `normalizeForwardedFor` (`src/server/generic/index.ts`): reject the whole header above 4096 chars, take the text before the first comma, trim, reject if blank or above 256 chars. `[2001:db8::1]` and `2001:db8::1` both survive verbatim. `req.ip` goes through the same normalization, so a comma-joined `req.ip` yields its leftmost hop and a 100 KB one is dropped.
 
 **The correctness trap.** A condition on a field the host never populated reads as a **non-match**, not an error. Write a deny rule keyed on `environment.ip` on a default wiring and it never fires — the request is allowed, silently, forever. The same applies to any custom key (`environment.hour`, `environment.region`, a feature flag): the extractor sets three fields and nothing else, so `getEnvironment` is the only place those values can enter. See [`core-evaluate.md`](./core-evaluate.md) for how a missing operand is resolved.
 
@@ -134,9 +134,9 @@ The user-agent cap has the same shape but the opposite polarity: `userAgent` is 
 ### 2.5 Subject helpers
 
 ```ts
-// src/server/generic/index.ts:683
+// src/server/generic/index.ts
 generateIamPermissionMap(engine, subjectId, checks, environment?)  // → engine.permissions(...)
-// src/server/generic/index.ts:717
+// src/server/generic/index.ts
 createIamSubjectCan(engine, subjectId, environment?)
 // → (action, resourceType, resourceId?, scope?) => Promise<boolean>
 ```
@@ -253,9 +253,9 @@ app.use('/api/access-admin', iamAdminRouter(engine, {
 })(Router))
 ```
 
-`iamAccessMiddleware` (`src/server/express/index.ts:160`) defaults: `getUserId` reads `req.user?.id`, `getResource` is `iamDefaultResource(req.path)`, `getAction` is `iamActionForMethod(req.method)`, `getEnvironment` is `iamExtractEnvironment`, `onDenied` is 403 `{error:'Forbidden'}`, `onError` is 500 `{error:'Internal server error'}`. No user → 401 `{error:'Unauthorized'}` before the engine is consulted. Allowed → `next()`.
+`iamAccessMiddleware` (`src/server/express/index.ts`) defaults: `getUserId` reads `req.user?.id`, `getResource` is `iamDefaultResource(req.path)`, `getAction` is `iamActionForMethod(req.method)`, `getEnvironment` is `iamExtractEnvironment`, `onDenied` is 403 `{error:'Forbidden'}`, `onError` is 500 `{error:'Internal server error'}`. No user → 401 `{error:'Unauthorized'}` before the engine is consulted. Allowed → `next()`.
 
-`iamGuard` (`:218`) is the same shape with `action` and `resourceType` fixed and the resource id read from `req.params?.id`. Its options are a `Pick` of the middleware's: `getUserId`, `getEnvironment`, `onDenied`, `onError`, plus `scope`.
+`iamGuard` is the same shape with `action` and `resourceType` fixed and the resource id read from `req.params?.id`. Its options are a `Pick` of the middleware's: `getUserId`, `getEnvironment`, `onDenied`, `onError`, plus `scope`.
 
 Two express-specific decisions:
 
@@ -300,9 +300,9 @@ iamBindAdminRouter(admin, engine, {
 app.route('/admin', admin)
 ```
 
-`getUserId` defaults to `c.get('userId')` and **nothing else** (`src/server/hono/index.ts:206`). There is deliberately no `x-user-id` header fallback: a header is caller-controlled, and a test pins that a request carrying `x-user-id: spoofed-admin` with no upstream `c.set` gets a 401.
+`getUserId` defaults to `c.get('userId')` and **nothing else** (`src/server/hono/index.ts`). There is deliberately no `x-user-id` header fallback: a header is caller-controlled, and a test pins that a request carrying `x-user-id: spoofed-admin` with no upstream `c.set` gets a 401.
 
-Hono is the only adapter with a built-in IP opt-in, `trustCloudflareHeaders`. Off, `environment.ip` is `undefined`. On, `defaultEnv` (`src/server/hono/index.ts:160`) passes `cf-connecting-ip` as `req.ip` and sets `trustProxy: true`, so the chain becomes `cf-connecting-ip` → `x-forwarded-for` → `x-real-ip`. `cf-connecting-ip` is trustworthy only when Cloudflare is the sole ingress; a hono app exposed directly lets any client set it. An app behind its own proxy should use `getEnvironment` instead.
+Hono is the only adapter with a built-in IP opt-in, `trustCloudflareHeaders`. Off, `environment.ip` is `undefined`. On, `defaultEnv` (`src/server/hono/index.ts`) passes `cf-connecting-ip` as `req.ip` and sets `trustProxy: true`, so the chain becomes `cf-connecting-ip` → `x-forwarded-for` → `x-real-ip`. `cf-connecting-ip` is trustworthy only when Cloudflare is the sole ingress; a hono app exposed directly lets any client set it. An app behind its own proxy should use `getEnvironment` instead.
 
 **`await next()` sits outside the try, deliberately.** Hono awaited the downstream handler inside its own try, so a business-logic error thrown by the route came back out of `await next()`, was caught here, and was reported through the middleware's `onError` — documented as "handles thrown errors during evaluation". That pre-empted the app's own `app.onError` and turned every route failure into an authorization-shaped 500. Both `iamAccessMiddleware` and `iamGuard` now let a route error past. An evaluation error still reaches `onError`.
 
@@ -381,10 +381,10 @@ class IamAdminController {
 ### 5.2 `IamAuthorize` and the metadata
 
 ```ts
-// src/server/nest/index.ts:65
+// src/server/nest/index.ts
 export const IAM_ACCESS_METADATA_KEY = 'duck-iam:authorize'
 
-// src/server/nest/index.ts:246
+// src/server/nest/index.ts
 export function IamAuthorize(meta: IamNest.IAuthorizeMeta = { infer: true }): MethodDecorator
 ```
 
@@ -394,12 +394,12 @@ The decorator writes the metadata **twice**: through `Reflect.defineMetadata(IAM
 
 | Field | Type | Effect |
 | --- | --- | --- |
-| `action` | `string?` | The action asked about, when `infer` is not set. Falls back to `'read'`. |
+| `action` | `string?` | The action asked about, when `infer` is not set. Falls back to the one for the HTTP method, as `infer` does. |
 | `resource` | `string?` | The resource type asked about, when `infer` is not set. Falls back to `'unknown'`. |
 | `scope` | `string?` | Wins over the guard's `getScope`. |
 | `infer` | `boolean?` | When `true`, action comes from the HTTP method and resource from the route. |
 
-Reading order in `getHandlerMeta` (`src/server/nest/index.ts:274`): if `'__accessMeta' in handler` — which **walks the prototype chain** — take that; otherwise consult `Reflect.getMetadata`. An inherited `__accessMeta` therefore decides the request, and shadows the reflect entry entirely.
+Reading order in `getHandlerMeta` (`src/server/nest/index.ts`): if `'__accessMeta' in handler` — which **walks the prototype chain** — take that; otherwise consult `Reflect.getMetadata`. An inherited `__accessMeta` therefore decides the request, and shadows the reflect entry entirely.
 
 ### 5.3 What happens with no metadata — and with unreadable metadata
 
@@ -415,7 +415,7 @@ if (meta === undefined) return onError(new Error('...not readable...; denying.')
 - **`undefined` counts as absent.** That is what an unset reflect key answers, and it is indistinguishable from no decorator.
 - **Present but unreadable → deny, through `onError`.** `null`, `false`, `0`, `''`, a string, a number, an array, `{action: 1}`, `{resource: {}}`, `{scope: 7}`, `{infer: 'true'}` and `{infer: 1}` are all refused, and the engine is never consulted. Previously the guard's `if (!meta) return true` could not tell "no decorator" from "decorator carrying `null`", so a broken decorator opened the route instead of closing it; and a `scope` arriving as a number went straight into `engine.can` as the tenant to answer for. The refusal is routed through `onError` so an operator sees which handler is broken rather than hunting a silent 403 — the message contains `@gentleduck/iam:nest`. `src/server/nest/__tests__/nest-authorize-meta-validation.test.ts` is the whole table.
 
-`isAuthorizeMeta` (`:221`) is deliberately permissive about *extra* keys — a caller adding their own annotation is not refused — and strict about the four the guard reads.
+`isAuthorizeMeta` is deliberately permissive about *extra* keys — a caller adding their own annotation is not refused — and strict about the four the guard reads.
 
 **`@IamAuthorize({})` always denies.** Every field is optional, so `{}` is readable; with `infer` unset, `resource` falls back to the literal `'unknown'`, which is the engine's reserved refusal token. Same for `@IamAuthorize({ action: 'read' })` with no `resource`. If you mean "check with the defaults", write `@IamAuthorize()` — the default argument is `{ infer: true }`.
 
@@ -429,24 +429,24 @@ flowchart TD
     C -->|no| ERR["onError(Error) — default false"]
     C -->|yes| D["getUserId(request)"]
     D --> E{"iamIsSubjectId?"}
-    E -->|no| DENY["return false"]
+    E -->|no| DENY["throw onUnauthorized(request) — default 401"]
     E -->|yes| F{"meta.infer?"}
     F -->|true| G["action = iamActionForMethod(request.method)<br/>resource = inferResource(request)"]
-    F -->|false| H["action = meta.action ?? 'read'<br/>resource = meta.resource ?? 'unknown'"]
+    F -->|false| H["action = meta.action ?? iamActionForMethod(request.method)<br/>resource = meta.resource ?? 'unknown'"]
     G --> I["scope = meta.scope ?? getScope?.(request)"]
     H --> I
-    I --> J["attributes = await getResourceAttributes?.(request, {action, resource, scope}) ?? {}"]
+    I --> J["attributes = await getResourceAttributes?.(request, {action, resource, resourceId, scope}) ?? {}"]
     J --> K["engine.can(userId, action, {type, id: getResourceId(request), attributes}, env, scope)"]
     K -.->|throws| ERR
 ```
 
-Guard defaults (`src/server/nest/index.ts:315`): `getUserId` is `req.user?.id ?? req.user?.sub ?? null`; `getEnvironment` is `iamExtractEnvironment(req)` (so `ip` is `undefined` even though express-backed Nest has `req.ip`); `getResourceId` is `req.params?.id`; `onError` returns `false`.
+Guard defaults (`src/server/nest/index.ts`): `getUserId` is `req.user?.id ?? req.user?.sub ?? null`; `getEnvironment` is `iamExtractEnvironment(req)` (so `ip` is `undefined` even though express-backed Nest has `req.ip`); `getResourceId` is `req.params?.id`; `onUnauthorized` builds an `Error` with `status`/`statusCode` 401; `onError` returns `false`.
 
-A missing subject id returns `false` — the guard has no way to distinguish 401 from 403, so Nest's own filter decides. `getResourceAttributes` receives the resolved `{ action, resource, scope }` because the right attributes depend on which resource and scope the check runs against; values must be `AttributeValue`, so use `null` for "absent", never `undefined`.
+A missing subject id throws what `onUnauthorized` returns, so a client sees 401 for "not logged in" and Nest's 403 for a denied check, as on the other adapters. `getResourceAttributes` receives the resolved `{ action, resource, resourceId, scope }` because the right attributes depend on which resource and scope the check runs against; values must be `AttributeValue`, so use `null` for "absent", never `undefined`.
 
 ### 5.5 `inferResource`
 
-`inferResource` (`src/server/nest/index.ts:406`) has to agree with `iamDefaultResource`, or a policy written against express silently does not apply under Nest. The order matters:
+`inferResource` (`src/server/nest/index.ts`) has to agree with `iamDefaultResource`, or a policy written against express silently does not apply under Nest. The order matters:
 
 1. If `request.path` is ambiguous (`iamPathIsAmbiguous`), return `IAM_UNKNOWN_RESOURCE` — **before** looking at the route template. A matched template does not make an ambiguous target safe; it only records which route express picked for it. Express matched `/public/*` for `/public/../admin`, so an earlier version returned a confident `public` while hono and next served `/admin`.
 2. If `request.route?.path` is not a string — which is the normal case under `@nestjs/platform-fastify`, which exposes `routeOptions.url` / `routerPath` and sets no `route` — delegate to `iamDefaultResource(request.path).type` outright.
@@ -521,7 +521,7 @@ const mw = createIamNextMiddleware(engine, {
 export const middleware = async (req: Request) => (await mw(req)) ?? NextResponse.next()
 ```
 
-It returns `Response | null` — `null` means "no opinion, carry on". Order inside (`src/server/next/index.ts:333`):
+It returns `Response | null` — `null` means "no opinion, carry on". Order inside (`src/server/next/index.ts`):
 
 1. `iamPathIsAmbiguous(url.pathname)` → `onDenied`. Refused *before* canonicalisation: `/admin/..%2fpublic` keeps its `%2f` through `new URL()`, so a canonicalising middleware resolved the `..`, matched the `/public` rule and allowed, while Next's own router decoded the escape into a path segment and served `/admin`.
 2. `path = iamNormalizePathname(url.pathname)` — `//admin` and `/%61dmin` both survive `new URL()` and skip a `/admin` prefix rule while still routing to `/admin`.
@@ -574,7 +574,7 @@ Nest returns the value rather than a `Response`; its controller serializes it.
 
 `engine.admin` has more than this — `getPolicy`, `deletePolicy`, `getRole`, `deleteRole`, `updateAssignmentScope`, `setAttributes`, and the batch methods (`assignRoles`, `revokeRoles`, `moveRoleScopes`) — and **none of them is exposed over HTTP**. A deployment that needs them wires its own handler against the engine.
 
-**`DELETE /subjects/:id/roles/:roleId` revokes the role in every scope.** All four adapters call `engine.admin.revokeRole(subjectId, roleId)` with no third argument, and the adapter contract for an omitted scope is "remove EVERY assignment for this role across all scopes" (`src/adapters/memory/index.ts:272`, matching redis/drizzle/prisma). There is no way to revoke one scoped grant through the admin router; use `engine.admin.revokeRole(subjectId, roleId, scope)` directly.
+**`DELETE /subjects/:id/roles/:roleId` revokes the role in every scope.** All four adapters call `engine.admin.revokeRole(subjectId, roleId)` with no third argument, and the adapter contract for an omitted scope is "remove EVERY assignment for this role across all scopes" (`src/adapters/memory/index.ts`, matching redis/drizzle/prisma). There is no way to revoke one scoped grant through the admin router; use `engine.admin.revokeRole(subjectId, roleId, scope)` directly.
 
 ### 7.2 Field validation
 
@@ -596,7 +596,7 @@ Three of those encode a real incident:
 - **1024 is the engine's own cap** (`assertNonEmptyStringParam`). Hono used to cap `roleId` and `scope` at 128 inline while express, next and nest applied no cap and let the engine's 1024 decide, so the same 200-char request was a 400 on one adapter and a 500 on two. Nothing the engine would accept is now refused at the edge.
 - **`scope: null` is a 400; an absent `scope` is "unscoped".** Reading `null` as absent made express the one adapter that turned a client's `null` into a global role assignment — hono answered 400, next and nest passed it to the engine, which refuses it by name. A client written against hono that spells "unset" as `null` would widen every grant it makes the day the deployment moves. The refusal message carries the fix verbatim: *omit the field entirely to mean "unset"*, and that hint reaches the client in `issues` because the message alone goes to `onError`, which a client never sees.
 
-`iamReadJsonBody` (`src/server/generic/index.ts:1047`) is called by hono and next only — they are the two adapters that parse the body themselves, *inside* the audited handler, so a truncated upload or a form post carrying `Content-Type: application/json` raised a `SyntaxError` out of the handler, landed in the generic catch, and answered 500. Express and nest never saw it because their hosts parse the body first. The parser's own message is deliberately not repeated — it quotes the offending bytes, which is caller-controlled content on its way into an operator's log.
+`iamReadJsonBody` (`src/server/generic/index.ts`) is called by hono and next only — they are the two adapters that parse the body themselves, *inside* the audited handler, so a truncated upload or a form post carrying `Content-Type: application/json` raised a `SyntaxError` out of the handler, landed in the generic catch, and answered 500. Express and nest never saw it because their hosts parse the body first. The parser's own message is deliberately not repeated — it quotes the offending bytes, which is caller-controlled content on its way into an operator's log.
 
 ### 7.3 The gate, in order
 
@@ -620,9 +620,9 @@ flowchart TD
     MUT -->|threw anything else| S500["onError → 500 Internal server error<br/>success: false"]
 ```
 
-**CSRF is on by default and applies to reads.** `iamDefaultCsrfCheck` (`src/server/generic/index.ts:265`) reads `Sec-Fetch-Site` and refuses `cross-site` / `cross-origin`; every other value, and the header's absence, passes. The header is set by the user agent and cannot be forged by page script, which is what makes it worth reading; its absence means a non-browser caller (curl, server-to-server, an old browser), and bearer tokens or mTLS decide that case. The lookup is case-insensitive across three shapes — a fetch `Headers` (via `.get`), an express/nest `Record` (own keys only, compared lowercased, first string of an array value), and a hono context (`c.req.header`). Matching only the lowercase spelling let a cross-site request through whenever the runtime preserved the wire casing.
+**CSRF is on by default and applies to reads.** `iamDefaultCsrfCheck` (`src/server/generic/index.ts`) reads `Sec-Fetch-Site` and refuses `cross-site` / `cross-origin`; every other value, and the header's absence, passes. The header is set by the user agent and cannot be forged by page script, which is what makes it worth reading; its absence means a non-browser caller (curl, server-to-server, an old browser), and bearer tokens or mTLS decide that case. The lookup is case-insensitive across three shapes — a fetch `Headers` (via `.get`), an express/nest `Record` (own keys only, compared lowercased, first string of an array value), and a hono context (`c.req.header`). Matching only the lowercase spelling let a cross-site request through whenever the runtime preserved the wire casing.
 
-`csrfCheck: false` disables the phase; a function replaces it (e.g. an `Origin` allowlist). A predicate that **throws** is `forbidden`, not a 500: a predicate that cannot answer has not said yes, and `authorize` is never called. Reads run the same phase as mutations — nest was the only adapter CSRF-checking reads, and the four now agree rather than three changing to match the looser one.
+`csrfCheck: false` disables the phase; a function replaces it (e.g. an `Origin` allowlist) and may be async. A predicate that **throws** or rejects is `forbidden`, not a 500: a predicate that cannot answer has not said yes, and `authorize` is never called. Reads run the same phase as mutations — nest was the only adapter CSRF-checking reads, and the four now agree rather than three changing to match the looser one.
 
 On first admin-router construction with no `csrfCheck` supplied, one `console.info` fires per process announcing the 2.1.0 default. Passing any `csrfCheck` — including `false` — suppresses it.
 
@@ -656,7 +656,7 @@ Two things the table encodes that took a while to get right:
 ### 7.5 The audit hook
 
 ```ts
-// src/server/generic/index.ts:22
+// src/server/generic/index.ts
 namespace IamAdminAudit {
   type Action = 'create' | 'update' | 'delete' | 'replace'
   type Target = 'policy' | 'role' | 'assignment' | 'role-assignment' | 'attributes'
@@ -678,7 +678,7 @@ namespace IamAdminAudit {
 
 `targetId` is declared `string | undefined`, and on the two `PUT` routes it is
 read from a body the caller controls. All four adapters therefore route that
-read through `iamAuditIdOf` (`src/server/generic/index.ts:300`), which returns
+read through `iamAuditIdOf` (`src/server/generic/index.ts`), which returns
 the `id` only when the body is a non-null object and `id` is a non-empty string,
 and `undefined` otherwise. This matters because the event fires from a `finally`
 and lands whether or not the document validated: a body that never became a
@@ -697,14 +697,14 @@ Hardening options, shared by all four adapters via `IamAdminAudit.IOptions`:
 | `includeErrorMessage` | `false` | Write `err.message` into `event.error` instead of the class name. |
 | `csrfCheck` | `iamDefaultCsrfCheck` | See §7.3. |
 
-`event.error` defaults to the **class name** (`'TypeError'`, `'PolicyValidationError'`) because downstream DB-driver errors carry credentials, query fragments and SQL inside their message; `iamErrorToAuditString` (`:548`) handles non-`Error` throws too: by default a thrown string, number or object is recorded as its bare `typeof` (`'string'`, `'number'`, `'object'`), and under `includeErrorMessage: true` it is tagged `<non-Error string> …` and capped at 256 chars so a thrown secret is not exfiltrated whole. `includeErrorMessage` governs the audit string only — it never changes what the caller receives.
+`event.error` defaults to the **class name** (`'TypeError'`, `'IamError'`) because downstream DB-driver errors carry credentials, query fragments and SQL inside their message; `iamErrorToAuditString` handles non-`Error` throws too: by default a thrown string, number or object is recorded as its bare `typeof` (`'string'`, `'number'`, `'object'`), and under `includeErrorMessage: true` it is tagged `<non-Error string> …` and capped at 256 chars so a thrown secret is not exfiltrated whole. `includeErrorMessage` governs the audit string only — it never changes what the caller receives.
 
 Two path facts:
 
 - `event.path` carries the request URL with route parameters already expanded (`/admin/policies/policy-123/tenant-acme`), so tenant ids, subject ids and role ids flow into audit sinks unredacted unless `redactPath` is supplied. Express uses `req.path ?? req.url`, hono `c.req.path`, next `new URL(req.url).pathname`.
 - **Nest is different**: it uses `req.route?.path ?? req.path ?? ''`, so under express-backed Nest the event carries the *route template* (`/admin/subjects/:id/roles`) rather than the expanded path. Redaction is effectively free there and `redactPath` will be operating on a template.
 
-A refused handler is never recorded as a success. `refusalStatus` (`:326`) duck-types a numeric `status >= 400` on the handler's return value — hono's context, next's `Response` and a test double are three classes across three realms, so `instanceof Response` would not do — and records `success: false` with `error: 'HTTP <n>'`. Before that, hono's inline `c.json({error}, 400)` refusals were written into the trail as successful mutations, which is worse than omitting them: it invents grants that were never made.
+A refused handler is never recorded as a success. `refusalStatus` duck-types a numeric `status >= 400` on the handler's return value — hono's context, next's `Response` and a test double are three classes across three realms, so `instanceof Response` would not do — and records `success: false` with `error: 'HTTP <n>'`. Before that, hono's inline `c.json({error}, 400)` refusals were written into the trail as successful mutations, which is worse than omitting them: it invents grants that were never made.
 
 ### 7.6 Who the write is recorded as
 
@@ -731,9 +731,9 @@ Rate limiting is out of scope. Compose it at the mount point: `express-rate-limi
 
 | Site | Level | Frequency |
 | --- | --- | --- |
-| `iamNoticeCsrfDefaultIfNeeded` (`:165`) | `console.info` | Once per process, only when no `csrfCheck` was passed. Announces the 2.1.0 default-CSRF behaviour change. |
-| `noticeUnnameableActor` (`:503`) | `console.warn` | Once per process, when `authorize` first returns a truthy value that names nobody. Prints the *shape* (`a boolean`, `an array`, `a blank string`), never the value. |
-| `reportAuditHookError` (`:630`) | `console.error` | Per hook failure, and only when no `onAuditHookError` is configured. Prints the tag plus `err.message`. |
+| `iamNoticeCsrfDefaultIfNeeded` | `console.info` | Once per process, only when no `csrfCheck` was passed. Announces the 2.1.0 default-CSRF behaviour change. |
+| `noticeUnnameableActor` | `console.warn` | Once per process, when `authorize` first returns a truthy value that names nobody. Prints the *shape* (`a boolean`, `an array`, `a blank string`), never the value. |
+| `reportAuditHookError` | `console.error` | Per hook failure, and only when no `onAuditHookError` is configured. Prints the tag plus `err.message`. |
 
 Both notices are per-process latches (`_CSRF_DEFAULT_NOTICED`, `_ACTOR_NOTICED`) shared by all four adapters, since they all import the same module — mounting an express router and a hono router in one process still yields one notice each.
 

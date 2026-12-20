@@ -126,46 +126,47 @@ export const documents = definePolicy('documents')
 
 This ownership check is common enough to have a shorthand. `w.isOwner()` expands to exactly the condition above, and takes an optional field path when the owner is stored somewhere other than `resource.attributes.ownerId`.
 
-Two guards apply. A `$`-reference that does not resolve yields `null`, so `eq` against a missing field is simply false unless the other side is also `null`. And the `matches` operator refuses a `$`-sourced pattern outright (`isUserSourcedValue`): a request must never be able to supply the regex.
+Two guards apply. A `$`-reference that resolves to nothing is refused with `IAM_CONDITION_OPERAND_TYPE`, so `eq` never matches one missing value against another. And the `matches` operator refuses a `$`-sourced pattern outright (`isUserSourcedValue`): a request must never be able to supply the regex.
 
 ## Operator reference
 
-The value passed to an operator is `cond.value ?? null` after `$`-resolution; the field is the resolved value or `null`. `typeof` checks are strict, so there is no string-to-number coercion anywhere.
+The value passed to an operator is `cond.value ?? null` after `$`-resolution; the field is the resolved value or `null`. `typeof` checks are strict, so there is no string-to-number coercion anywhere. The value must have the type the table names: anything else is refused with `IAM_CONDITION_OPERAND_TYPE` before the operator runs, and the policy casts the vote of [a condition that cannot be answered](/duck-iam/core/policies/conditions). The edge cases below are about the field.
 
 | Operator       | Field type          | Value type      | True when                                                                 | Missing field (`null`)              | Other edge cases                                                                       |
 | -------------- | ------------------- | --------------- | ------------------------------------------------------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------- |
-| `eq`           | any                 | any             | `field === value`                                                         | true only if `value` is `null`      | no deep equality: arrays and objects compare by reference, so effectively never equal  |
-| `neq`          | any                 | any             | `field !== value`                                                         | true unless `value` is `null`       | same reference semantics as `eq`                                                       |
-| `gt` `gte` `lt` `lte` | number       | number          | numeric comparison                                                        | false                               | either side not a number: false; `NaN` on either side: false                          |
-| `in`           | scalar or scalar[]  | array           | scalar field is in list; array field shares at least one scalar with list | `[..., null]` matches, else false   | value not an array: false; object field: false                                         |
-| `nin`          | scalar or scalar[]  | array           | negation of `in`                                                          | true unless list contains `null`    | value not an array: **true**; object field: true                                       |
-| `contains`     | array only          | scalar          | field is an array and includes the scalar value                           | false                               | array-only: a string field is **not** searched for a substring, despite the operator's name; non-scalar value: false |
+| `eq`           | any                 | scalar          | `field === value`                                                         | true only if `value` is `null`      | an array or object field is never equal                                                |
+| `neq`          | any                 | scalar          | `field !== value`                                                         | true unless `value` is `null`       | an array or object field is always different                                           |
+| `gt` `gte` `lt` `lte` | number       | number          | numeric comparison                                                        | false                               | a field that is not a number, or is `NaN`: false                                       |
+| `in`           | scalar or scalar[]  | scalar[]        | scalar field is in list; array field shares at least one scalar with list | `[..., null]` matches, else false   | object field: false                                                                    |
+| `nin`          | scalar or scalar[]  | scalar[]        | negation of `in`                                                          | true unless list contains `null`    | object field: **true**                                                                 |
+| `contains`     | array only          | scalar          | field is an array and includes the scalar value                           | false                               | array-only: a string field is **not** searched for a substring, despite the operator's name |
 | `not_contains` | array, or null/undefined | scalar     | field is missing, or field is an array that does not include the value    | true (missing field only)           | a **present non-array field (string, number, object) is false, not true** - only a missing field or a non-matching array satisfies it |
-| `starts_with`  | string              | string          | `field.startsWith(value)`                                                 | false                               | non-string on either side: false; empty value: true for any string field               |
+| `starts_with`  | string              | string          | `field.startsWith(value)`                                                 | false                               | a field that is not a string: false; empty value: true for any string field            |
 | `ends_with`    | string              | string          | `field.endsWith(value)`                                                   | false                               | same as `starts_with`                                                                  |
 | `matches`      | string              | string          | regex test                                                                | false                               | see the ReDoS section below                                                            |
 | `exists`       | any                 | ignored         | field is not `null` and not `undefined`                                   | false                               | `0`, `''`, `false` and `[]` all exist                                                  |
 | `not_exists`   | any                 | ignored         | field is `null` or `undefined`                                            | true                                |                                                                                        |
-| `subset_of`    | array               | array           | every field item is in value                                              | false                               | `[]` is a subset of anything; non-array on either side: false                          |
-| `superset_of`  | array               | array           | every value item is in field                                              | false                               | any array is a superset of `[]`; non-array on either side: false                       |
-| `after`        | number or ISO string| number or string| `toEpoch(field) > toEpoch(value)`                                         | false                               | unparsable string, `NaN`, boolean or array on either side: false                       |
+| `subset_of`    | array               | scalar[]        | every field item is in value                                              | false                               | `[]` is a subset of anything; a field that is not an array: false                      |
+| `superset_of`  | array               | scalar[]        | every value item is in field                                              | false                               | any array is a superset of `[]`; a field that is not an array: false                   |
+| `after`        | number or ISO string| number or string| `toEpoch(field) > toEpoch(value)`                                         | false                               | a string that is not a date, on either side: false; any other field type: false        |
 | `before`       | number or ISO string| number or string| `toEpoch(field) < toEpoch(value)`                                         | false                               | same as `after`                                                                        |
 
 `toEpoch` passes numbers through unchanged and runs `Date.parse` on strings, so `environment.now` (a millisecond epoch injected by the engine) compares correctly with an ISO string value. Both sides must be finite; an `Infinity` or `NaN` epoch is a false, not an error.
 
 <Callout tone="warning" title="Negative operators default to true only on a missing field">
-`nin` returns `true` whenever the shapes do not line up (non-array `value`, non-scalar field, missing field). `not_contains` is narrower: it returns `true` for a missing field or a non-matching array, but **false** for a present non-array field (a string or a number), since `contains` never does substring matching and a field it cannot search is not treated as "not containing" anything. Never gate an allow rule on a negative operator alone; pair it with `exists` in the same `all` group so a missing attribute cannot satisfy the rule.
+`nin` returns `true` for a missing field and for an object field. `not_contains` is narrower: it returns `true` for a missing field or a non-matching array, but **false** for a present non-array field (a string or a number), since `contains` never does substring matching and a field it cannot search is not treated as "not containing" anything. Never gate an allow rule on a negative operator alone; pair it with `exists` in the same `all` group so a missing attribute cannot satisfy the rule.
 </Callout>
 
 ### `matches` and ReDoS protection
 
-`matches` is the only operator that can throw, and it is also the only one with a pattern budget.
+`matches` is the only operator with a pattern budget. A field that is not a string answers `false`. Everything else it cannot answer is refused with a coded `IamError`:
 
-- Field or value not a string: `false`.
-- Pattern longer than `MAX_REGEX_LENGTH` (128): `false`.
-- Pattern that fails to compile, or that contains a nested quantifier such as `(a+)+` (`NESTED_QUANTIFIER_RE`): `false`. Invalid patterns are cached as `null` so they are not recompiled per request.
-- Input longer than `MAX_REGEX_INPUT_LENGTH` (2048): throws the coded `IamError` `IAM_CONDITION_REGEX_INPUT_TOO_LARGE` (`meta: { field, length }`). The evaluator catches it per policy, skips that policy, and reports through `onPolicyError`. Throwing rather than returning `false` is deliberate: a `deny` rule guarded by `matches` must not flip to allow on oversized input.
-- A `$`-sourced pattern is refused before anything else runs.
+- A `$`-sourced pattern: `IAM_CONDITION_USER_SOURCED_PATTERN`, before anything else runs.
+- A pattern longer than `MAX_REGEX_LENGTH` (128): `IAM_CONDITION_PATTERN_REFUSED` (`meta.reason: 'too-long'`).
+- A pattern that does not compile, or that the ReDoS detector rejects, such as `(a+)+`: `IAM_CONDITION_PATTERN_REFUSED` (`meta.reason: 'uncompilable'`).
+- An input longer than `MAX_REGEX_INPUT_LENGTH` (2048): `IAM_CONDITION_REGEX_INPUT_TOO_LARGE` (`meta: { field, length }`).
+
+The evaluator catches each one and reports it through `onPolicyError`. The policy still votes: deny if it carries any deny rule, otherwise `defaultEffect`. Refusing rather than answering `false` is deliberate: a `deny` rule guarded by `matches` must not flip to allow on an oversized input.
 
 Compiled patterns live in an LRU of `REGEX_CACHE_MAX` (256) entries. Each engine instance owns its own regex cache (`iamCreateEvalCaches()`), and the process-wide one is cleared by `iamFlushSharedCaches()` from `@gentleduck/iam/core/engine`. (The underlying `clearRegexCache` is internal; `core/conditions` does not re-export it.)
 
@@ -181,7 +182,7 @@ Work through the gates in order when a rule you expect to match is silent:
 ## Gotchas
 
 - `eq` on a missing field against a `null` value is true. If you mean "attribute present and equal", add `exists`.
-- `in` with a non-array value is always false, even when the field equals the value. Use `eq` for a single value.
+- `in` takes a list. A single value is refused with `IAM_CONDITION_OPERAND_TYPE`, even when the field equals it. Use `eq` for a single value.
 - The hierarchical matcher is chosen when the request's resource **type** contains a dot, not the id. `resource.id` never participates in matching; use `resource.attributes` conditions to constrain ids.
 - `environment.now` is injected only when the caller did not supply it, so a rule that reads `environment.now` behaves deterministically in tests when you pass a fixed value.
 

@@ -43,7 +43,7 @@ The right-hand path is the reason the typed config exists. A misspelled action d
 
 ### Both
 
-- Corrupt stored rows. On the *read* path, an adapter that cannot parse a row runs `validatePolicy` / `validateRole` on it to name what is wrong: file, redis, http, drizzle and prisma all do this. A policy row that will not parse throws; a role row is skipped after a warning. Nothing validates on the way in - `savePolicy` and `saveRole` write what you give them.
+- Corrupt stored rows. On the *read* path, an adapter that cannot parse a row runs `validatePolicy` / `validateRole` on it to name what is wrong: file, redis, http, drizzle and prisma all do this, and the read then throws, for a policy and for a role. On the way in, `savePolicy` and `saveRole` refuse a malformed row with `IAM_VALIDATION_FAILED`, through `engine.admin` and on every built-in adapter.
 - Role-graph problems via `validateRoles()`: duplicate IDs, dangling `inherits`, over-deep chains.
 - Structural problems in externally sourced policies via `validatePolicy()`: bad algorithm, malformed condition group, unknown operator, unresolvable field root, catastrophic regex.
 - Every runtime guard rail in the engine - `MAX_CONDITION_DEPTH`, `MAX_INHERITANCE_DEPTH`, the regex caps, the adapter timeout.
@@ -196,7 +196,7 @@ The typed and untyped builders produce the same `AccessControl.IPolicy` object, 
 
 ## Gotchas
 
-- **`createIam` is not free in bundle terms.** The root entry point withholds the validator functions so the roughly 12 KB chunk stays opt-in, but `createIam` closes over `validatePolicy` and `validateRoles` to expose them as methods. A browser bundle that calls `createIam` carries the validator whether or not it validates anything.
+- **`createIam` is not free in bundle terms.** The root entry point withholds the validator functions so that its 7 KB stay opt-in, but `createIam` closes over `validatePolicy` and `validateRoles` to expose them as methods. A browser bundle that calls `createIam` carries the validator whether or not it validates anything.
 - **`as const` is easy to forget and silent when missed.** An array that widened to `string[]` produces a config where everything compiles - the same code you had before the migration, minus the checks. Grep for `createIam(` and confirm each array.
 - **Typed does not mean validated.** Nothing about `createIam` runs at runtime. Data crossing a trust boundary still needs `validatePolicy()`.
 

@@ -392,7 +392,7 @@ const permissions = await engine.permissions('user-alice', checks)
 // { 'create:post': true, 'update:post:post-1': true, ..., '@org-1:manage:billing': false }
 ```
 
-`permissions()` loads the adapter data once and evaluates every check against it. Keys are built by `iamBuildPermissionKey(action, resource, resourceId?, scope?)` as `action:resource[:resourceId]`, or `@scope:action:resource[:resourceId]` when a scope is passed - the leading `@` is what keeps a scoped key unambiguous, so it is never dropped - with `:` and `\` backslash-escaped per segment - do not build the key by hand. See [PermissionMap reference](/duck-iam/integrations/client/permission-map) for the full escaping rules. Batches over 1024 checks throw. Pass `{ telemetry: false }` as the fourth argument to skip per-check `onMetrics` on hot UI gates, worth roughly 2x throughput.
+`permissions()` loads the adapter data once and evaluates every check against it. Keys are built by `iamBuildPermissionKey(action, resource, resourceId?, scope?)` as `action:resource[:resourceId]`, or `@scope:action:resource[:resourceId]` when a scope is passed - the leading `@` is what keeps a scoped key unambiguous, so it is never dropped - with `:` and `\` backslash-escaped per segment - do not build the key by hand. See [PermissionMap reference](/duck-iam/integrations/client/permission-map) for the full escaping rules. Batches over 1024 checks throw. Pass `{ telemetry: false }` as the fourth argument to keep a hot UI gate out of your metrics. It skips the per-check `onMetrics`, which saves about a tenth of the time.
 
 `access.checks([...])` is a typed pass-through: it constrains the tuples to your declared actions, resources, and scopes without changing the value.
 

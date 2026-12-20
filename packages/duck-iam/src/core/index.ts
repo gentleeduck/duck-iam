@@ -11,5 +11,5 @@ export * from './rbac'
 export * from './resolve'
 export * from './schema'
 export * from './types'
-// PERF: validate is not re-exported; import `@gentleduck/iam/core/validate` to opt in to its 12 KB chunk.
+// PERF: validate is not re-exported; import `@gentleduck/iam/core/validate` to opt in to its 7 KB.
 export type { IamValidate } from './validate'

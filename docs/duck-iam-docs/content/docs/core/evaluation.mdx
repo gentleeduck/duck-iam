@@ -59,7 +59,7 @@ Every adapter arrow above is cache-fronted and single-flighted: a cold start und
     FLY -- "yes" --> JOIN["Await the same promise"]
     JOIN --> OUT
     FLY -- "no" --> SHED{"Concurrent load cap reached?"}
-    SHED -- "yes" --> ERR["Throw: subject load shed"]
+    SHED -- "yes" --> ERR["Throw IAM_ENGINE_SUBJECT_LOAD_SHED"]
     SHED -- "no" --> PAR["Parallel: getSubjectRoles, getSubjectAttributes, listRoles"]
     PAR --> EFF["resolveEffectiveRoles: close assignments over inherits"]
     EFF --> SCOPED{"Adapter has getSubjectScopedRoles?"}
@@ -77,7 +77,7 @@ The steps, in order:
 3. **Load shedding.** When `maxConcurrentSubjectLoads` distinct, never-before-cached subject loads are already in flight, a new load throws the coded `IAM_ENGINE_SUBJECT_LOAD_SHED` (`meta: { subjectId, inFlight, cap }`) rather than joining an unbounded herd. The default is `512`; `0` restores unbounded. A cache hit or a join onto an existing load never counts against the cap.
 4. **Three parallel reads.** `adapter.getSubjectRoles(subjectId)`, `adapter.getSubjectAttributes(subjectId)`, and the cached `listRoles()`. Each adapter call runs under `adapterTimeoutMs` (default 5000) with a real `AbortSignal`; a timeout throws and the entry point fails closed.
 5. **Inheritance closure.** `resolveEffectiveRoles(assignedRoles, allRoles)` walks each assigned role's `inherits` chain. Cycles are cut by a shallowest-depth memo, depth is bounded by `MAX_INHERITANCE_DEPTH` (32), and roles past that depth do not enter `subject.roles` - though `can()` may still grant their permissions, because the bound is on traversal and not on the grant. See [role inheritance](/duck-iam/core/roles/inheritance#the-depth-cap). The result is deduplicated and keeps directly assigned ids even when the catalog does not define them; a dangling *inherited* id is dropped.
-6. **Scoped roles.** Only when the adapter implements the optional `getSubjectScopedRoles`. Each scoped assignment is closed over `inherits` too, so a check at an inherited-into scope can see it. The directly assigned role keeps the scope it was assigned at; every *other* role produced by that closure is retagged with its own `IRole.scope`, falling back to the assignment row's scope when the role declares none. This matches how `rolesToPolicy` gates each role's rules.
+6. **Scoped roles.** Only when the adapter implements the optional `getSubjectScopedRoles`. Each scoped assignment is closed over `inherits` too, so a check at an inherited-into scope can see it. The directly assigned role keeps the scope it was assigned at; every *other* role produced by that closure is retagged with its own `IRole.scope`, falling back to the assignment row's scope when the role declares none or `'*'`. This matches how `rolesToPolicy` gates each role's rules.
 7. **Assemble and cache.** `{ id, roles, scopedRoles, attributes }`.
 
 <Callout tone="info" title="Scoped assignments inherit, since 5.5.0">
@@ -165,7 +165,7 @@ The combiner returns the winning rule, the effect, and a reason string; `evaluat
 
 ## Step 6 - cross-policy combination
 
-`evaluate()` merges the per-policy decisions according to `policyCombine`, skipping every decision marked `applicable: false`. The default is `'and'`: every applicable policy must allow, and the first non-allow short-circuits and is returned as the final decision. A policy that throws is reported through the `onPolicyError` hook and treated as NotApplicable rather than failing the whole request.
+`evaluate()` merges the per-policy decisions according to `policyCombine`, skipping every decision marked `applicable: false`. The default is `'and'`: every applicable policy must allow, and the first non-allow short-circuits and is returned as the final decision. A policy that throws is reported through the `onPolicyError` hook and still votes: deny if it carries any deny rule, otherwise `defaultEffect`.
 
 The full semantics of all three modes, including the fall-through reasons and what changes in `production`, are on [cross-policy combination](/duck-iam/core/cross-policy).
 
@@ -222,27 +222,27 @@ if (typeof decision !== 'boolean' && !decision.allowed) {
 
 <MermaidDiagram chart={`flowchart TD
     A["authorize(request)"] --> T["_getCompiledTable()"]
-    T --> N{"table is null?"}
-    N -- "role limit exceeded, or first-applicable" --> I["interpreter: evaluate() over the merged policy array"]
-    N -- "no" --> L["lookup(table, maskFromRoles(...), action, resource, request)"]
+    T --> N{"policyCombine first-applicable?"}
+    N -- "yes, development only" --> I["interpreter: evaluate() over the merged policy array"]
+    N -- "no" --> L["lookup(table, action, resource, request)"]
     L --> M{"mode"}
-    I --> M
+    I --> OUT
     M -- "production" --> P["boolean"]
     M -- "development" --> D["run the interpreter again for the explanation"]
     D --> CMP{"verdicts agree?"}
     CMP -- "no" --> ERR["console.error and throw: caught by authorize, fail-closed deny"]
     CMP -- "yes" --> OUT["boolean plus the full IDecision"]`} />
 
-The table is built from the roles and the raw adapter policies; only policies it could not flatten - targeted ones, and ones with non-literal action or resource patterns - fall back to `evaluatePolicyFast()` per request. It is rebuilt lazily on the first `authorize()` after any policy or role invalidation, under a generation counter so a build that started before an invalidation cannot overwrite a newer one.
+The table is built from the roles and the raw adapter policies; only policies it could not flatten - ones with a wildcard in a rule or in their targets - run through `evaluatePolicyFast()` per request. It is rebuilt lazily on the first `authorize()` after any policy or role invalidation. A build that started before an invalidation is not kept.
 
 The development-only explanatory run is passed `onPolicyError: undefined` and its own `signals` bag, so a handler wired to an alerting pipeline is not paged twice for one bad policy and a `failOpen` seen only by the explanatory run cannot rewrite what the authoritative path reported. Once the two verdicts agree the signals take the union.
 
 <Callout tone="warning" title="A disagreement is a bug, and development turns it into a deny">
-The table cannot explain itself - `CONST_ALLOW` / `CONST_DENY` cells are a single `kind` byte and `allow` is a raw bitmask, so policy identity is erased at compile time, and that erasure is the optimisation. Running the interpreter alongside it in development is what makes a divergence visible: if the two verdicts differ, the engine `console.error`s and throws, `authorize()` catches it and answers a fail-closed `'Evaluation error'` deny. Production does not run the interpreter and therefore cannot detect a disagreement - which is the point, since the second evaluator is the cost the fast path exists to avoid. The compiled path is also verified against the reference evaluator by differential and property-fuzz tests.
+The table cannot explain itself - `CONST_ALLOW` / `CONST_DENY` cells are a single `kind` byte and `allow` is raw bits, so policy identity is erased at compile time, and that erasure is the optimisation. Running the interpreter alongside it in development is what makes a divergence visible: if the two verdicts differ, the engine `console.error`s and throws, `authorize()` catches it and answers a fail-closed `'Evaluation error'` deny. Production does not run the interpreter and therefore cannot detect a disagreement - which is the point, since the second evaluator is the cost the fast path exists to avoid. The compiled path is also verified against the reference evaluator by differential and property-fuzz tests.
 </Callout>
 
-<Callout tone="warning" title="Past 32 roles there is no compiled table">
-`IAM_MAX_COMPILED_ROLES` is 32. Beyond that `compileTable` throws the coded `IAM_ROLE_LIMIT_EXCEEDED` (`meta: { roleCount, limit }`), the engine catches that specific code, warns once, and **both** modes drop to the interpreter for every subsequent request. Verdicts are unchanged; throughput is not, and `healthCheck().compiledTable` reports `{ available: false, reason: 'role-limit-exceeded' }`. The flag is latched only until the next role invalidation - `admin.saveRole()`/`deleteRole()`, locally or broadcast from another instance - clears it along with the role cache, so deleting roles back under 32 and letting that invalidation land restores the compiled table on the next request; no new engine is required. A bare `cacheTTL` expiry does not clear it, since it does not invalidate roles. Every other compile failure still throws and still denies, because a malformed policy is a bug and answering it on a slower correct path would hide it.
+<Callout tone="info" title="Any number of roles, and no fallback">
+The table holds any number of roles, and a check costs the same however many there are. If it cannot be built, because a stored policy or role is malformed, every request is denied until that is fixed: answering on a slower path would hide it. Past `maxRoles` (10,000 by default) the role load fails, which denies every request too.
 </Callout>
 
 ## Hooks and error semantics
@@ -250,10 +250,10 @@ The table cannot explain itself - `CONST_ALLOW` / `CONST_DENY` cells are a singl
 | Hook | When | Can it change the decision? |
 | --- | --- | --- |
 | `beforeEvaluate(request)` | before the clock is defaulted and policies are loaded | yes - it returns the request that gets evaluated |
-| `onPolicyError(err, policyId)` | a single policy threw | no - that policy is skipped as NotApplicable |
+| `onPolicyError(err, policyId)` | a single policy threw | no - that policy has already voted deny if it carries a deny rule, otherwise `defaultEffect` |
 | `afterEvaluate(request, decision)` | after the decision is final | no |
 | `onDeny(request, decision)` | after a deny decision is final | no |
-| `onError(err, request)` | the whole evaluation threw | no - the engine has already failed closed |
+| `onError(err, request)` | the evaluation threw, or the subject could not be loaded | no - the engine has already failed closed |
 | `onMetrics(event)` | last, always | no |
 
 The trailing hooks run outside the evaluation `try`, and each is individually wrapped, so a throwing hook cannot rewrite an allow into a deny or suppress its siblings. A throw anywhere in the evaluation itself produces a fail-closed result: `false` in `production`, or a deny decision with reason `Evaluation error`.
@@ -268,9 +268,11 @@ Five caches sit in front of the adapter. Four of them hold a single entry; only 
 | --- | --- | --- | --- |
 | `policies` | `'all'` | 1 | `cacheTTL` (default 60s) |
 | `roles` | `'all'` | 1 | `cacheTTL` |
-| `rbacPolicy` | `'rbac'` | 1 | `cacheTTL` |
-| `mergedPolicies` | `'merged'` | 1 | `cacheTTL` |
-| `subjects` | `subjectId` | `maxCacheSize` (default 1000) | `cacheTTL` |
+| `rbacPolicy` | `'rbac'` | 1 | as long as the role list it was built from |
+| `mergedPolicies` | `'merged'` | 1 | as long as the two lists it was built from |
+| `subjects` | `subjectId` | `maxCacheSize` (default 1000) | `cacheTTL`, or less when the role list lapses or a timed grant changes first |
+
+`rbacPolicy` and `mergedPolicies` are there for `explain()` and `'first-applicable'`, so production leaves them empty. The compiled table is kept beside these caches, for as long as the policies and roles it was built from.
 
 `engine.admin.*` writes invalidate the right caches automatically. Manual control is on the `engine.cache` facet: `invalidate()`, `invalidatePolicies()`, `invalidateRoles(roleId?)`, `invalidateSubject(subjectId)`, each taking an optional `{ broadcast?: boolean }`. `engine.stats.get()` reports hits, misses, and size per cache.
 
@@ -315,8 +317,6 @@ function evaluatePolicy(
   caches?: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> },
 ): AccessControl.IDecision
 
-function evaluateFast(/* same parameters as evaluate */): boolean
-
 function evaluatePolicyFast(/* same parameters as evaluatePolicy */): boolean | null
 
 function indexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRuleIndex
@@ -326,11 +326,10 @@ function indexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRuleIndex
 | --- | --- | --- |
 | `evaluate` | `IDecision` | Reference implementation. Never throws for a bad policy; routes it to `onPolicyError`. |
 | `evaluatePolicy` | `IDecision` | One policy. `applicable: false` marks NotApplicable. |
-| `evaluateFast` | `boolean` | Allocation-light multi-policy walk. Treats `'first-applicable'` as `'and'`. |
 | `evaluatePolicyFast` | `boolean \| null` | `null` means NotApplicable. |
 | `indexPolicy` | `Evaluate.IPolicyRuleIndex` | Builds (and `WeakMap`-caches) the rule index the fast path uses. |
 
-The optional `signals` parameter is an out-parameter, not a returned value. The evaluator sets `signals.failOpen = true` when - and only when - the result is an allow produced by the `defaultEffect` fallback with no applicable policy. Chart it: it is the signal that a policy set has silently gone missing.
+The optional `signals` parameter is an out-parameter, not a returned value. The evaluator sets `signals.failOpen = true` when an allow rests on `defaultEffect`: no policy applied, or one that applied had no matching rule or could not be evaluated. It is never set on a deny. Chart it: it is the signal that a policy set has silently gone missing.
 
 `Evaluate` is the namespace holding the index types:
 
@@ -340,7 +339,7 @@ The optional `signals` parameter is an out-parameter, not a returned value. The 
 | `Evaluate.IIndexedRule` | A rule plus its action and resource pattern sets and precomputed wildcard flags. |
 | `Evaluate.IPolicyRuleIndex` | The four buckets (`byActionResource`, `byActionWildcardResource`, `byResourceWildcardAction`, `wildcardBoth`) plus the `precomputed` result map. |
 
-The index keys literal rules by a NUL-joined action and resource pair. A rule with an expansive pattern on one side is bucketed by whichever side is still literal, so a request only scans the rules whose literal side already matches. Rules that are expansive on both sides stay a linear scan. When a policy has no expansive patterns at all and its algorithm is `deny-overrides`, `allow-overrides`, or `first-match`, unconditional rules are folded into `precomputed`, giving an O(1) answer with no rule scan.
+The index keys literal rules by action and then by resource. A rule with an expansive pattern on one side is bucketed by whichever side is still literal, so a request only scans the rules whose literal side already matches. Rules that are expansive on both sides stay a linear scan. When a policy has no expansive patterns at all and its algorithm is `deny-overrides`, `allow-overrides`, or `first-match`, unconditional rules are folded into `precomputed`, giving an O(1) answer with no rule scan.
 
 ## Gotchas
 
@@ -349,7 +348,7 @@ The index keys literal rules by a NUL-joined action and resource pair. A rule wi
 - **`explain()` is not free and not available in production.** It loads its own module chunk lazily so production bundles pay nothing for it.
 - **`permissions()` enriches per scope.** Each check in the batch goes through scoped-role enrichment for its own scope, with the enriched subject memoised per scope for the batch.
 - **`environment.now` is defaulted after `beforeEvaluate`.** Pin it in the hook, not before the call, if you need a deterministic clock.
-- **A rule with a non-finite `priority` ranks as `0`.** It does not vanish from `first-match` and `highest-priority` comparisons, and it does not throw.
+- **A rule with a non-finite `priority` breaks its policy under `first-match` and `highest-priority`.** Evaluating it throws `IAM_EVALUATE_RULE_PRIORITY_INVALID`, so the policy votes deny if it carries any deny rule, otherwise `defaultEffect`. The other two algorithms never read `priority`.
 
 ## See also
 

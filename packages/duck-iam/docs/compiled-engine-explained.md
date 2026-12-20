@@ -1,12 +1,12 @@
 # Compiled engine, explained
 
-Three things covered in full (wildcard buckets, role bitmasks, the
+Three things covered in full (wildcard buckets, role grants, the
 `CompiledTable` shape) with real code and real worked examples, then a
 tight recap of the rest of the engine. Diagrams are Mermaid -
 render in GitHub or any Mermaid-aware markdown viewer.
 
 Companion docs, not duplicated here: [`engine-rewrite.md`](./engine-rewrite.md)
-(design history, the 32-role cap, the two scope mechanisms, benchmark
+(design history, the limits on roles, the two scope mechanisms, benchmark
 log) and the package [`README.md`](../README.md) (perf tables vs other
 libraries).
 
@@ -16,54 +16,51 @@ libraries).
 
 ```mermaid
 flowchart TD
-    A["engine.can(subjectId, action, resource)"] --> B["resolveSubject() + enrichSubjectWithScopedRoles()"]
-    B --> C{"_getCompiledTable()"}
-    C -->|"null — over 32 roles, or<br/>policyCombine 'first-applicable'"| D["evaluate(policies, req) — interpreter, either mode"]
-    C -->|table| E["maskFromRoles(table, subject.roles) — one bit per held role"]
-    E --> F["lookup(table, mask, action, resource, req)"]
-    F --> G["abacFlatVote — one cell in the table"]
-    F --> H["rbacVote — mask bits OR rbacDynamic OR rbacResidual"]
-    F --> I["residualPolicies loop — evaluatePolicyFast per policy"]
+    A["engine.check(subjectId, action, resource)"] --> B["resolveSubject() + enrichSubjectWithScopedRoles()"]
+    B --> C{"policyCombine?"}
+    C -->|"'first-applicable'<br/>development only"| D["evaluate(policies, req) — the interpreter alone"]
+    C -->|"'and' or 'allow-overrides'"| F["lookup(table, action, resource, req)"]
+    F --> G["flatVotes — one cell in the table"]
+    F --> H["rbacVote — allow OR rbacDynamic OR rbacWildcard,<br/>for the roles the subject holds"]
+    F --> I["residualVotes — evaluatePolicyFast per policy"]
     G --> J["combine per table.policyCombine"]
     H --> J
     I --> J
     J --> K{"mode?"}
     K -->|production| L["boolean"]
     K -->|development| M["evaluate() re-run for reason/policy/rule;<br/>a verdict disagreement throws"]
-    M --> N["IDecision (allowed, rule, reason, trace)"]
-    D -->|production| L
-    D -->|development| N
+    M --> N["IDecision (allowed, effect, reason, policy, rule)"]
+    D --> N
 ```
 
 The compiled table produces the verdict in *both* modes. Development
 then runs `evaluate()` as well, because the table cannot explain itself:
-`CONST_ALLOW`/`CONST_DENY` is one `kind` byte and `allow` is a raw
-bitmask, so policy identity is erased at compile time. The interpreter
-supplies `reason`/`policy`/`rule`, the table supplies the verdict, and a
-disagreement between the two throws. Two configs have no table at all —
-`_getCompiledTable()` returns `null` past 32 roles and for
-`policyCombine: 'first-applicable'` — and then both modes run on the
-interpreter alone.
+`CONST_ALLOW`/`CONST_DENY` is one `kind` byte and `allow` is raw bits, so
+policy identity is erased at compile time. The interpreter supplies
+`reason`/`policy`/`rule`, the table supplies the verdict, and a
+disagreement between the two throws. One config has no table:
+`policyCombine: 'first-applicable'`, which only development accepts. It
+runs on the interpreter alone. Production never runs `evaluate()`.
 
-Everything under `lookup()` is array indexing and Map lookups; the only
-place real per-request *matching* work happens is inside the
-residual-policy loop and the `rbacResidual` fallback, both of which reuse
-`evaluatePolicyFast`. That is not the function `evaluate()` calls:
-`evaluate()` goes through `evaluatePolicy`, which walks `policy.rules`
-in order so it can name the rule that decided. The wildcard buckets of §4
-are `evaluatePolicyFast`'s alone.
+Everything under `lookup()` is array indexing and Map lookups, plus the
+conditions of the rules and grants it finds there. The only place rules are
+*matched* against a request is `residualVotes`, which reuses
+`evaluatePolicyFast`. That is not the
+function `evaluate()` calls: `evaluate()` goes through `evaluatePolicy`,
+which walks `policy.rules` in order so it can name the rule that decided.
+The wildcard buckets of §4 are `evaluatePolicyFast`'s alone.
 
 ## 2. The whole system, compile time
 
 ```mermaid
 flowchart TD
     R["roles[]"] --> RW{"isWildcardPermission(perm)?<br/>wildcard action or resource"}
-    RW -->|yes| FILT["filtered into rbacResidual<br/>(rolesToPolicy on the leftovers)"]
-    RW -->|no| RP{"isSimplePermission(perm, role)?<br/>no conditions, no scope"}
-    RP -->|yes| BAKE["allow[a*nR+r] gets OR'd with mask(holders)"]
-    RP -->|no: conditions and/or scope| RDYN["rbacDynamic[a*nR+r] gets a {roleMask, scope?, conditions?} group"]
+    RW -->|yes| FILT["rbacWildcard: the grant, by action pattern,<br/>resource pattern and holding role"]
+    RW -->|no| RP{"a scope, or conditions?"}
+    RP -->|no| BAKE["allow: a bit for every holding role,<br/>in the row allowRow[a*nR+r] names"]
+    RP -->|yes| RDYN["rbacDynamic[a*nR+r]: the grant,<br/>under every holding role"]
 
-    P["policies[]"] --> PC{"isResidualPolicy(policy)?<br/>any wildcard rule, a wildcarded target,<br/>or an unrecognised algorithm"}
+    P["policies[]"] --> PC{"isResidualPolicy(policy)?<br/>any wildcard rule, a wildcarded target,<br/>or a stored value the types do not allow"}
     PC -->|no| FLAT["flatPolicies"]
     PC -->|yes| RESID["residualPolicies"]
 
@@ -74,6 +71,7 @@ flowchart TD
     CA -. "same cell also gets a deny" .-> DYN
 
     BAKE --> TABLE["CompiledTable"]
+    CA --> TABLE
     RDYN --> TABLE
     FILT --> TABLE
     CD --> TABLE
@@ -81,10 +79,10 @@ flowchart TD
     RESID --> TABLE
 ```
 
-`kind`/`touched`/`allow`/`dynamic`/`rbacDynamic` are 5 parallel arrays,
-all indexed by the same `idx = actionId(a) * nResources + resourceId(r)`
-— ABAC owns `kind`+`dynamic`, RBAC owns `allow`+`rbacDynamic`, `touched`
-is shared bookkeeping (ABAC-only, RBAC-only cells stay `touched=0`).
+`kind`/`dynamic`/`allowRow`/`rbacDynamic` are 4 parallel arrays, all
+indexed by the same `idx = actionId(a) * nResources + resourceId(r)`.
+ABAC owns the first two and RBAC the last two, so a cell only roles
+grant keeps `kind = NONE`.
 Real code, [`compiled.compile.ts`](../src/core/engine/compiled/compiled.compile.ts).
 
 ## 3. File map
@@ -97,12 +95,12 @@ graph LR
     end
     subgraph "engine/compiled/"
         COMPILE["compiled.compile.ts<br/>compileTable() — build time"]
-        LOOKUP["compiled.lookup.ts<br/>lookup(), abacFlatVote, rbacVote — request time"]
-        CTYPES["compiled.types.ts<br/>CompiledTable, CellKind, DynamicPolicyGroup, RbacRuleGroup"]
-        CERR["compiled.errors.ts<br/>IamRoleLimitExceededError, IamPolicyCompileError"]
+        LOOKUP["compiled.lookup.ts<br/>lookup(), flatVotes, rbacVote, residualVotes — request time"]
+        PATTERNS["compiled.patterns.ts<br/>PatternMap — finds wildcard role grants"]
+        CTYPES["compiled.types.ts<br/>CompiledTable, CellKind, DynamicPolicyGroup, RbacGrant"]
     end
     subgraph "evaluate/"
-        EVAL["evaluate.ts<br/>evaluate, evaluatePolicy (trace)<br/>evaluateFast, evaluatePolicyFast (no trace)"]
+        EVAL["evaluate.ts<br/>evaluate, evaluatePolicy (trace)<br/>evaluatePolicyFast (no trace)"]
         ELIBS2["evaluate.libs.ts<br/>indexPolicy, combiners, policyApplies"]
         ETYPES["evaluate.types.ts<br/>IPolicyRuleIndex, IIndexedRule"]
     end
@@ -112,12 +110,13 @@ graph LR
 
     ENGINE --> ELIBS
     ENGINE -->|"every mode"| LOOKUP
-    ENGINE -->|"development's explanation run,<br/>and either mode when the table is null"| EVAL
+    ENGINE -->|"development only"| EVAL
     LOOKUP --> CTYPES
-    LOOKUP -->|residual policies + rbacResidual| EVAL
-    LOOKUP -->|ABAC DYNAMIC cells + rbacDynamic groups| COND
+    LOOKUP --> PATTERNS
+    LOOKUP -->|residual policies| EVAL
+    LOOKUP -->|ABAC DYNAMIC cells + conditional role grants| COND
     COMPILE --> CTYPES
-    COMPILE --> CERR
+    COMPILE --> PATTERNS
     COMPILE --> RBAC
     COMPILE --> ELIBS2
     EVAL --> ELIBS2
@@ -128,14 +127,17 @@ graph LR
 ```
 
 `indexPolicy` and the wildcard buckets of §4 are reached through
-`evaluatePolicyFast` only — `lookup()`'s residual-policy loop and its
-`rbacResidual` fallback. `evaluate()`'s traced path (`evaluatePolicy`)
-walks `policy.rules` in order instead, which is what lets it report the
-rule that decided.
+`evaluatePolicyFast` only, so in the engine through `lookup()`'s
+`residualVotes`. `evaluate()`'s traced path (`evaluatePolicy`) walks
+`policy.rules` in order instead, which is what lets it report the rule
+that decided.
 
 ---
 
 ## 4. Deep dive: wildcard buckets
+
+This section is about the rules of a *policy*. A wildcard in a *role's*
+permission never gets here: see "Wildcard grants" in §5.
 
 **The problem this replaced.** Before this rewrite, every rule with a
 wildcard action or resource (`'*'`, `'foo:*'`, `'foo.*'`) landed in one
@@ -252,203 +254,241 @@ scanning 3 wildcard rules to 1 (`R4`); requests B and C each go from 3
 to 2.
 
 `matchesAction`/`matchesResource` themselves (`resolve.ts`) are plain
-prefix checks — `pattern.endsWith(':*')` (actions), or `':*'`/`'.*'`
-(resources, matching either separator style):
+prefix checks. Both call one helper. They differ only in the endings that
+make a pattern a wildcard: `':*'` for an action, `':*'` or `'.*'` for a
+resource.
 
 ```ts
-export function matchesAction(pattern: string, action: string): boolean {
+function matchesWithWildcardSuffix(pattern: string, value: string, wildcardSuffixes: readonly string[]): boolean {
   if (pattern === '*') return true
-  if (pattern === action) return true
-  if (pattern.endsWith(':*')) {
-    const prefix = pattern.slice(0, -1)
-    return action.startsWith(prefix)
+  if (pattern === value) return true
+  if (wildcardSuffixes.some((suffix) => pattern.endsWith(suffix))) {
+    const prefix = pattern.slice(0, -1) // includes the trailing separator
+    return value.startsWith(prefix)
   }
   return false
 }
+
+export function matchesAction(pattern: string, action: string): boolean {
+  return matchesWithWildcardSuffix(pattern, action, [':*'])
+}
 ```
 
-## 5. Deep dive: role bitmasks
+## 5. Deep dive: role grants
 
-**Goal.** Check "does this subject's role set grant this permission" in
-one `&`, with role inheritance already resolved — no walking a
-role-inherits-role graph on every request.
+**Goal.** Answer "does a role this subject holds grant this?" by looking
+only at the roles they hold, with inheritance already worked out. How many
+roles exist must not matter.
 
-**Compile time** (`compileTable`, `compiled.compile.ts`), 3 steps:
+Each role permission goes to one of three places when the table is built:
+
+| The permission has | It goes to |
+|---|---|
+| a literal action and resource, no scope, no conditions | `allow`: one bit for every role that holds it |
+| a literal action and resource, with a scope or conditions | `rbacDynamic`: listed under every role that holds it |
+| a wildcard action or resource (`*`, `posts:*`, `org.*`) | `rbacWildcard`: filed by its patterns, then listed the same way |
+
+### Who holds a permission
+
+A role holds its own permissions and those of every role it inherits.
+`compileTable` numbers the roles (`roleId`) and walks `inherits` once from
+each. The result is `holders[i]`: every role that holds role *i*'s
+permissions.
 
 ```ts
-// 1. roleId: name -> bit position
-const roleId = new Map(roles.map((r, i) => [r.id, i]))
-
-// 2. effective[i] = role i's own index + every ancestor's, via inherits.
-//    `seen` is a shallowest-depth memo, not a visited set: a role reached
-//    again by a *shorter* route is re-walked, because its ancestors may now
-//    be in range of the depth bound, while the index is pushed only on first
-//    arrival. The bound is MAX_INHERITANCE_DEPTH (32), the interpreter's own
-//    constant, so a cycle terminates here exactly where it terminates there.
-const effective: number[][] = roles.map((r) => {
-  const out: number[] = []
-  const seen = new Map<string, number>()
-  const walk = (id: string, depth: number): void => {
-    if (depth > MAX_INHERITANCE_DEPTH) return
-    const best = seen.get(id)
-    if (best !== undefined && best <= depth) return
-    if (best === undefined) {
-      const idx = roleId.get(id)
-      if (idx !== undefined) out.push(idx)
+// compiled.compile.ts — holdersOf()
+for (const [id, holder] of roleId) {
+  const seen = new Set([id])
+  let level = [holder]
+  for (let depth = 0; level.length > 0 && depth <= MAX_INHERITANCE_DEPTH; depth++) {
+    const next: number[] = []
+    for (const i of level) {
+      holders[i]!.push(holder)
+      for (const parent of roles[i]!.inherits ?? []) {
+        const p = roleId.get(parent)
+        if (p === undefined || seen.has(parent)) continue
+        seen.add(parent)
+        next.push(p)
+      }
     }
-    seen.set(id, depth)
-    for (const parent of byId.get(id)?.inherits ?? []) walk(parent, depth + 1)
-  }
-  walk(r.id, 0)
-  return out
-})
-
-// 3. holders[i] = every role that (directly or by inheritance) has role i's grants
-const holders: number[][] = roles.map(() => [])
-for (let i = 0; i < effective.length; i++) {
-  for (const a of effective[i]!) holders[a]!.push(i)
-}
-
-// Baking: for each permission owned by role i, OR in every holder's bit. A
-// wildcarded action/resource has no cell at all (it lives in `rbacResidual`),
-// and a literal-but-not-simple one gets an rbacDynamic group instead.
-for (let i = 0; i < roles.length; i++) {
-  const role = roles[i]!
-  for (const perm of role.permissions) {
-    if (isWildcardPermission(perm)) continue
-    const a = actionId.get(perm.action)
-    const r = resourceId.get(perm.resource)
-    if (a === undefined || r === undefined) continue
-    const idx = a * nR + r
-    let mask = 0
-    for (const holder of holders[i]!) mask |= 1 << holder
-    if (isSimplePermission(perm, role)) allow[idx]! |= mask
-    // else: an RbacRuleGroup at this cell - see below
+    level = next
   }
 }
 ```
 
-**Request time** (`engine.ts`):
+The walk goes level by level, so it meets a role by its shortest route. It
+therefore stops where the interpreter stops, at `MAX_INHERITANCE_DEPTH` (32
+levels), whatever the order of `inherits`. A cycle ends there too. When two
+roles share an id the last one wins, and nobody holds the other.
+
+### Plain grants: `allow`
+
+Roles are bits, and JavaScript's bit operations work on 32 at a time. So a
+row of `allow` is as many numbers ("words") as the roles need,
+`words = Math.ceil(roles.length / 32)`. Role *r* is bit `r & 31` of word
+`r >> 5`.
+
+Only the pairs some role grants outright have a row. `allowRow[idx]` is the
+row, or `-1` when there is none. With 10,000 roles, 300 actions and 300
+resources, a row for every pair would take 113 MB.
 
 ```ts
-function maskFromRoles(table: CompiledTable, roles: readonly string[]): number {
-  let mask = 0
-  for (const roleName of roles) {
-    const idx = table.roleId.get(roleName)
-    if (idx !== undefined) mask |= 1 << idx
+// compiled.compile.ts
+for (const holder of grant.holders) allow[grant.row * words + (holder >> 5)]! |= 1 << (holder & 31)
+
+// compiled.lookup.ts — rbacVote()
+const row = table.allowRow[idx]!
+if (row !== -1) {
+  granted = true
+  const { allow, roleId } = table
+  const base = row * table.words
+  for (let i = 0; i < roles.length; i++) {
+    const role = roleId.get(roles[i]!)
+    if (role !== undefined && (allow[base + (role >> 5)]! & (1 << (role & 31))) !== 0) return ALLOW
   }
-  return mask
 }
-// then: (mask & table.allow[idx]) !== 0
 ```
+
+The loop goes over the roles the subject holds, never over the words, and
+it builds no list. A role the table does not know is skipped. A role listed
+twice asks the same question twice.
 
 ### Worked example
 
 ```
-viewer (bit 0)
-editor (bit 1) inherits viewer
-admin  (bit 2) inherits editor
+viewer (role 0)                  grants read post
+editor (role 1) inherits viewer  grants update post
+admin  (role 2) inherits editor  grants delete post
 ```
 
-Compile time:
-
-| Role | `effective[i]` (self + ancestors) |
-|---|---|
-| viewer (0) | `[0]` |
-| editor (1) | `[1, 0]` |
-| admin (2) | `[2, 1, 0]` |
-
-`holders[i]` is the reverse: "who ends up with role *i*'s grants."
-
-| Role bit `i` | `holders[i]` | meaning |
+| Role `i` | `holders[i]` | meaning |
 |---|---|---|
-| 0 (viewer) | `[0, 1, 2]` | viewer, editor, and admin all get viewer's grants |
-| 1 (editor) | `[1, 2]` | editor and admin get editor's grants |
-| 2 (admin) | `[2]` | only admin gets admin's grants |
+| 0 (viewer) | `[0, 1, 2]` | viewer, editor and admin all hold viewer's permissions |
+| 1 (editor) | `[1, 2]` | editor and admin hold editor's |
+| 2 (admin) | `[2]` | only admin holds admin's |
 
-`viewer` owns permission `read`/`post`. Baking: `mask = 1<<0 | 1<<1 | 1<<2 = 0b111 = 7`.
-So `allow[idx(read,post)] = 7` — any of the 3 roles can read a post,
-because editor and admin inherit viewer.
+The table gets one row per pair, one word wide:
 
-Request: subject has `roles: ['editor']`. `maskFromRoles` → `mask = 1<<1 = 0b010 = 2`.
-Check: `mask & allow[idx] = 0b010 & 0b111 = 0b010 ≠ 0` → **allowed**, in
-one AND, with zero inheritance walking at request time — it was already
-folded into `7` when the table was built.
+| pair | `allowRow` | `allow` | roles that may |
+|---|---|---|---|
+| read post | 0 | `0b111` | viewer, editor, admin |
+| update post | 1 | `0b110` | editor, admin |
+| delete post | 2 | `0b100` | admin |
 
-**The 32-role limit** falls straight out of this: `allow` is a
-`Uint32Array`, and JS bitwise ops wrap shift amounts mod 32 —
-`1 << 32 === 1 << 0`. A 33rd role would silently alias role 0's bit.
-`compileTable` throws `IamRoleLimitExceededError` past
-`IAM_MAX_COMPILED_ROLES = 32` rather than risk that.
+A subject with `roles: ['editor']` asks for `read` on `post`. Editor is role
+1: word `1 >> 5 = 0`, bit `1 & 31 = 1`. `allow[0] & 0b010` is not zero, so
+the answer is **allowed**. Nothing walked the inheritance; it was already in
+the row.
 
-It is not a cap on the catalog. `_getCompiledTable()` catches that one
-error — every other compile failure still propagates and still denies —
-prints its message through `console.warn` once, and returns `null`, which
-puts *both* modes on the interpreter. Nothing is refused and nothing is
-denied; the loss is throughput, and `healthCheck().compiledTable` keeps
-reporting it after the one warning has scrolled away. The latch clears on
-a role-touching invalidation, not a policy write, and the next check
-retries the compile. Full rationale, alternatives, and the two separate
-scope mechanisms (subject-scoped-role enrichment vs permission-level
-scope) are in
-[`engine-rewrite.md` § Known limits](./engine-rewrite.md#known-limits-role-cap-and-scope) -
-not repeated here.
+Now take 40 roles where only role 33 grants `read` on `post`. `words` is 2
+and the row is `[0, 0b10]`. Role 33 is bit 1 of word 1. Role 1 is also bit 1,
+but of word 0, which is empty. Reading the wrong word would hand role 1 the
+permissions of role 33. So `compiled.boundary.test.ts` gives 100 roles one
+resource each and checks that every role reaches its own and no other, for
+every kind of grant.
 
-### Scoped/conditioned grants: `rbacDynamic`
+### Grants with a scope or conditions: `rbacDynamic`
 
-A permission with a literal action+resource but a scope and/or
-conditions restriction (`{ role: 'org-admin', action: 'update', resource:
-'org', scope: 'org-1' }`) can't take the plain bitmask path — the answer
-depends on the *request's* scope/attributes, not just which roles the
-subject holds. It still gets a cell though, same `roleMask` math as the
-bitmask bake:
+A permission like `{ action: 'update', resource: 'org', scope: 'org-1' }`
+depends on the request, not only on who is asking, so one bit cannot answer
+it. Its cell keeps the grants in a Map by role id, and a check reads only
+the lists of the roles the subject holds:
 
 ```ts
-// Baking, extended: non-simple-but-literal permissions get a group instead of a mask bit
-const group: RbacRuleGroup = {
-  roleMask: mask,                          // same holders-expanded mask as BAKE above
-  scope: effectiveScopeOf(perm, role),      // undefined unless a literal, non-'*' scope
-  conditions: perm.conditions,
-  policy: rbacDynamicSourcePolicy,          // for onPolicyError attribution only
-}
-```
-
-Request time, inside `rbacVote()`, after the plain mask misses:
-
-```ts
-for (const g of groups) {
-  if ((mask & g.roleMask) === 0) continue
-  if (g.scope !== undefined && !scopeCovers(g.scope, req.scope, table.scopeMode)) continue
-  try {
-    // IAM_RBAC_CONDITION_DEPTH, not 0: `g.conditions` is `perm.conditions`
-    // raw, and `rolesToPolicy` nests the same group one level down, so
-    // starting at 0 gave production one nesting level more than development.
-    if (g.conditions && !evalConditionGroup(req, g.conditions, IAM_RBAC_CONDITION_DEPTH, caches)) continue
-  } catch (err) {
-    // Per group, not around the scan: these are independent grants from
-    // separate roles, so one rotten condition must not delete the others.
-    safeErrorReport(onPolicyError, err, g.policy)
-    continue
+// compiled.lookup.ts — heldGrantApplies()
+const pass = ++passes
+const { roles } = req.subject
+let conditional: AccessControl.IConditionGroup[] | undefined
+for (let i = 0; i < roles.length; i++) {
+  const grants = byRole.get(roles[i]!)
+  if (!grants) continue
+  for (let k = 0; k < grants.length; k++) {
+    const grant = grants[k]!
+    if (grant.triedBy === pass) continue
+    grant.triedBy = pass
+    if (grant.scope !== undefined && !scopeCovers(grant.scope, req.scope, scopeMode)) continue
+    if (grant.conditions === undefined) return true
+    conditional ??= []
+    conditional.push(grant.conditions)
   }
-  return true // role permissions are allow-only - first match wins
 }
+if (!conditional) return false
+for (let i = 0; i < conditional.length; i++) {
+  try {
+    if (evalConditionGroup(req, conditional[i]!, IAM_RBAC_CONDITION_DEPTH, caches)) return true
+  } catch (err) {
+    safeErrorReport(onPolicyError, err, RBAC_POLICY)
+  }
+}
+return false
 ```
 
-Two `org-admin`-style roles granting the same `update`/`org` cell under
-different scopes end up as two small groups at one cell:
+- **Conditions come last.** They are the slow part, so a held grant without any
+  is looked for first. The list of conditions is made only when one is needed.
+- **`triedBy`.** A subject can hold the same grant through several roles. The
+  grant remembers the last pass that tried it, so its conditions run once per
+  check. A `Set` would do the same, but every check would allocate one.
+- **The `try` is per grant.** They are separate grants, so one condition that
+  cannot be evaluated loses only itself. Role permissions only ever allow, so
+  skipping one can never skip a deny.
+- **`IAM_RBAC_CONDITION_DEPTH`, not 0.** `rolesToPolicy` nests the same
+  conditions one level down for the interpreter. Starting at 0 would give the
+  table one more level of nesting than development allows.
 
-| group | `roleMask` | `scope` |
-|---|---|---|
-| org1-admin's grant | bit 0 | `'org-1'` |
-| org2-admin's grant | bit 1 | `'org-2'` |
+Two roles that grant the same cell in different orgs, and one that inherits
+both:
 
-A request from a subject holding `org1-admin` with `req.scope === 'org-1'`
-matches the first group and returns `true` before ever reaching the
-second. This is `O(groups at that cell)`, not a re-interpretation of
-every scoped/conditioned permission in the system — the interpreter path
-(`rbacResidual`) is now reserved for the one case that's genuinely
-irreducible: a wildcarded action or resource. All three sources still OR
-into one RBAC vote (see §7).
+| role | grants listed under it at `update`/`org` |
+|---|---|
+| `org1-admin` | the `org-1` one |
+| `org2-admin` | the `org-2` one |
+| `lead`, inherits both | both, the same two objects |
+
+A subject holding `org1-admin` reads one list with one grant in it, however
+many other orgs there are.
+
+### Wildcard grants: `rbacWildcard`
+
+A permission on `*`, `posts:*` or `org.*` belongs to no single cell. It is
+filed by its action pattern, then its resource pattern, then by role as
+above. Both lookups go through a `PatternMap` (`compiled.patterns.ts`).
+
+A value can match a pattern in three ways: the pattern is `*`, it is the
+value itself, or it is a prefix of it. So there are few places to look. For
+the resource `billing.invoice`, with prefix patterns of two different
+lengths in use:
+
+| place | looks for |
+|---|---|
+| 0 | `*` |
+| 1 | `billing.invoice` |
+| 2 | `billing.*`, because some pattern has a prefix of 8 characters |
+| 3 | nothing: some pattern has a prefix of 4, but `bill` does not end in `.` or `:` |
+
+The number of places depends on how many different prefix *lengths* there
+are, not on how many patterns. A thousand tenants with a pattern each, all
+the same length, are one place.
+
+A request whose action or resource type is not a string cannot be compared
+with a prefix. If there is a prefix to compare it with, the check throws
+`IAM_VALIDATION_FAILED` before it tries any wildcard grant, and so denies.
+
+### How many roles
+
+As many as you like: a check costs the same with 10,000 roles defined as
+with 14. What it does depend on is how many roles the *subject* holds. Two
+limits remain, and neither has to do with the table:
+
+- **`maxRoles`**, 10,000 unless you set it. An adapter that returns more
+  makes the load fail with `IAM_ENGINE_ROW_CAP_EXCEEDED`, and every check is
+  denied until you raise it.
+- **The HTTP adapter** refuses a response over 4 MiB, which a large role
+  list can reach.
+
+The two separate scope mechanisms (scoped role assignments, and a scope on a
+permission) are explained in
+[`engine-rewrite.md`](./engine-rewrite.md#known-limits-roles-and-scope), not
+repeated here.
 
 ## 6. Deep dive: `CompiledTable`, field by field
 
@@ -459,21 +499,26 @@ export interface CompiledTable {
   readonly resourceId: ReadonlyMap<string, number>
   readonly roleId: ReadonlyMap<string, number>
   readonly policyCombine: AccessControl.PolicyCombine
-  readonly scopeMode: 'flat' | 'hierarchical'  // IConfig.scopeMode, baked in for RbacRuleGroup.scope matching
+  readonly scopeMode: 'flat' | 'hierarchical'  // IConfig.scopeMode, baked in for RbacGrant.scope matching
   readonly kind: Uint8Array           // CellKind per cell
-  readonly touched: Uint8Array        // 1 if any flat policy has a rule shaped for this cell
-  readonly allow: Uint32Array         // RBAC grant bitmask per cell
+  readonly allowRow: Int32Array       // the cell's row of `allow`, or -1 when no role grants it outright
+  readonly allow: Uint32Array         // RBAC grants: `words` numbers per row, one bit per role
+  readonly words: number              // Math.ceil(roles / 32)
   readonly dynamic: (readonly DynamicPolicyGroup[] | undefined)[]
-  readonly rbacDynamic: (readonly RbacRuleGroup[] | undefined)[]  // scoped/conditioned role permissions per cell
-  readonly hasFlatSource: boolean     // any flat ABAC policy at all?
-  readonly hasRbacSource: boolean     // any role grants at all (simple, dynamic, or residual)?
-  readonly rbacResidual: AccessControl.IPolicy | null   // RBAC's wildcard-only leftovers
-  readonly residualPolicies: readonly AccessControl.IPolicy[]  // ABAC's wildcard/targeted policies
+  readonly rbacDynamic: (RbacGrantsByRole | undefined)[]  // scoped/conditional role grants per cell, by role id
+  readonly rbacWildcard: PatternMap<ReadonlyMap<string, RbacGrantsByRole>>  // by action, then resource pattern
+  readonly rbacWildcardResources: PatternMap<string>  // every resource pattern in `rbacWildcard`
+  readonly residualPolicies: readonly AccessControl.IPolicy[]  // ABAC's wildcard policies
 }
 ```
 
-`kind`/`touched`/`allow`/`dynamic`/`rbacDynamic` are 5 parallel arrays,
-all keyed by `idx = actionId.get(action)! * nResources + resourceId.get(resource)!`.
+`kind`/`allowRow`/`dynamic`/`rbacDynamic` are 4 parallel arrays, all keyed by
+`idx = actionId.get(action)! * nResources + resourceId.get(resource)!`.
+`allow` is not: it has rows only for the cells `allowRow` points at.
+
+The table is never changed after it is built, except for
+`RbacGrant.triedBy`. An invalidation replaces it whole, so a check that has
+started keeps reading one consistent model.
 
 This is real, captured output — one role (`editor`, permission
 `update`/`post`), one ABAC policy (`ownership`: allow `read`/`post` when
@@ -487,40 +532,37 @@ This is real, captured output — one role (`editor`, permission
   roleId: Map(1) { 'editor' => 0 },
   policyCombine: 'and',
   scopeMode: 'flat',
-  kind: Uint8Array(2) [ 0, 2 ],
-  touched: Uint8Array(2) [ 0, 1 ],
-  allow: Uint32Array(2) [ 1, 0 ],
-  dynamic: [ <1 empty item>, [ { policyId: 'ownership', algorithm: 'deny-overrides', ... } ] ],
+  kind: Uint8Array(2) [ 0, 3 ],
+  allowRow: Int32Array(2) [ 0, -1 ],
+  allow: Uint32Array(1) [ 1 ],
+  words: 1,
+  dynamic: [ <1 empty item>, [ { rules: [Array], policy: [Object], targetRoles: undefined } ] ],
   rbacDynamic: [ <2 empty items> ],
-  hasFlatSource: true,
-  hasRbacSource: true,
-  rbacResidual: null,
+  rbacWildcard: PatternMap {},           // nothing filed
+  rbacWildcardResources: PatternMap {},  // nothing filed
   residualPolicies: []
 }
 ```
 
 Reading it cell by cell — `nResources = 1`, so `idx = action * 1 + 0 = action`:
 
-| `idx` | action, resource | `touched` | `kind` | `allow` | `dynamic` | why |
-|---|---|---|---|---|---|---|
-| 0 | update, post | 0 | 0 (`CONST_DENY`) | **1** (`0b1`, bit 0 = editor) | `<empty>` | No ABAC policy touches `update`/`post` at all → `touched=0`. `kind=0` is only the array's zero-default; `abacFlatVote` checks `touched[idx]===0` **before** ever reading `kind`, so this "looks like CONST_DENY" value is never actually consulted. The real answer for this cell comes from `allow=1`: editor (bit 0) is directly granted. |
-| 1 | read, post | **1** | **2** (`DYNAMIC`) | 0 | `[{ ownership, deny-overrides, rules: [...] }]` | `ownership`'s rule has a condition (`subject.id === resource.attributes.ownerId`), so this cell can't be a fixed constant — it's `DYNAMIC`, and `dynamic[1]` holds the policy group `evaluateDynamicCell` runs per request. No role grants `read`/`post` directly, so `allow=0` — RBAC has nothing to say here; the vote is 100% ABAC. |
+| `idx` | action, resource | `kind` | `allowRow` | `dynamic` | why |
+|---|---|---|---|---|---|
+| 0 | update, post | 0 (`NONE`) | 0, so `allow[0] = 0b1` (bit 0 = editor) | `<empty>` | No ABAC policy has a rule for `update`/`post`, so none votes. The answer comes from the cell's row of `allow`: editor is granted it outright. |
+| 1 | read, post | 3 (`DYNAMIC`) | -1, no row | one group: `ownership` and its rule | The rule has a condition, so the cell cannot be a fixed answer, and `flatVotes` runs the group per request. No role grants `read`/`post`, so RBAC has nothing to say here. |
 
-`hasFlatSource: true` (the `ownership` policy exists), `hasRbacSource: true`
-(editor's permission exists), `rbacResidual: null` (editor's permission
-is fully "simple" — literal, unconditional, no scope/conditions —
-nothing left over for either non-bitmask source), `rbacDynamic` is all
-empty (no scoped/conditioned role permissions in this example — see §5's
-`rbacDynamic` subsection for one that populates it), `residualPolicies: []`
-(no wildcard/target policies in this example).
+`rbacDynamic` and `rbacWildcard` are empty because editor's permission is a
+plain one: literal, with no scope and no conditions. §5 has examples of the
+other two. `residualPolicies: []` (no wildcard policies in this example).
 
 `CellKind` itself, for reference (`compiled.types.ts`):
 
 ```ts
 export enum CellKind {
-  CONST_DENY = 0,
-  CONST_ALLOW = 1,
-  DYNAMIC = 2,
+  NONE = 0,
+  CONST_DENY = 1,
+  CONST_ALLOW = 2,
+  DYNAMIC = 3,
 }
 ```
 
@@ -531,9 +573,11 @@ export enum CellKind {
 **Residual vs. flat.** A policy is *residual* (evaluated per-request via
 `evaluatePolicyFast`, never compiled to fixed cells) only if it has a
 wildcard rule, a *wildcarded* `targets.actions`/`targets.resources`
-value, or an `algorithm` that is not a key of `combiners`
-(`isResidualPolicy`, `compiled.compile.ts`). The algorithm check is the
-load-bearing one: cell kind is decided from `rule.effect` alone, so a
+value, or something the table must not answer itself: an `algorithm` that
+is not a key of `combiners`, a rule `effect` that is neither allow nor
+deny, or a `priority` that is not a finite number under an algorithm that
+ranks by it (`isResidualPolicy`, `compiled.compile.ts`). The algorithm
+check is the load-bearing one: cell kind is decided from `rule.effect` alone, so a
 deny-carrying policy with an unrecognised algorithm would compile to
 `CONST_ALLOW` and grant, while the interpreter throws and denies. Residual
 keeps it on `evaluatePolicyFast`, which rejects it the same way. A
@@ -552,37 +596,34 @@ way `policyApplies()` does in the interpreter: missing the role means
 else picks a winner between competing rules. `deny-overrides`/
 `allow-overrides`/`first-match`/`highest-priority` decide *within* one
 policy (`combiners`, `evaluate.libs.ts`); `table.policyCombine` decides *across*
-policies, in `lookup()`'s final `applicable.some/every(Boolean)` —
-`'allow-overrides'` takes `some`, anything else takes `every`. Only two of
-the three values ever reach it: `'first-applicable'` gets no table at all
-(`_getCompiledTable()` returns `null` for it), because `every` would
-silently answer it as `'and'`.
+policies, at the end of `lookup()`. Every policy votes once and the roles vote
+once: allow, deny, or undecided. Only *which* votes were cast matters, so they
+are bits of one number and no list is built. Undecided then counts as
+`defaultEffect`, and so does no vote at all. `'allow-overrides'` needs one
+allow, anything else needs no deny. Only two of the three values ever reach
+it: `'first-applicable'` gets no table at all (`_getCompiledTable()` returns
+`null` for it), because `lookup()` would silently answer it as `'and'`.
 
-**RBAC is one vote, not three.** `rbacVote` (`compiled.lookup.ts`) checks
-the mask bit first; on a miss it scans `rbacDynamic` (scoped/conditioned
-permissions, literal action+resource); only when neither has an answer
-does it fall through to `rbacResidual` (wildcarded action/resource
-permissions only, now the narrowest of the three). None of the three are
-ever counted as separate voters — each later source's vote only runs,
-and only matters, when the earlier ones didn't already decide it. A
-`null` result (abstain) happens when none of the three has anything
-shaped for this action/resource — not "no", just "not applicable," same
-distinction `evaluatePolicy`'s NotApplicable makes in the interpreter.
-"Nothing shaped for it" is narrower than "this subject missed": if the
-cell's raw grant is nonzero — some role, not necessarily one the subject
-holds, grants this exact action+resource, through the mask or through a
-group with a nonzero `roleMask` — RBAC votes `defaultEffect` rather than
-abstaining.
+**RBAC is one vote, not three.** `rbacVote` (`compiled.lookup.ts`) looks in
+`allow` first, then `rbacDynamic`, then `rbacWildcard`, and stops at the
+first grant that applies. The three are never separate voters: under `'and'`
+a miss in one would veto a hit in another. When nothing applies, the vote
+depends on whether *any* role grants this action and resource, held by this
+subject or not. If one does, the vote is undecided, so `defaultEffect`. If none
+does, RBAC does not vote: not "no", just "not applicable", the same distinction
+`evaluatePolicy`'s NotApplicable makes in the interpreter. `rbacVote` learns
+this on the way, because a row, a Map at the cell, or a matching pattern
+exists only when some role grants the pair.
 
-**Speed, honestly.** `engine.can()` in `mode: 'production'` measures
-~1.15M ops/sec full-stack (adapter + hooks + compiled table), ~14x
-behind CASL's ~17M — CASL is a narrower tool (one flat rule set, sync,
-no persistence layer); duck-iam runs a policy engine, RBAC inheritance,
-an adapter/cache layer, and hooks inside that same call, and it's
-`async`. Neither number is the bottleneck in a real deployment (~0.87µs
-per check vs. the network/DB/serialization around it), and throughput
-doesn't degrade with catalog size — `lookup()` is O(1) array indexing
-regardless of role/policy count. What actually constrains scale is
-catalog *shape*: the 32-role limit past which the table is abandoned for
-the interpreter, very wide action×resource grids, and deeply nested
-hierarchical resource types. Full numbers: [`README.md` § Performance](../README.md#performance).
+**Speed, honestly.** `engine.can()` in `mode: 'production'` measures ~2.7M
+checks/sec full-stack (adapter + hooks + compiled table), ~28x behind CASL's
+~75M. CASL is a narrower tool (one flat rule set, sync, no persistence
+layer); duck-iam runs a policy engine, RBAC inheritance, an adapter/cache
+layer, and hooks inside that same call, and it's `async`. Neither number is
+the bottleneck in a real deployment (~0.37µs per check vs. the
+network/DB/serialization around it), and throughput doesn't degrade with
+the number of roles: `lookup()` reads only the grants of the roles the
+subject holds. What actually constrains scale is catalog *shape*: very wide
+action×resource grids, which take memory, and policies with wildcards, which
+are evaluated on every request. Full numbers:
+[`README.md` § Performance](../README.md#performance).

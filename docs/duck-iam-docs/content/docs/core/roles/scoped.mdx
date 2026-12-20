@@ -77,9 +77,17 @@ defineRole('global-editor').grant('update', 'post', '*').build()
 // generated rule conditions: only the subject.roles check
 ```
 
-<Callout tone="warning" title="Only undefined and '*' are global">
-The test is `effectiveScope !== undefined && effectiveScope !== '*'`, not truthiness. Every other string is an ordinary scope value, `''` included; testing truthiness here once let `scope: ''` grant everywhere. `validateRole` rejects `''` at both the role and the permission level, and the shipped Postgres schema has `ch_iam_roles_scope_not_blank` / `ch_iam_assignments_scope_not_blank` CHECK constraints - but a permission-level `scope: ""` inside a `jsonb` column has no constraint, so that shape can still arrive from the store. It is pinned to grant nothing rather than to read as global. A permission-level `scope: null` behaves the same way. A permission-level `scope: '*'` **is** global, and only for the role that declares it.
+<Callout tone="warning" title="Only no scope and '*' are global">
+No scope means `undefined`, or the `null` a nullable column gives back. The test is not truthiness: every other string is an ordinary scope value, `''` included, and testing truthiness here once let `scope: ''` grant everywhere. `validateRole` rejects `''` and `null` at both the role and the permission level, and the shipped Postgres schema has `ch_iam_roles_scope_not_blank` / `ch_iam_assignments_scope_not_blank` CHECK constraints. They do not reach inside the `jsonb` column that holds the permissions, so either shape can still be stored there, and the adapter then refuses the row when it reads it. A permission-level `scope: '*'` **is** global, and only for the role that declares it.
 </Callout>
+
+A scope is plain text, and so is a role's `id`. `scope: '$subject.attributes.org'` is compared as it is written, not looked up in the request. For a grant that follows the person's own org, use a [condition](/duck-iam/core/roles/conditional) instead:
+
+```ts
+defineRole('own-org-editor')
+  .grantWhen('update', 'post', (w) => w.check('scope', 'eq', '$subject.attributes.org'))
+  .build()
+```
 
 ## 3. Scoped assignments
 
@@ -276,7 +284,7 @@ To confine an inherited permission, declare the scope on the role that declares 
 
 A permission that carries its own scope keeps it, because `perm.scope` wins over `owner.scope`. A permission granted with `.grantScoped('org-2', ...)` stays bound to `org-2` however it is inherited.
 
-For scoped **assignments**, inheritance is resolved before enrichment: a scoped grant of `admin` expands to `admin` plus everything `admin` inherits. The directly assigned role keeps the scope it was actually assigned at; every inherited role is **re-tagged** with its own `IRole.scope`, falling back to the assignment row's scope when it declares none. That retag matches how `rolesToPolicy` gates each role's rules, and it is where the surprising answers come from:
+For scoped **assignments**, inheritance is resolved before enrichment: a scoped grant of `admin` expands to `admin` plus everything `admin` inherits. The directly assigned role keeps the scope it was actually assigned at; every inherited role is **re-tagged** with its own `IRole.scope`, falling back to the assignment row's scope when it declares none or `'*'`, which mean the same. That retag matches how `rolesToPolicy` gates each role's rules, and it is where the surprising answers come from:
 
 - **Cross-tenant reach.** `lead` (no declared scope) inherits `b-admin` (declares `org-b`), assigned to `u1` at `org-a`. Then `getEffectiveRoles('u1', 'org-a')` is `['lead']` and `getEffectiveRoles('u1', 'org-b')` is `['b-admin']`. A grant made only in org-a produces an allow in org-b.
 - **Upward escalation.** A grant made only at `org-a.team-1`, of a role that inherits one declaring `org-a`, answers at `org-a`. This happens in **flat** mode too - it is the retag, not a hierarchy walk.

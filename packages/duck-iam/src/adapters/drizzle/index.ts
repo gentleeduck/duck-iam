@@ -67,7 +67,8 @@ export namespace IamDrizzle {
     json?: 'native' | 'string'
     /**
      * Called when a stored row fails to parse or validate; wire it to alerting.
-     * SECURITY: a bad role row is dropped, but a bad policy row throws so the engine denies.
+     * SECURITY: a bad policy or role row then throws, so the engine denies. Only a grant's own `attributes` are left
+     * out, and the grant stays.
      */
     onPolicyError?: IamAdapter.RowErrorHandler<'drizzle'>
   }
@@ -180,7 +181,7 @@ function returnedTriples(returned: unknown): ReturnedTriple[] {
 
 /**
  * Drizzle-backed adapter for Postgres, MySQL and SQLite; needs 4 tables (policies, roles, assignments, subject attrs).
- * SECURITY: a malformed role row is reported and skipped; a malformed policy row is reported and throws.
+ * SECURITY: a malformed policy or role row is reported and throws.
  *
  * @template TAction - Constrains valid action strings.
  * @template TResource - Constrains valid resource strings.
