@@ -18,5 +18,8 @@ do.
 its type for `h` did not fit Vue's, so the call the docs show did not compile. Both are optional now. `ref`, `inject`,
 `provide` and `defineComponent` are enough.
 
+**A role you revoke stays revoked while Redis is migrated.** With `migrateLegacyAssignments: true`, a role revoked
+between the adapter's read and its migration script was written back. The script now rewrites only what is still there.
+
 **A broken `onPolicyError` is logged once.** When the hook itself throws, the engine logged that on every check. Now it
 does so once per hook.

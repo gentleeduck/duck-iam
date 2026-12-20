@@ -249,14 +249,19 @@ export class IamRedisAdapter<
     })
   }
 
-  /** Cross-process atomic legacy-assignment migration via Redis EVAL; ARGV pairs `[migrated, legacy]`. */
+  /**
+   * Cross-process atomic legacy-assignment migration via Redis EVAL; ARGV pairs `[migrated, legacy]`.
+   * SECURITY: only a member that is still there is rewritten. The pairs come from an earlier read, and a grant
+   * revoked since then must stay revoked.
+   */
   private static readonly _MIGRATE_LUA = `
     local key = KEYS[1]
     for i = 1, #ARGV, 2 do
       local migrated = ARGV[i]
       local legacy = ARGV[i + 1]
-      redis.call('SADD', key, migrated)
-      redis.call('SREM', key, legacy)
+      if redis.call('SREM', key, legacy) == 1 then
+        redis.call('SADD', key, migrated)
+      end
     end
     return 'OK'
   `

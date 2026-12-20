@@ -353,6 +353,43 @@ suite('IamRedisAdapter against a real server', () => {
       }
     }, 30_000)
 
+    it('the migration rewrites a legacy grant in the current encoding', async () => {
+      reset()
+      const key = `${prefix}assignments:u1`
+      await client.sadd(key, 'editor org-1')
+      const migrating = new IamRedisAdapter<string, string, string, string>({
+        client,
+        keyPrefix: prefix,
+        migrateLegacyAssignments: true,
+      })
+      expect(await migrating.getSubjectScopedRoles('u1')).toEqual([{ role: 'editor', scope: 'org-1' }])
+      expect(await client.smembers(key)).toEqual([`editor${NUL}org-1`])
+    }, 30_000)
+
+    it('a revoke that lands before the migration script is not undone by it', async () => {
+      reset()
+      const key = `${prefix}assignments:u1`
+      const other = new IamRedisAdapter<string, string, string, string>({
+        client: realClient(PORT as number),
+        keyPrefix: prefix,
+      })
+      await client.sadd(key, 'editor org-1')
+      const migrating = new IamRedisAdapter<string, string, string, string>({
+        client: {
+          ...client,
+          // The adapter has read the legacy member by now, and its script has not run yet.
+          eval: async (script: string, numkeys: number, ...rest: string[]) => {
+            await other.revokeRole('u1', 'editor', 'org-1')
+            return client.raw.eval(script, numkeys, ...rest)
+          },
+        },
+        keyPrefix: prefix,
+        migrateLegacyAssignments: true,
+      })
+      await migrating.getSubjectScopedRoles('u1')
+      expect(await client.smembers(key)).toEqual([])
+    }, 30_000)
+
     it('concurrent setSubjectAttributes from two connections keeps a readable bag', async () => {
       reset()
       const other = realClient(PORT as number)
