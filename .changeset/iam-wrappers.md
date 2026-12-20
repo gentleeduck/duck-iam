@@ -21,5 +21,9 @@ its type for `h` did not fit Vue's, so the call the docs show did not compile. B
 **A role you revoke stays revoked while Redis is migrated.** With `migrateLegacyAssignments: true`, a role revoked
 between the adapter's read and its migration script was written back. The script now rewrites only what is still there.
 
+**A production bundle blocks the devtools.** A bundler writes `NODE_ENV` into the code, and the guard did not see it
+there. So in a browser, an engine with `mode: 'development'` showed the devtools in production too. They now render
+nothing in a production bundle, whatever the engine's mode, as the docs say.
+
 **A broken `onPolicyError` is logged once.** When the hook itself throws, the engine logged that on every check. Now it
 does so once per hook.

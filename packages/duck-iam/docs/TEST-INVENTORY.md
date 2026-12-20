@@ -324,12 +324,12 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `dt/__tests__/dt-selfcontained.test.tsx` | 18 | the devtools do not need the optional peer dependencies |
 | `dt/__tests__/flow.test.ts` | 20 | iamCreateFlowRecorder |
 | `dt/__tests__/format.test.ts` | 15 | formatAttrValue |
-| `dt/__tests__/guard.test.ts` | 11 | devtools guard: a production engine is an absolute block |
+| `dt/__tests__/guard.test.ts` | 13 | devtools guard: a production engine is an absolute block |
 | `dt/__tests__/iam-devtools.test.tsx` | 8 | IamDevtools production guard |
 | `dt/__tests__/panels-render.test.tsx` | 34 | every exported panel renders against a real engine |
 | `dt/v2/__tests__/v2-contract.test.tsx` | 12 | v2 is a real, separate devtools built on duck-ui |
 | `dt/v2/__tests__/v2-render.test.tsx` | 66 | every v2 export renders against a real engine and real duck-ui |
-| **Subtotal** | **201** | |
+| **Subtotal** | **203** | |
 
 ---
 
@@ -457,11 +457,11 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Adapters | 57 | 1710 |
 | Clients | 12 | 146 |
 | Core | 187 | 3376 |
-| Devtools | 9 | 201 |
+| Devtools | 9 | 203 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
 | Server | 30 | 960 |
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **346** | **7117** |
+| **Total** | **346** | **7119** |

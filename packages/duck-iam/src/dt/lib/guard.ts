@@ -24,14 +24,16 @@ export function isDevtoolsAllowed(engine: IamIDevtoolsEngine): boolean {
 
 /**
  * `NODE_ENV` when readable, else `undefined`.
- * NOTE: `process` may be missing or oddly shimmed in browser bundles; both count as no development signal.
+ * NOTE: spelled out, because a bundler replaces exactly the text `process.env.NODE_ENV` and a browser has no
+ * `process` to ask. One that is missing or oddly shimmed counts as no signal.
  */
 function readNodeEnv(): string | undefined {
-  if (typeof process === 'undefined') return undefined
-  const env: unknown = Reflect.get(process, 'env')
-  if (typeof env !== 'object' || env === null) return undefined
-  const value: unknown = Reflect.get(env, 'NODE_ENV')
-  return typeof value === 'string' ? value : undefined
+  try {
+    const value: unknown = process.env.NODE_ENV
+    return typeof value === 'string' ? value : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /**
