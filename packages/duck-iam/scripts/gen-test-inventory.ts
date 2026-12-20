@@ -55,7 +55,7 @@ function coversOf(absolute: string): string {
 }
 
 /**
- * Anything after `--` goes to vitest.
+ * Every argument but `--check` goes to vitest. Bun drops a `--`, so there is none to look for.
  *
  * The counts are only as honest as the run that produced them: a file whose
  * `beforeAll` times out reports zero tests, not its real total, and the
@@ -64,8 +64,7 @@ function coversOf(absolute: string): string {
  * serial run those files need.
  */
 function passthrough(): string[] {
-  const at = process.argv.indexOf('--')
-  return at === -1 ? [] : process.argv.slice(at + 1)
+  return process.argv.slice(2).filter((arg) => arg !== '--check' && arg !== '--')
 }
 
 function collect(): IFile[] {
@@ -75,16 +74,20 @@ function collect(): IFile[] {
   // generation would make the two deadlock. Failures are reported below.
   const dir = mkdtempSync(join(tmpdir(), 'iam-test-inventory-'))
   const report = join(dir, 'report.json')
+  let parsed: unknown
   try {
-    execFileSync('bunx', ['vitest', 'run', '--reporter=json', `--outputFile.json=${report}`, ...passthrough()], {
-      cwd: PKG,
-      stdio: 'ignore',
-    })
-  } catch (err: unknown) {
-    if (!existsSync(report)) throw err
+    try {
+      execFileSync('bunx', ['vitest', 'run', '--reporter=json', `--outputFile.json=${report}`, ...passthrough()], {
+        cwd: PKG,
+        stdio: 'ignore',
+      })
+    } catch (err: unknown) {
+      if (!existsSync(report)) throw err
+    }
+    parsed = JSON.parse(readFileSync(report, 'utf8'))
+  } finally {
+    rmSync(dir, { force: true, recursive: true })
   }
-  const parsed: unknown = JSON.parse(readFileSync(report, 'utf8'))
-  rmSync(dir, { force: true, recursive: true })
   if (typeof parsed !== 'object' || parsed === null || !('testResults' in parsed)) {
     throw new Error('vitest JSON has no testResults')
   }
