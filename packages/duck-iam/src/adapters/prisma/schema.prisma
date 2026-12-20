@@ -11,9 +11,15 @@
 //   CREATE UNIQUE INDEX "iam_assignments_subject_id_role_id_scope_key"
 //     ON "iam_assignments" ("subject_id", "role_id", "scope") NULLS NOT DISTINCT;
 //
-//   -- MySQL / SQLite (no NULLS NOT DISTINCT): index the coalesced value
+//   -- MySQL 8.0.13+ (no NULLS NOT DISTINCT): index the coalesced value
+//   DROP INDEX `iam_assignments_subject_id_role_id_scope_key` ON `iam_assignments`;
+//   CREATE UNIQUE INDEX `iam_assignments_subject_id_role_id_scope_key`
+//     ON `iam_assignments` (`subject_id`, `role_id`, (coalesce(`scope`, '')));
+//
+//   -- SQLite, the same way
+//   DROP INDEX "iam_assignments_subject_id_role_id_scope_key";
 //   CREATE UNIQUE INDEX "iam_assignments_subject_id_role_id_scope_key"
-//     ON "iam_assignments" ("subject_id", "role_id", (coalesce("scope", '')));
+//     ON "iam_assignments" ("subject_id", "role_id", coalesce("scope", ''));
 //
 // `created_by` / `updated_by` come from the caller's actor and stay NULL when none is named.
 

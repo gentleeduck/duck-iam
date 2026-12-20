@@ -5,7 +5,7 @@ description: "Resource attribute shape narrowed to TResource; falls back to merg
 
 > **ResolvedResourceAttrs**\<`TContext`, `TResource` *extends* `string`\> = [`ResourceAttrMap`](ResourceAttrMap)\<`TContext`\> *extends* `never` ? [`ResourceAttrShape`](ResourceAttrShape)\<`TContext`\> : `TResource` *extends* keyof [`ResourceAttrMap`](ResourceAttrMap)\<`TContext`\> ? [`ResourceAttrMap`](ResourceAttrMap)\<`TContext`\>\[`TResource`\] : `MergedResourceAttrs`\<[`ResourceAttrMap`](ResourceAttrMap)\<`TContext`\>\>
 
-Defined in: [packages/duck-iam/src/core/types/dot-path.ts:187](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/dot-path.ts#L187)
+Defined in: [packages/duck-iam/src/core/types/dot-path.ts:188](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/dot-path.ts#L188)
 
 Resource attribute shape narrowed to `TResource`; falls back to merged union for `'*'` / unknown.
 

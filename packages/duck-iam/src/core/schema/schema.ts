@@ -77,8 +77,9 @@ function nestedConditionDefs(): Record<string, IConditionGroupDef | IConditionLi
 
 /**
  * JSON Schema (Draft 2020-12) for {@link AccessControl.IPolicy}; tighten action/resource slots via `$ref` downstream.
- * Anything it rejects, `validatePolicy` rejects too. Four checks are runtime-only: `matches` regex safety and
- * compilation, the {@link POLICY_LIMITS.cartesianPerRule} cap, `UNREACHABLE_TARGET`, and a finite `priority`.
+ * Anything it rejects, `validatePolicy` rejects too, but not the other way round: only the validator checks a
+ * `matches` pattern, the {@link POLICY_LIMITS.cartesianPerRule} cap, `UNREACHABLE_TARGET`, scalar operands and control
+ * characters in `targets`. So run an untrusted policy through both.
  */
 export const POLICY_JSON_SCHEMA = {
   $schema: 'https://json-schema.org/draft/2020-12/schema',

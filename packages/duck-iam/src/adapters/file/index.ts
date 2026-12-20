@@ -49,7 +49,7 @@ export namespace IamFile {
     /** Writes a file as UTF-8 text. */
     writeFile(path: string, data: string, encoding: 'utf8'): Promise<void>
     /**
-     * Creates a directory. The adapter never passes `options`, so the immediate parent must already exist.
+     * Creates a directory. The adapter never passes `options`, so it creates the store's own folder and nothing above.
      * NOTE: non-recursive so a typo in `init.path` cannot build a deep tree.
      */
     mkdir(path: string, options?: { recursive?: boolean }): Promise<unknown>

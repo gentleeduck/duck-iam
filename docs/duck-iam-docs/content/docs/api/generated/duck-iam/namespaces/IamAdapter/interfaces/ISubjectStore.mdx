@@ -268,7 +268,7 @@ Shallow-merges `attrs` into the subject's bag: `null` clears a key, keys absent 
 Defined in: [packages/duck-iam/src/core/types/adapter.ts:143](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/adapter.ts#L143)
 
 Moves a `(subjectId, roleId, fromScope)` assignment to `toScope` in one write. Returns `false` when none matches,
-and the engine falls back to [IamAdapter.ISubjectStore.assignRole](#assignrole). Adapters with no in-place update omit it (revoke + assign).
+and the engine then writes nothing. An adapter with no in-place update omits it: the engine revokes and assigns.
 
 #### Parameters
 

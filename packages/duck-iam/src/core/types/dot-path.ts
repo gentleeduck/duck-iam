@@ -99,7 +99,8 @@ export namespace DotPath {
     | (Extract<TValue, string> extends never ? never : StringConditionValue<TContext, Extract<TValue, string>>)
 
   /**
-   * Value at a context dot-path; falls back to {@link IamPrimitives.AttributeValue} on mismatch.
+   * Value at a context dot-path: {@link IamPrimitives.AttributeValue} when it holds something else there, `never` when
+   * the path does not exist.
    *
    * @template TContext - The full evaluation context type.
    * @template P        - A dot-separated path string.
