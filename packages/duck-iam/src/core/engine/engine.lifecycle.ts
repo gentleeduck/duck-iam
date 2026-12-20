@@ -39,23 +39,23 @@ export async function runHealthCheck(
 const PRELOAD_REPORT_LIMIT = 10
 
 /**
- * Warms policies, plus the lazily imported validator and the compiled table when this engine uses them.
+ * Gets ready what every check needs, plus the lazily imported validator when it is asked for.
  * Runs everything concurrently to move first-request latency into startup.
  * SECURITY: with `loadValidator`, every stored policy and role is validated and a failure throws. Only the write
  * path validates otherwise, so a row that entered storage another way runs unchecked — a deny whose condition the
  * validator would have refused never fires.
  */
 export async function preloadEngine(args: {
-  loadAllPolicies: () => Promise<readonly AccessControl.IPolicy[]>
-  loadAllRoles: () => Promise<readonly AccessControl.IRole[]>
+  loadForChecks: () => Promise<void>
+  loadPolicies: () => Promise<readonly AccessControl.IPolicy[]>
+  loadRoles: () => Promise<readonly AccessControl.IRole[]>
   loadValidator: boolean
-  buildCompiledTable?: () => Promise<unknown>
 }): Promise<void> {
   const [policies, roles, validate] = await Promise.all([
-    args.loadAllPolicies(),
-    args.loadValidator ? args.loadAllRoles() : undefined,
+    args.loadPolicies(),
+    args.loadValidator ? args.loadRoles() : undefined,
     args.loadValidator ? import('../validate') : undefined,
-    args.buildCompiledTable?.(),
+    args.loadForChecks(),
   ])
   if (validate === undefined || roles === undefined) return
 

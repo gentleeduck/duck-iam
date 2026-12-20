@@ -12,7 +12,6 @@ export const IAM_ERRORS = {
   IAM_CONDITION_USER_SOURCED_PATTERN: detail<{ field: string; value: string }>(400),
   IAM_CONDITION_OPERATOR_UNKNOWN: detail<{ operator: string; field?: string }>(400),
   IAM_CONDITION_ITEMS_NOT_ARRAY: detail<{ key: 'all' | 'any' | 'none' }>(400),
-  IAM_ROLE_LIMIT_EXCEEDED: detail<{ roleCount: number; limit: number }>(500),
   IAM_POLICY_COMPILE_FAILED: detail<{ policyId: string; detail: string }>(500),
   IAM_VALIDATION_FAILED: detail<{ kind: 'policy' | 'role' | 'rule' | 'request'; issues: readonly string[] }>(400),
   IAM_SCOPE_INVALID: detail<{ adapter: string; reason: 'empty' | 'wildcard-on-grant' }>(400),

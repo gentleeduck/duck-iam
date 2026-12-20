@@ -67,19 +67,16 @@ describe('documented shapes match the code', () => {
     )
   })
 
-  // An over-limit config warns and falls back to the interpreter; it does not make `preload()` throw.
   it('preload() is documented as building the compiled table in both modes', () => {
     const engine = readFileSync(join(PKG, 'src/core/engine/engine.ts'), 'utf8')
     // The behaviour...
-    expect(engine).toContain('buildCompiledTable: () => this._getCompiledTable()')
+    expect(engine).toContain('loadForChecks: () => this._loadForChecks()')
     // ...and the docs for it, in both places a reader looks.
     const jsdoc = engine.slice(0, engine.indexOf('async preload('))
     expect(jsdoc.slice(-1400)).toContain('compiled permission table')
     const faq = read('packages/duck-iam/FAQ.md')
     expect(faq).toContain('It also builds the compiled permission table - in both modes')
-    expect(faq).toContain('falls back to the interpreter')
-    // The replaced claim: a bad deploy no longer fails to start.
-    expect(faq).not.toContain('a bad deploy fails to start')
+    expect(faq).toMatch(/Any\s+number of roles compiles/)
   })
 
   it('IResource.attributes is still required, so no doc may omit it', () => {
@@ -120,9 +117,14 @@ describe('counts and cross-references stay true', () => {
     expect(readme).not.toContain("`mode: 'development'` (interpreter)")
     // What replaced it.
     expect(readme).toContain('runs the same compiled table for the verdict')
-    // 32 roles is where the fast path stops, not where the engine stops.
-    expect(readme).not.toContain('hard cap: 32 per')
-    expect(readme).toMatch(/falls back to the\s+interpreter/)
+  })
+
+  it('no shipped doc describes a limit on the number of roles the table holds', () => {
+    for (const doc of ['README.md', 'FAQ.md']) {
+      const text = read(`packages/duck-iam/${doc}`)
+      expect(text, doc).not.toMatch(/\b32[ -]roles?\b/i)
+      expect(text, doc).not.toMatch(/falls\s+back\s+to\s+the\s+interpreter/)
+    }
   })
 
   // `SCALING.md` lives only under the gitignored `tmp/`.

@@ -500,16 +500,6 @@ export namespace IamEngineTypes {
     /** IamAdapter error message when `adapter === 'fail'`. */
     readonly lastError?: string
     /**
-     * Present when too many roles for the 32-bit grant mask forced the interpreter fallback.
-     * `ok` stays `true`: answers are still correct, only throughput is lost.
-     */
-    readonly compiledTable?: {
-      readonly available: false
-      readonly reason: 'role-limit-exceeded'
-      readonly roleCount: number
-      readonly limit: number
-    }
-    /**
      * Present when the invalidator is not receiving, so peer revocations stay cached for up to `cacheTTL`.
      * NOTE: `ok` stays `true`, since failing every replica at once would be an outage. Misses a dropped subscription.
      */

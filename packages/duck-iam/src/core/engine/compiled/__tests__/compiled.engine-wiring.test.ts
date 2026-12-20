@@ -249,9 +249,16 @@ describe('more roles than one 32-bit word holds', () => {
     expect(await engine.can('root', 'delete', secret)).toBe(true)
   })
 
-  it('answers from the table in production, without loading the interpreter policies', async () => {
+  // Only the interpreter reads the roles as policy rules, and production never runs it.
+  it('never turns the roles into policy rules in production', async () => {
     const engine = new IamEngine({ adapter: adapterOf33(), defaultEffect: 'deny', mode: 'production' })
+    await engine.preload({ validator: true })
     expect(await engine.can('root', 'delete', { type: 'secret', attributes: {} })).toBe(true)
-    expect(engine.stats.get().mergedPolicies.misses).toBe(0)
+    expect(await engine.permissions('root', [{ action: 'delete', resource: 'secret' }])).toEqual({
+      'delete:secret': true,
+    })
+    expect((await engine.healthCheck()).ok).toBe(true)
+    const { mergedPolicies, rbacPolicy } = engine.stats.get()
+    expect({ merged: mergedPolicies.misses, rbac: rbacPolicy.misses }).toEqual({ merged: 0, rbac: 0 })
   })
 })
