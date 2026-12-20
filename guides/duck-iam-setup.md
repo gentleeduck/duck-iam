@@ -366,7 +366,7 @@ development engine.
 ```ts
 // Simple boolean — same return type in both modes
 const canUpdate = await engine.can(
-  userId,        // subjectId: string, 1–1024 chars; anything else is a silent false
+  userId,        // subjectId: 1 to 1024 characters; anything else is denied
   'update',      // action (typed)
   {
     type: 'post',
@@ -375,6 +375,8 @@ const canUpdate = await engine.can(
     // `resource.attributes.ownerId` unless you name another field.
     attributes: { ownerId: post.ownerId, status: post.status },
   },
+  undefined,     // environment: what `.env()` conditions read; none here
+  'org:acme',    // scope: §4's org-scope policy refuses an update without it
 )
 
 if (!canUpdate) return Response.json({ error: 'Forbidden' }, { status: 403 })
@@ -401,7 +403,7 @@ const decision = await engine.check(userId, 'delete', { type: 'post', id: postId
 `failure` is the one to branch on: it is set only when the deny came from the
 engine breaking rather than from a policy saying no, so it is how you answer
 `503` for an adapter outage and `403` for a real denial. It is absent on every
-ordinary decision.
+ordinary decision. In production the `onDeny` hook gets it.
 
 There is no `decision.reasons` array and no `decision.trace` — for the full
 evaluation trace, call `explain()`.
@@ -409,7 +411,7 @@ evaluation trace, call `explain()`.
 ### Explain (audit trail)
 
 Development only, and read-only: `explain()` applies `beforeEvaluate` but fires
-none of `afterEvaluate` / `onDeny` / `onError`.
+none of `afterEvaluate` / `onDeny` / `onError` / `onMetrics`.
 
 ```ts
 const trace = await engine.explain(userId, 'publish', {
@@ -427,10 +429,13 @@ trace.summary           // plain-text human-readable rendering
 
 Each entry in `trace.policies` carries `policyId`, `policyName`, `algorithm`,
 `targetMatch`, `result`, `reason`, `rules`, and — when one rule decided it —
-`decidingRuleId` / `decidingRule`. To list the policies that actually applied:
+`decidingRuleId` / `decidingRule`. A policy has a say only when its target
+matches and one of its rules covers the action and the resource. To list those:
 
 ```ts
-const applied = trace.policies.filter((p) => p.targetMatch)
+const applied = trace.policies.filter(
+  (p) => p.targetMatch && p.rules.some((r) => r.actionMatch && r.resourceMatch),
+)
 ```
 
 > `trace.summary` interpolates policy ids, subject ids and role ids verbatim,
@@ -440,10 +445,10 @@ const applied = trace.policies.filter((p) => p.targetMatch)
 ### Batch check
 
 `checks()` describes each check with a `resource` **string** plus an optional
-`resourceId` — not a resource object:
-
-`scope` is typed to the `scopes` you declared in §2, so it is `'org:acme'` here
-and not some free string.
+`resourceId` — not a resource object. Add `attributes` when a rule reads them:
+without `ownerId`, for example, an ownership rule refuses. `scope` is typed to
+the `scopes` you declared in §2, so it is `'org:acme'` here and not some free
+string.
 
 ```ts
 const checks = iam.checks([
@@ -452,7 +457,7 @@ const checks = iam.checks([
   { action: 'delete', resource: 'post',    resourceId: postId, scope: 'org:acme' },
 ])
 
-const results = await engine.permissions(userId, checks)
+const results: Record<string, boolean> = await engine.permissions(userId, checks)
 ```
 
 `permissions()` returns a **keyed map**, not an array. The key format is
@@ -473,8 +478,9 @@ The `@` marker is what keeps a three-segment key unambiguous: without it
 `('read','doc','42')` and `('doc','42',undefined,'read')` both produce
 `read:doc:42`, and one check answers for the other.
 
-In production mode the values are plain booleans; in development mode you get
-the full typed `IamClient.PermissionMap`. Batches over 1024 checks throw — an
+The values are plain booleans in both modes. A development engine types the map
+by its keys, which a key built at runtime cannot index; that is what the
+`Record<string, boolean>` above is for. Batches over 1024 checks throw — an
 oversized batch is a caller bug, not a fail-closed deny.
 
 ---
@@ -501,7 +507,8 @@ await admin.revokeRole(userId, 'editor')
 
 // Subject attributes. These are what `.attr()` conditions read, so `orgId` here
 // is the plain `'acme'` §4's org-scope rule compares against - not the
-// `'org:acme'` scope string, which is a different vocabulary.
+// `'org:acme'` scope string, which is a different vocabulary. The call merges:
+// a key you leave out keeps its value.
 await admin.setAttributes(userId, {
   orgId: 'acme',
   tier: 'pro',
@@ -519,6 +526,7 @@ For distributed deployments, wire an invalidator:
 ```ts
 import { createIamRedisInvalidator, type IamRedisInvalidator } from '@gentleduck/iam/invalidators/redis'
 import { Redis } from 'ioredis'
+import type { RoleId } from './iam'
 
 // `client` is one object, but it needs TWO connections behind it: Redis refuses
 // every other command on a connection that has subscribed, so publishing
@@ -536,10 +544,13 @@ const client: IamRedisInvalidator.IPubSubLike = {
     // Awaited, so a NOAUTH or a bad ACL reaches onSubscribeError instead of vanishing.
     await sub.subscribe(channel)
   },
-  unsubscribe: (channel) => sub.unsubscribe(channel),
+  unsubscribe: async (channel) => {
+    await sub.unsubscribe(channel)
+  },
 }
 
-const invalidator = createIamRedisInvalidator({
+// `RoleId` because §6's engine is typed by its roles.
+const invalidator = createIamRedisInvalidator<RoleId>({
   client,
   // Sign every envelope. Without it the invalidator falls back to unsigned
   // messages and warns once: anyone with PUBLISH rights on the channel can
@@ -548,8 +559,8 @@ const invalidator = createIamRedisInvalidator({
   // Multi-tenant on shared Redis: scopes the channel to
   // `duck-iam:invalidate:tenant:<id>` so tenant A cannot flush tenant B.
   // tenantId: 'acme',
-  onPublishError: (err, channel) => alert.warn({ err, channel }),
-  onSubscribeError: (err, channel) => alert.error({ err, channel }),
+  onPublishError: (err, channel) => logger.warn({ err, channel }),
+  onSubscribeError: (err, channel) => logger.error({ err, channel }),
 })
 
 // Every engine on the channel receives the event: a policy save on node A
@@ -568,7 +579,9 @@ constructor to call with `new`. The subpath is
 storage adapter, a different thing.
 
 Wire `onSubscribeError` even if you skip `onPublishError`: a failed publish loses
-one event, a failed subscribe loses every future one.
+one event, a failed subscribe loses every event until this node publishes one
+itself, which is when it tries again. `engine.healthCheck()` reports
+`invalidator: { subscribed: false }` for as long as that lasts.
 
 ---
 
@@ -592,51 +605,62 @@ await engine.admin.import(data, { mode: 'replace' })
 
 ## 11. Server Adapters
 
-### Hono middleware
+Ready guards live under `@gentleduck/iam/server/*`: `iamGuard` for Express and
+Hono, `withIamAccess` for Next.js, `iamNestAccessGuard` for NestJS. Each one
+reads the user, the scope, the resource id and its attributes through its
+options. The two blocks below are the same check written by hand.
+
+### Inside a Hono handler
 
 ```ts
 import { Hono } from 'hono'
 import { engine } from './engine'
 
-const app = new Hono()
+// `userId` is set by your auth middleware.
+const app = new Hono<{ Variables: { userId: string } }>()
 
-// Inline guard
 app.put('/posts/:id', async (c) => {
-  const userId = c.get('userId')      // set by your auth middleware
-  const post   = await db.posts.find(c.req.param('id'))
+  const post = await db.posts.find(c.req.param('id'))
 
-  const allowed = await engine.can(userId, 'update', {
-    type: 'post',
-    id: post.id,
-    attributes: { ownerId: post.ownerId },
-  })
+  const allowed = await engine.can(
+    c.get('userId'),
+    'update',
+    { type: 'post', id: post.id, attributes: { ownerId: post.ownerId } },
+    undefined,
+    'org:acme', // the org the post belongs to
+  )
   if (!allowed) return c.json({ error: 'Forbidden' }, 403)
 
   // proceed
+  return c.body(null, 204)
 })
 ```
 
-### Generic permission middleware factory
+### A middleware factory for Express
 
-A factory like this trades the typed vocabulary for `string`, so nothing catches
-a typo in the action or the resource type any more. It also cannot load the row,
-so it only expresses rules that need no resource attributes — `attributes` is
-required on `IResource`, and `{}` is the honest value for "I have none", not a
-field to leave out.
+Type the parameters with the unions from §2. With plain `string`, nothing
+catches a typo in the action or the resource type. The factory cannot load the
+row, so it only fits rules that need no resource attributes: `attributes` is
+required, and `{}` is the honest value for "I have none".
 
 ```ts
-import type { Action, ResourceType } from './iam'
+import type { NextFunction, Request, Response } from 'express'
 import { engine } from './engine'
+import type { Action, ResourceType, Scope } from './iam'
 
-function requirePermission(action: Action, resource: ResourceType) {
-  return async (req, res, next) => {
-    const userId = req.user.id
-    const allowed = await engine.can(userId, action, {
-      type: resource,
-      id: req.params.id,
-      attributes: {},
-    })
-    if (!allowed) return res.status(403).json({ error: 'Forbidden' })
+function requirePermission(action: Action, resource: ResourceType, scope?: Scope) {
+  return async (req: Request<{ id: string }>, res: Response, next: NextFunction) => {
+    const allowed = await engine.can(
+      res.locals.userId, // set by your auth middleware
+      action,
+      { type: resource, id: req.params.id, attributes: {} },
+      undefined,
+      scope,
+    )
+    if (!allowed) {
+      res.status(403).json({ error: 'Forbidden' })
+      return
+    }
     next()
   }
 }
@@ -653,102 +677,60 @@ can never be granted.
 
 ## 12. Integrate with duck-auth
 
-duck-iam and duck-auth are independent packages — wire them together via events or middleware.
+duck-auth says who the caller is, duck-iam says what they may do. Neither package
+imports the other: ask one, then the other.
 
 ```ts
-import { adapter } from './adapter' // the IAM storage adapter from §5
-import { auth } from './auth'       // AuthEngine
-import { engine } from './engine'   // IamEngine
-import type { RoleId } from './iam'
+import { toHeaders } from '@gentleduck/auth/server/express'
+import type { NextFunction, Request, Response } from 'express'
+import { auth } from './auth' // your duck-auth engine
 
-// After resolving session, check IAM before the route runs.
-async function authzMiddleware(req, res, next) {
-  // `resolveSession(req, opts?)` takes a Fetch `Headers`, so on a Node-style
-  // `req.headers` you build one first. It answers
-  // `{ session, identity, anomaly? } | null`; null when there is no token.
-  const headers = new Headers()
-  for (const [k, v] of Object.entries(req.headers)) {
-    if (typeof v === 'string') headers.set(k, v)
+// Fills the `res.locals.userId` that §11's factory reads.
+async function requireSession(req: Request, res: Response, next: NextFunction) {
+  // Without `.orNull()` this throws for a caller who is not signed in.
+  const resolved = await auth.resolveSession({ headers: toHeaders(req.headers) }).orNull()
+  // A guest session has no identity, so ask for the id and not only for the session.
+  if (!resolved?.session.identityId) {
+    res.status(401).json({ error: 'Unauthorized' })
+    return
   }
-  const result = await auth.resolveSession({ headers })
-  // `identity` is null on an anonymous session, so check it, not just `result`.
-  if (!result?.identity) return res.status(401).json({ error: 'Unauthorized' })
-
-  const { identity } = result
-  const allowed = await engine.can(identity.id, req.iamAction, req.iamResource)
-  if (!allowed) return res.status(403).json({ error: 'Forbidden' })
-
-  req.identity = identity
+  res.locals.userId = resolved.session.identityId
   next()
 }
+```
 
-// Sync a role on sign-in. The `signin.success` payload is
-// `{ identity, factors }` - the identity is already there, so no second lookup.
-auth.events.on('signin.success', async ({ identity }) => {
-  const orgId = identity.profile?.orgId
-  if (orgId) {
-    await engine.admin.assignRole(identity.id, 'editor', `org:${orgId}`)
-  }
+The identity id is the subject id, so a new account holds no role until you give
+it one:
+
+```ts
+auth.events.on('signup.completed', async ({ identity }) => {
+  await engine.admin.assignRole(identity.id, 'viewer')
 })
 ```
 
+A listener that throws is logged, not raised. The account then exists without
+the role, and every check denies.
+
+### Organizations
+
+A duck-auth org membership carries roles too, but only as labels. duck-iam never
+reads them, so pick one place to keep them:
+
+- **In duck-iam.** Assign the role with the org as its scope,
+  `engine.admin.assignRole(identityId, 'editor', 'org:acme')`, and pass that
+  scope on every check.
+- **In duck-auth.** Read the membership on each request, build the subject from
+  it and ask `engine.authorize()`. Nothing is copied, so nothing can get out of
+  step. [Pairing with duck-auth](../docs/duck-iam-docs/content/docs/guides/auth-bridge.mdx)
+  is that setup in full.
+
+Copying is possible as well: duck-auth sends `org.member.added`, `org.roles.set`
+and `org.member.removed`. But a listener that throws is only logged, so a revoke
+can get lost that way.
+
 A scope built at runtime like `` `org:${orgId}` `` is not assignable to the
-`Scope` union §2 declared. Either declare the tenants you actually have, or omit
-`scopes` from `createIam` — an empty `scopes` array widens `TScope` to `string`
-and every scope is accepted. Declaring two example scopes and then assigning a
-third is the mistake this line exists to point at.
-
-### Orgs: duck-auth `stores.orgs` vs duck-iam scopes
-
-The two packages use org IDs independently:
-
-| | duck-auth | duck-iam |
-|---|---|---|
-| Concept | `Org.Store<OrgMeta>` — org membership + metadata | `scope` string — constrains role assignment |
-| Format | any string (e.g. `'acme'`) | the scope arg, e.g. `'org:acme'` |
-| Reached through | `auth.orgs`, the facet over the store; `null` when no store was passed | `engine.admin.assignRole(userId, role, scope)` |
-
-`authDrizzlePgStorage` does **not** provide an `orgs` store. Implement
-`Org.Store<OrgMeta>` against your own org table and pass it as `stores.orgs` in
-`createAuth` — the key is `stores`, not `storage`, and the config lands on
-`auth.cfg.stores.orgs`.
-
-duck-iam does not read from it. Org membership in auth and scoped role
-assignments in IAM are separate records that happen to share an org ID string,
-so nothing keeps them in step for you.
-
-**duck-auth emits no org events.** There is no `org.member.added` or
-`org.member.removed` on the bus, so the mirroring has to happen at your own call
-site — wherever you call `auth.orgs.addMember` / `removeMember`:
-
-```ts
-async function addToOrg(orgId: string, identityId: string, role: RoleId) {
-  await auth.orgs?.addMember({ orgId, identityId, roles: [role] })
-  await engine.admin.assignRole(identityId, role, `org:${orgId}`)
-}
-
-async function removeFromOrg(orgId: string, identityId: string) {
-  await auth.orgs?.removeMember(orgId, identityId)
-  // Revoke every scoped role for this org. The admin facet has no
-  // list-assignments method - read the subject's scoped grants from the
-  // adapter, which is the layer that owns assignment rows.
-  const scoped = await adapter.getSubjectScopedRoles(identityId)
-  await engine.admin.revokeRoles(
-    scoped
-      .filter((g) => g.scope === `org:${orgId}`)
-      .map((g) => ({ subjectId: identityId, roleId: g.role, scope: g.scope })),
-  )
-}
-```
-
-`getSubjectScopedRoles` is optional on the adapter contract, though all six
-shipped adapters implement it. `revokeRoles` takes the whole batch at once, so
-an adapter with a set-based delete does it in one statement; adapters without
-one fall back to a loop.
-
-If you do not use `auth.orgs` at all — org data lives in a separate service, say
-— omit `stores.orgs` from `createAuth`. duck-iam still works; use scopes
-directly.
+`Scope` union §2 declared. Either declare the tenants you have, or leave `scopes`
+out of `createIam`, and every scope string is accepted.
 
 ---
 
@@ -786,7 +768,7 @@ warnings never flip it. Each issue carries:
 | `code` | machine-readable `ValidationCode` — branch on this, not on `message` |
 | `message` | human-readable description |
 | `roleId?` | set by role validation |
-| `path?` | dot-path into the offending field, set by policy validation |
+| `path?` | dot-path into the offending field, when the issue has one |
 
 So to treat warnings as non-blocking but still surface them:
 
