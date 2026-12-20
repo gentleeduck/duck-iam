@@ -13,7 +13,7 @@ import { isDevtoolsAllowed } from '../lib/guard'
 import { IamV2Chip } from './components/chrome'
 import { IamDevtoolsInnerV2, type IIamDevtoolsInnerV2Props } from './iam-devtools-inner-v2'
 
-/** Where the floating launcher sits. `'relative'` drops it into normal flow, for a toolbar of your own. */
+/** Where the floating launcher sits. `'relative'` renders none, like `hideButton`. */
 export type IamV2ButtonPosition = 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left' | 'relative'
 /** Which edge the panel docks to. Cycled through in dock order. */
 export type IamV2PanelPosition = IamDockPosition
@@ -189,10 +189,7 @@ function Impl({
                     <Button
                       aria-label="Close devtools"
                       className="size-7"
-                      onClick={() => {
-                        setOpen(false)
-                        launcherRef.current?.focus()
-                      }}
+                      onClick={() => setOpen(false)}
                       size="icon-sm"
                       variant="ghost">
                       <X size={13} />

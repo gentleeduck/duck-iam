@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { renderToString } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { IamMemoryAdapter } from '../../adapters/memory'
 import { IamEngine } from '../../core/engine/engine'
@@ -32,10 +33,13 @@ describe.each(VERSIONS)('the devtools shell, $name', ({ dockKey, min, prefix, Sh
   it('opens from the launcher and closes with its button or Escape', async () => {
     render(<Shell engine={engine} />)
     expect(screen.queryByRole('dialog')).toBeNull()
+    // Nothing was closed yet, so the page keeps its focus.
+    expect(document.activeElement).toBe(document.body)
     press(LAUNCHER)
     expect(document.activeElement).toBe(screen.getByRole('dialog'))
     press('Close devtools')
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: LAUNCHER }))
 
     press(LAUNCHER)
     fireEvent.keyDown(document, { key: 'a' })
@@ -55,10 +59,49 @@ describe.each(VERSIONS)('the devtools shell, $name', ({ dockKey, min, prefix, Sh
     fireEvent.keyDown(edge(), { key: 'End' })
     first.unmount()
 
+    // The first paint has the limit of the side it is docked to, before any effect runs.
+    expect(renderToString(<Shell engine={engine} />)).toContain('aria-valuemax="1800"')
     render(<Shell engine={engine} />)
     expect(screen.getByRole('dialog')).toBeTruthy()
     expect(edge().getAttribute('aria-orientation')).toBe('vertical')
     expect(sizeNow()).toBe(1800)
+  })
+
+  it('hands the focus back to the launcher once it can be seen again', () => {
+    render(<Shell engine={engine} initialIsOpen />)
+    const launcher = screen.getByRole('button', { name: LAUNCHER })
+    const hidden: boolean[] = []
+    launcher.addEventListener('focus', () => {
+      hidden.push(launcher.closest('.hidden') !== null || launcher.dataset.hidden === '1')
+    })
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(document.activeElement).toBe(launcher)
+    expect(hidden).toEqual([false])
+  })
+
+  it.each([
+    ['bottom', 'ArrowUp', 'ArrowDown', 'PageUp'],
+    ['top', 'ArrowDown', 'ArrowUp', 'PageDown'],
+    ['right', 'ArrowLeft', 'ArrowRight', 'PageUp'],
+    ['left', 'ArrowRight', 'ArrowLeft', 'PageDown'],
+  ] as const)('docked %s, %s moves its edge outwards and %s back', (position, out, back, page) => {
+    render(<Shell engine={engine} initialIsOpen position={position} />)
+    fireEvent.keyDown(edge(), { key: out })
+    expect(sizeNow()).toBe(size + 16)
+    fireEvent.keyDown(edge(), { key: back })
+    expect(sizeNow()).toBe(size)
+    fireEvent.keyDown(edge(), { key: page })
+    expect(sizeNow()).toBe(size + 160)
+  })
+
+  it('never opens larger than the window, whatever was stored on a larger one', () => {
+    window.localStorage.setItem(`${prefix}_SIZE`, '5000')
+    render(<Shell engine={engine} initialIsOpen />)
+    expect(sizeNow()).toBe(900)
+    fireEvent.keyDown(edge(), { key: 'ArrowDown' })
+    expect(sizeNow()).toBe(884)
+    fireEvent.keyDown(edge(), { key: 'Home' })
+    expect(sizeNow()).toBe(min)
   })
 
   it.each([
@@ -123,5 +166,22 @@ describe.each(VERSIONS)('the devtools shell, $name', ({ dockKey, min, prefix, Sh
     fireEvent.click(screen.getByRole('tab', { name: 'Subjects' }))
     expect(screen.getByRole('tab', { name: 'Subjects' }).getAttribute('aria-selected')).toBe('true')
     expect(screen.getByLabelText('subject id')).toBeTruthy()
+  })
+
+  it('walks through the tabs with the arrow keys, round the ends', async () => {
+    render(<Shell engine={engine} initialIsOpen />)
+    const walked = ['ArrowRight', 'ArrowRight', 'End', 'ArrowRight', 'ArrowLeft', 'Home'].map((key) => {
+      fireEvent.keyDown(screen.getByRole('tablist'), { key })
+      const selected = screen.getAllByRole('tab').filter((tab) => tab.getAttribute('aria-selected') === 'true')
+      expect(selected).toEqual([document.activeElement])
+      return selected[0]?.textContent
+    })
+    expect(walked).toEqual(['Decision', 'Policies', 'Metrics', 'Flow', 'Metrics', 'Flow'])
+    fireEvent.keyDown(screen.getByRole('tablist'), { key: 'ArrowRight' })
+    expect(screen.getByRole('button', { name: 'evaluate' })).toBeTruthy()
+    // Any other key is left to the page.
+    expect(fireEvent.keyDown(screen.getByRole('tablist'), { key: 'a' })).toBe(true)
+    // The Policies panel it passed is still loading its list.
+    await act(async () => {})
   })
 })

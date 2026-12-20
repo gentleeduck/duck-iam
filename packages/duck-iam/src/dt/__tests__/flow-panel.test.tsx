@@ -102,4 +102,15 @@ describe.each(VERSIONS)('the Flow panel, $name', ({ clear, filter, Panel, row, t
       JSON.parse(JSON.stringify(flow.list().find((entry) => entry.allowed))),
     ])
   })
+
+  it('leaves the page alone where there is no clipboard, as over plain http', () => {
+    const thrown = vi.fn((event: ErrorEvent) => event.preventDefault())
+    window.addEventListener('error', thrown)
+    render(<Panel flow={recorded()} />)
+    press(row)
+    press('copy entry')
+    window.removeEventListener('error', thrown)
+    expect(thrown).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'copy entry' })).toBeTruthy()
+  })
 })

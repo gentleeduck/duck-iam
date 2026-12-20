@@ -73,8 +73,10 @@ function Impl({
     const tab = next >= 0 ? TABS[next] : undefined
     if (!tab) return
     event.preventDefault()
-    setActive(tab.key)
-    triggers.current.get(tab.key)?.focus()
+    // duck-ui's `Tabs` ignores a new `value`, so a click is the only way to open a tab from here.
+    const trigger = triggers.current.get(tab.key)
+    trigger?.focus()
+    trigger?.click()
   }
 
   return (
