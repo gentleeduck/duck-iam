@@ -378,6 +378,27 @@ describe('IamFileAdapter', () => {
       await expect(adapter.listPolicies()).rejects.toThrow(/ELOOP/)
     })
 
+    it('rethrows a non-ENOENT realpath error of the folder too', async () => {
+      // SECURITY: the file is not there yet, and nothing shows where its folder really is.
+      const fs: IamFile.IFS = {
+        async readFile() {
+          return JSON.stringify({ policies: {}, roles: {}, assignments: {}, attributes: {} })
+        },
+        async writeFile() {},
+        async mkdir() {},
+        async realpath(p: string): Promise<string> {
+          const code = p === '/srv/iam/store.json' ? 'ENOENT' : 'EACCES'
+          throw Object.assign(new Error(code), { code })
+        },
+      }
+      const adapter = new IamFileAdapter<Action, Resource, Role, Scope>({
+        path: '/srv/iam/store.json',
+        rootDir: '/srv/iam',
+        fs,
+      })
+      await expect(adapter.listPolicies()).rejects.toThrow(/EACCES/)
+    })
+
     it('still falls back to parent realpath when file is ENOENT', async () => {
       // A genuinely missing file (first run) still checks containment via parent + basename.
       const fs: IamFile.IFS = {

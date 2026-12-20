@@ -461,6 +461,10 @@ describe('IamHttpAdapter', () => {
       }
     })
 
+    it('takes a name of four labels for a name, not an IPv4 address', () => {
+      expect(() => new IamHttpAdapter<A, R, Ro, S>({ baseUrl: 'https://iam.eu.example.com' })).not.toThrow()
+    })
+
     it('accepts a CGNAT or site-local literal when allowPrivateHosts: true', () => {
       for (const baseUrl of ['http://100.64.0.1/iam', 'http://[fec0::1]/iam']) {
         expect(() => new IamHttpAdapter<A, R, Ro, S>({ allowPrivateHosts: true, baseUrl }), baseUrl).not.toThrow()
@@ -589,6 +593,13 @@ describe('IamHttpAdapter', () => {
       const { fetch } = makeFetch(() => jsonResponse('boom', false, 503))
       const adapter = new IamHttpAdapter<A, R, Ro, S>({ baseUrl: 'https://x', fetch })
       expect(await rejectsWithResponseStatus(adapter.getPolicy('p1'), 503)).toBe(true)
+    })
+
+    it('getPolicy and getRole throw on a 403, which does not say the row is missing', async () => {
+      const { fetch } = makeFetch(() => jsonResponse('forbidden', false, 403))
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({ baseUrl: 'https://x', fetch })
+      expect(await rejectsWithResponseStatus(adapter.getPolicy('p1'), 403)).toBe(true)
+      expect(await rejectsWithResponseStatus(adapter.getRole('r1'), 403)).toBe(true)
     })
 
     it('savePolicy PUT /policies', async () => {

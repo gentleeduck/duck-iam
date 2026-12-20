@@ -238,6 +238,12 @@ describe('a correctly signed message of the wrong shape is refused, and says why
     expect(applied).toEqual([])
   })
 
+  it.each(['null', '7', '"all"', 'true'])('%s is JSON but no message: it is dropped, and nothing throws', (message) => {
+    const { applied, deliver } = node(null)
+    expect(() => deliver(message)).not.toThrow()
+    expect(applied).toEqual([])
+  })
+
   it('lists nested too deep are refused before the signature is checked', () => {
     const { applied, deliver, dropped } = node()
     deliver(JSON.stringify({ payload: [[[[[[[[[]]]]]]]]], sig: 'ab'.repeat(32), v: 2 }))

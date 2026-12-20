@@ -20,6 +20,7 @@ function adapterFor(res: () => Response) {
 
 const noContent = () => new Response(null, { status: 204 })
 const emptyBody = () => new Response('', { status: 200, headers: { 'content-type': 'application/json' } })
+const noBody = () => new Response(null, { status: 200 })
 
 describe('a bodiless success is not a parse error', () => {
   it.each([
@@ -34,6 +35,7 @@ describe('a bodiless success is not a parse error', () => {
   it.each([
     ['204 No Content', noContent],
     ['200 with an empty body', emptyBody],
+    ['200 with no body at all', noBody],
   ])('the write methods accept %s', async (_label, res) => {
     const { adapter } = adapterFor(res)
     await expect(adapter.deleteRole('r1')).resolves.toBeUndefined()

@@ -52,7 +52,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/drizzle/__tests__/drizzle-actor-provenance.test.ts` | 11 | assignRole records who made the grant |
 | `adapters/drizzle/__tests__/drizzle-assignment-expiry-attributes.test.ts` | 54 | IamDrizzleAdapter assignment expiry |
 | `adapters/drizzle/__tests__/drizzle-native-attr-shape.test.ts` | 13 | IamDrizzleAdapter native JSONB shape validation |
-| `adapters/drizzle/__tests__/drizzle-sqlite-real-engine.test.ts` | 13 | drizzle sqlite dialect, against a real SQLite engine |
+| `adapters/drizzle/__tests__/drizzle-sqlite-real-engine.test.ts` | 18 | drizzle sqlite dialect, against a real SQLite engine |
 | `adapters/drizzle/__tests__/drizzle-update-assignment-scope.test.ts` | 7 | IamDrizzleAdapter.updateAssignmentScope |
 | `adapters/drizzle/__tests__/drizzle.test.ts` | 234 | IamDrizzleAdapter |
 | `adapters/drizzle/__tests__/ops-wiring-types.test.ts` | 3 | drizzle-orm operators satisfy the adapter ops bundle as-is |
@@ -67,19 +67,19 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/file/__tests__/file-io-failure.test.ts` | 5 | IamFileAdapter I/O failure handling |
 | `adapters/file/__tests__/file-malformed-payload.test.ts` | 24 | IamFileAdapter malformed assignments/attributes |
 | `adapters/file/__tests__/file-rootdir-warn.test.ts` | 5 | the missing-rootDir warning, against a module whose latch has not fired |
-| `adapters/file/__tests__/file.test.ts` | 112 | IamFileAdapter |
+| `adapters/file/__tests__/file.test.ts` | 113 | IamFileAdapter |
 | `adapters/http/__tests__/http-compliance.test.ts` | 75 |  |
 | `adapters/http/__tests__/http-config-numbers.test.ts` | 13 | a numeric option that would disable what it configures is refused |
-| `adapters/http/__tests__/http-empty-body.test.ts` | 8 | a bodiless success is not a parse error |
+| `adapters/http/__tests__/http-empty-body.test.ts` | 9 | a bodiless success is not a parse error |
 | `adapters/http/__tests__/http-error-body-cap.test.ts` | 6 | IamHttpAdapter error body cap |
 | `adapters/http/__tests__/http-input-shape.test.ts` | 1 | IamHttpAdapter direct-call input shape |
-| `adapters/http/__tests__/http-io-failure.test.ts` | 15 | IamHttpAdapter I/O failure handling |
+| `adapters/http/__tests__/http-io-failure.test.ts` | 16 | IamHttpAdapter I/O failure handling |
 | `adapters/http/__tests__/http-malformed-row.test.ts` | 5 | IamHttpAdapter refuses malformed policy rows and drops malformed role rows |
-| `adapters/http/__tests__/http-path-segments.test.ts` | 13 | http adapter builds path segments safely |
+| `adapters/http/__tests__/http-path-segments.test.ts` | 21 | http adapter builds path segments safely |
 | `adapters/http/__tests__/http-subject-partial-row.test.ts` | 8 | a partial subject grant list does not silently retire the denies it carries |
 | `adapters/http/__tests__/http-subject-shape.test.ts` | 18 | IamHttpAdapter subject-data shape validation |
 | `adapters/http/__tests__/http-timeout-timer.test.ts` | 2 | IamHttpAdapter per-request timeout timer |
-| `adapters/http/__tests__/http.test.ts` | 69 | IamHttpAdapter |
+| `adapters/http/__tests__/http.test.ts` | 71 | IamHttpAdapter |
 | `adapters/memory/__tests__/memory-input-shape.test.ts` | 8 | IamMemoryAdapter direct-call input shape |
 | `adapters/memory/__tests__/memory-seed-parity.test.ts` | 11 | the memory adapter seed agrees with the equivalent write |
 | `adapters/memory/__tests__/memory.test.ts` | 107 | IamMemoryAdapter |
@@ -91,14 +91,14 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/prisma/__tests__/prisma-unreadable-role.test.ts` | 6 | prisma names a role row it cannot read |
 | `adapters/prisma/__tests__/prisma-update-assignment-scope.test.ts` | 12 | IamPrismaAdapter.updateAssignmentScope |
 | `adapters/prisma/__tests__/prisma-with-client.test.ts` | 4 | IamPrismaAdapter.withClient rebinds writes onto the given client |
-| `adapters/prisma/__tests__/prisma.test.ts` | 119 | IamPrismaAdapter |
+| `adapters/prisma/__tests__/prisma.test.ts` | 122 | IamPrismaAdapter |
 | `adapters/redis/__tests__/redis-attributes-merge.test.ts` | 6 | redis setSubjectAttributes distinguishes corruption from a failed read |
 | `adapters/redis/__tests__/redis-input-shape.test.ts` | 5 | IamRedisAdapter direct-call input shape |
 | `adapters/redis/__tests__/redis-io-failure.test.ts` | 8 | IamRedisAdapter connection failure |
-| `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 8 | redis legacy assignment migration is opt-in |
+| `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 10 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
 | `adapters/redis/__tests__/redis.test.ts` | 130 | IamRedisAdapter |
-| **Subtotal** | **1716** | |
+| **Subtotal** | **1739** | |
 
 ---
 
@@ -106,7 +106,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | File | Tests | Covers |
 |---|---|---|
-| `client/__tests__/client-parity.test.ts` | 36 | the three clients answer the same map identically |
+| `client/__tests__/client-parity.test.ts` | 38 | the three clients answer the same map identically |
 | `client/react/__tests__/react-shared-and-stale-closures.test.ts` | 7 | the loading placeholder is not shared writable state |
 | `client/react/__tests__/react-use-permissions-stale.test.ts` | 8 | usePermissions does not serve a previous subject |
 | `client/react/__tests__/react.test.ts` | 22 | createIamAccessControl |
@@ -116,9 +116,9 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `client/vanilla/__tests__/vanilla.test.ts` | 31 | IamAccessClient |
 | `client/vue/__tests__/vue-itself.test.ts` | 5 | createIamVueAccess with Vue itself |
 | `client/vue/__tests__/vue-partial-map.test.ts` | 1 | createIamVueAccess partial permission map |
-| `client/vue/__tests__/vue-reactivity-triggers.test.ts` | 5 | every vue state change the client makes is one a real ref would notify on |
+| `client/vue/__tests__/vue-reactivity-triggers.test.ts` | 6 | every vue state change the client makes is one a real ref would notify on |
 | `client/vue/__tests__/vue.test.ts` | 14 | createIamVueAccess - createAccessState |
-| **Subtotal** | **146** | |
+| **Subtotal** | **149** | |
 
 ---
 
@@ -343,16 +343,16 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `invalidators/redis/__tests__/envelope-channel-binding.test.ts` | 7 | a signed envelope is bound to the channel it was signed for |
 | `invalidators/redis/__tests__/envelope-replay.test.ts` | 9 | a signed envelope is applied at most once |
 | `invalidators/redis/__tests__/redis-invalidator-channel-redaction.test.ts` | 6 | drop warning does not disclose the tenant id |
-| `invalidators/redis/__tests__/redis-invalidator-drop-reporting.test.ts` | 22 | an inbound drop is reported to the operator, not only to the log |
+| `invalidators/redis/__tests__/redis-invalidator-drop-reporting.test.ts` | 26 | an inbound drop is reported to the operator, not only to the log |
 | `invalidators/redis/__tests__/redis-invalidator-event-shape.test.ts` | 8 | Redis invalidator event-shape validation |
 | `invalidators/redis/__tests__/redis-invalidator-handler-isolation.test.ts` | 5 | redis invalidator isolates a throwing handler |
 | `invalidators/redis/__tests__/redis-invalidator-publish-failure.test.ts` | 7 | createIamRedisInvalidator publish failure |
 | `invalidators/redis/__tests__/redis-invalidator-signed-preimage.test.ts` | 4 | signed Redis invalidator pre-image |
 | `invalidators/redis/__tests__/redis-invalidator-subscribe-failure.test.ts` | 6 | a rejected client.subscribe() |
-| `invalidators/redis/__tests__/redis-invalidator.test.ts` | 20 | createIamRedisInvalidator |
+| `invalidators/redis/__tests__/redis-invalidator.test.ts` | 21 | createIamRedisInvalidator |
 | `invalidators/redis/__tests__/redis-signed-path.test.ts` | 32 | a signed round-trip carries every event kind |
 | `invalidators/redis/__tests__/subscribe-failure-visibility.test.ts` | 10 | a redis invalidator that cannot subscribe |
-| **Subtotal** | **159** | |
+| **Subtotal** | **164** | |
 
 ---
 
@@ -371,10 +371,10 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | File | Tests | Covers |
 |---|---|---|
-| `server/__tests__/adapter-failure-mode-parity.test.ts` | 23 | a throwing getUserId denies through the adapter, not the framework |
+| `server/__tests__/adapter-failure-mode-parity.test.ts` | 29 | a throwing getUserId denies through the adapter, not the framework |
 | `server/__tests__/admin-actor-parity.test.ts` | 16 | the actor an admin router authenticated |
 | `server/__tests__/admin-cross-adapter.test.ts` | 148 |  |
-| `server/__tests__/admin-request-validation-parity.test.ts` | 15 | the four admin routers answer one bad request the same way |
+| `server/__tests__/admin-request-validation-parity.test.ts` | 16 | the four admin routers answer one bad request the same way |
 | `server/__tests__/cross-adapter.test.ts` | 111 | the path-deriving integrations build the same tuple |
 | `server/__tests__/development-engine.test.ts` | 19 | the admin helpers with an engine in development mode |
 | `server/__tests__/e2e-http-servers.e2e.test.ts` | 173 | harness |
@@ -395,14 +395,14 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/generic/__tests__/iam-read-json-body.test.ts` | 3 | iamReadJsonBody |
 | `server/generic/__tests__/method-action-and-path.test.ts` | 19 | iamActionForMethod |
 | `server/hono/__tests__/hono.test.ts` | 33 | iamAccessMiddleware (hono) |
-| `server/nest/__tests__/nest-authorize-meta-validation.test.ts` | 22 | a handler decorated with unreadable metadata is denied, not allowed |
+| `server/nest/__tests__/nest-authorize-meta-validation.test.ts` | 24 | a handler decorated with unreadable metadata is denied, not allowed |
 | `server/nest/__tests__/nest-infer-resource-parity.test.ts` | 23 | no route template: agrees with iamDefaultResource |
 | `server/nest/__tests__/nest.test.ts` | 29 | @IamAuthorize decorator |
 | `server/next/__tests__/next-middleware-encoded-path.test.ts` | 6 | next middleware: a path with encoding residue |
 | `server/next/__tests__/next-middleware-environment.test.ts` | 8 | createIamNextMiddleware environment |
 | `server/next/__tests__/next-middleware-rule-matching.test.ts` | 7 | next middleware: a string rule pattern matches as a prefix |
-| `server/next/__tests__/next.test.ts` | 32 | withIamAccess |
-| **Subtotal** | **984** | |
+| `server/next/__tests__/next.test.ts` | 34 | withIamAccess |
+| **Subtotal** | **995** | |
 
 ---
 
@@ -456,14 +456,14 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Area | Files | Tests |
 |---|---|---|
 | Core / compiled engine | 13 | 282 |
-| Adapters | 58 | 1716 |
-| Clients | 12 | 146 |
+| Adapters | 58 | 1739 |
+| Clients | 12 | 149 |
 | Core | 187 | 3377 |
 | Devtools | 9 | 203 |
-| Invalidators | 14 | 159 |
+| Invalidators | 14 | 164 |
 | Observability | 3 | 24 |
-| Server | 31 | 984 |
+| Server | 31 | 995 |
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **348** | **7164** |
+| **Total** | **348** | **7206** |

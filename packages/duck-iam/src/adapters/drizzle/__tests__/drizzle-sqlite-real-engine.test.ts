@@ -5,7 +5,8 @@
 import { DatabaseSync } from 'node:sqlite'
 import { and, eq, gt, inArray, isNull, or } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/sqlite-proxy'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { hasIamErrorCode } from '../../../core/errors'
 import type { AccessControl } from '../../../core/types'
 import type { IamDrizzle } from '../index'
 import { IamDrizzleAdapter } from '../index'
@@ -74,13 +75,18 @@ const OPS = { and, eq, gt, inArray, isNull, or }
  * Both dialects share one SQLite: the mysql branch emits a plain `SELECT ... LIMIT 1` and `INSERT`, which SQLite runs,
  * so the control measures the real mysql chain.
  */
-function adapterFor(dialect: 'sqlite' | 'mysql', db: unknown, onPolicyError?: (err: Error) => void) {
+function adapterFor(
+  dialect: 'sqlite' | 'mysql',
+  db: unknown,
+  onPolicyError?: (err: Error) => void,
+  ops: Partial<typeof OPS> = OPS,
+) {
   return new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, typeof dialect>({
     ...(onPolicyError !== undefined && { onPolicyError }),
     db: db as IamDrizzle.AnyDrizzleDb,
     dialect,
     json: 'string',
-    ops: OPS as unknown as IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, typeof dialect>['ops'],
+    ops: ops as unknown as IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, typeof dialect>['ops'],
     tables: TABLES as unknown as IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, typeof dialect>['tables'],
   })
 }
@@ -251,6 +257,76 @@ describe('drizzle sqlite dialect: an elapsed assignment does not block its own r
       .prepare('select expires_at from iam_assignments where subject_id = ? and role_id = ?')
       .get('sub-1', 'editor')
     expect(row).not.toEqual({ expires_at: null })
+  })
+})
+
+describe('drizzle grants and revokes, against a real SQLite engine', () => {
+  it('assignRoleMany stores the attributes of each row', async () => {
+    const { db } = makeEngine([])
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+
+    await adapter.assignRoleMany([
+      { opts: { attributes: { reason: 'cover' } }, roleId: 'editor', scope: 'org-1', subjectId: 'sub-1' },
+      { roleId: 'editor', scope: 'org-2', subjectId: 'sub-1' },
+    ])
+
+    expect(await adapter.getSubjectScopedRoles('sub-1')).toEqual([
+      { attributes: { reason: 'cover' }, role: 'editor', scope: 'org-1' },
+      { role: 'editor', scope: 'org-2' },
+    ])
+  })
+
+  // SECURITY: `or()` of nothing is no condition, and a `DELETE` without a condition empties the table.
+  it.each(['sqlite', 'mysql'] as const)('an empty batch changes nothing, on %s', async (dialect) => {
+    const log: string[] = []
+    const { db, raw } = makeEngine(log)
+    raw.exec("insert into iam_assignments (id, subject_id, role_id) values ('a1', 'sub-1', 'editor')")
+    const adapter = adapterFor(dialect, db)
+
+    expect(await adapter.revokeRoleMany([])).toEqual([])
+    expect(await adapter.assignRoleMany([])).toEqual([])
+
+    expect(log).toEqual([])
+    expect(await adapter.getSubjectRoles('sub-1')).toEqual(['editor'])
+  })
+
+  it('revokeRoleMany removes the same rows without `ops.or`, one statement for each', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const { or: _or, ...withoutOr } = OPS
+    const outcome = async (ops: Partial<typeof OPS>) => {
+      const log: string[] = []
+      const { db } = makeEngine(log)
+      const adapter = adapterFor('sqlite', db, undefined, ops)
+      for (const id of ['admin', 'editor', 'viewer']) {
+        await adapter.saveRole(role(id, id))
+        await adapter.assignRole('sub-1', id)
+      }
+      const changed = await adapter.revokeRoleMany([
+        { roleId: 'admin', subjectId: 'sub-1' },
+        { roleId: 'never-given', subjectId: 'sub-1' },
+        { roleId: 'viewer', subjectId: 'sub-1' },
+      ])
+      const deletes = log.filter((sql) => /^\s*delete/i.test(sql)).length
+      return { changed, deletes, left: await adapter.getSubjectRoles('sub-1') }
+    }
+
+    expect(await outcome(OPS)).toEqual({ changed: [0, 2], deletes: 1, left: ['editor'] })
+    expect(await outcome(withoutOr)).toEqual({ changed: [0, 2], deletes: 3, left: ['editor'] })
+    warn.mockRestore()
+  })
+
+  it('assignRole reports a database failure as it is, not as an unknown role', async () => {
+    const { db } = makeEngine([], {
+      before: (sql) => {
+        if (/^\s*insert/i.test(sql)) throw new Error('SQLITE_BUSY: database is locked')
+      },
+    })
+    const err = await adapterFor('sqlite', db)
+      .assignRole('sub-1', 'editor')
+      .catch((e: unknown) => e)
+    expect(hasIamErrorCode(err, 'IAM_ROLE_NOT_FOUND')).toBe(false)
+    expect((err as Error).cause).toMatchObject({ message: 'SQLITE_BUSY: database is locked' })
   })
 })
 

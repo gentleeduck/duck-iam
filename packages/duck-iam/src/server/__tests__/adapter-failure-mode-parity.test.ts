@@ -5,9 +5,9 @@ import { IamMemoryAdapter } from '../../adapters/memory'
 import { IamEngine } from '../../core/engine'
 import { iamGuard as expressGuard, iamAccessMiddleware as expressMiddleware } from '../express'
 import { iamExtractEnvironment } from '../generic'
-import { iamAccessMiddleware as honoMiddleware } from '../hono'
+import { iamGuard as honoGuard, iamAccessMiddleware as honoMiddleware } from '../hono'
 import { createIamAdminOperations, IamAuthorize, iamNestAccessGuard } from '../nest'
-import { withIamAccess } from '../next'
+import { createIamNextMiddleware, withIamAccess } from '../next'
 
 // `getUserId` often does I/O, so its failure must reach each adapter's own `onError`.
 // INFO: Express 4 does not catch a rejected middleware promise, so the client would hang.
@@ -37,6 +37,22 @@ function expressRes() {
   }
 }
 
+function honoContext() {
+  return {
+    get: () => undefined,
+    json: (data: unknown, status = 200) => Response.json(data, { status }),
+    req: {
+      header: () => undefined,
+      method: 'GET',
+      param: () => undefined,
+      path: '/post',
+      url: 'https://example.com/post',
+    },
+    set: () => undefined,
+    text: (data: string, status = 200) => new Response(data, { status }),
+  }
+}
+
 describe('a throwing getUserId denies through the adapter, not the framework', () => {
   it('express middleware answers 500 instead of rejecting', async () => {
     const mw = expressMiddleware(engine(), { getUserId: boom })
@@ -61,20 +77,7 @@ describe('a throwing getUserId denies through the adapter, not the framework', (
   it('hono routes it to onError', async () => {
     const onError = vi.fn((_err: Error) => new Response(null, { status: 500 }))
     const mw = honoMiddleware(engine(), { getUserId: boom, onError })
-    const ctx = {
-      get: () => undefined,
-      json: (data: unknown, status = 200) => new Response(JSON.stringify(data), { status }),
-      req: {
-        header: () => undefined,
-        method: 'GET',
-        param: () => undefined,
-        path: '/post',
-        url: 'https://example.com/post',
-      },
-      set: () => undefined,
-      text: (data: string, status = 200) => new Response(data, { status }),
-    }
-    await mw(ctx, async () => undefined)
+    await mw(honoContext(), async () => undefined)
     expect(onError).toHaveBeenCalledOnce()
     expect(onError.mock.calls[0]?.[0]?.message).toBe('idp down')
   })
@@ -115,6 +118,49 @@ describe('a throwing getUserId denies through the adapter, not the framework', (
     const res = expressRes()
     await mw({ method: 'GET', path: '/post' } as Parameters<typeof mw>[0], res as Parameters<typeof mw>[1], vi.fn())
     expect(res.statusCode).toBe(401)
+  })
+})
+
+// An error can name a host or quote a query, and whoever sent the request must not read it.
+describe('without an onError, the answer to a failure says nothing about it', () => {
+  type Answer = { body: unknown; status: number }
+  const express = async (mw: ReturnType<typeof expressMiddleware>): Promise<Answer> => {
+    const res = expressRes()
+    await mw({ method: 'GET', path: '/post' } as Parameters<typeof mw>[0], res as Parameters<typeof mw>[1], vi.fn())
+    return { body: res.body, status: res.statusCode }
+  }
+  const fetched = async (res: Response | null | undefined | void): Promise<Answer> =>
+    res ? { body: await res.json(), status: res.status } : { body: undefined, status: 0 }
+  const request = () => new Request('https://example.com/post')
+  const proceed = async () => undefined
+
+  it.each<[string, () => Promise<Answer>]>([
+    ['express middleware', () => express(expressMiddleware(engine(), { getUserId: boom }))],
+    ['express guard', () => express(expressGuard(engine(), 'read', 'post', { getUserId: boom }))],
+    [
+      'hono middleware',
+      async () => fetched(await honoMiddleware(engine(), { getUserId: boom })(honoContext(), proceed)),
+    ],
+    [
+      'hono guard',
+      async () => fetched(await honoGuard(engine(), 'read', 'post', { getUserId: boom })(honoContext(), proceed)),
+    ],
+    [
+      'next route handler',
+      async () => {
+        const route = withIamAccess(engine(), 'read', 'post', async () => new Response('ok'), { getUserId: boom })
+        return fetched(await route(request(), { params: {} }))
+      },
+    ],
+    [
+      'next middleware',
+      async () => {
+        const rules = [{ pattern: '/post', resource: 'post' }]
+        return fetched(await createIamNextMiddleware(engine(), { getUserId: boom, rules })(request()))
+      },
+    ],
+  ])('%s', async (_name, answer) => {
+    expect(await answer()).toEqual({ body: { error: 'Internal server error' }, status: 500 })
   })
 })
 

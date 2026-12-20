@@ -186,6 +186,13 @@ describe('the length cap on an admin id is the same on all four', () => {
     expect(statuses[0]).not.toBe(400)
   })
 
+  it('a 1025-char :id is a 400 on all four', async () => {
+    for (const [name, attempt] of Object.entries(await allFour({ roleId: 'editor' }, 'x'.repeat(1025)))) {
+      expect(attempt.status, name).toBe(400)
+      expect(attempt.written, name).toEqual([])
+    }
+  })
+
   it('a 1025-char roleId is a 400 on all four', async () => {
     for (const [name, attempt] of Object.entries(await allFour({ roleId: 'x'.repeat(1025) }))) {
       expect(attempt.status, name).toBe(400)

@@ -71,6 +71,16 @@ describe('every vue state change the client makes is one a real ref would notify
     expect(triggersOf(state.error)).toBe(0)
   })
 
+  it('cannot() is true until the map is there, and the opposite of can() after that', async () => {
+    const { vue } = makeTrackingVue()
+    const { usePermissions } = createIamVueAccess<A, R, S>(vue)
+    const state = usePermissions(() => Promise.resolve(MAP))
+    expect(state.cannot('read', 'post')).toBe(true)
+    await state.refetch()
+    expect(state.cannot('read', 'post')).toBe(false)
+    expect(state.cannot('create', 'post')).toBe(true)
+  })
+
   it('a failed load wakes error and loading, and leaves the map cleared', async () => {
     const { triggersOf, vue } = makeTrackingVue()
     const { usePermissions } = createIamVueAccess<A, R, S>(vue)

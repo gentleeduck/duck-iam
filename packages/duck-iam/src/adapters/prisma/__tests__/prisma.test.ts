@@ -394,6 +394,24 @@ describe('IamPrismaAdapter', () => {
       expect((await adapter.getSubjectScopedRoles('user-1')).map((r) => r.scope).sort()).toEqual(['org-1', 'org-2'])
     })
 
+    it('two identical grants at the same moment both succeed and leave one row', async () => {
+      await Promise.all([
+        adapter.assignRole('user-1', 'editor' as Ro, 'org-1'),
+        adapter.assignRole('user-1', 'editor' as Ro, 'org-1'),
+      ])
+      // Both looked before either one wrote, so the second `create` was refused with `P2002`.
+      expect(prisma.accessAssignment.create).toHaveBeenCalledTimes(2)
+      expect(await adapter.getSubjectScopedRoles('user-1')).toEqual([{ role: 'editor', scope: 'org-1' }])
+    })
+
+    it.each<[string, unknown]>([
+      ['a Prisma error', prismaError('P1001', "Can't reach database server")],
+      ['plain text', 'connection closed'],
+    ])('assignRole passes on any other failure of the write, here %s', async (_name, failure) => {
+      vi.mocked(prisma.accessAssignment.create).mockRejectedValueOnce(failure)
+      await expect(adapter.assignRole('user-1', 'editor' as Ro)).rejects.toBe(failure)
+    })
+
     it('deleteRole is idempotent, like every other adapter', async () => {
       await adapter.saveRole({ id: 'r-gone' as Ro, name: 'R', permissions: [] })
       await adapter.deleteRole('r-gone')
@@ -501,7 +519,7 @@ describe('the prisma mock rejects what Prisma rejects', () => {
     await seedRoles(mock, 'editor')
     const adapter = new IamPrismaAdapter<A, R, Ro, S>(mock)
     await adapter.assignRole('user-1', 'editor')
-    // The `findMany` pre-check skips `create` here; a racing P2002 is also swallowed by `assignRole`.
+    // The `findMany` pre-check skips `create` here.
     await expect(adapter.assignRole('user-1', 'editor')).resolves.toBeUndefined()
     expect(await adapter.getSubjectRoles('user-1')).toEqual(['editor'])
   })

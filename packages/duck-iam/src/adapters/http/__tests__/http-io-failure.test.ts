@@ -148,19 +148,29 @@ describe('IamHttpAdapter I/O failure handling', () => {
   })
 
   describe('per-request timeout', () => {
+    /** Never answers; rejects when its signal aborts, as a real `fetch` does. */
+    const hangingFetch = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('The operation was aborted')
+            err.name = 'AbortError'
+            reject(err)
+          })
+        }),
+    ) as unknown as typeof globalThis.fetch
+
     it('aborts a hung request and surfaces the failure', async () => {
-      const fetch = vi.fn(
-        (_url: string, init?: RequestInit) =>
-          new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener('abort', () => {
-              const err = new Error('The operation was aborted')
-              err.name = 'AbortError'
-              reject(err)
-            })
-          }),
-      ) as unknown as typeof globalThis.fetch
-      const adapter = new IamHttpAdapter<A, R, Ro, S>({ ...BASE, fetch, retries: 0, timeoutMs: 20 })
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({ ...BASE, fetch: hangingFetch, retries: 0, timeoutMs: 20 })
       await expect(adapter.listPolicies()).rejects.toThrow(/aborted/)
+    })
+
+    it('a caller that gives up aborts the request before the timeout does', async () => {
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({ ...BASE, fetch: hangingFetch, retries: 0, timeoutMs: 60_000 })
+      const caller = new AbortController()
+      const read = adapter.listPolicies({ signal: caller.signal })
+      caller.abort()
+      await expect(read).rejects.toThrow(/aborted/)
     })
 
     it('timeoutMs: 0 attaches no timeout signal', async () => {

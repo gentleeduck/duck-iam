@@ -462,6 +462,49 @@ describe('createIamAdminHandlers onAdminMutation', () => {
     errSpy.mockRestore()
   })
 
+  // Next 15 and later hand every route its params as a promise.
+  it('assignRole and revokeRole wait for the params, and the event names the subject', async () => {
+    const engine = makeEngine()
+    const events: Array<{ action: string; targetId?: string }> = []
+    const h = createIamAdminHandlers(engine, {
+      authorize: () => true,
+      onAdminMutation: (e) => {
+        events.push(e)
+      },
+    })
+    const canDelete = () => engine.can('user-viewer', 'delete', { attributes: {}, type: 'post' })
+
+    const assigned = await h.assignRole(makeAdminReq({ body: { roleId: 'editor' }, method: 'POST' }), {
+      params: Promise.resolve({ id: 'user-viewer' }),
+    })
+    expect(assigned.status).toBe(200)
+    expect(await canDelete()).toBe(true)
+
+    const revoked = await h.revokeRole(makeAdminReq({ method: 'DELETE' }), {
+      params: Promise.resolve({ id: 'user-viewer', roleId: 'editor' }),
+    })
+    expect(revoked.status).toBe(200)
+    expect(await canDelete()).toBe(false)
+
+    await flushMicrotasks()
+    expect(events.map((e) => [e.action, e.targetId])).toEqual([
+      ['create', 'user-viewer'],
+      ['delete', 'user-viewer'],
+    ])
+  })
+
+  it('params that fail to load are answered with a 500, and nothing is written', async () => {
+    const engine = makeEngine()
+    const assignRole = vi.spyOn(engine.admin, 'assignRole')
+    const h = createIamAdminHandlers(engine, { authorize: () => true })
+    const res = await h.assignRole(makeAdminReq({ body: { roleId: 'editor' }, method: 'POST' }), {
+      params: Promise.reject(new Error('no params')),
+    })
+    expect(res.status).toBe(500)
+    expect(await res.json()).toEqual({ error: 'Internal server error' })
+    expect(assignRole).not.toHaveBeenCalled()
+  })
+
   it('redactPath rewrites event.path before the hook is called', async () => {
     const engine = makeEngine()
     const events: Array<{ path: string }> = []
