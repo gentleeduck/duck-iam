@@ -174,7 +174,7 @@ describe('compileTable: basic classification', () => {
 })
 
 describe('compileTable: role scope/conditions compile into rbacDynamic (literal action+resource, not wildcarded)', () => {
-  it('a permission with conditions gets a cell and lands in rbacDynamic, not rbacResidual', () => {
+  it('a permission with conditions gets a cell and lands in rbacDynamic, not rbacWildcard', () => {
     const conditionalRoles: AccessControl.IRole[] = [
       {
         id: 'owner',
@@ -190,7 +190,7 @@ describe('compileTable: role scope/conditions compile into rbacDynamic (literal 
     ]
     const t = compileTable(conditionalRoles, [], 'and')
     expect(t.actionId.has('update')).toBe(true)
-    expect(t.rbacResidual).toBeNull()
+    expect(t.rbacWildcard.places('update')).toBe(0)
     const idx = t.actionId.get('update')! * t.nResources + t.resourceId.get('post')!
     const grants = t.rbacDynamic[idx]!.get('owner')!
     expect(grants).toHaveLength(1)
@@ -198,13 +198,13 @@ describe('compileTable: role scope/conditions compile into rbacDynamic (literal 
     expect(grants[0]!.scope).toBeUndefined()
   })
 
-  it('a permission with a scope gets a cell and lands in rbacDynamic, not rbacResidual', () => {
+  it('a permission with a scope gets a cell and lands in rbacDynamic, not rbacWildcard', () => {
     const scopedRoles: AccessControl.IRole[] = [
       { id: 'org-admin', name: 'Org Admin', permissions: [{ action: 'update', resource: 'org', scope: 'org-1' }] },
     ]
     const t = compileTable(scopedRoles, [], 'and')
     expect(t.actionId.has('update')).toBe(true)
-    expect(t.rbacResidual).toBeNull()
+    expect(t.rbacWildcard.places('update')).toBe(0)
     const idx = t.actionId.get('update')! * t.nResources + t.resourceId.get('org')!
     const grants = t.rbacDynamic[idx]!.get('org-admin')!
     expect(grants).toHaveLength(1)
@@ -215,7 +215,7 @@ describe('compileTable: role scope/conditions compile into rbacDynamic (literal 
   it('a plain permission (no scope/conditions) still takes the fast mask path, not rbacDynamic', () => {
     const t = compileTable(roles, [], 'and')
     expect(t.actionId.has('read')).toBe(true)
-    expect(t.rbacResidual).toBeNull()
+    expect(t.rbacWildcard.places('read')).toBe(0)
     const idx = t.actionId.get('read')! * t.nResources + t.resourceId.get('post')!
     expect(t.rbacDynamic[idx]).toBeUndefined()
   })
@@ -230,13 +230,18 @@ describe('compileTable: role scope/conditions compile into rbacDynamic (literal 
     },
   )
 
-  it('a wildcarded permission (action: *) is excluded from the cell universe and stays in rbacResidual', () => {
+  it('a wildcarded permission has no cell, and is filed by its patterns under every role that holds it', () => {
     const wildRoles: AccessControl.IRole[] = [
-      { id: 'super', name: 'Super', permissions: [{ action: '*', resource: 'post' }] },
+      { id: 'super', name: 'Super', permissions: [{ action: '*', resource: 'org.*', scope: 'org-1' }] },
+      { id: 'root', inherits: ['super'], name: 'Root', permissions: [] },
+      { id: 'other', name: 'Other', permissions: [{ action: 'read', resource: '*' }] },
     ]
     const t = compileTable(wildRoles, [], 'and')
-    expect(t.actionId.has('*')).toBe(false)
-    expect(t.rbacResidual).not.toBeNull()
+    expect(t.actionId.size + t.resourceId.size).toBe(0)
+    // Place 0 is `*`, place 1 the name itself, place 2 the one prefix length there is.
+    expect([...t.rbacWildcard.at(0, 'update')!.get('org.*')!.keys()]).toEqual(['super', 'root'])
+    expect([...t.rbacWildcard.at(1, 'read')!.get('*')!.keys()]).toEqual(['other'])
+    expect([0, 1, 2].map((place) => t.rbacWildcardResources.at(place, 'org.team'))).toEqual(['*', undefined, 'org.*'])
   })
 
   it('an rbacDynamic grant is listed under every role that has or inherits it', () => {
@@ -263,19 +268,18 @@ describe('compileTable: role scope/conditions compile into rbacDynamic (literal 
   })
 })
 
-describe('compileTable: rbacResidual is never a member of residualPolicies (it is a separate vote, see compiled.lookup)', () => {
-  it('a table with only wildcarded role permissions keeps rbacResidual out of residualPolicies', () => {
+describe('compileTable: a wildcarded role permission is never a residual policy (RBAC is one vote, see compiled.lookup)', () => {
+  it('a table with only wildcarded role permissions has no residual policies', () => {
     const wildRoles: AccessControl.IRole[] = [
       { id: 'super', name: 'Super', permissions: [{ action: '*', resource: 'post' }] },
     ]
     const t = compileTable(wildRoles, [], 'and')
-    expect(t.rbacResidual).not.toBeNull()
-    expect(t.residualPolicies.map((p) => p.id)).not.toContain('__rbac__')
+    expect(t.hasRbacSource).toBe(true)
     expect(t.residualPolicies).toHaveLength(0)
   })
 })
 
-describe('compileTable: hasRbacSource is true from rbacDynamic-only permissions (no simple, no wildcard-residual)', () => {
+describe('compileTable: hasRbacSource is true from rbacDynamic-only permissions (no simple, no wildcard)', () => {
   it('a role with only a scoped permission still reports hasRbacSource', () => {
     const scopedRoles: AccessControl.IRole[] = [
       { id: 'org-admin', name: 'Org Admin', permissions: [{ action: 'update', resource: 'org', scope: 'org-1' }] },

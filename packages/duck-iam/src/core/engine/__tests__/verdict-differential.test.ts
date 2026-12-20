@@ -59,6 +59,8 @@ const ACTIONS = ['read', 'update', 'delete', 'post:create', 'post:edit', 'view:s
 const RESOURCES = ['post', 'comment', 'doc', 'secret', 'org.team', 'org.team.a', 'billing'] as const
 const WILDCARD_ACTIONS = ['*', 'post:*', 'view:*', 'admin.*'] as const
 const WILDCARD_RESOURCES = ['*', 'org.*', 'org:*'] as const
+/** For the many-role sweep alone: one pattern inside another. */
+const NESTED_WILDCARD_RESOURCES = [...WILDCARD_RESOURCES, 'org.team.*'] as const
 const SCOPES = ['org-1', 'org-2', 'org-1.team-a', 'org-1.team-a.sub', ''] as const
 const DEPTS = ['eng', 'sales', 'ops'] as const
 /**
@@ -79,8 +81,8 @@ interface ISweep {
   /** Role counts, cycled. */
   readonly roleCounts: readonly number[]
   /**
-   * A third of the people hold anything up to the whole catalog, and wildcard grants get scopes and conditions. Some
-   * ids and scopes start with `$`, and some scopes are `null`.
+   * A third of the people hold anything up to the whole catalog. Wildcard grants get scopes, conditions, patterns
+   * inside one another and a wildcard on both sides. Some ids and scopes start with `$`, and some scopes are `null`.
    */
   readonly manyRoles: boolean
 }
@@ -112,6 +114,7 @@ interface IStats {
   oddScope: number
   wildcardPerm: number
   conditionedWildcardPerm: number
+  doubleWildcardPerm: number
   scopedPerm: number
   roleLevelScope: number
   conditionedPerm: number
@@ -154,6 +157,7 @@ function newStats(): IStats {
     defaultAllow: 0,
     deny: 0,
     diamondInherits: 0,
+    doubleWildcardPerm: 0,
     dynamicCells: 0,
     emptyAnyCondition: 0,
     failOpenAllow: 0,
@@ -263,10 +267,17 @@ function genPermission(rng: () => number, manyRoles: boolean, stats: IStats): Ac
   const roll = rng()
   if (roll < 0.15) {
     stats.wildcardPerm++
-    const wildcard = randBool(rng)
-      ? { action: pick(rng, WILDCARD_ACTIONS), resource: pick(rng, RESOURCES) }
-      : { action: pick(rng, ACTIONS), resource: pick(rng, WILDCARD_RESOURCES) }
-    if (!manyRoles) return wildcard
+    if (!manyRoles) {
+      return randBool(rng)
+        ? { action: pick(rng, WILDCARD_ACTIONS), resource: pick(rng, RESOURCES) }
+        : { action: pick(rng, ACTIONS), resource: pick(rng, WILDCARD_RESOURCES) }
+    }
+    const side = randInt(rng, 0, 2)
+    if (side === 2) stats.doubleWildcardPerm++
+    const wildcard = {
+      action: side === 1 ? pick(rng, ACTIONS) : pick(rng, WILDCARD_ACTIONS),
+      resource: side === 0 ? pick(rng, RESOURCES) : pick(rng, NESTED_WILDCARD_RESOURCES),
+    }
     const scope = randBool(rng, 0.3) ? { scope: genScope(rng, manyRoles, stats) } : {}
     if (randBool(rng)) return { ...wildcard, ...scope }
     stats.conditionedWildcardPerm++
@@ -723,7 +734,9 @@ describe('E2E verdict parity: compiled table vs interpreter over generated catal
       'wildcardPerm',
       'wildcardRulePattern',
       'wildcardTargetedPolicy',
-      ...(sweep.manyRoles ? (['conditionedWildcardPerm', 'heldOver32', 'oddRoleId', 'oddScope'] as const) : []),
+      ...(sweep.manyRoles
+        ? (['conditionedWildcardPerm', 'doubleWildcardPerm', 'heldOver32', 'oddRoleId', 'oddScope'] as const)
+        : []),
     ]
     for (const key of mustBeNonZero) {
       const value = stats[key]

@@ -140,23 +140,27 @@ describe.each(GRANT_KINDS)('boundary: 100 roles, one %s grant each', (kind) => {
 })
 
 describe('boundary: one bad condition, met more than once', () => {
-  const broken = {
-    action: 'read',
-    conditions: { all: [{ field: 'resource.attributes.blob', operator: 'matches' as const, value: '^a+$' }] },
-    resource: 'doc',
+  const rolesWith = (action: string): AccessControl.IRole[] => {
+    const broken = {
+      action,
+      conditions: { all: [{ field: 'resource.attributes.blob', operator: 'matches' as const, value: '^a+$' }] },
+      resource: 'doc',
+    }
+    return [
+      { id: 'base', name: 'Base', permissions: [broken] },
+      { id: 'child', inherits: ['base'], name: 'Child', permissions: [] },
+    ]
   }
-  const roles: AccessControl.IRole[] = [
-    { id: 'base', name: 'Base', permissions: [broken] },
-    { id: 'child', inherits: ['base'], name: 'Child', permissions: [] },
-  ]
 
   it.each([
-    ['a role listed twice', ['base', 'base']],
-    ['a role and the role it inherits', ['child', 'base']],
-  ])('%s: denies, and reports it once', (_, held) => {
+    ['a role listed twice', 'read', ['base', 'base']],
+    ['a role and the role it inherits', 'read', ['child', 'base']],
+    ['a role listed twice', '*', ['base', 'base']],
+    ['a role and the role it inherits', '*', ['child', 'base']],
+  ])('%s, granting %s: denies, and reports it once', (_, action, held) => {
     const reported: string[] = []
     const request = req(held, 'read', 'doc', { blob: OVERSIZED })
-    const allowed = lookup(compileTable(roles, [], 'and'), 'read', 'doc', request, 'deny', (_err, policy) =>
+    const allowed = lookup(compileTable(rolesWith(action), [], 'and'), 'read', 'doc', request, 'deny', (_err, policy) =>
       reported.push(policy.id),
     )
     expect(allowed).toBe(false)
@@ -294,8 +298,8 @@ function buildPathBAdapter(unrelated: AccessControl.IPolicy): IamMemoryAdapter {
   })
 }
 
-describe('fail-skip matrix - path B: the rbacResidual policy throws (rbacVote catch)', () => {
-  // As in path A: the residual-policy catch casts `defaultEffect` rather than abstaining.
+describe('fail-skip matrix - path B: a role grant throws (rbacVote)', () => {
+  // As in path A: the vote falls back to `defaultEffect` rather than abstaining.
   it("unrelated-vote-present, defaultEffect 'deny', unrelated vote via a residual policy: the throw vetoes", async () => {
     let reported: Error | undefined
     const production = new IamEngine({

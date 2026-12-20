@@ -5,7 +5,7 @@ import { combiners, policyHasDenyRule, safeErrorReport } from '../../evaluate/ev
 import { IAM_RBAC_CONDITION_DEPTH, rolesToPolicy } from '../../rbac/rbac'
 import type { AccessControl, IamRequest } from '../../types'
 import { scopeCovers } from '../engine.libs'
-import { CellKind, type CompiledTable, type DynamicPolicyGroup, type RbacGrant } from './compiled.types'
+import { CellKind, type CompiledTable, type DynamicPolicyGroup, type RbacGrantsByRole } from './compiled.types'
 
 type Caches = { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> }
 
@@ -97,7 +97,7 @@ let votes = 0
  * NOTE: abstaining per grant loses no deny, because role permissions are allow-only.
  */
 function heldGrantApplies(
-  byRole: ReadonlyMap<string, readonly RbacGrant[]>,
+  byRole: RbacGrantsByRole,
   req: IamRequest.IAccessRequest,
   scopeMode: 'flat' | 'hierarchical',
   caches?: Caches,
@@ -126,8 +126,8 @@ function heldGrantApplies(
 }
 
 /**
- * RBAC's single vote, OR'd over `allow`, `rbacDynamic` and `rbacResidual`. A miss votes `defaultEffect` only when
- * some role grants this exact pair; otherwise `null`. See `CompiledTable.rbacResidual` for why it is ONE vote.
+ * RBAC's single vote, OR'd over `allow`, `rbacDynamic` and `rbacWildcard`. A miss votes `defaultEffect` only when
+ * some role grants this pair; otherwise `null`. See `CompiledTable.rbacWildcard` for why it is ONE vote.
  * PERF: only the roles the subject holds are looked at, so the cost does not grow with the catalog.
  */
 function rbacVote(
@@ -144,7 +144,7 @@ function rbacVote(
   if (!table.hasRbacSource) return null
 
   const { roles } = req.subject
-  // Whether any role at all grants this exact pair, this subject's or not.
+  // Whether any role at all grants this pair, this subject's or not.
   let granted = false
 
   // NOTE: `actionId`/`resourceId` are shared with ABAC, so a known dimension does not mean some role grants it.
@@ -171,18 +171,19 @@ function rbacVote(
     }
   }
 
-  // Bound to a local so the narrowing from `null` survives into the catch.
-  const rbacResidual = table.rbacResidual
-  if (rbacResidual) {
-    try {
-      const vote = evaluatePolicyFast(rbacResidual, req, defaultEffect, caches, voteSource, onPolicyError)
-      if (vote !== null) return vote
-    } catch (err) {
-      // Same Indeterminate contract as every other catch on this path.
-      safeErrorReport(onPolicyError, err, rbacResidual)
-      const hasDeny = policyHasDenyRule(rbacResidual)
-      if (voteSource) voteSource.fromDefault = !hasDeny
-      return hasDeny ? false : defaultEffect === 'allow'
+  const { rbacWildcard, rbacWildcardResources } = table
+  const actionPlaces = rbacWildcard.places(action)
+  for (let i = 0; i < actionPlaces; i++) {
+    const byResource = rbacWildcard.at(i, action)
+    if (byResource === undefined) continue
+    // NOTE: throws before any grant is tried when `resource` cannot be matched, so no answer depends on role order.
+    const resourcePlaces = rbacWildcardResources.places(resource)
+    for (let j = 0; j < resourcePlaces; j++) {
+      const pattern = rbacWildcardResources.at(j, resource)
+      const byRole = pattern === undefined ? undefined : byResource.get(pattern)
+      if (byRole === undefined) continue
+      granted = true
+      if (heldGrantApplies(byRole, req, table.scopeMode, caches, onPolicyError)) return true
     }
   }
 

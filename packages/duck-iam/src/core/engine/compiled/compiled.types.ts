@@ -1,4 +1,5 @@
 import type { AccessControl } from '../../types'
+import type { PatternMap } from './compiled.patterns'
 
 /**
  * How the flat policies answer one (action, resource) cell: `CONST_*` is settled at compile time, `DYNAMIC`
@@ -10,10 +11,7 @@ export enum CellKind {
   DYNAMIC = 2,
 }
 
-/**
- * A literal-action/resource role permission with a scope and/or conditions, listed under every role that holds it.
- * WARN: folded into the single RBAC vote by `rbacVote()`, never a separate voter; see `CompiledTable.rbacResidual`.
- */
+/** A role permission that takes more than a bit test, listed under the id of every role that holds it. */
 export interface RbacGrant {
   /** The scope it needs, if any. See `effectiveScopeOf`. */
   readonly scope?: string
@@ -22,6 +20,9 @@ export interface RbacGrant {
   /** The last vote that tried this grant, which a subject meets once per held role that has or inherits it. */
   triedBy: number
 }
+
+/** Grants by the id of the role holding them, so a check reads only those of the roles its subject holds. */
+export type RbacGrantsByRole = ReadonlyMap<string, readonly RbacGrant[]>
 
 /** One policy's pre-filtered candidate rules for a single (action, resource) cell. */
 export interface DynamicPolicyGroup {
@@ -64,23 +65,22 @@ export interface CompiledTable {
   readonly words: number
   /** Valid when kind === DYNAMIC. */
   readonly dynamic: (readonly DynamicPolicyGroup[] | undefined)[]
+  /** Role permissions with a literal action and resource and a scope and/or conditions, per cell. */
+  readonly rbacDynamic: (RbacGrantsByRole | undefined)[]
   /**
-   * Scoped and/or conditioned literal role permissions per cell, by the id of the role holding them. `rbacVote()`
-   * checks them after the mask misses and before `rbacResidual`, as part of the one RBAC vote.
+   * Role permissions with a wildcarded action or resource, by action pattern and then resource pattern.
+   * WARN: `allow`, `rbacDynamic` and this are OR'd into ONE RBAC vote; as three voters an 'and' table would veto.
    */
-  readonly rbacDynamic: (ReadonlyMap<string, readonly RbacGrant[]> | undefined)[]
+  readonly rbacWildcard: PatternMap<ReadonlyMap<string, RbacGrantsByRole>>
+  /** Every resource pattern in `rbacWildcard`, to find the ones that match a request. */
+  readonly rbacWildcardResources: PatternMap<string>
   /** True when any flat-eligible ABAC policy exists (RBAC is tracked separately - see `hasRbacSource`). */
   readonly hasFlatSource: boolean
   /** True when any role grants a permission; only then does RBAC vote in `lookup()`. */
   readonly hasRbacSource: boolean
   /**
-   * The `__rbac__`-style policy for wildcarded action/resource role permissions, or `null` if there are none.
-   * WARN: `allow`, `rbacDynamic` and this are OR'd into ONE RBAC vote; as three voters an 'and' table would veto.
-   */
-  readonly rbacResidual: AccessControl.IPolicy | null
-  /**
    * Policies outside the flat model, run per request via `evaluatePolicyFast`; see `isResidualPolicy` for what keeps
-   * one out. Excludes RBAC; see `rbacResidual`.
+   * one out. Excludes RBAC; see `rbacWildcard`.
    */
   readonly residualPolicies: readonly AccessControl.IPolicy[]
 }

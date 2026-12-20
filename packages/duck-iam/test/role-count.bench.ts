@@ -173,6 +173,24 @@ for (const kind of KINDS) {
   )
 }
 
+// What most people meet in a shared catalog: a wildcard grant that every other role has and they do not. Tenants give
+// each role its own pattern, so there are as many patterns as roles.
+for (const [name, resourceOf] of [
+  ['one resource', () => 'post'],
+  ['a pattern each', (i: number) => `store-${i}.*`],
+] as const) {
+  testByRoleCount(`can(), wildcard grants only other people hold, ${name}, refused`, (count) => {
+    const roles: AccessControl.IRole[] = Array.from({ length: count - 1 }, (_, i) => ({
+      id: `role-${i}`,
+      name: `role-${i}`,
+      permissions: [{ action: '*', resource: resourceOf(i) }],
+    }))
+    roles.push({ id: 'staff', name: 'staff', permissions: [{ action: 'read', resource: 'post' }] })
+    const type = name === 'one resource' ? 'post' : `store-${count - 2}.order`
+    return checksOf(engineFor(roles, ['staff']), { action: 'update', ownerId: 'u', type }, false)
+  })
+}
+
 testByRoleCount('First check for a person with three roles and ten scoped ones, one check a sample', async (count) => {
   const engine = engineFor(catalog('plain', count), threeRoles(count))
   for (let i = 0; i < 10; i++) await engine.admin.assignRole('u', `role-${i}`, `site-${i}`)

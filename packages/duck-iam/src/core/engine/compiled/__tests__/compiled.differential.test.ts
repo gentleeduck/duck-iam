@@ -187,7 +187,7 @@ describe("differential: 'and'-mode soundness - an irrelevant co-located policy a
 
 describe('differential: mixed simple+dynamic RBAC (regression - all sources of one role must OR, not become independent AND voters)', () => {
   // A role's simple and scoped/conditioned grants form one OR'd RBAC vote across the mask, `rbacDynamic` and
-  // `rbacResidual`; as separate 'and' voters, one source's fallback could veto another's hit.
+  // `rbacWildcard`; as separate 'and' voters, one source's fallback could veto another's hit.
   const roles: AccessControl.IRole[] = [
     {
       id: 'editor',
@@ -205,7 +205,6 @@ describe('differential: mixed simple+dynamic RBAC (regression - all sources of o
 
   it("under 'and', the simple grant is not vetoed by the unrelated rbacDynamic permission", () => {
     const t = compileTable(roles, [], 'and')
-    expect(t.rbacResidual).toBeNull()
     const idx = t.actionId.get('update')! * t.nResources + t.resourceId.get('post')!
     expect(t.rbacDynamic[idx]).toHaveLength(1)
     const request = req(['editor'], 'read', 'post')

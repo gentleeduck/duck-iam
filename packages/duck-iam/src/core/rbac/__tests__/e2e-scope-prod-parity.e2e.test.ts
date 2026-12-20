@@ -208,8 +208,8 @@ suite('E2E scope: production vs development parity on real Postgres', () => {
     expect(dev['write@org-a']).toBe(true)
   })
 
-  it('agrees on a wildcard permission inside a scoped role (the residual RBAC path)', async () => {
-    // A wildcarded action keeps the role in `rbacResidual` rather than a cell,
+  it('agrees on a wildcard permission inside a scoped role', async () => {
+    // A wildcarded action files the grant in `rbacWildcard` rather than a cell,
     // which is a different code path in the compiled table.
     await seedRole({ id: 'admin', permissions: [{ action: '*', resource: 'doc' }], scope: 'org-a' })
     await seedAssignment('u1', 'admin', 'org-a')

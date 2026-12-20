@@ -3,7 +3,7 @@ import type { AccessControl, IamRequest } from '../../../types'
 import { compileTable } from '../compiled.compile'
 import { lookup } from '../compiled.lookup'
 
-// Each test flips under a named mutant of `compiled.lookup.ts`: skipping `rbacResidual`,
+// Each test flips under a named mutant of `compiled.lookup.ts`: skipping `rbacWildcard`,
 // `targetRoles.some` -> `.every`, `granted` -> `false`, or `hasFlatSource` -> `false`.
 function req(subjectRoles: readonly string[], action: string, resource: string): IamRequest.IAccessRequest {
   return {
@@ -14,7 +14,7 @@ function req(subjectRoles: readonly string[], action: string, resource: string):
   }
 }
 
-describe('a wildcarded role permission grants only through `rbacResidual`', () => {
+describe('a wildcarded role permission grants only through `rbacWildcard`', () => {
   const wildcardRole: AccessControl.IRole = {
     id: 'super',
     name: 'Super',
@@ -22,9 +22,9 @@ describe('a wildcarded role permission grants only through `rbacResidual`', () =
   }
   const table = compileTable([wildcardRole], [], 'and')
 
-  // Premise: the other two RBAC sources cannot answer, so the grants below must come from `rbacResidual`.
+  // Premise: the other two RBAC sources cannot answer, so the grants below must come from `rbacWildcard`.
   it('is not reachable through the grant mask or the per-cell groups', () => {
-    expect(table.rbacResidual).not.toBeNull()
+    expect(table.rbacWildcard.at(0, 'read')?.has('post')).toBe(true)
     const a = table.actionId.get('read')
     const r = table.resourceId.get('post')
     const idx = a !== undefined && r !== undefined ? a * table.nResources + r : undefined
@@ -110,15 +110,24 @@ describe('"some role grants this, just not yours" is a vote, not silence', () =>
     expect(lookup(table, 'read', 'post', req(['editor'], 'read', 'post'), 'deny')).toBe(true)
   })
 
-  // The residual abstains here (its wildcard is for `comment`); returning that without falling through drops the deny.
-  it('falls through an abstaining residual to the grant check', () => {
+  // No wildcard covers `post` here; answering for the wildcards alone would drop the deny.
+  it('a wildcard grant on another resource does not silence the vote', () => {
     const withWildcard: AccessControl.IRole[] = [
       ...roles,
       { id: 'super', name: 'Super', permissions: [{ action: '*', resource: 'comment' }] },
     ]
     const t = compileTable(withWildcard, [abacAllow], 'and')
-    expect(t.rbacResidual).not.toBeNull()
     expect(lookup(t, 'read', 'post', req([], 'read', 'post'), 'deny')).toBe(false)
+  })
+
+  it.each([
+    ['*', '*'],
+    ['*', 'post'],
+    ['read', '*'],
+  ])('a wildcard grant others hold (%s on %s) is a vote too', (action, resource) => {
+    const t = compileTable([{ id: 'super', name: 'Super', permissions: [{ action, resource }] }], [abacAllow], 'and')
+    expect(lookup(t, 'read', 'post', req([], 'read', 'post'), 'deny')).toBe(false)
+    expect(lookup(t, 'read', 'post', req(['super'], 'read', 'post'), 'deny')).toBe(true)
   })
 
   // Control: at a cell no role mentions, RBAC abstains and the ABAC vote stands alone.
