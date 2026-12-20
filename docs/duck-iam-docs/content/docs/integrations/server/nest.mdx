@@ -237,8 +237,8 @@ export function iamNestAccessGuard<
   TRole extends string = string,
   TScope extends string = string,
 >(
-  engine: IamEngine<TAction, TResource, TRole, TScope>,
-  opts?: IamNest.IGuardOptions<TScope>,
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  opts?: IamNest.IGuardOptions<TScope, TAction, TResource>,
 ): (context: NestExecutionContext) => Promise<boolean>
 ```
 
@@ -246,9 +246,9 @@ export function iamNestAccessGuard<
 | --- | --- | --- | --- |
 | `getUserId` | `(req: NestRequest) => string \| null` | `req.user?.id ?? req.user?.sub ?? null` | Subject id. Synchronous only. |
 | `getEnvironment` | `(req: NestRequest) => IamRequest.IEnvironment` | `iamExtractEnvironment(req)` | `{ ip, userAgent, timestamp }`. |
-| `getResourceId` | `(req: NestRequest) => string \| undefined` | `req.params?.id` | Resource instance id. |
-| `getScope` | `(req: NestRequest) => TScope \| undefined` | none | Used only when the decorator carries no `scope`. |
-| `getResourceAttributes` | `(req, ctx) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | Since 5.2.0. Computes `resource.attributes` before the check. |
+| `getResourceId` | `(req: NestRequest) => string \| undefined` | `req.params?.id` | Which instance the check is about. On `/orgs/:id/posts/:postId` the default names the org, not the post. |
+| `getScope` | `(req: NestRequest) => TScope \| undefined` | none | Used only when the decorator carries no `scope`. Without either, a scoped grant does not apply and a rule reading `scope` cannot fire. |
+| `getResourceAttributes` | `(req, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | Since 5.2.0. Computes `resource.attributes` before the check. |
 | `onUnauthorized` | `(req: NestRequest) => Error` | an `Error` with `status`/`statusCode` `401`, message `Unauthorized` | Builds the error thrown when `getUserId` names no subject. |
 | `onError` | `(err: Error, req: NestRequest) => boolean` | `() => false` | The decision when the check throws. Returning `true` fails open. |
 
@@ -276,22 +276,26 @@ The default `getUserId` reads `req.user.id` then `req.user.sub`, both populated 
 
 ### `getResourceAttributes`
 
-The other wrappers always pass `attributes: {}`, so ownership conditions have to be re-checked in the handler. NestJS is the exception: `getResourceAttributes` fills the attribute bag before `engine.can()` runs, and it receives the already-resolved `action`, `resource`, and `scope` so one function can serve several routes.
+Without it the resource is the route's type and id alone, and a rule on `resource.attributes.*` cannot fire, a deny included. `getResourceAttributes` fills the attribute bag before `engine.can()` runs. It receives the already-resolved `action`, `resource`, `resourceId` and `scope`, so one function can serve several routes. The guards of the other wrappers take the same option.
 
 ```ts
-export interface IGuardOptions<TScope extends string = string> {
+export interface IGuardOptions<
+  TScope extends string = string,
+  TAction extends string = string,
+  TResource extends string = string,
+> {
   getResourceAttributes?: (
     request: NestRequest,
-    ctx: { action: string; resource: string; scope: TScope | undefined },
+    ctx: IamResourceAttributesContext<TAction, TResource, TScope>, // { action, resource, resourceId, scope }
   ) => Readonly<IamPrimitives.Attributes> | Promise<Readonly<IamPrimitives.Attributes>>
 }
 ```
 
 ```ts
 iamNestAccessGuard(engine, {
-  getResourceAttributes: async (req, { resource }) => {
-    if (resource !== 'post') return {}
-    const post = await posts.findById(req.params?.id ?? '')
+  getResourceAttributes: async (_req, { resource, resourceId }): Promise<IamPrimitives.Attributes> => {
+    if (resource !== 'post' || !resourceId) return {}
+    const post = await posts.findById(resourceId)
     // `null` means absent; `undefined` is not a valid AttributeValue.
     return { ownerId: post?.authorId ?? null, status: post?.status ?? null }
   },
@@ -342,7 +346,7 @@ A condition on `environment.ip` without that opt-in reads as a **non-match**, no
 | `getEnvironment`, `getResourceAttributes`, or `engine.can()` throws | `onError(err, req)`, default `false` | `403 Forbidden` from Nest |
 | `getUserId` throws | inside the guard's `try` | `onError(err, req)`, default `false` |
 
-So a client can tell "not logged in" from "not allowed", as on the other adapters. The error `onUnauthorized` returns goes to Nest's exception filter; return an `UnauthorizedException` if your filters look for Nest's own classes.
+So a client can tell "not logged in" from "not allowed", as on the other adapters. The error `onUnauthorized` returns goes to Nest's exception filter. Return an `UnauthorizedException`, or any `HttpException`: from Nest 12 the base filter answers every other `Error` with a 500 unless it has `status`, `statusCode` and a boolean `expose`, which the default error has.
 
 `engine.can()` does not throw on an authorisation failure: it validates the subject id, catches adapter and policy errors, routes them to the engine's `onError` hook, and returns `false`. See [engine methods](/duck-iam/advanced/engine/methods).
 
@@ -357,7 +361,7 @@ export function createIamAdminOperations<
   TRole extends string = string,
   TScope extends string = string,
 >(
-  engine: IamEngine<TAction, TResource, TRole, TScope>,
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   opts: IamNest.IAdminOptions,
 ): {
   listPolicies(req: NestRequest): Promise<AccessControl.IPolicy<TAction, TResource, TRole>[]>
@@ -382,9 +386,10 @@ export class IamAdminController {
 
   constructor(@Inject(IAM_ACCESS_ENGINE_TOKEN) engine) {
     this.h = createIamAdminOperations(engine, {
-      authorize: (req) => req.user?.role === 'platform-admin',
+      // Return who it is, not `true`: a string names the caller in the audit event and on the write itself.
+      authorize: (req) => (req.user?.role === 'platform-admin' ? req.user.id : false),
       onAdminMutation: (event) => auditLog.write(event),
-      redactPath: (p) => p.replace(/\/[^/]+$/, '/:id'),
+      redactPath: (p) => p.replace(/(\/subjects\/)[^/]+/, '$1:id'),
     })
   }
 
@@ -418,7 +423,7 @@ export class IamAdminController {
 
 ### Denials are thrown, not returned
 
-Every operation runs `gateWithActor` first, which throws instead of returning a status:
+Every operation runs the CSRF check and `authorize` first, and throws instead of returning a status:
 
 | Condition | Thrown value |
 | --- | --- |
@@ -426,14 +431,15 @@ Every operation runs `gateWithActor` first, which throws instead of returning a 
 | `authorize` returns falsy | `Error` with `status` and `statusCode` `401`, message `Unauthorized` |
 | `authorize` throws | `Error` with `status`/`statusCode` `500`, message `Internal server error`, the original attached as `cause` |
 
-Map those in an exception filter, or convert them at the controller boundary:
+Nest's own filter answers these with the status they carry, so you need nothing more. Write a filter only for a different body, and never print the message of an error that carries no status: that one is not from this package and may hold anything.
 
 ```ts
 @Catch()
 export class IamAdminExceptionFilter implements ExceptionFilter {
-  catch(err: Error & { status?: number }, host: ArgumentsHost) {
-    const status = err.status ?? 500
-    host.switchToHttp().getResponse().status(status).json({ error: err.message })
+  catch(err: Error & { statusCode?: number; issues?: readonly string[] }, host: ArgumentsHost) {
+    const response = host.switchToHttp().getResponse()
+    if (err.statusCode === undefined) return response.status(500).json({ error: 'Internal server error' })
+    return response.status(err.statusCode).json({ error: err.message, issues: err.issues })
   }
 }
 ```
@@ -444,9 +450,10 @@ A gate failure happens **before** `iamWithAdminAudit`, so a rejected mutation fi
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `authorize` | `(req: NestRequest) => unknown \| Promise<unknown>` | **required** | Runs on every operation, read and write. Return the actor itself, not `true`: `true` authorizes and records `actor: undefined` with a one-time `console.warn`. |
+| `authorize` | `(req: NestRequest) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every operation, read and write. Return the actor itself, not `true`: `true` authorizes and records `actor: undefined` with a one-time `console.warn`. |
 | `csrfCheck` | `((req) => boolean \| Promise<boolean>) \| false` | `iamDefaultCsrfCheck` | Runs on reads **and** writes here. `false` disables it. |
 | `onAdminMutation` | `IamAdminAudit.Hook` | none | Fire-and-forget, fires on success and failure, never on a read. |
+| `getMutationActor` | `(actor: IamAdminActor) => string \| undefined` | none | Names the caller for `engine.admin`, which the adapters store as `created_by` / `updated_by`. A string from `authorize` is used without it; an object names nobody until this picks the field. |
 | `redactPath` | `(path: string) => string` | identity | Rewrites `event.path` before the hook. |
 | `onAuditHookError` | `(err, event) => void` | `console.error` | Sink for a throwing hook. |
 | `includeErrorMessage` | `boolean` | `false` | `event.error` becomes `err.message` instead of the class name. |
@@ -459,20 +466,20 @@ Because Nest owns the response, these three hooks return an **error to throw** r
 | `onForbidden` | `(req) => Error` with `status`/`statusCode` `403`, message `Forbidden (CSRF check failed)` |
 | `onError` | `(err, req) => Error` with `status`/`statusCode` `500`, message `Internal server error`, the original as `cause` |
 
-Both `status` and `statusCode` are set: `statusCode` because Nest's base filter routes a non-`HttpException` to `handleUnknownError`, whose only non-500 branch duck-types `err.statusCode && err.message`; `status` is kept for express-style consumers.
+The default errors have `status`, `statusCode` and a boolean `expose`, the shape of an `http-errors` error. Nest's base filter reads `statusCode` alone up to Nest 11 and all three from Nest 12; an error without them is answered with a 500. In your own hook, return an `HttpException`.
 
-`onError` used to re-throw the original, so every failure except 401/403 arrived at the host with no status at all and an engine error's message rode out intact; `includeErrorMessage: false` governs only the *audit* string, so a driver error reading `DB password=hunter2` reached the host's filter with the flag off. Returning the original from a custom `onError` is now a deliberate choice.
+`onError` covers the reads and the mutations alike. Its default keeps the original error out of the response, because a driver's message can carry a host name or a credential, and `includeErrorMessage` governs only the *audit* string. Returning the original from a custom `onError` is a deliberate choice.
 
 A document that fails the engine validator is the exception: it throws with `status`/`statusCode` `400` and the validator's `issues` attached, because a malformed document is the caller's mistake and a 500 tells a client to retry a request that can never succeed.
 
-The last four options are the shared `IamAdminAudit.IOptions`, documented once on the [generic helpers page](/duck-iam/integrations/server/generic).
+`csrfCheck`, `redactPath`, `onAuditHookError` and `includeErrorMessage` are the shared `IamAdminAudit.IOptions`, documented once on the [generic helpers page](/duck-iam/integrations/server/generic).
 
 <Callout tone="warning" title="authorize is mandatory">
 `createIamAdminOperations` throws at construction when `opts.authorize` is not a function: the coded `IamError` `IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED` (`meta: { framework: 'nest', fn: 'createIamAdminOperations' }`). The operations write policies, roles, and assignments straight to the adapter, so a controller cannot be instantiated unguarded.
 </Callout>
 
 <Callout tone="warning" title="CSRF check is on by default, including on reads">
-`iamDefaultCsrfCheck` runs before `authorize`, rejecting requests whose `Sec-Fetch-Site` is `cross-site` or `cross-origin` with a thrown error carrying `status`/`statusCode` `403`, and firing no audit event. It applies to `listPolicies` and `listRoles` as well as to the four mutations: the read gate calls the same `gateWithActor`. Nest was once the only adapter checking reads; the other three were aligned to it rather than the other way round. A predicate that throws is also a refusal. Requests with no such header (curl, service-to-service) pass and must be gated by bearer or mTLS auth inside `authorize`. A one-time `console.info` names the change when you did not pass `csrfCheck` explicitly.
+`iamDefaultCsrfCheck` runs before `authorize`, rejecting requests whose `Sec-Fetch-Site` is `cross-site` or `cross-origin` with a thrown error carrying `status`/`statusCode` `403`, and firing no audit event. It applies to `listPolicies` and `listRoles` as well as to the four mutations, as on the other three adapters. A predicate that throws is also a refusal. Requests with no such header (curl, service-to-service) pass and must be gated by bearer or mTLS auth inside `authorize`. A one-time `console.info` names the change when you did not pass `csrfCheck` explicitly.
 </Callout>
 
 <Callout tone="info" title="Scoped revoke is not on the operations">
@@ -491,9 +498,9 @@ The last four options are the shared `IamAdminAudit.IOptions`, documented once o
 | `IAM_ACCESS_METADATA_KEY` | `string`: `'duck-iam:authorize'` | `reflect-metadata` key for the decorator |
 | `NestRequest` | interface | The request shape the guard reads |
 | `IamNest.IAuthorizeMeta<TAction, TResource, TScope>` | interface | `action`, `resource`, `scope`, `infer` |
-| `IamNest.IGuardOptions<TScope>` | interface | Guard extractors and `onError` |
-| `IamNest.IAdminAuthorize` | type | `(req) => boolean \| Promise<boolean>` |
-| `IamNest.IAdminOptions` | interface | `authorize` plus `IamAdminAudit.IOptions` |
+| `IamNest.IGuardOptions<TScope, TAction, TResource>` | interface | Guard extractors, `onUnauthorized` and `onError` |
+| `IamNest.IAdminAuthorize` | type | `(req) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>`: an actor, a boolean, or nothing |
+| `IamNest.IAdminOptions` | interface | `authorize` plus `onUnauthorized`, `onForbidden`, `onError`, `onAdminMutation`, `getMutationActor`, and `IamAdminAudit.IOptions` |
 
 ```ts
 import type { IamNest, NestRequest } from '@gentleduck/iam/server/nest'
@@ -517,7 +524,7 @@ The namespace is type-only and costs nothing at runtime.
 - Nothing in this module ever answers 404. Every refusal it produces is 400, 401, 403 or 500.
 - `getUserId` here is synchronous, unlike the Next.js wrapper. Resolve the session in an earlier guard or middleware and put the id on `req.user`, `req.session`, or `req.identity`.
 - `reflect-metadata` is optional but recommended: load it once at the application entry point so the metadata is visible to Nest's own tooling as well as to this guard.
-- Admin operations throw `Error & { status }`; without an exception filter Nest reports them as 500 rather than 401 or 403.
+- Admin operations throw instead of returning. Nest's base filter answers with the status the error carries; a filter of your own has to read `err.statusCode` itself.
 
 ## See also
 

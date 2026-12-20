@@ -21,7 +21,7 @@ import type { IamPrisma } from '@gentleduck/iam/adapters/prisma'
 
 <Steps>
   <Step>
-    **Add the four models** to your `schema.prisma`. A copy ships at `node_modules/@gentleduck/iam/src/adapters/prisma/schema.prisma`.
+    **Add the four models** to your `schema.prisma`. The package does not ship the schema file, so copy the models from here.
 
     ```prisma
     model AccessPolicy {
@@ -91,7 +91,7 @@ import type { IamPrisma } from '@gentleduck/iam/adapters/prisma'
   <Step>
     **Replace the unique index by hand.** This step is not hygiene: skip it and `assignRole` accumulates duplicate unscoped grants under concurrency.
 
-    `scope` is nullable, SQL unique indexes treat NULLs as distinct, and Prisma can express neither `NULLS NOT DISTINCT` nor a `coalesce` index. So `@@unique([subjectId, roleId, scope])` does **not** prevent two identical *unscoped* grants. `assignRole` is a read-then-write (the composite key includes a nullable column, so `upsert` cannot address the row) and a read cannot make a write atomic. The index is what actually decides the outcome: the e2e suite measures twenty concurrent identical unscoped grants leaving **three** rows under the plain index and exactly one under `NULLS NOT DISTINCT`.
+    `scope` is nullable, SQL unique indexes treat NULLs as distinct, and Prisma can express neither `NULLS NOT DISTINCT` nor a `coalesce` index. So `@@unique([subjectId, roleId, scope])` does **not** prevent two identical *unscoped* grants. `assignRole` is a read-then-write (the composite key includes a nullable column, so `upsert` cannot address the row) and a read cannot make a write atomic. The index is what actually decides the outcome: under the plain index each of several concurrent identical unscoped grants can insert its own row. Under `NULLS NOT DISTINCT` the e2e suite runs twenty at once and finds exactly one row.
 
     ```sql
     -- Postgres 15+
@@ -99,9 +99,15 @@ import type { IamPrisma } from '@gentleduck/iam/adapters/prisma'
     CREATE UNIQUE INDEX "iam_assignments_subject_id_role_id_scope_key"
       ON "iam_assignments" ("subject_id", "role_id", "scope") NULLS NOT DISTINCT;
 
-    -- MySQL / SQLite
+    -- MySQL 8.0.13+
+    DROP INDEX `iam_assignments_subject_id_role_id_scope_key` ON `iam_assignments`;
+    CREATE UNIQUE INDEX `iam_assignments_subject_id_role_id_scope_key`
+      ON `iam_assignments` (`subject_id`, `role_id`, (coalesce(`scope`, '')));
+
+    -- SQLite
+    DROP INDEX "iam_assignments_subject_id_role_id_scope_key";
     CREATE UNIQUE INDEX "iam_assignments_subject_id_role_id_scope_key"
-      ON "iam_assignments" ("subject_id", "role_id", (coalesce("scope", '')));
+      ON "iam_assignments" ("subject_id", "role_id", coalesce("scope", ''));
     ```
   </Step>
   <Step>
@@ -185,6 +191,8 @@ Four models, one relation. `AccessAssignment.roleId` references `AccessRole.id` 
         String algorithm "default deny-overrides"
         Json rules
         Json targets "nullable"
+        String createdBy "nullable"
+        String updatedBy "nullable"
         DateTime createdAt
         DateTime updatedAt
     }
@@ -196,6 +204,8 @@ Four models, one relation. `AccessAssignment.roleId` references `AccessRole.id` 
         StringList inherits "default empty"
         String scope "nullable, NULL means global"
         Json metadata "nullable"
+        String createdBy "nullable"
+        String updatedBy "nullable"
         DateTime createdAt
         DateTime updatedAt
     }
@@ -218,9 +228,11 @@ Four models, one relation. `AccessAssignment.roleId` references `AccessRole.id` 
         DateTime updatedAt
     }`} />
 
-The models map to the same physical table names the [Drizzle schemas](/duck-iam/integrations/adapters/drizzle#storage-layout) use (`iam_policies`, `iam_roles`, `iam_assignments`, `iam_subject_attrs`) with snake-case column names via `@map`. The two adapters can therefore read the same database. The Prisma schema is a reduced mirror: Prisma cannot express CHECK constraints or partial indexes, so the blank-string and date-ordering checks the Drizzle schemas carry are absent and the adapter validates instead, and `iam_assignments` has no `starts_at` / `expires_at` / `attributes`. If you plan to share a database, generate the tables from the Drizzle schema (it is the superset) and point Prisma at them.
+The models map to the same physical table names the [Drizzle schemas](/duck-iam/integrations/adapters/drizzle#storage-layout) use (`iam_policies`, `iam_roles`, `iam_assignments`, `iam_subject_attrs`) with snake-case column names via `@map`. Do not point both adapters at one database all the same: `inherits` and `algorithm` have different column types, and this adapter does not read `starts_at` / `expires_at`, so a grant that has ended under Drizzle would still count here.
 
-`inherits` is `String[]`, a native array, which restricts this exact schema to Postgres and CockroachDB. On MySQL, SQLite, SQL Server, or MongoDB change it to `Json`: the adapter reads `row.inherits ?? []` and writes `r.inherits ?? []`, so a JSON array round-trips identically.
+The Prisma schema is a reduced mirror. Prisma cannot express CHECK constraints or partial indexes, so the blank-string and date-ordering checks the Drizzle schemas carry are absent, and the adapter does not replace them: a name, subject id or scope of only spaces is stored. `iam_assignments` has no `starts_at` / `expires_at` / `attributes`.
+
+`inherits` is `String[]`, a native array, which restricts this exact schema to Postgres and CockroachDB. On MySQL, SQLite, SQL Server, or MongoDB change it to `Json`: the adapter takes any JSON array and leaves an empty one out, so a role reads back the same.
 
 `@@unique([subjectId, roleId, scope])` is what makes an assignment addressable and what `updateAssignmentScope` has to work around, and, once you replace it in a migration, what makes `assignRole` idempotent under concurrency. `@@index([subjectId])` serves every subject read, `@@index([roleId])` backs the cascade and the role-wide revoke, and `@@index([subjectId, scope])` backs the scoped-subject lookup.
 
@@ -243,7 +255,7 @@ The models map to the same physical table names the [Drizzle schemas](/duck-iam/
 | `getSubjectAttributes(id)` | `accessSubjectAttr.findUnique({ where: { subjectId } })` |
 | `setSubjectAttributes(id, attrs)` | read, merge in JavaScript, `accessSubjectAttr.upsert` |
 
-`deleteRole(id)` is `accessRole.deleteMany({ where: { id } })`, and the relation's `onDelete: Cascade` removes that role's assignments with it. Both deletes use `deleteMany` rather than `delete` because Prisma's `delete` raises `P2025` when nothing matches, so deleting a row that is already gone threw here and no-opped on the other five adapters.
+`deleteRole(id)` is `accessRole.deleteMany({ where: { id } })`, and the relation's `onDelete: Cascade` removes that role's assignments with it. It then reads every role and saves again each one that inherited the deleted id, without that id. Both deletes use `deleteMany` rather than `delete` because Prisma's `delete` raises `P2025` when nothing matches, so deleting a row that is already gone threw here and no-opped on the other five adapters.
 
 ## Transactions and consistency
 
@@ -256,7 +268,8 @@ Otherwise every call is independent:
 | `savePolicy` / `saveRole` | one `upsert` | yes |
 | `assignRole` | `findMany`, then `create` when absent | idempotent; atomicity comes from the unique index, not the read |
 | `revokeRole` | one `deleteMany` | yes |
-| `deletePolicy` / `deleteRole` | one `deleteMany` | yes, cascade included |
+| `deletePolicy` | one `deleteMany` | yes |
+| `deleteRole` | `deleteMany`, `findMany`, then one `upsert` per role that inherited it | **no**: only the role and its grants go together |
 | `setSubjectAttributes` | `findUnique`, merge in JS, `upsert` | **no**: read-modify-write |
 | `updateAssignmentScope` | `findMany`, `deleteMany`, `updateMany` | **no**: three statements |
 
@@ -291,7 +304,7 @@ Otherwise every call is independent:
 <MermaidDiagram chart={`flowchart TD
     A["updateAssignmentScope(subject, role, from, to)"] --> B["findMany where scope = from, take 1"]
     B --> C{"source row exists?"}
-    C -- "no" --> D["return false, engine falls back to revoke + assign"]
+    C -- "no" --> D["return false, nothing is written"]
     C -- "yes" --> J{"from and to equal? compared in JavaScript"}
     J -- "yes" --> H
     J -- "no" --> E["deleteMany where scope = to"]
@@ -341,7 +354,7 @@ The returned object is rebuilt key by key into a fresh `Record` rather than hand
 ## See also
 
 - [Adapters overview](/duck-iam/integrations/adapters) for how the four stores fit together
-- [Drizzle adapter](/duck-iam/integrations/adapters/drizzle) for the same tables with per-grant expiry, audit columns, and an error hook
+- [Drizzle adapter](/duck-iam/integrations/adapters/drizzle) for per-grant expiry, per-grant attributes, and an error hook
 - [Custom adapter](/duck-iam/integrations/adapters/custom) for the full interface contract and the compliance suite
 - [Scoped roles](/duck-iam/core/roles/scoped) for what a scope means at evaluation time
 - [Admin API](/duck-iam/advanced/engine/admin) for the calls that reach these methods
