@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamEngine } from '../../../core/engine'
+import { fail } from '../../../core/errors'
 import type { AccessControl } from '../../../core/types'
 import {
   createIamSubjectCan,
@@ -171,6 +172,13 @@ describe('iamErrorToAuditString', () => {
 
   it('returns Error.message when includeMessage is true', () => {
     expect(iamErrorToAuditString(new Error('explicit'), true)).toBe('explicit')
+  })
+
+  // The class behind an `IamError` has an internal name, which tells the reader of an audit trail nothing.
+  it('names an IamError as IamError, and by its code when includeMessage is true', () => {
+    const refused = fail('IAM_VALIDATION_FAILED', { issues: [], kind: 'policy' })
+    expect(iamErrorToAuditString(refused)).toBe('IamError')
+    expect(iamErrorToAuditString(refused, true)).toBe('IAM_VALIDATION_FAILED')
   })
 
   it('tags non-Error throws + caps length when includeMessage is true', () => {

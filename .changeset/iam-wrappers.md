@@ -1,0 +1,15 @@
+---
+'@gentleduck/iam': patch
+---
+
+**Under NestJS 12, a refusal answers with its own status again.** Nest 12 reads more from a thrown error than Nest 11
+did, and ours did not have it. A request without a user, a refused admin call, a failed CSRF check and a malformed
+document were all answered with a 500 instead of 401, 401, 403 and 400. They were refused all the same. If you build the
+error yourself in `onUnauthorized`, `onForbidden` or `onError`, return an `HttpException`, or set `status`, `statusCode`
+and a boolean `expose` on it.
+
+**A failed admin read in NestJS goes through `onError`.** `listPolicies` and `listRoles` let the engine's error out as it
+was thrown. They now answer a fixed 500 with the original as `cause`, as the mutations do and as the other three adapters
+do.
+
+**The audit trail calls an `IamError` an `IamError`.** `event.error` said `KitErrorImpl`, an internal class name.
