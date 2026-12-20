@@ -262,10 +262,14 @@ export class IamFileAdapter<
   }
 
   /**
-   * Reads a top-level `policies`/`roles` field: missing is empty, wrong-typed throws.
-   * SECURITY: loading a corrupt `policies` field as `{}` would erase every deny in the store.
+   * Reads a top-level field: missing is empty, wrong-typed throws.
+   * SECURITY: a corrupt `policies` read as `{}` would erase every deny in the store, and a corrupt `assignments` or
+   * `attributes` what those denies look at.
    */
-  private _rootField(parsed: Record<string, unknown>, name: 'policies' | 'roles'): Record<string, unknown> {
+  private _rootField(
+    parsed: Record<string, unknown>,
+    name: 'policies' | 'roles' | 'assignments' | 'attributes',
+  ): Record<string, unknown> {
     const v = parsed[name]
     if (v === undefined || v === null) return {}
     if (isPlainObject(v)) return v
@@ -350,10 +354,10 @@ export class IamFileAdapter<
         const state: IamFile.IState<TAction, TResource, TRole, TScope> = {
           policies,
           roles,
-          ...parseFileAssignments<TRole, TScope>(parsed.assignments, (rowId, reason) =>
+          ...parseFileAssignments<TRole, TScope>(this._rootField(parsed, 'assignments'), (rowId, reason) =>
             this._reportPolicyError(new Error(`assignments[${rowId}]: ${reason}`), rowId),
           ),
-          ...parseFileAttributes(parsed.attributes, (rowId, reason) =>
+          ...parseFileAttributes(this._rootField(parsed, 'attributes'), (rowId, reason) =>
             this._reportPolicyError(new Error(`attributes[${rowId}]: ${reason}`), rowId),
           ),
         }
@@ -624,18 +628,13 @@ export class IamFileAdapter<
 
 /** Structural parser for the `assignments` map; malformed rows are reported and kept in `corruptAssignments`. */
 function parseFileAssignments<TRole extends string, TScope extends string>(
-  raw: unknown,
+  raw: Record<string, unknown>,
   report: (rowId: string, reason: string) => void,
 ): {
   assignments: Record<string, Array<{ role: TRole; scope?: TScope }>>
   corruptAssignments: Map<string, unknown>
 } {
   const corruptAssignments = new Map<string, unknown>()
-  if (raw === undefined || raw === null) return { assignments: Object.create(null), corruptAssignments }
-  if (typeof raw !== 'object' || Array.isArray(raw)) {
-    report('__root__', `expected object, got ${Array.isArray(raw) ? 'array' : typeof raw}`)
-    return { assignments: Object.create(null), corruptAssignments }
-  }
   const out: Record<string, Array<{ role: TRole; scope?: TScope }>> = Object.create(null)
   for (const [rowId, rowVal] of Object.entries(raw)) {
     if (!Array.isArray(rowVal)) {
@@ -677,15 +676,10 @@ function parseFileAssignments<TRole extends string, TScope extends string>(
 
 /** Structural parser for the `attributes` map; malformed rows are reported and kept in `corruptAttributes`. */
 function parseFileAttributes(
-  raw: unknown,
+  raw: Record<string, unknown>,
   report: (rowId: string, reason: string) => void,
 ): { attributes: Record<string, IamPrimitives.Attributes>; corruptAttributes: Map<string, unknown> } {
   const corruptAttributes = new Map<string, unknown>()
-  if (raw === undefined || raw === null) return { attributes: Object.create(null), corruptAttributes }
-  if (typeof raw !== 'object' || Array.isArray(raw)) {
-    report('__root__', `expected object, got ${Array.isArray(raw) ? 'array' : typeof raw}`)
-    return { attributes: Object.create(null), corruptAttributes }
-  }
   const out: Record<string, IamPrimitives.Attributes> = Object.create(null)
   for (const [rowId, rowVal] of Object.entries(raw)) {
     if (typeof rowVal !== 'object' || rowVal === null || Array.isArray(rowVal)) {

@@ -60,12 +60,12 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/drizzle/__tests__/with-client.test.ts` | 5 | IamAdapter.withClient |
 | `adapters/file/__tests__/file-atomic-write.test.ts` | 7 | file adapter writes atomically when the driver supports rename |
 | `adapters/file/__tests__/file-containment-window.test.ts` | 3 | file adapter containment is checked on a cache miss and on every write |
-| `adapters/file/__tests__/file-corrupt-assignments.test.ts` | 16 | file adapter: a malformed assignments row fails closed |
+| `adapters/file/__tests__/file-corrupt-assignments.test.ts` | 23 | file adapter: a malformed assignments row fails closed |
 | `adapters/file/__tests__/file-corrupt-attributes-persist.test.ts` | 3 | file adapter: a corrupt attributes row survives a flush |
 | `adapters/file/__tests__/file-failed-write-cache.test.ts` | 5 | a write the store refused leaves no grant behind |
 | `adapters/file/__tests__/file-input-shape.test.ts` | 3 | IamFileAdapter direct-call input shape |
 | `adapters/file/__tests__/file-io-failure.test.ts` | 5 | IamFileAdapter I/O failure handling |
-| `adapters/file/__tests__/file-malformed-payload.test.ts` | 21 | IamFileAdapter malformed assignments/attributes |
+| `adapters/file/__tests__/file-malformed-payload.test.ts` | 24 | IamFileAdapter malformed assignments/attributes |
 | `adapters/file/__tests__/file-rootdir-warn.test.ts` | 5 | the missing-rootDir warning, against a module whose latch has not fired |
 | `adapters/file/__tests__/file.test.ts` | 111 | IamFileAdapter |
 | `adapters/http/__tests__/http-compliance.test.ts` | 75 |  |
@@ -97,7 +97,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 8 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
 | `adapters/redis/__tests__/redis.test.ts` | 130 | IamRedisAdapter |
-| **Subtotal** | **1696** | |
+| **Subtotal** | **1706** | |
 
 ---
 
@@ -452,7 +452,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Area | Files | Tests |
 |---|---|---|
 | Core / compiled engine | 13 | 261 |
-| Adapters | 57 | 1696 |
+| Adapters | 57 | 1706 |
 | Clients | 11 | 139 |
 | Core | 186 | 3265 |
 | Devtools | 9 | 201 |
@@ -462,4 +462,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 145 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **344** | **6887** |
+| **Total** | **344** | **6897** |

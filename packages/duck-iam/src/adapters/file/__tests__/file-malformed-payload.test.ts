@@ -54,13 +54,6 @@ async function makeAdapter(
 }
 
 describe('IamFileAdapter malformed assignments/attributes', () => {
-  it('drops assignments when the whole field is a string', async () => {
-    const { adapter, errors } = await makeAdapter({ assignments: 'oops' })
-    const roles = await adapter.getSubjectRoles('user-1')
-    expect(roles).toEqual([])
-    expect(errors.some((e) => e.includes('expected object'))).toBe(true)
-  })
-
   it('refuses to read an individual assignment row whose value is a string', async () => {
     const { adapter, errors } = await makeAdapter({
       assignments: {
@@ -127,13 +120,6 @@ describe('IamFileAdapter malformed assignments/attributes', () => {
     expect(errors).toHaveLength(0)
   })
 
-  it('drops attributes when the whole field is a string', async () => {
-    const { adapter, errors } = await makeAdapter({ attributes: 'oops' })
-    const attrs = await adapter.getSubjectAttributes('user-1')
-    expect(attrs).toEqual({})
-    expect(errors.some((e) => e.includes('expected object'))).toBe(true)
-  })
-
   it('drops an individual attributes row that is a string', async () => {
     const { adapter, errors } = await makeAdapter({
       attributes: {
@@ -163,12 +149,6 @@ describe('IamFileAdapter malformed assignments/attributes', () => {
     expect(errors).toHaveLength(0)
   })
 
-  it('drops array as the root assignments value', async () => {
-    const { adapter, errors } = await makeAdapter({ assignments: ['not-an-object'] })
-    expect(await adapter.getSubjectRoles('any')).toEqual([])
-    expect(errors.some((e) => e.includes('expected object'))).toBe(true)
-  })
-
   it('drops array as an inner attributes row', async () => {
     const { adapter, errors } = await makeAdapter({
       attributes: {
@@ -179,16 +159,27 @@ describe('IamFileAdapter malformed assignments/attributes', () => {
     expect(errors.some((e) => e.includes('user-bad'))).toBe(true)
   })
 
-  // A corrupt root field is refused, not read as an empty set: loading zero
-  // policies would drop every deny the store holds.
-  it('refuses a wrong-typed policies root instead of loading it as empty', async () => {
-    const { adapter } = await makeAdapter({ policies: [] })
-    expect(await rejectsWithCode(adapter.listPolicies(), 'IAM_FILE_STORE_FIELD_INVALID')).toBe(true)
-  })
-
-  it('refuses a wrong-typed roles root instead of loading it as empty', async () => {
-    const { adapter } = await makeAdapter({ roles: 'oops' })
-    expect(await rejectsWithCode(adapter.listRoles(), 'IAM_FILE_STORE_FIELD_INVALID')).toBe(true)
+  // A corrupt root field is refused, not read as empty: that would drop every deny the store holds, or every role and
+  // attribute a deny looks at.
+  it.each([
+    ['policies', []],
+    ['policies', 'oops'],
+    ['roles', 'oops'],
+    ['assignments', []],
+    ['assignments', [{ role: 'editor' }]],
+    ['assignments', 'oops'],
+    ['attributes', [{ tier: 'pro' }]],
+    ['attributes', 0],
+  ])('refuses the store when %s is %j', async (field, value) => {
+    const { adapter } = await makeAdapter({ [field]: value })
+    const reads = [
+      adapter.listPolicies(),
+      adapter.listRoles(),
+      adapter.getSubjectRoles('u1'),
+      adapter.getSubjectScopedRoles('u1'),
+      adapter.getSubjectAttributes('u1'),
+    ]
+    for (const read of reads) expect(await rejectsWithCode(read, 'IAM_FILE_STORE_FIELD_INVALID')).toBe(true)
   })
 
   it('refuses to load a store whose root is not an object', async () => {

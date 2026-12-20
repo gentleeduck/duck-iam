@@ -40,6 +40,11 @@ targets, so a policy meant for one role applied to everybody. The lines above do
 conditions, so everyone with the role got the permission. They now skip it, like any other `conditions` that cannot be
 read. Leaving `conditions` out, or `null`, still means there are none.
 
+**The file adapter refuses a store whose `assignments` or `attributes` is not an object.** It read such a field as empty,
+so a deny that looks at a role or an attribute stopped applying, and the next write replaced the field in the file.
+`policies` and `roles` were refused already. A list is refused too, also an empty one: write `{}`, or leave the field
+out.
+
 **A broken rule is not passed over.** In an `allow-overrides` policy with a wildcard, production could allow on one rule
 and never look at a deny whose `conditions` it cannot read. Development denied. Both now deny, and `onPolicyError` gets
 the error.
