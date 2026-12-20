@@ -2,6 +2,7 @@
 
 import { evalConditionGroup } from '../conditions/conditions'
 import { throwIamError } from '../errors'
+import { toErrorText } from '../errors/normalize'
 import { IAM_RBAC_POLICY_ID } from '../rbac/rbac'
 import { matchesAction, matchesResource } from '../resolve'
 import type { AccessControl, IamRequest } from '../types'
@@ -9,6 +10,7 @@ import {
   combiners,
   firstApplicableOrder,
   indexPolicy,
+  isAlgorithm,
   isRuleEffect,
   policyApplies,
   policyHasDenyRule,
@@ -126,10 +128,9 @@ export function evaluatePolicy(
     }
   }
 
-  // SECURITY: own properties only, and Indeterminate rather than a verdict, as the fast path already is. An
-  // inherited `constructor` is a function and answered a decision object with no `effect` at all.
-  if (!Object.hasOwn(combiners, policy.algorithm)) {
-    throwIamError('IAM_EVALUATE_ALGORITHM_UNKNOWN', { policyId: policy.id, algorithm: String(policy.algorithm) })
+  // SECURITY: Indeterminate rather than a verdict, as on the fast path.
+  if (!isAlgorithm(policy.algorithm)) {
+    throwIamError('IAM_EVALUATE_ALGORITHM_UNKNOWN', { policyId: policy.id, algorithm: toErrorText(policy.algorithm) })
   }
   const result = combiners[policy.algorithm](matched, defaultEffect)
 
@@ -316,9 +317,9 @@ export function evaluatePolicyFast(
 
   // SECURITY: an unknown algorithm throws (Indeterminate) instead of falling through to the first-match scan,
   // which would let this path allow what the interpreter denies. Mirror the interpreter's NotApplicable test first.
-  if (!Object.hasOwn(combiners, policy.algorithm)) {
+  if (!isAlgorithm(policy.algorithm)) {
     if (!policy.rules.some((rule) => ruleTargetsMatch(rule, request))) return null
-    throwIamError('IAM_EVALUATE_ALGORITHM_UNKNOWN', { policyId: policy.id, algorithm: String(policy.algorithm) })
+    throwIamError('IAM_EVALUATE_ALGORITHM_UNKNOWN', { policyId: policy.id, algorithm: toErrorText(policy.algorithm) })
   }
 
   if (ranksByPriority(policy.algorithm) && policy.rules.some((rule) => !Number.isFinite(rule.priority))) {

@@ -144,7 +144,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/conditions/__tests__/conditions.errors.test.ts` | 10 | evalMatchesOp throws IamError with the real field the first time |
 | `core/conditions/__tests__/conditions.test.ts` | 61 | condition operators |
 | `core/conditions/__tests__/dangling-operand-reference.test.ts` | 9 | B-F1 a $-reference that resolves to nothing has no operand |
-| `core/conditions/__tests__/inherited-operator-names.test.ts` | 43 | an inherited name is not an operator |
+| `core/conditions/__tests__/inherited-operator-names.test.ts` | 111 | an inherited name is not an operator |
 | `core/conditions/__tests__/matches-operand-type.test.ts` | 10 | `matches` is bound by the operand-type guard |
 | `core/conditions/__tests__/matches-user-sourced-value.test.ts` | 13 | `matches` refuses a $-resolved pattern |
 | `core/conditions/__tests__/redos-separated-quantifiers.test.ts` | 8 | unbounded quantifiers separated by characters they can match |
@@ -262,7 +262,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/evaluate/__tests__/rbac-abstain-scope.test.ts` | 5 | only the generated RBAC union lets a throwing rule abstain |
 | `core/evaluate/__tests__/resource-separator-parity.test.ts` | 50 | a resource pattern means the same thing everywhere |
 | `core/evaluate/__tests__/unconditional-agreement.test.ts` | 47 | matchesUnconditionally agrees with evalConditionGroup |
-| `core/evaluate/__tests__/unknown-algorithm.test.ts` | 6 | a policy with an unrecognised combining algorithm |
+| `core/evaluate/__tests__/unknown-algorithm.test.ts` | 15 | a policy with an unrecognised combining algorithm |
 | `core/evaluate/__tests__/unknown-effect-fail-closed.test.ts` | 12 | an unrecognised rule effect is Indeterminate, never an abstention |
 | `core/explain/__tests__/explain-agrees-with-the-decision.test.ts` | 17 | explain() agrees with the decision path |
 | `core/explain/__tests__/explain-evaluate-parity.test.ts` | 35 | explain and evaluate name the same rule |
@@ -313,7 +313,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 66 | validateRoles() |
-| **Subtotal** | **3383** | |
+| **Subtotal** | **3460** | |
 
 ---
 
@@ -465,7 +465,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 282 |
 | Adapters | 58 | 1739 |
 | Clients | 12 | 149 |
-| Core | 187 | 3383 |
+| Core | 187 | 3460 |
 | Devtools | 16 | 327 |
 | Invalidators | 14 | 164 |
 | Observability | 3 | 24 |
@@ -473,4 +473,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **355** | **7336** |
+| **Total** | **355** | **7413** |

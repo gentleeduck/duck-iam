@@ -30,7 +30,13 @@ class Planted extends IamMemoryAdapter {
 type AccessControlPolicy = Awaited<ReturnType<IamMemoryAdapter['listPolicies']>>[number]
 
 /** Builds a stored row the write path refuses, the way a seed or a migration would. */
-const planted = (id: string, operator: string, effect: 'allow' | 'deny', group: 'all' | 'none') =>
+const planted = (
+  id: string,
+  operator: unknown,
+  effect: 'allow' | 'deny',
+  group: 'all' | 'none',
+  { field = 'subject.attributes.tier', value = 'gold' }: { field?: string; value?: unknown } = {},
+) =>
   ({
     algorithm: 'deny-overrides',
     description: '',
@@ -39,7 +45,7 @@ const planted = (id: string, operator: string, effect: 'allow' | 'deny', group: 
     rules: [
       {
         actions: ['delete'],
-        conditions: { [group]: [{ field: 'subject.attributes.tier', operator, value: 'gold' }] },
+        conditions: { [group]: [{ field, operator, value }] },
         effect,
         id: 'r1',
         priority: 0,
@@ -214,5 +220,60 @@ describe('an inherited name is not an operator', () => {
     })
     expect(await engine.can('u1', 'delete', POST)).toBe(true)
     expect(seen).toEqual([])
+  })
+})
+
+// As a property name each of these turns into the operator's own name. The table of operators then finds it, while a
+// comparison with that name says it is another one, and every check on the operand is such a comparison.
+describe('an operator that is not text is not an operator', () => {
+  const NOT_TEXT: [kind: string, of: (name: string) => unknown][] = [
+    ['a list', (name) => [name]],
+    ['a list in a list', (name) => [[name]]],
+    ['an object that turns into it', (name) => ({ toString: () => name })],
+  ]
+
+  const ATTRIBUTES = { pattern: '.', tier: 'bronze' }
+  /** What the operator itself would answer `true` to, and only a check that goes by its name refuses. */
+  const ONLY_REFUSED: [what: string, operator: string, field: string, refused: unknown, taken: unknown][] = [
+    ['take its pattern from the request', 'matches', 'subject.id', '$subject.attributes.pattern', '.'],
+    ['read text as a list', 'nin', 'subject.attributes.tier', 'gold', ['gold']],
+    ['read a list as one value', 'neq', 'subject.attributes.tier', ['bronze'], 'gold'],
+  ]
+
+  describe.each(NOT_TEXT)('%s', (_kind, of) => {
+    it.each(Object.keys(ops))('%s is refused by evalCondition and by iamEvaluateOperator', (name) => {
+      const cond = { field: 'subject.attributes.tier', operator: of(name), value: 'bronze' }
+      expect(() => evalCondition(REQ as never, cond as never)).toThrow('IAM_CONDITION_OPERATOR_UNKNOWN')
+      expect(() => evaluateOperator(of(name) as never, 'bronze', 'bronze')).toThrow('IAM_CONDITION_OPERATOR_UNKNOWN')
+    })
+
+    it.each(ONLY_REFUSED)('an allow does not %s', async (_what, operator, field, value) => {
+      for (const stored of [operator, of(operator)]) {
+        const { dev, prod } = await engines([planted('a', stored, 'allow', 'all', { field, value })], ATTRIBUTES)
+        expect(await prod.can('u1', 'delete', POST)).toBe(false)
+        expect(await dev.can('u1', 'delete', POST)).toBe(false)
+        expect((await dev.explain('u1', 'delete', POST)).decision.allowed).toBe(false)
+      }
+    })
+  })
+
+  it('CONTROL: each of those operators allows with a value it takes', async () => {
+    for (const [, operator, field, , value] of ONLY_REFUSED) {
+      const { dev, prod } = await engines([planted('a', operator, 'allow', 'all', { field, value })], ATTRIBUTES)
+      expect([await prod.can('u1', 'delete', POST), await dev.can('u1', 'delete', POST)]).toEqual([true, true])
+    }
+  })
+
+  it('names what was stored, not the operator it looks like', () => {
+    const cond = { field: 'subject.attributes.tier', operator: ['eq'], value: 'gold' }
+    try {
+      evalCondition(REQ as never, cond as never)
+      expect.unreachable()
+    } catch (err) {
+      expect(metaOf(err as IamError<'IAM_CONDITION_OPERATOR_UNKNOWN'>, 'IAM_CONDITION_OPERATOR_UNKNOWN')).toEqual({
+        field: 'subject.attributes.tier',
+        operator: '["eq"]',
+      })
+    }
   })
 })

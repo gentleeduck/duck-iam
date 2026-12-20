@@ -23,6 +23,15 @@ const REQ: IamRequest.IAccessRequest = {
 
 const COMBINES: AccessControl.PolicyCombine[] = ['allow-overrides', 'and', 'first-applicable']
 const EFFECTS: AccessControl.Effect[] = ['deny', 'allow']
+/** The four there are, and two a stored row can hold: a typo, and a list that reads as its text in a property lookup. */
+const ALGORITHMS = [
+  'deny-overrides',
+  'allow-overrides',
+  'first-match',
+  'highest-priority',
+  'deny-overides',
+  ['deny-overrides'],
+] as AccessControl.CombiningAlgorithm[]
 
 /** The compiled side of the comparison, injectable so the sweep can be run against a saboteur and shown to fail. */
 type SecondOpinion = (
@@ -81,6 +90,9 @@ const SHAPES: Record<string, Partial<AccessControl.IRule>> = {
   empty_actions: { actions: [] },
   empty_resources: { resources: [] },
   exists_on_absent: C({ all: [{ field: 'subject.attributes.nope', operator: 'exists' }] }),
+  listed_operator: C({
+    all: [{ field: 'subject.id', operator: ['nin'] as unknown as AccessControl.Operator, value: 'u2' }],
+  }),
   in_empty_list: C({ all: [{ field: 'subject.id', operator: 'in', value: [] }] }),
   matches_with_reference: C({ all: [{ field: 'subject.id', operator: 'matches', value: '$subject.id' }] }),
   missing_value_key: C({ all: [{ field: 'subject.id', operator: 'eq' }] }),
@@ -102,15 +114,20 @@ const SHAPES: Record<string, Partial<AccessControl.IRule>> = {
   unknown_group_key: C({ nope: [] } as unknown as AccessControl.IConditionGroup),
   unknown_operator: C({ all: [{ field: 'subject.id', operator: 'nope' as AccessControl.Operator, value: 1 }] }),
   wildcard_action: { actions: ['*'] },
+  wildcard_action_ranked_first: { actions: ['*'], priority: 99 },
   wrong_operand_type: C({ all: [{ field: 'subject.attributes.lvl', operator: 'gt', value: 'x' }] }),
   nonfinite_priority: { priority: Number.NaN },
 }
 
 /** The shape sits on one rule; the companion carries the opposite effect so the verdict says which one fired. */
-function shapePolicy(shape: Partial<AccessControl.IRule>, victim: AccessControl.Effect): AccessControl.IPolicy {
+function shapePolicy(
+  shape: Partial<AccessControl.IRule>,
+  victim: AccessControl.Effect,
+  algorithm: AccessControl.CombiningAlgorithm = 'deny-overrides',
+): AccessControl.IPolicy {
   const other: AccessControl.Effect = victim === 'deny' ? 'allow' : 'deny'
   return {
-    algorithm: 'deny-overrides',
+    algorithm,
     id: 'p',
     name: 'P',
     rules: [
@@ -203,12 +220,16 @@ function sweepShapes(second?: SecondOpinion): Sweep {
     for (const def of EFFECTS) {
       for (const mode of ['flat', 'hierarchical'] as const) {
         for (const victim of EFFECTS) {
-          for (const [name, shape] of Object.entries(SHAPES)) {
-            out.cells++
-            const { compiled, interpreted } = verdicts(shapePolicy(shape, victim), REQ, combine, def, mode, second)
-            out.seen.add(interpreted)
-            if (compiled !== interpreted) {
-              out.disagreements.push(`${name}|${combine}|default=${def}|${mode}|victim=${victim}`)
+          for (const algorithm of ALGORITHMS) {
+            for (const [name, shape] of Object.entries(SHAPES)) {
+              out.cells++
+              const policy = shapePolicy(shape, victim, algorithm)
+              const { compiled, interpreted } = verdicts(policy, REQ, combine, def, mode, second)
+              out.seen.add(interpreted)
+              if (compiled !== interpreted) {
+                const by = JSON.stringify(algorithm)
+                out.disagreements.push(`${name}|${combine}|default=${def}|${mode}|victim=${victim}|${by}`)
+              }
             }
           }
         }
@@ -241,11 +262,13 @@ function sweepTargets(): Sweep {
 }
 
 describe('the compiled table and the interpreter answer every shape the same', () => {
-  it('agrees on every rule and condition shape, across combine, default effect, scope mode and rule effect', () => {
+  it('agrees on every rule and condition shape, across combine, default effect, scope mode, rule effect and algorithm', () => {
     const sweep = sweepShapes()
     expect(sweep.disagreements).toEqual([])
     // Exact, so an axis quietly dropped from the loops fails here instead of shrinking the sweep in silence.
-    expect(sweep.cells).toBe(COMBINES.length * EFFECTS.length * 2 * EFFECTS.length * Object.keys(SHAPES).length)
+    expect(sweep.cells).toBe(
+      COMBINES.length * EFFECTS.length * 2 * EFFECTS.length * ALGORITHMS.length * Object.keys(SHAPES).length,
+    )
     // Non-vacuity: a sweep whose every cell answers the same way would agree for the wrong reason.
     expect([...sweep.seen].sort()).toEqual(['false', 'true'])
   })
@@ -288,6 +311,8 @@ describe('the compiled table and the interpreter answer every shape the same', (
     expect(sabotaged.disagreements.length).toBeGreaterThan(0)
     // Only the shape the saboteur touches, and every configuration of it - the sweep misses none of them.
     expect(new Set(sabotaged.disagreements.map((d) => d.split('|')[0]))).toEqual(new Set(['empty_actions']))
-    expect(sabotaged.disagreements).toHaveLength(COMBINES.length * EFFECTS.length * 2 * EFFECTS.length)
+    expect(sabotaged.disagreements).toHaveLength(
+      COMBINES.length * EFFECTS.length * 2 * EFFECTS.length * ALGORITHMS.length,
+    )
   })
 })

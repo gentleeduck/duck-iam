@@ -1,6 +1,7 @@
 import { throwIamError } from '../errors'
+import { toErrorText } from '../errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../types'
-import { evalCondition, isCondition, MAX_CONDITION_DEPTH, ops, resolveValue } from './conditions.libs'
+import { evalCondition, isCondition, isOperator, MAX_CONDITION_DEPTH, ops, resolveValue } from './conditions.libs'
 
 /**
  * Applies one raw operator to two already-resolved operands, for linters and condition previews.
@@ -8,15 +9,15 @@ import { evalCondition, isCondition, MAX_CONDITION_DEPTH, ops, resolveValue } fr
  * @param op - The operator to apply.
  * @param fieldValue - Left-hand side, already resolved from the request.
  * @param condValue - Right-hand side, already resolved.
- * @throws When `op` is not one of `ops`' own keys, so a linter cannot report an inherited name as satisfied.
+ * @throws When `op` is not an operator, so a linter cannot report an inherited name as satisfied.
  */
 export function evaluateOperator(
   op: AccessControl.Operator,
   fieldValue: IamPrimitives.AttributeValue,
   condValue: IamPrimitives.AttributeValue,
 ): boolean {
-  if (!Object.hasOwn(ops, op)) {
-    throwIamError('IAM_CONDITION_OPERATOR_UNKNOWN', { operator: String(op) })
+  if (!isOperator(op)) {
+    throwIamError('IAM_CONDITION_OPERATOR_UNKNOWN', { operator: toErrorText(op) })
   }
   return ops[op](fieldValue, condValue)
 }

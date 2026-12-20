@@ -342,7 +342,7 @@ and are not repeated here. What matters at this level:
 flowchart TD
   A["reset voteSource.fromDefault = false"] --> B{"policy.targets match?"}
   B -->|no| N1["return null"]
-  B -->|yes| C{"algorithm in combiners?"}
+  B -->|yes| C{"isAlgorithm(policy.algorithm)?"}
   C -->|no| C2{"any rule shape-matches?"}
   C2 -->|no| N2["return null"]
   C2 -->|yes| TH["throw IAM_EVALUATE_ALGORITHM_UNKNOWN"]
@@ -365,6 +365,12 @@ NotApplicable test before throwing, because the interpreter only reaches
 `combiners[policy.algorithm]` for a policy that is applicable at all. Without
 the guard the final ranked scan silently ran as `first-match`, so one
 mistyped column granted in production and denied in development.
+
+`isAlgorithm` (`evaluate.libs.ts`) is the one test every path asks: text, and an
+own key of `combiners`. Text matters. As a property name the list
+`['deny-overrides']` reads as `deny-overrides`, so a lookup alone finds it, while
+each comparison with a name says it is some other algorithm. `isOperator`
+(`conditions.libs.ts`) is the same test for `ops`.
 
 Both effect tests in every branch are positive (`=== 'deny'` **and**
 `=== 'allow'`), never an `!== 'deny'` else-branch. `IRule.effect` is typed
@@ -565,7 +571,7 @@ never by string-matching `err.name`.
 | `IAM_CONDITION_OPERAND_TYPE` | operand absent, wrongly typed, or a `$`-reference that resolved to nothing |
 | `IAM_CONDITION_GROUP_INVALID` | group nested past `MAX_CONDITION_DEPTH`, not an object, or carrying no recognised key |
 | `IAM_CONDITION_ITEMS_NOT_ARRAY` | `all` / `any` / `none`'s value is not an array |
-| `IAM_CONDITION_OPERATOR_UNKNOWN` | the operator is not one of `ops`' own keys — an unknown name or a typo |
+| `IAM_CONDITION_OPERATOR_UNKNOWN` | the operator is not one of `ops`' own keys — an unknown name, a typo, or anything that is not text, such as the list `['eq']` |
 | `IAM_CONDITION_REGEX_INPUT_TOO_LARGE` | `matches` field exceeds `MAX_REGEX_INPUT_LENGTH` (2048 UTF-16 code units) |
 | `IAM_CONDITION_PATTERN_REFUSED` | `matches` pattern over `MAX_REGEX_LENGTH` (128), refused by the ReDoS detector, or uncompilable |
 | `IAM_CONDITION_USER_SOURCED_PATTERN` | `matches` pattern is a `$`-reference |
@@ -769,16 +775,17 @@ retire every `eq` deny rule in both evaluation modes.
 ## 9. The operand-type guard, and commit `366e3b49`
 
 `evalCondition` (`conditions.libs.ts`) runs five checks before it dispatches
-to an operator.
+to an operator. The operator itself comes first, because the other four go by its
+name.
 
 ```mermaid
 flowchart TD
-  A["evalCondition(req, cond)"] --> B{"operator === 'matches'<br/>AND value is a $-string?"}
+  A["evalCondition(req, cond)"] --> D{"isOperator(operator)?"}
+  D -->|no| E2["throw IAM_CONDITION_OPERATOR_UNKNOWN"]
+  D -->|yes| B{"operator === 'matches'<br/>AND value is a $-string?"}
   B -->|yes| E1["throw IAM_CONDITION_USER_SOURCED_PATTERN"]
   B -->|no| C["fieldVal = resolve(req, cond.field)<br/>condVal = resolveValue(req, cond.value ?? null)"]
-  C --> D{"ops[operator] is a function?"}
-  D -->|no| E2["throw IAM_CONDITION_OPERATOR_UNKNOWN"]
-  D -->|yes| F{"operator is valueless?"}
+  C --> F{"operator is valueless?"}
   F -->|yes| J["dispatch"]
   F -->|no| G{"cond.value === undefined?"}
   G -->|yes| E3["throw IAM_CONDITION_OPERAND_TYPE — key absent"]
@@ -789,7 +796,7 @@ flowchart TD
   I -->|yes| J
   J --> K{"operator === 'matches'?"}
   K -->|yes| L["evalMatchesOp(fieldVal, condVal, caches?.regex)"]
-  K -->|no| M["op(fieldVal, condVal)"]
+  K -->|no| M["ops[operator](fieldVal, condVal)"]
 ```
 
 The guard exists at read time, not only in the validator. `validatePolicy` guards

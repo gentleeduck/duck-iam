@@ -6,6 +6,7 @@ import {
   operandHasType,
   VALUELESS_OPERATORS,
 } from '../conditions/conditions.libs'
+import { toErrorText } from '../errors/normalize'
 import type { AccessControl } from '../types'
 
 // Re-exported public surface. The heuristic lives beside `getCachedRegex` so validation and evaluation refuse the
@@ -230,7 +231,7 @@ export function validateConditionItem(input: unknown, path: string, issues: IamV
       issues.push({
         type: 'error',
         code: 'INVALID_OPERATOR',
-        message: `Invalid operator "${String(obj.operator)}"`,
+        message: `Invalid operator "${toErrorText(obj.operator)}"`,
         path: `${path}.operator`,
       })
     } else if (!VALUELESS_OPERATORS.has(operator)) {

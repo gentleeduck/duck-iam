@@ -1,4 +1,5 @@
 import { throwIamError } from '../errors'
+import { toErrorText } from '../errors/normalize'
 import { resolve } from '../resolve'
 import { type AccessControl, type IamPrimitives, type IamRequest, iamIsScalar } from '../types'
 
@@ -536,6 +537,16 @@ export const ops: Record<AccessControl.Operator, AccessControl.OpFn> = {
   before: (f, v) => compareEpoch(f, v, (a, b) => a < b),
 }
 
+/**
+ * Whether `value` names one of {@link ops}.
+ * SECURITY: own keys only, as `resolve` does per path segment: `constructor` and `toString` are inherited functions that
+ * answered truthy and fired the rule. Text only, since as a property name the list `['matches']` reads as `matches`,
+ * while each check that compares it with a name lets it by.
+ */
+export function isOperator(value: unknown): value is AccessControl.Operator {
+  return typeof value === 'string' && Object.hasOwn(ops, value)
+}
+
 /** Maximum nesting depth for condition groups to prevent stack overflow. */
 export const MAX_CONDITION_DEPTH = 10
 
@@ -575,6 +586,11 @@ export function evalCondition(
   cond: AccessControl.ICondition,
   caches?: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> },
 ): boolean {
+  // SECURITY: first, since every check below goes by the operator's name. Unknown is Indeterminate; `false` would
+  // retire a deny rule.
+  if (!isOperator(cond.operator)) {
+    throwIamError('IAM_CONDITION_OPERATOR_UNKNOWN', { operator: toErrorText(cond.operator), field: cond.field })
+  }
   // SECURITY: a `$`-reference pattern is never compiled (ReDoS). Throw rather than return `false`,
   // which would retire a deny rule, or grant inside a `none`.
   if (cond.operator === 'matches' && isUserSourcedValue(cond.value ?? null)) {
@@ -582,13 +598,6 @@ export function evalCondition(
   }
   const fieldVal = resolve(req, cond.field, caches)
   const condVal = resolveValue(req, cond.value ?? null, caches)
-  // SECURITY: own properties only, as `resolve` does per path segment. `ops` is an object literal, so
-  // `constructor` and `toString` are inherited functions that answered truthy and fired the rule.
-  const op = Object.hasOwn(ops, cond.operator) ? ops[cond.operator] : undefined
-  // SECURITY: an unknown operator is Indeterminate; `false` would retire a deny rule.
-  if (typeof op !== 'function') {
-    throwIamError('IAM_CONDITION_OPERATOR_UNKNOWN', { operator: String(cond.operator), field: cond.field })
-  }
   // SECURITY: wrong-typed operands are Indeterminate, checked before every operator (`matches` included):
   // seeded or migrated rows skip the validator, and a `$`-reference only has a type once resolved.
   if (!VALUELESS_OPERATORS.has(cond.operator)) {
@@ -619,7 +628,7 @@ export function evalCondition(
     }
   }
   if (cond.operator === 'matches') return evalMatchesOp(fieldVal, condVal, caches?.regex, cond.field)
-  return op(fieldVal, condVal)
+  return ops[cond.operator](fieldVal, condVal)
 }
 
 /** The `matches` operator with an optional per-Engine regex cache; `ops.matches` uses the process-wide one. */

@@ -1,10 +1,10 @@
 /** biome-ignore-all lint/style/noNonNullAssertion: hot-path index iteration is guarded by `i < arr.length`. */
 import { evalConditionGroup, matchesUnconditionally } from '../conditions/conditions'
 import {
+  isOperator,
   MAX_CONDITION_DEPTH,
   OPERAND_TYPES,
   operandHasType,
-  ops,
   VALUELESS_OPERATORS,
 } from '../conditions/conditions.libs'
 import { throwIamError } from '../errors'
@@ -165,6 +165,16 @@ export const combiners: Record<AccessControl.CombiningAlgorithm, Evaluate.Combin
 }
 
 /**
+ * Whether `value` names one of {@link combiners}.
+ * SECURITY: own keys only: an inherited `constructor` is a function too, and answered a decision with no `effect` at all.
+ * Text only, since as a property name the list `['deny-overrides']` reads as `deny-overrides`, while each comparison
+ * with a name says it is another algorithm: a deny then lost to an allow of higher priority.
+ */
+export function isAlgorithm(value: unknown): value is AccessControl.CombiningAlgorithm {
+  return typeof value === 'string' && Object.hasOwn(combiners, value)
+}
+
+/**
  * Whether a pattern matches more than its own literal value (`'*'`, `'foo:*'`, `'foo.*'`).
  * Such a pattern cannot use the literal-keyed `byActionResource` map and goes to a wildcard bucket instead.
  */
@@ -251,7 +261,7 @@ function needsConditionEval(c: AccessControl.IConditionGroup | undefined): boole
 function conditionMayThrow(condition: object): boolean {
   const field = Reflect.get(condition, 'field')
   const operator = Reflect.get(condition, 'operator')
-  if (typeof field !== 'string' || typeof operator !== 'string' || !Object.hasOwn(ops, operator)) return true
+  if (typeof field !== 'string' || !isOperator(operator)) return true
   // `matches` can throw on an oversized input or a refused pattern whatever its operand looks like.
   if (operator === 'matches') return true
   if (VALUELESS_OPERATORS.has(operator)) return false

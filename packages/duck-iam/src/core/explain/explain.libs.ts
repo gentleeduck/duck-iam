@@ -1,7 +1,14 @@
 import { evalConditionGroup, resolveConditionValue } from '../conditions/conditions'
 import { evalCondition, isCondition } from '../conditions/conditions.libs'
-import { toErrorMessage } from '../errors/normalize'
-import { combiners, isRuleEffect, policyApplies, policyHasDenyRule, ranksByPriority } from '../evaluate/evaluate.libs'
+import { toErrorMessage, toErrorText } from '../errors/normalize'
+import {
+  combiners,
+  isAlgorithm,
+  isRuleEffect,
+  policyApplies,
+  policyHasDenyRule,
+  ranksByPriority,
+} from '../evaluate/evaluate.libs'
 import { IAM_RBAC_POLICY_ID } from '../rbac/rbac'
 import { matchesAction, matchesResource, resolve } from '../resolve'
 import type { AccessControl, IamRequest } from '../types'
@@ -89,8 +96,8 @@ function traceRule(rule: AccessControl.IRule, req: IamRequest.IAccessRequest): E
  * read to understand. Like both evaluators, only for a policy with a rule about this request.
  */
 function policyRefusal(policy: AccessControl.IPolicy, matched: readonly AccessControl.IRule[]): string | undefined {
-  if (!Object.hasOwn(combiners, policy.algorithm)) {
-    return `unknown combining algorithm "${String(policy.algorithm)}"`
+  if (!isAlgorithm(policy.algorithm)) {
+    return `unknown combining algorithm "${toErrorText(policy.algorithm)}"`
   }
   if (ranksByPriority(policy.algorithm) && policy.rules.some((rule) => !Number.isFinite(rule.priority))) {
     return 'a rule priority is not a finite number'

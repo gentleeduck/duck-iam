@@ -1,3 +1,4 @@
+import { toErrorText } from '../errors/normalize'
 import { IAM_RBAC_CONDITION_DEPTH, MAX_INHERITANCE_DEPTH } from '../rbac'
 import { matchesAction, matchesResource, matchesScope } from '../resolve'
 import type { AccessControl } from '../types'
@@ -369,7 +370,7 @@ export function validatePolicy(input: unknown, declared?: IamValidate.IDeclaredS
     issues.push({
       type: 'error',
       code: 'INVALID_ALGORITHM',
-      message: `Invalid algorithm "${String(p.algorithm)}". Must be one of: ${[...VALID_ALGORITHMS].join(', ')}`,
+      message: `Invalid algorithm "${toErrorText(p.algorithm)}". Must be one of: ${[...VALID_ALGORITHMS].join(', ')}`,
       path: 'algorithm',
     })
   }

@@ -4,7 +4,7 @@ import { matchesUnconditionally } from '../../conditions/conditions'
 import { throwIamError } from '../../errors'
 import {
   addToBucket,
-  combiners,
+  isAlgorithm,
   isRuleEffect,
   policyTargetsActionResource,
   ranksByPriority,
@@ -101,7 +101,7 @@ function assertCompilableRole(role: AccessControl.IRole, index: number): void {
 function isResidualPolicy(policy: AccessControl.IPolicy): boolean {
   // SECURITY: cell kind comes from `rule.effect` alone, so an unknown algorithm could compile a deny-carrying
   // policy to CONST_ALLOW. `evaluatePolicyFast` rejects it the way the interpreter does.
-  if (!Object.hasOwn(combiners, policy.algorithm)) return true
+  if (!isAlgorithm(policy.algorithm)) return true
   // SECURITY: the flat model reads `rule.effect` as allow-or-else, the combiners read it as two positive tests.
   // Rather than pick one for an unvalidated row, hand it to `evaluatePolicyFast`, which refuses it.
   if (policy.rules.some((rule) => !isRuleEffect(rule.effect))) return true
