@@ -296,6 +296,28 @@ describe('Engine.permissions() - batch check', () => {
     expect(map['publish:post']).toBe(false)
   })
 
+  it.each(['production', 'development'] as const)(
+    'gives every check the roles held in its scope, not only the first one there (mode: %s)',
+    async (mode) => {
+      const adapter = new IamMemoryAdapter<Action, ResourceType, RoleId, Scope>({ roles: [viewerRole, editorRole] })
+      await adapter.assignRole('user-1', 'editor', 'org-1')
+      const batch = new IamEngine<Action, ResourceType, RoleId, Scope, AccessControl.Mode>({ adapter, mode })
+      const actions = ['create', 'update', 'publish'] as const
+      const checksIn = (scope?: Scope) => actions.map((action) => ({ action, resource: 'post' as const, scope }))
+      expect(await batch.permissions('user-1', [...checksIn('org-1'), ...checksIn('org-2'), ...checksIn()])).toEqual({
+        '@org-1:create:post': true,
+        '@org-1:publish:post': false,
+        '@org-1:update:post': true,
+        '@org-2:create:post': false,
+        '@org-2:publish:post': false,
+        '@org-2:update:post': false,
+        'create:post': false,
+        'publish:post': false,
+        'update:post': false,
+      })
+    },
+  )
+
   it('returns fail-closed all-deny map when adapter rejects', async () => {
     // A rejecting adapter must not reject the batch: every check is keyed false and onError fires once.
     const adapter = new IamMemoryAdapter<Action, ResourceType, RoleId, Scope>({
@@ -1701,6 +1723,25 @@ describe('Engine.healthCheck() (N2)', () => {
     expect(health.ok).toBe(false)
     expect(health.adapter).toBe('fail')
     expect(health.lastError).toBe('db dead')
+  })
+
+  it('asks the store each time, however much is cached', async () => {
+    const adapter = new IamMemoryAdapter<Action, ResourceType, RoleId, Scope>({ roles: [viewerRole] })
+    const engine = new IamEngine<Action, ResourceType, RoleId, Scope>({ adapter, cacheTTL: 60 })
+    expect((await engine.healthCheck()).ok).toBe(true)
+    adapter.listPolicies = async () => {
+      throw new Error('db dead')
+    }
+    expect(await engine.healthCheck()).toMatchObject({ adapter: 'fail', lastError: 'db dead', ok: false })
+  })
+
+  it('says which call did not answer in time', async () => {
+    const adapter = new IamMemoryAdapter<Action, ResourceType, RoleId, Scope>({ roles: [viewerRole] })
+    adapter.listPolicies = () => new Promise(() => {})
+    const engine = new IamEngine<Action, ResourceType, RoleId, Scope>({ adapter, adapterTimeoutMs: 30 })
+    expect((await engine.healthCheck()).lastError).toBe(
+      '[@gentleduck/iam:engine] healthCheck.listPolicies timed out after 30ms',
+    )
   })
 
   it('reports cache hit rate after warmup', async () => {

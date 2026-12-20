@@ -171,6 +171,23 @@ describe('permissions() fires afterEvaluate / onDeny in production too', () => {
     }
   })
 
+  it('times its metrics from the check too, with no other hook set', async () => {
+    const durations: number[] = []
+    const engine = new IamEngine<Action, ResourceType, RoleId>({
+      adapter: adapter(),
+      hooks: { onMetrics: (e) => void durations.push(e.durationMs) },
+    })
+    const before = performance.now()
+    await engine.permissions('u1', checks)
+    const elapsed = performance.now() - before
+
+    expect(durations).toHaveLength(2)
+    for (const ms of durations) {
+      expect(ms).toBeGreaterThanOrEqual(0)
+      expect(ms).toBeLessThanOrEqual(elapsed)
+    }
+  })
+
   it('telemetry: false does not silence them', async () => {
     const seen: boolean[] = []
     const engine = new IamEngine<Action, ResourceType, RoleId>({
@@ -179,6 +196,72 @@ describe('permissions() fires afterEvaluate / onDeny in production too', () => {
     })
     await engine.permissions('u1', checks, undefined, { telemetry: false })
     expect(seen).toEqual([false, true])
+  })
+})
+
+describe('what the console says about hooks', () => {
+  type HookName = 'afterEvaluate' | 'onDeny' | 'onError' | 'onMetrics'
+  type Engine = IamEngine<Action, ResourceType, RoleId>
+  const POST = { attributes: {}, type: 'post' } as const
+  const OBSERVERS: HookName[] = ['afterEvaluate', 'onDeny', 'onMetrics']
+  const broken = () => {
+    throw new Error('broken')
+  }
+
+  /** Each way to a deny: what is broken, and the hooks called, in order. */
+  const DENIALS: [
+    name: string,
+    fault: 'nothing' | 'store' | 'beforeEvaluate',
+    HookName[],
+    (e: Engine) => Promise<unknown>,
+  ][] = [
+    ['a check', 'nothing', OBSERVERS, (e) => e.can('u1', 'delete', POST)],
+    ['a check without a subject id', 'nothing', OBSERVERS, (e) => e.can('', 'read', POST)],
+    ['a check whose subject cannot be loaded', 'store', ['onError', ...OBSERVERS], (e) => e.can('u1', 'read', POST)],
+    ['a check that cannot be evaluated', 'beforeEvaluate', ['onError', 'onMetrics'], (e) => e.can('u1', 'read', POST)],
+    ['a batch', 'nothing', OBSERVERS, (e) => e.permissions('u1', [{ action: 'delete', resource: 'post' }])],
+    [
+      'a batch whose subject cannot be loaded',
+      'store',
+      ['onError', ...OBSERVERS],
+      (e) => e.permissions('u1', [{ action: 'read', resource: 'post' }]),
+    ],
+    [
+      'a batch that cannot be evaluated',
+      'beforeEvaluate',
+      ['onError', ...OBSERVERS],
+      (e) => e.permissions('u1', [{ action: 'read', resource: 'post' }]),
+    ],
+  ]
+
+  /** What the console prints for one call when every hook in `names` throws. */
+  async function printed(
+    names: HookName[],
+    fault: 'nothing' | 'store' | 'beforeEvaluate',
+    ask: (e: Engine) => Promise<unknown>,
+  ): Promise<unknown[]> {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const store = adapter()
+      if (fault === 'store') store.getSubjectRoles = async () => broken()
+      const hooks = Object.fromEntries(names.map((name) => [name, broken]))
+      if (fault === 'beforeEvaluate') hooks.beforeEvaluate = broken
+      await ask(new IamEngine<Action, ResourceType, RoleId>({ adapter: store, hooks, mode: 'production' }))
+      return error.mock.calls.map(([text]) => text)
+    } finally {
+      error.mockRestore()
+    }
+  }
+
+  it.each(DENIALS)('%s: every hook that throws is named', async (_name, fault, called, ask) => {
+    expect(await printed(['afterEvaluate', 'onDeny', 'onError', 'onMetrics'], fault, ask)).toEqual(
+      called.map((name) => `[@gentleduck/iam:engine] ${name} hook threw - swallowed to preserve decision`),
+    )
+  })
+
+  it.each(DENIALS)('%s: a hook that is not set is not missed', async (_name, fault, called, ask) => {
+    expect(await printed([], fault, ask)).toEqual([])
+    for (const only of called) expect(await printed([only], fault, ask)).toHaveLength(1)
   })
 })
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { type IamError, metaOf } from '../../errors'
 import type { IamRequest } from '../../types'
 import { evalConditionGroup } from '../conditions'
 
@@ -30,6 +31,26 @@ const before = {
 }
 
 describe('temporal operators: after / before', () => {
+  it.each(['after', 'before'] as const)(
+    '%s refuses an operand that is no point in time, and says what it takes',
+    (operator) => {
+      const field = 'subject.attributes.timedOutUntil'
+      for (const value of [true, ['2026-07-04']]) {
+        const run = () => evalConditionGroup(makeReq(NOW), { all: [{ field, operator, value }] })
+        expect(run).toThrow('IAM_CONDITION_OPERAND_TYPE')
+        try {
+          run()
+        } catch (err) {
+          expect(metaOf(err as IamError<'IAM_CONDITION_OPERAND_TYPE'>, 'IAM_CONDITION_OPERAND_TYPE')).toEqual({
+            detail: `expects a number or ISO-8601 string operand, got ${typeof value}`,
+            field,
+            operator,
+          })
+        }
+      }
+    },
+  )
+
   it('after fires while an epoch-ms timestamp is still in the future', () => {
     expect(evalConditionGroup(makeReq(FUTURE_MS), after)).toBe(true)
   })

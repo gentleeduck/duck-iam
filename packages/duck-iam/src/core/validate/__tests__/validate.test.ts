@@ -429,6 +429,21 @@ describe('validateRoles() - inheritance depth', () => {
     expect(result.issues.some((i) => i.code === 'INHERITANCE_TOO_DEEP')).toBe(true)
   })
 
+  it('stops at the cap on a chain of thousands instead of following it to the end', async () => {
+    const { MAX_INHERITANCE_DEPTH } = await import('../../rbac')
+    const { validateRoles } = await import('../validate')
+    const count = 20_000
+    const roles: AccessControl.IRole[] = Array.from({ length: count }, (_, i) => ({
+      id: `r${i}`,
+      inherits: i > 0 ? [`r${i - 1}`] : [],
+      name: `R${i}`,
+      permissions: [],
+    }))
+    const errors = validateRoles(roles).issues.filter((i) => i.type === 'error')
+    expect(new Set(errors.map((i) => i.code))).toEqual(new Set(['INHERITANCE_TOO_DEEP']))
+    expect(errors).toHaveLength(count - MAX_INHERITANCE_DEPTH - 1)
+  })
+
   it('accepts inheritance chain at exactly MAX_INHERITANCE_DEPTH', async () => {
     const { MAX_INHERITANCE_DEPTH } = await import('../../rbac')
     const { validateRoles } = await import('../validate')

@@ -2,12 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { hasIamErrorCode } from '../../core/errors'
 import { IamLRUCache, iamLRUCache } from '../cache'
 
-function throwsCacheConfigInvalid(fn: () => unknown): boolean {
+/** What `IAM_CACHE_CONFIG_INVALID` says about a refused size or TTL, or `undefined` when nothing was refused. */
+function refusalOf(build: () => unknown): unknown {
   try {
-    fn()
-    return false
+    build()
+    return undefined
   } catch (err) {
-    return hasIamErrorCode(err, 'IAM_CACHE_CONFIG_INVALID')
+    if (!hasIamErrorCode(err, 'IAM_CACHE_CONFIG_INVALID')) throw err
+    return err.meta
   }
 }
 
@@ -83,20 +85,13 @@ describe('IamLRUCache', () => {
     expect(cache.get('a')).toBe('2')
   })
 
-  it('rejects negative maxSize', () => {
-    expect(throwsCacheConfigInvalid(() => new IamLRUCache<string>(0, 1000))).toBe(true)
-    expect(throwsCacheConfigInvalid(() => new IamLRUCache<string>(-1, 1000))).toBe(true)
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY])('rejects a maxSize of %s, and says what is allowed', (got) => {
+    const refusal = { constraint: '>= 1', field: 'maxSize', got }
+    expect(refusalOf(() => new IamLRUCache<string>(got, 1000))).toEqual(refusal)
   })
 
-  it('rejects negative ttlMs', () => {
-    expect(throwsCacheConfigInvalid(() => new IamLRUCache<string>(10, -1))).toBe(true)
-  })
-
-  it('rejects non-finite maxSize and ttlMs', () => {
-    expect(throwsCacheConfigInvalid(() => new IamLRUCache<string>(Number.NaN, 1000))).toBe(true)
-    expect(throwsCacheConfigInvalid(() => new IamLRUCache<string>(Number.POSITIVE_INFINITY, 1000))).toBe(true)
-    expect(throwsCacheConfigInvalid(() => new IamLRUCache<string>(10, Number.NaN))).toBe(true)
-    expect(throwsCacheConfigInvalid(() => new IamLRUCache<string>(10, Number.POSITIVE_INFINITY))).toBe(true)
+  it.each([-1, Number.NaN, Number.POSITIVE_INFINITY])('rejects a ttlMs of %s, and says what is allowed', (got) => {
+    expect(refusalOf(() => new IamLRUCache<string>(10, got))).toEqual({ constraint: '>= 0', field: 'ttlMs', got })
   })
 
   it('holds a single entry at maxSize 1', () => {
@@ -149,6 +144,68 @@ describe('IamLRUCache', () => {
       vi.advanceTimersByTime(150)
       cache.get('a') // triggers cleanup
       expect(cache.get('a')).toBeUndefined()
+    })
+
+    // A grant that runs out has to leave the cache with it, and one that lasts longer must not keep its entry longer.
+    it.each([
+      ['sooner than the TTL', 40, 40],
+      ['with the TTL', 100, 100],
+      ['later than the TTL', 500, 100],
+    ])('a `notAfter` %s ends the entry at whichever comes first', (_label, notAfterIn, endsIn) => {
+      const cache = new IamLRUCache<string>(10, 100)
+      const now = Date.now()
+      cache.set('a', '1', now + notAfterIn)
+      expect(cache.expiresAt('a')).toBe(now + endsIn)
+      vi.advanceTimersByTime(endsIn - 1)
+      expect(cache.get('a')).toBe('1')
+      vi.advanceTimersByTime(1)
+      expect(cache.get('a')).toBeUndefined()
+    })
+
+    it('a `notAfter` that is now or already past stores nothing, and drops what was there', () => {
+      for (const late of [0, 1]) {
+        const cache = new IamLRUCache<string>(10, 100)
+        cache.set('a', '1')
+        cache.set('a', '2', Date.now() - late)
+        expect(cache.size).toBe(0)
+      }
+    })
+  })
+
+  describe('peek() and expiresAt()', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.setSystemTime(1_000)
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('answer for a live entry, and nothing for a missing or a lapsed one', () => {
+      const cache = new IamLRUCache<string>(2, 100)
+      cache.set('a', '1')
+      expect(cache.peek('a')).toBe('1')
+      expect(cache.expiresAt('a')).toBe(1_100)
+      expect(cache.peek('b')).toBeUndefined()
+      expect(cache.expiresAt('b')).toBeUndefined()
+
+      vi.setSystemTime(1_100)
+      expect(cache.peek('a')).toBeUndefined()
+      expect(cache.expiresAt('a')).toBeUndefined()
+    })
+
+    it('are not reads: stats and LRU order stay as they were', () => {
+      const cache = new IamLRUCache<string>(2, 100)
+      cache.set('a', '1')
+      cache.set('b', '2')
+      cache.peek('a')
+      cache.expiresAt('a')
+      cache.set('c', '3') // should evict 'a'
+      expect([...cache.entries()]).toEqual([
+        ['b', '2'],
+        ['c', '3'],
+      ])
+      expect(cache.stats).toMatchObject({ hits: 0, misses: 0 })
     })
   })
 
@@ -255,7 +312,7 @@ describe('iamLRUCache()', () => {
   })
 
   it('propagates constructor validation', () => {
-    expect(throwsCacheConfigInvalid(() => iamLRUCache<string>(0, 1000))).toBe(true)
-    expect(throwsCacheConfigInvalid(() => iamLRUCache<string>(10, -1))).toBe(true)
+    expect(refusalOf(() => iamLRUCache<string>(0, 1000))).toMatchObject({ field: 'maxSize' })
+    expect(refusalOf(() => iamLRUCache<string>(10, -1))).toMatchObject({ field: 'ttlMs' })
   })
 })

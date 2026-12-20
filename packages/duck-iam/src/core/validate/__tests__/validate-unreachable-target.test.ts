@@ -28,6 +28,19 @@ describe('validatePolicy() - unreachable targets', () => {
     expect(issues[0]?.message).toContain('"update" on "post"')
   })
 
+  it('names one dimension as it was targeted, when the target names only that one', () => {
+    const pairOf = (targets: { actions?: string[]; resources?: string[] }) =>
+      unreachable({
+        algorithm: 'deny-overrides',
+        id: 'p',
+        name: 'p',
+        rules: [rule('r1', 'allow', ['create'], ['post'])],
+        targets,
+      }).map((issue) => issue.message)
+    expect(pairOf({ actions: ['create', 'update'] })).toEqual([expect.stringContaining('admits "update" but')])
+    expect(pairOf({ resources: ['post', 'vault'] })).toEqual([expect.stringContaining('admits "*" on "vault" but')])
+  })
+
   it('stays quiet when every targeted pair is covered', () => {
     expect(
       unreachable({

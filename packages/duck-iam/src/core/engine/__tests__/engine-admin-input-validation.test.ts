@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { hasIamErrorCode, type IamError, metaOf } from '../../errors'
-import type { AccessControl } from '../../types'
+import type { AccessControl, IamPrimitives } from '../../types'
 import { IamEngine } from '../engine'
 
 function buildEngine() {
@@ -78,6 +78,20 @@ describe('engine.admin input validation', () => {
       expect(roles).toContain('editor')
     })
 
+    it.each(['subjectId', 'roleId', 'scope'] as const)('rejects a %s over 1,024 characters', async (name) => {
+      const { engine } = buildEngine()
+      const write = (text: string) =>
+        engine.admin.assignRole(
+          name === 'subjectId' ? text : 'user-1',
+          name === 'roleId' ? text : 'editor',
+          name === 'scope' ? text : undefined,
+        )
+      expect(await paramInvalid(write('x'.repeat(1025)))).toEqual({ length: 1025, name, reason: 'too-long' })
+      // At the cap the text itself is fine; a role id that names no role is the adapter's to refuse.
+      if (name === 'roleId') await expect(write('x'.repeat(1024))).rejects.not.toThrow('IAM_ENGINE_PARAM_INVALID')
+      else await expect(write('x'.repeat(1024))).resolves.toBeUndefined()
+    })
+
     it('error text never echoes the offending value', async () => {
       const { engine } = buildEngine()
       const secret = 'attacker-controlled-secret-marker'
@@ -151,6 +165,31 @@ describe('engine.admin input validation', () => {
       const { engine } = buildEngine()
       const meta = await paramInvalid(engine.admin.setAttributes(null as unknown as string, { admin: true }))
       expect(meta).toMatchObject({ name: 'subjectId', reason: 'empty', got: 'null' })
+    })
+
+    it('rejects more than 256 keys', async () => {
+      const { adapter, engine } = buildEngine()
+      const bag = (keys: number) => Object.fromEntries(Array.from({ length: keys }, (_, i) => [`k${i}`, i]))
+      const meta = await attributesParamInvalid(engine.admin.setAttributes('user-1', bag(257)))
+      expect(meta).toEqual({ count: 257, reason: 'too-many-keys' })
+      await engine.admin.setAttributes('user-1', bag(256))
+      expect(Object.keys(await adapter.getSubjectAttributes('user-1'))).toHaveLength(256)
+    })
+
+    it('rejects a bag nested more than 16 deep', async () => {
+      const { adapter, engine } = buildEngine()
+      const nested = (depth: number): IamPrimitives.Attributes => {
+        let bag: IamPrimitives.Attributes = { leaf: 1 }
+        for (let i = 1; i < depth; i++) bag = { in: bag } as IamPrimitives.Attributes
+        return bag
+      }
+      const refused = (depth: number) => attributesParamInvalid(engine.admin.setAttributes('user-1', nested(depth)))
+      expect(await refused(17)).toEqual({ depth: 17, reason: 'too-deep' })
+      // Deep enough to overflow a walk that does not stop by itself.
+      expect(await refused(50_000)).toEqual({ depth: 33, reason: 'too-deep' })
+
+      await engine.admin.setAttributes('user-1', nested(16))
+      expect(await adapter.getSubjectAttributes('user-1')).toEqual(nested(16))
     })
 
     it('accepts a plain object', async () => {

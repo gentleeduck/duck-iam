@@ -84,6 +84,17 @@ describe('a condition callback that returns a different builder', () => {
     expect(verdict([...policy.rules], REQUEST({}, ['admin']))).toBe(true)
   })
 
+  it('a rule callback that returns nothing, as plain JavaScript may, still keeps the rule', () => {
+    const write = ((r: ReturnType<typeof defineRule>) => {
+      r.deny().on('update').of('post')
+    }) as unknown as Parameters<ReturnType<typeof definePolicy>['rule']>[1]
+    const policy = definePolicy('posts').algorithm('deny-overrides').rule('post.update', write).build()
+
+    expect(policy.rules).toMatchObject([
+      { actions: ['update'], effect: 'deny', id: 'post.update', resources: ['post'] },
+    ])
+  })
+
   it('refuses the ambiguous chain rather than silently picking one half', () => {
     // Conditions on the given builder and a different returned one cannot both be kept.
     const err = thrown(() =>

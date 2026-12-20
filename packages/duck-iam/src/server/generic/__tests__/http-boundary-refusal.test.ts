@@ -3,7 +3,7 @@ import { IamMemoryAdapter } from '../../../adapters/memory'
 import { definePolicy } from '../../../core/builder/policy'
 import { defineRole } from '../../../core/builder/role'
 import { defineRule } from '../../../core/builder/rule'
-import { IamEngine } from '../../../core/engine'
+import { IamEngine, type IamEngineTypes } from '../../../core/engine'
 import {
   IAM_UNKNOWN_ACTION,
   IAM_UNKNOWN_RESOURCE,
@@ -264,6 +264,37 @@ describe('every entry point refuses the reserved token identically', () => {
     expect(decision.allowed).toBe(false)
     expect(decision.effect).toBe('deny')
     expect(decision.failure).toBe('input')
+  })
+
+  it('answers a plain false in production, whichever method asks', async () => {
+    const engine = new IamEngine({ adapter: await wildcardAdapter(), cacheTTL: 0 })
+    for (const [action, type] of [
+      ['read', IAM_UNKNOWN_RESOURCE],
+      [IAM_UNKNOWN_ACTION, 'doc'],
+    ] as const) {
+      const resource = { type, attributes: {} }
+      // SECURITY: a decision object is truthy, so `if (await engine.check(...))` would let the request in.
+      expect(await engine.check('u1', action, resource)).toBe(false)
+      expect(
+        await engine.authorize({ subject: { id: 'u1', roles: ['admin'], attributes: {} }, action, resource }),
+      ).toBe(false)
+      expect(await engine.can('u1', action, resource)).toBe(false)
+    }
+  })
+
+  it.each(['production', 'development'] as const)('is one denial in the metrics of %s', async (mode) => {
+    const events: IamEngineTypes.IMetricsEvent[] = []
+    const engine = new IamEngine<string, string, string, string, typeof mode>({
+      adapter: await wildcardAdapter(),
+      defaultEffect: 'allow',
+      allowFailOpen: true,
+      hooks: { onMetrics: (event) => void events.push(event) },
+      mode,
+    })
+    await engine.can('u1', 'read', { type: IAM_UNKNOWN_RESOURCE, attributes: {} })
+    await engine.permissions('u1', [{ action: 'read', resource: IAM_UNKNOWN_RESOURCE }])
+    const denial = { action: 'read', allowed: false, failOpen: false, mode, resource: IAM_UNKNOWN_RESOURCE }
+    expect(events).toEqual([denial, denial].map((event) => expect.objectContaining(event)))
   })
 
   it('fires onDeny for the refusal, so it is observable like any other denial', async () => {

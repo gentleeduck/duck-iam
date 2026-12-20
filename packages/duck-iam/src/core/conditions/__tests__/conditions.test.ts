@@ -237,6 +237,14 @@ describe('condition operators', () => {
   })
 
   describe('subset_of / superset_of', () => {
+    it('neither holds for a field that is missing or is not a list', () => {
+      for (const field of ['resource.attributes.missing', 'resource.type', 'subject.id']) {
+        for (const operator of ['subset_of', 'superset_of'] as const) {
+          expect(evalConditionGroup(req, { all: [{ field, operator, value: [] }] }), `${field} ${operator}`).toBe(false)
+        }
+      }
+    })
+
     it('subset_of checks if all field items are in value array', () => {
       expect(
         evalConditionGroup(req, {

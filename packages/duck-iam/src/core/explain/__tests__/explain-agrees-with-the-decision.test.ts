@@ -137,6 +137,15 @@ describe('explain() agrees with the decision path', () => {
     })
   })
 
+  // Only the policy made of role permissions lets a permission that fails abstain. See the next group.
+  it('a throwing allow rule takes the rest of an ordinary policy with it, in both paths', async () => {
+    const broken = allow({ conditions: BAD_OPERATOR, id: 'r-broken' })
+    const r = await ask(withPolicy(policy('deny-overrides', [allow(), broken])))
+    expect(r.can).toBe(false)
+    expect(r.explained).toBe(false)
+    expect(r.reason).toBe('Policy evaluation error - defaulted to deny (indeterminate)')
+  })
+
   describe('the allow-only RBAC union lets a throwing permission abstain', () => {
     const roleWith = (permissions: Array<Record<string, unknown>>) => {
       const adapter = new Planted()

@@ -84,11 +84,28 @@ describe('compileTable: basic classification', () => {
     expect(groups[0]!.rules.map((r) => r.id).sort()).toEqual(['r1', 'r2'])
   })
 
-  it('a policy with a wildcarded target is fully residual (excluded from the action/resource universe)', () => {
-    const targeted: AccessControl.IPolicy[] = [{ ...policies[0]!, id: 'targeted', targets: { actions: ['*'] } }]
-    const t = compileTable([], targeted, 'and')
-    expect(t.actionId.has('read')).toBe(false)
-    expect(t.residualPolicies.map((p) => p.id)).toContain('targeted')
+  it.each([{ actions: ['*'] }, { actions: ['read', 'post:*'] }, { resources: ['org.*', 'comment'] }])(
+    'a policy with a wildcard among its targets, %j, is fully residual (excluded from the universe)',
+    (targets) => {
+      const t = compileTable([], [{ ...policies[0]!, id: 'targeted', targets }], 'and')
+      expect(t.actionId.has('read')).toBe(false)
+      expect(t.residualPolicies.map((p) => p.id)).toContain('targeted')
+    },
+  )
+
+  // Only the two algorithms that rank by priority read it, and they refuse one that is not a number.
+  it.each([
+    ['first-match', 1, true],
+    ['highest-priority', 1, true],
+    ['deny-overrides', Number.NaN, true],
+    ['allow-overrides', Number.NaN, true],
+    ['first-match', Number.NaN, false],
+    ['highest-priority', Number.NaN, false],
+  ] as const)('a %s policy with a rule of priority %s: in the table, %s', (algorithm, priority, inTable) => {
+    const rules = [{ ...policies[0]!.rules[0]!, priority }]
+    const t = compileTable([], [{ ...policies[0]!, algorithm, rules }], 'and')
+    expect(t.residualPolicies).toHaveLength(inTable ? 0 : 1)
+    expect(t.actionId.has('read')).toBe(inTable)
   })
 
   it('a literal action target that permits the rule compiles in as flat, not residual', () => {

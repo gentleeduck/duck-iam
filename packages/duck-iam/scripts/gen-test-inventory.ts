@@ -1,23 +1,17 @@
 /**
  * Regenerates `docs/TEST-INVENTORY.md` from the tests themselves.
  *
- * The file used to say "This is a snapshot, not generated - update it by hand".
- * It drifted from 93 files to 189 without anyone noticing, and the 96 missing
- * entries were the round-1 security-fix tests: the inventory was at its least
- * accurate about exactly the tests that mattered most. Hand maintenance was the
- * defect, not the symptom.
- *
  *   bun run gen:test-inventory          # rewrite the file
  *   bun run gen:test-inventory --check  # exit 1 if it is stale (CI / the suite)
  *   bun run gen:test-inventory -- --maxWorkers=1 --fileParallelism=false
  *                                       # serial, which the docker-backed E2E
  *                                       # files need for their counts to be real
  *
- * Counts come from vitest's JSON reporter, so `it.each` rows count individually,
- * matching what the old hand-captured numbers meant.
+ * Counts come from vitest's JSON reporter, so `it.each` rows count individually.
  */
 import { execFileSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 
 const PKG = join(import.meta.dirname, '..')
@@ -61,7 +55,7 @@ function coversOf(absolute: string): string {
 }
 
 /**
- * Anything after `--` goes to vitest.
+ * Every argument but `--check` goes to vitest. Bun drops a `--`, so there is none to look for.
  *
  * The counts are only as honest as the run that produced them: a file whose
  * `beforeAll` times out reports zero tests, not its real total, and the
@@ -70,8 +64,7 @@ function coversOf(absolute: string): string {
  * serial run those files need.
  */
 function passthrough(): string[] {
-  const at = process.argv.indexOf('--')
-  return at === -1 ? [] : process.argv.slice(at + 1)
+  return process.argv.slice(2).filter((arg) => arg !== '--check' && arg !== '--')
 }
 
 function collect(): IFile[] {
@@ -79,22 +72,22 @@ function collect(): IFile[] {
   // `src/__tests__` fails whenever a *new* test file is not yet listed, which
   // is precisely the moment you run this. Letting vitest's non-zero exit abort
   // generation would make the two deadlock. Failures are reported below.
-  let raw: string
+  const dir = mkdtempSync(join(tmpdir(), 'iam-test-inventory-'))
+  const report = join(dir, 'report.json')
+  let parsed: unknown
   try {
-    raw = execFileSync('bunx', ['vitest', 'run', '--reporter=json', ...passthrough()], {
-      cwd: PKG,
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-    })
-  } catch (err: unknown) {
-    if (typeof err !== 'object' || err === null || !('stdout' in err) || typeof err.stdout !== 'string') throw err
-    raw = err.stdout
+    try {
+      execFileSync('bunx', ['vitest', 'run', '--reporter=json', `--outputFile.json=${report}`, ...passthrough()], {
+        cwd: PKG,
+        stdio: 'ignore',
+      })
+    } catch (err: unknown) {
+      if (!existsSync(report)) throw err
+    }
+    parsed = JSON.parse(readFileSync(report, 'utf8'))
+  } finally {
+    rmSync(dir, { force: true, recursive: true })
   }
-  // The reporter prints diagnostics before the JSON document; take from the
-  // first `{` so a stray banner line does not break parsing.
-  const start = raw.indexOf('{')
-  if (start === -1) throw new Error('vitest produced no JSON')
-  const parsed: unknown = JSON.parse(raw.slice(start))
   if (typeof parsed !== 'object' || parsed === null || !('testResults' in parsed)) {
     throw new Error('vitest JSON has no testResults')
   }
@@ -143,8 +136,7 @@ function render(files: readonly IFile[]): string {
     '',
     '**This file is generated.** Do not edit it by hand - run',
     '`bun run gen:test-inventory` from `packages/duck-iam/`. The suite fails if it',
-    'is stale (`src/__tests__/test-inventory-freshness.test.ts`), so it cannot',
-    'drift the way the hand-maintained version did.',
+    'is stale (`src/__tests__/test-inventory-freshness.test.ts`).',
     '',
     '| Column | Meaning |',
     '|---|---|',

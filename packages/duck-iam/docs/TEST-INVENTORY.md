@@ -5,8 +5,7 @@ one pins down.
 
 **This file is generated.** Do not edit it by hand - run
 `bun run gen:test-inventory` from `packages/duck-iam/`. The suite fails if it
-is stale (`src/__tests__/test-inventory-freshness.test.ts`), so it cannot
-drift the way the hand-maintained version did.
+is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | Column | Meaning |
 |---|---|
@@ -24,14 +23,14 @@ drift the way the hand-maintained version did.
 | `core/engine/compiled/__tests__/compiled-interpreter-shape-differential.test.ts` | 4 | the compiled table and the interpreter answer every shape the same |
 | `core/engine/compiled/__tests__/compiled.boundary.test.ts` | 17 | boundary: 0 roles - no RBAC source at all |
 | `core/engine/compiled/__tests__/compiled.combine-invariance.test.ts` | 4 | wildcard action/resource patterns are separator-bound, not raw substring prefixes (confirmation) |
-| `core/engine/compiled/__tests__/compiled.compile.test.ts` | 27 | compileTable: basic classification |
+| `core/engine/compiled/__tests__/compiled.compile.test.ts` | 35 | compileTable: basic classification |
 | `core/engine/compiled/__tests__/compiled.differential.test.ts` | 25 | differential: isWildcard fix - action/resource prefix patterns are not silently inert |
 | `core/engine/compiled/__tests__/compiled.dynamic.test.ts` | 27 | compileTable: DYNAMIC cells |
 | `core/engine/compiled/__tests__/compiled.engine-wiring.test.ts` | 11 | production mode: 'and'-mode soundness - an irrelevant untargeted policy no longer vetoes a role grant |
 | `core/engine/compiled/__tests__/compiled.lookup-sources.test.ts` | 15 | a wildcarded role permission grants only through `rbacResidual` |
 | `core/engine/compiled/__tests__/compiled.lookup.test.ts` | 12 | lookup: RBAC mask (fast path) + CONST_ALLOW + CONST_DENY, differential vs evaluate() |
 | `core/engine/compiled/__tests__/compiled.property-fuzz.test.ts` | 1 | property fuzz: production (compiled table) vs development (interpreter) agree |
-| **Subtotal** | **153** | |
+| **Subtotal** | **161** | |
 
 ---
 
@@ -78,7 +77,7 @@ drift the way the hand-maintained version did.
 | `adapters/http/__tests__/http-subject-partial-row.test.ts` | 8 | a partial subject grant list does not silently retire the denies it carries |
 | `adapters/http/__tests__/http-subject-shape.test.ts` | 18 | IamHttpAdapter subject-data shape validation |
 | `adapters/http/__tests__/http-timeout-timer.test.ts` | 2 | IamHttpAdapter per-request timeout timer |
-| `adapters/http/__tests__/http.test.ts` | 64 | IamHttpAdapter |
+| `adapters/http/__tests__/http.test.ts` | 69 | IamHttpAdapter |
 | `adapters/memory/__tests__/memory-input-shape.test.ts` | 8 | IamMemoryAdapter direct-call input shape |
 | `adapters/memory/__tests__/memory-seed-parity.test.ts` | 11 | the memory adapter seed agrees with the equivalent write |
 | `adapters/memory/__tests__/memory.test.ts` | 107 | IamMemoryAdapter |
@@ -96,7 +95,7 @@ drift the way the hand-maintained version did.
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 8 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
 | `adapters/redis/__tests__/redis.test.ts` | 130 | IamRedisAdapter |
-| **Subtotal** | **1688** | |
+| **Subtotal** | **1693** | |
 
 ---
 
@@ -104,7 +103,7 @@ drift the way the hand-maintained version did.
 
 | File | Tests | Covers |
 |---|---|---|
-| `client/__tests__/client-parity.test.ts` | 33 | the three clients answer the same map identically |
+| `client/__tests__/client-parity.test.ts` | 36 | the three clients answer the same map identically |
 | `client/react/__tests__/react-shared-and-stale-closures.test.ts` | 7 | the loading placeholder is not shared writable state |
 | `client/react/__tests__/react-use-permissions-stale.test.ts` | 6 | usePermissions does not serve a previous subject |
 | `client/react/__tests__/react.test.ts` | 22 | createIamAccessControl |
@@ -115,7 +114,7 @@ drift the way the hand-maintained version did.
 | `client/vue/__tests__/vue-partial-map.test.ts` | 1 | createIamVueAccess partial permission map |
 | `client/vue/__tests__/vue-reactivity-triggers.test.ts` | 5 | every vue state change the client makes is one a real ref would notify on |
 | `client/vue/__tests__/vue.test.ts` | 14 | createIamVueAccess - createAccessState |
-| **Subtotal** | **136** | |
+| **Subtotal** | **139** | |
 
 ---
 
@@ -127,7 +126,7 @@ drift the way the hand-maintained version did.
 | `core/__tests__/policy-error-handler-shapes.test.ts` | 6 | the evaluator hands its handler the policy object |
 | `core/batch/__tests__/credit-writes.test.ts` | 9 | creditWrites |
 | `core/batch/__tests__/loop-fallback.test.ts` | 6 | loopFallback |
-| `core/builder/__tests__/builder-authoring-hazards.test.ts` | 23 | a condition callback that returns a different builder |
+| `core/builder/__tests__/builder-authoring-hazards.test.ts` | 24 | a condition callback that returns a different builder |
 | `core/builder/__tests__/builder-composition-and-aliasing.test.ts` | 18 | RuleBuilder: repeated condition groups |
 | `core/builder/__tests__/builder-fuzz-authoring.test.ts` | 2 | a random condition tree means the same thing to everyone who reads it |
 | `core/builder/__tests__/builder.test.ts` | 72 | When (condition builder) |
@@ -137,14 +136,15 @@ drift the way the hand-maintained version did.
 | `core/builder/__tests__/rule-untouched-refusal.test.ts` | 16 | RuleBuilder refuses an untouched builder |
 | `core/conditions/__tests__/conditions-polynomial-redos.test.ts` | 19 | detectCatastrophicRegex: adjacent unbounded quantifiers |
 | `core/conditions/__tests__/conditions-scalar-narrowing.test.ts` | 16 | condition ops Scalar narrowing |
-| `core/conditions/__tests__/conditions-temporal.test.ts` | 8 | temporal operators: after / before |
+| `core/conditions/__tests__/conditions-temporal.test.ts` | 10 | temporal operators: after / before |
 | `core/conditions/__tests__/conditions.errors.test.ts` | 9 | evalMatchesOp throws IamError with the real field the first time |
-| `core/conditions/__tests__/conditions.test.ts` | 57 | condition operators |
+| `core/conditions/__tests__/conditions.test.ts` | 58 | condition operators |
 | `core/conditions/__tests__/dangling-operand-reference.test.ts` | 9 | B-F1 a $-reference that resolves to nothing has no operand |
 | `core/conditions/__tests__/inherited-operator-names.test.ts` | 43 | an inherited name is not an operator |
 | `core/conditions/__tests__/matches-operand-type.test.ts` | 10 | `matches` is bound by the operand-type guard |
 | `core/conditions/__tests__/matches-user-sourced-value.test.ts` | 13 | `matches` refuses a $-resolved pattern |
 | `core/conditions/__tests__/redos-separated-quantifiers.test.ts` | 8 | unbounded quantifiers separated by characters they can match |
+| `core/conditions/__tests__/regex-detector-corners.test.ts` | 9 | the pattern screen reads every spelling of a quantifier |
 | `core/conditions/__tests__/regex-detector-false-positives.test.ts` | 20 | detectCatastrophicRegex accepts safe lookaround guards |
 | `core/conditions/__tests__/regex-safety-agreement.test.ts` | 17 | regex safety: one predicate, two call sites |
 | `core/conditions/__tests__/unrecognised-node.test.ts` | 9 | an unrecognised condition node does not read as "no conditions" |
@@ -156,10 +156,10 @@ drift the way the hand-maintained version did.
 | `core/engine/__tests__/admin-adapter-timeout.test.ts` | 39 | adapterTimeoutMs bounds the admin facade, not only the decision path |
 | `core/engine/__tests__/admin-star-scope.test.ts` | 7 | admin refuses a "*" scope on a grant |
 | `core/engine/__tests__/admin-write-cache-coherence.test.ts` | 7 | a long-lived engine after every admin write |
-| `core/engine/__tests__/admin.batch.test.ts` | 9 | IAdmin batch writes |
+| `core/engine/__tests__/admin.batch.test.ts` | 12 | IAdmin batch writes |
 | `core/engine/__tests__/broken-adapter-fail-closed.test.ts` | 5 | a broken store read |
 | `core/engine/__tests__/compile-failure-is-reported.test.ts` | 12 | a role count past the compiled table capacity falls back and says so |
-| `core/engine/__tests__/compiled.errors.test.ts` | 7 | compileTable throws IAM_ROLE_LIMIT_EXCEEDED past the role cap |
+| `core/engine/__tests__/compiled.errors.test.ts` | 10 | compileTable throws IAM_ROLE_LIMIT_EXCEEDED past the role cap |
 | `core/engine/__tests__/condition-path-dead-on-arrival.test.ts` | 11 | a condition reading a path that can never resolve is reported |
 | `core/engine/__tests__/dead-rule-reports-do-not-suppress-each-other.test.ts` | 1 | a rule dead for two unrelated reasons at once reports both |
 | `core/engine/__tests__/decision-failure-discriminant.test.ts` | 6 | IDecision distinguishes a policy deny from a broken engine |
@@ -170,53 +170,54 @@ drift the way the hand-maintained version did.
 | `core/engine/__tests__/e2e-resilience-redis.e2e.test.ts` | 6 | E2E fail-closed: the Redis the decision is READ from |
 | `core/engine/__tests__/e2e-verdict-pg-fallback.e2e.test.ts` | 13 |  |
 | `core/engine/__tests__/e2e-verdict-rbac-divergence.e2e.test.ts` | 4 | E2E verdict divergence: RBAC role permissions |
-| `core/engine/__tests__/engine-admin-input-validation.test.ts` | 21 | engine.admin input validation |
+| `core/engine/__tests__/engine-admin-input-validation.test.ts` | 38 | engine.admin input validation |
 | `core/engine/__tests__/engine-admin-reads.test.ts` | 8 | engine.admin readers return what was written |
 | `core/engine/__tests__/engine-check-invalid-subject.test.ts` | 2 | engine.check() with an invalid subjectId |
-| `core/engine/__tests__/engine-compiled-table-ttl.test.ts` | 12 |  |
+| `core/engine/__tests__/engine-compiled-table-ttl.test.ts` | 17 | how often the table is built |
 | `core/engine/__tests__/engine-config-guards.test.ts` | 14 | single-field config guards throw IAM_ENGINE_INVALID_CONFIG |
 | `core/engine/__tests__/engine-cross-scope-inheritance.test.ts` | 6 | Engine.can() - cross-scope role inheritance |
 | `core/engine/__tests__/engine-eval-error-fails-closed.test.ts` | 10 |  |
-| `core/engine/__tests__/engine-hook-timeout.test.ts` | 16 | a hook whose promise never settles does not hold the call open |
-| `core/engine/__tests__/engine-import-error-cap.test.ts` | 8 | engine.admin.import schemaVersion error interpolation cap |
+| `core/engine/__tests__/engine-hook-timeout.test.ts` | 17 | a hook whose promise never settles does not hold the call open |
+| `core/engine/__tests__/engine-import-error-cap.test.ts` | 9 | engine.admin.import schemaVersion error interpolation cap |
 | `core/engine/__tests__/engine-permissions-key-collision.test.ts` | 1 | permissions() key collisions |
-| `core/engine/__tests__/engine-priority-nonfinite.test.ts` | 28 |  |
+| `core/engine/__tests__/engine-priority-nonfinite.test.ts` | 32 |  |
 | `core/engine/__tests__/engine-subject-load-shed.test.ts` | 7 | IamEngine constructor: maxConcurrentSubjectLoads validation |
-| `core/engine/__tests__/engine-subject-roles-type-confusion.test.ts` | 5 | Engine subject.roles type-confusion defense |
+| `core/engine/__tests__/engine-subject-roles-type-confusion.test.ts` | 8 | Engine subject.roles type-confusion defense |
 | `core/engine/__tests__/engine-temporal-now.test.ts` | 4 | engine auto-injects environment.now for temporal policies |
-| `core/engine/__tests__/engine.bound.test.ts` | 12 | IamEngine.withTransaction |
+| `core/engine/__tests__/engine.bound.test.ts` | 13 | IamEngine.withTransaction |
 | `core/engine/__tests__/engine.factory.test.ts` | 3 | iamEngine factory |
 | `core/engine/__tests__/engine.hooks.test.ts` | 7 | safeHookCall |
-| `core/engine/__tests__/engine.invalidation.test.ts` | 15 | invalidateAll |
+| `core/engine/__tests__/engine.invalidation.test.ts` | 34 | invalidateAll |
 | `core/engine/__tests__/engine.libs.enrich-scope.test.ts` | 19 | enrichSubjectWithScopedRoles |
-| `core/engine/__tests__/engine.libs.test.ts` | 27 | ensureEnvNow |
-| `core/engine/__tests__/engine.lifecycle.test.ts` | 10 | runHealthCheck |
-| `core/engine/__tests__/engine.loaders.test.ts` | 23 | loadPolicies |
-| `core/engine/__tests__/engine.mutation-events.test.ts` | 13 | engine.admin emits a mutation event per write |
-| `core/engine/__tests__/engine.production-hooks.test.ts` | 18 | afterEvaluate / onDeny fire in production too |
+| `core/engine/__tests__/engine.libs.test.ts` | 28 | ensureEnvNow |
+| `core/engine/__tests__/engine.lifecycle.test.ts` | 11 | runHealthCheck |
+| `core/engine/__tests__/engine.loaders.test.ts` | 27 | loadPolicies |
+| `core/engine/__tests__/engine.mutation-events.test.ts` | 16 | engine.admin emits a mutation event per write |
+| `core/engine/__tests__/engine.production-hooks.test.ts` | 33 | afterEvaluate / onDeny fire in production too |
 | `core/engine/__tests__/engine.stats.test.ts` | 5 | statsSnapshot |
-| `core/engine/__tests__/engine.test.ts` | 86 | Engine.can() - basic RBAC |
-| `core/engine/__tests__/failopen-metric-parity.test.ts` | 5 | failOpen metric: development and production agree |
+| `core/engine/__tests__/engine.test.ts` | 90 | Engine.can() - basic RBAC |
+| `core/engine/__tests__/failopen-metric-parity.test.ts` | 9 | failOpen metric: development and production agree |
 | `core/engine/__tests__/grant-expiry-vs-cache.test.ts` | 13 | a grant that expires stops granting, whatever the cache thinks |
 | `core/engine/__tests__/import-validates-before-write.test.ts` | 4 | admin.import validates the whole snapshot before writing |
 | `core/engine/__tests__/inbound-invalidation-that-cannot-be-applied.test.ts` | 7 | an inbound invalidation the engine cannot apply |
-| `core/engine/__tests__/invalidate-roles-inflight.test.ts` | 3 | invalidateRoles drops in-flight subject loads |
+| `core/engine/__tests__/invalidate-roles-inflight.test.ts` | 4 | an invalidation drops in-flight subject loads |
 | `core/engine/__tests__/invalidator-attached-in-one-direction.test.ts` | 8 | an invalidator attached in one direction only |
 | `core/engine/__tests__/invalidator-publish-cannot-fail-the-write.test.ts` | 6 | an invalidator whose publish fails |
 | `core/engine/__tests__/mode-config-guard.test.ts` | 17 | mode is checked at boot, like policyCombine |
 | `core/engine/__tests__/mode-type-argument-does-not-set-mode.test.ts` | 3 | the mode type argument does not set the mode |
+| `core/engine/__tests__/odd-callers.test.ts` | 19 | a subject id that is not one |
 | `core/engine/__tests__/partial-batch-invalidation.test.ts` | 6 | a batch that fails part-way still settles the rows that landed |
 | `core/engine/__tests__/permission-map-resource-attributes.test.ts` | 5 | a permission check and the instance it names |
 | `core/engine/__tests__/policy-combine-validation.test.ts` | 11 | policyCombine validation |
-| `core/engine/__tests__/policy-targets-dead-vocabulary.test.ts` | 14 | a policy whose action/resource targets no rule can match is reported |
+| `core/engine/__tests__/policy-targets-dead-vocabulary.test.ts` | 18 | a policy whose action/resource targets no rule can match is reported |
 | `core/engine/__tests__/policy-targets-unknown-role.test.ts` | 9 | a policy targeting a role nothing defines is reported, not silent |
 | `core/engine/__tests__/preload-surfaces-compile-error.test.ts` | 6 |  |
-| `core/engine/__tests__/preload-validates-storage.test.ts` | 9 | preload is the only check on rows the write path never saw |
+| `core/engine/__tests__/preload-validates-storage.test.ts` | 10 | preload is the only check on rows the write path never saw |
 | `core/engine/__tests__/role-created-after-subject-cached.test.ts` | 4 | a role created after a subject was cached |
 | `core/engine/__tests__/role-limit-fallback-parity.test.ts` | 5 | the compiled table and the interpreter it falls back to |
 | `core/engine/__tests__/role-limit-latch.test.ts` | 6 | the role-limit latch clears when the role set changes |
 | `core/engine/__tests__/rule-excluded-by-its-own-policy.test.ts` | 10 | a rule its own policy’s targets never admit is reported |
-| `core/engine/__tests__/rule-unreachable-from-its-own-contents.test.ts` | 12 | a rule no request can reach, for reasons wholly inside the rule |
+| `core/engine/__tests__/rule-unreachable-from-its-own-contents.test.ts` | 14 | a rule no request can reach, for reasons wholly inside the rule |
 | `core/engine/__tests__/scope-config-guards.test.ts` | 14 | scopeMode and scopeCombine are checked at boot, like policyCombine |
 | `core/engine/__tests__/scope-covers-contract.test.ts` | 45 | scopeCovers agrees with matchesScope on the flat axis |
 | `core/engine/__tests__/scope-deny-follows-no-hierarchy.test.ts` | 6 | a scope condition does not inherit the hierarchy a grant has |
@@ -226,10 +227,10 @@ drift the way the hand-maintained version did.
 | `core/engine/__tests__/transaction.pg.e2e.test.ts` | 17 |  |
 | `core/engine/__tests__/two-node-convergence.test.ts` | 4 | two nodes on one store |
 | `core/engine/__tests__/unevaluable-condition-group.test.ts` | 7 | a condition group nobody can evaluate does not retire the deny holding it |
-| `core/engine/__tests__/unevaluated-deny-is-observed.test.ts` | 10 | a deny the engine returned without evaluating is still observed |
-| `core/engine/__tests__/unified-verdict-path.test.ts` | 11 | development keeps the rich decision while the table supplies the verdict |
+| `core/engine/__tests__/unevaluated-deny-is-observed.test.ts` | 13 | a deny the engine returned without evaluating is still observed |
+| `core/engine/__tests__/unified-verdict-path.test.ts` | 12 | development keeps the rich decision while the table supplies the verdict |
 | `core/engine/__tests__/unvalidated-policy-operand.test.ts` | 12 | a policy that never passed the validator still cannot over-grant |
-| `core/engine/__tests__/verdict-differential.test.ts` | 2 | E2E verdict parity: compiled table vs interpreter over generated catalogs |
+| `core/engine/__tests__/verdict-differential.test.ts` | 3 | E2E verdict parity: compiled table vs interpreter over generated catalogs |
 | `core/engine/__tests__/write-that-lands-after-its-timeout.test.ts` | 12 | a write that lands after its own timeout |
 | `core/errors/__tests__/errors.codes.test.ts` | 4 | IAM_ERRORS |
 | `core/errors/__tests__/errors.kit-wiring.test.ts` | 1 | IamError is both the class and a code-parameterized type |
@@ -259,15 +260,15 @@ drift the way the hand-maintained version did.
 | `core/evaluate/__tests__/unconditional-agreement.test.ts` | 47 | matchesUnconditionally agrees with evalConditionGroup |
 | `core/evaluate/__tests__/unknown-algorithm.test.ts` | 6 | a policy with an unrecognised combining algorithm |
 | `core/evaluate/__tests__/unknown-effect-fail-closed.test.ts` | 12 | an unrecognised rule effect is Indeterminate, never an abstention |
-| `core/explain/__tests__/explain-agrees-with-the-decision.test.ts` | 13 | explain() agrees with the decision path |
+| `core/explain/__tests__/explain-agrees-with-the-decision.test.ts` | 14 | explain() agrees with the decision path |
 | `core/explain/__tests__/explain-evaluate-parity.test.ts` | 30 |  |
-| `core/explain/__tests__/explain-group-parity.test.ts` | 9 | a traced condition group agrees with the group the engine decided on |
+| `core/explain/__tests__/explain-group-parity.test.ts` | 12 | a traced condition group agrees with the group the engine decided on |
 | `core/explain/__tests__/explain-indeterminate-parity.test.ts` | 28 | explain() absorbs a throwing rule exactly as the decision path does |
 | `core/explain/__tests__/explain-leaf-parity.test.ts` | 2 | a traced leaf agrees with the leaf the engine decided on |
 | `core/explain/__tests__/explain-reserved-refusal-parity.test.ts` | 6 | explain() refuses the reserved token the way the decision path does |
-| `core/explain/__tests__/explain.libs.test.ts` | 22 | tracePolicy() combining algorithms |
-| `core/explain/__tests__/explain.test.ts` | 26 | iamEscapeHtml |
-| `core/pending/__tests__/pending.test.ts` | 23 | createPending |
+| `core/explain/__tests__/explain.libs.test.ts` | 24 | tracePolicy() combining algorithms |
+| `core/explain/__tests__/explain.test.ts` | 25 | iamEscapeHtml |
+| `core/pending/__tests__/pending.test.ts` | 26 | createPending |
 | `core/rbac/__tests__/e2e-scope-inheritance.e2e.test.ts` | 25 |  |
 | `core/rbac/__tests__/e2e-scope-modes-and-order.e2e.test.ts` | 15 |  |
 | `core/rbac/__tests__/e2e-scope-prod-parity.e2e.test.ts` | 12 |  |
@@ -301,12 +302,12 @@ drift the way the hand-maintained version did.
 | `core/validate/__tests__/validate-role-scope.test.ts` | 9 | validateRole: role-level scope |
 | `core/validate/__tests__/validate-roles-untrusted-input.test.ts` | 14 | validateRoles on input it does not trust |
 | `core/validate/__tests__/validate-rows.test.ts` | 35 | parsePolicyRow() |
-| `core/validate/__tests__/validate-rule-conditions.test.ts` | 4 | validateRuleShape - conditions |
+| `core/validate/__tests__/validate-rule-conditions.test.ts` | 5 | validateRuleShape - conditions |
 | `core/validate/__tests__/validate-unknown-keys.test.ts` | 13 | unknown fields |
-| `core/validate/__tests__/validate-unreachable-target.test.ts` | 12 | validatePolicy() - unreachable targets |
+| `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
-| `core/validate/__tests__/validate.test.ts` | 65 | validateRoles() |
-| **Subtotal** | **2914** | |
+| `core/validate/__tests__/validate.test.ts` | 66 | validateRoles() |
+| **Subtotal** | **3059** | |
 
 ---
 
@@ -364,7 +365,7 @@ drift the way the hand-maintained version did.
 
 | File | Tests | Covers |
 |---|---|---|
-| `server/__tests__/adapter-failure-mode-parity.test.ts` | 13 | a throwing getUserId denies through the adapter, not the framework |
+| `server/__tests__/adapter-failure-mode-parity.test.ts` | 16 | a throwing getUserId denies through the adapter, not the framework |
 | `server/__tests__/admin-actor-parity.test.ts` | 16 | the actor an admin router authenticated |
 | `server/__tests__/admin-cross-adapter.test.ts` | 84 |  |
 | `server/__tests__/admin-request-validation-parity.test.ts` | 15 | the four admin routers answer one bad request the same way |
@@ -379,11 +380,11 @@ drift the way the hand-maintained version did.
 | `server/generic/__tests__/admin-audit-target-id.test.ts` | 9 | admin audit targetId is read, not asserted |
 | `server/generic/__tests__/admin-authorize-actor-typing.test.ts` | 6 | an admin authorize may return the actor, in the type as well as at runtime |
 | `server/generic/__tests__/admin-body-status.test.ts` | 18 | IamError for a validation failure |
-| `server/generic/__tests__/admin-shared.test.ts` | 29 | iamDefaultCsrfCheck |
+| `server/generic/__tests__/admin-shared.test.ts` | 32 | iamDefaultCsrfCheck |
 | `server/generic/__tests__/extract-environment-ua-cap.test.ts` | 2 | iamExtractEnvironment user-agent cap |
 | `server/generic/__tests__/extract-environment-xff.test.ts` | 20 | iamExtractEnvironment XFF normalization under trustProxy |
 | `server/generic/__tests__/generic.test.ts` | 22 | generateIamPermissionMap() |
-| `server/generic/__tests__/http-boundary-refusal.test.ts` | 52 | the unknown-action and unknown-resource sentinels are real refusals |
+| `server/generic/__tests__/http-boundary-refusal.test.ts` | 55 | the unknown-action and unknown-resource sentinels are real refusals |
 | `server/generic/__tests__/iam-read-json-body.test.ts` | 3 | iamReadJsonBody |
 | `server/generic/__tests__/method-action-and-path.test.ts` | 19 | iamActionForMethod |
 | `server/hono/__tests__/hono.test.ts` | 33 | iamAccessMiddleware (hono) |
@@ -394,7 +395,7 @@ drift the way the hand-maintained version did.
 | `server/next/__tests__/next-middleware-environment.test.ts` | 8 | createIamNextMiddleware environment |
 | `server/next/__tests__/next-middleware-rule-matching.test.ts` | 4 | next middleware: a string rule pattern matches as a prefix |
 | `server/next/__tests__/next.test.ts` | 31 | withIamAccess |
-| **Subtotal** | **875** | |
+| **Subtotal** | **884** | |
 
 ---
 
@@ -403,14 +404,14 @@ drift the way the hand-maintained version did.
 | File | Tests | Covers |
 |---|---|---|
 | `shared/__tests__/assignment-target.test.ts` | 12 | iamIsForeignKeyViolation recognises every dialect its docblock claims |
-| `shared/__tests__/attribute-narrowing.test.ts` | 23 | iamIsAttributeValue |
-| `shared/__tests__/cache.test.ts` | 27 | IamLRUCache |
+| `shared/__tests__/attribute-narrowing.test.ts` | 24 | iamIsAttributeValue |
+| `shared/__tests__/cache.test.ts` | 37 | IamLRUCache |
 | `shared/__tests__/keys-canonical-image.test.ts` | 17 | iamParsePermissionKey rejects anything outside the builder image |
 | `shared/__tests__/keys.test.ts` | 28 | iamBuildPermissionKey() |
 | `shared/__tests__/permission-map-scope-blindness.test.ts` | 6 | allowedActions and hasAnyOn ignore scope and record id; can() does not |
 | `shared/__tests__/row-error-reporter.test.ts` | 2 | iamRowErrorReporter |
-| `shared/__tests__/shared-errors.test.ts` | 13 | iamAssertAssignableScope |
-| **Subtotal** | **128** | |
+| `shared/__tests__/shared-errors.test.ts` | 15 | iamAssertAssignableScope |
+| **Subtotal** | **141** | |
 
 ---
 
@@ -421,7 +422,7 @@ drift the way the hand-maintained version did.
 | `__tests__/doc-prose-accuracy.test.ts` | 17 | JSDoc names third-party frameworks correctly |
 | `__tests__/docs-import-parity.test.ts` | 8 | documented imports resolve |
 | `__tests__/entrypoint-naming.test.ts` | 25 | every subpath entrypoint is Iam-namespaced |
-| `__tests__/evaluator-fail-open-gate.test.ts` | 12 | the evaluator applies the same fail-open opt-in as the engine |
+| `__tests__/evaluator-fail-open-gate.test.ts` | 11 | the evaluator applies the same fail-open opt-in as the engine |
 | `__tests__/log-prefix-convention.test.ts` | 3 | every log prefix names its module |
 | `__tests__/package-exports-parity.test.ts` | 7 | every built module is importable, and every import is built |
 | `__tests__/public-error-and-type-surface.test.ts` | 9 | IamError construction |
@@ -430,7 +431,7 @@ drift the way the hand-maintained version did.
 | `__tests__/shipped-docs-parity.test.ts` | 5 | the docs the README points at are the docs that ship |
 | `__tests__/test-command-partition.test.ts` | 5 | the two test commands partition every test file |
 | `__tests__/test-inventory-freshness.test.ts` | 5 | test inventory stays honest |
-| **Subtotal** | **125** | |
+| **Subtotal** | **124** | |
 
 ---
 
@@ -447,15 +448,15 @@ drift the way the hand-maintained version did.
 
 | Area | Files | Tests |
 |---|---|---|
-| Core / compiled engine | 11 | 153 |
-| Adapters | 57 | 1688 |
-| Clients | 11 | 136 |
-| Core | 183 | 2914 |
+| Core / compiled engine | 11 | 161 |
+| Adapters | 57 | 1693 |
+| Clients | 11 | 139 |
+| Core | 185 | 3059 |
 | Devtools | 9 | 201 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
-| Server | 30 | 875 |
-| Shared | 8 | 128 |
-| Package surface | 12 | 125 |
+| Server | 30 | 884 |
+| Shared | 8 | 141 |
+| Package surface | 12 | 124 |
 | Other | 1 | 4 |
-| **Total** | **339** | **6393** |
+| **Total** | **341** | **6575** |

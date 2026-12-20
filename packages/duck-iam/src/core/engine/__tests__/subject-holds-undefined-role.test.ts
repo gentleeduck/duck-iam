@@ -78,10 +78,11 @@ describe('a subject holding a role nothing defines is reported, not silent', () 
 
     // The deny is gone: this is the behaviour the report exists to explain, not a verdict the report changes.
     expect(await engine.can('u1', 'delete', POST)).toBe(true)
-    expect(reported).toHaveLength(1)
-    expect(reported[0]).toContain('staff|')
-    expect(reported[0]).toContain('"u1"')
-    expect(reported[0]).toMatch(/no stored role defines/)
+    expect(reported).toEqual([
+      'staff|[@gentleduck/iam:engine] subject "u1" holds role "staff", which no stored role defines. The id still ' +
+        'matches a rule naming it, but its `inherits` cannot be walked, so every role it confers is absent - ' +
+        'including one a deny targets. Restore the role or revoke the grant.',
+    ])
   })
 
   it('stays silent, and the deny fires, when the role is defined', async () => {

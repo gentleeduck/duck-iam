@@ -77,6 +77,13 @@ describe('engine.admin.import schemaVersion error interpolation cap', () => {
     }
   })
 
+  it('labels a missing schemaVersion', async () => {
+    const err = await buildEngine()
+      .admin.import({} as unknown as Parameters<IamEngine['admin']['import']>[0])
+      .catch((e: unknown) => e)
+    expect(snapshotFieldGot(err)).toBe('undefined')
+  })
+
   it('labels an object schemaVersion as `object` (no recursive expansion)', async () => {
     const engine = buildEngine()
     const huge = { embedded: 'Y'.repeat(5_000_000) }

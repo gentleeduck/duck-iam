@@ -54,6 +54,13 @@ describe('explain() absorbs a throwing rule exactly as the decision path does', 
           const expected = iamEvaluate([policy], REQUEST, defaultEffect, 'and', undefined, undefined, undefined, true)
           const traced = explainEvaluation([policy], REQUEST, defaultEffect, subjectInfo, 'and')
           expect(traced.decision.allowed).toBe(expected.allowed)
+          expect(traced.policies[0]).toMatchObject({
+            reason: withDenyRule
+              ? 'Policy evaluation error - denied (indeterminate)'
+              : `Policy evaluation error - defaulted to ${defaultEffect} (indeterminate)`,
+            result: withDenyRule ? 'deny' : defaultEffect,
+            targetMatch: true,
+          })
         })
       }
     }

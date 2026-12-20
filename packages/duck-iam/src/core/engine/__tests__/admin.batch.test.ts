@@ -108,12 +108,28 @@ describe('IAdmin batch writes', () => {
     expect(again.outcomes.map((o) => o.row.roleId)).toEqual(['admin', 'editor'])
   })
 
-  it('a batch over an empty list is a no-op', async () => {
-    const spy = vi.spyOn(engine.cache, 'invalidateSubject')
-    const result = await engine.admin.assignRoles([])
+  it.each(['assignRoles', 'revokeRoles', 'moveRoleScopes'] as const)(
+    '%s over an empty list is a no-op',
+    async (name) => {
+      const spy = vi.spyOn(engine.cache, 'invalidateSubject')
+      const result = await engine.admin[name]([])
 
-    expect(result).toEqual({ applied: 0, outcomes: [] })
-    expect(spy).not.toHaveBeenCalled()
+      expect(result).toEqual({ applied: 0, outcomes: [] })
+      expect(spy).not.toHaveBeenCalled()
+    },
+  )
+
+  // Read as held, a move of a grant nobody has would create one.
+  it('a scope move writes nothing when the adapter cannot say who holds what', async () => {
+    const full = new IamMemoryAdapter({ roles: GRANTABLE })
+    await full.assignRole('u1', 'admin', 'org-1')
+    const adapter: IamMemoryAdapter = Object.assign(Object.create(full), {
+      getSubjectScopedRoles: undefined,
+      updateAssignmentScope: undefined,
+    })
+    const move = { fromScope: 'org-1', roleId: 'admin', subjectId: 'u1', toScope: 'org-2' }
+    await new IamEngine({ adapter }).admin.moveRoleScopes([move])
+    expect(await full.getSubjectScopedRoles('u1')).toEqual([{ role: 'admin', scope: 'org-1' }])
   })
 
   it('moveRoleScopes moves every row, reporting each applied', async () => {

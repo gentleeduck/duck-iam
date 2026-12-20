@@ -316,6 +316,62 @@ describe('flush() when the target throws', () => {
   })
 })
 
+describe('buffered mutation events', () => {
+  const event = (roleId: string) => ({ at: 1, roleId, subjectId: 'u1', type: 'role.assigned' as const })
+
+  it('are counted and shown apart from the invalidations, until a flush drains them', async () => {
+    const seen: string[] = []
+    const { cache, mutations, pending } = createPending(sink(), (e) => void seen.push(e.type))
+    cache.invalidateSubject('u1')
+    mutations.emit(event('a'))
+    mutations.emit(event('b'))
+
+    expect({ invalidations: pending.size, mutations: pending.mutationSize }).toEqual({ invalidations: 1, mutations: 2 })
+    expect(pending.peekMutations()).toEqual([event('a'), event('b')])
+    expect(pending.peekMutations()).not.toBe(pending.peekMutations())
+    expect(seen).toEqual([])
+
+    await pending.flush()
+    expect(seen).toEqual(['role.assigned', 'role.assigned'])
+    expect(pending.mutationSize).toBe(0)
+  })
+
+  it('are kept with no handler, so the caller can still read them', async () => {
+    const { mutations, pending } = createPending(sink())
+    mutations.emit(event('a'))
+    expect(pending.peekMutations()).toEqual([event('a')])
+    await pending.flush()
+    expect(pending.mutationSize).toBe(0)
+  })
+
+  // Retrying is for invalidations: a broken observer must not keep the transaction's caches stale.
+  it('one whose handler throws is logged and dropped, and the rest still go out', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const target = sink()
+      const seen: string[] = []
+      const { cache, mutations, pending } = createPending(target, (e) => {
+        if ('roleId' in e && e.roleId === 'a') throw new Error('history down')
+        seen.push('roleId' in e && e.roleId ? e.roleId : '')
+      })
+      cache.invalidateSubject('u1')
+      mutations.emit(event('a'))
+      mutations.emit(event('b'))
+      await pending.flush()
+
+      expect(target.invalidateSubject).toHaveBeenCalledWith('u1')
+      expect(seen).toEqual(['b'])
+      expect(error).toHaveBeenCalledTimes(1)
+      expect({ invalidations: pending.size, mutations: pending.mutationSize }).toEqual({
+        invalidations: 0,
+        mutations: 0,
+      })
+    } finally {
+      error.mockRestore()
+    }
+  })
+})
+
 describe('peek() is a copy', () => {
   function pushInto(arr: unknown, value: unknown): void {
     if (Array.isArray(arr)) arr.push(value)

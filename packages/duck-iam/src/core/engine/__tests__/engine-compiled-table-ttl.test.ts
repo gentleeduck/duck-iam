@@ -61,6 +61,44 @@ describe.each(['production', 'development'] as const)('%s engine, out-of-band re
   })
 })
 
+describe('how often the table is built', () => {
+  /** A store whose role counts how often its permissions are read. In production only a build reads them. */
+  function counted() {
+    let reads = 0
+    const role: AccessControl.IRole = {
+      id: 'reader',
+      name: 'Reader',
+      get permissions() {
+        reads++
+        return granting.permissions
+      },
+    }
+    const adapter = new IamMemoryAdapter({ assignments: { u1: ['reader'] }, roles: [granting] })
+    adapter.listRoles = async () => [role]
+    return { engine: new IamEngine({ adapter, cacheTTL: 60, mode: 'production' }), reads: () => reads }
+  }
+
+  it('once, for checks that arrive together and for those that follow, until cacheTTL is over', async () => {
+    const alone = counted()
+    expect(await alone.engine.can('u1', 'read', post)).toBe(true)
+    const oneBuild = alone.reads()
+    expect(oneBuild).toBeGreaterThan(0)
+
+    const { engine, reads } = counted()
+    const together = Array.from({ length: 5 }, () => engine.can('u1', 'read', post))
+    expect(await Promise.all(together)).toEqual([true, true, true, true, true])
+    expect(reads()).toBe(oneBuild)
+
+    vi.setSystemTime(Date.now() + 59_000)
+    expect(await engine.can('u1', 'read', post)).toBe(true)
+    expect(reads()).toBe(oneBuild)
+
+    vi.setSystemTime(Date.now() + 2_000)
+    expect(await engine.can('u1', 'read', post)).toBe(true)
+    expect(reads()).toBe(2 * oneBuild)
+  })
+})
+
 // `invalidatePolicies` drops the table but keeps `roleCache`, so a rebuilt table must expire with its oldest input.
 // Reached by `admin.savePolicy`, `admin.deletePolicy` and a peer's `{kind: 'policies'}` event.
 describe.each(['production', 'development'] as const)(
@@ -123,6 +161,39 @@ describe.each(['production', 'development'] as const)(
       expect(await engine.can('u1', 'read', post, undefined)).toBe(true)
       vi.setSystemTime(start + 61_000)
       expect(await engine.can('u1', 'read', post, undefined)).toBe(false)
+    })
+  },
+)
+
+// The same the other way round: `invalidateRoles` drops the table but keeps `policyCache`.
+describe.each(['production', 'development'] as const)(
+  '%s engine, a role-only invalidation does not re-age the policy snapshot',
+  (mode) => {
+    const readPost = (effect: AccessControl.Effect): AccessControl.IPolicy => ({
+      algorithm: 'deny-overrides',
+      id: 'p-read',
+      name: 'Read',
+      rules: [{ actions: ['read'], conditions: { all: [] }, effect, id: 'r1', priority: 1, resources: ['post'] }],
+    })
+
+    it.each([
+      ['a deny', 'allow', 'deny', false],
+      ['an allow', 'deny', 'allow', true],
+    ] as const)('%s written out of band still counts within cacheTTL', async (_name, before, after, allowed) => {
+      const adapter = new IamMemoryAdapter({ policies: [readPost(before)] })
+      const engine = new IamEngine({ adapter, cacheTTL: 60, mode })
+      const start = Date.now()
+      expect(await engine.can('u1', 'read', post)).toBe(!allowed)
+
+      vi.setSystemTime(start + 1_000)
+      await adapter.savePolicy(readPost(after))
+
+      vi.setSystemTime(start + 59_000)
+      await engine.admin.saveRole({ id: 'unrelated', name: 'Unrelated', permissions: [] })
+      expect(await engine.can('u1', 'read', post)).toBe(!allowed)
+
+      vi.setSystemTime(start + 61_000)
+      expect(await engine.can('u1', 'read', post)).toBe(allowed)
     })
   },
 )

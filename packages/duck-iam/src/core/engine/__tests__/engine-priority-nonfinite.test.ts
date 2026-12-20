@@ -62,6 +62,17 @@ describe.each(['first-match', 'highest-priority'] as const)('%s', (algo) => {
     })
   })
 
+  // Named outright, the resource gets a cell of its own, and the cell is settled by `effect` without the priority.
+  it.each(BAD)('production, lone allow with %s priority on a literal resource is refused', async (_label, bad) => {
+    const can = (priority: number | undefined) =>
+      engineWith('production', algo, [{ ...rule('allow', 'allow', priority), resources: ['post'] }]).can('u1', 'read', {
+        attributes: {},
+        type: 'post',
+      })
+    expect(await can(1)).toBe(true)
+    expect(await can(bad)).toBe(false)
+  })
+
   describe.each(BAD)('development, deny with %s priority vs allow@1', (_label, bad) => {
     it('verdict does not depend on rule order', async () => {
       const denyFirst = await engineWith('development', algo, [

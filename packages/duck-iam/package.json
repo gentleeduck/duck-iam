@@ -293,7 +293,7 @@
     "SECURITY.md"
   ],
   "scripts": {
-    "bench": "vitest bench",
+    "bench": "tsdown && vitest bench",
     "benchmark": "bun run scripts/benchmark.ts",
     "debug": "bun run scripts/debug.ts",
     "build": "tsdown",
@@ -302,8 +302,8 @@
     "test:e2e": "vitest run --fileParallelism=false e2e.test.ts",
     "test:all": "bun run test && bun run test:e2e",
     "gen:test-inventory": "bun run scripts/gen-test-inventory.ts",
-    "mutation": "stryker run",
-    "check-types": "tsc -p tsconfig.json --noEmit --pretty false --skipLibCheck",
+    "mutation": "DUCKIAM_VERDICT_CONFIGS=600 stryker run",
+    "check-types": "tsc -p tsconfig.json --noEmit --pretty false --skipLibCheck && tsc -p tsconfig.bench.json --noEmit --pretty false --skipLibCheck",
     "lint": "biome lint --write ./",
     "format": "biome format --write ./",
     "clean": "rimraf dist .cache .turbo node_modules"
@@ -344,8 +344,8 @@
     "@gentleduck/typescript-config": "workspace:*",
     "@gentleduck/vitest-config": "workspace:*",
     "@rbac/rbac": "^2.1.3",
-    "@stryker-mutator/core": "^10.0.0",
-    "@stryker-mutator/vitest-runner": "^10.0.0",
+    "@stryker-mutator/core": "^10.1.1",
+    "@stryker-mutator/vitest-runner": "^10.1.1",
     "@types/node": "^26.1.0",
     "@types/pg": "^8.21.0",
     "@types/react": "^19.2.17",

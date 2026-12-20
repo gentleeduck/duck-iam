@@ -13,25 +13,34 @@
  * - Each library solves the SAME authorization problem
  * - CASL condition checks use subject() to actually evaluate conditions
  * - Libraries without ABAC are excluded from condition scenarios
- * - N=3 inner loop to reduce vitest overhead on sub-microsecond ops
+ * - A sample is N=100 checks: at 3, the cost of taking it was up to 40% of the fastest ones
+ * - Like the others, this package is timed as built: Vitest turns every import inside `src` into a getter call.
+ *   `bun run bench` builds it first
  */
 
 import { AbilityBuilder, createMongoAbility, subject } from '@casl/ability'
+import {
+  type AccessControl as DuckAccessControl,
+  iamEvaluate as evaluate,
+  iamEvaluateFast as evaluateFast,
+  iamEvaluatePolicy as evaluatePolicy,
+  iamEvaluatePolicyFast as evaluatePolicyFast,
+  IamEngine,
+  type IamRequest,
+} from '@gentleduck/iam'
+import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
 import RBAC from '@rbac/rbac'
 import { AccessControl } from 'accesscontrol'
 import { newEnforcer, newModel, StringAdapter } from 'casbin'
 import EasyRBAC from 'easy-rbac'
 import { test } from 'vitest'
-import { IamMemoryAdapter } from '../src/adapters/memory'
-import { IamEngine } from '../src/core/engine/engine'
-import { evaluate, evaluateFast, evaluatePolicy, evaluatePolicyFast } from '../src/core/evaluate'
-import type { AccessControl as DuckAccessControl, IamRequest } from '../src/core/types'
 
 const simplePolicy: DuckAccessControl.IPolicy = {
   id: 'simple',
+  name: 'simple',
   algorithm: 'deny-overrides',
   rules: [
-    { id: 'allow-read', effect: 'allow', actions: ['read'], resources: ['post'], conditions: {}, priority: 0 },
+    { id: 'allow-read', effect: 'allow', actions: ['read'], resources: ['post'], conditions: { all: [] }, priority: 0 },
     {
       id: 'allow-write-admin',
       effect: 'allow',
@@ -45,6 +54,7 @@ const simplePolicy: DuckAccessControl.IPolicy = {
 
 const conditionPolicy: DuckAccessControl.IPolicy = {
   id: 'condition',
+  name: 'condition',
   algorithm: 'deny-overrides',
   rules: [
     {
@@ -65,10 +75,11 @@ const conditionPolicy: DuckAccessControl.IPolicy = {
 
 const policyWithTargets: DuckAccessControl.IPolicy = {
   id: 'targeted',
+  name: 'targeted',
   algorithm: 'deny-overrides',
   targets: { actions: ['read'], resources: ['post'] },
   rules: [
-    { id: 'allow-read', effect: 'allow', actions: ['read'], resources: ['post'], conditions: {}, priority: 0 },
+    { id: 'allow-read', effect: 'allow', actions: ['read'], resources: ['post'], conditions: { all: [] }, priority: 0 },
   ],
 }
 
@@ -109,11 +120,9 @@ const adapter = new IamMemoryAdapter({
   assignments: { 'user-1': ['viewer'], 'editor-1': ['editor'], 'admin-1': ['admin'] },
   attributes: { 'user-1': { role: 'viewer' }, 'editor-1': { role: 'editor' }, 'admin-1': { role: 'admin' } },
 })
-// Both modes: 'development' is the interpreter, 'production' is the compiled
-// table - the real shipped fast path (see docs/engine-rewrite.md). Omitting
-// `mode: 'production'` here previously meant every `engine.can()` bench below
-// silently measured the interpreter, not what actually ships.
-const engineDev = new IamEngine({ adapter, defaultEffect: 'deny' })
+// Both modes, each named, so neither row can quietly measure the other: production answers from the compiled table,
+// and development runs the interpreter as well.
+const engineDev = new IamEngine({ adapter, defaultEffect: 'deny', mode: 'development' })
 const engineProd = new IamEngine({ adapter, defaultEffect: 'deny', mode: 'production' })
 await engineDev.can('user-1', 'read', { type: 'post', attributes: {} })
 await engineDev.can('admin-1', 'delete', { type: 'post', attributes: {} })
@@ -159,7 +168,22 @@ const easyRbac = new EasyRBAC({
   admin: { can: ['post:read', 'post:update', 'post:delete', 'post:write'], inherits: ['editor'] },
 })
 
-const N = 3
+const N = 100
+
+// Keep this group first: after the others, `engine.can()` reads twice as slow as it does on its own.
+test('Engine.can() - cached, full stack (adapter + hooks + engine)', async ({ bench }) => {
+  await bench.compare(
+    bench('@gentleduck/iam - engine.can() [mode: production]', async () => {
+      for (let i = 0; i < N; i++) await engineProd.can('user-1', 'read', { type: 'post', attributes: {} })
+    }),
+    bench('@gentleduck/iam - engine.can() [mode: development]', async () => {
+      for (let i = 0; i < N; i++) await engineDev.can('user-1', 'read', { type: 'post', attributes: {} })
+    }),
+    bench('@casl/ability', () => {
+      for (let i = 0; i < N; i++) caslAbility.can('read', 'Post')
+    }),
+  )
+})
 
 test('Simple RBAC: can viewer read post?', async ({ bench }) => {
   await bench.compare(
@@ -310,23 +334,7 @@ test('Batch: 20 permission checks', async ({ bench }) => {
   )
 })
 
-test('Engine.can() - cached, full stack (adapter + hooks + engine)', async ({ bench }) => {
-  await bench.compare(
-    bench('@gentleduck/iam - engine.can() [mode: production]', async () => {
-      for (let i = 0; i < N; i++) await engineProd.can('user-1', 'read', { type: 'post', attributes: {} })
-    }),
-    bench('@gentleduck/iam - engine.can() [mode: development]', async () => {
-      for (let i = 0; i < N; i++) await engineDev.can('user-1', 'read', { type: 'post', attributes: {} })
-    }),
-    bench('@casl/ability', () => {
-      for (let i = 0; i < N; i++) caslAbility.can('read', 'Post')
-    }),
-  )
-})
-
 test('Cold start: build + first check', async ({ bench }) => {
-  // Production pays a compileTable() cost here that development doesn't -
-  // real tradeoff, not an oversight, so both are shown rather than picking one.
   await bench.compare(
     bench('@gentleduck/iam [mode: production]', async () => {
       const a = new IamMemoryAdapter({
@@ -345,7 +353,7 @@ test('Cold start: build + first check', async ({ bench }) => {
         assignments: { 'user-1': ['viewer'] },
         attributes: { 'user-1': {} },
       })
-      const e = new IamEngine({ adapter: a, defaultEffect: 'deny' })
+      const e = new IamEngine({ adapter: a, defaultEffect: 'deny', mode: 'development' })
       await e.can('user-1', 'read', { type: 'post', attributes: {} })
     }),
     bench('@casl/ability', () => {

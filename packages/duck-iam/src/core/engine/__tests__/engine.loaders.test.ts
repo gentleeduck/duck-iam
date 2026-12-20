@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { IamLRUCache } from '../../../shared/cache'
 import { hasIamErrorCode, type IamError, metaOf } from '../../errors'
 import type { AccessControl, IamAdapter, IamRequest } from '../../types'
@@ -70,6 +70,16 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   return { promise, resolve }
 }
 
+/** The details of the cap error `load` rejects with. */
+async function capExceeded(load: Promise<unknown>): Promise<unknown> {
+  const err = await load.then(
+    () => undefined,
+    (e: unknown) => e,
+  )
+  expect(hasIamErrorCode(err, 'IAM_ENGINE_ROW_CAP_EXCEEDED')).toBe(true)
+  return metaOf(err as IamError<'IAM_ENGINE_ROW_CAP_EXCEEDED'>, 'IAM_ENGINE_ROW_CAP_EXCEEDED')
+}
+
 describe('loadPolicies', () => {
   let deps: IIamLoaderDeps<A, R, Ro, S>
   beforeEach(() => {
@@ -106,23 +116,21 @@ describe('loadPolicies', () => {
     expect(a).toBe(b)
   })
 
-  it('throws when the adapter returns more than maxPolicies', async () => {
-    deps.maxPolicies = 1
-    deps.adapter.listPolicies = async () => [
-      { id: 'a', name: 'a', algorithm: 'deny-overrides' as const, rules: [] },
-      { id: 'b', name: 'b', algorithm: 'deny-overrides' as const, rules: [] },
-    ]
-    const err = await loadPolicies(deps).then(
-      () => {
-        throw new Error('expected loadPolicies() to throw')
-      },
-      (e: unknown) => e,
-    )
-    expect(hasIamErrorCode(err, 'IAM_ENGINE_ROW_CAP_EXCEEDED')).toBe(true)
-    expect(metaOf(err as IamError<'IAM_ENGINE_ROW_CAP_EXCEEDED'>, 'IAM_ENGINE_ROW_CAP_EXCEEDED')).toMatchObject({
+  it('loads maxPolicies policies and throws for one more', async () => {
+    deps.maxPolicies = 2
+    const stored = ['a', 'b'].map((id) => ({ id, name: id, algorithm: 'deny-overrides' as const, rules: [] }))
+    deps.adapter.listPolicies = async () => stored
+    await expect(loadPolicies(deps)).resolves.toHaveLength(2)
+
+    deps.policyCache.clear()
+    stored.push({ id: 'c', name: 'c', algorithm: 'deny-overrides', rules: [] })
+    expect(await capExceeded(loadPolicies(deps))).toEqual({
+      cap: 2,
       capField: 'maxPolicies',
-      cap: 1,
+      count: 3,
+      noun: 'policies',
     })
+    expect(deps.policyCache.get('all')).toBeUndefined()
   })
 
   it('mid-flight cache clear is honored: produce resolves but cache stays empty', async () => {
@@ -151,23 +159,16 @@ describe('loadRoles', () => {
     expect(deps.roleCache.get('all')).toEqual(roles)
   })
 
-  it('throws when the adapter returns more than maxRoles', async () => {
-    const deps = makeDeps({ maxRoles: 1 })
-    deps.adapter.listRoles = async () => [
-      { id: 'a', name: 'a', permissions: [] },
-      { id: 'b', name: 'b', permissions: [] },
-    ]
-    const err = await loadRoles(deps).then(
-      () => {
-        throw new Error('expected loadRoles() to throw')
-      },
-      (e: unknown) => e,
-    )
-    expect(hasIamErrorCode(err, 'IAM_ENGINE_ROW_CAP_EXCEEDED')).toBe(true)
-    expect(metaOf(err as IamError<'IAM_ENGINE_ROW_CAP_EXCEEDED'>, 'IAM_ENGINE_ROW_CAP_EXCEEDED')).toMatchObject({
-      capField: 'maxRoles',
-      cap: 1,
-    })
+  it('loads maxRoles roles and throws for one more', async () => {
+    const deps = makeDeps({ maxRoles: 2 })
+    const stored = ['a', 'b'].map((id) => ({ id, name: id, permissions: [] }))
+    deps.adapter.listRoles = async () => stored
+    await expect(loadRoles(deps)).resolves.toHaveLength(2)
+
+    deps.roleCache.clear()
+    stored.push({ id: 'c', name: 'c', permissions: [] })
+    expect(await capExceeded(loadRoles(deps))).toEqual({ cap: 2, capField: 'maxRoles', count: 3, noun: 'roles' })
+    expect(deps.roleCache.get('all')).toBeUndefined()
   })
 })
 
@@ -186,8 +187,8 @@ describe('loadRbacPolicy', () => {
     const deps = makeDeps()
     const adapter = vi.fn(async () => [])
     deps.adapter.listRoles = adapter
-    await loadRbacPolicy(deps)
-    await loadRbacPolicy(deps)
+    const first = await loadRbacPolicy(deps)
+    expect(await loadRbacPolicy(deps)).toBe(first)
     expect(adapter).toHaveBeenCalledTimes(1)
   })
 })
@@ -222,6 +223,59 @@ describe('loadAllPolicies', () => {
     await loadAllPolicies(deps)
     expect(deps.mergedPolicyCache.get('merged')).toBeDefined()
   })
+})
+
+describe('what is built from cached rows expires with them, not a full lifetime later', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('the policy made from the roles, with the roles', async () => {
+    const deps = makeDeps()
+    await loadRoles(deps)
+    const readAt = Date.now()
+    vi.advanceTimersByTime(10_000)
+    await loadRbacPolicy(deps)
+    expect(deps.rbacPolicyCache.expiresAt('rbac')).toBe(readAt + 60_000)
+  })
+
+  it.each([
+    ['policies', loadPolicies],
+    ['roles', loadRoles],
+  ] as const)('the merged policies, with the older of the two: here the %s', async (_name, loadFirst) => {
+    const deps = makeDeps()
+    await loadFirst(deps)
+    const readAt = Date.now()
+    vi.advanceTimersByTime(10_000)
+    await loadAllPolicies(deps)
+    expect(deps.mergedPolicyCache.expiresAt('merged')).toBe(readAt + 60_000)
+  })
+})
+
+it('every adapter call has a name, so that a timeout says which one did not answer', async () => {
+  const names: string[] = []
+  const deps = makeDeps({
+    withTimeout: (fn, label) => {
+      names.push(label)
+      return fn({ signal: new AbortController().signal })
+    },
+  })
+  deps.adapter.getSubjectScopedRoles = async () => []
+  deps.adapter.getSubjectGrantBoundary = async () => null
+  await loadAllPolicies(deps)
+  await resolveSubject(deps, 's-1')
+  expect(names.sort()).toEqual([
+    'getSubjectAttributes',
+    'getSubjectGrantBoundary',
+    'getSubjectRoles',
+    'getSubjectScopedRoles',
+    'listPolicies',
+    'listRoles',
+  ])
 })
 
 describe('resolveSubject', () => {
@@ -323,6 +377,11 @@ describe('resolveSubject: maxConcurrentSubjectLoads cap', () => {
       (e: unknown) => e,
     )
     expect(hasIamErrorCode(err, 'IAM_ENGINE_SUBJECT_LOAD_SHED')).toBe(true)
+    expect(metaOf(err as IamError<'IAM_ENGINE_SUBJECT_LOAD_SHED'>, 'IAM_ENGINE_SUBJECT_LOAD_SHED')).toEqual({
+      cap: 2,
+      inFlight: 2,
+      subjectId: 's-3',
+    })
     expect(getRoles).toHaveBeenCalledTimes(2) // s-3 never reached the adapter
 
     gate1.resolve([])
