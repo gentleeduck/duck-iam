@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../adapters/memory'
 import { IamEngine } from '../../core/engine/engine'
@@ -30,6 +30,25 @@ const roles: AccessControl.IRole[] = [
         conditions: { all: [{ field: 'resource.attributes.ownerId', operator: 'eq', value: '$subject.id' }] },
         resource: 'post',
         scope: 'org-1',
+      },
+      {
+        action: 'update',
+        conditions: { all: [{ field: 'resource.attributes.reviewerId', operator: 'eq', value: '$subject.id' }] },
+        resource: 'post',
+        scope: 'org-1',
+      },
+      { action: 'publish', resource: 'post', scope: 'org-2' },
+    ],
+  },
+  {
+    id: 'auditor',
+    name: 'Auditor',
+    permissions: [
+      { action: 'list', resource: 'invoice' },
+      {
+        action: 'read',
+        conditions: { all: [{ field: 'subject.attributes.team', operator: 'eq', value: 'finance' }] },
+        resource: 'invoice',
       },
     ],
   },
@@ -87,17 +106,40 @@ describe.each(VERSIONS)('the Roles panel, $name', ({ reload, Roles }) => {
 
   it('shows what the role inherits and grants, and a condition when you open it', async () => {
     const { container } = render(<Roles engine={seeded().engine} />)
-    ;(await row('editor')).click()
+    fireEvent.click(await row('editor'))
     await screen.findByText('Content team')
     expect(screen.getByText('Writes posts')).toBeTruthy()
     expect(screen.getByText('Inherits')).toBeTruthy()
-    expect(screen.getByText('Permissions (2)')).toBeTruthy()
+    expect(screen.getByText('Permissions (4)')).toBeTruthy()
     expect(screen.getByText('create')).toBeTruthy()
     expect(container.textContent).not.toContain('resource.attributes.ownerId')
-    press(/^update/)
+    // A scope is on the row already, so only a condition is worth opening.
+    expect(screen.getByRole('button', { name: /^publish/ })).toHaveProperty('disabled', true)
+    fireEvent.click(screen.getAllByRole('button', { name: /^update/ })[0] as HTMLElement)
     press(/^all:/)
     press(/^0:/)
     expect(screen.getByText('"resource.attributes.ownerId"')).toBeTruthy()
+  })
+
+  it('shows only what the role you picked last grants', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    render(<Roles engine={seeded().engine} />)
+    fireEvent.click(await row('editor'))
+    await waitFor(() => expect(screen.getAllByText('update')).toHaveLength(2))
+    fireEvent.click(screen.getAllByText('reader')[0] as HTMLElement)
+    await screen.findByText('Permissions (1)')
+    expect(screen.getByText('list')).toBeTruthy()
+    expect(screen.queryAllByText('update')).toEqual([])
+
+    // A row you opened does not come back open under the next role.
+    fireEvent.click(screen.getAllByText('editor')[0] as HTMLElement)
+    await screen.findByText('Permissions (4)')
+    fireEvent.click(screen.getAllByRole('button', { name: /^update/ })[0] as HTMLElement)
+    expect(screen.getByRole('button', { name: /^all:/ })).toBeTruthy()
+    fireEvent.click(screen.getByText('auditor'))
+    await screen.findByText('Permissions (2)')
+    expect(screen.queryByRole('button', { name: /^all:/ })).toBeNull()
+    expect(error.mock.calls).toEqual([])
   })
 
   it('reads the list again on refresh, and says when that fails', async () => {
@@ -130,7 +172,7 @@ describe.each(VERSIONS)('the Policies panel, $name', ({ Policies, reload }) => {
 
   it('shows the rules of the policy, and a condition when you open it', async () => {
     const { container } = render(<Policies engine={seeded().engine} />)
-    ;(await row('office-hours')).click()
+    fireEvent.click(await row('office-hours'))
     await screen.findByText('Office hours')
     expect(screen.getByText('v3')).toBeTruthy()
     expect(screen.getByText('Closed on weekends')).toBeTruthy()

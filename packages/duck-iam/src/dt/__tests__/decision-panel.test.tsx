@@ -95,6 +95,65 @@ describe.each(VERSIONS)('the Decision panel, $name', ({ Panel, running }) => {
     expect(screen.getByText('"bob"')).toBeTruthy()
   })
 
+  it('keeps the request beside its verdict while you type the next one', async () => {
+    const { container } = render(
+      <Panel
+        defaults={{
+          action: 'update',
+          attributesJson: '{"ownerId":"alice"}',
+          resourceType: 'post',
+          subjectId: 'alice',
+        }}
+        engine={ownerEngine()}
+      />,
+    )
+    press('evaluate')
+    await screen.findByText(/^allowed$/i)
+    const head = /allow\s*update\s*on\s*post\s*subject:? alice/
+    expect(container.textContent).toMatch(head)
+    type('subject id', 'bob')
+    type('action', 'delete')
+    type('resource type', 'invoice')
+    expect(container.textContent).toMatch(head)
+  })
+
+  it('shows two conditions on one field as two', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const tagged = (value: string) => ({ field: 'resource.attributes.tags', operator: 'contains' as const, value })
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter<string, string>({
+        policies: [
+          {
+            algorithm: 'deny-overrides',
+            id: 'tagged-posts',
+            name: 'Tagged posts',
+            rules: [
+              {
+                actions: ['update'],
+                conditions: {
+                  all: [tagged('new'), tagged('open'), { any: [tagged('mine')] }, { any: [tagged('shared')] }],
+                },
+                effect: 'allow',
+                id: 'tagged',
+                priority: 1,
+                resources: ['post'],
+              },
+            ],
+          },
+        ],
+      }),
+      cacheTTL: 0,
+      mode: 'development',
+    })
+    render(<Panel defaults={{ action: 'update', resourceType: 'post', subjectId: 'alice' }} engine={engine} />)
+    press('evaluate')
+    await screen.findByText(/^denied$/i)
+    press(/tagged.*cond/)
+    for (const tag of ['new', 'open', 'mine', 'shared']) expect(screen.getByText(`"${tag}"`)).toBeTruthy()
+    // React reports siblings that share a key here.
+    expect(error.mock.calls).toEqual([])
+  })
+
   it.each([
     ['resource.attributes (JSON)', '{', /^attributes JSON: /],
     ['resource.attributes (JSON)', '[1, 2]', /^attributes JSON: expected an object of scalar values$/],
