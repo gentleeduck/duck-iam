@@ -44,7 +44,7 @@ function PermissionRow({ permission }: { permission: AccessControl.IPermission }
 /** Read-only browser for roles, their permissions and inheritance. Assignment lives in the Subjects panel. */
 export function IamRolesPanelV2({ engine }: IamEnginePanelProps) {
   const { current, error, filter, filtered, items, loading, reload, selected, setFilter, setSelected } =
-    useIamListPanel<AccessControl.IRole>(() => engine.admin.listRoles())
+    useIamListPanel<AccessControl.IRole>(engine, () => engine.admin.listRoles())
 
   // Below every hook; guards the whole role catalog.
   if (!isDevtoolsAllowed(engine)) return null

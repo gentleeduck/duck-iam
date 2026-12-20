@@ -22,7 +22,7 @@ import type { IamEnginePanelProps } from '../lib/types'
 export function IamPoliciesPanel({ engine }: IamEnginePanelProps) {
   useIamDevtoolsStyles()
   const { current, error, filter, filtered, reload, selected, setFilter, setSelected } =
-    useIamListPanel<AccessControl.IPolicy>(() => engine.admin.listPolicies())
+    useIamListPanel<AccessControl.IPolicy>(engine, () => engine.admin.listPolicies())
 
   // SECURITY: each panel is exported on its own, so it runs the guard itself. Kept below every hook.
   if (!isDevtoolsAllowed(engine)) return null

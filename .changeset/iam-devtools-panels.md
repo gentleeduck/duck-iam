@@ -12,3 +12,6 @@ form, so after you typed the next request it showed the old verdict beside the n
 **Roles and traces show every row once.** Two permissions on the same action and resource, or two conditions on the same
 field, were told apart by neither panel. After you picked another role, one of them could stay on screen as if that role
 had it.
+
+**A blocked panel reads nothing.** Outside development `<IamPoliciesPanel>` and `<IamRolesPanel>` rendered nothing, but
+on their own they still loaded every policy and role. The metrics panel kept polling.

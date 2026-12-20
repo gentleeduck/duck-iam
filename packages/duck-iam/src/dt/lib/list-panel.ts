@@ -1,5 +1,7 @@
 import React from 'react'
 import { toErrorMessage } from '../../core/errors/normalize'
+import { isDevtoolsAllowed } from './guard'
+import type { IamIDevtoolsEngine } from './types'
 
 /** The `id`/`name` shape every list-panel entity has; the filter and selection lookup key on it. */
 interface IamListPanelEntity {
@@ -12,7 +14,11 @@ interface IamListPanelEntity {
  * (policies, roles, in both v1 and v2): fetches once on mount, exposes a refetchable `reload`,
  * and derives the filtered list and current selection from `id`/`name`.
  */
-export function useIamListPanel<T extends IamListPanelEntity>(fetchList: () => Promise<T[]>) {
+export function useIamListPanel<T extends IamListPanelEntity>(
+  engine: IamIDevtoolsEngine,
+  fetchList: () => Promise<T[]>,
+) {
+  const allowed = isDevtoolsAllowed(engine)
   const [items, setItems] = React.useState<T[]>([])
   const [selected, setSelected] = React.useState<string | null>(null)
   const [error, setError] = React.useState<string | null>(null)
@@ -34,9 +40,10 @@ export function useIamListPanel<T extends IamListPanelEntity>(fetchList: () => P
     }
   }, [])
 
+  // SECURITY: a blocked panel renders nothing, and it does not read the model either.
   React.useEffect(() => {
-    void reload()
-  }, [reload])
+    if (allowed) void reload()
+  }, [allowed, reload])
 
   const query = filter.trim().toLowerCase()
   const filtered = items.filter(

@@ -44,4 +44,11 @@ describe.each(VERSIONS)('the Metrics panel, $name', ({ Panel, reset }) => {
     expect(metrics.snapshot().total).toBe(0)
     expect(engine.stats.get().subjects).toMatchObject({ hits: 0, misses: 0 })
   })
+
+  it('polls nothing while it is blocked', () => {
+    const engine = new IamEngine({ adapter: new IamMemoryAdapter(), mode: 'production' })
+    const { container } = render(<Panel engine={engine} />)
+    expect(container.innerHTML).toBe('')
+    expect(vi.getTimerCount()).toBe(0)
+  })
 })

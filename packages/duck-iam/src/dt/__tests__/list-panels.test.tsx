@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../adapters/memory'
 import { IamEngine } from '../../core/engine/engine'
@@ -81,9 +81,12 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function seeded(): { adapter: IamMemoryAdapter; engine: IamIDevtoolsEngine } {
+function seeded(mode: 'development' | 'production' = 'development'): {
+  adapter: IamMemoryAdapter
+  engine: IamIDevtoolsEngine
+} {
   const adapter = new IamMemoryAdapter({ policies, roles })
-  return { adapter, engine: new IamEngine({ adapter, cacheTTL: 0, mode: 'development' }) }
+  return { adapter, engine: new IamEngine({ adapter, cacheTTL: 0, mode }) }
 }
 
 /** The row of one entry, in either version: both put the id first. */
@@ -193,5 +196,21 @@ describe.each(VERSIONS)('the Policies panel, $name', ({ Policies, reload }) => {
     vi.spyOn(adapter, 'listPolicies').mockRejectedValue(new Error('database is gone'))
     press(reload[0])
     expect((await screen.findByRole('alert')).textContent).toContain('database is gone')
+  })
+})
+
+describe.each(VERSIONS)('a list panel that is blocked, $name', ({ Policies, Roles }) => {
+  it('does not read the model either', async () => {
+    const { engine } = seeded('production')
+    const reads = [vi.spyOn(engine.admin, 'listPolicies'), vi.spyOn(engine.admin, 'listRoles')]
+    const { container } = render(
+      <>
+        <Policies engine={engine} />
+        <Roles engine={engine} />
+      </>,
+    )
+    await act(async () => {})
+    expect(container.innerHTML).toBe('')
+    for (const read of reads) expect(read).not.toHaveBeenCalled()
   })
 })

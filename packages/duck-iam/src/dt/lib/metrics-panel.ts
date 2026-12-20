@@ -1,5 +1,6 @@
 import React from 'react'
 import type { IamMetrics } from '../../observability/metrics'
+import { isDevtoolsAllowed } from './guard'
 import type { IamIDevtoolsEngine, IamIDevtoolsMetrics } from './types'
 
 /**
@@ -12,16 +13,18 @@ export function useIamMetricsPanel(
   metrics: IamIDevtoolsMetrics | undefined,
   pollMs: number,
 ) {
+  const allowed = isDevtoolsAllowed(engine)
   const [stats, setStats] = React.useState(() => engine.stats.get())
   const [snapshot, setSnapshot] = React.useState<IamMetrics.ISnapshot | null>(() => metrics?.snapshot() ?? null)
 
   React.useEffect(() => {
+    if (!allowed) return
     const id = setInterval(() => {
       setStats(engine.stats.get())
       if (metrics) setSnapshot(metrics.snapshot())
     }, pollMs)
     return () => clearInterval(id)
-  }, [engine, metrics, pollMs])
+  }, [allowed, engine, metrics, pollMs])
 
   const reset = () => {
     engine.stats.reset()
