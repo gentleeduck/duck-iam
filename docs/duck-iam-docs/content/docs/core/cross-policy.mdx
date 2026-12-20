@@ -67,7 +67,7 @@ const engine = new IamEngine({
 
 | Mode | Rule | When to use |
 | --- | --- | --- |
-| `'and'` (default) | Every applicable policy must allow. The first non-allow wins and stops the walk. | Defense in depth. Each new policy can only restrict access, and each is auditable on its own. |
+| `'and'` (default) | Every applicable policy must allow. The first non-allow wins and stops the walk. | Defense in depth. Any policy that applies can refuse, and each is auditable on its own. |
 | `'allow-overrides'` | Any applicable allow wins. Only if all applicable policies deny is the result a deny. | Layered grants where one permissive policy must beat stricter ones - break-glass roles, support escalation. |
 | `'first-applicable'` | The first policy that is not NotApplicable decides, even when none of its rules fired and its vote is `defaultEffect`. The policy generated from your roles goes last. | Ordered-by-specificity policy sets, XACML style, where policy order is deliberately part of the security model. |
 
@@ -90,15 +90,15 @@ With the default, a request must satisfy every policy that has an opinion about 
 
 <MermaidDiagram chart={`flowchart LR
     REQ["editor updates a post"] --> P1["__rbac__ : ALLOW"]
-    REQ --> P2["business-hours : depends on the day"]
+    REQ --> P2["business-hours : depends on the hour"]
     REQ --> P3["content-safety : ALLOW"]
     REQ --> P4["admin-only : NotApplicable"]
     P1 --> AND{"AND over applicable verdicts"}
     P2 --> AND
     P3 --> AND
     P4 -. "skipped" .-> AND
-    AND --> W["Weekday: allowed"]
-    AND --> E["Weekend: denied by business-hours"]`} />
+    AND --> W["From 9:00: allowed"]
+    AND --> E["Before 9:00: denied by business-hours"]`} />
 
 The `admin-only` policy targets `actions: ['admin:*']`, so it never applies to this request and never votes. That is what makes layering safe: adding a policy scoped to a different concern cannot accidentally deny everything else.
 
@@ -122,10 +122,13 @@ const contentSafety = definePolicy('content-safety')
     r.deny().on('*').of('*').when((w) => w.attr('banned', 'eq', true)),
   )
   .rule('owner-delete-only', (r) =>
-    r.allow().on('delete').of('post').when((w) => w.isOwner()),
+    r.deny().on('delete').of('post').when((w) => w.not((n) => n.isOwner())),
   )
+  .rule('allow-rest', (r) => r.allow().on('*').of('*'))
   .build()
 ```
+
+`allow-rest` is what makes `content-safety` say ALLOW. `block-banned` covers every action and resource, so the policy applies to every request, and without a rule that allows the rest it would vote `defaultEffect`: a deny for everybody.
 
 Both policies join the merged array alongside `__rbac__`. Order does not matter under `'and'` - the operator is commutative - but it does matter under `'first-applicable'`.
 
@@ -140,13 +143,14 @@ The AND default is what lets you split authorization into one policy per concern
     L4["content policy : ON WHAT"] --> C
     C --> D["Final decision"]`} />
 
-Each policy file represents one concern and can be reviewed on its own. Adding a layer can only remove access, never grant it, so a new restriction cannot silently weaken an existing one. If you need OR semantics for one specific case, prefer encoding it inside a single policy with `algorithm: 'allow-overrides'` rather than switching the engine-wide `policyCombine`: same effect, much smaller blast radius.
+Each policy file represents one concern and can be reviewed on its own. No layer can undo the deny of another. A layer with only deny rules can only take access away. One with an allow rule can also give it: where no role and no other policy covers the action and resource, its allow is the only vote. If you need OR semantics for one specific case, prefer encoding it inside a single policy with `algorithm: 'allow-overrides'` rather than switching the engine-wide `policyCombine`: same effect, much smaller blast radius.
 
 ## The default effect
 
-`defaultEffect` is `'deny'` and applies in three places:
+`defaultEffect` is `'deny'` and applies in four places:
 
 - Inside a policy, when rules cover the request but none of them match.
+- For a policy that threw and has no deny rule.
 - After the cross-policy walk, when every policy was NotApplicable.
 - When the policy list is empty.
 
@@ -190,7 +194,7 @@ Skipping it instead would let a request switch off a deny by making it fail, and
 
 ## When to use / When not to use
 
-Stay on `'and'` for almost every application. It is the only mode where adding a policy is guaranteed to be safe.
+Stay on `'and'` for almost every application. It is the only mode where one policy's deny is always final.
 
 Move to `'allow-overrides'` only when you have a deliberate "this permissive policy must win" pattern and you have written down which policy that is. Under this mode a single misconfigured policy can grant access that every other policy denies.
 
@@ -200,7 +204,7 @@ Move to `'first-applicable'` only when the ordering of your policy list is itsel
 
 - **A policy that considered the request and found nothing still votes.** Only a targets miss or a shape miss abstains. Under `'and'` with `defaultEffect: 'deny'`, that vote is a deny.
 - **`targets.roles` is exact membership**, not a pattern match, and it is tested against the *enriched* `subject.roles`, so scoped roles count.
-- **Policy targets use the flat resource matcher.** `matchesResource`, not the hierarchical one - a bare target `dashboard` does not apply to `dashboard.users`. Write `dashboard.*`.
+- **A bare target is literal.** `dashboard` does not apply to `dashboard.users`. Write `dashboard.*`.
 - **`'first-applicable'` does not wait for a rule to fire.** A policy that applied but fell back to `defaultEffect` has decided, and nothing after it runs.
 - **The compiled table cannot do `'first-applicable'`.** Development hands it to the interpreter; the engine constructor refuses it in production.
 - **Short-circuiting belongs to the interpreter, not to a mode.** The compiled table produces the verdict in both modes and collects every vote, so the reasoning that "my expensive policy runs last so it rarely runs" does not hold anywhere.

@@ -328,6 +328,7 @@ export namespace IamEngineTypes {
      * Called only when a request is denied. Fires in both modes; see {@link IamEngineTypes.IHooks.afterEvaluate}.
      * Includes the denies the engine returns without evaluating - `decision.failure` names which: `'input'` for a
      * malformed subject id, `'resolution'` for an adapter that would not answer, `'evaluation'` for a throw mid-check.
+     * NOTE: only `permissions()` reports that last one here; `can`, `check` and `authorize` send it to `onError` alone.
      */
     onDeny?(
       request: IamRequest.IAccessRequest<TAction, TResource, TScope>,

@@ -14,7 +14,11 @@ function rolesToPolicy(
   roles: AccessControl.IRole[],
   scopeMode: 'flat' | 'hierarchical' = 'flat',
 ): AccessControl.IPolicy
-function resolveEffectiveRoles(assignedRoles: string[], allRoles: AccessControl.IRole[]): string[]
+function resolveEffectiveRoles(
+  assignedRoles: string[],
+  allRoles: AccessControl.IRole[] | ReadonlyMap<string, AccessControl.IRole>,
+  reportUndefinedAssigned?: (roleId: string) => void,
+): string[]
 const MAX_INHERITANCE_DEPTH = 32
 const IAM_RBAC_POLICY_ID = '__rbac__'
 ```
@@ -22,7 +26,7 @@ const IAM_RBAC_POLICY_ID = '__rbac__'
 | Export | Takes | Returns |
 | --- | --- | --- |
 | `rolesToPolicy` | Every role definition, independent of who holds them, plus the engine's `scopeMode` | One policy: `id: '__rbac__'`, `name: 'RBAC Policies'`, `description: 'Auto-generated from role definitions'`, `algorithm: 'allow-overrides'`, one rule per flattened permission |
-| `resolveEffectiveRoles` | A subject's assigned role IDs plus every role definition | The closed set of role IDs: assigned plus inherited, de-duplicated. A *directly assigned* id the catalog does not define is kept; an *inherited* one is dropped |
+| `resolveEffectiveRoles` | A subject's assigned role IDs plus every role definition, as a list or a `Map` by id. The last argument, if given, is called with each assigned id the catalog does not define | The closed set of role IDs: assigned plus inherited, de-duplicated. A *directly assigned* id the catalog does not define is kept; an *inherited* one is dropped |
 | `MAX_INHERITANCE_DEPTH` | - | The traversal bound both functions share, `32` |
 | `IAM_RBAC_POLICY_ID` | - | `'__rbac__'`. Exported because it is not a label: the evaluator has to tell this policy apart from an operator-authored one |
 
@@ -223,9 +227,9 @@ Only the interpreter reads the converted policy, so the engine builds it in deve
     CLR --> SUBJ["evict every subject, or only those whose roles reach roleId"]
     CLR --> LR`} />
 
-`Q` is the empty-role-set shortcut, `FIRST` is why `__rbac__` appears at the head of an [explain trace](/duck-iam/advanced/explain), and `INV` is the only path that rebuilds the conversion.
+`Q` is the empty-role-set shortcut, `FIRST` is why `__rbac__` appears at the head of an [explain trace](/duck-iam/advanced/explain), and `INV` rebuilds the conversion at once. Otherwise it is rebuilt when `cacheTTL` passes.
 
-Invalidation is driven by `engine.cache.invalidateRoles(roleId?)`, which `engine.admin.saveRole()` and `deleteRole()` call for you. It clears the role cache, the converted RBAC policy cache, the merged-policy cache and the compiled table; then it evicts either every cached subject (when no `roleId` is given) or just the subjects holding that role, or one that inherits it, in `roles` or in `scopedRoles`. When an [invalidator](/duck-iam/integrations/invalidators/redis) is configured the event is broadcast so every other engine instance does the same. Entries also expire on the configured `cacheTTL`. See [engine caching](/duck-iam/advanced/engine/caching).
+Invalidation is driven by `engine.cache.invalidateRoles(roleId?)`, which `engine.admin.saveRole()` and `deleteRole()` call for you. It clears the role cache, the converted RBAC policy cache, the merged-policy cache and the compiled table; then it evicts either every cached subject (when no `roleId` is given, or the role list is not cached at that moment) or just the subjects holding that role, or one that inherits it, in `roles` or in `scopedRoles`. When an [invalidator](/duck-iam/integrations/invalidators/redis) is configured the event is broadcast so every other engine instance does the same. Entries also expire on the configured `cacheTTL`. See [engine caching](/duck-iam/advanced/engine/caching).
 
 ## Calling it yourself
 
@@ -243,7 +247,7 @@ Useful for inspecting what a role set actually grants during debugging, assertin
 
 ## Why the rule count inflates
 
-Rules are emitted per role **and** per inherited permission, so a chain of N roles each granting M permissions approaches N x M rules in the worst case. That is deliberate:
+Rules are emitted per role **and** per inherited permission, so a chain of N roles each granting M permissions emits M x N x (N + 1) / 2 rules: ten roles of ten permissions make 550. That is deliberate:
 
 - Every rule is gated on `subject.roles contains "<roleId>"`, so the precomputed action/resource index lets the evaluator skip irrelevant rules without walking conditions.
 - Flattening at conversion time means no inheritance walk per request - each role's effective set is directly checkable.

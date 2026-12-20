@@ -101,13 +101,14 @@ export const publicDocsPolicy = access
   )
   .build()
 
-// NOTE: ABAC policies are defined but NOT seeded to the DB.
-// The engine AND-combines all policies, and when a policy's targets
-// don't match a request, it defaults to deny. This means any policy
-// stored in the DB will deny requests outside its target scope.
+// NOTE: these policies are defined but NOT seeded to the DB, because they are
+// stricter than they read. The engine AND-combines all policies, and one that
+// covers a request without deciding it answers the default, deny. So
+// `doc-ownership` refuses editors their own documents too, and `public-docs`
+// refuses everyone the private ones. To use one, give it an allow rule without
+// conditions for what it should let through. Requests outside its targets are
+// not affected.
 // For this example, RBAC roles provide all needed permissions.
-// To use ABAC policies, ensure every policy covers all action/resource
-// combinations (or fix the target-mismatch behavior upstream).
 export const allPolicies: (typeof docOwnershipPolicy)[] = []
 
 // ── Permission checks for the frontend ─────────────────────────────

@@ -8,7 +8,7 @@ Two different things get measured here and they are constantly confused: the raw
 ## Provenance
 
 <Callout tone="warning" title="These numbers have a shelf life">
-Package version: **6.0.0**. Hardware: **Apple M4**, Node 25.8. Runner: **vitest 5.0.2**, except for the breakdown of a single check and the two modes, which were timed in plain Node against the built package. If the version you installed is not 6.0.0, treat every number here as unverified and re-run the suite.
+Package version: **6.0.0**. Hardware: **Apple M4**, Node 25.8. Runner: **vitest 5.0.2**, except for the breakdown of a single check, which was timed in plain Node against the built package. If the version you installed is not 6.0.0, treat every number here as unverified and re-run the suite.
 </Callout>
 
 ## Methodology
@@ -37,12 +37,12 @@ No adapter, no engine wrapper, no subject resolution: this is `iamEvaluatePolicy
 
 | Library | ops/sec | vs CASL |
 | --- | --- | --- |
-| `@casl/ability` | ~75M | baseline |
-| `@gentleduck/iam` `iamEvaluatePolicyFast()` | ~45M | 1.7x slower |
-| `easy-rbac` | ~24M | 3.1x slower |
-| `@rbac/rbac` | ~12M | 6.5x slower |
-| `accesscontrol` | ~1.7M | 44x slower |
-| `casbin` | ~590K | 130x slower |
+| `@casl/ability` | ~83M | baseline |
+| `@gentleduck/iam` `iamEvaluatePolicyFast()` | ~48M | 1.7x slower |
+| `easy-rbac` | ~28M | 2.9x slower |
+| `@rbac/rbac` | ~13M | 6.3x slower |
+| `accesscontrol` | ~1.8M | 46x slower |
+| `casbin` | ~640K | 130x slower |
 
 This is the number most authorization libraries advertise. It is also the number that matters least, because almost nobody calls the matcher directly.
 
@@ -52,14 +52,15 @@ Full stack: adapter, caches, subject resolution, scoped-role enrichment, hooks, 
 
 | Mode | ops/sec | vs CASL |
 | --- | --- | --- |
-| `mode: 'production'` (compiled table) | ~2.7M | ~28x slower |
-| `@casl/ability`, ability pre-built | ~75M | baseline |
+| `mode: 'production'` (compiled table) | ~3.1M | ~27x slower |
+| `mode: 'development'` (table and interpreter) | ~570K | ~145x slower |
+| `@casl/ability`, ability pre-built | ~83M | baseline |
 
-Development mode is not a separate evaluator. It takes the same verdict from the same compiled table and *also* runs the interpreter, to recover the `reason` / `policy` / `rule` provenance the table erases at compile time and to assert the two agree. That costs roughly 5x production on this fixture.
+Development mode is not a separate evaluator. It takes the same verdict from the same compiled table and *also* runs the interpreter, to recover the `reason` / `policy` / `rule` provenance the table erases at compile time and to assert the two agree. That costs roughly 5x what production does.
 
 CASL is a narrower tool: one flat rule set, fully synchronous, no persistence layer, rules frozen at `build()`. `engine.can()` additionally runs a policy engine with four combining algorithms across N named policies, RBAC inheritance, an adapter and cache and invalidation layer, and lifecycle hooks, and it is `async`. The gap is the cost of that surface.
 
-In practice it is not the bottleneck. 2.7M ops/sec is about 0.37 microseconds per check on one core. A single database round trip in the same request costs three orders of magnitude more.
+In practice it is not the bottleneck. 3.1M ops/sec is about 0.32 microseconds per check on one core. A single database round trip in the same request costs three orders of magnitude more.
 
 <Callout tone="info" title="mode defaults to production since 5.8.1">
 An engine that sets no `mode` runs the compiled table alone and returns bare booleans. Passing `mode: 'development'` buys `IDecision` objects and `explain()` at the second evaluator's cost. See [modes](/duck-iam/advanced/engine/modes).
@@ -67,16 +68,16 @@ An engine that sets no `mode` runs the compiled table alone and returns bare boo
 
 ## Where a warm check spends its time
 
-One fully cached `engine.can()` in production mode costs about **370 nanoseconds** on this hardware. Working out the answer is under a tenth of that.
+One fully cached `engine.can()` in production mode costs about **340 nanoseconds** on this hardware. Working out the answer is under a tenth of that.
 
 | Part | Cost |
 | --- | --- |
 | `lookup()`, the answer itself, for a role grant | ~20 ns |
 | Subject cache read | ~30 ns |
 | Four nested async functions that do nothing | ~120 ns |
-| The rest: the request object, the clock, scope enrichment, hooks and guards | ~200 ns |
+| The rest: the request object, the clock, scope enrichment, hooks and guards | ~170 ns |
 
-Each line was timed separately, so read it as attribution and not as a profiler trace. A policy with a condition costs more in the first line, ~170 ns, because the condition has to be evaluated.
+Each line was timed separately, so read it as attribution and not as a profiler trace. A policy with a condition costs more in the first line, ~150 ns, because the condition has to be evaluated.
 
 ## Scaling
 
@@ -86,24 +87,24 @@ A check looks only at the roles the person holds, so the number of roles that ex
 
 | Roles defined | A check for someone who holds three |
 | --- | --- |
-| 14 | ~370 ns |
-| 33 | ~370 ns |
-| 100 | ~370 ns |
-| 1,000 | ~380 ns |
-| 10,000 | ~380 ns |
+| 14 | ~340 ns |
+| 33 | ~340 ns |
+| 100 | ~340 ns |
+| 1,000 | ~340 ns |
+| 10,000 | ~340 ns |
 
 How many roles the person holds does matter, most of all when the answer is no, because then every one of them has to be tried. The worst case is someone who holds every role except the one that would let them in:
 
 | Roles held | Plain or wildcard grants | Grants with a scope | Grants with a condition |
 | --- | --- | --- | --- |
-| 13 | ~480 ns | ~560 ns | ~2,300 ns |
-| 32 | ~570 ns | ~820 ns | ~4,900 ns |
-| 99 | ~1,100 ns | ~1,800 ns | ~15,000 ns |
-| 999 | ~10,500 ns | ~20,500 ns | ~150,000 ns |
+| 13 | ~440 ns | ~510 ns | ~2,000 ns |
+| 32 | ~540 ns | ~770 ns | ~4,400 ns |
+| 99 | ~1,100 ns | ~1,700 ns | ~13,000 ns |
+| 999 | ~9,800 ns | ~19,000 ns | ~137,000 ns |
 
 Every role held there has a grant of that kind on the very pair being checked. With conditions, each one is evaluated before the check can say no.
 
-What does grow with the catalog is building the table, which happens once after a policy or role change and once per `cacheTTL`: ~0.02 ms at 14 roles and ~10 ms at 10,000. If all 10,000 inherit one base role with 50 grants, it takes ~43 ms.
+What does grow with the catalog is building the table, which happens once after a policy or role change and once per `cacheTTL`: ~0.015 ms at 14 roles and ~9 ms at 10,000. If all 10,000 inherit one base role with 50 grants, it takes ~38 ms.
 
 ### People count
 
@@ -111,15 +112,15 @@ A person is loaded from the adapter once and then kept in the subject cache, `ma
 
 | People asking in turn | 1,000 people cached | 10,000 people cached |
 | --- | --- | --- |
-| 1 | ~370 ns | ~390 ns |
-| 2 | ~390 ns | ~400 ns |
-| 20 | ~390 ns | ~410 ns |
-| 200 | ~400 ns | ~420 ns |
-| all of them | ~390 ns | ~420 ns |
+| 1 | ~340 ns | ~350 ns |
+| 2 | ~360 ns | ~370 ns |
+| 20 | ~370 ns | ~380 ns |
+| 200 | ~380 ns | ~390 ns |
+| all of them | ~370 ns | ~380 ns |
 
-Before 6.0.0 the first rows were the slow ones: with 10,000 people cached, checking the same one again and again took ~36 microseconds a check.
+Before 6.0.0 the first rows were the slow ones: with 10,000 people cached, checking the same one again and again took more than 30 microseconds a check.
 
-When more people ask than the cache holds, every check loads one, and takes ~2,800 ns with the in-memory adapter. With a database it takes as long as the query does, so give `maxCacheSize` room for everyone who is active at the same time.
+When more people ask than the cache holds, every check loads one, and takes ~2,500 ns with the in-memory adapter. With a database it takes as long as the query does, so give `maxCacheSize` room for everyone who is active at the same time.
 
 ### Policy count
 
@@ -127,11 +128,11 @@ A policy with literal actions and resources is compiled into the table, so it co
 
 | Policies, the last of which matches | All literal | All with a wildcard |
 | --- | --- | --- |
-| 1 | ~350 ns | ~430 ns |
-| 10 | ~350 ns | ~760 ns |
-| 50 | ~350 ns | ~2,400 ns |
+| 1 | ~315 ns | ~385 ns |
+| 10 | ~315 ns | ~680 ns |
+| 50 | ~315 ns | ~2,100 ns |
 
-One wildcard rule makes the whole policy a wildcard policy. Adding an unrelated `deny admin:* on secret` rule to a policy of 51 literal rules takes a check from ~370 to ~430 ns. Put wildcard rules in a policy of their own, and keep the number of such policies small. See [rule matching](/duck-iam/core/rule-matching).
+One wildcard rule makes the whole policy a wildcard policy. Adding an unrelated `deny admin:* on secret` rule to a policy of 51 literal rules takes a check from ~330 to ~395 ns. Put wildcard rules in a policy of their own, and keep the number of such policies small. See [rule matching](/duck-iam/core/rule-matching).
 
 A wildcard in a *role's* permission is different: it is looked up like any other role grant.
 
@@ -145,10 +146,10 @@ Inheritance is worked out when the table is built, so a check costs the same at 
 
 | Path | per check |
 | --- | --- |
-| 20 separate `engine.can()` calls | ~400 ns |
-| `permissions()` with 20 checks | ~360 ns |
+| 20 separate `engine.can()` calls | ~355 ns |
+| `permissions()` with 20 checks | ~325 ns |
 
-`telemetry: false` skips `onMetrics`, so it only helps when that hook is wired. With the package's own metrics aggregator on it, that is about a seventh of the batch: ~425 ns a check down to ~360.
+`telemetry: false` skips `onMetrics`, so it only helps when that hook is wired. With the package's own metrics aggregator on it, a check in the batch goes from ~380 ns down to ~325.
 
 ## Bundle size
 
@@ -247,9 +248,9 @@ Where it lands in a real request:
 | Network round trip | 5,000 – 50,000 us |
 | Database query | 500 – 5,000 us |
 | JSON serialization | 50 – 500 us |
-| `engine.can()`, production mode | ~0.37 us |
+| `engine.can()`, production mode | ~0.34 us |
 
-At 100 checks per request the engine contributes about 40 microseconds to a request that already costs tens of milliseconds.
+At 100 checks per request the engine contributes about 35 microseconds to a request that already costs tens of milliseconds.
 
 ## Correctness under speed
 
@@ -274,7 +275,7 @@ bun run bench people-count   # one suite: benchmark, engine, evaluate, people-co
 
 - If you are reading this against a version other than 6.0.0, the ratios probably still hold and the absolute numbers probably do not.
 - Comparing a number from one table against one from another is a mistake; the fixtures differ.
-- Benchmarking `iamEvaluatePolicyFast()` and reporting it as your authorization cost overstates throughput by roughly 17x. Benchmark `engine.can()`.
+- Benchmarking `iamEvaluatePolicyFast()` and reporting it as your authorization cost overstates throughput by roughly 15x. Benchmark `engine.can()`.
 - Competitor numbers move when competitors release. Re-run `bun run bench` rather than citing this page's table in an argument.
 
 ## See also

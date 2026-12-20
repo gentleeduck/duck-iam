@@ -181,7 +181,7 @@ A literal `value: null` is an author explicitly testing for null and still works
   A thrown refusal makes the policy Indeterminate, and a policy holding any deny rule then votes `deny`. Returning `false` instead would let an attacker retire a `deny when email matches ...` rule by sending an oversize string - the deny would read as "condition not met" and the banned subject would be allowed, with nothing reported to `onPolicyError`. The error hook cannot change the vote: it is called from inside the catch that casts it, and a hook that throws is caught and latched rather than allowed to take the decision with it.
 </Callout>
 
-Compiled patterns are cached in an LRU of `REGEX_CACHE_MAX` (`256`) entries, re-inserted on hit so eviction drops the least recently used. A refused pattern never reaches `new RegExp` and is never cached. The engine passes a per-instance cache so tenants cannot evict each other; the process-wide fallback is flushed with `iamClearRegexCache()`, or with `iamFlushSharedCaches()` from `@gentleduck/iam/core/engine` to clear the path cache alongside it. See [caching](/duck-iam/advanced/engine/caching).
+Compiled patterns are cached in an LRU of `REGEX_CACHE_MAX` (`256`) entries, re-inserted on hit so eviction drops the least recently used. A refused pattern never reaches `new RegExp` and is never cached. The engine passes a per-instance cache so tenants cannot evict each other; the process-wide fallback is flushed with `iamClearRegexCache()`, or with `iamFlushSharedCaches()` to clear the path cache alongside it. Both come from `@gentleduck/iam`. See [caching](/duck-iam/advanced/engine/caching).
 
 <Callout tone="info" title="evaluateOperator is not the decision path">
   `iamEvaluateOperator(op, field, value)` calls the operator table directly and carries none of the guards above: no operand typing, no `$`-pattern refusal, and the process-wide regex cache rather than a per-Engine one. It exists for a policy linter or a condition preview. Anything deciding or *reporting* access must call `iamEvalCondition` - the explain trace once used `evaluateOperator` and consequently showed a condition as satisfied that the engine had refused.
@@ -264,9 +264,10 @@ type IamPrimitives.AttributeValue = Scalar | Scalar[] | Record<string, Scalar>
 Runtime helpers for tooling and tests, exported from `@gentleduck/iam` and `@gentleduck/iam/core` under the `iam` / `IAM_` prefix: `iamEvalCondition`, `iamEvalConditionGroup`, `iamEvaluateOperator`, `iamMatchesUnconditionally`, `iamResolveConditionValue`, `iamResolveValue`, `iamIsCondition`, `iamIsUserSourcedValue`, `iamGetCachedRegex`, `iamDetectCatastrophicRegex`, `iamClearRegexCache`, and the limits `IAM_MAX_CONDITION_DEPTH`, `IAM_MAX_REGEX_LENGTH`, `IAM_MAX_REGEX_INPUT_LENGTH`, `IAM_MAX_BOUNDED_QUANTIFIER`, `IAM_MAX_UNBOUNDED_QUANTIFIERS`, `IAM_REGEX_CACHE_MAX`.
 
 The condition engine does not export its own error classes. Every refusal above throws the
-coded `IamError` with one of `IAM_CONDITION_GROUP_INVALID`, `IAM_CONDITION_OPERAND_TYPE`,
-`IAM_CONDITION_PATTERN_REFUSED`, `IAM_CONDITION_REGEX_INPUT_TOO_LARGE`, or
-`IAM_CONDITION_USER_SOURCED_PATTERN` - `IamError.Code` registry entries, not exported symbols.
+coded `IamError` with one of `IAM_CONDITION_GROUP_INVALID`, `IAM_CONDITION_ITEMS_NOT_ARRAY`,
+`IAM_CONDITION_OPERATOR_UNKNOWN`, `IAM_CONDITION_OPERAND_TYPE`, `IAM_CONDITION_PATTERN_REFUSED`,
+`IAM_CONDITION_REGEX_INPUT_TOO_LARGE`, or `IAM_CONDITION_USER_SOURCED_PATTERN` - `IamError.Code`
+registry entries, not exported symbols.
 Route them through `onPolicyError`, and inside a handler test the code with
 `hasIamErrorCode(err, '<code>')` and read the detail off `metaOf(err, '<code>')`, never by
 string-matching `err.name` or `err.message` (an `IamError`'s `message` is just its bare code).

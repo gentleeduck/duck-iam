@@ -64,9 +64,18 @@ so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` to
   A table that cannot be built is also printed now, once, when you set no `onPolicyError`. The line names the policy or the
   role, or its place in the list when it has no `id`. A policy without `rules` used to deny every check without a word.
 
+  **Drizzle refuses a policy whose `targets` it cannot read.** A column holding `''`, `0` or `false` was read as no
+  targets, so a policy meant for one role applied to everybody. The lines above do not find such a row on 5.x. Store
+  `null` for no targets.
+
   **Conditions that cannot be read never grant.** On a role permission, `conditions` of `''`, `0` or `false` counted as no
   conditions, so everyone with the role got the permission. They now skip it, like any other `conditions` that cannot be
   read. Leaving `conditions` out, or `null`, still means there are none.
+
+  **The file adapter refuses a store whose `assignments` or `attributes` is not an object.** It read such a field as empty,
+  so a deny that looks at a role or an attribute stopped applying, and the next write replaced the field in the file.
+  `policies` and `roles` were refused already. A list is refused too, also an empty one: write `{}`, or leave the field
+  out.
 
   **A broken rule is not passed over.** In an `allow-overrides` policy with a wildcard, production could allow on one rule
   and never look at a deny whose `conditions` it cannot read. Development denied. Both now deny, and `onPolicyError` gets
@@ -168,7 +177,8 @@ so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` to
 - **A changed role or policy is seen within one `cacheTTL`.** When something else changes your store, the engine has to
   notice by itself within one `cacheTTL`. It could take two. If the cached roles lapsed while the policies were still
   being read, or the other way round, what was built from the old list was kept for another full `cacheTTL`. A right you
-  had taken away lasted that much longer. Everything built from a list now lapses with that list.
+  had taken away lasted that much longer. Everything built from a list now lapses with that list. That also holds when an
+  adapter of your own answers `getSubjectGrantBoundary` with something that is no moment, such as `NaN`.
 
   **Development no longer reports a disagreement that is not there.** It checks the table against the interpreter. When
   the store changed between the two, they could read different rows, and the check was denied with
@@ -185,6 +195,71 @@ so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` to
 
   **The summary says why a policy voted as it did.** `explain().summary` printed "no matching rules" for a policy that could
   not be evaluated. It now prints the `reason` of every policy that applies, and how many of its rules matched.
+
+- **Under NestJS 12, a refusal answers with its own status again.** Nest 12 reads more from a thrown error than Nest 11
+  did, and ours did not have it. A request without a user, a refused admin call, a failed CSRF check and a malformed
+  document were all answered with a 500 instead of 401, 401, 403 and 400. They were refused all the same. If you build the
+  error yourself in `onUnauthorized`, `onForbidden` or `onError`, return an `HttpException`, or set `status`, `statusCode`
+  and a boolean `expose` on it.
+
+  **A failed admin read in NestJS goes through `onError`.** `listPolicies` and `listRoles` let the engine's error out as it
+  was thrown. They now answer a fixed 500 with the original as `cause`, as the mutations do and as the other three adapters
+  do.
+
+  **The audit trail calls an `IamError` an `IamError`.** `event.error` said `KitErrorImpl`, an internal class name.
+
+  **`createIamVueAccess` takes Vue's own functions in TypeScript.** It asked for `computed` and `h` without using them, and
+  its type for `h` did not fit Vue's, so the call the docs show did not compile. Both are optional now. `ref`, `inject`,
+  `provide` and `defineComponent` are enough.
+
+  **The server helpers take an engine in development mode in TypeScript.** Nearly all of them asked for one in production
+  mode, so with `mode: 'development'` a call like `iamGuard(engine, 'read', 'post')` did not compile without a cast. It
+  worked at runtime.
+
+  **A generated `PrismaClient` fits `IamPrismaAdapter` in TypeScript.** It did not, on Prisma 6 or 7, so
+  `new IamPrismaAdapter(prisma)` needed a cast. `IamPrisma.IRoleRow.inherits` is `unknown` now instead of `string[] | null`,
+  because a database without arrays keeps it as JSON.
+
+  **A role you revoke stays revoked while Redis is migrated.** With `migrateLegacyAssignments: true`, a role revoked
+  between the adapter's read and its migration script was written back. The script now rewrites only what is still there.
+
+  **A production bundle blocks the devtools.** A bundler writes `NODE_ENV` into the code, and the guard did not see it
+  there. So in a browser, an engine with `mode: 'development'` showed the devtools in production too. They now render
+  nothing in a production bundle, whatever the engine's mode, as the docs say.
+
+  **A broken `onPolicyError` is logged once.** When the hook itself throws, the engine logged that on every check. Now it
+  does so once per hook.
+
+  **Four messages say what happens.** If a log alert looks for the old words, change it.
+
+  - A condition on a path that can never resolve: the warning said the rule never fires. With `neq`, `nin`,
+    `not_contains` or `not_exists` the condition always holds, so an allow grants everybody.
+  - A target role that nothing defines: the warning said the policy applies to nobody, also when it targets other roles.
+  - `UNREACHABLE_TARGET` said the policy denies such a request. It only never allows it.
+  - Drizzle without `ops.isNull`: the warning said a move falls back to revoke and assign. Nothing is moved without it.
+
+- **The Subjects panel keeps to one person.** It kept the attributes of the subject you loaded when you typed another id,
+  so "save" wrote them to the new one. Another id starts empty now. After a save the panel shows what is stored. Saving
+  merges, so a key you took out of the JSON is still there, and it used to look gone.
+
+  **The Decision panel names the request it evaluated.** Its header took the action, the resource and the subject from the
+  form, so after you typed the next request it showed the old verdict beside the new one.
+
+  **Roles and traces show every row once.** Two permissions on the same action and resource, or two conditions on the same
+  field, were told apart by neither panel. After you picked another role, one of them could stay on screen as if that role
+  had it.
+
+  **A blocked panel reads nothing.** Outside development `<IamPoliciesPanel>` and `<IamRolesPanel>` rendered nothing, but
+  on their own they still loaded every policy and role. The metrics panel kept polling.
+
+  **Smaller things in the devtools.**
+
+  - The arrow keys move the resize edge the way they point. They moved it the other way in both versions.
+  - In v2 the left and right arrows open the next panel. They only moved the focus.
+  - "copy entry" does nothing where the browser has no clipboard, as over plain http. It threw an error into your page.
+  - A panel you made large on a big screen fits a smaller one. Its header, with the close button, was out of sight.
+  - Closing v2 puts the focus back on the launcher.
+  - In v1 a permission that only has a scope can no longer be opened. There was nothing inside.
 
 - **The console no longer says a malformed row was dropped.** The file, Redis, HTTP and Drizzle adapters refuse a policy
   or role row they cannot read, and the read throws. For roles that is so since 5.11.0. The warning they print when you

@@ -10,7 +10,7 @@ Condition semantics for anything the environment feeds are in [`core-evaluate.md
 
 | Entry point | Exports |
 | --- | --- |
-| `@gentleduck/iam/server/generic` | request derivation (`iamActionForMethod`, `iamDefaultResource`, `iamNormalizePathname`, `iamPathIsAmbiguous`, `iamIsSubjectId`), environment (`iamExtractEnvironment`), the admin gate (`iamRunAdminAuthz`, `iamDefaultCsrfCheck`, `iamWithAdminAudit`, `iamFireAdminMutation`), the edge validators (`iamRequireStringField`, `iamOptionalStringField`, `iamRequirePathParam`, `iamReadJsonBody`), and two subject helpers (`generateIamPermissionMap`, `createIamSubjectCan`) |
+| `@gentleduck/iam/server/generic` | request derivation (`iamActionForMethod`, `iamDefaultResource`, `iamNormalizePathname`, `iamPathIsAmbiguous`, `iamIsSubjectId`), environment (`iamExtractEnvironment`), the access gate (`iamRunAccessCheck`), the admin gate (`iamRunAdminAuthz`, `iamResolveCsrfCheck`, `iamDefaultCsrfCheck`, `iamWithAdminAudit`, `iamFireAdminMutation`, `iamAuditIdOf`, `iamAdminActorOptions`), the edge validators (`iamRequireStringField`, `iamOptionalStringField`, `iamRequirePathParam`, `iamReadJsonBody`), and two subject helpers (`generateIamPermissionMap`, `createIamSubjectCan`) |
 | `.../server/express` | `iamAccessMiddleware`, `iamGuard`, `iamAdminRouter`, namespace `IamExpress` |
 | `.../server/hono` | `iamAccessMiddleware`, `iamGuard`, `iamBindAdminRouter`, namespace `IamHono` |
 | `.../server/nest` | `iamNestAccessGuard`, `IamAuthorize`, `IAM_ACCESS_METADATA_KEY`, `createIamAdminOperations`, `createIamEngineProvider`, `IAM_ACCESS_ENGINE_TOKEN`, `NestRequest`, namespace `IamNest` |
@@ -138,7 +138,7 @@ The user-agent cap has the same shape but the opposite polarity: `userAgent` is 
 generateIamPermissionMap(engine, subjectId, checks, environment?)  // → engine.permissions(...)
 // src/server/generic/index.ts
 createIamSubjectCan(engine, subjectId, environment?)
-// → (action, resourceType, resourceId?, scope?) => Promise<boolean>
+// → (action, resourceType, resourceId?, scope?, attributes?) => Promise<boolean>
 ```
 
 Both are one-line delegations to the engine, kept for terseness inside handlers. `generateIamPermissionMap` infers `TMode` from the engine, so a development-mode engine returns a typed `IamClient.PermissionMap` and a production one returns `Record<string, boolean>` — whatever `engine.permissions` itself returns in that mode. Forward the map to the React provider described in [`client.md`](./client.md).
@@ -255,12 +255,14 @@ app.use('/api/access-admin', iamAdminRouter(engine, {
 
 `iamAccessMiddleware` (`src/server/express/index.ts`) defaults: `getUserId` reads `req.user?.id`, `getResource` is `iamDefaultResource(req.path)`, `getAction` is `iamActionForMethod(req.method)`, `getEnvironment` is `iamExtractEnvironment`, `onDenied` is 403 `{error:'Forbidden'}`, `onError` is 500 `{error:'Internal server error'}`. No user → 401 `{error:'Unauthorized'}` before the engine is consulted. Allowed → `next()`.
 
-`iamGuard` is the same shape with `action` and `resourceType` fixed and the resource id read from `req.params?.id`. Its options are a `Pick` of the middleware's: `getUserId`, `getEnvironment`, `onDenied`, `onError`, plus `scope`.
+`iamGuard` is the same shape with `action` and `resourceType` fixed and the resource id read from `req.params?.id`. Its options are four of the middleware's, `getUserId`, `getEnvironment`, `onDenied` and `onError`, plus `scope`, `getScope`, `getResourceId` and `getResourceAttributes` (§2.6 to §2.8).
 
-Two express-specific decisions:
+In TypeScript the gates need a cast where they are mounted: `iamGuard(engine, 'delete', 'post') as unknown as RequestHandler`. The package does not depend on Express, so `Req`, `Res` and `ExpressRouterLike` are its own small types, and Express's `Request` is not assignable to `Req`. The examples here leave the cast out; it changes nothing at runtime.
 
-- **`getUserId` is called inside the `try`.** It is the extractor most likely to do I/O — JWT verification, a session lookup, an IdP call — and an Express 4 middleware that returns a rejected promise writes nothing to the socket. The client hung until it timed out. All five integrations now call it inside their own try; only express could actually stop responding.
-- **`next()` sits outside the try**, as `await next()` does in hono (§4) and
+Three express-specific decisions:
+
+- **`getUserId` is called inside the check.** It is the extractor most likely to do I/O — JWT verification, a session lookup, an IdP call — and an Express 4 middleware that returns a rejected promise writes nothing to the socket. The client hung until it timed out. All five integrations now call it inside their check; only express could actually stop responding.
+- **`next()` sits outside the check**, as `await next()` does in hono (§4) and
   `handler(req, ctx)` does in next (§6). Express 4 invokes the next middleware
   synchronously, so a route that threw synchronously came back out of `next()`,
   was caught here, and was answered by this middleware's `onError` — a fixed 500
@@ -279,7 +281,7 @@ Two express-specific decisions:
 import { Hono } from 'hono'
 import { iamAccessMiddleware, iamGuard, iamBindAdminRouter } from '@gentleduck/iam/server/hono'
 
-const app = new Hono()
+const app = new Hono<{ Variables: { userId: string } }>()
 
 // Upstream auth middleware must call c.set('userId', ...). Nothing else is read.
 app.use('*', async (c, next) => {
@@ -331,7 +333,7 @@ class IamGuard implements CanActivate {
   // The engine is captured once; `canActivate` is the returned closure.
   canActivate = iamNestAccessGuard(engine, {
     getUserId: (req) => req.user?.id ?? req.session?.identityId ?? null,
-    getScope: (req) => req.headers['x-tenant'] as string | undefined,
+    getScope: (req) => req.headers?.['x-tenant'] as string | undefined,
   })
 }
 
@@ -528,9 +530,9 @@ It returns `Response | null` — `null` means "no opinion, carry on". Order insi
 3. `path.includes('%')` → `onDenied`. `iamNormalizePathname` decodes exactly once; the residue check that makes that safe lives in `iamDefaultResource`, and this call site has to reproduce it. Without it, `/posts/%252e%252e/admin` was checked as `posts` while routing to `/admin` — or matched no rule at all, and no rule means `return null`, passing the request through with **no authorization call**.
 4. `rules.find(...)`. A string `pattern` is a **prefix** (`path.startsWith`), not a substring, and `find` takes the first match. Under substring matching, `/admin/public-report` would match a `/public` rule listed first and be authorized as `public`. Pinned by `src/server/next/__tests__/next-middleware-rule-matching.test.ts`.
 5. No rule → `return null`, unauthorized. A rule list is opt-in; a path that merely contains a pattern mid-string (`/notes/admin-draft`) matches nothing and passes through.
-6. Otherwise `engine.can(userId, rule.action ?? iamActionForMethod(req.method), { type: rule.resource, attributes }, getEnvironment(req), rule.scope)`, where `attributes` is what `opts.getResourceAttributes` returned, or `{}`.
+6. Otherwise `engine.can(userId, rule.action ?? iamActionForMethod(req.method), { type: rule.resource, id, attributes }, getEnvironment(req), scope)`, where `id` is what `opts.getResourceId` returned, `attributes` what `opts.getResourceAttributes` returned, or `{}`, and `scope` the rule's own, else what `opts.getScope` returned.
 
-The resource carries **no id** here — only `type`. And `getEnvironment` defaults to `iamExtractEnvironment({ headers, method, url })`; this was the one integration that passed no environment at all, so a rule keyed on `environment.userAgent` was inert exactly where a Next app puts its edge checks.
+Without `getResourceId` the resource carries **no id** here — only `type` (§2.7). `getEnvironment` defaults to `iamExtractEnvironment({ headers, method, url })`; this was the one integration that passed no environment at all, so a rule keyed on `environment.userAgent` was inert exactly where a Next app puts its edge checks.
 
 All three literal responses are hookable: `onUnauthorized` (401), `onDenied` (403, used for both denials *and* the two path refusals), `onError` (500).
 
@@ -630,7 +632,7 @@ On first admin-router construction with no `csrfCheck` supplied, one `console.in
 
 ### 7.4 Status codes
 
-This is the table the whole section exists for. Express, hono and next write these responses. **Nest throws instead**, with `status` and `statusCode` both set on the error — `statusCode` because Nest's base filter routes a non-`HttpException` to `handleUnknownError`, whose only non-500 branch duck-types `err.statusCode && err.message`; `status` is kept for express-style consumers.
+This is the table the whole section exists for. Express, hono and next write these responses. **Nest throws instead**, and the error has `status`, `statusCode` and a boolean `expose`, the shape of an `http-errors` error. Nest's base filter reads `statusCode` alone up to Nest 11 and all three from Nest 12; it answers an error without them with a 500. `adapter-failure-mode-parity.test.ts` puts each thrown error to Nest's own filter.
 
 | Situation | Status | Body (express / hono / next) | Nest | Audit event |
 | --- | --- | --- | --- | --- |
@@ -651,7 +653,7 @@ This is the table the whole section exists for. Express, hono and next write the
 Two things the table encodes that took a while to get right:
 
 - **A malformed document is the caller's mistake.** `savePolicy`/`saveRole` validate before they write and used to signal rejection with a bare `Error`, which every generic catch routes to `onError` → 500. The write was refused correctly either way, so this was never a way past validation — but 500 tells a client to retry a request that can never succeed, and hides a client bug behind an apparent outage. `hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')` matches by property rather than `instanceof IamError`, because a package duplicated in a dependency tree produces two distinct classes and `instanceof` answers `false` for the copy that did not throw.
-- **Nest no longer re-throws the original.** It used to, so every failure except 401/403 arrived at the host with no status at all, and an engine error's message rode out intact — `includeErrorMessage: false` governs only the *audit* string, so a driver error reading `DB password=hunter2` reached the host's filter with the flag off. `onError` now defaults to a fixed `'Internal server error'` with the original attached as `cause`, which is what express, hono and next have always answered. Returning the original from a custom `onError` is then a deliberate choice.
+- **Nest no longer re-throws the original.** It used to, for mutations and then still for the two reads, so a failure arrived at the host with no status at all, and an engine error's message rode out intact — `includeErrorMessage: false` governs only the *audit* string, so a driver error reading `DB password=hunter2` reached the host's filter with the flag off. `onError` now defaults to a fixed `'Internal server error'` with the original attached as `cause`, which is what express, hono and next have always answered. Returning the original from a custom `onError` is then a deliberate choice.
 
 ### 7.5 The audit hook
 
@@ -659,7 +661,7 @@ Two things the table encodes that took a while to get right:
 // src/server/generic/index.ts
 namespace IamAdminAudit {
   type Action = 'create' | 'update' | 'delete' | 'replace'
-  type Target = 'policy' | 'role' | 'assignment' | 'role-assignment' | 'attributes'
+  type Target = 'policy' | 'role' | 'role-assignment'
   interface IEvent {
     actor?: unknown; action: Action; target: Target; targetId?: string
     ts: number; method: string; path: string; success: boolean; error?: string
@@ -737,7 +739,7 @@ Rate limiting is out of scope. Compose it at the mount point: `express-rate-limi
 
 Both notices are per-process latches (`_CSRF_DEFAULT_NOTICED`, `_ACTOR_NOTICED`) shared by all four adapters, since they all import the same module — mounting an express router and a hono router in one process still yields one notice each.
 
-The redaction work in commit `b2b62735` ("make a dropped invalidation reportable, and stop logging tenant ids") is in `src/invalidators/redis`, not here; see [`operations.md`](./operations.md). The equivalent exposure in this area is `event.path`, and it is handled by handing the value to the operator's own hook rather than by logging it — with `redactPath` as the knob. If your audit sink lives outside your trust boundary, supply one.
+Keeping tenant ids out of the invalidator's log lines is done in `src/invalidators/redis`, not here; see [`operations.md`](./operations.md). The equivalent exposure in this area is `event.path`, and it is handled by handing the value to the operator's own hook rather than by logging it — with `redactPath` as the knob. If your audit sink lives outside your trust boundary, supply one.
 
 ---
 
@@ -751,8 +753,8 @@ The redaction work in commit `b2b62735` ("make a dropped invalidation reportable
 | Next middleware refuses exactly what the others call `unknown`. | the ambiguity + residue checks in `createIamNextMiddleware` |
 | All five pass a defined `environment` object to `engine.can`. | every adapter's `getEnvironment` default |
 | None of the five populates `environment.ip` without an opt-in. | `iamExtractEnvironment` |
-| A throwing `getUserId` reaches the adapter's own `onError`, never the framework boundary. | the `try` placement in all five |
-| A throwing *route* reaches the framework, never the adapter's `onError`. | hono's `next()` and next's `handler()` outside the try; express's downstream is the framework's own `next`, which Express wraps in its own try |
+| A throwing `getUserId` reaches the adapter's own `onError`, never the framework boundary. | `iamRunAccessCheck`, and the guard's own `try` in nest |
+| A throwing *route* reaches the framework, never the adapter's `onError`. | `next()` in express and hono and `handler()` in next, all outside the check |
 | No blank or non-string subject id reaches the engine. | `iamIsSubjectId` at all seven entry points |
 | The handler that runs is the one the check was made about. | the path refusals; asserted per-integration over real HTTP |
 | An engine throw denies rather than falling through, and does not leak the message. | fixed 500 bodies + `onError` defaults |

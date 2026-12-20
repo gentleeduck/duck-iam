@@ -48,7 +48,7 @@ compatibility and name the parameter `_opts` to say so.
 | `deleteRole` | `(id) => Promise<void>` | yes | Deletes the role, **every grant that named it**, and **every `inherits` edge that named it**. |
 | `getSubjectRoles` | `(subjectId, opts?) => Promise<TRole[]>` | yes | **Global (unscoped) grants only.** Deduplicated. A *corrupt* row throws rather than answering the grants it could read — see below. |
 | `getSubjectScopedRoles` | `(subjectId, opts?) => Promise<IScopedRole[]>` | optional | **Scoped grants only** — the complement of the above, never overlapping it. A *corrupt* row throws here too. |
-| `assignRole` | `(subjectId, roleId, scope?, opts?: IAssignOptions) => Promise<void>` | yes | Idempotent per `(subject, role, scope)`. Refuses an unstored role. Refuses `opts` it cannot store. |
+| `assignRole` | `(subjectId, roleId, scope?, opts?: IAssignOptions) => Promise<void>` | yes | Idempotent per `(subject, role, scope)`. Refuses an unstored role. Refuses `opts` it cannot store, except `actor`, which it ignores. |
 | `revokeRole` | `(subjectId, roleId, scope?, opts?: IRevokeOptions) => Promise<void>` | yes | With a scope: that row only. **Without a scope: every row for that role, scoped ones included.** |
 | `updateAssignmentScope` | `(subjectId, roleId, fromScope, toScope, actor?) => Promise<boolean>` | optional | Moves one grant in place. `false` when there is no such grant — and `false` must mean *nothing was written*. Both ends go through `iamAssertAssignableScope`: the `from` as a lookup, the `to` as a grant. |
 | `assignRoleMany` | `(rows: readonly IAssignRow[]) => Promise<readonly number[] \| null>` | optional | Set-based assign. Returns indices into `rows` of the grants actually written, or `null` when the driver cannot say. |
@@ -78,13 +78,19 @@ matrix. It is *declared*, not derived from the instances:
 | `withClient` | — | — | — | — | yes | yes |
 
 Three of the six exist on drizzle alone, because only its schema carries
-`starts_at` / `expires_at` and only it has a transaction to join.
+`starts_at` / `expires_at` and only it has batch writes.
 
-Omitting an optional method costs correctness nowhere. `updateAssignmentScope`,
-`assignRoleMany` and `revokeRoleMany` are optimisations the engine falls back
-for — revoke-then-assign, and a per-row loop — so the behaviour behind them is
-pinned on all six adapters by `runEngineCapabilityCompliance` (§2.2) regardless
-of what this table says.
+`updateAssignmentScope`, `assignRoleMany` and `revokeRoleMany` are optimisations
+the engine falls back for — revoke-then-assign, and a per-row loop — so the
+behaviour behind them is pinned on all six adapters by
+`runEngineCapabilityCompliance` (§2.2) regardless of what this table says. The
+other three have no fallback:
+
+- Without `getSubjectScopedRoles` the engine never sees a scoped grant.
+- Without `getSubjectGrantBoundary` a grant with a time window can be served from
+  the cache for up to one `cacheTTL` after it ends. An adapter that stores no
+  window has nothing to report.
+- Without `withClient`, `engine.withTransaction` throws.
 
 ### 1.3 Rules that hold across every method
 
@@ -138,8 +144,8 @@ corrupt **assignments** row throws for the same reason again, which is less
 obvious — a lost grant looks like less authority, but `targets.roles` names the
 subject's *grants*, so a policy that denies for `banned` stops applying the
 moment that grant cannot be read. Answering with the grants that did parse turns
-a deny into an allow. Only the file adapter could produce a partial row; redis
-decodes every member, and the SQL adapters type the column.
+a deny into an allow. The file and http adapters can meet a partial row, and both
+refuse it; redis decodes every member, and the SQL adapters type the column.
 
 **Policies come back in one shape on every backend.** `savePolicy` runs the row
 through `iamNormalizePolicy` (`src/shared/rows.ts`), which defaults
@@ -162,8 +168,8 @@ export function runAdapterCompliance(
 ```
 
 `src/adapters/__compliance__/compliance.ts`. The factory must return a
-**fresh, empty** adapter on every call — its sixty cases each construct one. Clause groups: `IPolicyStore`, `IRoleStore`, cross-adapter edge cases,
-`ISubjectStore`.
+**fresh, empty** adapter on every call, because each case builds its own. Clause
+groups: `IPolicyStore`, `IRoleStore`, cross-adapter edge cases, `ISubjectStore`.
 
 ```ts
 export interface IComplianceOptions {
@@ -185,15 +191,16 @@ would have turned five asserting tests into five silent ones and made the run
 *greener*. That commit converted the early-outs to `ctx.skip()` and added
 `src/adapters/__tests__/optional-method-matrix.test.ts`. The suite has since
 moved one step further: there is no `ctx.skip()` left in `compliance.ts` at all,
-and no probe either. Clauses for an unsupported method are never registered, so
-they do not appear in the run as passes *or* as skips, and drift is caught
-entirely by the matrix test, which reads the six adapter prototypes and asserts
-them against `OPTIONAL_SUPPORT`.
+and no probe either. Clauses for an unsupported method are not registered, so
+they do not appear in the run as passes *or* as skips. Two `updateAssignmentScope`
+clauses are the exception: they return early, so http and redis pass them without
+asserting anything. Drift is caught entirely by the matrix test, which reads the
+six adapter prototypes and asserts them against `OPTIONAL_SUPPORT`.
 
-Registration is gated on `updateAssignmentScope`, `assignRoleMany` and
-`revokeRoleMany` only. `supports.getSubjectScopedRoles` gates read-backs *inside*
-clauses that run either way, so declaring it `false` drops those assertions
-rather than the clause — all six shipped adapters declare it `true`. Where a
+Registration is gated on `updateAssignmentScope`, `assignRoleMany`,
+`revokeRoleMany` and, for one clause, `getSubjectScopedRoles`. That last one also
+gates read-backs *inside* clauses that run either way, so declaring it `false`
+drops those assertions too — all six shipped adapters declare it `true`. Where a
 read-back does run, `requireScoped(a)` throws loudly if a declared
 `getSubjectScopedRoles` is absent, rather than letting the assertion evaporate —
 the same drift, one level down.
@@ -232,7 +239,7 @@ is that regression.
 The suite is not in the package's `exports` map — `package.json` publishes
 `./adapters/memory`, `./adapters/file`, `./adapters/http`, `./adapters/redis`
 and the SQL entry points, but nothing under `__compliance__`. In-repo adapters
-import it by relative path; an out-of-tree adapter has to vendor the two files
+import it by relative path; an out-of-tree adapter has to vendor the three files
 or add the export first.
 
 ```ts
@@ -302,8 +309,9 @@ adapter's own methods forbid:
   an ALLOW. Roles are seeded before assignments, so an init naming its own roles
   is unaffected — but an init naming a role it does not also define now throws
   from the constructor.
-- **Attributes** are copied (`{ ...attrs }`) rather than stored by reference,
-  matching `setSubjectAttributes`, which builds a fresh object on every write.
+- **Attributes** are copied (`iamCopyAttributes`) rather than stored by
+  reference, matching `setSubjectAttributes`, which builds a fresh object on every
+  write.
 
 `getSubjectAttributes` returns a copy for the same reason
 (`src/adapters/memory/index.ts`), built by `iamCopyAttributes`
@@ -443,7 +451,7 @@ stateDiagram-v2
     Writing --> Discarded: driver threw
     Discarded --> Loaded: next read reloads from disk
     Discarded --> Rejected: a flush already queued behind this one
-    Rejected --> [*]: throws did-not-reach-the-store
+    Rejected --> [*]: throws IAM_FILE_STATE_DISCARDED
 ```
 
 With `rename` available, `_writeState` (`src/adapters/file/index.ts`) writes
@@ -521,18 +529,18 @@ segments. Every request carries `Content-Type: application/json` plus whatever
 | `listRoles` | `GET /roles` | JSON array of role rows |
 | `getRole` | `GET /roles/{id}` | role row; 404 means `null` |
 | `saveRole` | `PUT /roles`, body = the full role JSON | any 2xx |
-| `deleteRole` | `DELETE /roles/{id}` | any 2xx — **and the server must cascade the grants** |
+| `deleteRole` | `DELETE /roles/{id}` | any 2xx — **and the server must drop the role's grants, and its id from every other role's `inherits`** |
 | `getSubjectRoles` | `GET /subjects/{id}/roles` | JSON array of **unscoped** role id strings — every element, or the read throws |
 | `getSubjectScopedRoles` | `GET /subjects/{id}/scoped-roles` | JSON array of `{ role, scope }`, both non-empty strings — every element, or the read throws |
 | `assignRole` | `POST /subjects/{id}/roles`, body `{"roleId":"...","scope":"..."}` | 2xx — **and a 4xx when the role is not stored** |
 | `revokeRole` | `DELETE /subjects/{id}/roles/{roleId}` plus `?scope=<encoded>` when scoped | 2xx. No `scope` param means remove the role in every scope. |
-| `getSubjectAttributes` | `GET /subjects/{id}/attributes` | flat JSON object of scalar values |
+| `getSubjectAttributes` | `GET /subjects/{id}/attributes` | JSON object whose values are scalars, arrays of scalars or flat records of scalars |
 | `setSubjectAttributes` | `PATCH /subjects/{id}/attributes`, body = the partial bag | 2xx — the server **merges**, it does not replace |
 
 **A subject's grant list is read whole or not at all.** The three subject reads
-parse strictly: `getSubjectAttributes` requires a flat object of scalars, and
-`getSubjectRoles` / `getSubjectScopedRoles` reject the *element* that will not
-parse rather than returning the elements that did. Answering with the readable
+parse strictly: `getSubjectAttributes` refuses a bag with any value the column
+above does not allow, and `getSubjectRoles` / `getSubjectScopedRoles` reject the
+*element* that will not parse rather than returning the elements that did. Answering with the readable
 half is the failure mode the file store's `corruptAssignments` exists to
 prevent, and it is worse over HTTP because the payload is remote: a role is not
 allow-only, so the entry that went missing may be the one a `targets.roles` deny
@@ -546,8 +554,8 @@ row from `GET /roles` that will not parse is refused as well, with
 `makeReferenceServer()`, a complete implementation of the above that the full
 compliance matrix is run against. It is the specification of the two obligations
 this adapter cannot enforce itself: `DELETE /roles/{id}` strips the deleted role
-from every subject's assignments, and `POST /subjects/{id}/roles` answers 422
-when `roleId` names no stored role. Both are part of the contract; the adapter
+from every subject's assignments and from every other role's `inherits`, and
+`POST /subjects/{id}/roles` answers 422 when `roleId` names no stored role. Both are part of the contract; the adapter
 surfaces the non-2xx as a throw.
 
 **Auth** is `headers` and nothing else: a `Record<string, string>` or a
@@ -633,12 +641,13 @@ answered `null`, `[]` or `{}` with nothing logged. The `{}` was the sharp end: a
 rule denying on `attributes.suspended === true` evaluated as though the
 attribute were absent, so a guard meant to bound a URL was quietly retiring deny
 rules. `assertReadableId` extends the same checks to `savePolicy`/`saveRole`,
-which PUT to a collection URL and so never reach `segment` themselves.
+which PUT to a collection URL, and to the role id in `assignRole`'s body. None of
+the three reaches `segment` by itself.
 
 ### 5.4 Retry and the circuit breaker
 
-Retries apply to *transient* failures only: `>= 500`, network errors, and the
-`AbortError` from a per-request timeout. 4xx is never retried. The sleep before
+Retries apply to *transient* failures only: `>= 500`, network errors, and a
+per-request timeout. 4xx is never retried. The sleep before
 retry N is `min(backoffMs * 2^N, 60_000)` plus jitter of up to
 `min(backoffMs, 5000)`, where N counts from **zero** (`index.ts`) — so the
 first retry waits `backoffMs` itself, 100 ms by default, not double it; the
@@ -648,7 +657,7 @@ range.
 ```mermaid
 stateDiagram-v2
     [*] --> closed
-    closed --> open: consecutive transient failures reach threshold
+    closed --> open: failed requests in a row reach threshold
     open --> open: request rejected immediately, cooldown not elapsed
     open --> halfOpen: cooldown elapsed
     halfOpen --> closed: probe succeeded
@@ -656,9 +665,12 @@ stateDiagram-v2
     halfOpen --> halfOpen: concurrent caller rejected, probe in flight
 ```
 
-In half-open, exactly one probe is allowed through; concurrent callers reject
-with `circuit half-open probe in flight`. A success resets the failure count and
-clears the open timestamp.
+A request counts as failed once, after its retries, whatever made it fail: a
+`headers()` that throws counts too. While the circuit is open every call rejects
+with `IAM_HTTP_CIRCUIT_OPEN` (`{ state: 'open' }`). In half-open, exactly one probe
+is allowed through, and concurrent callers reject with the same code and
+`{ state: 'half-open-busy' }`. A success resets the failure count and clears the
+open timestamp.
 
 `IReadOptions.signal` is honoured here and nowhere else: it is combined with the
 timeout signal, so whichever aborts first wins.
@@ -673,11 +685,11 @@ Hashes for the catalog, one set per subject for grants, one string per subject
 for attributes.
 
 ```ts
-import Redis from 'ioredis'
+import { Redis } from 'ioredis'
 import { IamRedisAdapter } from '@gentleduck/iam/adapters/redis'
 
 const adapter = new IamRedisAdapter({
-  client: new Redis(process.env.REDIS_URL),
+  client: new Redis(process.env.REDIS_URL!),
   keyPrefix: 'iam:',
   onPolicyError: (err, ctx) => log.error({ rowId: ctx.rowId }, err.message),
 })
@@ -686,9 +698,9 @@ const adapter = new IamRedisAdapter({
 `IamRedis.IConfig` (`src/adapters/redis/index.ts`): `client` (required),
 `keyPrefix`, `onPolicyError`, `migrateLegacyAssignments`. `IamRedis.ILike`
 is the minimal client surface — `get set del hset hget hdel hkeys hvals
-hgetall sadd srem smembers`, plus optional `eval` and optional `keys`. Both
-ioredis and node-redis v4+ satisfy it, so the package takes no hard dependency
-on either.
+hgetall sadd srem smembers`, plus optional `eval` and optional `keys`, so the
+package takes no hard dependency on a client. ioredis satisfies it. node-redis v4+
+needs a small wrapper, because it spells the commands `hSet`, `hGetAll`, `sAdd`.
 
 ### 6.1 Key layout
 
@@ -745,11 +757,13 @@ literal.
 ```ts
 async deleteRole(id: string): Promise<void> {
   await this._client.hdel(this._rolesKey(), id)
+  await this._disinheritEverywhere(id)
   await this._revokeEverywhere(id)
 }
 ```
 
-`_revokeEverywhere` runs `KEYS ${globLiteral(prefix)}assignments:*` and,
+`_disinheritEverywhere` rewrites every role that inherits the deleted one, also
+when the client has no `keys`. `_revokeEverywhere` runs `KEYS ${globLiteral(prefix)}assignments:*` and,
 for each key, reads the members, filters those whose decoded role matches, and
 `SREM`s them — each key's rewrite going through `_runSerialised` so a concurrent
 `assignRole` on that subject cannot land between the read and the removal. It is
@@ -790,10 +804,11 @@ grant of the prefix before that space. With migration on, `admin org1` is
 rewritten to `admin\0org1` — the original destroyed, a role the subject never
 held now granted in a scope that never existed. Turn it on only when every
 member of every assignments set was written by an older version of this adapter.
-With it on, the migration touches only members that look legacy, re-checks under
-the lock (so a concurrent writer that already migrated the set means no write at
-all), and never issues a zero-member `SADD`/`SREM`, which real Redis answers with
-an error rather than a no-op.
+With it on, the migration touches only members that look legacy. With `eval` a
+script rewrites them in one step, and only those still in the set, so a grant
+revoked in the meantime stays revoked. Without `eval` the adapter reads the set
+again under its lock first. Neither issues a zero-member `SADD`/`SREM`, which real
+Redis answers with an error rather than a no-op.
 
 ### 6.4 Reads and corruption
 
@@ -842,7 +857,9 @@ Skeleton, with the guards that are not optional:
 The type namespaces come from `@gentleduck/iam/core`. The `iamAssert*` guards
 below live in `src/shared/` and are **not** in the exports map, so the paths
 shown are the in-repo ones; an adapter outside this repo has to reimplement
-them, throwing the codes named in §1.3, because the suite asserts on them.
+them, throwing the codes the suite asserts on: `IAM_ASSIGN_OPTIONS_UNSUPPORTED`,
+`IAM_ROLE_NOT_FOUND`, `IAM_SCOPE_INVALID`, `IAM_ATTRIBUTES_INVALID` and
+`IAM_VALIDATION_FAILED`.
 
 ```ts
 import type { AccessControl, IamAdapter, IamPrimitives } from '@gentleduck/iam/core'
@@ -865,7 +882,9 @@ class MyAdapter implements IamAdapter.IAdapter {
 
   async deleteRole(id: string): Promise<void> {
     await this.store.delete('roles', id)
-    await this.store.deleteGrantsNaming(id) // the cascade is contract, not garnish
+    // Both are contract, not garnish: whatever is recreated under the id would be held again.
+    await this.store.deleteGrantsNaming(id)
+    await this.store.removeFromInherits(id)
   }
 
   async assignRole(subjectId: string, roleId: string, scope?: string, opts?: IamAdapter.IAssignOptions) {
@@ -902,7 +921,7 @@ fail first:
    two disjoint readers, not a superset and a filter.
 2. `revokeRole` without a scope removing only the unscoped row. It removes every
    row for that role.
-3. `deleteRole` leaving grants behind.
+3. `deleteRole` leaving grants or `inherits` edges behind.
 4. `assignRole` accepting `{ expiresAt }` and dropping it. Throw, naming the
    option.
 
@@ -916,7 +935,8 @@ the *code* of a refusal, never the refusal.
 ## See also
 
 - [`adapters-sql.md`](./adapters-sql.md) — the drizzle and prisma adapters, the
-  only ones with `starts_at`/`expires_at`, batch writes and `withClient`.
+  only ones with `withClient`. Drizzle alone has `starts_at`/`expires_at` and batch
+  writes.
 - [`operations.md`](./operations.md) — the Redis **invalidator**, `src/shared`,
   observability. Not the Redis adapter.
 - [`core-engine.md`](./core-engine.md) — the caching and fallback layer that sits

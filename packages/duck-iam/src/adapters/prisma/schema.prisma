@@ -3,17 +3,24 @@
 // NOTE: Prisma cannot express CHECK constraints or partial indexes, so the drizzle schemas' blank-string and
 // date-ordering checks are absent, as are `starts_at`/`expires_at`/`attributes` (`assignRole` throws on those options).
 //
-// WARN: SQL unique indexes treat NULLs as distinct, so `@@unique([subjectId, roleId, scope])` allows duplicate
-// unscoped grants under concurrent writes. Replace the generated index in a migration with one of:
+// NOTE: on MySQL and SQLite, which have no arrays, make `inherits` a `Json` and leave `@@unique` out of
+// `AccessAssignment`: Prisma does not recognise the index below there, and would try to create its own again.
 //
-//   -- Postgres 15+
+// WARN: SQL unique indexes treat NULLs as distinct, so `@@unique([subjectId, roleId, scope])` allows duplicate
+// unscoped grants under concurrent writes. Create the migration with `--create-only` and end it with one of:
+//
+//   -- Postgres 15+: replace the generated index
 //   DROP INDEX "iam_assignments_subject_id_role_id_scope_key";
 //   CREATE UNIQUE INDEX "iam_assignments_subject_id_role_id_scope_key"
 //     ON "iam_assignments" ("subject_id", "role_id", "scope") NULLS NOT DISTINCT;
 //
-//   -- MySQL / SQLite (no NULLS NOT DISTINCT): index the coalesced value
+//   -- MySQL 8.0.13+ (no NULLS NOT DISTINCT): index the coalesced value
+//   CREATE UNIQUE INDEX `iam_assignments_subject_id_role_id_scope_key`
+//     ON `iam_assignments` (`subject_id`, `role_id`, (coalesce(`scope`, '')));
+//
+//   -- SQLite, the same way
 //   CREATE UNIQUE INDEX "iam_assignments_subject_id_role_id_scope_key"
-//     ON "iam_assignments" ("subject_id", "role_id", (coalesce("scope", '')));
+//     ON "iam_assignments" ("subject_id", "role_id", coalesce("scope", ''));
 //
 // `created_by` / `updated_by` come from the caller's actor and stay NULL when none is named.
 

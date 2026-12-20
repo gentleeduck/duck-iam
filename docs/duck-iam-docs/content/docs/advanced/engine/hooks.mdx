@@ -79,7 +79,7 @@ Three batch-specific behaviours:
 
 ### In explain()
 
-Only `beforeEvaluate` runs. `afterEvaluate`, `onDeny`, `onError`, `onPolicyError` and `onMetrics` do **not** fire - an explain trace is read-only diagnostics and is deliberately invisible to your telemetry.
+Only `beforeEvaluate` runs. `afterEvaluate`, `onDeny`, `onError` and `onMetrics` do **not** fire, and `onPolicyError` fires only for a broken row found while loading - an explain trace is read-only diagnostics and is deliberately invisible to your telemetry.
 
 ## Throw semantics
 
@@ -91,7 +91,7 @@ Only `beforeEvaluate` runs. `afterEvaluate`, `onDeny`, `onError`, `onPolicyError
     B -- "onError" --> D
     B -- "onMetrics" --> D
     B -- "onMutation" --> F["swallowed, logged; the write it reports already landed"]
-    B -- "onPolicyError" --> E["propagates into the evaluator's own catch for that policy"]`} />
+    B -- "onPolicyError" --> E["swallowed, logged once per hook; the policy's vote stands"]`} />
 
 `beforeEvaluate` is the only hook that can affect the outcome, because it is the only one that runs inside the evaluation `try`. A throw there is indistinguishable from an adapter failure: `onError` fires and the engine returns a fail-closed deny.
 
@@ -189,7 +189,7 @@ Fires when the engine caught something and fell back to a fail-closed verdict:
 
 A compiled table that cannot be built lands here too, on every request. A malformed policy or role is also reported to `onPolicyError`, with the id of the policy at fault, or `__rbac__` for a role.
 
-On the `can` / `check` / `permissions` failure paths the request handed to `onError` is *synthetic*: it carries the subject ID with `roles: []` and `attributes: {}`, because the real subject is exactly what could not be resolved. Do not treat `request.subject.roles` in an `onError` handler as authoritative.
+When the subject could not be loaded, the request handed to `onError` is *synthetic*: it carries the subject ID with `roles: []` and `attributes: {}`, because the real subject is exactly what could not be resolved. When the evaluation threw, it is the real request. So do not read an empty `request.subject.roles` in an `onError` handler as a person without roles.
 
 ### onPolicyError
 
@@ -247,7 +247,7 @@ interface IMetricsEvent<TAction, TResource> {
 | `action` | The action checked. |
 | `resource` | The resource **type** checked, not its ID. |
 | `allowed` | Final verdict. `false` on every error path. |
-| `durationMs` | `performance.now()` delta across the whole evaluation, including hooks that ran inside it. |
+| `durationMs` | Milliseconds from the start of the evaluation to this event, the awaited `beforeEvaluate`, `afterEvaluate` and `onDeny` included. Loading the subject is not in it. |
 | `mode` | `'development'` or `'production'`. |
 | `failOpen` | `true` when an allow rests on `defaultEffect: 'allow'`, because nothing applied to the request or because something that applies did not decide. Always `false` for a deny. |
 

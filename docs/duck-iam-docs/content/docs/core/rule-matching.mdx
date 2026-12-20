@@ -17,10 +17,11 @@ flowchart TD
   R -- "pattern matches" --> C{"Condition gate"}
   R -- "no match" --> SKIP
   C -- "group evaluates true" --> FIRE["Rule fires with its effect"]
-  C -- "false or depth exceeded" --> SKIP
+  C -- "group evaluates false" --> SKIP
+  C -- "group cannot be evaluated" --> VOTE["The policy votes as a whole: deny if it has a deny rule, otherwise defaultEffect"]
 `} />
 
-The action and resource gates are pure string matching (`matchesAction`, `matchesResource`, `matchesResourceHierarchical`). The condition gate is `evalConditionGroup`, which resolves fields against the request and applies an operator per leaf. A rule with no `conditions` key, or with `conditions: {}`, skips the third gate entirely and is treated as unconditional; that is also what lets the indexer put it on the precomputed fast path described in [evaluation](/duck-iam/core/evaluation).
+The action and resource gates are pure string matching (`matchesAction`, `matchesResource`). The condition gate is `evalConditionGroup`, which resolves fields against the request and applies an operator per leaf. A rule built without `when()` gets `conditions: { all: [] }`, which accepts every request, so the [compiled table](/duck-iam/advanced/engine/compiled) can settle it before a request arrives. A stored rule without a `conditions` key is not unconditional: its conditions cannot be evaluated, which is the last arrow in the diagram.
 
 ## Action patterns
 
@@ -36,14 +37,16 @@ A rule lists `actions: string[]`; the rule matches when any entry matches (`rule
 
 ## Resource patterns
 
-Resources have two matchers. `matchesResource` is used when neither the request's resource type nor the pattern contains a dot; `matchesResourceHierarchical` is used when either does.
+`matchesResource(pattern, resourceType)` is the one matcher for resources. Rules, policy targets and `explain()` all use it.
 
-| Pattern        | Flat matcher (`matchesResource`)                 | Hierarchical matcher (`matchesResourceHierarchical`) |
-| -------------- | ------------------------------------------------ | ---------------------------------------------------- |
-| `*`            | any resource                                     | any resource                                         |
-| `dashboard`    | `dashboard` only                                 | `dashboard` only                                     |
-| `dashboard.*`  | `dashboard.` followed by anything                | `dashboard.` followed by anything                    |
-| `document:*`   | `document:` followed by anything                 | not supported (exact match only)                     |
+| Pattern        | Matches                              | Does not match                                |
+| -------------- | ------------------------------------ | --------------------------------------------- |
+| `*`            | any resource                         | -                                             |
+| `dashboard`    | `dashboard` only                     | `dashboard.users`, `dashboards`               |
+| `dashboard.*`  | `dashboard.` followed by anything    | `dashboard`, `dashboard-x`, `dashboard:users` |
+| `document:*`   | `document:` followed by anything     | `document`, `document.draft`                  |
+
+Both endings always work, and the separator comes from the pattern. `matchesResourceHierarchical` is exported too, for your own code. It takes `.*` only, and the engine does not use it.
 
 The consequence that trips people up: a bare pattern is always an exact match. `dashboard` does **not** match `dashboard.users`; you must write `dashboard.*`. Two tests state this directly: `bare "dashboard" rule does NOT match dashboard.users (require dashboard.*)` and `policy with bare target "dashboard" does NOT apply to "dashboard.users"` in `evaluate.test.ts`. Like actions, `.*` is separator-bound: `org.*` does not match `org-1` (`'org.*' resource wildcard does not match a hyphen-joined lookalike`).
 
@@ -66,9 +69,9 @@ type IConditionGroup =
 
 `evalConditionGroup(req, group, depth = 0, caches?)` evaluates:
 
-- `all` with `every`, `any` with `some`, `none` with `!some`.
-- An empty group (`{}`, no key) returns `true`.
-- Nesting deeper than `MAX_CONDITION_DEPTH` (10) returns `false` for the whole subtree. The cap is fail-closed on purpose: a runaway nested group cannot become an allow.
+- `all` with `every`, `any` with `some`, `none` with `!some`. The entries are read in order, and reading stops as soon as the answer is known.
+- `{}`, an empty `all` and an empty `none` are `true`. An empty `any` is `false`.
+- A group it cannot read throws instead of answering `false`, which would switch off a deny rule. `IAM_CONDITION_GROUP_INVALID` stands for a group nested deeper than `MAX_CONDITION_DEPTH` (10), one that is not an object, or one with none of the three keys. `IAM_CONDITION_ITEMS_NOT_ARRAY` stands for a key that holds no list. The policy then casts the vote of [a condition that cannot be answered](/duck-iam/core/policies/conditions).
 - A leaf is anything with a `field` key (`isCondition`).
 
 ## Field resolution
@@ -102,7 +105,7 @@ Rules of the walk:
 - Segments named `__proto__`, `constructor` or `prototype` are blocked (`BLOCKED_SEGMENTS`) and resolve to `null`, which closes the prototype-pollution route through attacker-controlled attribute keys. `BLOCKED_SEGMENTS` is exported for one consumer: `isResolvablePath` in the validator, which must refuse what the resolver refuses. It shared only `ALLOWED_ROOTS`, so `subject.__proto__.x` passed validation and then resolved to `null` - the inert condition the validator exists to catch, and on a `deny` rule a rule that can never fire.
 - Parsed paths are cached in a FIFO map capped at `PATH_CACHE_MAX` (10,000) entries, and rejections are **negative-cached** (`null` under the path) so a blocked path is refused once at parse time rather than walked per request. Pass a per-Engine map to keep tenants from evicting each other; `clearPathCache()` empties only the process-wide map. The map itself and `ALLOWED_ROOTS` are deliberately not re-exported - handing out the mutable `Map` lets a consumer seat a bogus segment list under a path a deny rule resolves, and `ALLOWED_ROOTS` is typed `ReadonlySet` but erases to a live `Set`, so `.delete('subject')` would make every `subject.*` path unresolvable and the cache would memoize that.
 
-Typical fields: `subject.id`, `subject.roles`, `subject.scopedRoles`, `subject.attributes.department`, `resource.attributes.ownerId`, `environment.now`, `environment.ip`.
+Typical fields: `subject.id`, `subject.roles`, `subject.attributes.department`, `resource.attributes.ownerId`, `environment.now`, `environment.ip`.
 
 ## Value references
 
@@ -168,14 +171,14 @@ The value passed to an operator is `cond.value ?? null` after `$`-resolution; th
 
 The evaluator catches each one and reports it through `onPolicyError`. The policy still votes: deny if it carries any deny rule, otherwise `defaultEffect`. Refusing rather than answering `false` is deliberate: a `deny` rule guarded by `matches` must not flip to allow on an oversized input.
 
-Compiled patterns live in an LRU of `REGEX_CACHE_MAX` (256) entries. Each engine instance owns its own regex cache (`iamCreateEvalCaches()`), and the process-wide one is cleared by `iamFlushSharedCaches()` from `@gentleduck/iam/core/engine`. (The underlying `clearRegexCache` is internal; `core/conditions` does not re-export it.)
+Compiled patterns live in an LRU of `REGEX_CACHE_MAX` (256) entries. Each engine instance owns its own regex cache (`iamCreateEvalCaches()`), and the process-wide one is cleared by `iamClearRegexCache()`, or by `iamFlushSharedCaches()` together with the path cache. Both come from `@gentleduck/iam`.
 
 ## When a rule does not fire
 
 Work through the gates in order when a rule you expect to match is silent:
 
 1. Action: is the request action exactly one of `rule.actions`, or covered by a `prefix:*` entry?
-2. Resource: is `request.resource.type` exactly one of `rule.resources`, or covered by `prefix.*` (or `prefix:*` when no dots are involved)? Remember a bare pattern is exact.
+2. Resource: is `request.resource.type` exactly one of `rule.resources`, or covered by a `prefix.*` or `prefix:*` entry? Remember a bare pattern is exact.
 3. Policy target: did the policy's `targets` accept the action, resource and subject roles at all? A policy whose targets do not match is not applicable and its rules are never consulted.
 4. Conditions: run `engine.explain()` in `development` mode. The trace lists every policy and every rule with the reason it was or was not applied, including operator results.
 
@@ -183,7 +186,7 @@ Work through the gates in order when a rule you expect to match is silent:
 
 - `eq` on a missing field against a `null` value is true. If you mean "attribute present and equal", add `exists`.
 - `in` takes a list. A single value is refused with `IAM_CONDITION_OPERAND_TYPE`, even when the field equals it. Use `eq` for a single value.
-- The hierarchical matcher is chosen when the request's resource **type** contains a dot, not the id. `resource.id` never participates in matching; use `resource.attributes` conditions to constrain ids.
+- Only the resource **type** is matched. `resource.id` never takes part; use a condition on `resource.id` or `resource.attributes` to pick out single resources.
 - `environment.now` is injected only when the caller did not supply it, so a rule that reads `environment.now` behaves deterministically in tests when you pass a fixed value.
 
 ## See also

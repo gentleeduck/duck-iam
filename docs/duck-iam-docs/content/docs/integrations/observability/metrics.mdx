@@ -35,7 +35,7 @@ interface IMetricsEvent<TAction extends string = string, TResource extends strin
 The aggregator reads three of these - `allowed`, `durationMs`, `failOpen` - and ignores `subjectId`, `action`, `resource`, and `mode`. If you want per-action or per-resource breakdowns, read them off the event yourself in the hook; see [Multiple aggregators](#multiple-aggregators).
 
 <Callout tone="info" title="The timer only runs when you ask for it">
-The engine takes `performance.now()` at the top of an evaluation only if a hook needs it: `onMetrics`, `afterEvaluate` or `onDeny`. Without them there is no clock read at all, so leaving metrics unwired costs nothing.
+The engine takes `performance.now()` at the top of an evaluation only if a hook needs it: `onMetrics`, `afterEvaluate` or `onDeny`. Without them the evaluation is not timed at all, so leaving metrics unwired costs nothing.
 </Callout>
 
 ## Every metric in a snapshot
@@ -54,7 +54,7 @@ The engine takes `performance.now()` at the top of an evaluation only if a hook 
 | `max` | `number` (ms) | gauge | Largest `durationMs` **in the window**, not all-time |
 | `samples` | `number` | gauge | Current window size: usable latency samples since reset, capped at `sampleSize` |
 
-An empty window returns every field as `0` - no `NaN`, no `null`, so a scrape never has to special-case a cold process.
+An empty window returns the five gauges as `0` - no `NaN`, no `null`, so a scrape never has to special-case a cold process.
 
 Three of these have edges worth stating explicitly.
 
@@ -70,7 +70,7 @@ Percentiles are nearest-rank over a sorted copy of the live window - index `clam
 
 ### Charting fail-open
 
-`failOpen` is the canary for a silently broken policy set - a rule dropped by the ReDoS guard, a mass deletion, an adapter that returned zero policies. Under `defaultEffect: 'allow'` the boolean verdict hides all of that; every request still says "allowed". `failOpen` is the only field that separates "a policy said yes" from "nothing had an opinion".
+`failOpen` is the canary for a silently broken policy set - a mass deletion, an adapter that returned zero policies, an allow-only policy that could not be evaluated. Under `defaultEffect: 'allow'` the boolean verdict hides all of that; every request still says "allowed". `failOpen` is the only field that separates "a policy said yes" from "nothing had an opinion".
 
 ```ts
 // Page when more than 1% of allows in a one-minute window were fail-open.
@@ -273,7 +273,7 @@ A larger window buys tail accuracy and costs snapshot time, not record time. `re
 
 ## Overhead
 
-**Per event.** One counter increment, one conditional increment for `failOpen`, one `Float64Array` store, one modulo. No allocation, no closure creation, no object churn. The event object itself is built by the engine whether or not you aggregate it.
+**Per event.** Two counter increments, one conditional increment for `failOpen`, one `Float64Array` store, one modulo. No allocation, no closure creation, no object churn. The engine builds the event object, and only when `onMetrics` is set.
 
 **Memory.** Eight bytes per sample, allocated once at construction and never resized: 8 KB at the default `sampleSize: 1000`. Counters are four numbers. There is no per-subject or per-action state, so nothing scales with cardinality.
 

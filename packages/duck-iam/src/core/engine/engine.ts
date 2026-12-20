@@ -1107,7 +1107,7 @@ export class IamEngine<
     if (checks.length > 1024) {
       throwIamError('IAM_ENGINE_BATCH_TOO_LARGE', { count: checks.length, limit: 1024 })
     }
-    // PERF: `telemetry: false` skips per-check `onMetrics`, only ~3% on a batch of 20 (ARCHITECTURE-PERF.md).
+    // PERF: `telemetry: false` skips the per-check `onMetrics`, about a tenth of a batch when that hook is wired.
     // Use it to keep a hot UI gate out of telemetry, not for speed.
     const telemetry = opts.telemetry !== false
     // Outer try synthesises all-deny on subject/policy load failure.

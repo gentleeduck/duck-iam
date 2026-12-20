@@ -408,7 +408,7 @@ calls `subjectCache.clear()` on *every* cached subject is reached from exactly
 one place: the bulk snapshot import, `admin.import()` (`engine.libs.ts`),
 after a snapshot import touches many roles at once and invalidating everything is
 the conservative-but-correct call when you don't know which subjects any of them
-affect. (Still true in 5.9.0; the section originally named this path
+affect. (Still true in 6.0.0; the section originally named this path
 `restoreSnapshot`, which is not what it is called.)
 
 **Fixable without the rewrite, and still unfixed:** `admin.import()` already has
@@ -416,7 +416,7 @@ the touched role ids in hand (`snapshot.roles`, plus whatever it deleted). It
 could call `invalidateRoles(roleId)` once per touched role — reusing the
 targeted path that already exists — instead of the no-id nuke. That would turn
 "clear every subject in the process" into "clear only subjects touching one of
-the N changed roles." As of 5.9.0 it still calls `invalidateRoles()` with no
+the N changed roles." As of 6.0.0 it still calls `invalidateRoles()` with no
 id.
 
 **What only the rewrite fixes:** even the targeted `invalidateRoles(roleId)`

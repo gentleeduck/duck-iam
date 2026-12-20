@@ -290,7 +290,7 @@ Zero the counters returned by `stats.get`.
 
 > **get** **admin**(): [`IAdmin`](../duck-iam/namespaces/IamEngineTypes/interfaces/IAdmin)\<`TAction`, `TResource`, `TRole`, `TScope`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:1177](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1177)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:1193](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1193)
 
 Lazily-built admin interface for CRUD operations on policies, roles, subjects.
 
@@ -325,7 +325,7 @@ SECURITY: any evaluation error is reported to `onError` and denies.
 
 > **can**(`subjectId`: `string`, `action`: `TAction`, `resource`: [`IResource`](../duck-iam/namespaces/IamRequest/interfaces/IResource)\<`TResource`\>, `environment?`: [`IEnvironment`](../duck-iam/namespaces/IamRequest/interfaces/IEnvironment), `scope?`: `TScope`): `Promise`\<`boolean`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:958](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L958)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:974](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L974)
 
 Whether the subject may perform `action` on `resource`, as a `boolean` in every mode.
 SECURITY: an invalid `subjectId` or a failed subject load returns `false`, never a rejection.
@@ -362,7 +362,7 @@ SECURITY: an invalid `subjectId` or a failed subject load returns `false`, never
 
 > **check**(`subjectId`: `string`, `action`: `TAction`, `resource`: [`IResource`](../duck-iam/namespaces/IamRequest/interfaces/IResource)\<`TResource`\>, `environment?`: [`IEnvironment`](../duck-iam/namespaces/IamRequest/interfaces/IEnvironment), `scope?`: `TScope`): `Promise`\<[`ModeResult`](../duck-iam/namespaces/AccessControl/type-aliases/ModeResult)\<`TMode`\>\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:997](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L997)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:1013](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1013)
 
 [IamEngine.can](#can), returning an [AccessControl.IDecision](../duck-iam/namespaces/AccessControl/interfaces/IDecision) in development mode and a `boolean` in production.
 
@@ -413,10 +413,10 @@ Detaches both directions: an engine that still publishes but can no longer recei
 
 > **explain**(`this`: `IamEngine`\<`TAction`, `TResource`, `TRole`, `TScope`, `"development"`\>, `subjectId`: `string`, `action`: `TAction`, `resource`: [`IResource`](../duck-iam/namespaces/IamRequest/interfaces/IResource)\<`TResource`\>, `environment?`: [`IEnvironment`](../duck-iam/namespaces/IamRequest/interfaces/IEnvironment), `scope?`: `TScope`): `Promise`\<[`IResult`](../duck-iam/namespaces/Explain/interfaces/IResult)\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:1031](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1031)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:1047](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1047)
 
 A development-mode trace of why a check was allowed or denied: matched policies, fired rules, condition values.
-Runs `beforeEvaluate` but no other hook.
+Runs `beforeEvaluate`. No other hook fires, except `onPolicyError` when loading finds a broken row.
 
 #### Parameters
 
@@ -458,7 +458,7 @@ In production mode, or when `subjectId` is not a non-empty string of at most 102
 
 > **getEffectiveRoles**(`subjectId`: `string`, `scope?`: `TScope`): `Promise`\<readonly `TRole`[]\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:989](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L989)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:1005](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1005)
 
 The subject's roles closed over `inherits`, plus scoped roles matching `scope`, as `can`/`check` see them.
 Uses the subject cache; returns `[]` for an invalid `subjectId`.
@@ -483,7 +483,7 @@ Uses the subject cache; returns `[]` for an invalid `subjectId`.
 
 > **healthCheck**(): `Promise`\<[`IHealth`](../duck-iam/namespaces/IamEngineTypes/interfaces/IHealth)\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:1284](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1284)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:1300](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1300)
 
 Health probe for `/healthz`: one timed `listPolicies` plus a table build; `ok: false` when either fails.
 `invalidator` reports a degradation without failing it, and is absent when healthy.
@@ -498,7 +498,7 @@ Health probe for `/healthz`: one timed `listPolicies` plus a table build; `ok: f
 
 > **permissions**(`subjectId`: `string`, `checks`: readonly [`IPermissionCheck`](../duck-iam/namespaces/IamClient/interfaces/IPermissionCheck)\<`TAction`, `TResource`, `TScope`\>[], `environment?`: [`IEnvironment`](../duck-iam/namespaces/IamRequest/interfaces/IEnvironment), `opts?`: \{ `telemetry?`: `boolean`; \}): `Promise`\<[`ModePermissionMap`](../duck-iam/namespaces/AccessControl/type-aliases/ModePermissionMap)\<`TMode`, `TAction`, `TResource`, `TScope`\>\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:1083](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1083)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:1099](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1099)
 
 Evaluates many checks for one subject, loading its data once; each check gets the same hooks as `authorize()`.
 Keyed by `[@scope:]action:resource[:resourceId]` (see `iamBuildPermissionKey`); a load failure denies them all.
@@ -537,12 +537,12 @@ When `subjectId` is invalid or `checks` exceeds 1024: a caller bug, not a deny.
 
 > **preload**(`opts?`: \{ `validator?`: `boolean`; \}): `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:1270](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1270)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:1286](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1286)
 
 Warms policies and the compiled permission table (read in both modes) at startup; call once.
 A policy or role the table cannot compile throws here, at boot.
 `validator: true` also loads the validators and runs them over every stored policy and role, throwing on the
-first boot where any is invalid — the only check on rows that did not arrive through `engine.admin`.
+first boot where any is invalid — the only check on rows seeded into a memory adapter or read by one of your own.
 
 #### Parameters
 
@@ -589,18 +589,18 @@ When `invalidator` is neither `null` nor an object with `publish` and `subscribe
 
 > **withTransaction**(`client`: `unknown`): [`IamEngine`](../duck-iam/namespaces/Bound/interfaces/IamEngine)\<`TAction`, `TResource`, `TRole`, `TScope`, `TMode`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:1212](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1212)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:1228](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1228)
 
 A view whose adapter runs on the transaction handle `client` and whose invalidations buffer into `pending`.
-Reads use empty caches, so they see the transaction's own writes.
+Its caches are its own and start empty, so it reads what the transaction has written. Each `perms.admin` write
+clears them; a row written with `client` itself after a read is not seen.
 
 ```ts
-let pending
-await db.transaction(async (tx) => {
+const pending = await db.transaction(async (tx) => {
   const perms = iam.withTransaction(tx)
   await perms.admin.assignRole(userId, 'admin', orgId)
   await tx.insert(members).values({ userId, orgId })
-  pending = perms.pending
+  return perms.pending
 })
 await pending.flush() // invalidate and broadcast only after the commit
 ```

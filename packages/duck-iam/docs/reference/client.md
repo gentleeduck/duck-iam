@@ -89,8 +89,9 @@ resource literally named `a:b` keys as `read:a\:b`.
 That escaping is why the map must never be introspected with `key.split(':')`.
 `iamAllowedActions` and `iamHasAnyOn` (`src/shared/permission-map.ts`)
 route through `iamParsePermissionKey`, which rejects anything not in the image
-of the builder — a lone backslash, an unescaped `@`, an unrecognised `\x`
-sequence — by re-encoding the parsed tuple and comparing (`src/shared/keys.ts`).
+of the builder — a lone backslash, an unescaped leading `@`, an unrecognised
+`\x` sequence — by re-encoding the parsed tuple and comparing
+(`src/shared/keys.ts`).
 Without that round-trip check the parser and `can()` disagreed on the same map:
 `can()` builds a canonical key and misses, while `allowedActions()` parses the
 raw key and hits. A menu then offers an action the same client's `can()` denies.
@@ -121,8 +122,7 @@ result; calling it twice creates two contexts, and a provider from one will not
 feed a hook from the other.
 
 The module also re-exports `iamAllowedActions`, `iamBuildPermissionKey` and
-`iamHasAnyOn` so a React app never has to import from `@gentleduck/iam/core`
-for them.
+`iamHasAnyOn`, so a React app needs no second import for them.
 
 ### `AccessProvider`
 
@@ -203,8 +203,8 @@ rows, including a control that a correctly-wired provider inside the same
 development build still answers from its map.
 
 Note that *every* member gates, not just `can`. That is what stops `<Can>` and
-`allowedActions()` quietly rendering an empty UI in a build where `useAccess()`
-would have thrown.
+`allowedActions()` quietly rendering an empty UI in a build where `can()` would
+have thrown.
 
 ### `<Can>` and `<Cannot>`
 
@@ -365,12 +365,12 @@ const access = await IamAccessClient.fromServer('/api/permissions', {
 })
 ```
 
-`Content-Type: application/json` is merged in first and the caller's headers
-merge over it, so passing `{'Content-Type': 'text/plain'}` wins
+`Content-Type: application/json` is set only when the caller's headers do not
+carry one, so passing `{'Content-Type': 'text/plain'}` wins
 (`src/client/vanilla/__tests__/vanilla.test.ts`). The rest of `init` passes
 through, method included — this is not GET-only. A non-2xx status throws
-`Failed to fetch permissions: ${status}` **before** the body is read, so a
-non-JSON error page never reaches `res.json()`
+`IAM_CLIENT_PERMISSIONS_FETCH_FAILED` (`meta: { status }`) **before** the body
+is read, so a non-JSON error page never reaches `res.json()`
 (`src/client/vanilla/__tests__/vanilla.test.ts`).
 
 ### Subscription and teardown
@@ -391,19 +391,18 @@ constructor or by the `permissions` getter.
 
 ```ts
 // access.ts — build once, share app-wide
-import { ref, computed, inject, provide, defineComponent, h } from 'vue'
+import { ref, inject, provide, defineComponent } from 'vue'
 import { createIamVueAccess } from '@gentleduck/iam/client/vue'
 
 export const {
   createAccessState, provideAccess, useAccess, usePermissions,
   createAccessPlugin, Can, Cannot, IAM_ACCESS_INJECTION_KEY,
-} = createIamVueAccess({ ref, computed, inject, provide, defineComponent, h })
+} = createIamVueAccess({ ref, inject, provide, defineComponent })
 ```
 
 Vue is injected the same way React is (`src/client/vue/index.ts`), and only
-`ref`, `inject`, `provide` and `defineComponent` are actually destructured —
-`computed` and `h` are required by the `VueLike` interface but unused by the
-current implementation.
+`ref`, `inject`, `provide` and `defineComponent` are needed. `computed` and `h`
+are optional in the `VueLike` interface and never called.
 
 `IAM_ACCESS_INJECTION_KEY` is `Symbol.for('@gentleduck/iam:access')`
 (`src/client/vue/index.ts`), registry-global rather than a plain `Symbol()`.
@@ -488,8 +487,8 @@ reload is an assignment of a different object:
 
 | Client | Reload entry point | What it does |
 | --- | --- | --- |
-| React | `refetch()` / a `deps` change | `setPermissions(EMPTY_PERMISSIONS)` → later `setPermissions(perms)` |
-| Vue (`usePermissions`) | `refetch()` | `permissions.value = empty` → later `permissions.value = perms` |
+| React | `refetch()` / a `deps` change | `setPermissions(EMPTY_PERMISSIONS)` → later `setPermissions(a frozen copy of perms)` |
+| Vue (`usePermissions`) | `refetch()` | `permissions.value = empty` → later `permissions.value = a frozen copy of perms` |
 | Vue (provided state) | `update(perms)` | `permissions.value = a frozen copy of perms` |
 | Vanilla | `update(perms)` / `merge(perms)` | `this._permissions = { ...perms }` |
 
@@ -586,7 +585,7 @@ answers with no subscriber notified. The pinned behaviour
 (`src/client/vanilla/__tests__/vanilla-map-ownership.test.ts`):
 
 ```ts
-const map = { 'read:post': true }
+const map: Record<string, boolean> = { 'read:post': true }
 const access = new IamAccessClient(map)
 map['delete:post'] = true
 access.can('delete', 'post') // false — the client copied at construction
@@ -652,7 +651,7 @@ a client hands back, as immutable. Replace it, never edit it.
 | copies the map on the way in | yes | no | yes | yes |
 | copies the map on the way out | no — `permissions` is the provider's own frozen snapshot | no — the caller's object, identity and all | no — the `Ref` holds the state's own frozen copy | yes, a fresh copy per read |
 | mutating the map you passed in changes `can()` | no | yes | no | no |
-| mutating the map you read back changes `can()` | no — frozen | yes | no — frozen | no |
+| mutating the map you read back changes `can()` | no — frozen | yes | no — frozen, except the empty map `usePermissions` shows while loading | no |
 | any in-place mutation notifies anything | no | n/a | no | no |
 
 `createIamPermissionChecker` is the only surface that shares a live map, and it
@@ -681,7 +680,7 @@ The whole matrix is pinned in `src/client/__tests__/client-parity.test.ts`.
 | Global template helpers | — | — | `$can` / `$cannot` via the plugin |
 | Standalone checker | `createIamPermissionChecker(map)` | the class itself | `createAccessState(map)` |
 | Missing provider | throws in `NODE_ENV=development`, denies otherwise | n/a | always throws |
-| Re-exports `iamBuildPermissionKey` | yes | **no** | yes |
+| Re-exports `iamBuildPermissionKey` | yes | yes | yes |
 | Re-exports `iamAllowedActions` / `iamHasAnyOn` | yes | yes | yes |
 | Copies the map handed in | yes in `AccessProvider`, no in `createIamPermissionChecker` | yes | yes |
 | Copies the map handed back | no — one frozen snapshot | yes, per read | no — one frozen copy |

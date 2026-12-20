@@ -227,7 +227,7 @@ export namespace AccessControl {
     readonly duration: number
     /** Unix timestamp (ms) when the decision was made. */
     readonly timestamp: number
-    /** `false` when the policy's targets missed (NotApplicable); omitted or `true` when applicable. */
+    /** `false` when the policy has no say in the request (NotApplicable): its targets missed, or no rule covers it. */
     readonly applicable?: boolean
     /**
      * Set when the deny came from the engine failing, not a policy saying no, so callers can tell a 503 from a 403.

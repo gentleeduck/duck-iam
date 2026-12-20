@@ -283,6 +283,7 @@ interface IResource<TResource extends string = string> {
 | `maxPolicies` | `number` | `10000` | Ceiling on policies loaded from the adapter. |
 | `maxRoles` | `number` | `10000` | Ceiling on roles loaded from the adapter. |
 | `adapterTimeoutMs` | `number` | `5000` | Per-adapter-call timeout. `0` disables it. |
+| `hookTimeoutMs` | `number` | `5000` | How long a check waits for a promise a hook returns. `0` waits forever. |
 | `allowFailOpen` | `boolean` | `false` | Required opt-in for `defaultEffect: 'allow'`. |
 | `scopeMode` / `scopeCombine` | see chapter 5 | `'flat'` / `'union'` | Scoped-role matching. |
 | `invalidator` | `IamEngineTypes.IInvalidator` | none | Cross-instance cache invalidation. |

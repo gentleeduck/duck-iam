@@ -181,9 +181,10 @@ it on a timer.
 
 ### `defaultEffect: 'allow'`
 
-Almost always wrong. A request that matches no policy is allowed, which
-becomes a silent fail-open on adapter outages, mass policy deletion, or
-any other source of "no applicable rule". The engine constructor throws
+Almost always wrong. A request that no rule decides is allowed, so deleted
+policies, an empty store or a typo in a target open the door without a
+word. (An adapter that fails does not: that check is denied whatever the
+default is.) The engine constructor throws
 unless you also pass `allowFailOpen: true`, and warns at construction even
 when you do, so an operator grepping logs for fail-open configurations
 always finds one. The gate applies in both modes, and the exported

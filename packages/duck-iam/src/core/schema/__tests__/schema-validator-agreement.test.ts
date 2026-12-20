@@ -273,8 +273,8 @@ describe('validatePolicy accepts nothing the schema rejects', () => {
   })
 })
 
-// Mirrors the list in `POLICY_JSON_SCHEMA`'s doc; a fifth case means that doc is out of date.
-describe('the four checks JSON Schema cannot express', () => {
+// Mirrors the list in `POLICY_JSON_SCHEMA`'s doc: change both together.
+describe('what only the validator refuses', () => {
   const RUNTIME_ONLY: readonly [string, string, unknown][] = [
     [
       'ERR_REGEX_CATASTROPHIC',
@@ -308,6 +308,28 @@ describe('the four checks JSON Schema cannot express', () => {
       'reachability is a relation between targets and rules',
       { ...basePolicy(), targets: { actions: ['publish'] } },
     ],
+    [
+      'ERR_REGEX_USER_SOURCED',
+      'a `$`-reference is a string like any other pattern',
+      policyWithConditions({
+        all: [{ field: 'subject.attributes.ua', operator: 'matches', value: '$resource.attributes.pattern' }],
+      }),
+    ],
+    ...['eq', 'neq', 'contains', 'not_contains'].map((operator): [string, string, unknown] => [
+      'OPERAND_TYPE_MISMATCH',
+      `it does not say that \`${operator}\` compares with one value`,
+      policyWithConditions({ all: [{ field: 'subject.attributes.plan', operator, value: ['gold'] }] }),
+    ]),
+    [
+      'OPERAND_TYPE_MISMATCH',
+      'it checks only the length of the strings in a list',
+      policyWithConditions({ all: [{ field: 'subject.attributes.plan', operator: 'in', value: [['gold']] }] }),
+    ],
+    [
+      'INVALID_TYPE',
+      'it screens control characters in rules and not in targets',
+      { ...basePolicy(), targets: { roles: ['ed\u0000itor'] } },
+    ],
   ]
 
   it.each(RUNTIME_ONLY)('%s: the schema accepts it because %s', (code, _why, policy) => {
@@ -315,10 +337,6 @@ describe('the four checks JSON Schema cannot express', () => {
     const result = validatePolicy(policy)
     expect(result.valid).toBe(false)
     expect(result.issues.map((i) => i.code)).toContain(code)
-  })
-
-  it('and there are exactly four of them', () => {
-    expect(RUNTIME_ONLY).toHaveLength(4)
   })
 })
 

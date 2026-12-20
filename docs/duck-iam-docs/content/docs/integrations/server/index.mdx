@@ -71,10 +71,11 @@ No wrapper reads `x-user-id` or any other client-controlled header. Hono used to
 | Field | Express / Hono default | Next.js | NestJS |
 | --- | --- | --- | --- |
 | resource type | first path segment (`/posts/42` gives `posts`), `'root'` when the path is `/` | `resourceType` argument or rule `resource` | `@IamAuthorize({ resource })` or inferred from the route path |
-| resource id | second path segment (middleware) or `params.id` (guard) | `params.id` (handler) or none (middleware) | `getResourceId`, default `params.id` |
+| resource id | second path segment (middleware) or `getResourceId`, default `params.id` (guard) | `getResourceId`, default `params.id` (handler) or none (middleware) | `getResourceId`, default `params.id` |
+| resource attributes | `{}`; `getResource` (middleware) or `getResourceAttributes` (guard) fills them | `{}`; `getResourceAttributes` fills them | `{}`; `getResourceAttributes` fills them |
 | action | `iamActionForMethod(method)` | argument or rule `action` or method map | `@IamAuthorize({ action })` or method map |
 | environment | `iamExtractEnvironment(req)` | `iamExtractEnvironment({ headers, method, url })` | `iamExtractEnvironment(req)` |
-| scope | `getScope(req)` | `opts.scope` / rule `scope` | `@IamAuthorize({ scope })` or `getScope` |
+| scope | `getScope(req)`; a guard also takes a fixed `scope`, which wins | `opts.scope` / rule `scope`, else `getScope` | `@IamAuthorize({ scope })`, else `getScope` |
 
 Resource types are used verbatim from the path, so `/posts` produces `posts`, not `post`. Either name your resources after your URL segments or supply `getResource` / an explicit `resource`.
 
@@ -115,10 +116,13 @@ It is not an error. Write a deny rule keyed on `environment.ip` on a default wir
 | no subject | 401 `{ error: 'Unauthorized' }` | 401 `{ error: 'Unauthorized' }` | 401 `{ error: 'Unauthorized' }` | guard throws a 401 via `onUnauthorized` |
 | denied | 403 `{ error: 'Forbidden' }` via `onDenied` | 403 via `onDenied` | 403 `{ error: 'Forbidden' }` | guard returns `false` |
 | engine or callback throws | 500 `{ error: 'Internal server error' }` via `onError` | 500 via `onError` | 500 `{ error: 'Internal server error' }` via `onError` | `onError(err, req)` boolean, default `false` |
+| your route throws | your app's error middleware | your `app.onError` | Next.js | Nest's exception filter |
 
 The 500 bodies are fixed strings on all three response-writing adapters, so an engine or driver error's message never rides out to the caller. Express's `onError` is deliberately **not** handed `next`: the obvious handler to write with it - `(err, req, res, next) => next()` - resumes the request with no decision made, which is a fail-open on exactly the path where the decision could not be computed. `iamGuard` used to default to `next(err)`, which with no app error handler and `NODE_ENV !== 'production'` made finalhandler write `err.stack` into the response body.
 
-`getUserId` is called **inside** the try in all five entry points, so a throwing or rejecting one reaches the adapter's own `onError` rather than the framework boundary. It is the extractor most likely to do I/O - JWT verification, a session lookup, an IdP call - and an Express 4 middleware that returns a rejected promise writes nothing to the socket, so the client hung until it timed out.
+The route runs after the check, so its own errors are never answered as a failed authorization.
+
+`getUserId` is called **inside** the check in all five entry points, so a throwing or rejecting one reaches the adapter's own `onError` rather than the framework boundary. It is the extractor most likely to do I/O - JWT verification, a session lookup, an IdP call - and an Express 4 middleware that returns a rejected promise writes nothing to the socket, so the client hung until it timed out.
 
 ## Guarding a request end to end
 
@@ -148,7 +152,7 @@ This sequence diagram traces one request through a wrapper, the engine, and the 
         end
     end`} />
 
-The engine consults the adapter on every request unless caching is configured; see [engine methods](/duck-iam/advanced/engine/methods) and the [adapter overview](/duck-iam/integrations/adapters) for cache and batching behaviour.
+The engine keeps what it read for one `cacheTTL`, 60 seconds by default, so most requests do not touch the adapter; see [engine methods](/duck-iam/advanced/engine/methods) and the [adapter overview](/duck-iam/integrations/adapters) for cache and batching behaviour.
 
 ## Admin surfaces
 
@@ -167,7 +171,7 @@ Shared rules:
 
 - `authorize(req)` is mandatory. Every factory throws at construction when it is missing, because mounting admin endpoints unauthenticated is never safe.
 - Every request runs the CSRF check, then `authorize`. Mutations then run the engine call wrapped in an audit event; GET routes fire no audit event at all. Reads run the same CSRF phase as mutations - Nest was once the only adapter checking reads, and the four were aligned to it rather than to the looser behaviour.
-- `onAdminMutation`, `redactPath`, `onAuditHookError`, and `includeErrorMessage` are identical across frameworks and documented once on the [generic helpers page](/duck-iam/integrations/server/generic).
+- `onAdminMutation`, `getMutationActor`, `redactPath`, `onAuditHookError`, and `includeErrorMessage` are identical across frameworks and documented once on the [generic helpers page](/duck-iam/integrations/server/generic).
 - Rate limiting is out of scope; put `express-rate-limit`, Hono's `rateLimiter`, Vercel's edge limits, or `@nestjs/throttler` in front.
 
 <Callout tone="warning" title="CSRF check is on by default">
@@ -188,7 +192,7 @@ Use the guard form (`iamGuard(engine, 'publish', 'post')` in Express and Hono, `
 
 ### Can I check permissions both in middleware and in the handler
 
-Yes. Middleware gives a coarse, role-shaped gate with an empty attribute bag. In the handler, load the record and call `engine.can()` or `engine.check()` with real `resource.attributes` for owner or status conditions. Both calls are cheap when the adapter cache is on.
+Yes. Middleware gives a coarse, role-shaped gate with an empty attribute bag. In the handler, load the record and call `engine.can()` or `engine.check()` with real `resource.attributes` for owner or status conditions. The second call is cheap: the subject and the policies are in the engine's cache by then.
 
 ### Generic helpers or a wrapper
 
@@ -196,11 +200,11 @@ Use a wrapper when its defaults for subject, resource, and error responses fit. 
 
 ### My route parameter is not called `id`
 
-The guards read only `params.id` (Express, Hono) or `params.id` via `getResourceId` (Nest). For `:postId` either rename the parameter or use the middleware form with a custom `getResource` (Express, Hono), pass `getResourceId` (Nest), or check in the handler (Next.js awaits `params.id` too).
+Pass `getResourceId`. Every guard takes it: `iamGuard` in Express and Hono, `withIamAccess` in Next.js, `iamNestAccessGuard` in Nest. Without it they read `params.id`, which on `/orgs/:id/posts/:postId` is the org's id, and the check runs on the wrong row. The blanket middleware takes a `getResource` (Express, Hono) or a `getResourceId` (Next.js) instead.
 
 ### Owner checks
 
-The wrappers never load the record, so `resource.attributes` is empty. Write the ownership condition as a policy rule against `resource.ownerId` and evaluate it in the handler after loading the record. Chapter 6 of the course walks through this pattern.
+Write the ownership condition as a policy rule on `resource.attributes.ownerId`. The wrappers never load the record, so by default that attribute is empty and the rule cannot fire, a deny included. Either hand the guard `getResourceAttributes`, which may be async and receives the resolved resource id, or evaluate the rule in the handler after loading the record. [Chapter 6](/duck-iam/course/chapter-6) of the course walks through the second pattern.
 
 ### Is any wrapper edge-friendly
 
@@ -210,7 +214,7 @@ Hono and the Next.js middleware run on the Edge runtime as long as the adapter y
 
 | Module | Runtime exports |
 | --- | --- |
-| `@gentleduck/iam/server/generic` | request derivation (`iamActionForMethod`, `iamDefaultResource`, `iamNormalizePathname`, `iamPathIsAmbiguous`, `iamIsSubjectId`, `IAM_METHOD_ACTION_MAP`), environment (`iamExtractEnvironment`), the admin gate (`iamRunAdminAuthz`, `iamDefaultCsrfCheck`, `iamWithAdminAudit`, `iamFireAdminMutation`), the edge validators (`iamRequireStringField`, `iamOptionalStringField`, `iamRequirePathParam`, `iamReadJsonBody`), and two subject helpers (`generateIamPermissionMap`, `createIamSubjectCan`) |
+| `@gentleduck/iam/server/generic` | request derivation (`iamActionForMethod`, `iamDefaultResource`, `iamNormalizePathname`, `iamPathIsAmbiguous`, `iamIsSubjectId`, `IAM_METHOD_ACTION_MAP`), environment (`iamExtractEnvironment`), the access gate (`iamRunAccessCheck`), the admin gate (`iamRunAdminAuthz`, `iamResolveCsrfCheck`, `iamDefaultCsrfCheck`, `iamWithAdminAudit`, `iamFireAdminMutation`, `iamAuditIdOf`, `iamAdminActorOptions`), the edge validators (`iamRequireStringField`, `iamOptionalStringField`, `iamRequirePathParam`, `iamReadJsonBody`), and two subject helpers (`generateIamPermissionMap`, `createIamSubjectCan`) |
 | `@gentleduck/iam/server/express` | `iamAccessMiddleware`, `iamGuard`, `iamAdminRouter`, namespace `IamExpress` |
 | `@gentleduck/iam/server/hono` | `iamAccessMiddleware`, `iamGuard`, `iamBindAdminRouter`, namespace `IamHono` |
 | `@gentleduck/iam/server/next` | `withIamAccess`, `checkIamAccess`, `getIamPermissions`, `createIamNextMiddleware`, `createIamAdminHandlers`, namespace `IamNext` |

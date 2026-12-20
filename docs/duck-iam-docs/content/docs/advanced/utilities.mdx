@@ -65,7 +65,7 @@ reference is handing them the ability to retire a deny rule.
 | `pathCache` | Seat a bogus segment list under a path a deny rule resolves | `clearPathCache()` |
 | `ALLOWED_ROOTS` | Typed `ReadonlySet`, erases to a live `Set`; `.delete('subject')` makes every `subject.*` path unresolvable, and `pathCache` memoises that so it sticks | — |
 
-Neither is frozen at runtime, so withholding them from the barrel is the only thing keeping
+None of them is frozen at runtime, so withholding them from the barrel is the only thing keeping
 them internal. The raw `evaluatePolicy` / `evaluatePolicyFast` are withheld for a different
 reason: they carry no `allowFailOpen` gate. `iamEvaluatePolicy` and `iamEvaluatePolicyFast`
 are the gated public names.
@@ -77,9 +77,7 @@ primitives sit under them.
 
 <MermaidDiagram chart={`flowchart TD
     R["A rule and a request"] --> A["matchesAction on every rule.actions entry"]
-    R --> B{"Does the pattern or the resource type contain a dot?"}
-    B -- "yes" --> C["matchesResourceHierarchical"]
-    B -- "no" --> D["matchesResource"]
+    R --> B["matchesResource on every rule.resources entry"]
     R --> E["iamEvalConditionGroup on rule.conditions"]
     E --> F["iamEvalCondition per leaf"]
     F --> G["resolve(request, cond.field) -> actual"]
@@ -87,15 +85,13 @@ primitives sit under them.
     G --> I["iamEvaluateOperator(op, actual, expected)"]
     H --> I
     A --> J["matched = action AND resource AND conditions"]
-    C --> J
-    D --> J
+    B --> J
     I --> J
     K["matchesScope"] --> L["RBAC permission scoping, separate from rule matching"]`} />
 
 `matchesScope` is the one that is not part of rule matching: it gates whether an RBAC
-permission applies in a given tenant scope. The dot test in the middle is exactly what
-`traceRule` and the evaluator do: the pattern *or* the request resource type having a dot
-is enough to switch to the hierarchical matcher.
+permission applies in a given tenant scope. `matchesResourceHierarchical` is not in the
+diagram: it is exported for your own code, and nothing in the engine calls it.
 
 ## Pattern matchers
 
@@ -151,9 +147,9 @@ bare parent and expecting children to match is a silent under-grant.
 function matchesResourceHierarchical(pattern: string, resourceType: string): boolean
 ```
 
-The dot-only variant, used when either side contains a `.`. `'*'` is global, an exact match
-wins, and only an explicit `'.*'` suffix enables the recursive prefix match. Unlike
-`matchesResource`, a `':*'` suffix means nothing here.
+The dot-only variant, for your own code; the engine uses `matchesResource` everywhere. `'*'`
+is global, an exact match wins, and only an explicit `'.*'` suffix enables the recursive
+prefix match. Unlike `matchesResource`, a `':*'` suffix means nothing here.
 
 ```ts
 matchesResourceHierarchical('*', 'anything')                    // true
@@ -208,14 +204,14 @@ function resolve(
 ```
 
 Resolves a dot-path against an access request. `IamPrimitives.AttributeValue` is
-`string | number | boolean | null` and the array forms.
+`string | number | boolean | null`, an array of those, or a flat record of them.
 
 | Behaviour | Detail |
 |---|---|
 | Roots | `ALLOWED_ROOTS` = `subject`, `resource`, `environment`. Anything else resolves to `null`. |
 | Shorthands | `'action'` returns `request.action`; `'scope'` returns `request.scope ?? null`. Both are whole-path matches, checked before segment splitting. |
 | Blocked segments | `__proto__`, `constructor`, `prototype` at any position make the whole path resolve to `null`. |
-| Missing | A missing property resolves to `null`, never `undefined`. |
+| Missing | A missing property resolves to `null`, never `undefined`. Only an object's own properties count, so an inherited one is missing too. |
 | `caches` | Optional per-engine segment cache. Omit it and the process-wide `pathCache` is used. |
 
 ```ts
@@ -287,7 +283,7 @@ op('gt', 10, 5)                             // true
 op('gt', '10', 5)                           // false - both must be numbers
 op('in', 'editor', ['admin', 'editor'])     // true
 op('contains', ['a', 'b', 'c'], 'b')        // true - array holds the value
-op('contains', 'hello world', 'world')      // true - substring
+op('contains', 'hello world', 'world')      // false - arrays only, and not_contains is false here too
 op('starts_with', 'hello', 'he')            // true
 op('matches', 'user-123', '^user-\\d+$')    // true
 op('exists', 'anything', null)              // true - field is not null
@@ -426,10 +422,11 @@ the operand-type table, then dispatches. `iamEvalConditionGroup` walks `all` / `
 | `{ none: [...] }` | no item true |
 | `{}` (literally no keys) | `true`: no conditions means unconditional |
 | `depth >= IAM_MAX_CONDITION_DEPTH` | **throws** `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'depth', detail }`) |
-| any other key set (a typo'd `all`, a hand-edited row) | **throws** `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'unknown-keys', detail }`) |
+| none of the three keys but others (a typo'd `all`, a hand-edited row), or not an object | **throws** `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'unknown-keys', detail }`) |
+| `all`, `any` or `none` holding something other than an array | **throws** `IAM_CONDITION_ITEMS_NOT_ARRAY` (`meta: { key }`) |
 
 <Callout tone="warning" title="These refuse rather than answering false">
-Both failure paths throw. Reading an uninterpretable group as "no conditions" turns a
+All three failure paths throw. Reading an uninterpretable group as "no conditions" turns a
 conditional allow into an unconditional one; answering `false` retires a deny just as
 silently, and that one was measured through `engine.can`. Neither verdict is honest about a
 group nobody can interpret, so the group refuses and the engine fails closed on
@@ -437,8 +434,11 @@ Indeterminate.
 
 The same applies one level down: `iamEvalCondition` throws the coded `IamError`
 `IAM_CONDITION_USER_SOURCED_PATTERN` for a `$`-sourced `matches` pattern,
-`IAM_CONDITION_OPERAND_TYPE` for an operand of the wrong type or a `$`-reference that
-resolved to nothing, and `IAM_CONDITION_PATTERN_REFUSED` for a pattern that will not compile.
+`IAM_CONDITION_OPERATOR_UNKNOWN` for an operator that is not one of the nineteen,
+`IAM_CONDITION_OPERAND_TYPE` for an operand that is missing or of the wrong type, or a
+`$`-reference that resolved to nothing, `IAM_CONDITION_REGEX_INPUT_TOO_LARGE` for a value too long
+to match, and `IAM_CONDITION_PATTERN_REFUSED` for a pattern that is too long, unsafe or not a valid
+regex.
 None of these are exported error classes - they are `IamError.Code` registry entries. Catch
 with `hasIamErrorCode(err, '<code>')` and route through `onPolicyError`, reading the detail
 off `metaOf(err, '<code>')` rather than comparing `err.name` or `err.message` strings (the
@@ -448,12 +448,24 @@ The one exception is a rule inside the synthetic `'__rbac__'` policy, where a th
 instead of failing the policy closed. That is safe only there, because `rolesToPolicy`
 emits `allow` and nothing else.
 
-Only `{}` with literally no keys is unconditional. `{ all: [] }` is the canonical spelling.
+`{}` with literally no keys, an empty `all` and an empty `none` are unconditional, and
+`{ all: [] }` is the canonical spelling. An empty `any` is never true.
 </Callout>
 
-### `iamGetCachedRegex`, `iamClearRegexCache`, and the regex constants
+### `iamMatchesUnconditionally`
 
 ```ts
+function iamMatchesUnconditionally(group: AccessControl.IConditionGroup | undefined): boolean
+```
+
+`true` when `iamEvalConditionGroup` returns `true` for this group whatever the request holds: `{}`,
+an empty `all` or an empty `none`. A rule without a `conditions` key is not one of them, so
+`undefined` is `false`.
+
+### `iamDetectCatastrophicRegex`, `iamGetCachedRegex`, `iamClearRegexCache`, and the regex constants
+
+```ts
+function iamDetectCatastrophicRegex(pattern: string): { safe: boolean; reason?: string }
 function iamGetCachedRegex(pattern: string, cache?: Map<string, RegExp>): RegExp | null
 function iamClearRegexCache(): void
 const IAM_REGEX_CACHE_MAX: number         // 256
@@ -462,11 +474,14 @@ const IAM_MAX_REGEX_INPUT_LENGTH: number  // 2048 - longest input matched agains
 const IAM_MAX_CONDITION_DEPTH: number     // 10
 ```
 
+`iamDetectCatastrophicRegex` is the screen the validator and the evaluator run on a `matches`
+pattern. A refused pattern comes back as `safe: false` with a `reason`.
+
 `iamGetCachedRegex` compiles a `matches` pattern once and stores it in an LRU keyed by the
 pattern string; a hit re-inserts the entry to refresh recency. It returns `null` (rather
 than a compiled regex) for any pattern `iamDetectCatastrophicRegex` rejects and for any
-pattern that does not compile, so a hostile pattern that reached the runtime past the
-validator never becomes a `RegExp`. Eviction is least-recently-used, bounded at
+pattern that does not compile, so a pattern the validator refuses is refused here as well,
+however it reached the store. Eviction is least-recently-used, bounded at
 `IAM_REGEX_CACHE_MAX`, so pattern churn from one tenant cannot grow memory without bound.
 Pass a per-engine cache to keep tenants from evicting each other, or call
 `iamClearRegexCache()` to flush the process-wide one.
@@ -484,20 +499,20 @@ function iamEscapeHtml(s: string): string
 
 Replaces `&`, `<`, `>`, `"`, `'` with HTML entities, ampersand first so nothing
 double-escapes. It exists for exactly one job: the explain trace's `summary` and its
-condition `actual` / `expected` strings carry operator-supplied policy names and
+condition `actual` / `expected` strings carry operator-supplied policy ids and
 request-derived attribute values verbatim, and the explain pipeline never escapes for any
 rendering target.
 
 ```ts
 import { iamEscapeHtml } from '@gentleduck/iam/core/explain'
 
-const trace = await engine.explain('u-1', 'read', { type: 'post' })
+const trace = await engine.explain('u-1', 'read', { type: 'post', attributes: {} })
 panel.innerHTML = `<pre>${iamEscapeHtml(trace.summary)}</pre>`
 ```
 
 ## Cache and key helpers
 
-These four are exported from the package root only.
+These five are exported from the package root only.
 
 ### `IamLRUCache` and `iamLRUCache`
 
@@ -651,7 +666,7 @@ given, but not the rows you pass to its constructor.
 Typical reasons to need this:
 
 - A JSON-column SQL adapter whose rows can be edited by hand.
-- A migration tool copying rows between stores, where dropping is better than crashing.
+- A migration tool copying rows between stores, which can list the rows it could not read.
 - A staging endpoint that previews operator-proposed policies before commit.
 
 See [custom adapters](/duck-iam/integrations/adapters/custom) for the full interface and
@@ -659,10 +674,9 @@ See [custom adapters](/duck-iam/integrations/adapters/custom) for the full inter
 
 ## Gotchas
 
-- **The matchers are not symmetric.** `matchesResource` accepts both `':*'` and `'.*'`;
-  `matchesResourceHierarchical` accepts only `'.*'`. The evaluator picks between them on
-  whether either side contains a dot, so a colon-style resource type never reaches the
-  hierarchical matcher.
+- **The matchers are not symmetric.** `matchesResource` accepts both `':*'` and `'.*'`, and
+  the engine uses it for every rule and target. `matchesResourceHierarchical` accepts only
+  `'.*'`, so it can say no where the engine says yes.
 - **`resolve` returns `null`, not `undefined`,** for both "path invalid" and "value
   missing". Downstream operators like `exists` treat the two identically.
 - **`iamEvaluateOperator` skips every guard.** Only `iamEvalCondition` refuses a
@@ -682,7 +696,7 @@ See [custom adapters](/duck-iam/integrations/adapters/custom) for the full inter
 
 ## See also
 
-- [Explain traces](/duck-iam/advanced/explain): the tracer that calls every function on this page.
+- [Explain traces](/duck-iam/advanced/explain): the tracer built on these matchers and conditions.
 - [Validation](/duck-iam/advanced/validation): `parsePolicyRow`, the limits, and the ReDoS screen.
 - [Rule matching](/duck-iam/core/rule-matching): the matchers in the context of a full rule.
 - [Condition operators](/duck-iam/core/policies/conditions): per-operator semantics and edge cases.

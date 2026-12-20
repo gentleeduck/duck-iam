@@ -93,11 +93,12 @@ Called before policy evaluation. May return a modified request.
 
 > `optional` **onDeny**(`request`: [`IAccessRequest`](../../IamRequest/interfaces/IAccessRequest)\<`TAction`, `TResource`, `TScope`\>, `decision`: [`IDecision`](../../AccessControl/interfaces/IDecision)): `void` \| `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:332](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L332)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:333](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L333)
 
 Called only when a request is denied. Fires in both modes; see [IamEngineTypes.IHooks.afterEvaluate](#afterevaluate).
 Includes the denies the engine returns without evaluating - `decision.failure` names which: `'input'` for a
 malformed subject id, `'resolution'` for an adapter that would not answer, `'evaluation'` for a throw mid-check.
+NOTE: only `permissions()` reports that last one here; `can`, `check` and `authorize` send it to `onError` alone.
 
 #### Parameters
 
@@ -119,7 +120,7 @@ malformed subject id, `'resolution'` for an adapter that would not answer, `'eva
 
 > `optional` **onError**(`error`: `Error`, `request`: [`IAccessRequest`](../../IamRequest/interfaces/IAccessRequest)\<`TAction`, `TResource`, `TScope`\>): `void` \| `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:337](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L337)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:338](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L338)
 
 Called when an error occurs during evaluation. The engine then returns a deny.
 
@@ -143,7 +144,7 @@ Called when an error occurs during evaluation. The engine then returns a deny.
 
 > `optional` **onMetrics**(`event`: [`IMetricsEvent`](IMetricsEvent)\<`TAction`, `TResource`\>): `void`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:345](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L345)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:349](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L349)
 
 Called once per verdict with a primitive-only event, cheap in both modes; a fail-closed deny counts too.
 
@@ -163,7 +164,7 @@ Called once per verdict with a primitive-only event, cheap in both modes; a fail
 
 > `optional` **onMutation**(`event`: [`IMutationEvent`](../type-aliases/IMutationEvent)\<`TRole`, `TScope`\>): `void` \| `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:350](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L350)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:354](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L354)
 
 The audit seam: called after each successful `engine.admin` write and its invalidation. A throw is logged.
 Under `IamEngine.withTransaction` events wait for `pending.flush()`. PERF: batches emit one event per row.
@@ -184,10 +185,13 @@ Under `IamEngine.withTransaction` events wait for `pending.flush()`. PERF: batch
 
 > `optional` **onPolicyError**(`error`: `Error`, `policyId`: `string`): `void`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:343](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L343)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:347](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L347)
 
-Called with the policy id (not the object) when one policy throws; the only signal a stored row is broken.
-SECURITY: the policy still votes: deny if it has a deny rule, else `defaultEffect`.
+Called with the policy id (not the object) when a policy throws while it is evaluated or cannot be compiled, and
+once for a stored rule or target that can never match.
+SECURITY: one that throws still votes: deny if it has a deny rule, else `defaultEffect`. One that cannot be
+compiled denies every check.
+NOTE: a row the adapter cannot read goes to the adapter's own `onPolicyError`; here only `onError` sees it.
 See [AccessControl.PolicyErrorHandler](../../AccessControl/type-aliases/PolicyErrorHandler).
 
 #### Parameters

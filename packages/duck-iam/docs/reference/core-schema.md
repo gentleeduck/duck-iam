@@ -22,7 +22,7 @@ request time.
 
 | Import | Exports | Runtime cost |
 |---|---|---|
-| `@gentleduck/iam` (root) | every type namespace, `POLICY_JSON_SCHEMA`, `createIam`, `iamCreateEvalCaches` | types are erased; the schema is an `as const` object literal, ~8 KB once `JSON.stringify`d (it is not `Object.freeze`d) |
+| `@gentleduck/iam` (root) | every type namespace, `POLICY_JSON_SCHEMA`, `createIam`, `iamCreateEvalCaches`, `iamIsScalar`, `iamIsAttributeValue` | types are erased; the schema is an `as const` object literal, ~8 KB once `JSON.stringify`d (it is not `Object.freeze`d) |
 | `@gentleduck/iam/core/validate` | `validatePolicy`, `validateRole`, `validateRoles`, `parsePolicyRow`, `parseRoleRow`, `detectCatastrophicRegex`, `POLICY_LIMITS`, `MAX_FIELD_LENGTH`, `MAX_CONDITION_VALUE_LENGTH`, `MAX_UNBOUNDED_QUANTIFIERS`, `MAX_BOUNDED_QUANTIFIER`, `VALID_ALGORITHMS`, `VALID_EFFECTS`, `VALID_OPERATORS`, `type IamValidate` | ~7 KB gzipped |
 | `@gentleduck/iam/core/schema` | `POLICY_JSON_SCHEMA` | data only |
 
@@ -37,15 +37,16 @@ export type { IamValidate } from './validate'
 The type namespace is re-exported (types cost nothing); the functions are not.
 `import { validatePolicy } from '@gentleduck/iam'` will not resolve. The engine
 itself reaches the module through a lazy `await import('../validate')`
-memoised in `engine.libs.ts`, so an app that never calls an admin write
-never loads it.
+memoised in `engine.libs.ts`. Every shipped adapter, the builders and
+`createIam` import it up front, so an app that uses any of them loads it anyway.
 
 ---
 
 ## 2. The type model
 
 Everything in `src/core/types` is type-only except `iamCreateEvalCaches`
-(`src/core/types/caches.ts`). Importing a namespace costs nothing in a
+(`src/core/types/caches.ts`), `iamIsScalar` and `iamIsAttributeValue`
+(`src/core/types/primitives.ts`). Importing a namespace costs nothing in a
 bundle. Every shape is generic over the caller's literal unions, which is what
 turns a misspelled action into a compile error instead of a silent never-match.
 
@@ -65,7 +66,7 @@ Deliberately narrow: an attribute value has to be comparable by the condition
 engine, serializable, and storable by every shipped adapter, so a value that
 survives one backend cannot fail on another. `undefined` is not a member — a
 missing attribute is an absent key, never a present-and-undefined one, which is
-the same distinction `checkKnownKeys` makes (§4.6).
+the same distinction `checkKnownKeys` makes (§7.2).
 
 ### 2.2 Conditions
 
@@ -89,7 +90,7 @@ export type IConditionGroup = IConditionAll | IConditionAny | IConditionNone
 |---|---|---|
 | `field` | no | — |
 | `operator` | no | — |
-| `value` | yes, in the type | For `exists` / `not_exists`, "unary operator, nothing to compare". For every other operator, `MISSING_VALUE` — the validator refuses it, because at evaluation `cond.value ?? null` reads as `null`, which compares equal to a missing attribute, so the guard passes for exactly the subjects it was written to exclude |
+| `value` | yes, in the type | For `exists` / `not_exists`, "unary operator, nothing to compare". For every other operator, `MISSING_VALUE`: the validator refuses it, and at evaluation it throws `IAM_CONDITION_OPERAND_TYPE`. Read as `null` it would equal a missing attribute, and the guard would pass for exactly the subjects it was written to exclude |
 
 The three group arms are **named interfaces rather than anonymous object
 literals**, and the reason is in the docblock in `access-control.ts`: a
@@ -106,7 +107,7 @@ the rest: the author's second restriction is simply gone. The test at
 
 Nesting is capped at `MAX_CONDITION_DEPTH` = 10 (`conditions.libs.ts`).
 Deeper than that is `LIMIT_EXCEEDED`, and the comparison in the validator is
-`depth >= MAX_CONDITION_DEPTH`, identical to the evaluator's. See §4.5.
+`depth >= MAX_CONDITION_DEPTH`, identical to the evaluator's. See §3.4.
 
 ### 2.3 Rules and policies
 
@@ -151,16 +152,17 @@ export interface IPolicy<
 | `IRule.metadata` | yes | No app bookkeeping attached |
 | `IPolicy.description` | yes | — |
 | `IPolicy.version` | yes | Adapters normalise an absent version to `1` on write (`shared/rows.ts`), so it comes back as `1` from every backend |
-| `IPolicy.targets` | yes | The policy is applicable to every request. A target **narrows applicability**, which also widens what the policy refuses — see below |
+| `IPolicy.targets` | yes | The policy is applicable to every request. A target **narrows applicability** — see below for a target no rule covers |
 | `targets.actions` / `.resources` / `.roles` | each yes | A dimension the target omits is one it does not constrain. It is *not* expanded to a literal `'*'`; that reading demanded every rule be a wildcard, and a target naming only `impersonate` was called unreachable because its rule allowed `.of('users')` |
 
-**`targets` widens denial, not only inspection.** A matched target with no
-matching rule folds `defaultEffect`, which is `deny`. That is why
-`checkTargetIsReachable` (`src/core/validate/validate.ts`) exists and why it
-reports an **error** rather than a warning: as an error it makes
-`PolicyBuilder.build()` throw where the policy is written. The comment at
-`validate.ts` gives the reason — as a warning the only visible symptom
-was a denial, which reads as the permission system working.
+**A target no rule covers decides nothing.** Where no rule of the policy has the
+request's action and resource, the policy is NotApplicable, whatever its targets
+say. It votes `defaultEffect`, which is `deny`, only where such a rule exists and
+its conditions do not hold. So a target pair without an allow rule is one the
+policy names and can never allow. `checkTargetIsReachable`
+(`src/core/validate/validate.ts`) reports it as an **error** rather than a
+warning: as an error it makes `PolicyBuilder.build()` throw where the policy is
+written, while a denial at runtime reads as the permission system working.
 
 The check only fires once the policy has at least one allow rule — a purely
 restrictive policy denying everything it targets is the point of a restrictive
@@ -180,9 +182,9 @@ export type PolicyCombine =
 ```
 
 "Source order" is the order rules arrive in `policy.rules`, which for a stored
-policy is the adapter's row order. Equal-priority rules of opposing effect make
-the verdict depend on that order — give the rule you mean to win a higher
-priority rather than trusting an adapter to return rows the same way twice.
+policy is the order they were saved in. Equal-priority rules of opposing effect
+make the verdict depend on that order — give the rule you mean to win a higher
+priority.
 
 ### 2.4 Roles and permissions
 
@@ -210,8 +212,8 @@ export interface IRole<TAction, TResource, TId, TScope> {
 | Field | Optional | Omitting it means |
 |---|---|---|
 | `IPermission.scope` | yes | The permission is **global**, not scoped to nowhere. `''` is refused explicitly, because the redis encoding spells "no scope" as the empty string and `matchesScope` used to read an empty pattern as global — one contract, omit the field |
-| `IPermission.conditions` | yes | Unconditional grant. When present, the group is validated at depth `IAM_RBAC_CONDITION_DEPTH` = 1, not 0 — see §4.5 |
-| `IRole.inherits` | yes | No parents. Chains deeper than `MAX_INHERITANCE_DEPTH` = 32 are an **error**, because the runtime silently truncates past it and drops permissions invisibly |
+| `IPermission.conditions` | yes | Unconditional grant. When present, the group is validated at depth `IAM_RBAC_CONDITION_DEPTH` = 1, not 0, because `rolesToPolicy` nests it one level down |
+| `IRole.inherits` | yes | No parents. Chains deeper than `MAX_INHERITANCE_DEPTH` = 32 are an **error**, because the runtime silently drops the role ids past it from what the subject holds, while some of their permissions are still granted |
 | `IRole.scope` | yes | Unscoped role. `''` is refused for the same reason as the permission-level one; `validateRole` gained this check late — before it, `admin.saveRole({ scope: '' })` went through the *validated* write API and stored a role no request can satisfy |
 | `IRole.metadata` | yes | — |
 | `IRole.name` | **no in the type** | The runtime does not enforce it: `validateRole` checks `id`, `scope`, `permissions` and `inherits` and never reads `name`, so `{ id: 'role1', permissions: [...] }` returns `valid: true` and stores through `saveRole`. TypeScript is the only thing requiring it, so a role assembled from untyped JSON can reach a store without one. If your admin UI needs a display name, check `typeof role.name === 'string' && role.name !== ''` yourself before the write |
@@ -297,20 +299,22 @@ export interface IDecision {
 
 | Field | Present when |
 |---|---|
-| `rule` / `policy` | A rule actually fired. Absent on a default-effect verdict and on a reserved-refusal denial |
-| `applicable` | `false` when targets did not match — the policy is NotApplicable and contributes nothing to the cross-policy combine. Omitted or `true` otherwise |
+| `rule` | A rule fired. Absent on a default-effect verdict |
+| `policy` | The policy whose vote decided, also one that voted its default. Absent when no policy applied, when the deciding policy threw, and on a reserved-refusal denial |
+| `applicable` | `false` when targets did not match or no rule has the request's action and resource — the policy is NotApplicable and contributes nothing to the cross-policy combine. Omitted or `true` otherwise |
 | `failure` | Only when the deny came from the *engine failing*, never from a policy saying no. `'input'` = the request was rejected (a malformed `subjectId`, or the reserved refusal token); `'resolution'` = the subject could not be resolved, which is where an adapter outage lands; `'evaluation'` = evaluation threw |
 
 `failure` exists so a caller can answer 403 for a legitimate deny and 503 for an
-adapter outage. Production mode returns a bare boolean by design and has
-nowhere to carry it — use the engine's `onError` hook there.
+adapter outage. Production mode returns a bare boolean by design, so the result
+cannot carry it there: `afterEvaluate` and `onDeny` get it, and a throw during
+the evaluation reaches only `onError`.
 
 ```ts
 export type Mode = 'development' | 'production'
 export type ModeResult<M extends Mode> = M extends 'production' ? boolean : IDecision
 ```
 
-`'production'` is the default since 5.9.0 and returns plain booleans: no timing,
+`'production'` is the default since 5.8.1 and returns plain booleans: no timing,
 no allocation, no reason strings.
 
 ### 2.7 Assignment and adapter types
@@ -376,9 +380,11 @@ is rejected by the type, and `types.test.ts` pins that as a compile-time
 assertion. Inside a segment, `:` and a leading `@` are escaped — build keys with
 `iamBuildPermissionKey` rather than by hand.
 
-`engine.permissions()` returns `PartialPermissionMap`, not `PermissionMap`: the
-full map requires every combination, which no caller ever has. Lookups already
-default a missing key to `false`, so the two behave identically at runtime.
+`engine.permissions()` is typed `Record<string, boolean>` in production and
+`PermissionMap` in development, though it holds only the keys that were checked.
+`PartialPermissionMap` says so in the type and is what the clients take: the full
+map requires every combination, which no caller ever has. Lookups already default
+a missing key to `false`, so the two behave identically at runtime.
 
 ### 2.9 Dot-path types
 
@@ -388,7 +394,8 @@ almost entirely by the builder — see [`core-builder.md`](./core-builder.md).
 Three rules are worth knowing here because they decide what your editor offers:
 
 - Arrays are **leaves**. `DotPaths<{ roles: string[] }>` is `'roles'`, not
-  `'roles.0'`. `Date`, `Map`, `Set` and functions are leaves too.
+  `'roles.0'`. In `.attr()`, `.resourceAttr()` and `.env()`, `Date`, `Map`, `Set`
+  and functions are leaves too.
 - A type carrying a string index signature bails to `never` in `DotPaths`, and
   `FlexibleDotPaths` adds back a `(string & {})` arm so an open attribute bag
   accepts any string while a closed one stays narrow.
@@ -465,36 +472,36 @@ Errors block. Warnings do not.
 
 | Code | Level | Emitted by | Means | Fix |
 |---|---|---|---|---|
-| `INVALID_TYPE` | error | policy, rule, role | The value is the wrong JS type: non-object policy/role, non-string `description` (policy or rule), non-number `version`, non-object or `null` `targets`, non-array `targets.*`, non-object rule `metadata`, non-string entry in `targets.actions`/`.resources`/`.roles`, non-finite `priority`, non-string action/resource, control chars (in a rule's `actions`/`resources`, an entry of `targets.*`, a role `id`, or a permission's `action`/`resource` — §3.7 lists what is not covered), empty-string `scope`, non-array `inherits`, non-object `permissions[i]` | Fix the type. For `scope`, omit the field rather than passing `''` |
+| `INVALID_TYPE` | error | policy, rule, role, roles | The value is the wrong JS type: non-object policy/role, non-string `description` (policy or rule), non-number `version`, non-object or `null` `targets`, non-array `targets.*`, non-object rule `metadata`, non-string entry in `targets.actions`/`.resources`/`.roles`, non-finite `priority`, non-string action/resource of a rule (a permission's is `MISSING_FIELD`), control chars (in a rule's `actions`/`resources`, an entry of `targets.*`, a role `id`, or a permission's `action`/`resource` — §3.7 lists what is not covered), non-string or empty `scope`, non-array `inherits` or a non-string entry in it, non-object `permissions[i]` or `permissions[i].conditions`, a malformed row in `validateRoles` | Fix the type. For `scope`, omit the field rather than passing `''` |
 | `MISSING_FIELD` | error | policy, rule, role | A required field is absent or empty: policy `id` and `name`, policy `rules`; rule `id`, `actions`, `resources`, `conditions`; role `id`, `permissions`, `permissions[i].action`/`.resource`; condition `field`. Note the `name` here is the **policy** name — `validateRole` does not check a role's `name` (§3.7) | Supply it. For `conditions`, `{ all: [] }` is the unconditional spelling |
 | `INVALID_ALGORITHM` | error | policy | `algorithm` is not one of the four | Use `deny-overrides`, `allow-overrides`, `first-match` or `highest-priority` |
 | `INVALID_EFFECT` | error | rule | `effect` is not `allow` or `deny` | — |
 | `INVALID_RULE` | error | rule | The rule is not a plain object (`null`, a string, an array) | — |
 | `INVALID_CONDITION` | error | condition | Not an object; no `all`/`any`/`none` key; **more than one** of them; the group key's value is not an array | Split a multi-key group into nested single-key groups. The evaluator honours only one key, so the others are silently dropped |
 | `INVALID_OPERATOR` | error | condition | `operator` is absent or outside the 19 | See §3.5 |
-| `MISSING_VALUE` | error | condition | An operator other than `exists`/`not_exists` has no `value`, or has `value: undefined` | Supply an operand. `JSON.stringify` drops `undefined`, so both spellings arrive at a store identically and read as `null` at evaluation — equal to a missing attribute |
+| `MISSING_VALUE` | error | condition | An operator other than `exists`/`not_exists` has no `value`, or has `value: undefined` | Supply an operand. `JSON.stringify` drops `undefined`, so both spellings arrive at a store identically, and the evaluator throws `IAM_CONDITION_OPERAND_TYPE` on both |
 | `OPERAND_TYPE_MISMATCH` | error | condition | The operand's type does not match what the operator compares. See the matrix in §3.5 | Fix the operand type. `nin: 'gold'` should be `nin: ['gold']` |
 | `LIMIT_EXCEEDED` | error | policy, rule, condition | One of the caps in §3.4 | Split the policy/rule, shorten the field or value, or flatten the condition tree |
 | `UNKNOWN_FIELD` | error | policy, targets, rule, leaf condition, condition group | A key `POLICY_JSON_SCHEMA` forbids — it sets `additionalProperties: false` on each of those five. `checkKnownKeys` runs on those five and nowhere else, so a **role** or a **permission** carrying an extra key validates clean (§3.7) | Fix the spelling. A key explicitly set to `undefined` is **not** reported — `JSON.stringify` drops it |
 | `ERR_REGEX_CATASTROPHIC` | error | condition | A `matches` pattern that `detectCatastrophicRegex` screens out | Rewrite the pattern; see §3.6 |
-| `ERR_REGEX_INVALID` | error | condition | A `matches` pattern that will not compile | Fix the syntax. Uncompilable patterns do not raise at evaluation — `matches` returns `false`, retiring a deny-when-matches rule outright |
-| `ERR_REGEX_USER_SOURCED` | error | condition | A `matches` pattern read from the request (`value` starting with `$`) | Use a literal pattern. `evalCondition` refuses a caller-supplied pattern outright (a ReDoS vector), so the condition would be false for every request that ever arrives |
+| `ERR_REGEX_INVALID` | error | condition | A `matches` pattern that will not compile | Fix the syntax. An uncompilable pattern throws `IAM_CONDITION_PATTERN_REFUSED` at evaluation, which makes the policy Indeterminate |
+| `ERR_REGEX_USER_SOURCED` | error | condition | A `matches` pattern read from the request (`value` starting with `$`) | Use a literal pattern. `evalCondition` refuses a caller-supplied pattern outright (a ReDoS vector), so it throws on every request and the policy is Indeterminate: a deny if it has any deny rule, else its `defaultEffect` |
 | `UNREACHABLE_TARGET` | error | policy, roles | A `targets` pair no allow rule covers; or, via `createIam(...)`, a grant (`validateRoles`) or a rule / target entry (`validatePolicy`) naming an action, resource, scope or role the config never declared | Add a covering allow rule, narrow the target, or declare the vocabulary |
 | `UNREACHABLE_TARGET` | **warning** | policy | The target's `(action, resource)` cartesian exceeds `cartesianPerRule`, so the check was skipped | Narrow the target to get it validated |
 | `DUPLICATE_ROLE_ID` | error | roles | Two roles share an `id` | — |
 | `DANGLING_INHERIT` | error | roles | A role inherits from an id no role is stored under | Add the parent, or drop the reference |
-| `INHERITANCE_TOO_DEEP` | error | roles | A chain deeper than `MAX_INHERITANCE_DEPTH` (32) | Flatten it. The runtime caps there and drops the rest with no signal |
+| `INHERITANCE_TOO_DEEP` | error | roles | A chain deeper than `MAX_INHERITANCE_DEPTH` (32) | Flatten it. The runtime drops the role ids past it with no signal, while some of their permissions are still granted |
 | `DUPLICATE_RULE_ID` | warning | policy | Two rules share an `id` | Diagnostics only — traces and explain output become ambiguous |
 | `CIRCULAR_INHERIT` | warning | roles | An inheritance cycle | Runtime-safe (the walk cuts cycles with a shallowest-depth memo), so it is a warning |
 | `EMPTY_ROLE` | warning | roles | No permissions and no inheritance | Usually a half-finished role |
 | `BROAD_ALLOW` | warning | rule | `allow` on `['*']` × `['*']` with no conditions | Intentional for a super-admin; a warning so it does not block, but confirm it |
-| `UNRESOLVABLE_FIELD` | warning | condition | `field` has no known root, or names a blocked segment | Use a `subject.` / `resource.` / `environment.` root or the `action` / `scope` shorthand, and no `__proto__` / `constructor` / `prototype` segment. Such a path resolves to `null` at evaluation, so the rule never matches — on a `deny` rule that is a rule that can never fire |
+| `UNRESOLVABLE_FIELD` | warning | condition | `field` has no known root, or names a blocked segment | Use a `subject.` / `resource.` / `environment.` root or the `action` / `scope` shorthand, and no `__proto__` / `constructor` / `prototype` segment. Such a path resolves to `null` at evaluation, so the condition gives every request the same answer: never true with `eq` or `in`, always true with `neq`, `nin`, `not_contains` and `not_exists` |
 | `UNRESOLVABLE_VALUE` | warning | condition | A `$`-prefixed operand referencing a path that will not resolve | Same fix |
 
 `UNRESOLVABLE_FIELD` is only a warning because the policy remains storable and
-the resolver fails closed — `resolvable-path-parity.test.ts` pins that. It is
+the resolver answers `null` — `resolvable-path-parity.test.ts` pins that. It is
 still the highest-value warning in the set: the whole job of `isResolvablePath`
-is to flag a condition that can never fire, and until recently it shared
+is to flag a condition that gives everyone one answer, and until recently it shared
 `ALLOWED_ROOTS` with the resolver but not `BLOCKED_SEGMENTS`, so a typo'd root
 got a warning and `subject.__proto__.x` got silence.
 
@@ -573,6 +580,8 @@ is exported, so you can screen a pattern before offering it in a form.
 | nested quantifier | `(a+)+$`, `(a*)*`, `(a+)*` |
 | alternation inside a quantified group | `(foo\|bar)+` |
 | more than `MAX_UNBOUNDED_QUANTIFIERS` | `a+b+c+d+e+f+` |
+| adjacent unbounded quantifiers over the same characters | `.*.*`, `a+a+` |
+| three or more unbounded quantifiers competing for the same characters | `.*/.*/.*` |
 | `bounded-large-quantifier` | `a{1,1000000}` (`a{1,1000}` is accepted, at the threshold) |
 
 Escapes and character-class bodies are stripped before the quantifier scan, so
@@ -588,8 +597,8 @@ a ReDoS from a typo.
 ### 3.7 What the validators do not check
 
 Everything below is current behaviour, verified against the source. No validator
-emits an issue for any of it, so the first five rows validate clean and store
-clean; the sixth throws instead of reporting. Each row names what to do instead.
+emits an issue for any of it, so every row validates clean and stores clean. Each
+one names what to do instead.
 
 | Not checked | Where | What happens | What to do |
 |---|---|---|---|
@@ -634,8 +643,10 @@ flowchart TD
         LP["engine loadPolicies() / loadRoles() - count guard only"]
         MEM["IamMemoryAdapter listPolicies / listRoles"]
         SEED["new IamMemoryAdapter({ policies, roles })"]
-        DIRECT["direct SQL / redis / hand-edited file"]
+        CUSTOM["a custom adapter's listPolicies / listRoles"]
     end
+
+    DIRECT["direct SQL / redis / hand-edited file"] --> RD
 
     NONE --> EVAL["evaluate / compiled lookup"]
     READ --> EVAL
@@ -652,6 +663,7 @@ flowchart TD
 | `engine.admin.saveRole()` (`engine.libs.ts`) | `validateRole` | throws `IamError` with code `IAM_VALIDATION_FAILED`, `kind: 'role'` |
 | `engine.admin.import()` (`engine.libs.ts`) | `validatePolicy` on **every** policy and `validateRole` on every role, **before touching the adapter** | throws before any write. Interleaving used to leave the store half-applied — in `replace` mode the deletions had already landed, so deny policies could be gone with nothing written back |
 | `adapter.savePolicy()` / `adapter.saveRole()`, all six adapters | `iamAssertSavablePolicy` / `iamAssertSavableRole` (`shared/rows.ts`) | throws the same `IAM_VALIDATION_FAILED` |
+| `engine.preload({ validator: true })` | `validatePolicy` on every stored policy and `validateRole` on every stored role | throws `IAM_ENGINE_PRELOAD_VALIDATION_FAILED` with `{ count, problems }` |
 | `createIam(...).validateRoles(roles)` | `validateRoles` **plus** the declared-vocabulary pass | returns `IResult` |
 | `createIam(...).validatePolicy(policy)` | `validatePolicy` **plus** the declared-vocabulary pass | returns `IResult` |
 | drizzle / prisma / redis / file / http **read** of a policy | `parsePolicyRow`, then `validatePolicy` for the messages | reports the row, then **throws** `IAM_UNREADABLE_POLICY` — one bad policy row denies every request until it is repaired. Reported through `onPolicyError` on drizzle / redis / file / http; prisma's constructor takes no options object, so it reports through `console.warn` (`prisma/index.ts`) |
@@ -675,15 +687,8 @@ the read, deny.
 
 **`loadPolicies` and `loadRoles` run no validator.** Each awaits the adapter,
 compares the returned array's `length` against `maxPolicies` / `maxRoles`, and
-caches the rows as they arrived — that count guard is the whole of it. Nothing
-inspects a row's shape. `conditions.libs.ts` records the consequence:
-
-> The validator refuses all of this at `savePolicy` and at `import`, and that
-> was taken to make it unreachable. It does not: `loadPolicies` does not
-> validate, so a row seeded through an adapter constructor, written by direct
-> SQL, or stored before the rule existed is evaluated exactly as authored. That
-> path was measured, not assumed — a seeded denylist allowed a banned subject
-> through `engine.can`.
+caches the rows as they arrived — that count guard is the whole of it. The
+adapter is what inspects a row's shape, and not every adapter does.
 
 The consequences you can actually hit:
 
@@ -698,9 +703,11 @@ The consequences you can actually hit:
 - A row written by a migration, a second service, direct SQL, or a hand-edited
   JSON file is read back by drizzle/prisma/redis/file/http through
   `parsePolicyRow` — but by the memory adapter with no check at all.
-- A row stored *before* a validator rule existed keeps evaluating. The
+- A row stored *before* a validator rule existed is refused when one of those
+  five adapters reads it, and every check is denied until it is repaired. The
   operand-type matrix and the condition-depth bound were both added after
-  policies were already in stores.
+  policies were already in stores. A memory seed or a custom adapter's row keeps
+  evaluating.
 
 What closes the gap is not more validation on the read path but **the evaluator
 refusing to answer**. `evalCondition` applies the same `OPERAND_TYPES` table
@@ -745,8 +752,8 @@ access.defineRole('viewer').grant('raed', 'post')   // compile error
 |---|---|---|---|---|
 | `actions` | `readonly string[]`, `as const` | yes | — | The `TAction` union. Constrains `defineRole().grant()`, `defineRule().on()`, `engine.check`, `checks()`. Also the vocabulary `validateRoles` checks grants against, and `validatePolicy` checks rule patterns against |
 | `resources` | `readonly string[]`, `as const` | yes | — | The `TResource` union, same surfaces |
-| `roles` | `readonly string[]`, `as const` | no | `[]` | The `TRole` union. Constrains `defineRole(id)` and `targets.roles`. Empty means unconstrained |
-| `scopes` | `readonly string[]`, `as const` | no | `[]` | The `TScope` union. Constrains scoped grants and checks; empty means every scope is accepted |
+| `roles` | `readonly string[]`, `as const` | no | `[]` | The `TRole` union. Constrains `defineRole(id)` and `targets.roles`. Left out means unconstrained |
+| `scopes` | `readonly string[]`, `as const` | no | `[]` | The `TScope` union. Constrains scoped grants and checks; left out means every scope is accepted |
 | `context` | `TContext extends object` | no | `DotPath.IDefaultContext` | Phantom field. Pass `{} as unknown as YourContext` to get typed dot-path autocomplete on `.attr()`, `.resourceAttr()`, `.env()`, `.check()`. **The runtime value is never used** — only the type flows through |
 
 Drop the `as const` and every union widens to `string`, which silently disables
@@ -767,7 +774,7 @@ every compile-time guarantee the config exists to give.
 | `createEngine(config)` | `IamEngine<…, TMode>` | `TMode` defaults to `'production'`. The engine config itself is documented in [`core-engine.md`](./core-engine.md) |
 | `checks(array)` | the same array | a compile-time-typed pass-through for `engine.permissions()` |
 | `validateRoles(roles)` | `IamValidate.IResult` | the bare validator **plus** the declared-vocabulary pass |
-| `validatePolicy(input)` | `IamValidate.IResult` | identical to the bare export; there is no policy-level vocabulary pass |
+| `validatePolicy(input)` | `IamValidate.IResult` | the bare validator **plus** the declared-vocabulary pass |
 
 ### 5.3 `validateRoles` is two different functions
 
@@ -944,8 +951,8 @@ their own ids; the traces are unreadable otherwise.
 | a non-string or control-character entry in `targets.actions` / `.resources` / `.roles` | `validatePolicy` | No request names a non-string, so on the roles axis the policy would apply to nobody and the denies inside it would never run; on the other two the comparison itself throws. The compiled table refuses such a policy by name, and every request is denied until it is fixed. Reported per axis and per index |
 | control characters in a role `id` or a permission's `action` / `resource` | `validateRole` | Same, plus a concrete failure: NUL is the redis assignment member separator, so `saveRole` stored a role that `assignRole` then threw on |
 | `scope: ''` on a role or a permission | `validateRole` | `''` is a scope value, not a missing one. Omit the field for global |
-| `scope: ''` or `scope: '*'` on an **assignment** | `iamAssertAssignableScope` (`shared/scope.ts`), write path only | `'*'` means "every scope" on a role's *declared* scope but is matched **literally** on an assignment, so the grant answers only a request whose own scope is the string `'*'`. Lookups (`revokeRole`) are exempt so pre-guard rows can still be deleted |
-| `__proto__` / `constructor` / `prototype` at any path segment | `isResolvablePath`, warning | The resolver refuses them and answers `null`, so the condition is inert |
+| `scope: ''` or `scope: '*'` on an **assignment** | `iamAssertAssignableScope` (`shared/scope.ts`), write path only | `'*'` means "every scope" on a role's *declared* scope but is matched **literally** on an assignment, so the grant answers only a request whose own scope is the string `'*'`. A lookup (`revokeRole`) still accepts `'*'`, so pre-guard rows can be deleted; `''` is refused there too |
+| `__proto__` / `constructor` / `prototype` at any path segment | `isResolvablePath`, warning | The resolver refuses them and answers `null`, so the condition gives every request the same answer (§3.3) |
 
 ---
 
@@ -972,8 +979,8 @@ is what the generator used to do, and it left only 147 passes carrying any
 information — the fields it held constant (`targets`, `description`,
 `metadata`, `priority`) were where four divergences survived.
 
-The converse does not hold. Exactly four checks are not expressible in JSON
-Schema, and the test asserts there are exactly four:
+The converse does not hold. Four checks cannot be expressed in JSON Schema, and
+the test has a case for each:
 
 | Runtime-only check | Why the schema cannot express it |
 |---|---|
@@ -982,14 +989,21 @@ Schema, and the test asserts there are exactly four:
 | `LIMIT_EXCEEDED` for the cartesian | The cap spans two sibling arrays |
 | `UNREACHABLE_TARGET` | Reachability is a relation between `targets` and `rules` |
 
-Everything else the runtime enforces *is* in the schema, and each cap is read
-from the same constant: `maxItems` from `POLICY_LIMITS`, `maxLength` from
-`MAX_FIELD_LENGTH` and `MAX_CONDITION_VALUE_LENGTH`, the operand `if`/`then`
-branches from the same matrix, and the `NO_CONTROL_CHARS` pattern
-(`schema.ts`) on rule actions and resources mirroring `hasControlChar` —
-those two lists only. The validator applies `hasControlChar` to the entries of
-`targets.*` as well, which is the safe direction: the schema is the looser of
-the two there, so nothing it accepts is refused downstream by surprise (§3.7).
+Four more could be, but are not in it. The schema accepts each of these and
+`validatePolicy` refuses it:
+
+- a `matches` value that starts with `$`;
+- an array or an object as the operand of `eq`, `neq`, `contains` or
+  `not_contains`;
+- an array operand of `in`, `nin`, `subset_of` or `superset_of` that holds
+  anything but scalars;
+- a control character in an entry of `targets.*`.
+
+So run a policy from a form or a file through `validatePolicy` as well. Each cap
+is read from the same constant: `maxItems` from `POLICY_LIMITS`, `maxLength` from
+`MAX_FIELD_LENGTH` and `MAX_CONDITION_VALUE_LENGTH`. The operand `if`/`then`
+branches are written by hand after the matrix in §3.5, and the `NO_CONTROL_CHARS`
+pattern (`schema.ts`) mirrors `hasControlChar` on rule actions and resources only.
 `priority` is `type: 'number'` and nothing more — JSON has no `NaN` or
 `Infinity` literal, so that is as close as the schema gets to the finiteness
 check.
@@ -1093,8 +1107,9 @@ if (policy === null) {
 ## 9. What not to do
 
 - Do not assume `engine.can()` validates anything. It does not, and neither do
-  `loadPolicies` / `loadRoles` — those apply a row-count cap and nothing else.
-  The write path is the only place a policy is checked.
+  `loadPolicies` / `loadRoles` — those apply a row-count cap and nothing else. A
+  policy is checked when it is saved, and again when the drizzle, prisma, redis,
+  file or http adapter reads it.
 - Do not seed `new IamMemoryAdapter({ policies, roles })` with fixtures you have
   not run through `validatePolicy` / `validateRole`. The constructor accepts
   what `savePolicy` refuses, and a suite built on such a fixture certifies

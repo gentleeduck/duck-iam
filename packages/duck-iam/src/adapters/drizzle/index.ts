@@ -428,8 +428,8 @@ export class IamDrizzleAdapter<
 
   /**
    * The one assignment row at `(subjectId, roleId, scope)`, or `undefined`.
-   * NOTE: scoped in JS, not SQL - `ops.isNull` may be absent and this path (unlike updateAssignmentScope) has no
-   * fallback to lean on, so it can't require the op.
+   * NOTE: scoped in JS, not SQL: without `ops.isNull` no query can match an unscoped row, and an assignment must
+   * work without that op.
    */
   private async _findAssignment(
     subjectId: string,
