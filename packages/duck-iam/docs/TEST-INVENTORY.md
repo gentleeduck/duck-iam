@@ -334,10 +334,10 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `dt/__tests__/metrics-panel.test.tsx` | 2 |  |
 | `dt/__tests__/panels-render.test.tsx` | 34 | every exported panel renders against a real engine |
 | `dt/__tests__/shell.test.tsx` | 24 |  |
-| `dt/__tests__/subjects-panel.test.tsx` | 8 |  |
+| `dt/__tests__/subjects-panel.test.tsx` | 18 |  |
 | `dt/v2/__tests__/v2-contract.test.tsx` | 12 | v2 is a real, separate devtools built on duck-ui |
 | `dt/v2/__tests__/v2-render.test.tsx` | 66 | every v2 export renders against a real engine and real duck-ui |
-| **Subtotal** | **291** | |
+| **Subtotal** | **301** | |
 
 ---
 
@@ -466,11 +466,11 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Adapters | 58 | 1739 |
 | Clients | 12 | 149 |
 | Core | 187 | 3377 |
-| Devtools | 16 | 291 |
+| Devtools | 16 | 301 |
 | Invalidators | 14 | 164 |
 | Observability | 3 | 24 |
 | Server | 31 | 995 |
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **355** | **7294** |
+| **Total** | **355** | **7304** |

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../adapters/memory'
 import { IamEngine } from '../../core/engine/engine'
 import type { IamIDevtoolsEngine } from '../lib/types'
@@ -10,9 +10,11 @@ import { press, type } from './dom'
 
 // The one panel that writes. Each test clicks through it and reads the result back from the adapter.
 const VERSIONS = [
-  { load: 'load', name: 'v1', Panel: IamSubjectsPanel },
-  { load: 'load subject', name: 'v2', Panel: IamSubjectsPanelV2 },
+  { load: 'load', name: 'v1', Panel: IamSubjectsPanel, save: 'save' },
+  { load: 'load subject', name: 'v2', Panel: IamSubjectsPanelV2, save: 'save attributes' },
 ] as const
+
+const JSON_BOX = 'Subject attributes as JSON'
 
 afterEach(cleanup)
 
@@ -24,7 +26,7 @@ function seeded(): { adapter: IamMemoryAdapter; engine: IamIDevtoolsEngine } {
   return { adapter, engine: new IamEngine({ adapter, cacheTTL: 0, mode: 'development' }) }
 }
 
-describe.each(VERSIONS)('the Subjects panel, $name', ({ load, Panel }) => {
+describe.each(VERSIONS)('the Subjects panel, $name', ({ load, Panel, save }) => {
   it('shows the attributes of the subject it loaded', async () => {
     const { container } = render(<Panel engine={seeded().engine} />)
     type('subject id', 'alice')
@@ -32,6 +34,76 @@ describe.each(VERSIONS)('the Subjects panel, $name', ({ load, Panel }) => {
     await screen.findByText('"blue"')
     expect(container.textContent).toContain('team:')
     expect(container.textContent).toContain('admin:')
+  })
+
+  it('shows what is stored after a save, not what you typed', async () => {
+    const { adapter, engine } = seeded()
+    const { container } = render(<Panel engine={engine} />)
+    type('subject id', 'alice')
+    press(load)
+    await screen.findByText('"blue"')
+    press('Edit attributes (JSON)')
+    expect(JSON.parse((screen.getByLabelText(JSON_BOX) as HTMLTextAreaElement).value)).toEqual({
+      admin: true,
+      team: 'blue',
+    })
+    type(JSON_BOX, '{"team":"red"}')
+    press(save)
+    await screen.findByText('attributes saved')
+    // Saving merges, so `admin` is still stored.
+    expect(await adapter.getSubjectAttributes('alice')).toEqual({ admin: true, team: 'red' })
+    expect(container.textContent).toContain('team:"red"')
+    expect(container.textContent).toContain('admin:true')
+  })
+
+  it.each([
+    ['{', /^attributes JSON: /],
+    ['["admin"]', /^attributes JSON: expected an object of scalar values$/],
+  ])('does not save %s', async (json, message) => {
+    const { adapter, engine } = seeded()
+    render(<Panel engine={engine} />)
+    type('subject id', 'alice')
+    press('Edit attributes (JSON)')
+    type(JSON_BOX, json)
+    press(save)
+    expect(screen.getByRole('alert').textContent).toMatch(message)
+    expect(await adapter.getSubjectAttributes('alice')).toEqual({ admin: true, team: 'blue' })
+  })
+
+  it('forgets the first subject when you type another id, so a save cannot copy anything over', async () => {
+    const { adapter, engine } = seeded()
+    const { container } = render(<Panel engine={engine} />)
+    type('subject id', 'alice')
+    press('Edit attributes (JSON)')
+    press(load)
+    await screen.findByText('"blue"')
+
+    type('subject id', 'bob')
+    expect(container.textContent).not.toContain('blue')
+    expect(container.textContent).not.toMatch(/loaded|attrs/)
+    press(save)
+    await screen.findByText('attributes saved')
+    expect(await adapter.getSubjectAttributes('bob')).toEqual({})
+  })
+
+  it('keeps the id while a request is on its way, so the answer lands on the right subject', async () => {
+    const { adapter, engine } = seeded()
+    let answer = (_attributes: Record<string, string>): void => {}
+    vi.spyOn(adapter, 'getSubjectAttributes').mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    const { container } = render(<Panel engine={engine} />)
+    type('subject id', 'alice')
+    press(load)
+    expect(screen.getByRole('button', { name: load })).toHaveProperty('disabled', true)
+    type('subject id', 'bob')
+    expect(screen.getByLabelText('subject id')).toHaveProperty('value', 'alice')
+    answer({ team: 'green' })
+    await screen.findByText('"green"')
+    type('subject id', 'bob')
+    expect(container.textContent).not.toContain('green')
   })
 
   it('assigns a role everywhere or in one scope, and revokes it the same way', async () => {

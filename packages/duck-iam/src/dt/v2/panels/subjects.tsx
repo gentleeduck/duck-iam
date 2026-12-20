@@ -6,11 +6,8 @@ import { FieldDescription, FieldGroup } from '@gentleduck/registry-ui/field'
 import { Textarea } from '@gentleduck/registry-ui/textarea'
 import { Save, Search, ShieldMinus, ShieldPlus, UserRound } from 'lucide-react'
 import React from 'react'
-import { toErrorMessage } from '../../../core/errors/normalize'
-import type { IamPrimitives } from '../../../core/types'
-import { iamNarrowAttributes } from '../../../shared/attributes'
-import { safeParseJson } from '../../lib/format'
 import { isDevtoolsAllowed } from '../../lib/guard'
+import { useIamSubjectsPanel } from '../../lib/subjects-panel'
 import type { IamEnginePanelProps } from '../../lib/types'
 import {
   IamV2Alert,
@@ -34,71 +31,28 @@ import { IAM_V2_MONO } from '../lib/tone'
  * SECURITY: this is a role-assignment UI with no authorization, so it must stay behind `isDevtoolsAllowed`.
  */
 export function IamSubjectsPanelV2({ engine }: IamEnginePanelProps) {
-  const [subjectId, setSubjectId] = React.useState('')
-  const [attrs, setAttrs] = React.useState<IamPrimitives.Attributes | null>(null)
-  const [attrsDraft, setAttrsDraft] = React.useState('{}')
-  const [roleId, setRoleId] = React.useState('')
-  const [scope, setScope] = React.useState('')
-  const [busy, setBusy] = React.useState(false)
-  const [error, setError] = React.useState<string | null>(null)
-  const [status, setStatus] = React.useState<string | null>(null)
+  const {
+    assign,
+    attrs,
+    attrsDraft,
+    busy,
+    error,
+    load,
+    revoke,
+    roleId,
+    saveAttrs,
+    scope,
+    setAttrsDraft,
+    setRoleId,
+    setScope,
+    setSubjectId,
+    status,
+    subjectId,
+  } = useIamSubjectsPanel(engine)
   const fieldId = React.useId()
 
   // Below every hook so hook order is stable.
   if (!isDevtoolsAllowed(engine)) return null
-
-  /** Every mutation shares this frame: clear both messages, run, report. */
-  async function attempt(what: () => Promise<string>) {
-    setError(null)
-    setStatus(null)
-    setBusy(true)
-    try {
-      setStatus(await what())
-    } catch (err) {
-      setError(toErrorMessage(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const load = () => {
-    if (!subjectId) return setError('subject id required')
-    return attempt(async () => {
-      const loaded = await engine.admin.getAttributes(subjectId)
-      setAttrs(loaded)
-      setAttrsDraft(JSON.stringify(loaded, null, 2))
-      return `loaded ${Object.keys(loaded).length} attributes`
-    })
-  }
-
-  const saveAttrs = () => {
-    const parsed = safeParseJson(attrsDraft)
-    if (parsed.error) return setError(`attributes JSON: ${parsed.error}`)
-    // Narrow first: `setAttributes` writes whatever it is given, and this came from a textarea.
-    const attributes = parsed.value === undefined ? {} : iamNarrowAttributes(parsed.value)
-    if (attributes === null) return setError('attributes JSON: expected an object of scalar values')
-    return attempt(async () => {
-      await engine.admin.setAttributes(subjectId, attributes)
-      setAttrs(attributes)
-      return 'attributes saved'
-    })
-  }
-
-  const assign = () => {
-    if (!roleId) return setError('role id required')
-    return attempt(async () => {
-      await engine.admin.assignRole(subjectId, roleId, scope || undefined)
-      return `assigned ${roleId}${scope ? ` @ ${scope}` : ''}`
-    })
-  }
-
-  const revoke = () => {
-    if (!roleId) return setError('role id required')
-    return attempt(async () => {
-      await engine.admin.revokeRole(subjectId, roleId, scope || undefined)
-      return `revoked ${roleId}${scope ? ` @ ${scope}` : ''}`
-    })
-  }
 
   return (
     <IamV2Root className="flex-1">
@@ -142,6 +96,9 @@ export function IamSubjectsPanelV2({ engine }: IamEnginePanelProps) {
                       <Save size={13} />
                       save attributes
                     </Button>
+                    <FieldDescription className="text-[0.6875rem]">
+                      Saving adds and changes keys. It removes none.
+                    </FieldDescription>
                   </div>
                 </IamV2Section>
                 <IamV2Section defaultOpen={false} title="Role assignment">

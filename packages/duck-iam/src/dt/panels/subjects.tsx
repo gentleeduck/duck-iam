@@ -1,13 +1,9 @@
-import React from 'react'
-import { toErrorMessage } from '../../core/errors/normalize'
-import type { IamPrimitives } from '../../core/types'
-import { iamNarrowAttributes } from '../../shared/attributes'
 import { JsonTree } from '../components/json-tree'
 import { DetailEmpty, Section, SplitView } from '../components/layout'
 import { Alert, Badge, Button, Field, Input, TextArea } from '../components/ui'
-import { safeParseJson } from '../lib/format'
 import { isDevtoolsAllowed } from '../lib/guard'
 import { useIamDevtoolsStyles } from '../lib/styles'
+import { useIamSubjectsPanel } from '../lib/subjects-panel'
 import type { IamEnginePanelProps } from '../lib/types'
 
 /**
@@ -16,70 +12,27 @@ import type { IamEnginePanelProps } from '../lib/types'
  */
 export function IamSubjectsPanel({ engine }: IamEnginePanelProps) {
   useIamDevtoolsStyles()
-  const [subjectId, setSubjectId] = React.useState('')
-  const [attrs, setAttrs] = React.useState<IamPrimitives.Attributes | null>(null)
-  const [attrsDraft, setAttrsDraft] = React.useState('{}')
-  const [roleId, setRoleId] = React.useState('')
-  const [scope, setScope] = React.useState('')
-  const [busy, setBusy] = React.useState(false)
-  const [error, setError] = React.useState<string | null>(null)
-  const [status, setStatus] = React.useState<string | null>(null)
+  const {
+    assign,
+    attrs,
+    attrsDraft,
+    busy,
+    error,
+    load,
+    revoke,
+    roleId,
+    saveAttrs,
+    scope,
+    setAttrsDraft,
+    setRoleId,
+    setScope,
+    setSubjectId,
+    status,
+    subjectId,
+  } = useIamSubjectsPanel(engine)
 
   // Below every hook, so the hook order is the same on both branches.
   if (!isDevtoolsAllowed(engine)) return null
-
-  /** Every mutation shares this frame: clear both messages, run, report a status if `what` sets one. */
-  async function attempt(what: () => Promise<string | undefined>) {
-    setError(null)
-    setStatus(null)
-    setBusy(true)
-    try {
-      const message = await what()
-      if (message) setStatus(message)
-    } catch (err) {
-      setError(toErrorMessage(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  function load() {
-    if (!subjectId) return setError('subject id required')
-    return attempt(async () => {
-      const a = await engine.admin.getAttributes(subjectId)
-      setAttrs(a)
-      setAttrsDraft(JSON.stringify(a, null, 2))
-    })
-  }
-
-  function saveAttrs() {
-    const parsed = safeParseJson(attrsDraft)
-    if (parsed.error) return setError(`attributes JSON: ${parsed.error}`)
-    // Narrow before `setAttributes`, which writes whatever it is given.
-    const attributes = parsed.value === undefined ? {} : iamNarrowAttributes(parsed.value)
-    if (attributes === null) return setError('attributes JSON: expected an object of scalar values')
-    return attempt(async () => {
-      await engine.admin.setAttributes(subjectId, attributes)
-      setAttrs(attributes)
-      return 'attributes saved'
-    })
-  }
-
-  function assign() {
-    if (!roleId) return setError('role id required')
-    return attempt(async () => {
-      await engine.admin.assignRole(subjectId, roleId, scope || undefined)
-      return `assigned ${roleId}${scope ? ` @ ${scope}` : ''}`
-    })
-  }
-
-  function revoke() {
-    if (!roleId) return setError('role id required')
-    return attempt(async () => {
-      await engine.admin.revokeRole(subjectId, roleId, scope || undefined)
-      return `revoked ${roleId}${scope ? ` @ ${scope}` : ''}`
-    })
-  }
 
   return (
     <SplitView
@@ -124,10 +77,18 @@ export function IamSubjectsPanel({ engine }: IamEnginePanelProps) {
             </Section>
             <Section defaultOpen={false} title="Edit attributes (JSON)">
               <div className="iam-dt-col">
-                <TextArea onChange={(e) => setAttrsDraft(e.target.value)} rows={10} value={attrsDraft} />
-                <Button disabled={busy || !subjectId} onClick={saveAttrs} variant="primary">
+                <TextArea
+                  aria-label="Subject attributes as JSON"
+                  onChange={(e) => setAttrsDraft(e.target.value)}
+                  rows={10}
+                  value={attrsDraft}
+                />
+                <Button disabled={busy} onClick={saveAttrs} variant="primary">
                   save
                 </Button>
+                <p className="iam-dt-mute" style={{ fontSize: 11 }}>
+                  Saving adds and changes keys. It removes none.
+                </p>
               </div>
             </Section>
             <Section defaultOpen={false} title="Role assignment">
@@ -141,10 +102,10 @@ export function IamSubjectsPanel({ engine }: IamEnginePanelProps) {
                   </Field>
                 </div>
                 <div className="iam-dt-row">
-                  <Button disabled={busy || !subjectId} onClick={assign} variant="primary">
+                  <Button disabled={busy} onClick={assign} variant="primary">
                     assign
                   </Button>
-                  <Button disabled={busy || !subjectId} onClick={revoke} variant="danger">
+                  <Button disabled={busy} onClick={revoke} variant="danger">
                     revoke
                   </Button>
                 </div>
