@@ -289,7 +289,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/resolve/__tests__/resolve-own-properties.test.ts` | 21 | resolve reads own properties only |
 | `core/resolve/__tests__/resolve.test.ts` | 43 | resolve() |
 | `core/schema/__tests__/policy.schema.test.ts` | 8 | POLICY_JSON_SCHEMA |
-| `core/schema/__tests__/schema-validator-agreement.test.ts` | 52 | the mini evaluator is able to fail |
+| `core/schema/__tests__/schema-validator-agreement.test.ts` | 58 | the mini evaluator is able to fail |
 | `core/types/__tests__/types.test.ts` | 4 | iamCreateEvalCaches() |
 | `core/validate/__tests__/condition-depth-agreement.test.ts` | 22 | condition nesting limit agrees between validator and evaluator |
 | `core/validate/__tests__/matches-pattern-agreement.test.ts` | 38 | a `matches` pattern the validator accepts compiles at evaluation time |
@@ -313,7 +313,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 66 | validateRoles() |
-| **Subtotal** | **3377** | |
+| **Subtotal** | **3383** | |
 
 ---
 
@@ -465,7 +465,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 282 |
 | Adapters | 58 | 1739 |
 | Clients | 12 | 149 |
-| Core | 187 | 3377 |
+| Core | 187 | 3383 |
 | Devtools | 16 | 327 |
 | Invalidators | 14 | 164 |
 | Observability | 3 | 24 |
@@ -473,4 +473,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **355** | **7330** |
+| **Total** | **355** | **7336** |
