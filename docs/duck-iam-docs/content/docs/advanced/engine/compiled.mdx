@@ -116,7 +116,7 @@ The goal is to answer "does a role this subject holds grant this?" by looking on
 
 A role holds its own permissions and those of every role it inherits. Compile time numbers the roles (`roleId`) and walks `inherits` once from each, level by level, down to a depth of 32. A cycle ends the walk of that branch. The result is `holders[i]`: every role that ends up with role `i`'s permissions.
 
-Each permission is then stored under **all** of its holders, so a check looks up only the roles the subject directly holds. Nothing walks `inherits` per request.
+Each permission is then stored under **all** of its holders, so a check looks up only the roles in `subject.roles`. Nothing walks `inherits` per request.
 
 ### Plain grants, one bit per role
 
@@ -389,7 +389,7 @@ Residual policies are where real matching still happens, and `indexPolicy` keeps
 
 A request scans the buckets its own action and resource key into, plus `wildcardBoth`. Cost goes from "every wildcard rule in the policy, unconditionally" to "the matching buckets plus `wildcardBoth`". The worst case, where every rule wildcards both sides, degrades back to the old behaviour and is never worse.
 
-A literal hit never lets a request skip `wildcardBoth`: combining algorithms need every rule that could apply, and a wildcard rule's effect can outrank a literal match's. Only the two *targeted* buckets are skipped when their key misses.
+A literal hit lets a request skip the wildcard buckets only when it settles the algorithm: a deny under `deny-overrides`, an allow under `allow-overrides`. Otherwise every rule that could apply is needed, since a wildcard rule's effect can outrank a literal match's.
 
 Only `evaluatePolicyFast` uses these buckets. The interpreter walks a policy's rules in order, which is what lets it name the rule that decided.
 
@@ -421,7 +421,7 @@ Concurrent cold callers share one build. When an invalidation lands in the middl
 
 The types claim all of that, which is exactly the claim that does not survive a row arriving from a database. Refusing the row is the safe answer, because a broken row does not stay quiet in a safe way: a deny whose `actions` is `[null]` would never apply to anything, and nobody would hear about it. A role is reported under the id `__rbac__`. `meta.detail` says what is wrong and names the role, the rule, or the row's place in the list.
 
-Broken `conditions` are the one thing the pre-pass leaves alone. On a role's permission they skip that permission, and in a policy they make the policy vote as described under [when something throws](#when-something-throws).
+The pre-pass leaves two things alone. Broken `conditions` on a role's permission skip that permission, and in a policy they make the policy vote as described under [when something throws](#when-something-throws). A policy with an unknown `algorithm`, an unknown rule `effect` or a non-finite `priority` is [residual](#policies-flat-or-residual), and votes the same way on every request it covers. Neither stops `preload()`: use `preload({ validator: true })` to find them at boot.
 
 ## Gotchas
 

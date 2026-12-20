@@ -1,6 +1,6 @@
 ---
 title: Development vs production mode
-description: What the mode option actually changes - two different evaluators, two return shapes, two sets of live hooks, and the options each mode refuses
+description: What the mode option actually changes - how much comes back with the verdict, what that costs, and the one option production refuses
 section: Advanced
 ---
 `mode` does not pick the evaluator. Both modes get their verdict from the [compiled table](/duck-iam/advanced/engine/compiled). What `mode` picks is how much provenance comes back with that verdict, and what it costs to produce it. `'production'` (the default) returns a bare `boolean`. `'development'` returns an `AccessControl.IDecision` and runs the interpreter a second time to fill it in.
@@ -37,7 +37,7 @@ Production does not run the interpreter and therefore cannot detect a disagreeme
 | `permissions()` returns | typed `IamClient.PermissionMap` | `Record<string, boolean>` |
 | `decision.reason` | the interpreter's real reason | `'Allowed/Denied (production mode; compiled table does not retain policy identity)'` |
 | `decision.policy` / `decision.rule` | present | `undefined` |
-| `decision.failure` | `'input'` / `'resolution'` / `'evaluation'` | no object to carry it: use `onError` |
+| `decision.failure` | `'input'` / `'resolution'` / `'evaluation'` | not returned. `afterEvaluate` and `onDeny` get it for a deny given without evaluating; a throw while `can` or `check` evaluates reaches only `onError` and `onMetrics` |
 | `explain()` | works | throws the coded `IAM_ENGINE_EXPLAIN_UNAVAILABLE` |
 | `beforeEvaluate` | fires | fires |
 | `afterEvaluate` / `onDeny` | fire, with the full decision | fire, with a synthesised verdict-only decision |
@@ -61,7 +61,7 @@ The verdict-only decision is built by the engine **only when `afterEvaluate` or 
 
 `policyCombine: 'first-applicable'` throws at construction when combined with `mode: 'production'`: the coded `IamError` `IAM_ENGINE_POLICY_COMBINE_INCOMPATIBLE` (`meta: { mode, policyCombine }`) - the production fast path cannot represent it correctly.
 
-`lookup()` folds its votes with `some` for `'allow-overrides'` and `every` for everything else, so first-applicable would arrive there as plain `'and'`. It never learns which policy voted first, or whether a vote was a real decision rather than a default.
+`lookup()` keeps the votes as bits. `'allow-overrides'` asks whether any vote was an allow, and everything else whether none was a deny, so first-applicable would arrive there as plain `'and'`. It never learns which policy voted first.
 
 The constructor refuses the combination outright in production. In **development** it is legal, and the engine handles it by giving up the compiled table entirely: `_getCompiledTable()` returns `null` for `policyCombine: 'first-applicable'` and the whole combine is handed to the interpreter, which implements real XACML first-applicable. Without that, the one mode where the config is legal would be the one where its semantics is not implemented, and every request the two paths disagreed on would come back `'Evaluation error'`.
 
@@ -83,7 +83,7 @@ await prod.explain('user-1', 'read', post)    // compile error
 
 The conditional types are `AccessControl.ModeResult<M>` (`boolean` for `'production'`, `AccessControl.IDecision` otherwise) and `AccessControl.ModePermissionMap<M, ...>` (`Record<string, boolean>` versus the typed `IamClient.PermissionMap`). `explain()` declares a `this` parameter pinned to a development-mode engine, which is how calling it on a production engine fails to compile. It also throws at runtime, so a value typed loosely as `IamEngine` still fails safely.
 
-The mismatch runs the other way too, and it is the dangerous direction: `TMode` defaults to `'production'`, and `IConfig.mode` is optional, so naming `'development'` in the type arguments does **not** set it. `new IamEngine<A, R, Ro, S, 'development'>({ adapter })` runs in production, returns a boolean, and types it as `IDecision`: reading `.allowed` off the boolean yields `undefined`, which is falsy, so the mismatch shows up as assertions that quietly pass rather than as a crash. Four E2E suites in this repo were written that way. Always pass `mode` explicitly, and declare the type parameter to match.
+The mismatch runs the other way too, and it is the dangerous direction: `TMode` defaults to `'production'`, and `IConfig.mode` is optional, so naming `'development'` in the type arguments does **not** set it. (Leave the type arguments out, and `TMode` is inferred from `mode`.) `new IamEngine<A, R, Ro, S, 'development'>({ adapter })` runs in production, returns a boolean, and types it as `IDecision`: reading `.allowed` off the boolean yields `undefined`, which is falsy, so the mismatch shows up as assertions that quietly pass rather than as a crash. Four E2E suites in this repo were written that way. When you declare the type parameter, pass `mode` to match.
 
 ## Choosing a mode
 
@@ -113,12 +113,12 @@ Measured at 6.0.0 through the full stack - subject resolution, hooks, scope enri
 
 | Request shape | `'production'` | `'development'` | Ratio |
 | --- | --- | --- | --- |
-| A role grant | ~2.7M ops/s | ~0.61M ops/s | ~4.4x |
-| A policy with a condition | ~1.8M ops/s | ~0.68M ops/s | ~2.6x |
+| A role grant | ~2.9M ops/s | ~0.68M ops/s | ~4.3x |
+| A policy with a condition | ~2.0M ops/s | ~0.75M ops/s | ~2.6x |
 
 Development's number is the table lookup **plus** the interpreter run, since both execute on every development check. That is where the gap comes from: it is the price of provenance and of the cross-check, not two different qualities of evaluator. It widens with the number of roles and rules the interpreter has to walk.
 
-The more useful framing: a fully warm production check costs roughly 370 nanoseconds, and working out the answer is less than a tenth of that. The rest is the subject cache, the promise chain and building the request. If authorization is genuinely your bottleneck, the number of adapter round trips is where the time is.
+The more useful framing: a fully warm production check costs roughly 340 nanoseconds, and working out the answer is less than a tenth of that. The rest is the subject cache, the promise chain and building the request. If authorization is genuinely your bottleneck, the number of adapter round trips is where the time is.
 
 Throughput does not degrade with the number of roles in production: a check looks only at the roles the person holds. What constrains production is catalog *shape*: very wide action-by-resource grids, and policies that cannot compile because they use wildcards. See [benchmarks](/duck-iam/benchmarks) for methodology and cross-library comparisons.
 
