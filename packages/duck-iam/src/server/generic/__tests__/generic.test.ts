@@ -170,6 +170,12 @@ describe('iamErrorToAuditString', () => {
     expect(iamErrorToAuditString(new TypeError('boom'))).toBe('TypeError')
   })
 
+  // SECURITY: the value itself may be a credential, so only its type reaches the audit trail.
+  it('names only the type of a thrown value that is not an Error', () => {
+    expect(iamErrorToAuditString('token=hunter2')).toBe('string')
+    expect(iamErrorToAuditString({ token: 'hunter2' })).toBe('object')
+  })
+
   it('returns Error.message when includeMessage is true', () => {
     expect(iamErrorToAuditString(new Error('explicit'), true)).toBe('explicit')
   })

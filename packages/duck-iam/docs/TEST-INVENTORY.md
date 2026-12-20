@@ -107,7 +107,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 |---|---|---|
 | `client/__tests__/client-parity.test.ts` | 36 | the three clients answer the same map identically |
 | `client/react/__tests__/react-shared-and-stale-closures.test.ts` | 7 | the loading placeholder is not shared writable state |
-| `client/react/__tests__/react-use-permissions-stale.test.ts` | 6 | usePermissions does not serve a previous subject |
+| `client/react/__tests__/react-use-permissions-stale.test.ts` | 8 | usePermissions does not serve a previous subject |
 | `client/react/__tests__/react.test.ts` | 22 | createIamAccessControl |
 | `client/vanilla/__tests__/vanilla-fail-closed.test.ts` | 11 | vanilla client: a non-boolean map value denies |
 | `client/vanilla/__tests__/vanilla-map-ownership.test.ts` | 4 | the client owns its permission map |
@@ -117,7 +117,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `client/vue/__tests__/vue-partial-map.test.ts` | 1 | createIamVueAccess partial permission map |
 | `client/vue/__tests__/vue-reactivity-triggers.test.ts` | 5 | every vue state change the client makes is one a real ref would notify on |
 | `client/vue/__tests__/vue.test.ts` | 14 | createIamVueAccess - createAccessState |
-| **Subtotal** | **144** | |
+| **Subtotal** | **146** | |
 
 ---
 
@@ -372,7 +372,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 |---|---|---|
 | `server/__tests__/adapter-failure-mode-parity.test.ts` | 23 | a throwing getUserId denies through the adapter, not the framework |
 | `server/__tests__/admin-actor-parity.test.ts` | 16 | the actor an admin router authenticated |
-| `server/__tests__/admin-cross-adapter.test.ts` | 84 |  |
+| `server/__tests__/admin-cross-adapter.test.ts` | 148 |  |
 | `server/__tests__/admin-request-validation-parity.test.ts` | 15 | the four admin routers answer one bad request the same way |
 | `server/__tests__/cross-adapter.test.ts` | 111 | the path-deriving integrations build the same tuple |
 | `server/__tests__/e2e-http-servers.e2e.test.ts` | 173 | harness |
@@ -385,10 +385,10 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/generic/__tests__/admin-audit-target-id.test.ts` | 9 | admin audit targetId is read, not asserted |
 | `server/generic/__tests__/admin-authorize-actor-typing.test.ts` | 6 | an admin authorize may return the actor, in the type as well as at runtime |
 | `server/generic/__tests__/admin-body-status.test.ts` | 18 | IamError for a validation failure |
-| `server/generic/__tests__/admin-shared.test.ts` | 32 | iamDefaultCsrfCheck |
+| `server/generic/__tests__/admin-shared.test.ts` | 35 | iamDefaultCsrfCheck |
 | `server/generic/__tests__/extract-environment-ua-cap.test.ts` | 2 | iamExtractEnvironment user-agent cap |
 | `server/generic/__tests__/extract-environment-xff.test.ts` | 20 | iamExtractEnvironment XFF normalization under trustProxy |
-| `server/generic/__tests__/generic.test.ts` | 23 | generateIamPermissionMap() |
+| `server/generic/__tests__/generic.test.ts` | 24 | generateIamPermissionMap() |
 | `server/generic/__tests__/http-boundary-refusal.test.ts` | 55 | the unknown-action and unknown-resource sentinels are real refusals |
 | `server/generic/__tests__/iam-read-json-body.test.ts` | 3 | iamReadJsonBody |
 | `server/generic/__tests__/method-action-and-path.test.ts` | 19 | iamActionForMethod |
@@ -400,7 +400,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/next/__tests__/next-middleware-environment.test.ts` | 8 | createIamNextMiddleware environment |
 | `server/next/__tests__/next-middleware-rule-matching.test.ts` | 4 | next middleware: a string rule pattern matches as a prefix |
 | `server/next/__tests__/next.test.ts` | 31 | withIamAccess |
-| **Subtotal** | **892** | |
+| **Subtotal** | **960** | |
 
 ---
 
@@ -455,13 +455,13 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 |---|---|---|
 | Core / compiled engine | 13 | 282 |
 | Adapters | 57 | 1708 |
-| Clients | 12 | 144 |
+| Clients | 12 | 146 |
 | Core | 187 | 3374 |
 | Devtools | 9 | 201 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
-| Server | 30 | 892 |
+| Server | 30 | 960 |
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **346** | **7043** |
+| **Total** | **346** | **7113** |

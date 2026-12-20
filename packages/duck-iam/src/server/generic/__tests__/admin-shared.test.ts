@@ -42,6 +42,12 @@ describe('iamDefaultCsrfCheck', () => {
     expect(iamDefaultCsrfCheck({ headers: { 'sec-fetch-site': 'none' } })).toBe(true)
   })
 
+  // SECURITY: a header that is missed reads as "not a browser", which is let through.
+  it('finds the header among others, in any letter case', () => {
+    expect(iamDefaultCsrfCheck({ headers: { host: 'app.test', 'Sec-Fetch-Site': 'cross-site' } })).toBe(false)
+    expect(iamDefaultCsrfCheck({ headers: { host: 'app.test', 'Sec-Fetch-Site': 'same-origin' } })).toBe(true)
+  })
+
   it('reads the first entry of an array-shaped header value (node req.headers)', () => {
     expect(iamDefaultCsrfCheck({ headers: { 'sec-fetch-site': ['cross-site', 'same-origin'] } })).toBe(false)
     expect(iamDefaultCsrfCheck({ headers: { 'sec-fetch-site': ['same-origin'] } })).toBe(true)
@@ -187,6 +193,21 @@ describe('iamWithAdminAudit', () => {
       }),
     ).rejects.toThrow('secret=hunter2')
     expect(hook.mock.calls[0]?.[0]).toMatchObject({ error: 'TypeError', success: false })
+  })
+
+  // SECURITY: a change that was refused must never read as one that happened.
+  it('reports success:false for a handler that returns a refusal instead of throwing', async () => {
+    const hook = vi.fn()
+    const refusal = new Response(null, { status: 409 })
+    const out = await iamWithAdminAudit(ctxOf({ onAdminMutation: hook }), async () => refusal)
+    expect(out).toBe(refusal)
+    expect(hook.mock.calls[0]?.[0]).toMatchObject({ error: 'HTTP 409', success: false })
+  })
+
+  it('reports success:true for a handler that returns an ordinary response', async () => {
+    const hook = vi.fn()
+    await iamWithAdminAudit(ctxOf({ onAdminMutation: hook }), async () => new Response(null, { status: 204 }))
+    expect(hook.mock.calls[0]?.[0]).toMatchObject({ error: undefined, success: true })
   })
 
   it('includeErrorMessage:true swaps the class name for the message', async () => {
