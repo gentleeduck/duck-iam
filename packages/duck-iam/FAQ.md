@@ -143,7 +143,7 @@ orders would then resolve to different permissions.
 
 `engine.permissions(subjectId, checks)` resolves the subject and loads policies
 **once** for the whole batch and memoizes scoped-role enrichment per scope. That
-is where the win is: ~360 ns per check against ~400 ns for a loop of 20 `can()`
+is where the win is: ~330 ns per check against ~350 ns for a loop of 20 `can()`
 calls. `{ telemetry: false }` additionally skips the per-check `onMetrics`
 emission, so it only helps when that hook is wired - not a throughput
 multiplier. Batches over 1024 checks are refused.
@@ -181,7 +181,7 @@ so a stale figure is visible as one. Kept in one place here instead of duplicate
 second copy is a second thing to go stale when the benchmark is re-run.
 
 The short version: `engine.can()` in `mode: 'production'` runs at roughly
-2.7M checks/sec - 0.37 microseconds each, invisible next to a single database
+3.1M checks/sec - 0.32 microseconds each, invisible next to a single database
 round trip in any real request.
 
 Run it yourself: `bun run bench` in `packages/duck-iam`.
@@ -195,7 +195,7 @@ message invalidates the cache), so it carries a few more `Map` lookups and a
 cache-validity check per call.
 
 That is the rule-matching row of the README table - `iamEvaluatePolicyFast()`
-against a pre-built CASL ability, roughly 22ns a check against 13ns. The
+against a pre-built CASL ability, roughly 21ns a check against 12ns. The
 `engine.can()` row is a wider gap because it is measuring a wider job: adapter,
 hooks, subject resolution and cache checks are in that number and are not in
 CASL's. If your rules are static and known at build time, CASL is the better
@@ -220,14 +220,14 @@ Admin writes through `engine.admin` invalidate the relevant caches for you.
 
 ### How big is it?
 
-`IamEngine` is about 30 KB gzipped, with the compiled table included. An adapter
+`IamEngine` is about 31 KB gzipped, with the compiled table included. An adapter
 adds 1 to 4 KB and a server middleware about 3 KB. A client for the browser is
 under 3 KB on its own and needs no engine.
 
 ### What does it depend on?
 
-The core engine has zero runtime dependencies. The only entry in `dependencies`
-is `uuid`, and it is imported solely by the Drizzle schema helpers
+Two small packages. `@gentleduck/error` is behind every error the package throws.
+`uuid` is imported solely by the Drizzle schema helpers
 (`src/adapters/drizzle/{pg,mysql,sqlite}/*.schema.ts`). If you do not use Drizzle, it never loads.
 `react`, `drizzle-orm`, `lucide-react` and the two `@gentleduck/*` packages are
 declared as optional peer dependencies. `vue` is not declared at all -
@@ -236,10 +236,11 @@ resolves it itself.
 
 ### Is it RBAC or ABAC?
 
-Both, in one evaluation pass. Roles are compiled into ABAC rules by
-`rolesToPolicy()`, so a role grant and an attribute policy go through the same
-evaluator and combine with the same algorithms. There is no second code path to
-reason about.
+Both. Roles and policies are compiled into one table, and that table gives the
+verdict. The roles a person holds cast one vote together, each policy casts its
+own, and `policyCombine` joins them. For `explain()` and development mode
+`rolesToPolicy()` writes the roles as one more policy, so a trace shows both the
+same way.
 
 ### Can it accidentally allow something?
 
@@ -255,15 +256,16 @@ an allow, which is what skipping it did. An allow-only policy casts the
 is routed to the `onPolicyError` hook.
 
 There is also a `failOpen` signal on the metrics hook, set only when an allow
-came from the default rather than from a matching rule. Chart it and you will
-notice a mass policy deletion or a broken adapter immediately.
+came from `defaultEffect: 'allow'` rather than from a matching rule. Chart it and
+you will notice a mass policy deletion immediately. A broken adapter denies
+instead, and reaches `onError`.
 
 ### Why does it debug well if it is optimized?
 
-Because the optimization only applies to production mode. In development mode
-`engine.explain()` returns the full trace: which policies were considered, which
-rules matched, which conditions passed or failed with actual versus expected
-values, and a readable summary. `explain()` throws in production mode by design,
+Because the interpreter is still there. In development mode it runs next to the
+table, and `engine.explain()` uses it to return the full trace: which policies
+were considered, which rules matched, which conditions passed or failed with
+actual versus expected values, and a readable summary. `explain()` throws in production mode by design,
 and its code is loaded on the first `explain()`, so the debug affordance costs
 a production check nothing.
 
@@ -275,7 +277,7 @@ cannot evict another tenant's cached entries.
 
 `iamFlushSharedCaches()` is **not** a mitigation for this and needs no periodic
 schedule: it clears only the process-global fallback caches used by direct
-`evaluate()` / operator calls and by `explain()`. No `can()` path touches them.
+`iamEvaluate()` / operator calls and by `explain()`. No `can()` path touches them.
 Sharing one engine across tenants shares the per-instance caches it does not
 clear, so give each tenant its own engine. See `SECURITY.md`.
 
@@ -289,7 +291,7 @@ clear, so give each tenant its own engine. See `SECURITY.md`.
 | `hookTimeoutMs` | 5000 | bound on a promise a hook returns; `0` waits indefinitely |
 | `maxPolicies` / `maxRoles` | 10,000 | load-time caps, fail closed when exceeded |
 | role inheritance depth | 32 | how far the `inherits` walk descends. Not a cap on how many roles a catalog may hold |
-| `MAX_CONDITION_DEPTH` | 10 | a group nested deeper throws `IAM_CONDITION_GROUP_INVALID`, which resolves to deny |
+| `IAM_MAX_CONDITION_DEPTH` | 10 | a group nested deeper throws `IAM_CONDITION_GROUP_INVALID`, which resolves to deny |
 | `permissions()` batch | 1024 checks | refuses larger batches |
 
 ### What frameworks and databases work with it?

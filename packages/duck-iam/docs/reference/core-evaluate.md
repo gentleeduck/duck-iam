@@ -35,8 +35,8 @@ about it is indexed or memoized.
 
 `evaluatePolicyFast` (`evaluate.ts`) answers the same question against a
 memoized per-policy rule index and returns a bare tri-state: `true` allow,
-`false` deny, `null` NotApplicable. It allocates nothing, builds no reason
-string, and calls `performance.now()` never.
+`false` deny, `null` NotApplicable. It builds no decision and no reason string,
+and never calls `performance.now()`.
 
 Both exist because they answer different questions. The interpreter has to be
 able to say *which rule* decided and *why*, because development mode's
@@ -102,9 +102,8 @@ last two is the single most common way to get this subsystem wrong.
 1. `policyApplies(policy, request)` is false — a `targets` dimension did not
    match (`evaluate.ts`).
 2. No rule of the policy shape-matches the request's action/resource at all
-   (`evaluate.ts`): *"a policy about `update` has nothing to say about `read`
-   and must not fold in as a defaultEffect vote just because its `targets` were
-   silent."*
+   (`evaluate.ts`). A policy about `update` has nothing to say about `read`,
+   even when its `targets` were silent.
 
 Note that a NotApplicable decision still carries `allowed: defaultEffect ===
 'allow'`. That field is meaningless for a NotApplicable policy — the combiner
@@ -201,8 +200,8 @@ Details that bite:
   policy is NotApplicable rather than throwing.
 - **A role id here is matched by equality against nothing but the request.**
   There is no catalogue lookup: an entry naming a role no stored row defines
-  matches no subject, so the whole policy is skipped on every request. A typo is
-  enough, and for a deny policy the result is a deny that silently never fires —
+  matches only a subject assigned that very id, so a policy that targets nothing
+  else is skipped for everyone else. A typo is enough, and for a deny policy the result is a deny that silently never fires —
   the one failure this module otherwise refuses to be quiet about. Because
   emptying `targets.roles` would *widen* the policy to every subject (see the
   empty-array rule above) rather than narrow it to none, there is nothing to
@@ -258,8 +257,9 @@ Ranking it as `0` was the first fix and it was wrong the same way abstaining was
 wrong for `rule.effect`: `0` is a real rank, the lowest meaningful one, so a
 `deny` carrying `NaN`, `null` or no priority at all lost to any allow with a
 positive priority and the deny disappeared. `-Infinity` loses the same way. The
-write path refuses the row (`INVALID_TYPE`), so anything reaching here was
-seeded, migrated or written straight to the store.
+write path refuses the row (`INVALID_TYPE`), and so do the shipped adapters'
+reads, so anything reaching here came from a memory adapter seed, a custom
+adapter or a direct `iamEvaluate` call.
 
 Both evaluators refuse it at **policy** level, after the two NotApplicable tests
 they already share (`policyApplies`, then `policy.rules.some(ruleTargetsMatch)`),
@@ -345,8 +345,11 @@ flowchart TD
   B -->|yes| C{"algorithm in combiners?"}
   C -->|no| C2{"any rule shape-matches?"}
   C2 -->|no| N2["return null"]
-  C2 -->|yes| TH["throw Unknown combining algorithm"]
-  C -->|yes| D["idx = indexPolicy(policy)"]
+  C2 -->|yes| TH["throw IAM_EVALUATE_ALGORITHM_UNKNOWN"]
+  C -->|yes| P{"ranking algorithm and a non-finite priority?"}
+  P -->|"yes, and no rule shape-matches"| N4["return null"]
+  P -->|"yes, and one does"| TP["throw IAM_EVALUATE_RULE_PRIORITY_INVALID"]
+  P -->|no| D["idx = indexPolicy(policy)"]
   D --> E{"idx.mayThrow?"}
   E -->|yes| F["evaluatePolicy(...) — interpreter decides"]
   E -->|no| G{"precomputed hit?"}
@@ -365,8 +368,8 @@ mistyped column granted in production and denied in development.
 
 Both effect tests in every branch are positive (`=== 'deny'` **and**
 `=== 'allow'`), never an `!== 'deny'` else-branch. `IRule.effect` is typed
-`'allow' | 'deny'`, but a seeded or migrated row can carry any string, and an
-else-branch read every one of them as an allow — a policy whose only rule was
+`'allow' | 'deny'`, but a seeded row or a custom adapter's can carry any string,
+and an else-branch read every one of them as an allow — a policy whose only rule was
 `effect: 'DENY'` answered allow.
 
 Voting for neither side was the first fix, and it was only half right. It is
@@ -383,7 +386,8 @@ This is the same rule as a condition that cannot be answered: `false` is not
 fail-closed, it is fail-closed for an allow and fail-open for a deny. An
 unrecognised effect is therefore **Indeterminate**, not an abstention. Three
 places implement that: `evaluatePolicy` throws
-`Unknown effect "…" on rule "…"` when such a rule matches; `indexPolicy` sets
+`IAM_EVALUATE_RULE_EFFECT_UNKNOWN` (`{ policyId, ruleId, effect }`) when such a
+rule matches; `indexPolicy` sets
 `mayThrow`, which is what sends the policy from the fast path to the
 interpreter to be refused; and `isResidualPolicy` keeps it out of the compiled
 table. `policyHasDenyRule` counts anything that is not `'allow'`, so the
@@ -595,9 +599,9 @@ NotApplicable**:
 |---|---|---|
 | carries any deny rule (`policyHasDenyRule`) | `deny` | yes |
 | allow-only | `defaultEffect` | yes |
-| `rules` is not an array | `defaultEffect` | yes — it cannot hide a deny |
+| `rules` is not an array | `defaultEffect` in `iamEvaluate`. An engine never gets here: `compileTable` refuses the policy with `IAM_POLICY_COMPILE_FAILED` and every check denies | yes |
 
-Skipping is the thing that must not happen. Under `combine: 'and'` with
+Skipping is the thing that must not happen. Under `policyCombine: 'and'` with
 `defaultEffect: 'deny'`, the vote an allow-only policy would have cast is itself
 a deny; dropping it is what turns a throw into an allow. Padding a User-Agent
 past 2048 characters is enough to make a `matches` rule throw, and no validator
@@ -657,9 +661,9 @@ a perfectly well-known operator, and each one let the fast path return an allow
 from a literal bucket without reaching the wildcard deny that would have thrown.
 That last row and the one about `field` were added in 6.0.0, for the same reason.
 
-The cost is one interpreter pass for any policy that uses `matches` or an
-unrecognised operator; `mayThrow` is computed once per rules array and cached
-with the index.
+The cost is one interpreter pass for any policy that trips a row above — in
+practice one that uses `matches` or compares with a `$`-reference. `mayThrow` is
+computed once per rules array and cached with the index.
 
 ---
 
@@ -764,7 +768,7 @@ retire every `eq` deny rule in both evaluation modes.
 
 ## 9. The operand-type guard, and commit `366e3b49`
 
-`evalCondition` (`conditions.libs.ts`) runs four checks before it dispatches
+`evalCondition` (`conditions.libs.ts`) runs five checks before it dispatches
 to an operator.
 
 ```mermaid
@@ -788,10 +792,11 @@ flowchart TD
   K -->|no| M["op(fieldVal, condVal)"]
 ```
 
-The guard exists at read time, not only in the validator, because
-`validatePolicy` guards `savePolicy` and `import` and **nothing guards a row
-that was seeded through an adapter constructor, migrated, or written by direct
-SQL**. `loadPolicies` does not validate. `OPERAND_TYPES`
+The guard exists at read time, not only in the validator. `validatePolicy` guards
+`savePolicy` and `import`, and the file, redis, http, prisma and drizzle adapters
+refuse a bad row on read with `IAM_UNREADABLE_POLICY`, but **nothing guards a row
+seeded through the memory adapter's constructor, handed over by a custom adapter,
+or passed straight to `iamEvaluate`**. `OPERAND_TYPES`
 (`conditions.libs.ts`) is imported by `validate.libs` so write-time and
 read-time cannot drift apart — one table, two call sites.
 
@@ -845,17 +850,15 @@ deny rule with `value: 42` under `defaultEffect: 'allow'` now denies and calls
 
 ### The field side is never refused
 
-`evalMatchesOp` (`conditions.libs.ts`) is explicit about the asymmetry:
+`evalMatchesOp` (`conditions.libs.ts`) treats the two sides differently:
 
 ```ts
-// The FIELD not being a string is a miss, not a refusal: the operator can
-// answer "this value is not that pattern" about a value of any type, and
-// making an absent attribute Indeterminate would change every rule that
-// tests one. The operand is screened by OPERAND_TYPES before reaching here.
 if (typeof f !== 'string' || typeof v !== 'string') return false
 ```
 
-Because that test comes first, `evalMatchesOp` called directly with a non-string
+A field that is not a string is a miss, not a refusal: the operator can answer
+"this value is not that pattern" about a value of any type, and making an absent
+attribute Indeterminate would change every rule that tests one. Because that test comes first, `evalMatchesOp` called directly with a non-string
 `v` returns `false` rather than throwing — the refusal for a non-string pattern
 lives in `evalCondition`, not in the operator. The `v` half of that condition is
 unreachable through `evalCondition` and exists for direct callers.
@@ -933,7 +936,7 @@ fell back is enough.
 
 `onMetrics` gets the same flag in both modes, because a metric that moves in
 development and not in production is worse than no metric.
-`failopen-signal.test.ts` runs a 28-case dev/prod parity matrix over combine ×
+`failopen-signal.test.ts` runs a 40-case dev/prod parity matrix over policyCombine ×
 defaultEffect × policy set, and the random comparison in
 `verdict-differential.test.ts` covers the rest. Under `'allow-overrides'` the
 interpreter stops at the first allow, while the table reads every vote and so can
@@ -942,8 +945,9 @@ what either of them raised.
 
 `IVoteSource` (`evaluate.ts`) is the per-policy half of the same mechanism:
 `evaluatePolicyFast` cannot carry "this vote came from the fallback" in a
-boolean return, so `lookup()` passes one object, reused across the votes, and
-every voter resets `fromDefault` on entry.
+boolean return, so `lookup()` passes one object, reused across the residual
+policies, each of which resets `fromDefault` on entry. Flat cells and role grants
+mark a defaulted vote with a bit of their own (`UNDECIDED`).
 
 ---
 
@@ -1154,8 +1158,8 @@ cast `defaultEffect` — still applicable, still not skippable.
   is gone. Refuse it at policy level, after the NotApplicable tests, or the two
   evaluators refuse different requests.
 - **An unrecognised `rule.effect` is Indeterminate, not an abstention.** A row
-  spelled `'DENY'` is refused by the write path but not by the read path.
-  Abstaining looks safe on a policy whose only rule carries it, and inverts the
+  spelled `'DENY'` is refused by the write path and by the shipped adapters'
+  reads, but not from a memory seed or a custom adapter. Abstaining looks safe on a policy whose only rule carries it, and inverts the
   moment that rule has a sibling allow. Same for the combining algorithm and the
   condition operator: refuse, do not guess.
 - **`false` from a condition is not fail-closed.** It is fail-closed for an
@@ -1168,11 +1172,14 @@ cast `defaultEffect` — still applicable, still not skippable.
   `typeof value === 'function'` does not separate a real entry from an
   inherited one; only own-property narrowing does. `resolve` already applies
   this per path segment, and `BLOCKED_SEGMENTS` names the same three keys.
-- **Adding an operator means four edits**: `AccessControl.Operator`, `ops`,
-  `OPERAND_TYPES` (or `VALUELESS_OPERATORS`), and the `conditionMayThrow`
-  classification if it can throw. Miss `OPERAND_TYPES` and the operator answers
-  a fixed verdict for wrongly-typed operands; miss `conditionMayThrow` and the
-  fast path can decide a policy the interpreter refuses.
+- **Adding an operator means five edits**: `AccessControl.Operator`, `ops`,
+  `CONDITION_OPERATORS` in `validate.libs.ts`, `OPERAND_TYPES` (or
+  `VALUELESS_OPERATORS`), and the `conditionMayThrow` classification if it can
+  throw. Its operand also needs a branch in `schema.ts` when it has a fixed type.
+  Miss `CONDITION_OPERATORS` and `validatePolicy` and the JSON schema refuse the
+  operator; miss `OPERAND_TYPES` and it answers a fixed verdict for
+  wrongly-typed operands; miss `conditionMayThrow` and the fast path can decide a
+  policy the interpreter refuses.
 - **The index memo is keyed on the rules array**, with the array's `length` and
   the policy's `algorithm` recorded alongside. Swapping the array is honoured;
   so is any in-place edit that changes the length, or an algorithm change.
@@ -1196,8 +1203,9 @@ cast `defaultEffect` — still applicable, still not skippable.
 - **`{ any: [] }` never matches** and `{ all: [] }` / `{ none: [] }` / `{}`
   always do. An adapter that writes an empty `any` for "no conditions" disables
   every rule it touches.
-- **A policy's `algorithm` and `combine` are validated at write time only.**
-  `loadPolicies` does not re-validate, which is the premise behind every guard
-  in this module — the unknown-algorithm throw, the positive effect tests, the
-  operand-type guard, and the `mayThrow` delegation all exist because a seeded
-  or migrated row reaches the evaluator exactly as authored.
+- **Some rows reach this module unchecked.** A policy is validated when it is
+  saved and again when a shipped adapter reads it, and `policyCombine` by the
+  engine constructor. A memory seed, a custom adapter's row and a direct
+  `iamEvaluate` call get no check at all. That is the premise behind every guard
+  here: the unknown-algorithm throw, the positive effect tests, the operand-type
+  guard and the `mayThrow` delegation.

@@ -43,13 +43,11 @@ The engine emits one `IMetricsEvent` per evaluation, through
 `failOpen` is the one field that is not obvious and the one worth a dashboard.
 It is `true` when an allow rests on the engine's `defaultEffect` fallback: no
 policy was applicable, or one that was had no matching rule or could not be
-evaluated. It is always `false` for a deny. The comment in `engine.hooks.ts`
-states the reason:
-"an allow the policies produced and an allow the engine produced because its
-adapter was unreachable must never be read off the same counter." A `failOpen`
-rate that climbs without a deploy means the policy set stopped arriving —
-broken adapter, mass deletion, rules dropped by the ReDoS guard — and the
-boolean verdict alone hides all three.
+evaluated. It is always `false` for a deny. It is separate from `allowed` so that
+an allow nobody wrote a rule for is never read as one a policy gave. A `failOpen`
+rate that climbs without a deploy means the policy set changed under you — mass
+deletion, an adapter that answers with no policies, an allow-only policy that
+cannot be evaluated — and the boolean verdict alone hides all three.
 
 Emission is cheap by construction. The engine samples its clock only when a
 hook that needs it is wired (`engine.ts`), and a throwing `onMetrics` is
@@ -200,7 +198,9 @@ invalidator's logs ([§7](#7-tenant-ids-are-kept-out-of-logs)).
 caller's declared unions, so cardinality is the size of `|actions| × |resources|`
 — fine at tens, expensive at thousands, and a per-instance `resource` id would
 be unbounded (the event deliberately carries `resource.type`, never
-`resource.id`). Label with them only if you have counted them.
+`resource.id`). Label with them only if you have counted them. A server middleware
+without your own `getResource` is the exception: it takes the first path segment
+as the type, so any caller can create new label values.
 
 **Do not call `reset()` from a scrape handler.** Two collectors, or one
 collector plus a manual probe, then race for the same counters. `reset()` exists
@@ -232,7 +232,7 @@ re-published, or fleet traffic would grow with the square of the fleet
 
 | Option | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `client` | `IPubSubLike` | required | `publish`, `subscribe`, optional `unsubscribe`. ioredis and node-redis v4+ both satisfy it. |
+| `client` | `IPubSubLike` | required | `publish`, `subscribe`, optional `unsubscribe`. node-redis v4+ satisfies it. ioredis needs the wrapper in [§8](#8-setinvalidator--attaching-after-construction), because its `subscribe` takes no message handler. |
 | `channel` | `string` | `'duck-iam:invalidate'` | Base channel. One channel = one broadcast group. |
 | `tenantId` | `string` | — | Appends `:tenant:<id>`. Validated against `/^[A-Za-z0-9_-]{1,64}$/`. |
 | `secret` | `string \| null` | `null` | HMAC-SHA256 signing key. **Set this in production.** |
@@ -278,18 +278,18 @@ Redis pub/sub is fire-and-forget, and this module adds no store-and-forward. So:
 - **Zero-times for a replica that was down, disconnected, or not yet
   subscribed.** There is no replay, no backlog, no sequence number. A replica
   that misses a message never learns about it.
-- **The local mutation never waits for the broadcast.** The engine calls
-  `void invalidator.publish(...)`, and a publish failure is reported, not
-  thrown: the writing node already applied the invalidation locally.
+- **The local mutation never waits for the broadcast.** The engine does not wait
+  for `invalidator.publish(...)`, and a throw or a rejection is logged
+  (`publishQuietly`), not passed on: the writing node already applied the
+  invalidation locally.
 
 **How long a missed invalidation can serve a stale decision: one `cacheTTL`.**
 That is the only backstop, and it covers all of it — the subject cache, the role
 cache, the policy cache and the compiled table
 (`e2e-invalidation-failure-modes.e2e.test.ts` measures each). `cacheTTL`
-defaults to 60 seconds. A time-boxed grant can expire earlier, because
-`IamLRUCache.set` caps the entry at the grant's own `notAfter`
-(`shared/cache.ts`) — but nothing shortens the window for an ordinary
-revoke. Both directions are possible, because a grant publishes
+defaults to 60 seconds. A time-boxed grant can expire earlier, because the engine
+caps the cached subject at the grant's own `expiresAt` — but nothing shortens the
+window for an ordinary revoke. Both directions are possible, because a grant publishes
 `{kind:'subject'}` exactly as a revoke does: the deaf replica serves a stale
 **allow** for a revoked role, and a stale **deny** for a freshly granted one,
 each until its TTL retires the entry. Stale allow is the one worth alerting on.
@@ -306,12 +306,13 @@ in duck-iam notices either way, and **`engine.healthCheck()` reports `ok: true`
 while permanently deaf**. Do not treat healthCheck as invalidation
 liveness; monitor `PUBSUB NUMSUB <channel>` instead.
 
-A *rejected* first subscribe is different from a killed connection: it is
-reported through `onSubscribeError` and **retried on the next `subscribe()`
-call**, because `subscribed` is only latched after the promise resolves
-(`invalidators/redis/index.ts`). That two-latch shape replaced a version
-that set the flag before the call could fail, which left a node deaf for its
-whole lifetime with the rejection unhandled.
+A *rejected* first subscribe is different from a killed connection, because
+`subscribed` is only latched after the promise resolves
+(`invalidators/redis/index.ts`). It is reported through `onSubscribeError`,
+`healthCheck()` shows `invalidator: { subscribed: false }` until it works, and it
+is **retried by the next `publish()`** (at most once every 5 seconds) or by another
+`subscribe()`. The engine calls `subscribe()` once, so a node that never writes
+never retries.
 
 ## 5. The wire format
 
@@ -478,7 +479,7 @@ Before this existed (commit `b2b62735`), a drop had exactly one channel out: a
 it was written for — somebody with PUBLISH rights sending junk — and inadequate
 for the one that takes a deployment down: **a `secret` rolled out to some nodes
 and not others.** Each side then refuses the other's envelopes —
-`'v:1 envelope received without secret configured'` on the nodes without it,
+`'v:2 envelope received without secret configured'` on the nodes without it,
 `'unsigned message with secret configured'` on the nodes with it — in both
 directions, for the whole rollout. Caches never converge. The failure is stale
 *allow*: a revoked role keeps working on every node until its own TTL retires
@@ -572,9 +573,8 @@ one it never reported — and the rejection went unhandled, which under Node's
 default `--unhandled-rejections=throw` takes the process down over a lost cache
 message.
 
-`onSubscribeError` matters more than `onPublishError`, and the config docblock
-says so: a failed publish drops one event, a failed subscribe drops every future
-one. Alert on it.
+`onSubscribeError` matters more than `onPublishError`: a failed publish drops one
+event, a failed subscribe drops every one until a retry succeeds. Alert on it.
 
 An unsubscribe rejection has no hook — tearing down a subscription that is
 already gone is not an incident — so it warns and stops there.
@@ -604,12 +604,20 @@ its rate.
 ### The evaluation error hook, and its per-hook latch
 
 The same commit fixed the matching problem in the evaluator. `hooks.onPolicyError`
-is called when evaluating a single policy throws — a malformed rule, a bad
-condition tree, an adapter returning garbage. It receives `(error: Error,
-policyId: string)`; it is the only signal an operator gets that a stored row is
-broken. The offending policy stays **applicable** and votes Indeterminate: it
-denies if it carries any deny rule, otherwise it casts `defaultEffect`. Skipping
-it is what would turn a throw into an allow under `combine: 'and'`.
+receives `(error: Error, policyId: string)`. It is called in three cases:
+
+- A policy throws while it is evaluated: a malformed condition, a pattern the guard
+  refuses, a value too long to match. The policy stays **applicable** and votes
+  Indeterminate: it denies if it carries any deny rule, otherwise it casts
+  `defaultEffect`. Skipping it is what would turn a throw into an allow under
+  `policyCombine: 'and'`.
+- A policy cannot be compiled. Every check is denied until it is repaired.
+- A stored rule or target can never match. The engine says so once.
+
+A row the *adapter* cannot read does not reach this hook. The adapter names it
+through its own `onPolicyError` option (`console.warn` on Prisma and when you pass
+none), the read throws, and the engine's `onError` gets `IAM_UNREADABLE_POLICY` or
+`IAM_UNREADABLE_ROLE`. Every check is denied here too.
 
 Every call site routes through `safeErrorReport`
 (`src/core/evaluate/evaluate.libs.ts`), which exists because the hook is
@@ -619,8 +627,8 @@ cast, and the evaluation unwinds — the padded field that defeated the deny rul
 takes the whole decision with it. Reporting an error must not be able to change
 the decision being reported.
 
-When a hook throws, the failure is logged **once per hook**, keyed in a
-`WeakSet` on the hook function itself:
+When a hook throws, the failure is logged **once per hook and engine**, remembered
+in a `WeakSet`:
 
 ```
 [@gentleduck/iam:evaluate] an error-reporting hook threw - swallowed to preserve
@@ -630,13 +638,13 @@ the decision. This is reported once per hook; the hook is still broken.
 The `WeakSet` replaced a single module-level boolean, under which one engine's
 transiently broken `onPolicyError` permanently silenced a *different* engine's —
 a different tenant's — hook failure for the life of the process. It is a
-`WeakSet` because the key is the operator's own function and this must not be
-the reference that keeps their engine alive. The report path is
-attacker-reachable (a padded field makes `matches` throw, per policy per
-request), which is why it is latched at all rather than repeated.
+`WeakSet` because the key must not be the reference that keeps their engine
+alive. The report path is attacker-reachable (a padded field makes `matches`
+throw, per policy per request), which is why it is latched at all rather than
+repeated.
 
-Again: **once per hook function, not once per occurrence.** A single line in the
-log means the reporter it names may have been failing for the entire run.
+Again: **once per hook, not once per occurrence.** A single line in the log means
+the reporter it names may have been failing for the entire run.
 
 ## 7. Tenant ids are kept out of logs
 
@@ -715,7 +723,9 @@ export function wireInvalidation(pub: Redis, sub: Redis) {
       })
       await sub.subscribe(channel)
     },
-    unsubscribe: (channel) => sub.unsubscribe(channel),
+    unsubscribe: async (channel) => {
+      await sub.unsubscribe(channel)
+    },
   }
 
   engine.setInvalidator(
@@ -765,7 +775,7 @@ Call `engine.dispose()` on shutdown to release the subscription.
 ## 9. `src/shared` — cross-cutting utilities
 
 Most of this directory is internal: adapter-boundary guards that every adapter
-calls so that six backends give one answer. Only two modules reach a public
+calls so that six backends give one answer. Only three modules reach a public
 entry point.
 
 ### Public
@@ -779,8 +789,9 @@ From `@gentleduck/iam` (root):
 | `iamParsePermissionKey` | `shared/keys.ts` | Inverse; `null` for anything outside the builder's image |
 | `iamSplitPermissionKey` | `shared/keys.ts` | Escape-aware segment split |
 
-From `@gentleduck/iam/client/vanilla`: `iamAllowedActions`, `iamHasAnyOn`
-(re-exported from `shared/permission-map.ts`).
+From `@gentleduck/iam/client/vanilla`, `client/react` and `client/vue`:
+`iamAllowedActions` and `iamHasAnyOn` (from `shared/permission-map.ts`), and
+`iamBuildPermissionKey`.
 
 **`IamLRUCache`** is worth knowing even if you never construct one, because two
 of its properties explain engine behaviour. `set(key, value, notAfter?)` caps an
@@ -811,13 +822,14 @@ These are used across adapters and server integrations, and are **not reachable
 from any export subpath** under their own names — including `reserved.ts`'s
 `IAM_RESERVED_REFUSAL` and `iamIsReservedRefusal`, which only leave this module
 renamed, as `IAM_UNKNOWN_ACTION` / `IAM_UNKNOWN_RESOURCE` from `server/generic`.
+The one exception is `iamIsAttributeValue`, which the root and `/core` export.
 
 | Module | Provides | Purpose |
 | --- | --- | --- |
 | `reserved.ts` | `IAM_RESERVED_REFUSAL`, `iamIsReservedRefusal` | The token adapters emit for an unmappable method or path. Refused by `authorize`/`permissions` *before* any policy is consulted, because `'*'` matches every string and a wildcard admin rule turned the refusal back into an allow. Re-exported as `IAM_UNKNOWN_ACTION` / `IAM_UNKNOWN_RESOURCE` from `server/generic`. |
 | `assign-options.ts` | `iamAssertNoAssignOptions`, `iamAssertValidAssignWindow` | Five of six adapters cannot store `startsAt`/`expiresAt`/`attributes` and used to drop them while reporting `ok: true, applied: 1`. Also refuses `startsAt >= expiresAt` and `Invalid Date`. |
 | `assignment-target.ts` | `iamAssertRoleExists`, `iamUnknownRoleError`, `iamIsForeignKeyViolation` | Granting a role that does not exist throws on every adapter, with the same code. The FK detector walks the `cause` chain, because drizzle buries the constraint error under `Failed query: …`. |
-| `scope.ts` | `iamAssertAssignableScope` | `''` and `'*'` are refused as *assignment* scopes. `'*'` is the trap: a scoped assignment is matched literally, so the row lands and answers only a request whose own scope is the string `'*'`. Lookups (`revokeRole`) are exempt so pre-guard rows can be deleted. |
+| `scope.ts` | `iamAssertAssignableScope` | `''` and `'*'` are refused as *assignment* scopes. `'*'` is the trap: a scoped assignment is matched literally, so the row lands and answers only a request whose own scope is the string `'*'`. Lookups (`revokeRole`) still accept `'*'`, so pre-guard rows can be deleted. |
 | `attributes.ts` | `iamAssertAttributesParam`, `iamIsAttributeValue`, `iamNarrowAttributes` | Attribute-bag narrowing. Refuses `__proto__` on both write and read, and refuses a whole corrupt bag rather than stripping keys — an attribute that reads as *absent* retires every deny rule that tests it. |
 | `rows.ts` | `iamAssertSavablePolicy`, `iamAssertSavableRole`, `iamNormalizePolicy`, `iamUnreadablePolicy`, `iamUnreadableRole` | Write-path validation and shape normalisation so all six adapters round-trip one shape. An unreadable policy or role row fails the read rather than being skipped: a dropped policy may be the one that denies, and a deny can select on a role's id. |
 | `permission-map.ts` | `iamPermissionGranted` (+ the two public ones) | A value is a grant only when it is literally `true`; a truthiness test reads the string `"false"` as a grant. |
@@ -828,9 +840,8 @@ renamed, as `IAM_UNKNOWN_ACTION` / `IAM_UNKNOWN_RESOURCE` from `server/generic`.
 **These are not shipped consumer utilities.** There is no `./test` entry in
 `package.json`'s `exports`, so `@gentleduck/iam/test/...` does not resolve. The
 directory is the harness that lets *this package's* e2e suites run against a
-real Postgres and a real Redis. `files` includes `src`, so the code is present
-in the tarball, but nothing about it is a supported API and none of it belongs
-in application code.
+real Postgres and a real Redis, plus two helpers of the random tests. The npm package does not contain `src`, so none of
+it is in the tarball either.
 
 For testing *your* policies and engine, the shipped surface is the memory
 adapter (`@gentleduck/iam/adapters/memory`) plus `mode: 'development'` for
@@ -846,8 +857,10 @@ What the harness contains, for anyone working on the package:
 | --- | --- | --- |
 | `e2e-containers.ts` | `setup`, `OWNED_LABEL` | Vitest `globalSetup`. Brings up one kept `postgres:18.4-alpine3.24` on an ephemeral port, resets its schema and publishes `DUCKIAM_E2E_DATABASE_URL`. |
 | `e2e-env.ts` | `databaseUrl`, `isolatedDatabaseUrl`, `applyPgSchema`, `assertE2eReachable`, `dockerIsUp` | Per-suite database provisioning and the anti-silent-skip guard. |
-| `adapter-capabilities.ts` | `withoutInPlaceUpdate`, `withoutSetBasedWrites` | Hide optional adapter methods so their fallback paths are actually exercised — `updateAssignmentScope` for the first, `assignRoleMany` and `revokeRoleMany` for the second. |
+| `adapter-capabilities.ts` | `withoutInPlaceUpdate` | Hides `updateAssignmentScope`, so the engine's fallback path is actually exercised. |
 | `pg-e2e-schema.sql` | — | Mirrors `adapters/drizzle/pg/pg.schema.ts`. Update both together. |
+| `mulberry32.ts` | `mulberry32` | Random numbers from a seed, so a random test can print the seed that failed and be run again with it. |
+| `table-verdict.ts` | `tableVerdict` | What production answers for a list of policies. Same parameters as `evaluate`, so a test can put the two side by side. |
 
 Three pieces of reasoning in here generalise beyond this package:
 
@@ -861,7 +874,7 @@ fallback throw unconditionally and watching all 86 engine tests stay green.
 prototype's with `undefined`**, which is what makes the lookup falsy, which is
 what the engine branches on.
 
-**A skipped suite is not a passing suite.** Every e2e file gates itself on
+**A skipped suite is not a passing suite.** Most e2e files gate themselves on
 `URL ? describe : describe.skip` so a checkout without docker still runs the
 package suite. The cost is that a skip and a broken provisioner look identical:
 a container that failed to boot once took 51 compliance cases out of a run
@@ -896,11 +909,13 @@ sweep in the wrong place.
 ### Wire before first deploy
 
 - `hooks.onMetrics` → an aggregator, and counters for verdict and `failOpen`.
-- `hooks.onPolicyError` → your error tracker. It is the only signal that a
-  stored policy row is broken.
+- `hooks.onPolicyError` → your error tracker. It names a policy that cannot be
+  evaluated or compiled.
+- The adapter's own `onPolicyError` → the same place. It names a stored row that
+  cannot be read.
 - `hooks.onError` → your error tracker. This is the fail-closed deny path.
-- `invalidator.onSubscribeError` → **page**. A deaf node serves stale allow for
-  its entire lifetime.
+- `invalidator.onSubscribeError` → **page**. A deaf node serves stale allow until a
+  retry succeeds, and a node that never writes never retries.
 - `invalidator.onPublishError` → alert. A long outage desyncs the fleet.
 - `invalidator.onMessageDropped` → a counter, incremented by `1 + suppressed`,
   labelled by `reason`. Every inbound reason is a fixed string; collapse the
@@ -922,20 +937,20 @@ sweep in the wrong place.
 | Dropped invalidations by reason | `onMessageDropped` | `0` |
 | Publish / subscribe failures | the two hooks | `0` |
 | Subscriber count per channel | `PUBSUB NUMSUB <channel>` | Equals replica count |
-| Adapter health | `engine.healthCheck()` | `ok: true`. It goes `false` when the adapter does not answer or the compiled table cannot be built, and then every check is denied |
+| Adapter health | `engine.healthCheck()` | `ok: true`, and no `invalidator` field. `ok` goes `false` when the adapter does not answer or the compiled table cannot be built, and then every check is denied. `invalidator: { subscribed: false }` means this node has never subscribed |
 | Clock skew across replicas | NTP | Well under the 30 s replay window |
 
 ### Alert
 
 - Any `onSubscribeError`. Page.
 - `PUBSUB NUMSUB` below replica count for more than one `cacheTTL`. This is the
-  only external signal of a node gone deaf, because `healthCheck()` does not
-  know about the subscription.
+  only external signal of a connection that dropped later: `healthCheck()` shows a
+  node that never subscribed, not one that lost its subscription.
 - `onMessageDropped` with a secret-mismatch reason. The fleet is split and every
   node is serving stale allow.
 - `failOpen` rate above zero, or any sustained rise.
-- `onPolicyError` at all — one unreadable policy row denies every request until
-  it is repaired, by design.
+- Either `onPolicyError` at all — one policy or role row that cannot be read or
+  compiled denies every request until it is repaired, by design.
 - p99 crossing your SLO, correlated with `healthCheck().cacheHitRate`.
 
 ### Failure modes worth rehearsing
@@ -955,8 +970,8 @@ sweep in the wrong place.
    a grant, and measure when the second replica denies. It should land within a
    small multiple of the TTL and cover the subject cache, the role cache and the
    compiled table.
-6. **Break a policy row** in the store and confirm `onPolicyError` names it
-   before anything throws.
+6. **Break a policy row** in the store and confirm the adapter's `onPolicyError`
+   names it, and that the engine's `onError` reports the denied checks.
 7. **Restart one replica during traffic** and confirm it subscribes before it
    starts serving — a node that has not subscribed yet misses everything
    published in the gap, with no replay.

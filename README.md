@@ -35,12 +35,14 @@ bun add @gentleduck/auth @gentleduck/iam
 import { createAuth }         from '@gentleduck/auth/core'
 import { createIam } from '@gentleduck/iam/core'
 
-const auth   = createAuth({ /* baseUrl, storage, providers */ })
+const auth   = createAuth({ /* baseUrl, stores, providers */ })
 const access = createIam({ actions, resources, roles })
 const engine = access.createEngine({ adapter })
 
-const session = await auth.flows.signIn({ providerId: 'password', input })
-const allowed = await engine.can(session.session!.identityId, 'update', { type: 'post' })
+const { session } = await auth.flows.signIn({ providerId: 'password', input })
+const allowed = session?.identityId
+  ? await engine.can(session.identityId, 'update', { type: 'post', attributes: {} })
+  : false
 ```
 
 ## Workspace
@@ -57,7 +59,7 @@ Both packages have their own subpath export tree (providers, transports, adapter
 | Path | Role |
 | --- | --- |
 | [`apps/duck-auth-demo`](apps/duck-auth-demo) | End-to-end `@gentleduck/auth` reference: password + magic-link + OAuth + passkey + MFA on Postgres + Hono + Storybook UI |
-| [`apps/duck-iam-docs`](apps/duck-iam-docs) | Docs site at [gentleduck.org/duck-iam](https://gentleduck.org/duck-iam) |
+| [`docs/duck-iam-docs`](docs/duck-iam-docs) | The pages of the docs site at [gentleduck.org/duck-iam](https://gentleduck.org/duck-iam) |
 
 ## Examples
 

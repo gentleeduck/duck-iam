@@ -19,7 +19,7 @@ are in [`core-evaluate.md`](./core-evaluate.md). Neither is restated here.
 
 | Entry point | Value exports | Type exports |
 | --- | --- | --- |
-| `@gentleduck/iam/core/builder` | `definePolicy`, `PolicyBuilder`, `defineRole`, `RoleBuilder`, `IAM_CRUD_ACTIONS`, `defineRule`, `RuleBuilder`, `when`, `When`, `iamChosenWhen` | `IamCrudAction` |
+| `@gentleduck/iam/core/builder` | `definePolicy`, `PolicyBuilder`, `defineRole`, `RoleBuilder`, `IAM_CRUD_ACTIONS`, `defineRule`, `RuleBuilder`, `when`, `When`, `iamChosenWhen` | `IamCrudAction`, `WhenGroupFn` |
 | `@gentleduck/iam/core/explain` | `explainEvaluation`, `iamEscapeHtml` | `Explain` (namespace) |
 
 `src/core/builder/index.ts` is four `export *` lines over `policy.ts`,
@@ -200,16 +200,18 @@ independent; see [`core-engine.md`](./core-engine.md).
 A deny-only policy is a trap under the default `policyCombine: 'and'`: it is
 applicable to the action it names, finds no matching rule, and votes its
 `defaultEffect` — which vetoes the very requests it meant to let through. Pair
-every guard rule with a catch-all allow at low priority, as the worked catalog
-below does.
+every guard rule with an allow at low priority for the same actions and
+resources, as the worked catalog below does. An allow on `'*'` and `'*'` would go
+too far: on an action and resource no role grants, the roles cast no vote, so
+that rule alone would allow everyone.
 
-`.build()` refuses a policy whose target names a pair no allow rule covers:
+Once a policy has an allow rule, `.build()` refuses a target pair none of them
+covers:
 
 ```
 IamError: IAM_VALIDATION_FAILED
 meta.issues: ['UNREACHABLE_TARGET at "targets": Target admits "write" but no allow rule covers
-it, so every request matching it is denied by this policy. Add a rule that allows it, or narrow
-the target.']
+it, so this policy can never allow it. Add a rule that allows it, or narrow the target.']
 ```
 
 A policy with no rules at all builds fine: `definePolicy('p').build()` returns
@@ -240,13 +242,15 @@ Every method appends one item and returns `this`. The terminal `buildAll()` /
 | `.and(fn)` / `.or(fn)` / `.not(fn)` | appends a nested `all` / `any` / `none` group as one item |
 
 `.roles()`, `.scopes()` and `.resourceType()` throw when called with **zero**
-arguments — see §4.3. Every value slot also accepts a `$`-prefixed dollar path
-(`'$subject.id'`, `'$resource.attributes.ownerId'`), resolved against the
-request at evaluation time. The one place that is refused is `matches`; see
-§4.7.
+arguments — see §4.4. `.check`, `.eq`, `.neq`, `.contains`, `.attr`,
+`.resourceAttr` and `.env` also accept a `$`-prefixed dollar path as the value
+(`'$subject.id'`, `'$resource.attributes.ownerId'`), resolved against the request
+at evaluation time. `.gt` / `.gte` / `.lt` / `.lte` take a number only, so use
+`.check()` to compare with a path. A `$` path inside the list of `.in()` stays
+plain text, and `matches` refuses one; see §4.7.
 
 `when()` is also usable standalone, to build a group once and hand it to
-several rules. That idiom is the reason `iamChosenWhen` exists (§4.2).
+several rules. That idiom is the reason `iamChosenWhen` exists (§4.3).
 
 ---
 
@@ -444,13 +448,13 @@ not narrow it.
 
 | You wrote | You get | Write instead |
 | --- | --- | --- |
-| `defineRule('r').build()` | `RuleBuilder.build("r") was never configured - no effect, action, resource, scope or condition was set. The defaults are the broadest possible grant (allow * on *, unconditional), so this is refused rather than returned. Call \`.allow()\` if a broad grant is intended.` | `.allow()` if the broad grant is intended, otherwise `.on()` / `.of()` / `.when()` |
-| `.desc('todo').priority(5).meta({…}).build()` | same `never configured` error | as above |
-| `.rule('r1', (r) => r)` on a policy | same, surfaced from `PolicyBuilder.build()` | configure the rule inside the callback |
+| `defineRule('r').build()` | `IAM_BUILDER_RULE_UNCONFIGURED`, meta `{ ruleId: 'r' }` | `.allow()` if the broad grant is intended, otherwise `.on()` / `.of()` / `.when()` |
+| `.desc('todo').priority(5).meta({…}).build()` | same error | as above |
+| `.rule('r1', (r) => r)` on a policy | same, thrown by `.rule()` itself | configure the rule inside the callback |
 | `.rule('r1', () => new RuleBuilder('other'))` | same | return the builder you were given, configured |
 | `defineRule('r').when((w) => w).build()` | same — an empty `all` group is not evidence anything was configured | add at least one condition, or say `.on()` / `.of()` / `.allow()` |
-| `.forScope()` | `RuleBuilder.forScope("r") was called with no scopes. A scope restriction that names nothing would leave the rule global, which is the opposite of the intent. Pass at least one scope, or \`'*'\` if the rule really is unscoped.` | `.forScope('*')` for a genuinely global rule |
-| `.forScope(...tenantIds)` where `tenantIds` is empty at runtime | same `no scopes` error | guard the list, or pass `'*'` |
+| `.forScope()` | `IAM_BUILDER_RULE_SCOPE_EMPTY`, meta `{ ruleId: 'r' }` — a scope restriction that names nothing would leave the rule global, the opposite of the intent | `.forScope('*')` for a genuinely global rule |
+| `.forScope(...tenantIds)` where `tenantIds` is empty at runtime | same error | guard the list, or pass `'*'` |
 
 The `forScope` spread is the one that reaches production. The first cut of this
 guard gated on *which methods were called*: `forScope` set the configured flag
@@ -489,8 +493,8 @@ collection that came out empty is a legitimate way to say "nobody". So
 
 ### 4.3 A condition callback's return value is honoured
 
-`when()`'s own documentation ends with "build a reusable condition and spread it
-across multiple rules", and every condition callback is typed
+`when()` is documented for a reusable condition group shared across rules, and
+every condition callback is typed
 `(w: When) => When` — it is handed a builder and *returns* one. The returned
 value used to be discarded, so the documented idiom authored `{all: []}`:
 
@@ -508,9 +512,10 @@ different builder is refused with `IAM_BUILDER_WHEN_GROUP_CONFLICT`, because no
 reading keeps both. Chain onto the builder passed in, or return a group built
 elsewhere, not both.
 
-`PolicyBuilder.rule()` (`policy.ts`) has the same contract for its
-`RuleBuilder` callback: a returned builder that is a `RuleBuilder` is used;
-otherwise the one passed in is.
+`PolicyBuilder.rule()` (`policy.ts`) also uses a returned `RuleBuilder`, and
+otherwise the one passed in, but it has no such conflict check: what the callback
+chained onto its argument is dropped when it returns another builder. Return the
+builder you were given.
 
 ### 4.4 Variadic condition helpers refuse a zero-argument call
 
@@ -549,11 +554,12 @@ policy that has already been validated and registered.
 
 ### 4.6 Optional keys are absent, not `undefined`
 
-A key holding `undefined` is not the same object as a key that is absent. The
-memory, file and http stores keep the caller's own object, so the key survives;
-anything that passes the policy through `JSON.stringify` or a `jsonb` column
-drops it. The same authored policy therefore read back unequal from two
-adapters — `Object.keys` disagreed and `'description' in policy` disagreed.
+A key holding `undefined` is not the same object as a key that is absent. Every
+adapter now drops one from a stored policy (`iamNormalizePolicy`). A role still
+keeps it in the memory adapter, and loses it anywhere that goes through
+`JSON.stringify` or a `jsonb` column. Before that, the same authored policy read
+back unequal from two adapters — `Object.keys` disagreed and `'description' in
+policy` disagreed.
 
 All three builders spread optional fields in conditionally
 (`policy.ts`, `role.ts`, `rule.ts`):
@@ -573,16 +579,17 @@ to 1".
 
 All three `build()` methods run the validator and throw on any `type: 'error'`
 issue, so a caller wiring an adapter directly (bypassing
-`engine.admin.savePolicy`) still fails where the bug was introduced. The
-message carries the codes, the paths and the fix.
+`engine.admin.savePolicy`) still fails where the bug was introduced. The error is
+`IAM_VALIDATION_FAILED` with meta `{ kind, issues }`: the message is that code
+alone, and `issues` carries the codes, the paths and the fix.
 
-| Input | Error |
+| Input | `kind` and `issues` |
 | --- | --- |
-| `defineRule('').allow().on('read').of('post')` | `RuleBuilder.build("") rejected by validator - MISSING_FIELD at "rule.id"` |
-| `.priority(Number.NaN)` | `INVALID_TYPE at "rule.priority": Rule "priority" must be a finite number (NaN/Infinity break highest-priority ranking)` |
-| `defineRole('r').grant('read', 'post', '')` | `RoleBuilder.build(): role rejected by validator - INVALID_TYPE at "permissions[0].scope"` |
-| `.when(w => w.matches('subject.attributes.name', '$subject.attributes.p'))` | `ERR_REGEX_USER_SOURCED at "rule.conditions.all[0].value"` |
-| `definePolicy('').build()` | `PolicyBuilder.build("") rejected by validator - MISSING_FIELD at "id"; MISSING_FIELD at "name"` — two issues, because `name` defaults to the id |
+| `defineRule('').allow().on('read').of('post')` | `rule`: `MISSING_FIELD at "rule.id"` |
+| `.priority(Number.NaN)` | `rule`: `INVALID_TYPE at "rule.priority": Rule "priority" must be a finite number (NaN/Infinity break highest-priority ranking)` |
+| `defineRole('r').grant('read', 'post', '')` | `role`: `INVALID_TYPE at "permissions[0].scope"` |
+| `.when(w => w.matches('subject.attributes.name', '$subject.attributes.p'))` | `rule`: `ERR_REGEX_USER_SOURCED at "rule.conditions.all[0].value"` |
+| `definePolicy('').build()` | `policy`: `MISSING_FIELD at "id"` and `MISSING_FIELD at "name"` — two issues, because `name` defaults to the id |
 
 `ERR_REGEX_USER_SOURCED` is from `8a2f5146`. A `$`-sourced `matches` operand is
 never compiled — a caller-supplied pattern is a ReDoS vector — so `evalCondition`
@@ -592,8 +599,7 @@ if it carries any deny rule and otherwise casts `defaultEffect`, and
 `onPolicyError` fires. Answering `false` was the original behaviour and was the
 bug — a deny-when-matches rule validated clean, stored clean, and never fired.
 The validator refuses the shape at `build()` so it does not reach evaluation at
-all; note that the validator's own message still describes the older `false`
-answer, and [`core-evaluate.md`](./core-evaluate.md) §8 is the current account.
+all; [`core-evaluate.md`](./core-evaluate.md) §9 has every refusal.
 
 The empty-scope case is the sibling of the same class: `grant(a, r, '')` used to
 take a falsy branch and produce a *global* permission while
@@ -662,7 +668,8 @@ const trace = await engine.explain(
 ```
 
 Every policy is traced. There is no short-circuit — `explain()` exists to show
-the full picture, and `combine` then decides which trace produced the verdict.
+the full picture, and `policyCombine` then decides which trace produced the
+verdict.
 
 ### 5.1 `Explain.IResult`
 
@@ -685,7 +692,7 @@ the full picture, and `combine` then decides which trace produced the verdict.
 | `targetMatch` | Whether `policy.targets` matched. **When `false`, `rules` is empty** — the rules were never evaluated. |
 | `rules` | One `IRuleTrace` per rule, in source order. |
 | `result` | This policy's vote (`'allow'` \| `'deny'`), after its combining algorithm. |
-| `reason` | Why, in words: `Allowed by rule "x"`, `Denied by rule "x"`, `First match: rule "x" (deny)`, `Highest priority: rule "x" (p=50)`, `No matching rules. Defaulted to deny`, `Policy "p" targets do not match. Defaulted to deny`, `Policy evaluation error - denied (indeterminate)` when the policy carries a deny rule, or `Policy evaluation error - defaulted to deny (indeterminate)` when it does not. |
+| `reason` | Why, in words: `Allowed by rule "x"`, `Denied by rule "x"`, `First match: rule "x" (deny)`, `Highest priority: rule "x" (p=50)`, `No matching rules. Defaulted to deny`, `Policy "p" targets do not match. Defaulted to deny`, `Policy evaluation error - denied (indeterminate)` when the policy carries a deny rule, or `Policy evaluation error - defaulted to deny (indeterminate)` when it does not. A policy the engine refuses as a whole says why after a colon: `unknown combining algorithm "x"`, `a rule priority is not a finite number` or `unknown effect on rule "r"`. |
 | `decidingRuleId?` | Absent when the policy fell through to `defaultEffect`. |
 | `decidingRule?` | The rule that decided, as a full `IRule`. |
 
@@ -695,20 +702,23 @@ the full picture, and `combine` then decides which trace produced the verdict.
 | --- | --- |
 | `ruleId` / `description?` / `effect` / `priority` | Copied off the rule. |
 | `actionMatch` | The request's action matched one of `rule.actions`. |
-| `resourceMatch` | The request's resource type matched one of `rule.resources`. Dotted types route through the hierarchical matcher. |
+| `resourceMatch` | The request's resource type matched one of `rule.resources`, by the engine's own `matchesResource`: `'*'`, the exact type, or a pattern that ends in `:*` or `.*`. |
 | `conditionsMet` | The condition tree's root result. |
 | `conditions` | The root `IGroupTrace`. |
 | `matched` | `actionMatch && resourceMatch && conditionsMet`. |
 | `conditionError?` | Present only when tracing the conditions threw. |
 
 `conditionError` is the Indeterminate channel. `evalConditionGroup` throws on an
-unknown operator, on a `conditions` field that is not a group, on nesting past
-`MAX_CONDITION_DEPTH` (10), and on an oversized regex input. The decision path
-absorbs those as Indeterminate; `traceRule` records the message here and
-`tracePolicy` casts the same vote — deny if the policy carries any deny rule,
-otherwise `defaultEffect`. The rule then reads `matched: false` while the
-*policy* result reflects the Indeterminate vote, so those two fields
-legitimately disagree.
+unknown operator, on a missing or wrongly typed operand, on a `$`-reference that
+resolves to nothing, on a refused or `$`-sourced pattern, on an oversized regex
+input, on a `conditions` field that is not a group, on a group key whose value is
+not an array, and on nesting past `MAX_CONDITION_DEPTH` (10). The decision path
+absorbs those as Indeterminate; `traceRule` records the message here, and when
+the rule's `actionMatch` and `resourceMatch` are both true `tracePolicy` casts the
+same vote — deny if the policy carries any deny rule, otherwise `defaultEffect`.
+The rule then reads `matched: false` while the *policy* result reflects the
+Indeterminate vote, so those two fields legitimately disagree. A rule for another
+action or resource changes nothing, and in `__rbac__` the rule just abstains.
 
 Only a condition the engine asked counts. It reads a group's items in order and
 stops at the one that settles it. The trace shows the items after that one too,
@@ -753,8 +763,8 @@ rather than reading `false`, because `false` is only fail-closed for an *allow* 
 Work top down. The verdict is in `decision`; the *why* is one specific leaf.
 
 1. **`decision.reason` and `decision.policy`** — which policy carried the day.
-   If `reason` says "Defaulted to …", no rule fired anywhere and the answer is
-   an absence, not a denial.
+   If `reason` says "Defaulted to …", no rule fired in the policy that decided,
+   and the answer is an absence, not a denial.
 2. **Skip every trace with `targetMatch: false`** — `.target()` took those out
    before any rule ran.
 3. **In the remaining traces, find rules with `matched: false`** that you
@@ -762,10 +772,12 @@ Work top down. The verdict is in `decision`; the *why* is one specific leaf.
    `actionMatch` → `resourceMatch` → `conditionsMet`. The first `false` is the
    reason.
 4. **When `conditionsMet` is false, walk `conditions.children`** to the first
-   leaf whose `result` is `false` and compare its `expected` against `actual`.
-5. **If `conditionError` is set**, the rule could not be evaluated at all. Fix
-   the policy row; the verdict you are looking at is the Indeterminate fallback,
-   not a decision about your request.
+   leaf whose `result` is `false` (inside a `none` group, the first whose
+   `result` is `true`) and compare its `expected` against `actual`.
+5. **If `conditionError` is set** on a rule whose `actionMatch` and
+   `resourceMatch` are both true, the policy could not be evaluated and its
+   result is the Indeterminate fallback, not a decision about your request. Fix
+   the policy row. On any other rule, and in `__rbac__`, it changed nothing.
 
 A real trace. Alice holds `editor` (which inherits `viewer`), her `department`
 is `sales`, and she asks to `update` a document she owns, at 12:00, in `org-a`:
@@ -888,8 +900,8 @@ Plus one where `explain()` did not disagree but *threw*: it had no `try` where
 precisely the input it exists to explain (`explain-indeterminate-parity.test.ts`).
 
 The fixes all take the same shape: source the verdict from the decision path
-instead of re-reading it. `traceLeaf` calls `evalCondition`; `traceGroup`'s
-fallback delegates to `evalConditionGroup`; `tracePolicy` uses
+instead of re-reading it. `traceLeaf` calls `evalCondition`; `traceGroup` takes
+every group's answer from `evalConditionGroup`; `tracePolicy` uses
 `policyHasDenyRule`; `explainEvaluation` uses `iamIsReservedRefusal`. Three of
 the four drifts were hand-copies that fell out of step.
 
@@ -905,7 +917,7 @@ output either way.
 production:
 
 ```
-explain() is not available in production mode
+IamError: IAM_ENGINE_EXPLAIN_UNAVAILABLE
 ```
 
 The import is lazy — `const { explainEvaluation } = await import('../explain')`
@@ -919,10 +931,11 @@ What it costs when you do call it, relative to `can()`:
 - **Every rule inside an applicable policy is traced**, matched or not,
   including all `__rbac__` rules for every role in the catalog. The trace in
   §5.5 has 8 RBAC rule traces for a three-role catalog.
-- **Every condition leaf resolves three times** — `resolve()` for `actual`,
-  `resolveConditionValue()` for `expected`, and `evalCondition()` for the
-  verdict. The duplicate resolve is deliberate: the trace has to show what an
-  operand resolved *to*, including for a condition whose verdict is a refusal.
+- **Every condition leaf is read again for the trace** — `resolve()` for
+  `actual`, `resolveConditionValue()` for `expected` and `evalCondition()` for its
+  `result`, on top of one `evalConditionGroup()` pass for every group around it.
+  The duplicate resolve is deliberate: the trace has to show what an operand
+  resolved *to*.
 - **The compiled table is not used.** `explain()` always walks the interpreter
   path, so it is unaffected by, and tells you nothing about, the production
   lookup described in [`compiled-engine-explained.md`](../compiled-engine-explained.md).
@@ -931,17 +944,19 @@ What it costs when you do call it, relative to `can()`:
   that names the row.
 
 Hooks: `beforeEvaluate` **is** applied, because it changes the request being
-evaluated. `afterEvaluate`, `onDeny` and `onError` are not — `explain()` is
-read-only and must not fire side effects.
+evaluated. `afterEvaluate`, `onDeny`, `onError` and `onMetrics` are not:
+`explain()` decides nothing. `onPolicyError` can fire while the policies load,
+when a stored row is broken.
 
 `decision.duration` measures the explain call itself, not what `can()` would
 have taken. Do not read it as a performance number.
 
 ### 5.9 `iamEscapeHtml`
 
-`summary`, and the `actual` / `expected` strings on every leaf, carry
-operator-supplied policy names and request attribute values **verbatim**.
-Policy names are admin-supplied; subject ids arrive from request paths. The
+`summary` carries policy, rule, role and subject ids, `policies[].policyName` the
+policy names, and the `actual` / `expected` values on every leaf the request's
+attributes, all **verbatim**. Policy names are admin-supplied; subject ids arrive
+from request paths. The
 explain pipeline never escapes for any rendering target, by design — it does not
 know what yours is.
 
@@ -951,8 +966,8 @@ import { iamEscapeHtml } from '@gentleduck/iam/core/explain'
 panel.innerHTML = iamEscapeHtml(trace.summary)
 ```
 
-It replaces `& < > " '` with their entities, `&` first so an already-escaped
-entity is not double-escaped. If you render a trace into a debug panel of your
+It replaces `& < > " '` with their entities, `&` first, so the entities it writes
+are not escaped again. Text that is already escaped is escaped twice. If you render a trace into a debug panel of your
 own — anything that reaches `innerHTML`, a template string, or a non-escaping
 templating layer — run every value-derived string through it. The bundled
 devtools ([`devtools.md`](./devtools.md)) render through React, which escapes

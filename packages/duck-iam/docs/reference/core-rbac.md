@@ -7,7 +7,7 @@ definitions into an ABAC policy and closes `inherits` chains;
 pattern-match questions (action, resource, hierarchical resource, scope);
 `src/core/pending` buffers cache invalidations and mutation events for a
 transaction-bound engine; `src/core/batch` shapes the per-row results of the
-admin's set writes. About 800 lines of source, and most of the surprises in
+admin's set writes. About 600 lines of source, and most of the surprises in
 this package live in the scope rules documented below.
 
 Adapter internals are out of scope here — see [`adapters-sql.md`](./adapters-sql.md)
@@ -18,7 +18,7 @@ consumes any of this is [`core-engine.md`](./core-engine.md) and
 | Module | Public exports | Reached from |
 | --- | --- | --- |
 | `rbac/rbac.ts` | `rolesToPolicy`, `resolveEffectiveRoles`, `MAX_INHERITANCE_DEPTH`, `IAM_RBAC_POLICY_ID`, `IAM_RBAC_CONDITION_DEPTH` | `loadRbacPolicy`, `resolveSubject`, `compileTable` |
-| `rbac/rbac.libs.ts` | `effectiveScopeOf`, `conditionsOf`, `textCondition` (all internal) | `rolesToPolicy`, `compileTable` |
+| `rbac/rbac.libs.ts` | `effectiveScopeOf`, `namedScope`, `conditionsOf`, `textCondition` (all internal) | `rolesToPolicy`, `compileTable`, `resolveSubject` |
 | `resolve/resolve.ts` | `resolve`, `matchesAction`, `matchesResource`, `matchesResourceHierarchical`, `matchesScope`, `clearPathCache`, `PATH_CACHE_MAX` | `evaluate`, `evaluatePolicyFast`, `scopeCovers` |
 | `pending/pending.ts` | `createPending` (internal), `Pending` (type, public) | `buildBoundEngine` |
 | `batch/batch.ts` | `batchResult`, `loopFallback`, `creditWrites`, `appliedRows` (internal), `Batch` (type, public) | `createAdmin`, drizzle adapter |
@@ -125,8 +125,9 @@ subject reaching `banned` through `staff inherits banned` is denied while
 is why the state must not arise: `deleteRole` now sweeps the `inherits` edges
 that named the role, the same way it sweeps the grants (`compliance.ts`,
 *deleting a role drops the inherits edges that named it*). What is left for the
-drop to catch is a hand-edited or partially-readable catalog, where reporting —
-`Invalid role "x"` from the adapter's read path — is the operator's signal.
+drop to catch is a hand-edited catalog, which `validateRoles` reports as
+`DANGLING_INHERIT`. A role row the adapter cannot read is never dropped: the read
+throws `IAM_UNREADABLE_ROLE` and every check is denied.
 
 **Depth is bounded at `MAX_INHERITANCE_DEPTH = 32`** (`rbac.ts`). Not
 configurable, deliberately: one hard limit keeps every adapter and validator in
@@ -242,8 +243,7 @@ restricts *where the permission applies*. Both engines read it with
 `effectiveScopeOf` (`src/core/rbac/rbac.libs.ts`):
 
 ```typescript
-const scope = perm.scope ?? owner.scope ?? undefined
-return scope === '*' ? undefined : scope
+return namedScope(perm.scope ?? owner.scope) // `'*'` and null become undefined
 ```
 
 Permission-level wins over role-level. The declaring role's scope is used, not
@@ -286,12 +286,8 @@ Under `scopeMode: 'hierarchical'`, `rolesToPolicy` widens the emitted condition
 so a declared scope covers its descendants:
 
 ```typescript
-scopeMode === 'hierarchical'
-  ? { any: [
-      { field: 'scope', operator: 'eq', value: scope },
-      { field: 'scope', operator: 'starts_with', value: `${scope}.` },
-    ] }
-  : { field: 'scope', operator: 'eq', value: scope }
+const exact = textCondition('scope', 'eq', scope)
+scopeMode === 'hierarchical' ? { any: [exact, textCondition('scope', 'starts_with', `${scope}.`)] } : exact
 ```
 
 Without that arm one config flag meant two different things: an *assignment* at
@@ -319,7 +315,8 @@ override *is* hierarchical: a subject granted at `org-1` reaches `org-1.team-a`,
 so a deny written `eq 'org-1'` refuses the parent and permits the whole subtree
 below it. The bare prefix errs the other way and reaches `org-10`, which is a
 different organisation. `scope-deny-follows-no-hierarchy.test.ts` pins all four
-spellings in both modes. In `'flat'` mode none of this applies: a grant does not
+spellings under `'hierarchical'`, and `eq` under `'flat'`. In `'flat'` mode none
+of this applies: a grant does not
 descend either, so `eq` is the whole contract.
 
 ---
@@ -551,20 +548,20 @@ flowchart TD
     F --> H["getSubjectAttributes(id)"]
     F --> I["loadRoles() — whole catalog, own cache"]
     F --> J["getSubjectGrantBoundary(id)?"]
-    J -->|throws| J2["cacheable = false, console.warn"]
+    J -->|throws| J2["boundary = 0, console.warn"]
     G --> K["resolveEffectiveRoles(assigned, allRoles)"]
     I --> K
     K --> L["getSubjectScopedRoles(id)? — awaited separately"]
     L --> M["retag inherited roles with their own IRole.scope"]
     M --> N["ISubject { id, roles, scopedRoles, attributes }"]
-    N --> O{"cacheable?"}
-    O -->|yes| P["subjectCache.set(id, subject, boundary ?? undefined)"]
-    O -->|no| Q["return without caching"]
+    J2 --> O
+    N --> O["notAfter = the earlier of the boundary and the moment the role list lapses"]
+    O --> P["subjectCache.set(id, subject, notAfter) — a moment already past stores nothing"]
 ```
 
 ### What is read
 
-Four adapter reads, three of them in one `Promise.all`:
+Up to five adapter reads, four of them in one `Promise.all`:
 
 | Read | Optional | Notes |
 | --- | --- | --- |
@@ -605,10 +602,12 @@ back-pressure.
 
 **The grant boundary.** When the adapter can say when this subject's grants next
 change (a time-boxed assignment about to expire, or one about to start), the
-entry is cached only until then rather than for the full TTL. The read is
-advisory: if it *throws*, the subject is resolved but not cached at all. A `null` boundary means "nothing changes for a while" and buys a
-full TTL — which is precisely the stale allow the boundary exists to prevent, so
-"the store could not answer" must not be spelled the same way.
+entry is cached until the earliest of `cacheTTL`, that moment, and the moment the
+role list it was resolved from lapses. The read is advisory: if it *throws*, the
+subject is resolved but not cached at all. A `null` boundary means "nothing
+changes for a while" and leaves only the other two bounds — which is precisely
+the stale allow the boundary exists to prevent, so "the store could not answer"
+must not be spelled the same way.
 
 ### What an unresolvable subject produces
 
@@ -772,9 +771,10 @@ happen, and must not emit `role.assigned` for a grant the database threw away.
 `pending.discard()` is the explicit rollback path.
 
 Reads on the bound view still see the transaction's own uncommitted writes,
-because `buildBoundEngine` gives the local engine *fresh, empty* caches that
-always miss through to the transaction-bound adapter
-(`src/core/engine/engine.bound.ts`). Each admin write hits two sinks: the
+because `buildBoundEngine` gives the local engine *fresh, empty* caches
+(`src/core/engine/engine.bound.ts`). The first read goes to the transaction-bound
+adapter, later ones come from those caches, and every write through `perms.admin`
+clears them. A row written with `tx` itself after a read is not seen. Each admin write hits two sinks: the
 local caches drop the entry immediately with `broadcast: false`, and the pending
 buffer records it for the shared caches.
 
@@ -956,10 +956,10 @@ per-row failure and carrying on. `loopFallback`
 (`src/core/batch/batch.ts`) awaits serially and rejects on the first throw —
 row three is never attempted after row two fails.
 
-The pre-pass (`assertTriple` per row in `engine.libs.ts`, for `assignRoles`,
-`revokeRoles` and `moveRoleScopes`) validates
-`subjectId`, `roleId`, `scope` and the `'*'`/`''` scope rules *before* the write
-loop. It is a pre-pass and not a per-row check because a caller who fixes a
+The pre-pass in `engine.libs.ts` (`assertTriple` per row for `assignRoles` and
+`revokeRoles`, the same checks on both scopes in `moveRoleScopes`) validates
+`subjectId`, `roleId`, `actor`, `scope` and the `'*'`/`''` scope rules *before*
+the write loop. It is a pre-pass and not a per-row check because a caller who fixes a
 malformed row and retries would otherwise double-apply every row that had already
 landed.
 
@@ -986,7 +986,7 @@ When the write loop throws part-way, `settlePartialBatch`
 
 | Adapter | `assignRoleMany` / `revokeRoleMany` | `changed` |
 | --- | --- | --- |
-| drizzle (pg/sqlite) | one multi-row `INSERT … ON CONFLICT DO NOTHING … RETURNING`; one `DELETE` with an `OR`ed `WHERE … RETURNING` | reported |
+| drizzle (pg/sqlite) | one lookup per row (an elapsed duplicate is deleted), then one multi-row `INSERT … ON CONFLICT DO NOTHING … RETURNING`; one `DELETE` with an `OR`ed `WHERE … RETURNING` | reported |
 | drizzle (mysql) | same statements, insert-ignore | **absent** — no `RETURNING` |
 | drizzle without `ops.or` | `revokeRoleMany` degrades to one `DELETE` per row | reported |
 | prisma, memory, file, redis, http | not implemented — `createAdmin` loops the single-row methods | **absent** |
@@ -1051,14 +1051,3 @@ any of them is unsettled.
    declare the global marker on the permission, or leave `IRole.scope` off
    entirely — omitting it is the same thing at runtime.
 
-Two notes on the test suite rather than on behaviour:
-
-- `empty-scope-contract.test.ts` says "`matchesScope` documents the contract
-  but no production path calls it". `scopeCovers` (`engine.libs.ts`) has
-  since been routed through `matchesScope` deliberately, so that comment no
-  longer describes the code around it.
-- `pending.test.ts` covers the invalidation buffer exhaustively, including every
-  failure mode, and covers no mutation-event behaviour: the buffer's contract —
-  not de-duplicated, drains after invalidations, drains even when an
-  invalidation failed, a throwing `onMutation` is swallowed and not re-buffered
-  — has no test in this module.

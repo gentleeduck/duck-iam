@@ -49,4 +49,4 @@ earlier audit found nine documented symbols the package did not export — each 
 first-run failure for whoever copied it.
 
 The check covers import statements. It cannot verify prose, so where these pages state a
-behaviour they cite the file and line it came from.
+behaviour they cite the file it came from.

@@ -33,8 +33,9 @@ import { iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs } from '@gentled
 The four table exports have the same names in all three subpaths, so switching
 dialect is a one-line change to the import path plus the config fields in §4.
 
-Prisma ships no schema module — it ships `schema.prisma` as source you copy
-(`src/adapters/prisma/schema.prisma`). See §8.
+Prisma has no schema module. Copy the four models from
+`src/adapters/prisma/schema.prisma` in the repository; the npm package does not
+contain that file. See §8.
 
 ---
 
@@ -89,9 +90,8 @@ type — the other two encode the closed set in the column type.
 (`pg.schema.ts`): nothing in the engine resolves a policy by name, `id` is
 the key everywhere, so uniqueness bought a label nobody reads at the cost of
 making Postgres the one adapter where a second policy with a duplicate name is
-impossible. "Two adapters disagreeing about whether a write succeeds is the
-failure this schema must not have." The same reasoning removes the
-`(name, scope)` unique index from `iam_roles`.
+impossible. Every adapter must accept a duplicate name. The same reasoning removes
+the `(name, scope)` unique index from `iam_roles`.
 
 ### 2.2 `iam_roles`
 
@@ -117,11 +117,10 @@ has no partial indexes); `ch_iam_roles_name_not_blank`;
 
 `inherits` needs its default spelled three ways: `sql`'[]'::jsonb`` on Postgres,
 `sql`('[]')`` on MySQL (an expression default is the only form MySQL accepts for
-a JSON column, 8.0.13+), and the literal `'[]'` on SQLite. The MySQL comment at
-`mysql.schema.ts` records why the expression form matters: without it,
-`inherits` was the one column an insert had to supply on MySQL and nowhere else
-— exactly the class of divergence the parity test's "requires the same columns
-on insert" clause now catches.
+a JSON column, 8.0.13+), and the literal `'[]'` on SQLite. Without that default,
+`inherits` would be the one column an insert has to supply on MySQL and nowhere
+else — exactly the class of divergence the parity test's "requires the same
+columns on insert" clause catches.
 
 ### 2.3 `iam_assignments`
 
@@ -152,8 +151,10 @@ Constraints on every dialect:
   (`src/shared/assignment-target.ts`). The constraint cannot reach the other
   place a role id is written down — `iam_roles.inherits` is a JSON array, not a
   referencing column — so `deleteRole` sweeps those edges itself
-  (`iamRoleWithoutInherit`), on every adapter.
-- `uq_iam_assignments_subject_role_scope` — see the NULL note below.
+  (`iamRoleWithoutInherit`), on every adapter but http, which leaves it to the
+  server.
+- `uq_iam_assignments_subject_role_scope` — see the NULL note below. SQLite has a
+  second one, `uq_iam_assignments_subject_role_global`.
 - `idx_iam_assignments_subject`, `idx_iam_assignments_role`,
   `idx_iam_assignments_subject_scope`, `idx_iam_assignments_expires_at`.
 - `ch_iam_assignments_subject_not_blank`, `ch_iam_assignments_scope_not_blank`,
@@ -164,17 +165,17 @@ Constraints on every dialect:
 differently.** SQL unique indexes treat NULLs as distinct, so a plain
 `UNIQUE (subject_id, role_id, scope)` does not stop two identical *unscoped*
 grants. Postgres uses `NULLS NOT DISTINCT` (`.nullsNotDistinct()`,
-`pg.schema.ts`); MySQL and SQLite have no such clause and index the
-coalesced value instead — `(coalesce(scope, ''))`
-(`mysql.schema.ts`, `sqlite.schema.ts`). Both spellings mean the same
-thing, and both are load-bearing: the adapter's insert-or-skip depends on the
-database catching the duplicate, not on a read that raced.
+`pg.schema.ts`). MySQL has no such clause and indexes the coalesced value,
+`(coalesce(scope, ''))` (`mysql.schema.ts`). SQLite uses two partial indexes
+(`sqlite.schema.ts`): `uq_iam_assignments_subject_role_scope` covers the rows with
+a scope, `uq_iam_assignments_subject_role_global` the rows without one. All three
+mean the same thing, and all three are load-bearing: the adapter's insert-or-skip
+depends on the database catching the duplicate, not on a read that raced.
 
 `idx_iam_assignments_subject_scope` and `idx_iam_assignments_expires_at` are
 partial (`WHERE ... IS NOT NULL`) on Postgres and SQLite and unfiltered on
-MySQL, which has no partial indexes. The comment in `mysql.schema.ts` says
-the composite is still needed there: the scoped-subject lookup wants it rather
-than a subject scan plus a filter.
+MySQL, which has no partial indexes. The composite is still needed there: the
+scoped-subject lookup wants it rather than a subject scan plus a filter.
 
 ### 2.4 `iam_subject_attrs`
 
@@ -227,7 +228,7 @@ CREATE TABLE IF NOT EXISTS iam_assignments (
 ```
 
 For MySQL and SQLite, point `drizzle-kit generate` at the shipped schema module
-rather than hand-writing DDL — the `coalesce` unique index and the MySQL
+rather than hand-writing DDL — the unique indexes over a NULL scope and the MySQL
 expression default for `inherits` are easy to get wrong by hand.
 
 ---
@@ -293,11 +294,11 @@ const adapter = new IamDrizzleAdapter<Action, Resource, Role, Scope, IamDrizzle.
 detect the dialect for you. Omitting `dialect: 'mysql'` sends
 `onConflictDoUpdate()` and `onConflictDoNothing()` to a MySQL insert builder that
 has neither, so every method that inserts fails at runtime: `savePolicy`,
-`saveRole`, `setSubjectAttributes`, `assignRole` and `assignRoleMany` (which also
-reaches for a `returning()` MySQL has not got). `deletePolicy`, `deleteRole`,
-`revokeRole`, `revokeRoleMany` and `updateAssignmentScope` build no conflict
-clause and keep working, so the misconfiguration surfaces as "writes fail,
-revokes succeed" rather than as a dead adapter. The sixth type parameter
+`saveRole`, `setSubjectAttributes`, `assignRole` and `assignRoleMany`.
+`revokeRoleMany` fails too, because it asks for a `returning()` MySQL has not got.
+`deletePolicy`, `deleteRole`, `revokeRole` and `updateAssignmentScope` need neither
+and keep working, so the misconfiguration surfaces as "writes fail, single revokes
+succeed" rather than as a dead adapter. The sixth type parameter
 (`'mysql'`) only narrows `IConfig`'s table types; the branch the adapter takes is
 the runtime `dialect` field.
 
@@ -377,25 +378,26 @@ makes goes to `console.warn` (§8.3).
 | `ops.or` | `(...c) => SQL \| undefined` | absent | Optional. Collapses `revokeRoleMany` into one `DELETE`. |
 | `dialect` | `'pg' \| 'mysql' \| 'sqlite'` | `'pg'` | Only `'mysql'` changes behaviour. |
 | `json` | `'native' \| 'string'` | `'native'` | Write encoding. The read path accepts both, so switching is migration-safe. |
-| `onPolicyError` | `(err, { adapter, rowId }) => void` | `console.warn` | Fires for every malformed row, before any throw. |
+| `onPolicyError` | `(err, { adapter, rowId }) => void` | `console.warn` | Fires for a malformed row, before any throw. A policy or role list read stops at the first one. |
 
 ### The two optional operators are gates, not decorations
 
-Both omissions are correct but degraded, and silently so, which is why the
-adapter warns at construction (`warnMissingOps`, `index.ts`):
+Without `or` a batch revoke is slower. Without `isNull` no grant can be moved.
+Neither says so when it happens, which is why the adapter warns at construction
+(`warnMissingOps`, `index.ts`):
 
 ```
 [@gentleduck/iam:drizzle] running on a degraded path; ops is missing
-`isNull` - updateAssignmentScope() cannot match an unscoped (NULL) assignment in place and falls back to revoke + assign;
+`isNull` - updateAssignmentScope() cannot match an unscoped (NULL) assignment, so it moves no grant at all;
 `or` - revokeRoleMany() issues one DELETE per row instead of one statement.
 Pass them through from drizzle-orm: `ops: { eq, and, isNull, or }`.
 ```
 
 Neither can be derived. `eq(col, null)` is not `IS NULL` in SQL, and there is no
 way to synthesise an `OR` builder from `eq` and `and`. Without `isNull`,
-`updateAssignmentScope` returns `false` on its first line (`index.ts`) and
-the engine falls back to revoke + assign: two writes, and a window where the
-subject holds nothing.
+`updateAssignmentScope` always returns `false` (`index.ts`). The engine reads that
+as "no such grant": it writes nothing and sends no event, and
+`admin.moveRoleScopes` still counts the row as applied. Pass `isNull`.
 
 The warning set is **module-level**, not per-instance
 (`warnedMissingOps`, `index.ts`). `withClient` re-constructs the adapter for
@@ -420,7 +422,7 @@ one was dark outside the Docker e2e tier.
 | Upsert | `onConflictDoUpdate({ target })` | select-then-branch | `onConflictDoUpdate({ target })` | `_upsert`, `index.ts` |
 | Insert-or-skip | `.values().onConflictDoNothing()` | `.ignore().values()` | `.values().onConflictDoNothing()` | `_insertOrSkip`, `index.ts` |
 | `RETURNING` | yes | **no** | yes | `assignRoleMany` / `revokeRoleMany` return `null` on MySQL |
-| Unique over NULL scope | `NULLS NOT DISTINCT` | `(coalesce(scope,''))` index | `coalesce(scope,'')` index | schema, not adapter |
+| Unique over NULL scope | `NULLS NOT DISTINCT` | `(coalesce(scope,''))` index | two partial indexes | schema, not adapter |
 | Partial indexes | yes | **no** | yes | MySQL indexes are unfiltered |
 | Enum for `algorithm` | `pgEnum` | `mysqlEnum` | `text` + CHECK | SQLite-only CHECK, allow-listed in the parity test |
 | GIN on JSON | yes | no | no | pg-only indexes, allow-listed |
@@ -447,7 +449,7 @@ On the shipped schemas that collision cannot arise: `iam_policies` and
 branch protects today is a consumer table that declares a secondary unique index
 of its own, which `config.tables` allows — and the shipped schemas regaining one,
 which would bring the silent-overwrite behaviour back with no change to the
-adapter. The `_upsert` docblock (`index.ts`) states both.
+adapter.
 
 Consequence for the caller: the MySQL upsert is a read-then-write, so two
 concurrent `saveRole` calls for the same new id can both see nothing and both
@@ -514,12 +516,11 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
   your index limits allow.
 - `description` is `varchar(1024)`, where pg and sqlite are unbounded text.
 - On MySQL below 8.0.16, every `ch_*` CHECK is parsed and ignored, so the
-  database stores what it would otherwise reject. Two of the three are still
-  refused by the adapter on every dialect: `iamAssertAssignableScope` rejects a
-  blank scope and `iamAssertValidAssignWindow` rejects `startsAt >= expiresAt`.
-  A blank *subject id* has no adapter-side guard, so on MySQL below 8.0.16
-  nothing rejects one. A direct SQL write or a migration import bypasses all
-  three.
+  database stores what it would otherwise reject. On `iam_assignments` the adapter
+  still refuses an empty scope (`iamAssertAssignableScope`; a scope of only spaces
+  passes) and `startsAt >= expiresAt` (`iamAssertValidAssignWindow`). A blank
+  *subject id* has no adapter-side guard, so on MySQL below 8.0.16 nothing rejects
+  one. A direct SQL write or a migration import bypasses both guards.
 - `assignRoleMany` / `revokeRoleMany` return `null`, so the engine reports
   `ok: true` per row with no `changed` field.
 - The upsert races as described in §5.2.
@@ -579,7 +580,7 @@ which under `deny-overrides` is a policy that denies nothing.
 than setting them to `undefined`:
 
 ```ts
-...(row.description === null || row.description === undefined ? {} : { description: row.description }),
+...iamOmitNullishField('description', row.description),
 ...(Array.isArray(inherits) && inherits.length === 0 ? {} : { inherits }),
 ```
 
@@ -599,8 +600,8 @@ exactly those three.
 ### 6.3 Subject attributes: corruption is not emptiness
 
 `getSubjectAttributes` returns `{}` only when there is **no row**. A row that
-exists and holds anything other than a JSON object of scalar values throws
-`IAM_ATTRIBUTES_CORRUPT` (`{ adapter, subjectId, reason }`). `reason` is
+exists and holds anything other than a JSON object of scalars, arrays of scalars
+and flat records of scalars throws `IAM_ATTRIBUTES_CORRUPT` (`{ adapter, subjectId, reason }`). `reason` is
 `'parse-failed'` when the text is not JSON and `'not-object'` otherwise.
 
 There is deliberately no `data === null → {}` short circuit (`index.ts`).
@@ -640,8 +641,8 @@ for the same subject is unaffected. The key is omitted entirely when the column
 is NULL, and an empty object `{}` is surfaced as `{}` rather than treated as
 absent.
 
-`row.id ?? row.subjectId` is used as the report's `rowId`, because MySQL's `id`
-has no adapter-side default and so is nullable in `AssignmentRow`.
+`row.id ?? row.subjectId` is used as the report's `rowId`, for a table of your own
+that has no `id`.
 
 ---
 
@@ -651,7 +652,7 @@ has no adapter-side default and so is nullable in `AssignmentRow`.
 
 | Guard | Applies to | Refuses |
 | --- | --- | --- |
-| `iamAssertSavablePolicy` / `iamAssertSavableRole` | `savePolicy`, `saveRole` | anything the read path would later drop |
+| `iamAssertSavablePolicy` / `iamAssertSavableRole` | `savePolicy`, `saveRole` | anything the read path would later refuse |
 | `iamAssertAssignableScope` | `assignRole`, `revokeRole`, `updateAssignmentScope` (both ends), both batch methods | `''` always; `'*'` on a grant (not on a lookup) |
 | `iamAssertValidAssignWindow` | drizzle `assignRole`, `assignRoleMany` | `startsAt >= expiresAt`, and any `Invalid Date` |
 | `iamAssertNoAssignOptions` | **prisma** `assignRole` | `startsAt`, `expiresAt`, `attributes` |
@@ -721,8 +722,9 @@ refused by the scope guard anyway).
 ### 7.5 `updateAssignmentScope`
 
 Moves a grant to a different scope with one `UPDATE`, preserving the row's `id`
-and `created_at` instead of delete + create. Returning `false` is the signal the
-engine uses to fall back to revoke + assign.
+and `created_at` instead of delete + create. Returning `false` means "no such
+grant", and the engine then writes nothing. It revokes and assigns only for an
+adapter that has no `updateAssignmentScope` at all.
 
 Drizzle (`index.ts`):
 
@@ -767,8 +769,8 @@ exists (`src/shared/assign-options.ts`).
 
 ### 8.1 What you declare
 
-Copy the four models from `src/adapters/prisma/schema.prisma` into your own
-schema. The adapter looks for the delegates `accessPolicy`, `accessRole`,
+Copy the four models from `src/adapters/prisma/schema.prisma` in the repository
+into your own schema; the npm package does not contain that file. The adapter looks for the delegates `accessPolicy`, `accessRole`,
 `accessAssignment` and `accessSubjectAttr` — model names, not table names; the
 `@@map`s point them at the same `iam_*` tables the drizzle schemas use.
 
@@ -905,12 +907,11 @@ inspected by the engine — it goes straight to the adapter, which is the only
 layer that knows what a drizzle db or a Prisma `tx` actually is.
 
 ```ts
-let pending
-await db.transaction(async (tx) => {
+const pending = await db.transaction(async (tx) => {
   const perms = engine.withTransaction(tx)
   await perms.admin.assignRole(userId, 'admin', orgId)
   await tx.insert(members).values({ userId, orgId })
-  pending = perms.pending
+  return perms.pending
 })
 await pending.flush()   // invalidate and broadcast only after the commit
 ```
@@ -922,10 +923,11 @@ in full. Three points it makes that this layer is responsible for:
    http do not implement it — they have no transaction to join — and the engine
    refuses rather than silently leaving the writes outside yours
    (`engine.ts`). Drizzle and Prisma are the two that do.
-2. **Reads on the bound view run against transaction-local caches**, so a
-   read-after-write inside the transaction sees the transaction's own uncommitted
-   grants; the shared engine keeps answering from its warm caches, which the
-   transaction never pollutes.
+2. **Reads on the bound view run against transaction-local caches**, which start
+   empty and which every `perms.admin` write clears, so a read after such a write
+   sees the transaction's own uncommitted grants. A row you write with `tx` yourself
+   after a read is not seen. The shared engine keeps answering from its warm caches,
+   which the transaction never pollutes.
 3. **Cache invalidations do not fire inside a transaction**, including the
    `config.invalidator` fleet broadcast. They buffer in `pending`, de-duplicated,
    and fire on `flush()`. A rolled-back grant therefore never evicts another
@@ -959,9 +961,9 @@ unchanged.
 - **`json: 'native'` against the SQLite schema.** Nothing checks the
   combination. Set `json: 'string'`.
 - **Forgetting `dialect: 'mysql'`.** Every method that inserts fails at runtime
-  on a builder method MySQL does not have. The deletes and
-  `updateAssignmentScope` keep working, so the symptom is lopsided rather than
-  total.
+  on a builder method MySQL does not have, and so does `revokeRoleMany`. The other
+  deletes and `updateAssignmentScope` keep working, so the symptom is lopsided
+  rather than total.
 - **Reading `assignRoleMany`'s `null` as "nothing written".** It means "the
   driver cannot say which rows were new" — MySQL, always.
 - **Expecting `getSubjectRoles` to return everything.** It returns *unscoped*

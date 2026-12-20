@@ -25,7 +25,7 @@
 
 Type-safe authorization engine for TypeScript. RBAC + ABAC with a policy engine, condition evaluation, scoped roles, and integrations for Express, NestJS, Hono, Next.js, React, Vue, and vanilla JS.
 
-One runtime dependency (`uuid`, pulled in only by the Drizzle schema helpers). Tree-shakeable - see [Module sizes](#module-sizes-gzipped) below for real per-module numbers.
+Two small runtime dependencies: `@gentleduck/error` behind every error the package throws, and `uuid`, which only the Drizzle schema helpers load. Tree-shakeable - see [Module sizes](#module-sizes-gzipped) below for real per-module numbers.
 
 ## Install
 
@@ -79,20 +79,20 @@ different things get measured - keep them separate.
 
 | Library | checks/sec | vs CASL |
 |---------|------------|---------|
-| @casl/ability | ~75M | baseline |
-| **@gentleduck/iam** `iamEvaluatePolicyFast()` | ~45M | 1.7x slower |
-| easy-rbac | ~24M | 3.1x slower |
-| @rbac/rbac | ~12M | 6.5x slower |
-| accesscontrol | ~1.7M | 44x slower |
-| casbin | ~590K | 130x slower |
+| @casl/ability | ~83M | baseline |
+| **@gentleduck/iam** `iamEvaluatePolicyFast()` | ~48M | 1.7x slower |
+| easy-rbac | ~28M | 2.9x slower |
+| @rbac/rbac | ~13M | 6.3x slower |
+| accesscontrol | ~1.8M | 46x slower |
+| casbin | ~640K | 130x slower |
 
 **`engine.can()`** - the real entry point, full stack (adapter + hooks +
 subject resolution + the compiled table):
 
 | Mode | checks/sec | vs CASL |
 |------|------------|---------|
-| `mode: 'production'` (compiled table) | ~2.7M | ~28x slower |
-| @casl/ability (ability pre-built, `.can()`) | ~75M | baseline |
+| `mode: 'production'` (compiled table) | ~3.1M | ~27x slower |
+| @casl/ability (ability pre-built, `.can()`) | ~83M | baseline |
 
 `mode: 'development'` runs the same compiled table for the verdict and *also*
 runs the interpreter, to recover the `reason`/`policy`/`rule` provenance the
@@ -107,7 +107,7 @@ across N named policies), RBAC role inheritance, an adapter/cache/
 invalidation layer, and lifecycle hooks - and it's `async`. That gap is
 the cost of that surface, not inefficiency to chase down.
 
-In practice it isn't the bottleneck: ~2.7M checks/sec is ~0.37µs per check
+In practice it isn't the bottleneck: ~3.1M checks/sec is ~0.32µs per check
 on one core - network, DB, and serialization around it cost more than
 the check itself in any real request. Throughput doesn't degrade with
 the number of roles either: a check looks only at the roles the person
@@ -135,19 +135,19 @@ import { validatePolicy } from '@gentleduck/iam/core/validate'
 import { definePolicy, defineRole } from '@gentleduck/iam/core/builder'
 ```
 
-The engine is about 30 KB gzipped, and each adapter or server integration adds
+The engine is about 31 KB gzipped, and each adapter or server integration adds
 1 to 4 KB. See [Module sizes](#module-sizes-gzipped).
 
 ## Features
 
 - **RBAC + ABAC** combined in one engine
-- **Policy engine** with 4 intra-policy algorithms (deny-overrides, allow-overrides, first-match, highest-priority) and 3 cross-policy combine modes (and / allow-overrides / first-applicable)
+- **Policy engine** with 4 intra-policy algorithms (deny-overrides, allow-overrides, first-match, highest-priority) and 3 cross-policy combine modes (and / allow-overrides / first-applicable, the last in development mode only)
 - **19 condition operators** (eq, neq, gt, lt, in, contains, starts_with, matches, exists, subset_of, before, after, and more)
 - **Scoped roles** for multi-tenant systems
 - **Dev/prod mode**: `check()` returns an `IDecision` in development and a bare boolean in production; `can()` returns a boolean in both
 - **Explain API**: full evaluation trace showing exactly why a permission was granted or denied
-- **Lifecycle hooks**: `beforeEvaluate`, `afterEvaluate`, `onDeny`, `onError`, `onPolicyError`, `onMetrics`
-- **Type-safe config**: actions, resources, roles, and scopes are validated at compile time
+- **Lifecycle hooks**: `beforeEvaluate`, `afterEvaluate`, `onDeny`, `onError`, `onPolicyError`, `onMetrics`, `onMutation`
+- **Type-safe config**: actions, resources, roles, and scopes are checked at compile time
 
 ### SRE primitives
 
@@ -172,10 +172,12 @@ The engine is about 30 KB gzipped, and each adapter or server integration adds
 ### Server middleware
 
 ```typescript
-// Express
-import { iamGuard, iamAdminRouter } from '@gentleduck/iam/server/express'
-app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), handler)
-app.use('/admin', iamAdminRouter(engine, { authorize: (req) => isAdmin(req) })(() => express.Router()))
+// Express - the casts are for TypeScript: the package does not depend on Express's types
+import express, { type RequestHandler, type Router } from 'express'
+import { type ExpressRouterLike, iamGuard, iamAdminRouter } from '@gentleduck/iam/server/express'
+app.delete('/posts/:id', iamGuard(engine, 'delete', 'post') as unknown as RequestHandler, handler)
+const adminRouter = iamAdminRouter(engine, { authorize: (req) => isAdmin(req) })
+app.use('/admin', adminRouter(() => express.Router() as unknown as ExpressRouterLike) as unknown as Router)
 
 // Hono
 import { iamGuard, iamBindAdminRouter } from '@gentleduck/iam/server/hono'
@@ -228,12 +230,11 @@ the engine bound to your transaction handle; the handle is opaque to duck-iam an
 straight back to your adapter.
 
 ```typescript
-let pending
-await db.transaction(async (tx) => {
+const pending = await db.transaction(async (tx) => {
   const perms = engine.withTransaction(tx)
   await perms.admin.assignRole(userId, 'admin', orgId)
   await tx.insert(members).values({ userId, orgId })
-  pending = perms.pending
+  return perms.pending
 })
 await pending.flush()   // invalidate and broadcast only after the commit
 ```
@@ -243,8 +244,9 @@ surface rather than two.
 
 Reads on the bound view run against transaction-local caches, so they see the transaction's
 own uncommitted grants; the shared engine keeps answering from its warm caches, which the
-transaction never pollutes. An empty local cache always misses through to the bound adapter,
-which is what makes a read-after-write inside the transaction correct.
+transaction never pollutes. Those local caches start empty and every write through
+`perms.admin` clears them, which is what makes a read after such a write correct. A role or
+policy row you write with `tx` itself, after the view has already read it, is not noticed.
 
 **Cache invalidations do not fire inside a transaction** - including the `config.invalidator`
 fleet broadcast. They buffer in `pending`, de-duplicated, and fire on `flush()`. A
