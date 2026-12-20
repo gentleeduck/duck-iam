@@ -495,19 +495,22 @@ export function createIamAdminOperations<
     }
   }
 
-  /** Read gate: the same CSRF and `authorize` phase as a mutation, with no audit event. */
-  const gate = async (req: NestRequest): Promise<void> => {
+  /** Read gate: the same CSRF and `authorize` phase as a mutation, and the same error mapping, with no audit event. */
+  const runRead = async <T>(req: NestRequest, read: () => Promise<T>): Promise<T> => {
     await gateWithActor(req)
+    try {
+      return await read()
+    } catch (err) {
+      throw asThrowable(err, req)
+    }
   }
 
   return {
     async listPolicies(req: NestRequest) {
-      await gate(req)
-      return engine.admin.listPolicies()
+      return runRead(req, () => engine.admin.listPolicies())
     },
     async listRoles(req: NestRequest) {
-      await gate(req)
-      return engine.admin.listRoles()
+      return runRead(req, () => engine.admin.listRoles())
     },
     async savePolicy(req: NestRequest, body: AccessControl.IPolicy<TAction, TResource, TRole>) {
       // `iamAuditIdOf`, not a cast: the declared type is only what the controller promises, not the JSON that arrived.

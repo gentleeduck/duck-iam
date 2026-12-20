@@ -241,3 +241,31 @@ describe('nest answers a thrown refusal with the status it carries', () => {
     await expect(allowed.listPolicies({ method: 'GET' })).resolves.toBeDefined()
   })
 })
+
+// A mutation's failure already goes through `onError`; a read is the same request to the caller.
+describe('nest maps a failed admin read like the other adapters', () => {
+  const failure = new Error('connection to db-7 refused')
+  const brokenEngine = () => {
+    const broken = engine()
+    broken.admin.listPolicies = () => Promise.reject(failure)
+    broken.admin.listRoles = () => Promise.reject(failure)
+    return broken
+  }
+
+  it.each(['listPolicies', 'listRoles'] as const)(
+    '%s answers a fixed 500 and keeps the original as cause',
+    async (read) => {
+      const ops = createIamAdminOperations(brokenEngine(), { authorize: () => 'root', csrfCheck: false })
+      const thrown = await ops[read]({ method: 'GET' }).catch((err: unknown) => err)
+      expect(thrown).toMatchObject({ cause: failure, message: 'Internal server error', statusCode: 500 })
+    },
+  )
+
+  it.each(['listPolicies', 'listRoles'] as const)('%s hands the failure to a custom onError', async (read) => {
+    const onError = vi.fn(() => new Error('mapped'))
+    const ops = createIamAdminOperations(brokenEngine(), { authorize: () => 'root', csrfCheck: false, onError })
+    const request = { method: 'GET' }
+    await expect(ops[read](request)).rejects.toThrow('mapped')
+    expect(onError).toHaveBeenCalledExactlyOnceWith(failure, request)
+  })
+})
