@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Explain } from '../../core/explain'
-import { formatAttrValue, safeParseJson, summarizeTrace } from '../lib/format'
+import { formatAttrValue, formatRelativeAge, safeParseJson, summarizeTrace } from '../lib/format'
 
 function leaf(over: Partial<Explain.ILeafTrace> = {}): Explain.ILeafTrace {
   return {
@@ -44,6 +44,25 @@ describe('formatAttrValue', () => {
 
   it('formats nested arrays recursively', () => {
     expect(formatAttrValue([['a'], ['b']])).toBe('[["a"], ["b"]]')
+  })
+})
+
+describe('formatRelativeAge', () => {
+  it.each([
+    [0, '0ms ago'],
+    [999, '999ms ago'],
+    [1_000, '1s ago'],
+    [59_999, '59s ago'],
+    [60_000, '1m ago'],
+    [3_599_999, '59m ago'],
+    [3_600_000, '1h ago'],
+    [90_000_000, '25h ago'],
+  ])('%i ms is "%s"', (ms, text) => {
+    expect(formatRelativeAge(5_000, 5_000 + ms)).toBe(text)
+  })
+
+  it('shows an entry from a clock that runs ahead as now', () => {
+    expect(formatRelativeAge(5_000, 4_000)).toBe('0ms ago')
   })
 })
 
