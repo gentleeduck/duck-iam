@@ -1,8 +1,10 @@
 // Set-equal `inherits` must resolve identically: a role first reached near the depth cut must not block a shallower
 // path, or adapter row order changes authorization answers.
 import { describe, expect, it } from 'vitest'
+import { mulberry32 } from '../../../test/mulberry32'
 import { compileTable } from '../../engine/compiled/compiled.compile'
 import { lookup } from '../../engine/compiled/compiled.lookup'
+import { hasIamErrorCode } from '../../errors'
 import { evaluate } from '../../evaluate/evaluate'
 import type { AccessControl } from '../../types'
 import { MAX_INHERITANCE_DEPTH, resolveEffectiveRoles, rolesToPolicy } from '../rbac'
@@ -101,19 +103,43 @@ describe('inheritance resolution does not depend on the order of `inherits`', ()
     expect(rules).toHaveLength(1)
   })
 
-  // Controls: the depth cut must still cut, and a cycle must still terminate.
-  it('still drops a chain that is genuinely past the cut from every route', () => {
-    const roles: AccessControl.IRole[] = [{ id: 'r0', inherits: ['r1'], name: 'r0', permissions: [] }]
-    const overflow = MAX_INHERITANCE_DEPTH + 3
-    for (let i = 1; i <= overflow; i++) {
-      roles.push({
-        id: `r${i}`,
-        inherits: i === overflow ? undefined : [`r${i + 1}`],
-        name: `r${i}`,
-        permissions: i === overflow ? [{ action: 'read', resource: 'secret' }] : [],
+  // SECURITY: the whole list or a refusal, never a part of it. Told apart here by a walk that has no limit.
+  it('never returns a list that leaves out an inherited role', () => {
+    const seen = { complete: 0, refused: 0 }
+    for (let seed = 1; seed <= 400; seed++) {
+      const rng = mulberry32(seed)
+      const size = 30 + Math.floor(rng() * 40)
+      const any = () => Math.floor(rng() * size)
+      const roles: AccessControl.IRole[] = Array.from({ length: size }, (_, i) => {
+        const inherits = [...(i + 1 < size ? [`n${i + 1}`] : []), ...(rng() < 0.05 ? [`n${any()}`] : [])]
+        return { id: `n${i}`, inherits: rng() < 0.5 ? inherits : inherits.reverse(), name: `n${i}`, permissions: [] }
       })
+      const assigned = Array.from({ length: 1 + Math.floor(rng() * 2) }, () => `n${any()}`)
+
+      const levels = new Map(assigned.map((id) => [id, 0]))
+      for (const [id, level] of levels) {
+        for (const parent of roles[Number(id.slice(1))]?.inherits ?? []) {
+          if (!levels.has(parent)) levels.set(parent, level + 1)
+        }
+      }
+
+      const context = `seed ${seed}, assigned ${assigned.join(' and ')}`
+      if (Math.max(...levels.values()) <= MAX_INHERITANCE_DEPTH) {
+        seen.complete++
+        expect(resolveEffectiveRoles(assigned, roles).sort(), context).toEqual([...levels.keys()].sort())
+      } else {
+        seen.refused++
+        let error: unknown
+        try {
+          resolveEffectiveRoles(assigned, roles)
+        } catch (err) {
+          error = err
+        }
+        expect(hasIamErrorCode(error, 'IAM_INHERITANCE_TOO_DEEP'), context).toBe(true)
+      }
     }
-    expect(resolveEffectiveRoles(['r0'], roles)).not.toContain(`r${overflow}`)
+    expect(seen.complete).toBeGreaterThan(50)
+    expect(seen.refused).toBeGreaterThan(50)
   })
 
   it('terminates on a cycle', () => {

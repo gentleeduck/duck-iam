@@ -1,11 +1,8 @@
+import { throwIamError } from '../errors'
 import type { AccessControl } from '../types'
-import { effectiveScopeOf, textCondition } from './rbac.libs'
-/**
- * Max inheritance depth walked by {@link collectPermissions} and {@link resolveEffectiveRoles}.
- * WARN: bounds the resolved role set only; `rolesToPolicy` walks from every role, so a past-cap permission can still be
- * granted. Not configurable, so every adapter and validator agrees on one limit.
- */
-export const MAX_INHERITANCE_DEPTH = 32
+import { closeOverInherits, effectiveScopeOf, MAX_INHERITANCE_DEPTH, textCondition } from './rbac.libs'
+
+export { MAX_INHERITANCE_DEPTH }
 
 /** A permission paired with the role that declared it. */
 interface OwnedPermission {
@@ -121,8 +118,8 @@ export function rolesToPolicy(
 }
 
 /**
- * Walk `inherits` from each assigned role into the closed set of effective role IDs, bounded by
- * {@link MAX_INHERITANCE_DEPTH}. Inherited IDs with no definition are dropped; assigned IDs are kept.
+ * Walk `inherits` from each assigned role into the closed set of effective role IDs. Inherited IDs with no definition
+ * are dropped; assigned IDs are kept.
  *
  * @param assignedRoles Role IDs directly assigned to the subject.
  * @param allRoles      Every role definition, used to resolve `inherits`: a list, or a map by id, which spares
@@ -130,6 +127,7 @@ export function rolesToPolicy(
  * @param reportUndefinedAssigned Called with an assigned ID no role defines. Kept as an effective role, but its
  *   `inherits` cannot be walked, so every role it would have conferred is absent with nothing else to show it.
  * @returns Closed set of effective role IDs (assigned + defined inherited).
+ * @throws `IAM_INHERITANCE_TOO_DEEP` when an inherited role is more than {@link MAX_INHERITANCE_DEPTH} levels up.
  */
 export function resolveEffectiveRoles(
   assignedRoles: string[],
@@ -137,27 +135,11 @@ export function resolveEffectiveRoles(
   reportUndefinedAssigned?: (roleId: string) => void,
 ): string[] {
   const rolesMap = Array.isArray(allRoles) ? new Map(allRoles.map((r) => [r.id, r])) : allRoles
-  const effective = new Set<string>()
-  // NOTE: shallowest depth per role (see `collectPermissions`). `effective` can't be the visited set: it would pin a
-  // role to the depth it was first reached at.
-  const bestDepth = new Map<string, number>()
-
-  function walk(roleId: string, depth: number) {
-    if (depth > MAX_INHERITANCE_DEPTH) return
-    const role = rolesMap.get(roleId)
-    // SECURITY: drop an inherited id with no definition (a `DANGLING_INHERIT`, e.g. a deleted role still inherited), or
-    // it matches ABAC `subject.roles contains` rules as a phantom. Depth 0 is an operator-written assignment: keep it.
-    if (role === undefined && depth > 0) return
-    const best = bestDepth.get(roleId)
-    if (best !== undefined && best <= depth) return
-    bestDepth.set(roleId, depth)
-    effective.add(roleId)
-    for (const parent of role?.inherits ?? []) walk(parent, depth + 1)
+  if (reportUndefinedAssigned) {
+    for (const roleId of assignedRoles) if (!rolesMap.has(roleId)) reportUndefinedAssigned(roleId)
   }
-
-  for (const r of assignedRoles) {
-    if (reportUndefinedAssigned && !rolesMap.has(r)) reportUndefinedAssigned(r)
-    walk(r, 0)
-  }
-  return [...effective]
+  const { held, outOfReach } = closeOverInherits(assignedRoles, rolesMap)
+  // SECURITY: refused, not cut short. The roles below still grant, so only the denies on the missing role would be lost.
+  if (outOfReach) throwIamError('IAM_INHERITANCE_TOO_DEEP', { ...outOfReach, limit: MAX_INHERITANCE_DEPTH })
+  return [...held]
 }

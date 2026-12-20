@@ -422,33 +422,24 @@ suite('E2E scope: cross-scope inheritance on real Postgres', () => {
       expect(engineErrors).toEqual([])
     })
 
-    // NOTE: observed, not desired. `rolesToPolicy` walks from every role, and r33 is 32 deep from the held r1. Emitting
-    // only own permissions would lose per-path scope (two scoped tests above), so every fix is breaking.
-    it(`a permission past MAX_INHERITANCE_DEPTH (${MAX_INHERITANCE_DEPTH}) is still granted although the role is not held`, async () => {
+    it(`a chain of more than MAX_INHERITANCE_DEPTH (${MAX_INHERITANCE_DEPTH}) levels is refused, and only for whoever holds it`, async () => {
       await seedChain(34, {
         32: [{ action: 'read', resource: 'doc' }],
         33: [{ action: 'write', resource: 'doc' }],
       })
       await seedAssignment('u1', 'r0', 'org-a')
+      await seedAssignment('u2', 'r1', 'org-a')
       const engine = makeEngine()
-      const roles = await engine.getEffectiveRoles('u1', 'org-a')
-      expect(roles).toContain('r32')
-      // Dropped from the resolved set, exactly as documented...
-      expect(roles).not.toContain('r33')
-      expect(await engine.can('u1', 'read', DOC, undefined, 'org-a')).toBe(true)
-      // ...and its permission is granted anyway, via the depth-32 path from r1.
-      expect(await engine.can('u1', 'write', DOC, undefined, 'org-a')).toBe(true)
-    })
-
-    it('the depth cap does not let a past-cap role escape its declared scope', async () => {
-      await seedChain(34, { 33: [{ action: 'write', resource: 'doc' }] })
-      await pool.query(`UPDATE iam_roles SET scope = 'org-b' WHERE id = 'r33'`)
-      await seedAssignment('u1', 'r0', 'org-a')
-      const engine = makeEngine()
+      // r33 is 33 levels above r0. Answering from the 33 roles below it would lose every deny on r33.
+      await expect(engine.getEffectiveRoles('u1', 'org-a')).rejects.toThrow('IAM_INHERITANCE_TOO_DEEP')
+      expect(await engine.can('u1', 'read', DOC, undefined, 'org-a')).toBe(false)
       expect(await engine.can('u1', 'write', DOC, undefined, 'org-a')).toBe(false)
-      // r33 never enters the resolved set, so nothing is held at org-b either.
-      expect(await engine.getEffectiveRoles('u1', 'org-b')).toEqual([])
-      expect(await engine.can('u1', 'write', DOC, undefined, 'org-b')).toBe(false)
+      expect(engineErrors).toEqual(['IAM_INHERITANCE_TOO_DEEP', 'IAM_INHERITANCE_TOO_DEEP'])
+
+      // The same roles from one level further up are all within reach.
+      expect(await engine.getEffectiveRoles('u2', 'org-a')).toHaveLength(33)
+      expect(await engine.can('u2', 'write', DOC, undefined, 'org-a')).toBe(true)
+      expect(engineErrors).toHaveLength(2)
     })
 
     it('a deep chain whose tail declares another tenant does not leak into that tenant early', async () => {

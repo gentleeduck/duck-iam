@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { type IamError, metaOf } from '../../errors'
 import type { AccessControl } from '../../types'
 import { MAX_INHERITANCE_DEPTH, resolveEffectiveRoles, rolesToPolicy } from '../rbac'
 
@@ -243,21 +244,61 @@ describe('inheritance-depth bound', () => {
     expect(MAX_INHERITANCE_DEPTH).toBe(32)
   })
 
-  it('resolveEffectiveRoles returns without throwing on a 1000-deep linear chain', () => {
-    // Bound at 32 means traversal stops cleanly; we only assert no stack overflow / no hang.
-    const roles: AccessControl.IRole[] = []
-    for (let i = 0; i < 1000; i++) {
-      roles.push({
-        id: `r${i}`,
-        name: `R${i}`,
-        permissions: [],
-        ...(i > 0 ? { inherits: [`r${i - 1}`] } : {}),
-      })
+  /** `r0` inherits `r1` and so on, up to a role that is `levels` up. */
+  const chain = (levels: number): AccessControl.IRole[] =>
+    Array.from({ length: levels + 1 }, (_, i) => ({
+      id: `r${i}`,
+      name: `R${i}`,
+      permissions: [],
+      ...(i < levels && { inherits: [`r${i + 1}`] }),
+    }))
+  const extended = (roles: AccessControl.IRole[], id: string, inherits: string[]): AccessControl.IRole[] =>
+    roles.map((role) => (role.id === id ? { ...role, inherits } : role))
+  const refusal = (assigned: string[], roles: AccessControl.IRole[]) => {
+    try {
+      return resolveEffectiveRoles(assigned, roles)
+    } catch (err) {
+      return metaOf(err as IamError<'IAM_INHERITANCE_TOO_DEEP'>, 'IAM_INHERITANCE_TOO_DEEP')
     }
-    const effective = resolveEffectiveRoles(['r999'], roles)
-    // Walk stops at MAX_INHERITANCE_DEPTH (32) deep from the start role.
-    expect(effective.length).toBeLessThanOrEqual(34)
-    expect(effective.length).toBeGreaterThan(1)
+  }
+
+  it('resolves every role of a chain that is exactly as long as allowed', () => {
+    const roles = chain(MAX_INHERITANCE_DEPTH)
+    expect(resolveEffectiveRoles(['r0'], roles)).toEqual(roles.map((role) => role.id))
+  })
+
+  // SECURITY: a list that is cut short looks complete, and a deny on the role that is missing never applies.
+  it.each([MAX_INHERITANCE_DEPTH + 1, 1000])('refuses a chain of %i levels instead of cutting it short', (levels) => {
+    expect(refusal(['r0'], chain(levels))).toEqual({ inherited: 'r33', limit: 32, roleId: 'r0' })
+  })
+
+  it('names the assigned role that leads too far, not the one before it', () => {
+    const other: AccessControl.IRole = { id: 'other', name: 'Other', permissions: [] }
+    expect(refusal(['other', 'r0'], [other, ...chain(33)])).toEqual({ inherited: 'r33', limit: 32, roleId: 'r0' })
+  })
+
+  it.each([
+    ['first', ['r20', 'r1']],
+    ['last', ['r1', 'r20']],
+  ])('accepts a long chain when a shorter way in is listed %s', (_place, inherits) => {
+    const roles = extended(chain(40), 'r0', inherits)
+    expect(resolveEffectiveRoles(['r0'], roles).sort()).toEqual(roles.map((role) => role.id).sort())
+  })
+
+  it.each([[['r0', 'r20']], [['r20', 'r0']]])('accepts a long chain when %j are both assigned', (assigned) => {
+    const roles = chain(40)
+    expect(resolveEffectiveRoles(assigned, roles).sort()).toEqual(roles.map((role) => role.id).sort())
+  })
+
+  it('accepts a chain that ends in a role nobody defines, however far up that is', () => {
+    const roles = extended(chain(MAX_INHERITANCE_DEPTH), 'r32', ['gone'])
+    expect(resolveEffectiveRoles(['r0'], roles)).toEqual(roles.map((role) => role.id))
+  })
+
+  it('accepts a circle as long as the limit, and refuses one that is longer', () => {
+    const circle = (size: number) => extended(chain(size - 1), `r${size - 1}`, ['r0'])
+    expect(resolveEffectiveRoles(['r0'], circle(33))).toHaveLength(33)
+    expect(refusal(['r0'], circle(34))).toEqual({ inherited: 'r33', limit: 32, roleId: 'r0' })
   })
 
   it('rolesToPolicy bounds permission collection on a deep linear chain', () => {

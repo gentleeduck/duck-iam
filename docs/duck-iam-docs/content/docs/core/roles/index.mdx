@@ -113,7 +113,7 @@ The role list and the compiled table are cached in the engine, and in developmen
 | Page | Covers |
 | --- | --- |
 | [Defining roles](/duck-iam/core/roles/definition) | Every `RoleBuilder` method with its signature, what `build()` validates and throws, metadata, empty roles |
-| [Role inheritance](/duck-iam/core/roles/inheritance) | `inherits()`, multi-parent and diamond graphs, cycle handling, the depth-32 traversal bound and where `getEffectiveRoles()` and `can()` diverge past it |
+| [Role inheritance](/duck-iam/core/roles/inheritance) | `inherits()`, multi-parent and diamond graphs, cycle handling, and the limit of 32 levels |
 | [Type-safe roles](/duck-iam/core/roles/type-safe) | `createIam()`, how `TAction` / `TResource` / `TRole` / `TScope` / `TContext` flow, per-resource attribute narrowing |
 | [Scoped roles](/duck-iam/core/roles/scoped) | Role-level scope, permission-level scope, scoped assignments, and how a scope is matched at request time |
 | [Conditional permissions](/duck-iam/core/roles/conditional) | `grantWhen()`, how its conditions merge into the generated rule, and when a standalone policy is the better tool |
@@ -125,7 +125,7 @@ The role list and the compiled table are cached in the engine, and in developmen
 `rolesToPolicy()` only emits `allow` rules and the generated policy uses `allow-overrides`. There is no "negative permission" and inherited permissions cannot be removed. Restriction is a job for a deny rule in a separate policy.
 </Callout>
 
-- `defineRole('x').build()` throws if the role fails `validateRole()`. Structural problems that only appear across a set of roles (duplicate IDs, dangling `inherits`, cycles, chains past the depth-32 traversal bound) are found by `validateRoles(roles)`, which you call yourself. See [validation](/duck-iam/advanced/validation).
+- `defineRole('x').build()` throws if the role fails `validateRole()`. Structural problems that only appear across a set of roles (duplicate IDs, dangling `inherits`, cycles, chains of more than 32 levels) are found by `validateRoles(roles)`, which you call yourself. See [validation](/duck-iam/advanced/validation).
 - `role.metadata` is inert. Nothing in the evaluator reads it; only `id`, `permissions`, `inherits`, and `scope` affect decisions.
 - Role IDs appear verbatim inside generated rule conditions. Renaming a role means re-saving every role that inherits it and re-issuing every assignment that names it.
 

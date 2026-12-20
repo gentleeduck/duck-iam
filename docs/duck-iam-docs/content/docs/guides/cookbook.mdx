@@ -132,7 +132,7 @@ export const admin = access
   .build()
 ```
 
-`inherits` takes role **IDs**, not role objects, and the parents must exist in the adapter - a dangling parent is caught by `validateRoles()` as `DANGLING_INHERIT`. Inheritance is flattened once at load, not per request, and cycles are cut by a shallowest-depth memo rather than recursing forever. The runtime caps the chain at `MAX_INHERITANCE_DEPTH` (32) and the validator reports `INHERITANCE_TOO_DEEP` past it. See [inheritance](/duck-iam/core/roles/inheritance).
+`inherits` takes role **IDs**, not role objects, and the parents must exist in the adapter - a dangling parent is caught by `validateRoles()` as `DANGLING_INHERIT`. Inheritance is flattened once at load, not per request, and cycles are cut by a shallowest-depth memo rather than recursing forever. A chain of more than `MAX_INHERITANCE_DEPTH` (32) levels is refused at runtime, and the validator reports it as `INHERITANCE_TOO_DEEP`. See [inheritance](/duck-iam/core/roles/inheritance).
 
 Inherited grants cannot be subtracted. To take something back from a parent, add a deny policy.
 

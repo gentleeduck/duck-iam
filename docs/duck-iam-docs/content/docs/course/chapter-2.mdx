@@ -161,7 +161,7 @@ Two separate walks happen, and they answer different questions.
 `resolveEffectiveRoles` fills `subject.roles`. `collectPermissions` runs inside `rolesToPolicy` and emits the rules. Both use a `visited` set, so a cycle - `a` inherits `b`, `b` inherits `a` - is skipped rather than recursed into.
 
 <Callout tone="warning" title="Inheritance is capped at 32 levels">
-`MAX_INHERITANCE_DEPTH` is 32. The role ids past that depth never reach `subject.roles`, without any signal, so `getEffectiveRoles()` and `can()` stop agreeing. That is why `validateRoles` reports `INHERITANCE_TOO_DEEP` as an **error**. See [the depth cap](/duck-iam/core/roles/inheritance#the-depth-cap). In practice three to five levels is the readable limit.
+`MAX_INHERITANCE_DEPTH` is 32. Whoever holds a role that inherits another from further up is refused: every check is denied, and `onError` gets `IAM_INHERITANCE_TOO_DEEP`. `validateRoles` reports the same roles as the error `INHERITANCE_TOO_DEEP`. See [the depth cap](/duck-iam/core/roles/inheritance#the-depth-cap). In practice three to five levels is the readable limit.
 </Callout>
 
 ### Multiple inheritance
@@ -288,7 +288,7 @@ interface IIssue {
 | --- | --- | --- |
 | `DUPLICATE_ROLE_ID` | error | Two roles share an `id`. |
 | `DANGLING_INHERIT` | error | A role inherits an ID that is not in the set. |
-| `INHERITANCE_TOO_DEEP` | error | A chain is deeper than 32, so the ids at its end never reach `subject.roles`. |
+| `INHERITANCE_TOO_DEEP` | error | A role inherits another from more than 32 levels up, so whoever holds it is denied. |
 | `CIRCULAR_INHERIT` | warning | A cycle exists. The runtime skips it, so it is survivable but almost always a bug. |
 | `EMPTY_ROLE` | warning | A role has no permissions and no parents. |
 | `UNREACHABLE_TARGET` | error | A grant names an action, resource or scope the config never declared. Only `validateRoles` from `createIam()` checks this. |

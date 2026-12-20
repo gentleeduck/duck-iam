@@ -527,6 +527,7 @@ configuration mistake throws.
 | The compiled table cannot be built (malformed policy or role) | `false` for every request until fixed | `onError`, plus `onPolicyError` for `IAM_POLICY_COMPILE_FAILED`. Without that hook, and for anything else, one `console.error` |
 | Development table/interpreter disagreement | `false` + `console.error` | `onError` |
 | The adapter returns more than `maxRoles` roles or `maxPolicies` policies | `false` for every request until the cap is raised | `onError` with `IAM_ENGINE_ROW_CAP_EXCEEDED` |
+| The subject holds a role that inherits another from more than 32 levels up | `false` for every request of that subject — a role list cut short would lose the denies on the role it misses | `onError` with `IAM_INHERITANCE_TOO_DEEP` |
 | `beforeEvaluate` returns a request whose `subject.roles` is not an array | `false` — read as "no roles", it would skip every deny that targets a role | `onError` with `IAM_VALIDATION_FAILED` |
 | The action or resource type is not a string, and a role grants a pattern such as `org.*` it would be compared with | `false` | `onError` with `IAM_VALIDATION_FAILED` |
 
@@ -557,9 +558,9 @@ precisely because role permissions are allow-only — there is no deny to lose.
 | --- | --- |
 | `new IamEngine(...)` | Any of the config guards in §2.2 |
 | `setInvalidator(x)` | `x` is neither `null` nor an object with `publish` **and** `subscribe` methods (`IAM_ENGINE_INVALIDATOR_SHAPE_INVALID`) |
-| `explain()` | Engine is in production mode, `subjectId` is malformed, or the adapter read fails (no catch on this path either) |
+| `explain()` | Engine is in production mode, `subjectId` is malformed, or the subject cannot be resolved, as above for `getEffectiveRoles()` (no catch on this path either) |
 | `permissions()` | `subjectId` malformed, or `checks.length > 1024` |
-| `getEffectiveRoles()` | The adapter read fails (no catch on this path) |
+| `getEffectiveRoles()` | The adapter read fails, or the subject holds a role with a chain of more than 32 levels (no catch on this path) |
 | `withTransaction(client)` | The adapter has no `withClient` |
 | `engine.admin.*` | Input validation (see §9), validator rejection, adapter errors |
 | `preload()` | The policy or role load fails, the table cannot be built, or `{ validator: true }` finds an invalid stored policy or role |

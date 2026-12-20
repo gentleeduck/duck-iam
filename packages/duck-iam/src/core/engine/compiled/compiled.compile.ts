@@ -75,8 +75,10 @@ function roleProblem(role: AccessControl.IRole): string | undefined {
   // SECURITY: without one it would be held by whoever has `undefined` among their roles.
   if (typeof role.id !== 'string') return ': `id` is not a string'
   if (!Array.isArray(role.permissions)) return ': `permissions` is not an array'
-  // SECURITY: text can be walked too, one parent per letter, and a role with that id would lend its permissions.
-  if (role.inherits != null && !Array.isArray(role.inherits)) return ': `inherits` is not an array'
+  // SECURITY: text can be walked too, one parent per letter, and a role with that id would lend its permissions. A parent
+  // that is not text is inherited by nobody, so a deny on the role it was meant to name is missed.
+  const inherits = role.inherits == null ? undefined : textListProblem('inherits', role.inherits)
+  if (inherits !== undefined) return `: ${inherits}`
   for (let i = 0; i < role.permissions.length; i++) {
     const perm = role.permissions[i]
     if (perm === null || typeof perm !== 'object') return `: permission at index ${i} is not an object`

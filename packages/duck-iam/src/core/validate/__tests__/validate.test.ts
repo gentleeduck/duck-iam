@@ -461,6 +461,46 @@ describe('validateRoles() - inheritance depth', () => {
   })
 })
 
+describe('validateRoles() and the engine agree on which chain is too long', () => {
+  const chain = (levels: number, shortcut: string[] = []): AccessControl.IRole[] =>
+    Array.from({ length: levels + 1 }, (_, i) => ({
+      id: `r${i}`,
+      name: `R${i}`,
+      permissions: [{ action: 'read', resource: 'post' }],
+      ...(i < levels && { inherits: i === 0 ? [`r1`, ...shortcut] : [`r${i + 1}`] }),
+    }))
+
+  it.each([
+    ['as long as allowed', chain(32), []],
+    ['one level longer', chain(33), ['r0']],
+    ['two levels longer', chain(34), ['r0', 'r1']],
+    // Every role is within 32 levels of `r0` through the shortcut, so nothing is out of reach.
+    ['long, with a shorter way in', chain(40, ['r20']), ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7']],
+  ])('%s', async (_name, roles, tooDeep) => {
+    const { resolveEffectiveRoles } = await import('../../rbac')
+    const { validateRoles } = await import('../validate')
+    const refused = roles.filter((role) => {
+      try {
+        resolveEffectiveRoles([role.id], roles)
+        return false
+      } catch {
+        return true
+      }
+    })
+    expect(refused.map((role) => role.id)).toEqual(tooDeep)
+    expect(validateRoles(roles).issues.map((issue) => `${issue.code} ${issue.roleId}`)).toEqual(
+      tooDeep.map((id) => `INHERITANCE_TOO_DEEP ${id}`),
+    )
+  })
+
+  it('names both ends of the chain', async () => {
+    const { validateRoles } = await import('../validate')
+    expect(validateRoles(chain(33)).issues.map((issue) => issue.message)).toEqual([
+      'Role "r0" inherits "r33" from more than 32 levels up, so every check is denied for whoever holds it',
+    ])
+  })
+})
+
 describe('condition validator bounds (H1, H2)', () => {
   it('refuses condition fields longer than MAX_FIELD_LENGTH', () => {
     const longField = `subject.${'a'.repeat(300)}`

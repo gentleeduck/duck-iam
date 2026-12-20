@@ -23,7 +23,7 @@ RBAC is simple and rigid: it cannot express "editors may update only their own p
 
 duck-iam does both in one model. Your roles count as one more policy: its vote is combined with the votes of your own policies by the same rules, and a condition on a role grant uses the same operators. Every check reads both from one [compiled table](/duck-iam/advanced/engine/compiled), so there is no second set of semantics to reason about.
 
-- **Role inheritance**: `admin` inherits `editor` inherits `viewer`; permissions cascade. Depth is capped by `MAX_INHERITANCE_DEPTH` (32) and cycles are cut by a shallowest-depth memo, so a bad role graph cannot hang a check.
+- **Role inheritance**: `admin` inherits `editor` inherits `viewer`; permissions cascade. A chain of more than `MAX_INHERITANCE_DEPTH` (32) levels is refused and cycles are cut by a shallowest-depth memo, so a bad role graph cannot hang a check.
 - **Policies with conditions**: allow `delete` on `post` when `resource.attributes.ownerId` equals `$subject.id`.
 - **Four in-policy combining algorithms**: `deny-overrides`, `allow-overrides`, `first-match`, `highest-priority`.
 - **Three cross-policy combine modes**: `and` (default), `allow-overrides`, and `first-applicable`, which only development mode accepts.

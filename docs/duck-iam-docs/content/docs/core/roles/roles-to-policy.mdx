@@ -26,8 +26,8 @@ const IAM_RBAC_POLICY_ID = '__rbac__'
 | Export | Takes | Returns |
 | --- | --- | --- |
 | `rolesToPolicy` | Every role definition, independent of who holds them, plus the engine's `scopeMode` | One policy: `id: '__rbac__'`, `name: 'RBAC Policies'`, `description: 'Auto-generated from role definitions'`, `algorithm: 'allow-overrides'`, one rule per flattened permission |
-| `resolveEffectiveRoles` | A subject's assigned role IDs plus every role definition, as a list or a `Map` by id. The last argument, if given, is called with each assigned id the catalog does not define | The closed set of role IDs: assigned plus inherited, de-duplicated. A *directly assigned* id the catalog does not define is kept; an *inherited* one is dropped |
-| `MAX_INHERITANCE_DEPTH` | - | The traversal bound both functions share, `32` |
+| `resolveEffectiveRoles` | A subject's assigned role IDs plus every role definition, as a list or a `Map` by id. The last argument, if given, is called with each assigned id the catalog does not define | The closed set of role IDs: assigned plus inherited, de-duplicated. A *directly assigned* id the catalog does not define is kept; an *inherited* one is dropped. Throws `IAM_INHERITANCE_TOO_DEEP` when an inherited role is more than 32 levels up |
+| `MAX_INHERITANCE_DEPTH` | - | How many levels up both functions follow `inherits`, `32` |
 | `IAM_RBAC_POLICY_ID` | - | `'__rbac__'`. Exported because it is not a label: the evaluator has to tell this policy apart from an operator-authored one |
 
 Both are pure. They take data, return data, and hold no engine reference - which is why they are usable in tests and build steps without an adapter.

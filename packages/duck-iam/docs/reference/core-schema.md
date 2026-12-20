@@ -213,7 +213,7 @@ export interface IRole<TAction, TResource, TId, TScope> {
 |---|---|---|
 | `IPermission.scope` | yes | The permission is **global**, not scoped to nowhere. `''` is refused explicitly, because the redis encoding spells "no scope" as the empty string and `matchesScope` used to read an empty pattern as global — one contract, omit the field |
 | `IPermission.conditions` | yes | Unconditional grant. When present, the group is validated at depth `IAM_RBAC_CONDITION_DEPTH` = 1, not 0, because `rolesToPolicy` nests it one level down |
-| `IRole.inherits` | yes | No parents. Chains deeper than `MAX_INHERITANCE_DEPTH` = 32 are an **error**, because the runtime silently drops the role ids past it from what the subject holds, while some of their permissions are still granted |
+| `IRole.inherits` | yes | No parents. A role inherited from more than `MAX_INHERITANCE_DEPTH` = 32 levels up is an **error**, because the runtime denies every check of whoever holds the role below it |
 | `IRole.scope` | yes | Unscoped role. `''` is refused for the same reason as the permission-level one; `validateRole` gained this check late — before it, `admin.saveRole({ scope: '' })` went through the *validated* write API and stored a role no request can satisfy |
 | `IRole.metadata` | yes | — |
 | `IRole.name` | **no in the type** | The runtime does not enforce it: `validateRole` checks `id`, `scope`, `permissions` and `inherits` and never reads `name`, so `{ id: 'role1', permissions: [...] }` returns `valid: true` and stores through `saveRole`. TypeScript is the only thing requiring it, so a role assembled from untyped JSON can reach a store without one. If your admin UI needs a display name, check `typeof role.name === 'string' && role.name !== ''` yourself before the write |
@@ -490,7 +490,7 @@ Errors block. Warnings do not.
 | `UNREACHABLE_TARGET` | **warning** | policy | The target's `(action, resource)` cartesian exceeds `cartesianPerRule`, so the check was skipped | Narrow the target to get it validated |
 | `DUPLICATE_ROLE_ID` | error | roles | Two roles share an `id` | — |
 | `DANGLING_INHERIT` | error | roles | A role inherits from an id no role is stored under | Add the parent, or drop the reference |
-| `INHERITANCE_TOO_DEEP` | error | roles | A chain deeper than `MAX_INHERITANCE_DEPTH` (32) | Flatten it. The runtime drops the role ids past it with no signal, while some of their permissions are still granted |
+| `INHERITANCE_TOO_DEEP` | error | roles | A role inherited from more than `MAX_INHERITANCE_DEPTH` (32) levels up | Flatten the chain. The runtime denies every check of whoever holds the role below it, with `IAM_INHERITANCE_TOO_DEEP` |
 | `DUPLICATE_RULE_ID` | warning | policy | Two rules share an `id` | Diagnostics only — traces and explain output become ambiguous |
 | `CIRCULAR_INHERIT` | warning | roles | An inheritance cycle | Runtime-safe (the walk cuts cycles with a shallowest-depth memo), so it is a warning |
 | `EMPTY_ROLE` | warning | roles | No permissions and no inheritance | Usually a half-finished role |
@@ -512,7 +512,7 @@ Every constant below is exported from `@gentleduck/iam/core/validate` **except
 but does not re-export (`core/validate/index.ts`). Import those two from
 the root barrel instead: `IAM_MAX_CONDITION_DEPTH` (renamed on the way out at
 `core/conditions/index.ts`) and `MAX_INHERITANCE_DEPTH`
-(`core/rbac/rbac.ts`).
+(`core/rbac/rbac.libs.ts`).
 
 | Constant | Value | Where enforced | Why |
 |---|---|---|---|
@@ -523,7 +523,7 @@ the root barrel instead: `IAM_MAX_CONDITION_DEPTH` (renamed on the way out at
 | `MAX_FIELD_LENGTH` | 256 | `validateConditionItem` | The resolver splits on dots per evaluation; an enormous field costs `O(length)` with no upside |
 | `MAX_CONDITION_VALUE_LENGTH` | 1 024 | `validateConditionItem`, per string and per string element of an array | A 10 MiB operand is refused without inflating the diagnostic — the message names the length, never the value |
 | `MAX_CONDITION_DEPTH` | 10 | `validateConditionGroup` (imported from `core/conditions`) | Matches the evaluator's own bound exactly |
-| `MAX_INHERITANCE_DEPTH` | 32 | `validateRoles` (imported from `core/rbac`) | The runtime truncates past it |
+| `MAX_INHERITANCE_DEPTH` | 32 | `validateRoles` (imported from `core/rbac`) | The runtime refuses a longer chain, judged by the same walk |
 | `MAX_UNBOUNDED_QUANTIFIERS` | 4 | `detectCatastrophicRegex` | ReDoS screen |
 | `MAX_BOUNDED_QUANTIFIER` | 1 000 | `detectCatastrophicRegex` | `{n,m}` upper bound |
 

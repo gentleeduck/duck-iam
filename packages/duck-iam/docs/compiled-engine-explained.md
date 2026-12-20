@@ -318,7 +318,9 @@ for (const [id, holder] of roleId) {
 
 The walk goes level by level, so it meets a role by its shortest route. It
 therefore stops where the interpreter stops, at `MAX_INHERITANCE_DEPTH` (32
-levels), whatever the order of `inherits`. A cycle ends there too. When two
+levels), whatever the order of `inherits`. Nobody is checked against a chain
+that goes further: `resolveEffectiveRoles` refuses its holder first. A cycle
+ends there too. When two
 roles share an id the last one wins, and nobody holds the other.
 
 ### Plain grants: `allow`

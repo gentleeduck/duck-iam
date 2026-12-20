@@ -335,7 +335,7 @@ The cache and the permission-key helpers are the exception: they come from `@gen
 | `iamScopeAncestors` / `iamScopeCovers` | function | Expand a dotted scope to its ancestors; test whether one scope covers another |
 | `rolesToPolicy` | function | Compiles roles into a single ABAC policy |
 | `resolveEffectiveRoles` | function | Expands a role assignment list through `inherits` |
-| `MAX_INHERITANCE_DEPTH` | const | `32` - inheritance expansion cap |
+| `MAX_INHERITANCE_DEPTH` | const | `32` - how many levels up `inherits` is followed; a longer chain is refused |
 | `POLICY_JSON_SCHEMA` | const | Draft 2020-12 schema for `AccessControl.IPolicy` |
 | `explainEvaluation` / `iamEscapeHtml` | function | Produces an `Explain.IResult`; escapes trace strings before rendering them |
 | `iamCreateEvalCaches` | function | Creates a fresh `IamEvalCaches` - the per-engine `regex` and `path` cache pair |

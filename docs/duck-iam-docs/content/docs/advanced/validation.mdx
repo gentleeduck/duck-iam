@@ -300,14 +300,14 @@ See [access config](/duck-iam/advanced/config/methods).
 | `inherits` names a role not in the set | error | `DANGLING_INHERIT` |
 | Inheritance forms a cycle | warning | `CIRCULAR_INHERIT` |
 | Role has no permissions and no `inherits` | warning | `EMPTY_ROLE` |
-| Longest inheritance chain exceeds `MAX_INHERITANCE_DEPTH` (32) | error | `INHERITANCE_TOO_DEEP` |
+| A role inherits another from more than `MAX_INHERITANCE_DEPTH` (32) levels up | error | `INHERITANCE_TOO_DEEP` |
 
 Cycles are warnings because the runtime cuts them during the inheritance walk with a
 shallowest-depth memo rather than a visited set: the configuration is wrong but not
-dangerous. Depth is an **error** because the runtime cuts a chain deeper than the cap without
-saying so. The role ids past it never reach `subject.roles`, and `getEffectiveRoles()` and
-`can()` stop agreeing; see [the depth cap](/duck-iam/core/roles/inheritance#the-depth-cap).
-`validate.test.ts` pins both the rejection past the cap and the acceptance exactly at it.
+dangerous. Depth is an **error** because the runtime refuses whoever holds such a role: every
+check is denied. Both sides count levels along the shortest way up, so the validator reports
+exactly the roles the engine refuses; see
+[the depth cap](/duck-iam/core/roles/inheritance#the-depth-cap).
 
 ```ts
 import { validateRoles } from '@gentleduck/iam/core/validate'
@@ -501,7 +501,7 @@ validator that emits it, its severity, and the message template.
 | `ERR_REGEX_CATASTROPHIC` | `validatePolicy`, `validateRole` | error | `Condition "matches" pattern rejected: <reason>` |
 | `ERR_REGEX_INVALID` | `validatePolicy`, `validateRole` | error | `Condition "matches" pattern is not a valid regular expression` |
 | `ERR_REGEX_USER_SOURCED` | `validatePolicy`, `validateRole` | error | `Condition "matches" pattern is read from request data. This is refused at evaluation time (a caller-supplied pattern is a ReDoS vector): the condition raises, which makes the policy indeterminate rather than false. An indeterminate policy still votes - deny if it carries any deny rule - so do not read this as "the rule is inert". Use a literal pattern.` |
-| `INHERITANCE_TOO_DEEP` | `validateRoles` | error | `Role "<id>" has an inheritance chain <n> deep; the runtime caps at 32 and silently drops anything past it` |
+| `INHERITANCE_TOO_DEEP` | `validateRoles` | error | `Role "<id>" inherits "<other>" from more than 32 levels up, so every check is denied for whoever holds it` |
 | `INVALID_ALGORITHM` | `validatePolicy` | error | `Invalid algorithm "<value>". Must be one of: deny-overrides, allow-overrides, first-match, highest-priority` |
 | `INVALID_CONDITION` | `validatePolicy`, `validateRole` | error | `Condition must be an object` / `Condition group must be an object` / `Condition group must have "all", "any", or "none" key` / `Condition group has <key> and <key>; exactly one of "all", "any" or "none" is evaluated` / `"<key>" must be an array` |
 | `INVALID_EFFECT` | `validatePolicy` | error | `Invalid effect "<value>". Must be "allow" or "deny"` |

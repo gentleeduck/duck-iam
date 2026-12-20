@@ -24,6 +24,7 @@ export const IAM_ERRORS = {
   IAM_UNREADABLE_POLICY: fault<{ adapter: string; policyId: string; detail: string }>(500),
   IAM_UNREADABLE_ROLE: fault<{ adapter: string; roleId: string; detail: string }>(500),
   IAM_ROLE_NOT_FOUND: fault<{ adapter: string }>(404),
+  IAM_INHERITANCE_TOO_DEEP: detail<{ roleId: string; inherited: string; limit: number }>(500),
   IAM_ASSIGN_OPTIONS_UNSUPPORTED: detail<{ adapter: string; fields: readonly string[] }>(400),
   IAM_ASSIGN_WINDOW_EMPTY: detail<{ adapter: string }>(400),
   IAM_ASSIGN_WINDOW_INVALID_DATE: detail<{ adapter: string; field: 'startsAt' | 'expiresAt' }>(400),

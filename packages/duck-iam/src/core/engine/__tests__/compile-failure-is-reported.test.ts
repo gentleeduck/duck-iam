@@ -99,6 +99,11 @@ describe('a compile failure fails closed and is reported', () => {
     ['no `permissions`', {}, 'role "bad": `permissions` is not an array'],
     ['text for `inherits`', { inherits: 'role-0', permissions: [] }, 'role "bad": `inherits` is not an array'],
     [
+      'a parent that is a list',
+      { inherits: ['role-0', ['role-0']], permissions: [] },
+      'role "bad": `inherits[1]` is not a string',
+    ],
+    [
       'a permission that is not an object',
       { permissions: [null] },
       'role "bad": permission at index 0 is not an object',

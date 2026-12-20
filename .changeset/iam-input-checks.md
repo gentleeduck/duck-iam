@@ -10,3 +10,10 @@ the text `matches` belongs. The engine ran the operator but skipped the checks o
 request, and an operand of the wrong type could make an allow apply or a deny go missing. A policy whose `algorithm` is
 the list `["deny-overrides"]` allowed in production when the allow had the higher priority. Both now make the policy
 fail, as a misspelled name does: it denies if it holds any deny rule, and `onPolicyError` names the value.
+
+**A person whose role inherits another from more than 32 levels up is denied.** The engine follows `inherits` 32 levels up.
+It left out the roles past that without a word, so a deny on such a role did not apply, while the roles below it still
+granted everything. Now it does not decide from a list that misses a role: every check for that person is denied, and
+`onError` gets the new code `IAM_INHERITANCE_TOO_DEEP`, which names both roles. `resolveEffectiveRoles()`,
+`getEffectiveRoles()` and `explain()` throw it. Nobody else is affected. `validateRoles()` reports the same roles as
+`INHERITANCE_TOO_DEEP`, so you can look for them before you upgrade.

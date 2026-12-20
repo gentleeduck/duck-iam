@@ -146,7 +146,7 @@ The depth limits that do exist are at runtime and belong to other parts of the e
 | Limit | Value | Where |
 |---|---|---|
 | `MAX_CONDITION_DEPTH` | `10` | Condition-group nesting; a deeper tree throws `IAM_CONDITION_GROUP_INVALID`, so its policy is Indeterminate |
-| `MAX_INHERITANCE_DEPTH` | `32` | Role `inherits` expansion |
+| `MAX_INHERITANCE_DEPTH` | `32` | Role `inherits` expansion; a longer chain is refused |
 | `PATH_CACHE_MAX` | `10_000` | Entries in the resolved path-segment cache |
 
 ## Per-resource attribute narrowing

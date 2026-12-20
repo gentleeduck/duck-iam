@@ -290,7 +290,7 @@ clear, so give each tenant its own engine. See `SECURITY.md`.
 | `adapterTimeoutMs` | 5000 | hard `AbortController` timeout per adapter call, reads and `engine.admin` writes alike |
 | `hookTimeoutMs` | 5000 | bound on a promise a hook returns; `0` waits indefinitely |
 | `maxPolicies` / `maxRoles` | 10,000 | load-time caps, fail closed when exceeded |
-| role inheritance depth | 32 | how far the `inherits` walk descends. Not a cap on how many roles a catalog may hold |
+| role inheritance depth | 32 | how many levels up `inherits` is followed; whoever holds a role with a longer chain is denied. Not a cap on how many roles a catalog may hold |
 | `IAM_MAX_CONDITION_DEPTH` | 10 | a group nested deeper throws `IAM_CONDITION_GROUP_INVALID`, which resolves to deny |
 | `permissions()` batch | 1024 checks | refuses larger batches |
 

@@ -242,7 +242,7 @@ if (!result.valid) {
 | Two roles share an `id` | `DUPLICATE_ROLE_ID` | error |
 | `inherits` names a role that is not in the array | `DANGLING_INHERIT` | error |
 | Inheritance forms a cycle | `CIRCULAR_INHERIT` | **warning** - `valid` stays `true` |
-| Inheritance chain exceeds `MAX_INHERITANCE_DEPTH` (32) | `INHERITANCE_TOO_DEEP` | error |
+| A role inherits another from more than `MAX_INHERITANCE_DEPTH` (32) levels up | `INHERITANCE_TOO_DEEP` | error |
 | A role has neither permissions nor `inherits` | `EMPTY_ROLE` | warning |
 | A grant names an action, resource or scope outside the declared vocabulary | `UNREACHABLE_TARGET` | error - the bare `validateRoles` export reports it only when you pass the vocabulary as its second argument. `access.validatePolicy` reports the same code for rules and `targets` |
 

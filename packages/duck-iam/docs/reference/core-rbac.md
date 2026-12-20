@@ -95,9 +95,9 @@ into `roles` for the scope being asked about. Full sequence in §4.
 walks `inherits` from each assigned id and returns the closed set. Three rules
 that are not obvious:
 
-**Shallowest-depth memo, not a visited set.** `bestDepth` records the shallowest
-depth each role was reached at, and a re-reach at the same-or-greater depth
-short-circuits (`rbac.ts`). A plain `visited` set pins a role to whatever
+**Shallowest-depth memo, not a visited set.** `closeOverInherits`
+(`rbac.libs.ts`) records the shallowest depth each role was reached at, and a
+re-reach at the same-or-greater depth short-circuits. A plain `visited` set pins a role to whatever
 depth it was *first* reached at, so a role reached near the depth cut down a long
 chain blocks a later, shallower path from expanding its ancestors — and then two
 set-equal `inherits` arrays in different orders resolve to different permissions.
@@ -106,7 +106,7 @@ reaches a hinge both at depth 1 and at depth 31) and pins that both orders agree
 The same memo cuts cycles: `a inherits b inherits a` terminates with `['a','b']`.
 
 **A dangling inherited id is dropped; a dangling *assigned* id is kept.**
-The guard in `rbac.ts` is `if (role === undefined && depth > 0) return`. An
+The guard in `rbac.libs.ts` is `if (role === undefined && depth > 0) return`. An
 `inherits` entry no role defines never reaches `subject.roles`. That matters because a role
 id in `subject.roles` is not only a permission carrier — a hand-written ABAC rule
 `subject.roles contains 'ghost'` fires on it. `validateRoles` calls this catalog
@@ -129,31 +129,27 @@ drop to catch is a hand-edited catalog, which `validateRoles` reports as
 `DANGLING_INHERIT`. A role row the adapter cannot read is never dropped: the read
 throws `IAM_UNREADABLE_ROLE` and every check is denied.
 
-**Depth is bounded at `MAX_INHERITANCE_DEPTH = 32`** (`rbac.ts`). Not
-configurable, deliberately: one hard limit keeps every adapter and validator in
-agreement. A 1000-deep linear chain resolves to ~33 roles and does not blow the
-stack.
+**A chain of more than `MAX_INHERITANCE_DEPTH = 32` levels is refused, not cut**
+(`rbac.libs.ts`). Not configurable, deliberately: one hard limit keeps every
+adapter and validator in agreement. `closeOverInherits` remembers a defined role
+it met past the limit, and when no shorter way leads to it, names it.
+`resolveEffectiveRoles` then throws `IAM_INHERITANCE_TOO_DEEP` with the assigned
+role and the one out of reach, so `can`, `check` and `permissions` deny that
+subject and `getEffectiveRoles` and `explain` reject. `validateRoles` runs the
+same walk for each role. Other subjects are not affected.
+
+It used to stop at 32 and return what it had. That list looks complete, and the
+two halves of a decision then read different lists. The table gives a role the
+permissions of everything within 32 levels of *it*, so in a 34-role linear chain
+assigned at `r0` the permission of `r33` was still granted, through `r1`. A deny
+on `r33` reads `subject.roles`, which did not have it, and was skipped.
+`role-chain-too-deep.test.ts` and `e2e-scope-inheritance.e2e.test.ts`
+(`describe('inheritance depth')`) pin the refusal.
 
 `collectPermissions` (`rbac.ts`) is the permission-side twin, with the same
 memo and the same bound, and it returns `{ owner, perm }` pairs — **the role that
 declared each permission travels with it**. That attribution is load-bearing for
 scope (§3.4).
-
-**The bound is a traversal bound, and the two twins are rooted differently.**
-`resolveEffectiveRoles` walks from the roles a *subject* holds, so at depth > 32
-from an assigned role an id stops entering `subject.roles`. `rolesToPolicy` runs
-`collectPermissions` from **every role in the catalog** (`rbac.ts`), so a
-role sitting past the cut from `r0` is still within 32 of some shallower role the
-subject also holds — and that shallower role's rule carries the permission. In a
-34-role linear chain assigned at `r0`, `getEffectiveRoles` omits `r33` while
-`can()` grants `r33`'s permission through the depth-32 path from `r1`. Both halves
-are pinned in `e2e-scope-inheritance.e2e.test.ts` (`describe('inheritance
-depth')`). Scope still confines it: a past-cap role that declares its own scope
-grants only there, and never enters the resolved set at that scope.
-
-What to do about it: keep role graphs well inside 32 levels, and do not read
-`getEffectiveRoles` as the enumeration of what `can()` will allow on a graph that
-deep. `can()` is the authority on a verdict.
 
 ### How many roles
 
@@ -512,7 +508,7 @@ The consequences, each pinned in `e2e-scope-inheritance.e2e.test.ts`:
 - **Diamonds carry per-path scope.** An unscoped inner role reached through an
   `org-a` parent and an `org-b` parent grants in `org-a`, `org-b` *and* the
   assignment scope. This is why the flattening in `collectPermissions` cannot be
-  removed (see "Behaviour worth knowing", item 1).
+  removed: one rule keyed on the declaring role could not say it.
 - **A declared scope confines only the permissions the role declares itself.**
   `a-lead` declares `scope: 'org-a'`, carries `write doc`, and inherits the
   unscoped `base`, which carries `read doc`. Assigned *at `org-a`*, both are
@@ -617,7 +613,7 @@ Three distinct outcomes, and they are not the same:
 | --- | --- | --- | --- | --- |
 | Subject id that exists nowhere | an **empty subject**: `{ id, roles: [], scopedRoles, attributes: {} }`, where `scopedRoles` is `[]` or `undefined` depending on the adapter | `false` unless a policy allows without roles | an ordinary deny decision | `[]` |
 | `subjectId` not a string, empty, or > 1024 chars | never called | `false` | `failure: 'input'`, `reason: 'invalid subjectId'` | `[]` |
-| Adapter down, timeout, `maxRoles` exceeded, load shed | **throws** | caught → `false`, `onError` fired | `failure: 'resolution'`, `reason: 'Subject resolution error'` | **throws to the caller** |
+| Adapter down, timeout, `maxRoles` exceeded, load shed, a role with a chain of more than 32 levels | **throws** | caught → `false`, `onError` fired | `failure: 'resolution'`, `reason: 'Subject resolution error'` | **throws to the caller** |
 
 An unresolvable subject is never a throw to the caller of `can`/`check` and never
 an implicit allow: it is an empty subject, or a fail-closed deny.
@@ -630,7 +626,7 @@ returns a bare boolean, and the distinction reaches only the hooks: `onError`, a
 `failure` on the decision `afterEvaluate` and `onDeny` get.
 
 `getEffectiveRoles` does **not** catch. It returns `[]` for an invalid
-`subjectId`, but an adapter outage rejects. Wrap it if you call it on a request
+`subjectId`, but a subject that cannot be resolved rejects. Wrap it if you call it on a request
 path.
 
 ### Enrichment at request time
@@ -1025,22 +1021,15 @@ Each of these is current, pinned behaviour. The section exists because each one
 answers differently from what a first reading of the API suggests, not because
 any of them is unsettled.
 
-1. **The depth cap bounds traversal, not the grant.** `getEffectiveRoles` and
-   `can()` can disagree past `MAX_INHERITANCE_DEPTH` — see §1, "The bound is a
-   traversal bound". `rolesToPolicy` cannot be reformulated to close the gap
-   without changing scope semantics: the flattening carries **per-path scope**
-   (an inner role reached through an `org-a` parent and an `org-b` parent grants
-   in both), which a single rule keyed on the declaring role cannot express. The
-   test file records the attempt in full. **Do:** keep chains well inside 32.
-2. **`IRole.scope` confines only that role's own permissions**, not what it
+1. **`IRole.scope` confines only that role's own permissions**, not what it
    inherits — §3.4. **Do:** declare the scope where the permission is declared,
    or scope the assignment.
-3. **`scopeCombine: 'override'` reads the retagged scoped roles**, so an
+2. **`scopeCombine: 'override'` reads the retagged scoped roles**, so an
    inherited role that declares a child scope shadows the parent assignment at
    that child — §3.2, "Override shadowing". **Do:** stay on the default `union`
    unless every declared scope in the catalog sits at or above the level you
    assign at.
-4. **A role-level `scope: '*'` is honoured as global at runtime, but the field
+3. **A role-level `scope: '*'` is honoured as global at runtime, but the field
    is typed `TScope`.** `IPermission.scope` is `TScope | '*'`
    (`src/core/types/access-control.ts`); `IRole.scope` is `TScope`.
    `effectiveScopeOf`, which both engines use, reads `'*'` at either

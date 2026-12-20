@@ -7,7 +7,7 @@ and every check is denied until you fix it. 5.x refused some of these rows and p
 missing without a word, and production and development could give different answers. These are refused now, with any
 number of roles:
 
-- a role without a text `id` or a list of `permissions`, or whose `inherits` is not a list
+- a role without a text `id` or a list of `permissions`, or whose `inherits` is not a list of text
 - a permission whose `action` or `resource` is missing or not text
 - a policy without a list of `rules`, or a rule without a list of `actions` and `resources`
 - `actions`, `resources` or `targets` that hold anything but lists of text

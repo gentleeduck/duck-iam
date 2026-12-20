@@ -1,5 +1,6 @@
 import { toErrorText } from '../errors/normalize'
 import { IAM_RBAC_CONDITION_DEPTH, MAX_INHERITANCE_DEPTH } from '../rbac'
+import { closeOverInherits } from '../rbac/rbac.libs'
 import { matchesAction, matchesResource, matchesScope } from '../resolve'
 import type { AccessControl } from '../types'
 import {
@@ -83,7 +84,7 @@ export function validateRoles(
     }
   }
 
-  // Cycles are runtime-safe (cut by `resolveEffectiveRoles`' shallowest-depth memo), so they are warnings.
+  // Cycles are runtime-safe (cut by `closeOverInherits`' shallowest-depth memo), so they are warnings.
   const rolesMap = new Map(wellFormed.map((r) => [r.id, r]))
 
   for (const role of wellFormed) {
@@ -111,17 +112,16 @@ export function validateRoles(
     }
   }
 
-  // Chains deeper than MAX_INHERITANCE_DEPTH truncate at runtime, so this is an error caught before deploy.
+  // The engine judges a chain by the same walk and refuses whoever holds such a role, so catch it before deploy.
   for (const role of wellFormed) {
-    const depth = longestInheritanceDepth(role.id, rolesMap)
-    if (depth > MAX_INHERITANCE_DEPTH) {
-      issues.push({
-        type: 'error',
-        code: 'INHERITANCE_TOO_DEEP',
-        message: `Role "${role.id}" has an inheritance chain ${depth} deep; the runtime caps at ${MAX_INHERITANCE_DEPTH} and silently drops anything past it`,
-        roleId: role.id,
-      })
-    }
+    const { outOfReach } = closeOverInherits([role.id], rolesMap)
+    if (outOfReach === undefined) continue
+    issues.push({
+      type: 'error',
+      code: 'INHERITANCE_TOO_DEEP',
+      message: `Role "${role.id}" inherits "${outOfReach.inherited}" from more than ${MAX_INHERITANCE_DEPTH} levels up, so every check is denied for whoever holds it`,
+      roleId: role.id,
+    })
   }
 
   // `createIam` constrains `engine.check` to the declared unions, so an undeclared grant reads as granted but never
@@ -174,8 +174,8 @@ function undeclared(
  * First role on `roleId`'s own inheritance path that the path revisits, or `null` if it has no cycle.
  * NOTE: `onPath` tracks only the current path (added before recursing into parents, removed after), unlike a
  * permanent visited set - a role reached twice via two different parents (a diamond) is not a cycle, only a role
- * reached via itself is. Depth capped at `MAX_INHERITANCE_DEPTH + 1`, as {@link longestInheritanceDepth} is: a
- * chain past the cap already fails `INHERITANCE_TOO_DEEP` there, so giving up here can't hide a live cycle.
+ * reached via itself is. Depth capped at `MAX_INHERITANCE_DEPTH + 1`: a longer cycle has roles too far apart, and
+ * already fails `INHERITANCE_TOO_DEEP`.
  */
 function firstCycleNode(
   roleId: string,
@@ -196,26 +196,6 @@ function firstCycleNode(
     }
     onPath.delete(id)
     return null
-  }
-  return walk(roleId, 0)
-}
-
-/** Longest `inherits` path from `roleId`; cycles cut by `seen`, depth capped at `MAX_INHERITANCE_DEPTH + 1`. */
-function longestInheritanceDepth(roleId: string, rolesMap: Map<string, AccessControl.IRole>): number {
-  const seen = new Set<string>()
-  function walk(id: string, depth: number): number {
-    if (seen.has(id)) return depth
-    if (depth > MAX_INHERITANCE_DEPTH + 1) return depth
-    const role = rolesMap.get(id)
-    if (!role?.inherits?.length) return depth
-    seen.add(id)
-    let max = depth
-    for (const parent of role.inherits) {
-      const d = walk(parent, depth + 1)
-      if (d > max) max = d
-    }
-    seen.delete(id)
-    return max
   }
   return walk(roleId, 0)
 }
