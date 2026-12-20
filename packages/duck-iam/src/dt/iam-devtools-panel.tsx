@@ -23,7 +23,7 @@ export interface IIamDevtoolsProps extends IIamDevtoolsInnerProps {
   position?: PanelPosition
   hideButton?: boolean
   storagePrefix?: string
-  /** Floating gutter in px around the panel. 0 = flush edges (default). */
+  /** Above 0 the panel floats with a fixed 12px gutter; the number itself is not used. 0 = flush edges (default). */
   inset?: number
 }
 

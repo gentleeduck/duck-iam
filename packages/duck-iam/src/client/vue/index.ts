@@ -38,14 +38,16 @@ interface VNode {
   [key: string]: unknown
 }
 
-/** Minimal Vue API surface for dependency injection. */
+/** The four functions of Vue this client calls. */
 interface VueLike {
   ref<T>(value: T): VueRef<T>
-  computed<T>(getter: () => T): Readonly<VueRef<T>>
   inject<T>(key: symbol | string): T | undefined
   provide(key: symbol | string, value: unknown): void
   defineComponent(options: Record<string, unknown>): unknown
-  h(type: unknown, props?: Record<string, unknown> | null, children?: unknown): VNode
+  /** Not called, and free to leave out. */
+  computed?: unknown
+  /** Not called, and free to leave out. */
+  h?: unknown
 }
 
 /** Minimal Vue application instance type. */
@@ -65,12 +67,10 @@ interface VueApp {
  * @returns `{ createAccessState, provideAccess, useAccess, usePermissions, createAccessPlugin, Can, Cannot, IAM_ACCESS_INJECTION_KEY }`.
  * @example
  * ```ts
- * import { ref, computed, inject, provide, defineComponent, h } from 'vue'
+ * import { defineComponent, inject, provide, ref } from 'vue'
  * import { createIamVueAccess } from '@gentleduck/iam/client/vue'
  *
- * export const { useAccess, createAccessPlugin } = createIamVueAccess({
- *   ref, computed, inject, provide, defineComponent, h,
- * })
+ * export const { useAccess, createAccessPlugin } = createIamVueAccess({ ref, inject, provide, defineComponent })
  * ```
  */
 export function createIamVueAccess<

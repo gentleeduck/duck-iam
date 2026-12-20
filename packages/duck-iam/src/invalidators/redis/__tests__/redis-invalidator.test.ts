@@ -396,6 +396,21 @@ describe('createIamRedisInvalidator', () => {
     })
   })
 
+  // A node ignores its own id, so two nodes with one id would ignore each other.
+  it('two nodes have different ids where `crypto.randomUUID` is missing', () => {
+    vi.stubGlobal('crypto', undefined)
+    try {
+      const ids = [makeBus(), makeBus()].map((bus) => {
+        createIamRedisInvalidator({ channel: 't-no-uuid', client: bus.client }).publish({ kind: 'all' })
+        return JSON.parse(bus.published[0] ?? '{}').instanceId
+      })
+      expect(ids).toEqual([expect.stringMatching(/^iam-/), expect.stringMatching(/^iam-/)])
+      expect(ids[0]).not.toBe(ids[1])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('unsubscribes when last handler detaches', () => {
     const bus = makeBus()
     const inv = createIamRedisInvalidator({ client: bus.client, secret: 'k', channel: 'c-1' })

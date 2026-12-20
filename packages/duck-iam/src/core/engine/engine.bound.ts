@@ -62,7 +62,7 @@ export namespace Bound {
 
 /**
  * Builds the bound view over a private engine with the transaction-bound adapter and fresh caches.
- * NOTE: fresh caches always miss, so reads see uncommitted writes and never leak them into the shared caches.
+ * NOTE: caches of its own, so what it reads of the uncommitted writes never enters the shared ones.
  */
 export function buildBoundEngine<
   TAction extends string,

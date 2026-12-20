@@ -336,8 +336,11 @@ export namespace IamEngineTypes {
     /** Called when an error occurs during evaluation. The engine then returns a deny. */
     onError?(error: Error, request: IamRequest.IAccessRequest<TAction, TResource, TScope>): void | Promise<void>
     /**
-     * Called with the policy id (not the object) when one policy throws; the only signal a stored row is broken.
-     * SECURITY: the policy still votes: deny if it has a deny rule, else `defaultEffect`.
+     * Called with the policy id (not the object) when a policy throws while it is evaluated or cannot be compiled, and
+     * once for a stored rule or target that can never match.
+     * SECURITY: one that throws still votes: deny if it has a deny rule, else `defaultEffect`. One that cannot be
+     * compiled denies every check.
+     * NOTE: a row the adapter cannot read goes to the adapter's own `onPolicyError`; here only `onError` sees it.
      * See {@link AccessControl.PolicyErrorHandler}.
      */
     onPolicyError?(error: Error, policyId: string): void

@@ -74,3 +74,28 @@ describe('next middleware: a string rule pattern matches as a prefix', () => {
     expect(can.mock.calls[1]?.[2]).toMatchObject({ type: 'admin' })
   })
 })
+
+// SECURITY: a `g` or `y` RegExp remembers where its last match ended, so it would miss every second request, and a
+// request that matches no rule passes unchecked.
+describe('next middleware: a RegExp rule pattern answers every request the same way', () => {
+  it.each([
+    ['g', /^\/admin/g],
+    ['y', /\/admin/y],
+    ['gi', /^\/ADMIN/gi],
+  ])('with the `%s` flag', async (_flags, pattern) => {
+    const engine = new IamEngine<Action, ResourceType, RoleId>({
+      adapter: new IamMemoryAdapter<Action, ResourceType, RoleId>({
+        assignments: { u1: ['reader'] },
+        roles: [reader],
+      }),
+    })
+    const mw = createIamNextMiddleware<Action, ResourceType, RoleId>(engine, {
+      getUserId: () => 'u1',
+      rules: [{ action: 'read', pattern, resource: 'admin' }],
+    })
+
+    const statuses: Array<number | undefined> = []
+    for (let i = 0; i < 4; i++) statuses.push((await mw(new Request('https://example.com/admin')))?.status)
+    expect(statuses).toEqual([403, 403, 403, 403])
+  })
+})

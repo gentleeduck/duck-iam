@@ -220,7 +220,7 @@ function longestInheritanceDepth(roleId: string, rolesMap: Map<string, AccessCon
 }
 
 /**
- * Flag target pairs no allow rule covers, since a matched target with no matching rule folds to `deny`.
+ * Flag target pairs no allow rule covers: the policy names them and can never allow them.
  * Only runs once the policy has an allow rule, so a purely restrictive policy is left alone.
  */
 function checkTargetIsReachable(p: Record<string, unknown>, issues: IamValidate.IIssue[]): void {
@@ -272,9 +272,8 @@ function checkTargetIsReachable(p: Record<string, unknown>, issues: IamValidate.
         type: 'error',
         code: 'UNREACHABLE_TARGET',
         message:
-          `Target admits ${pair} but no allow rule covers it, ` +
-          'so every request matching it is denied by this policy. Add a rule that allows it, ' +
-          'or narrow the target.',
+          `Target admits ${pair} but no allow rule covers it, so this policy can never allow it. ` +
+          'Add a rule that allows it, or narrow the target.',
         path: 'targets',
       })
     }

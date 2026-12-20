@@ -19,7 +19,10 @@ import { iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literal
 
 /** Redis adapter integration types. Type-only namespace - zero bundle cost. */
 export namespace IamRedis {
-  /** Minimal Redis client surface {@link IamRedisAdapter} needs; ioredis and node-redis v4+ both satisfy it. */
+  /**
+   * Minimal Redis client surface {@link IamRedisAdapter} needs. ioredis satisfies it; node-redis v4+ needs a small
+   * wrapper, because it spells the commands `hSet`, `hGetAll`, `sAdd`.
+   */
   export interface ILike {
     get(key: string): Promise<string | null>
     set(key: string, value: string): Promise<unknown>
@@ -44,7 +47,7 @@ export namespace IamRedis {
 
   /** Describes the configuration required to construct a {@link IamRedisAdapter}. */
   export interface IConfig<TClient extends ILike = ILike> {
-    /** Provides the Redis client instance (ioredis, node-redis v4+, or compatible). */
+    /** Provides the Redis client instance: ioredis, or a wrapper with the same commands. */
     client: TClient
     /** Optional key prefix that namespaces every duck-iam key. */
     keyPrefix?: string
@@ -70,7 +73,7 @@ export namespace IamRedis {
  * @template TResource - Constrains valid resource strings.
  * @template TRole - Constrains valid role strings.
  * @template TScope - Constrains valid scope strings.
- * @template TClient - The Redis client surface required; ioredis and node-redis v4+ both satisfy it.
+ * @template TClient - The Redis client surface required; see {@link IamRedis.ILike}.
  */
 export class IamRedisAdapter<
   TAction extends string = string,
@@ -249,14 +252,19 @@ export class IamRedisAdapter<
     })
   }
 
-  /** Cross-process atomic legacy-assignment migration via Redis EVAL; ARGV pairs `[migrated, legacy]`. */
+  /**
+   * Cross-process atomic legacy-assignment migration via Redis EVAL; ARGV pairs `[migrated, legacy]`.
+   * SECURITY: only a member that is still there is rewritten. The pairs come from an earlier read, and a grant
+   * revoked since then must stay revoked.
+   */
   private static readonly _MIGRATE_LUA = `
     local key = KEYS[1]
     for i = 1, #ARGV, 2 do
       local migrated = ARGV[i]
       local legacy = ARGV[i + 1]
-      redis.call('SADD', key, migrated)
-      redis.call('SREM', key, legacy)
+      if redis.call('SREM', key, legacy) == 1 then
+        redis.call('SADD', key, migrated)
+      end
     end
     return 'OK'
   `

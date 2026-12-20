@@ -833,6 +833,26 @@ describe('IamDrizzleAdapter', () => {
       expect(errors[0]?.rowId).toBe('bad')
     })
 
+    it('refuses a role row that parses but has the wrong shape', async () => {
+      const errors: Array<{ message: string; rowId: string }> = []
+      const mock = makeDrizzleMock()
+      const adapter = new IamDrizzleAdapter<A, R, Ro, S>({
+        ...mock.config,
+        onPolicyError: (err, ctx) => errors.push({ message: err.message, rowId: ctx.rowId }),
+      })
+      mock.tables.roles.push({
+        id: 'bad',
+        name: 'b',
+        description: null,
+        permissions: '{"action":"read","resource":"post"}',
+        inherits: '[]',
+        scope: null,
+        metadata: null,
+      })
+      await expect(adapter.listRoles()).rejects.toThrow('IAM_UNREADABLE_ROLE')
+      expect(errors).toEqual([{ message: 'Invalid role "bad": Role must have a "permissions" array', rowId: 'bad' }])
+    })
+
     it('getPolicy throws when the row fails validation, rather than reading as absent', async () => {
       const errors: Array<{ rowId: string }> = []
       const mock = makeDrizzleMock()

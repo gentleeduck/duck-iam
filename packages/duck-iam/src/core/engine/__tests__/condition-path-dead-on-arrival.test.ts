@@ -4,8 +4,9 @@ import type { AccessControl } from '../../types'
 import { IamEngine } from '../engine'
 
 // `resolve` answers `null` for a path whose root is not subject/resource/environment, or whose segments include a
-// prototype key - on every request, for every input. A rule reading one can never match, so a deny written that
-// way never fires. An absent *attribute* is not the same thing and stays silent: only the request knows that.
+// prototype key - on every request, for every input. A condition reading one has a single answer: with `eq` a deny
+// never fires, with `neq` an allow grants everybody. An absent *attribute* is not the same thing and stays silent:
+// only the request knows that.
 
 const POST = { attributes: { sensitive: true }, id: 'p1', type: 'post' } as const
 const ROLES: AccessControl.IRole[] = [{ id: 'editor', name: 'E', permissions: [] }]
@@ -66,9 +67,9 @@ describe('a condition reading a path that can never resolve is reported', () => 
       expect(await engine.can('u1', 'delete', POST)).toBe(true)
       expect(reported).toHaveLength(1)
       expect(reported[0]).toContain('guard|')
-      expect(reported[0]).toContain('"user.banned"')
+      expect(reported[0]).toContain('(deny) reads "user.banned"')
       expect(reported[0]).toMatch(/resolves to null on every request/)
-      expect(reported[0]).toMatch(/a deny written this way never fires/)
+      expect(reported[0]).toMatch(/never true with "eq" or "in"/)
     })
   }
 
@@ -87,10 +88,21 @@ describe('a condition reading a path that can never resolve is reported', () => 
     }
   })
 
-  it('says "an allow" for an allow rule', async () => {
+  it('names an allow rule as one', async () => {
     const { engine, reported } = await build(policyFor('user.banned', 'allow'))
     await engine.can('u1', 'delete', POST)
-    expect(reported[0]).toMatch(/an allow written this way never fires/)
+    expect(reported[0]).toContain('(allow) reads "user.banned"')
+  })
+
+  it('says that neq on such a path always holds, which is how an allow grants everybody', async () => {
+    const guard = policyFor('user.banned', 'allow')
+    const rules = guard.rules.map((rule) => ({
+      ...rule,
+      conditions: { all: [{ field: 'user.banned', operator: 'neq' as const, value: true }] },
+    }))
+    const { engine, reported } = await build({ ...guard, rules })
+    expect(await engine.can('u1', 'delete', POST)).toBe(true)
+    expect(reported[0]).toMatch(/always true with "neq", "nin", "not_contains" or "not_exists"/)
   })
 
   it('stays silent for a merely absent attribute, which only the request can know', async () => {

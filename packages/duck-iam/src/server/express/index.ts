@@ -175,7 +175,7 @@ export function iamAccessMiddleware<
   TRole extends string = string,
   TScope extends string = string,
 >(
-  engine: IamEngine<TAction, TResource, TRole, TScope>,
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   opts: IamExpress.IOptions<NoInfer<TScope>, NoInfer<TAction>, NoInfer<TResource>> = {},
 ): Middleware {
   const {
@@ -229,7 +229,7 @@ export function iamGuard<
   TRole extends string = string,
   TScope extends string = string,
 >(
-  engine: IamEngine<TAction, TResource, TRole, TScope>,
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   action: TAction,
   resourceType: TResource,
   opts: Pick<IamExpress.IOptions<TScope>, 'getUserId' | 'getEnvironment' | 'onDenied' | 'onError'> & {
@@ -315,7 +315,7 @@ export function iamAdminRouter<
   TRole extends string = string,
   TScope extends string = string,
 >(
-  engine: IamEngine<TAction, TResource, TRole, TScope>,
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   opts: IamExpress.IAdminRouterOptions,
 ): (Router: () => ExpressRouterLike) => ExpressRouterLike {
   if (!opts || typeof opts.authorize !== 'function') {

@@ -37,6 +37,23 @@ describe('http adapter builds path segments safely', () => {
   it('an empty id is a miss and never reaches the network', async () => {
     const { adapter, fetchSpy } = adapterWithSpy('null')
     expect(await adapter.getPolicy('')).toBeNull()
+    expect(await adapter.getSubjectScopedRoles('')).toEqual([])
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  // SECURITY: `DELETE /policies/` is the address of the whole list, not of one policy.
+  it.each<[string, (adapter: IamHttpAdapter) => Promise<void>]>([
+    ['deletePolicy', (a) => a.deletePolicy('')],
+    ['deleteRole', (a) => a.deleteRole('')],
+    ['assignRole without a subject', (a) => a.assignRole('', 'editor')],
+    ['assignRole without a role', (a) => a.assignRole('u1', '')],
+    ['assignRole with a role that is not text', (a) => a.assignRole('u1', 5 as never)],
+    ['revokeRole without a subject', (a) => a.revokeRole('', 'editor')],
+    ['revokeRole without a role', (a) => a.revokeRole('u1', '')],
+    ['setSubjectAttributes', (a) => a.setSubjectAttributes('', { tier: 'gold' })],
+  ])('an empty id is refused on a write and never reaches the network: %s', async (_name, write) => {
+    const { adapter, fetchSpy } = adapterWithSpy()
+    expect(await rejectsWithIdInvalid(write(adapter), 'empty')).toBe(true)
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 })

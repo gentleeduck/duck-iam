@@ -308,6 +308,22 @@ describe('IamFileAdapter', () => {
       expect(metaOf(err as IamError<'IAM_FILE_PATH_INVALID'>, 'IAM_FILE_PATH_INVALID').reason).toBe('escapes-rootdir')
     })
 
+    it('rejects a relative rootDir, which would depend on the working directory', () => {
+      const err = thrown(
+        () =>
+          new IamFileAdapter<Action, Resource, Role, Scope>({
+            path: '/srv/iam/store.json',
+            rootDir: 'srv/iam',
+            fs: makeFakeFS(),
+          }),
+      )
+      expect(hasIamErrorCode(err, 'IAM_FILE_PATH_INVALID')).toBe(true)
+      expect(metaOf(err as IamError<'IAM_FILE_PATH_INVALID'>, 'IAM_FILE_PATH_INVALID')).toEqual({
+        reason: 'rootdir-not-absolute',
+        rootDir: 'srv/iam',
+      })
+    })
+
     // The missing-`rootDir` warning is tested in `file-rootdir-warn.test.ts`: the compliance call above trips
     // its module-level latch at collection time, so no test here could observe it.
 
@@ -360,6 +376,27 @@ describe('IamFileAdapter', () => {
         fs,
       })
       await expect(adapter.listPolicies()).rejects.toThrow(/ELOOP/)
+    })
+
+    it('rethrows a non-ENOENT realpath error of the folder too', async () => {
+      // SECURITY: the file is not there yet, and nothing shows where its folder really is.
+      const fs: IamFile.IFS = {
+        async readFile() {
+          return JSON.stringify({ policies: {}, roles: {}, assignments: {}, attributes: {} })
+        },
+        async writeFile() {},
+        async mkdir() {},
+        async realpath(p: string): Promise<string> {
+          const code = p === '/srv/iam/store.json' ? 'ENOENT' : 'EACCES'
+          throw Object.assign(new Error(code), { code })
+        },
+      }
+      const adapter = new IamFileAdapter<Action, Resource, Role, Scope>({
+        path: '/srv/iam/store.json',
+        rootDir: '/srv/iam',
+        fs,
+      })
+      await expect(adapter.listPolicies()).rejects.toThrow(/EACCES/)
     })
 
     it('still falls back to parent realpath when file is ENOENT', async () => {

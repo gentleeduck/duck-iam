@@ -39,7 +39,7 @@ export namespace IamClient {
   > = Record<PermissionKey<TAction, TResource, TScope>, boolean>
 
   /**
-   * What `engine.permissions()` returns: only the keys that were checked.
+   * A map that holds only the keys that were checked, as `engine.permissions()` builds it and the clients take it.
    * Lookups default a missing key to `false`, so it behaves like {@link PermissionMap} at runtime.
    */
   export type PartialPermissionMap<

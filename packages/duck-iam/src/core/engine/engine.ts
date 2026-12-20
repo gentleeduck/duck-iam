@@ -733,7 +733,7 @@ export class IamEngine<
     const signals: { failOpen?: boolean } = {}
     let verdict: { allowed: boolean; decision?: AccessControl.IDecision }
     try {
-      // Normalise non-array roles; string would substring-match `contains <role>`.
+      // Normalise non-array roles; a string would be read as a list of its letters.
       if (req.subject && !Array.isArray(req.subject.roles)) {
         req = { ...req, subject: { ...req.subject, roles: [] } }
       }
@@ -895,10 +895,26 @@ export class IamEngine<
     return ensureEnvNow(req)
   }
 
-  /** Wraps `onPolicyError` to take the policy object `_evaluateOnce` has in hand, extracting just its `id`. */
+  /** The last `onPolicyError` seen and its wrapper. */
+  private _policyErrorReporter:
+    | {
+        readonly hook: NonNullable<IamEngineTypes.IHooks<TAction, TResource, TScope>['onPolicyError']>
+        readonly report: (err: Error, policy: AccessControl.IPolicy) => void
+      }
+    | undefined
+
+  /**
+   * Wraps `onPolicyError` to take the policy object `_evaluateOnce` has in hand, extracting just its `id`.
+   * NOTE: one wrapper per hook, not one per check: a throwing hook is reported once, and the wrapper is what that
+   * is remembered by.
+   */
   private _onPolicyErrorAdapter(): ((err: Error, policy: AccessControl.IPolicy) => void) | undefined {
-    const onPolicyErrorHook = this._hooks.onPolicyError
-    return onPolicyErrorHook ? (err, policy) => onPolicyErrorHook(err, policy.id) : undefined
+    const hook = this._hooks.onPolicyError
+    if (!hook) return undefined
+    if (this._policyErrorReporter?.hook !== hook) {
+      this._policyErrorReporter = { hook, report: (err, policy) => hook(err, policy.id) }
+    }
+    return this._policyErrorReporter.report
   }
 
   /**
@@ -1024,7 +1040,7 @@ export class IamEngine<
 
   /**
    * A development-mode trace of why a check was allowed or denied: matched policies, fired rules, condition values.
-   * Runs `beforeEvaluate` but no other hook.
+   * Runs `beforeEvaluate`. No other hook fires, except `onPolicyError` when loading finds a broken row.
    *
    * @throws In production mode, or when `subjectId` is not a non-empty string of at most 1024 chars.
    */
@@ -1191,15 +1207,15 @@ export class IamEngine<
 
   /**
    * A view whose adapter runs on the transaction handle `client` and whose invalidations buffer into `pending`.
-   * Reads use empty caches, so they see the transaction's own writes.
+   * Its caches are its own and start empty, so it reads what the transaction has written. Each `perms.admin` write
+   * clears them; a row written with `client` itself after a read is not seen.
    *
    * ```ts
-   * let pending
-   * await db.transaction(async (tx) => {
+   * const pending = await db.transaction(async (tx) => {
    *   const perms = iam.withTransaction(tx)
    *   await perms.admin.assignRole(userId, 'admin', orgId)
    *   await tx.insert(members).values({ userId, orgId })
-   *   pending = perms.pending
+   *   return perms.pending
    * })
    * await pending.flush() // invalidate and broadcast only after the commit
    * ```
@@ -1265,7 +1281,7 @@ export class IamEngine<
    * Warms policies and the compiled permission table (read in both modes) at startup; call once.
    * A policy or role the table cannot compile throws here, at boot.
    * `validator: true` also loads the validators and runs them over every stored policy and role, throwing on the
-   * first boot where any is invalid — the only check on rows that did not arrive through `engine.admin`.
+   * first boot where any is invalid — the only check on rows seeded into a memory adapter or read by one of your own.
    */
   async preload(opts: { validator?: boolean } = {}): Promise<void> {
     await preloadEngine({

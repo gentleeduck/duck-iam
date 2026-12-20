@@ -191,7 +191,7 @@ export function iamAccessMiddleware<
   TRole extends string = string,
   TScope extends string = string,
 >(
-  engine: IamEngine<TAction, TResource, TRole, TScope>,
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   opts: IamHono.IOptions<NoInfer<TScope>, NoInfer<TAction>, NoInfer<TResource>> = {},
 ): HonoMiddleware {
   const {
@@ -256,7 +256,7 @@ export function iamBindAdminRouter<
   TScope extends string = string,
 >(
   router: IamHono.IRouterLike,
-  engine: IamEngine<TAction, TResource, TRole, TScope>,
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   opts: IamHono.IAdminOptions,
 ): IamHono.IRouterLike {
   if (!opts || typeof opts.authorize !== 'function') {
@@ -443,7 +443,7 @@ export function iamGuard<
   TRole extends string = string,
   TScope extends string = string,
 >(
-  engine: IamEngine<TAction, TResource, TRole, TScope>,
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   action: TAction,
   resourceType: TResource,
   opts: Pick<

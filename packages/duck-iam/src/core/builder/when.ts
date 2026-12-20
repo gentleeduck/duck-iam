@@ -59,14 +59,14 @@ export class When<
   private _items: Array<AccessControl.ICondition | AccessControl.IConditionGroup> = []
 
   /**
-   * Appends a raw condition. `field` is a typed dot-path into `TContext`; `value` is inferred from it.
-   * Omit `value` for `exists`.
+   * Appends a raw condition. `field` is a typed dot-path into `TContext`; `value` is inferred from it, except that
+   * any string is accepted, since it may be a `$`-path. Omit `value` for `exists`.
    *
    * @example
    * ```ts
-   * w.check('subject.attributes.status', 'eq', 'banned')   // OK
-   * w.check('resource.attributes.status', 'eq', 'deleted') // ERROR if 'deleted' not in type
-   * w.check('subject.attributes.age', 'eq', 30)            // ERROR if 'age' not in type
+   * w.check('subject.attributes.status', 'eq', 'banned') // OK
+   * w.check('subject.attributes.status', 'eq', 5)        // ERROR if 'status' is not a number
+   * w.check('subject.attributes.age', 'eq', 30)          // ERROR if 'age' not in type
    * ```
    */
   check<P extends DotPath.FlexibleDotPaths<TContext>>(

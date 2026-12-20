@@ -606,11 +606,10 @@ describe('IamRedisAdapter', () => {
         smembers: r.smembers.bind(r),
         async eval(script: string, numkeys: number, ...keysAndArgs: string[]): Promise<unknown> {
           evalCalls.push([script, numkeys, keysAndArgs])
-          // Simulate Lua execution: read ARGV pairs, SADD migrated, SREM legacy.
+          // Simulate Lua execution: read ARGV pairs, SREM legacy, SADD migrated when it was there.
           const key = keysAndArgs[0]!
           for (let i = 1; i < keysAndArgs.length; i += 2) {
-            await r.sadd(key, keysAndArgs[i]!)
-            await r.srem(key, keysAndArgs[i + 1]!)
+            if ((await r.srem(key, keysAndArgs[i + 1]!)) === 1) await r.sadd(key, keysAndArgs[i]!)
           }
           return 'OK'
         },

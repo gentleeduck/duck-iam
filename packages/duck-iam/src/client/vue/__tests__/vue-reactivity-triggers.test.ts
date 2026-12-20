@@ -3,7 +3,7 @@ import type { IamClient } from '../../../core/types'
 import { createIamVueAccess } from '../index'
 
 // A real `ref` notifies only when the value's identity changes, so an update made in place is invisible.
-// These tests model that rule instead of installing `vue`, which is an optional peer dep.
+// These tests model that rule with a stand-in; `vue-itself.test.ts` does one update on Vue.
 
 type A = 'read' | 'create'
 type R = 'post'
@@ -69,6 +69,16 @@ describe('every vue state change the client makes is one a real ref would notify
     expect(triggersOf(state.permissions)).toBe(1)
     expect(triggersOf(state.loading)).toBe(1)
     expect(triggersOf(state.error)).toBe(0)
+  })
+
+  it('cannot() is true until the map is there, and the opposite of can() after that', async () => {
+    const { vue } = makeTrackingVue()
+    const { usePermissions } = createIamVueAccess<A, R, S>(vue)
+    const state = usePermissions(() => Promise.resolve(MAP))
+    expect(state.cannot('read', 'post')).toBe(true)
+    await state.refetch()
+    expect(state.cannot('read', 'post')).toBe(false)
+    expect(state.cannot('create', 'post')).toBe(true)
   })
 
   it('a failed load wakes error and loading, and leaves the map cleared', async () => {

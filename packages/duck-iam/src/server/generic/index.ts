@@ -466,7 +466,9 @@ export function iamErrorToAuditString(err: unknown, includeMessage?: boolean): s
     return `<non-Error ${typeof err}> ${capped}`
   }
   if (err instanceof Error) {
-    return err.constructor?.name ?? 'Error'
+    // The class behind an `IamError` is the error kit's, whose own name says nothing. Told apart by `name`, not
+    // `instanceof`: a second copy of this package throws another class.
+    return err.name === 'IamError' ? err.name : (err.constructor?.name ?? 'Error')
   }
   if (err === undefined) return 'undefined'
   if (err === null) return 'null'
@@ -589,7 +591,11 @@ export function createIamSubjectCan<
   TResource extends string = string,
   TRole extends string = string,
   TScope extends string = string,
->(engine: IamEngine<TAction, TResource, TRole, TScope>, subjectId: string, environment?: IamRequest.IEnvironment) {
+>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  subjectId: string,
+  environment?: IamRequest.IEnvironment,
+) {
   return (
     action: TAction,
     resourceType: TResource,

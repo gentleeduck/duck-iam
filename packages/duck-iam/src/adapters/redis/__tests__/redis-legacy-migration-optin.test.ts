@@ -52,6 +52,10 @@ class SetOnlyRedis implements IamRedis.ILike {
   }
 }
 
+async function refuse(): Promise<never> {
+  throw new Error('READONLY this is a replica')
+}
+
 // "Exactly one space, no NUL" is a guess: a global grant of role `admin org1` reads as `admin` in `org1`, and the
 // migration would rewrite it that way.
 describe('redis legacy assignment migration is opt-in', () => {
@@ -83,6 +87,23 @@ describe('redis legacy assignment migration is opt-in', () => {
     const { adapter, client } = await seeded(true)
     expect(await adapter.getSubjectScopedRoles('u1')).toEqual([{ role: 'admin', scope: 'org1' }])
     expect(Array.from(client.sets.get('assignments:u1') ?? [])).toEqual([`admin${String.fromCharCode(0)}org1`])
+  })
+
+  it.each([
+    ['in a script', { eval: refuse }],
+    ['with SADD', { sadd: refuse }],
+  ])('a rewrite that fails %s is reported, and the role still counts', async (_name, broken) => {
+    const reported: [string, string][] = []
+    const client = new SetOnlyRedis()
+    await client.sadd('assignments:u1', 'admin org1')
+    const adapter = new IamRedisAdapter<string, string, string, string>({
+      client: Object.assign(client, broken),
+      migrateLegacyAssignments: true,
+      onPolicyError: (err, ctx) => reported.push([err.message, ctx.rowId]),
+    })
+    expect(await adapter.getSubjectScopedRoles('u1')).toEqual([{ role: 'admin', scope: 'org1' }])
+    expect(reported).toEqual([['READONLY this is a replica', 'assignments:u1']])
+    expect(Array.from(client.sets.get('assignments:u1') ?? [])).toEqual(['admin org1'])
   })
 
   // Control: the flag must not change how a NUL-encoded member decodes.

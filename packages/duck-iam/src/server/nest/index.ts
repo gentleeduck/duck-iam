@@ -69,8 +69,8 @@ export const IAM_ACCESS_METADATA_KEY = 'duck-iam:authorize'
 export namespace IamNest {
   /**
    * Builds the error thrown for a refused request, matching every other adapter's "401 without a user" contract
-   * (or a CSRF 403, for {@link IAdminOptions.onForbidden}). Nest's base filter duck-types `statusCode`, not
-   * `status`: set it, or return an `HttpException`.
+   * (or a CSRF 403, for {@link IAdminOptions.onForbidden}). Return an `HttpException`: Nest's base filter answers any
+   * other `Error` with a 500 unless it has `status`, `statusCode` and a boolean `expose`.
    */
   export type RequestErrorBuilder = (request: NestRequest) => Error
 
@@ -261,7 +261,10 @@ export function iamNestAccessGuard<
   TResource extends string = string,
   TRole extends string = string,
   TScope extends string = string,
->(engine: IamEngine<TAction, TResource, TRole, TScope>, opts: IamNest.IGuardOptions<TScope, TAction, TResource> = {}) {
+>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  opts: IamNest.IGuardOptions<TScope, TAction, TResource> = {},
+) {
   const {
     getUserId = (req: NestRequest) => (req.user?.id as string) ?? (req.user?.sub as string) ?? null,
     getEnvironment = (req: NestRequest) => iamExtractEnvironment(req),
@@ -363,6 +366,7 @@ export const IAM_ACCESS_ENGINE_TOKEN = 'ACCESS_ENGINE'
  * @template TResource - Constrains valid resource strings.
  * @template TRole - Constrains valid role strings.
  * @template TScope - Constrains valid scope strings.
+ * @template TMode - Inferred from `factory`, so the engine keeps the type of its mode.
  * @param factory - Provides the sync or async engine factory.
  * @returns A `{ provide, useFactory }` descriptor for NestJS DI.
  */
@@ -371,7 +375,12 @@ export function createIamEngineProvider<
   TResource extends string = string,
   TRole extends string = string,
   TScope extends string = string,
->(factory: () => IamEngine<TAction, TResource, TRole, TScope> | Promise<IamEngine<TAction, TResource, TRole, TScope>>) {
+  TMode extends AccessControl.Mode = 'production',
+>(
+  factory: () =>
+    | IamEngine<TAction, TResource, TRole, TScope, TMode>
+    | Promise<IamEngine<TAction, TResource, TRole, TScope, TMode>>,
+) {
   return {
     provide: IAM_ACCESS_ENGINE_TOKEN,
     useFactory: factory,
@@ -379,11 +388,12 @@ export function createIamEngineProvider<
 }
 
 /**
- * Error carrying both `status` (for express-style consumers) and `statusCode`.
- * INFO: Nest's base filter answers 500 for a non-`HttpException` unless it has `statusCode` and a message.
+ * Builds an error Nest's base filter answers with `statusCode` and this message.
+ * NOTE: up to Nest 11 the filter reads `statusCode` alone; from Nest 12 an `Error` also needs `status` and a boolean
+ * `expose`, as the `http-errors` package sets them. Without all three it answers 500.
  */
 function adminHttpError(message: string, statusCode: number): Error {
-  return Object.assign(new Error(message), { status: statusCode, statusCode })
+  return Object.assign(new Error(message), { expose: statusCode < 500, status: statusCode, statusCode })
 }
 
 /**
@@ -422,7 +432,7 @@ export function createIamAdminOperations<
   TResource extends string = string,
   TRole extends string = string,
   TScope extends string = string,
->(engine: IamEngine<TAction, TResource, TRole, TScope>, opts: IamNest.IAdminOptions) {
+>(engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>, opts: IamNest.IAdminOptions) {
   if (!opts || typeof opts.authorize !== 'function') {
     throwIamError('IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED', { framework: 'nest', fn: 'createIamAdminOperations' })
   }
@@ -494,19 +504,22 @@ export function createIamAdminOperations<
     }
   }
 
-  /** Read gate: the same CSRF and `authorize` phase as a mutation, with no audit event. */
-  const gate = async (req: NestRequest): Promise<void> => {
+  /** Read gate: the same CSRF and `authorize` phase as a mutation, and the same error mapping, with no audit event. */
+  const runRead = async <T>(req: NestRequest, read: () => Promise<T>): Promise<T> => {
     await gateWithActor(req)
+    try {
+      return await read()
+    } catch (err) {
+      throw asThrowable(err, req)
+    }
   }
 
   return {
     async listPolicies(req: NestRequest) {
-      await gate(req)
-      return engine.admin.listPolicies()
+      return runRead(req, () => engine.admin.listPolicies())
     },
     async listRoles(req: NestRequest) {
-      await gate(req)
-      return engine.admin.listRoles()
+      return runRead(req, () => engine.admin.listRoles())
     },
     async savePolicy(req: NestRequest, body: AccessControl.IPolicy<TAction, TResource, TRole>) {
       // `iamAuditIdOf`, not a cast: the declared type is only what the controller promises, not the JSON that arrived.

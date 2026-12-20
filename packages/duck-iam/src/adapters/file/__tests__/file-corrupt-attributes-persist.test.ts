@@ -61,6 +61,24 @@ describe('file adapter: a corrupt attributes row survives a flush', () => {
     expect(Object.hasOwn(onDisk, 'corruptAttributes')).toBe(false)
   })
 
+  // A list of objects is no attribute value. Read without it, a deny that tests the attribute would not apply.
+  it('counts a row with one value no condition can read as corrupt', async () => {
+    const { fs } = makeFs(
+      JSON.stringify({ attributes: { bad: { banned: [{ since: 1 }], tier: 'gold' } }, policies: {}, roles: {} }),
+    )
+    const reports: string[] = []
+    const adapter = new IamFileAdapter({
+      fs,
+      onPolicyError: (err) => reports.push(err.message),
+      path: '/store.json',
+      rootDir: '/',
+    })
+
+    expect(await rejectsWithAttributesCorrupt(adapter.getSubjectAttributes('bad'))).toBe(true)
+    expect(reports).toHaveLength(1)
+    expect(reports[0]).toContain('attribute values must be scalars, arrays of scalars, or flat records of scalars')
+  })
+
   it('keeps the unrelated rows and the unrelated write', async () => {
     const { fs, read } = makeFs(CORRUPT)
     const adapter = adapterOn(fs)

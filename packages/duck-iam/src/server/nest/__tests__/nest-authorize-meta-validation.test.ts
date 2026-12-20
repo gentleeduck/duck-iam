@@ -1,7 +1,9 @@
+// Nest loads `reflect-metadata`, so these run with it, as an app does.
+import '@nestjs/common'
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamEngine } from '../../../core/engine'
-import { iamNestAccessGuard } from '../index'
+import { IamAuthorize, iamNestAccessGuard } from '../index'
 
 // SECURITY: absent `@IamAuthorize` metadata allows, but present-and-unreadable metadata is denied and reported
 // through `onError`, so a broken decorator closes the route instead of opening it.
@@ -73,6 +75,31 @@ describe('a handler decorated with unreadable metadata is denied, not allowed', 
     const guard = iamNestAccessGuard(engine)
     await guard(makeCtx(handlerWith({ scope: 7 })))
     expect(can).not.toHaveBeenCalled()
+  })
+})
+
+// SECURITY: a decorator that wraps the method hands Nest another function. One that copies the Reflect metadata, as
+// the common ones do, must not open the route.
+describe('a handler that another decorator wrapped is still checked', () => {
+  function wrapped(action: string): object {
+    const original = function handler() {
+      return null
+    }
+    IamAuthorize({ action, resource: 'post' })({}, 'route', { configurable: true, value: original, writable: true })
+    const wrapper = function handler() {
+      return original()
+    }
+    for (const key of Reflect.getMetadataKeys(original)) {
+      Reflect.defineMetadata(key, Reflect.getMetadata(key, original), wrapper)
+    }
+    return wrapper
+  }
+
+  it.each([
+    ['read', true],
+    ['delete', false],
+  ])('a viewer asking to %s: %s', async (action, answer) => {
+    expect(await iamNestAccessGuard(makeEngine())(makeCtx(wrapped(action)))).toBe(answer)
   })
 })
 

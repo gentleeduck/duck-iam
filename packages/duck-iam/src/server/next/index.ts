@@ -191,7 +191,7 @@ export function withIamAccess<
   TRole extends string = string,
   TScope extends string = string,
 >(
-  engine: IamEngine<TAction, TResource, TRole, TScope>,
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   action: TAction,
   resourceType: TResource,
   handler: RouteHandler,
@@ -254,7 +254,7 @@ export async function checkIamAccess<
   TRole extends string = string,
   TScope extends string = string,
 >(
-  engine: IamEngine<TAction, TResource, TRole, TScope>,
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   subjectId: string,
   action: TAction,
   resourceType: TResource,
@@ -334,7 +334,10 @@ export function createIamNextMiddleware<
   TResource extends string = string,
   TRole extends string = string,
   TScope extends string = string,
->(engine: IamEngine<TAction, TResource, TRole, TScope>, opts: IamNext.IMiddlewareOptions<TAction, TResource, TScope>) {
+>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  opts: IamNext.IMiddlewareOptions<TAction, TResource, TScope>,
+) {
   // Same environment default as `withIamAccess`, so environment-conditioned rules behave alike.
   const {
     getEnvironment = (req: Request) =>
@@ -449,7 +452,7 @@ export function createIamAdminHandlers<
   TResource extends string = string,
   TRole extends string = string,
   TScope extends string = string,
->(engine: IamEngine<TAction, TResource, TRole, TScope>, opts: IamNext.IAdminOptions) {
+>(engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>, opts: IamNext.IAdminOptions) {
   if (!opts || typeof opts.authorize !== 'function') {
     throwIamError('IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED', { framework: 'next', fn: 'createIamAdminHandlers' })
   }

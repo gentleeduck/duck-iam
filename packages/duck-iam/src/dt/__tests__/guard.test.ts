@@ -1,3 +1,6 @@
+import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import { build } from 'tsdown'
 import { afterEach, describe, expect, it } from 'vitest'
 import { isDevtoolsAllowed } from '../lib/guard'
 import type { IamIDevtoolsEngine } from '../lib/types'
@@ -97,5 +100,38 @@ describe('devtools guard: the signals that still allow', () => {
   it('still blocks a development engine under NODE_ENV=production', () => {
     process.env.NODE_ENV = 'production'
     expect(isDevtoolsAllowed(engineInMode('development'))).toBe(false)
+  })
+})
+
+// A browser has no `process`. An app's bundler writes its `NODE_ENV` over the text `process.env.NODE_ENV` instead.
+describe('devtools guard: in a browser bundle', () => {
+  /** The guard as a bundler emits it, run where there is no `process`. */
+  async function bundledGuard(nodeEnv: string): Promise<typeof isDevtoolsAllowed> {
+    const [bundle] = await build({
+      clean: false,
+      config: false,
+      define: { 'process.env.NODE_ENV': JSON.stringify(nodeEnv) },
+      dts: false,
+      entry: fileURLToPath(new URL('../lib/guard.ts', import.meta.url)),
+      format: 'iife',
+      globalName: 'guard',
+      logLevel: 'silent',
+      platform: 'browser',
+      write: false,
+    })
+    const chunk = bundle?.chunks[0]
+    if (chunk?.type !== 'chunk') throw new Error('the guard was not bundled')
+    return runInNewContext(`${chunk.code}\nguard.isDevtoolsAllowed`, {})
+  }
+
+  it('blocks a development engine in a production build', async () => {
+    const isAllowed = await bundledGuard('production')
+    expect(isAllowed(engineInMode('development'))).toBe(false)
+  })
+
+  it('allows an engine of unknown mode in a development build', async () => {
+    const isAllowed = await bundledGuard('development')
+    expect(isAllowed(baseEngine())).toBe(true)
+    expect(isAllowed(engineInMode('production'))).toBe(false)
   })
 })

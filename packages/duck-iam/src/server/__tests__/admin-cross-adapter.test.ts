@@ -246,6 +246,11 @@ function wasRefused(out: IOutcome): boolean {
   return out.assigned.length === 0
 }
 
+/** The status the caller receives. Nest throws instead, and its filter reads the status off the error. */
+function statusOf(out: IOutcome): number | undefined {
+  return out.status ?? (out.thrown as { statusCode?: number } | undefined)?.statusCode
+}
+
 describe.each(RUNNERS.map((r) => [r.name, r] as const))('admin parity: %s', (_name, runner) => {
   describe('a role grant is refused unless the body and path say exactly what to grant', () => {
     const BAD_BODIES: [string, unknown][] = [
@@ -344,6 +349,133 @@ describe.each(RUNNERS.map((r) => [r.name, r] as const))('admin parity: %s', (_na
       const out = await runner.assignRole({ authorize: () => false }, { id: 'user-1' }, { roleId: 'editor' })
       expect(wasRefused(out)).toBe(true)
       expect(out.events).toEqual([])
+    })
+
+    it('an authorize that throws refuses the grant as a server fault and fires no audit event', async () => {
+      const authorize = () => {
+        throw new Error('boom')
+      }
+      const out = await runner.assignRole({ authorize }, { id: 'user-1' }, { roleId: 'editor' })
+      expect(wasRefused(out)).toBe(true)
+      expect(statusOf(out)).toBe(500)
+      expect(String(out.thrown ?? '')).not.toContain('boom')
+      expect(out.events).toEqual([])
+    })
+  })
+})
+
+/** The admin routes the runners above leave out. */
+const ROUTES = {
+  listPolicies: { key: 'GET /policies', method: 'GET' },
+  listRoles: { key: 'GET /roles', method: 'GET' },
+  revokeRole: { key: 'DELETE /subjects/:id/roles/:roleId', method: 'DELETE' },
+  saveRole: { key: 'PUT /roles', method: 'PUT' },
+} as const
+
+interface ICall {
+  readonly route: keyof typeof ROUTES
+  readonly body?: unknown
+  readonly params?: Record<string, string>
+}
+
+/** One call to each adapter, reduced to the status the caller receives. */
+const CALLERS: [
+  string,
+  (engine: ReturnType<typeof makeEngine>, opts: object, call: ICall) => Promise<number | undefined>,
+][] = [
+  [
+    'express',
+    async (engine, opts, { route, body, params = {} }) => {
+      const { call, res } = mountExpress(engine, opts)
+      await call(ROUTES[route].key, { body, method: ROUTES[route].method, params })
+      return res.statusCode
+    },
+  ],
+  [
+    'hono',
+    async (engine, opts, { route, body, params }) =>
+      mountHono(engine, opts).call(ROUTES[route].key, { body, method: ROUTES[route].method, params, path: '/admin' }),
+  ],
+  [
+    'next',
+    async (engine, opts, { route, body, params = {} }) => {
+      const init = { body: body === undefined ? undefined : JSON.stringify(body), method: ROUTES[route].method }
+      const handlers = createIamAdminHandlers(engine, opts as never)
+      return (await handlers[route](new Request('https://x.test/admin', init), { params } as never)).status
+    },
+  ],
+  [
+    'nest',
+    async (engine, opts, { route, body, params = {} }) => {
+      const ops = createIamAdminOperations(engine, opts as never)
+      const req = { method: ROUTES[route].method }
+      const run = async () => {
+        if (route === 'saveRole') await ops.saveRole(req, body as never)
+        else if (route === 'revokeRole') await ops.revokeRole(req, params.id as never, params.roleId as never)
+        else await ops[route](req)
+        return 200
+      }
+      return statusOf(await capture(run, [], []))
+    },
+  ],
+]
+
+describe.each(CALLERS)('admin parity on the other routes: %s', (_name, request) => {
+  const root = { authorize: () => 'root', csrfCheck: false }
+  const boom = () => {
+    throw new Error('boom')
+  }
+  const refusals = [
+    ['a failed CSRF check', { authorize: () => 'root', csrfCheck: () => false }, 403],
+    ['a refused caller', { authorize: () => false, csrfCheck: false }, 401],
+    ['an authorize that throws', { authorize: boom, csrfCheck: false }, 500],
+  ] as const
+
+  // A read hands out every policy and role, so it stands behind the same gate as a write.
+  describe.each(['listPolicies', 'listRoles'] as const)('%s', (route) => {
+    it.each(refusals)('%s never reaches the store', async (_label, opts, status) => {
+      const engine = makeEngine()
+      const listed = vi.spyOn(engine.admin, route)
+      expect(await request(engine, opts, { route })).toBe(status)
+      expect(listed).not.toHaveBeenCalled()
+    })
+
+    it('a store that fails is a 500', async () => {
+      const engine = makeEngine()
+      vi.spyOn(engine.admin, route).mockRejectedValue(new Error('boom'))
+      expect(await request(engine, root, { route })).toBe(500)
+    })
+
+    // Control: a caller that always failed would satisfy every clause above.
+    it('an authorized caller gets the list', async () => {
+      expect(await request(makeEngine(), root, { route })).toBe(200)
+    })
+  })
+
+  describe('writes', () => {
+    const role = { id: 'author', name: 'Author', permissions: [{ action: 'create', resource: 'post' }] }
+    const revoke = { params: { id: 'user-1', roleId: 'editor' }, route: 'revokeRole' } as const
+
+    it('saveRole stores the role', async () => {
+      const engine = makeEngine()
+      expect(await request(engine, root, { body: role, route: 'saveRole' })).toBe(200)
+      expect((await engine.admin.listRoles()).map((r) => r.id)).toEqual(['editor', 'author'])
+    })
+
+    it('revokeRole takes the permission away', async () => {
+      const engine = makeEngine()
+      const post = { attributes: {}, type: 'post' } as const
+      expect(await engine.can('user-1', 'read', post)).toBe(true)
+      expect(await request(engine, root, revoke)).toBe(200)
+      expect(await engine.can('user-1', 'read', post)).toBe(false)
+    })
+
+    it.each(refusals)('%s changes nothing', async (_label, opts, status) => {
+      const engine = makeEngine()
+      expect(await request(engine, opts, { body: role, route: 'saveRole' })).toBe(status)
+      expect(await request(engine, opts, revoke)).toBe(status)
+      expect((await engine.admin.listRoles()).map((r) => r.id)).toEqual(['editor'])
+      expect(await engine.getEffectiveRoles('user-1')).toEqual(['editor'])
     })
   })
 })

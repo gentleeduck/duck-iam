@@ -7,7 +7,8 @@ import { toError } from '../../core/errors/normalize'
 /** Redis invalidator integration types. Type-only namespace - zero bundle cost. */
 export namespace IamRedisInvalidator {
   /**
-   * Minimal pub/sub surface; ioredis and node-redis v4+ both fit, so neither is a hard dependency.
+   * Minimal pub/sub surface, so no client is a hard dependency. node-redis v4+ fits as it is; ioredis hands messages to
+   * `on('message')` and needs a few lines.
    * INFO: back it with two connections - Redis allows no other commands on a subscribed connection.
    */
   export interface IPubSubLike {

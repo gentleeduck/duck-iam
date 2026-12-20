@@ -139,6 +139,28 @@ describe('usePermissions does not serve a previous subject', () => {
   })
 })
 
+describe('usePermissions answers like useAccess', () => {
+  it('cannot, allowedActions and hasAnyOn read the loaded map', async () => {
+    const { React, beginRender, flush } = makeReact()
+    const { usePermissions } = createIamAccessControl<A, R, S>(React as never)
+    const fetchFn = async () => perms({ 'delete:post': false, 'read:post': true })
+
+    beginRender()
+    const loading = usePermissions(fetchFn, [])
+    expect(loading.cannot('read', 'post')).toBe(true)
+    expect(loading.allowedActions('post')).toEqual([])
+    expect(loading.hasAnyOn('post')).toBe(false)
+
+    await flush()
+    beginRender()
+    const loaded = usePermissions(fetchFn, [])
+    expect(loaded.cannot('read', 'post')).toBe(false)
+    expect(loaded.cannot('delete', 'post')).toBe(true)
+    expect(loaded.allowedActions('post')).toEqual(['read'])
+    expect(loaded.hasAnyOn('post')).toBe(true)
+  })
+})
+
 // Like Vue's, React's hook must expose `refetch`, or a sign-out that moves no dep keeps the old grants.
 describe('usePermissions can be refetched the way vue can', () => {
   it('refetch reloads without any deps change', async () => {
@@ -198,6 +220,31 @@ describe('usePermissions can be refetched the way vue can', () => {
     const after = usePermissions(fetchFn, ['subject'])
     expect(after.can('delete', 'post')).toBe(false)
     expect(after.loading).toBe(false)
+  })
+
+  it('a superseded refetch that fails does not put its error on the newer one', async () => {
+    const { React, beginRender, flush } = makeReact()
+    const { usePermissions } = createIamAccessControl<A, R, S>(React as never)
+
+    let failSlow = (_err: Error): void => {}
+    const slow = new Promise<IamClient.PermissionMap<A, R, S>>((_resolve, reject) => {
+      failSlow = reject
+    })
+    const answers = [Promise.resolve(perms({})), slow, Promise.resolve(perms({ 'read:post': true }))]
+    const fetchFn = () => answers.shift()!
+
+    beginRender()
+    const hook = usePermissions(fetchFn, ['subject'])
+    await flush()
+    const superseded = hook.refetch()
+    await hook.refetch()
+    failSlow(new Error('too late'))
+    await superseded
+
+    beginRender()
+    const after = usePermissions(fetchFn, ['subject'])
+    expect(after.error).toBeNull()
+    expect(after.can('read', 'post')).toBe(true)
   })
 
   it('normalises a non-Error rejection rather than typing it as one', async () => {

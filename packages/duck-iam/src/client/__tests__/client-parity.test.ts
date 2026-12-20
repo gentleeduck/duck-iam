@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { hasIamErrorCode } from '../../core/errors'
 import type { IamClient } from '../../core/types'
 
@@ -267,6 +267,24 @@ describe('react reports a missing provider the way vue does', () => {
     const ctx = contextDefault()
     expect(ctx.can('read', 'post')).toBe(false)
     expect(ctx.hasAnyOn('post')).toBe(false)
+  })
+
+  // What a browser bundle sees when nothing defines `process` for it.
+  it.each([
+    ['no `process`', undefined],
+    ['a `process` without `env`', {}],
+  ])('denies rather than throws with %s', (_name, stand) => {
+    const { React, contextDefault } = makeReact()
+    let answers: boolean[]
+    vi.stubGlobal('process', stand)
+    try {
+      createIamAccessControl(React)
+      const ctx = contextDefault()
+      answers = [ctx.can('read', 'post'), ctx.cannot('read', 'post'), ctx.hasAnyOn('post')]
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(answers).toEqual([false, true, false])
   })
 
   // Control: the throwing default must not leak into a correctly wired tree.

@@ -121,7 +121,7 @@ export namespace AccessControl {
    * | `first-match` | Highest-priority match wins; ties resolved by source order. |
    * | `highest-priority` | Identical to `first-match`. |
    *
-   * WARN: source order is the adapter's row order; give the rule meant to win a higher priority instead.
+   * WARN: source order is the order of `rules`; give the rule meant to win a higher priority instead.
    */
   export type CombiningAlgorithm = 'deny-overrides' | 'allow-overrides' | 'first-match' | 'highest-priority'
 
@@ -232,7 +232,8 @@ export namespace AccessControl {
     /**
      * Set when the deny came from the engine failing, not a policy saying no, so callers can tell a 503 from a 403.
      * `'input'`: malformed request; `'resolution'`: subject not resolved (adapter outage); `'evaluation'`: threw.
-     * INFO: production mode returns a bare boolean and cannot carry this; use the engine's `onError` hook there.
+     * INFO: production mode returns a bare boolean and cannot carry this; `afterEvaluate` and `onDeny` get it there,
+     * and a throw during the evaluation goes to `onError` alone.
      */
     readonly failure?: 'input' | 'resolution' | 'evaluation'
   }
