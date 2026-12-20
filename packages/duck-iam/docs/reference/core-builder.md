@@ -843,7 +843,8 @@ to understand a decision disagreed with the decision. `explain.ts` now
 forces the verdict:
 
 ```ts
-if (iamIsReservedRefusal(request.action) || iamIsReservedRefusal(request.resource.type)) {
+const isReservedRefusal = iamIsReservedRefusal(request.action) || iamIsReservedRefusal(request.resource.type)
+if (isReservedRefusal) {
   finalEffect = 'deny'
   finalReason = 'Denied: the request names the reserved refusal token, which no policy can grant'
   finalPolicy = undefined

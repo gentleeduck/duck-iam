@@ -128,11 +128,7 @@ existence is itself a shape match) and set inside the wildcard loops when
 export function ruleTargetsMatch(rule: AccessControl.IRule, req: IamRequest.IAccessRequest): boolean {
   const actionMatch = rule.actions.some((a) => matchesAction(a, req.action))
   if (!actionMatch) return false
-  const resourceHasDot = req.resource.type.includes('.')
-  return rule.resources.some((r) => {
-    if (resourceHasDot || r.includes('.')) return matchesResourceHierarchical(r, req.resource.type)
-    return matchesResource(r, req.resource.type)
-  })
+  return rule.resources.some((r) => matchesResource(r, req.resource.type))
 }
 ```
 

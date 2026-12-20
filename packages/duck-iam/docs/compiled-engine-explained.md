@@ -16,7 +16,7 @@ libraries).
 
 ```mermaid
 flowchart TD
-    A["engine.can(subjectId, action, resource)"] --> B["resolveSubject() + enrichSubjectWithScopedRoles()"]
+    A["engine.check(subjectId, action, resource)"] --> B["resolveSubject() + enrichSubjectWithScopedRoles()"]
     B --> C{"policyCombine?"}
     C -->|"'first-applicable'<br/>development only"| D["evaluate(policies, req) — the interpreter alone"]
     C -->|"'and' or 'allow-overrides'"| F["lookup(table, action, resource, req)"]
@@ -29,7 +29,7 @@ flowchart TD
     J --> K{"mode?"}
     K -->|production| L["boolean"]
     K -->|development| M["evaluate() re-run for reason/policy/rule;<br/>a verdict disagreement throws"]
-    M --> N["IDecision (allowed, rule, reason, trace)"]
+    M --> N["IDecision (allowed, effect, reason, policy, rule)"]
     D --> N
 ```
 
@@ -71,6 +71,7 @@ flowchart TD
     CA -. "same cell also gets a deny" .-> DYN
 
     BAKE --> TABLE["CompiledTable"]
+    CA --> TABLE
     RDYN --> TABLE
     FILT --> TABLE
     CD --> TABLE
@@ -253,18 +254,23 @@ scanning 3 wildcard rules to 1 (`R4`); requests B and C each go from 3
 to 2.
 
 `matchesAction`/`matchesResource` themselves (`resolve.ts`) are plain
-prefix checks — `pattern.endsWith(':*')` (actions), or `':*'`/`'.*'`
-(resources, matching either separator style):
+prefix checks. Both call one helper. They differ only in the endings that
+make a pattern a wildcard: `':*'` for an action, `':*'` or `'.*'` for a
+resource.
 
 ```ts
-export function matchesAction(pattern: string, action: string): boolean {
+function matchesWithWildcardSuffix(pattern: string, value: string, wildcardSuffixes: readonly string[]): boolean {
   if (pattern === '*') return true
-  if (pattern === action) return true
-  if (pattern.endsWith(':*')) {
-    const prefix = pattern.slice(0, -1)
-    return action.startsWith(prefix)
+  if (pattern === value) return true
+  if (wildcardSuffixes.some((suffix) => pattern.endsWith(suffix))) {
+    const prefix = pattern.slice(0, -1) // includes the trailing separator
+    return value.startsWith(prefix)
   }
   return false
+}
+
+export function matchesAction(pattern: string, action: string): boolean {
+  return matchesWithWildcardSuffix(pattern, action, [':*'])
 }
 ```
 
@@ -338,7 +344,7 @@ if (row !== -1) {
   const base = row * table.words
   for (let i = 0; i < roles.length; i++) {
     const role = roleId.get(roles[i]!)
-    if (role !== undefined && (allow[base + (role >> 5)]! & (1 << (role & 31))) !== 0) return true
+    if (role !== undefined && (allow[base + (role >> 5)]! & (1 << (role & 31))) !== 0) return ALLOW
   }
 }
 ```
@@ -401,7 +407,7 @@ for (let i = 0; i < roles.length; i++) {
     if (grant.triedBy === pass) continue
     grant.triedBy = pass
     if (grant.scope !== undefined && !scopeCovers(grant.scope, req.scope, scopeMode)) continue
-    if (!grant.conditions) return true
+    if (grant.conditions === undefined) return true
     conditional ??= []
     conditional.push(grant.conditions)
   }

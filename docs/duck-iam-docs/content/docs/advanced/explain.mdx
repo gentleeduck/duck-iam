@@ -33,7 +33,7 @@ async explain(
   subjectId: string,
   action: TAction,
   resource: IamRequest.IResource<TResource>,
-  environment?: IamRequest.IAccessRequest<TAction, TResource, TScope>['environment'],
+  environment?: IamRequest.IEnvironment,
   scope?: TScope,
 ): Promise<Explain.IResult>
 ```
