@@ -313,8 +313,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unknown-keys.test.ts` | 13 | unknown fields |
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
-| `core/validate/__tests__/validate.test.ts` | 71 | validateRoles() |
-| **Subtotal** | **3519** | |
+| `core/validate/__tests__/validate.test.ts` | 80 | validateRoles() |
+| **Subtotal** | **3528** | |
 
 ---
 
@@ -466,7 +466,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 282 |
 | Adapters | 58 | 1739 |
 | Clients | 12 | 149 |
-| Core | 188 | 3519 |
+| Core | 188 | 3528 |
 | Devtools | 16 | 327 |
 | Invalidators | 14 | 164 |
 | Observability | 3 | 24 |
@@ -474,4 +474,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **356** | **7472** |
+| **Total** | **356** | **7481** |

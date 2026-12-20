@@ -302,9 +302,8 @@ See [access config](/duck-iam/advanced/config/methods).
 | Role has no permissions and no `inherits` | warning | `EMPTY_ROLE` |
 | A role inherits another from more than `MAX_INHERITANCE_DEPTH` (32) levels up | error | `INHERITANCE_TOO_DEEP` |
 
-Cycles are warnings because the runtime cuts them during the inheritance walk with a
-shallowest-depth memo rather than a visited set: the configuration is wrong but not
-dangerous. Depth is an **error** because the runtime refuses whoever holds such a role: every
+Cycles are warnings because the runtime lists each role once, so a cycle ends by itself: the
+configuration is wrong but not dangerous. Depth is an **error** because the runtime refuses whoever holds such a role: every
 check is denied. Both sides count levels along the shortest way up, so the validator reports
 exactly the roles the engine refuses; see
 [the depth cap](/duck-iam/core/roles/inheritance#the-depth-cap).

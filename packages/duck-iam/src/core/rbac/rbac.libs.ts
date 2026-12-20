@@ -7,50 +7,26 @@ import type { AccessControl } from '../types'
  */
 export const MAX_INHERITANCE_DEPTH = 32
 
-/** What {@link closeOverInherits} finds. */
-interface IClosedRoles {
-  readonly held: readonly string[]
-  /** An inherited role that is too far up to be in `held`, if there is one, and the assigned role it was met from. */
-  readonly outOfReach?: { readonly roleId: string; readonly inherited: string }
-}
-
 /**
- * The `assigned` roles and every role they inherit, up to {@link MAX_INHERITANCE_DEPTH} levels up. An inherited id with
- * no definition is dropped, an assigned one is kept.
- * SECURITY: never use `held` without looking at `outOfReach`. A list that misses a role looks complete, and a deny on
- * that role then does not apply.
+ * A role that is inherited from more than {@link MAX_INHERITANCE_DEPTH} levels up, and the `assigned` one it is met
+ * from, or `undefined` when every inherited role is within reach. The shortest way up counts, and an id that nothing
+ * defines is no role.
  */
-export function closeOverInherits(
+export function roleOutOfReach(
   assigned: readonly string[],
   rolesMap: ReadonlyMap<string, AccessControl.IRole>,
-): IClosedRoles {
-  // NOTE: each role with the shallowest depth it was met at, as in `collectPermissions`. Without the depth, a role first
-  // met near the limit would not be walked again from a shorter way in.
-  const depths = new Map<string, number>()
-  const pastLimit = new Map<string, string>()
-
-  function walk(id: string, depth: number, roleId: string): void {
-    const role = rolesMap.get(id)
-    // SECURITY: drop an inherited id with no definition (a `DANGLING_INHERIT`, e.g. a deleted role still inherited), or
-    // it matches ABAC `subject.roles contains` rules as a phantom. Depth 0 is an operator-written assignment: keep it.
-    if (role === undefined && depth > 0) return
-    if (depth > MAX_INHERITANCE_DEPTH) {
-      pastLimit.set(id, roleId)
-      return
+): { readonly roleId: string; readonly inherited: string } | undefined {
+  const met = new Map(assigned.map((roleId) => [roleId, { depth: 0, roleId }]))
+  // A map also hands out what is added while it is read, so this goes level by level, and meets each role by its
+  // shortest way first.
+  for (const [id, { depth, roleId }] of met) {
+    for (const inherited of rolesMap.get(id)?.inherits ?? []) {
+      if (met.has(inherited) || !rolesMap.has(inherited)) continue
+      if (depth === MAX_INHERITANCE_DEPTH) return { inherited, roleId }
+      met.set(inherited, { depth: depth + 1, roleId })
     }
-    const best = depths.get(id)
-    if (best !== undefined && best <= depth) return
-    depths.set(id, depth)
-    for (const parent of role?.inherits ?? []) walk(parent, depth + 1, roleId)
   }
-  for (const roleId of assigned) walk(roleId, 0, roleId)
-
-  const held = [...depths.keys()]
-  // Asked last, since a role that is too far up one way may have been met another way.
-  for (const [inherited, roleId] of pastLimit) {
-    if (!depths.has(inherited)) return { held, outOfReach: { inherited, roleId } }
-  }
-  return { held }
+  return undefined
 }
 
 /**

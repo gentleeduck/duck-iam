@@ -390,7 +390,7 @@ interface IRole<
 
 A permission's `scope` overrides the scope of the role that **declared** it, not of the role that inherited it. Only no scope and `'*'` are global and add no condition at all; every other string is an ordinary scope value, `''` included, and is compared as it is written. Note the type asymmetry: `IPermission.scope` is `TScope | '*'` while `IRole.scope` is `TScope`, though both read `'*'` as global at runtime.
 
-`inherits` is resolved recursively, up to `MAX_INHERITANCE_DEPTH` (32) levels; a longer chain is refused. Cycles are cut by a shallowest-depth memo rather than a visited set. See [role inheritance](/duck-iam/core/roles/inheritance).
+`inherits` is resolved recursively, up to `MAX_INHERITANCE_DEPTH` (32) levels; a longer chain is refused. Cycles are cut. See [role inheritance](/duck-iam/core/roles/inheritance).
 
 ## Result side
 

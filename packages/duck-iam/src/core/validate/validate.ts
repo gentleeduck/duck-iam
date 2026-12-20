@@ -1,6 +1,6 @@
 import { toErrorText } from '../errors/normalize'
 import { IAM_RBAC_CONDITION_DEPTH, MAX_INHERITANCE_DEPTH } from '../rbac'
-import { closeOverInherits } from '../rbac/rbac.libs'
+import { roleOutOfReach } from '../rbac/rbac.libs'
 import { matchesAction, matchesResource, matchesScope } from '../resolve'
 import type { AccessControl } from '../types'
 import {
@@ -84,21 +84,20 @@ export function validateRoles(
     }
   }
 
-  // Cycles are runtime-safe (cut by `closeOverInherits`' shallowest-depth memo), so they are warnings.
+  // Cycles are runtime-safe, since the engine lists each role once, so they are warnings.
   const rolesMap = new Map(wellFormed.map((r) => [r.id, r]))
 
-  for (const role of wellFormed) {
-    if (!role.inherits?.length) continue
+  const circles = findCircles(rolesMap)
 
-    const cycleAt = firstCycleNode(role.id, rolesMap, roleIds)
-    if (cycleAt !== null) {
-      issues.push({
-        type: 'warning',
-        code: 'CIRCULAR_INHERIT',
-        message: `Circular inheritance detected involving role "${role.id}" (cycle includes "${cycleAt}")`,
-        roleId: role.id,
-      })
-    }
+  for (const { id } of wellFormed) {
+    const cycleAt = circles.get(id)
+    if (cycleAt === undefined) continue
+    issues.push({
+      type: 'warning',
+      code: 'CIRCULAR_INHERIT',
+      message: `Circular inheritance detected involving role "${id}" (cycle includes "${cycleAt}")`,
+      roleId: id,
+    })
   }
 
   for (const role of wellFormed) {
@@ -112,14 +111,14 @@ export function validateRoles(
     }
   }
 
-  // The engine judges a chain by the same walk and refuses whoever holds such a role, so catch it before deploy.
+  // The engine asks the same of a person's roles and refuses whoever holds such a role, so catch it before deploy.
   for (const role of wellFormed) {
-    const { outOfReach } = closeOverInherits([role.id], rolesMap)
-    if (outOfReach === undefined) continue
+    const tooFar = roleOutOfReach([role.id], rolesMap)
+    if (tooFar === undefined) continue
     issues.push({
       type: 'error',
       code: 'INHERITANCE_TOO_DEEP',
-      message: `Role "${role.id}" inherits "${outOfReach.inherited}" from more than ${MAX_INHERITANCE_DEPTH} levels up, so every check is denied for whoever holds it`,
+      message: `Role "${role.id}" inherits "${tooFar.inherited}" from more than ${MAX_INHERITANCE_DEPTH} levels up, so every check is denied for whoever holds it`,
       roleId: role.id,
     })
   }
@@ -171,33 +170,54 @@ function undeclared(
 }
 
 /**
- * First role on `roleId`'s own inheritance path that the path revisits, or `null` if it has no cycle.
- * NOTE: `onPath` tracks only the current path (added before recursing into parents, removed after), unlike a
- * permanent visited set - a role reached twice via two different parents (a diamond) is not a cycle, only a role
- * reached via itself is. Depth capped at `MAX_INHERITANCE_DEPTH + 1`: a longer cycle has roles too far apart, and
- * already fails `INHERITANCE_TOO_DEEP`.
+ * Every role whose way up leads into a circle, with the first role that way comes back to. Of several parents the first
+ * that leads into a circle counts. A role reached twice by two different parents is no circle.
+ * SECURITY: the roles are untrusted, so this takes away the roles that lead nowhere and never tries every way up. The
+ * ways double with each level of roles that share their parents.
  */
-function firstCycleNode(
-  roleId: string,
-  rolesMap: Map<string, AccessControl.IRole>,
-  roleIds: Set<string>,
-): string | null {
-  const onPath = new Set<string>()
-  function walk(id: string, depth: number): string | null {
-    if (onPath.has(id)) return id
-    if (depth > MAX_INHERITANCE_DEPTH + 1) return null
-    const role = rolesMap.get(id)
-    if (!role?.inherits?.length) return null
-    onPath.add(id)
-    for (const parentId of role.inherits) {
-      if (!roleIds.has(parentId)) continue
-      const cycle = walk(parentId, depth + 1)
-      if (cycle !== null) return cycle
+function findCircles(rolesMap: ReadonlyMap<string, AccessControl.IRole>): Map<string, string> {
+  const parentsOf = new Map<string, string[]>()
+  const childrenOf = new Map<string, string[]>()
+  for (const { id, inherits } of rolesMap.values()) {
+    const parents = (inherits ?? []).filter((parent) => rolesMap.has(parent))
+    parentsOf.set(id, parents)
+    for (const parent of parents) {
+      const children = childrenOf.get(parent)
+      if (children === undefined) childrenOf.set(parent, [id])
+      else children.push(id)
     }
-    onPath.delete(id)
-    return null
   }
-  return walk(roleId, 0)
+
+  // Take away each role with no parent left, and so on down. A role that stays always has a parent that stays.
+  const left = new Map([...parentsOf].map(([id, parents]) => [id, parents.length]))
+  const gone = [...left.keys()].filter((id) => left.get(id) === 0)
+  for (const id of gone) {
+    left.delete(id)
+    for (const child of childrenOf.get(id) ?? []) {
+      const parents = (left.get(child) ?? 0) - 1
+      left.set(child, parents)
+      if (parents === 0) gone.push(child)
+    }
+  }
+
+  const backAt = new Map<string, string>()
+  for (const start of left.keys()) {
+    const way = new Set<string>()
+    let id: string | undefined = start
+    while (id !== undefined && !way.has(id) && !backAt.has(id)) {
+      way.add(id)
+      id = parentsOf.get(id)?.find((parent) => left.has(parent))
+    }
+    if (id === undefined) continue
+    // Below `id` the way comes back to it. From `id` on it is the circle itself, where each role comes back to itself.
+    const known = backAt.get(id)
+    let inCircle = false
+    for (const met of way) {
+      inCircle ||= met === id
+      backAt.set(met, inCircle ? met : (known ?? id))
+    }
+  }
+  return backAt
 }
 
 /**

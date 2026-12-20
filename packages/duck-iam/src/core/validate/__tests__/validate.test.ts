@@ -501,6 +501,89 @@ describe('validateRoles() and the engine agree on which chain is too long', () =
   })
 })
 
+describe('validateRoles() - circles', () => {
+  const role = (id: string, inherits: string[]): AccessControl.IRole => ({
+    id,
+    inherits,
+    name: id,
+    permissions: [{ action: 'read', resource: 'post' }],
+  })
+  /** Each role that leads into a circle, with the role its warning names. */
+  const circles = (roles: AccessControl.IRole[]): string[] =>
+    validateRoles(roles)
+      .issues.filter((issue) => issue.code === 'CIRCULAR_INHERIT')
+      .map(({ message, roleId }) => `${roleId} > ${/cycle includes "(.*)"/.exec(message)?.[1]}`)
+
+  it.each<[string, Record<string, string[]>, string[]]>([
+    ['a role that inherits itself', { a: ['a'] }, ['a > a']],
+    ['two that inherit each other', { a: ['b'], b: ['a'] }, ['a > a', 'b > b']],
+    ['roles below a circle', { c: ['d'], d: ['a'], a: ['b'], b: ['a'] }, ['c > a', 'd > a', 'a > a', 'b > b']],
+    ['a circle behind the second parent', { a: ['plain', 'b'], b: ['a'], plain: [] }, ['a > a', 'b > b']],
+    ['two circles, the first parent first', { c: ['b', 'a'], a: ['a'], b: ['b'] }, ['c > b', 'a > a', 'b > b']],
+    ['an id that nothing defines', { a: ['gone', 'b'], b: [] }, []],
+  ])('names the role the walk up comes back to: %s', (_name, graph, named) => {
+    expect(circles(Object.entries(graph).map(([id, inherits]) => role(id, inherits)))).toEqual(named)
+  })
+
+  it('finds a circle of more roles than the engine follows', () => {
+    const ring = Array.from({ length: 40 }, (_, i) => role(`r${i}`, [`r${(i + 1) % 40}`]))
+    expect(circles(ring)).toEqual(ring.map(({ id }) => `${id} > ${id}`))
+  })
+
+  it('agrees with following every way up, on random graphs', () => {
+    let seed = 7
+    const random = (below: number) => {
+      seed = (seed * 48_271) % 2_147_483_647
+      return seed % below
+    }
+    /** The first role met twice on one way up, trying the parents in order. */
+    const comesBackTo = (id: string, graph: Map<string, string[]>, way: string[] = []): string | undefined => {
+      if (way.includes(id)) return id
+      for (const parent of graph.get(id) ?? []) {
+        const back = comesBackTo(parent, graph, [...way, id])
+        if (back !== undefined) return back
+      }
+      return undefined
+    }
+    let found = 0
+    for (let run = 0; run < 3_000; run++) {
+      const size = 1 + random(7)
+      const graph = new Map(
+        Array.from({ length: size }, (_, i) => [
+          `r${i}`,
+          Array.from({ length: random(3) }, () => `r${random(size + 1)}`),
+        ]),
+      )
+      const expected = [...graph.keys()].flatMap((id) => {
+        const back = comesBackTo(id, graph)
+        return back === undefined ? [] : [`${id} > ${back}`]
+      })
+      found += expected.length
+      expect(circles([...graph].map(([id, inherits]) => role(id, inherits)))).toEqual(expected)
+    }
+    expect(found).toBeGreaterThan(1_000)
+  })
+
+  it('does not try every way up when roles share their parents', () => {
+    const levels = 16
+    let reads = 0
+    // Two roles a level, and each inherits both of the next, so the ways up double with every level.
+    const roles = Array.from({ length: levels * 2 }, (_, i): AccessControl.IRole => {
+      const next = 2 * (Math.floor(i / 2) + 1)
+      const { inherits, ...rest } = role(`r${i}`, next < levels * 2 ? [`r${next}`, `r${next + 1}`] : [])
+      return Object.defineProperty(rest, 'inherits', {
+        enumerable: true,
+        get: () => {
+          reads++
+          return inherits
+        },
+      })
+    })
+    expect(validateRoles(roles).issues).toEqual([])
+    expect(reads).toBeLessThan(2_000)
+  })
+})
+
 describe('condition validator bounds (H1, H2)', () => {
   it('refuses condition fields longer than MAX_FIELD_LENGTH', () => {
     const longField = `subject.${'a'.repeat(300)}`

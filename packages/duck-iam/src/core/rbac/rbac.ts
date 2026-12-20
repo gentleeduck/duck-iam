@@ -1,6 +1,6 @@
 import { throwIamError } from '../errors'
 import type { AccessControl } from '../types'
-import { closeOverInherits, effectiveScopeOf, MAX_INHERITANCE_DEPTH, textCondition } from './rbac.libs'
+import { effectiveScopeOf, MAX_INHERITANCE_DEPTH, roleOutOfReach, textCondition } from './rbac.libs'
 
 export { MAX_INHERITANCE_DEPTH }
 
@@ -126,7 +126,7 @@ export function rolesToPolicy(
  *   indexing the list again when many subjects are resolved against one.
  * @param reportUndefinedAssigned Called with an assigned ID no role defines. Kept as an effective role, but its
  *   `inherits` cannot be walked, so every role it would have conferred is absent with nothing else to show it.
- * @returns Closed set of effective role IDs (assigned + defined inherited).
+ * @returns Closed set of effective role IDs (assigned + defined inherited), depth first.
  * @throws `IAM_INHERITANCE_TOO_DEEP` when an inherited role is more than {@link MAX_INHERITANCE_DEPTH} levels up.
  */
 export function resolveEffectiveRoles(
@@ -138,8 +138,20 @@ export function resolveEffectiveRoles(
   if (reportUndefinedAssigned) {
     for (const roleId of assignedRoles) if (!rolesMap.has(roleId)) reportUndefinedAssigned(roleId)
   }
-  const { held, outOfReach } = closeOverInherits(assignedRoles, rolesMap)
   // SECURITY: refused, not cut short. The roles below still grant, so only the denies on the missing role would be lost.
-  if (outOfReach) throwIamError('IAM_INHERITANCE_TOO_DEEP', { ...outOfReach, limit: MAX_INHERITANCE_DEPTH })
+  const tooFar = roleOutOfReach(assignedRoles, rolesMap)
+  if (tooFar) throwIamError('IAM_INHERITANCE_TOO_DEEP', { ...tooFar, limit: MAX_INHERITANCE_DEPTH })
+
+  // Depth first: a role, then what it inherits, in the order it names them.
+  const held = new Set<string>()
+  const next = [...assignedRoles].reverse()
+  for (let id = next.pop(); id !== undefined; id = next.pop()) {
+    if (held.has(id)) continue
+    held.add(id)
+    // SECURITY: drop an inherited id with no definition (a `DANGLING_INHERIT`, e.g. a deleted role still inherited), or
+    // it matches ABAC `subject.roles contains` rules as a phantom. An assigned one is operator-written: keep it.
+    const inherited = (rolesMap.get(id)?.inherits ?? []).filter((parent) => rolesMap.has(parent))
+    next.push(...inherited.reverse())
+  }
   return [...held]
 }

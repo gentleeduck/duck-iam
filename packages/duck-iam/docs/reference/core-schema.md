@@ -492,7 +492,7 @@ Errors block. Warnings do not.
 | `DANGLING_INHERIT` | error | roles | A role inherits from an id no role is stored under | Add the parent, or drop the reference |
 | `INHERITANCE_TOO_DEEP` | error | roles | A role inherited from more than `MAX_INHERITANCE_DEPTH` (32) levels up | Flatten the chain. The runtime denies every check of whoever holds the role below it, with `IAM_INHERITANCE_TOO_DEEP` |
 | `DUPLICATE_RULE_ID` | warning | policy | Two rules share an `id` | Diagnostics only — traces and explain output become ambiguous |
-| `CIRCULAR_INHERIT` | warning | roles | An inheritance cycle | Runtime-safe (the walk cuts cycles with a shallowest-depth memo), so it is a warning |
+| `CIRCULAR_INHERIT` | warning | roles | An inheritance cycle | Runtime-safe (the engine lists each role once), so it is a warning |
 | `EMPTY_ROLE` | warning | roles | No permissions and no inheritance | Usually a half-finished role |
 | `BROAD_ALLOW` | warning | rule | `allow` on `['*']` × `['*']` with no conditions | Intentional for a super-admin; a warning so it does not block, but confirm it |
 | `UNRESOLVABLE_FIELD` | warning | condition | `field` has no known root, or names a blocked segment | Use a `subject.` / `resource.` / `environment.` root or the `action` / `scope` shorthand, and no `__proto__` / `constructor` / `prototype` segment. Such a path resolves to `null` at evaluation, so the condition gives every request the same answer: never true with `eq` or `in`, always true with `neq`, `nin`, `not_contains` and `not_exists` |

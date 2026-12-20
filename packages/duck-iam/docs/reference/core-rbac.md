@@ -95,19 +95,18 @@ into `roles` for the scope being asked about. Full sequence in §4.
 walks `inherits` from each assigned id and returns the closed set. Three rules
 that are not obvious:
 
-**Shallowest-depth memo, not a visited set.** `closeOverInherits`
-(`rbac.libs.ts`) records the shallowest depth each role was reached at, and a
-re-reach at the same-or-greater depth short-circuits. A plain `visited` set pins a role to whatever
-depth it was *first* reached at, so a role reached near the depth cut down a long
-chain blocks a later, shallower path from expanding its ancestors — and then two
-set-equal `inherits` arrays in different orders resolve to different permissions.
-`inheritance-order-independence.test.ts` builds exactly that graph (a hub that
-reaches a hinge both at depth 1 and at depth 31) and pins that both orders agree.
-The same memo cuts cycles: `a inherits b inherits a` terminates with `['a','b']`.
+**First how far, then which.** `roleOutOfReach` (`rbac.libs.ts`) goes up level by
+level from the assigned ids, so it meets each role by its shortest way first and
+can tell whether one is too far up. When none is, the list is a plain walk: depth
+first, each role once, in the order `inherits` names them. So two set-equal
+`inherits` arrays in different orders give the same roles, and a cycle ends by
+itself: `a inherits b inherits a` gives `['a','b']`.
+`inheritance-order-independence.test.ts` pins the order on a hub that reaches a
+hinge both at depth 1 and at depth 31.
 
 **A dangling inherited id is dropped; a dangling *assigned* id is kept.**
-The guard in `rbac.libs.ts` is `if (role === undefined && depth > 0) return`. An
-`inherits` entry no role defines never reaches `subject.roles`. That matters because a role
+The walk follows only the parents that a role defines, so an `inherits` entry no
+role defines never reaches `subject.roles`. That matters because a role
 id in `subject.roles` is not only a permission carrier — a hand-written ABAC rule
 `subject.roles contains 'ghost'` fires on it. `validateRoles` calls this catalog
 state `DANGLING_INHERIT` with `type: 'error'`. Depth 0 — the subject's own
@@ -131,12 +130,11 @@ throws `IAM_UNREADABLE_ROLE` and every check is denied.
 
 **A chain of more than `MAX_INHERITANCE_DEPTH = 32` levels is refused, not cut**
 (`rbac.libs.ts`). Not configurable, deliberately: one hard limit keeps every
-adapter and validator in agreement. `closeOverInherits` remembers a defined role
-it met past the limit, and when no shorter way leads to it, names it.
-`resolveEffectiveRoles` then throws `IAM_INHERITANCE_TOO_DEEP` with the assigned
-role and the one out of reach, so `can`, `check` and `permissions` deny that
-subject and `getEffectiveRoles` and `explain` reject. `validateRoles` runs the
-same walk for each role. Other subjects are not affected.
+adapter and validator in agreement. `resolveEffectiveRoles` throws
+`IAM_INHERITANCE_TOO_DEEP` with the assigned role and the one that
+`roleOutOfReach` found, so `can`, `check` and `permissions` deny that subject and
+`getEffectiveRoles` and `explain` reject. `validateRoles` asks `roleOutOfReach`
+about each role. Other subjects are not affected.
 
 It used to stop at 32 and return what it had. That list looks complete, and the
 two halves of a decision then read different lists. The table gives a role the
@@ -146,10 +144,15 @@ on `r33` reads `subject.roles`, which did not have it, and was skipped.
 `role-chain-too-deep.test.ts` and `e2e-scope-inheritance.e2e.test.ts`
 (`describe('inheritance depth')`) pin the refusal.
 
-`collectPermissions` (`rbac.ts`) is the permission-side twin, with the same
-memo and the same bound, and it returns `{ owner, perm }` pairs — **the role that
-declared each permission travels with it**. That attribution is load-bearing for
-scope (§3.4).
+`collectPermissions` (`rbac.ts`) is the permission-side walk. It stops at the same
+limit and refuses nothing, so it keeps a **shallowest-depth memo, not a visited
+set**: a re-reach at the same-or-greater depth short-circuits, and a shallower one
+expands the role's ancestors again. A plain `visited` set pins a role to whatever
+depth it was *first* reached at, so a role reached near the depth cut down a long
+chain blocks a later, shallower path from expanding its ancestors — and then two
+set-equal `inherits` arrays in different orders resolve to different permissions.
+It returns `{ owner, perm }` pairs — **the role that declared each permission
+travels with it**. That attribution is load-bearing for scope (§3.4).
 
 ### How many roles
 

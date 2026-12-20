@@ -17,3 +17,8 @@ granted everything. Now it does not decide from a list that misses a role: every
 `onError` gets the new code `IAM_INHERITANCE_TOO_DEEP`, which names both roles. `resolveEffectiveRoles()`,
 `getEffectiveRoles()` and `explain()` throw it. Nobody else is affected. `validateRoles()` reports the same roles as
 `INHERITANCE_TOO_DEEP`, so you can look for them before you upgrade.
+
+**`validateRoles()` does not hang on roles that share their parents.** It tried every way up through `inherits`, and when
+each role inherits both roles of the next level, the ways double with every level: 44 such roles took three seconds, and
+66 would take hours. Such a list now takes a few milliseconds. This matters when you call it on roles from a form or an
+import. A circle of more than 33 roles gets its `CIRCULAR_INHERIT` warning too.
