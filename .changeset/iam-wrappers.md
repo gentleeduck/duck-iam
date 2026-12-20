@@ -13,3 +13,7 @@ was thrown. They now answer a fixed 500 with the original as `cause`, as the mut
 do.
 
 **The audit trail calls an `IamError` an `IamError`.** `event.error` said `KitErrorImpl`, an internal class name.
+
+**`createIamVueAccess` takes Vue's own functions in TypeScript.** It asked for `computed` and `h` without using them, and
+its type for `h` did not fit Vue's, so the call the docs show did not compile. Both are optional now. `ref`, `inject`,
+`provide` and `defineComponent` are enough.

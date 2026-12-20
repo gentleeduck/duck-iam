@@ -3,7 +3,7 @@ import type { IamClient } from '../../../core/types'
 import { createIamVueAccess } from '../index'
 
 // A real `ref` notifies only when the value's identity changes, so an update made in place is invisible.
-// These tests model that rule instead of installing `vue`, which is an optional peer dep.
+// These tests model that rule with a stand-in; `vue-itself.test.ts` does one update on Vue.
 
 type A = 'read' | 'create'
 type R = 'post'
