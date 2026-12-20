@@ -8,7 +8,7 @@ import { isDevtoolsAllowed } from './lib/guard'
 import { GENTLEDUCK_LOGO_DATA_URL } from './lib/logo'
 import { iamDevtoolsThemeAttr, useIamDevtoolsStyles } from './lib/styles'
 
-/** Where the floating launcher sits; `'relative'` renders it in normal flow, e.g. inside your own toolbar. */
+/** Where the floating launcher sits; `'relative'` renders none, like `hideButton`. */
 export type ButtonPosition = 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left' | 'relative'
 /** Which edge the panel docks to. Cycled through by the dock button in dock order. */
 export type PanelPosition = IamDockPosition
@@ -198,10 +198,7 @@ function IamDevtoolsImpl({
                 <Button
                   aria-label="Close devtools"
                   className="iam-dt-btn--icon"
-                  onClick={() => {
-                    setOpen(false)
-                    launcherRef.current?.focus()
-                  }}
+                  onClick={() => setOpen(false)}
                   title="Close devtools (Esc)">
                   <Close size={12} />
                 </Button>

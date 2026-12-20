@@ -24,10 +24,9 @@ import { IAM_V2_ACTION, IAM_V2_MONO, IAM_V2_RESOURCE } from '../lib/tone'
 
 /** One granted permission; expandable only when it has conditions. */
 function PermissionRow({ permission }: { permission: AccessControl.IPermission }) {
-  const hasDetail = Boolean(permission.conditions)
   return (
     <IamV2Disclosure
-      disabled={!hasDetail}
+      disabled={!permission.conditions}
       summary={
         <>
           <code className={cn(IAM_V2_MONO, IAM_V2_ACTION)}>{permission.action}</code>
@@ -45,7 +44,7 @@ function PermissionRow({ permission }: { permission: AccessControl.IPermission }
 /** Read-only browser for roles, their permissions and inheritance. Assignment lives in the Subjects panel. */
 export function IamRolesPanelV2({ engine }: IamEnginePanelProps) {
   const { current, error, filter, filtered, items, loading, reload, selected, setFilter, setSelected } =
-    useIamListPanel<AccessControl.IRole>(() => engine.admin.listRoles())
+    useIamListPanel<AccessControl.IRole>(engine, () => engine.admin.listRoles())
 
   // Below every hook; guards the whole role catalog.
   if (!isDevtoolsAllowed(engine)) return null
@@ -85,12 +84,10 @@ export function IamRolesPanelV2({ engine }: IamEnginePanelProps) {
                   </IamV2Section>
                 )}
                 <IamV2Section title={`Permissions (${current.permissions.length})`}>
-                  <div className="flex flex-col gap-1.5">
-                    {current.permissions.map((permission) => (
-                      <PermissionRow
-                        key={`${permission.action}:${permission.resource}:${permission.scope ?? ''}`}
-                        permission={permission}
-                      />
+                  <div className="flex flex-col gap-1.5" key={current.id}>
+                    {current.permissions.map((permission, index) => (
+                      // biome-ignore lint/suspicious/noArrayIndexKey: a role may grant one pair under two conditions, so only the position tells them apart
+                      <PermissionRow key={index} permission={permission} />
                     ))}
                   </div>
                 </IamV2Section>

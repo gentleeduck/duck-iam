@@ -96,10 +96,11 @@ export function IamDecisionInspector({
               <Badge tone={result.decision.allowed ? 'allow' : 'deny'}>
                 {result.decision.allowed ? 'allow' : 'deny'}
               </Badge>
-              <code className="iam-dt-action">{input.action}</code>
+              {/* From the trace, not the form: the form may hold the next request already. */}
+              <code className="iam-dt-action">{result.request.action}</code>
               <span className="iam-dt-mute">on</span>
-              <code className="iam-dt-resource">{input.resourceType}</code>
-              <span className="iam-dt-detail__meta">subject: {input.subjectId || '-'}</span>
+              <code className="iam-dt-resource">{result.request.resourceType}</code>
+              <span className="iam-dt-detail__meta">subject: {result.subject.id}</span>
             </div>
             <Section title="Reason">
               <p className="iam-dt-soft" style={{ fontSize: 11 }}>

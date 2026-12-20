@@ -321,16 +321,23 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | File | Tests | Covers |
 |---|---|---|
+| `dt/__tests__/decision-panel.test.tsx` | 23 | the Decision panel, v2 only |
 | `dt/__tests__/devtools-engine-contract.test.tsx` | 17 | the devtools guard reads the mode of a real engine |
 | `dt/__tests__/dt-selfcontained.test.tsx` | 18 | the devtools do not need the optional peer dependencies |
+| `dt/__tests__/flow-panel.test.tsx` | 10 |  |
 | `dt/__tests__/flow.test.ts` | 20 | iamCreateFlowRecorder |
-| `dt/__tests__/format.test.ts` | 15 | formatAttrValue |
+| `dt/__tests__/format.test.ts` | 24 | formatAttrValue |
 | `dt/__tests__/guard.test.ts` | 13 | devtools guard: a production engine is an absolute block |
 | `dt/__tests__/iam-devtools.test.tsx` | 8 | IamDevtools production guard |
+| `dt/__tests__/json-trees.test.tsx` | 6 |  |
+| `dt/__tests__/list-panels.test.tsx` | 16 |  |
+| `dt/__tests__/metrics-panel.test.tsx` | 4 |  |
 | `dt/__tests__/panels-render.test.tsx` | 34 | every exported panel renders against a real engine |
+| `dt/__tests__/shell.test.tsx` | 38 |  |
+| `dt/__tests__/subjects-panel.test.tsx` | 18 |  |
 | `dt/v2/__tests__/v2-contract.test.tsx` | 12 | v2 is a real, separate devtools built on duck-ui |
 | `dt/v2/__tests__/v2-render.test.tsx` | 66 | every v2 export renders against a real engine and real duck-ui |
-| **Subtotal** | **203** | |
+| **Subtotal** | **327** | |
 
 ---
 
@@ -459,11 +466,11 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Adapters | 58 | 1739 |
 | Clients | 12 | 149 |
 | Core | 187 | 3377 |
-| Devtools | 9 | 203 |
+| Devtools | 16 | 327 |
 | Invalidators | 14 | 164 |
 | Observability | 3 | 24 |
 | Server | 31 | 995 |
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **348** | **7206** |
+| **Total** | **355** | **7330** |

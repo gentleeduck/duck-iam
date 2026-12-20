@@ -47,16 +47,16 @@ export function useIamFlowPanel(flow: IamIFlowRecorder) {
 
   const current = selected === null ? null : (flow.get(selected) ?? null)
 
-  const copyEntry = () => {
+  const copyEntry = async () => {
     if (!current) return
-    void navigator.clipboard
-      .writeText(JSON.stringify(current, null, 2))
-      .then(() => {
-        setCopied(true)
-        setTimeout(() => setCopied(false), 1500)
-      })
-      // Clipboard is permission-gated and missing over plain http; swallow rather than leak an unhandled rejection.
-      .catch(() => setCopied(false))
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(current, null, 2))
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {
+      // The clipboard needs a permission, and over plain http there is none to call.
+      setCopied(false)
+    }
   }
 
   return {

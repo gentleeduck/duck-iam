@@ -94,7 +94,7 @@ export function useIamDockablePanel(options: IamDockablePanelOptions) {
     loadState(positionKey, isDockPosition, positionProp ?? 'bottom'),
   )
   const [maxSize, setMaxSize] = React.useState<number>(() =>
-    viewportLimit(positionProp ?? 'bottom', minSize, maxSizeFraction, defaultSize),
+    viewportLimit(position, minSize, maxSizeFraction, defaultSize),
   )
   const dragRef = React.useRef<{ start: number; size: number; axis: 'x' | 'y' } | null>(null)
   const launcherRef = React.useRef<HTMLButtonElement | null>(null)
@@ -114,13 +114,18 @@ export function useIamDockablePanel(options: IamDockablePanelOptions) {
     return () => window.removeEventListener('resize', update)
   }, [position, minSize, maxSizeFraction, defaultSize])
 
-  // Escape closes the panel and refocuses the launcher. Listens on `document`, since focus may be anywhere.
+  // Closing hands the focus back to the launcher. From an effect, since v2's launcher is `display: none` until then.
+  const wasOpen = React.useRef(open)
+  React.useEffect(() => {
+    if (wasOpen.current && !open) launcherRef.current?.focus()
+    wasOpen.current = open
+  }, [open])
+
+  // Escape closes the panel. Listens on `document`, since focus may be anywhere.
   React.useEffect(() => {
     if (!open) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      setOpen(false)
-      launcherRef.current?.focus()
+      if (e.key === 'Escape') setOpen(false)
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
@@ -132,18 +137,21 @@ export function useIamDockablePanel(options: IamDockablePanelOptions) {
   )
 
   const isHorizontal = position === 'left' || position === 'right'
+  // The way the free edge moves when the panel gets larger: up or left when docked bottom or right.
+  const outwards = position === 'bottom' || position === 'right' ? -1 : 1
+  // The stored size may come from a larger window.
+  const shownSize = Math.min(size, maxSize)
 
   const onDragStart = (e: React.PointerEvent) => {
     const axis: 'x' | 'y' = isHorizontal ? 'x' : 'y'
-    dragRef.current = { axis, size, start: axis === 'x' ? e.clientX : e.clientY }
+    dragRef.current = { axis, size: shownSize, start: axis === 'x' ? e.clientX : e.clientY }
     if (e.target instanceof Element) e.target.setPointerCapture(e.pointerId)
   }
   const onDragMove = (e: React.PointerEvent) => {
     const d = dragRef.current
     if (!d) return
     const delta = (d.axis === 'x' ? e.clientX : e.clientY) - d.start
-    const sign = position === 'bottom' || position === 'right' ? -1 : 1
-    setSize(clampSize(d.size + sign * delta))
+    setSize(clampSize(d.size + outwards * delta))
   }
   const onDragEnd = (e: React.PointerEvent) => {
     dragRef.current = null
@@ -154,13 +162,12 @@ export function useIamDockablePanel(options: IamDockablePanelOptions) {
     }
   }
 
-  // Keyboard resizing for the focusable `separator`; which arrow grows the panel depends on the dock edge.
+  // Keyboard resizing for the focusable `separator`: an arrow moves the edge the way it points, as a drag does.
   const onResizeKeyDown = (e: React.KeyboardEvent) => {
-    const grows = position === 'bottom' || position === 'right' ? -1 : 1
     const step = e.key === 'PageUp' || e.key === 'PageDown' ? keyResizeStep * 10 : keyResizeStep
     let dir = 0
-    if (e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'PageUp') dir = grows
-    else if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'PageDown') dir = -grows
+    if (e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'PageUp') dir = -1
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'PageDown') dir = 1
     else if (e.key === 'Home') {
       e.preventDefault()
       return setSize(clampSize(minSize))
@@ -170,7 +177,7 @@ export function useIamDockablePanel(options: IamDockablePanelOptions) {
     }
     if (dir === 0) return
     e.preventDefault()
-    setSize((current) => clampSize(current + dir * step))
+    setSize((current) => clampSize(clampSize(current) + outwards * dir * step))
   }
 
   const cycleDock = () => {
@@ -193,6 +200,6 @@ export function useIamDockablePanel(options: IamDockablePanelOptions) {
     panelRef,
     position,
     setOpen,
-    size,
+    size: shownSize,
   }
 }

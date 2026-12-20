@@ -45,7 +45,7 @@ function RuleRow({ rule }: { rule: AccessControl.IRule }) {
 /** Read-only browser for the adapter's policies, re-read via `engine.admin.listPolicies()` on each refresh. */
 export function IamPoliciesPanelV2({ engine }: IamEnginePanelProps) {
   const { current, error, filter, filtered, items, loading, reload, selected, setFilter, setSelected } =
-    useIamListPanel<AccessControl.IPolicy>(() => engine.admin.listPolicies())
+    useIamListPanel<AccessControl.IPolicy>(engine, () => engine.admin.listPolicies())
 
   // Below every hook. Guarded here, not only in the shell, because the panel is exported alone.
   if (!isDevtoolsAllowed(engine)) return null

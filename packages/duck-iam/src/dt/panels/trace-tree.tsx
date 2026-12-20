@@ -32,11 +32,13 @@ function GroupNode({ group, depth = 0 }: { group: Explain.IGroupTrace; depth?: n
   return (
     <CollapsibleGroup
       defaultOpen={depth < 2}
-      detail={group.children.map((child) =>
+      detail={group.children.map((child, index) =>
         child.type === 'condition' ? (
-          <LeafNode key={`leaf:${child.field}:${child.operator}`} leaf={child} />
+          // biome-ignore lint/suspicious/noArrayIndexKey: two conditions may ask the same of one field, so only the position tells them apart
+          <LeafNode key={index} leaf={child} />
         ) : (
-          <GroupNode depth={depth + 1} group={child} key={`group:${child.logic}:${child.children.length}`} />
+          // biome-ignore lint/suspicious/noArrayIndexKey: as above
+          <GroupNode depth={depth + 1} group={child} key={index} />
         ),
       )}
       summary={

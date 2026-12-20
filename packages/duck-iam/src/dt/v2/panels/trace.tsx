@@ -42,11 +42,13 @@ function Group({ depth = 0, group }: { depth?: number; group: Explain.IGroupTrac
           <span className="text-[0.6875rem] text-muted-foreground">{summarizeTrace(group)}</span>
         </>
       }>
-      {group.children.map((child) =>
+      {group.children.map((child, index) =>
         child.type === 'condition' ? (
-          <Leaf key={`leaf:${child.field}:${child.operator}`} leaf={child} />
+          // biome-ignore lint/suspicious/noArrayIndexKey: two conditions may ask the same of one field, so only the position tells them apart
+          <Leaf key={index} leaf={child} />
         ) : (
-          <Group depth={depth + 1} group={child} key={`group:${child.logic}:${child.children.length}`} />
+          // biome-ignore lint/suspicious/noArrayIndexKey: as above
+          <Group depth={depth + 1} group={child} key={index} />
         ),
       )}
     </IamV2Disclosure>

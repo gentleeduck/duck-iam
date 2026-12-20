@@ -73,10 +73,11 @@ export function IamDecisionInspectorV2({
                 <IamV2Chip tone={iamV2Decision(result.decision.allowed)}>
                   {result.decision.allowed ? 'allow' : 'deny'}
                 </IamV2Chip>
-                <code className={cn(IAM_V2_MONO, IAM_V2_ACTION)}>{input.action || '—'}</code>
+                {/* From the trace, not the form: the form may hold the next request already. */}
+                <code className={cn(IAM_V2_MONO, IAM_V2_ACTION)}>{result.request.action}</code>
                 <span className="text-muted-foreground text-xs">on</span>
-                <code className={cn(IAM_V2_MONO, IAM_V2_RESOURCE)}>{input.resourceType || '—'}</code>
-                <span className="ms-auto text-[0.6875rem] text-muted-foreground">subject {input.subjectId || '—'}</span>
+                <code className={cn(IAM_V2_MONO, IAM_V2_RESOURCE)}>{result.request.resourceType}</code>
+                <span className="ms-auto text-[0.6875rem] text-muted-foreground">subject {result.subject.id}</span>
               </div>
               <IamV2PaneBody>
                 <IamV2Section title="Reason">
