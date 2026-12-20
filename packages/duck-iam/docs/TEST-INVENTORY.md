@@ -240,7 +240,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/errors/__tests__/errors.test.ts` | 15 | IamError construction |
 | `core/errors/__tests__/errors.validation.test.ts` | 4 | throwIamValidationFailed |
 | `core/evaluate/__tests__/algorithm-alias-precompute.test.ts` | 9 | precompute covers every algorithm that can be precomputed |
-| `core/evaluate/__tests__/error-hook-isolation.test.ts` | 5 | a throwing onPolicyError does not unwind the evaluation |
+| `core/evaluate/__tests__/error-hook-isolation.test.ts` | 7 | a throwing onPolicyError does not unwind the evaluation |
 | `core/evaluate/__tests__/evaluate-error-indeterminate.test.ts` | 15 | evaluate ('and') with a throwing deny policy |
 | `core/evaluate/__tests__/evaluate-fast-caches.test.ts` | 2 |  |
 | `core/evaluate/__tests__/evaluate-missing-conditions.test.ts` | 4 | indexPolicy with a rule missing `conditions` |
@@ -312,7 +312,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 66 | validateRoles() |
-| **Subtotal** | **3374** | |
+| **Subtotal** | **3376** | |
 
 ---
 
@@ -456,7 +456,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 282 |
 | Adapters | 57 | 1708 |
 | Clients | 12 | 146 |
-| Core | 187 | 3374 |
+| Core | 187 | 3376 |
 | Devtools | 9 | 201 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
@@ -464,4 +464,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **346** | **7113** |
+| **Total** | **346** | **7115** |

@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
+import { IamMemoryAdapter } from '../../../adapters/memory'
 import { MAX_REGEX_INPUT_LENGTH } from '../../conditions/conditions.libs'
 import { compileTable } from '../../engine/compiled/compiled.compile'
 import { lookup } from '../../engine/compiled/compiled.lookup'
+import { IamEngine } from '../../engine/engine'
 import { IAM_RBAC_POLICY_ID } from '../../rbac/rbac'
 import type { AccessControl, IamRequest } from '../../types'
 import { evaluate } from '../evaluate'
@@ -119,6 +121,29 @@ describe('the broken-hook report is latched per hook, not per process', () => {
       // A different hook has its own budget.
       evaluate([allowAll, denyBots], request(OVERSIZED), 'deny', 'and', hookB)
       expect(reportsFor('backend-B-down')).toBe(1)
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
+
+  // A padded field makes the policy throw on every request it is sent with, so a line per check is a log flood.
+  it.each(['production', 'development'] as const)('an engine in %s reports its hook once', async (mode) => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const onPolicyError = vi.fn(boom)
+      const engine = new IamEngine({
+        adapter: new IamMemoryAdapter({ policies: [allowAll, denyBots] }),
+        hooks: { onPolicyError },
+        mode,
+      })
+      const env = { userAgent: OVERSIZED }
+      expect(await engine.can('u1', 'read', { type: 'post', attributes: {} }, env)).toBe(false)
+      expect(await engine.can('u1', 'read', { type: 'post', attributes: {} }, env)).toBe(false)
+      await engine.permissions('u1', [{ action: 'read', resource: 'post' }], env)
+
+      expect(onPolicyError.mock.calls.length).toBeGreaterThanOrEqual(3)
+      const reports = errorSpy.mock.calls.filter((args) => String(args[0]).includes('error-reporting hook threw'))
+      expect(reports).toHaveLength(1)
     } finally {
       errorSpy.mockRestore()
     }

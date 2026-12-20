@@ -17,3 +17,6 @@ do.
 **`createIamVueAccess` takes Vue's own functions in TypeScript.** It asked for `computed` and `h` without using them, and
 its type for `h` did not fit Vue's, so the call the docs show did not compile. Both are optional now. `ref`, `inject`,
 `provide` and `defineComponent` are enough.
+
+**A broken `onPolicyError` is logged once.** When the hook itself throws, the engine logged that on every check. Now it
+does so once per hook.

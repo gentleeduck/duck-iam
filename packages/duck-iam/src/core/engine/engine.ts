@@ -895,10 +895,26 @@ export class IamEngine<
     return ensureEnvNow(req)
   }
 
-  /** Wraps `onPolicyError` to take the policy object `_evaluateOnce` has in hand, extracting just its `id`. */
+  /** The last `onPolicyError` seen and its wrapper. */
+  private _policyErrorReporter:
+    | {
+        readonly hook: NonNullable<IamEngineTypes.IHooks<TAction, TResource, TScope>['onPolicyError']>
+        readonly report: (err: Error, policy: AccessControl.IPolicy) => void
+      }
+    | undefined
+
+  /**
+   * Wraps `onPolicyError` to take the policy object `_evaluateOnce` has in hand, extracting just its `id`.
+   * NOTE: one wrapper per hook, not one per check: a throwing hook is reported once, and the wrapper is what that
+   * is remembered by.
+   */
   private _onPolicyErrorAdapter(): ((err: Error, policy: AccessControl.IPolicy) => void) | undefined {
-    const onPolicyErrorHook = this._hooks.onPolicyError
-    return onPolicyErrorHook ? (err, policy) => onPolicyErrorHook(err, policy.id) : undefined
+    const hook = this._hooks.onPolicyError
+    if (!hook) return undefined
+    if (this._policyErrorReporter?.hook !== hook) {
+      this._policyErrorReporter = { hook, report: (err, policy) => hook(err, policy.id) }
+    }
+    return this._policyErrorReporter.report
   }
 
   /**
