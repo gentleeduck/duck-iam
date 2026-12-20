@@ -369,7 +369,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | File | Tests | Covers |
 |---|---|---|
-| `server/__tests__/adapter-failure-mode-parity.test.ts` | 16 | a throwing getUserId denies through the adapter, not the framework |
+| `server/__tests__/adapter-failure-mode-parity.test.ts` | 19 | a throwing getUserId denies through the adapter, not the framework |
 | `server/__tests__/admin-actor-parity.test.ts` | 16 | the actor an admin router authenticated |
 | `server/__tests__/admin-cross-adapter.test.ts` | 84 |  |
 | `server/__tests__/admin-request-validation-parity.test.ts` | 15 | the four admin routers answer one bad request the same way |
@@ -399,7 +399,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/next/__tests__/next-middleware-environment.test.ts` | 8 | createIamNextMiddleware environment |
 | `server/next/__tests__/next-middleware-rule-matching.test.ts` | 4 | next middleware: a string rule pattern matches as a prefix |
 | `server/next/__tests__/next.test.ts` | 31 | withIamAccess |
-| **Subtotal** | **884** | |
+| **Subtotal** | **887** | |
 
 ---
 
@@ -459,8 +459,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Devtools | 9 | 201 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
-| Server | 30 | 884 |
+| Server | 30 | 887 |
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **345** | **7030** |
+| **Total** | **345** | **7033** |

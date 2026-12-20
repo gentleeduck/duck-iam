@@ -1,3 +1,5 @@
+import { Logger } from '@nestjs/common'
+import { BaseExceptionFilter } from '@nestjs/core'
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../adapters/memory'
 import { IamEngine } from '../../core/engine'
@@ -174,27 +176,68 @@ describe('iamExtractEnvironment caps every IP source', () => {
   })
 })
 
-// INFO: Nest's base filter maps a non-`HttpException` to a non-500 only when it has `statusCode` and `message`.
-describe('nest admin gate throws an error Nest can map', () => {
-  const ops = () => createIamAdminOperations(engine(), { authorize: () => false, csrfCheck: false })
+/** What Nest itself answers for a thrown error. Which fields its filter reads has changed between releases. */
+function nestAnswerTo(thrown: unknown): { body: unknown; status: unknown } {
+  Logger.overrideLogger(false)
+  const reply = vi.fn()
+  const filter = new BaseExceptionFilter({ end: vi.fn(), isHeadersSent: () => false, reply } as never)
+  filter.catch(thrown, { getArgByIndex: () => ({}) } as never)
+  const [, body, status] = reply.mock.calls[0] ?? []
+  return { body, status }
+}
 
-  it('carries statusCode 401 as well as status', async () => {
-    const err = await ops()
-      .listPolicies({ method: 'GET' })
-      .catch((e: unknown) => e)
-    expect(err).toBeInstanceOf(Error)
-    expect(err).toMatchObject({ message: 'Unauthorized', status: 401, statusCode: 401 })
+describe('nest answers a thrown refusal with the status it carries', () => {
+  const rejection = (call: Promise<unknown>): Promise<unknown> =>
+    call.then(
+      () => undefined,
+      (err: unknown) => err,
+    )
+
+  it('401 when the guard sees no subject', async () => {
+    const handler = function route() {
+      return null
+    }
+    IamAuthorize({ action: 'read', resource: 'post' })({} as never, 'route', {
+      configurable: true,
+      value: handler,
+      writable: true,
+    })
+    const thrown = await rejection(
+      iamNestAccessGuard(engine(), { getUserId: () => null })({
+        getHandler: () => handler,
+        switchToHttp: () => ({ getRequest: () => ({ method: 'GET', params: {}, path: '/post' }) }),
+      }),
+    )
+    expect(nestAnswerTo(thrown)).toEqual({ body: { message: 'Unauthorized', statusCode: 401 }, status: 401 })
   })
 
-  it('carries statusCode 403 for a failed CSRF check', async () => {
-    const withCsrf = createIamAdminOperations(engine(), { authorize: () => true, csrfCheck: () => false })
-    const err = await withCsrf.listPolicies({ method: 'POST' }).catch((e: unknown) => e)
-    expect(err).toMatchObject({ status: 403, statusCode: 403 })
+  it('401 when an admin call is not authorized', async () => {
+    const ops = createIamAdminOperations(engine(), { authorize: () => false, csrfCheck: false })
+    const thrown = await rejection(ops.listPolicies({ method: 'GET' }))
+    expect(nestAnswerTo(thrown)).toEqual({ body: { message: 'Unauthorized', statusCode: 401 }, status: 401 })
   })
 
-  // Control: an authorized call still resolves, so the two above do not pass because every call throws.
+  it('403 when an admin call fails the CSRF check', async () => {
+    const ops = createIamAdminOperations(engine(), { authorize: () => 'root', csrfCheck: () => false })
+    const thrown = await rejection(ops.listPolicies({ method: 'GET' }))
+    expect(nestAnswerTo(thrown)).toMatchObject({ body: { statusCode: 403 }, status: 403 })
+  })
+
+  it('400 when an admin call carries a malformed document', async () => {
+    const ops = createIamAdminOperations(engine(), { authorize: () => 'root', csrfCheck: false })
+    const thrown = await rejection(ops.savePolicy({ method: 'PUT' }, { id: 'p1' } as never))
+    expect(nestAnswerTo(thrown)).toEqual({ body: { message: 'Invalid policy', statusCode: 400 }, status: 400 })
+  })
+
+  it('500 without the original message when authorize throws', async () => {
+    const ops = createIamAdminOperations(engine(), { authorize: boom, csrfCheck: false })
+    const thrown = await rejection(ops.listPolicies({ method: 'GET' }))
+    expect(nestAnswerTo(thrown)).toEqual({ body: { message: 'Internal server error', statusCode: 500 }, status: 500 })
+  })
+
+  // Control: an authorized call still resolves, so the cases above do not pass because every call throws.
   it('resolves when authorize passes', async () => {
-    const allowed = createIamAdminOperations(engine(), { authorize: () => true, csrfCheck: false })
+    const allowed = createIamAdminOperations(engine(), { authorize: () => 'root', csrfCheck: false })
     await expect(allowed.listPolicies({ method: 'GET' })).resolves.toBeDefined()
   })
 })
