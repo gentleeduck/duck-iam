@@ -125,7 +125,7 @@ The compiled table, which gives the verdict, is built straight from the roles an
 
 1. `listPolicies()` from the adapter, cached under a single-entry LRU with the `cacheTTL` TTL. An adapter returning more than `maxPolicies` (default 10000) rows throws rather than silently truncating.
 2. `listRoles()` the same way, capped by `maxRoles` (default 10000).
-3. `rolesToPolicy(roles)` builds the synthetic policy, which is then deep-frozen and cached.
+3. `rolesToPolicy(roles)` builds the synthetic policy, which is then deep-frozen and cached. A role or policy that cannot be read is refused before that, by the same check that runs before the table is built.
 4. The merged array is `[__rbac__, ...adapterPolicies]` - **unless** the generated policy has zero rules, in which case it is omitted entirely so it cannot participate in the combine.
 
 What `rolesToPolicy` emits, for every permission of every role after its own inheritance closure:

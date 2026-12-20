@@ -416,10 +416,12 @@ Concurrent cold callers share one build. When an invalidation lands in the middl
 
 - a policy is an object with a list of `rules`, and each rule has `actions` and `resources` that are lists of text;
 - `targets` is an object, or left out, and what it names is a list of text;
-- a role is an object with a text `id`, a list of `permissions`, and a list in `inherits` when it has one;
+- a role is an object with a text `id`, a list of `permissions`, and a list of text in `inherits` when it has one;
 - every permission has an `action` and a `resource`, both text.
 
 The types claim all of that, which is exactly the claim that does not survive a row arriving from a database. Refusing the row is the safe answer, because a broken row does not stay quiet in a safe way: a deny whose `actions` is `[null]` would never apply to anything, and nobody would hear about it. A role is reported under the id `__rbac__`. `meta.detail` says what is wrong and names the role, the rule, or the row's place in the list.
+
+The same pre-pass runs where no table is built: `explain()` throws the error, and `policyCombine: 'first-applicable'` denies every check.
 
 The pre-pass leaves two things alone. Broken `conditions` on a role's permission skip that permission, and in a policy they make the policy vote as described under [when something throws](#when-something-throws). A policy with an unknown `algorithm`, an unknown rule `effect` or a non-finite `priority` is [residual](#policies-flat-or-residual), and votes the same way on every request it covers. Neither stops `preload()`: use `preload({ validator: true })` to find them at boot.
 

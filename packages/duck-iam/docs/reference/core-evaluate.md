@@ -605,7 +605,7 @@ NotApplicable**:
 |---|---|---|
 | carries any deny rule (`policyHasDenyRule`) | `deny` | yes |
 | allow-only | `defaultEffect` | yes |
-| `rules` is not an array | `defaultEffect` in `iamEvaluate`. An engine never gets here: `compileTable` refuses the policy with `IAM_POLICY_COMPILE_FAILED` and every check denies | yes |
+| `rules` is not an array | `defaultEffect` in `iamEvaluate`. An engine never gets here: it refuses the policy with `IAM_POLICY_COMPILE_FAILED` and every check denies | yes |
 
 Skipping is the thing that must not happen. Under `policyCombine: 'and'` with
 `defaultEffect: 'deny'`, the vote an allow-only policy would have cast is itself

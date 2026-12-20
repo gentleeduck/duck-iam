@@ -44,6 +44,7 @@ function makeDeps(overrides: Partial<IIamLoaderDeps<A, R, Ro, S>> = {}): IIamLoa
     mergedPolicyCache: new IamLRUCache<AccessControl.IPolicy[]>(100, 60_000),
     subjectCache: new IamLRUCache<IamRequest.ISubject>(100, 60_000),
     reportUndefinedAssignedRole: () => {},
+    refuseBrokenRows: async () => {},
     reportPolicyTargetProblems: () => {},
     scopeMode: 'flat',
     inFlight: {
@@ -178,18 +179,15 @@ describe('loadRbacPolicy', () => {
     deps.adapter.listRoles = async () => [
       { id: 'viewer', name: 'viewer', permissions: [{ action: 'read', resource: 'post' }] },
     ]
-    const policy = await loadRbacPolicy(deps)
+    const policy = await loadRbacPolicy(deps, await loadRoles(deps))
     expect(Object.isFrozen(policy)).toBe(true)
     expect(deps.rbacPolicyCache.get('rbac')).toBe(policy)
   })
 
   it('returns the cached policy on the second call', async () => {
     const deps = makeDeps()
-    const adapter = vi.fn(async () => [])
-    deps.adapter.listRoles = adapter
-    const first = await loadRbacPolicy(deps)
-    expect(await loadRbacPolicy(deps)).toBe(first)
-    expect(adapter).toHaveBeenCalledTimes(1)
+    const first = await loadRbacPolicy(deps, await loadRoles(deps))
+    expect(await loadRbacPolicy(deps, await loadRoles(deps))).toBe(first)
   })
 })
 
@@ -236,10 +234,10 @@ describe('what is built from cached rows expires with them, not a full lifetime 
 
   it('the policy made from the roles, with the roles', async () => {
     const deps = makeDeps()
-    await loadRoles(deps)
+    const roles = await loadRoles(deps)
     const readAt = Date.now()
     vi.advanceTimersByTime(10_000)
-    await loadRbacPolicy(deps)
+    await loadRbacPolicy(deps, roles)
     expect(deps.rbacPolicyCache.expiresAt('rbac')).toBe(readAt + 60_000)
   })
 

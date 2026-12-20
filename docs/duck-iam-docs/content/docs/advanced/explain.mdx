@@ -42,6 +42,7 @@ async explain(
 |---|---|
 | `mode: 'production'` | Throws the coded `IamError` `IAM_ENGINE_EXPLAIN_UNAVAILABLE` |
 | `subjectId` not a string, empty, or over 1024 chars | Throws the coded `IamError` `IAM_ENGINE_PARAM_INVALID` (`meta: { name: 'explain(): subjectId', reason: 'empty' \| 'too-long', got?, length? }`) |
+| A stored policy or role that cannot be read | Throws the coded `IamError` `IAM_POLICY_COMPILE_FAILED` (`meta: { policyId, detail }`) |
 
 The explain module is loaded with a dynamic `import('../explain')` *after* the mode check,
 so a production bundle never pulls in the explain chunk at all.
@@ -54,10 +55,9 @@ call fills the same loader caches a check does, but never builds the compiled ta
 
 `explain()` also runs **no validator**. It reads whatever the loaders handed over.
 
-It does not use the [compiled table](/duck-iam/advanced/engine/compiled) either. If a stored
-role or policy is so broken that the table cannot be built, every check is denied, while
-`explain()` can still answer `allow`. The error that names the row goes to `onPolicyError`
-and `onError`.
+It does not use the [compiled table](/duck-iam/advanced/engine/compiled) either, but it refuses
+the same rows. If a stored role or policy is so broken that the table cannot be built, every
+check is denied, and `explain()` throws the error that names the row.
 
 ### The reserved refusal token
 

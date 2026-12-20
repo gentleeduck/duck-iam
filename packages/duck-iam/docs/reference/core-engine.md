@@ -524,7 +524,7 @@ configuration mistake throws.
 | A rule's condition reads a path that can never resolve | **not a deny** — `resolve` answers `null` for every request, so the condition has one fixed answer: never true with `eq` or `in`, always true with `neq`, `nin`, `not_contains` and `not_exists` | `onPolicyError` once per policy, rule and path, else one `console.warn` |
 | A rule is unreachable from its own contents (empty `actions`/`resources`, an empty `any`, `in` against an empty list) | **not a deny** — no request can reach the rule | `onPolicyError` once per policy and rule, else one `console.warn` |
 | A subject holds a role nothing defines | **not a deny** — the id stays an effective role, but its `inherits` are unwalkable, so a deny targeting a role it conferred retires | `onPolicyError` once per role id, else one `console.warn` |
-| The compiled table cannot be built (malformed policy or role) | `false` for every request until fixed | `onError`, plus `onPolicyError` for `IAM_POLICY_COMPILE_FAILED`. Without that hook, and for anything else, one `console.error` |
+| A stored policy or role cannot be read, so the compiled table cannot be built | `false` for every request until fixed. `explain()` throws | `onError`, plus `onPolicyError` for `IAM_POLICY_COMPILE_FAILED`. Without that hook, and for anything else, one `console.error` |
 | Development table/interpreter disagreement | `false` + `console.error` | `onError` |
 | The adapter returns more than `maxRoles` roles or `maxPolicies` policies | `false` for every request until the cap is raised | `onError` with `IAM_ENGINE_ROW_CAP_EXCEEDED` |
 | The subject holds a role that inherits another from more than 32 levels up | `false` for every request of that subject — a role list cut short would lose the denies on the role it misses | `onError` with `IAM_INHERITANCE_TOO_DEEP` |
@@ -1067,15 +1067,15 @@ is correct and very slow. Use it in tests, not in production.
 
 ### 7.4 Compile failures
 
-`assertCompilablePolicy` and `assertCompilableRole` (`compiled.compile.ts`) go over
-every row before the compiler walks any of them, and throw
-`IAM_POLICY_COMPILE_FAILED` for the first one it could not read:
+`assertReadableRows` (`compiled.compile.ts`) goes over every row before the compiler
+walks any of them, and throws `IAM_POLICY_COMPILE_FAILED` for the first one it could
+not read:
 
 | Row | Refused when |
 | --- | --- |
 | a policy | it is not an object; `rules` is not an array; `targets` is there and is not an object; `targets.actions`, `targets.resources` or `targets.roles` is there and is not a list of strings |
 | a rule | it is not an object; `actions` or `resources` is not a list of strings |
-| a role | it is not an object; `id` is not a string; `permissions` is not an array; `inherits` is there and is not an array |
+| a role | it is not an object; `id` is not a string; `permissions` is not an array; `inherits` is there and is not a list of strings |
 | a permission | it is not an object; `action` or `resource` is not a string |
 
 `null` in an optional field counts as left out. `conditions` are not on the list:
@@ -1098,14 +1098,18 @@ named by its place in the list.
 The compiler runs before the checks for rules that can never match (§8.1), so a row
 nobody can read is named as such and does not break one of those first.
 
-`_compileOrReport` then routes the two cases apart:
+`explain()` and `'first-applicable'` build no table, and read what `loadAllPolicies`
+merges. It runs the same check first, because the interpreter is no better at these
+rows: it passes over a deny whose action is not text.
+
+`_readOrReport` wraps both, and routes the two cases apart:
 
 | Error | Reported how | Verdict |
 | --- | --- | --- |
-| `IamError` code `IAM_POLICY_COMPILE_FAILED`, with `onPolicyError` set | forwarded to it with the `policyId`, on every build that fails, then rethrown | total deny until fixed |
-| The same without that hook, or anything else | one `console.error`: "the compiled table could not be built; every request will be denied until this is fixed", with the policy id and the detail or the error's own text. Then rethrown | total deny until fixed |
+| `IamError` code `IAM_POLICY_COMPILE_FAILED`, with `onPolicyError` set | forwarded to it with the `policyId`, every time they are read, then rethrown | total deny until fixed |
+| The same without that hook, or anything else | one `console.error`: "the stored policies and roles cannot be used; every request will be denied until this is fixed", with the policy id and the detail or the error's own text. Then rethrown | total deny until fixed |
 
-The console line is printed once, and again only if the table breaks after it has
+The console line is printed once, and again only if the rows break after they have
 worked. Every denied request reaches `onError` either way.
 
 A throwing `onPolicyError` hook cannot replace the compile error — the forward

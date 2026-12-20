@@ -54,11 +54,8 @@ function policyProblem(policy: AccessControl.IPolicy): string | undefined {
   return undefined
 }
 
-/**
- * Refuses, by its id or its place, a policy the compiler cannot read.
- * Runs first, since adapter rows and hand-written configs do not honour the types. See `IAM_POLICY_COMPILE_FAILED`.
- */
-function assertCompilablePolicy(policy: AccessControl.IPolicy, index: number): void {
+/** Refuses, by its id or its place, a policy the compiler cannot read. See `IAM_POLICY_COMPILE_FAILED`. */
+function assertReadablePolicy(policy: AccessControl.IPolicy, index: number): void {
   const at = `policy at index ${index}`
   if (policy === null || typeof policy !== 'object') {
     throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId: '<unnamed>', detail: `${at} is not an object` })
@@ -88,12 +85,25 @@ function roleProblem(role: AccessControl.IRole): string | undefined {
   return undefined
 }
 
-/** As {@link assertCompilablePolicy}, for a role. It is reported under the policy the interpreter turns roles into. */
-function assertCompilableRole(role: AccessControl.IRole, index: number): void {
+/** As {@link assertReadablePolicy}, for a role. It is reported under the policy the interpreter turns roles into. */
+function assertReadableRole(role: AccessControl.IRole, index: number): void {
   const problem = roleProblem(role)
   if (problem === undefined) return
   const at = typeof role?.id === 'string' ? `role ${JSON.stringify(role.id)}` : `role at index ${index}`
   throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId: IAM_RBAC_POLICY_ID, detail: `${at}${problem}` })
+}
+
+/**
+ * Throws for the first stored row that cannot be read, since adapter rows and hand-written configs do not honour the
+ * types.
+ * SECURITY: the interpreter needs this as much as the table. It passes over a deny whose action is not text.
+ */
+export function assertReadableRows(
+  policies: readonly AccessControl.IPolicy[],
+  roles: readonly AccessControl.IRole[],
+): void {
+  policies.forEach(assertReadablePolicy)
+  roles.forEach(assertReadableRole)
 }
 
 /**
@@ -161,16 +171,15 @@ export function compileTable(
   policyCombine: AccessControl.PolicyCombine,
   scopeMode: 'flat' | 'hierarchical' = 'flat',
 ): CompiledTable {
+  assertReadableRows(policies, roleRows)
   const flatPolicies: AccessControl.IPolicy[] = []
   const residualPolicies: AccessControl.IPolicy[] = []
-  policies.forEach(assertCompilablePolicy)
   for (const policy of policies) {
     if (!isResidualPolicy(policy)) flatPolicies.push(policy)
     // A list of its own, since `indexPolicy` knows a policy's rules by their list. An adapter may hand out one it edits
     // in place, and this table would go on reading the index an earlier one made.
     else residualPolicies.push({ ...policy, rules: [...policy.rules] })
   }
-  roleRows.forEach(assertCompilableRole)
   // SECURITY: of two roles with one id the last counts, as in the interpreter. Nobody holds the other, so it must not
   // count as "some role grants this", or a default allow fails open.
   const roles = [...new Map(roleRows.map((role) => [role.id, role])).values()]

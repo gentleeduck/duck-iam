@@ -34,6 +34,9 @@ export interface IIamLoaderDeps<
    */
   reportUndefinedAssignedRole: (subjectId: string, roleId: string) => void
 
+  /** Throws when a stored row cannot be read, and reports it, as building the compiled table does. */
+  refuseBrokenRows: (policies: readonly AccessControl.IPolicy[], roles: readonly AccessControl.IRole[]) => Promise<void>
+
   /**
    * Reports a policy whose targets make it unreachable - a `targets.roles` naming no stored role, or an
    * action/resource target no rule can match. Called from here and from the compiled-table build, since either
@@ -270,25 +273,28 @@ export function mergePolicies(
   return rbacPolicy.rules.length === 0 ? [...policies] : [rbacPolicy, ...policies]
 }
 
-/** {@link rbacPolicyOf} the cached roles, memoized. */
+/** {@link rbacPolicyOf} the `roles` that were just loaded, memoized for as long as they are cached. */
 export async function loadRbacPolicy<
   TAction extends string,
   TResource extends string,
   TRole extends string,
   TScope extends string,
->(deps: IIamLoaderDeps<TAction, TResource, TRole, TScope>): Promise<AccessControl.IPolicy> {
+>(
+  deps: IIamLoaderDeps<TAction, TResource, TRole, TScope>,
+  roles: AccessControl.IRole[],
+): Promise<AccessControl.IPolicy> {
   return cacheOrBuild({
     cache: deps.rbacPolicyCache,
     key: 'rbac',
     slot: deps.inFlight.rbac,
-    build: async () => {
-      const roles = await loadRoles(deps)
-      return { notAfter: expiryOf(roles), value: rbacPolicyOf(roles, deps.scopeMode) }
-    },
+    build: async () => ({ notAfter: expiryOf(roles), value: rbacPolicyOf(roles, deps.scopeMode) }),
   })
 }
 
-/** {@link mergePolicies} for the cached roles and policies, memoized. */
+/**
+ * {@link mergePolicies} for the cached roles and policies, memoized.
+ * SECURITY: what reads this reads nothing else, so it refuses the rows that building the table refuses.
+ */
 export async function loadAllPolicies<
   TAction extends string,
   TResource extends string,
@@ -300,12 +306,9 @@ export async function loadAllPolicies<
     key: 'merged',
     slot: deps.inFlight.merged,
     build: async () => {
-      // `loadRoles` is a cache hit behind `loadRbacPolicy`, so the target check costs no extra read.
-      const [policies, rbacPolicy, roles] = await Promise.all([
-        loadPolicies(deps),
-        loadRbacPolicy(deps),
-        loadRoles(deps),
-      ])
+      const [policies, roles] = await Promise.all([loadPolicies(deps), loadRoles(deps)])
+      await deps.refuseBrokenRows(policies, roles)
+      const rbacPolicy = await loadRbacPolicy(deps, roles)
       deps.reportPolicyTargetProblems(policies, roles)
       return { notAfter: expiryOf(policies, rbacPolicy), value: mergePolicies(rbacPolicy, policies) }
     },

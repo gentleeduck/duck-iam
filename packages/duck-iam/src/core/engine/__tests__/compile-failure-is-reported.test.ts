@@ -14,6 +14,9 @@ const rolesOf = (n: number): AccessControl.IRole[] =>
 
 const spyError = () => vi.spyOn(console, 'error').mockImplementation(() => {})
 
+const CANNOT_USE =
+  '[@gentleduck/iam:engine] the stored policies and roles cannot be used; every request will be denied until this is fixed. '
+
 describe('a compile failure fails closed and is reported', () => {
   // `rules` missing: impossible by type but possible from a stored row, which is what the cast manufactures.
   const malformed = (): AccessControl.IPolicy[] => [
@@ -143,9 +146,6 @@ describe('a compile failure fails closed and is reported', () => {
     }
   })
 
-  const CANNOT_BUILD =
-    '[@gentleduck/iam:engine] the compiled table could not be built; every request will be denied until this is fixed. '
-
   it.each<[kind: string, stored: { policies?: unknown[]; roles?: unknown[] }, why: string]>([
     ['policy', { policies: malformed() }, 'Policy "bad": `rules` is missing or not an array'],
     ['policy that is `null`', { policies: [null] }, 'Policy "<unnamed>": policy at index 0 is not an object'],
@@ -169,7 +169,7 @@ describe('a compile failure fails closed and is reported', () => {
       const engine = new IamEngine({ adapter, mode: 'production' })
       expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(false)
       expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(false)
-      expect(error.mock.calls).toEqual([[CANNOT_BUILD + why]])
+      expect(error.mock.calls).toEqual([[CANNOT_USE + why]])
     } finally {
       error.mockRestore()
     }
@@ -204,7 +204,7 @@ describe('a compile failure fails closed and is reported', () => {
       ]
       const engine = new IamEngine({ adapter, hooks: { onPolicyError }, mode: 'production' })
       expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(false)
-      expect(error.mock.calls).toEqual([[CANNOT_BUILD + why]])
+      expect(error.mock.calls).toEqual([[CANNOT_USE + why]])
       expect(onPolicyError).not.toHaveBeenCalled()
     } finally {
       error.mockRestore()
@@ -281,6 +281,117 @@ describe('a compile failure fails closed and is reported', () => {
         },
       })
       expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(false)
+    } finally {
+      error.mockRestore()
+    }
+  })
+})
+
+// `explain()` and `first-applicable` run the interpreter alone. It passes over some of the rows the table refuses, so a
+// deny went missing there, or a policy meant for a few applied to everybody.
+describe('a broken row is refused as well where no table is built', () => {
+  const POST = { attributes: {}, type: 'post' }
+  const ROLES = [
+    { id: 'staff', name: 'Staff', permissions: [{ action: 'read', resource: 'post' }] },
+    { id: 'banned', name: 'Banned', permissions: [] },
+  ]
+  const rule = (effect: string, extra: object = {}) => ({
+    actions: ['read'],
+    conditions: { all: [] },
+    effect,
+    id: `the-${effect}`,
+    priority: 0,
+    resources: ['post'],
+    ...extra,
+  })
+  const policy = (rules: unknown, extra: object = {}) => [
+    { algorithm: 'deny-overrides', id: 'guard', name: 'Guard', rules, ...extra },
+  ]
+
+  const ROWS: [what: string, stored: { policies?: unknown[]; roles?: unknown[] }, policyId: string, detail: string][] =
+    [
+      [
+        'a parent that is a list, so a deny on that role is missed',
+        {
+          policies: policy([rule('deny')], { targets: { roles: ['banned'] } }),
+          roles: [{ ...ROLES[0], inherits: [['banned']] }, ROLES[1]],
+        },
+        '__rbac__',
+        'role "staff": `inherits[0]` is not a string',
+      ],
+      [
+        'an action that is a list, so the deny on it is missed',
+        { policies: policy([rule('allow'), rule('deny', { actions: [['read']] })]) },
+        'guard',
+        'rule "the-deny": `actions[0]` is not a string',
+      ],
+      [
+        'a target that is a list, so the whole policy is passed over',
+        { policies: policy([rule('deny')], { targets: { resources: [['post']] } }) },
+        'guard',
+        '`targets.resources[0]` is not a string',
+      ],
+      [
+        'text for `targets`, so the policy applies to everybody',
+        { policies: policy([rule('allow')], { targets: 'nobody' }), roles: [] },
+        'guard',
+        '`targets` is not an object',
+      ],
+      ['a policy without `rules`', { policies: policy(undefined) }, 'guard', '`rules` is missing or not an array'],
+      ['a role that is `null`', { roles: [...ROLES, null] }, '__rbac__', 'role at index 2 is not an object'],
+    ]
+
+  function build(stored: { policies?: unknown[]; roles?: unknown[] }, policyCombine: AccessControl.PolicyCombine) {
+    const told: unknown[] = []
+    const errors: unknown[] = []
+    const adapter = new IamMemoryAdapter({ assignments: { u1: ['staff'] }, roles: ROLES })
+    adapter.listPolicies = async () => (stored.policies ?? []) as AccessControl.IPolicy[]
+    adapter.listRoles = async () => (stored.roles ?? ROLES) as AccessControl.IRole[]
+    const engine = new IamEngine({
+      adapter,
+      hooks: {
+        onError: (err) => {
+          errors.push((err as IamError).code)
+        },
+        onPolicyError: (err, id) => {
+          told.push([id, metaOf(err as IamError<'IAM_POLICY_COMPILE_FAILED'>, 'IAM_POLICY_COMPILE_FAILED').detail])
+        },
+      },
+      mode: 'development',
+      policyCombine,
+    })
+    return { engine, errors, told }
+  }
+
+  it.each(ROWS)('first-applicable denies and names %s', async (_what, stored, policyId, detail) => {
+    const { engine, errors, told } = build(stored, 'first-applicable')
+    expect(await engine.can('u1', 'read', POST)).toBe(false)
+    expect(errors).toEqual(['IAM_POLICY_COMPILE_FAILED'])
+    expect(told).toEqual([[policyId, detail]])
+    await expect(engine.preload()).rejects.toThrow('IAM_POLICY_COMPILE_FAILED')
+    expect(await engine.healthCheck()).toMatchObject({ lastError: 'IAM_POLICY_COMPILE_FAILED', ok: false })
+  })
+
+  it.each(ROWS.flatMap((row) => (['and', 'first-applicable'] as const).map((combine) => [...row, combine] as const)))(
+    'explain() refuses and names %s',
+    async (_what, stored, policyId, detail, combine) => {
+      const { engine, told } = build(stored, combine)
+      await expect(engine.explain('u1', 'read', POST)).rejects.toThrow('IAM_POLICY_COMPILE_FAILED')
+      expect(told).toEqual([[policyId, detail]])
+    },
+  )
+
+  it('prints one line for it, however many checks there are, and answers once it is repaired', async () => {
+    const error = spyError()
+    try {
+      const adapter = new IamMemoryAdapter({ assignments: { u1: ['staff'] }, roles: ROLES })
+      const engine = new IamEngine({ adapter, mode: 'development', policyCombine: 'first-applicable' })
+      adapter.listRoles = async () => [...ROLES, null as unknown as AccessControl.IRole]
+      expect([await engine.can('u1', 'read', POST), await engine.can('u1', 'read', POST)]).toEqual([false, false])
+      expect(error.mock.calls).toEqual([[`${CANNOT_USE}Policy "__rbac__": role at index 2 is not an object`]])
+      adapter.listRoles = async () => ROLES
+      engine.cache.invalidate()
+      expect(await engine.can('u1', 'read', POST)).toBe(true)
     } finally {
       error.mockRestore()
     }

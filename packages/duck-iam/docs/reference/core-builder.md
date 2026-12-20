@@ -939,9 +939,9 @@ What it costs when you do call it, relative to `can()`:
 - **The compiled table is not used.** `explain()` always walks the interpreter
   path, so it is unaffected by, and tells you nothing about, the production
   lookup described in [`compiled-engine-explained.md`](../compiled-engine-explained.md).
-  That includes a table that cannot be built: every check is then denied, while
-  `explain()` can still answer `allow`. `onPolicyError` and `onError` get the error
-  that names the row.
+  It refuses the same rows, though. When the table cannot be built because a stored
+  policy or role cannot be read, every check is denied and `explain()` throws the
+  error that names the row.
 
 Hooks: `beforeEvaluate` **is** applied, because it changes the request being
 evaluated. `afterEvaluate`, `onDeny`, `onError` and `onMetrics` are not:

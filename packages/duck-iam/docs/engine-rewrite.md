@@ -1519,6 +1519,6 @@ A table that cannot be built throws, and every check is denied until it is fixed
 A malformed policy or role is a bug, and answering it with a slower correct path
 would hide it. The interpreter used to isolate a rotten policy and name it through
 `onPolicyError`, and moving both modes onto the table would have traded that for
-an anonymous `policy.rules is not iterable`. So `assertCompilablePolicy` runs
+an anonymous `policy.rules is not iterable`. So `assertReadableRows` runs
 before the compiler walks anything, names the policy and the rule, and the engine
 forwards it to `onPolicyError` before rethrowing.

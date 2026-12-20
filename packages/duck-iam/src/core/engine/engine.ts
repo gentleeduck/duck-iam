@@ -470,6 +470,10 @@ export class IamEngine<
       maxRoles: this._maxRoles,
       maxConcurrentSubjectLoads: this._maxConcurrentSubjectLoads,
       reportUndefinedAssignedRole: (subjectId, roleId) => this._reportUndefinedAssignedRole(subjectId, roleId),
+      refuseBrokenRows: async (policies, roles) => {
+        const { assertReadableRows } = await import('./compiled/compiled.compile')
+        this._readOrReport(() => assertReadableRows(policies, roles))
+      },
       reportPolicyTargetProblems: (policies, roles) => this._reportPolicyTargetProblems(policies, roles),
       scopeMode: this._scopeMode,
       withTimeout: (fn, label) => this._withTimeout(fn, label),
@@ -641,22 +645,19 @@ export class IamEngine<
     return evaluate(allPolicies, req, this._defaultEffect, this._policyCombine, onPolicyError, signals, this._caches)
   }
 
-  /** Set while the table cannot be built, so the log carries one line per failure, not one per request. */
-  private _compileFailureReported = false
+  /** Set while the stored rows cannot be used, so the log carries one line per failure, not one per request. */
+  private _unusableRowsReported = false
 
   /**
-   * Compiles, or reports why it cannot, since every request then denies. Every failure is rethrown.
-   * A broken policy or role goes to `onPolicyError` when that is set; anything else is logged, once until a build works.
+   * Runs `read` over the stored policies and roles, or reports why it cannot, since every request then denies. Every
+   * failure is rethrown.
+   * A broken policy or role goes to `onPolicyError` when that is set; anything else is logged, once until a read works.
    */
-  private _compileOrReport(
-    compileTable: typeof import('./compiled/compiled.compile').compileTable,
-    roles: AccessControl.IRole[],
-    policies: AccessControl.IPolicy[],
-  ): CompiledTable {
+  private _readOrReport<T>(read: () => T): T {
     try {
-      const table = compileTable(roles, policies, this._policyCombine, this._scopeMode)
-      this._compileFailureReported = false
-      return table
+      const result = read()
+      this._unusableRowsReported = false
+      return result
     } catch (err) {
       let why = toErrorMessage(err)
       if (err instanceof IamError && err.code === 'IAM_POLICY_COMPILE_FAILED') {
@@ -670,10 +671,10 @@ export class IamEngine<
         }
         why = `Policy ${JSON.stringify(policyId)}: ${detail}`
       }
-      if (!this._compileFailureReported) {
-        this._compileFailureReported = true
+      if (!this._unusableRowsReported) {
+        this._unusableRowsReported = true
         console.error(
-          `[@gentleduck/iam:engine] the compiled table could not be built; every request will be denied until this is fixed. ${why}`,
+          `[@gentleduck/iam:engine] the stored policies and roles cannot be used; every request will be denied until this is fixed. ${why}`,
         )
       }
       throw err
@@ -691,7 +692,7 @@ export class IamEngine<
       async () => {
         const [roles, policies] = await Promise.all([this._loadRoles(), loadPolicies(this._loaderDeps())])
         const { compileTable } = await import('./compiled/compiled.compile')
-        const table = this._compileOrReport(compileTable, roles, policies)
+        const table = this._readOrReport(() => compileTable(roles, policies, this._policyCombine, this._scopeMode))
         // After the compiler, which refuses a row nobody can read and names it.
         this._reportPolicyTargetProblems(policies, roles)
         return {
@@ -1042,7 +1043,8 @@ export class IamEngine<
    * A development-mode trace of why a check was allowed or denied: matched policies, fired rules, condition values.
    * Runs `beforeEvaluate`. No other hook fires, except `onPolicyError` when loading finds a broken row.
    *
-   * @throws In production mode, or when `subjectId` is not a non-empty string of at most 1024 chars.
+   * @throws In production mode, when `subjectId` is not a non-empty string of at most 1024 chars, and when a stored
+   * policy or role cannot be read, since every check is denied then.
    */
   async explain(
     this: IamEngine<TAction, TResource, TRole, TScope, 'development'>,
@@ -1300,8 +1302,8 @@ export class IamEngine<
   async healthCheck(): Promise<IamEngineTypes.IHealth> {
     const health = await runHealthCheck(this._cachesForStats(), async () => {
       await this._withTimeout((opts) => this._adapter.listPolicies(opts), 'healthCheck.listPolicies')
-      // A table that cannot build denies every check, so it fails the probe.
-      await this._getCompiledTable()
+      // Every check is denied when this fails, so the probe fails with it.
+      await this._loadForChecks()
     })
     // The adapter probe cannot see a failed subscription; `ok` is left alone, see `IHealth.invalidator`.
     const status = readInvalidatorSubscribed(this._invalidator)
