@@ -13,11 +13,27 @@ describe('compileTable throws IAM_POLICY_COMPILE_FAILED for a shape it cannot wa
     resources: ['doc'],
     ...extra,
   })
+  const targeting = (targets: unknown) => ({ id: 'p', rules: [rule({ conditions: { all: [] } })], targets })
 
-  // A policy or a rule without an id is named by what there is: nothing, or its place in the list.
+  /** Why the table refuses the second policy. The first is sound. */
+  const refusalOf = (row: unknown): unknown => {
+    const sound = { algorithm: 'deny-overrides', id: 'sound', name: 'Sound', rules: [] }
+    try {
+      compileTable([], [sound, row] as AccessControl.IPolicy[], 'and')
+    } catch (err) {
+      return metaOf(err as IamError<'IAM_POLICY_COMPILE_FAILED'>, 'IAM_POLICY_COMPILE_FAILED')
+    }
+    return 'not refused'
+  }
+
+  // A policy or a rule without an id is named by its place in the list.
   it.each<[string, object, { policyId: string; detail: string }]>([
     ['with no `rules`', { id: 'p' }, { detail: '`rules` is missing or not an array', policyId: 'p' }],
-    ['with no `rules` and no id', {}, { detail: '`rules` is missing or not an array', policyId: '<unnamed>' }],
+    [
+      'with no `rules` and no id',
+      {},
+      { detail: 'policy at index 1: `rules` is missing or not an array', policyId: '<unnamed>' },
+    ],
     [
       'with a rule that has no `actions`',
       { id: 'p', rules: [rule({ actions: undefined, id: 'r1' })] },
@@ -33,22 +49,55 @@ describe('compileTable throws IAM_POLICY_COMPILE_FAILED for a shape it cannot wa
       { id: 'p', rules: [rule(), rule(), 'allow read'] },
       { detail: 'rule at index 2 is not an object', policyId: 'p' },
     ],
+    [
+      'with a rule that has a list among its `actions`',
+      { id: 'p', rules: [rule({ actions: ['read', ['edit']], id: 'r1' })] },
+      { detail: 'rule "r1": `actions[1]` is not a string', policyId: 'p' },
+    ],
+    [
+      'with a rule that has a hole in its `resources`',
+      { id: 'p', rules: [rule({ id: 'r1', resources: Object.assign(['doc'], { length: 2 }) })] },
+      { detail: 'rule "r1": `resources[1]` is not a string', policyId: 'p' },
+    ],
+    ['with text for `targets`', targeting('editor'), { detail: '`targets` is not an object', policyId: 'p' }],
+    ['with a list for `targets`', targeting(['editor']), { detail: '`targets` is not an object', policyId: 'p' }],
+    ...['actions', 'resources', 'roles'].flatMap((key): [string, object, { policyId: string; detail: string }][] => [
+      [
+        `with text for \`targets.${key}\``,
+        targeting({ [key]: 'editor' }),
+        { detail: `\`targets.${key}\` is not an array`, policyId: 'p' },
+      ],
+      [
+        `with a number among \`targets.${key}\``,
+        targeting({ [key]: ['editor', 42] }),
+        { detail: `\`targets.${key}[1]\` is not a string`, policyId: 'p' },
+      ],
+    ]),
   ])('a policy %s', (_label, shape, expected) => {
-    const policy = { algorithm: 'deny-overrides', name: 'P', ...shape } as unknown as AccessControl.IPolicy
-    try {
-      compileTable([], [policy], 'and')
-      expect.unreachable()
-    } catch (err) {
-      const meta = metaOf(err as IamError<'IAM_POLICY_COMPILE_FAILED'>, 'IAM_POLICY_COMPILE_FAILED')
-      expect(meta).toEqual(expected)
-    }
+    expect(refusalOf({ algorithm: 'deny-overrides', name: 'P', ...shape })).toEqual(expected)
+  })
+
+  it.each([null, undefined, 'p', 7])('a policy that is %j', (row) => {
+    expect(refusalOf(row)).toEqual({ detail: 'policy at index 1 is not an object', policyId: '<unnamed>' })
+  })
+
+  it.each([
+    ['nothing', undefined],
+    ['`null`', null],
+    ['an empty object', {}],
+    ['`null` for a list', { actions: null, resources: null, roles: null }],
+    ['an empty list', { actions: [], resources: [], roles: [] }],
+  ])('but not a policy with %s for `targets`, which is for everyone', (_label, targets) => {
+    const policy = { algorithm: 'deny-overrides', name: 'P', ...targeting(targets) } as unknown as AccessControl.IPolicy
+    expect(compileTable([], [policy], 'and').kind).toHaveLength(1)
   })
 
   // Without an id to name it by, a role is named by its place in the list.
   it.each([
     ['is not an object', null, 'role at index 1 is not an object'],
     ['is text', 'editor', 'role at index 1 is not an object'],
-    ['has no id and no permissions', {}, 'role at index 1: `permissions` is not an array'],
+    ['has no id', { permissions: [] }, 'role at index 1: `id` is not a string'],
+    ['has `null` for its id', { id: null, permissions: [] }, 'role at index 1: `id` is not a string'],
     [
       'has text for its second permission',
       { id: 'r', permissions: [{ action: 'read', resource: 'doc' }, 'read:doc'] },

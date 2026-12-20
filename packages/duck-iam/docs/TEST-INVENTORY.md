@@ -19,7 +19,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | File | Tests | Covers |
 |---|---|---|
-| `core/engine/compiled/__tests__/compiled-interpreter-parity.test.ts` | 22 | compiled table / interpreter parity (round 13) |
+| `core/engine/compiled/__tests__/compiled-interpreter-parity.test.ts` | 61 | compiled table / interpreter parity (round 13) |
 | `core/engine/compiled/__tests__/compiled-interpreter-shape-differential.test.ts` | 4 | the compiled table and the interpreter answer every shape the same |
 | `core/engine/compiled/__tests__/compiled.boundary.test.ts` | 33 | boundary: no role grants anything |
 | `core/engine/compiled/__tests__/compiled.combine-invariance.test.ts` | 4 | wildcard action/resource patterns are separator-bound, not raw substring prefixes (confirmation) |
@@ -32,7 +32,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/compiled/__tests__/compiled.patterns.test.ts` | 7 | PatternMap finds what trying every pattern would |
 | `core/engine/compiled/__tests__/compiled.property-fuzz.test.ts` | 1 | property fuzz: production (compiled table) vs development (interpreter) agree |
 | `core/engine/compiled/__tests__/compiled.votes.test.ts` | 4 |  |
-| **Subtotal** | **222** | |
+| **Subtotal** | **261** | |
 
 ---
 
@@ -54,18 +54,18 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/drizzle/__tests__/drizzle-native-attr-shape.test.ts` | 13 | IamDrizzleAdapter native JSONB shape validation |
 | `adapters/drizzle/__tests__/drizzle-sqlite-real-engine.test.ts` | 13 | drizzle sqlite dialect, against a real SQLite engine |
 | `adapters/drizzle/__tests__/drizzle-update-assignment-scope.test.ts` | 7 | IamDrizzleAdapter.updateAssignmentScope |
-| `adapters/drizzle/__tests__/drizzle.test.ts` | 230 | IamDrizzleAdapter |
+| `adapters/drizzle/__tests__/drizzle.test.ts` | 233 | IamDrizzleAdapter |
 | `adapters/drizzle/__tests__/ops-wiring-types.test.ts` | 3 | drizzle-orm operators satisfy the adapter ops bundle as-is |
 | `adapters/drizzle/__tests__/schema-parity.test.ts` | 33 | the dialect-only allow-list stays honest |
 | `adapters/drizzle/__tests__/with-client.test.ts` | 5 | IamAdapter.withClient |
 | `adapters/file/__tests__/file-atomic-write.test.ts` | 7 | file adapter writes atomically when the driver supports rename |
 | `adapters/file/__tests__/file-containment-window.test.ts` | 3 | file adapter containment is checked on a cache miss and on every write |
-| `adapters/file/__tests__/file-corrupt-assignments.test.ts` | 16 | file adapter: a malformed assignments row fails closed |
+| `adapters/file/__tests__/file-corrupt-assignments.test.ts` | 23 | file adapter: a malformed assignments row fails closed |
 | `adapters/file/__tests__/file-corrupt-attributes-persist.test.ts` | 3 | file adapter: a corrupt attributes row survives a flush |
 | `adapters/file/__tests__/file-failed-write-cache.test.ts` | 5 | a write the store refused leaves no grant behind |
 | `adapters/file/__tests__/file-input-shape.test.ts` | 3 | IamFileAdapter direct-call input shape |
 | `adapters/file/__tests__/file-io-failure.test.ts` | 5 | IamFileAdapter I/O failure handling |
-| `adapters/file/__tests__/file-malformed-payload.test.ts` | 21 | IamFileAdapter malformed assignments/attributes |
+| `adapters/file/__tests__/file-malformed-payload.test.ts` | 24 | IamFileAdapter malformed assignments/attributes |
 | `adapters/file/__tests__/file-rootdir-warn.test.ts` | 5 | the missing-rootDir warning, against a module whose latch has not fired |
 | `adapters/file/__tests__/file.test.ts` | 111 | IamFileAdapter |
 | `adapters/http/__tests__/http-compliance.test.ts` | 75 |  |
@@ -97,7 +97,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 8 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
 | `adapters/redis/__tests__/redis.test.ts` | 130 | IamRedisAdapter |
-| **Subtotal** | **1693** | |
+| **Subtotal** | **1706** | |
 
 ---
 
@@ -160,8 +160,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/admin-write-cache-coherence.test.ts` | 7 | a long-lived engine after every admin write |
 | `core/engine/__tests__/admin.batch.test.ts` | 12 | IAdmin batch writes |
 | `core/engine/__tests__/broken-adapter-fail-closed.test.ts` | 5 | a broken store read |
-| `core/engine/__tests__/compile-failure-is-reported.test.ts` | 19 | a compile failure fails closed and is reported |
-| `core/engine/__tests__/compiled.errors.test.ts` | 10 | compileTable throws IAM_POLICY_COMPILE_FAILED for a shape it cannot walk |
+| `core/engine/__tests__/compile-failure-is-reported.test.ts` | 24 | a compile failure fails closed and is reported |
+| `core/engine/__tests__/compiled.errors.test.ts` | 30 | compileTable throws IAM_POLICY_COMPILE_FAILED for a shape it cannot walk |
 | `core/engine/__tests__/condition-path-dead-on-arrival.test.ts` | 11 | a condition reading a path that can never resolve is reported |
 | `core/engine/__tests__/dead-rule-reports-do-not-suppress-each-other.test.ts` | 1 | a rule dead for two unrelated reasons at once reports both |
 | `core/engine/__tests__/decision-failure-discriminant.test.ts` | 6 | IDecision distinguishes a policy deny from a broken engine |
@@ -197,7 +197,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine.mutation-events.test.ts` | 16 | engine.admin emits a mutation event per write |
 | `core/engine/__tests__/engine.production-hooks.test.ts` | 34 | afterEvaluate / onDeny fire in production too |
 | `core/engine/__tests__/engine.stats.test.ts` | 5 | statsSnapshot |
-| `core/engine/__tests__/engine.test.ts` | 95 | Engine.can() - basic RBAC |
+| `core/engine/__tests__/engine.test.ts` | 97 | Engine.can() - basic RBAC |
 | `core/engine/__tests__/failopen-metric-parity.test.ts` | 11 | failOpen metric: development and production agree |
 | `core/engine/__tests__/grant-expiry-vs-cache.test.ts` | 13 | a grant that expires stops granting, whatever the cache thinks |
 | `core/engine/__tests__/import-validates-before-write.test.ts` | 4 | admin.import validates the whole snapshot before writing |
@@ -250,7 +250,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/evaluate/__tests__/evaluate.test.ts` | 54 | evaluatePolicy() |
 | `core/evaluate/__tests__/fail-open-optin-parity.test.ts` | 7 | fail-open opt-in is required by every public evaluator entry point |
 | `core/evaluate/__tests__/failopen-signal.test.ts` | 67 | failOpen on an applicable policy whose rules all evaluated false |
-| `core/evaluate/__tests__/fast-path-throwable-delegation.test.ts` | 6 | a policy that can throw is decided by the interpreter, whatever the fast path would have said |
+| `core/evaluate/__tests__/fast-path-throwable-delegation.test.ts` | 12 | a policy that can throw is decided by the interpreter, whatever the fast path would have said |
 | `core/evaluate/__tests__/first-applicable-rbac-order.test.ts` | 13 | a role grant no longer retires the operator’s deny |
 | `core/evaluate/__tests__/first-applicable.test.ts` | 7 | first-applicable: an applicable policy that votes its default |
 | `core/evaluate/__tests__/index-cache-and-nul-keys.test.ts` | 8 | indexPolicy memo tracks the rules array, not the policy object |
@@ -294,7 +294,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/operand-type-matrix.test.ts` | 196 | operator x operand type |
 | `core/validate/__tests__/policy-declared-vocabulary.test.ts` | 16 | a rule action outside the declared vocabulary |
 | `core/validate/__tests__/policy-optional-field-types.test.ts` | 23 | policy.description |
-| `core/validate/__tests__/policy-target-entry-types.test.ts` | 23 | a non-string target entry is what the engine cannot survive |
+| `core/validate/__tests__/policy-target-entry-types.test.ts` | 25 | a non-string target entry is what the engine cannot survive |
 | `core/validate/__tests__/policy-targets-types.test.ts` | 22 | every key of targets is type-checked, not just the first two |
 | `core/validate/__tests__/resolvable-path-parity.test.ts` | 12 | isResolvablePath agrees with resolve about what will not resolve |
 | `core/validate/__tests__/role-grant-wildcards.test.ts` | 10 | a prefix grant the engine honours is not unreachable |
@@ -310,7 +310,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 66 | validateRoles() |
-| **Subtotal** | **3230** | |
+| **Subtotal** | **3265** | |
 
 ---
 
@@ -451,10 +451,10 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | Area | Files | Tests |
 |---|---|---|
-| Core / compiled engine | 13 | 222 |
-| Adapters | 57 | 1693 |
+| Core / compiled engine | 13 | 261 |
+| Adapters | 57 | 1706 |
 | Clients | 11 | 139 |
-| Core | 186 | 3230 |
+| Core | 186 | 3265 |
 | Devtools | 9 | 201 |
 | Invalidators | 14 | 145 |
 | Observability | 3 | 24 |
@@ -462,4 +462,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 145 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **344** | **6810** |
+| **Total** | **344** | **6897** |

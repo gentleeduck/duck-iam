@@ -80,7 +80,9 @@ export const IAM_ERRORS = {
     path?: string
     rootDir?: string
   }>(500),
-  IAM_FILE_STORE_FIELD_INVALID: detail<{ field: 'policies' | 'roles'; got: string }>(500),
+  IAM_FILE_STORE_FIELD_INVALID: detail<{ field: 'policies' | 'roles' | 'assignments' | 'attributes'; got: string }>(
+    500,
+  ),
   IAM_FILE_READ_FAILED: fault<{ code: string; detail: string }>(500),
   IAM_FILE_STORE_CORRUPT: detail<{ path: string; reason: 'parse-failed' | 'not-object'; got?: string }>(500),
   IAM_FILE_STATE_DISCARDED: 500,

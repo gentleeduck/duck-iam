@@ -19,9 +19,10 @@ export function effectiveScopeOf(perm: AccessControl.IPermission, owner: AccessC
  * A permission's conditions as a group. The types ask for one, but a stored row can hold a single condition, and the
  * interpreter reads that as it reads any item of a group.
  * SECURITY: read as a group it would be judged by its other keys, so a stray `all: []` would grant without asking.
+ * Only an absent one is no conditions: `''`, `0` and `false` cannot be read, so they must not grant either.
  */
 export function conditionsOf({ conditions }: AccessControl.IPermission): AccessControl.IConditionGroup | undefined {
-  if (!conditions) return undefined
+  if (conditions == null) return undefined
   return typeof conditions === 'object' && isCondition(conditions) ? { all: [conditions] } : conditions
 }
 

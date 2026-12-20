@@ -95,18 +95,16 @@ describe('a non-string target entry is what the engine cannot survive', () => {
     })
   })
 
-  it.each(['development', 'production'] as const)('a non-string role target retires the deny in %s', async (mode) => {
-    // The policy is applicable to nobody, so its deny never runs and the RBAC allow is the only vote left.
-    expect(await ask({ roles: [42] }, true, mode)).toBe(true)
+  it.each(
+    ['actions', 'resources', 'roles'].flatMap((key) => [
+      { key, mode: 'development' } as const,
+      { key, mode: 'production' } as const,
+    ]),
+  )('a non-string target in $key denies everything in $mode', async ({ key, mode }) => {
+    // SECURITY: the table refuses the policy. Taken as a target nobody matches, it would retire the policy's deny.
+    expect(await ask({ [key]: [42] }, false, mode)).toBe(false)
+    expect(await ask({ [key]: [42] }, true, mode)).toBe(false)
   })
-
-  it.each(['development', 'production'] as const)(
-    'a non-string action target denies everything in %s',
-    async (mode) => {
-      // `matchesAction` calls `.endsWith` on the pattern, so the compiled table cannot be built at all.
-      expect(await ask({ actions: [42] }, false, mode)).toBe(false)
-    },
-  )
 
   it('a control-char role target retires the deny the same way', async () => {
     expect(await ask({ roles: [`editor${NUL}`] }, true, 'production')).toBe(true)

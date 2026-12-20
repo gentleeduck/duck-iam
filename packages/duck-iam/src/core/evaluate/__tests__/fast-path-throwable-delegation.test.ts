@@ -94,6 +94,27 @@ describe('a policy that can throw is decided by the interpreter, whatever the fa
     expect(evaluate([policy], req, 'deny').allowed, 'an unevaluable policy must not allow').toBe(false)
   })
 
+  const CONDITION = { field: 'subject.id', operator: 'eq', value: 'u1' }
+  it.each<[string, unknown]>([
+    ['a condition without a `field`', { all: [{ operator: 'eq', value: 'u1' }] }],
+    ['a condition whose `field` is a number', { all: [{ ...CONDITION, field: 5 }] }],
+    ['one condition where a group belongs', CONDITION],
+    ['a list where a group belongs', [CONDITION]],
+    ['a list where a condition belongs', { all: [CONDITION, [CONDITION]] }],
+    ['a list of an empty group', [{}]],
+  ])('an unreadable deny is not skipped behind an allow: %s', (_name, conditions) => {
+    const deny = { ...plainRule('r-deny', 'deny'), conditions } as AccessControl.IRule
+    const policy: AccessControl.IPolicy = {
+      algorithm: 'allow-overrides',
+      id: 'p',
+      name: 'p',
+      rules: [plainRule('r-ok', 'allow'), deny],
+    }
+    const req = request('curl/8.0')
+    expect(() => evaluatePolicy(policy, req, 'deny'), 'the interpreter did not throw - premise gone').toThrow()
+    expect(() => evaluatePolicyFast(policy, req, 'deny'), 'the fast path skipped the deny').toThrow()
+  })
+
   it('the same policies allow when nothing throws - the deny above is the throw, not the shape', () => {
     // Control: a fast path that always answered `false` would pass the assertions above and fail here.
     const req = request('curl/8.0')

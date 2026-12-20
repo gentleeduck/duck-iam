@@ -146,3 +146,36 @@ describe('file adapter: a malformed assignments row fails closed', () => {
     expect(reports.join(' | ')).toContain('was not swept')
   })
 })
+
+describe('file adapter: a field that cannot be read as a whole fails closed', () => {
+  /** No role grants the pair here, so the open policy decides and the deny on `banned` is all that can refuse. */
+  async function canReadOpen(fields: Record<string, unknown>): Promise<boolean> {
+    const { fs } = makeFs(JSON.stringify({ policies: POLICIES, roles: { banned: ROLES.banned }, ...fields }))
+    const engine = new IamEngine({ adapter: adapterOn(fs), cacheTTL: 0 })
+    return engine.can('u1', 'read', { attributes: {}, id: 'p1', type: 'post' })
+  }
+
+  it('lets everybody in who is not banned', async () => {
+    expect(await canReadOpen({ assignments: {} })).toBe(true)
+    expect(await canReadOpen({ assignments: { u1: [{ role: 'banned' }] } })).toBe(false)
+  })
+
+  it.each([
+    ['assignments', [{ role: 'banned', subjectId: 'u1' }]],
+    ['assignments', 'u1: banned'],
+    ['attributes', [{ subjectId: 'u1', suspended: true }]],
+    ['attributes', 'u1: suspended'],
+  ])('denies when %s is %j', async (field, value) => {
+    expect(await canReadOpen({ [field]: value })).toBe(false)
+  })
+
+  it.each(['assignments', 'attributes'])('does not write over %s', async (field) => {
+    const { fs, read } = makeFs(JSON.stringify({ policies: POLICIES, roles: ROLES, [field]: ['u1: banned'] }))
+    const before = read()
+    await expect(adapterOn(fs).setSubjectAttributes('u2', { tier: 'gold' })).rejects.toThrow(
+      'IAM_FILE_STORE_FIELD_INVALID',
+    )
+    await expect(adapterOn(fs).assignRole('u2', 'reader')).rejects.toThrow('IAM_FILE_STORE_FIELD_INVALID')
+    expect(read()).toBe(before)
+  })
+})

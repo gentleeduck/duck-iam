@@ -1278,6 +1278,31 @@ describe('Engine - cache invalidation', () => {
     expect(await engine.can('user-1', 'read', { type: 'post', attributes: {} })).toBe(false)
   })
 
+  // Saving the role again is how an admin repairs such a row.
+  it.each([
+    ['is `null`', null],
+    ['has a number for `inherits`', { id: 'broken', name: 'Broken', inherits: 5, permissions: [] }],
+  ])('admin.saveRole() finishes while a stored role %s', async (_name, broken) => {
+    const adapter = new IamMemoryAdapter<Action, ResourceType, RoleId, Scope>({
+      roles: [viewerRole, editorRole],
+      assignments: { 'user-1': ['editor'] as RoleId[] },
+    })
+    const engine = new IamEngine<Action, ResourceType, RoleId, Scope>({ adapter })
+    expect(await engine.can('user-1', 'read', { type: 'post', attributes: {} })).toBe(true)
+
+    const listRoles = adapter.listRoles.bind(adapter)
+    adapter.listRoles = async () => [...(await listRoles()), broken as unknown as typeof viewerRole]
+    engine.cache.invalidate()
+    expect(await engine.can('user-1', 'read', { type: 'post', attributes: {} })).toBe(false)
+
+    // `editor` had `read` from `viewer` alone.
+    await engine.admin.saveRole({ ...editorRole, inherits: [] })
+    adapter.listRoles = listRoles
+    engine.cache.invalidate()
+    expect(await engine.can('user-1', 'read', { type: 'post', attributes: {} })).toBe(false)
+    expect(await engine.can('user-1', 'create', { type: 'post', attributes: {} })).toBe(true)
+  })
+
   it('invalidateRoles(roleId) keeps subjects without that role cached', async () => {
     // Two subjects: only one holds the role we're about to mutate.
     // The unrelated subject's cache entry must survive.

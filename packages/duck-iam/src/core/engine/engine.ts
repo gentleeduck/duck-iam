@@ -690,9 +690,10 @@ export class IamEngine<
       },
       async () => {
         const [roles, policies] = await Promise.all([this._loadRoles(), loadPolicies(this._loaderDeps())])
-        this._reportPolicyTargetProblems(policies, roles)
         const { compileTable } = await import('./compiled/compiled.compile')
         const table = this._compileOrReport(compileTable, roles, policies)
+        // After the compiler, which refuses a row nobody can read and names it.
+        this._reportPolicyTargetProblems(policies, roles)
         return {
           expiresAt: expiryOf(roles, policies),
           // PERF: production never runs the interpreter.

@@ -90,7 +90,9 @@ export function rolesToPolicy(
       // SECURITY: pass the author's group whole; `evalConditionGroup` refuses an unknown group key rather than
       // guessing, and flattening it here would change which key it sees.
       // Base conditions get their own `all` so the author's group sits at the same depth whatever its key.
-      const conditions = perm.conditions ? { all: [{ all: baseConditions }, perm.conditions] } : { all: baseConditions }
+      // Only an absent one is no conditions, as in `conditionsOf`.
+      const conditions =
+        perm.conditions == null ? { all: baseConditions } : { all: [{ all: baseConditions }, perm.conditions] }
 
       rules.push({
         id: `__rbac__#${ruleSeq++}`,

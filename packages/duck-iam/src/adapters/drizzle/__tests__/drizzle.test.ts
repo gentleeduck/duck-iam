@@ -783,6 +783,27 @@ describe('IamDrizzleAdapter', () => {
       expect(errors[0]?.rowId).toBe('bad-algo')
     })
 
+    // SECURITY: read as "no targets", an allow meant for one role would apply to everybody.
+    it.each(['', 0, false])('refuses a policy row whose targets column holds %j', async (targets) => {
+      const errors: Array<{ rowId: string }> = []
+      const mock = makeDrizzleMock()
+      const adapter = new IamDrizzleAdapter<A, R, Ro, S>({
+        ...mock.config,
+        onPolicyError: (_err, ctx) => errors.push({ rowId: ctx.rowId }),
+      })
+      mock.tables.policies.push({
+        id: 'bad',
+        name: 'bad',
+        description: null,
+        version: 1,
+        algorithm: 'deny-overrides',
+        rules: '[]',
+        targets,
+      })
+      await expect(adapter.listPolicies()).rejects.toThrow('IAM_UNREADABLE_POLICY')
+      expect(errors[0]?.rowId).toBe('bad')
+    })
+
     it('refuses a role row whose permissions column is unparseable', async () => {
       const errors: Array<{ rowId: string }> = []
       const mock = makeDrizzleMock()

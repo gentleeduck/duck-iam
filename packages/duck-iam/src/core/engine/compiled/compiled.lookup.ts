@@ -93,7 +93,7 @@ function heldGrantApplies(
       if (grant.triedBy === pass) continue
       grant.triedBy = pass
       if (grant.scope !== undefined && !scopeCovers(grant.scope, req.scope, scopeMode)) continue
-      if (!grant.conditions) return true
+      if (grant.conditions === undefined) return true
       conditional ??= []
       conditional.push(grant.conditions)
     }

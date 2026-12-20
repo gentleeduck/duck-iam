@@ -124,7 +124,10 @@ export function invalidatePolicies<TRole extends string>(
 function rolesReaching(roles: readonly AccessControl.IRole[], roleId: string): Set<string> {
   const inheritors = new Map<string, string[]>()
   for (const role of roles) {
-    for (const parent of role.inherits ?? []) addToBucket(inheritors, parent, role.id)
+    // A row that cannot be walked leads nowhere. Throwing here would leave an admin's write half done, and that write
+    // may be the one that repairs the row.
+    if (!Array.isArray(role?.inherits)) continue
+    for (const parent of role.inherits) addToBucket(inheritors, parent, role.id)
   }
   // Walking a Set also visits what is added on the way, so every chain is followed to its end, once.
   const reaching = new Set<string>([roleId])

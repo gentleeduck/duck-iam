@@ -141,17 +141,26 @@ describe('a compile failure fails closed and is reported', () => {
   const CANNOT_BUILD =
     '[@gentleduck/iam:engine] the compiled table could not be built; every request will be denied until this is fixed. '
 
-  it.each([
-    ['policy', { policies: malformed(), roles: rolesOf(1) }, 'Policy "bad": `rules` is missing or not an array'],
+  it.each<[kind: string, stored: { policies?: unknown[]; roles?: unknown[] }, why: string]>([
+    ['policy', { policies: malformed() }, 'Policy "bad": `rules` is missing or not an array'],
+    ['policy that is `null`', { policies: [null] }, 'Policy "<unnamed>": policy at index 0 is not an object'],
+    [
+      'policy with text for `targets.actions`',
+      { policies: [{ algorithm: 'deny-overrides', id: 'bad', name: 'bad', rules: [], targets: { actions: 'read' } }] },
+      'Policy "bad": `targets.actions` is not an array',
+    ],
     [
       'role',
-      { policies: [], roles: [...rolesOf(1), { id: 'bad', name: 'bad' } as unknown as AccessControl.IRole] },
+      { roles: [...rolesOf(1), { id: 'bad', name: 'bad' }] },
       'Policy "__rbac__": role "bad": `permissions` is not an array',
     ],
+    ['role that is `null`', { roles: [...rolesOf(1), null] }, 'Policy "__rbac__": role at index 1 is not an object'],
   ])('prints one line for a broken %s when no onPolicyError is set', async (_kind, stored, why) => {
     const error = spyError()
     try {
-      const adapter = new IamMemoryAdapter({ assignments: { u1: ['role-0'] }, ...stored })
+      const adapter = new IamMemoryAdapter({ assignments: { u1: ['role-0'] }, roles: rolesOf(1) })
+      adapter.listPolicies = async () => (stored.policies ?? []) as AccessControl.IPolicy[]
+      adapter.listRoles = async () => (stored.roles ?? rolesOf(1)) as AccessControl.IRole[]
       const engine = new IamEngine({ adapter, mode: 'production' })
       expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(false)
       expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(false)
@@ -225,37 +234,38 @@ describe('a compile failure fails closed and is reported', () => {
     }
   })
 
-  it.each(['production', 'development'] as const)(
-    '%s: permissions() reports it once and denies every check',
-    async (mode) => {
-      const errors: Error[] = []
-      const policyErrors: Error[] = []
-      const denies: unknown[] = []
-      const engine = new IamEngine({
-        adapter: new IamMemoryAdapter({
-          assignments: { u1: ['role-0'] },
-          roles: [...rolesOf(1), { id: 'bad', name: 'bad' } as unknown as AccessControl.IRole],
-        }),
-        hooks: {
-          onDeny: (_req, decision) => {
-            denies.push(decision.failure)
-          },
-          onError: (err) => {
-            errors.push(err)
-          },
-          onPolicyError: (err) => {
-            policyErrors.push(err)
-          },
+  it.each(
+    (['production', 'development'] as const).flatMap((mode) => [
+      { mode, row: { id: 'bad', name: 'bad' } },
+      { mode, row: null },
+    ]),
+  )('$mode: permissions() reports it once and denies every check: a role that is $row', async ({ mode, row }) => {
+    const errors: Error[] = []
+    const policyErrors: Error[] = []
+    const denies: unknown[] = []
+    const adapter = new IamMemoryAdapter({ assignments: { u1: ['role-0'] }, roles: rolesOf(1) })
+    adapter.listRoles = async () => [...rolesOf(1), row as unknown as AccessControl.IRole]
+    const engine = new IamEngine({
+      adapter,
+      hooks: {
+        onDeny: (_req, decision) => {
+          denies.push(decision.failure)
         },
-        mode,
-      })
-      const checks = ['post', 'page', 'file'].map((resource) => ({ action: 'read', resource }))
-      expect(Object.values(await engine.permissions('u1', checks))).toEqual([false, false, false])
-      expect(errors.map((err) => (err as IamError).code)).toEqual(['IAM_POLICY_COMPILE_FAILED'])
-      expect(policyErrors).toEqual(errors)
-      expect(denies).toEqual(['evaluation', 'evaluation', 'evaluation'])
-    },
-  )
+        onError: (err) => {
+          errors.push(err)
+        },
+        onPolicyError: (err) => {
+          policyErrors.push(err)
+        },
+      },
+      mode,
+    })
+    const checks = ['post', 'page', 'file'].map((resource) => ({ action: 'read', resource }))
+    expect(Object.values(await engine.permissions('u1', checks))).toEqual([false, false, false])
+    expect(errors.map((err) => (err as IamError).code)).toEqual(['IAM_POLICY_COMPILE_FAILED'])
+    expect(policyErrors).toEqual(errors)
+    expect(denies).toEqual(['evaluation', 'evaluation', 'evaluation'])
+  })
 
   it('does not let a throwing onPolicyError hook replace the deny', async () => {
     const error = spyError()
