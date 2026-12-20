@@ -43,7 +43,7 @@ The engine subscribes once at construction and releases the subscription in `dis
 ```ts
 import { IamEngine } from '@gentleduck/iam'
 import { createIamRedisInvalidator } from '@gentleduck/iam/invalidators/redis'
-import Redis from 'ioredis'
+import { Redis } from 'ioredis'
 
 const pub = new Redis()
 const sub = new Redis() // subscriber must be a separate connection

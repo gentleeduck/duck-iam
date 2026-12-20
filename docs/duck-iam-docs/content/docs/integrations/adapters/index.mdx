@@ -138,7 +138,7 @@ The engine calls adapters concurrently and expects them to cope; it does **not**
 |---|---|---|---|---|
 | [Memory](/duck-iam/integrations/adapters/memory) | `@gentleduck/iam/adapters/memory` | tests, prototypes | none, in-process | none |
 | [File](/duck-iam/integrations/adapters/file) | `@gentleduck/iam/adapters/file` | CLIs, dev fixtures, single-process apps | one JSON file | none, you pass the `fs` driver |
-| [Prisma](/duck-iam/integrations/adapters/prisma) | `@gentleduck/iam/adapters/prisma` | production on Prisma | any Prisma-supported database | none, you pass the client |
+| [Prisma](/duck-iam/integrations/adapters/prisma) | `@gentleduck/iam/adapters/prisma` | production on Prisma | Postgres, MySQL or SQLite | none, you pass the client |
 | [Drizzle](/duck-iam/integrations/adapters/drizzle) | `@gentleduck/iam/adapters/drizzle` | production on Drizzle | Postgres, MySQL, SQLite | `drizzle-orm` |
 | [Redis](/duck-iam/integrations/adapters/redis) | `@gentleduck/iam/adapters/redis` | distributed deployments | Redis hashes and sets | none, you pass the client |
 | [HTTP](/duck-iam/integrations/adapters/http) | `@gentleduck/iam/adapters/http` | a central authorization service | remote, whatever it fronts | none, uses `fetch` |

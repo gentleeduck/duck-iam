@@ -10,7 +10,7 @@ section: Integrations
 
 <PackageManagerTabs bun="bun add @gentleduck/iam @prisma/client" npm="npm i @gentleduck/iam @prisma/client" pnpm="pnpm add @gentleduck/iam @prisma/client" yarn="yarn add @gentleduck/iam @prisma/client" />
 
-`prisma` is a dev dependency (`bun add -D prisma`).
+`prisma` is a dev dependency (`bun add -D prisma`). Keep it on the same version as `@prisma/client`. Prisma 7 also needs a driver adapter for your database, such as `@prisma/adapter-pg`.
 
 ```ts
 import { IamPrismaAdapter, iamPrismaAdapter } from '@gentleduck/iam/adapters/prisma'
@@ -89,32 +89,41 @@ import type { IamPrisma } from '@gentleduck/iam/adapters/prisma'
     ```
   </Step>
   <Step>
-    **Replace the unique index by hand.** This step is not hygiene: skip it and `assignRole` accumulates duplicate unscoped grants under concurrency.
+    **On MySQL or SQLite, change two lines.** Neither has arrays, so write `inherits Json` instead of `inherits String[] @default([])`. And leave `@@unique([subjectId, roleId, scope])` out: the next step makes that index by hand, and with the line still there every `prisma migrate dev` tries to create the plain one again. The adapter does not use it.
+
+    SQL Server cannot hold these models, because Prisma has no `Json` type there.
+  </Step>
+  <Step>
+    **Create the migration, and write the unique index by hand.** This step is not hygiene: skip it and `assignRole` accumulates duplicate unscoped grants under concurrency.
+
+    ```bash
+    bunx prisma migrate dev --create-only --name add-iam-models
+    ```
 
     `scope` is nullable, SQL unique indexes treat NULLs as distinct, and Prisma can express neither `NULLS NOT DISTINCT` nor a `coalesce` index. So `@@unique([subjectId, roleId, scope])` does **not** prevent two identical *unscoped* grants. `assignRole` is a read-then-write (the composite key includes a nullable column, so `upsert` cannot address the row) and a read cannot make a write atomic. The index is what actually decides the outcome: under the plain index each of several concurrent identical unscoped grants can insert its own row. Under `NULLS NOT DISTINCT` the e2e suite runs twenty at once and finds exactly one row.
 
+    Put the lines for your database at the end of the new `migration.sql`:
+
     ```sql
-    -- Postgres 15+
+    -- Postgres 15+: replace the index Prisma generated
     DROP INDEX "iam_assignments_subject_id_role_id_scope_key";
     CREATE UNIQUE INDEX "iam_assignments_subject_id_role_id_scope_key"
       ON "iam_assignments" ("subject_id", "role_id", "scope") NULLS NOT DISTINCT;
 
-    -- MySQL 8.0.13+
-    DROP INDEX `iam_assignments_subject_id_role_id_scope_key` ON `iam_assignments`;
+    -- MySQL 8.0.13+, with no `@@unique` in the model
     CREATE UNIQUE INDEX `iam_assignments_subject_id_role_id_scope_key`
       ON `iam_assignments` (`subject_id`, `role_id`, (coalesce(`scope`, '')));
 
-    -- SQLite
-    DROP INDEX "iam_assignments_subject_id_role_id_scope_key";
+    -- SQLite, with no `@@unique` in the model
     CREATE UNIQUE INDEX "iam_assignments_subject_id_role_id_scope_key"
       ON "iam_assignments" ("subject_id", "role_id", coalesce("scope", ''));
     ```
   </Step>
   <Step>
-    **Migrate and generate.**
+    **Apply it and generate the client.**
 
     ```bash
-    bunx prisma migrate dev --name add-iam-models
+    bunx prisma migrate dev
     bunx prisma generate
     ```
   </Step>
@@ -122,14 +131,16 @@ import type { IamPrisma } from '@gentleduck/iam/adapters/prisma'
     **Construct the adapter.** The client is the only argument: there is no config object.
 
     ```ts
+    import { PrismaPg } from '@prisma/adapter-pg'
     import { PrismaClient } from '@prisma/client'
     import { IamEngine } from '@gentleduck/iam'
     import { IamPrismaAdapter } from '@gentleduck/iam/adapters/prisma'
 
-    const prisma = new PrismaClient()
-    const adapter = new IamPrismaAdapter(prisma)
-    const engine = new IamEngine({ adapter })
+    const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) })
+    const engine = new IamEngine({ adapter: new IamPrismaAdapter(prisma) })
     ```
+
+    Prisma calls its database driver an adapter too. The one inside `PrismaClient` is theirs, the one in `IamEngine` is ours. On Prisma 6, `new PrismaClient()` is enough. If your generator writes the client to a folder of its own, import `PrismaClient` from there.
   </Step>
 </Steps>
 
@@ -141,7 +152,7 @@ There is no options object. `IamPrismaAdapter` is generic over `TAction`, `TReso
 
 | Parameter | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `prisma` | `TPrisma extends IamPrisma.ILike` | required | Any object exposing the `accessPolicy`, `accessRole`, `accessAssignment`, and `accessSubjectAttr` delegates. A real `PrismaClient` satisfies it; so does a test double. |
+| `prisma` | `TPrisma extends IamPrisma.ILike` | required | Any object exposing the `accessPolicy`, `accessRole`, `accessAssignment`, and `accessSubjectAttr` delegates. A generated `PrismaClient` satisfies it, and so do a transaction handle, an extended client and a test double. |
 
 <Callout tone="info" title="No `onPolicyError` hook">
   Unlike the drizzle, redis, file, and http adapters, this one has no error hook and no configuration at all: there is nowhere to wire a handler without changing the constructor. Corrupt-row reports therefore go to `console.warn`, which is a fallback and not silence: see [Row validation](#row-validation).
@@ -153,23 +164,23 @@ There is no options object. `IamPrismaAdapter` is generic over `TAction`, `TReso
 export namespace IamPrisma {
   export interface ILike {
     accessPolicy: {
-      findMany: (args?: unknown) => Promise<IPolicyRow[]>
-      findUnique: (args: { where: { id: string } }) => Promise<IPolicyRow | null>
-      upsert: (args: { where: { id: string }; create: Record<string, unknown>; update: Record<string, unknown> }) => Promise<IPolicyRow>
-      deleteMany: (args: { where: { id: string } }) => Promise<{ count: number }>
+      findMany(args?: unknown): Promise<IPolicyRow[]>
+      findUnique(args: { where: { id: string } }): Promise<IPolicyRow | null>
+      upsert(args: { where: { id: string | undefined }; create: Record<string, unknown>; update: Record<string, unknown> }): Promise<IPolicyRow>
+      deleteMany(args: { where: { id: string } }): Promise<{ count: number }>
     }
     accessRole: {
       /* findMany, findUnique, upsert, deleteMany over IRoleRow */
     }
     accessAssignment: {
-      findMany: (args: { where: { subjectId: string; roleId?: string; scope?: string | null }; take?: number }) => Promise<IAssignmentRow[]>
-      create: (args: { data: Record<string, unknown> }) => Promise<IAssignmentRow>
-      deleteMany: (args: { where: Record<string, unknown> }) => Promise<{ count: number }>
-      updateMany: (args: { where: Record<string, unknown>; data: Record<string, unknown> }) => Promise<{ count: number }>
+      findMany(args: { where: { subjectId: string; roleId?: string; scope?: string | null }; take?: number }): Promise<IAssignmentRow[]>
+      create(args: { data: Record<string, unknown> }): Promise<IAssignmentRow>
+      deleteMany(args: { where: Record<string, unknown> }): Promise<{ count: number }>
+      updateMany(args: { where: Record<string, unknown>; data: Record<string, unknown> }): Promise<{ count: number }>
     }
     accessSubjectAttr: {
-      findUnique: (args: { where: { subjectId: string } }) => Promise<IAttrRow | null>
-      upsert: (args: { where: { subjectId: string }; create: Record<string, unknown>; update: Record<string, unknown> }) => Promise<IAttrRow>
+      findUnique(args: { where: { subjectId: string } }): Promise<IAttrRow | null>
+      upsert(args: { where: { subjectId: string | undefined }; create: Record<string, unknown>; update: Record<string, unknown> }): Promise<IAttrRow>
     }
   }
 }
@@ -232,9 +243,9 @@ The models map to the same physical table names the [Drizzle schemas](/duck-iam/
 
 The Prisma schema is a reduced mirror. Prisma cannot express CHECK constraints or partial indexes, so the blank-string and date-ordering checks the Drizzle schemas carry are absent, and the adapter does not replace them: a name, subject id or scope of only spaces is stored. `iam_assignments` has no `starts_at` / `expires_at` / `attributes`.
 
-`inherits` is `String[]`, a native array, which restricts this exact schema to Postgres and CockroachDB. On MySQL, SQLite, SQL Server, or MongoDB change it to `Json`: the adapter takes any JSON array and leaves an empty one out, so a role reads back the same.
+`inherits` is `String[]`, a native array, so this exact schema is for Postgres. With `Json` in its place, as on MySQL and SQLite, a role reads back the same: the adapter takes any JSON array and leaves an empty one out.
 
-`@@unique([subjectId, roleId, scope])` is what makes an assignment addressable and what `updateAssignmentScope` has to work around, and, once you replace it in a migration, what makes `assignRole` idempotent under concurrency. `@@index([subjectId])` serves every subject read, `@@index([roleId])` backs the cascade and the role-wide revoke, and `@@index([subjectId, scope])` backs the scoped-subject lookup.
+The unique index over `subjectId`, `roleId` and `scope` is what `updateAssignmentScope` has to work around, and, once it is the one you wrote by hand, what makes `assignRole` idempotent under concurrency. `@@index([subjectId])` serves every subject read, `@@index([roleId])` backs the cascade and the role-wide revoke, and `@@index([subjectId, scope])` backs the scoped-subject lookup.
 
 ## Method mapping
 
@@ -287,7 +298,7 @@ Otherwise every call is independent:
 
 ## Scope
 
-`scope` is a nullable column. NULL is a global grant, a non-NULL string is a scoped one, and `@@unique([subjectId, roleId, scope])` keeps one row per combination.
+`scope` is a nullable column. NULL is a global grant, a non-NULL string is a scoped one, and the unique index keeps one row per combination.
 
 `getSubjectRoles` filters in SQL (`where: { subjectId, scope: null }`) and deduplicates; `getSubjectScopedRoles` fetches every row for the subject and filters `scope != null` in JavaScript, mapping each to `{ role, scope }`. Per-grant `attributes` are not part of this schema, so the scoped roles this adapter returns never carry an `attributes` field.
 
@@ -349,7 +360,7 @@ The returned object is rebuilt key by key into a fresh `Record` rather than hand
 - **An unstored `roleId` is refused, and the refusal is translated.** The relation always made the database reject it, but Prisma leaked ``Foreign key constraint failed on the field: `roleId` `` straight from the driver where the other five raise the shared message. The error *code* `P2003` is matched rather than the message text, because the code does not move with the server's locale.
 - **Prisma hands back already-parsed JSON.** A `rules` column that arrives as a *string* (the shape a TEXT column migrated in from another adapter produces) is refused, not parsed. `'[]'` read loosely looks like a policy with no rules, which under `deny-overrides` denies nothing.
 - **Without the hand-written unique index,** duplicate unscoped grants accumulate under concurrency. The reads still answer one role and the revoke still clears all of them, so the damage is table growth rather than a wrong decision, but the fix is a migration, not a code change.
-- **Multi-database.** The adapter itself is database-agnostic; only the `inherits String[]` line is Postgres-specific.
+- **The database.** The adapter works on Postgres, MySQL and SQLite. Only the two lines from [Setup](#setup) differ.
 
 ## See also
 

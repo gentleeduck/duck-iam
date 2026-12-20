@@ -10,7 +10,7 @@ All six built-in adapters pass the same compliance suite, so they agree on every
 
 | | [Memory](/duck-iam/integrations/adapters/memory) | [File](/duck-iam/integrations/adapters/file) | [Prisma](/duck-iam/integrations/adapters/prisma) | [Drizzle](/duck-iam/integrations/adapters/drizzle) | [Redis](/duck-iam/integrations/adapters/redis) | [HTTP](/duck-iam/integrations/adapters/http) |
 |---|---|---|---|---|---|---|
-| Persistence | none | one JSON file | any Prisma database | PG / MySQL / SQLite | Redis, no TTL | remote service |
+| Persistence | none | one JSON file | PG / MySQL / SQLite | PG / MySQL / SQLite | Redis, no TTL | remote service |
 | Peer dependency | none | none, you pass `fs` | none, you pass the client | `drizzle-orm` | none, you pass the client | none, uses `fetch` |
 | Survives restart | no | yes | yes | yes | with AOF/RDB | yes |
 | Safe with many writers | n/a | **no** | yes | yes | yes | depends on the service |

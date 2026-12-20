@@ -42,14 +42,16 @@ Each instance keeps its own caches and reads through to the same database on a m
 The engine talks to an `IamAdapter.IAdapter` - policy store, role store, subject store. Every adapter implements the same interface, so swapping one is a single-line change and no policy or role definition moves.
 
 ```ts title="src/access.ts"
+import { PrismaPg } from '@prisma/adapter-pg'
 import { PrismaClient } from '@prisma/client'
 import { IamPrismaAdapter } from '@gentleduck/iam/adapters/prisma'
 
-const prisma = new PrismaClient()
+// Prisma calls its own database driver an adapter too. On Prisma 6, `new PrismaClient()` is enough.
+const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) })
 const adapter = new IamPrismaAdapter(prisma)
 ```
 
-The Prisma adapter expects four models - `accessPolicy`, `accessRole`, `accessAssignment`, `accessSubjectAttr`. The adapters page lists the schema; `IamDrizzleAdapter`, `IamRedisAdapter`, `IamFileAdapter` and `IamHttpAdapter` cover the other shapes, and `IamAdapter.IAdapter` is the contract if you write your own.
+The Prisma adapter expects four models - `accessPolicy`, `accessRole`, `accessAssignment`, `accessSubjectAttr`. The [Prisma page](/duck-iam/integrations/adapters/prisma#setup) has the schema, and an index you write by hand; `IamDrizzleAdapter`, `IamRedisAdapter`, `IamFileAdapter` and `IamHttpAdapter` cover the other shapes, and `IamAdapter.IAdapter` is the contract if you write your own.
 
 Two things follow from persistence:
 

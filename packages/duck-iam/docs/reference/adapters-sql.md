@@ -351,10 +351,12 @@ branch on.
 ### 3.4 Prisma
 
 ```ts
+import { PrismaPg } from '@prisma/adapter-pg'
 import { PrismaClient } from '@prisma/client'
 import { IamPrismaAdapter } from '@gentleduck/iam/adapters/prisma'
 
-const prisma = new PrismaClient()
+// Prisma calls its own database driver an adapter too. On Prisma 6, `new PrismaClient()` is enough.
+const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) })
 const adapter = new IamPrismaAdapter<Action, Resource, Role, Scope>(prisma)
 ```
 
@@ -794,29 +796,50 @@ model AccessAssignment {
 }
 ```
 
+On MySQL and SQLite two lines of the four models change. Neither has arrays, so
+`inherits` becomes `Json`. And `@@unique([subjectId, roleId, scope])` goes, for
+the reason in §8.2. SQL Server cannot hold the models: Prisma has no `Json` type
+there.
+
 The client is typed **structurally** against `IamPrisma.ILike`
 (`prisma/index.ts`), not imported from `@prisma/client`. That keeps the
 generated client — which every project generates differently — out of this
 package's dependency graph, and it is also why a transaction handle is accepted
-wherever the base client is.
+wherever the base client is. `ILike` declares its calls as methods: a generated
+client takes narrower arguments than the adapter's own types say, and TypeScript
+refuses that of a function property. The key in `upsert` may be `undefined`,
+because Prisma types it so. `prisma-client-type.test.ts` holds a cut-down
+generated client against it.
 
 ### 8.2 The migration you must write by hand
 
 `scope` is nullable, SQL unique indexes do not collapse NULLs, and Prisma can
 express neither `NULLS NOT DISTINCT` nor a `coalesce` index. So
 `@@unique([subjectId, roleId, scope])` does **not** prevent duplicate *unscoped*
-grants, and you have to replace the index Prisma generates:
+grants, and you have to write the index by hand. Create the migration with
+`prisma migrate dev --create-only`, put the lines for your database at its end,
+and apply it with `prisma migrate dev`:
 
 ```sql
--- Postgres 15+
+-- Postgres 15+: replace the index Prisma generated
 DROP INDEX "iam_assignments_subject_id_role_id_scope_key";
 CREATE UNIQUE INDEX "iam_assignments_subject_id_role_id_scope_key"
   ON "iam_assignments" ("subject_id", "role_id", "scope") NULLS NOT DISTINCT;
 
--- MySQL / SQLite
+-- MySQL 8.0.13+, with no `@@unique` in the model
+CREATE UNIQUE INDEX `iam_assignments_subject_id_role_id_scope_key`
+  ON `iam_assignments` (`subject_id`, `role_id`, (coalesce(`scope`, '')));
+
+-- SQLite, with no `@@unique` in the model
 CREATE UNIQUE INDEX "iam_assignments_subject_id_role_id_scope_key"
-  ON "iam_assignments" ("subject_id", "role_id", (coalesce("scope", '')));
+  ON "iam_assignments" ("subject_id", "role_id", coalesce("scope", ''));
 ```
+
+On Postgres, Prisma sees no difference between this index and its own, so
+`@@unique` stays. On MySQL and SQLite it does not recognise an index on an
+expression. With `@@unique` in the model, every later `prisma migrate dev` tries
+to create the plain index again, under a name that is taken. The adapter never
+addresses a row by that key, so it does not miss it.
 
 This is not hygiene. `assignRole` is a read-then-write — the composite key
 includes a nullable column, so `upsert` cannot address the row — and a read

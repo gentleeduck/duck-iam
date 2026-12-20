@@ -685,7 +685,7 @@ Hashes for the catalog, one set per subject for grants, one string per subject
 for attributes.
 
 ```ts
-import Redis from 'ioredis'
+import { Redis } from 'ioredis'
 import { IamRedisAdapter } from '@gentleduck/iam/adapters/redis'
 
 const adapter = new IamRedisAdapter({
