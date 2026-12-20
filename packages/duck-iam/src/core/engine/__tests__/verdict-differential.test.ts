@@ -83,6 +83,7 @@ interface ISweep {
   /**
    * A third of the people hold anything up to the whole catalog. Wildcard grants get scopes, conditions, patterns
    * inside one another and a wildcard on both sides. Some ids and scopes start with `$`, and some scopes are `null`.
+   * Some conditions are groups of groups, with one that throws before or after the one that settles them.
    */
   readonly manyRoles: boolean
 }
@@ -131,6 +132,7 @@ interface IStats {
   literalTargetedPolicy: number
   wildcardTargetedPolicy: number
   wildcardRulePattern: number
+  groupedCondition: number
   scopedAssignment: number
   hierarchicalMode: number
   defaultAllow: number
@@ -161,6 +163,7 @@ function newStats(): IStats {
     dynamicCells: 0,
     emptyAnyCondition: 0,
     failOpenAllow: 0,
+    groupedCondition: 0,
     heldOver32: 0,
     hierarchicalMode: 0,
     literalTargetedPolicy: 0,
@@ -256,6 +259,14 @@ function randomCondition(rng: () => number, stats: IStats): AccessControl.ICondi
   }
 }
 
+/** A rule's or a permission's conditions. */
+function genConditions(rng: () => number, manyRoles: boolean, stats: IStats): AccessControl.IConditionGroup {
+  if (!manyRoles || randBool(rng, 0.7)) return randomCondition(rng, stats)
+  stats.groupedCondition++
+  const items = Array.from({ length: randInt(rng, 2, 3) }, () => randomCondition(rng, stats))
+  return pick(rng, [{ all: items }, { any: items }, { none: items }])
+}
+
 /** A role's or a permission's scope. One draw in both sweeps, so the small catalogs stay what they were. */
 function genScope(rng: () => number, manyRoles: boolean, stats: IStats): string {
   const scope = pick(rng, manyRoles ? ODD_SCOPES : SCOPES)
@@ -281,7 +292,7 @@ function genPermission(rng: () => number, manyRoles: boolean, stats: IStats): Ac
     const scope = randBool(rng, 0.3) ? { scope: genScope(rng, manyRoles, stats) } : {}
     if (randBool(rng)) return { ...wildcard, ...scope }
     stats.conditionedWildcardPerm++
-    return { ...wildcard, ...scope, conditions: randomCondition(rng, stats) }
+    return { ...wildcard, ...scope, conditions: genConditions(rng, manyRoles, stats) }
   }
   const base = { action: pick(rng, ACTIONS), resource: pick(rng, RESOURCES) }
   if (roll < 0.35) {
@@ -290,12 +301,12 @@ function genPermission(rng: () => number, manyRoles: boolean, stats: IStats): Ac
   }
   if (roll < 0.5) {
     stats.conditionedPerm++
-    return { ...base, conditions: randomCondition(rng, stats) }
+    return { ...base, conditions: genConditions(rng, manyRoles, stats) }
   }
   if (roll < 0.56) {
     stats.scopedPerm++
     stats.conditionedPerm++
-    return { ...base, conditions: randomCondition(rng, stats), scope: genScope(rng, manyRoles, stats) }
+    return { ...base, conditions: genConditions(rng, manyRoles, stats), scope: genScope(rng, manyRoles, stats) }
   }
   return base
 }
@@ -335,7 +346,7 @@ function genRoles(rng: () => number, count: number, manyRoles: boolean, stats: I
   return roles
 }
 
-function genRule(rng: () => number, id: string, stats: IStats): AccessControl.IRule {
+function genRule(rng: () => number, id: string, manyRoles: boolean, stats: IStats): AccessControl.IRule {
   const wildcard = randBool(rng, 0.22)
   if (wildcard) stats.wildcardRulePattern++
   const priorityRoll = rng()
@@ -346,7 +357,7 @@ function genRule(rng: () => number, id: string, stats: IStats): AccessControl.IR
   }
   return {
     actions: wildcard && randBool(rng) ? [pick(rng, WILDCARD_ACTIONS)] : pickN(rng, ACTIONS, randInt(rng, 1, 2)),
-    conditions: randomCondition(rng, stats),
+    conditions: genConditions(rng, manyRoles, stats),
     effect: pick(rng, ['allow', 'deny'] as const),
     id,
     priority,
@@ -354,14 +365,20 @@ function genRule(rng: () => number, id: string, stats: IStats): AccessControl.IR
   }
 }
 
-function genPolicy(rng: () => number, id: string, roleIds: readonly string[], stats: IStats): AccessControl.IPolicy {
+function genPolicy(
+  rng: () => number,
+  id: string,
+  roleIds: readonly string[],
+  manyRoles: boolean,
+  stats: IStats,
+): AccessControl.IPolicy {
   let algorithm: AccessControl.CombiningAlgorithm = pick(rng, ALGORITHMS)
   if (randBool(rng, 0.06)) {
     stats.unknownAlgorithm++
     // An unknown algorithm: both paths must treat it as Indeterminate, never as a permissive default.
     algorithm = 'bogus-algorithm' as AccessControl.CombiningAlgorithm
   }
-  const rules = Array.from({ length: randInt(rng, 1, 3) }, (_, i) => genRule(rng, `${id}-r${i}`, stats))
+  const rules = Array.from({ length: randInt(rng, 1, 3) }, (_, i) => genRule(rng, `${id}-r${i}`, manyRoles, stats))
   const policy: AccessControl.IPolicy = { algorithm, id, name: id, rules }
 
   const shape = rng()
@@ -418,7 +435,7 @@ function genConfig(rng: () => number, i: number, sweep: ISweep, stats: IStats): 
   const roleIds = roles.map((r) => r.id)
 
   const policies = Array.from({ length: randInt(rng, 0, 4) }, (_, idx) =>
-    genPolicy(rng, `policy-${idx}`, roleIds, stats),
+    genPolicy(rng, `policy-${idx}`, roleIds, sweep.manyRoles, stats),
   )
 
   const assignments: Record<string, string[]> = {}
@@ -625,7 +642,7 @@ describe('E2E verdict parity: compiled table vs interpreter over generated catal
             )
           }
 
-          // `explain()` reaches its verdict through its own combiner switch, so it is a third evaluator.
+          // `explain()` walks the policies on its own, so it is a third evaluator.
           if (ri < EXPLAINED_PER_CONFIG) {
             context = () => repro(i, iterSeed, cfg, { kind: 'explain()', request: r, requestIndex: ri })
             let explained: boolean
@@ -735,7 +752,14 @@ describe('E2E verdict parity: compiled table vs interpreter over generated catal
       'wildcardRulePattern',
       'wildcardTargetedPolicy',
       ...(sweep.manyRoles
-        ? (['conditionedWildcardPerm', 'doubleWildcardPerm', 'heldOver32', 'oddRoleId', 'oddScope'] as const)
+        ? ([
+            'conditionedWildcardPerm',
+            'doubleWildcardPerm',
+            'groupedCondition',
+            'heldOver32',
+            'oddRoleId',
+            'oddScope',
+          ] as const)
         : []),
     ]
     for (const key of mustBeNonZero) {

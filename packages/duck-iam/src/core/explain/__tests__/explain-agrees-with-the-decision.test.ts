@@ -22,7 +22,10 @@ class Planted extends IamMemoryAdapter {
 }
 
 const RESOURCE = { attributes: {}, id: 'd1', type: 'doc' } as never
-const BAD_OPERATOR = { all: [{ field: 'subject.id', operator: 'no-such-operator', value: 1 }] }
+const IS_U1 = { field: 'subject.id', operator: 'eq', value: 'u1' }
+const IS_NOBODY = { field: 'subject.id', operator: 'eq', value: 'nobody' }
+const BROKEN = { field: 'subject.id', operator: 'no-such-operator', value: 1 }
+const BAD_OPERATOR = { all: [BROKEN] }
 
 const policy = (algorithm: string, rules: Array<Record<string, unknown>>) =>
   ({ algorithm, description: '', id: 'p1', name: 'p1', rules, version: 1 }) as unknown as Policy
@@ -137,6 +140,17 @@ describe('explain() agrees with the decision path', () => {
       expect(r.can).toBe(false)
       expect(r.explained).toBe(false)
     })
+  })
+
+  // The engine stops at the condition that settles a rule, so it never asks the broken one after it.
+  it.each([
+    ['a deny that is already out', [allow(), deny({ conditions: { all: [IS_NOBODY, BROKEN] } })]],
+    ['an allow that is already in', [allow({ conditions: { any: [IS_U1, BROKEN] } })]],
+  ])('a broken condition after %s changes nothing, in both paths', async (_label, rules) => {
+    const r = await ask(withPolicy(policy('deny-overrides', rules)))
+    expect(r.can).toBe(true)
+    expect(r.explained).toBe(true)
+    expect(r.reason).toBe('Allowed by rule "r-allow"')
   })
 
   // Only the policy made of role permissions lets a permission that fails abstain. See the next group.

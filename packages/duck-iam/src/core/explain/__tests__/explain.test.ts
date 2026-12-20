@@ -159,6 +159,26 @@ describe('explainEvaluation()', () => {
     ])
   })
 
+  it('the summary says why a policy voted as it did, also when no rule decided', () => {
+    const [read] = allowReadPolicy.rules
+    const is = (operator: string) => ({ all: [{ field: 'subject.id', operator, value: 'nobody' }] })
+    const withRules = (id: string, rules: object[]) => ({ ...allowReadPolicy, id, rules }) as AccessControl.IPolicy
+    const result = explainEvaluation(
+      [
+        withRules('unmet', [{ ...read, conditions: is('eq') }]),
+        withRules('broken', [read!, { ...read, conditions: is('no-such-operator'), id: 'r2' }]),
+      ],
+      makeReq(),
+      'deny',
+      subjectInfo,
+    )
+    expect(result.summary.split('\n').slice(2)).toEqual([
+      '  unmet [deny-overrides]: No matching rules. Defaulted to deny (0/1 rules matched)',
+      '  broken [deny-overrides]: Policy evaluation error - defaulted to deny (indeterminate) (1/2 rules matched)',
+      '  Result: No matching rules. Defaulted to deny',
+    ])
+  })
+
   it('the summary of a scoped request names the scope and the roles it added', () => {
     const result = explainEvaluation([denyAllPolicy], makeReq({ scope: 'org-1' }), 'deny', {
       originalRoles: ['editor', 'author'],
