@@ -147,6 +147,7 @@ Notes per family:
 - **`eq`/`neq` are bare `===`/`!==`.** The `scalar` operand requirement exists because a non-scalar operand meant reference equality against a value resolved out of the request - never the same object - so `eq` was permanently false and `neq` permanently true.
 - **`contains` is array membership.** A `groups` claim arriving as the CSV string `'not-admins-really'` used to satisfy `contains 'admins'`, which is the normal shape of a JWT claim. A present field that is not a list is refused by both `contains` and `not_contains`, so the same type confusion cannot bypass one in each direction. An absent field is a different case: an empty list contains nothing, so `not_contains` holds.
 - **`in`/`nin`/`subset_of`/`superset_of` require every operand element to be a scalar**, not just the container, because the membership check is `includes`. Object elements compare by reference and never match.
+- **Two long lists take time that grows with their length, not with its product.** Once both hold more than 64 elements, `in`, `nin`, `subset_of` and `superset_of` compare them through a `Set`, which matches as `includes` does. Two lists of 100,000 numbers, as a request body and a `$`-reference can carry, take milliseconds; in 5.x they took over a second.
 - **`before`/`after` coerce with `toEpoch`**: numbers pass through as epoch ms, strings go through `Date.parse`, anything else is `NaN`. Both sides are checked with `Number.isFinite`, so `Infinity` fails too. Pair them with the engine-injected `$environment.now`.
 
 ### What a wrong operand does

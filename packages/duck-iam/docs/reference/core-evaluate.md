@@ -771,6 +771,13 @@ Notes per family:
 - **`subset_of`/`superset_of` use `includes` too**, so element comparison is
   SameValueZero — object elements compare by reference and effectively never
   match.
+- **Long lists go through a `Set`** (`someIn`, `everyIn`): once both lists of
+  `in`, `nin`, `subset_of` or `superset_of` hold more than `SET_COMPARE_MIN`
+  (64) elements, the operand is put in a `Set`, which compares by SameValueZero
+  as `includes` does. Below that `includes` costs at most 64 steps per element
+  and allocates nothing. `includes` once per element cost the product of the
+  two lengths, and a request can carry both lists: two of 100,000 numbers took
+  1.4 s.
 - **`exists`/`not_exists` are `VALUELESS_OPERATORS`** and skip the operand guard
   entirely: any `value` on them, including a `$`-reference that resolves to
   nothing, is ignored rather than refused.

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { IamError, metaOf } from '../../errors'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../types'
-import { evalConditionGroup } from '../conditions'
+import { evalConditionGroup, evaluateOperator as iamEvaluateOperator } from '../conditions'
 
 function makeReq(overrides: Partial<IamRequest.IAccessRequest> = {}): IamRequest.IAccessRequest {
   return {
@@ -682,5 +682,60 @@ describe('per-instance regex cache isolation', () => {
     clearRegexCache()
     expect(regexCache.size).toBe(0)
     expect(tenantCache.has('^tenant-')).toBe(true)
+  })
+})
+
+// SECURITY: a request can carry two long lists, one in a body and one a `$`-reference reads, and `includes` once per
+// element made a check cost the product of their lengths: two lists of 100,000 numbers took over a second.
+describe('in, nin, subset_of and superset_of take time that grows with the lists, not with their product', () => {
+  const n = 100_000
+  const lastIsOne = Array.from({ length: n }, (_, i) => (i === n - 1 ? 1 : 0))
+  const ones: number[] = Array(n).fill(1)
+  const twos: number[] = Array(n).fill(2)
+  // Each `includes` would scan the whole operand: no element of `in`'s field is in it, and `subset_of`'s match is last.
+  const cases: [AccessControl.Operator, number[], number[], boolean][] = [
+    ['in', twos, lastIsOne, false],
+    ['nin', twos, lastIsOne, true],
+    ['subset_of', ones, lastIsOne, true],
+    ['superset_of', lastIsOne, ones, true],
+  ]
+
+  it.each(cases)('%s on two lists of 100,000 numbers', (operator, field, operand, expected) => {
+    const req = makeReq({
+      environment: { granted: operand },
+      resource: { attributes: { labels: field }, id: 'd1', type: 'doc' },
+    })
+    const start = performance.now()
+    const answer = evalConditionGroup(req, {
+      all: [{ field: 'resource.attributes.labels', operator, value: '$environment.granted' }],
+    })
+    expect(answer).toBe(expected)
+    expect(performance.now() - start).toBeLessThan(500)
+  })
+
+  // The faster way must answer as `includes` does, on either side of the length where it starts.
+  it('answers as includes does, for lists short and long', () => {
+    const shared = { k: 1 }
+    const pool: IamPrimitives.AttributeValue[] = ['a', 'b', 1, 2, 0, -0, true, false, Number.NaN, '1', shared as never]
+    let seed = 7
+    const next = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      return seed / 2147483648
+    }
+    const list = () => Array.from({ length: Math.floor(next() * 90) }, () => pool[Math.floor(next() * pool.length)])
+    const isScalar = (v: unknown) => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
+    const naiveIn = (f: unknown, v: unknown) =>
+      Array.isArray(v) &&
+      (Array.isArray(f) ? f.some((i) => isScalar(i) && v.includes(i)) : isScalar(f) && v.includes(f))
+    const naiveSubset = (f: unknown, v: unknown) =>
+      Array.isArray(f) && Array.isArray(v) && f.every((i) => v.includes(i))
+    for (let round = 0; round < 3000; round++) {
+      const f = next() < 0.2 ? pool[Math.floor(next() * pool.length)] : list()
+      const v = list()
+      expect(iamEvaluateOperator('in', f as never, v as never)).toBe(naiveIn(f, v))
+      expect(iamEvaluateOperator('nin', f as never, v as never)).toBe(!naiveIn(f, v))
+      expect(iamEvaluateOperator('subset_of', f as never, v as never)).toBe(naiveSubset(f, v))
+      expect(iamEvaluateOperator('superset_of', f as never, v as never)).toBe(naiveSubset(v, f))
+    }
   })
 })

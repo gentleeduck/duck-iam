@@ -322,6 +322,33 @@ function compareEpoch(
   return Number.isFinite(a) && Number.isFinite(b) && cmp(a, b)
 }
 
+/**
+ * Up to this many elements in the shorter of two lists, they are compared with `includes`, at most this many steps for
+ * each element of the longer one. Beyond it, through a `Set`.
+ * PERF: a `Set` per check costs more than it saves on short lists, so ordinary checks build none.
+ */
+const SET_COMPARE_MIN = 64
+
+/**
+ * Whether some scalar in `items` is in `pool`.
+ * SECURITY: `includes` once per element costs the product of the two lengths, and a request can carry two long lists. A
+ * `Set` compares as `includes` does, so the answer is the same.
+ */
+function someIn(items: readonly unknown[], pool: readonly unknown[]): boolean {
+  if (Math.min(items.length, pool.length) <= SET_COMPARE_MIN) {
+    return items.some((item) => iamIsScalar(item) && pool.includes(item))
+  }
+  const held = new Set(pool)
+  return items.some((item) => iamIsScalar(item) && held.has(item))
+}
+
+/** Whether every element of `items` is in `pool`, in time that grows with the lists, as {@link someIn}. */
+function everyIn(items: readonly unknown[], pool: readonly unknown[]): boolean {
+  if (Math.min(items.length, pool.length) <= SET_COMPARE_MIN) return items.every((item) => pool.includes(item))
+  const held = new Set(pool)
+  return items.every((item) => held.has(item))
+}
+
 /** Record mapping every supported operator to its implementation function. */
 export const ops: Record<AccessControl.Operator, AccessControl.OpFn> = {
   eq: (f, v) => f === v,
@@ -334,7 +361,7 @@ export const ops: Record<AccessControl.Operator, AccessControl.OpFn> = {
 
   in: (f, v) => {
     if (!Array.isArray(v)) return false
-    if (Array.isArray(f)) return f.some((i) => iamIsScalar(i) && v.includes(i))
+    if (Array.isArray(f)) return someIn(f, v)
     return iamIsScalar(f) && v.includes(f)
   },
   // Exact negation of `in` above - unlike `not_contains`/`contains`, no field state answers `false` on both sides,
@@ -361,7 +388,7 @@ export const ops: Record<AccessControl.Operator, AccessControl.OpFn> = {
 
   subset_of: (f, v) => {
     if (!Array.isArray(f) || !Array.isArray(v)) return false
-    return f.every((i) => v.includes(i))
+    return everyIn(f, v)
   },
   // `f ⊇ v` is exactly `v ⊆ f`; delegates so the two cannot drift, as `matches` does below.
   superset_of: (f, v) => ops.subset_of(v, f),

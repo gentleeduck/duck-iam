@@ -2,7 +2,7 @@
 '@gentleduck/iam': major
 ---
 
-**Fifteen security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
+**Sixteen security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
 changes for you. The first one can concern any app with a route that matches a whole path, and the fourth any app that
 reads attributes from a database.
 
@@ -59,6 +59,12 @@ as in `a?^b`, is refused as well, since V8 is slow to compile what comes before 
 repeats and reads no character, such as `(?:\b)+`, is refused too. It means the same written once, and Bun runs every
 step of a pattern that holds one about six times slower. The guard also no longer gets stuck itself: a pattern such as
 `a+((|)(|)(|))a+`, with forty of the `(|)`, kept `validatePolicy()` busy for hours.
+
+**Two long lists no longer keep a check busy.** `in`, `nin`, `subset_of` and `superset_of` looked each element up with
+`includes`, so a check cost the product of the two lengths. A request can carry both lists, one in a body and one that a
+`$`-reference reads: two lists of 100,000 numbers took 1.4 seconds, and of 260,000 numbers nine. Once both lists hold
+more than 64 elements they are now compared through a `Set`, which matches as `includes` does, and the same checks take
+milliseconds.
 
 `validatePolicy()` reports such a pattern as `ERR_REGEX_CATASTROPHIC`. In a check its policy denies if it holds any deny
 rule, and `onPolicyError` names the field. **Run the new `validatePolicy()` over your stored policies before you put

@@ -142,7 +142,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/conditions/__tests__/conditions-scalar-narrowing.test.ts` | 16 | condition ops Scalar narrowing |
 | `core/conditions/__tests__/conditions-temporal.test.ts` | 10 | temporal operators: after / before |
 | `core/conditions/__tests__/conditions.errors.test.ts` | 54 | evalMatchesOp throws IamError with the real field the first time |
-| `core/conditions/__tests__/conditions.test.ts` | 61 | condition operators |
+| `core/conditions/__tests__/conditions.test.ts` | 66 | condition operators |
 | `core/conditions/__tests__/dangling-operand-reference.test.ts` | 9 | B-F1 a $-reference that resolves to nothing has no operand |
 | `core/conditions/__tests__/inherited-operator-names.test.ts` | 111 | an inherited name is not an operator |
 | `core/conditions/__tests__/matches-operand-type.test.ts` | 10 | `matches` is bound by the operand-type guard |
@@ -320,7 +320,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 84 | validateRoles() |
-| **Subtotal** | **4061** | |
+| **Subtotal** | **4066** | |
 
 ---
 
@@ -472,7 +472,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 278 |
 | Adapters | 58 | 1954 |
 | Clients | 12 | 149 |
-| Core | 194 | 4061 |
+| Core | 194 | 4066 |
 | Devtools | 16 | 327 |
 | Invalidators | 14 | 168 |
 | Observability | 3 | 24 |
@@ -480,4 +480,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **362** | **8283** |
+| **Total** | **362** | **8288** |
