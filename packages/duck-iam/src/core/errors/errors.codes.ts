@@ -13,6 +13,7 @@ export const IAM_ERRORS = {
   IAM_CONDITION_OPERATOR_UNKNOWN: detail<{ operator: string; field?: string }>(400),
   IAM_CONDITION_ITEMS_NOT_ARRAY: detail<{ key: 'all' | 'any' | 'none' }>(400),
   IAM_POLICY_COMPILE_FAILED: detail<{ policyId: string; detail: string }>(500),
+  IAM_TABLE_TOO_LARGE: detail<{ actions: number; resources: number; limit: number }>(500),
   IAM_VALIDATION_FAILED: detail<{ kind: 'policy' | 'role' | 'rule' | 'request'; issues: readonly string[] }>(400),
   IAM_SCOPE_INVALID: detail<{ adapter: string; reason: 'empty' | 'wildcard-on-grant' }>(400),
   IAM_ATTRIBUTES_INVALID: detail<{

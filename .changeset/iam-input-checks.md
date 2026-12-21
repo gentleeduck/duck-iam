@@ -2,9 +2,9 @@
 '@gentleduck/iam': major
 ---
 
-**Sixteen security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
-changes for you. The first one can concern any app with a route that matches a whole path, and the fourth any app that
-reads attributes from a database.
+**Seventeen security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at
+what changes for you. The first one can concern any app with a route that matches a whole path, and the fourth any app
+that reads attributes from a database.
 
 **A request that holds something else than text is denied.** A route that matches a whole path, `/files/*id` in Express
 5 or `[...id]` in Next, gives its parameter as a list, and the guards passed that list on as the resource id. A list
@@ -65,6 +65,15 @@ step of a pattern that holds one about six times slower. The guard also no longe
 `$`-reference reads: two lists of 100,000 numbers took 1.4 seconds, and of 260,000 numbers nine. Once both lists hold
 more than 64 elements they are now compared through a `Set`, which matches as `includes` does, and the same checks take
 milliseconds.
+
+**The compiled table has a size limit.** It holds a cell for each pair of an action and a resource that a role or a
+policy names, about 21 bytes each, in every process that checks. The pairs grow with the square of the names, so one
+policy of 130 KB that `admin.savePolicy` accepted made every process take half a gigabyte, and one of 671 KB within
+every limit of `validatePolicy` could ask for about twenty gigabytes. The table now holds at most `IAM_MAX_TABLE_PAIRS`,
+1,000,000 pairs. Past that it is not built, and every check is denied with `IAM_TABLE_TOO_LARGE`. `admin.savePolicy`,
+`admin.saveRole` and `admin.import` refuse the write that would get there, with `IAM_VALIDATION_FAILED` and the issue
+`LIMIT_EXCEEDED`. To count, each of them now reads the stored policies and roles once, so a loop that saves thousands of
+rows one at a time is slower: use `admin.import` for those. Ten actions on a hundred resources are 1,000 pairs.
 
 `validatePolicy()` reports such a pattern as `ERR_REGEX_CATASTROPHIC`. In a check its policy denies if it holds any deny
 rule, and `onPolicyError` names the field. **Run the new `validatePolicy()` over your stored policies before you put

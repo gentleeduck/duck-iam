@@ -1,0 +1,16 @@
+---
+title: "Variable: IAM\\_MAX\\_TABLE\\_PAIRS"
+description: "The most cells the compiled table holds: one for each pair of an action and a resource that a role or a policy names, about 21 bytes each, in every process that checks. A table that would hold more is not built, and every check is denied; admin.savePolicy, admin.saveRole and admin.import refuse the write that would get there. SECURITY: the pairs grow with the square of the names. A 130 KB policy that named 5,000 actions and 5,000 resources asked every process for half a gigabyte, and one of 671 KB within every limit of validatePolicy for about twenty gigabytes."
+---
+
+> `const` **IAM\_MAX\_TABLE\_PAIRS**: `1000000` = `1_000_000`
+
+Defined in: [packages/duck-iam/src/core/engine/compiled/compiled.types.ts:12](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/compiled/compiled.types.ts#L12)
+
+The most cells the compiled table holds: one for each pair of an action and a resource that a role or a policy names,
+about 21 bytes each, in every process that checks. A table that would hold more is not built, and every check is
+denied; `admin.savePolicy`, `admin.saveRole` and `admin.import` refuse the write that would get there.
+SECURITY: the pairs grow with the square of the names. A 130 KB policy that named 5,000 actions and 5,000 resources
+asked every process for half a gigabyte, and one of 671 KB within every limit of `validatePolicy` for about twenty
+gigabytes.
+

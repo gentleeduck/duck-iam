@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
-import { iamEvaluate, iamEvaluatePolicy, iamEvaluatePolicyFast } from '../..'
+import { IAM_MAX_TABLE_PAIRS, iamEvaluate, iamEvaluatePolicy, iamEvaluatePolicyFast } from '../..'
 import { type IamError, metaOf, throwIamError } from '../../errors'
 import { explainEvaluation } from '../../explain'
 import type { AccessControl } from '../../types'
+import { compileTable } from '../compiled/compiled.compile'
 import { IamEngine } from '../engine'
 
 // A table that cannot be compiled fails closed and is reported.
@@ -492,5 +493,161 @@ describe('a broken row is refused as well where no table is built', () => {
     } finally {
       error.mockRestore()
     }
+  })
+})
+
+// SECURITY: the table holds a cell for each pair of an action and a resource that a role or a policy names, about 21
+// bytes each, in every process that checks. A 130 KB policy that named 5,000 of each asked each one for half a gigabyte.
+describe('a table too large to build', () => {
+  const POST_CHECK = { attributes: {}, type: 'post' }
+
+  /** `n` actions on `post`, and `read` on `m` resources: `n + 1` actions by `m + 1` resources. */
+  const wide = (n: number, m: number, from = 0): AccessControl.IRole[] => [
+    {
+      id: 'actions',
+      name: 'actions',
+      permissions: Array.from({ length: n }, (_, i) => ({ action: `a${i}`, resource: 'post' })),
+    },
+    {
+      id: 'resources',
+      name: 'resources',
+      permissions: Array.from({ length: m }, (_, i) => ({ action: 'read', resource: `r${from + i}` })),
+    },
+  ]
+
+  const engineOver = (roles: AccessControl.IRole[], onError?: (err: Error) => void) => {
+    const adapter = new IamMemoryAdapter({ assignments: { u1: ['actions'] }, roles })
+    return { adapter, engine: new IamEngine({ adapter, hooks: { onError }, mode: 'production' }) }
+  }
+
+  const policyOn = (id: string, resources: string[]): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id,
+    name: id,
+    rules: [{ actions: ['read'], conditions: { all: [] }, effect: 'allow', id: 'r1', priority: 0, resources }],
+  })
+
+  const issuesOf = async (write: Promise<unknown>): Promise<readonly string[]> => {
+    try {
+      await write
+    } catch (err) {
+      return metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED').issues
+    }
+    return []
+  }
+
+  it('builds one of exactly the limit', async () => {
+    expect(IAM_MAX_TABLE_PAIRS).toBe(1_000_000)
+    const { engine } = engineOver(wide(999, 999))
+    expect(await engine.can('u1', 'a0', POST_CHECK)).toBe(true)
+  })
+
+  it('denies every check one pair past it, and names the counts once', async () => {
+    const error = spyError()
+    const seen: Error[] = []
+    try {
+      const { engine } = engineOver(wide(1000, 999), (err) => seen.push(err))
+      expect([await engine.can('u1', 'a0', POST_CHECK), await engine.can('u1', 'a1', POST_CHECK)]).toEqual([
+        false,
+        false,
+      ])
+      expect(error).toHaveBeenCalledTimes(1)
+      expect(String(error.mock.calls[0]?.[0])).toContain(CANNOT_USE)
+      expect(metaOf(seen[0] as IamError<'IAM_TABLE_TOO_LARGE'>, 'IAM_TABLE_TOO_LARGE')).toEqual({
+        actions: 1001,
+        limit: 1_000_000,
+        resources: 1000,
+      })
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it('counts the names of a rule too, and refuses before it fills a cell', () => {
+    const names = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => `${prefix}${i}`)
+    const policy: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'p',
+      name: 'p',
+      rules: [
+        {
+          actions: names('a', 2000),
+          conditions: { all: [] },
+          effect: 'allow',
+          id: 'r1',
+          priority: 0,
+          resources: names('r', 2000),
+        },
+      ],
+    }
+    const start = performance.now()
+    expect(() => compileTable([], [policy], 'and')).toThrow('IAM_TABLE_TOO_LARGE')
+    // Filling the 4,000,000 cells of the rule took longer than refusing them.
+    expect(performance.now() - start).toBeLessThan(200)
+  })
+
+  it('leaves out the names only a wildcard reads, which take no cell', () => {
+    const names = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => `${prefix}${i}`)
+    const role: AccessControl.IRole = {
+      id: 'wild',
+      name: 'wild',
+      permissions: names('r', 2000).map((resource) => ({ action: '*', resource })),
+    }
+    // One wildcard makes the whole policy one the interpreter reads, so none of its names takes a cell.
+    const policy: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'p',
+      name: 'p',
+      rules: [
+        {
+          actions: ['*', ...names('a', 2000)],
+          conditions: { all: [] },
+          effect: 'allow',
+          id: 'r1',
+          priority: 0,
+          resources: names('r', 2000),
+        },
+      ],
+    }
+    expect(() => compileTable([role], [policy], 'and')).not.toThrow()
+  })
+
+  it('admin.savePolicy refuses the policy that would pass it, and nothing changes', async () => {
+    const { adapter, engine } = engineOver(wide(999, 998))
+    await engine.admin.savePolicy(policyOn('fits', ['r-new']))
+    expect(await issuesOf(engine.admin.savePolicy(policyOn('over', ['r-other'])))).toEqual([
+      'LIMIT_EXCEEDED: The table would hold 1000 actions x 1001 resources = 1001000 pairs; the limit is 1000000',
+    ])
+    expect(await adapter.getPolicy('over')).toBeNull()
+    expect(await engine.can('u1', 'a0', POST_CHECK)).toBe(true)
+  })
+
+  it('admin.saveRole refuses the role that would pass it, and counts the row it replaces only once', async () => {
+    const { adapter, engine } = engineOver(wide(999, 999))
+    // The same number of resources, other ones: the old row's go with it.
+    await engine.admin.saveRole(wide(999, 999, 5000)[1] as AccessControl.IRole)
+    const grown = wide(1000, 999)[0] as AccessControl.IRole
+    expect(await issuesOf(engine.admin.saveRole(grown))).toEqual([
+      'LIMIT_EXCEEDED: The table would hold 1001 actions x 1000 resources = 1001000 pairs; the limit is 1000000',
+    ])
+    expect((await adapter.getRole('actions'))?.permissions).toHaveLength(999)
+    expect(await engine.can('u1', 'a0', POST_CHECK)).toBe(true)
+  })
+
+  it('admin.import counts the rows it keeps: in merge mode the stored ones too, in replace mode its own', async () => {
+    const { adapter, engine } = engineOver(wide(999, 999))
+    const snapshot = {
+      exportedAt: new Date(0).toISOString(),
+      policies: [],
+      roles: wide(999, 999, 5000).slice(1),
+      schemaVersion: 1 as const,
+    }
+    const extra = { id: 'extra', name: 'extra', permissions: [{ action: 'read', resource: 'r-extra' }] }
+    expect(await issuesOf(engine.admin.import({ ...snapshot, roles: [...snapshot.roles, extra] }))).toEqual([
+      'LIMIT_EXCEEDED: The table would hold 1000 actions x 1001 resources = 1001000 pairs; the limit is 1000000',
+    ])
+    expect(await adapter.getRole('extra')).toBeNull()
+    await engine.admin.import({ ...snapshot, roles: [...wide(999, 998, 5000), extra] }, { mode: 'replace' })
+    expect(await engine.can('u1', 'a0', POST_CHECK)).toBe(true)
   })
 })

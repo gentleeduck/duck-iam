@@ -2,6 +2,16 @@ import type { AccessControl } from '../../types'
 import type { PatternMap } from './compiled.patterns'
 
 /**
+ * The most cells the compiled table holds: one for each pair of an action and a resource that a role or a policy names,
+ * about 21 bytes each, in every process that checks. A table that would hold more is not built, and every check is
+ * denied; `admin.savePolicy`, `admin.saveRole` and `admin.import` refuse the write that would get there.
+ * SECURITY: the pairs grow with the square of the names. A 130 KB policy that named 5,000 actions and 5,000 resources
+ * asked every process for half a gigabyte, and one of 671 KB within every limit of `validatePolicy` for about twenty
+ * gigabytes.
+ */
+export const IAM_MAX_TABLE_PAIRS = 1_000_000
+
+/**
  * How the flat policies answer one (action, resource) cell: none has a rule there, so they do not vote (`NONE`), it is
  * settled at compile time (`CONST_*`), or the cell's groups are evaluated per request (`DYNAMIC`: conditions, role
  * targets, or an allow and a deny).

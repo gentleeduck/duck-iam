@@ -73,6 +73,15 @@ const CONDITIONS_EXPORTS = [
   'iamResolveValue',
 ] as const
 
+/** The limits the engine enforces itself, apart from those on conditions. */
+const ENGINE_LIMITS = ['IAM_MAX_TABLE_PAIRS']
+
+describe('core/engine exports', () => {
+  it('puts the limit on the compiled table on the root', () => {
+    expect(Iam.IAM_MAX_TABLE_PAIRS).toBe(1_000_000)
+  })
+})
+
 describe('core/conditions exports', () => {
   it.each(CONDITIONS_EXPORTS)('%s is on the root under its prefixed name', (name) => {
     expect(Object.hasOwn(Iam, name)).toBe(true)
@@ -84,7 +93,9 @@ describe('core/conditions exports', () => {
 
   // All six limits `conditions.libs` enforces, so one set of thresholds comes from one entrypoint.
   it('puts every condition limit on the root', () => {
-    const limits = Object.keys(Iam).filter((n) => n.startsWith('IAM_MAX_') || n.startsWith('IAM_REGEX_'))
+    const limits = Object.keys(Iam).filter(
+      (n) => (n.startsWith('IAM_MAX_') || n.startsWith('IAM_REGEX_')) && !ENGINE_LIMITS.includes(n),
+    )
     expect(limits.sort()).toEqual([
       'IAM_MAX_BOUNDED_QUANTIFIER',
       'IAM_MAX_CONDITION_DEPTH',

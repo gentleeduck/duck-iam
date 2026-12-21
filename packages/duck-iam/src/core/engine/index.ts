@@ -1,3 +1,4 @@
+export { IAM_MAX_TABLE_PAIRS } from './compiled/compiled.types'
 export { IamEngine, iamEngine, iamFlushSharedCaches } from './engine'
 export type { Bound } from './engine.bound'
 /**

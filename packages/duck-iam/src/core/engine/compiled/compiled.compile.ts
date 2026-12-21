@@ -1,19 +1,27 @@
 /** biome-ignore-all lint/style/noNonNullAssertion: hot-path index iteration is guarded by `i < arr.length`. */
 
 import { matchesUnconditionally } from '../../conditions/conditions'
+import { throwIamError } from '../../errors'
 import {
   addToBucket,
   assertReadableRows,
   isAlgorithm,
   isRuleEffect,
+  policyProblem,
   policyTargetsActionResource,
   ranksByPriority,
 } from '../../evaluate/evaluate.libs'
 import { MAX_INHERITANCE_DEPTH } from '../../rbac'
-import { conditionsOf, effectiveScopeOf } from '../../rbac/rbac.libs'
+import { conditionsOf, effectiveScopeOf, roleProblem } from '../../rbac/rbac.libs'
 import type { AccessControl } from '../../types'
 import { PatternMap } from './compiled.patterns'
-import { CellKind, type CompiledTable, type DynamicPolicyGroup, type RbacGrant } from './compiled.types'
+import {
+  CellKind,
+  type CompiledTable,
+  type DynamicPolicyGroup,
+  IAM_MAX_TABLE_PAIRS,
+  type RbacGrant,
+} from './compiled.types'
 
 /** Not a literal string: `'*'`, or an action/resource prefix pattern (`'foo:*'`, `'foo.*'`). */
 function isWildcard(v: string): boolean {
@@ -80,9 +88,57 @@ function holdersOf(roles: readonly AccessControl.IRole[], roleId: ReadonlyMap<st
   return holders
 }
 
+/** Of two roles with one id, the last, as in the interpreter. */
+function lastOfEachId(roles: readonly AccessControl.IRole[]): AccessControl.IRole[] {
+  return [...new Map(roles.map((role) => [role.id, role])).values()]
+}
+
+/** The actions and the resources the table gives cells to: a cell for each pair of them. */
+function namesOf(
+  flatPolicies: readonly AccessControl.IPolicy[],
+  roles: readonly AccessControl.IRole[],
+): { actions: Set<string>; resources: Set<string> } {
+  const actions = new Set<string>()
+  const resources = new Set<string>()
+  for (const role of roles) {
+    for (const perm of role.permissions) {
+      if (isWildcardPermission(perm)) continue
+      actions.add(perm.action)
+      resources.add(perm.resource)
+    }
+  }
+  for (const policy of flatPolicies) {
+    for (const rule of policy.rules) {
+      for (const a of rule.actions) actions.add(a)
+      for (const r of rule.resources) resources.add(r)
+    }
+  }
+  return { actions, resources }
+}
+
+/**
+ * How many actions and resources a table built from these rows gives cells to, for a check before a write. A row the
+ * compiler cannot read is left out, since it stops the table from being built at all and is named there.
+ */
+export function tableNameCounts(
+  roleRows: readonly AccessControl.IRole[],
+  policies: readonly AccessControl.IPolicy[],
+): { actions: number; resources: number } {
+  const readable = policies.filter(
+    (policy) => policy !== null && typeof policy === 'object' && policyProblem(policy) === undefined,
+  )
+  const roles = lastOfEachId(roleRows.filter((role) => roleProblem(role) === undefined))
+  const { actions, resources } = namesOf(
+    readable.filter((policy) => !isResidualPolicy(policy)),
+    roles,
+  )
+  return { actions: actions.size, resources: resources.size }
+}
+
 /**
  * Compiles roles and policies into a flat lookup table. ABAC and RBAC stay separate votes, combined in `lookup()`.
- * Throws `IAM_POLICY_COMPILE_FAILED` on a malformed policy or role.
+ * Throws `IAM_POLICY_COMPILE_FAILED` on a malformed policy or role, and `IAM_TABLE_TOO_LARGE` past
+ * {@link IAM_MAX_TABLE_PAIRS} cells.
  */
 export function compileTable(
   roleRows: readonly AccessControl.IRole[],
@@ -101,26 +157,19 @@ export function compileTable(
   }
   // SECURITY: of two roles with one id the last counts, as in the interpreter. Nobody holds the other, so it must not
   // count as "some role grants this", or a default allow fails open.
-  const roles = [...new Map(roleRows.map((role) => [role.id, role])).values()]
+  const roles = lastOfEachId(roleRows)
 
-  const actionSet = new Set<string>()
-  const resourceSet = new Set<string>()
-  for (const role of roles) {
-    for (const perm of role.permissions) {
-      if (isWildcardPermission(perm)) continue
-      actionSet.add(perm.action)
-      resourceSet.add(perm.resource)
-    }
+  const names = namesOf(flatPolicies, roles)
+  // SECURITY: before any cell is made, as each costs every process that checks. See IAM_MAX_TABLE_PAIRS.
+  if (names.actions.size * names.resources.size > IAM_MAX_TABLE_PAIRS) {
+    throwIamError('IAM_TABLE_TOO_LARGE', {
+      actions: names.actions.size,
+      resources: names.resources.size,
+      limit: IAM_MAX_TABLE_PAIRS,
+    })
   }
-  for (const policy of flatPolicies) {
-    for (const rule of policy.rules) {
-      for (const a of rule.actions) actionSet.add(a)
-      for (const r of rule.resources) resourceSet.add(r)
-    }
-  }
-
-  const actions = [...actionSet]
-  const resources = [...resourceSet]
+  const actions = [...names.actions]
+  const resources = [...names.resources]
   const nR = resources.length
   const actionId = new Map(actions.map((a, i) => [a, i]))
   const resourceId = new Map(resources.map((r, i) => [r, i]))

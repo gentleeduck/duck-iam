@@ -83,7 +83,7 @@ function ruleProblem(rule: AccessControl.IRule | undefined): string | undefined 
 }
 
 /** What stops a stored policy from being read, if anything. */
-function policyProblem(policy: AccessControl.IPolicy): string | undefined {
+export function policyProblem(policy: AccessControl.IPolicy): string | undefined {
   if (!Array.isArray(policy.rules)) return '`rules` is missing or not an array'
   if (policy.targets != null) {
     // SECURITY: read as "no targets", the policy would apply to everyone.

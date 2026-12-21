@@ -13,12 +13,16 @@ section: Advanced
     B -- "ok" --> C["lazy import the validator chunk"]
     C --> D["validatePolicy / validateRole"]
     D -- "any error-level issue" --> DX["throw - adapter untouched"]
-    D -- "valid" --> E["adapter write"]
+    D -- "valid" --> T["read the stored rows, count the table's pairs"]
+    T -- "more than IAM_MAX_TABLE_PAIRS" --> TX["throw - adapter untouched"]
+    T -- "fits" --> E["adapter write"]
     E --> F["engine.cache.invalidate* for the affected scope"]
     F --> G["invalidator.publish if one is wired"]
     G --> H["compiled table dropped"]`} />
 
-Both guards at `B` and `D` run **before** the adapter is touched, so a rejected write leaves storage untouched - the engine test `does not touch the adapter when validation fails` pins that. The validator at `C` is a dynamic import of about 7 KB gzipped, loaded on the first write and memoised; `engine.preload({ validator: true })` front-loads it at boot instead. Step `F` is described in full on [caching and invalidation](/duck-iam/advanced/engine/caching); `H` matters in both modes, since both evaluate through the table.
+Step `T` counts the pairs of an action and a resource that the [compiled table](/duck-iam/advanced/engine/compiled) would hold once the row is saved, over every stored policy and role. Past `IAM_MAX_TABLE_PAIRS`, 1,000,000, the table would not be built and every check would be denied, so the write is refused instead: `IAM_VALIDATION_FAILED` with the issue `LIMIT_EXCEEDED`, which names both counts. It costs one read of the stored policies and roles per write. A loop that saves thousands of rows one at a time pays it each time, so load many rows with `import`, which reads them once for the whole snapshot.
+
+The guards at `B`, `D` and `T` run **before** the adapter is touched, so a rejected write leaves storage untouched - the engine test `does not touch the adapter when validation fails` pins that. The validator at `C` is a dynamic import of about 7 KB gzipped, loaded on the first write and memoised; `engine.preload({ validator: true })` front-loads it at boot instead. Step `F` is described in full on [caching and invalidation](/duck-iam/advanced/engine/caching); `H` matters in both modes, since both evaluate through the table.
 
 One more step follows `H` when `hooks.onMutation` is wired: the write emits its [mutation event](/duck-iam/advanced/engine/hooks). It fires **after** the adapter write resolves and after invalidation, in that order, so a write that threw emits nothing and a consumer reacting to an event never reads a cache still holding the old answer. With the hook unset the sink is left off entirely and no events are allocated.
 
@@ -290,7 +294,7 @@ const result = await prodEngine.admin.import(JSON.parse(readFileSync('iam-snapsh
 | `'merge'` (default) | Upserts every entry. Existing IDs are overwritten; IDs absent from the snapshot are left alone. `policiesDeleted` and `rolesDeleted` are `0`. |
 | `'replace'` | First deletes every existing policy and role whose ID is not in the snapshot, then upserts. Use for a full sync from a source of truth. |
 
-The **whole snapshot is validated before the adapter is touched**: `schemaVersion`, then that `policies` and `roles` are arrays, then every policy and every role through the validator. Interleaving meant an invalid row halfway through left the store half-applied - and in `'replace'` mode the deletions had already landed, so deny policies could be gone with nothing written back in their place.
+The **whole snapshot is validated before the adapter is touched**: `schemaVersion`, then that `policies` and `roles` are arrays, then every policy and every role through the validator, then the size of the compiled table the store would get. In `'merge'` mode that counts the stored rows the snapshot keeps; in `'replace'` mode, the snapshot alone. Interleaving meant an invalid row halfway through left the store half-applied - and in `'replace'` mode the deletions had already landed, so deny policies could be gone with nothing written back in their place.
 
 `schemaVersion` must be exactly `1`. Anything else throws before a single write: the coded `IamError` `IAM_ENGINE_SNAPSHOT_VERSION_UNSUPPORTED` (`meta: { got }`, `got` formatted through the same 64-char-truncating, shape-only interpolation described above - e.g. `` got: "string 'v2'" ``). A `policies`/`roles` field that is not an array throws `IAM_ENGINE_SNAPSHOT_FIELD_INVALID` (`meta: { field }`) instead.
 

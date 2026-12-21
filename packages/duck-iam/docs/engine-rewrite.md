@@ -1361,8 +1361,12 @@ wrap past that (`1 << 32 === 1 << 0`), so a cell's grants are
 `r >> 5`. A check reads one word for each role the subject holds. It never walks
 the words, so the number of roles that exist costs it nothing.
 
-Two limits remain, and neither is the table's:
+Three limits remain:
 
+- The table holds at most `IAM_MAX_TABLE_PAIRS`, 1,000,000 pairs of an action and
+  a resource, about 21 MB in every process. Past that it is not built and every
+  check is denied with `IAM_TABLE_TOO_LARGE`; the admin refuses the write that
+  would get there. The number of roles does not count toward it.
 - `maxRoles`, 10,000 unless you set it. An adapter that returns more makes the
   load fail with `IAM_ENGINE_ROW_CAP_EXCEEDED`, and every check is denied until
   you raise it.
