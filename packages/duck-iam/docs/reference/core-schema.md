@@ -583,7 +583,9 @@ is exported, so you can screen a pattern before offering it in a form.
 | adjacent unbounded quantifiers over the same characters | `.*.*`, `a+a+` |
 | three or more unbounded quantifiers competing for the same characters | `.*/.*/.*` |
 | `bounded-large-quantifier` | `a{1,1000000}` (`a{1,1000}` is accepted, at the threshold) |
+| `^` after a part that can read a character | `a?^b`, `x(?=y^)` |
 | too many ways to split a value between its parts | `(\d+)(\d+)x`, `.*foo.*bar` |
+| too many ways to read 8 characters in a row | 30 optional letters, `a?b?c?...` |
 
 The pattern is read the way `RegExp` reads it, so the literal `*` in a glob-shaped
 `^([a-z0-9*-])+$` is no quantifier. `(\+)+` is accepted for the same reason.
@@ -838,11 +840,13 @@ proven correct. Authoring-time safety comes from `defineRole`, which is typed;
 this is the other half.
 
 The type is widened and the body now matches it. Each row is shape-checked
-before anything dereferences it (`validate.ts`): a row that is not a plain
-object, has no non-empty string `id`, has no `permissions` array, or has an
-`inherits` that is not an array of strings is reported as an `INVALID_TYPE`
-issue reading `Role at index N <why>`, carrying `roleId` when the row had a
-usable one. Malformed rows are then skipped and the cross-role passes run over
+before anything dereferences it (`validate.ts`): a row that is not an object,
+has no non-empty string `id`, has no `permissions` array, has an `inherits` that
+is not an array of strings, or has a permission that is not an object or has no
+text `action` or `resource` is reported as an `INVALID_TYPE` issue reading
+`Role at index N <why>`, carrying `roleId` when the row had a usable one. The
+question is `roleProblem` (`rbac.libs.ts`), the one the engine asks of every
+stored role, so the validator reports exactly the rows the engine cannot read. Malformed rows are then skipped and the cross-role passes run over
 the survivors, so one bad row no longer costs you the answer about the rest.
 
 The `inherits` check is the one worth noticing: a string `inherits` would have

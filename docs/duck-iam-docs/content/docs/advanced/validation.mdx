@@ -282,9 +282,12 @@ Cross-role checks over the whole bundle. Run this once at boot over whatever rol
 load from your adapter or config file.
 
 Malformed rows come back as issues, not exceptions. Each row is shape-checked before
-anything reads into it: a row that is not a plain object, has no non-empty string `id`, has
-no `permissions` array, or has an `inherits` that is not an array of strings is reported as
-`INVALID_TYPE` with the message `Role at index N <why>`. Those rows are skipped and the
+anything reads into it: a row that is not an object, has no non-empty string `id`, has no
+`permissions` array, has an `inherits` that is not an array of strings, or has a permission
+that is not an object or has no text `action` or `resource` is reported as `INVALID_TYPE`
+with the message `Role at index N <why>`, such as
+``Role at index 2: permission at index 0: `action` is not a string``. These are the rows the
+engine cannot read, so it denies every check of whoever holds one. Those rows are skipped and the
 cross-role checks run over the rest, so one bad entry does not cost you the answer about
 the others.
 
@@ -399,7 +402,7 @@ The checks run in this order, so the most specific `reason` wins:
 |---|---|
 | Not a string | `pattern must be a string` |
 | Longer than `MAX_REGEX_LENGTH` (128) | `pattern length <n> exceeds MAX_REGEX_LENGTH (128)` |
-| Backreference followed by a quantifier, e.g. `(\w+)\1+` or `\k<n>+` | `backref-quantifier` |
+| Backreference followed by a quantifier, e.g. `(\w+)\1+` or `(?<n>\w+)\k<n>+` | `backref-quantifier` |
 | Lookaround whose body holds a quantified group, e.g. `(?=(a+)+)` | `lookaround-with-quantified-group` |
 | `{n,m}` or `{n,}` bound over `MAX_BOUNDED_QUANTIFIER` (1000) | `bounded-large-quantifier` |
 | Quantified group whose body holds a quantifier, e.g. `(a+)+` | ``nested quantifier (e.g. `(a+)+`) - catastrophic backtracking risk`` |
@@ -407,7 +410,9 @@ The checks run in this order, so the most specific `reason` wins:
 | More than `MAX_UNBOUNDED_QUANTIFIERS` (4) unbounded quantifiers | `<n> unbounded quantifiers exceed limit of 4` |
 | Adjacent unbounded quantifiers over overlapping characters, e.g. `\w+\d+` | `adjacent unbounded quantifiers over overlapping characters (<pair>) - polynomial backtracking risk` |
 | A chain of unbounded quantifiers competing for the same characters | `<n>+ unbounded quantifiers competing for the same characters (<chain>) - polynomial backtracking risk` |
+| A `^` after a part that can read a character, e.g. `a?^b` | `` `^` after a part that can read a character (e.g. `a?^b`) - write it first; slow to compile `` |
 | Any other pattern that can take more than 500 million steps on a value of 2,048 characters, e.g. `(\d+)(\d+)x` | ``too many ways to split a value between its parts (e.g. `.*foo.*$` or `(\d+)(\d+)x`) - backtracking risk`` |
+| Any other pattern that V8 would take as long to compile, e.g. 30 optional letters in a row | ``too many ways to read 8 characters in a row (e.g. 30 optional letters) - slow to compile`` |
 | Otherwise | `{ safe: true }` |
 
 `a{5}` (an exact count) is not a range. The pattern is read the way `RegExp` reads it, so the
@@ -418,16 +423,21 @@ pattern as a whole. When two parts can read the same characters, the matcher tri
 to split the value between them before it answers no. That goes for repeats inside groups
 (`(\d+)(\d+)x`), for parts that can be left out (`(\w\d?)+$`), for a group repeated a fixed
 number of times (`(.*,){11}P`), and for a pattern without `^`, which is tried again from every
-character. 500 million steps take a few tenths of a second.
+character. The slowest patterns that stay under 500 million steps took up to 0.6 seconds on
+Node 22 to 26. Steps that take V8 longer count as more: a class of more than 16 ranges, a
+backreference that ignores case, and the ways V8 looks at when it compiles a pattern.
 
 If your pattern is refused, one of these usually helps:
 
 - **Drop a leading `.*` and a trailing `.*$`.** `matches` looks anywhere in the value, so
-  `foo.*bar` finds what `.*foo.*bar` finds, and `foo` what `.*foo.*$` finds.
+  `foo.*bar` finds what `.*foo.*bar` finds, and `foo.*$` what `.*foo.*$` finds.
 - **Start with `^`** when the text has to be at the start. The matcher then tries one place
   instead of every one.
-- **Say what stands between two repeats.** In `^/.*/.*$` any `/` of the value could be the second
-  one, and the matcher may have to try them all. In `^/[^/]+/[^/]+$` there is only one.
+- **Write `^` first.** A `^` after a part that can read a character, as in `a?^b`, can only
+  match where that part read nothing, so `^b` says the same. This goes for `(?m:^)` too: for
+  the start of a line after a part, write `(?<=^|\n)`.
+- **Say what stands between two repeats.** In `/.*/.*$` any `/` of the value could be the second
+  one, and the matcher may have to try them all. In `/[^/]*/[^/]*$` there is only one.
 - **Use another operator**: `starts_with`, `ends_with`, `eq` or `in`.
 
 An unsafe pattern surfaces as an error issue whose message is

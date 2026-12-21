@@ -5,7 +5,7 @@ description: "Applies one raw operator to two already-resolved operands, for lin
 
 > **iamEvaluateOperator**(`op`: [`Operator`](../duck-iam/namespaces/AccessControl/type-aliases/Operator), `fieldValue`: [`AttributeValue`](../duck-iam/namespaces/IamPrimitives/type-aliases/AttributeValue), `condValue`: [`AttributeValue`](../duck-iam/namespaces/IamPrimitives/type-aliases/AttributeValue)): `boolean`
 
-Defined in: [packages/duck-iam/src/core/conditions/conditions.ts:13](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/conditions/conditions.ts#L13)
+Defined in: [packages/duck-iam/src/core/conditions/conditions.ts:14](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/conditions/conditions.ts#L14)
 
 Applies one raw operator to two already-resolved operands, for linters and condition previews.
 SECURITY: has none of `evalCondition`'s guards (`$`-pattern refusal, operand types); never use it to decide access.
@@ -36,5 +36,5 @@ Right-hand side, already resolved.
 
 ## Throws
 
-When `op` is not one of `ops`' own keys, so a linter cannot report an inherited name as satisfied.
+When `op` is not an operator, so a linter cannot report an inherited name as satisfied.
 

@@ -5,7 +5,7 @@ description: "Convert RBAC roles into an ABAC policy: each permission becomes a 
 
 > **rolesToPolicy**(`roles`: [`IRole`](../duck-iam/namespaces/AccessControl/interfaces/IRole)\<`string`, `string`, `string`, `string`\>[], `scopeMode?`: `"flat"` \| `"hierarchical"`): [`IPolicy`](../duck-iam/namespaces/AccessControl/interfaces/IPolicy)
 
-Defined in: [packages/duck-iam/src/core/rbac/rbac.ts:64](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/rbac/rbac.ts#L64)
+Defined in: [packages/duck-iam/src/core/rbac/rbac.ts:56](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/rbac/rbac.ts#L56)
 
 Convert RBAC roles into an ABAC policy: each permission becomes a rule gated on `subject.roles` containing the role.
 

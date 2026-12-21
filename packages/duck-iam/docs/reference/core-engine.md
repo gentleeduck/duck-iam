@@ -265,11 +265,12 @@ late. `explain()` and each check of `permissions()` go through the same step
 (`_prepare`, `engine.ts`).
 
 What the engine adds to a request, it adds to a copy, and a spread copies an
-object's own fields only. So a request or a subject that is an instance of a class
-is read into a plain object first (`plainRequest`, `engine.libs.ts`), and an
-`environment` that is one keeps its class when the clock is added. Otherwise its
+object's own fields only. So a request, a subject or an `environment` that is an
+instance of a class is copied by `copyWith` (`engine.libs.ts`): every field it
+holds and every getter of its class becomes a getter on the copy, which reads the
+original through `readField` only when a condition asks for it. Otherwise its
 getters would be missing from the copy, and so would a deny that asks about them
-(`request-made-of-classes.test.ts`).
+(`request-made-of-classes.test.ts`). A plain object is spread as before.
 
 `ensureEnvNow` runs *after* `beforeEvaluate` so a hook-pinned clock (tests,
 replay) survives while an ordinary request still gets a real one. It returns the
@@ -1566,7 +1567,13 @@ That is not a theoretical risk, because the two failure modes differ:
 `validatePolicy` / `validateRole` over every stored policy and role, then throws
 `IAM_ENGINE_PRELOAD_VALIDATION_FAILED` once. `meta.count` is the exact number of
 offending rows, and `meta.problems` names up to ten of them, such as
-`policy "planted-0": Action must not contain control characters`.
+`policy "planted-0": Action must not contain control characters`, or
+`role at index 2` for a row without a text `id`.
+
+The validators have their say before the table: `preloadEngine` starts the table
+build, waits for it to settle, runs the validators, and only then rethrows the
+build's error. A row the table cannot be built from is then named among the
+others, instead of `IAM_POLICY_COMPILE_FAILED` for the first one alone.
 
 Only `type: 'error'` issues count; a `BROAD_ALLOW` warning is not a boot failure.
 Without the flag `preload()` runs no validator, so the cost is opt-in — but so is

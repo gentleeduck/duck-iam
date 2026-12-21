@@ -268,7 +268,7 @@ await engine.preload()
 server.listen(PORT)
 ```
 
-`{ validator: true }` also runs the [validators](/duck-iam/advanced/validation) over every stored policy and role, and throws `IAM_ENGINE_PRELOAD_VALIDATION_FAILED` when one is invalid. Its `meta` is `{ count, problems }`, with at most ten rows named. Use it when the rows come from a memory adapter's seed or an adapter of your own: nothing else checks those. The validators are a chunk of their own (about 7 KB gzipped), otherwise loaded on the first `admin.savePolicy` / `admin.saveRole` / `admin.import`.
+`{ validator: true }` also runs the [validators](/duck-iam/advanced/validation) over every stored policy and role, and throws `IAM_ENGINE_PRELOAD_VALIDATION_FAILED` when one is invalid. Its `meta` is `{ count, problems }`, with at most ten rows named, and a row without a text `id` named by its place. A row that the table cannot build from is among them, so you see every broken row at once and not only the first `IAM_POLICY_COMPILE_FAILED`. Use it when the rows come from a memory adapter's seed or an adapter of your own: nothing else checks those. The validators are a chunk of their own (about 7 KB gzipped), otherwise loaded on the first `admin.savePolicy` / `admin.saveRole` / `admin.import`.
 
 Both modes evaluate through the table, so both build it here. With `policyCombine: 'first-applicable'` there is no table, and `preload` loads what the interpreter reads instead. That is not only warm-up: a policy the table cannot compile makes `preload()` throw, at boot, where an orchestrator sees a failed start, rather than inside the first authorization request.
 

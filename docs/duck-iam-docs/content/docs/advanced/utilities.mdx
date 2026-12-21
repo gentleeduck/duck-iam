@@ -211,7 +211,8 @@ Resolves a dot-path against an access request. `IamPrimitives.AttributeValue` is
 | Roots | `ALLOWED_ROOTS` = `subject`, `resource`, `environment`. Anything else resolves to `null`. |
 | Shorthands | `'action'` returns `request.action`; `'scope'` returns `request.scope ?? null`. Both are whole-path matches, checked before segment splitting. |
 | Blocked segments | `__proto__`, `constructor`, `prototype` at any position make the whole path resolve to `null`. |
-| Missing | A missing property resolves to `null`, never `undefined`. Only an object's own properties count, so an inherited one is missing too. |
+| Missing | A missing property resolves to `null`, never `undefined`. What every object inherits, such as `toString`, and a method are missing too. |
+| Inherited | A field the object holds itself counts, and so does a getter of its class, as the models of an ORM have them. Any other inherited value throws `IAM_VALIDATION_FAILED`, since a request body with a `__proto__` key can plant one. |
 | `caches` | Optional per-engine segment cache. Omit it and the process-wide `pathCache` is used. |
 
 ```ts

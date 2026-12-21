@@ -371,6 +371,13 @@ flowchart TD
   J -->|yes| K["voteSource.fromDefault = true; return defaultEffect === 'allow'"]
 ```
 
+Under `allow-overrides` the scan goes on after an allow. Reading a field can throw
+in any condition left, for a value the request object inherits (see `readField`),
+and the index cannot know which. The interpreter then makes the policy
+Indeterminate, so the fast path has to meet that throw too. Under
+`deny-overrides` it stops at the first deny, which is safe: a policy that holds a
+deny denies when it is Indeterminate as well.
+
 The unknown-algorithm guard (`evaluate.ts`) mirrors the interpreter's
 NotApplicable test before throwing, because the interpreter only reaches
 `combiners[policy.algorithm]` for a policy that is applicable at all. Without
@@ -500,12 +507,16 @@ time and the result memoized as invalid.
 
 Two properties of `resolve` that determine what "missing" means:
 
-1. **Own properties only.** The walk is `Object.hasOwn(node, seg) ?
-   Reflect.get(node, seg) : undefined`. A plain `Reflect.get` resolved every
-   `Object.prototype` member — `toString`, `valueOf`, `hasOwnProperty` — to a
-   function on any object, and an `exists`-gated allow fired against a subject
-   with no attributes at all. `exists` asks whether the request *carries* the
-   attribute, which is an own-property question.
+1. **Own fields, and the getters of a class.** `readField` reads a field the
+   object holds itself, and a getter that its class defines, as the models of an
+   ORM have them. What every object inherits — `toString`, `valueOf`,
+   `hasOwnProperty` — and a method are no fields, so they are missing. A plain
+   `Reflect.get` resolved them to a function on any object, and an
+   `exists`-gated allow fired against a subject with no attributes at all. Any
+   other inherited value throws `IAM_VALIDATION_FAILED`: a request body with a
+   `__proto__` key can plant one, so it must not grant, and the app reads it, so
+   it must not be missing from a deny. The policy of a condition that meets one is
+   Indeterminate.
 2. **The result is narrowed, not asserted.** `iamIsAttributeValue` accepts a
    scalar, an array of scalars, or a plain object whose values are all scalars.
    A `Date`, a nested object, a function from a live `getSubjectAttributes` —
@@ -891,7 +902,7 @@ time can never be refused at evaluation time or the reverse
 | Reason | Example |
 |---|---|
 | `pattern length exceeds MAX_REGEX_LENGTH` (128) | any 129-char pattern |
-| `backref-quantifier` | `(\w+)\1+`, `\k<n>+` |
+| `backref-quantifier` | `(\w+)\1+`, `(?<n>\w+)\k<n>+` |
 | `lookaround-with-quantified-group` | `(?=(a+)+)`, `(?<=(a*)*)` |
 | `bounded-large-quantifier` (> 1000) | `a{1,2000}` |
 | nested quantifier | `(a+)+`, `([a-z]+)+` |
@@ -899,9 +910,11 @@ time can never be refused at evaluation time or the reverse
 | more than 4 unbounded quantifiers | `^a+b+c+d+e+$` |
 | adjacent unbounded quantifiers over overlapping atoms | `^a+a+$`, `.*.*` |
 | 3+ unbounded quantifiers competing for the same characters | `^.*\/.*\/.*\/.*\.json$` |
+| `^` after a part that can read a character | `a?^b`, `x(?=y^)` |
 | more than `MAX_REGEX_STEPS` (500 million) steps on a value of 2048 characters | `(\d+)(\d+)x`, `^(\w\d?)+$`, `.*foo.*bar` |
+| as many steps to compile, at 128 for every way to read 8 characters | 30 optional letters, `a?b?c?...` |
 
-The input cap alone does not cover the last three: `2048^4` is astronomical, and a
+The input cap alone does not stop backtracking: `2048^4` is astronomical, and a
 513-character input already stalled `^a+a+a+a+$` for eight seconds.
 
 `parseRegex` (`regex/regex.parse.ts`) reads the pattern into parts the way
@@ -926,10 +939,36 @@ from there, is what a value that does not match costs.
   `foo.*bar` are not.
 - An end that cannot fail, such as the last `.*` of `^a.*`, is read once.
 
-The count is never too low. `regex.steps.test.ts` holds it against a matcher that
-follows ECMA-262 and takes every step, on every small pattern and on random ones.
-It is often a few times too high, because it adds up what the worst value for each
-state would cost.
+`regex.steps.test.ts` holds the count against a matcher that follows ECMA-262 and
+takes every step, on every small pattern and on random ones, and the count must
+never be the lower one. It is often a few times too high, because it adds up what
+the worst value for each state would cost.
+
+Some steps take V8 much longer, so they count as more than one. Up to Node 25, V8
+calls out of its compiled code to test a class of more than 16 ranges against a
+character outside Latin-1, which costs about 48 steps, and a backreference that
+ignores case costs about 128 steps a character. A part inside `(?i:` is counted
+both with and without the case, since Node 24 and 25 do not always apply it where
+it is written.
+
+V8 also compiles a pattern before it first runs it on a value. To find where a
+match can start, it follows every way to read up to 8 characters from some places
+in the pattern. `countWaysAhead` counts those ways from every state, in the pattern
+and in its lookarounds, and the guard adds 128 steps for each. 30 optional letters
+in a row have so many that one compile took a second.
+
+A `^` after a part that can read a character can only match where that part read
+nothing. V8 then takes every part before it to read 255 characters. Among optional
+parts with a capture and a count such as `a{4}`, that made a pattern of 117
+characters take 0.4 seconds to compile on Node 22 to 25. `findLateStart` refuses
+such a `^`, also inside a lookahead and inside `(?m:`, since Node 24 and 25 do not
+always apply a modifier where it is written. A lookbehind is read backwards and is
+not slowed, and neither is a `$`.
+
+`getCachedRegex` runs a new pattern once on the empty string before it hands it
+back. V8 runs a pattern in its interpreter, up to 8 times slower, until it has run
+once on a value of under 1,000 characters, and after this run the first check runs
+code compiled for it, as the count assumes.
 
 The detector is deliberately conservative in the safe direction, but two rounds
 of false positives were fixed because they refused the shapes deny guards are

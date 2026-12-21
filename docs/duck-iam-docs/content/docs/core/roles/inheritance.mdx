@@ -116,6 +116,8 @@ Cycles end by themselves. The cap is there for a long linear chain, or a malform
 
 `validateRoles()` judges each role by the same rule and reports `INHERITANCE_TOO_DEEP` as an error. Run it in CI, so a graph that grew past 32 levels fails before deploy.
 
+`admin.saveRole()` checks the one role it saves, not the chains it takes part in. Saving a role whose `inherits` makes a chain longer than 32 levels succeeds, and from then on whoever holds a role that is now more than 32 levels below another is denied every check. Run `validateRoles()` over the whole catalog with the new role in it before you save one that adds a parent.
+
 ## What the validator catches
 
 `validateRoles()` is the only check that sees the whole graph. Import it from the validate subpath:

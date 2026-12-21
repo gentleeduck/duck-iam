@@ -14,6 +14,9 @@ number of roles:
 - a row that is not an object at all, such as `null`
 
 `explain()` throws for such a row, and `policyCombine: 'first-applicable'` denies, though neither of them uses the table.
+The `iamEvaluate` functions, which run without an engine, throw `IAM_POLICY_COMPILE_FAILED` too, and
+`resolveEffectiveRoles()` throws for a role whose `inherits` it cannot read. `validateRoles()` names a role with a broken
+permission as well.
 
 The file, HTTP, Redis, Prisma and Drizzle adapters already refuse such a row when they read it, so this is about
 `IamMemoryAdapter` and adapters of your own. These lines name every broken row, and they run on 5.x too:

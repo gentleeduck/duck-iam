@@ -683,14 +683,17 @@ refuses. It shared only `ALLOWED_ROOTS`, so `subject.__proto__.x` passed
 validation with no issue and then resolved to `null` — the inert condition the
 validator exists to catch. On a `deny` rule that is a rule that can never fire.
 
-**Own properties only.** The walk is `Object.hasOwn(node, seg) ? Reflect.get(node, seg) : undefined`
-(`resolve.ts`). `Reflect.get` alone resolves through the prototype chain, so
+**Own fields, and the getters of a class.** `readField` (`resolve.ts`) reads a
+field the object holds itself, and a getter that its class defines, as the models
+of an ORM have them. `Reflect.get` alone resolves through the prototype chain, so
 `toString`, `valueOf`, `hasOwnProperty`, `__defineGetter__` and every other
 `Object.prototype` member resolved to a *function* on any object — and an
-`exists`-gated allow fired against a subject with no attributes at all. `exists`
-asks whether the request *carries* the attribute, which is an own-property
-question. A subject attribute literally named `toString` still resolves; the fix
-is about ownership, not about the name.
+`exists`-gated allow fired against a subject with no attributes at all. Those and
+a method are no fields, so they are missing. A subject attribute literally named
+`toString` still resolves; the rule is about where the field is, not its name.
+Any other inherited value throws `IAM_VALIDATION_FAILED`: a request body with a
+`__proto__` key can plant one, so it must not grant, and the app reads it, so it
+must not be missing from a deny.
 
 **The return type is established, not asserted.** `iamIsAttributeValue`
 narrows the resolved node: scalars, arrays of scalars, and

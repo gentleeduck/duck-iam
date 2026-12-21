@@ -357,7 +357,7 @@ await engine.preload()
 server.listen(PORT)
 ```
 
-Pass `{ validator: true }` to also validate every stored policy and role. It throws `IAM_ENGINE_PRELOAD_VALIDATION_FAILED` and names the rows when one has an error, so a bad row stops the boot instead of surfacing as refusals. Leave it off if the instance should start anyway. The validator is about 7 KB, loaded here instead of on the first admin write.
+Pass `{ validator: true }` to also validate every stored policy and role. It throws `IAM_ENGINE_PRELOAD_VALIDATION_FAILED` and names every row that has an error, also one the table could not be built from, so a bad row stops the boot instead of surfacing as refusals. Leave it off if the instance should start anyway. The validator is about 7 KB, loaded here instead of on the first admin write.
 
 ## One engine per tenant
 

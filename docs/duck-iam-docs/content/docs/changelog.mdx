@@ -39,11 +39,16 @@ so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` to
   missing without a word, and production and development could give different answers. These are refused now, with any
   number of roles:
 
-  - a role without a text `id` or a list of `permissions`, or whose `inherits` is not a list
+  - a role without a text `id` or a list of `permissions`, or whose `inherits` is not a list of text
   - a permission whose `action` or `resource` is missing or not text
   - a policy without a list of `rules`, or a rule without a list of `actions` and `resources`
   - `actions`, `resources` or `targets` that hold anything but lists of text
   - a row that is not an object at all, such as `null`
+
+  `explain()` throws for such a row, and `policyCombine: 'first-applicable'` denies, though neither of them uses the table.
+  The `iamEvaluate` functions, which run without an engine, throw `IAM_POLICY_COMPILE_FAILED` too, and
+  `resolveEffectiveRoles()` throws for a role whose `inherits` it cannot read. `validateRoles()` names a role with a broken
+  permission as well.
 
   The file, HTTP, Redis, Prisma and Drizzle adapters already refuse such a row when they read it, so this is about
   `IamMemoryAdapter` and adapters of your own. These lines name every broken row, and they run on 5.x too:
@@ -83,7 +88,74 @@ so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` to
 
   **`admin.saveRole()` finishes when another stored role is broken.** It saved the role and then threw, so your other
   servers were not told. That save is often the one that repairs the row.
+- **Seven security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
+  changes for you. The first one can concern any app with a route that matches a whole path.
 
+  **A request that holds something else than text is denied.** A route that matches a whole path, `/files/*id` in Express
+  5 or `[...id]` in Next, gives its parameter as a list, and the guards passed that list on as the resource id. A list
+  equals no text, so a deny that names an id was skipped, while an allow on the type still applied. The guards now join
+  the list with `/`, so the id is the path the route matched, and rules on it apply. They do that for the route's own `id`
+  only. A list that your `getResourceId` returns, such as `?id=42&id=1` or a body field sent twice, is denied.
+
+  The engine denies such a request wherever it comes from, and `onError` gets `IAM_VALIDATION_FAILED`. The `action`, the
+  resource `type` and `id`, the `scope` and the `subject.id` must be text, and the subject's roles a list of text. Only a
+  subject id given to `can()` or `check()` is denied as before, without `onError`. `explain()`, `explainEvaluation()` and
+  the `iamEvaluate` functions throw, and so does `permissions()` for a check with a field that is not text. 5.x threw a
+  `TypeError` there that named no field. **Look for numbers in your own calls before you upgrade**: an id from the
+  database needs `String(row.id)`. An id or a scope you leave out, or `null`, is fine. If you wrote your own adapter,
+  `getSubjectRoles` must return the ids of the roles, not their rows.
+
+  **A role assigned at an empty scope is held nowhere.** The adapters refuse to store one, so one in the store is a scope
+  that went missing, and an empty scope in a request most often is one too. In `hierarchical` mode 5.x took `''` for the
+  parent of a scope such as `.x`, and granted the role there. `getEffectiveRoles(id, '')` listed the role as well, while a
+  check at `''` left it out. Now none of them does, and `iamScopeAncestors('.x')` ends at `.x`.
+
+  **A field that a class defines counts in a condition.** In 5.x a condition read only the fields an object holds itself.
+  The models of an ORM keep theirs in getters of their class, so a deny that asks about such a field missed it, while an
+  allow on the type still applied. A request body with a `__proto__` key can also put a value above an object, where your
+  app reads it and the engine did not. A getter of the object's class counts now, also in the copies the engine makes. Any
+  other inherited value makes the condition throw `IAM_VALIDATION_FAILED`, so its policy denies if it holds a deny rule,
+  and `onPolicyError` names the field. What every object inherits, such as `toString`, and a method are still no fields.
+
+  **A `matches` pattern that can keep a check busy for long is refused.** The guard knew the usual slow patterns, such as
+  `(a+)+`, and let others pass. `^(\d+)(\d+)(\d+)x` takes a second on 2,048 digits, and `^(\w\d?)+$` or `^(.*,){11}P` do
+  not come to an end at all. The whole process waits that long, and whoever sends the value decides when. The guard now
+  works out how many steps a pattern can take, and refuses one that can need more than about a second. It counts what V8
+  takes longer over too: a class of more than 16 ranges, a backreference that ignores case, and compiling a pattern with
+  very many ways to read 8 characters in a row, such as 30 optional letters. A `^` after a part that can read a character,
+  as in `a?^b`, is refused as well, since V8 is slow to compile what comes before it. Write the `^` first. The guard also
+  no longer gets stuck itself: a pattern such as `a+((|)(|)(|))a+`, with forty of the `(|)`, kept `validatePolicy()` busy
+  for hours.
+
+  `validatePolicy()` reports such a pattern as `ERR_REGEX_CATASTROPHIC`. In a check its policy denies if it holds any deny
+  rule, and `onPolicyError` names the field. **Run the new `validatePolicy()` over your stored policies before you put
+  this version into production.** A pattern with two `.*` or `.+` and no `^` is the one most likely to be refused now,
+  such as `.*foo.*bar` or `prod.*-.*eu`. `matches` looks anywhere in the value, so `foo.*bar` finds what `.*foo.*bar`
+  finds. Otherwise start the pattern with `^` if the text is at the start, or say what stands between the repeats, as in
+  `prod[^-]*-.*eu` or `<script[^>]*>`.
+
+  Node 24 and 25 read some `(?i:...)` patterns wrong, so a rule written with one can match the wrong values. The page on
+  conditions says which, and what to write instead.
+
+  **An `operator` or an `algorithm` that is not text is refused.** A stored condition can hold the list `["matches"]`
+  where the text `matches` belongs. The engine ran the operator but skipped the checks on it, so a pattern could come from
+  the request, and an operand of the wrong type could make an allow apply or a deny go missing. A policy whose `algorithm`
+  is the list `["deny-overrides"]` allowed in production when its rules named a wildcard such as `*` and the allow had the
+  higher priority. Both now make the policy fail, as a misspelled name does: it denies if it holds any deny rule, and
+  `onPolicyError` names the value.
+
+  **A person whose role inherits another from more than 32 levels up is denied.** The engine follows `inherits` 32 levels
+  up. It left out the roles past that without a word, so a deny on such a role did not apply, while the roles below it
+  still granted everything. Now it does not decide from a list that misses a role: every check for that person is denied,
+  and `onError` gets the new code `IAM_INHERITANCE_TOO_DEEP`, which names both roles. `resolveEffectiveRoles()`,
+  `getEffectiveRoles()` and `explain()` throw it. Nobody else is affected. `validateRoles()` reports the same roles as
+  `INHERITANCE_TOO_DEEP`, so you can look for them before you upgrade.
+
+  **`validateRoles()` does not hang on roles that share their parents.** It tried every way up through `inherits`, and
+  when each role inherits both roles of the next level, the ways double with every level: 44 such roles took a second, and
+  66 would take half an hour. Such a list now takes a few milliseconds. This matters when you call it on roles from a form
+  or an import. A circle of 35 roles or more gets its `CIRCULAR_INHERIT` warning too, and one of 33 is no longer reported
+  as too deep.
 - **`iamEvaluateFast` is gone.** Use `iamEvaluate(...).allowed`, which takes the same arguments and gives the same answer.
   The engine stopped calling it when the compiled table took over. Three things to know when you switch:
 
@@ -155,12 +227,6 @@ so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` to
   `posts:*` or `org.*`, stayed outside the compiled table. Every check went through all of them, so each role that had one
   made it slower. They are now looked up by pattern. With 14 to 32 such roles a check is two to six times faster, and with
   10,000 it costs about what it does with 14.
-
-  **A request whose `action` or `resource.type` is not text no longer depends on the order of your roles.** Both are
-  required, but a caller without type checking can leave one out. A grant on `*` still covers such a request. If any role
-  also grants a pattern such as `org.*`, the check is now denied, and `onError` gets `IAM_VALIDATION_FAILED`. It used to be
-  allowed when the role with `*` came first. With more than 32 roles, a deny on a pattern such as `posts:*` also stopped
-  such a request when it asked for another resource. Now, as with fewer roles, it does not.
 
 - **A check does less work.** The compiled table keeps the votes of a check in one number instead of several lists. With
   14 or 32 roles a check takes between the same time and 40% less than in 5.13.0, depending on what the roles grant.

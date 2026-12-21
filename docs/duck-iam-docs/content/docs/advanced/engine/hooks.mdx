@@ -126,6 +126,8 @@ const hooks: IamEngineTypes.IHooks = {
 }
 ```
 
+A spread copies only an object's own fields. If an object you spread is an instance of a class, the getters of that class are not in the copy, and a condition on one of them finds nothing.
+
 Common uses: server-side timestamps, derived time fields (`hour`, `dayOfWeek`), geo-IP enrichment, feature flags, subdomain-to-tenant translation. It runs on every check, so anything expensive belongs in subject resolution or a cache instead.
 
 Setting `environment.now` here pins the evaluation clock for temporal operators (`before` / `after`) and for `$environment.now`, which is how you write deterministic tests against time-based policies.
@@ -186,7 +188,6 @@ Fires when the engine caught something and fell back to a fail-closed verdict:
 - A subject load was shed because `maxConcurrentSubjectLoads` was reached (`IAM_ENGINE_SUBJECT_LOAD_SHED`).
 - `beforeEvaluate` threw, or returned a request without a `subject.roles` list. Read as "no roles", that would skip every deny that targets a role.
 - The request cannot be read: an id, the action, the resource type or the scope is not text, or the roles are not a list of text. No rule could match such a value, so a deny that names it would be skipped. `permissions()` throws instead when it is one of your checks that cannot be read.
-- A condition reads a field that your object inherits and that is no getter of its class. See [resolve](/duck-iam/advanced/utilities#resolve).
 - Anything internal threw, which indicates a bug - including a development-mode disagreement between the compiled table and the interpreter.
 
 A compiled table that cannot be built lands here too, on every request. A malformed policy or role is also reported to `onPolicyError`, with the id of the policy at fault, or `__rbac__` for a role.
@@ -204,13 +205,13 @@ const hooks: IamEngineTypes.IHooks = {
 }
 ```
 
-Fires when evaluating **one** policy throws - a malformed rule, a condition tree the adapter stored badly, an attribute that makes an operator blow up - and when a policy or role fails to compile. It receives the primitive `policyId`, a string, not the policy object the evaluator's own handler receives; there are three `onPolicyError` shapes in this package and they are not interchangeable, so write an inline arrow (contextually typed against all three) rather than a named function.
+Fires when evaluating **one** policy throws - a malformed rule, a condition tree the adapter stored badly, an attribute that makes an operator blow up, a condition that reads a field your object inherits and that is no getter of its class (see [resolve](/duck-iam/advanced/utilities#resolve)) - and when a policy or role fails to compile. It receives the primitive `policyId`, a string, not the policy object the evaluator's own handler receives; there are three `onPolicyError` shapes in this package and they are not interchangeable, so write an inline arrow (contextually typed against all three) rather than a named function.
 
 The offending policy stays **applicable** and votes Indeterminate: it denies if the policy carries any deny rule, and otherwise casts the `defaultEffect` vote. It is not treated as NotApplicable, because skipping a policy that could have denied is exactly what turns a throw into an allow under `policyCombine: 'and'`.
 
 Role grants are the one deliberate exception. Each is tried on its own, and one that throws skips only itself, reported as `__rbac__`. That is safe because role permissions are allow-only, so there is no deny to lose. Giving up on all of them instead would let one unreadable permission take every other grant with it.
 
-A compile failure is reported the same way: the coded `IamError` `IAM_POLICY_COMPILE_FAILED` (`meta: { policyId, detail }`) is forwarded here with its `policyId` and then rethrown, and every request is denied until the row is fixed. For a role the id is `__rbac__`, and `meta.detail` names the role. The forward is wrapped in its own try, so a throwing handler cannot replace the compile error. Without the hook, the engine prints one `console.error` with the same id and detail, and prints again only if the table breaks after it has worked.
+A compile failure is reported the same way: the coded `IamError` `IAM_POLICY_COMPILE_FAILED` (`meta: { policyId, detail }`) is forwarded here with its `policyId` and then rethrown, and every request is denied until the row is fixed. It comes on every check that meets the row, not once. For a role the id is `__rbac__`, and `meta.detail` names the role. The forward is wrapped in its own try, so a throwing handler cannot replace the compile error. Without the hook, the engine prints one `console.error` with the same id and detail, and prints again only if the table breaks after it has worked.
 
 It also receives reports about rows that load fine and can never do what they say. They decide nothing, and each comes once per engine:
 

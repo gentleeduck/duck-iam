@@ -1,14 +1,14 @@
 ---
 title: "Function: resolve()"
-description: "Resolves a dot-path field against an IamRequest.IAccessRequest. SECURITY: reads own properties only, so nothing on the prototype chain is reachable."
+description: "Resolves a dot-path field against an IamRequest.IAccessRequest. SECURITY: reads what an object holds itself, and the getters of its class. Nothing else that is inherited."
 ---
 
 > **resolve**(`request`: [`IAccessRequest`](../duck-iam/namespaces/IamRequest/interfaces/IAccessRequest), `path`: `string`, `caches?`: \{ `path?`: `Map`\<`string`, `string`[] \| `null`\>; \}): [`AttributeValue`](../duck-iam/namespaces/IamPrimitives/type-aliases/AttributeValue)
 
-Defined in: [packages/duck-iam/src/core/resolve/resolve.ts:62](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/resolve/resolve.ts#L62)
+Defined in: [packages/duck-iam/src/core/resolve/resolve.ts:93](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/resolve/resolve.ts#L93)
 
 Resolves a dot-path field against an [IamRequest.IAccessRequest](../duck-iam/namespaces/IamRequest/interfaces/IAccessRequest).
-SECURITY: reads own properties only, so nothing on the prototype chain is reachable.
+SECURITY: reads what an object holds itself, and the getters of its class. Nothing else that is inherited.
 
 ## Parameters
 
@@ -37,4 +37,8 @@ Optional per-Engine path-segment cache; falls back to the module-global one.
 [`AttributeValue`](../duck-iam/namespaces/IamPrimitives/type-aliases/AttributeValue)
 
 The resolved attribute value, or `null` when the path is invalid, missing or off-contract.
+
+## Throws
+
+`IAM_VALIDATION_FAILED` when the path leads to a value that is inherited.
 

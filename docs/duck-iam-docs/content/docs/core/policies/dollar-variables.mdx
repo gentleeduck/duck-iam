@@ -152,7 +152,7 @@ The second form is the useful one: with an array on both sides, `in` is an overl
     RT -- "no" --> N["null"]
     RT -- "yes" --> SEG{"any segment is __proto__, constructor, prototype?"}
     SEG -- "yes" --> N
-    SEG -- "no" --> W["walk the request object, own properties only"]
+    SEG -- "no" --> W["walk the request object: own fields and class getters"]
     W --> F{"resolved to an AttributeValue?"}
     F -- "yes" --> VAL["that value"]
     F -- "no" --> N

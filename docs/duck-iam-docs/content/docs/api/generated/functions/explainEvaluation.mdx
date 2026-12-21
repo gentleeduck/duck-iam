@@ -5,7 +5,7 @@ description: "Produce a detailed evaluation trace for debugging authorization de
 
 > **explainEvaluation**(`policies`: [`IPolicy`](../duck-iam/namespaces/AccessControl/interfaces/IPolicy)\<`string`, `string`, `string`\>[], `request`: [`IAccessRequest`](../duck-iam/namespaces/IamRequest/interfaces/IAccessRequest), `defaultEffect`: [`Effect`](../duck-iam/namespaces/AccessControl/type-aliases/Effect), `subjectInfo`: [`ISubjectInfo`](../duck-iam/namespaces/Explain/interfaces/ISubjectInfo), `combine?`: [`PolicyCombine`](../duck-iam/namespaces/AccessControl/type-aliases/PolicyCombine)): [`IResult`](../duck-iam/namespaces/Explain/interfaces/IResult)
 
-Defined in: [packages/duck-iam/src/core/explain/explain.ts:15](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.ts#L15)
+Defined in: [packages/duck-iam/src/core/explain/explain.ts:17](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/explain/explain.ts#L17)
 
 Produce a detailed evaluation trace for debugging authorization decisions.
 NOTE: every policy is traced without short-circuiting; `combine` only decides which trace yields the final decision.
@@ -43,4 +43,9 @@ Cross-policy combine strategy (defaults to `'and'`).
 [`IResult`](../duck-iam/namespaces/Explain/interfaces/IResult)
 
 A full [Explain.IResult](../duck-iam/namespaces/Explain/interfaces/IResult) describing every policy trace and the final decision.
+
+## Throws
+
+`IAM_VALIDATION_FAILED` for a request that a check refuses, and `IAM_POLICY_COMPILE_FAILED` for a policy that
+  cannot be read.
 
