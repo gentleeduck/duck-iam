@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { type IamError, metaOf } from '../../../errors'
 import { matchesAction, matchesResource } from '../../../resolve'
 import { PatternMap } from '../compiled.patterns'
 
@@ -17,8 +16,7 @@ function strings(length: number): string[] {
 /** What a check finds: the contents of every place that holds something for `value`. */
 function found<T>(map: PatternMap<T>, value: string): T[] {
   const all: T[] = []
-  const places = map.places(value)
-  for (let place = 0; place < places; place++) {
+  for (let place = 0; place < map.places; place++) {
     const held = map.at(place, value)
     if (held !== undefined) all.push(held)
   }
@@ -53,29 +51,11 @@ describe('PatternMap', () => {
   })
 
   // SECURITY: the action and resource come from the request, so a long one must not mean more work.
-  it('looks in as many places as the patterns need, whatever the value', () => {
+  it('looks in as many places as the patterns need', () => {
     const map = new PatternMap<string>(':.')
-    expect(map.places('org.team')).toBe(0)
+    expect(map.places).toBe(0)
     for (const pattern of ['*', 'org.*', 'abc.*', 'org.team.*', 'post']) map.getOrAdd(pattern, () => pattern)
     // `*`, the value itself, and the two lengths the three prefixes have.
-    expect(map.places('org.team')).toBe(4)
-    expect(map.places(`org.${'a.'.repeat(1_000)}`)).toBe(4)
-  })
-
-  it('refuses a value that is not a string only when a prefix must be compared with it', () => {
-    const map = new PatternMap<string>(':.')
-    map.getOrAdd('*', () => 'all')
-    const missing = undefined as unknown as string
-    expect(found(map, missing)).toEqual(['all'])
-    map.getOrAdd('org.*', () => 'org')
-    try {
-      map.places(missing)
-      expect.unreachable()
-    } catch (err) {
-      expect(metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED')).toEqual({
-        issues: ['the action or the resource type is not a string'],
-        kind: 'request',
-      })
-    }
+    expect(map.places).toBe(4)
   })
 })

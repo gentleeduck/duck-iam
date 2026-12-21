@@ -42,6 +42,7 @@ async explain(
 |---|---|
 | `mode: 'production'` | Throws the coded `IamError` `IAM_ENGINE_EXPLAIN_UNAVAILABLE` |
 | `subjectId` not a string, empty, or over 1024 chars | Throws the coded `IamError` `IAM_ENGINE_PARAM_INVALID` (`meta: { name: 'explain(): subjectId', reason: 'empty' \| 'too-long', got?, length? }`) |
+| A request that cannot be read, such as a `resource.id` that is a list | Throws the coded `IamError` `IAM_VALIDATION_FAILED` (`meta: { kind: 'request', issues }`) |
 | A stored policy or role that cannot be read | Throws the coded `IamError` `IAM_POLICY_COMPILE_FAILED` (`meta: { policyId, detail }`) |
 
 The explain module is loaded with a dynamic `import('../explain')` *after* the mode check,

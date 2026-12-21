@@ -395,7 +395,10 @@ export function evaluatePolicyFast(
     return defaultEffect === 'allow'
   }
 
+  // SECURITY: goes on after an allow. Reading a field can throw in any of the conditions left, which the index cannot
+  // know, and the policy is then Indeterminate. An early deny is safe, as such a policy with a deny denies anyway.
   if (algo === 'allow-overrides') {
+    let hasAllow = false
     let hasDeny = false
     let hasCandidate = literalBuckets.length > 0
     for (let bi = 0; bi < literalBuckets.length; bi++) {
@@ -403,7 +406,7 @@ export function evaluatePolicyFast(
       for (let i = 0; i < bucket.length; i++) {
         const entry = bucket[i]!
         if (entry.hasConditions && !evalConditionGroup(request, entry.rule.conditions, 0, caches)) continue
-        if (entry.rule.effect === 'allow') return true
+        if (entry.rule.effect === 'allow') hasAllow = true
         if (entry.rule.effect === 'deny') hasDeny = true
       }
     }
@@ -414,10 +417,11 @@ export function evaluatePolicyFast(
         if (!candidateShapeMatches(entry, action, resType)) continue
         hasCandidate = true
         if (entry.hasConditions && !evalConditionGroup(request, entry.rule.conditions, 0, caches)) continue
-        if (entry.rule.effect === 'allow') return true
+        if (entry.rule.effect === 'allow') hasAllow = true
         if (entry.rule.effect === 'deny') hasDeny = true
       }
     }
+    if (hasAllow) return true
     if (hasDeny) return false
     if (!hasCandidate) return null
     if (voteSource) voteSource.fromDefault = true

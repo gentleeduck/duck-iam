@@ -475,7 +475,7 @@ export function validateRuleShape(input: unknown, path: string, issues: IamValid
     issues.push({
       type: 'error',
       code: 'INVALID_EFFECT',
-      message: `Invalid effect "${String(rule.effect)}". Must be "allow" or "deny"`,
+      message: `Invalid effect "${toErrorText(rule.effect)}". Must be "allow" or "deny"`,
       path: `${path}.effect`,
     })
   }

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { hasIamErrorCode, type IamError, metaOf } from '../../errors'
 import type { AccessControl } from '../../types'
+import { preloadEngine } from '../engine.lifecycle'
 import { IamEngine } from '../index'
 
 function preloadFailure(promise: Promise<unknown>): Promise<IamError<'IAM_ENGINE_PRELOAD_VALIDATION_FAILED'>> {
@@ -132,6 +133,51 @@ describe('preload is the only check on rows the write path never saw', () => {
     expect(meta.count).toBe(12)
     expect(meta.problems).toHaveLength(10)
     expect(meta.problems.every((p) => p.includes('policy "planted-'))).toBe(true)
+  })
+
+  it.each([
+    { mode: 'production' },
+    { mode: 'development' },
+    { mode: 'development', policyCombine: 'first-applicable' },
+  ] as const)('names every row that no table can be built with, not only the first: %j', async (config) => {
+    const adapter = new Planted()
+    adapter.extraPolicies.push(
+      ...([null, VALID, { ...VALID, id: 'ruleless', rules: 'none' }] as unknown as AccessControl.IPolicy[]),
+    )
+    adapter.extraRoles.push(
+      ...([
+        { ...INVALID_ROLE, inherits: 'good' },
+        null,
+        { id: 7, permissions: [] },
+      ] as unknown as AccessControl.IRole[]),
+    )
+    const heard: unknown[] = []
+    const onPolicyError = (_err: Error, policyId: string) => heard.push(policyId)
+    const engine = new IamEngine({ ...config, adapter, hooks: { onPolicyError } })
+    const err = await preloadFailure(engine.preload({ validator: true }))
+    expect(metaOf(err, 'IAM_ENGINE_PRELOAD_VALIDATION_FAILED')).toEqual({
+      count: 5,
+      problems: [
+        'policy at index 0: Policy must be a non-null object',
+        'policy "ruleless": Policy must have a "rules" array',
+        expect.stringMatching(/^role "bad": .*control characters; "inherits" must be an array/),
+        'role at index 1: Role must be a non-null object',
+        'role at index 2: Role must have a non-empty string "id"',
+      ],
+    })
+    expect(heard).toEqual(['<unnamed>'])
+  })
+
+  it('throws what else keeps the checks from being ready, once every row is valid', async () => {
+    const failed = new Error('no table')
+    const args = {
+      loadForChecks: () => Promise.reject(failed),
+      loadPolicies: async () => [VALID],
+      loadRoles: async () => [],
+    }
+    for (const loadValidator of [true, false]) {
+      await expect(preloadEngine({ ...args, loadValidator })).rejects.toBe(failed)
+    }
   })
 
   it('gives every reason a row is refused for', async () => {

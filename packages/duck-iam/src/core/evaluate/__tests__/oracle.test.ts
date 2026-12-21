@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { mulberry32 } from '../../../test/mulberry32'
 import { tableVerdict } from '../../../test/table-verdict'
 import { MAX_REGEX_INPUT_LENGTH } from '../../conditions/conditions.libs'
-import type { AccessControl, IamRequest } from '../../types'
+import type { AccessControl, IamPrimitives, IamRequest } from '../../types'
 import { evaluate, evaluatePolicy, evaluatePolicyFast } from '../evaluate'
 import { indexPolicy } from '../evaluate.libs'
 
@@ -29,6 +29,16 @@ const DEFAULTS: AccessControl.Effect[] = ['allow', 'deny']
 
 /** Long enough to make `matches` throw rather than answer. */
 const OVERSIZED_USER_AGENT = 'curl'.padEnd(MAX_REGEX_INPUT_LENGTH + 1, 'x')
+
+/** Attributes whose `field` cannot be read: a getter that throws, or a value planted by a `__proto__` key. */
+function unreadable(field: string, planted: boolean): IamPrimitives.Attributes {
+  if (planted) return Object.assign({}, JSON.parse(`{"__proto__":{"${field}":"u0"}}`))
+  return Object.defineProperty({}, field, {
+    get: () => {
+      throw new Error('not loaded')
+    },
+  })
+}
 
 function pick<T>(rng: () => number, xs: readonly T[]): T {
   return xs[Math.floor(rng() * xs.length)]!
@@ -131,6 +141,15 @@ function makeRequest(rng: () => number, forceOversized = false): IamRequest.IAcc
   }
 }
 
+/** `request`, or in one of four draws the same with a field that cannot be read. */
+function maybeUnreadable(rng: () => number, request: IamRequest.IAccessRequest): IamRequest.IAccessRequest {
+  if (rng() >= 0.25) return request
+  const planted = rng() < 0.5
+  return rng() < 0.5
+    ? { ...request, resource: { ...request.resource, attributes: unreadable('ownerId', planted) } }
+    : { ...request, subject: { ...request.subject, attributes: unreadable('status', planted) } }
+}
+
 describe('property oracle: evaluate, evaluatePolicyFast and the table agree', () => {
   // 1000 fuzz iterations per (combine, default) pair. Each pair covers small,
   // medium, and large policy sets; total suite cost stays under ~200ms.
@@ -197,7 +216,7 @@ describe('property oracle: evaluate, evaluatePolicyFast and the table agree', ()
           const policies = Array.from({ length: numPolicies }, (_, idx) => makePolicy(rng, idx))
           const poisoned = i % 4 === 0
           if (poisoned) policies.push(poisonPolicy(rng() < 0.5 ? 'allow' : 'deny', numPolicies))
-          const request = makeRequest(rng, poisoned)
+          const request = maybeUnreadable(rng, makeRequest(rng, poisoned))
           if (!policies.some((policy) => indexPolicy(policy).mayThrow)) independent++
           const expected = reference(policies, request, defaultEffect, combine)
           const interpreter = evaluate(policies, request, defaultEffect, combine, onPolicyError).allowed
@@ -230,11 +249,12 @@ describe('property oracle: evaluate, evaluatePolicyFast and the table agree', ()
 describe('every pair of rules that meet on one request', () => {
   const REQUEST: IamRequest.IAccessRequest = {
     action: 'read',
-    resource: { attributes: {}, type: 'post' },
+    resource: { attributes: unreadable('owner', false), type: 'post' },
     subject: { attributes: {}, id: 'u1', roles: [] },
   }
   const CONDITIONS: Record<string, AccessControl.IConditionGroup> = {
     always: { all: [] },
+    breaks: { all: [{ field: 'resource.attributes.owner', operator: 'eq', value: 'u1' }] },
     fails: { all: [{ field: 'subject.id', operator: 'eq', value: 'u2' }] },
     holds: { all: [{ field: 'subject.id', operator: 'eq', value: 'u1' }] },
   }
@@ -260,6 +280,15 @@ describe('every pair of rules that meet on one request', () => {
     ),
   )
 
+  /** What a policy counts for when it cannot be evaluated: a deny, as soon as it has a rule that denies. */
+  const voteOf = <T>(evaluation: () => T, { rules }: AccessControl.IPolicy): T | 'broken allow' | false => {
+    try {
+      return evaluation()
+    } catch {
+      return rules.some((rule) => rule.effect === 'deny') ? false : 'broken allow'
+    }
+  }
+
   it.each(ALGORITHMS)('under %s the fast path answers as the interpreter does', (algorithm) => {
     const seen = new Set<string>()
     for (const defaultEffect of DEFAULTS) {
@@ -271,12 +300,18 @@ describe('every pair of rules that meet on one request', () => {
               { ...second, priority },
             ]
             const policy: AccessControl.IPolicy = { algorithm, id: 'p', name: 'P', rules }
-            const decision = evaluatePolicy(policy, REQUEST, defaultEffect)
-            const expected = decision.applicable === false ? null : decision.allowed
+            const decision = voteOf(() => evaluatePolicy(policy, REQUEST, defaultEffect), policy)
             const source = { fromDefault: false }
+            const fast = voteOf(() => evaluatePolicyFast(policy, REQUEST, defaultEffect, undefined, source), policy)
             const label = `${first.id}, then ${second.id} at ${priority}, else ${defaultEffect}`
             expect(indexPolicy(policy).mayThrow, label).toBe(false)
-            expect(evaluatePolicyFast(policy, REQUEST, defaultEffect, undefined, source), label).toBe(expected)
+            if (typeof decision !== 'object') {
+              expect(fast, label).toBe(decision)
+              seen.add(`${decision}`)
+              continue
+            }
+            const expected = decision.applicable === false ? null : decision.allowed
+            expect(fast, label).toBe(expected)
             const fromDefault = decision.applicable !== false && decision.rule === undefined
             expect(source.fromDefault, label).toBe(fromDefault)
             seen.add(`${expected} ${fromDefault}`)
@@ -284,6 +319,14 @@ describe('every pair of rules that meet on one request', () => {
         }
       }
     }
-    expect([...seen].sort()).toEqual(['false false', 'false true', 'null false', 'true false', 'true true'])
+    expect([...seen].sort()).toEqual([
+      'broken allow',
+      'false',
+      'false false',
+      'false true',
+      'null false',
+      'true false',
+      'true true',
+    ])
   })
 })

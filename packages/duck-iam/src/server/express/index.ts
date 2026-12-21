@@ -2,6 +2,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, type IamError, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
+import { resourceIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
   iamAsRoleLiteral,
@@ -262,7 +263,7 @@ export function iamGuard<
     // `err.stack` into the response outside production.
     onError = (_err, _, res) => res.status(500).json({ error: 'Internal server error' }),
     getResourceAttributes,
-    getResourceId = (req: Req) => req.params?.id,
+    getResourceId = (req: Req) => resourceIdOf(req.params?.id),
     getScope,
     scope: staticScope,
   } = opts

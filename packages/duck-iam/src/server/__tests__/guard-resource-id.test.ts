@@ -54,7 +54,7 @@ const res = () => ({
   },
 })
 
-function nestCtx(params: Record<string, string>) {
+function nestCtx(params: Record<string, unknown>) {
   const handler = function read() {}
   IamAuthorize({ action: 'read', resource: 'post' })({} as never, 'read', {
     configurable: true,
@@ -67,8 +67,16 @@ function nestCtx(params: Record<string, string>) {
   }
 }
 
-/** `param` is where the post's id sits on the route; `override` wires `getResourceId` to read it. */
-type Drive = { param: 'id' | 'postId'; override?: boolean; record?: (id: string | undefined) => void }
+/**
+ * `param` is where the post's id sits on the route; `override` wires `getResourceId` to read it. `value` is what the
+ * router put there, post 42 unless a test says otherwise.
+ */
+type Drive = {
+  param: 'id' | 'postId'
+  override?: boolean
+  record?: (id: string | undefined) => void
+  value?: string | string[]
+}
 
 /** Each runner answers `true` when the read went through. The policy denies post 42, so `true` means it went unnamed. */
 const GUARDS: { name: string; run: (engine: IamEngine, d: Drive) => Promise<boolean> }[] = [
@@ -83,7 +91,7 @@ const GUARDS: { name: string; run: (engine: IamEngine, d: Drive) => Promise<bool
         },
         getResourceId: d.override ? (req) => req.params?.postId : undefined,
         getUserId: () => 'u1',
-      })({ headers: {}, params: { [d.param]: '42' } } as never, res() as never, () => {
+      })({ headers: {}, params: { [d.param]: d.value ?? '42' } } as never, res() as never, () => {
         nexted = true
       })
       return nexted
@@ -95,7 +103,11 @@ const GUARDS: { name: string; run: (engine: IamEngine, d: Drive) => Promise<bool
       let nexted = false
       const c = {
         json: (data: unknown, code?: number) => ({ code, data }) as unknown as Response,
-        req: { header: () => undefined, method: 'GET', param: (n: string) => (n === d.param ? '42' : undefined) },
+        req: {
+          header: () => undefined,
+          method: 'GET',
+          param: (n: string) => (n === d.param ? (d.value ?? '42') : undefined),
+        },
       }
       await honoGuard(engine, 'read', 'post', {
         getResourceAttributes: (_c, ctx) => {
@@ -119,7 +131,7 @@ const GUARDS: { name: string; run: (engine: IamEngine, d: Drive) => Promise<bool
           return {}
         },
         getResourceId: d.override ? (req) => req.params?.postId : undefined,
-      })(nestCtx({ [d.param]: '42' }) as never),
+      })(nestCtx({ [d.param]: d.value ?? '42' }) as never),
   },
   {
     name: 'next withIamAccess',
@@ -142,7 +154,7 @@ const GUARDS: { name: string; run: (engine: IamEngine, d: Drive) => Promise<bool
           getUserId: () => 'u1',
         },
       )
-      await wrapped(new Request('https://x.test/posts/42'), { params: { [d.param]: '42' } })
+      await wrapped(new Request('https://x.test/posts/42'), { params: { [d.param]: d.value ?? '42' } } as never)
       return ran
     },
   },
@@ -155,7 +167,9 @@ async function runMiddleware(engine: IamEngine, d: Omit<Drive, 'param'>): Promis
       d.record?.(ctx.resourceId)
       return {}
     },
-    getResourceId: d.override ? (req) => new URL(req.url).pathname.split('/').pop() : undefined,
+    getResourceId: d.override
+      ? (req) => (d.value as string | undefined) ?? new URL(req.url).pathname.split('/').pop()
+      : undefined,
     getUserId: () => 'u1',
     rules: [{ action: 'read', pattern: '/posts', resource: 'post' }],
   })
@@ -179,6 +193,33 @@ describe('a guard and the instance it names', () => {
     const seen: (string | undefined)[] = []
     await run(await makeEngine(), { override: true, param: 'postId', record: (id) => seen.push(id) })
     expect(seen).toEqual(['42'])
+  })
+
+  // `/files/*id` in Express 5 and `[...id]` in Next hand over the list of segments they matched. No text equals a list,
+  // so the deny on post 42 went missing.
+  const CATCH_ALL = GUARDS.filter(({ name }) => !name.startsWith('hono'))
+
+  it.each(CATCH_ALL)('$name names the path a catch-all route matched', async ({ run }) => {
+    const seen: (string | undefined)[] = []
+    const record = (id: string | undefined) => seen.push(id)
+    expect(await run(await makeEngine(), { param: 'id', record, value: ['42'] })).toBe(false)
+    expect(await run(await makeEngine(), { param: 'id', record, value: ['drafts', '42'] })).toBe(true)
+    expect(seen).toEqual(['42', 'drafts/42'])
+  })
+
+  // `?id=42&id=1` and the body `{ "id": ["42", "1"] }` are lists too. As `42/1` nobody denies them, and the handler
+  // reads post 42.
+  it.each(GUARDS)('$name refuses a list from getResourceId', async ({ run }) => {
+    for (const value of [['42', '1'], ['1'], []]) {
+      expect(await run(await makeEngine(), { override: true, param: 'postId', value })).toBe(false)
+    }
+  })
+
+  it('createIamNextMiddleware refuses a list from getResourceId', async () => {
+    for (const value of [['42', '1'], ['1'], []]) {
+      expect(await runMiddleware(await makeEngine(), { override: true, value })).toBe(false)
+    }
+    expect(await runMiddleware(await makeEngine(), { override: true, value: '1' })).toBe(true)
   })
 
   it('createIamNextMiddleware names no instance until getResourceId is wired', async () => {

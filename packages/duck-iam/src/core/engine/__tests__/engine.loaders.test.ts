@@ -50,7 +50,6 @@ function makeDeps(overrides: Partial<IIamLoaderDeps<A, R, Ro, S>> = {}): IIamLoa
     inFlight: {
       policies: { value: null },
       roles: { value: null },
-      rbac: { value: null },
       merged: { value: null },
       subjects: new Map(),
     },
@@ -179,15 +178,32 @@ describe('loadRbacPolicy', () => {
     deps.adapter.listRoles = async () => [
       { id: 'viewer', name: 'viewer', permissions: [{ action: 'read', resource: 'post' }] },
     ]
-    const policy = await loadRbacPolicy(deps, await loadRoles(deps))
+    const policy = loadRbacPolicy(deps, await loadRoles(deps))
     expect(Object.isFrozen(policy)).toBe(true)
     expect(deps.rbacPolicyCache.get('rbac')).toBe(policy)
   })
 
   it('returns the cached policy on the second call', async () => {
     const deps = makeDeps()
-    const first = await loadRbacPolicy(deps, await loadRoles(deps))
-    expect(await loadRbacPolicy(deps, await loadRoles(deps))).toBe(first)
+    const first = loadRbacPolicy(deps, await loadRoles(deps))
+    expect(loadRbacPolicy(deps, await loadRoles(deps))).toBe(first)
+  })
+
+  it('keeps nothing of a list that is no longer the cached one', async () => {
+    const deps = makeDeps()
+    const readPost = { id: 'viewer', name: 'viewer', permissions: [{ action: 'read', resource: 'post' }] }
+    deps.adapter.listRoles = async () => [readPost]
+    const before = await loadRoles(deps)
+    deps.roleCache.clear()
+    deps.adapter.listRoles = async () => [{ ...readPost, permissions: [] }]
+
+    expect(loadRbacPolicy(deps, before).rules).toHaveLength(1)
+    expect(deps.rbacPolicyCache.size).toBe(0)
+    const after = await loadRoles(deps)
+    expect(loadRbacPolicy(deps, after).rules).toHaveLength(0)
+    // Asked again for the old list, it does not answer with the policy of the new one.
+    expect(loadRbacPolicy(deps, before).rules).toHaveLength(1)
+    expect(loadRbacPolicy(deps, after).rules).toHaveLength(0)
   })
 })
 
@@ -237,7 +253,7 @@ describe('what is built from cached rows expires with them, not a full lifetime 
     const roles = await loadRoles(deps)
     const readAt = Date.now()
     vi.advanceTimersByTime(10_000)
-    await loadRbacPolicy(deps, roles)
+    loadRbacPolicy(deps, roles)
     expect(deps.rbacPolicyCache.expiresAt('rbac')).toBe(readAt + 60_000)
   })
 

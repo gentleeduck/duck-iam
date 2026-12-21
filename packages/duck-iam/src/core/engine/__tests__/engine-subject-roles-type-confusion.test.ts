@@ -73,7 +73,7 @@ describe('Engine subject.roles type-confusion defense', () => {
     expect(allowed).toBe(false)
   })
 
-  it('non-array subject.roles ({}, null) is normalised to [] (no crash)', async () => {
+  it('non-array subject.roles ({}, null) denies and does not crash', async () => {
     const adapter = new IamMemoryAdapter()
     const engine = new IamEngine<string, string, string, string, 'production'>({
       adapter,
@@ -98,7 +98,7 @@ describe('Engine subject.roles type-confusion defense', () => {
     ).resolves.toBe(false)
   })
 
-  it('replaces nothing but the roles', async () => {
+  it('counts roles that were left out as none, and replaces nothing but them', async () => {
     const seen: IamRequest.IAccessRequest[] = []
     const engine = new IamEngine<string, string, string, string, 'production'>({
       adapter: new IamMemoryAdapter(),
@@ -113,7 +113,7 @@ describe('Engine subject.roles type-confusion defense', () => {
       action: 'read',
       resource: { type: 'post', id: 'p1', attributes: { ownerId: 'u1' } },
       scope: 'org-1',
-      subject: { id: 'u1', roles: 'admin' as unknown as string[], attributes: { team: 'a' } },
+      subject: { id: 'u1', roles: undefined as unknown as string[], attributes: { team: 'a' } },
     }
     await engine.authorize(request)
     expect(seen).toEqual([{ ...request, subject: { ...request.subject, roles: [] } }])

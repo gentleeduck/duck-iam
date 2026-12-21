@@ -61,16 +61,26 @@ in which no policy delegated. The delegation itself is pinned separately by
 ### Public names carry a fail-open gate
 
 The raw three are internal. `src/core/evaluate/evaluate.public.ts` wraps each one
-with `assertFailOpenOptIn` (`evaluate.public.ts`) and exports it under an
+with `assertAsTheEngine` (`evaluate.public.ts`) and exports it under an
 `iam` prefix:
 
 ```ts
-function assertFailOpenOptIn(defaultEffect: AccessControl.Effect, allowFailOpen: boolean): void {
+function assertAsTheEngine(
+  request: IamRequest.IAccessRequest,
+  defaultEffect: AccessControl.Effect,
+  allowFailOpen: boolean,
+): void {
   if (defaultEffect === 'allow' && !allowFailOpen) {
     throwIamError('IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED')
   }
+  assertReadableRequest(request)
 }
 ```
+
+`assertReadableRequest` (`evaluate.libs.ts`) is the engine's own check: it throws
+`IAM_VALIDATION_FAILED` for a request that holds something else than text where text
+belongs, such as the list a catch-all route gives for `resource.id`
+([`core-engine.md`](./core-engine.md) §5.1). `explainEvaluation` runs it too.
 
 The exported names are `iamEvaluate`, `iamEvaluatePolicy` and
 `iamEvaluatePolicyFast`. All three are gated, and
@@ -195,9 +205,10 @@ Details that bite:
   `targets.actions?.length &&`, so `targets: { actions: [] }` applies to
   everything.
 - **Dimensions AND together**; alternatives within a dimension OR.
-- **`targets.roles` reads `request.subject.roles` defensively**: a non-array
-  (an adapter row that lost the column) is treated as the empty list, so the
-  policy is NotApplicable rather than throwing.
+- **`targets.roles` reads `request.subject.roles` defensively**: one that is left
+  out is treated as the empty list, so the policy is NotApplicable rather than
+  throwing. Anything else that is no list never gets here: the engine and the public
+  evaluators refuse such a request first.
 - **A role id here is matched by equality against nothing but the request.**
   There is no catalogue lookup: an entry naming a role no stored row defines
   matches only a subject assigned that very id, so a policy that targets nothing

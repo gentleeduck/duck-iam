@@ -1,6 +1,7 @@
+import { textListProblem } from '../../shared/text-list'
 import { toErrorText } from '../errors/normalize'
 import { IAM_RBAC_CONDITION_DEPTH, MAX_INHERITANCE_DEPTH } from '../rbac'
-import { roleOutOfReach } from '../rbac/rbac.libs'
+import { roleProblem } from '../rbac/rbac.libs'
 import { matchesAction, matchesResource, matchesScope } from '../resolve'
 import type { AccessControl } from '../types'
 import {
@@ -17,8 +18,9 @@ import {
 import type { IamValidate } from './validate.types'
 
 function isStringArray(v: unknown): v is string[] {
-  return Array.isArray(v) && v.every((item) => typeof item === 'string')
+  return textListProblem('', v) === undefined
 }
+
 /**
  * Validate role defs: shape, duplicate ids, dangling/circular/too-deep inherits, empty roles, undeclared targets.
  *
@@ -36,27 +38,19 @@ export function validateRoles(
   // Input is untrusted (adapter row, config entry, form body), so a malformed entry is an issue, never a `TypeError`.
   const wellFormed: AccessControl.IRole[] = []
   for (const [index, role] of roles.entries()) {
-    // Check everything the passes below dereference; a string `inherits` would iterate characters instead of throwing.
-    const why = !isPlainObject(role)
-      ? 'is not an object'
-      : typeof role.id !== 'string' || role.id === ''
-        ? 'has no non-empty string "id"'
-        : !Array.isArray(role.permissions)
-          ? 'has no "permissions" array'
-          : role.inherits !== undefined && !isStringArray(role.inherits)
-            ? 'has an "inherits" that is not an array of strings'
-            : undefined
-    if (why !== undefined) {
-      issues.push({
-        type: 'error',
-        // WARN: reuse `INVALID_TYPE`; consumers switch on the published `ValidationCode` union.
-        code: 'INVALID_TYPE',
-        message: `Role at index ${index} ${why}`,
-        ...(isPlainObject(role) && typeof role.id === 'string' ? { roleId: role.id } : {}),
-      })
+    // The question the engine asks of each stored role. Whoever holds one that it cannot read is denied everything.
+    const problem = roleProblem(role) ?? (role.id === '' ? ': `id` is empty' : undefined)
+    if (problem === undefined) {
+      wellFormed.push(role)
       continue
     }
-    wellFormed.push(role as unknown as AccessControl.IRole)
+    issues.push({
+      type: 'error',
+      // WARN: reuse `INVALID_TYPE`; consumers switch on the published `ValidationCode` union.
+      code: 'INVALID_TYPE',
+      message: `Role at index ${index}${problem}`,
+      ...(typeof role?.id === 'string' && { roleId: role.id }),
+    })
   }
 
   for (const role of wellFormed) {
@@ -89,7 +83,7 @@ export function validateRoles(
 
   const circles = findCircles(rolesMap)
 
-  for (const { id } of wellFormed) {
+  for (const id of rolesMap.keys()) {
     const cycleAt = circles.get(id)
     if (cycleAt === undefined) continue
     issues.push({
@@ -112,14 +106,16 @@ export function validateRoles(
   }
 
   // The engine asks the same of a person's roles and refuses whoever holds such a role, so catch it before deploy.
-  for (const role of wellFormed) {
-    const tooFar = roleOutOfReach([role.id], rolesMap)
-    if (tooFar === undefined) continue
+  const outOfReach = findOutOfReach(rolesMap)
+
+  for (const id of rolesMap.keys()) {
+    const inherited = outOfReach.get(id)
+    if (inherited === undefined) continue
     issues.push({
       type: 'error',
       code: 'INHERITANCE_TOO_DEEP',
-      message: `Role "${role.id}" inherits "${tooFar.inherited}" from more than ${MAX_INHERITANCE_DEPTH} levels up, so every check is denied for whoever holds it`,
-      roleId: role.id,
+      message: `Role "${id}" inherits "${inherited}" from more than ${MAX_INHERITANCE_DEPTH} levels up, so every check is denied for whoever holds it`,
+      roleId: id,
     })
   }
 
@@ -163,7 +159,7 @@ function undeclared(
   issues.push({
     type: 'error',
     code: 'UNREACHABLE_TARGET',
-    message: `Role "${roleId}" grants ${axis} "${value}", which the config never declared; no request can reach it. Declared ${axis}s: ${allowed.map((a) => `"${a}"`).join(', ')}.`,
+    message: `Role "${roleId}" grants ${axis} "${toErrorText(value)}", which the config never declared; no request can reach it. Declared ${axis}s: ${allowed.map((a) => `"${a}"`).join(', ')}.`,
     path,
     roleId,
   })
@@ -218,6 +214,41 @@ function findCircles(rolesMap: ReadonlyMap<string, AccessControl.IRole>): Map<st
     }
   }
   return backAt
+}
+
+/** How many roles {@link findOutOfReach} looks for at once, a bit for each. */
+const ROLES_AT_ONCE = 4_096
+
+/**
+ * Every role that inherits another from more than {@link MAX_INHERITANCE_DEPTH} levels up, with one such other.
+ * SECURITY: the roles are untrusted and each may lead to all the others, so this does not walk up from each of them, as
+ * `roleOutOfReach` does for one person. Level by level, every role takes over what its parents have met so far.
+ */
+function findOutOfReach(rolesMap: ReadonlyMap<string, AccessControl.IRole>): Map<string, string> {
+  const ids = [...rolesMap.keys()]
+  const outOfReach = new Map<string, string>()
+  for (let first = 0; first < ids.length; first += ROLES_AT_ONCE) {
+    const sought = ids.slice(first, first + ROLES_AT_ONCE)
+    // Which of the sought roles each role has met, a bit for each. To begin with that is itself.
+    let met = new Map(sought.map((id, bit) => [id, 1n << BigInt(bit)]))
+    for (let level = 1, grew = true; grew && level <= MAX_INHERITANCE_DEPTH + 1; level++) {
+      grew = false
+      const next = new Map<string, bigint>()
+      for (const [id, { inherits }] of rolesMap) {
+        const before = met.get(id) ?? 0n
+        let after = before
+        for (const parent of inherits ?? []) after |= met.get(parent) ?? 0n
+        next.set(id, after)
+        if (after === before) continue
+        grew = true
+        // The last bit of the new ones will do: any of them is out of reach.
+        const other = level > MAX_INHERITANCE_DEPTH ? sought[(after ^ before).toString(2).length - 1] : undefined
+        if (other !== undefined) outOfReach.set(id, other)
+      }
+      met = next
+    }
+  }
+  return outOfReach
 }
 
 /**

@@ -1,5 +1,3 @@
-import { throwIamError } from '../../errors'
-
 /**
  * Values filed under action or resource patterns, found again by what the patterns match.
  * PERF: a value can only match `'*'`, itself, or a prefix of some length in use. A check looks in those places alone,
@@ -13,8 +11,11 @@ export class PatternMap<T> {
   /** Every length a prefix has, once. */
   private readonly _prefixLengths: number[] = []
   private readonly _separators: ':' | ':.'
-  /** `'*'`, the exact value, then one place per prefix length; `0` while nothing is filed. */
-  private _places = 0
+  /**
+   * How many places {@link at} has to look in: `'*'`, the value itself, then one per prefix length. `0` while nothing is
+   * filed. It depends on the patterns alone, never on the value.
+   */
+  places = 0
 
   /** @param separators - What comes before the `*` of a prefix pattern: `':'` for actions, `':.'` for resources. */
   constructor(separators: ':' | ':.') {
@@ -25,7 +26,7 @@ export class PatternMap<T> {
   getOrAdd(pattern: string, create: () => T): T {
     if (pattern === '*') {
       this._all ??= create()
-      this._places = 2 + this._prefixLengths.length
+      this.places = 2 + this._prefixLengths.length
       return this._all
     }
     const isPrefix = pattern.endsWith('*') && this._separators.includes(pattern.charAt(pattern.length - 2))
@@ -36,22 +37,8 @@ export class PatternMap<T> {
     const added = create()
     filed.set(key, added)
     if (isPrefix && !this._prefixLengths.includes(key.length)) this._prefixLengths.push(key.length)
-    this._places = 2 + this._prefixLengths.length
+    this.places = 2 + this._prefixLengths.length
     return added
-  }
-
-  /**
-   * How many places {@link at} has to look in. It depends on the patterns alone, never on the length of `value`.
-   * @throws When `value` is not a string and there is a prefix to compare it with. `'*'` matches it all the same.
-   */
-  places(value: string): number {
-    if (this._prefixLengths.length > 0 && typeof value !== 'string') {
-      throwIamError('IAM_VALIDATION_FAILED', {
-        kind: 'request',
-        issues: ['the action or the resource type is not a string'],
-      })
-    }
-    return this._places
   }
 
   /**

@@ -40,9 +40,9 @@ The full-request entry point. `can` and `check` funnel into it.
 
 What it does, in order:
 
-1. If `request.subject.roles` is not an array, replaces it with `[]`.
-2. If `request.scope` is set and the subject has any `scopedRoles`, merges the matching grants into `subject.roles` per `scopeMode` / `scopeCombine`.
-3. Awaits `beforeEvaluate` if configured, and adopts whatever request it returns.
+1. If `request.scope` is set and the subject has any `scopedRoles`, merges the matching grants into `subject.roles` per `scopeMode` / `scopeCombine`.
+2. Awaits `beforeEvaluate` if configured, and adopts whatever request it returns.
+3. Denies a request it cannot read: `action`, `resource.type`, `resource.id`, `scope` or `subject.id` is not text, or `subject.roles` is not a list of text. `onError` gets `IAM_VALIDATION_FAILED`. The hook may have repaired the request by now, except for a scope or roles that step 1 could not read.
 4. Defaults `environment.now` to `Date.now()` **only if the caller (or the hook) did not set one**, so a pinned clock survives.
 5. Refuses outright if `action` or `resource.type` is the reserved refusal token `'unknown'`, with `failure: 'input'`. The framework adapters hand the engine that token for a request they could not map, and it has to lose to a wildcard grant rather than match one.
 6. Gets the verdict from the [compiled table](/duck-iam/advanced/engine/compiled), in **both** modes. Development additionally runs the interpreter for provenance and throws if the two disagree.
@@ -137,7 +137,7 @@ await engine.getEffectiveRoles('user-1')            // ['editor', 'viewer']
 await engine.getEffectiveRoles('user-1', 'org-1')   // ['editor', 'viewer', 'org-admin']
 ```
 
-Returns `[]` for an invalid `subjectId`. It goes through the same subject cache, so repeated calls cost a cache read rather than an adapter round trip. Unlike `can`/`check` it does **not** swallow adapter errors - a resolution failure rejects. Wrap it if you are wiring it into a UI.
+Returns `[]` for an invalid `subjectId`. It goes through the same subject cache, so repeated calls cost a cache read rather than an adapter round trip. Unlike `can`/`check` it does **not** swallow errors. It rejects when the adapter fails, when `scope` is not text, and when a role that the subject holds has an `inherits` that cannot be read, since the list would then have a hole. Wrap it if you are wiring it into a UI.
 
 It also calls `enrichSubjectWithScopedRoles` unconditionally, where `can`/`check` call it only when the request carries a scope; the function returns the subject unchanged when `scope` is absent or nothing matches, so the result is the same either way.
 
@@ -191,7 +191,7 @@ Keys come from `iamBuildPermissionKey(action, resource, resourceId, scope)`, whi
 
 The `@` on the scope is what makes a three-segment key unambiguous. Without it `('read', 'doc', '42')` and `('doc', '42', undefined, 'read')` both produced `read:doc:42`, so two different checks in one batch shared a map entry and one answered for the other.
 
-Inside a segment, `:` and `\` are backslash-escaped, and a leading `@` is escaped too so a segment cannot pose as the scope marker. An **empty-string** `scope` or `resourceId` is still a real segment - the builder tests `!== undefined`, not truthiness - so `{ scope: '' }` produces `@:action:resource`, distinct from the unscoped key.
+Inside a segment, `:` and `\` are backslash-escaped, and a leading `@` is escaped too so a segment cannot pose as the scope marker. An **empty-string** `scope` or `resourceId` is still a real segment - only `undefined` and `null` are none - so `{ scope: '' }` produces `@:action:resource`, distinct from the unscoped key.
 
 `iamSplitPermissionKey(key)` tokenises a key into its unescaped segments but leaves the leading `@` alone. `iamParsePermissionKey(key)` is the actual inverse: it returns `{ scope, action, resource, resourceId }`, or `null` for anything not in the builder's image; it re-encodes what it parsed and compares, so a hand-built key is rejected rather than guessed at.
 
@@ -211,6 +211,7 @@ Throws - unlike `can` and `check`, an invalid batch is a caller bug, not a fail-
 | `subjectId` not a string or empty | `IAM_ENGINE_PARAM_INVALID`, `meta.reason: 'empty'` |
 | `subjectId` over 1024 chars | `IAM_ENGINE_PARAM_INVALID`, `meta.reason: 'too-long'` |
 | `checks.length > 1024` | `IAM_ENGINE_BATCH_TOO_LARGE`, `meta: { count, limit }` |
+| the `action`, `resource`, `resourceId` or `scope` of a check is not text | `IAM_VALIDATION_FAILED`, `meta: { kind: 'request', issues }`. The issue names the check, such as `` `checks[1].resourceId` is not a string `` |
 
 If the subject or the policies cannot be loaded, or the table cannot be built, it does **not** throw: it returns an all-`false` map covering every requested key and fires `onError` once. If a single check throws mid-loop, only that key becomes `false` and the loop continues. Either way each denied check reaches `afterEvaluate`, `onDeny` and `onMetrics`: see [hooks](/duck-iam/advanced/engine/hooks#in-permissions).
 
@@ -245,6 +246,8 @@ The `this` parameter pins the method to a development-mode engine, so calling it
 | --- | --- |
 | engine is in production mode | `IAM_ENGINE_EXPLAIN_UNAVAILABLE` |
 | `subjectId` invalid | `IAM_ENGINE_PARAM_INVALID`, as in `permissions` |
+| the request cannot be read, as in step 3 of [`authorize`](#authorize) | `IAM_VALIDATION_FAILED`, `meta: { kind: 'request', issues }` |
+| a stored policy or role cannot be read | `IAM_POLICY_COMPILE_FAILED`, `meta: { policyId, detail }` |
 
 Hook behaviour is deliberately narrow: `beforeEvaluate` **runs** because it changes the evaluation. `afterEvaluate`, `onDeny`, `onError` and `onMetrics` do not fire, and `onPolicyError` fires only for a broken row found while loading. Explain is read-only diagnostics.
 

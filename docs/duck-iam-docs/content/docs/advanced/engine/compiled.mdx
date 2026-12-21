@@ -177,8 +177,6 @@ A permission on `*`, `posts:*` or `org.*` belongs to no single cell. It is filed
 
 A value can match a pattern in three ways: the pattern is `*`, it is the value itself, or it is a prefix of the value. So a check looks in one place for `*`, one for the exact value, and one for each prefix *length* in use. A thousand tenants with a pattern each, all the same length, are one place to look.
 
-A request whose action or resource type is not a string cannot be compared with a prefix. If a role grants a pattern it would have to be compared with, the check throws `IAM_VALIDATION_FAILED`, reports it to `onError` and denies.
-
 ### How many roles
 
 As many as you like. A check costs the same with 10,000 roles defined as with 14. What it does depend on is how many roles the **subject** holds: see [benchmarks](/duck-iam/benchmarks).

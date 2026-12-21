@@ -156,8 +156,8 @@ interface ISubject<TRole extends string = string, TScope extends string = string
 | `scopedRoles` | `readonly IScopedRole[]` | Optional. Scoped assignments, also closed over `inherits`. `undefined` when the adapter has no `getSubjectScopedRoles`. |
 | `attributes` | `Readonly<Attributes>` | Whatever the adapter stores for this subject. Reachable as `subject.attributes.*`. |
 
-<Callout tone="warning" title="roles must be an array">
-`engine.authorize()` reads a `roles` that is not an array as no roles. A single role written as a bare string therefore grants nothing, and a deny that targets it does not apply either. Pass `['admin']`, not `'admin'`.
+<Callout tone="warning" title="roles must be a list of ids">
+`engine.authorize()` denies a request whose `roles` is anything else, and `onError` gets `IAM_VALIDATION_FAILED`. Pass `['admin']`, not `'admin'` and not `[{ id: 'admin' }]`.
 </Callout>
 
 ### `IamRequest.IScopedRole`

@@ -180,13 +180,17 @@ The id is the other half of the same request, and it is easier to get wrong beca
 | `iamAccessMiddleware` (express, hono) | `getResource` returns it | — |
 | `checkIamAccess` / `createIamSubjectCan` | positional argument | — |
 
-Two consequences follow from that table.
+Three things follow from that table.
 
 On a nested route the default names the wrong row. `/orgs/:id/posts/:postId` guarded with `iamGuard(engine, 'read', 'post')` sends the **org's** id as `resource.id`, so a rule like "deny reading post `42`" is answered about an org that happens to be numbered differently, and an ownership rule comparing `resource.id` to something the subject owns compares the wrong two things. Name the param: `{ getResourceId: (req) => req.params.postId }`.
 
 In Next.js middleware there is no id at all unless you extract one. `createIamNextMiddleware` matches a path prefix and knows the rule's `resource`, not which instance the path names, so a rule reading `resource.id` silently cannot fire — the same fail-open shape as an attribute rule with no `getResourceAttributes`. It has no default because only the rule's own path shape says which segment is the id.
 
-`src/server/__tests__/guard-resource-id.test.ts` drives all five surfaces against one policy denying post `42`: the default refuses it on `/posts/:id`, lets it through when the route calls the param `:postId`, and refuses it again once `getResourceId` names that param.
+A catch-all route, `/files/*id` in Express 5 or `[...id]` in Next, hands over the list of path segments it matched, whatever the types say. The default of `getResourceId` joins it with `/` (`resourceIdOf`, `src/shared/resource-id.ts`), so `resource.id` is the path the route matched, such as `2026/plan.txt`. Passed on as a list it would equal no text, and a deny on `resource.id` would never fire; the engine refuses a request like that ([`core-engine.md`](./core-engine.md) §5.1).
+
+Only the route's own `id` is joined. What a `getResourceId` of yours returns is passed on as it is, because a list there can also be a query parameter or a body field that was sent twice. Joined, `?id=42&id=1` would be the post `42/1`, which nothing denies, while the handler may read the first of the two. So join another catch-all parameter yourself. It is the path as the caller wrote it, too: `secret/`, `/secret` and `x/../secret` are other ids than `secret`, so where the handler opens the same file for all of them, `getResourceId` has to make one id out of them first.
+
+`src/server/__tests__/guard-resource-id.test.ts` drives all five surfaces against one policy denying post `42`: the default refuses it on `/posts/:id`, lets it through when the route calls the param `:postId`, and refuses it again once `getResourceId` names that param. It refuses it as well when the id comes as the list `['42']`.
 
 ### 2.8 Which scope the guard runs under
 

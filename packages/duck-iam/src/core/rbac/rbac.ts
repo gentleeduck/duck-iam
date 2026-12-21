@@ -1,8 +1,9 @@
+import { textListProblem } from '../../shared/text-list'
 import { throwIamError } from '../errors'
 import type { AccessControl } from '../types'
-import { effectiveScopeOf, MAX_INHERITANCE_DEPTH, roleOutOfReach, textCondition } from './rbac.libs'
+import { effectiveScopeOf, IAM_RBAC_POLICY_ID, MAX_INHERITANCE_DEPTH, roleOutOfReach, textCondition } from './rbac.libs'
 
-export { MAX_INHERITANCE_DEPTH }
+export { IAM_RBAC_POLICY_ID, MAX_INHERITANCE_DEPTH }
 
 /** A permission paired with the role that declared it. */
 interface OwnedPermission {
@@ -36,12 +37,6 @@ function collectPermissions(
   // NOTE: a permission keeps its declaring role, whose scope applies. `compileTable` never flattens inheritance.
   return [...inherited, ...role.permissions.map((perm) => ({ owner: role, perm }))]
 }
-
-/**
- * Id of the single policy `rolesToPolicy` folds every role permission into.
- * NOTE: the evaluator uses it to tell these independent allow-only grants from an authored policy when a rule throws.
- */
-export const IAM_RBAC_POLICY_ID = '__rbac__'
 
 /**
  * Depth of a role permission's own condition group: `rolesToPolicy` nests it one `all` below the base conditions.
@@ -127,13 +122,18 @@ export function rolesToPolicy(
  * @param reportUndefinedAssigned Called with an assigned ID no role defines. Kept as an effective role, but its
  *   `inherits` cannot be walked, so every role it would have conferred is absent with nothing else to show it.
  * @returns Closed set of effective role IDs (assigned + defined inherited), depth first.
- * @throws `IAM_INHERITANCE_TOO_DEEP` when an inherited role is more than {@link MAX_INHERITANCE_DEPTH} levels up.
+ * @throws `IAM_INHERITANCE_TOO_DEEP` when an inherited role is more than {@link MAX_INHERITANCE_DEPTH} levels up,
+ *   `IAM_POLICY_COMPILE_FAILED` when one of the roles has an `inherits` that cannot be read, and `IAM_VALIDATION_FAILED`
+ *   when `assignedRoles` is not a list of text.
  */
 export function resolveEffectiveRoles(
   assignedRoles: string[],
   allRoles: AccessControl.IRole[] | ReadonlyMap<string, AccessControl.IRole>,
   reportUndefinedAssigned?: (roleId: string) => void,
 ): string[] {
+  const problem = textListProblem('assignedRoles', assignedRoles)
+  if (problem !== undefined) throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [problem] })
+
   const rolesMap = Array.isArray(allRoles) ? new Map(allRoles.map((r) => [r.id, r])) : allRoles
   if (reportUndefinedAssigned) {
     for (const roleId of assignedRoles) if (!rolesMap.has(roleId)) reportUndefinedAssigned(roleId)
@@ -150,8 +150,11 @@ export function resolveEffectiveRoles(
     held.add(id)
     // SECURITY: drop an inherited id with no definition (a `DANGLING_INHERIT`, e.g. a deleted role still inherited), or
     // it matches ABAC `subject.roles contains` rules as a phantom. An assigned one is operator-written: keep it.
-    const inherited = (rolesMap.get(id)?.inherits ?? []).filter((parent) => rolesMap.has(parent))
-    next.push(...inherited.reverse())
+    const inherits = rolesMap.get(id)?.inherits ?? []
+    for (let i = inherits.length - 1; i >= 0; i--) {
+      const parent = inherits[i]
+      if (parent !== undefined && rolesMap.has(parent)) next.push(parent)
+    }
   }
   return [...held]
 }

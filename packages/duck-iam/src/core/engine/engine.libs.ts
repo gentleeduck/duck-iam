@@ -1,12 +1,13 @@
 import { iamAssertAssignableScope } from '../../shared/scope'
 import { iamAsRoleLiteral } from '../../shared/tenant-literals'
+import { textListProblem } from '../../shared/text-list'
 import type { Batch } from '../batch'
 import { appliedRows, batchResult, loopFallback } from '../batch'
 import { matchesUnconditionally } from '../conditions/conditions'
 import { MAX_CONDITION_DEPTH } from '../conditions/conditions.libs'
 import { throwIamError, throwIamValidationFailed } from '../errors'
-import { matchesScope } from '../resolve/resolve'
-import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../types'
+import { BLOCKED_SEGMENTS, isPlain, matchesScope, readField } from '../resolve/resolve'
+import type { AccessControl, IamAdapter, IamClient, IamPrimitives, IamRequest } from '../types'
 import { isResolvablePath } from '../validate/validate.libs'
 import type { IamValidate } from '../validate/validate.types'
 import type { IamEngineTypes } from './engine.types'
@@ -15,14 +16,52 @@ import type { IamEngineTypes } from './engine.types'
 const NEVER_ABORTED: AbortSignal = new AbortController().signal
 
 /**
+ * A copy of `value`, an instance of a class, with other `fields`.
+ * SECURITY: `...` would leave out what the class defines, and a deny that names such a field would miss it. Each is read
+ * from `value` itself, as {@link readField} does and only when it is asked for.
+ */
+function copyWith<T extends object>(value: T, fields: Partial<T>, path = ''): T {
+  // No prototype, so that a copy of this copy is made here too.
+  const copy = Object.assign(Object.create(null), fields)
+  for (
+    let from: object | null = value;
+    from !== null && from !== Object.prototype;
+    from = Object.getPrototypeOf(from)
+  ) {
+    for (const [key, field] of Object.entries(Object.getOwnPropertyDescriptors(from))) {
+      const isMethod = from !== value && typeof field.value === 'function'
+      if (isMethod || BLOCKED_SEGMENTS.has(key) || Object.hasOwn(copy, key)) continue
+      Object.defineProperty(copy, key, { enumerable: true, get: () => readField(value, key, `${path}${key}`) })
+    }
+  }
+  return copy
+}
+
+/** `request` with another `subject`. */
+export function withSubject<TAction extends string, TResource extends string, TScope extends string>(
+  request: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+  subject: IamRequest.ISubject,
+): IamRequest.IAccessRequest<TAction, TResource, TScope> {
+  return isPlain(request) ? { ...request, subject } : copyWith(request, { subject })
+}
+
+/** `subject` with other `roles`. */
+export function withRoles(subject: IamRequest.ISubject, roles: readonly string[]): IamRequest.ISubject {
+  return isPlain(subject) ? { ...subject, roles } : copyWith(subject, { roles }, 'subject.')
+}
+
+/**
  * Defaults `environment.now` to the current epoch ms so temporal operators and `$environment.now` see a real clock.
  * An explicit `now` is kept, so tests and `beforeEvaluate` can pin the clock.
  */
 export function ensureEnvNow<TAction extends string, TResource extends string, TScope extends string>(
   req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
 ): IamRequest.IAccessRequest<TAction, TResource, TScope> {
-  if (req.environment?.now !== undefined) return req
-  return { ...req, environment: { ...req.environment, now: Date.now() } }
+  const given = req.environment
+  if (given?.now !== undefined) return req
+  const now = Date.now()
+  const environment = given == null || isPlain(given) ? { ...given, now } : copyWith(given, { now }, 'environment.')
+  return isPlain(req) ? { ...req, environment } : copyWith(req, { environment })
 }
 
 /**
@@ -504,9 +543,46 @@ export function scopeAncestors(scope: string): string[] {
   return out
 }
 
+/** Throws for a request that cannot be read, when there is a `problem` with it. */
+function refuseProblem(problem: string | undefined): void {
+  if (problem !== undefined) throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [problem] })
+}
+
+/** The first field of a batch entry that holds something else where text belongs, if any. */
+function unreadableField(check: IamClient.IPermissionCheck<string, string, string>): string | undefined {
+  if (typeof check.action !== 'string') return 'action'
+  if (typeof check.resource !== 'string') return 'resource'
+  if (check.resourceId != null && typeof check.resourceId !== 'string') return 'resourceId'
+  if (check.scope != null && typeof check.scope !== 'string') return 'scope'
+  return undefined
+}
+
+/** Throws for a batch entry that cannot be read: each answer is kept under the text of its check. */
+export function assertReadableChecks(checks: readonly IamClient.IPermissionCheck<string, string, string>[]): void {
+  for (const [i, check] of checks.entries()) {
+    const field = unreadableField(check)
+    if (field !== undefined) refuseProblem(`\`checks[${i}].${field}\` is not a string`)
+  }
+}
+
+/** What stops a subject's scoped roles from being read, if anything. */
+function scopedRolesProblem(scopedRoles: unknown): string | undefined {
+  if (!Array.isArray(scopedRoles)) return '`subject.scopedRoles` is not an array'
+  for (let i = 0; i < scopedRoles.length; i++) {
+    const assigned = scopedRoles[i]
+    if (typeof assigned?.role !== 'string') return `\`subject.scopedRoles[${i}].role\` is not a string`
+    if (assigned.scope != null && typeof assigned.scope !== 'string') {
+      return `\`subject.scopedRoles[${i}].scope\` is not a string`
+    }
+  }
+  return undefined
+}
+
 /**
  * Merges scoped assignments matching `scope` into `subject.roles`, returning the same subject when none match.
  * `'hierarchical'` also matches ancestor scopes, combined per `scopeCombine` (see `IConfig.scopeMode`).
+ * SECURITY: throws for a scope, an assignment or a role list nobody can read. Passed over, a deny on a role would be
+ * skipped.
  */
 export function enrichSubjectWithScopedRoles<TScope extends string = string>(
   subject: IamRequest.ISubject,
@@ -514,7 +590,12 @@ export function enrichSubjectWithScopedRoles<TScope extends string = string>(
   scopeMode: 'flat' | 'hierarchical' = 'flat',
   scopeCombine: 'union' | 'override' = 'union',
 ): IamRequest.ISubject {
-  if (scope == null || !subject.scopedRoles?.length) return subject
+  // SECURITY: no role is held at an empty scope, also when a row says so. Nobody may assign one there, so it is a scope
+  // that went missing, and one in the request as well is no reason to grant what the role does.
+  if (scope == null || scope === '') return subject
+  refuseProblem(typeof scope === 'string' ? undefined : '`scope` is not a string')
+  if (subject.scopedRoles == null || subject.scopedRoles.length === 0) return subject
+  refuseProblem(scopedRolesProblem(subject.scopedRoles))
 
   let extraRoles: string[]
   if (scopeMode === 'hierarchical') {
@@ -538,9 +619,10 @@ export function enrichSubjectWithScopedRoles<TScope extends string = string>(
   }
 
   if (extraRoles.length === 0) return subject
+  refuseProblem(textListProblem('subject.roles', subject.roles))
 
   const mergedRoles = [...new Set([...subject.roles, ...extraRoles])]
-  return { ...subject, roles: mergedRoles }
+  return withRoles(subject, mergedRoles)
 }
 
 /** An actor as an event spread, so an unattributed event has no `actor` key rather than `undefined`. */

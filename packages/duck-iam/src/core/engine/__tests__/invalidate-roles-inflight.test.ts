@@ -15,7 +15,6 @@ function makeBag(): IEngineCacheBag<Role> {
     inFlight: {
       merged: { value: null },
       policies: { value: null },
-      rbac: { value: null },
       roles: { value: null },
       subjects: new Map(),
     },
@@ -100,18 +99,19 @@ describe('an invalidation drops in-flight subject loads', () => {
   )
 })
 
-describe('invalidateRoles outdates a table that is still being built', () => {
+describe('invalidateRoles outdates what is still being built', () => {
+  const POST = { attributes: {}, type: 'post' }
   const READ_POST = [{ action: 'read', resource: 'post' }]
   // 40 roles ahead of another put it past the first 32-bit word of the grant masks.
   const pads = Array.from({ length: 40 }, (_, i) => ({ id: `pad-${i}`, name: 'Pad', permissions: [] }))
 
-  /** Runs `change` while a check waits for its table to be built, and returns the answers before and after it. */
+  /** Runs `change` while `read` waits for the policies, and returns the answers before and after it. */
   async function changeMidBuild(
     adapter: IamMemoryAdapter,
     change: () => Promise<void>,
+    engine: Pick<IamEngine, 'cache' | 'can'> = new IamEngine({ adapter }),
+    read = () => engine.can('u1', 'read', POST),
   ): Promise<{ after: boolean; before: boolean }> {
-    const engine = new IamEngine({ adapter })
-    const read = () => engine.check('u1', 'read', { attributes: {}, type: 'post' })
     const before = await read()
 
     let parked = (): void => {}
@@ -130,7 +130,7 @@ describe('invalidateRoles outdates a table that is still being built', () => {
       return listPolicies(opts)
     }
 
-    // Only the table needs rebuilding now. It reads the cached roles, then waits for the policies.
+    // Only what the policies are part of needs rebuilding now. It reads the cached roles, then waits for the policies.
     engine.cache.invalidatePolicies()
     const inFlight = read()
     await isParked
@@ -150,6 +150,29 @@ describe('invalidateRoles outdates a table that is still being built', () => {
     const drop = () => adapter.saveRole({ ...editor, permissions: [] })
     expect(await changeMidBuild(adapter, drop)).toEqual({ after: false, before: true })
   })
+
+  // The interpreter reads the roles as a policy of their own, which is kept apart from the table.
+  it.each(['and', 'allow-overrides', 'first-applicable'] as const)(
+    'nor does the interpreter keep it, under `%s`',
+    async (policyCombine) => {
+      const editor = { id: 'editor', name: 'Editor' }
+      for (const ask of ['can', 'explain'] as const) {
+        const adapter = new IamMemoryAdapter<string, string, string, string>({
+          assignments: { u1: ['editor'] },
+          roles: [{ ...editor, permissions: READ_POST }],
+        })
+        const engine = new IamEngine<string, string, string, string, 'development'>({
+          adapter,
+          mode: 'development',
+          policyCombine,
+        })
+        const read = async () =>
+          ask === 'can' ? engine.can('u1', 'read', POST) : (await engine.explain('u1', 'read', POST)).decision.allowed
+        const drop = () => adapter.saveRole({ ...editor, permissions: [] })
+        expect([ask, await changeMidBuild(adapter, drop, engine, read)]).toEqual([ask, { after: false, before: true }])
+      }
+    },
+  )
 
   it('a role added mid-build, past the 32nd, counts in the next check', async () => {
     const first: AccessControl.IRole = { id: 'first', name: 'First', permissions: READ_POST }

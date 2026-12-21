@@ -3,8 +3,10 @@
  * `INVALID_TYPE` issues, never a `TypeError`, and a string `inherits` is not walked per character.
  */
 import { describe, expect, it } from 'vitest'
+import { type IamError, metaOf } from '../../errors'
+import { assertReadableRows } from '../../evaluate/evaluate.libs'
 import type { AccessControl } from '../../types'
-import { validateRoles } from '../validate'
+import { validateRole, validateRoles } from '../validate'
 
 /** Malformed inputs, cast at the boundary the function guards. */
 const MALFORMED: readonly (readonly [string, unknown])[] = [
@@ -19,6 +21,13 @@ const MALFORMED: readonly (readonly [string, unknown])[] = [
   ['no permissions', { id: 'r1' }],
   ['a non-array permissions', { id: 'r1', permissions: 'all' }],
   ['a string inherits', { id: 'r1', inherits: 'admin', permissions: [] }],
+  ['a parent that is not a string', { id: 'r1', inherits: [7], permissions: [] }],
+  ['a hole among the parents', { id: 'r1', inherits: new Array(1), permissions: [] }],
+  ['text for a permission', { id: 'r1', permissions: ['read'] }],
+  ['null for a permission', { id: 'r1', permissions: [null] }],
+  ['a hole among the permissions', { id: 'r1', permissions: new Array(1) }],
+  ['a list for an action', { id: 'r1', permissions: [{ action: ['read'], resource: 'post' }] }],
+  ['no resource', { id: 'r1', permissions: [{ action: 'read' }] }],
 ]
 
 const GOOD: AccessControl.IRole = { id: 'reader', inherits: [], name: 'Reader', permissions: [] }
@@ -36,14 +45,49 @@ describe('validateRoles on input it does not trust', () => {
     it(`reports ${label} as an issue instead of throwing`, () => {
       // The cast is the point: this is the untrusted value the signature exists to accept.
       const roles = [role] as unknown as readonly AccessControl.IRole[]
-      const result = validateRoles(roles)
-      expect({
-        code: result.issues[0]?.code,
-        errorCount: result.issues.filter((i) => i.type === 'error').length,
-        valid: result.valid,
-      }).toEqual({ code: 'INVALID_TYPE', errorCount: 1, valid: false })
+      for (const declared of [undefined, { actions: ['read'], resources: ['post'] }]) {
+        const result = validateRoles(roles, declared)
+        expect({
+          code: result.issues[0]?.code,
+          errorCount: result.issues.filter((i) => i.type === 'error').length,
+          valid: result.valid,
+        }).toEqual({ code: 'INVALID_TYPE', errorCount: 1, valid: false })
+      }
     })
   }
+
+  // A row that the engine cannot read is one that denies everybody, so none may pass here. An empty id it can read.
+  it('names each row the engine refuses, with the same words', () => {
+    for (const [label, role] of MALFORMED) {
+      const roles = [role] as unknown as readonly AccessControl.IRole[]
+      let refused: string | undefined
+      try {
+        assertReadableRows([], roles)
+      } catch (err) {
+        refused = metaOf(err as IamError<'IAM_POLICY_COMPILE_FAILED'>, 'IAM_POLICY_COMPILE_FAILED')?.detail
+      }
+      const message = validateRoles(roles).issues[0]?.message ?? ''
+      const words = message.replace('Role at index 0', '')
+      if (label === 'an empty id') expect({ refused, words }).toEqual({ refused: undefined, words: ': `id` is empty' })
+      else expect(refused?.replace(/^role ("r1"|at index 0)/, '')).toBe(words)
+    }
+  })
+
+  it('names a scope that no text can be made of, instead of throwing over its own message', () => {
+    const scope = JSON.parse('{ "toString": 1 }')
+    const row = { id: 'r1', permissions: [{ action: 'read', resource: 'post', scope }], scope }
+    const { issues } = validateRoles([row] as unknown as readonly AccessControl.IRole[], { scopes: ['org-1'] })
+    expect(issues.map(({ code, path }) => `${code} ${path}`)).toEqual([
+      'UNREACHABLE_TARGET permissions[0]',
+      'UNREACHABLE_TARGET scope',
+    ])
+  })
+
+  it('reads `inherits: null` as none, as the engine and `validateRole` do', () => {
+    const row = { id: 'r1', inherits: null, name: 'R1', permissions: [{ action: 'read', resource: 'post' }] }
+    expect(validateRoles([row] as unknown as readonly AccessControl.IRole[])).toEqual({ issues: [], valid: true })
+    expect(validateRole(row).valid).toBe(true)
+  })
 
   it('a malformed entry does not stop the good roles beside it from being checked', () => {
     const roles = [

@@ -132,6 +132,8 @@ await adapter.getSubjectRoles('alice')        // ['viewer']
 await adapter.getSubjectScopedRoles('alice')  // [{ role: 'admin', scope: 'org-1' }]
 ```
 
+Return the ids as text, not the rows they came from. When a role id or a scope is anything else, every check that needs it is denied, and `onError` gets `IAM_VALIDATION_FAILED`: a deny that targets the role could not be matched.
+
 `setSubjectAttributes` merges. Redis, Prisma and Drizzle implement it as a read-then-spread and do not wrap that in a transaction, so two concurrent merges to the same subject can lose one of them; use an atomic update in your backend if that matters to you (a MongoDB `$set`, a DynamoDB `UpdateExpression`, a SQL `jsonb ||`).
 
 ### Guards the sketches below elide

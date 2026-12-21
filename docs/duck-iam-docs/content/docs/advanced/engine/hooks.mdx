@@ -46,6 +46,7 @@ An awaited hook is waited for at most `hookTimeoutMs`, five seconds unless you s
     C->>E: can / check / authorize
     E->>H: beforeEvaluate
     H-->>E: possibly modified request
+    E->>E: refuse a request that cannot be read
     E->>E: ensureEnvNow defaults environment.now
     E->>E: compiled lookup, plus the interpreter in development
     E->>H: onPolicyError per broken policy
@@ -54,7 +55,7 @@ An awaited hook is waited for at most `hookTimeoutMs`, five seconds unless you s
     E->>H: onMetrics
     E-->>C: decision or boolean`} />
 
-Two ordering facts that matter. First, `ensureEnvNow` runs **after** `beforeEvaluate`, so a hook that pins `environment.now` for a test or a replay wins; the engine only injects a clock when nobody set one. Second, `afterEvaluate`, `onDeny` and `onMetrics` all run outside the evaluation `try` block, which is what makes the throw semantics below possible.
+Three ordering facts that matter. First, `ensureEnvNow` runs **after** `beforeEvaluate`, so a hook that pins `environment.now` for a test or a replay wins; the engine only injects a clock when nobody set one. Second, the request is checked after the hook too, so the hook may turn a list that a catch-all route gave into text. Do not leave the scope or the roles to it: the scoped roles are merged before the hook runs. Third, `afterEvaluate`, `onDeny` and `onMetrics` all run outside the evaluation `try` block, which is what makes the throw semantics below possible.
 
 A check the engine denies without evaluating it takes a shorter path:
 
@@ -183,8 +184,9 @@ Fires when the engine caught something and fell back to a fail-closed verdict:
 
 - The adapter threw, timed out, or returned more rows than `maxPolicies` / `maxRoles`.
 - A subject load was shed because `maxConcurrentSubjectLoads` was reached (`IAM_ENGINE_SUBJECT_LOAD_SHED`).
-- `beforeEvaluate` threw, or returned a request whose `subject.roles` is not an array. Read as "no roles", that would skip every deny that targets a role.
-- The action or the resource type is not a string, and a role grants a pattern such as `org.*` that it would have to be compared with.
+- `beforeEvaluate` threw, or returned a request without a `subject.roles` list. Read as "no roles", that would skip every deny that targets a role.
+- The request cannot be read: an id, the action, the resource type or the scope is not text, or the roles are not a list of text. No rule could match such a value, so a deny that names it would be skipped. `permissions()` throws instead when it is one of your checks that cannot be read.
+- A condition reads a field that your object inherits and that is no getter of its class. See [resolve](/duck-iam/advanced/utilities#resolve).
 - Anything internal threw, which indicates a bug - including a development-mode disagreement between the compiled table and the interpreter.
 
 A compiled table that cannot be built lands here too, on every request. A malformed policy or role is also reported to `onPolicyError`, with the id of the policy at fault, or `__rbac__` for a role.

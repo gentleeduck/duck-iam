@@ -1,7 +1,7 @@
 // Cache-fronted loaders, kept out of the engine class so single-flight, timeouts and row caps test in isolation.
 
 import type { IamLRUCache } from '../../shared/cache'
-import { throwIamError } from '../errors'
+import { hasIamErrorCode, throwIamError } from '../errors'
 import { toErrorMessage } from '../errors/normalize'
 import { resolveEffectiveRoles, rolesToPolicy } from '../rbac'
 import { namedScope } from '../rbac/rbac.libs'
@@ -35,7 +35,7 @@ export interface IIamLoaderDeps<
   reportUndefinedAssignedRole: (subjectId: string, roleId: string) => void
 
   /** Throws when a stored row cannot be read, and reports it, as building the compiled table does. */
-  refuseBrokenRows: (policies: readonly AccessControl.IPolicy[], roles: readonly AccessControl.IRole[]) => Promise<void>
+  refuseBrokenRows: (policies: readonly AccessControl.IPolicy[], roles: readonly AccessControl.IRole[]) => void
 
   /**
    * Reports a policy whose targets make it unreachable - a `targets.roles` naming no stored role, or an
@@ -63,9 +63,9 @@ export function expiryOf(...sources: readonly object[]): number {
 
 /**
  * Cache-or-load-once for a single key: a cache hit returns immediately, an in-flight load is joined, and
- * everything else runs exactly once through {@link runSingleFlight}. Shared by {@link loadAllCapped},
- * {@link loadRbacPolicy} and {@link loadAllPolicies}, which differ only in which cache/key/slot they read and
- * what `build` does. What is built from other cached values names their {@link expiryOf} as `notAfter`.
+ * everything else runs exactly once through {@link runSingleFlight}. Shared by {@link loadAllCapped} and
+ * {@link loadAllPolicies}, which differ only in which cache/key/slot they read and what `build` does. What is built
+ * from other cached values names their {@link expiryOf} as `notAfter`.
  */
 async function cacheOrBuild<T extends object>(opts: {
   cache: IamLRUCache<T>
@@ -147,16 +147,16 @@ export async function loadPolicies<
 }
 
 /** The roles of each loaded list by id, so that loading a subject does not walk the whole catalog. */
-const roleIndexes = new WeakMap<readonly AccessControl.IRole[], ReadonlyMap<string, AccessControl.IRole>>()
+const roleMaps = new WeakMap<readonly AccessControl.IRole[], ReadonlyMap<string, AccessControl.IRole>>()
 
 /** `roles` by id, the last of two with one id winning. WARN: built once per list, so never edit a list it was given. */
 function rolesById(roles: readonly AccessControl.IRole[]): ReadonlyMap<string, AccessControl.IRole> {
-  const known = roleIndexes.get(roles)
+  const known = roleMaps.get(roles)
   if (known) return known
-  // A row that is not an object is passed over here: the table refuses it by name, and answers nothing until it is gone.
-  const index = new Map(roles.filter(Boolean).map((r) => [r.id, r]))
-  roleIndexes.set(roles, index)
-  return index
+  // Nobody holds a row that is `null`. The table refuses it by its place in the list.
+  const byId = new Map(roles.filter(Boolean).map((role) => [role.id, role]))
+  roleMaps.set(roles, byId)
+  return byId
 }
 
 /**
@@ -228,9 +228,17 @@ export async function resolveSubject<
           : Promise.resolve(null),
       ])
       const byId = rolesById(allRoles)
-      const roles = resolveEffectiveRoles(assignedRoles, byId, (roleId) =>
-        deps.reportUndefinedAssignedRole(subjectId, roleId),
-      )
+      const closureOf = (held: string[]): string[] => {
+        try {
+          return resolveEffectiveRoles(held, byId, (roleId) => deps.reportUndefinedAssignedRole(subjectId, roleId))
+        } catch (err) {
+          // SECURITY: a held role whose parents cannot be read. Loaded without them, the subject would pass every deny
+          // that targets one, for as long as it is cached and also once the row is repaired.
+          if (hasIamErrorCode(err, 'IAM_POLICY_COMPILE_FAILED')) deps.refuseBrokenRows([], allRoles)
+          throw err
+        }
+      }
+      const roles = closureOf(assignedRoles)
       const scopedRolesFn = deps.adapter.getSubjectScopedRoles
       const assignedScopedRoles = scopedRolesFn
         ? await deps.withTimeout((opts) => scopedRolesFn.call(deps.adapter, subjectId, opts), 'getSubjectScopedRoles')
@@ -238,9 +246,8 @@ export async function resolveSubject<
       // Scoped assignments close over `inherits` too. Inherited roles take their own `IRole.scope` (as
       // `rolesToPolicy` gates them), else the row's; the directly assigned role keeps `sr.scope`.
       const scopedRoles = assignedScopedRoles?.flatMap((sr) =>
-        resolveEffectiveRoles([sr.role], byId, (roleId) => deps.reportUndefinedAssignedRole(subjectId, roleId)).map(
-          (role) =>
-            role === sr.role ? { ...sr, role } : { ...sr, role, scope: namedScope(byId.get(role)?.scope) ?? sr.scope },
+        closureOf([sr.role]).map((role) =>
+          role === sr.role ? { ...sr, role } : { ...sr, role, scope: namedScope(byId.get(role)?.scope) ?? sr.scope },
         ),
       )
       const rolesLapse = expiryOf(allRoles)
@@ -273,22 +280,23 @@ export function mergePolicies(
   return rbacPolicy.rules.length === 0 ? [...policies] : [rbacPolicy, ...policies]
 }
 
-/** {@link rbacPolicyOf} the `roles` that were just loaded, memoized for as long as they are cached. */
-export async function loadRbacPolicy<
+/**
+ * {@link rbacPolicyOf} the `roles`, memoized for as long as they are the cached list.
+ * SECURITY: a role can change after they were read. What they give is then good for this load alone; kept, it would go
+ * on granting what the role has lost.
+ */
+export function loadRbacPolicy<
   TAction extends string,
   TResource extends string,
   TRole extends string,
   TScope extends string,
->(
-  deps: IIamLoaderDeps<TAction, TResource, TRole, TScope>,
-  roles: AccessControl.IRole[],
-): Promise<AccessControl.IPolicy> {
-  return cacheOrBuild({
-    cache: deps.rbacPolicyCache,
-    key: 'rbac',
-    slot: deps.inFlight.rbac,
-    build: async () => ({ notAfter: expiryOf(roles), value: rbacPolicyOf(roles, deps.scopeMode) }),
-  })
+>(deps: IIamLoaderDeps<TAction, TResource, TRole, TScope>, roles: AccessControl.IRole[]): AccessControl.IPolicy {
+  if (deps.roleCache.peek('all') !== roles) return rbacPolicyOf(roles, deps.scopeMode)
+  const cached = deps.rbacPolicyCache.get('rbac')
+  if (cached) return cached
+  const policy = rbacPolicyOf(roles, deps.scopeMode)
+  deps.rbacPolicyCache.set('rbac', policy, expiryOf(roles))
+  return policy
 }
 
 /**
@@ -307,10 +315,9 @@ export async function loadAllPolicies<
     slot: deps.inFlight.merged,
     build: async () => {
       const [policies, roles] = await Promise.all([loadPolicies(deps), loadRoles(deps)])
-      await deps.refuseBrokenRows(policies, roles)
-      const rbacPolicy = await loadRbacPolicy(deps, roles)
+      deps.refuseBrokenRows(policies, roles)
       deps.reportPolicyTargetProblems(policies, roles)
-      return { notAfter: expiryOf(policies, rbacPolicy), value: mergePolicies(rbacPolicy, policies) }
+      return { notAfter: expiryOf(policies, roles), value: mergePolicies(loadRbacPolicy(deps, roles), policies) }
     },
   })
 }

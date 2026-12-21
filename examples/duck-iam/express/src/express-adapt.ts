@@ -1,12 +1,11 @@
 import type { Middleware, Req } from '@gentleduck/iam/server/express'
 import type { Request, RequestHandler } from 'express'
 
-// Express 5's route params are `string | string[]`; duck-iam's `Req.params` wants plain strings.
+// Express 5's route params are `string | string[]`; duck-iam's `Req.params` wants plain strings. A wildcard such as
+// `/files/*id` gives the list of segments it matched. Dropping it would leave the guard without the id it checks.
 function stringParams(params: Request['params']): Record<string, string> {
   const out: Record<string, string> = {}
-  for (const [key, value] of Object.entries(params)) {
-    if (typeof value === 'string') out[key] = value
-  }
+  for (const [key, value] of Object.entries(params)) out[key] = Array.isArray(value) ? value.join('/') : value
   return out
 }
 

@@ -1,4 +1,5 @@
 /** biome-ignore-all lint/style/noNonNullAssertion: hot-path index iteration is guarded by `i < arr.length`. */
+import { textListProblem } from '../../shared/text-list'
 import { evalConditionGroup, matchesUnconditionally } from '../conditions/conditions'
 import {
   isOperator,
@@ -9,8 +10,9 @@ import {
 } from '../conditions/conditions.libs'
 import { throwIamError } from '../errors'
 import { toError } from '../errors/normalize'
-import { IAM_RBAC_POLICY_ID } from '../rbac/rbac'
+import { IAM_RBAC_POLICY_ID, refuseRole, roleProblem } from '../rbac/rbac.libs'
 import { matchesAction, matchesResource } from '../resolve'
+import { isPlain, readField } from '../resolve/resolve'
 import type { AccessControl, IamRequest } from '../types'
 import type { Evaluate } from './evaluate.types'
 /**
@@ -22,6 +24,120 @@ export function firstApplicableOrder<T>(items: readonly T[], idOf: (item: T) => 
   const rbac = items.filter((item) => idOf(item) === IAM_RBAC_POLICY_ID)
   if (rbac.length === 0) return items
   return [...items.filter((item) => idOf(item) !== IAM_RBAC_POLICY_ID), ...rbac]
+}
+
+/** What the engine reads of a request itself, without `resolve()`. */
+const REQUEST_FIELDS = ['action', 'environment', 'resource', 'scope', 'subject'] as const
+const RESOURCE_FIELDS = ['attributes', 'id', 'type'] as const
+const SUBJECT_FIELDS = ['attributes', 'id', 'roles', 'scopedRoles'] as const
+
+/** Throws `IAM_VALIDATION_FAILED` when one of the `fields` of `value` is inherited. See {@link readField}. */
+function assertOwnFields(value: object | undefined, fields: readonly string[], path: string): void {
+  // One that is missing is left to whoever reads it, whose error names the field.
+  if (value == null || isPlain(value)) return
+  for (const field of fields) readField(value, field, `${path}${field}`)
+}
+
+/**
+ * Throws `IAM_VALIDATION_FAILED` when the request, or its subject, inherits a part of what it is.
+ * SECURITY: `resolve()` refuses such a value too, but only where a policy asks for it. The roles and the scope decide
+ * what is granted, and no policy has to name them.
+ */
+export function assertOwnRequest(request: IamRequest.IAccessRequest): void {
+  assertOwnFields(request, REQUEST_FIELDS, '')
+  assertOwnFields(request.subject, SUBJECT_FIELDS, 'subject.')
+}
+
+/** What is wrong with a request that cannot be read. Left out, or `null`, an optional field is none. */
+function requestProblem(
+  { action, resource, scope, subject }: IamRequest.IAccessRequest,
+  loaded: boolean,
+): string | undefined {
+  if (typeof action !== 'string') return '`action` is not a string'
+  if (typeof resource.type !== 'string') return '`resource.type` is not a string'
+  if (resource.id != null && typeof resource.id !== 'string') return '`resource.id` is not a string'
+  if (scope != null && typeof scope !== 'string') return '`scope` is not a string'
+  if (subject.id != null && typeof subject.id !== 'string') return '`subject.id` is not a string'
+  return loaded || subject.roles == null ? undefined : textListProblem('subject.roles', subject.roles)
+}
+
+/**
+ * Throws `IAM_VALIDATION_FAILED` for a request that holds something else where text, or the list of roles, belongs.
+ * SECURITY: a catch-all route hands over its parameter as a list, and `['post-1']` equals no text. A deny that names the
+ * value would be skipped, while an allow on the type still applies.
+ * PERF: `loaded` when the engine made the request, around a subject it has loaded. That spares it going through the
+ * roles on every check: only the resource was handed over.
+ */
+export function assertReadableRequest(request: IamRequest.IAccessRequest, loaded = false): void {
+  if (!loaded) assertOwnRequest(request)
+  assertOwnFields(request.resource, RESOURCE_FIELDS, 'resource.')
+  const problem = requestProblem(request, loaded)
+  if (problem !== undefined) throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [problem] })
+}
+
+/** What stops a stored rule from being read, if anything. Worded to follow the name of the rule. */
+function ruleProblem(rule: AccessControl.IRule | undefined): string | undefined {
+  if (rule == null || typeof rule !== 'object') return ' is not an object'
+  const problem = textListProblem('actions', rule.actions) ?? textListProblem('resources', rule.resources)
+  return problem && `: ${problem}`
+}
+
+/** What stops a stored policy from being read, if anything. */
+function policyProblem(policy: AccessControl.IPolicy): string | undefined {
+  if (!Array.isArray(policy.rules)) return '`rules` is missing or not an array'
+  if (policy.targets != null) {
+    // SECURITY: read as "no targets", the policy would apply to everyone.
+    if (typeof policy.targets !== 'object' || Array.isArray(policy.targets)) return '`targets` is not an object'
+    for (const key of ['actions', 'resources', 'roles'] as const) {
+      const list = policy.targets[key]
+      const problem = list == null ? undefined : textListProblem(`targets.${key}`, list)
+      if (problem !== undefined) return problem
+    }
+  }
+  // By index, which also sees a hole.
+  for (let i = 0; i < policy.rules.length; i++) {
+    const rule = policy.rules[i]
+    const problem = ruleProblem(rule)
+    if (problem === undefined) continue
+    return `${typeof rule?.id === 'string' ? `rule ${JSON.stringify(rule.id)}` : `rule at index ${i}`}${problem}`
+  }
+  return undefined
+}
+
+/** Refuses, by its id or its place, a policy that cannot be read. See `IAM_POLICY_COMPILE_FAILED`. */
+export function assertReadablePolicy(policy: AccessControl.IPolicy, index = 0): void {
+  if (policy === null || typeof policy !== 'object') {
+    const detail = `policy at index ${index} is not an object`
+    throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId: '<unnamed>', detail })
+  }
+  const detail = policyProblem(policy)
+  if (detail === undefined) return
+  if (typeof policy.id === 'string') throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId: policy.id, detail })
+  throwIamError('IAM_POLICY_COMPILE_FAILED', {
+    policyId: '<unnamed>',
+    detail: `policy at index ${index}: ${detail}`,
+  })
+}
+
+/** As {@link assertReadablePolicy}, for a role. */
+function assertReadableRole(role: AccessControl.IRole, index: number): void {
+  const problem = roleProblem(role)
+  if (problem === undefined) return
+  refuseRole(typeof role?.id === 'string' ? `role ${JSON.stringify(role.id)}` : `role at index ${index}`, problem)
+}
+
+/**
+ * Throws for the first stored row that cannot be read, since adapter rows and hand-written configs do not honour the
+ * types.
+ * SECURITY: the interpreter needs this as much as the table. Without it, a role whose `inherits` holds a list loses
+ * that parent, and a deny on the parent with it, and a policy whose `targets` is text applies to everybody.
+ */
+export function assertReadableRows(
+  policies: readonly AccessControl.IPolicy[],
+  roles: readonly AccessControl.IRole[],
+): void {
+  policies.forEach(assertReadablePolicy)
+  roles.forEach(assertReadableRole)
 }
 
 /**

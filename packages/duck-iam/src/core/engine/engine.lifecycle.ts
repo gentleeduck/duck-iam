@@ -51,26 +51,36 @@ export async function preloadEngine(args: {
   loadRoles: () => Promise<readonly AccessControl.IRole[]>
   loadValidator: boolean
 }): Promise<void> {
+  const ready = args.loadForChecks()
   const [policies, roles, validate] = await Promise.all([
     args.loadPolicies(),
     args.loadValidator ? args.loadRoles() : undefined,
     args.loadValidator ? import('../validate') : undefined,
-    args.loadForChecks(),
+    // It stops at the first row it cannot read. The validators name all of them, so they have their say first.
+    ready.catch(() => {}),
   ])
-  if (validate === undefined || roles === undefined) return
-
-  const problems: string[] = []
-  const record = (kind: 'policy' | 'role', id: string, result: IamValidate.IResult): void => {
-    if (result.valid) return
-    const why = result.issues
-      .filter((i) => i.type === 'error')
-      .map((i) => i.message)
-      .join('; ')
-    problems.push(`${kind} "${id}": ${why}`)
+  if (validate !== undefined && roles !== undefined) {
+    assertValidRows([
+      ...policies.map((row, i) => ({ name: nameOf('policy', row, i), result: validate.validatePolicy(row) })),
+      ...roles.map((row, i) => ({ name: nameOf('role', row, i), result: validate.validateRole(row) })),
+    ])
   }
-  for (const policy of policies) record('policy', policy.id, validate.validatePolicy(policy))
-  for (const role of roles) record('role', role.id, validate.validateRole(role))
+  await ready
+}
 
+/** How the preload error names a stored row, which may be anything. */
+function nameOf(kind: 'policy' | 'role', row: { readonly id: string } | null, index: number): string {
+  return typeof row?.id === 'string' ? `${kind} "${row.id}"` : `${kind} at index ${index}`
+}
+
+/** Throws `IAM_ENGINE_PRELOAD_VALIDATION_FAILED` when a row has an error, with every reason it is refused for. */
+function assertValidRows(rows: readonly { readonly name: string; readonly result: IamValidate.IResult }[]): void {
+  const problems = rows
+    .filter(({ result }) => !result.valid)
+    .map(({ name, result }) => {
+      const errors = result.issues.filter((issue) => issue.type === 'error')
+      return `${name}: ${errors.map((issue) => issue.message).join('; ')}`
+    })
   if (problems.length === 0) return
   throwIamError('IAM_ENGINE_PRELOAD_VALIDATION_FAILED', {
     count: problems.length,

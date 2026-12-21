@@ -202,6 +202,28 @@ Use a wrapper when its defaults for subject, resource, and error responses fit. 
 
 Pass `getResourceId`. Every guard takes it: `iamGuard` in Express and Hono, `withIamAccess` in Next.js, `iamNestAccessGuard` in Nest. Without it they read `params.id`, which on `/orgs/:id/posts/:postId` is the org's id, and the check runs on the wrong row. The blanket middleware takes a `getResource` (Express, Hono) or a `getResourceId` (Next.js) instead.
 
+### My route matches a whole path
+
+A catch-all route, `/files/*id` in Express 5 or `[...id]` in Next.js, gives its parameter as a list of path segments. The guards join the one called `id` with `/`, so the resource id is the path the route matched, such as `2026/plan.txt`, and that is what a rule on `resource.id` compares.
+
+If the parameter has another name, or you call the engine yourself, join the list first. What your own `getResourceId` returns is passed on as it is, and the engine denies a request whose id is a list, because no rule could match it. That includes a query parameter or a body field that the caller sent twice.
+
+<Callout tone="warning" title="The id is the path as the caller wrote it">
+  `secret/`, `/secret` and `x/../secret` are other ids than `secret`, so a deny on `secret` does not cover them. If your
+  handler opens the same file for all of them, make one id out of the path first, and use it in both places:
+</Callout>
+
+```ts
+import path from 'node:path'
+
+/** One id per file, however the path is written: `secret/` and `x/../secret` are `/secret` too. */
+const fileIdOf = (req: Request) => path.posix.resolve('/', [req.params.path].flat().join('/'))
+
+app.get('/files/*path', iamGuard(engine, 'read', 'file', { getResourceId: fileIdOf }), (req, res) => {
+  res.sendFile(fileIdOf(req), { root: FILES_DIR })
+})
+```
+
 ### Owner checks
 
 Write the ownership condition as a policy rule on `resource.attributes.ownerId`. The wrappers never load the record, so by default that attribute is empty and the rule cannot fire, a deny included. Either hand the guard `getResourceAttributes`, which may be async and receives the resolved resource id, or evaluate the rule in the handler after loading the record. [Chapter 6](/duck-iam/course/chapter-6) of the course walks through the second pattern.

@@ -241,14 +241,13 @@ The order matters and several steps exist because of a specific past failure.
 ```mermaid
 flowchart TD
     A["authorize(request)"] --> B["t0 = performance.now() — only if a timing hook is wired"]
-    B --> C{"subject.roles is an Array?"}
-    C -->|no| D["replace with [] — a string would substring-match `contains <role>`"]
-    C -->|yes| E
-    D --> E{"req.scope AND subject.scopedRoles non-empty?"}
-    E -->|yes| F["enrichSubjectWithScopedRoles"]
-    E -->|no| G
-    F --> G["hooks.beforeEvaluate(req) — may replace the request"]
-    G --> H["ensureEnvNow — default environment.now AFTER the hook"]
+    B --> C{"req.scope, and subject.scopedRoles is not an empty list?"}
+    C -->|yes| D["enrichSubjectWithScopedRoles — throws for a scope or roles that are no text"]
+    C -->|no| E
+    D --> E["hooks.beforeEvaluate(req) — may replace the request"]
+    E --> F{"every id, the action, the type and the scope are text, and subject.roles is a list of text?"}
+    F -->|no| G["throw IAM_VALIDATION_FAILED, which denies"]
+    F -->|yes| H["ensureEnvNow — default environment.now AFTER the hook"]
     H --> I["_evaluateOnce(req, onPolicyError, signals)"]
     I --> J{"action or resource.type is the reserved refusal token?"}
     J -->|yes| K["deny with failure:'input', no policy read"]
@@ -257,6 +256,20 @@ flowchart TD
     N --> L
     L --> M["_emitMetrics(req, allowed, t0, failOpen)"]
 ```
+
+The request is checked *after* `beforeEvaluate`, so the hook may turn a list that
+a catch-all route gave into text, and what the hook returns is checked as well.
+The scoped roles are merged before the hook, so a scope or roles that are no text
+are refused there already: the merge cannot read them, and a hook would come too
+late. `explain()` and each check of `permissions()` go through the same step
+(`_prepare`, `engine.ts`).
+
+What the engine adds to a request, it adds to a copy, and a spread copies an
+object's own fields only. So a request or a subject that is an instance of a class
+is read into a plain object first (`plainRequest`, `engine.libs.ts`), and an
+`environment` that is one keeps its class when the clock is added. Otherwise its
+getters would be missing from the copy, and so would a deny that asks about them
+(`request-made-of-classes.test.ts`).
 
 `ensureEnvNow` runs *after* `beforeEvaluate` so a hook-pinned clock (tests,
 replay) survives while an ordinary request still gets a real one. It returns the
@@ -323,8 +336,10 @@ absent one (`engine-permissions-key-collision.test.ts`).
 
 Behaviour worth knowing:
 
-- **Batches over 1024 checks throw.** Unlike `can`/`check`, an invalid batch is a
-  caller bug, not a fail-closed deny.
+- **A batch over 1024 checks throws, and so does a check whose `action`,
+  `resource`, `resourceId` or `scope` is not text.** Unlike `can`/`check`, an
+  invalid batch is a caller bug, not a fail-closed deny. A key is made of text, so
+  the map would have no place for the answer either.
 - **The table is built up front**, alongside `resolveSubject`, so a failure to
   load or compile denies the whole batch, and is reported once, instead of
   surfacing on whichever check happened to run first. `'first-applicable'` has no
@@ -408,6 +423,11 @@ cache. Note the asymmetry with `can`/`check`: an invalid `subjectId` returns
 `[]`, but **an adapter failure rejects**. There is no try/catch around
 `_resolveSubject` here, nor in `explain` — those two are the read methods that
 reject rather than deny. Callers wiring either into a UI need their own catch.
+
+It also rejects where the list would have a hole: for a `scope` that is not text,
+and when the subject holds, in any scope, a role whose `inherits` cannot be read
+(`assertWholeRoles`, `engine.loaders.ts`). A check does not need that last one. It
+asks the table, and the table cannot be built while such a role is stored.
 
 Unlike `can`/`check`/`explain`, `getEffectiveRoles` calls
 `enrichSubjectWithScopedRoles` unconditionally; the function itself returns the
@@ -528,8 +548,9 @@ configuration mistake throws.
 | Development table/interpreter disagreement | `false` + `console.error` | `onError` |
 | The adapter returns more than `maxRoles` roles or `maxPolicies` policies | `false` for every request until the cap is raised | `onError` with `IAM_ENGINE_ROW_CAP_EXCEEDED` |
 | The subject holds a role that inherits another from more than 32 levels up | `false` for every request of that subject — a role list cut short would lose the denies on the role it misses | `onError` with `IAM_INHERITANCE_TOO_DEEP` |
-| `beforeEvaluate` returns a request whose `subject.roles` is not an array | `false` — read as "no roles", it would skip every deny that targets a role | `onError` with `IAM_VALIDATION_FAILED` |
-| The action or resource type is not a string, and a role grants a pattern such as `org.*` it would be compared with | `false` | `onError` with `IAM_VALIDATION_FAILED` |
+| The request holds something else than text in `action`, `resource.type`, `resource.id`, `scope` or `subject.id` — the list a catch-all route gives, a number, an object | `false` — it equals no text, so a deny that names the value would be skipped. An id or a scope that is left out, or `null`, is none | `onError` with `IAM_VALIDATION_FAILED` |
+| The subject's roles are not a list of text: in `subject.roles`, in `subject.scopedRoles` when the request names a scope, or in what the adapter's `getSubjectRoles` returned | `false` — a deny that targets the role would be skipped | `onError` with `IAM_VALIDATION_FAILED` |
+| `beforeEvaluate` returns such a request, or one without a `subject.roles` list | `false` — read as "no roles", it would skip every deny that targets a role | `onError` with `IAM_VALIDATION_FAILED` |
 
 The Indeterminate contract is the load-bearing one. `voteOfThrown`
 (`compiled.lookup.ts`) gives the vote a policy casts when it throws: deny when the
@@ -558,9 +579,9 @@ precisely because role permissions are allow-only — there is no deny to lose.
 | --- | --- |
 | `new IamEngine(...)` | Any of the config guards in §2.2 |
 | `setInvalidator(x)` | `x` is neither `null` nor an object with `publish` **and** `subscribe` methods (`IAM_ENGINE_INVALIDATOR_SHAPE_INVALID`) |
-| `explain()` | Engine is in production mode, `subjectId` is malformed, or the subject cannot be resolved, as above for `getEffectiveRoles()` (no catch on this path either) |
-| `permissions()` | `subjectId` malformed, or `checks.length > 1024` |
-| `getEffectiveRoles()` | The adapter read fails, or the subject holds a role with a chain of more than 32 levels (no catch on this path) |
+| `explain()` | Engine is in production mode, `subjectId` is malformed, the request holds something else than text where text belongs (§5.1), or the subject cannot be resolved, as for `getEffectiveRoles()` below (no catch on this path either) |
+| `permissions()` | `subjectId` malformed, `checks.length > 1024`, or a check whose `action`, `resource`, `resourceId` or `scope` is not text |
+| `getEffectiveRoles()` | `scope` is not text, the adapter read fails or does not answer with role ids, or the subject holds a role with a chain of more than 32 levels or with an `inherits` that cannot be read (no catch on this path) |
 | `withTransaction(client)` | The adapter has no `withClient` |
 | `engine.admin.*` | Input validation (see §9), validator rejection, adapter errors |
 | `preload()` | The policy or role load fails, the table cannot be built, or `{ validator: true }` finds an invalid stored policy or role |

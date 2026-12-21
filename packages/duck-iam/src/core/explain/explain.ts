@@ -1,5 +1,5 @@
 import { iamIsReservedRefusal } from '../../shared/reserved'
-import { firstApplicableOrder } from '../evaluate/evaluate.libs'
+import { assertReadablePolicy, assertReadableRequest, firstApplicableOrder } from '../evaluate/evaluate.libs'
 import type { AccessControl, IamRequest } from '../types'
 import { tracePolicy } from './explain.libs'
 import type { Explain } from './explain.types'
@@ -11,6 +11,8 @@ import type { Explain } from './explain.types'
  * @param subjectInfo   Subject metadata (id, roles, scoped roles applied).
  * @param combine       Cross-policy combine strategy (defaults to `'and'`).
  * @returns A full {@link Explain.IResult} describing every policy trace and the final decision.
+ * @throws `IAM_VALIDATION_FAILED` for a request that a check refuses, and `IAM_POLICY_COMPILE_FAILED` for a policy that
+ *   cannot be read.
  */
 export function explainEvaluation(
   policies: AccessControl.IPolicy[],
@@ -19,6 +21,8 @@ export function explainEvaluation(
   subjectInfo: Explain.ISubjectInfo,
   combine: AccessControl.PolicyCombine = 'and',
 ): Explain.IResult {
+  assertReadableRequest(request)
+  policies.forEach(assertReadablePolicy)
   const start = performance.now()
 
   const policyTraces = policies.map((p) => tracePolicy(p, request, defaultEffect))

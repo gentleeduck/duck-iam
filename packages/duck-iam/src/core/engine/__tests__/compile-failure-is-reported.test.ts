@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
+import { iamEvaluate, iamEvaluatePolicy, iamEvaluatePolicyFast } from '../..'
 import { type IamError, metaOf, throwIamError } from '../../errors'
+import { explainEvaluation } from '../../explain'
 import type { AccessControl } from '../../types'
 import { IamEngine } from '../engine'
 
@@ -242,9 +244,10 @@ describe('a compile failure fails closed and is reported', () => {
   it.each(
     (['production', 'development'] as const).flatMap((mode) => [
       { mode, row: { id: 'bad', name: 'bad' } },
+      { mode, row: { id: 'role-0', inherits: 5, name: 'held', permissions: [] } },
       { mode, row: null },
     ]),
-  )('$mode: permissions() reports it once and denies every check: a role that is $row', async ({ mode, row }) => {
+  )('$mode: permissions() reports it and denies every check: a role that is $row', async ({ mode, row }) => {
     const errors: Error[] = []
     const policyErrors: Error[] = []
     const denies: unknown[] = []
@@ -268,7 +271,10 @@ describe('a compile failure fails closed and is reported', () => {
     const checks = ['post', 'page', 'file'].map((resource) => ({ action: 'read', resource }))
     expect(Object.values(await engine.permissions('u1', checks))).toEqual([false, false, false])
     expect(errors.map((err) => (err as IamError).code)).toEqual(['IAM_POLICY_COMPILE_FAILED'])
-    expect(policyErrors).toEqual(errors)
+    // Not once for each check, but once for each load that meets the row. The person's is one when they hold the role.
+    expect(policyErrors.length).toBeLessThanOrEqual(row?.id === 'role-0' ? 2 : 1)
+    expect(policyErrors).toEqual(policyErrors.map(() => errors[0]))
+    expect(policyErrors).not.toEqual([])
     expect(denies).toEqual(['evaluation', 'evaluation', 'evaluation'])
   })
 
@@ -287,8 +293,9 @@ describe('a compile failure fails closed and is reported', () => {
   })
 })
 
-// `explain()` and `first-applicable` run the interpreter alone. It passes over some of the rows the table refuses, so a
-// deny went missing there, or a policy meant for a few applied to everybody.
+// `explain()` and `first-applicable` run the interpreter alone. It passed over some of the rows the table refuses, so a
+// deny went missing there, or a policy meant for a few applied to everybody. On the others it threw a `TypeError` that
+// named no row.
 describe('a broken row is refused as well where no table is built', () => {
   const POST = { attributes: {}, type: 'post' }
   const ROLES = [
@@ -320,13 +327,13 @@ describe('a broken row is refused as well where no table is built', () => {
         'role "staff": `inherits[0]` is not a string',
       ],
       [
-        'an action that is a list, so the deny on it is missed',
+        'an action that is a list, which threw a `TypeError`',
         { policies: policy([rule('allow'), rule('deny', { actions: [['read']] })]) },
         'guard',
         'rule "the-deny": `actions[0]` is not a string',
       ],
       [
-        'a target that is a list, so the whole policy is passed over',
+        'a target that is a list, which threw a `TypeError`',
         { policies: policy([rule('deny')], { targets: { resources: [['post']] } }) },
         'guard',
         '`targets.resources[0]` is not a string',
@@ -360,7 +367,7 @@ describe('a broken row is refused as well where no table is built', () => {
       mode: 'development',
       policyCombine,
     })
-    return { engine, errors, told }
+    return { adapter, engine, errors, told }
   }
 
   it.each(ROWS)('first-applicable denies and names %s', async (_what, stored, policyId, detail) => {
@@ -381,14 +388,104 @@ describe('a broken row is refused as well where no table is built', () => {
     },
   )
 
-  it('prints one line for it, however many checks there are, and answers once it is repaired', async () => {
+  // A person's roles are read before any of this, so it is there that a role they hold turns out to be broken.
+  it.each([
+    ['text', 'banned'],
+    ['a number', 5],
+    ['an object', { 0: 'banned' }],
+    ['a Set', new Set(['banned'])],
+  ])('a role the person holds that inherits %s is named just the same', async (_what, inherits) => {
+    const told = ['__rbac__', 'role "staff": `inherits` is not an array']
+    for (const policyCombine of ['and', 'first-applicable'] as const) {
+      for (const scope of [undefined, 'org-1']) {
+        const { adapter, engine, ...seen } = build({ roles: [ROLES[1], { ...ROLES[0], inherits }] }, policyCombine)
+        if (scope !== undefined) await adapter.assignRole('u2', 'staff', scope)
+        const id = scope === undefined ? 'u1' : 'u2'
+        expect(await engine.check(id, 'read', POST, undefined, scope)).toMatchObject({ failure: 'evaluation' })
+        expect(seen).toEqual({ errors: ['IAM_POLICY_COMPILE_FAILED'], told: [told] })
+        const explain = engine.explain(id, 'read', POST, undefined, scope)
+        await expect(explain).rejects.toThrow('IAM_POLICY_COMPILE_FAILED')
+        await expect(engine.getEffectiveRoles(id, scope)).rejects.toThrow('IAM_POLICY_COMPILE_FAILED')
+        expect(seen.told).toEqual([told, told, told])
+        // Somebody else's roles are all there.
+        await adapter.assignRole('u3', 'banned')
+        expect(await engine.getEffectiveRoles('u3', scope)).toEqual(['banned'])
+      }
+    }
+  })
+
+  // What the row hides is missing from the person's roles, so nobody may be remembered with those.
+  it.each([
+    ['text', 'banned'],
+    ['a number', 5],
+    ['a list that holds a number', [5]],
+  ])('whoever holds a role that inherits %s is read again once it is repaired', async (_what, inherits) => {
+    const rolesWith = (parents: unknown) => [{ ...ROLES[0], inherits: parents }, ROLES[1]]
+    for (const policyCombine of ['and', 'first-applicable'] as const) {
+      for (const scope of [undefined, 'org-1']) {
+        const stored = {
+          policies: policy([rule('deny')], { targets: { roles: ['banned'] } }),
+          roles: rolesWith(inherits),
+        }
+        const { adapter, engine } = build(stored, policyCombine)
+        await adapter.assignRole('u2', 'staff', scope)
+        const can = () => engine.can('u2', 'read', POST, undefined, scope)
+        expect(await can()).toBe(false)
+        // Repaired in the database, while the engine hears about another role only.
+        stored.roles = rolesWith(['banned'])
+        engine.cache.invalidateRoles('another')
+        expect(await can()).toBe(false)
+        stored.roles = rolesWith([])
+        engine.cache.invalidateRoles()
+        expect(await can()).toBe(true)
+      }
+    }
+  })
+
+  it('getEffectiveRoles() refuses too when the broken role itself counts in another scope', async () => {
+    // What "gone" inherits would count in org-1, where the person holds "staff".
+    const gone = { id: 'gone', inherits: 'banned', name: 'Gone', permissions: [], scope: 'org-2' }
+    const { adapter, engine } = build({ roles: [{ ...ROLES[0], inherits: ['gone'] }, ROLES[1], gone] }, 'and')
+    await adapter.assignRole('u2', 'staff', 'org-1')
+    await expect(engine.getEffectiveRoles('u2', 'org-1')).rejects.toThrow('IAM_POLICY_COMPILE_FAILED')
+  })
+
+  it.each(ROWS.filter(([, , policyId]) => policyId === 'guard'))(
+    'the evaluators that run without an engine refuse and name %s',
+    (_what, stored, policyId, detail) => {
+      const policies = stored.policies as AccessControl.IPolicy[]
+      const policy = policies[0] as AccessControl.IPolicy
+      const request = { action: 'read', resource: POST, subject: { attributes: {}, id: 'u1', roles: [] } }
+      const about = { originalRoles: [], scopedRolesApplied: [], subjectId: 'u1' }
+      for (const evaluate of [
+        () => iamEvaluate(policies, request),
+        () => iamEvaluatePolicy(policy, request),
+        () => iamEvaluatePolicyFast(policy, request),
+        () => explainEvaluation(policies, request, 'deny', about),
+      ]) {
+        let meta: unknown
+        try {
+          evaluate()
+        } catch (err) {
+          meta = metaOf(err as IamError<'IAM_POLICY_COMPILE_FAILED'>, 'IAM_POLICY_COMPILE_FAILED')
+        }
+        expect(meta).toEqual({ detail, policyId })
+      }
+    },
+  )
+
+  it.each([
+    ['a row that is `null`', [...ROLES, null], 'role at index 2 is not an object'],
+    ['a role the person holds', [{ ...ROLES[0], inherits: 'banned' }], 'role "staff": `inherits` is not an array'],
+  ])('prints one line for %s, whatever is asked, and answers once it is repaired', async (_what, rows, problem) => {
     const error = spyError()
     try {
       const adapter = new IamMemoryAdapter({ assignments: { u1: ['staff'] }, roles: ROLES })
       const engine = new IamEngine({ adapter, mode: 'development', policyCombine: 'first-applicable' })
-      adapter.listRoles = async () => [...ROLES, null as unknown as AccessControl.IRole]
+      adapter.listRoles = async () => rows as AccessControl.IRole[]
       expect([await engine.can('u1', 'read', POST), await engine.can('u1', 'read', POST)]).toEqual([false, false])
-      expect(error.mock.calls).toEqual([[`${CANNOT_USE}Policy "__rbac__": role at index 2 is not an object`]])
+      await expect(engine.explain('u1', 'read', POST)).rejects.toThrow('IAM_POLICY_COMPILE_FAILED')
+      expect(error.mock.calls).toEqual([[`${CANNOT_USE}Policy "__rbac__": ${problem}`]])
       adapter.listRoles = async () => ROLES
       engine.cache.invalidate()
       expect(await engine.can('u1', 'read', POST)).toBe(true)

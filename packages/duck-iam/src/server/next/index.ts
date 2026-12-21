@@ -6,6 +6,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamClient, IamPrimitives, IamRequest } from '../../core/types'
+import { resourceIdOf } from '../../shared/resource-id'
 import { iamAsActionLiteral, iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
 import {
   generateIamPermissionMap,
@@ -208,7 +209,7 @@ export function withIamAccess<
     scope: staticScope,
     onError = () => Response.json({ error: 'Internal server error' }, { status: 500 }),
     getResourceAttributes,
-    getResourceId = (_req: Request, params: Record<string, string> | undefined) => params?.id,
+    getResourceId = (_req: Request, params: Record<string, string> | undefined) => resourceIdOf(params?.id),
   } = opts
 
   return async (req, ctx) => {

@@ -616,7 +616,7 @@ Three distinct outcomes, and they are not the same:
 | --- | --- | --- | --- | --- |
 | Subject id that exists nowhere | an **empty subject**: `{ id, roles: [], scopedRoles, attributes: {} }`, where `scopedRoles` is `[]` or `undefined` depending on the adapter | `false` unless a policy allows without roles | an ordinary deny decision | `[]` |
 | `subjectId` not a string, empty, or > 1024 chars | never called | `false` | `failure: 'input'`, `reason: 'invalid subjectId'` | `[]` |
-| Adapter down, timeout, `maxRoles` exceeded, load shed, a role with a chain of more than 32 levels | **throws** | caught → `false`, `onError` fired | `failure: 'resolution'`, `reason: 'Subject resolution error'` | **throws to the caller** |
+| Adapter down, timeout, `maxRoles` exceeded, load shed, an answer that is not a list of role ids, a role with a chain of more than 32 levels | **throws** | caught → `false`, `onError` fired | `failure: 'resolution'`, `reason: 'Subject resolution error'` | **throws to the caller** |
 
 An unresolvable subject is never a throw to the caller of `can`/`check` and never
 an implicit allow: it is an empty subject, or a fail-closed deny.
@@ -637,15 +637,19 @@ path.
 `enrichSubjectWithScopedRoles` runs per request, not per resolve — the cached
 `ISubject` carries `roles` and `scopedRoles` separately, and the merge is a
 function of *this* request's scope (§3.2). It runs in `authorize` (only when
-`req.scope` is set and `scopedRoles` is non-empty), in `getEffectiveRoles`, in
+`req.scope` is set and `scopedRoles` is not an empty list), in `getEffectiveRoles`, in
 `explain`, and once per distinct scope in the `permissions()` batch, memoized in
 `enrichedByScope`. `can` and `check` do not call it
 themselves — they reach it through `authorize`. It returns the
 original subject object unchanged when nothing matches, and the callers compare
 by identity to avoid a needless request clone.
 
-`authorize` also normalises a non-array `subject.roles` to `[]` before anything
-else: a bare string would substring-match a `contains <role>` condition.
+It throws `IAM_VALIDATION_FAILED` when an assignment's `role` or `scope` is not text.
+Passed over, such a row would lose the denies on its role along with its grants.
+
+`authorize` refuses a `subject.roles` that is not a list of text before it merges
+anything: merged, the text `admin` would become five roles of one letter. One that is
+left out, or `null`, is no roles.
 
 ---
 

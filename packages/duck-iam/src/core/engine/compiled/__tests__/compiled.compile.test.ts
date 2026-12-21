@@ -204,7 +204,7 @@ describe('compileTable: role scope/conditions compile into rbacDynamic (literal 
     ]
     const t = compileTable(conditionalRoles, [], 'and')
     expect(t.actionId.has('update')).toBe(true)
-    expect(t.rbacWildcard.places('update')).toBe(0)
+    expect(t.rbacWildcard.places).toBe(0)
     const idx = t.actionId.get('update')! * t.nResources + t.resourceId.get('post')!
     const grants = t.rbacDynamic[idx]!.get('owner')!
     expect(grants).toHaveLength(1)
@@ -218,7 +218,7 @@ describe('compileTable: role scope/conditions compile into rbacDynamic (literal 
     ]
     const t = compileTable(scopedRoles, [], 'and')
     expect(t.actionId.has('update')).toBe(true)
-    expect(t.rbacWildcard.places('update')).toBe(0)
+    expect(t.rbacWildcard.places).toBe(0)
     const idx = t.actionId.get('update')! * t.nResources + t.resourceId.get('org')!
     const grants = t.rbacDynamic[idx]!.get('org-admin')!
     expect(grants).toHaveLength(1)
@@ -229,7 +229,7 @@ describe('compileTable: role scope/conditions compile into rbacDynamic (literal 
   it('a plain permission (no scope/conditions) still takes the fast mask path, not rbacDynamic', () => {
     const t = compileTable(roles, [], 'and')
     expect(t.actionId.has('read')).toBe(true)
-    expect(t.rbacWildcard.places('read')).toBe(0)
+    expect(t.rbacWildcard.places).toBe(0)
     const idx = t.actionId.get('read')! * t.nResources + t.resourceId.get('post')!
     expect(t.rbacDynamic[idx]).toBeUndefined()
   })

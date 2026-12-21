@@ -53,9 +53,9 @@ One `engine.can()` call goes through these stages.
     B -- "no" --> Z["return false"]
     B -- "yes" --> C["resolveSubject: subject cache, then adapter"]
     C --> D["authorize(request)"]
-    D --> E["normalise subject.roles to an array"]
-    E --> F["enrichSubjectWithScopedRoles(scope)"]
-    F --> G["beforeEvaluate hook"]
+    D --> E["enrichSubjectWithScopedRoles(scope)"]
+    E --> F["beforeEvaluate hook"]
+    F --> G["refuse a request that cannot be read"]
     G --> H["ensureEnvNow: default environment.now"]
     H --> I["lookup(compiledTable, ...) - the verdict, in both modes"]
     I --> J{"mode?"}
@@ -65,7 +65,7 @@ One `engine.can()` call goes through these stages.
     L -- "yes" --> M["afterEvaluate, onDeny, onMetrics"]
     J -- "production" --> M`} />
 
-The `subjectId` guard at `B` rejects anything that is not a string of 1 to 1024 characters. `C` is the subject cache plus single-flight coalescing. `E` reads a `subject.roles` that is not an array as no roles. `F` merges scoped role grants for the request's scope. `G` runs your `beforeEvaluate` hook, and `H` deliberately runs *after* it so a hook-pinned `environment.now` survives.
+The `subjectId` guard at `B` rejects anything that is not a string of 1 to 1024 characters. `C` is the subject cache plus single-flight coalescing. `E` merges scoped role grants for the request's scope. `F` runs your `beforeEvaluate` hook. `G` denies a request whose ids, action, type or scope are not text, or whose roles are not a list of text. `G` and `H` deliberately run *after* the hook, so it may repair such a request, and an `environment.now` that it pins survives.
 
 `I` is the load-bearing step: the [compiled table](/duck-iam/advanced/engine/compiled) produces the verdict in **both** modes. [Development](/duck-iam/advanced/engine/modes) additionally runs the interpreter, because the table cannot explain itself: a `CONST_ALLOW` cell is one byte and policy identity is erased at compile time. That second run is what fills in `decision.policy` and `decision.rule`, and a disagreement between the two throws rather than answering. Under `policyCombine: 'first-applicable'`, which only development accepts, there is no table and the interpreter answers alone. `M` fires in both modes; production synthesises a verdict-only decision for `afterEvaluate` and `onDeny`, and only when one of them is wired.
 

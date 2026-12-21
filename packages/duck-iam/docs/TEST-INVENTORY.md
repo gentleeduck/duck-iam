@@ -19,7 +19,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | File | Tests | Covers |
 |---|---|---|
-| `core/engine/compiled/__tests__/compiled-interpreter-parity.test.ts` | 73 | compiled table / interpreter parity (round 13) |
+| `core/engine/compiled/__tests__/compiled-interpreter-parity.test.ts` | 70 | compiled table / interpreter parity (round 13) |
 | `core/engine/compiled/__tests__/compiled-interpreter-shape-differential.test.ts` | 4 | the compiled table and the interpreter answer every shape the same |
 | `core/engine/compiled/__tests__/compiled.boundary.test.ts` | 33 | boundary: no role grants anything |
 | `core/engine/compiled/__tests__/compiled.combine-invariance.test.ts` | 4 | wildcard action/resource patterns are separator-bound, not raw substring prefixes (confirmation) |
@@ -29,10 +29,10 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/compiled/__tests__/compiled.engine-wiring.test.ts` | 15 | production mode: 'and'-mode soundness - an irrelevant untargeted policy no longer vetoes a role grant |
 | `core/engine/compiled/__tests__/compiled.lookup-sources.test.ts` | 18 | a wildcarded role permission grants only through `rbacWildcard` |
 | `core/engine/compiled/__tests__/compiled.lookup.test.ts` | 14 | lookup: RBAC mask (fast path) + CONST_ALLOW + CONST_DENY, differential vs evaluate() |
-| `core/engine/compiled/__tests__/compiled.patterns.test.ts` | 7 | PatternMap finds what trying every pattern would |
+| `core/engine/compiled/__tests__/compiled.patterns.test.ts` | 6 | PatternMap finds what trying every pattern would |
 | `core/engine/compiled/__tests__/compiled.property-fuzz.test.ts` | 1 | property fuzz: production (compiled table) vs development (interpreter) agree |
 | `core/engine/compiled/__tests__/compiled.votes.test.ts` | 4 |  |
-| **Subtotal** | **282** | |
+| **Subtotal** | **278** | |
 
 ---
 
@@ -162,7 +162,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/admin-write-cache-coherence.test.ts` | 7 | a long-lived engine after every admin write |
 | `core/engine/__tests__/admin.batch.test.ts` | 18 | IAdmin batch writes |
 | `core/engine/__tests__/broken-adapter-fail-closed.test.ts` | 5 | a broken store read |
-| `core/engine/__tests__/compile-failure-is-reported.test.ts` | 44 | a compile failure fails closed and is reported |
+| `core/engine/__tests__/compile-failure-is-reported.test.ts` | 59 | a compile failure fails closed and is reported |
 | `core/engine/__tests__/compiled.errors.test.ts` | 30 | compileTable throws IAM_POLICY_COMPILE_FAILED for a shape it cannot walk |
 | `core/engine/__tests__/condition-path-dead-on-arrival.test.ts` | 12 | a condition reading a path that can never resolve is reported |
 | `core/engine/__tests__/dead-rule-reports-do-not-suppress-each-other.test.ts` | 5 | a rule dead for two unrelated reasons at once reports both |
@@ -195,7 +195,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine.libs.enrich-scope.test.ts` | 19 | enrichSubjectWithScopedRoles |
 | `core/engine/__tests__/engine.libs.test.ts` | 29 | ensureEnvNow |
 | `core/engine/__tests__/engine.lifecycle.test.ts` | 12 | runHealthCheck |
-| `core/engine/__tests__/engine.loaders.test.ts` | 29 | loadPolicies |
+| `core/engine/__tests__/engine.loaders.test.ts` | 30 | loadPolicies |
 | `core/engine/__tests__/engine.mutation-events.test.ts` | 16 | engine.admin emits a mutation event per write |
 | `core/engine/__tests__/engine.production-hooks.test.ts` | 34 | afterEvaluate / onDeny fire in production too |
 | `core/engine/__tests__/engine.stats.test.ts` | 5 | statsSnapshot |
@@ -204,7 +204,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/grant-expiry-vs-cache.test.ts` | 13 | a grant that expires stops granting, whatever the cache thinks |
 | `core/engine/__tests__/import-validates-before-write.test.ts` | 7 | admin.import validates the whole snapshot before writing |
 | `core/engine/__tests__/inbound-invalidation-that-cannot-be-applied.test.ts` | 7 | an inbound invalidation the engine cannot apply |
-| `core/engine/__tests__/invalidate-roles-inflight.test.ts` | 6 | an invalidation drops in-flight subject loads |
+| `core/engine/__tests__/invalidate-roles-inflight.test.ts` | 9 | an invalidation drops in-flight subject loads |
 | `core/engine/__tests__/invalidator-attached-in-one-direction.test.ts` | 8 | an invalidator attached in one direction only |
 | `core/engine/__tests__/invalidator-publish-cannot-fail-the-write.test.ts` | 6 | an invalidator whose publish fails |
 | `core/engine/__tests__/mode-config-guard.test.ts` | 17 | mode is checked at boot, like policyCombine |
@@ -217,7 +217,9 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/policy-targets-dead-vocabulary.test.ts` | 18 | a policy whose action/resource targets no rule can match is reported |
 | `core/engine/__tests__/policy-targets-unknown-role.test.ts` | 9 | a policy targeting a role nothing defines is reported, not silent |
 | `core/engine/__tests__/preload-surfaces-compile-error.test.ts` | 12 |  |
-| `core/engine/__tests__/preload-validates-storage.test.ts` | 12 | preload is the only check on rows the write path never saw |
+| `core/engine/__tests__/preload-validates-storage.test.ts` | 16 | preload is the only check on rows the write path never saw |
+| `core/engine/__tests__/request-field-types.test.ts` | 106 | a request field that holds something else than text |
+| `core/engine/__tests__/request-made-of-classes.test.ts` | 103 |  |
 | `core/engine/__tests__/role-chain-too-deep.test.ts` | 26 |  |
 | `core/engine/__tests__/role-created-after-subject-cached.test.ts` | 5 | a role created after a subject was cached |
 | `core/engine/__tests__/rule-excluded-by-its-own-policy.test.ts` | 10 | a rule its own policy’s targets never admit is reported |
@@ -282,12 +284,12 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/rbac/__tests__/permission-condition-depth-parity.test.ts` | 19 | an `any` permission condition costs the same depth as an `all` one |
 | `core/rbac/__tests__/rbac-scope-attribution.test.ts` | 6 | rolesToPolicy() scope attribution |
 | `core/rbac/__tests__/rbac-scope-inheritance.test.ts` | 27 | a permission inherited across a scope boundary keeps its declarer scope |
-| `core/rbac/__tests__/rbac.test.ts` | 35 | resolveEffectiveRoles() |
+| `core/rbac/__tests__/rbac.test.ts` | 42 | resolveEffectiveRoles() |
 | `core/rbac/__tests__/role-declared-scope-hierarchy.test.ts` | 20 |  |
 | `core/rbac/__tests__/role-rows-read-alike.test.ts` | 46 | one condition where a permission needs a group of them |
 | `core/resolve/__tests__/empty-scope-contract.test.ts` | 16 | matchesScope treats an empty scope as a value, not a wildcard |
 | `core/resolve/__tests__/resolve-attribute-value-contract.test.ts` | 19 | resolve() returns only values that conform to AttributeValue |
-| `core/resolve/__tests__/resolve-own-properties.test.ts` | 21 | resolve reads own properties only |
+| `core/resolve/__tests__/resolve-own-properties.test.ts` | 33 | resolve reads own properties only |
 | `core/resolve/__tests__/resolve.test.ts` | 43 | resolve() |
 | `core/schema/__tests__/policy.schema.test.ts` | 8 | POLICY_JSON_SCHEMA |
 | `core/schema/__tests__/schema-validator-agreement.test.ts` | 58 | the mini evaluator is able to fail |
@@ -301,20 +303,20 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/policy-targets-types.test.ts` | 22 | every key of targets is type-checked, not just the first two |
 | `core/validate/__tests__/resolvable-path-parity.test.ts` | 12 | isResolvablePath agrees with resolve about what will not resolve |
 | `core/validate/__tests__/role-grant-wildcards.test.ts` | 10 | a prefix grant the engine honours is not unreachable |
-| `core/validate/__tests__/validate-boundary-robustness.test.ts` | 14 | validatePolicy never throws on a malformed rule row |
+| `core/validate/__tests__/validate-boundary-robustness.test.ts` | 17 | validatePolicy never throws on a malformed rule row |
 | `core/validate/__tests__/validate-control-chars.test.ts` | 28 | validatePolicy rejects control characters in action and resource names |
 | `core/validate/__tests__/validate-every-item.test.ts` | 51 |  |
 | `core/validate/__tests__/validate-operand.test.ts` | 29 | condition operand presence |
 | `core/validate/__tests__/validate-role-permissions.test.ts` | 13 | validateRole: permission entry shape |
 | `core/validate/__tests__/validate-role-scope.test.ts` | 9 | validateRole: role-level scope |
-| `core/validate/__tests__/validate-roles-untrusted-input.test.ts` | 14 | validateRoles on input it does not trust |
+| `core/validate/__tests__/validate-roles-untrusted-input.test.ts` | 24 | validateRoles on input it does not trust |
 | `core/validate/__tests__/validate-rows.test.ts` | 35 | parsePolicyRow() |
 | `core/validate/__tests__/validate-rule-conditions.test.ts` | 5 | validateRuleShape - conditions |
 | `core/validate/__tests__/validate-unknown-keys.test.ts` | 13 | unknown fields |
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
-| `core/validate/__tests__/validate.test.ts` | 80 | validateRoles() |
-| **Subtotal** | **3528** | |
+| `core/validate/__tests__/validate.test.ts` | 84 | validateRoles() |
+| **Subtotal** | **3796** | |
 
 ---
 
@@ -387,7 +389,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/__tests__/development-engine.test.ts` | 19 | the admin helpers with an engine in development mode |
 | `server/__tests__/e2e-http-servers.e2e.test.ts` | 173 | harness |
 | `server/__tests__/guard-resource-attributes.test.ts` | 17 | a guard and the row it has not loaded |
-| `server/__tests__/guard-resource-id.test.ts` | 19 | a guard and the instance it names |
+| `server/__tests__/guard-resource-id.test.ts` | 27 | a guard and the instance it names |
 | `server/__tests__/guard-scope.test.ts` | 23 | a guard and the scope it runs under |
 | `server/__tests__/proceed-runs-outside-the-guard.test.ts` | 6 | an error from downstream is the framework’s, not the guard’s |
 | `server/express/__tests__/express-path-bypass.test.ts` | 12 | iamAccessMiddleware refuses a path it cannot map, even for a wildcard admin |
@@ -410,7 +412,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/next/__tests__/next-middleware-environment.test.ts` | 8 | createIamNextMiddleware environment |
 | `server/next/__tests__/next-middleware-rule-matching.test.ts` | 7 | next middleware: a string rule pattern matches as a prefix |
 | `server/next/__tests__/next.test.ts` | 34 | withIamAccess |
-| **Subtotal** | **995** | |
+| **Subtotal** | **1003** | |
 
 ---
 
@@ -463,15 +465,15 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | Area | Files | Tests |
 |---|---|---|
-| Core / compiled engine | 13 | 282 |
+| Core / compiled engine | 13 | 278 |
 | Adapters | 58 | 1739 |
 | Clients | 12 | 149 |
-| Core | 188 | 3528 |
+| Core | 190 | 3796 |
 | Devtools | 16 | 327 |
 | Invalidators | 14 | 164 |
 | Observability | 3 | 24 |
-| Server | 31 | 995 |
+| Server | 31 | 1003 |
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **356** | **7481** |
+| **Total** | **358** | **7753** |

@@ -1,3 +1,4 @@
+import { throwIamError } from '../errors'
 import { type IamPrimitives, type IamRequest, iamIsAttributeValue } from '../types'
 
 /** Top-level path prefixes accepted by {@link resolve}. */
@@ -51,13 +52,43 @@ function getSegments(path: string, cache: Map<string, string[] | null> = pathCac
   return rememberPath(cache, path, segments)
 }
 
+/** Whether every field of `value` is its own: it is no instance of a class, and nothing was planted above it. */
+export function isPlain(value: object): boolean {
+  return Object.getPrototypeOf(value) === Object.prototype
+}
+
+/**
+ * What `node` holds under `key`: a field of its own, or a getter of its class, as the models of an ORM have them.
+ * What every object inherits, and a method, is none.
+ * SECURITY: throws for any other inherited value. A request body with a `__proto__` key can put one there, so it must
+ * not grant, and the app reads it, so it must not be missing from a deny.
+ */
+export function readField(node: object, key: string, path: string): unknown {
+  if (Object.hasOwn(node, key)) return Reflect.get(node, key)
+  let proto: object | null = Object.getPrototypeOf(node)
+  while (proto !== null && proto !== Object.prototype) {
+    const field = Object.getOwnPropertyDescriptor(proto, key)
+    if (field?.get !== undefined) return Reflect.get(node, key)
+    if (field !== undefined) {
+      if (field.value == null || typeof field.value === 'function') return undefined
+      throwIamError('IAM_VALIDATION_FAILED', {
+        issues: [`\`${path}\` reads a field that is inherited`],
+        kind: 'request',
+      })
+    }
+    proto = Object.getPrototypeOf(proto)
+  }
+  return undefined
+}
+
 /**
  * Resolves a dot-path field against an {@link IamRequest.IAccessRequest}.
- * SECURITY: reads own properties only, so nothing on the prototype chain is reachable.
+ * SECURITY: reads what an object holds itself, and the getters of its class. Nothing else that is inherited.
  * @param request - The access request providing root data.
  * @param path - Dot-path starting with an allowed root, or the `action` / `scope` shorthand.
  * @param caches - Optional per-Engine path-segment cache; falls back to the module-global one.
  * @returns The resolved attribute value, or `null` when the path is invalid, missing or off-contract.
+ * @throws `IAM_VALIDATION_FAILED` when the path leads to a value that is inherited.
  */
 export function resolve(
   request: IamRequest.IAccessRequest,
@@ -75,9 +106,7 @@ export function resolve(
 
   for (const seg of segments) {
     if (node == null || typeof node !== 'object') return null
-    // SECURITY: own properties only, so `Object.prototype` members (`toString`, ...) never resolve
-    // and `exists` means "the request carries it".
-    node = Object.hasOwn(node, seg) ? Reflect.get(node, seg) : undefined
+    node = readField(node, seg, path)
   }
 
   // SECURITY: anything off-contract resolves to `null`, so no operator gives it a wrong `false` that retires a deny;

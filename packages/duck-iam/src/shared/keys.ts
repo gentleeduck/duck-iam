@@ -10,9 +10,10 @@ const SCOPE_PREFIX = '@'
  */
 export function iamBuildPermissionKey(action: string, resource: string, resourceId?: string, scope?: string): string {
   const e = escapeSegment
-  const tail = resourceId !== undefined ? `${e(action)}:${e(resource)}:${e(resourceId)}` : `${e(action)}:${e(resource)}`
-  // `!== undefined`, not truthiness: an empty scope or resourceId is a distinct segment, not the shorter key.
-  return scope !== undefined ? `${SCOPE_PREFIX}${e(scope)}:${tail}` : tail
+  const tail = resourceId != null ? `${e(action)}:${e(resource)}:${e(resourceId)}` : `${e(action)}:${e(resource)}`
+  // Not truthiness: an empty scope or resourceId is a distinct segment, not the shorter key. `null` is none, as in a
+  // request.
+  return scope != null ? `${SCOPE_PREFIX}${e(scope)}:${tail}` : tail
 }
 
 /**

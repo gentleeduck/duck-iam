@@ -440,8 +440,9 @@ describe('validateRoles() - inheritance depth', () => {
       permissions: [],
     }))
     const errors = validateRoles(roles).issues.filter((i) => i.type === 'error')
-    expect(new Set(errors.map((i) => i.code))).toEqual(new Set(['INHERITANCE_TOO_DEEP']))
-    expect(errors).toHaveLength(count - MAX_INHERITANCE_DEPTH - 1)
+    expect(errors.map(({ code, message }) => `${code} ${message.split(' from ')[0]}`)).toEqual(
+      roles.slice(MAX_INHERITANCE_DEPTH + 1).map((_, i) => `INHERITANCE_TOO_DEEP Role "r${i + 33}" inherits "r${i}"`),
+    )
   })
 
   it('accepts inheritance chain at exactly MAX_INHERITANCE_DEPTH', async () => {
@@ -493,6 +494,90 @@ describe('validateRoles() and the engine agree on which chain is too long', () =
     )
   })
 
+  it('agrees with the engine on every role of a random catalog, and names one that is too far up', async () => {
+    const { resolveEffectiveRoles } = await import('../../rbac')
+    const { validateRoles } = await import('../validate')
+    const levelsUp = (from: string, to: string, roles: readonly AccessControl.IRole[]): number => {
+      const met = new Map([[from, 0]])
+      for (const [id, depth] of met) {
+        for (const parent of roles.find((role) => role.id === id)?.inherits ?? []) {
+          if (!met.has(parent)) met.set(parent, depth + 1)
+        }
+      }
+      return met.get(to) ?? Number.NaN
+    }
+    let seed = 11
+    const random = (below: number) => {
+      seed = (seed * 48_271) % 2_147_483_647
+      return seed % below
+    }
+    let refused = 0
+    let accepted = 0
+    for (let run = 0; run < 300; run++) {
+      const size = 34 + random(40)
+      // A long chain with a few ways across it, in both directions, and now and then an id that nothing defines.
+      const roles = Array.from(
+        { length: size },
+        (_, i): AccessControl.IRole => ({
+          id: `r${i}`,
+          inherits: [
+            ...(random(8) === 0 ? [`r${random(size + 2)}`] : []),
+            ...(i + 1 < size ? [`r${i + 1}`] : []),
+            ...(random(8) === 0 ? [`r${random(size)}`] : []),
+          ],
+          name: `R${i}`,
+          permissions: [],
+        }),
+      )
+      const byEngine = roles.flatMap(({ id }) => {
+        try {
+          resolveEffectiveRoles([id], roles)
+          accepted++
+          return []
+        } catch {
+          refused++
+          return [id]
+        }
+      })
+      const tooDeep = validateRoles(roles).issues.filter((issue) => issue.code === 'INHERITANCE_TOO_DEEP')
+      expect(tooDeep.map((issue) => issue.roleId)).toEqual(byEngine)
+      for (const { message, roleId = '' } of tooDeep) {
+        expect(levelsUp(roleId, /inherits "(.*)" from/.exec(message)?.[1] ?? '', roles)).toBe(33)
+      }
+    }
+    expect(Math.min(accepted, refused)).toBeGreaterThan(1_000)
+  })
+
+  it('reads each role at most once a level, however many roles lead to it', async () => {
+    const { validateRoles } = await import('../validate')
+    let reads = 0
+    const size = 300
+    const roles = Array.from({ length: size }, (_, i): AccessControl.IRole => {
+      const inherits = [`r${(i * 7 + 1) % size}`, `r${(i * 11 + 5) % size}`]
+      const rest: AccessControl.IRole = { id: `r${i}`, name: `R${i}`, permissions: [] }
+      return Object.defineProperty(rest, 'inherits', {
+        enumerable: true,
+        get: () => {
+          reads++
+          return inherits
+        },
+      })
+    })
+    expect(validateRoles(roles).issues.some((issue) => issue.type === 'error')).toBe(false)
+    expect(reads).toBeLessThan(size * 40)
+  })
+
+  it('names a role once when two rows have its id', async () => {
+    const { validateRoles } = await import('../validate')
+    const [first, ...others] = chain(33)
+    if (first === undefined) throw new Error('an empty chain')
+    const { issues } = validateRoles([first, ...others, first])
+    expect(issues.map(({ code, roleId }) => `${code} ${roleId}`)).toEqual([
+      'DUPLICATE_ROLE_ID r0',
+      'INHERITANCE_TOO_DEEP r0',
+    ])
+  })
+
   it('names both ends of the chain', async () => {
     const { validateRoles } = await import('../validate')
     expect(validateRoles(chain(33)).issues.map((issue) => issue.message)).toEqual([
@@ -523,6 +608,10 @@ describe('validateRoles() - circles', () => {
     ['an id that nothing defines', { a: ['gone', 'b'], b: [] }, []],
   ])('names the role the walk up comes back to: %s', (_name, graph, named) => {
     expect(circles(Object.entries(graph).map(([id, inherits]) => role(id, inherits)))).toEqual(named)
+  })
+
+  it('names a role once when two rows have its id', () => {
+    expect(circles([role('a', []), role('b', ['a']), role('a', ['b'])])).toEqual(['a > a', 'b > b'])
   })
 
   it('finds a circle of more roles than the engine follows', () => {

@@ -76,6 +76,60 @@ describe('resolveEffectiveRoles()', () => {
     const unique = [...new Set(effective)]
     expect(effective.length).toBe(unique.length)
   })
+
+  it('lists a role, then what it inherits, in the order it names them', () => {
+    const role = (id: string, inherits: string[] = []): AccessControl.IRole => ({
+      id,
+      inherits,
+      name: id,
+      permissions: [],
+    })
+    const roles = [
+      role('a', ['c', 'b']),
+      role('b', ['d']),
+      role('c', ['e', 'd']),
+      role('d'),
+      role('e'),
+      role('z', ['e']),
+    ]
+    expect(resolveEffectiveRoles(['z', 'a'], roles)).toEqual(['z', 'e', 'a', 'c', 'd', 'b'])
+  })
+
+  it('a role may inherit more roles than a call takes arguments', () => {
+    const parents = Array.from(
+      { length: 200_000 },
+      (_, i): AccessControl.IRole => ({
+        id: `p${i}`,
+        name: 'P',
+        permissions: [],
+      }),
+    )
+    const all: AccessControl.IRole = { id: 'all', inherits: parents.map(({ id }) => id), name: 'All', permissions: [] }
+    expect(resolveEffectiveRoles(['all'], [all, ...parents])).toHaveLength(200_001)
+  })
+
+  // SECURITY: passed over, a role that cannot be read would be missing from a deny that targets it.
+  it.each([
+    ['text', 'viewer', '`inherits` is not an array'],
+    ['a number', 5, '`inherits` is not an array'],
+    ['an object', { 0: 'viewer' }, '`inherits` is not an array'],
+    ['a Set', new Set(['viewer']), '`inherits` is not an array'],
+    ['a list in a list', [['viewer']], '`inherits[0]` is not a string'],
+  ])('refuses, by name, a role on the way that inherits %s', (_what, inherits, problem) => {
+    const broken = { id: 'broken', inherits, name: 'Broken', permissions: [] } as unknown as AccessControl.IRole
+    const below: AccessControl.IRole = { id: 'below', inherits: ['broken'], name: 'Below', permissions: [] }
+    const roles = [viewer, below, broken]
+    for (const held of ['broken', 'below']) {
+      let meta: unknown
+      try {
+        resolveEffectiveRoles([held], roles)
+      } catch (err) {
+        meta = metaOf(err as IamError<'IAM_POLICY_COMPILE_FAILED'>, 'IAM_POLICY_COMPILE_FAILED')
+      }
+      expect(meta).toEqual({ detail: `role "broken": ${problem}`, policyId: '__rbac__' })
+    }
+    expect(resolveEffectiveRoles(['viewer'], roles)).toEqual(['viewer'])
+  })
 })
 
 // A phantom inherited id would match ABAC `subject.roles contains` rules. Directly assigned ids stay (pinned above).

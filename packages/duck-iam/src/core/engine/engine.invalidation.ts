@@ -52,13 +52,12 @@ export interface ISingleFlightSlot<T> {
 }
 
 /**
- * The single-flight slot for each cache.
+ * The single-flight slot for each cache. The role policy needs none, as it is built from the roles in one go.
  * WARN: clearing a cache must clear its slot too, or the in-flight load repopulates it with stale data.
  */
 export interface IEngineInFlightBag {
   policies: ISingleFlightSlot<AccessControl.IPolicy[]>
   roles: ISingleFlightSlot<AccessControl.IRole[]>
-  rbac: ISingleFlightSlot<AccessControl.IPolicy>
   merged: ISingleFlightSlot<AccessControl.IPolicy[]>
   subjects: Map<string, Promise<IamRequest.ISubject>>
 }
@@ -74,7 +73,6 @@ export function invalidateAll<TRole extends string>(bag: IEngineCacheBag<TRole>,
   bag.subjectCache.clear()
   bag.inFlight.policies.value = null
   bag.inFlight.roles.value = null
-  bag.inFlight.rbac.value = null
   bag.inFlight.merged.value = null
   bag.mergedPolicyCache.clear()
   bag.inFlight.subjects.clear()
@@ -156,7 +154,6 @@ export function invalidateRoles<TRole extends string>(
   bag.roleCache.clear()
   bag.rbacPolicyCache.clear()
   bag.inFlight.roles.value = null
-  bag.inFlight.rbac.value = null
   bag.inFlight.merged.value = null
   bag.mergedPolicyCache.clear()
   // SECURITY: unconditional. An in-flight load has no cache entry for the sweep below to match, and one started

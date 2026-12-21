@@ -150,13 +150,10 @@ function rbacVote(
   }
 
   const { rbacWildcard, rbacWildcardResources } = table
-  const actionPlaces = rbacWildcard.places(action)
-  for (let i = 0; i < actionPlaces; i++) {
+  for (let i = 0; i < rbacWildcard.places; i++) {
     const byResource = rbacWildcard.at(i, action)
     if (byResource === undefined) continue
-    // NOTE: throws before any grant is tried when `resource` cannot be matched, so no answer depends on role order.
-    const resourcePlaces = rbacWildcardResources.places(resource)
-    for (let j = 0; j < resourcePlaces; j++) {
+    for (let j = 0; j < rbacWildcardResources.places; j++) {
       const pattern = rbacWildcardResources.at(j, resource)
       const byRole = pattern === undefined ? undefined : byResource.get(pattern)
       if (byRole === undefined) continue

@@ -1,5 +1,13 @@
+import { textListProblem } from '../../shared/text-list'
 import { isCondition, isUserSourcedValue } from '../conditions/conditions.libs'
+import { throwIamError } from '../errors'
 import type { AccessControl } from '../types'
+
+/**
+ * Id of the single policy `rolesToPolicy` folds every role permission into.
+ * NOTE: the evaluator uses it to tell these independent allow-only grants from an authored policy when a rule throws.
+ */
+export const IAM_RBAC_POLICY_ID = '__rbac__'
 
 /**
  * How many levels up `inherits` is followed. `resolveEffectiveRoles` refuses a chain that leads further.
@@ -7,10 +15,48 @@ import type { AccessControl } from '../types'
  */
 export const MAX_INHERITANCE_DEPTH = 32
 
+/** What stops the list of parents of a role from being read, if anything. */
+export function inheritsProblem({ inherits }: AccessControl.IRole): string | undefined {
+  return inherits == null ? undefined : textListProblem('inherits', inherits)
+}
+
+/** What stops a stored role from being read, if anything. Worded to follow the name of the role. */
+export function roleProblem(role: AccessControl.IRole): string | undefined {
+  if (role === null || typeof role !== 'object') return ' is not an object'
+  // SECURITY: without one it would be held by whoever has `undefined` among their roles.
+  if (typeof role.id !== 'string') return ': `id` is not a string'
+  if (!Array.isArray(role.permissions)) return ': `permissions` is not an array'
+  const inherits = inheritsProblem(role)
+  if (inherits !== undefined) return `: ${inherits}`
+  for (let i = 0; i < role.permissions.length; i++) {
+    const perm = role.permissions[i]
+    if (perm === null || typeof perm !== 'object') return `: permission at index ${i} is not an object`
+    if (typeof perm.action !== 'string') return `: permission at index ${i}: \`action\` is not a string`
+    if (typeof perm.resource !== 'string') return `: permission at index ${i}: \`resource\` is not a string`
+  }
+  return undefined
+}
+
+/** Refuses the stored role `name`. It is reported under the policy the interpreter turns roles into. */
+export function refuseRole(name: string, problem: string): never {
+  throwIamError('IAM_POLICY_COMPILE_FAILED', { detail: `${name}${problem}`, policyId: IAM_RBAC_POLICY_ID })
+}
+
+/**
+ * The ids `role` inherits.
+ * SECURITY: throws for a list that cannot be read. Passed over, a parent would be missing from a deny that targets it.
+ */
+function parentsOf(role: AccessControl.IRole | undefined): readonly string[] {
+  if (!role) return []
+  const problem = inheritsProblem(role)
+  if (problem !== undefined) refuseRole(`role ${JSON.stringify(role.id)}`, `: ${problem}`)
+  return role.inherits ?? []
+}
+
 /**
  * A role that is inherited from more than {@link MAX_INHERITANCE_DEPTH} levels up, and the `assigned` one it is met
  * from, or `undefined` when every inherited role is within reach. The shortest way up counts, and an id that nothing
- * defines is no role.
+ * defines is no role. Throws for a role on the way that cannot be read.
  */
 export function roleOutOfReach(
   assigned: readonly string[],
@@ -20,7 +66,7 @@ export function roleOutOfReach(
   // A map also hands out what is added while it is read, so this goes level by level, and meets each role by its
   // shortest way first.
   for (const [id, { depth, roleId }] of met) {
-    for (const inherited of rolesMap.get(id)?.inherits ?? []) {
+    for (const inherited of parentsOf(rolesMap.get(id))) {
       if (met.has(inherited) || !rolesMap.has(inherited)) continue
       if (depth === MAX_INHERITANCE_DEPTH) return { inherited, roleId }
       met.set(inherited, { depth: depth + 1, roleId })

@@ -24,6 +24,31 @@ describe('validatePolicy never throws on a malformed rule row', () => {
     expect(result.issues.length).toBeGreaterThan(0)
   })
 
+  it('names an effect that no text can be made of', () => {
+    const rule = { actions: ['read'], conditions: { all: [] }, id: 'r', priority: 1, resources: ['post'] }
+    const effect = JSON.parse('{ "toString": 1 }')
+    const policy = { algorithm: 'deny-overrides', id: 'p', name: 'P', rules: [{ ...rule, effect }] }
+    expect(validatePolicy(policy).issues.map(({ code, path }) => `${code} ${path}`)).toEqual([
+      'INVALID_EFFECT rules[0].effect',
+    ])
+  })
+
+  it.each(['actions', 'resources'] as const)('names a hole in the %s of a rule and of the targets', (axis) => {
+    const rule = { actions: ['read'], conditions: { all: [] }, effect: 'allow', id: 'r', priority: 1, resources: ['a'] }
+    const policy = {
+      algorithm: 'deny-overrides',
+      id: 'p',
+      name: 'P',
+      rules: [{ ...rule, [axis]: new Array(1) }],
+      targets: { [axis]: new Array(1) },
+    }
+    const { issues } = validatePolicy(policy, { actions: ['read'], resources: ['a'] })
+    expect(issues.map(({ code, path }) => `${code} ${path}`)).toEqual([
+      `INVALID_TYPE rules[0].${axis}[0]`,
+      `INVALID_TYPE targets.${axis}[0]`,
+    ])
+  })
+
   // `targets.actions: 'read'` already errors as INVALID_TYPE; it must not add one UNREACHABLE_TARGET per character.
   it('does not iterate a non-array target dimension character by character', () => {
     const result = validatePolicy(

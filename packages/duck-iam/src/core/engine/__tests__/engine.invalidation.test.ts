@@ -31,7 +31,6 @@ function makeBag(invalidator?: IamEngineTypes.IInvalidator<Role>): IEngineCacheB
     inFlight: {
       policies: { value: null },
       roles: { value: null },
-      rbac: { value: null },
       merged: { value: null },
       subjects: new Map(),
     },
@@ -54,7 +53,6 @@ function makeFullBag() {
   bag.subjectCache.set('b', subject('b', ['viewer']))
   bag.inFlight.policies.value = Promise.resolve([])
   bag.inFlight.roles.value = Promise.resolve([])
-  bag.inFlight.rbac.value = Promise.resolve(RBAC)
   bag.inFlight.merged.value = Promise.resolve([])
   bag.inFlight.subjects.set('a', Promise.resolve(subject('a')))
   bag.inFlight.subjects.set('b', Promise.resolve(subject('b')))
@@ -74,7 +72,6 @@ function left({ inFlight, ...bag }: IEngineCacheBag<Role>) {
     loading: {
       merged: inFlight.merged.value !== null,
       policies: inFlight.policies.value !== null,
-      rbac: inFlight.rbac.value !== null,
       roles: inFlight.roles.value !== null,
       subjects: [...inFlight.subjects.keys()],
     },
@@ -83,7 +80,7 @@ function left({ inFlight, ...bag }: IEngineCacheBag<Role>) {
 
 const NOTHING = {
   cached: { merged: 0, policies: 0, rbac: 0, roles: 0, subjects: [] },
-  loading: { merged: false, policies: false, rbac: false, roles: false, subjects: [] },
+  loading: { merged: false, policies: false, roles: false, subjects: [] },
 }
 
 const LONGEST_ID = 'x'.repeat(1024)

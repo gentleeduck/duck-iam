@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import { type IamError, metaOf } from '../../errors'
 import { evaluate } from '../../evaluate/evaluate'
 import type { AccessControl, IamRequest } from '../../types'
 import { resolve } from '../resolve'
 
-// `resolve` reads own properties only, so `Object.prototype` members never resolve and `exists` asks whether the
-// request carries the attribute.
+// `resolve` reads what an object holds itself, and the getters of its class. `Object.prototype` members never resolve,
+// so `exists` asks whether the request carries the attribute.
 const INHERITED = [
   'toString',
   'valueOf',
@@ -47,6 +48,89 @@ describe('resolve reads own properties only', () => {
   it('still refuses the pollution segments', () => {
     expect(resolve(bare, 'subject.attributes.__proto__')).toBeNull()
     expect(resolve(bare, 'subject.constructor')).toBeNull()
+  })
+
+  it('does not resolve what is put on `Object.prototype`', () => {
+    Object.defineProperty(Object.prototype, 'polluted', { configurable: true, value: 'yes' })
+    try {
+      expect(resolve(bare, 'subject.attributes.polluted')).toBeNull()
+    } finally {
+      Reflect.deleteProperty(Object.prototype, 'polluted')
+    }
+  })
+})
+
+/** A request whose resource has these attributes. */
+const withAttributes = (attributes: object): IamRequest.IAccessRequest => ({
+  ...bare,
+  resource: { attributes: attributes as Record<string, never>, type: 'post' },
+})
+
+// SECURITY: an ORM defines the fields of a row as getters of its class. The app reads them like any other field, so a
+// condition that took them for missing skipped every deny that names one.
+describe('resolve reads the getters of a class', () => {
+  class Row {
+    #row = { status: 'locked' }
+    get status() {
+      return this.#row.status
+    }
+    get owner() {
+      return new Row()
+    }
+    get nothing() {
+      return undefined
+    }
+    get broken(): string {
+      throw new Error('no connection')
+    }
+    set writeOnly(_value: string) {}
+    archive() {}
+  }
+  class Post extends Row {}
+
+  it.each([
+    ['the class itself', new Row()],
+    ['a class it extends', new Post()],
+  ])('of %s', (_what, row) => {
+    expect(resolve(withAttributes(row), 'resource.attributes.status')).toBe('locked')
+    expect(resolve(withAttributes(row), 'resource.attributes.owner.status')).toBe('locked')
+  })
+
+  it.each(['archive', 'nothing', 'writeOnly', 'toString', 'missing'])('`%s` holds no value', (name) => {
+    expect(resolve(withAttributes(new Post()), `resource.attributes.${name}`)).toBeNull()
+  })
+
+  it('its own field comes before the getter of its class', () => {
+    const row = Object.defineProperty(new Post(), 'status', { value: 'open' })
+    expect(resolve(withAttributes(row), 'resource.attributes.status')).toBe('open')
+  })
+
+  it('throws what the getter throws', () => {
+    expect(() => resolve(withAttributes(new Post()), 'resource.attributes.broken')).toThrow('no connection')
+  })
+})
+
+// SECURITY: `Object.assign` turns a `__proto__` key of a JSON body into inherited values. They must not grant, and the
+// app reads them, so they must not be missing from a deny either.
+describe('resolve refuses any other inherited value', () => {
+  const body: object = JSON.parse('{"__proto__":{"status":"locked","owner":{"name":"u1"}}}')
+
+  it.each([
+    ['a `__proto__` key', Object.assign({}, body)],
+    ['another object', Object.create({ owner: { name: 'u1' }, status: 'locked' })],
+  ])('from %s', (_what, attributes) => {
+    const problemOf = (path: string): unknown => {
+      try {
+        return resolve(withAttributes(attributes), path)
+      } catch (err) {
+        return metaOf(err as IamError, 'IAM_VALIDATION_FAILED')
+      }
+    }
+    for (const field of ['status', 'owner', 'owner.name']) {
+      const inherited = `\`resource.attributes.${field}\` reads a field that is inherited`
+      expect(problemOf(`resource.attributes.${field}`)).toEqual({ issues: [inherited], kind: 'request' })
+    }
+    expect(problemOf('resource.attributes.missing')).toBeNull()
   })
 })
 

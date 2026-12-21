@@ -88,11 +88,9 @@ Before 5.5.0, `resolveSubject` closed only the unscoped assignments over `inheri
 
 ## Step 2 - scoped-role enrichment
 
-`authorize()` does two normalisations before anything is evaluated.
+First, `authorize()` refuses a request it cannot read: one whose `action`, `resource.type`, `resource.id`, `scope` or `subject.id` is not text, or whose `subject.roles` is not a list of text. No rule could match such a value, so a deny that names it would be skipped. The check is denied, and `onError` gets `IAM_VALIDATION_FAILED`. An id or a scope you leave out is fine.
 
-First, a `subject.roles` that is not an array is replaced with `[]`, so such a request is judged as if the subject had no roles. Only a request you build yourself for `authorize()` can arrive like that.
-
-Second, when the request carries a `scope` and the subject has scoped roles, `enrichSubjectWithScopedRoles()` merges the matching grants into `subject.roles`. It returns the original object unchanged when nothing matches, so the common case allocates nothing.
+Then, when the request carries a `scope` and the subject has scoped roles, `enrichSubjectWithScopedRoles()` merges the matching grants into `subject.roles`. It returns the original object unchanged when nothing matches, so the common case allocates nothing.
 
 <MermaidDiagram chart={`flowchart TD
     IN["scope on request + subject.scopedRoles"] --> MODE{"scopeMode"}
@@ -343,7 +341,7 @@ function iamIndexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRuleInde
 | `iamEvaluatePolicyFast` | `boolean \| null` | `null` means NotApplicable. Throws for a bad policy. |
 | `iamIndexPolicy` | `Evaluate.IPolicyRuleIndex` | Builds (and `WeakMap`-caches) the rule index the fast path uses. |
 
-The first three throw `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` for a `defaultEffect` of `'allow'` unless `allowFailOpen` is `true`, as the engine does.
+The first three throw `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` for a `defaultEffect` of `'allow'` unless `allowFailOpen` is `true`, as the engine does. They throw `IAM_VALIDATION_FAILED` for a request that `authorize()` refuses in step 2.
 
 The optional `signals` parameter is an out-parameter, not a returned value. The evaluator sets `signals.failOpen = true` when an allow rests on `defaultEffect`: no policy applied, or one that applied had no matching rule or could not be evaluated. It is never set on a deny. Chart it: it is the signal that a policy set has silently gone missing.
 

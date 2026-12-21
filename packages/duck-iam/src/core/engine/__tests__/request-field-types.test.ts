@@ -1,0 +1,364 @@
+import { describe, expect, it, vi } from 'vitest'
+import { IamMemoryAdapter } from '../../../adapters/memory'
+import { iamEvaluate, iamEvaluatePolicy, iamEvaluatePolicyFast } from '../..'
+import { type IamError, metaOf } from '../../errors'
+import { explainEvaluation } from '../../explain'
+import type { AccessControl, IamRequest } from '../../types'
+import { IamEngine } from '../engine'
+import type { IamEngineTypes } from '../engine.types'
+
+// SECURITY: a catch-all route hands over its parameter as a list, and a list equals no text. A deny that names the value
+// was skipped, while an allow on the type still applied. So each field that holds text must hold text.
+
+const rule = (id: string, extra: Partial<AccessControl.IRule>): AccessControl.IRule => ({
+  actions: ['*'],
+  conditions: { all: [] },
+  effect: 'allow',
+  id,
+  priority: 0,
+  resources: ['*'],
+  ...extra,
+})
+const is = (field: string, value: string): Partial<AccessControl.IRule> => ({
+  conditions: { all: [{ field, operator: 'eq', value }] },
+  effect: 'deny',
+})
+
+/** Everybody may do everything, except what one rule names. */
+const policyDenying = (denies: Partial<AccessControl.IRule>): AccessControl.IPolicy => ({
+  algorithm: 'deny-overrides',
+  id: 'guard',
+  name: 'Guard',
+  rules: [rule('allow-all', {}), rule('the-deny', { effect: 'deny', ...denies })],
+})
+
+const REQUEST = {
+  action: 'read',
+  resource: { attributes: {}, id: 'post-1', type: 'post' },
+  scope: 'org-1',
+  subject: { attributes: {}, id: 'u1', roles: ['staff'] },
+} satisfies IamRequest.IAccessRequest
+
+/** A field, the deny that names its value, and the request with something else in that field. */
+const FIELDS: [field: string, denies: Partial<AccessControl.IRule>, request: (value: unknown) => unknown][] = [
+  ['action', { actions: ['read'] }, (action) => ({ ...REQUEST, action })],
+  ['resource.type', { resources: ['post'] }, (type) => ({ ...REQUEST, resource: { ...REQUEST.resource, type } })],
+  ['resource.id', is('resource.id', 'post-1'), (id) => ({ ...REQUEST, resource: { ...REQUEST.resource, id } })],
+  ['scope', is('scope', 'org-1'), (scope) => ({ ...REQUEST, scope })],
+  ['subject.id', is('subject.id', 'u1'), (id) => ({ ...REQUEST, subject: { ...REQUEST.subject, id } })],
+]
+const TEXT: Record<string, string> = {
+  action: 'read',
+  'resource.id': 'post-1',
+  'resource.type': 'post',
+  scope: 'org-1',
+  'subject.id': 'u1',
+}
+const ENGINES = [
+  ['production', { mode: 'production' }],
+  ['development', { mode: 'development' }],
+  ['first-applicable', { mode: 'development', policyCombine: 'first-applicable' }],
+] as const
+
+function build(config: object, policies: AccessControl.IPolicy[], hooks: IamEngineTypes.IHooks = {}) {
+  const errors: unknown[] = []
+  // In production the same calls answer with a boolean, which `allowedOf` reads as well.
+  const adapter = new IamMemoryAdapter<string, string, string, string>({
+    assignments: { u1: ['staff'] },
+    policies,
+    roles: [{ id: 'staff', name: 'Staff', permissions: [{ action: '*', resource: '*' }] }],
+  })
+  const engine = new IamEngine<string, string, string, string, 'development'>({
+    adapter,
+    hooks: { ...hooks, onError: (err) => void errors.push(problemOf(err)) },
+    ...config,
+  })
+  return { adapter, engine, errors }
+}
+const problemOf = (err: unknown): unknown => metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED')
+const allowedOf = (result: boolean | AccessControl.IDecision) => (typeof result === 'boolean' ? result : result.allowed)
+const refusal = (field: string, what = 'a string') => ({ issues: [`\`${field}\` is not ${what}`], kind: 'request' })
+
+describe('a request field that holds something else than text', () => {
+  const CASES = ENGINES.flatMap(([mode, config]) =>
+    FIELDS.flatMap(([field, denies, request]) =>
+      [
+        ['a list', [TEXT[field]]],
+        ['a number', 5],
+        ['an object', { id: TEXT[field] }],
+        ['boxed text', Object(TEXT[field])],
+      ].map(([what, value]) => [mode, field, what as string, { config, denies, request, value }] as const),
+    ),
+  )
+
+  it.each(CASES)(
+    '%s: `%s` as %s denies and says so',
+    async (_mode, field, _what, { config, denies, request, value }) => {
+      const { engine, errors } = build(config, [policyDenying(denies)])
+      expect(allowedOf(await engine.authorize(request(value) as IamRequest.IAccessRequest))).toBe(false)
+      expect(errors).toEqual([refusal(field)])
+    },
+  )
+
+  it.each(FIELDS)('CONTROL: the deny on `%s` applies to the text itself', async (field, denies, request) => {
+    const { engine, errors } = build({ mode: 'production' }, [policyDenying(denies)])
+    expect(allowedOf(await engine.authorize(request(TEXT[field]) as IamRequest.IAccessRequest))).toBe(false)
+    expect(allowedOf(await engine.authorize(request('other') as IamRequest.IAccessRequest))).toBe(true)
+    expect(errors).toEqual([])
+  })
+
+  it.each(['resource.id', 'scope', 'subject.id'])('a `%s` that is left out, or `null`, is none', async (name) => {
+    const [, , request] = FIELDS.find(([field]) => field === name) as (typeof FIELDS)[number]
+    for (const [, config] of ENGINES) {
+      const { engine, errors } = build(config, [])
+      for (const none of [undefined, null]) {
+        expect(allowedOf(await engine.authorize(request(none) as IamRequest.IAccessRequest))).toBe(true)
+      }
+      expect(errors).toEqual([])
+    }
+  })
+
+  it.each(['action', 'resource.type'])(
+    'a missing `%s` is refused, even where every role grants everything',
+    async (name) => {
+      const [, , request] = FIELDS.find(([field]) => field === name) as (typeof FIELDS)[number]
+      for (const [, config] of ENGINES) {
+        const { engine, errors } = build(config, [])
+        expect(allowedOf(await engine.authorize(request(undefined) as IamRequest.IAccessRequest))).toBe(false)
+        expect(errors).toEqual([refusal(name)])
+      }
+    },
+  )
+})
+
+describe('every way into the engine refuses it', () => {
+  const id = ['post-1'] as unknown as string
+  const LISTED = { attributes: {}, id, type: 'post' }
+  const DENY_POST_1 = [policyDenying(is('resource.id', 'post-1'))]
+
+  it.each(ENGINES)('%s: can() and check()', async (_mode, config) => {
+    const { engine, errors } = build(config, DENY_POST_1)
+    expect(await engine.can('u1', 'read', LISTED)).toBe(false)
+    expect(allowedOf(await engine.check('u1', 'read', LISTED))).toBe(false)
+    expect(errors).toEqual([refusal('resource.id'), refusal('resource.id')])
+  })
+
+  it('explain() rejects, as the check is denied', async () => {
+    const { engine } = build({ mode: 'development' }, DENY_POST_1)
+    const problem = engine.explain('u1', 'read', LISTED).catch(problemOf)
+    expect(await problem).toEqual(refusal('resource.id'))
+  })
+
+  it.each(ENGINES)('%s: `beforeEvaluate` may turn it into text', async (_mode, config) => {
+    const beforeEvaluate = (req: IamRequest.IAccessRequest) => ({
+      ...req,
+      resource: { ...req.resource, id: String(req.resource.id) },
+    })
+    const { engine, errors } = build(config, [policyDenying(is('resource.id', '7'))], { beforeEvaluate })
+    const post = (id: unknown) => ({ attributes: {}, id: id as string, type: 'post' })
+    expect(await engine.can('u1', 'read', post(7))).toBe(false)
+    expect(await engine.can('u1', 'read', post(8))).toBe(true)
+    expect(errors).toEqual([])
+  })
+
+  it('a scope that is a list is refused before it is looked up among the scoped roles', async () => {
+    const scope = ['org-1'] as unknown as string
+    // Too late to turn it into text: the role in that scope would be missing.
+    const beforeEvaluate = (req: IamRequest.IAccessRequest) => ({ ...req, scope: String(req.scope) })
+    for (const scopeMode of ['flat', 'hierarchical'] as const) {
+      const { engine, errors } = build({ mode: 'development', scopeMode }, [], { beforeEvaluate })
+      await engine.admin.assignRole('u1', 'staff', 'org-1')
+      expect(await engine.can('u1', 'read', REQUEST.resource, undefined, scope)).toBe(false)
+      expect(errors).toEqual([refusal('scope')])
+      const problem = engine.explain('u1', 'read', REQUEST.resource, undefined, scope).catch(problemOf)
+      expect(await problem).toEqual(refusal('scope'))
+      expect(await engine.getEffectiveRoles('u1', scope).catch(problemOf)).toEqual(refusal('scope'))
+    }
+  })
+
+  // SECURITY: none of the adapters here writes an assignment at an empty scope, and an empty scope in a request is most
+  // often one that went missing. Two mistakes must not add up to a grant.
+  it.each(ENGINES)('%s: a role assigned at an empty scope is held by nobody', async (_mode, config) => {
+    for (const scopeMode of ['flat', 'hierarchical'] as const) {
+      const { adapter, engine, errors } = build({ ...config, scopeMode }, [])
+      adapter.getSubjectRoles = async () => []
+      for (const [scope, held] of [
+        ['org-1', true],
+        ['', false],
+      ] as const) {
+        const scopedRoles = [{ role: 'staff', scope }]
+        adapter.getSubjectScopedRoles = async () => scopedRoles
+        engine.cache.invalidateSubject('u1')
+        const { resource } = REQUEST
+        expect(await engine.can('u1', 'read', resource, undefined, scope)).toBe(held)
+        expect(allowedOf(await engine.check('u1', 'read', resource, undefined, scope))).toBe(held)
+        const subject = { attributes: {}, id: 'u1', roles: [], scopedRoles }
+        expect(allowedOf(await engine.authorize({ ...REQUEST, scope, subject }))).toBe(held)
+        const answers = await engine.permissions('u1', [{ action: 'read', resource: 'post', scope }])
+        expect(answers).toEqual({ [`@${scope}:read:post`]: held })
+        expect(await engine.getEffectiveRoles('u1', scope)).toEqual(held ? ['staff'] : [])
+        if (config.mode === 'development') {
+          expect((await engine.explain('u1', 'read', resource, undefined, scope)).decision.allowed).toBe(held)
+        }
+      }
+      expect(errors).toEqual([])
+    }
+  })
+
+  // The answers are kept under the text of each check, so a check without it is a caller bug, as a batch too large is.
+  it.each(ENGINES)('%s: permissions() throws and names the check', async (_mode, config) => {
+    const { engine } = build(config, [])
+    const good = { action: 'read', resource: 'post', resourceId: 'post-1', scope: 'org-1' }
+    expect(await engine.permissions('u1', [good])).toEqual({ '@org-1:read:post:post-1': true })
+    for (const field of ['action', 'resource', 'resourceId', 'scope'] as const) {
+      for (const value of [[good[field]], 5, { id: good[field] }, Object(good[field])]) {
+        const problem = engine.permissions('u1', [good, { ...good, [field]: value }]).catch(problemOf)
+        expect(await problem).toEqual(refusal(`checks[1].${field}`))
+      }
+    }
+  })
+
+  it.each(ENGINES)('%s: permissions() reads `null` as none', async (_mode, config) => {
+    const { engine, errors } = build(config, [])
+    const none = null as unknown as undefined
+    const check = { action: 'read', resource: 'post', resourceId: none, scope: none }
+    expect(await engine.permissions('u1', [check])).toEqual({ 'read:post': true })
+    expect(errors).toEqual([])
+  })
+
+  it.each(ENGINES)('%s: what `beforeEvaluate` returns, also in permissions()', async (_mode, config) => {
+    const beforeEvaluate = (req: IamRequest.IAccessRequest) => ({ ...req, resource: LISTED })
+    const { engine, errors } = build(config, DENY_POST_1, { beforeEvaluate })
+    expect(await engine.can('u1', 'read', { attributes: {}, id: 'post-2', type: 'post' })).toBe(false)
+    expect(await engine.permissions('u1', [{ action: 'read', resource: 'post' }])).toEqual({ 'read:post': false })
+    expect(errors).toEqual([refusal('resource.id'), refusal('resource.id')])
+  })
+
+  it('the evaluators that run without an engine throw', () => {
+    const [policy] = DENY_POST_1 as [AccessControl.IPolicy]
+    const request = { ...REQUEST, resource: LISTED }
+    for (const evaluate of [
+      () => iamEvaluate([policy], request),
+      () => iamEvaluatePolicy(policy, request),
+      () => iamEvaluatePolicyFast(policy, request),
+      () =>
+        explainEvaluation([policy], request, 'deny', { originalRoles: [], scopedRolesApplied: [], subjectId: 'u1' }),
+    ]) {
+      let error: unknown
+      try {
+        evaluate()
+      } catch (err) {
+        error = err
+      }
+      expect(problemOf(error)).toEqual(refusal('resource.id'))
+    }
+  })
+})
+
+// SECURITY: `targets.roles: ['banned']` looks for that text in a list. Anything else is read as not being banned.
+describe('the roles of a subject that are not a list of text', () => {
+  const BANNED: AccessControl.IPolicy = { ...policyDenying({}), targets: { roles: ['banned'] } }
+  const OPEN: AccessControl.IPolicy = { ...policyDenying({}), id: 'open', rules: [rule('allow-all', {})] }
+  const withSubject = (subject: object) =>
+    ({ ...REQUEST, subject: { ...REQUEST.subject, ...subject } }) as IamRequest.IAccessRequest
+
+  const NOT_A_LIST = [
+    ['text', 'banned'],
+    ['an object', { 0: 'banned' }],
+    ['a number', 5],
+  ] as const
+  const NOT_TEXT = [
+    ['a list', ['banned']],
+    ['a row', { id: 'banned' }],
+    ['nothing', undefined],
+  ] as const
+
+  it.each(ENGINES)('%s: `subject.roles`', async (_mode, config) => {
+    const { engine, errors } = build(config, [BANNED, OPEN])
+    const allowed = async (roles: unknown) => allowedOf(await engine.authorize(withSubject({ roles })))
+    expect(await allowed(['staff'])).toBe(true)
+    expect(await allowed(['staff', 'banned'])).toBe(false)
+    expect(errors).toEqual([])
+    for (const [, roles] of NOT_A_LIST) expect(await allowed(roles)).toBe(false)
+    for (const [, role] of NOT_TEXT) expect(await allowed(['staff', role])).toBe(false)
+    expect(errors).toEqual([
+      ...NOT_A_LIST.map(() => refusal('subject.roles', 'an array')),
+      ...NOT_TEXT.map(() => refusal('subject.roles[1]')),
+    ])
+  })
+
+  it.each(ENGINES)('%s: `subject.roles`, when a scoped role is added to them', async (_mode, config) => {
+    const { engine, errors } = build(config, [BANNED, OPEN])
+    const scopedRoles = [{ role: 'staff', scope: 'org-1' }]
+    const allowed = async (roles: unknown) => allowedOf(await engine.authorize(withSubject({ roles, scopedRoles })))
+    expect(await allowed(['staff'])).toBe(true)
+    expect(await allowed(['banned'])).toBe(false)
+    expect(errors).toEqual([])
+    // Added to a list, text turns into its letters.
+    expect(await allowed('banned')).toBe(false)
+    expect(await allowed([['banned']])).toBe(false)
+    expect(errors).toEqual([refusal('subject.roles', 'an array'), refusal('subject.roles[0]')])
+  })
+
+  it.each(ENGINES)('%s: holds no roles when they are left out', async (_mode, config) => {
+    const { engine, errors } = build(config, [])
+    expect(allowedOf(await engine.authorize(withSubject({ roles: ['staff'] })))).toBe(true)
+    for (const roles of [undefined, null]) {
+      expect(allowedOf(await engine.authorize(withSubject({ roles })))).toBe(false)
+    }
+    expect(errors).toEqual([])
+  })
+
+  it.each(ENGINES)('%s: `subject.scopedRoles`, for a request that names a scope', async (_mode, config) => {
+    const { engine, errors } = build(config, [BANNED, OPEN])
+    const allowed = async (scopedRoles: unknown, scope?: string) =>
+      allowedOf(await engine.authorize({ ...withSubject({ scopedRoles }), scope }))
+    expect(await allowed([{ role: 'banned', scope: 'org-1' }], 'org-1')).toBe(false)
+    expect(await allowed([{ role: 'banned', scope: 'org-2' }], 'org-1')).toBe(true)
+    expect(await allowed([{ role: 'banned', scope: null }], 'org-1')).toBe(true)
+    expect(errors).toEqual([])
+
+    const unreadable = [
+      [{ banned: 'org-1' }, refusal('subject.scopedRoles', 'an array')],
+      [[null], refusal('subject.scopedRoles[0].role')],
+      [[{ roleId: 'banned', scope: 'org-1' }], refusal('subject.scopedRoles[0].role')],
+      [
+        [
+          { role: 'staff', scope: 'org-1' },
+          { role: 'banned', scope: ['org-1'] },
+        ],
+        refusal('subject.scopedRoles[1].scope'),
+      ],
+    ] as const
+    for (const [scopedRoles] of unreadable) {
+      expect(await allowed(scopedRoles, 'org-1')).toBe(false)
+      // Without a scope nobody reads them.
+      expect(await allowed(scopedRoles)).toBe(true)
+    }
+    expect(errors).toEqual(unreadable.map(([, problem]) => problem))
+  })
+
+  it.each(ENGINES)('%s: what a custom adapter answers', async (_mode, config) => {
+    const { adapter, engine, errors } = build({ ...config, cacheTTL: 0 }, [BANNED, OPEN])
+    const allowed = async (roles: unknown, scopedRoles: unknown = []) => {
+      vi.spyOn(adapter, 'getSubjectRoles').mockResolvedValue(roles as string[])
+      vi.spyOn(adapter, 'getSubjectScopedRoles').mockResolvedValue(scopedRoles as IamRequest.IScopedRole[])
+      return allowedOf(await engine.can('u1', 'read', REQUEST.resource, undefined, 'org-1'))
+    }
+    expect(await allowed(['banned'])).toBe(false)
+    expect(await allowed(['staff'], [{ role: 'banned', scope: 'org-1' }])).toBe(false)
+    expect(await allowed(['staff'])).toBe(true)
+    expect(errors).toEqual([])
+
+    for (const [, roles] of NOT_A_LIST) expect(await allowed(roles)).toBe(false)
+    for (const [, role] of NOT_TEXT) expect(await allowed(['staff', role])).toBe(false)
+    expect(await allowed(['staff'], [{ roleId: 'banned', scope: 'org-1' }])).toBe(false)
+    expect(await allowed(['staff'], [{ role: 'banned', scope: 7 }])).toBe(false)
+    expect(errors).toEqual([
+      ...NOT_A_LIST.map(() => refusal('assignedRoles', 'an array')),
+      ...NOT_TEXT.map(() => refusal('assignedRoles[1]')),
+      refusal('assignedRoles[0]'),
+      refusal('subject.scopedRoles[0].scope'),
+    ])
+  })
+})

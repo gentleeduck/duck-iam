@@ -2,6 +2,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
+import { resourceIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
   iamAsResourceLiteral,
@@ -268,7 +269,7 @@ export function iamNestAccessGuard<
   const {
     getUserId = (req: NestRequest) => (req.user?.id as string) ?? (req.user?.sub as string) ?? null,
     getEnvironment = (req: NestRequest) => iamExtractEnvironment(req),
-    getResourceId = (req: NestRequest) => req.params?.id,
+    getResourceId = (req: NestRequest) => resourceIdOf(req.params?.id),
     getResourceAttributes,
     getScope,
     onUnauthorized = () => adminHttpError('Unauthorized', 401),

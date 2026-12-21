@@ -3,10 +3,11 @@ import { iamBuildPermissionKey } from '../../shared/keys'
 import { iamIsReservedRefusal } from '../../shared/reserved'
 import { iamAsActionLiteral, iamAsResourceLiteral, iamAsRoleLiteral } from '../../shared/tenant-literals'
 import { clearRegexCache } from '../conditions/conditions.libs'
-import { IamError, metaOf, throwIamError } from '../errors'
+import { hasIamErrorCode, throwIamError } from '../errors'
 import { toErrorMessage } from '../errors/normalize'
 import { VALID_POLICY_COMBINES } from '../evaluate'
 import { evaluate } from '../evaluate/evaluate'
+import { assertOwnRequest, assertReadableRequest, assertReadableRows } from '../evaluate/evaluate.libs'
 import type { Explain } from '../explain'
 import { clearPathCache } from '../resolve/resolve'
 import type { AccessControl, IamAdapter, IamClient, IamRequest } from '../types'
@@ -25,6 +26,7 @@ import {
 } from './engine.invalidation'
 import {
   assertNonEmptyStringParam,
+  assertReadableChecks,
   createAdmin,
   enrichSubjectWithScopedRoles,
   ensureEnvNow,
@@ -36,6 +38,8 @@ import {
   VALID_MODES,
   VALID_SCOPE_COMBINES,
   VALID_SCOPE_MODES,
+  withRoles,
+  withSubject,
 } from './engine.libs'
 import { disposeInvalidator, preloadEngine, runHealthCheck } from './engine.lifecycle'
 import {
@@ -151,6 +155,11 @@ const UNEVALUATED_DENY_REASON = {
   resolution: 'Subject resolution error',
 } as const
 
+/** What failed when the subject or the table could not be loaded. A row that cannot be read is no adapter outage. */
+function failureOf(err: Error): 'evaluation' | 'resolution' {
+  return hasIamErrorCode(err, 'IAM_POLICY_COMPILE_FAILED') ? 'evaluation' : 'resolution'
+}
+
 /**
  * Evaluates access requests against RBAC roles and ABAC policies loaded and cached from its adapter.
  * Decisions combine across policies per `policyCombine` (default `'and'`; see {@link AccessControl.PolicyCombine}).
@@ -206,7 +215,6 @@ export class IamEngine<
   private _inFlight: IEngineInFlightBag = {
     policies: { value: null },
     roles: { value: null },
-    rbac: { value: null },
     merged: { value: null },
     subjects: new Map(),
   }
@@ -470,10 +478,7 @@ export class IamEngine<
       maxRoles: this._maxRoles,
       maxConcurrentSubjectLoads: this._maxConcurrentSubjectLoads,
       reportUndefinedAssignedRole: (subjectId, roleId) => this._reportUndefinedAssignedRole(subjectId, roleId),
-      refuseBrokenRows: async (policies, roles) => {
-        const { assertReadableRows } = await import('./compiled/compiled.compile')
-        this._readOrReport(() => assertReadableRows(policies, roles))
-      },
+      refuseBrokenRows: (policies, roles) => this._readOrReport(() => assertReadableRows(policies, roles)),
       reportPolicyTargetProblems: (policies, roles) => this._reportPolicyTargetProblems(policies, roles),
       scopeMode: this._scopeMode,
       withTimeout: (fn, label) => this._withTimeout(fn, label),
@@ -660,8 +665,8 @@ export class IamEngine<
       return result
     } catch (err) {
       let why = toErrorMessage(err)
-      if (err instanceof IamError && err.code === 'IAM_POLICY_COMPILE_FAILED') {
-        const { detail, policyId } = metaOf(err, 'IAM_POLICY_COMPILE_FAILED')
+      if (hasIamErrorCode(err, 'IAM_POLICY_COMPILE_FAILED')) {
+        const { detail, policyId } = err.meta
         if (this._hooks.onPolicyError) {
           // Sync, so not `_safeHookCall`; a throwing hook must not replace the compile error.
           try {
@@ -724,8 +729,14 @@ export class IamEngine<
    * Checks a complete {@link IamRequest.IAccessRequest}: a `boolean` in production, an `IDecision` in development.
    * SECURITY: any evaluation error is reported to `onError` and denies.
    */
-  async authorize(
+  authorize(request: IamRequest.IAccessRequest<TAction, TResource, TScope>): Promise<AccessControl.ModeResult<TMode>> {
+    return this._authorize(request, false)
+  }
+
+  /** {@link authorize}. `loaded` when this engine loaded the subject, as its roles are known to be text then. */
+  private async _authorize(
     request: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+    loaded: boolean,
   ): Promise<AccessControl.ModeResult<TMode>> {
     let req = request
     // Also for `afterEvaluate`/`onDeny`, whose production decision needs a real `duration`.
@@ -734,16 +745,15 @@ export class IamEngine<
     const signals: { failOpen?: boolean } = {}
     let verdict: { allowed: boolean; decision?: AccessControl.IDecision }
     try {
-      // Normalise non-array roles; a string would be read as a list of its letters.
-      if (req.subject && !Array.isArray(req.subject.roles)) {
-        req = { ...req, subject: { ...req.subject, roles: [] } }
-      }
-      if (req.scope && req.subject.scopedRoles?.length) {
+      if (!loaded) assertOwnRequest(req)
+      if (req.subject.roles == null) req = withSubject(req, withRoles(req.subject, []))
+      // PERF: spares most subjects the call. Only an empty list is passed over: what is no list must be refused.
+      if (req.scope != null && req.subject.scopedRoles?.length !== 0) {
         const enriched = enrichSubjectWithScopedRoles(req.subject, req.scope, this._scopeMode, this._scopeCombine)
-        if (enriched !== req.subject) req = { ...req, subject: enriched }
+        if (enriched !== req.subject) req = withSubject(req, enriched)
       }
 
-      req = await this._runBeforeEvaluateAndDefaultClock(req)
+      req = await this._prepare(req, loaded)
       verdict = await this._evaluateOnce(req, this._onPolicyErrorAdapter(), signals)
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error))
@@ -824,6 +834,20 @@ export class IamEngine<
     if (telemetry) this._emitMetrics(req, false, t0, false)
   }
 
+  /** Denies a check of `can`/`check` whose subject could not be loaded, and says what failed. */
+  private async _denyUnresolved(
+    error: unknown,
+    req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+    t0: number,
+  ): Promise<'evaluation' | 'resolution'> {
+    const err = error instanceof Error ? error : new Error(String(error))
+    const failure = failureOf(err)
+    // Wrapped, so a throwing `onError` cannot escape the deny.
+    await this._safeHookCall(() => this._hooks.onError?.(err, req), 'onError')
+    await this._emitUnevaluatedDeny(req, failure, t0)
+    return failure
+  }
+
   /** Shared preamble for `can`/`check`: the subject-stub request they deny with, and whether `subjectId` fails validation. */
   private _requestPreamble(
     subjectId: string,
@@ -876,14 +900,16 @@ export class IamEngine<
   }
 
   /**
-   * Runs `beforeEvaluate` if wired, then defaults the request's evaluation clock; the hook runs first so a
-   * hook-pinned `now` wins. Shared by `authorize()`, `explain()` and `permissions()`'s per-check loop.
-   * Throws when the hook returns a request without a role list.
+   * Runs `beforeEvaluate` if wired, refuses a request that cannot be read, and defaults its evaluation clock. The hook
+   * comes first: it may repair the request, and a `now` it pins wins. Shared by `authorize()`, `explain()` and
+   * `permissions()`'s per-check loop. `loaded` as in {@link _authorize}; a hook may have changed the roles since.
    */
-  private async _runBeforeEvaluateAndDefaultClock(
+  private async _prepare(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+    loaded: boolean,
   ): Promise<IamRequest.IAccessRequest<TAction, TResource, TScope>> {
-    if (this._hooks.beforeEvaluate) {
+    const hooked = this._hooks.beforeEvaluate !== undefined
+    if (hooked) {
       req = await this._runBeforeEvaluate(req)
       // SECURITY: a hook can lose the role list. Read as "no roles", every deny that targets a role is skipped.
       if (!Array.isArray(req.subject.roles)) {
@@ -893,6 +919,7 @@ export class IamEngine<
         })
       }
     }
+    assertReadableRequest(req, loaded && !hooked)
     return ensureEnvNow(req)
   }
 
@@ -987,14 +1014,11 @@ export class IamEngine<
     }
     try {
       const subject = await this._resolveSubject(subjectId)
-      const result = await this.authorize({ subject, action, resource, environment, scope })
+      const result = await this._authorize({ subject, action, resource, environment, scope }, true)
       return typeof result === 'boolean' ? result : result.allowed
     } catch (error) {
       // Subject resolution runs outside authorize()'s catch, so deny here too.
-      const err = error instanceof Error ? error : new Error(String(error))
-      // Wrapped, so a throwing onError cannot bypass `return false`.
-      await this._safeHookCall(() => this._hooks.onError?.(err, denyReq), 'onError')
-      await this._emitUnevaluatedDeny(denyReq, 'resolution', t0)
+      await this._denyUnresolved(error, denyReq, t0)
       return false
     }
   }
@@ -1002,6 +1026,7 @@ export class IamEngine<
   /**
    * The subject's roles closed over `inherits`, plus scoped roles matching `scope`, as `can`/`check` see them.
    * Uses the subject cache; returns `[]` for an invalid `subjectId`.
+   * @throws When the roles cannot be loaded, or `scope` is not text: what is missing from the list cannot be denied.
    */
   async getEffectiveRoles(subjectId: string, scope?: TScope): Promise<readonly TRole[]> {
     if (typeof subjectId !== 'string' || subjectId.length === 0 || subjectId.length > 1024) return []
@@ -1028,14 +1053,11 @@ export class IamEngine<
     }
     try {
       const subject = await this._resolveSubject(subjectId)
-      return await this.authorize({ subject, action, resource, environment, scope })
+      return await this._authorize({ subject, action, resource, environment, scope }, true)
     } catch (error) {
-      const err = error instanceof Error ? error : new Error(String(error))
-      // Wrapped, so a throwing onError cannot escape the deny.
-      await this._safeHookCall(() => this._hooks.onError?.(err, req), 'onError')
-      await this._emitUnevaluatedDeny(req, 'resolution', t0)
+      const failure = await this._denyUnresolved(error, req, t0)
       if (this._mode === 'production') return this._asResult(false)
-      return this._asResult(this._syntheticDenyDecision('resolution', 'Subject resolution error'))
+      return this._asResult(this._syntheticDenyDecision(failure, UNEVALUATED_DENY_REASON[failure]))
     }
   }
 
@@ -1043,8 +1065,8 @@ export class IamEngine<
    * A development-mode trace of why a check was allowed or denied: matched policies, fired rules, condition values.
    * Runs `beforeEvaluate`. No other hook fires, except `onPolicyError` when loading finds a broken row.
    *
-   * @throws In production mode, when `subjectId` is not a non-empty string of at most 1024 chars, and when a stored
-   * policy or role cannot be read, since every check is denied then.
+   * @throws In production mode, when `subjectId` is not a non-empty string of at most 1024 chars, and when a check would
+   * be denied because the request, or a stored policy or role, cannot be read.
    */
   async explain(
     this: IamEngine<TAction, TResource, TRole, TScope, 'development'>,
@@ -1061,10 +1083,7 @@ export class IamEngine<
     const subject = await this._resolveSubject(subjectId)
     const originalRoles = [...subject.roles]
 
-    let enrichedSubject = subject
-    if (scope && subject.scopedRoles?.length) {
-      enrichedSubject = enrichSubjectWithScopedRoles(subject, scope, this._scopeMode, this._scopeCombine)
-    }
+    const enrichedSubject = enrichSubjectWithScopedRoles(subject, scope, this._scopeMode, this._scopeCombine)
 
     const scopedRolesApplied = enrichedSubject.roles.filter((r) => !originalRoles.includes(r))
 
@@ -1076,7 +1095,7 @@ export class IamEngine<
       scope,
     }
 
-    req = await this._runBeforeEvaluateAndDefaultClock(req)
+    req = await this._prepare(req, true)
 
     const allPolicies = await this._loadAllPolicies()
 
@@ -1096,7 +1115,8 @@ export class IamEngine<
    * Evaluates many checks for one subject, loading its data once; each check gets the same hooks as `authorize()`.
    * Keyed by `[@scope:]action:resource[:resourceId]` (see `iamBuildPermissionKey`); a load failure denies them all.
    *
-   * @throws When `subjectId` is invalid or `checks` exceeds 1024: a caller bug, not a deny.
+   * @throws When `subjectId` is invalid, `checks` exceeds 1024 or one of them holds something else where text belongs: a
+   * caller bug, not a deny.
    */
   async permissions(
     subjectId: string,
@@ -1109,6 +1129,7 @@ export class IamEngine<
     if (checks.length > 1024) {
       throwIamError('IAM_ENGINE_BATCH_TOO_LARGE', { count: checks.length, limit: 1024 })
     }
+    assertReadableChecks(checks)
     // PERF: `telemetry: false` skips the per-check `onMetrics`, about a tenth of a batch when that hook is wired.
     // Use it to keep a hot UI gate out of telemetry, not for speed.
     const telemetry = opts.telemetry !== false
@@ -1130,8 +1151,7 @@ export class IamEngine<
         environment,
       }
       await this._safeHookCall(() => this._hooks.onError?.(err, errReq), 'onError')
-      // A table that cannot be built is no adapter outage, and `can()` names it the same way.
-      const failure = err instanceof IamError && err.code === 'IAM_POLICY_COMPILE_FAILED' ? 'evaluation' : 'resolution'
+      const failure = failureOf(err)
       // One observed deny per map entry, as the evaluated path emits, so a batch under an outage is countable.
       const t0 = this._observerT0()
       for (const c of checks) {
@@ -1159,7 +1179,7 @@ export class IamEngine<
 
       try {
         let enrichedSubject = subject
-        if (c.scope && subject.scopedRoles?.length) {
+        if (c.scope != null) {
           const cached = enrichedByScope.get(c.scope)
           if (cached) {
             enrichedSubject = cached
@@ -1169,7 +1189,7 @@ export class IamEngine<
           }
         }
 
-        req = await this._runBeforeEvaluateAndDefaultClock(this._checkRequest(enrichedSubject, c, environment))
+        req = await this._prepare(this._checkRequest(enrichedSubject, c, environment), true)
         verdict = await this._evaluateOnce(req, onPolicyError, signals)
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error))
