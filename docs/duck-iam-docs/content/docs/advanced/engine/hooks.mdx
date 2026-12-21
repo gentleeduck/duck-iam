@@ -55,6 +55,8 @@ An awaited hook is waited for at most `hookTimeoutMs`, five seconds unless you s
     E->>H: onMetrics
     E-->>C: decision or boolean`} />
 
+Each check hands its hooks a copy of the subject the engine loaded: its roles, its scoped roles and its attributes, as deep as a condition can read. The engine keeps a person's subject for `cacheTTL`, so what a hook writes to the request, such as a role pushed onto `subject.roles`, applies to that check alone. An object of a class among the attributes is not copied; replace it rather than change it. `explain()` returns a copy as well.
+
 Three ordering facts that matter. First, `ensureEnvNow` runs **after** `beforeEvaluate`, so a hook that pins `environment.now` for a test or a replay wins; the engine only injects a clock when nobody set one. Second, the request is checked after the hook too, so the hook may turn a list that a catch-all route gave into text. Do not leave the scope or the roles to it: the scoped roles are merged before the hook runs. Third, `afterEvaluate`, `onDeny` and `onMetrics` all run outside the evaluation `try` block, which is what makes the throw semantics below possible.
 
 A check the engine denies without evaluating it takes a shorter path:

@@ -88,7 +88,7 @@ so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` to
 
   **`admin.saveRole()` finishes when another stored role is broken.** It saved the role and then threw, so your other
   servers were not told. That save is often the one that repairs the row.
-- **Thirteen security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
+- **Fourteen security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
   changes for you. The first one can concern any app with a route that matches a whole path, and the fourth any app that
   reads attributes from a database.
 
@@ -210,6 +210,14 @@ so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` to
   when that type holds an upper-case letter, also in an app that sets `case sensitive routing`, since a router made with
   `express.Router()` ignores case inside it. The id keeps its case, as the handler gets it. **If your routes use upper
   case, pass `getResource`.**
+
+  **What a hook writes to the request stays with that check.** The engine keeps a person's subject for `cacheTTL`, and the
+  hooks got the request that holds it. A `beforeEvaluate` that pushed a role onto `req.subject.roles` for one request gave
+  it to that person on every later check until the cache ran out, and one that spliced a role out took it away as long.
+  `afterEvaluate`, `onDeny` and `onError` could do the same, and so could a caller writing to what `explain()` returned.
+  The types mark the subject read-only, so this took plain JavaScript or a cast. Each check now hands its hooks a copy of
+  the subject, as deep as a condition can read. An object of a class among the attributes is not copied, so replace it
+  rather than change it.
 
   **Engines that share one Redis invalidator hear each other's writes.** The invalidator drops its own messages when the
   bus brings them back, and engines that share it send theirs under the same id. So a role revoked through one engine

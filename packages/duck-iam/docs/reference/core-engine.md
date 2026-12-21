@@ -257,6 +257,14 @@ flowchart TD
     L --> M["_emitMetrics(req, allowed, t0, failOpen)"]
 ```
 
+The hooks of a check that the engine loaded the subject for get a copy of it
+(`detachedSubject`): every list and plain object in it is new, at any depth, and
+an object of a class is kept. The subject is cached for `cacheTTL`, so a role a
+hook pushed onto the cached one would be held on every later check of that
+person. `onError` gets the copy as well, also when `beforeEvaluate` threw, and so
+does each check of `permissions()`. `explain()` copies the subject whether or not
+a hook is wired, since its trace hands the attributes to the caller.
+
 The request is checked *after* `beforeEvaluate`, so the hook may turn a list that
 a catch-all route gave into text, and what the hook returns is checked as well.
 The scoped roles are merged before the hook, so a scope or roles that are no text

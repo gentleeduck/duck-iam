@@ -51,6 +51,42 @@ export function withRoles(subject: IamRequest.ISubject, roles: readonly string[]
 }
 
 /**
+ * A copy of a cached subject that a hook or a caller may write to: every list and plain object in it is new, at any
+ * depth, since a condition can read at any depth. An object of a class is kept, as the engine reads it through.
+ * SECURITY: the cached subject serves every check of that person until `cacheTTL` ends. A role a hook pushed onto it
+ * would be held on all of them, and one it spliced out would stay out.
+ */
+export function detachedSubject(subject: IamRequest.ISubject): IamRequest.ISubject {
+  return copyPlain(subject, new Map()) as IamRequest.ISubject
+}
+
+/** {@link detachedSubject} of any value. `seen` maps what was copied to its copy, so a cycle is copied once. */
+function copyPlain(value: unknown, seen: Map<object, unknown>): unknown {
+  if (value === null || typeof value !== 'object') return value
+  const known = seen.get(value)
+  if (known !== undefined) return known
+  if (Array.isArray(value)) {
+    const list: unknown[] = []
+    seen.set(value, list)
+    for (const item of value) list.push(copyPlain(item, seen))
+    return list
+  }
+  if (!isPlain(value)) return value
+  const copy: Record<string, unknown> = {}
+  seen.set(value, copy)
+  // NOTE: defined, not assigned, so an own `__proto__` key stays a key and does not set the copy's prototype.
+  for (const key of Object.keys(value)) {
+    Object.defineProperty(copy, key, {
+      configurable: true,
+      enumerable: true,
+      value: copyPlain(Reflect.get(value, key), seen),
+      writable: true,
+    })
+  }
+  return copy
+}
+
+/**
  * Defaults `environment.now` to the current epoch ms so temporal operators and `$environment.now` see a real clock.
  * An explicit `now` is kept, so tests and `beforeEvaluate` can pin the clock.
  */

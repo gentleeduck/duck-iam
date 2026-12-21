@@ -201,7 +201,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine.lifecycle.test.ts` | 12 | runHealthCheck |
 | `core/engine/__tests__/engine.loaders.test.ts` | 30 | loadPolicies |
 | `core/engine/__tests__/engine.mutation-events.test.ts` | 16 | engine.admin emits a mutation event per write |
-| `core/engine/__tests__/engine.production-hooks.test.ts` | 34 | afterEvaluate / onDeny fire in production too |
+| `core/engine/__tests__/engine.production-hooks.test.ts` | 43 | afterEvaluate / onDeny fire in production too |
 | `core/engine/__tests__/engine.stats.test.ts` | 5 | statsSnapshot |
 | `core/engine/__tests__/engine.test.ts` | 100 | Engine.can() - basic RBAC |
 | `core/engine/__tests__/failopen-metric-parity.test.ts` | 11 | failOpen metric: development and production agree |
@@ -320,7 +320,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 84 | validateRoles() |
-| **Subtotal** | **4052** | |
+| **Subtotal** | **4061** | |
 
 ---
 
@@ -472,7 +472,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 278 |
 | Adapters | 58 | 1954 |
 | Clients | 12 | 149 |
-| Core | 194 | 4052 |
+| Core | 194 | 4061 |
 | Devtools | 16 | 327 |
 | Invalidators | 14 | 168 |
 | Observability | 3 | 24 |
@@ -480,4 +480,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **362** | **8266** |
+| **Total** | **362** | **8275** |

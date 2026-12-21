@@ -5,7 +5,7 @@ description: "Whether a scope a role or permission declares reaches a request at
 
 > **iamScopeCovers**(`declared`: `string`, `requestScope`: `string` \| `undefined`, `scopeMode`: `"flat"` \| `"hierarchical"`): `boolean`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.libs.ts:516](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.libs.ts#L516)
+Defined in: [packages/duck-iam/src/core/engine/engine.libs.ts:552](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.libs.ts#L552)
 
 Whether a scope a role or permission declares reaches a request at `requestScope`.
 `'flat'` is exact match; `'hierarchical'` also covers descendants, as [scopeAncestors](iamScopeAncestors) does for assignments.

@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IAM_RESERVED_REFUSAL } from '../../../shared/reserved'
+import { definePolicy } from '../../builder/policy'
+import { defineRule } from '../../builder/rule'
 import { hasIamErrorCode } from '../../errors'
-import type { AccessControl } from '../../types'
+import type { AccessControl, IamPrimitives } from '../../types'
 import { IamEngine } from '../engine'
 import type { IamEngineTypes } from '../engine.types'
 
@@ -377,5 +379,145 @@ describe('setInvalidator attaches after construction', () => {
     expect(throwsInvalidatorShape(() => engine.setInvalidator(JSON.parse('{"publish":1}')))).toBe(true)
     expect(throwsInvalidatorShape(() => engine.setInvalidator(JSON.parse('{"publish":1,"subscribe":2}')))).toBe(true)
     expect(throwsInvalidatorShape(() => engine.setInvalidator(JSON.parse('"not-an-object"')))).toBe(true)
+  })
+})
+
+// SECURITY: the engine caches a person's subject for `cacheTTL`, and the hooks get the request that holds it. What a
+// hook writes there must stay with the check it ran for: a role it adds would otherwise be held on every later check,
+// and one it drops would stay dropped.
+describe('a hook that writes to the request changes that check alone', () => {
+  const people = () =>
+    new IamMemoryAdapter<string, string, string, string>({
+      assignments: { u1: ['viewer'] },
+      attributes: { u1: { org: { teams: ['support'] }, plan: 'free' } as unknown as IamPrimitives.Attributes },
+      policies: [
+        definePolicy<string, string>('paid')
+          .name('Paid features')
+          .addRule(
+            defineRule<string, string>('reports')
+              .allow()
+              .on('read')
+              .of('report')
+              .when((w) => w.eq('subject.attributes.plan', 'pro'))
+              .build(),
+          )
+          .addRule(
+            defineRule<string, string>('invoices')
+              .allow()
+              .on('read')
+              .of('invoice')
+              .when((w) => w.contains('subject.attributes.org.teams', 'billing'))
+              .build(),
+          )
+          .build(),
+      ],
+      roles: [
+        { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },
+        { id: 'admin', name: 'Admin', permissions: [{ action: 'delete', resource: 'post' }] },
+      ],
+    })
+  const engineWith = (hooks: IamEngineTypes.IHooks, mode: AccessControl.Mode = 'production') =>
+    new IamEngine<string, string, string, string, AccessControl.Mode>({
+      adapter: people(),
+      cacheTTL: 3600,
+      hooks,
+      mode,
+    })
+  // The types mark the subject read-only, so a hook in TypeScript needs a cast to write to it. In JavaScript it needs none.
+  const rolesOf = (req: { subject: { roles: readonly string[] } }) => req.subject.roles as string[]
+  const post = (id: string) => ({ attributes: {}, id, type: 'post' })
+
+  it.each([['production'], ['development']] as const)(
+    'a role beforeEvaluate adds in place is not held on the next check (%s)',
+    async (mode) => {
+      const engine = engineWith(
+        {
+          beforeEvaluate: (req) => {
+            if (req.resource.id === 'mine') rolesOf(req).push('admin')
+            return req
+          },
+        },
+        mode,
+      )
+      expect(await engine.can('u1', 'delete', post('mine'))).toBe(true)
+      expect(await engine.can('u1', 'delete', post('other'))).toBe(false)
+    },
+  )
+
+  it('a role beforeEvaluate drops in place is back on the next check', async () => {
+    const engine = engineWith({
+      beforeEvaluate: (req) => {
+        if (req.resource.id === 'quiet') rolesOf(req).splice(rolesOf(req).indexOf('viewer'), 1)
+        return req
+      },
+    })
+    expect(await engine.can('u1', 'read', post('quiet'))).toBe(false)
+    expect(await engine.can('u1', 'read', post('other'))).toBe(true)
+  })
+
+  it('an attribute beforeEvaluate sets in place, at any depth, is gone on the next check', async () => {
+    const engine = engineWith({
+      beforeEvaluate: (req) => {
+        if (req.resource.id === 'trial') {
+          ;(req.subject.attributes as Record<string, unknown>).plan = 'pro'
+          ;(req.subject.attributes.org as unknown as { teams: string[] }).teams.push('billing')
+        }
+        return req
+      },
+    })
+    expect(await engine.can('u1', 'read', { attributes: {}, id: 'trial', type: 'report' })).toBe(true)
+    expect(await engine.can('u1', 'read', { attributes: {}, id: 'trial', type: 'invoice' })).toBe(true)
+    expect(await engine.can('u1', 'read', { attributes: {}, id: 'q3', type: 'report' })).toBe(false)
+    expect(await engine.can('u1', 'read', { attributes: {}, id: 'q3', type: 'invoice' })).toBe(false)
+  })
+
+  it('a role afterEvaluate adds is not held on the next check', async () => {
+    const engine = engineWith({ afterEvaluate: (req) => void rolesOf(req).push('admin') })
+    expect(await engine.can('u1', 'delete', post('1'))).toBe(false)
+    expect(await engine.can('u1', 'delete', post('2'))).toBe(false)
+  })
+
+  it('a role onDeny adds is not held on the next check', async () => {
+    const engine = engineWith({ onDeny: (req) => void rolesOf(req).push('admin') })
+    expect(await engine.can('u1', 'delete', post('1'))).toBe(false)
+    expect(await engine.can('u1', 'delete', post('2'))).toBe(false)
+  })
+
+  it('a role onError adds, after beforeEvaluate threw, is not held on the next check', async () => {
+    const engine = engineWith({
+      beforeEvaluate: (req) => {
+        if (req.resource.id === 'boom') throw new Error('hook failed')
+        return req
+      },
+      onError: (_err, req) => void rolesOf(req).push('admin'),
+    })
+    expect(await engine.can('u1', 'delete', post('boom'))).toBe(false)
+    expect(await engine.can('u1', 'delete', post('other'))).toBe(false)
+  })
+
+  it('a role beforeEvaluate adds for one check of permissions() is not held by the others', async () => {
+    const engine = engineWith({
+      beforeEvaluate: (req) => {
+        if (req.resource.id === 'mine') rolesOf(req).push('admin')
+        return req
+      },
+    })
+    const map = await engine.permissions('u1', [
+      { action: 'delete', resource: 'post', resourceId: 'mine' },
+      { action: 'delete', resource: 'post', resourceId: 'other' },
+    ])
+    expect(Object.values(map)).toEqual([true, false])
+    expect(await engine.can('u1', 'delete', post('other'))).toBe(false)
+  })
+
+  it('what explain() returns about the subject is a copy', async () => {
+    const engine = new IamEngine<string, string, string, string, 'development'>({
+      adapter: people(),
+      cacheTTL: 3600,
+      mode: 'development',
+    })
+    const trace = await engine.explain('u1', 'read', { attributes: {}, type: 'report' })
+    ;(trace.subject.attributes as Record<string, unknown>).plan = 'pro'
+    expect(await engine.can('u1', 'read', { attributes: {}, type: 'report' })).toBe(false)
   })
 })

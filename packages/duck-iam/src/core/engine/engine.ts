@@ -28,6 +28,7 @@ import {
   assertNonEmptyStringParam,
   assertReadableChecks,
   createAdmin,
+  detachedSubject,
   enrichSubjectWithScopedRoles,
   ensureEnvNow,
   reportDeadConditionPaths,
@@ -738,7 +739,8 @@ export class IamEngine<
     request: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     loaded: boolean,
   ): Promise<AccessControl.ModeResult<TMode>> {
-    let req = request
+    // SECURITY: a subject this engine loaded is the cached one, and a hook may write to it; see detachedSubject.
+    let req = loaded && this._hooksGetRequests() ? withSubject(request, detachedSubject(request.subject)) : request
     // Also for `afterEvaluate`/`onDeny`, whose production decision needs a real `duration`.
     const t0 = this._observerT0()
 
@@ -871,6 +873,17 @@ export class IamEngine<
   /** {@link safeHookCall} with this engine's `hookTimeoutMs`. */
   private async _safeHookCall(fn: () => unknown, hookName: string): Promise<void> {
     await safeHookCall(fn, hookName, this._hookTimeoutMs)
+  }
+
+  /** Whether a hook is wired that gets the request, and so could write to the subject in it. */
+  private _hooksGetRequests(): boolean {
+    const hooks = this._hooks
+    return (
+      hooks.beforeEvaluate !== undefined ||
+      hooks.afterEvaluate !== undefined ||
+      hooks.onDeny !== undefined ||
+      hooks.onError !== undefined
+    )
   }
 
   /** Runs `beforeEvaluate` bounded by `hookTimeoutMs`; a timeout rejects into the caller's fail-closed catch. */
@@ -1080,7 +1093,8 @@ export class IamEngine<
       throwIamError('IAM_ENGINE_EXPLAIN_UNAVAILABLE')
     }
     assertNonEmptyStringParam('explain(): subjectId', subjectId)
-    const subject = await this._resolveSubject(subjectId)
+    // SECURITY: the trace hands the subject's attributes to the caller, and `beforeEvaluate` gets them too.
+    const subject = detachedSubject(await this._resolveSubject(subjectId))
     const originalRoles = [...subject.roles]
 
     const enrichedSubject = enrichSubjectWithScopedRoles(subject, scope, this._scopeMode, this._scopeCombine)
@@ -1167,6 +1181,8 @@ export class IamEngine<
 
     // Forward onPolicyError so batch checks report per-policy throws too.
     const onPolicyError = this._onPolicyErrorAdapter()
+    // SECURITY: a copy per check, as in authorize(), so what a hook writes is not held by the cache or the next check.
+    const detach = this._hooksGetRequests()
 
     for (const c of checks) {
       const key = iamBuildPermissionKey(c.action, c.resource, c.resourceId, c.scope)
@@ -1189,11 +1205,12 @@ export class IamEngine<
           }
         }
 
-        req = await this._prepare(this._checkRequest(enrichedSubject, c, environment), true)
+        const checked = detach ? detachedSubject(enrichedSubject) : enrichedSubject
+        req = await this._prepare(this._checkRequest(checked, c, environment), true)
         verdict = await this._evaluateOnce(req, onPolicyError, signals)
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error))
-        const errReq = this._checkRequest(subject, c, environment)
+        const errReq = this._checkRequest(detach ? detachedSubject(subject) : subject, c, environment)
         await this._safeHookCall(() => this._hooks.onError?.(err, errReq), 'onError')
         await this._emitUnevaluatedDeny(errReq, 'evaluation', t0, telemetry)
         map[key] = false
