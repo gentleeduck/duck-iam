@@ -200,7 +200,7 @@ Use a wrapper when its defaults for subject, resource, and error responses fit. 
 
 ### My route parameter is not called `id`
 
-Pass `getResourceId`. Every guard takes it: `iamGuard` in Express and Hono, `withIamAccess` in Next.js, `iamNestAccessGuard` in Nest. Without it they read `params.id`, which on `/orgs/:id/posts/:postId` is the org's id, and the check runs on the wrong row. The blanket middleware takes a `getResource` (Express, Hono) or a `getResourceId` (Next.js) instead.
+Pass `getResourceId`. Every guard takes it: `iamGuard` in Express and Hono, `withIamAccess` in Next.js, `iamNestAccessGuard` in Nest. Without it they read `params.id`, which on `/orgs/:id/posts/:postId` is the org's id, and the check runs on the wrong row. Read the parameter through `iamResourceIdOf` from `@gentleduck/iam/server/generic`, as in `getResourceId: (req) => iamResourceIdOf(req.params.postId)`, so it gets the checks below that the guards make on their own `id`. The blanket middleware takes a `getResource` (Express, Hono) or a `getResourceId` (Next.js) instead.
 
 ### My route matches a whole path
 
@@ -208,10 +208,10 @@ A catch-all route, `/files/*id` in Express 5 or `[...id]` in Next.js, gives its 
 
 A path that names a file in more than one way is refused: one with an empty, `.` or `..` segment, or with a `\`, such as `secret/`, `/secret` or `x/../secret`. A deny on `secret` would not cover those, while `path.join` opens the same file for them. The same goes for a route's `:id`, since Express, Nest and Hono decode a `%2F` in it into a `/`. The guard answers such a request through `onError`, with `IAM_VALIDATION_FAILED`.
 
-If the parameter has another name, or you call the engine yourself, join the list first. What your own `getResourceId` returns is passed on as it is, and the engine denies a request whose id is a list, because no rule could match it. That includes a query parameter or a body field that the caller sent twice.
+If the parameter has another name, read it through `iamResourceIdOf`, which joins the list and refuses such a path as the guards do. If you call the engine yourself, join the list first. What your own `getResourceId` returns is passed on as it is, and the engine denies a request whose id is a list, because no rule could match it. That includes a query parameter or a body field that the caller sent twice.
 
 <Callout tone="warning" title="Your own id is the path as the caller wrote it">
-  The guards check only the id they take from the route themselves. If your `getResourceId` reads a path, `secret/`,
+  The guards check only the id they take from the route themselves, and one you read through `iamResourceIdOf`. If your `getResourceId` reads a path in another way, `secret/`,
   `/secret` and `x/../secret` are other ids than `secret`, so a deny on `secret` does not cover them. If your handler opens the same file for all of them, make one id out of the path first, and use it in both places:
 </Callout>
 
@@ -238,7 +238,7 @@ Hono and the Next.js middleware run on the Edge runtime as long as the adapter y
 
 | Module | Runtime exports |
 | --- | --- |
-| `@gentleduck/iam/server/generic` | request derivation (`iamActionForMethod`, `iamDefaultResource`, `iamNormalizePathname`, `iamPathIsAmbiguous`, `iamIsSubjectId`, `IAM_METHOD_ACTION_MAP`), environment (`iamExtractEnvironment`), the access gate (`iamRunAccessCheck`), the admin gate (`iamRunAdminAuthz`, `iamResolveCsrfCheck`, `iamDefaultCsrfCheck`, `iamWithAdminAudit`, `iamFireAdminMutation`, `iamAuditIdOf`, `iamAdminActorOptions`), the edge validators (`iamRequireStringField`, `iamOptionalStringField`, `iamRequirePathParam`, `iamReadJsonBody`), and two subject helpers (`generateIamPermissionMap`, `createIamSubjectCan`) |
+| `@gentleduck/iam/server/generic` | request derivation (`iamActionForMethod`, `iamDefaultResource`, `iamNormalizePathname`, `iamPathIsAmbiguous`, `iamResourceIdOf`, `iamIsSubjectId`, `IAM_METHOD_ACTION_MAP`), environment (`iamExtractEnvironment`), the access gate (`iamRunAccessCheck`), the admin gate (`iamRunAdminAuthz`, `iamResolveCsrfCheck`, `iamDefaultCsrfCheck`, `iamWithAdminAudit`, `iamFireAdminMutation`, `iamAuditIdOf`, `iamAdminActorOptions`), the edge validators (`iamRequireStringField`, `iamOptionalStringField`, `iamRequirePathParam`, `iamReadJsonBody`), and two subject helpers (`generateIamPermissionMap`, `createIamSubjectCan`) |
 | `@gentleduck/iam/server/express` | `iamAccessMiddleware`, `iamGuard`, `iamAdminRouter`, namespace `IamExpress` |
 | `@gentleduck/iam/server/hono` | `iamAccessMiddleware`, `iamGuard`, `iamBindAdminRouter`, namespace `IamHono` |
 | `@gentleduck/iam/server/next` | `withIamAccess`, `checkIamAccess`, `getIamPermissions`, `createIamNextMiddleware`, `createIamAdminHandlers`, namespace `IamNext` |

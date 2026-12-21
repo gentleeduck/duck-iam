@@ -407,7 +407,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/generic/__tests__/generic.test.ts` | 24 | generateIamPermissionMap() |
 | `server/generic/__tests__/http-boundary-refusal.test.ts` | 55 | the unknown-action and unknown-resource sentinels are real refusals |
 | `server/generic/__tests__/iam-read-json-body.test.ts` | 3 | iamReadJsonBody |
-| `server/generic/__tests__/method-action-and-path.test.ts` | 19 | iamActionForMethod |
+| `server/generic/__tests__/method-action-and-path.test.ts` | 27 | iamActionForMethod |
 | `server/hono/__tests__/hono.test.ts` | 33 | iamAccessMiddleware (hono) |
 | `server/nest/__tests__/nest-authorize-meta-validation.test.ts` | 24 | a handler decorated with unreadable metadata is denied, not allowed |
 | `server/nest/__tests__/nest-infer-resource-parity.test.ts` | 31 | no route template: agrees with iamDefaultResource |
@@ -416,7 +416,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/next/__tests__/next-middleware-environment.test.ts` | 8 | createIamNextMiddleware environment |
 | `server/next/__tests__/next-middleware-rule-matching.test.ts` | 17 | next middleware: a string rule pattern matches as a prefix |
 | `server/next/__tests__/next.test.ts` | 34 | withIamAccess |
-| **Subtotal** | **1064** | |
+| **Subtotal** | **1072** | |
 
 ---
 
@@ -476,8 +476,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Devtools | 16 | 327 |
 | Invalidators | 14 | 168 |
 | Observability | 3 | 24 |
-| Server | 31 | 1064 |
+| Server | 31 | 1072 |
 | Shared | 8 | 146 |
 | Package surface | 12 | 124 |
 | Other | 1 | 4 |
-| **Total** | **362** | **8346** |
+| **Total** | **362** | **8354** |

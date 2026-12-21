@@ -3,6 +3,7 @@ import { fail, type IamError, throwIamError } from '../../core/errors'
 import { toError, toErrorMessage } from '../../core/errors/normalize'
 import type { AccessControl, IamClient, IamPrimitives, IamRequest } from '../../core/types'
 import { IAM_RESERVED_REFUSAL } from '../../shared/reserved'
+import { resourceIdOf } from '../../shared/resource-id'
 
 /**
  * Audit types for the admin routers: `onAdminMutation` fires once per mutation (never on GET), on success or failure.
@@ -835,6 +836,20 @@ export function iamDefaultResource(pathname: string | undefined): {
     return { attributes: {}, id: undefined, type: IAM_UNKNOWN_RESOURCE }
   }
   return { attributes: {}, id: parts[1], type: parts[0] ?? 'root' }
+}
+
+/**
+ * A route parameter that names the resource, read as the guards read their own `id`: the list a catch-all route gives
+ * (`/files/*id` in Express 5, `[...id]` in Next) joined with `/`. Use it in a `getResourceId` of your own, which the
+ * guards pass on as it is, to keep their checks.
+ * SECURITY: a path with an empty, `.` or `..` segment, or with a `\`, names a file in more than one way: a deny on
+ * `secret` does not see `x/../secret`, which `path.join` opens as `secret`. It is refused.
+ *
+ * @param param - The route parameter, as the framework hands it over.
+ * @throws `IAM_VALIDATION_FAILED` for such a path; the guards answer it through `onError`.
+ */
+export function iamResourceIdOf(param: string | string[] | undefined): string | undefined {
+  return resourceIdOf(param)
 }
 
 /** Maps HTTP methods to default access actions used by the framework adapters. */

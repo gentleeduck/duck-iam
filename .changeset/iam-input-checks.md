@@ -13,7 +13,8 @@ the list with `/`, so the id is the path the route matched, and rules on it appl
 segment, or with a `\`, is refused, because `path.join` opens `x/../secret` as `secret` where a deny on `secret` does
 not look. That goes for a route's `:id` as well, where a `%2F` arrives as a `/`. The guards join the list for the
 route's own `id` only. A list that your `getResourceId` returns, such as `?id=42&id=1` or a body field sent twice, is
-denied.
+denied. To give a parameter of another name the same checks, read it through `iamResourceIdOf` from
+`@gentleduck/iam/server/generic`, as in `getResourceId: (req) => iamResourceIdOf(req.params.postId)`.
 
 The engine denies such a request wherever it comes from, and `onError` gets `IAM_VALIDATION_FAILED`. The `action`, the
 resource `type` and `id`, the `scope` and the `subject.id` must be text, and the subject's roles a list of text. Only a

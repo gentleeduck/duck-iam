@@ -177,6 +177,7 @@ describe('counts and cross-references stay true', () => {
       'iamActionForMethod',
       'iamDefaultResource',
       'iamNormalizePathname',
+      'iamResourceIdOf',
     ]) {
       expect(mentioned, `${name} is not documented in docs/reference/server.md`).toContain(name)
     }

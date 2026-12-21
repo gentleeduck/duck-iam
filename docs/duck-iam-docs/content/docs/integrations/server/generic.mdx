@@ -13,6 +13,7 @@ Each framework wrapper imports from this module and adds only request/response p
 | --- | --- | --- | --- | --- |
 | `iamActionForMethod` / `IAM_METHOD_ACTION_MAP` | default `getAction` | default `getAction` | middleware rule without `action` | `infer: true`, or a decorator without `action` |
 | `iamDefaultResource` / `iamPathIsAmbiguous` | default `getResource` | default `getResource` | middleware path refusal | `inferResource` |
+| `iamResourceIdOf` | default `getResourceId` of `iamGuard` | default `getResourceId` of `iamGuard` | default `getResourceId` of `withIamAccess` | default `getResourceId` |
 | `iamRunAccessCheck` | both gates | both gates | `withIamAccess` and the middleware | not used (the guard throws its 401) |
 | `iamIsSubjectId` | inside `iamRunAccessCheck` | inside `iamRunAccessCheck` | inside `iamRunAccessCheck` | subject gate |
 | `iamExtractEnvironment` | default `getEnvironment` | default `getEnvironment` (plus `trustCloudflareHeaders`) | default `getEnvironment` | default `getEnvironment` |
@@ -309,6 +310,18 @@ Three steps, in order:
 Step 1 refuses rather than resolves, and that is the whole design. A traversal has no safe resolution at this layer because the routers disagree with each other - Express served `/admin` for `/admin/../public` while a resolving helper had authorized `public`, and Nest read `admin` from a raw path that Hono and Next served as `/public`. Authorized as one resource, served as another.
 
 The literal backslash case is worth restating: the WHATWG URL parser rewrites `\` to `/` in a special-scheme URL *before* resolving dot segments, so `new URL('http://x/posts\\..\\admin').pathname` is `/admin`. `%5C` was already refused; the plain character - the easier one to send - was not, until it joined the same check.
+
+## Read a resource id from a route parameter
+
+```ts
+export function iamResourceIdOf(param: string | string[] | undefined): string | undefined
+```
+
+What the guards do with their own `id` parameter, for a `getResourceId` of yours. The list that a catch-all route gives, `/files/*id` in Express 5 or `[...id]` in Next, is joined with `/`. A path with an empty, `.` or `..` segment, or with a `\`, throws `IAM_VALIDATION_FAILED`, which the guards answer through `onError`: a deny on `secret` does not cover `x/../secret`, while `path.join` opens the same file for both. The guards pass what your own `getResourceId` returns on as it is, so without this a parameter of another name skips that check.
+
+```ts
+iamGuard(engine, 'read', 'file', { getResourceId: (req) => iamResourceIdOf(req.params.path) })
+```
 
 ## Admin edge validators
 

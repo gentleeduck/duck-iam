@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import { hasIamErrorCode } from '../../../core/errors'
 import {
   IAM_UNKNOWN_ACTION,
   IAM_UNKNOWN_RESOURCE,
   iamActionForMethod,
   iamDefaultResource,
   iamNormalizePathname,
+  iamResourceIdOf,
 } from '../index'
 
 describe('iamActionForMethod', () => {
@@ -79,5 +81,34 @@ describe('iamDefaultResource', () => {
 
   it('a double-encoded segment falls back to the unmatched sentinel', () => {
     expect(iamDefaultResource('/posts/%252e%252e/admin').type).toBe(IAM_UNKNOWN_RESOURCE)
+  })
+})
+
+// A `getResourceId` of your own skips the checks the guards make on their own id, unless it reads it through this.
+describe('iamResourceIdOf', () => {
+  const codeOf = (id: string | string[]): string | undefined => {
+    try {
+      iamResourceIdOf(id)
+    } catch (err) {
+      return hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') ? 'IAM_VALIDATION_FAILED' : String(err)
+    }
+    return undefined
+  }
+
+  it('joins the list a catch-all route gives with a slash, and passes text and nothing through', () => {
+    expect(iamResourceIdOf(['2026', 'plan.txt'])).toBe('2026/plan.txt')
+    expect(iamResourceIdOf('42')).toBe('42')
+    expect(iamResourceIdOf(undefined)).toBeUndefined()
+  })
+
+  it.each(['secret/', '/secret', 'x/../secret', './secret', '..', 'a\\secret'])(
+    'refuses %s, which names a file in more than one way',
+    (id) => {
+      expect(codeOf(id)).toBe('IAM_VALIDATION_FAILED')
+    },
+  )
+
+  it('refuses such a path in a list too', () => {
+    expect(codeOf(['x', '..', 'secret'])).toBe('IAM_VALIDATION_FAILED')
   })
 })
