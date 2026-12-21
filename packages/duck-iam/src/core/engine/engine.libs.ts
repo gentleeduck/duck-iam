@@ -10,7 +10,7 @@ import { BLOCKED_SEGMENTS, isPlain, matchesScope, readField } from '../resolve/r
 import type { AccessControl, IamAdapter, IamClient, IamPrimitives, IamRequest } from '../types'
 import { isResolvablePath } from '../validate/validate.libs'
 import type { IamValidate } from '../validate/validate.types'
-import { IAM_MAX_TABLE_PAIRS } from './compiled/compiled.types'
+import { IAM_INDEX_ENTRY_COST, IAM_MAX_TABLE_PAIRS } from './compiled/compiled.types'
 import type { IamEngineTypes } from './engine.types'
 
 /** Stands in for the engine's abort signal when an admin facade was built without a timeout. */
@@ -805,7 +805,7 @@ export function createAdmin<
   }
   /**
    * Refuses a write after which the engine would not load the store: more policies than `maxPolicies`, more roles than
-   * `maxRoles`, or a table of more than {@link IAM_MAX_TABLE_PAIRS} cells.
+   * `maxRoles`, or a table and index of more than {@link IAM_MAX_TABLE_PAIRS} cells.
    * SECURITY: every check would then be denied, the admin's own with them. Refused here, only the write fails. Two
    * writes at once can pass it together, and then the engine's own refusal holds.
    */
@@ -823,13 +823,16 @@ export function createAdmin<
       over.push(limitExceeded(`The store would hold ${roles.length} roles; maxRoles is ${maxRoles}`))
     }
     if (over.length > 0) throwIamValidationFailed(kind, over)
-    const { tableNameCounts } = await import('./compiled/compiled.compile')
-    const { actions, resources } = tableNameCounts(roles, policies)
-    if (actions * resources <= IAM_MAX_TABLE_PAIRS) return
+    const { tableSizeOf } = await import('./compiled/compiled.compile')
+    const { actions, indexed, pairs, resources } = tableSizeOf(roles, policies)
+    if (pairs <= IAM_MAX_TABLE_PAIRS) return
+    const cells = `${actions} actions x ${resources} resources = ${actions * resources} pairs`
+    const index =
+      indexed === 0
+        ? ''
+        : `, and the index of the policies with a wildcard ${indexed} entries, which count ${IAM_INDEX_ENTRY_COST} pairs each: ${pairs} in all`
     throwIamValidationFailed(kind, [
-      limitExceeded(
-        `The table would hold ${actions} actions x ${resources} resources = ${actions * resources} pairs; the limit is ${IAM_MAX_TABLE_PAIRS}`,
-      ),
+      limitExceeded(`The table would hold ${cells}${index}; the limit is ${IAM_MAX_TABLE_PAIRS}`),
     ])
   }
   /**

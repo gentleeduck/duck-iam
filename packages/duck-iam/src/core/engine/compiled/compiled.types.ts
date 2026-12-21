@@ -4,12 +4,21 @@ import type { PatternMap } from './compiled.patterns'
 /**
  * The most cells the compiled table holds: one for each pair of an action and a resource that a role or a policy names,
  * about 21 bytes each, in every process that checks. A table that would hold more is not built, and every check is
- * denied; `admin.savePolicy`, `admin.saveRole` and `admin.import` refuse the write that would get there.
+ * denied; `admin.savePolicy`, `admin.saveRole` and `admin.import` refuse the write that would get there. The index of
+ * the policies the table leaves out counts toward it as well; see {@link IAM_INDEX_ENTRY_COST}.
  * SECURITY: the pairs grow with the square of the names. A 130 KB policy that named 5,000 actions and 5,000 resources
  * asked every process for half a gigabyte, and one of 671 KB within every limit of `validatePolicy` for about twenty
  * gigabytes.
  */
 export const IAM_MAX_TABLE_PAIRS = 1_000_000
+
+/**
+ * What one entry in the index of a policy the table leaves out counts against {@link IAM_MAX_TABLE_PAIRS}. A policy with
+ * a wildcard in a rule or in `targets` is read through an index of its rules instead, which files an entry for each
+ * rule, and for a rule that names its actions and resources, for each action and each pair of them. An entry takes up
+ * to about 265 bytes where a cell takes 22, and 90 to 130 in the usual shapes.
+ */
+export const IAM_INDEX_ENTRY_COST = 12
 
 /**
  * How the flat policies answer one (action, resource) cell: none has a rule there, so they do not vote (`NONE`), it is

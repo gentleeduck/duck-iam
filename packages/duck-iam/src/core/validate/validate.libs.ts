@@ -1,4 +1,3 @@
-import type { IamEngine } from '..'
 import {
   detectCatastrophicRegex,
   MAX_CONDITION_DEPTH,
@@ -63,8 +62,8 @@ export const VALID_EFFECTS: ReadonlySet<string> = new Set(['allow', 'deny'])
 
 /**
  * Validate-time policy size caps.
- * PERF: `indexPolicy()` builds an `actions x resources` cartesian per rule; the caps also bound {@link IamEngine}'s
- * caches.
+ * PERF: `indexPolicy()` builds an `actions x resources` cartesian per rule. These caps bound one policy, and what the
+ * index of all of them holds counts against `IAM_MAX_TABLE_PAIRS`.
  */
 export const POLICY_LIMITS = {
   rulesPerPolicy: 1_000,

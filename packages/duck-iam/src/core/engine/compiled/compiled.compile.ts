@@ -5,6 +5,7 @@ import { throwIamError } from '../../errors'
 import {
   addToBucket,
   assertReadableRows,
+  indexEntriesOf,
   isAlgorithm,
   isRuleEffect,
   policyTargetsActionResource,
@@ -19,6 +20,7 @@ import {
   CellKind,
   type CompiledTable,
   type DynamicPolicyGroup,
+  IAM_INDEX_ENTRY_COST,
   IAM_MAX_TABLE_PAIRS,
   type RbacGrant,
 } from './compiled.types'
@@ -116,29 +118,50 @@ function namesOf(
   return { actions, resources }
 }
 
+/** What a table builds from rows: the actions and resources it gives cells to, and the entries it indexes besides. */
+export interface ITableSize {
+  readonly actions: number
+  readonly resources: number
+  /** The entries that the index of the policies the table leaves out files; see {@link IAM_INDEX_ENTRY_COST}. */
+  readonly indexed: number
+  /** What counts against {@link IAM_MAX_TABLE_PAIRS}: the cells, and each entry `IAM_INDEX_ENTRY_COST` times. */
+  readonly pairs: number
+}
+
+function sizeOf(actions: number, resources: number, indexed: number): ITableSize {
+  return { actions, indexed, pairs: actions * resources + IAM_INDEX_ENTRY_COST * indexed, resources }
+}
+
 /**
- * How many actions and resources a table built from these rows gives cells to, for a check before a write. A row the
- * compiler cannot read is left out, since it stops the table from being built at all and is named there.
+ * {@link ITableSize} of a table built from these rows, for a check before a write. A row the compiler cannot read is
+ * left out, since it stops the table from being built at all and is named there.
  */
-export function tableNameCounts(
+export function tableSizeOf(
   roleRows: readonly AccessControl.IRole[],
   policies: readonly AccessControl.IPolicy[],
-): { actions: number; resources: number } {
+): ITableSize {
   const readable = policies.filter(
     (policy) => policy !== null && typeof policy === 'object' && storedPolicyProblem(policy) === undefined,
   )
   const roles = lastOfEachId(roleRows.filter((role) => roleProblem(role) === undefined))
+  const residual = readable.filter(isResidualPolicy)
   const { actions, resources } = namesOf(
     readable.filter((policy) => !isResidualPolicy(policy)),
     roles,
   )
-  return { actions: actions.size, resources: resources.size }
+  return sizeOf(actions.size, resources.size, sumOf(residual, indexEntriesOf))
+}
+
+function sumOf<T>(items: readonly T[], count: (item: T) => number): number {
+  let sum = 0
+  for (const item of items) sum += count(item)
+  return sum
 }
 
 /**
  * Compiles roles and policies into a flat lookup table. ABAC and RBAC stay separate votes, combined in `lookup()`.
  * Throws `IAM_POLICY_COMPILE_FAILED` on a malformed policy or role, and `IAM_TABLE_TOO_LARGE` past
- * {@link IAM_MAX_TABLE_PAIRS} cells.
+ * {@link IAM_MAX_TABLE_PAIRS} cells, the index of the policies it leaves out counted with them.
  */
 export function compileTable(
   roleRows: readonly AccessControl.IRole[],
@@ -160,11 +183,14 @@ export function compileTable(
   const roles = lastOfEachId(roleRows)
 
   const names = namesOf(flatPolicies, roles)
-  // SECURITY: before any cell is made, as each costs every process that checks. See IAM_MAX_TABLE_PAIRS.
-  if (names.actions.size * names.resources.size > IAM_MAX_TABLE_PAIRS) {
+  // SECURITY: before any cell is made or any policy indexed, as each costs every process that checks. See
+  // IAM_MAX_TABLE_PAIRS.
+  const size = sizeOf(names.actions.size, names.resources.size, sumOf(residualPolicies, indexEntriesOf))
+  if (size.pairs > IAM_MAX_TABLE_PAIRS) {
     throwIamError('IAM_TABLE_TOO_LARGE', {
-      actions: names.actions.size,
-      resources: names.resources.size,
+      actions: size.actions,
+      resources: size.resources,
+      indexed: size.indexed,
       limit: IAM_MAX_TABLE_PAIRS,
     })
   }

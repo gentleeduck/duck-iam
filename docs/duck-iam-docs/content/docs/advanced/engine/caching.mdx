@@ -274,6 +274,7 @@ Rough memory guidance - measure your own workload, these scale with attribute an
 - Role cache: a few hundred bytes per role.
 - Policy cache: a couple of KB per policy.
 - Compiled table: 21 bytes for every action paired with every resource, plus one bit per role for each pair some role grants. See [how many roles](/duck-iam/advanced/engine/compiled#how-many-roles).
+- Index of a policy with a wildcard: 90 to 265 bytes for each rule, each action or resource it files a rule under, and each pair of them.
 - RBAC policy cache, in development only: one entry sized to roles times permissions, after inheritance expansion. It grows faster than you expect with deep inheritance, because `rolesToPolicy` emits one rule per role per *inherited* permission.
 
 If memory is tight, lower `maxCacheSize` and let LRU eviction keep the hot subjects. Cold subjects paying an adapter round trip is usually the right trade.

@@ -598,6 +598,7 @@ describe('a table too large to build', () => {
       expect(String(error.mock.calls[0]?.[0])).toContain(CANNOT_USE)
       expect(metaOf(seen[0] as IamError<'IAM_TABLE_TOO_LARGE'>, 'IAM_TABLE_TOO_LARGE')).toEqual({
         actions: 1001,
+        indexed: 0,
         limit: 1_000_000,
         resources: 1000,
       })
@@ -627,6 +628,76 @@ describe('a table too large to build', () => {
     expect(() => compileTable([], [policy], 'and')).toThrow('IAM_TABLE_TOO_LARGE')
     // Filling the 4,000,000 cells of the rule took longer than refusing them.
     expect(performance.now() - start).toBeLessThan(200)
+  })
+
+  /**
+   * A policy the table leaves out because a rule of it holds a wildcard, with `rules` more rules of 10 actions on 100
+   * resources. The index files 2 entries for the wildcard rule, and 1,011 for each other: the rule, 10 actions and
+   * 1,000 pairs.
+   */
+  const indexedOnly = (id: string, rules: number): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id,
+    name: id,
+    rules: [
+      { actions: ['*'], conditions: { all: [] }, effect: 'deny', id: 'w', priority: 0, resources: ['nothing'] },
+      ...Array.from({ length: rules }, (_, i) => ({
+        actions: Array.from({ length: 10 }, (_, k) => `${id}-a${i}-${k}`),
+        conditions: { all: [] },
+        effect: 'allow' as const,
+        id: `r${i}`,
+        priority: 0,
+        resources: Array.from({ length: 100 }, (_, k) => `r${k}`),
+      })),
+    ],
+  })
+
+  // SECURITY: such a policy goes around the table, and its index takes up to 12 times a cell's room for each entry. One
+  // policy within every limit of `validatePolicy` indexed a million pairs, 93 MB, and each further one as much again.
+  it('counts each entry that the index of a policy with a wildcard files as twelve cells', () => {
+    expect(() => compileTable([], [indexedOnly('p', 82)], 'and')).not.toThrow()
+    let thrown: unknown
+    try {
+      compileTable([], [indexedOnly('p', 83)], 'and')
+    } catch (err) {
+      thrown = err
+    }
+    expect(metaOf(thrown as IamError<'IAM_TABLE_TOO_LARGE'>, 'IAM_TABLE_TOO_LARGE')).toEqual({
+      actions: 0,
+      indexed: 83_915,
+      limit: 1_000_000,
+      resources: 0,
+    })
+  })
+
+  it('counts a wildcard in targets alone, and the actions and the rules of the index as well as its pairs', () => {
+    const rules = (n: number): AccessControl.IPolicy => ({
+      algorithm: 'deny-overrides',
+      id: 'targets',
+      name: 'targets',
+      rules: Array.from({ length: n }, (_, i) => ({
+        actions: Array.from({ length: 1000 }, (_, k) => `a${i}-${k}`),
+        conditions: { all: [] },
+        effect: 'allow' as const,
+        id: `r${i}`,
+        priority: 0,
+        resources: ['post'],
+      })),
+      targets: { actions: ['*'] },
+    })
+    // 2,001 entries a rule: the rule, 1,000 actions and 1,000 pairs.
+    expect(() => compileTable([], [rules(41)], 'and')).not.toThrow()
+    expect(() => compileTable([], [rules(42)], 'and')).toThrow('IAM_TABLE_TOO_LARGE')
+  })
+
+  it('admin.savePolicy refuses a policy with a wildcard whose index would pass it', async () => {
+    const { adapter, engine } = engineOver(wide(1, 1))
+    await engine.admin.savePolicy(indexedOnly('first', 60))
+    expect(await issuesOf(engine.admin.savePolicy(indexedOnly('second', 25)))).toEqual([
+      'LIMIT_EXCEEDED: The table would hold 2 actions x 2 resources = 4 pairs, and the index of the policies with a wildcard 85939 entries, which count 12 pairs each: 1031272 in all; the limit is 1000000',
+    ])
+    expect(await adapter.getPolicy('second')).toBeNull()
+    expect(await engine.can('u1', 'a0', POST_CHECK)).toBe(true)
   })
 
   it('leaves out the names only a wildcard reads, which take no cell', () => {

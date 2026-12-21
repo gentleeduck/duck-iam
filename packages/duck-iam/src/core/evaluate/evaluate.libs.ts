@@ -430,6 +430,28 @@ function conditionsMayThrow(group: unknown, depth = 0): boolean {
   })
 }
 
+/**
+ * How many entries {@link indexPolicy} files for a policy: one for each rule, and for a rule that names its actions and
+ * resources, one for each action and each pair of them; for a rule with a wildcard on one side, one for each name on
+ * the other side.
+ * PERF: counted before a policy is indexed, against `IAM_MAX_TABLE_PAIRS`. Keep it in step with `indexPolicy`.
+ */
+export function indexEntriesOf(policy: AccessControl.IPolicy): number {
+  let entries = 0
+  for (const rule of policy.rules) {
+    const actions = new Set<string>(rule.actions).size
+    const resources = new Set<string>(rule.resources).size
+    const wildAction = rule.actions.some(isExpansivePattern)
+    const wildResource = rule.resources.some(isExpansivePattern)
+    entries += 1
+    if (wildAction && wildResource) continue
+    if (wildResource) entries += actions
+    else if (wildAction) entries += resources
+    else entries += actions + actions * resources
+  }
+  return entries
+}
+
 /** Builds, or retrieves from cache, the {@link Evaluate.IPolicyRuleIndex} for a policy. */
 export function indexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRuleIndex {
   const rules = policy.rules

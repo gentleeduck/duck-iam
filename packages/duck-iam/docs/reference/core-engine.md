@@ -562,7 +562,7 @@ configuration mistake throws.
 | A rule is unreachable from its own contents (empty `actions`/`resources`, an empty `any`, `in` against an empty list) | **not a deny** — no request can reach the rule | `onPolicyError` once per policy and rule, else one `console.warn` |
 | A subject holds a role nothing defines | **not a deny** — the id stays an effective role, but its `inherits` are unwalkable, so a deny targeting a role it conferred retires | `onPolicyError` once per role id, else one `console.warn` |
 | A stored policy or role cannot be read, so the compiled table cannot be built | `false` for every request until fixed. `explain()` throws | `onError`, plus `onPolicyError` for `IAM_POLICY_COMPILE_FAILED`. Without that hook, and for anything else, one `console.error` |
-| The stored rows name more than `IAM_MAX_TABLE_PAIRS` (1,000,000) pairs of an action and a resource | `false` for every request until fixed. The admin refuses a write that would get there | `onError` with `IAM_TABLE_TOO_LARGE`, plus one `console.error` |
+| The stored rows name more than `IAM_MAX_TABLE_PAIRS` (1,000,000) pairs of an action and a resource, each entry in the index of a policy with a wildcard counted as twelve | `false` for every request until fixed. The admin refuses a write that would get there | `onError` with `IAM_TABLE_TOO_LARGE`, plus one `console.error` |
 | Development table/interpreter disagreement | `false` + `console.error` | `onError` |
 | The adapter returns more than `maxRoles` roles or `maxPolicies` policies | `false` for every request until the cap is raised | `onError` with `IAM_ENGINE_ROW_CAP_EXCEEDED` |
 | The subject holds a role that inherits another from more than 32 levels up | `false` for every request of that subject — a role list cut short would lose the denies on the role it misses | `onError` with `IAM_INHERITANCE_TOO_DEEP` |
@@ -1109,13 +1109,17 @@ is correct and very slow. Use it in tests, not in production.
 `compileTable` refuses one more thing before it makes a cell: more than
 `IAM_MAX_TABLE_PAIRS` (`compiled.types.ts`, 1,000,000) pairs of an action and a
 resource, counted over every role's permissions but its wildcard ones and every rule
-of a policy the flat model reads. It throws `IAM_TABLE_TOO_LARGE` with both counts.
+of a policy the flat model reads. A policy it leaves out is read through
+`indexPolicy`, whose entries `indexEntriesOf` (`evaluate.libs.ts`) counts: each
+rule, each action or resource it files a rule under, and each pair of them. Each
+counts as `IAM_INDEX_ENTRY_COST` (12) pairs, since an entry takes up to about 265
+bytes. It throws `IAM_TABLE_TOO_LARGE` with the three counts.
 Each pair is a cell of about 21 bytes in every process that checks, and the pairs grow
 with the square of the names: a 130 KB policy that named 5,000 of each took half a
 gigabyte, and one of 671 KB within every limit of `validatePolicy` could ask for
 about twenty gigabytes.
-`tableNameCounts` counts the same names for the admin, leaving out a row the
-compiler could not read.
+`tableSizeOf` counts the same for the admin, leaving out a row the compiler could
+not read.
 
 `assertReadableRows` (`compiled.compile.ts`) goes over every row before the compiler
 walks any of them, and throws `IAM_POLICY_COMPILE_FAILED` for the first one it could
@@ -1540,7 +1544,7 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   `assertStoreFits` reads the stored rows, puts the written ones over those of
   their ids (`rowsAfterWrite`), and counts them against the engine's `maxPolicies`
   and `maxRoles` (`rowCaps`, which the transaction view passes as well), then the
-  table's pairs with `tableNameCounts`. Past any of them it throws
+  table's pairs and the index's entries with `tableSizeOf`. Past any of them it throws
   `IAM_VALIDATION_FAILED` with `LIMIT_EXCEEDED`. Refused at `compileTable` instead, the write would deny
   every check, the admin's own with them. Two writes at once can pass it together;
   the table's own refusal then holds. The read costs each write one listing of
