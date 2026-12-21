@@ -76,7 +76,7 @@ const ENGINES: [mode: string, config: object][] = [
 ]
 
 /** Everybody may do everything, unless `field` holds `value`. */
-function build(config: object, field: string, value: string, hooks: IamEngineTypes.IHooks = {}) {
+function build(config: object, field: string, value: string | number, hooks: IamEngineTypes.IHooks = {}) {
   const rule = (id: string, effect: AccessControl.Effect, conditions: AccessControl.IConditionGroup) =>
     ({ actions: ['*'], conditions, effect, id, priority: 0, resources: ['*'] }) as const
   const operator = field === 'subject.roles' ? 'contains' : 'eq'
@@ -187,7 +187,7 @@ describe.each(ENGINES)('%s: a request that is made of classes', (_mode, config) 
       const { engine } = build(config, field, value, { afterEvaluate })
       expect(await engine.can('u1', 'read', REQUEST.resource, visit)).toBe(false)
     }
-    const { engine } = build(config, 'environment.now', 'never', { afterEvaluate })
+    const { engine } = build(config, 'environment.now', -1, { afterEvaluate })
     expect(await engine.can('u1', 'read', REQUEST.resource, visit)).toBe(true)
     expect(seen).toEqual(Array(3).fill(['Berlin', 'DE', 'number']))
     expect(Object.keys(visit)).toEqual(['city'])

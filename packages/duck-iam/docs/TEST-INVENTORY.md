@@ -141,7 +141,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/conditions/__tests__/conditions-polynomial-redos.test.ts` | 19 | detectCatastrophicRegex: adjacent unbounded quantifiers |
 | `core/conditions/__tests__/conditions-scalar-narrowing.test.ts` | 16 | condition ops Scalar narrowing |
 | `core/conditions/__tests__/conditions-temporal.test.ts` | 10 | temporal operators: after / before |
-| `core/conditions/__tests__/conditions.errors.test.ts` | 10 | evalMatchesOp throws IamError with the real field the first time |
+| `core/conditions/__tests__/conditions.errors.test.ts` | 54 | evalMatchesOp throws IamError with the real field the first time |
 | `core/conditions/__tests__/conditions.test.ts` | 61 | condition operators |
 | `core/conditions/__tests__/dangling-operand-reference.test.ts` | 9 | B-F1 a $-reference that resolves to nothing has no operand |
 | `core/conditions/__tests__/inherited-operator-names.test.ts` | 111 | an inherited name is not an operator |
@@ -222,7 +222,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/policy-targets-unknown-role.test.ts` | 9 | a policy targeting a role nothing defines is reported, not silent |
 | `core/engine/__tests__/preload-surfaces-compile-error.test.ts` | 12 |  |
 | `core/engine/__tests__/preload-validates-storage.test.ts` | 16 | preload is the only check on rows the write path never saw |
-| `core/engine/__tests__/request-field-types.test.ts` | 109 | a request field that holds something else than text |
+| `core/engine/__tests__/request-field-types.test.ts` | 119 | a request field that holds something else than text |
 | `core/engine/__tests__/request-made-of-classes.test.ts` | 103 |  |
 | `core/engine/__tests__/role-chain-too-deep.test.ts` | 26 |  |
 | `core/engine/__tests__/role-created-after-subject-cached.test.ts` | 5 | a role created after a subject was cached |
@@ -320,7 +320,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 84 | validateRoles() |
-| **Subtotal** | **3998** | |
+| **Subtotal** | **4052** | |
 
 ---
 
@@ -472,7 +472,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 278 |
 | Adapters | 58 | 1954 |
 | Clients | 12 | 149 |
-| Core | 194 | 3998 |
+| Core | 194 | 4052 |
 | Devtools | 16 | 327 |
 | Invalidators | 14 | 164 |
 | Observability | 3 | 24 |
@@ -480,4 +480,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **362** | **8202** |
+| **Total** | **362** | **8256** |

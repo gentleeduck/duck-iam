@@ -68,8 +68,11 @@ describe('condition operators', () => {
       )
     })
 
-    it('numeric ops return false for non-number fields', () => {
-      expect(evalConditionGroup(req, { all: [{ field: 'action', operator: 'gt', value: 3 }] })).toBe(false)
+    // SECURITY: `false` retired a deny on a field that arrives as text, as a Postgres `numeric` does.
+    it('numeric ops refuse a field that is there and is not a number', () => {
+      expect(() => evalConditionGroup(req, { all: [{ field: 'action', operator: 'gt', value: 3 }] })).toThrow(
+        'IAM_CONDITION_OPERAND_TYPE',
+      )
     })
   })
 
@@ -117,21 +120,21 @@ describe('condition operators', () => {
     })
 
     // SECURITY: array membership, not substring, so a CSV `groups` claim cannot satisfy `contains 'admins'`.
-    it('does not substring-match a string field', () => {
-      expect(
+    it('refuses a string field rather than matching a substring', () => {
+      expect(() =>
         evalConditionGroup(req, {
           all: [{ field: 'subject.attributes.department', operator: 'contains', value: 'engine' }],
         }),
-      ).toBe(false)
+      ).toThrow('IAM_CONDITION_OPERAND_TYPE')
     })
 
-    // A present non-array field fails both guards.
-    it('does not satisfy not_contains on a string field either', () => {
-      expect(
+    // A present non-array field is refused by both, so neither can be skipped through its type.
+    it('refuses not_contains on a string field too', () => {
+      expect(() =>
         evalConditionGroup(req, {
           all: [{ field: 'subject.attributes.department', operator: 'not_contains', value: 'sales' }],
         }),
-      ).toBe(false)
+      ).toThrow('IAM_CONDITION_OPERAND_TYPE')
     })
 
     // An absent field is a different case from a wrongly-typed one: an empty
@@ -176,12 +179,12 @@ describe('condition operators', () => {
       ).toBe(true)
     })
 
-    it('returns false for non-strings', () => {
-      expect(
+    it('refuses a field that is there and is not a string', () => {
+      expect(() =>
         evalConditionGroup(req, {
           all: [{ field: 'subject.attributes.level', operator: 'starts_with', value: '5' }],
         }),
-      ).toBe(false)
+      ).toThrow('IAM_CONDITION_OPERAND_TYPE')
     })
   })
 
@@ -237,10 +240,12 @@ describe('condition operators', () => {
   })
 
   describe('subset_of / superset_of', () => {
-    it('neither holds for a field that is missing or is not a list', () => {
-      for (const field of ['resource.attributes.missing', 'resource.type', 'subject.id']) {
-        for (const operator of ['subset_of', 'superset_of'] as const) {
-          expect(evalConditionGroup(req, { all: [{ field, operator, value: [] }] }), `${field} ${operator}`).toBe(false)
+    it('neither holds for a field that is missing, and both refuse one that is not a list', () => {
+      for (const operator of ['subset_of', 'superset_of'] as const) {
+        const ask = (field: string) => () => evalConditionGroup(req, { all: [{ field, operator, value: [] }] })
+        expect(ask('resource.attributes.missing')(), operator).toBe(false)
+        for (const field of ['resource.type', 'subject.id']) {
+          expect(ask(field), `${field} ${operator}`).toThrow('IAM_CONDITION_OPERAND_TYPE')
         }
       }
     })

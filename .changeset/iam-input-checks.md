@@ -2,8 +2,9 @@
 '@gentleduck/iam': major
 ---
 
-**Ten security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
-changes for you. The first one can concern any app with a route that matches a whole path.
+**Eleven security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
+changes for you. The first one can concern any app with a route that matches a whole path, and the fourth any app that
+reads attributes from a database.
 
 **A request that holds something else than text is denied.** A route that matches a whole path, `/files/*id` in Express
 5 or `[...id]` in Next, gives its parameter as a list, and the guards passed that list on as the resource id. A list
@@ -33,6 +34,20 @@ allow on the type still applied. A request body with a `__proto__` key can also 
 app reads it and the engine did not. A getter of the object's class counts now, also in the copies the engine makes. Any
 other inherited value makes the condition throw `IAM_VALIDATION_FAILED`, so its policy denies if it holds a deny rule,
 and `onPolicyError` names the field. What every object inherits, such as `toString`, and a method are still no fields.
+
+**A condition refuses a field it cannot compare.** In 5.x a field of another type than the rule's answered `false`.
+Databases hand over such fields all the time: a Postgres `numeric` or `bigint` arrives as text, a MySQL boolean as `1`,
+a timestamp as a `Date`. So a deny on `amount gt 1000` was skipped for an amount of `'5000'`, and a deny on `locked eq
+true` for a `locked` of `1`. A `Date` read as no field at all, so an allow on `deletedAt not_exists` let a deleted row
+through. Now a field that is there and of a type its operator cannot compare makes the condition throw
+`IAM_CONDITION_OPERAND_TYPE`, so its policy denies if it holds a deny rule, and `onPolicyError` names the field. That
+goes for `eq` and `neq` too, for a number that is `NaN`, and for a list that holds none of the type it is compared with.
+A value that a `$`-reference reads from the request is held to the same rule, so `deny if environment.now after
+$resource.attributes.expiresAt` no longer passes over an `expiresAt` of `''`. A missing field answers as before, and a
+`Date` is there for `exists` and `not_exists`. **Convert what your database returns before the check**: numbers with
+`Number()`, ids as text, as `subject.id` is, and a `Date` with `getTime()` or `toISOString()`. A rule that compared
+another type by chance, an allow too, now makes its policy deny, or vote its `defaultEffect` if it holds no deny rule,
+and `onPolicyError` shows where.
 
 **A `matches` pattern that can keep a check busy for long is refused.** The guard knew the usual slow patterns, such as
 `(a+)+`, and let others pass. `^(\d+)(\d+)(\d+)x` takes a second on 2,048 digits, and `^(\w\d?)+$` or `^(.*,){11}P` do

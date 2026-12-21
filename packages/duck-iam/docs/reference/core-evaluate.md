@@ -520,7 +520,8 @@ Two properties of `resolve` that determine what "missing" means:
 2. **The result is narrowed, not asserted.** `iamIsAttributeValue` accepts a
    scalar, an array of scalars, or a plain object whose values are all scalars.
    A `Date`, a nested object, a function from a live `getSubjectAttributes` —
-   all resolve to `null`.
+   all resolve to `null`. `evalCondition` reads a field with `resolveHeld`,
+   which keeps such a value, so for a condition it is there (section 9).
 
 ### undefined vs absent
 
@@ -531,12 +532,12 @@ There is no distinction. `resolve` returns `null` for all four of:
 - a key present with value `undefined`,
 - a key present with value `null`.
 
-**On the field (left-hand) side that is a match failure, not a refusal.** No
-guard runs against the field; each operator's own `typeof` test decides. So the
-neutral outcome of an absent field is `false` for most operators — which is
-fail-closed on an allow rule and fail-**open** on a deny rule. §8 tabulates it
-per operator; the operators that answer `true` on an absent field are
-`neq`, `nin`, `not_contains` and `not_exists`.
+**On the field (left-hand) side an absent value is a match failure, not a
+refusal.** So the neutral outcome of an absent field is `false` for most
+operators — which is fail-closed on an allow rule and fail-**open** on a deny
+rule. §8 tabulates it per operator; the operators that answer `true` on an
+absent field are `neq`, `nin`, `not_contains` and `not_exists`. A field that is
+there but cannot be compared is refused instead (§9, "The field side").
 
 **On the operand (right-hand) side it is a refusal**, but only for a
 `$`-reference:
@@ -713,34 +714,36 @@ it tests `Object.hasOwn(ops, operator)` and classified these as "will throw".
 `iamEvaluateOperator`, and the write-path validator already refused these names
 (`inherited-operator-names.test.ts`).
 
-Two column conventions below: **absent field** means `resolve` returned `null`
-(unknown path, missing key, explicit null, or a value outside
-`AttributeValue`); **wrong-typed field** means it resolved to something the
-operator cannot compare. The operand column is what `OPERAND_TYPES` demands —
-anything else throws `IAM_CONDITION_OPERAND_TYPE` *before* the operator runs, so
-the operator never sees it.
+Two column conventions below: **absent field** means the request holds nothing
+there (unknown path, missing key, or explicit null); **wrong-typed field** means
+it holds something the operator cannot compare, a value outside
+`AttributeValue` such as a `Date` included. The operand column is what
+`OPERAND_TYPES` demands — anything else throws `IAM_CONDITION_OPERAND_TYPE`
+*before* the operator runs, so the operator never sees it. A wrong-typed field
+throws the same error at the same point (section 9), so the semantics column is
+only ever asked about a field it can compare.
 
 | Operator | Operand type required | Semantics | Absent field | Wrong-typed field |
 |---|---|---|---|---|
-| `eq` | scalar | `f === v`, strict | `false` (`true` if `v` is literal `null`) | `false` |
-| `neq` | scalar | `f !== v`, strict | **`true`** (`false` if `v` is literal `null`) | `true` |
-| `gt` | number | `typeof f === 'number' && f > v` | `false` | `false` |
-| `gte` | number | `f >= v` | `false` | `false` |
-| `lt` | number | `f < v` | `false` | `false` |
-| `lte` | number | `f <= v` | `false` | `false` |
-| `in` | array of scalars | array field: any element in `v`; scalar field: `v.includes(f)` | `false` (`true` if `v` contains `null`) | `false` (object field) |
-| `nin` | array of scalars | negation of `in` | **`true`** (unless `v` contains `null`) | **`true`** (object field) |
-| `contains` | scalar | `Array.isArray(f) && f.includes(v)` | `false` | `false` |
-| `not_contains` | scalar | `f == null` → `true`; non-array `f` → `false`; else `!f.includes(v)` | **`true`** | `false` |
-| `starts_with` | string | `typeof f === 'string' && f.startsWith(v)` | `false` | `false` |
-| `ends_with` | string | `f.endsWith(v)` | `false` | `false` |
-| `matches` | string (non-`$`) | compiled regex `.test(f)` | `false` | `false` |
+| `eq` | scalar | `f === v`, strict | `false` (`true` if `v` is literal `null`) | throws (`false` against a literal `null`) |
+| `neq` | scalar | `f !== v`, strict | **`true`** (`false` if `v` is literal `null`) | throws (`true` against a literal `null`) |
+| `gt` | number | `typeof f === 'number' && f > v` | `false` | throws, `NaN` included |
+| `gte` | number | `f >= v` | `false` | throws |
+| `lt` | number | `f < v` | `false` | throws |
+| `lte` | number | `f <= v` | `false` | throws |
+| `in` | array of scalars | array field: any element in `v`; scalar field: `v.includes(f)` | `false` (`true` if `v` contains `null`) | throws, also for a type `v` does not hold |
+| `nin` | array of scalars | negation of `in` | **`true`** (unless `v` contains `null`) | throws, as `in` |
+| `contains` | scalar | `Array.isArray(f) && f.includes(v)` | `false` | throws, also for a list without `v`'s type |
+| `not_contains` | scalar | `f == null` → `true`; non-array `f` → `false`; else `!f.includes(v)` | **`true`** | throws, as `contains` |
+| `starts_with` | string | `typeof f === 'string' && f.startsWith(v)` | `false` | throws |
+| `ends_with` | string | `f.endsWith(v)` | `false` | throws |
+| `matches` | string (non-`$`) | compiled regex `.test(f)` | `false` | throws |
 | `exists` | — (valueless) | `f !== null && f !== undefined` | `false` | `true` |
 | `not_exists` | — (valueless) | `f === null \|\| f === undefined` | **`true`** | `false` |
-| `subset_of` | array of scalars | both arrays and `f.every((i) => v.includes(i))` | `false` | `false` |
-| `superset_of` | array of scalars | both arrays and `v.every((i) => f.includes(i))` | `false` | `false` |
-| `before` | number or ISO-8601 string | `toEpoch(f) < toEpoch(v)`, both finite | `false` | `false` |
-| `after` | number or ISO-8601 string | `toEpoch(f) > toEpoch(v)`, both finite | `false` | `false` |
+| `subset_of` | array of scalars | both arrays and `f.every((i) => v.includes(i))` | `false` | throws, also for a list of other types than `v` |
+| `superset_of` | array of scalars | both arrays and `v.every((i) => f.includes(i))` | `false` | throws, as `subset_of` |
+| `before` | number or ISO-8601 string | `toEpoch(f) < toEpoch(v)`, both finite | `false` | throws, also for a string that is not a date or a number that is not finite |
+| `after` | number or ISO-8601 string | `toEpoch(f) > toEpoch(v)`, both finite | `false` | throws, as `before` |
 
 The four bolded `true`s are the whole risk surface for a missing attribute. An
 `allow if subject.attributes.tier neq 'banned'` rule grants to a subject with no
@@ -757,8 +760,8 @@ Notes per family:
 - **`contains` is array membership, not substring search.** The old string
   fallthrough meant a `groups` claim arriving as the CSV string
   `'not-admins-really'` satisfied `contains 'admins'`, which is the normal shape
-  of a JWT claim. A present non-array field now fails *both* `contains` and
-  `not_contains`, so the same type confusion cannot bypass one in each
+  of a JWT claim. A present non-array field is now refused by *both* `contains`
+  and `not_contains`, so the same type confusion cannot bypass one in each
   direction. An absent field is a different case: an empty list contains
   nothing, so `not_contains` holds.
 - **`in`/`nin` require every operand element to be a scalar**, not just the
@@ -796,8 +799,8 @@ retire every `eq` deny rule in both evaluation modes.
 
 ## 9. The operand-type guard, and commit `366e3b49`
 
-`evalCondition` (`conditions.libs.ts`) runs five checks before it dispatches
-to an operator. The operator itself comes first, because the other four go by its
+`evalCondition` (`conditions.libs.ts`) runs seven checks before it dispatches
+to an operator. The operator itself comes first, because the others go by its
 name.
 
 ```mermaid
@@ -806,16 +809,20 @@ flowchart TD
   D -->|no| E2["throw IAM_CONDITION_OPERATOR_UNKNOWN"]
   D -->|yes| B{"operator === 'matches'<br/>AND value is a $-string?"}
   B -->|yes| E1["throw IAM_CONDITION_USER_SOURCED_PATTERN"]
-  B -->|no| C["fieldVal = resolve(req, cond.field)<br/>condVal = resolveValue(req, cond.value ?? null)"]
+  B -->|no| C["held = resolveHeld(req, cond.field)<br/>condVal = resolveValue(req, cond.value ?? null)"]
   C --> F{"operator is valueless?"}
-  F -->|yes| J["dispatch"]
+  F -->|yes| N
   F -->|no| G{"cond.value === undefined?"}
   G -->|yes| E3["throw IAM_CONDITION_OPERAND_TYPE — key absent"]
   G -->|no| H{"$-reference that resolved to null?"}
   H -->|yes| E4["throw IAM_CONDITION_OPERAND_TYPE — resolved to nothing"]
   H -->|no| I{"operandHasType(OPERAND_TYPES.get(op), condVal)?"}
   I -->|no| E5["throw IAM_CONDITION_OPERAND_TYPE — wrong type"]
-  I -->|yes| J
+  I -->|yes| U{"$-reference to NaN, or a non-date for before/after?"}
+  U -->|yes| E6["throw IAM_CONDITION_OPERAND_TYPE — does not compare"]
+  U -->|no| N{"held is there and the operator cannot compare it?"}
+  N -->|yes| E7["throw IAM_CONDITION_OPERAND_TYPE — the field ..."]
+  N -->|no| J["dispatch"]
   J --> K{"operator === 'matches'?"}
   K -->|yes| L["evalMatchesOp(fieldVal, condVal, caches?.regex)"]
   K -->|no| M["ops[operator](fieldVal, condVal)"]
@@ -832,6 +839,10 @@ read-time cannot drift apart — one table, two call sites.
 Note that `condVal` is the **resolved** operand, which is what the validator
 cannot see: a `$`-reference is skipped at authoring time because its type is
 unknowable then, and it lands here as whatever the request actually carried.
+So it is also held to the readability rule a field is held to: `NaN` for the
+order operators, and anything but a date or a finite number for `before` and
+`after`, throws. `deny if environment.now after $resource.attributes.expiresAt`
+answered `false`, and was skipped, for an `expiresAt` of `''`.
 
 ### The `matches` ordering fix
 
@@ -877,20 +888,37 @@ The end-to-end statement is the second describe block of that test: a seeded
 deny rule with `value: 42` under `defaultEffect: 'allow'` now denies and calls
 `onPolicyError`, where before the fix the request was allowed outright.
 
-### The field side is never refused
+### The field side
 
-`evalMatchesOp` (`conditions.libs.ts`) treats the two sides differently:
+A field that is absent answers as the operator table says. A field that is there
+must be of a type the operator can compare (`fieldProblem` in
+`conditions.libs.ts`), or `evalCondition` throws `IAM_CONDITION_OPERAND_TYPE`
+with a `detail` that starts with "the field". Until 6.0.0 such a field answered
+`false`, which skipped a deny rule whose field arrives as text, as a Postgres
+`numeric` or `bigint` does, or as `1`, as a MySQL boolean does.
 
-```ts
-if (typeof f !== 'string' || typeof v !== 'string') return false
-```
+- `eq` and `neq` need a scalar of the operand's type, except against a literal
+  `null`, which tests whether the field is there.
+- The order operators need a number that is not `NaN`; `starts_with`,
+  `ends_with` and `matches` need a string; `before` and `after` need a date
+  string or a finite number.
+- The list operators compare elements, so the two sides must share a type
+  (`typeBits`, one bit for each scalar type, allocates nothing). An empty
+  list, or one of only `null`s, has no type and compares as usual.
+- A value outside `AttributeValue`, such as a `Date`, a `bigint` or a nested
+  object, is there: `exists` holds, `not_exists` does not, a literal `null`
+  test answers as for any present field, and everything else throws.
+  `resolveHeld` is what tells it apart from a missing field, since `resolve`
+  returns `null` for both.
 
-A field that is not a string is a miss, not a refusal: the operator can answer
-"this value is not that pattern" about a value of any type, and making an absent
-attribute Indeterminate would change every rule that tests one. Because that test comes first, `evalMatchesOp` called directly with a non-string
-`v` returns `false` rather than throwing — the refusal for a non-string pattern
-lives in `evalCondition`, not in the operator. The `v` half of that condition is
-unreachable through `evalCondition` and exists for direct callers.
+`evalMatchesOp` keeps its own `typeof f !== 'string' || typeof v !== 'string'`
+test. Through `evalCondition` neither half is reachable any more; it exists for
+direct callers, which get `false`.
+
+A field of the wrong type is a request-dependent throw, which
+`conditionMayThrow` cannot see. The fast path stays in step with the interpreter
+because it returns early only at a deny, and a policy with a deny rule answers a
+throw with a deny too.
 
 ### Regex safety
 

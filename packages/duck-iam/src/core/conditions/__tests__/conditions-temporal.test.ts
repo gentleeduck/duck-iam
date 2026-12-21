@@ -76,18 +76,27 @@ describe('temporal operators: after / before', () => {
     expect(evalConditionGroup(makeReq(undefined), before)).toBe(false)
   })
 
-  it('fails closed on a non-date string (unparseable -> false)', () => {
-    expect(evalConditionGroup(makeReq('not-a-date'), after)).toBe(false)
-    expect(evalConditionGroup(makeReq(true), after)).toBe(false)
+  // SECURITY: `false` here retired a deny rule, as `deny when expiresAt before now` with an unreadable `expiresAt`.
+  it('refuses a field that is not a date, rather than answering false', () => {
+    expect(() => evalConditionGroup(makeReq('not-a-date'), after)).toThrow('IAM_CONDITION_OPERAND_TYPE')
+    expect(() => evalConditionGroup(makeReq(true), after)).toThrow('IAM_CONDITION_OPERAND_TYPE')
   })
 
-  it('fails closed on infinite operands (a NaN-only guard would let these through)', () => {
-    expect(evalConditionGroup(makeReq(Number.POSITIVE_INFINITY), after)).toBe(false)
-    expect(evalConditionGroup(makeReq(Number.NEGATIVE_INFINITY), before)).toBe(false)
+  it('refuses an infinite field (a NaN-only guard would let these through)', () => {
+    expect(() => evalConditionGroup(makeReq(Number.POSITIVE_INFINITY), after)).toThrow('IAM_CONDITION_OPERAND_TYPE')
+    expect(() => evalConditionGroup(makeReq(Number.NEGATIVE_INFINITY), before)).toThrow('IAM_CONDITION_OPERAND_TYPE')
   })
 
-  it('fails closed on non-scalar operands (array / object timestamps)', () => {
-    expect(evalConditionGroup(makeReq([FUTURE_MS]), after)).toBe(false)
-    expect(evalConditionGroup(makeReq({ at: FUTURE_MS }), after)).toBe(false)
+  it('refuses a field that is a list, an object or a Date', () => {
+    expect(() => evalConditionGroup(makeReq([FUTURE_MS]), after)).toThrow('IAM_CONDITION_OPERAND_TYPE')
+    expect(() => evalConditionGroup(makeReq({ at: FUTURE_MS }), after)).toThrow('IAM_CONDITION_OPERAND_TYPE')
+    try {
+      evalConditionGroup(makeReq(new Date(FUTURE_MS)), after)
+      expect.unreachable()
+    } catch (err) {
+      expect(metaOf(err as IamError<'IAM_CONDITION_OPERAND_TYPE'>, 'IAM_CONDITION_OPERAND_TYPE').detail).toContain(
+        'getTime() or toISOString()',
+      )
+    }
   })
 })

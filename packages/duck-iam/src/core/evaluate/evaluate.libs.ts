@@ -389,8 +389,10 @@ function conditionMayThrow(condition: object): boolean {
 
 /**
  * Whether evaluating a rule's conditions can throw, so that the policy is handed to the interpreter.
- * SECURITY: goes through them as `evalConditionGroup` does, and covers every throw site there and in `evalCondition`.
- * Missing one would answer a rule the interpreter throws on; one too many only costs a delegation.
+ * SECURITY: goes through them as `evalConditionGroup` does, and covers every throw site there and in `evalCondition`
+ * that the rule itself can cause. Missing one would answer a rule the interpreter throws on; one too many only costs a
+ * delegation. A field of a type its operator cannot compare throws too, which no index can know. The fast path is safe
+ * from that because it stops early only at a deny, and the interpreter answers such a throw in that policy with a deny.
  */
 function conditionsMayThrow(group: unknown, depth = 0): boolean {
   if (depth >= MAX_CONDITION_DEPTH || group === null || typeof group !== 'object') return true

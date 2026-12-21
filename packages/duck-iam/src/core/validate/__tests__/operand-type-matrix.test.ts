@@ -147,8 +147,10 @@ describe('the verdicts a malformed operand would produce', () => {
     )
   })
 
-  it('`contains` on a string-typed field returns false rather than matching a substring', () => {
-    expect(evalCondition(req, { field: 'subject.attributes.tier', operator: 'contains', value: 'gol' })).toBe(false)
+  it('`contains` on a string-typed field is refused rather than matching a substring', () => {
+    expect(() => evalCondition(req, { field: 'subject.attributes.tier', operator: 'contains', value: 'gol' })).toThrow(
+      'IAM_CONDITION_OPERAND_TYPE',
+    )
   })
 
   // Control: without this, the clauses above pass on an evaluator that throws on everything.

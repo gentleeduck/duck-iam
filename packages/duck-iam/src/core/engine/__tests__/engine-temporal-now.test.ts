@@ -42,7 +42,7 @@ const timeoutPolicy: AccessControl.IPolicy<Action, ResourceType, RoleId> = {
       priority: 1,
       actions: ['sendMessages'],
       resources: ['*'],
-      conditions: { all: [{ field: 'subject.attributes.timedOutUntil', operator: 'neq', value: true }] },
+      conditions: { all: [] },
     },
   ],
 }

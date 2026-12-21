@@ -1,7 +1,8 @@
 import { throwIamError } from '../errors'
 import { toErrorText } from '../errors/normalize'
 import { resolve } from '../resolve'
-import { type AccessControl, type IamPrimitives, type IamRequest, iamIsScalar } from '../types'
+import { resolveHeld } from '../resolve/resolve'
+import { type AccessControl, type IamPrimitives, type IamRequest, iamIsAttributeValue, iamIsScalar } from '../types'
 import { type CharsOf, charReader } from './regex/regex.chars'
 import { type Branches, type Part, parseRegex, partsOf } from './regex/regex.parse'
 import { countSteps, countWaysAhead, LOOKAHEAD_STEPS } from './regex/regex.steps'
@@ -380,6 +381,104 @@ export function isOperator(value: unknown): value is AccessControl.Operator {
   return typeof value === 'string' && Object.hasOwn(ops, value)
 }
 
+/** How a value reads in an error message: `a list`, `a Date`, `an object`, or `a` and its `typeof`. */
+function kindOf(v: unknown): string {
+  if (Array.isArray(v)) return 'a list'
+  if (v instanceof Date) return 'a Date'
+  return typeof v === 'object' ? 'an object' : `a ${typeof v}`
+}
+
+/**
+ * Why `operator` cannot compare the present field `f` with the operand `v`, or `undefined` when it can. `eq` and
+ * `neq` need a scalar of the operand's type, except against a literal `null`, which tests whether the field is there.
+ * `in` and `nin` need a list, or a scalar of a type the list holds.
+ */
+function fieldProblem(
+  operator: AccessControl.Operator,
+  f: IamPrimitives.AttributeValue,
+  v: IamPrimitives.AttributeValue,
+): string | undefined {
+  switch (operator) {
+    case 'eq':
+    case 'neq':
+      if (v === null) return undefined
+      if (!iamIsScalar(f)) return `is ${kindOf(f)}, not a scalar`
+      return typeof f === typeof v ? undefined : `is ${kindOf(f)} and the operand ${kindOf(v)}`
+    case 'gt':
+    case 'gte':
+    case 'lt':
+    case 'lte':
+      return typeof f === 'number' ? unreadable(operator, f) : `is ${kindOf(f)}, not a number`
+    case 'starts_with':
+    case 'ends_with':
+    case 'matches':
+      return typeof f === 'string' ? undefined : `is ${kindOf(f)}, not a string`
+    case 'contains':
+    case 'not_contains':
+      if (!Array.isArray(f)) return `is ${kindOf(f)}, not a list`
+      return disjoint(typeBits(f), typeBit(v)) ? `is a list without ${kindOf(v)}` : undefined
+    case 'subset_of':
+    case 'superset_of':
+      if (!Array.isArray(f)) return `is ${kindOf(f)}, not a list`
+      return Array.isArray(v) && disjoint(typeBits(f), typeBits(v))
+        ? 'is a list of other types than the operand'
+        : undefined
+    case 'in':
+    case 'nin':
+      if (!Array.isArray(v)) return undefined
+      if (Array.isArray(f))
+        return disjoint(typeBits(f), typeBits(v)) ? 'is a list of other types than the operand' : undefined
+      if (!iamIsScalar(f)) return `is ${kindOf(f)}, not a scalar or a list`
+      return disjoint(typeBit(f), typeBits(v)) ? `is ${kindOf(f)} and the list holds none` : undefined
+    case 'before':
+    case 'after':
+      return unreadable(operator, f)
+    default:
+      return undefined
+  }
+}
+
+/**
+ * Why a value its operator takes still compares as nothing, or `undefined`. Both sides of a comparison go through it.
+ * SECURITY: such a value answers `false`, which would skip a deny.
+ */
+function unreadable(operator: AccessControl.Operator, v: IamPrimitives.AttributeValue): string | undefined {
+  switch (operator) {
+    case 'gt':
+    case 'gte':
+    case 'lt':
+    case 'lte':
+      // NOTE: `NaN` is neither more nor less than anything.
+      return Number.isNaN(v) ? 'is NaN' : undefined
+    case 'before':
+    case 'after':
+      if (Number.isFinite(toEpoch(v))) return undefined
+      if (typeof v === 'number') return 'is not a finite number'
+      return typeof v === 'string' ? 'is a string that is not a date' : `is ${kindOf(v)}, not a number or a date string`
+    default:
+      return undefined
+  }
+}
+
+/** One bit for each scalar type, so that the types two sides hold compare without allocating. `null` has none. */
+function typeBit(v: unknown): number {
+  if (typeof v === 'string') return 1
+  if (typeof v === 'number') return 2
+  return typeof v === 'boolean' ? 4 : 0
+}
+
+/** The {@link typeBit}s of every element of a list. */
+function typeBits(list: readonly unknown[]): number {
+  let bits = 0
+  for (let i = 0; i < list.length; i++) bits |= typeBit(list[i])
+  return bits
+}
+
+/** Whether two sides that each hold a value of some type hold none of the same type, so no element can match. */
+function disjoint(a: number, b: number): boolean {
+  return a !== 0 && b !== 0 && (a & b) === 0
+}
+
 /** Maximum nesting depth for condition groups to prevent stack overflow. */
 export const MAX_CONDITION_DEPTH = 10
 
@@ -429,7 +528,8 @@ export function evalCondition(
   if (cond.operator === 'matches' && isUserSourcedValue(cond.value ?? null)) {
     throwIamError('IAM_CONDITION_USER_SOURCED_PATTERN', { field: cond.field, value: String(cond.value) })
   }
-  const fieldVal = resolve(req, cond.field, caches)
+  const held = resolveHeld(req, cond.field, caches)
+  const fieldVal = iamIsAttributeValue(held) ? held : null
   const condVal = resolveValue(req, cond.value ?? null, caches)
   // SECURITY: wrong-typed operands are Indeterminate, checked before every operator (`matches` included):
   // seeded or migrated rows skip the validator, and a `$`-reference only has a type once resolved.
@@ -457,6 +557,38 @@ export function evalCondition(
         field: cond.field,
         operator: cond.operator,
         detail: `expects ${wanted} operand, got ${typeof condVal}`,
+      })
+    }
+    // SECURITY: an operand read from the request must compare as well as a field must. `deny if environment.now after
+    // $resource.attributes.expiresAt` answered `false` for an `expiresAt` of `''`.
+    const unread = isUserSourcedValue(cond.value) ? unreadable(cond.operator, condVal) : undefined
+    if (unread !== undefined) {
+      throwIamError('IAM_CONDITION_OPERAND_TYPE', {
+        field: cond.field,
+        operator: cond.operator,
+        detail: `operand reference ${JSON.stringify(cond.value)} ${unread}`,
+      })
+    }
+  }
+  // SECURITY: a present field the operator cannot compare is Indeterminate too. `false` retired a deny rule whose field
+  // arrives as another type, such as a Postgres `numeric` read as text or a MySQL boolean read as `1`. An absent field
+  // still answers as the table on the conditions page says.
+  if (held !== null) {
+    // A value outside the attribute contract, such as a `Date`, is there: a presence test says so, and nothing else
+    // can compare it.
+    if (fieldVal === null) {
+      if (cond.operator === 'exists' || cond.operator === 'not_exists') return cond.operator === 'exists'
+      if ((cond.operator === 'eq' || cond.operator === 'neq') && condVal === null) return cond.operator === 'neq'
+    }
+    const problem =
+      fieldVal === null
+        ? `is ${kindOf(held)}, which a condition can only test for being there${held instanceof Date ? '; pass getTime() or toISOString()' : ''}`
+        : fieldProblem(cond.operator, fieldVal, condVal)
+    if (problem !== undefined) {
+      throwIamError('IAM_CONDITION_OPERAND_TYPE', {
+        field: cond.field,
+        operator: cond.operator,
+        detail: `the field ${problem}`,
       })
     }
   }

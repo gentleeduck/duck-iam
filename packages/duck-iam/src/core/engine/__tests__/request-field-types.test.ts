@@ -386,3 +386,49 @@ describe('the roles of a subject that are not a list of text', () => {
     ])
   })
 })
+
+// SECURITY: an attribute can arrive as another type than its rule reads: a Postgres `numeric` as text, a MySQL boolean as
+// `1`, a timestamp as a `Date`. Each answered `false` or read as missing, so the deny was skipped.
+describe('a deny on an attribute that arrives as another type', () => {
+  const CASES: [what: string, deny: AccessControl.ICondition, value: unknown][] = [
+    ['a Postgres numeric read as text', { field: 'resource.attributes.v', operator: 'gt', value: 1000 }, '5000'],
+    ['a MySQL boolean read as 1', { field: 'resource.attributes.v', operator: 'eq', value: true }, 1],
+    ['a timestamp read as a Date', { field: 'resource.attributes.v', operator: 'exists' }, new Date(0)],
+    ['a list of objects', { field: 'resource.attributes.v', operator: 'contains', value: 'a' }, [{ id: 'a' }]],
+  ]
+  const asked = (value: unknown) => ({ attributes: { v: value }, id: 'post-1', type: 'post' }) as never
+  const denying = (condition: AccessControl.ICondition) => [policyDenying({ conditions: { all: [condition] } })]
+
+  it.each(ENGINES)('%s: still denies', async (_mode, config) => {
+    for (const [what, condition, value] of CASES) {
+      const { engine } = build(config, denying(condition))
+      expect([what, await engine.can('u1', 'read', asked(value))]).toEqual([what, false])
+    }
+  })
+
+  // Control: the policy allows everything else, so the answers above come from the deny.
+  it.each(ENGINES)('%s: CONTROL: allows when the attribute is absent', async (_mode, config) => {
+    for (const [what, condition] of CASES) {
+      const { engine } = build(config, denying(condition))
+      expect([what, await engine.can('u1', 'read', asked(undefined))]).toEqual([what, true])
+    }
+  })
+
+  it('explain() answers as the check does', async () => {
+    for (const [what, condition, value] of CASES) {
+      const { engine } = build({ mode: 'development' }, denying(condition))
+      const explained = await engine.explain('u1', 'read', asked(value))
+      expect([what, explained.decision.allowed]).toEqual([what, false])
+    }
+  })
+
+  // SECURITY: `deletedAt not_exists` allowed a row whose `deletedAt` is a Date, since a Date read as missing.
+  it.each(ENGINES)('%s: an allow that asks for an absent field does not take a Date for one', async (_mode, config) => {
+    const liveOnly = rule('live-only', {
+      conditions: { all: [{ field: 'resource.attributes.v', operator: 'not_exists' }] },
+    })
+    const { engine } = build(config, [{ ...policyDenying({}), rules: [liveOnly] }])
+    expect(await engine.can('u1', 'read', asked(new Date(0)))).toBe(false)
+    expect(await engine.can('u1', 'read', asked(undefined))).toBe(true)
+  })
+})

@@ -177,7 +177,7 @@ The two produce the same rule shape and run in the same pipeline; the difference
 - **A conditional grant cannot veto.** `__rbac__` only contains allow rules. A failing condition means "this rule does not match", never "deny". If you need a hard block, write a deny rule.
 - **An empty callback is a no-op.** `grantWhen('update', 'post', (w) => w)` stores `{ all: [] }`, which merges nothing and behaves exactly like `grant('update', 'post')`.
 - **Field paths must resolve.** Only `subject`, `resource`, and `environment` roots, plus the `action` and `scope` shorthands, resolve at evaluation time; anything else returns `null`. Most conditions then fail, but `neq`, `nin`, `not_contains` and `not_exists` hold, so a typo in one of those grants. `validateRole()` reports an unresolvable path as the warning `UNRESOLVABLE_FIELD`, which `build()` does not show. See [rule matching](/duck-iam/core/rule-matching).
-- **The resource attributes have to be there.** `isOwner()` compares `resource.attributes.ownerId`; if the caller passes `{ type: 'post', attributes: {} }` the path resolves to `null` and the grant never fires. Load the row before checking, or use a [hook](/duck-iam/advanced/engine/hooks) to enrich `resource.attributes`.
+- **The resource attributes have to be there.** `isOwner()` compares `resource.attributes.ownerId`; if the caller passes `{ type: 'post', attributes: {} }` the path resolves to `null` and the grant never fires. An `ownerId` that is a number is refused, since `subject.id` is text: pass `String(row.ownerId)`. Load the row before checking, or use a [hook](/duck-iam/advanced/engine/hooks) to enrich `resource.attributes`.
 
 ## See also
 

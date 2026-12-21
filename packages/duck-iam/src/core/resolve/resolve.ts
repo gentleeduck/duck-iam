@@ -95,6 +95,23 @@ export function resolve(
   path: string,
   caches?: { path?: Map<string, string[] | null> },
 ): IamPrimitives.AttributeValue {
+  const node = resolveHeld(request, path, caches)
+  // NOTE: anything off-contract resolves to `null`; adapters can pass nested objects, `Date`s and functions that
+  // {@link iamIsAttributeValue} refuses. A condition reads such a field through `resolveHeld`, which tells it apart.
+  return iamIsAttributeValue(node) ? node : null
+}
+
+/**
+ * What the request holds at `path`, whatever it is, or `null` when the path is invalid or missing.
+ * SECURITY: for the conditions alone. A `Date` there is present, and reading it as missing let `deletedAt not_exists`
+ * allow a deleted row.
+ * @throws `IAM_VALIDATION_FAILED` when the path leads to a value that is inherited.
+ */
+export function resolveHeld(
+  request: IamRequest.IAccessRequest,
+  path: string,
+  caches?: { path?: Map<string, string[] | null> },
+): unknown {
   if (path === 'action') return request.action
   if (path === 'scope') return request.scope ?? null
 
@@ -108,10 +125,7 @@ export function resolve(
     if (node == null || typeof node !== 'object') return null
     node = readField(node, seg, path)
   }
-
-  // SECURITY: anything off-contract resolves to `null`, so no operator gives it a wrong `false` that retires a deny;
-  // adapters can pass nested objects, `Date`s and functions that {@link iamIsAttributeValue} refuses.
-  return iamIsAttributeValue(node) ? node : null
+  return node ?? null
 }
 
 /**

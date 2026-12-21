@@ -240,31 +240,31 @@ A missing field resolves to `null`, and `null` flows into the operator like any 
 
 ## Every operator
 
-Nineteen of them. Read the two right-hand columns together: the *field* is whatever the request happened to carry, so a wrong-typed field is an ordinary miss, while the *value* you wrote in the policy is screened before the operator runs and a wrong-typed one throws.
+Nineteen of them. Read the two right-hand columns together. A field the request does not carry is an ordinary miss. A field that is there but of a type the operator cannot compare throws, as a wrong-typed *value* in the policy does.
 
 | Operator | Holds when | Field absent | Field wrong type |
 | --- | --- | --- | --- |
-| `eq` | strict `===` | `false` | `false` |
-| `neq` | strict `!==` | **`true`** | **`true`** |
-| `gt`, `gte`, `lt`, `lte` | both operands are numbers and compare | `false` | `false` |
-| `in` | array field shares an element with the value, or the value array includes a scalar field | `false` | `false` |
-| `nin` | the negation of `in` | **`true`** | **`true`** |
-| `contains` | the field is an array that includes the value | `false` | `false` |
-| `not_contains` | the field is an array that does not include the value | **`true`** | `false` |
-| `starts_with`, `ends_with` | both are strings and the prefix or suffix matches | `false` | `false` |
-| `matches` | field string matches the regex in `value` | `false` | `false` |
+| `eq` | strict `===` | `false` | throws |
+| `neq` | strict `!==` | **`true`** | throws |
+| `gt`, `gte`, `lt`, `lte` | both operands are numbers and compare | `false` | throws |
+| `in` | array field shares an element with the value, or the value array includes a scalar field | `false` | throws |
+| `nin` | the negation of `in` | **`true`** | throws |
+| `contains` | the field is an array that includes the value | `false` | throws |
+| `not_contains` | the field is an array that does not include the value | **`true`** | throws |
+| `starts_with`, `ends_with` | both are strings and the prefix or suffix matches | `false` | throws |
+| `matches` | field string matches the regex in `value` | `false` | throws |
 | `exists` | field is neither `null` nor `undefined` | `false` | `true` |
 | `not_exists` | field is `null` or `undefined` | **`true`** | `false` |
-| `subset_of` | both are arrays and every field element is in the value | `false` | `false` |
-| `superset_of` | both are arrays and every value element is in the field | `false` | `false` |
-| `before`, `after` | both coerce to a finite epoch and compare | `false` | `false` |
+| `subset_of` | both are arrays and every field element is in the value | `false` | throws |
+| `superset_of` | both are arrays and every value element is in the field | `false` | throws |
+| `before`, `after` | both coerce to a finite epoch and compare | `false` | throws |
 
-The numeric, string, and array operators refuse to coerce. `gt` on a string field is `false`, not a lexicographic comparison, so a stringly-typed attribute can never accidentally satisfy a threshold. `contains` is array membership and nothing else: a CSV string arriving where a list was expected fails `contains` *and* `not_contains`, so the same type confusion cannot bypass one in each direction.
+The operators refuse to coerce. `gt` on a string field throws rather than comparing text, so a Postgres `numeric` that arrives as `'5000'` cannot slip past a deny on `amount gt 1000`: convert it with `Number()` first. A list must hold the type it is compared with, so `[1, 2] contains '1'` throws too. `contains` is array membership and nothing else: a CSV string arriving where a list was expected throws for `contains` *and* `not_contains`, so the same type confusion cannot bypass one in each direction. A `Date` exists, and comparing one throws: pass `getTime()` or `toISOString()`.
 
 The four bolded `true`s are the whole risk surface for a missing attribute. `allow when subject.attributes.tier neq 'banned'` grants to a subject with no `tier` at all. Pair a negated operator with an `exists` guard: `w.exists('subject.attributes.tier').attr('tier', 'neq', 'banned')`.
 
 <Callout tone="warning" title="A wrong-typed value throws, it does not miss">
-`in`, `nin`, `subset_of` and `superset_of` require an array of scalars as the `value`; the comparison operators require a number; `matches` requires a literal string. Anything else - including a `$`-reference that resolved to nothing - throws the coded `IamError` `IAM_CONDITION_OPERAND_TYPE` (`meta: { field, operator, detail }`) before the operator runs. That is deliberate: a `false` retires a deny rule, and inside a `none` group it turns into a grant, so anything the evaluator cannot answer throws and the caller decides the vote.
+`in`, `nin`, `subset_of` and `superset_of` require an array of scalars as the `value`; the comparison operators require a number; `matches` requires a literal string. Anything else - including a `$`-reference that resolved to nothing, or to `NaN` - throws the coded `IamError` `IAM_CONDITION_OPERAND_TYPE` (`meta: { field, operator, detail }`) before the operator runs. A field that is there and of a type the operator cannot compare throws the same error. That is deliberate: a `false` retires a deny rule, and inside a `none` group it turns into a grant, so anything the evaluator cannot answer throws and the caller decides the vote.
 </Callout>
 
 <Callout tone="warning" title="matches refuses rather than misses">

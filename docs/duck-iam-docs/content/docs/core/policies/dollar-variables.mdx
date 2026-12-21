@@ -138,9 +138,9 @@ The second form is the useful one: with an array on both sides, `in` is an overl
 
 `resolve()` never throws: an unknown root, a blocked segment, a typo, or an attribute the request did not carry all produce `null`. What happens next depends on which side of the condition the `null` is on, and the two sides are treated differently on purpose.
 
-**On the field (left-hand) side, `null` is a match failure.** No guard runs; each operator's own `typeof` test decides, and most answer `false`. The four negated operators (`neq`, `nin`, `not_contains`, `not_exists`) answer `true`. That table is on [conditions](/duck-iam/core/policies/conditions#all-condition-operators).
+**On the field (left-hand) side, `null` is a match failure.** Most operators answer `false`; the four negated operators (`neq`, `nin`, `not_contains`, `not_exists`) answer `true`. That table is on [conditions](/duck-iam/core/policies/conditions#all-condition-operators). A field that is there but of a type the operator cannot compare is a refusal instead, with the same error as below.
 
-**On the operand (right-hand) side, a `$`-reference that resolves to `null` is a refusal.** `evalCondition` throws the coded `IamError` `IAM_CONDITION_OPERAND_TYPE` (`meta: { field, operator, detail }`) naming the field, the operator, and the reference that resolved to nothing. The engine reports it through `hooks.onPolicyError` and the policy becomes Indeterminate: it still votes, and a policy carrying any deny rule votes `deny`. Under the default `policyCombine: 'and'` that deny is final.
+**On the operand (right-hand) side, a `$`-reference that resolves to `null` is a refusal.** `evalCondition` throws the coded `IamError` `IAM_CONDITION_OPERAND_TYPE` (`meta: { field, operator, detail }`) naming the field, the operator, and the reference that resolved to nothing. So does a reference to a value that does not compare: `NaN`, or for `before` and `after` a value that is not a date or a finite number. The engine reports it through `hooks.onPolicyError` and the policy becomes Indeterminate: it still votes, and a policy carrying any deny rule votes `deny`. Under the default `policyCombine: 'and'` that deny is final.
 
 <MermaidDiagram chart={`flowchart TD
     V["condition value"] --> S{"string starting with $?"}
