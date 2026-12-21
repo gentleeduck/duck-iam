@@ -367,7 +367,7 @@ describe('iamBindAdminRouter (hono)', () => {
     iamBindAdminRouter(router, engine, { authorize: () => true })
 
     const ctxAllow = {
-      req: { param: () => undefined, json: async () => [] },
+      req: { method: 'GET', param: () => undefined, json: async () => [] },
       json: (data: unknown, status?: number) => ({ data, status: status ?? 200 }) as unknown as Response,
     }
     const res = (await handlers['GET /policies']!(ctxAllow)) as unknown as { status: number }
@@ -388,7 +388,7 @@ describe('iamBindAdminRouter (hono)', () => {
     }
     iamBindAdminRouter(router, engine, { authorize: () => false })
     const ctxDeny = {
-      req: { param: () => undefined, json: async () => ({}) },
+      req: { method: 'GET', param: () => undefined, json: async () => ({}) },
       json: (data: unknown, status?: number) => ({ data, status: status ?? 200 }) as unknown as Response,
     }
     const res = (await handlers['GET /policies']!(ctxDeny)) as unknown as { status: number; data: unknown }
@@ -481,7 +481,8 @@ describe('iamBindAdminRouter (hono)', () => {
       req: {
         param: () => undefined,
         json: async () => ({ id: 'p1', name: 'P', algorithm: 'deny-overrides', rules: [] }),
-        header: (n: string) => (n === 'sec-fetch-site' ? 'same-origin' : undefined),
+        header: (n: string) => ({ 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' })[n],
+        method: 'PUT',
       },
       json: (data: unknown, status?: number) => ({ data, status: status ?? 200 }) as unknown as Response,
     }
@@ -515,6 +516,7 @@ describe('iamBindAdminRouter (hono)', () => {
         method: opts.method,
         path: opts.path,
         param: (name: string) => (name === 'id' ? opts.paramId : undefined),
+        header: (name: string) => (name === 'content-type' ? 'application/json' : undefined),
         json: async () => opts.body ?? {},
       },
       json: (data: unknown, status?: number) => ({ data, status: status ?? 200 }) as unknown as Response,

@@ -80,23 +80,23 @@ describe('the default CSRF check reads the header whatever its case', () => {
   it.each([['sec-fetch-site'], ['Sec-Fetch-Site'], ['SEC-FETCH-SITE'], ['sec-Fetch-Site']])(
     'rejects cross-site sent as %s',
     (name) => {
-      expect(iamDefaultCsrfCheck({ headers: { [name]: 'cross-site' } })).toBe(false)
+      expect(iamDefaultCsrfCheck({ headers: { [name]: 'cross-site' }, method: 'GET' })).toBe(false)
     },
   )
 
   it.each([['sec-fetch-site'], ['Sec-Fetch-Site']])('allows same-origin sent as %s', (name) => {
-    expect(iamDefaultCsrfCheck({ headers: { [name]: 'same-origin' } })).toBe(true)
+    expect(iamDefaultCsrfCheck({ headers: { [name]: 'same-origin' }, method: 'GET' })).toBe(true)
   })
 
   it('still allows a caller that sends no such header at all', () => {
-    expect(iamDefaultCsrfCheck({ headers: {} })).toBe(true)
-    expect(iamDefaultCsrfCheck({})).toBe(true)
-    expect(iamDefaultCsrfCheck(undefined)).toBe(true)
+    expect(iamDefaultCsrfCheck({ headers: {}, method: 'GET' })).toBe(true)
+    expect(iamDefaultCsrfCheck({ headers: { 'content-type': 'application/json' }, method: 'POST' })).toBe(true)
   })
 
   it('reads a fetch-style Headers object, which is already case-insensitive', () => {
-    expect(iamDefaultCsrfCheck({ headers: new Headers({ 'Sec-Fetch-Site': 'cross-site' }) })).toBe(false)
-    expect(iamDefaultCsrfCheck({ headers: new Headers({ 'Sec-Fetch-Site': 'same-origin' }) })).toBe(true)
+    const req = (site: string) => ({ headers: new Headers({ 'Sec-Fetch-Site': site }), method: 'GET' })
+    expect(iamDefaultCsrfCheck(req('cross-site'))).toBe(false)
+    expect(iamDefaultCsrfCheck(req('same-origin'))).toBe(true)
   })
 
   it('reads a hono-style header accessor', () => {

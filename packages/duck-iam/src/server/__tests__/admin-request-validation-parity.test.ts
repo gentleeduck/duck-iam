@@ -44,6 +44,9 @@ async function written(adapter: IamMemoryAdapter<Action, ResourceType, RoleId, S
 
 type Handler = (...args: never[]) => Promise<unknown> | unknown
 
+/** What a script on the admin's own page sends, and what the routers read a body under. */
+const JSON_HEADERS: Readonly<Record<string, string>> = { 'content-type': 'application/json', host: 'example.com' }
+
 function recordingRouter(): { handlers: Record<string, Handler>; router: Record<string, unknown> } {
   const handlers: Record<string, Handler> = {}
   const record = (method: string) => (path: string, h: Handler) => {
@@ -60,7 +63,7 @@ function recordingRouter(): { handlers: Record<string, Handler>; router: Record<
   }
 }
 
-async function expressAssign(body: unknown, id = 'u1'): Promise<Attempt> {
+async function expressAssign(body: unknown, id = 'u1', headers = JSON_HEADERS): Promise<Attempt> {
   const { adapter, engine } = makeEngine()
   const { handlers, router } = recordingRouter()
   // INFO: the Express host parses the body and answers 400 for malformed JSON before any handler runs.
@@ -77,12 +80,12 @@ async function expressAssign(body: unknown, id = 'u1'): Promise<Attempt> {
       return this
     },
   }
-  await handlers['POST /subjects/:id/roles']!({ body, params: { id } } as never, res as never)
+  await handlers['POST /subjects/:id/roles']!({ body, headers, method: 'POST', params: { id } } as never, res as never)
   return { status: res.statusCode, written: await written(adapter) }
 }
 
 /** @param json - Stands in for hono's parser, so a case can make it throw like a truncated upload. */
-async function honoAssign(json: () => Promise<unknown>, id = 'u1'): Promise<Attempt> {
+async function honoAssign(json: () => Promise<unknown>, id = 'u1', headers = JSON_HEADERS): Promise<Attempt> {
   const { adapter, engine } = makeEngine()
   const { handlers, router } = recordingRouter()
   iamBindAdminRouter(router as never, engine, {
@@ -92,7 +95,7 @@ async function honoAssign(json: () => Promise<unknown>, id = 'u1'): Promise<Atte
   const ctx = {
     json: (data: unknown, status = 200) => new Response(JSON.stringify(data), { status }),
     req: {
-      header: () => undefined,
+      header: (name: string) => headers[name],
       json,
       method: 'POST',
       param: (name: string) => (name === 'id' ? id : undefined),
@@ -104,26 +107,27 @@ async function honoAssign(json: () => Promise<unknown>, id = 'u1'): Promise<Atte
   return { status: res.status, written: await written(adapter) }
 }
 
-async function nextAssign(rawBody: string, id = 'u1'): Promise<Attempt> {
+async function nextAssign(rawBody: string, id = 'u1', headers = JSON_HEADERS): Promise<Attempt> {
   const { adapter, engine } = makeEngine()
   const handlers = createIamAdminHandlers<Action, ResourceType, RoleId, Scope>(engine, {
     authorize: () => true,
     onError: () => Response.json({}, { status: 500 }),
   })
-  const req = new Request('https://example.com/api/admin/subjects/u1/roles', {
-    body: rawBody,
-    headers: { 'content-type': 'application/json' },
-    method: 'POST',
-  })
+  const req = new Request('https://example.com/api/admin/subjects/u1/roles', { body: rawBody, headers, method: 'POST' })
   const res = await handlers.assignRole(req, { params: { id } })
   return { status: res.status, written: await written(adapter) }
 }
 
-async function nestAssign(body: unknown, id = 'u1'): Promise<Attempt> {
+async function nestAssign(body: unknown, id = 'u1', headers = JSON_HEADERS): Promise<Attempt> {
   const { adapter, engine } = makeEngine()
   const ops = createIamAdminOperations<Action, ResourceType, RoleId, Scope>(engine, { authorize: () => true })
   // Nest throws rather than writing a response, and its filter reads the status off the error's `statusCode`.
-  const req = { method: 'POST', path: '/admin/subjects/u1/roles', route: { path: '/admin/subjects/:id/roles' } }
+  const req = {
+    headers,
+    method: 'POST',
+    path: '/admin/subjects/u1/roles',
+    route: { path: '/admin/subjects/:id/roles' },
+  }
   let status = 200
   try {
     await ops.assignRole(req as never, id, body as never)
@@ -135,14 +139,42 @@ async function nestAssign(body: unknown, id = 'u1'): Promise<Attempt> {
 }
 
 /** Runs one body through all four adapters. */
-async function allFour(body: unknown, id = 'u1'): Promise<Record<string, Attempt>> {
+async function allFour(body: unknown, id = 'u1', headers = JSON_HEADERS): Promise<Record<string, Attempt>> {
   return {
-    express: await expressAssign(body, id),
-    hono: await honoAssign(async () => body, id),
-    nest: await nestAssign(body, id),
-    next: await nextAssign(JSON.stringify(body), id),
+    express: await expressAssign(body, id, headers),
+    hono: await honoAssign(async () => body, id, headers),
+    nest: await nestAssign(body, id, headers),
+    next: await nextAssign(JSON.stringify(body), id, headers),
   }
 }
+
+// SECURITY: a browser attaches the admin's cookies to a write that another page sends. Each router must refuse one
+// from another origin, a sibling subdomain included, and one that is not JSON, which a form or a beacon can send.
+describe('the four admin routers refuse a write that a page on another site could send', () => {
+  const SAME_ORIGIN = { ...JSON_HEADERS, 'sec-fetch-site': 'same-origin' }
+
+  // Control: a router that refused every browser write would satisfy every refusal below.
+  it('a JSON write from the same origin is written by all four', async () => {
+    for (const [name, attempt] of Object.entries(await allFour({ roleId: 'editor' }, 'u1', SAME_ORIGIN))) {
+      expect(attempt.status, name).toBe(200)
+      expect(attempt.written, name).toEqual(['editor'])
+    }
+  })
+
+  it.each([
+    ['a sibling subdomain', { ...JSON_HEADERS, 'sec-fetch-site': 'same-site' }],
+    ['another site', { ...JSON_HEADERS, 'sec-fetch-site': 'cross-site' }],
+    ['a browser that sends only Origin', { ...JSON_HEADERS, origin: 'https://shop.example.com' }],
+    ['a text/plain body', { ...SAME_ORIGIN, 'content-type': 'text/plain;charset=UTF-8' }],
+    ['a form', { 'content-type': 'application/x-www-form-urlencoded', host: 'example.com' }],
+    ['a body with no type', { host: 'example.com' }],
+  ])('a write from %s is a 403 on all four, and writes nothing', async (_label, headers) => {
+    for (const [name, attempt] of Object.entries(await allFour({ roleId: 'editor' }, 'u1', headers))) {
+      expect(attempt.status, name).toBe(403)
+      expect(attempt.written, name).toEqual([])
+    }
+  })
+})
 
 describe('the four admin routers answer one bad request the same way', () => {
   // Control: an adapter that refused everything would satisfy every assertion below.

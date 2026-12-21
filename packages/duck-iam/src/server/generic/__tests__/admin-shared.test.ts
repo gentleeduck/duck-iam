@@ -25,47 +25,127 @@ afterEach(() => {
 })
 
 describe('iamDefaultCsrfCheck', () => {
-  it('allows a request with no sec-fetch-site header (non-browser caller)', () => {
-    expect(iamDefaultCsrfCheck({ headers: {} })).toBe(true)
-    expect(iamDefaultCsrfCheck({})).toBe(true)
-    expect(iamDefaultCsrfCheck(undefined)).toBe(true)
+  /** A request as Express and Nest hand it over. */
+  const express = (method: string, headers: Record<string, string | string[]> = {}) => ({ headers, method })
+  const JSON_TYPE = { 'content-type': 'application/json' }
+
+  it('allows a request with no sec-fetch-site and no origin header (non-browser caller)', () => {
+    expect(iamDefaultCsrfCheck(express('GET'))).toBe(true)
+    expect(iamDefaultCsrfCheck(express('POST', JSON_TYPE))).toBe(true)
   })
 
   it('rejects cross-site and cross-origin on a Record-shaped headers bag (express/nest)', () => {
-    expect(iamDefaultCsrfCheck({ headers: { 'sec-fetch-site': 'cross-site' } })).toBe(false)
-    expect(iamDefaultCsrfCheck({ headers: { 'sec-fetch-site': 'cross-origin' } })).toBe(false)
+    expect(iamDefaultCsrfCheck(express('GET', { 'sec-fetch-site': 'cross-site' }))).toBe(false)
+    expect(iamDefaultCsrfCheck(express('GET', { 'sec-fetch-site': 'cross-origin' }))).toBe(false)
   })
 
-  it('allows same-origin and same-site on a Record-shaped headers bag', () => {
-    expect(iamDefaultCsrfCheck({ headers: { 'sec-fetch-site': 'same-origin' } })).toBe(true)
-    expect(iamDefaultCsrfCheck({ headers: { 'sec-fetch-site': 'same-site' } })).toBe(true)
-    expect(iamDefaultCsrfCheck({ headers: { 'sec-fetch-site': 'none' } })).toBe(true)
+  // SECURITY: a page on a sibling subdomain is same-site, so any subdomain that serves user content, or that someone
+  // takes over, could act as the signed-in admin.
+  it('allows same-origin and none, and refuses same-site and any other value', () => {
+    expect(iamDefaultCsrfCheck(express('GET', { 'sec-fetch-site': 'same-origin' }))).toBe(true)
+    expect(iamDefaultCsrfCheck(express('GET', { 'sec-fetch-site': 'none' }))).toBe(true)
+    expect(iamDefaultCsrfCheck(express('GET', { 'sec-fetch-site': 'same-site' }))).toBe(false)
+    expect(iamDefaultCsrfCheck(express('GET', { 'sec-fetch-site': 'Same-Origin' }))).toBe(false)
+  })
+
+  // SECURITY: a browser that sends no Sec-Fetch-Site still sends Origin with a POST, so that is held to the Host.
+  it('without sec-fetch-site, refuses an origin that is not the host', () => {
+    const post = (headers: Record<string, string>) => iamDefaultCsrfCheck(express('POST', { ...JSON_TYPE, ...headers }))
+    expect(post({ host: 'admin.example.com', origin: 'https://admin.example.com' })).toBe(true)
+    expect(post({ host: 'admin.example.com:8443', origin: 'https://admin.example.com:8443' })).toBe(true)
+    expect(post({ host: 'ADMIN.example.com', origin: 'https://admin.example.com' })).toBe(true)
+    expect(post({ host: 'admin.example.com:443', origin: 'https://admin.example.com' })).toBe(true)
+    expect(post({ host: 'admin.example.com', origin: 'https://evil.example.com' })).toBe(false)
+    expect(post({ host: 'admin.example.com', origin: 'https://admin.example.com:8443' })).toBe(false)
+    expect(post({ host: 'admin.example.com', origin: 'null' })).toBe(false)
+    expect(post({ host: 'admin.example.com', origin: 'not a url' })).toBe(false)
+    expect(post({ origin: 'https://admin.example.com' })).toBe(false)
+  })
+
+  // A browser cannot send X-Forwarded-Host to another site without a CORS preflight, so only a proxy sets it.
+  it('without sec-fetch-site, takes the host a proxy forwarded as well', () => {
+    const post = (headers: Record<string, string>) => iamDefaultCsrfCheck(express('POST', { ...JSON_TYPE, ...headers }))
+    const proxied = { host: 'app:3000', origin: 'https://admin.example.com' }
+    expect(post(proxied)).toBe(false)
+    expect(post({ ...proxied, 'x-forwarded-host': 'admin.example.com' })).toBe(true)
+    expect(post({ ...proxied, 'x-forwarded-host': 'admin.example.com, app:3000' })).toBe(true)
+    expect(post({ ...proxied, 'x-forwarded-host': 'other.example.com' })).toBe(false)
+  })
+
+  // SECURITY: an HTML form or `navigator.sendBeacon` sends a body to another site with no CORS preflight, but never as
+  // JSON. Hono and Next read such a body as JSON all the same, and Express and Nest take a form for one.
+  it.each(['POST', 'PUT', 'PATCH', 'post'])('refuses a %s whose body is not JSON', (method) => {
+    const req = (contentType?: string) =>
+      express(method, {
+        'sec-fetch-site': 'same-origin',
+        ...(contentType !== undefined && { 'content-type': contentType }),
+      })
+    expect(iamDefaultCsrfCheck(req('application/json'))).toBe(true)
+    expect(iamDefaultCsrfCheck(req('Application/JSON; charset=utf-8'))).toBe(true)
+    expect(iamDefaultCsrfCheck(req('application/merge-patch+json'))).toBe(true)
+    for (const type of [
+      'text/plain',
+      'application/x-www-form-urlencoded',
+      'multipart/form-data; boundary=x',
+      undefined,
+    ]) {
+      expect(iamDefaultCsrfCheck(req(type)), String(type)).toBe(false)
+    }
+  })
+
+  it('asks no content type of a GET, HEAD, OPTIONS or DELETE', () => {
+    for (const method of ['GET', 'HEAD', 'OPTIONS', 'DELETE', 'get']) {
+      expect(iamDefaultCsrfCheck(express(method, { 'sec-fetch-site': 'same-origin' })), method).toBe(true)
+    }
+  })
+
+  it('takes a request whose method it cannot read for a POST', () => {
+    expect(iamDefaultCsrfCheck({ headers: {} })).toBe(false)
+    expect(iamDefaultCsrfCheck({ headers: JSON_TYPE })).toBe(true)
+    expect(iamDefaultCsrfCheck({})).toBe(false)
+    expect(iamDefaultCsrfCheck(undefined)).toBe(false)
   })
 
   // SECURITY: a header that is missed reads as "not a browser", which is let through.
   it('finds the header among others, in any letter case', () => {
-    expect(iamDefaultCsrfCheck({ headers: { host: 'app.test', 'Sec-Fetch-Site': 'cross-site' } })).toBe(false)
-    expect(iamDefaultCsrfCheck({ headers: { host: 'app.test', 'Sec-Fetch-Site': 'same-origin' } })).toBe(true)
+    expect(iamDefaultCsrfCheck(express('GET', { host: 'app.test', 'Sec-Fetch-Site': 'cross-site' }))).toBe(false)
+    expect(iamDefaultCsrfCheck(express('GET', { host: 'app.test', 'Sec-Fetch-Site': 'same-origin' }))).toBe(true)
+    expect(iamDefaultCsrfCheck(express('POST', { Host: 'app.test', Origin: 'https://evil.test', ...JSON_TYPE }))).toBe(
+      false,
+    )
   })
 
   it('reads the first entry of an array-shaped header value (node req.headers)', () => {
-    expect(iamDefaultCsrfCheck({ headers: { 'sec-fetch-site': ['cross-site', 'same-origin'] } })).toBe(false)
-    expect(iamDefaultCsrfCheck({ headers: { 'sec-fetch-site': ['same-origin'] } })).toBe(true)
+    expect(iamDefaultCsrfCheck(express('GET', { 'sec-fetch-site': ['cross-site', 'same-origin'] }))).toBe(false)
+    expect(iamDefaultCsrfCheck(express('GET', { 'sec-fetch-site': ['same-origin'] }))).toBe(true)
   })
 
-  it('reads a fetch-API Headers bag via .get() (next)', () => {
-    expect(iamDefaultCsrfCheck({ headers: new Headers({ 'sec-fetch-site': 'cross-site' }) })).toBe(false)
-    expect(iamDefaultCsrfCheck({ headers: new Headers({ 'sec-fetch-site': 'same-origin' }) })).toBe(true)
-    expect(iamDefaultCsrfCheck({ headers: new Headers() })).toBe(true)
+  it('reads a fetch-API Request (next)', () => {
+    const next = (headers: Record<string, string>, method = 'GET') =>
+      new Request('https://admin.example.com/api/admin/roles', { headers, method })
+    expect(iamDefaultCsrfCheck(next({ 'sec-fetch-site': 'cross-site' }))).toBe(false)
+    expect(iamDefaultCsrfCheck(next({ 'sec-fetch-site': 'same-origin' }))).toBe(true)
+    expect(iamDefaultCsrfCheck(next({}))).toBe(true)
+    expect(iamDefaultCsrfCheck(next({ 'sec-fetch-site': 'same-origin', 'content-type': 'text/plain' }, 'POST'))).toBe(
+      false,
+    )
+    // With no Host header, the request's own URL names the host.
+    expect(iamDefaultCsrfCheck(next({ ...JSON_TYPE, origin: 'https://admin.example.com' }, 'POST'))).toBe(true)
+    expect(iamDefaultCsrfCheck(next({ ...JSON_TYPE, origin: 'https://evil.example.com' }, 'POST'))).toBe(false)
   })
 
-  it('reads a hono context via c.req.header()', () => {
-    const ctx = (site: string | undefined) => ({
-      req: { header: (n: string) => (n === 'sec-fetch-site' ? site : undefined) },
+  it('reads a hono context via c.req', () => {
+    const ctx = (headers: Record<string, string>, method = 'GET') => ({
+      req: { header: (n: string) => headers[n], method, url: 'https://admin.example.com/admin/roles' },
     })
-    expect(iamDefaultCsrfCheck(ctx('cross-site'))).toBe(false)
-    expect(iamDefaultCsrfCheck(ctx('same-origin'))).toBe(true)
-    expect(iamDefaultCsrfCheck(ctx(undefined))).toBe(true)
+    expect(iamDefaultCsrfCheck(ctx({ 'sec-fetch-site': 'cross-site' }))).toBe(false)
+    expect(iamDefaultCsrfCheck(ctx({ 'sec-fetch-site': 'same-origin' }))).toBe(true)
+    expect(iamDefaultCsrfCheck(ctx({}))).toBe(true)
+    expect(iamDefaultCsrfCheck(ctx({ 'sec-fetch-site': 'same-origin', 'content-type': 'text/plain' }, 'POST'))).toBe(
+      false,
+    )
+    expect(iamDefaultCsrfCheck(ctx({ ...JSON_TYPE, origin: 'https://evil.example.com' }, 'POST'))).toBe(false)
+    expect(iamDefaultCsrfCheck(ctx({ ...JSON_TYPE, origin: 'https://admin.example.com' }, 'POST'))).toBe(true)
   })
 })
 

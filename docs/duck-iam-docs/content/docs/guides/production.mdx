@@ -180,13 +180,13 @@ Where the subject ID comes from when you pair with duck-auth: [auth bridge](/duc
 
 Every admin router refuses to mount without an `authorize` callback - `iamAdminRouter`, `iamBindAdminRouter`, `createIamAdminHandlers`, and `createIamAdminOperations` all throw `IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED` at construction (`meta: { framework, fn }`, e.g. `{ framework: 'next', fn: 'createIamAdminHandlers' }`). A stub that returns `true` defeats the point; wire it to your real admin check.
 
-Admin mutation endpoints also run a `Sec-Fetch-Site` check by default. Browsers populate that header automatically; cross-site form posts are rejected with 403 while same-site and same-origin requests pass. Non-browser callers send no header and pass - they must be gated by bearer tokens or mTLS.
+Admin routes also run a CSRF check by default. Browsers set `Sec-Fetch-Site` and `Origin` themselves, and the check refuses a request from another origin with 403, a sibling subdomain included. It also refuses a write that is not sent as JSON, which is all an HTML form or a beacon can send. Non-browser callers send neither header and pass - they must be gated by bearer tokens or mTLS, and send their writes as JSON.
 
 <Callout tone="warning" title="SECURITY - opt out of CSRF only for bearer/mTLS APIs">
 Cookie-authenticated admin UIs get CSRF protection with no operator action.
 Pass `csrfCheck: false` only for server-to-server bearer-token or mTLS APIs
-that intentionally post cross-site. For a stricter check, pass a predicate -
-an `Origin` allowlist, for instance. Also wire `onAdminMutation` for the
+that intentionally post cross-site. For an admin UI on another subdomain, pass
+a predicate that allows its origin as well as the default. Also wire `onAdminMutation` for the
 audit trail; it is fire-and-forget and can never alter the response.
 See the [admin API](/duck-iam/advanced/engine/admin).
 </Callout>

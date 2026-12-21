@@ -92,6 +92,9 @@ function make(audit: unknown[]) {
   return { adapter, audited, engine, engineActors }
 }
 
+/** The body type the four routers read a write under. */
+const JSON_TYPE = { 'content-type': 'application/json' }
+
 /** Each router, driven through its real entry points: one assignment and one policy save. */
 const SURFACES: { name: string; run: (opts: Opts) => Promise<Run> }[] = [
   {
@@ -114,10 +117,10 @@ const SURFACES: { name: string; run: (opts: Opts) => Promise<Run> }[] = [
         },
       }
       await handlers['POST /subjects/:id/roles']!(
-        { body: { roleId: 'reader' }, params: { id: 'u1' } } as never,
+        { body: { roleId: 'reader' }, headers: JSON_TYPE, method: 'POST', params: { id: 'u1' } } as never,
         res as never,
       )
-      await handlers['PUT /policies']!({ body: POLICY } as never, res as never)
+      await handlers['PUT /policies']!({ body: POLICY, headers: JSON_TYPE, method: 'PUT' } as never, res as never)
       return { adapter: adapter.seen, audit, engine: engineActors }
     },
   },
@@ -135,7 +138,7 @@ const SURFACES: { name: string; run: (opts: Opts) => Promise<Run> }[] = [
       const ctx = (body: unknown) => ({
         json: (d: unknown, s = 200) => new Response(JSON.stringify(d), { status: s }),
         req: {
-          header: () => undefined,
+          header: (name: string) => JSON_TYPE[name as keyof typeof JSON_TYPE],
           json: async () => body,
           method: 'POST',
           param: () => 'u1',
@@ -157,7 +160,12 @@ const SURFACES: { name: string; run: (opts: Opts) => Promise<Run> }[] = [
         ...opts,
         onAdminMutation: audited,
       })
-      const req = { method: 'POST', path: '/admin/subjects/u1/roles', route: { path: '/admin/subjects/:id/roles' } }
+      const req = {
+        headers: JSON_TYPE,
+        method: 'POST',
+        path: '/admin/subjects/u1/roles',
+        route: { path: '/admin/subjects/:id/roles' },
+      }
       await ops.assignRole(req as never, 'u1', { roleId: 'reader' })
       await ops.savePolicy(req as never, POLICY)
       return { adapter: adapter.seen, audit, engine: engineActors }

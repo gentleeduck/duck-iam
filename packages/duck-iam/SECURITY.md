@@ -114,22 +114,30 @@ to be supplied explicitly.
 ### Admin router CSRF
 
 `iamAdminRouter` / `iamBindAdminRouter` / `createIamAdminHandlers` /
-`createIamAdminOperations` accept `csrfCheck`. The built-in default rejects
-browser requests whose `Sec-Fetch-Site` header is `cross-site` or
-`cross-origin`.
+`createIamAdminOperations` accept `csrfCheck`. The built-in default,
+`iamDefaultCsrfCheck`, refuses a browser request from any other origin:
+
+- `Sec-Fetch-Site` must be `same-origin` or `none`. A page on a sibling
+  subdomain sends `same-site`, and it is refused.
+- A browser that sends no `Sec-Fetch-Site` must send an `Origin` that names
+  the host the request went to: `Host`, or the first `X-Forwarded-Host`.
+- A caller that sends neither header is not a browser, and passes.
+- A `POST`, `PUT` or `PATCH` must carry `Content-Type: application/json`, or
+  a `+json` type. An HTML form or `navigator.sendBeacon` can send a body to
+  another site without a CORS preflight, but never as JSON.
 
 ```ts
-// Default
+// Default: the admin UI is served from the API's own origin
 iamAdminRouter(engine, { authorize: (req) => req.user?.role === 'admin' })
 
 // Bearer-token or mTLS API (no browser)
 iamAdminRouter(engine, { authorize, csrfCheck: false })
 
-// Origin allowlist
+// The admin UI on admin.example.com, the API on api.example.com
 const ADMIN_ORIGINS = new Set(['https://admin.example.com'])
 iamAdminRouter(engine, {
   authorize,
-  csrfCheck: (req) => ADMIN_ORIGINS.has(req.headers.origin),
+  csrfCheck: (req) => iamDefaultCsrfCheck(req) || ADMIN_ORIGINS.has(req.headers.origin ?? ''),
 })
 ```
 

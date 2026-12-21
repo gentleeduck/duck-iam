@@ -388,7 +388,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/__tests__/adapter-failure-mode-parity.test.ts` | 29 | a throwing getUserId denies through the adapter, not the framework |
 | `server/__tests__/admin-actor-parity.test.ts` | 16 | the actor an admin router authenticated |
 | `server/__tests__/admin-cross-adapter.test.ts` | 148 |  |
-| `server/__tests__/admin-request-validation-parity.test.ts` | 16 | the four admin routers answer one bad request the same way |
+| `server/__tests__/admin-request-validation-parity.test.ts` | 23 | the four admin routers refuse a write that a page on another site could send |
 | `server/__tests__/cross-adapter.test.ts` | 111 | the path-deriving integrations build the same tuple |
 | `server/__tests__/development-engine.test.ts` | 19 | the admin helpers with an engine in development mode |
 | `server/__tests__/e2e-http-servers.e2e.test.ts` | 173 | harness |
@@ -401,7 +401,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/generic/__tests__/admin-audit-target-id.test.ts` | 9 | admin audit targetId is read, not asserted |
 | `server/generic/__tests__/admin-authorize-actor-typing.test.ts` | 6 | an admin authorize may return the actor, in the type as well as at runtime |
 | `server/generic/__tests__/admin-body-status.test.ts` | 18 | IamError for a validation failure |
-| `server/generic/__tests__/admin-shared.test.ts` | 35 | iamDefaultCsrfCheck |
+| `server/generic/__tests__/admin-shared.test.ts` | 43 | iamDefaultCsrfCheck |
 | `server/generic/__tests__/extract-environment-ua-cap.test.ts` | 2 | iamExtractEnvironment user-agent cap |
 | `server/generic/__tests__/extract-environment-xff.test.ts` | 20 | iamExtractEnvironment XFF normalization under trustProxy |
 | `server/generic/__tests__/generic.test.ts` | 24 | generateIamPermissionMap() |
@@ -416,7 +416,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/next/__tests__/next-middleware-environment.test.ts` | 8 | createIamNextMiddleware environment |
 | `server/next/__tests__/next-middleware-rule-matching.test.ts` | 17 | next middleware: a string rule pattern matches as a prefix |
 | `server/next/__tests__/next.test.ts` | 34 | withIamAccess |
-| **Subtotal** | **1020** | |
+| **Subtotal** | **1035** | |
 
 ---
 
@@ -476,8 +476,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Devtools | 16 | 327 |
 | Invalidators | 14 | 164 |
 | Observability | 3 | 24 |
-| Server | 31 | 1020 |
+| Server | 31 | 1035 |
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **362** | **8187** |
+| **Total** | **362** | **8202** |

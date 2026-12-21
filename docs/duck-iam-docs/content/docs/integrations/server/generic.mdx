@@ -398,18 +398,24 @@ The write itself is recorded separately. `engine.admin` takes an `actor` that is
 export function iamDefaultCsrfCheck(req: unknown): boolean
 ```
 
-Reads `sec-fetch-site` from three request shapes: a record headers bag (Express, Nest; first element if array), a fetch-API `Headers` via `.get()` (Next.js), or `c.req.header()` (Hono). Returns `false` only when the value is `'cross-site'` or `'cross-origin'`. Missing header (curl, server-to-server, native apps) and `same-origin`, `same-site`, `none` all pass. `admin-shared.test.ts` covers each shape.
+Reads the request in three shapes: a record headers bag (Express, Nest; first element if array), a fetch-API `Request` (Next.js), or a Hono context through `c.req`. It returns `false`:
+
+- when `Sec-Fetch-Site` is anything but `same-origin` or `none`. A page on a sibling subdomain sends `same-site`, and it is refused.
+- when there is no `Sec-Fetch-Site` and the `Origin` does not name the host the request went to: `Host`, the first `X-Forwarded-Host`, or the host of the request URL. `Origin: null` is refused.
+- for a `POST`, `PUT` or `PATCH`, or a request whose method it cannot read, whose `Content-Type` is not `application/json` or a `+json` type. An HTML form or `navigator.sendBeacon` sends a body to another site with no CORS preflight, but never as JSON.
+
+A request with neither header (curl, server-to-server, native apps) passes. `admin-shared.test.ts` covers each shape.
 
 ```ts
 import { iamDefaultCsrfCheck } from '@gentleduck/iam/server/generic'
 
-// Keep the default behaviour AND require a known Origin.
-const allow = new Set(['https://admin.example.com'])
+// The admin UI on admin.example.com, the API on api.example.com: same site, another origin.
+const ADMIN_ORIGINS = new Set(['https://admin.example.com'])
 const csrfCheck = (req: Request) =>
-  iamDefaultCsrfCheck(req) && allow.has(req.headers.get('origin') ?? '')
+  iamDefaultCsrfCheck(req) || ADMIN_ORIGINS.has(req.headers.get('origin') ?? '')
 ```
 
-Non-browser callers omit `Sec-Fetch-Site` and pass; they must be gated by bearer or mTLS auth in `authorize`.
+Non-browser callers send neither header and pass; they must be gated by bearer or mTLS auth in `authorize`, and send their writes as JSON.
 
 ### `iamNoticeCsrfDefaultIfNeeded`
 
@@ -417,7 +423,7 @@ Non-browser callers omit `Sec-Fetch-Site` and pass; they must be gated by bearer
 export function iamNoticeCsrfDefaultIfNeeded(csrfCheckPassed: boolean): void
 ```
 
-Logs one `console.info` line per process the first time an admin factory is constructed without an explicit `csrfCheck` (any value, including `false`, suppresses it). The message names the 2.1.0 behaviour change. A custom integration does not call it directly: `iamResolveCsrfCheck(csrfCheck)` prints it when needed and returns the predicate to run, or `null` when the option is `false`.
+Logs one `console.info` line per process the first time an admin factory is constructed without an explicit `csrfCheck` (any value, including `false`, suppresses it). The message says what the default refuses. A custom integration does not call it directly: `iamResolveCsrfCheck(csrfCheck)` prints it when needed and returns the predicate to run, or `null` when the option is `false`.
 
 ### `iamRunAdminAuthz`
 
@@ -545,7 +551,7 @@ An `IamError`, such as the one a refused document raises, is recorded as `'IamEr
 | `createIamSubjectCan(engine, subjectId, environment?)` | function | Subject-bound `can(action, resource, resourceId?, scope?, attributes?)` |
 | `generateIamPermissionMap(engine, subjectId, checks, environment?)` | function | Wraps `engine.permissions()` |
 | `iamExtractEnvironment(req, opts?)` | function | `{ ip, userAgent, timestamp }`; `ip` only with `trustProxy`, normalised |
-| `iamDefaultCsrfCheck(req)` | function | `Sec-Fetch-Site` predicate |
+| `iamDefaultCsrfCheck(req)` | function | The default CSRF predicate: same origin only, writes as JSON |
 | `iamResolveCsrfCheck(csrfCheck)` | function | The predicate an option stands for, or `null` for `false`; prints the one-time notice |
 | `iamNoticeCsrfDefaultIfNeeded(passed)` | function | One-time console notice |
 | `iamRunAdminAuthz(req, csrfCheck, authorize)` | function | CSRF then authorize; discriminated result |

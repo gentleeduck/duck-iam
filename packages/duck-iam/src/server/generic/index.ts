@@ -69,22 +69,23 @@ export namespace IamAdminAudit {
      */
     includeErrorMessage?: boolean
     /**
-     * CSRF guard for admin routes. Defaults to {@link iamDefaultCsrfCheck}; `false` disables it (bearer-token or mTLS
-     * APIs), and a function replaces it, e.g. with an Origin allowlist.
+     * CSRF guard for admin routes. Defaults to {@link iamDefaultCsrfCheck}, which refuses a browser request from
+     * another origin, a sibling subdomain included, and a write whose body is not JSON. `false` disables it
+     * (bearer-token or mTLS APIs), and a function replaces it.
      *
      * @example
      * ```ts
-     * // Default - uses built-in Sec-Fetch-Site check
+     * // Default: the admin UI is served from the API's own origin
      * iamAdminRouter(engine, { authorize })
      *
      * // Disable (bearer-token API, no browser involved)
      * iamAdminRouter(engine, { authorize, csrfCheck: false })
      *
-     * // Stricter: Origin allowlist
+     * // The admin UI on admin.example.com, the API on api.example.com: allow that one origin as well
      * const ADMIN_ORIGINS = new Set(['https://admin.example.com'])
      * iamAdminRouter(engine, {
      *   authorize,
-     *   csrfCheck: (req) => ADMIN_ORIGINS.has(req.headers.origin),
+     *   csrfCheck: (req) => iamDefaultCsrfCheck(req) || ADMIN_ORIGINS.has((req as Request).headers.origin ?? ''),
      * })
      * ```
      */
@@ -104,9 +105,10 @@ export function iamNoticeCsrfDefaultIfNeeded(csrfCheckPassed: boolean): void {
   _CSRF_DEFAULT_NOTICED = true
   console.info(
     '[@gentleduck/iam:generic] admin router: default CSRF check enabled - ' +
-      'rejecting browser requests with Sec-Fetch-Site: cross-site|cross-origin. ' +
+      'refusing browser requests from another origin, a sibling subdomain included, ' +
+      'and a POST, PUT or PATCH whose body is not JSON. ' +
       'Pass `csrfCheck: false` for bearer-token/mTLS APIs, or supply a custom ' +
-      'predicate. See SECURITY.md "Admin router CSRF" section. (2.1.0 behavior change)',
+      'predicate. See SECURITY.md "Admin router CSRF" section. (stricter in 6.0.0)',
   )
 }
 
@@ -146,44 +148,99 @@ function headerString(value: unknown): string | undefined {
 }
 
 /**
- * Reads `Sec-Fetch-Site` from any of the three header shapes adapters pass.
+ * Reads a header, by its lowercase name, from any of the three header shapes adapters pass.
  * SECURITY: case-insensitive, since a missed header reads as "not a browser" and is allowed.
  */
-function readSecFetchSite(req: unknown): string | undefined {
+function readHeader(req: unknown, name: string): string | undefined {
   if (typeof req !== 'object' || req === null) return undefined
   const headers: unknown = Reflect.get(req, 'headers')
   // Fetch-API `Headers` is already case-insensitive; ask it directly.
   if (hasHeaderGetter(headers)) {
-    const found = headers.get(SEC_FETCH_SITE)
+    const found = headers.get(name)
     if (found !== null && found !== '') return found
   } else if (typeof headers === 'object' && headers !== null) {
     // Express/Nest-style Record. Own keys only, compared case-insensitively:
     // an inherited `constructor` is not a header.
-    for (const [name, value] of Object.entries(headers)) {
-      if (name.toLowerCase() !== SEC_FETCH_SITE) continue
+    for (const [key, value] of Object.entries(headers)) {
+      if (key.toLowerCase() !== name) continue
       const found = headerString(value)
       if (found !== undefined && found !== '') return found
     }
   }
   // Hono-style `c.req.header(name)`.
   if (hasHeaderAccessor(req)) {
-    const found = req.req.header(SEC_FETCH_SITE)
+    const found = req.req.header(name)
     if (found !== undefined && found !== '') return found
   }
   return undefined
 }
 
+/** A string field of the request, or of a hono context's `c.req`. */
+function readRequestField(req: unknown, field: 'method' | 'url'): string | undefined {
+  if (typeof req !== 'object' || req === null) return undefined
+  const own: unknown = Reflect.get(req, field)
+  if (typeof own === 'string') return own
+  const inner: unknown = Reflect.get(req, 'req')
+  if (typeof inner !== 'object' || inner === null) return undefined
+  const value: unknown = Reflect.get(inner, field)
+  return typeof value === 'string' ? value : undefined
+}
+
 /**
- * Default admin CSRF check: refuses a request whose `Sec-Fetch-Site` is `cross-site` or `cross-origin`.
- * SECURITY: page script cannot forge the header; without it the caller is not a browser and is left to its own auth.
+ * Whether `origin` is the host the request was sent to: its `Host` header, the first host a proxy forwarded in
+ * `X-Forwarded-Host`, or the host of an absolute request URL. A host is read under the origin's scheme, so a default
+ * port written out (`:443`) and letter case do not count.
+ * SECURITY: a browser cannot send `X-Forwarded-Host` to another site without a CORS preflight, so only a proxy sets it.
+ */
+function originIsHost(req: unknown, origin: string): boolean {
+  let url: URL
+  try {
+    url = new URL(origin)
+  } catch {
+    return false // `null`, as a sandboxed frame or a redirect sends, or no URL at all
+  }
+  const requestUrl = readRequestField(req, 'url')
+  const hosts = [readHeader(req, 'host'), readHeader(req, 'x-forwarded-host')?.split(',', 1)[0]?.trim()]
+  if (hosts[0] === undefined && requestUrl !== undefined && URL.canParse(requestUrl))
+    hosts[0] = new URL(requestUrl).host
+  return hosts.some(
+    (host) =>
+      host !== undefined &&
+      URL.canParse(`${url.protocol}//${host}`) &&
+      new URL(`${url.protocol}//${host}`).host === url.host,
+  )
+}
+
+/** The methods whose body a request carries in; an HTML form can send a POST to any site. */
+const METHODS_WITH_A_BODY = new Set(['POST', 'PUT', 'PATCH'])
+
+/** `application/json`, or a `+json` type such as `application/merge-patch+json`, with any parameters. */
+function isJsonContentType(type: string | undefined): boolean {
+  const media = type?.split(';', 1)[0]?.trim().toLowerCase()
+  return media === 'application/json' || (media?.startsWith('application/') === true && media.endsWith('+json'))
+}
+
+/**
+ * Default admin CSRF check. It refuses a browser request from any other origin, a sibling subdomain included, and a
+ * POST, PUT or PATCH whose body is not JSON.
+ * SECURITY: page script cannot forge `Sec-Fetch-Site` or `Origin`. Without `Sec-Fetch-Site` the `Origin` must be the
+ * host, and without either the caller is not a browser and is left to its own auth. An HTML form or
+ * `navigator.sendBeacon` sends a body to another site with no CORS preflight, but never as JSON, and a request whose
+ * method cannot be read is taken for a POST.
  *
- * @param req - The framework request, in any header shape {@link readSecFetchSite} reads.
+ * @param req - The framework request, in any header shape {@link readHeader} reads.
  * @returns `true` when the request may proceed.
  */
 export function iamDefaultCsrfCheck(req: unknown): boolean {
-  const site = readSecFetchSite(req)
-  if (!site) return true // non-browser caller; let bearer/mTLS auth decide
-  return site !== 'cross-site' && site !== 'cross-origin'
+  const site = readHeader(req, SEC_FETCH_SITE)
+  if (site !== undefined) {
+    if (site !== 'same-origin' && site !== 'none') return false
+  } else {
+    const origin = readHeader(req, 'origin')
+    if (origin !== undefined && !originIsHost(req, origin)) return false
+  }
+  const method = readRequestField(req, 'method')?.toUpperCase() ?? 'POST'
+  return !METHODS_WITH_A_BODY.has(method) || isJsonContentType(readHeader(req, 'content-type'))
 }
 
 /**

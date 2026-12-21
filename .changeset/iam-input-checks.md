@@ -2,7 +2,7 @@
 '@gentleduck/iam': major
 ---
 
-**Nine security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
+**Ten security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
 changes for you. The first one can concern any app with a route that matches a whole path.
 
 **A request that holds something else than text is denied.** A route that matches a whole path, `/files/*id` in Express
@@ -92,3 +92,13 @@ routes on, `req.nextUrl.pathname`, and the path in the URL as well, so a rule yo
 still applies. Where the two paths match different rules, both must allow. With a `basePath` and `i18n` together, Next
 16 leaves both in that path for every locale but the default one. **Pass your `basePath` to `createIamNextMiddleware` if
 you use both**, and it takes them off.
+
+**The admin routers refuse a write that a page on another site could send.** The default `csrfCheck` refused
+`Sec-Fetch-Site: cross-site` and let everything else through. A page on a sibling subdomain sends `same-site`, and an
+older browser sends no `Sec-Fetch-Site`, so either could post an HTML form to the admin routes with the admin's cookies
+and grant itself a role. The default now refuses `same-site` too. Without `Sec-Fetch-Site`, the `Origin` must name the
+host the request went to, and a request with neither header is taken for a server, as before. A `POST`, `PUT` or `PATCH`
+must also be sent as `application/json`, which no form can do. **Send your admin writes with `Content-Type:
+application/json`**: `fetch` with a string body sends `text/plain` unless you set it, and `IamHttpAdapter` already sets
+it. An admin UI on another subdomain is refused now. Allow its origin as well as the default, with `csrfCheck: (req) =>
+iamDefaultCsrfCheck(req) || ADMIN_ORIGINS.has(origin)`.

@@ -257,7 +257,7 @@ describe('createIamAdminOperations onAdminMutation', () => {
   const flushMicrotasks = () => new Promise((r) => setTimeout(r, 0))
 
   function makeAdminReq(method: string, path = '/admin/policies') {
-    return { method, path, route: { path } } as unknown as Parameters<
+    return { headers: { 'content-type': 'application/json' }, method, path, route: { path } } as unknown as Parameters<
       ReturnType<typeof createIamAdminOperations<Action, ResourceType, RoleId, Scope>>['savePolicy']
     >[0]
   }
@@ -332,7 +332,11 @@ describe('createIamAdminOperations onAdminMutation', () => {
     const h = createIamAdminOperations<Action, ResourceType, RoleId, Scope>(engine, {
       authorize: (() => ({ id: 'admin-1' })) as never,
     })
-    const req = { method: 'PUT', path: '/admin/policies', headers: { 'sec-fetch-site': 'same-origin' } } as never
+    const req = {
+      headers: { 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
+      method: 'PUT',
+      path: '/admin/policies',
+    } as never
     await expect(
       h.savePolicy(req, { id: 'p1', name: 'P', algorithm: 'deny-overrides', rules: [] } as never),
     ).resolves.not.toThrow()

@@ -520,7 +520,7 @@ export const DELETE = h.revokeRole
 </Callout>
 
 <Callout tone="warning" title="CSRF check is on by default">
-All six handlers (the two reads included) run `iamDefaultCsrfCheck` **before** `authorize`, rejecting browser requests whose `Sec-Fetch-Site` is `cross-site` or `cross-origin` with `403 { error: 'Forbidden (CSRF check failed)' }` and firing no audit event. That response is fixed and not covered by `onUnauthorized` or `onError`. A predicate that throws is also a 403. Requests with no such header (curl, server-to-server) pass and must be gated by bearer or mTLS auth inside `authorize`. A one-time `console.info` names the change when you did not pass `csrfCheck` explicitly.
+All six handlers (the two reads included) run `iamDefaultCsrfCheck` **before** `authorize`, refusing a browser request from another origin, a sibling subdomain included, and a `POST`, `PUT` or `PATCH` whose body is not JSON. The answer is `403 { error: 'Forbidden (CSRF check failed)' }`, and no audit event fires. That response is fixed and not covered by `onUnauthorized` or `onError`. A predicate that throws is also a 403. Requests with neither `Sec-Fetch-Site` nor `Origin` (curl, server-to-server) pass and must be gated by bearer or mTLS auth inside `authorize`; their writes must still be sent as JSON. A one-time `console.info` names the change when you did not pass `csrfCheck` explicitly.
 </Callout>
 
 <Callout tone="warning" title="DELETE /subjects/:id/roles/:roleId is unscoped">

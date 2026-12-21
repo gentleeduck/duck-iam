@@ -59,7 +59,10 @@ const ADAPTERS: readonly (readonly [string, (body: unknown) => Promise<unknown>]
         },
         onError: () => undefined,
       })(() => router as never)
-      await handlers['PUT /policies']?.({ body, method: 'PUT', path: '/policies' } as never, makeRes() as never)
+      await handlers['PUT /policies']?.(
+        { body, headers: { 'content-type': 'application/json' }, method: 'PUT', path: '/policies' } as never,
+        makeRes() as never,
+      )
       await settle()
       return events[0]?.targetId
     },
@@ -89,7 +92,13 @@ const ADAPTERS: readonly (readonly [string, (body: unknown) => Promise<unknown>]
       })
       await handlers['PUT /policies']?.({
         json: (data: unknown) => data as never,
-        req: { json: async () => body, method: 'PUT', param: () => undefined, path: '/policies' },
+        req: {
+          header: (name: string) => (name === 'content-type' ? 'application/json' : undefined),
+          json: async () => body,
+          method: 'PUT',
+          param: () => undefined,
+          path: '/policies',
+        },
       } as never)
       await settle()
       return events[0]?.targetId
@@ -107,7 +116,12 @@ const ADAPTERS: readonly (readonly [string, (body: unknown) => Promise<unknown>]
         onError: () => new Response(null, { status: 500 }),
       })
       await h.savePolicy(
-        { headers: new Headers(), json: async () => body, method: 'PUT', url: 'http://x/policies' } as never,
+        {
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => body,
+          method: 'PUT',
+          url: 'http://x/policies',
+        } as never,
         { params: {} } as never,
       )
       await settle()
@@ -125,7 +139,10 @@ const ADAPTERS: readonly (readonly [string, (body: unknown) => Promise<unknown>]
         },
       })
       await ops
-        .savePolicy({ headers: {}, method: 'PUT', url: '/policies' } as never, body as never)
+        .savePolicy(
+          { headers: { 'content-type': 'application/json' }, method: 'PUT', url: '/policies' } as never,
+          body as never,
+        )
         .catch(() => undefined)
       await settle()
       return events[0]?.targetId

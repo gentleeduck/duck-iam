@@ -479,7 +479,7 @@ A document that fails the engine validator is the exception: it throws with `sta
 </Callout>
 
 <Callout tone="warning" title="CSRF check is on by default, including on reads">
-`iamDefaultCsrfCheck` runs before `authorize`, rejecting requests whose `Sec-Fetch-Site` is `cross-site` or `cross-origin` with a thrown error carrying `status`/`statusCode` `403`, and firing no audit event. It applies to `listPolicies` and `listRoles` as well as to the four mutations, as on the other three adapters. A predicate that throws is also a refusal. Requests with no such header (curl, service-to-service) pass and must be gated by bearer or mTLS auth inside `authorize`. A one-time `console.info` names the change when you did not pass `csrfCheck` explicitly.
+`iamDefaultCsrfCheck` runs before `authorize`, refusing a browser request from another origin, a sibling subdomain included, and a `POST`, `PUT` or `PATCH` whose body is not JSON. It throws an error carrying `status`/`statusCode` `403`, and no audit event fires. It applies to `listPolicies` and `listRoles` as well as to the four mutations, as on the other three adapters. A predicate that throws is also a refusal. Requests with neither `Sec-Fetch-Site` nor `Origin` (curl, service-to-service) pass and must be gated by bearer or mTLS auth inside `authorize`; their writes must still be sent as JSON. A one-time `console.info` names the change when you did not pass `csrfCheck` explicitly.
 </Callout>
 
 <Callout tone="info" title="Scoped revoke is not on the operations">

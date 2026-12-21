@@ -5,6 +5,9 @@ import { hasIamErrorCode } from '../../../core/errors'
 import type { AccessControl } from '../../../core/types'
 import { iamAccessMiddleware, iamAdminRouter, iamGuard } from '../index'
 
+/** The content type Express's `express.json()` reads a body under. */
+const JSON_TYPE = { 'content-type': 'application/json' }
+
 type Action = 'read' | 'create' | 'update' | 'delete'
 type ResourceType = 'post' | 'comment'
 type RoleId = 'viewer' | 'editor'
@@ -299,7 +302,8 @@ describe('iamAdminRouter (express)', () => {
     expect(mounted).toBe(router as unknown)
 
     const res = makeRes()
-    const call = (key: string, req: unknown) => handlers[key]!(req as never, res as never)
+    const call = (key: string, req: Record<string, unknown>) =>
+      handlers[key]!({ headers: JSON_TYPE, method: key.split(' ')[0], ...req } as never, res as never)
 
     await call('GET /policies', {})
     expect(Array.isArray(res.body)).toBe(true)
@@ -348,7 +352,10 @@ describe('iamAdminRouter (express)', () => {
       },
     })(() => router as never)
     const res = makeRes()
-    await handlers['PUT /policies']!({ body: {}, headers: { 'sec-fetch-site': 'cross-site' } } as never, res as never)
+    await handlers['PUT /policies']!(
+      { method: 'PUT', body: {}, headers: { 'sec-fetch-site': 'cross-site' } } as never,
+      res as never,
+    )
     expect(res.statusCode).toBe(403)
     expect(authorizeCalled).toBe(false)
   })
@@ -367,6 +374,7 @@ describe('iamAdminRouter (express)', () => {
     const res = makeRes()
     await handlers['PUT /policies']!(
       {
+        method: 'PUT',
         body: { id: 'p', name: 'p', algorithm: 'deny-overrides', rules: [] },
         headers: { 'sec-fetch-site': 'cross-site' },
       } as never,
@@ -389,7 +397,10 @@ describe('iamAdminRouter (express)', () => {
       csrfCheck: (req) => (req as { headers: Record<string, string> }).headers['sec-fetch-site'] !== 'cross-site',
     })(() => router as never)
     const res = makeRes()
-    await handlers['PUT /policies']!({ body: {}, headers: { 'sec-fetch-site': 'cross-site' } } as never, res as never)
+    await handlers['PUT /policies']!(
+      { method: 'PUT', body: {}, headers: { 'sec-fetch-site': 'cross-site' } } as never,
+      res as never,
+    )
     expect(res.statusCode).toBe(403)
     expect(authorizeCalled).toBe(false)
   })
@@ -400,7 +411,7 @@ describe('iamAdminRouter (express)', () => {
     iamAdminRouter(engine, { authorize: () => false })(() => router as never)
     const res = makeRes()
 
-    await handlers['PUT /policies']!({ body: {} } as never, res as never)
+    await handlers['PUT /policies']!({ method: 'PUT', headers: JSON_TYPE, body: {} } as never, res as never)
     expect(res.statusCode).toBe(401)
     expect((res.body as { error: string }).error).toBe('Unauthorized')
   })
@@ -418,7 +429,12 @@ describe('iamAdminRouter (express)', () => {
     const res = makeRes()
 
     await handlers['PUT /roles']!(
-      { body: { id: 'r', name: 'r', permissions: [] }, user: { id: 'u', role: 'admin' } } as never,
+      {
+        method: 'PUT',
+        headers: JSON_TYPE,
+        body: { id: 'r', name: 'r', permissions: [] },
+        user: { id: 'u', role: 'admin' },
+      } as never,
       res as never,
     )
     expect((res.body as { ok: boolean }).ok).toBe(true)
@@ -438,7 +454,7 @@ describe('iamAdminRouter (express)', () => {
       throw boom
     }
     const res = makeRes()
-    await handlers['PUT /policies']!({ body: {} } as never, res as never)
+    await handlers['PUT /policies']!({ method: 'PUT', headers: JSON_TYPE, body: {} } as never, res as never)
     expect(res.statusCode).toBe(500)
     expect((res.body as { error: string }).error).toBe('boom')
     engine.admin.savePolicy = original
@@ -460,6 +476,7 @@ describe('iamAdminRouter (express)', () => {
       const res = makeRes()
       await handlers['PUT /policies']!(
         {
+          headers: JSON_TYPE,
           method: 'PUT',
           path: '/policies',
           body: { id: 'p1', name: 'P', algorithm: 'deny-overrides', rules: [] },
@@ -503,7 +520,10 @@ describe('iamAdminRouter (express)', () => {
         throw new Error('save-failed')
       }
       const res = makeRes()
-      await handlers['PUT /policies']!({ method: 'PUT', path: '/policies', body: {} } as never, res as never)
+      await handlers['PUT /policies']!(
+        { headers: JSON_TYPE, method: 'PUT', path: '/policies', body: {} } as never,
+        res as never,
+      )
       await flushMicrotasks()
       engine.admin.savePolicy = original
       expect(events).toHaveLength(1)
@@ -543,6 +563,7 @@ describe('iamAdminRouter (express)', () => {
       const res = makeRes()
       await handlers['PUT /policies']!(
         {
+          headers: JSON_TYPE,
           method: 'PUT',
           path: '/policies',
           body: { id: 'p2', name: 'P', algorithm: 'deny-overrides', rules: [] },
@@ -600,6 +621,7 @@ describe('iamAdminRouter (express)', () => {
       const res = makeRes()
       await handlers['PUT /policies']!(
         {
+          headers: JSON_TYPE,
           method: 'PUT',
           path: '/policies',
           body: { id: 'p3', name: 'P', algorithm: 'deny-overrides', rules: [] },
@@ -632,6 +654,7 @@ describe('iamAdminRouter (express)', () => {
       const res = makeRes()
       await handlers['PUT /policies']!(
         {
+          headers: JSON_TYPE,
           method: 'PUT',
           path: '/policies',
           body: { id: 'p4', name: 'P', algorithm: 'deny-overrides', rules: [] },
@@ -664,7 +687,10 @@ describe('iamAdminRouter (express)', () => {
         throw new PolicyValidationError()
       }
       const res = makeRes()
-      await handlers['PUT /policies']!({ method: 'PUT', path: '/policies', body: {} } as never, res as never)
+      await handlers['PUT /policies']!(
+        { headers: JSON_TYPE, method: 'PUT', path: '/policies', body: {} } as never,
+        res as never,
+      )
       await flushMicrotasks()
       engine.admin.savePolicy = original
       expect(events).toHaveLength(1)
@@ -689,7 +715,10 @@ describe('iamAdminRouter (express)', () => {
         throw new Error('full-detailed-message')
       }
       const res = makeRes()
-      await handlers['PUT /policies']!({ method: 'PUT', path: '/policies', body: {} } as never, res as never)
+      await handlers['PUT /policies']!(
+        { headers: JSON_TYPE, method: 'PUT', path: '/policies', body: {} } as never,
+        res as never,
+      )
       await flushMicrotasks()
       engine.admin.savePolicy = original
       expect(events[0]!.error).toBe('full-detailed-message')
@@ -724,7 +753,10 @@ describe('iamAdminRouter validates the fields it used to cast', () => {
 
   async function assign(body: unknown, params: unknown = { id: 'user-1' }) {
     const { adapter, handlers, onError, res } = mount()
-    await handlers['POST /subjects/:id/roles']!({ body, params } as never, res as never)
+    await handlers['POST /subjects/:id/roles']!(
+      { method: 'POST', headers: JSON_TYPE, body, params } as never,
+      res as never,
+    )
     return {
       onError,
       res,
@@ -831,7 +863,10 @@ describe('iamAdminRouter validates the fields it used to cast', () => {
 
   it('refuses a missing roleId path parameter on revoke', async () => {
     const { handlers, onError, res } = mount()
-    await handlers['DELETE /subjects/:id/roles/:roleId']!({ params: { id: 'user-1' } } as never, res as never)
+    await handlers['DELETE /subjects/:id/roles/:roleId']!(
+      { method: 'DELETE', params: { id: 'user-1' } } as never,
+      res as never,
+    )
     expectRefusedAsBadRequest(res, onError)
   })
 })
