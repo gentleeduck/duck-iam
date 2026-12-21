@@ -148,7 +148,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/conditions/__tests__/matches-operand-type.test.ts` | 10 | `matches` is bound by the operand-type guard |
 | `core/conditions/__tests__/matches-user-sourced-value.test.ts` | 13 | `matches` refuses a $-resolved pattern |
 | `core/conditions/__tests__/redos-separated-quantifiers.test.ts` | 8 | unbounded quantifiers separated by characters they can match |
-| `core/conditions/__tests__/regex-detector-corners.test.ts` | 43 | the pattern screen reads every spelling of a quantifier |
+| `core/conditions/__tests__/regex-detector-corners.test.ts` | 45 | the pattern screen reads every spelling of a quantifier |
 | `core/conditions/__tests__/regex-detector-false-positives.test.ts` | 20 | detectCatastrophicRegex accepts safe lookaround guards |
 | `core/conditions/__tests__/regex-safety-agreement.test.ts` | 17 | regex safety: one predicate, two call sites |
 | `core/conditions/__tests__/regex-steps.test.ts` | 142 | a pattern that can take too many steps is refused |
@@ -320,7 +320,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 84 | validateRoles() |
-| **Subtotal** | **3996** | |
+| **Subtotal** | **3998** | |
 
 ---
 
@@ -472,7 +472,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 278 |
 | Adapters | 58 | 1739 |
 | Clients | 12 | 149 |
-| Core | 194 | 3996 |
+| Core | 194 | 3998 |
 | Devtools | 16 | 327 |
 | Invalidators | 14 | 164 |
 | Observability | 3 | 24 |
@@ -480,4 +480,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **362** | **7960** |
+| **Total** | **362** | **7962** |

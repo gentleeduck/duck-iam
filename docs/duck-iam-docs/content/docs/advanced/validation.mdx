@@ -403,6 +403,7 @@ The checks run in this order, so the most specific `reason` wins:
 | Not a string | `pattern must be a string` |
 | Longer than `MAX_REGEX_LENGTH` (128) | `pattern length <n> exceeds MAX_REGEX_LENGTH (128)` |
 | Backreference followed by a quantifier, e.g. `(\w+)\1+` or `(?<n>\w+)\k<n>+` | `backref-quantifier` |
+| A part repeated more than once that reads no character, e.g. `(?:\b)+` or `(?=a)*` | ``a repeated part that reads no character (e.g. `(?:\b)+`) - write it once; slow on Bun`` |
 | Lookaround whose body holds a quantified group, e.g. `(?=(a+)+)` | `lookaround-with-quantified-group` |
 | `{n,m}` or `{n,}` bound over `MAX_BOUNDED_QUANTIFIER` (1000) | `bounded-large-quantifier` |
 | Quantified group whose body holds a quantifier, e.g. `(a+)+` | ``nested quantifier (e.g. `(a+)+`) - catastrophic backtracking risk`` |
@@ -424,7 +425,7 @@ to split the value between them before it answers no. That goes for repeats insi
 (`(\d+)(\d+)x`), for parts that can be left out (`(\w\d?)+$`), for a group repeated a fixed
 number of times (`(.*,){11}P`), and for a pattern without `^`, which is tried again from every
 character. The slowest patterns that stay under 500 million steps took up to 0.6 seconds on
-Node 22 to 26. Steps that take V8 longer count as more: a class of more than 16 ranges, a
+Node 22 to 26. On Bun 1.4 the slowest we found took 0.42 seconds. Steps that take V8 longer count as more: a class of more than 16 ranges, a
 backreference that ignores case, and the ways V8 looks at when it compiles a pattern.
 
 If your pattern is refused, one of these usually helps:
@@ -433,6 +434,8 @@ If your pattern is refused, one of these usually helps:
   `foo.*bar` finds what `.*foo.*bar` finds, and `foo.*$` what `.*foo.*$` finds.
 - **Start with `^`** when the text has to be at the start. The matcher then tries one place
   instead of every one.
+- **Write a part that reads nothing once.** `(?:\b)+` matches where `\b` does, and `()*` where
+  nothing does: the repeat adds no character to read.
 - **Write `^` first.** A `^` after a part that can read a character, as in `a?^b`, can only
   match where that part read nothing, so `^b` says the same. This goes for `(?m:^)` too: for
   the start of a line after a part, write `(?<=^|\n)`.

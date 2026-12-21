@@ -126,9 +126,10 @@ so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` to
   works out how many steps a pattern can take, and refuses one that can need more than about a second. It counts what V8
   takes longer over too: a class of more than 16 ranges, a backreference that ignores case, and compiling a pattern with
   very many ways to read 8 characters in a row, such as 30 optional letters. A `^` after a part that can read a character,
-  as in `a?^b`, is refused as well, since V8 is slow to compile what comes before it. Write the `^` first. The guard also
-  no longer gets stuck itself: a pattern such as `a+((|)(|)(|))a+`, with forty of the `(|)`, kept `validatePolicy()` busy
-  for hours.
+  as in `a?^b`, is refused as well, since V8 is slow to compile what comes before it. Write the `^` first. A part that
+  repeats and reads no character, such as `(?:\b)+`, is refused too. It means the same written once, and Bun runs every
+  step of a pattern that holds one about six times slower. The guard also no longer gets stuck itself: a pattern such as
+  `a+((|)(|)(|))a+`, with forty of the `(|)`, kept `validatePolicy()` busy for hours.
 
   `validatePolicy()` reports such a pattern as `ERR_REGEX_CATASTROPHIC`. In a check its policy denies if it holds any deny
   rule, and `onPolicyError` names the field. **Run the new `validatePolicy()` over your stored policies before you put

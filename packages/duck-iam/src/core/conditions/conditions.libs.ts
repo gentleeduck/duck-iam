@@ -130,12 +130,6 @@ export function detectCatastrophicRegex(pattern: string): { safe: boolean; reaso
  * where it stands.
  */
 function findLateStart(branches: Branches): string | null {
-  const canRead = (part: Part): boolean =>
-    part.max > 0 &&
-    (part.kind === 'char' ||
-      part.kind === 'backref' ||
-      (part.kind === 'group' && part.branches.some((parts) => parts.some(canRead))))
-
   // `read` tells whether a part before `branches` can have read a character.
   const late = (branches: Branches, read: boolean): boolean =>
     branches.some((parts) => {
@@ -160,6 +154,16 @@ function findLateStart(branches: Branches): string | null {
   return late(branches, false) ? LATE_START : null
 }
 
+/** Whether a part can read a character. `^`, `\b` and a lookaround read none, nor does a group of only those. */
+function canRead(part: Part): boolean {
+  return (
+    part.max > 0 &&
+    (part.kind === 'char' ||
+      part.kind === 'backref' ||
+      (part.kind === 'group' && part.branches.some((parts) => parts.some(canRead))))
+  )
+}
+
 /** Whether a part can repeat more than once, and not always equally often: `+`, `*`, `{n,}` and `{n,m}`. */
 function isRange(part: Part): boolean {
   return part.max > 1 && part.max !== part.min
@@ -169,6 +173,10 @@ function isRange(part: Part): boolean {
 function findRiskyPart(parts: readonly Part[]): string | null {
   // First, so `(\w+)\1+` gets this reason.
   if (parts.some((part) => part.kind === 'backref' && (part.min !== 1 || part.max !== 1))) return 'backref-quantifier'
+
+  // SECURITY: such a loop means the same written once. Bun 1.4 runs every step of a pattern that holds one about six
+  // times slower than Node does, which the step count does not weigh: a pattern it let through took 1.1 seconds there.
+  if (parts.some((part) => part.max > 1 && !canRead(part))) return NO_READ_LOOP
 
   // NOTE: only a repeated group in the body is refused; `^(?!.*admin)` is linear and a common deny guard.
   const looks = parts.filter((part) => part.kind === 'ahead' || part.kind === 'behind')
@@ -247,6 +255,7 @@ function findRepeatChain(branches: Branches, charsOf: CharsOf): string | null {
 const TOO_MANY_STEPS =
   'too many ways to split a value between its parts (e.g. `.*foo.*$` or `(\\d+)(\\d+)x`) - backtracking risk'
 const SLOW_TO_COMPILE = 'too many ways to read 8 characters in a row (e.g. 30 optional letters) - slow to compile'
+const NO_READ_LOOP = 'a repeated part that reads no character (e.g. `(?:\\b)+`) - write it once; slow on Bun'
 const LATE_START = '`^` after a part that can read a character (e.g. `a?^b`) - write it first; slow to compile'
 
 /** Judges the pattern as a whole. The rules above name the usual mistakes; this one knows what any other costs. */

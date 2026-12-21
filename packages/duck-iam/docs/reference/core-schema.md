@@ -576,6 +576,7 @@ is exported, so you can screen a pattern before offering it in a form.
 |---|---|
 | `pattern length … exceeds MAX_REGEX_LENGTH` | anything over 128 chars — `MAX_REGEX_LENGTH` is 128 (`conditions.libs.ts`) |
 | `backref-quantifier` | `(\w+)\1+`, `(?<name>\w+)\k<name>+` |
+| a repeated part that reads no character | `(?:\b)+`, `()*` |
 | `lookaround-with-quantified-group` | `(?=(a+)+)`, `(?<=(a*)*)` |
 | nested quantifier | `(a+)+$`, `(a*)*`, `(a+)*` |
 | alternation inside a quantified group | `(foo\|bar)+` |

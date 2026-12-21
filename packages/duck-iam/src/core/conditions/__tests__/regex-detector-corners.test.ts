@@ -62,6 +62,7 @@ describe('the pattern screen reads the whole pattern', () => {
     ['b+c+d+e+f+', 'unbounded quantifiers exceed limit of 4'],
     ['b+b+', 'adjacent unbounded quantifiers'],
     ['b+-?b+-?b+', 'competing for the same characters'],
+    ['(?:\\b)+', 'reads no character'],
   ]
   /** One of each part a walk steps over. The quantifiers inside the class are plain characters. */
   const FINE: readonly string[] = [
@@ -97,6 +98,17 @@ describe('the pattern screen reads the whole pattern', () => {
     for (const fine of FINE) {
       expect(refused(fine + slow), fine + slow).toContain(reason)
       expect(refused(slow + fine), slow + fine).toContain(reason)
+    }
+  })
+
+  // Such a loop means the same written once. Bun 1.4 runs every step of a pattern that holds one about six times slower
+  // than Node does, so a pattern the step count let through took 1.1 seconds there.
+  it('refuses a part that repeats more than once and reads no character', () => {
+    for (const loop of ['()+', '()*', '(?:)*', '(?:\\B)+', '(?:(?=a))+', '(?:(?<=a)){3}', '(?=a)+', '((?=a)|\\b){2}']) {
+      expect(refused(`a${loop}b`), loop).toContain('reads no character')
+    }
+    for (const fine of ['(?:\\b)?', '(?:\\b){1}', '(?=a)', '(?:\\ba)+', '(?:a){2}', '(?:(?=a)a)*']) {
+      expect(detectCatastrophicRegex(`a${fine}b`), fine).toEqual(SAFE)
     }
   })
 

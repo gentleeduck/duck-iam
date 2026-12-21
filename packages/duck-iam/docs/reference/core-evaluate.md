@@ -903,6 +903,7 @@ time can never be refused at evaluation time or the reverse
 |---|---|
 | `pattern length exceeds MAX_REGEX_LENGTH` (128) | any 129-char pattern |
 | `backref-quantifier` | `(\w+)\1+`, `(?<n>\w+)\k<n>+` |
+| a repeated part that reads no character | `(?:\b)+`, `()*`, `(?=a){2}` |
 | `lookaround-with-quantified-group` | `(?=(a+)+)`, `(?<=(a*)*)` |
 | `bounded-large-quantifier` (> 1000) | `a{1,2000}` |
 | nested quantifier | `(a+)+`, `([a-z]+)+` |
@@ -964,6 +965,12 @@ characters take 0.4 seconds to compile on Node 22 to 25. `findLateStart` refuses
 such a `^`, also inside a lookahead and inside `(?m:`, since Node 24 and 25 do not
 always apply a modifier where it is written. A lookbehind is read backwards and is
 not slowed, and neither is a `$`.
+
+A part that repeats more than once and reads no character, such as `(?:\b)+`,
+`()*` or `(?=a){2}`, means the same written once. Bun 1.4 runs every step of a
+pattern that holds one about six times slower than Node does, which the count does
+not weigh, and such a pattern took 1.1 seconds there. `findRiskyPart` refuses it.
+With that rule the slowest pattern a search found on Bun took 0.42 seconds.
 
 `getCachedRegex` runs a new pattern once on the empty string before it hands it
 back. V8 runs a pattern in its interpreter, up to 8 times slower, until it has run
