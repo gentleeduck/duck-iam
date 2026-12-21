@@ -5,6 +5,16 @@ import { canBeEmpty, modifiersOf, type Part, parseRegex, partsOf } from '../rege
 
 const raw = String.raw
 
+/** Whether this runtime's `RegExp` reads a modifier group such as `(?i:x)`. Node 22, which CI runs, refuses one. */
+const READS_MODIFIERS = ((): boolean => {
+  const group = '(?i:x)'
+  try {
+    return new RegExp(group).test('X')
+  } catch {
+    return false
+  }
+})()
+
 function onlyPart(pattern: string): Part {
   const [[part, ...more] = [], ...branches] = parseRegex(pattern)
   if (part === undefined || more.length + branches.length > 0) return expect.fail(`${pattern} is not one part`)
@@ -43,7 +53,10 @@ describe('parseRegex', () => {
     const sources = (pattern: string): string[] => partsOf(parseRegex(pattern)).map(({ source }) => source)
     for (const named of ['(?<a>x)', '(?i:(?<a>x))', '(?=(?<a>x))', raw`\[(?<a>x)`, raw`\c(?<a>x)`]) {
       const pattern = raw`${named}\k<a>`
-      expect(new RegExp(pattern).test(raw`[xx\cxx`), pattern).toBe(true)
+      // A runtime that cannot build a modifier group has no answer to compare the parser's with.
+      if (READS_MODIFIERS || !named.startsWith('(?i:')) {
+        expect(new RegExp(pattern).test(raw`[xx\cxx`), pattern).toBe(true)
+      }
       expect(partsOf(parseRegex(pattern)).at(-1), pattern).toMatchObject({ kind: 'backref', source: raw`\k<a>` })
     }
     for (const plain of ['', '(x)', '(?<=x)', '(?<!x)', raw`\(?<a>`, '[(?<a>]', raw`[\](?<a>]`, raw`(\x?<a>)`]) {
