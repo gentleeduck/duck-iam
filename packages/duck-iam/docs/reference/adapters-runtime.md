@@ -111,7 +111,8 @@ that answers something.
 
 **A grant naming a role that is not stored is refused.** Memory, file, redis,
 drizzle and prisma check before writing, and drizzle and prisma keep
-`fk_iam_assignments_role` for a grant that races a role delete. SQLite checks
+`fk_iam_assignments_role` for a grant that races a role delete. Redis has no such
+key, so it looks again after writing (see 6.2). SQLite checks
 that key only on a connection that turns the checks on, and Prisma's
 `relationMode = "prisma"` never on a create. http delegates to the operator's
 server. The refusal is the same on
@@ -776,6 +777,17 @@ a whole-keyspace sweep, which is acceptable because deleting a role is an
 admin-rate operation and never on a request path. A reverse index was rejected
 as the alternative: it would cascade only for grants written after the index
 existed and silently miss every older one.
+
+The sweep cannot see a grant that is not there yet. `assignRole` checks the role,
+then `SADD`s, and a `deleteRole` from another process can run its `HDEL` and its
+whole sweep in between. That grant outlived the role, and whoever created the id
+again handed it back. So `assignRole` reads the role again after the `SADD`, in
+the same `_runSerialised` task, and when it is gone `SREM`s the member it added
+and throws `IAM_ROLE_NOT_FOUND`. Because `deleteRole` removes the role before it
+sweeps, every grant falls on one side: added before the second read finds the
+role gone, so the sweep runs after it and removes it, or added after, so the
+second read takes it back. Not one Lua script over both keys, which on Redis
+Cluster fails unless they share a hash slot.
 
 `keys` is optional on `ILike`. When the client does not expose it the role is
 deleted and the grants are **not**, and the adapter says so through

@@ -177,7 +177,7 @@ Set semantics do the deduplication, which is what makes `assignRole` idempotent:
 
 `deleteRole` removes the role from the hash, drops its id from every other role's `inherits`, and then removes every grant naming it. A grant that outlives its role comes back with it: recreate the role under the same id and everyone who once held it holds it again, with nobody granting anything.
 
-There is no foreign key to remove the grants, so the adapter runs `KEYS ${prefix}assignments:*`, reads each set's members, and `SREM`s the ones whose decoded role matches; each key's rewrite serialised so a concurrent `assignRole` on that subject cannot land between the read and the removal. A whole-keyspace sweep is acceptable because deleting a role is an admin-rate operation and never on a request path. A reverse index was rejected as the alternative: it would cascade only for grants written after the index existed and silently miss every older one.
+There is no foreign key to remove the grants, so the adapter runs `KEYS ${prefix}assignments:*`, reads each set's members, and `SREM`s the ones whose decoded role matches; each key's rewrite serialised so a concurrent `assignRole` on that subject cannot land between the read and the removal. An `assignRole` that found the role just before it went looks for it again after its `SADD`. When it is gone, it takes the grant back and throws `IAM_ROLE_NOT_FOUND`, so a grant added after the sweep does not stay. Before 6.0.0 it stayed. A whole-keyspace sweep is acceptable because deleting a role is an admin-rate operation and never on a request path. A reverse index was rejected as the alternative: it would cascade only for grants written after the index existed and silently miss every older one.
 
 The prefix is escaped before it reaches that pattern: `globLiteral` backslash-escapes `\ * ? [ ]`, the metacharacters `KEYS` understands. A prefix of `app[1]:` interpolated raw turns `[1]` into a character class, so the sweep misses every key it owns *and* matches `app1:assignments:*`, a different tenant's namespace, where it removes that tenant's grants of the same role id. Two failures at once, neither of which raises anything.
 
@@ -229,7 +229,7 @@ Redis commands are individually atomic; the adapter groups nothing into `MULTI`.
 | `deletePolicy` | one `HDEL` | yes |
 | `getPolicy` / `getRole` | one `HGET` | yes |
 | `listPolicies` / `listRoles` | one `HGETALL` | yes, a point-in-time snapshot |
-| `assignRole` | `HGET` on the role, then one `SADD` | no, but idempotent |
+| `assignRole` | `HGET` on the role, one `SADD`, then `HGET` again, and `SREM` when the role went meanwhile | no, but idempotent, and a grant does not outlive a role deleted meanwhile |
 | `revokeRole` with a scope | one `SREM` covering both encodings | yes |
 | `revokeRole` without a scope | `SMEMBERS`, filter, then `SREM`, serialised per key | in this process only: a writer in another process can land between the two |
 | `deleteRole` | `HDEL`, then `HGETALL` + one `HSET` per role that inherited it, then `KEYS` + per-key `SMEMBERS`/`SREM` | no: the role goes first, then the rest |

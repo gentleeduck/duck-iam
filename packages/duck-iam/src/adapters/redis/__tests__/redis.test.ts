@@ -735,6 +735,71 @@ describe('deleteRole reaches the grants', () => {
   })
 })
 
+// SECURITY: `assignRole` found the role, then added the grant in another command. A `deleteRole` in between removed the
+// role and swept its grants before that grant was there, so it outlived the role, and whoever created the id again gave
+// it back.
+describe('a grant added while its role is deleted does not outlive the role', () => {
+  /** A client whose first lookup of `editor` answers, and then lets `during` run before the adapter goes on. */
+  function racing(during: (adapter: IamRedisAdapter<A, R, Ro, S>) => Promise<void>) {
+    const r = new AuthFakeRedis()
+    const adapter = new IamRedisAdapter<A, R, Ro, S>({ client: r })
+    const hget = r.hget.bind(r)
+    let fired = false
+    r.hget = async (key: string, field: string) => {
+      const answer = await hget(key, field)
+      if (!fired && field === 'editor') {
+        fired = true
+        await during(adapter)
+      }
+      return answer
+    }
+    return { adapter, r }
+  }
+
+  it('refuses the grant when the role went between the lookup and the add, and keeps none', async () => {
+    const { adapter } = racing((a) => a.deleteRole('editor'))
+    await adapter.saveRole({ id: 'editor', name: 'E', permissions: [] })
+
+    let refused: unknown
+    try {
+      await adapter.assignRole('mallory', 'editor' as Ro)
+    } catch (err) {
+      refused = err
+    }
+    expect(hasIamErrorCode(refused, 'IAM_ROLE_NOT_FOUND')).toBe(true)
+    expect(await adapter.getSubjectRoles('mallory')).toEqual([])
+
+    // Someone creates the id again later; nobody gave it to mallory.
+    await adapter.saveRole({ id: 'editor', name: 'E', permissions: [] })
+    expect(await adapter.getSubjectRoles('mallory')).toEqual([])
+  })
+
+  it('takes back a scoped grant the same way', async () => {
+    const { adapter } = racing((a) => a.deleteRole('editor'))
+    await adapter.saveRole({ id: 'editor', name: 'E', permissions: [] })
+    await expect(adapter.assignRole('mallory', 'editor' as Ro, 'org-1' as S)).rejects.toThrow('IAM_ROLE_NOT_FOUND')
+    await adapter.saveRole({ id: 'editor', name: 'E', permissions: [] })
+    expect(await adapter.getSubjectScopedRoles('mallory')).toEqual([])
+  })
+
+  it('control: a role deleted and created again before the add is held, as an assignment made after it would be', async () => {
+    const { adapter } = racing(async (a) => {
+      await a.deleteRole('editor')
+      await a.saveRole({ id: 'editor', name: 'E', permissions: [] })
+    })
+    await adapter.saveRole({ id: 'editor', name: 'E', permissions: [] })
+    await adapter.assignRole('mallory', 'editor' as Ro)
+    expect(await adapter.getSubjectRoles('mallory')).toEqual(['editor'])
+  })
+
+  it('control: a grant that keeps its role is untouched', async () => {
+    const { adapter } = racing(async () => undefined)
+    await adapter.saveRole({ id: 'editor', name: 'E', permissions: [] })
+    await adapter.assignRole('mallory', 'editor' as Ro)
+    expect(await adapter.getSubjectRoles('mallory')).toEqual(['editor'])
+  })
+})
+
 describe('iamRedisAdapter factory', () => {
   it('returns a working IamRedisAdapter over the supplied client', async () => {
     const adapter = iamRedisAdapter({ client: new AuthFakeRedis(), keyPrefix: 'iam:' })

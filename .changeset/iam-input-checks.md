@@ -2,7 +2,7 @@
 '@gentleduck/iam': major
 ---
 
-**Eighteen security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
+**Nineteen security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
 changes for you. The first one can concern any app with a route that matches a whole path, and the fourth any app that
 reads attributes from a database.
 
@@ -150,6 +150,11 @@ ambiguous path such as `/public/../admin` was not refused. The guard now reads `
 `createIamNextMiddleware`, the request went on to the route when `onDenied`, `onError` or `onUnauthorized` gave no
 response, as a hook that only logs does. The types ask for a `Response`, so such a hook took plain JavaScript or a cast.
 It now gets the default response, and so do the hooks of `withIamAccess` and of both admin routers.
+
+**A grant no longer outlives its role on Redis.** `assignRole` checked that the role was there, then added the grant. A
+`deleteRole` that ran in between removed the role and its grants before that grant existed, so it stayed, and whoever
+later created a role with the same id gave it back. `assignRole` now looks again after adding the grant, and when the
+role is gone it takes the grant back and throws `IAM_ROLE_NOT_FOUND`.
 
 **What a hook writes to the request stays with that check.** The engine keeps a person's subject for `cacheTTL`, and the
 hooks got the request that holds it. A `beforeEvaluate` that pushed a role onto `req.subject.roles` for one request gave

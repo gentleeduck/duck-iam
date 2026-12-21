@@ -353,6 +353,30 @@ suite('IamRedisAdapter against a real server', () => {
       }
     }, 30_000)
 
+    // SECURITY: the grant used to outlive a role deleted between the lookup and the add, and came back with the id.
+    it('a role deleted from another connection between the lookup and the add leaves no grant', async () => {
+      reset()
+      const other = realClient(PORT as number)
+      const b = new IamRedisAdapter<string, string, string, string>({ client: other, keyPrefix: prefix })
+      const racing = realClient(PORT as number)
+      const lookup = racing.hget
+      let fired = false
+      racing.hget = async (key: string, field: string) => {
+        const answer = await lookup(key, field)
+        if (!fired && field === 'editor') {
+          fired = true
+          await b.deleteRole('editor')
+        }
+        return answer
+      }
+      const a = new IamRedisAdapter<string, string, string, string>({ client: racing, keyPrefix: prefix })
+      await a.saveRole({ id: 'editor', name: 'Editor', permissions: [] })
+      await expect(a.assignRole('mallory', 'editor')).rejects.toThrow('IAM_ROLE_NOT_FOUND')
+      expect(await client.smembers(`${prefix}assignments:mallory`)).toEqual([])
+      await a.saveRole({ id: 'editor', name: 'Editor', permissions: [] })
+      expect(await b.getSubjectRoles('mallory')).toEqual([])
+    }, 30_000)
+
     it('the migration rewrites a legacy grant in the current encoding', async () => {
       reset()
       const key = `${prefix}assignments:u1`

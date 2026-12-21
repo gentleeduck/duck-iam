@@ -97,8 +97,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/redis/__tests__/redis-io-failure.test.ts` | 8 | IamRedisAdapter connection failure |
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 10 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
-| `adapters/redis/__tests__/redis.test.ts` | 130 | IamRedisAdapter |
-| **Subtotal** | **1954** | |
+| `adapters/redis/__tests__/redis.test.ts` | 134 | IamRedisAdapter |
+| **Subtotal** | **1958** | |
 
 ---
 
@@ -470,7 +470,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Area | Files | Tests |
 |---|---|---|
 | Core / compiled engine | 13 | 278 |
-| Adapters | 58 | 1954 |
+| Adapters | 58 | 1958 |
 | Clients | 12 | 149 |
 | Core | 194 | 4073 |
 | Devtools | 16 | 327 |
@@ -480,4 +480,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 146 |
 | Package surface | 12 | 124 |
 | Other | 1 | 4 |
-| **Total** | **362** | **8305** |
+| **Total** | **362** | **8309** |

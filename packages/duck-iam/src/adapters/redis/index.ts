@@ -425,11 +425,25 @@ export class IamRedisAdapter<
     iamAssertNoAssignOptions('redis', opts)
     // Encode first, so an id this encoding cannot carry is refused for that reason, not as a missing role.
     const member = this._encodeAssignment(roleId, scope)
-    // `hget`, not `hexists`, so the client interface does not need another method.
-    iamAssertRoleExists('redis', (await this._client.hget(this._rolesKey(), roleId)) !== null)
+    iamAssertRoleExists('redis', await this._roleStored(roleId))
     const key = this._assignmentsKey(subjectId)
     // Serialise against the migration path.
-    await this._runSerialised(key, () => this._client.sadd(key, member))
+    const kept = await this._runSerialised(key, async () => {
+      await this._client.sadd(key, member)
+      // SECURITY: `deleteRole` removes the role, then sweeps its grants. A grant added after the sweep, by a call that
+      // found the role before it went, outlived it, and whoever created the id again handed it back. Such a grant is
+      // added after the role went, so looking again finds it gone. Not one Lua script, which on Redis Cluster would
+      // fail unless both keys share a hash slot.
+      if (await this._roleStored(roleId)) return true
+      await this._client.srem(key, member)
+      return false
+    })
+    iamAssertRoleExists('redis', kept)
+  }
+
+  /** Whether a role is stored under `roleId`. `hget`, not `hexists`, so the client interface needs no other method. */
+  private async _roleStored(roleId: string): Promise<boolean> {
+    return (await this._client.hget(this._rolesKey(), roleId)) !== null
   }
 
   /** Revokes a role grant; without `scope`, removes the role in every scope and globally. */
