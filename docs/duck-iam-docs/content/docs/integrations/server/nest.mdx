@@ -198,8 +198,8 @@ export class PostsController {
 
 `inferResource` has to agree with `iamDefaultResource`, or a policy written against Express silently does not apply under Nest. The order matters:
 
-1. If `request.path` is ambiguous, return the refusal token, **before** looking at the route template. A matched template does not make an ambiguous target safe; it only records which route Express picked for it. Express matched `/public/*` for `/public/../admin`, so an earlier version returned a confident `public` while Hono and Next served `/admin`.
-2. If `request.route?.path` is not a string (the normal case under `@nestjs/platform-fastify`, which exposes `routeOptions.url` / `routerPath` and sets no `route`), delegate to `iamDefaultResource(request.path).type`.
+1. The path is `request.path` on Express, and on `@nestjs/platform-fastify`, whose request has no `path`, `request.url` without its query. If it is ambiguous, return the refusal token, **before** looking at the route template. A matched template does not make an ambiguous target safe; it only records which route Express picked for it. Express matched `/public/*` for `/public/../admin`, so an earlier version returned a confident `public` while Hono and Next served `/admin`.
+2. The template is `request.route.path` on Express and `request.routeOptions.url` on Fastify. If there is none, as when no route matched, delegate to `iamDefaultResource` of the path. Before 6.0.0 the guard read only Express's fields, so on Fastify every route was `root`.
 3. Otherwise take the **first** non-`:param` segment of the template.
 
 | Template | Resource |

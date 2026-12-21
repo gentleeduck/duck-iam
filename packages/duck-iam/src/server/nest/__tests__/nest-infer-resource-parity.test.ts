@@ -39,7 +39,7 @@ async function inferredResource(opts: { path?: string; routePath?: string }): Pr
   return typeof resource === 'object' && resource !== null ? Reflect.get(resource, 'type') : resource
 }
 
-// INFO: `request.route` is Express-only; `@nestjs/platform-fastify` sets none, so this is its normal path.
+// INFO: a request with no route template, such as one no route matched.
 describe('no route template: agrees with iamDefaultResource', () => {
   it.each([
     '/posts/42',
@@ -98,5 +98,65 @@ describe('an ambiguous path outranks a matched route template', () => {
     // Without this, a guard that refused every templated request would pass.
     expect(await inferredResource({ path: '/public/index.html', routePath: '/public/*' })).toBe('public')
     expect(await inferredResource({ path: '/posts/42', routePath: '/posts/:id' })).toBe('posts')
+  })
+})
+
+// SECURITY: `@nestjs/platform-fastify` hands over Fastify's request, which has no `path` and no `route`: the path is in
+// `url`, with the query, and the template in `routeOptions.url`. Read as Express's, every route was the resource `root`,
+// and a deny on `admin` never applied.
+function makeFastifyCtx(opts: { url: string; routeUrl?: string }) {
+  return {
+    getHandler() {
+      const handler = function h() {}
+      Object.defineProperty(handler, '__accessMeta', { value: { infer: true } })
+      return handler
+    },
+    switchToHttp() {
+      return {
+        getRequest() {
+          return {
+            headers: {},
+            method: 'GET',
+            params: {},
+            routeOptions: opts.routeUrl === undefined ? {} : { url: opts.routeUrl },
+            url: opts.url,
+            user: { id: 'u1' },
+          }
+        },
+      }
+    },
+  }
+}
+
+async function inferredFastifyResource(opts: { url: string; routeUrl?: string }): Promise<unknown> {
+  const engine = new IamEngine({ adapter: new IamMemoryAdapter({ roles: [] }), cacheTTL: 0 })
+  const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+  await iamNestAccessGuard(engine)(makeFastifyCtx(opts))
+  const resource = can.mock.calls[0]?.[2]
+  can.mockRestore()
+  return typeof resource === 'object' && resource !== null ? Reflect.get(resource, 'type') : resource
+}
+
+describe('a Fastify request', () => {
+  it.each([
+    ['/admin/1', '/admin/:id', 'admin'],
+    ['/posts/42?draft=1', '/posts/:id', 'posts'],
+    ['/orgs/o1/members/m2', '/orgs/:orgId/members/:id', 'orgs'],
+    ['/whatever', '/*', IAM_UNKNOWN_RESOURCE],
+  ])('%s matched as %s names %s', async (url, routeUrl, expected) => {
+    expect(await inferredFastifyResource({ routeUrl, url })).toBe(expected)
+  })
+
+  it('with no template, names the first segment of its path, not of its query', async () => {
+    expect(await inferredFastifyResource({ url: '/admin/1?next=/posts' })).toBe('admin')
+    expect(await inferredFastifyResource({ url: '/?next=/admin' })).toBe('root')
+  })
+
+  it.each([
+    ['/public/../admin', '/public/*'],
+    ['/public/%2e%2e/admin', '/public/*'],
+    ['/posts/../../etc/passwd?x=1', '/posts/:id'],
+  ])('%s matched as %s still names no resource', async (url, routeUrl) => {
+    expect(await inferredFastifyResource({ routeUrl, url })).toBe(IAM_UNKNOWN_RESOURCE)
   })
 })

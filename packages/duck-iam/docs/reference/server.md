@@ -456,8 +456,8 @@ A missing subject id throws what `onUnauthorized` returns, so a client sees 401 
 
 `inferResource` (`src/server/nest/index.ts`) has to agree with `iamDefaultResource`, or a policy written against express silently does not apply under Nest. The order matters:
 
-1. If `request.path` is ambiguous (`iamPathIsAmbiguous`), return `IAM_UNKNOWN_RESOURCE` — **before** looking at the route template. A matched template does not make an ambiguous target safe; it only records which route express picked for it. Express matched `/public/*` for `/public/../admin`, so an earlier version returned a confident `public` while hono and next served `/admin`.
-2. If `request.route?.path` is not a string — which is the normal case under `@nestjs/platform-fastify`, which exposes `routeOptions.url` / `routerPath` and sets no `route` — delegate to `iamDefaultResource(request.path).type` outright.
+1. The path is `request.path` on express, and on `@nestjs/platform-fastify`, whose request has no `path`, `request.url` cut at its `?` or `#` (`requestPath`). If it is ambiguous (`iamPathIsAmbiguous`), return `IAM_UNKNOWN_RESOURCE` — **before** looking at the route template. A matched template does not make an ambiguous target safe; it only records which route express picked for it. Express matched `/public/*` for `/public/../admin`, so an earlier version returned a confident `public` while hono and next served `/admin`.
+2. The template is `request.route.path` on express and `request.routeOptions.url` on Fastify (`routeTemplate`). If neither is a string, as when no route matched, delegate to `iamDefaultResource` of the path outright. Read as express's, a Fastify request had neither, so before 6.0.0 every route there was `root` and no path was ambiguous. The admin routers' audit event takes its `path` from the same two functions.
 3. Otherwise take the **first** non-`:param` segment of the template. `undefined` (all params) → `'root'`. A segment containing `%` or `*` → `IAM_UNKNOWN_RESOURCE`.
 
 | Template | Resource |

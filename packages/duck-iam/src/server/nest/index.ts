@@ -45,8 +45,14 @@ export interface NestRequest {
   user?: { id?: string; sub?: string; [key: string]: unknown }
   params?: Record<string, string>
   method: string
+  /** Express's path. Fastify's request has none. */
   path?: string
+  /** Express's matched route. */
   route?: { path?: string }
+  /** The URL with its query: Fastify's only path. */
+  url?: string
+  /** Fastify's matched route; `url` is its template. */
+  routeOptions?: { url?: string }
   headers?: Record<string, string | string[] | undefined>
   ip?: string
   /** Populated by session middleware (e.g. express-session). */
@@ -339,15 +345,34 @@ export function iamNestAccessGuard<
 }
 
 /**
+ * The path the request went to: Express's `path`, or Fastify's `url` without its query.
+ * SECURITY: `@nestjs/platform-fastify` hands over Fastify's request, which has no `path`. Read as Express's, every route
+ * was `/`, and an ambiguous path was never refused.
+ */
+function requestPath(request: NestRequest): string | undefined {
+  if (typeof request.path === 'string') return request.path
+  if (typeof request.url !== 'string') return undefined
+  const end = request.url.search(/[?#]/)
+  return end === -1 ? request.url : request.url.slice(0, end)
+}
+
+/** The template of the route that matched: Express's `route.path`, or Fastify's `routeOptions.url`. */
+function routeTemplate(request: NestRequest): string | undefined {
+  const template = request.route?.path ?? request.routeOptions?.url
+  return typeof template === 'string' ? template : undefined
+}
+
+/**
  * Resource type from the route template's first literal segment, else {@link iamDefaultResource} on the raw path.
  * SECURITY: a `%` or `*` template segment gives {@link IAM_UNKNOWN_RESOURCE}; `'*'` is the engine's wildcard pattern.
  */
 function inferResource(request: NestRequest): string {
+  const path = requestPath(request)
   // SECURITY: before the template branch: a matched template does not make an ambiguous target safe
   // (`/public/../admin` matches `/public/*`).
-  if (typeof request.path === 'string' && iamPathIsAmbiguous(request.path)) return IAM_UNKNOWN_RESOURCE
-  const template: string | undefined = request.route?.path
-  if (typeof template !== 'string') return iamDefaultResource(request.path).type
+  if (path !== undefined && iamPathIsAmbiguous(path)) return IAM_UNKNOWN_RESOURCE
+  const template = routeTemplate(request)
+  if (template === undefined) return iamDefaultResource(path).type
 
   const first = template
     .split('/')
@@ -491,7 +516,7 @@ export function createIamAdminOperations<
           target,
           targetId,
           method: req.method,
-          path: req.route?.path ?? req.path ?? '',
+          path: routeTemplate(req) ?? requestPath(req) ?? '',
           onAdminMutation,
           redactPath,
           onAuditHookError,

@@ -88,7 +88,7 @@ so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` to
 
   **`admin.saveRole()` finishes when another stored role is broken.** It saved the role and then threw, so your other
   servers were not told. That save is often the one that repairs the row.
-- **Fourteen security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
+- **Fifteen security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
   changes for you. The first one can concern any app with a route that matches a whole path, and the fourth any app that
   reads attributes from a database.
 
@@ -210,6 +210,12 @@ so a 2.x entry naming `FileAdapter` refers to what is called `IamFileAdapter` to
   when that type holds an upper-case letter, also in an app that sets `case sensitive routing`, since a router made with
   `express.Router()` ignores case inside it. The id keeps its case, as the handler gets it. **If your routes use upper
   case, pass `getResource`.**
+
+  **The Nest guard reads the route on Fastify.** `@IamAuthorize({ infer: true })`, the default, took the path and the
+  route template from `request.path` and `request.route`, which Express's request has and Fastify's does not. On
+  `@nestjs/platform-fastify` every route was the resource `root`, so a deny on any other resource never applied, and an
+  ambiguous path such as `/public/../admin` was not refused. The guard now reads `request.url` and
+  `request.routeOptions.url` there.
 
   **What a hook writes to the request stays with that check.** The engine keeps a person's subject for `cacheTTL`, and the
   hooks got the request that holds it. A `beforeEvaluate` that pushed a role onto `req.subject.roles` for one request gave
