@@ -10,6 +10,7 @@ import {
   iamResourceAtCallerType,
 } from '../../shared/tenant-literals'
 import {
+  IAM_UNKNOWN_RESOURCE,
   type IamAccessCheckResult,
   type IamAdminActor,
   type IamAdminAudit,
@@ -151,6 +152,20 @@ function respondToAccessResult(
 }
 
 /**
+ * {@link iamDefaultResource} of `req.path`, refusing a type that holds an upper-case letter.
+ *
+ * SECURITY: Express matches routes regardless of case, so `/ADMIN/1` runs the `/admin/:id` handler, and a deny on
+ * `admin` would miss the check on `ADMIN`. Lower-casing the type is no fix: an app whose resources are named `Posts`
+ * would lose every deny on them. Nor is the app's `case sensitive routing`: a router made with `express.Router()` ignores
+ * case inside an app that sets it. The id keeps its case, since the handler gets it as it was sent.
+ */
+function routedResource(req: Req): ReturnType<typeof iamDefaultResource> {
+  const resource = iamDefaultResource(req.path)
+  if (resource.type === resource.type.toLowerCase()) return resource
+  return { attributes: {}, id: undefined, type: IAM_UNKNOWN_RESOURCE }
+}
+
+/**
  * Builds global Express middleware that runs `engine.can(...)` on every request: 401 without a user, 403 on deny.
  *
  * SECURITY: a rule reading `resource.attributes.*` sees only what `getResource` puts there, and it is synchronous:
@@ -181,7 +196,7 @@ export function iamAccessMiddleware<
 ): Middleware {
   const {
     getUserId = (req) => req.user?.id ?? null,
-    getResource = (req) => iamResourceAtCallerType<TResource>(iamDefaultResource(req.path)),
+    getResource = (req) => iamResourceAtCallerType<TResource>(routedResource(req)),
     getAction = (req) => iamAsActionLiteral<TAction>(iamActionForMethod(req.method)),
     getEnvironment = iamExtractEnvironment,
     getScope,

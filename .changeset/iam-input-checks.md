@@ -2,7 +2,7 @@
 '@gentleduck/iam': major
 ---
 
-**Twelve security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
+**Thirteen security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
 changes for you. The first one can concern any app with a route that matches a whole path, and the fourth any app that
 reads attributes from a database.
 
@@ -117,6 +117,13 @@ must also be sent as `application/json`, which no form can do. **Send your admin
 application/json`**: `fetch` with a string body sends `text/plain` unless you set it, and `IamHttpAdapter` already sets
 it. An admin UI on another subdomain is refused now. Allow its origin as well as the default, with `csrfCheck: (req) =>
 iamDefaultCsrfCheck(req) || ADMIN_ORIGINS.has(origin)`.
+
+**The Express middleware refuses a resource in a case Express may route elsewhere.** Express matches routes without
+regard to case, so `/ADMIN/1` runs the `/admin/:id` handler, while `iamAccessMiddleware` checked the resource `ADMIN`. A
+deny on `admin` was skipped wherever a broader grant applied. The middleware now refuses a type it reads from the path
+when that type holds an upper-case letter, also in an app that sets `case sensitive routing`, since a router made with
+`express.Router()` ignores case inside it. The id keeps its case, as the handler gets it. **If your routes use upper
+case, pass `getResource`.**
 
 **Engines that share one Redis invalidator hear each other's writes.** The invalidator drops its own messages when the
 bus brings them back, and engines that share it send theirs under the same id. So a role revoked through one engine

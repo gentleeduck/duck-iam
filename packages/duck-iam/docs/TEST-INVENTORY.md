@@ -396,7 +396,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/__tests__/guard-resource-id.test.ts` | 34 | a guard and the instance it names |
 | `server/__tests__/guard-scope.test.ts` | 23 | a guard and the scope it runs under |
 | `server/__tests__/proceed-runs-outside-the-guard.test.ts` | 6 | an error from downstream is the framework’s, not the guard’s |
-| `server/express/__tests__/express-path-bypass.test.ts` | 12 | iamAccessMiddleware refuses a path it cannot map, even for a wildcard admin |
+| `server/express/__tests__/express-path-bypass.test.ts` | 18 | iamAccessMiddleware refuses a path it cannot map, even for a wildcard admin |
 | `server/express/__tests__/express.test.ts` | 51 | iamAccessMiddleware (express) |
 | `server/generic/__tests__/admin-audit-target-id.test.ts` | 9 | admin audit targetId is read, not asserted |
 | `server/generic/__tests__/admin-authorize-actor-typing.test.ts` | 6 | an admin authorize may return the actor, in the type as well as at runtime |
@@ -416,7 +416,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/next/__tests__/next-middleware-environment.test.ts` | 8 | createIamNextMiddleware environment |
 | `server/next/__tests__/next-middleware-rule-matching.test.ts` | 17 | next middleware: a string rule pattern matches as a prefix |
 | `server/next/__tests__/next.test.ts` | 34 | withIamAccess |
-| **Subtotal** | **1035** | |
+| **Subtotal** | **1041** | |
 
 ---
 
@@ -476,8 +476,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Devtools | 16 | 327 |
 | Invalidators | 14 | 168 |
 | Observability | 3 | 24 |
-| Server | 31 | 1035 |
+| Server | 31 | 1041 |
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **362** | **8260** |
+| **Total** | **362** | **8266** |

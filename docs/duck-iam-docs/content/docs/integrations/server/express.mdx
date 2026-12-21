@@ -130,7 +130,7 @@ export function iamAccessMiddleware<
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `getUserId` | `(req) => string \| null` | `req.user?.id ?? null` | Subject id. A falsy return is a 401 before the engine is consulted. |
-| `getResource` | `(req) => IamRequest.IResource<TResource>` | first two segments of `req.path` | `{ type: parts[0] ?? 'root', id: parts[1], attributes: {} }`. `req.path` defaults to `'/'` when absent. |
+| `getResource` | `(req) => IamRequest.IResource<TResource>` | first two segments of `req.path` | `{ type: parts[0] ?? 'root', id: parts[1], attributes: {} }`. `req.path` defaults to `'/'` when absent. A type with an upper-case letter is refused, since Express serves `/ADMIN/1` from the `/admin/:id` route; the id keeps its case. |
 | `getAction` | `(req) => TAction` | `iamActionForMethod(req.method)` | Method map from the generic helpers; an unmapped method yields the reserved refusal token, **not** `'read'`. |
 | `getEnvironment` | `(req) => IamRequest.IEnvironment` | `iamExtractEnvironment` | `{ ip, userAgent, timestamp }`, with `ip` left `undefined`. |
 | `getScope` | `(req) => TScope \| undefined` | none: `scope` stays `undefined` | Multi-tenant scope. |
@@ -391,6 +391,7 @@ The namespace is type-only and costs nothing at runtime.
 - Nothing in this module ever answers 404. Every refusal it produces is 400, 401, 403 or 500; a 404 on an admin path comes from your own routing table.
 - The guard reads `req.params.id` unless told otherwise. On `/orgs/:id/posts/:postId` that is the org's id, not the post's: pass `getResourceId`.
 - Path-derived resource types are plural when your URLs are plural: `/posts/42` checks `posts`, not `post`. Name resources after URL segments or supply `getResource`.
+- Express matches routes without regard to case, so `/ADMIN/1` is served by the `/admin/:id` route. The middleware refuses a type it reads from the path when that type holds an upper-case letter, since a deny on `admin` would miss a check on `ADMIN`. It does so also when you set `case sensitive routing`, because a router made with `express.Router()` ignores case inside such an app. Name resources in lower case, or supply `getResource` if your routes use upper case.
 - Both gates pass `attributes: {}` by default. Ownership and status rules need `getResourceAttributes` on the guard, a `getResource` that fills them on the middleware, or a second check in the handler against the loaded record.
 - `iamAdminRouter` is a factory of a factory: `iamAdminRouter(engine, opts)` returns a function you still have to call with `Router`.
 - The audit `event.path` for `POST /subjects/:id/roles` contains the expanded subject id. Pass `redactPath` when the audit sink is outside your trust boundary. `event.targetId` names the subject as well, so drop it in your hook if the sink must not see it.

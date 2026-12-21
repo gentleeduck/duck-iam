@@ -259,7 +259,7 @@ app.use('/api/access-admin', iamAdminRouter(engine, {
 })(Router))
 ```
 
-`iamAccessMiddleware` (`src/server/express/index.ts`) defaults: `getUserId` reads `req.user?.id`, `getResource` is `iamDefaultResource(req.path)`, `getAction` is `iamActionForMethod(req.method)`, `getEnvironment` is `iamExtractEnvironment`, `onDenied` is 403 `{error:'Forbidden'}`, `onError` is 500 `{error:'Internal server error'}`. No user → 401 `{error:'Unauthorized'}` before the engine is consulted. Allowed → `next()`.
+`iamAccessMiddleware` (`src/server/express/index.ts`) defaults: `getUserId` reads `req.user?.id`, `getResource` is `iamDefaultResource(req.path)`, refusing a type with an upper-case letter (Express serves `/ADMIN/1` from `/admin/:id`, and a router made with `express.Router()` ignores case even when the app sets `case sensitive routing`), `getAction` is `iamActionForMethod(req.method)`, `getEnvironment` is `iamExtractEnvironment`, `onDenied` is 403 `{error:'Forbidden'}`, `onError` is 500 `{error:'Internal server error'}`. No user → 401 `{error:'Unauthorized'}` before the engine is consulted. Allowed → `next()`.
 
 `iamGuard` is the same shape with `action` and `resourceType` fixed and the resource id read from `req.params?.id`. Its options are four of the middleware's, `getUserId`, `getEnvironment`, `onDenied` and `onError`, plus `scope`, `getScope`, `getResourceId` and `getResourceAttributes` (§2.6 to §2.8).
 
