@@ -222,6 +222,8 @@ Hierarchical mode is safe to enable for apps that do not use dotted scopes: a sc
 
 The prefix is a **path segment, not a string prefix**. `org-10` is not under `org-1`, and `org-a` is not under `org`. `enrichSubjectWithScopedRoles` gets that by matching against `scopeAncestors(scope)`, which cuts at each `.`; `scopeCovers` and the hierarchical `rolesToPolicy` condition get it by requiring `scope + '.'`.
 
+A role assigned at an empty scope is held nowhere. The adapters refuse to store one, so one in the store is a scope that went missing. `scopeAncestors` stops before an empty level, so `''` is not the parent of `.x`.
+
 `override` never grants anything `union` would not, but it can deny what `union` allows, and the shape that surprises people is inheritance-driven.
 
 <Callout tone="warning" title="Override shadowing">

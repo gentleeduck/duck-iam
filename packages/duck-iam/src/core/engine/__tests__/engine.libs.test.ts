@@ -60,6 +60,14 @@ describe('scopeAncestors', () => {
     expect(scopeAncestors('org-1.')).toEqual(['org-1.', 'org-1'])
     expect(scopeAncestors('a..b')).toEqual(['a..b', 'a.', 'a'])
   })
+
+  // SECURITY: a role assigned at `''` is held nowhere, so `''` is the parent of no scope.
+  it('stops before an empty level', () => {
+    expect(scopeAncestors('.x')).toEqual(['.x'])
+    expect(scopeAncestors('.')).toEqual(['.'])
+    expect(scopeAncestors('..x')).toEqual(['..x', '.'])
+    expect(scopeAncestors('.a.b')).toEqual(['.a.b', '.a'])
+  })
 })
 
 function policy(overrides: Partial<AccessControl.IPolicy> = {}): AccessControl.IPolicy {

@@ -197,7 +197,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine.hooks.test.ts` | 7 | safeHookCall |
 | `core/engine/__tests__/engine.invalidation.test.ts` | 34 | invalidateAll |
 | `core/engine/__tests__/engine.libs.enrich-scope.test.ts` | 19 | enrichSubjectWithScopedRoles |
-| `core/engine/__tests__/engine.libs.test.ts` | 29 | ensureEnvNow |
+| `core/engine/__tests__/engine.libs.test.ts` | 30 | ensureEnvNow |
 | `core/engine/__tests__/engine.lifecycle.test.ts` | 12 | runHealthCheck |
 | `core/engine/__tests__/engine.loaders.test.ts` | 30 | loadPolicies |
 | `core/engine/__tests__/engine.mutation-events.test.ts` | 16 | engine.admin emits a mutation event per write |
@@ -222,7 +222,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/policy-targets-unknown-role.test.ts` | 9 | a policy targeting a role nothing defines is reported, not silent |
 | `core/engine/__tests__/preload-surfaces-compile-error.test.ts` | 12 |  |
 | `core/engine/__tests__/preload-validates-storage.test.ts` | 16 | preload is the only check on rows the write path never saw |
-| `core/engine/__tests__/request-field-types.test.ts` | 106 | a request field that holds something else than text |
+| `core/engine/__tests__/request-field-types.test.ts` | 109 | a request field that holds something else than text |
 | `core/engine/__tests__/request-made-of-classes.test.ts` | 103 |  |
 | `core/engine/__tests__/role-chain-too-deep.test.ts` | 26 |  |
 | `core/engine/__tests__/role-created-after-subject-cached.test.ts` | 5 | a role created after a subject was cached |
@@ -320,7 +320,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 84 | validateRoles() |
-| **Subtotal** | **3992** | |
+| **Subtotal** | **3996** | |
 
 ---
 
@@ -472,7 +472,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 278 |
 | Adapters | 58 | 1739 |
 | Clients | 12 | 149 |
-| Core | 194 | 3992 |
+| Core | 194 | 3996 |
 | Devtools | 16 | 327 |
 | Invalidators | 14 | 164 |
 | Observability | 3 | 24 |
@@ -480,4 +480,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **362** | **7949** |
+| **Total** | **362** | **7953** |

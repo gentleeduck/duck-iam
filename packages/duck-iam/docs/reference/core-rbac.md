@@ -335,7 +335,7 @@ there.
 | lives in | the role catalog | the assignments table |
 | answers | "where does this permission apply?" | "where does this subject hold this role?" |
 | `'*'` means | global — no scope condition emitted | **refused on write** (see below); a stored one is the literal tenant `"*"` |
-| `''` means | an ordinary scope; `validateRole` rejects it | refused on write by `iamAssertAssignableScope` |
+| `''` means | an ordinary scope; `validateRole` rejects it | refused on write by `iamAssertAssignableScope`; a stored one is held nowhere |
 | `undefined` means | global | global |
 | matched by | the `scope` condition in `__rbac__`, or `RbacGrant.scope` in the table | `enrichSubjectWithScopedRoles`, literal comparison |
 | `scopeMode` | widens the emitted condition to `scope.*` | widens the match to every ancestor of the request scope |
@@ -642,7 +642,8 @@ function of *this* request's scope (§3.2). It runs in `authorize` (only when
 `enrichedByScope`. `can` and `check` do not call it
 themselves — they reach it through `authorize`. It returns the
 original subject object unchanged when nothing matches, and the callers compare
-by identity to avoid a needless request clone.
+by identity to avoid a needless request clone. A role assigned at `''` matches no
+request scope, `''` included, and is no ancestor of `.x` in `'hierarchical'` mode.
 
 It throws `IAM_VALIDATION_FAILED` when an assignment's `role` or `scope` is not text.
 Passed over, such a row would lose the denies on its role along with its grants.

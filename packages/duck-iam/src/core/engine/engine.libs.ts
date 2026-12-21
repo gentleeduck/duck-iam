@@ -526,7 +526,7 @@ export function scopeCovers(
 }
 
 /**
- * The scope and each ancestor, most specific first.
+ * The scope and each ancestor, most specific first. `''` is the ancestor of none.
  *
  * @example
  * scopeAncestors('org-1.team-2.repo-3') // ['org-1.team-2.repo-3', 'org-1.team-2', 'org-1']
@@ -535,7 +535,8 @@ export function scopeAncestors(scope: string): string[] {
   const out: string[] = [scope]
   let path = scope
   let dot = path.lastIndexOf('.')
-  while (dot !== -1) {
+  // SECURITY: stops before an empty level. A role assigned at `''` is held nowhere, so it is held below it neither.
+  while (dot > 0) {
     path = path.slice(0, dot)
     out.push(path)
     dot = path.lastIndexOf('.')

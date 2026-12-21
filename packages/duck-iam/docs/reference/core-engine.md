@@ -431,7 +431,7 @@ asks the table, and the table cannot be built while such a role is stored.
 
 Unlike `can`/`check`/`explain`, `getEffectiveRoles` calls
 `enrichSubjectWithScopedRoles` unconditionally; the function itself returns the
-subject unchanged when `scope` is absent or nothing matches.
+subject unchanged when `scope` is absent or `''`, or nothing matches.
 
 ---
 
@@ -1416,8 +1416,8 @@ simultaneously is in a herd, not serving traffic normally.
 `scope` **and** the subject has non-empty `scopedRoles`; by `permissions` per
 check on the same terms (memoised per scope); by `explain` on the same terms;
 and by `getEffectiveRoles` unconditionally. It returns the **original subject
-object** when `scope` is absent, when `scopedRoles` is empty, and when nothing
-matches — which is what lets `authorize` skip the request-object rebuild.
+object** when `scope` is absent or `''`, when `scopedRoles` is empty, and when
+nothing matches — which is what lets `authorize` skip the request-object rebuild.
 
 | `scopeMode` | `scopeCombine` | Which grants merge in |
 | --- | --- | --- |
@@ -1432,6 +1432,12 @@ scopeAncestors('org-1.team-2.repo-3')  // ['org-1.team-2.repo-3', 'org-1.team-2'
 Merged roles are de-duplicated against the base assignment. A grant with **no**
 `scope` (the field is optional on `IScopedRole`) never matches a request scope in
 any mode, and under `'override'` it does not shadow a real ancestor grant either.
+
+A role assigned at `''` is held nowhere. The adapters refuse to store one, so a
+stored one is a scope that went missing, and an empty request scope most often is
+one too: two such mistakes must not add up to a grant. The function returns early
+for a request scope `''`, and `scopeAncestors` stops before an empty level, so in
+`'hierarchical'` mode `''` is the ancestor of neither `.x` nor `.`.
 
 ### 9.4 `scopeCovers`, and why it is exported
 

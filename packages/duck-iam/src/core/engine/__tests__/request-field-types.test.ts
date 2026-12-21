@@ -205,6 +205,30 @@ describe('every way into the engine refuses it', () => {
     }
   })
 
+  // `''` is a parent of `.x` and of `.`, the way `org-1` is a parent of `org-1.x`.
+  it.each(ENGINES)('%s: nor at a scope below an empty one', async (_mode, config) => {
+    for (const scopeCombine of ['union', 'override'] as const) {
+      const { adapter, engine, errors } = build({ ...config, scopeCombine, scopeMode: 'hierarchical' }, [])
+      adapter.getSubjectRoles = async () => []
+      adapter.getSubjectScopedRoles = async () => [{ role: 'staff', scope: '' }]
+      for (const scope of ['.x', '.', '.x.y']) {
+        const { resource } = REQUEST
+        expect(await engine.can('u1', 'read', resource, undefined, scope)).toBe(false)
+        const answers = await engine.permissions('u1', [{ action: 'read', resource: 'post', scope }])
+        expect(answers).toEqual({ [`@${scope}:read:post`]: false })
+        expect(await engine.getEffectiveRoles('u1', scope)).toEqual([])
+        if (config.mode === 'development') {
+          expect((await engine.explain('u1', 'read', resource, undefined, scope)).decision.allowed).toBe(false)
+        }
+      }
+      // Control: the same role assigned at `.` is held below it.
+      adapter.getSubjectScopedRoles = async () => [{ role: 'staff', scope: '.' }]
+      engine.cache.invalidateSubject('u1')
+      expect(await engine.can('u1', 'read', REQUEST.resource, undefined, '..x')).toBe(true)
+      expect(errors).toEqual([])
+    }
+  })
+
   // The answers are kept under the text of each check, so a check without it is a caller bug, as a batch too large is.
   it.each(ENGINES)('%s: permissions() throws and names the check', async (_mode, config) => {
     const { engine } = build(config, [])
