@@ -2,7 +2,7 @@
 '@gentleduck/iam': major
 ---
 
-**Eight security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
+**Nine security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
 changes for you. The first one can concern any app with a route that matches a whole path.
 
 **A request that holds something else than text is denied.** A route that matches a whole path, `/files/*id` in Express
@@ -84,3 +84,11 @@ no foreign key on a create either. Both adapters now delete a role's grants them
 grant it. On MySQL such a grant was skipped without a word, and is now refused with `IAM_ROLE_NOT_FOUND`. **If you ran
 SQLite without that pragma, or Prisma in that mode, delete the grants already left behind**: they are the rows of
 `select * from iam_assignments where role_id not in (select id from iam_roles)`.
+
+**A Next middleware rule applies under a `basePath` or a locale.** `createIamNextMiddleware` matched its rules on the
+path in the URL. Next serves the `/admin` page for `/fr/admin` under the Pages Router's `i18n`, and for `/app/admin`
+under `basePath: '/app'`, so a `/admin` rule let those requests through unchecked. The rules now see the path Next
+routes on, `req.nextUrl.pathname`, and the path in the URL as well, so a rule you wrote with the `basePath` or a locale
+still applies. Where the two paths match different rules, both must allow. With a `basePath` and `i18n` together, Next
+16 leaves both in that path for every locale but the default one. **Pass your `basePath` to `createIamNextMiddleware` if
+you use both**, and it takes them off.

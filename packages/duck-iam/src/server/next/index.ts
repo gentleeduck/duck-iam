@@ -104,6 +104,13 @@ export namespace IamNext {
     }>
     /** Extracts the current user ID from the request. */
     getUserId: (req: Request) => string | null | Promise<string | null>
+    /**
+     * The `basePath` from `next.config`. Needed only with the Pages Router's `i18n` as well.
+     * SECURITY: Next 16 hands middleware `/fr/app/fr/admin` for `/app/fr/admin` in every locale but the default one, so
+     * `nextUrl.pathname` still holds the basePath and the locale there. This takes them off; without it a `/admin` rule
+     * does not match such a request.
+     */
+    basePath?: string
     /** Extracts environment context (IP, user-agent, etc.) from the request. */
     getEnvironment?: (req: Request) => IamRequest.IEnvironment
     /**
@@ -303,6 +310,28 @@ export async function getIamPermissions<
 }
 
 /**
+ * The path Next routes a request on, `req.nextUrl.pathname`, which leaves out the basePath and the locale. A plain
+ * `Request` has none.
+ * SECURITY: where Next left the app's `basePath` in that path (see {@link IamNext.IMiddlewareOptions.basePath}), it
+ * reports no basePath, and the basePath and the locale after it are taken off here.
+ */
+function routedPathname(req: Request, basePath: string | undefined): string | undefined {
+  const nextUrl: unknown = Reflect.get(req, 'nextUrl')
+  if (typeof nextUrl !== 'object' || nextUrl === null) return undefined
+  const pathname: unknown = Reflect.get(nextUrl, 'pathname')
+  if (typeof pathname !== 'string') return undefined
+  if (!basePath || Reflect.get(nextUrl, 'basePath') === basePath || !pathname.startsWith(`${basePath}/`))
+    return pathname
+  const rest = pathname.slice(basePath.length)
+  const locale: unknown = Reflect.get(nextUrl, 'locale')
+  if (typeof locale !== 'string' || locale === '') return rest
+  // SECURITY: Next reads the locale in any letter case, so `/app/FR/admin` is the French `/admin` page as well.
+  const first = rest.split('/')[1] ?? ''
+  if (first.toLowerCase() !== locale.toLowerCase()) return rest
+  return rest.slice(first.length + 1) || '/'
+}
+
+/**
  * Builds a Next.js Middleware check from pattern-keyed rules: `null` when the request passes or no rule matches,
  * else a 401/403/500 `Response`.
  *
@@ -359,54 +388,67 @@ export function createIamNextMiddleware<
       : r,
   )
 
+  // `app`, `/app` and `/app/` all name the basePath `/app`.
+  const basePath = opts.basePath?.split('/').filter(Boolean).join('/')
+  const ownBasePath = basePath ? `/${basePath}` : undefined
+  const ruleFor = (path: string) =>
+    rules.find((r) => (typeof r.pattern === 'string' ? path.startsWith(r.pattern) : r.pattern.test(path)))
+
   return async (req: Request): Promise<Response | null> => {
-    const url = new URL(req.url)
-    // SECURITY: refused before canonicalising: `/admin/..%2fpublic` would match a `/public` rule while next
-    // serves `/admin`.
-    if (iamPathIsAmbiguous(url.pathname)) {
-      return onDenied(req)
-    }
-    // `//admin` and `/%61dmin` both survive `new URL()` and skip a `/admin`
-    // rule while still routing to `/admin`. Match on the canonical form.
-    const path = iamNormalizePathname(url.pathname)
-
-    // SECURITY: a `%` left after one decode may be decoded again downstream, picking the wrong rule or none (which
-    // passes unchecked), so refuse it as `iamDefaultResource` does.
-    if (path.includes('%')) {
-      return onDenied(req)
-    }
-
-    const matchedRule = rules.find((r) => {
-      if (typeof r.pattern === 'string') {
-        return path.startsWith(r.pattern)
+    // SECURITY: Next routes on `req.nextUrl.pathname`, which leaves out the basePath and the locale, so `/fr/admin` is
+    // the `/admin` page. The URL's own path is matched as well, for a rule written with the basePath or the locale.
+    const urlPath = new URL(req.url).pathname
+    const routedPath = routedPathname(req, ownBasePath) ?? urlPath
+    const paths: string[] = []
+    for (const pathname of routedPath === urlPath ? [urlPath] : [routedPath, urlPath]) {
+      // SECURITY: refused before canonicalising: `/admin/..%2fpublic` would match a `/public` rule while next
+      // serves `/admin`.
+      if (iamPathIsAmbiguous(pathname)) {
+        return onDenied(req)
       }
-      return r.pattern.test(path)
-    })
+      // `//admin` and `/%61dmin` both survive `new URL()` and skip a `/admin`
+      // rule while still routing to `/admin`. Match on the canonical form.
+      const path = iamNormalizePathname(pathname)
 
-    if (!matchedRule) return null
+      // SECURITY: a `%` left after one decode may be decoded again downstream, picking the wrong rule or none (which
+      // passes unchecked), so refuse it as `iamDefaultResource` does.
+      if (path.includes('%')) {
+        return onDenied(req)
+      }
+      paths.push(path)
+    }
+
+    // SECURITY: where the two paths match different rules, both run and both must allow. 5.x ran the URL path's rule
+    // alone, and a rule that never matched there, such as `/settings` under `basePath: '/app'`, must not loosen it.
+    const matchedRules = [...new Set(paths.map(ruleFor))].filter((rule) => rule !== undefined)
+    if (matchedRules.length === 0) return null
 
     // INFO: `getUserId` runs inside the shared check, like every other extractor, so a throwing `getUserId`
     // reaches `onError`.
     const result = await iamRunAccessCheck(req, opts.getUserId, async (userId) => {
-      // The method-inferred fallback is a runtime string that cannot be narrowed to the erased `TAction`, so it
-      // widens through the named helper the other adapters use.
-      const action: TAction = matchedRule.action ?? iamAsActionLiteral<TAction>(iamActionForMethod(req.method))
+      for (const matchedRule of matchedRules) {
+        // The method-inferred fallback is a runtime string that cannot be narrowed to the erased `TAction`, so it
+        // widens through the named helper the other adapters use.
+        const action: TAction = matchedRule.action ?? iamAsActionLiteral<TAction>(iamActionForMethod(req.method))
 
-      const scope = matchedRule.scope ?? getScope?.(req, { action, resource: matchedRule.resource })
-      const ruleCtx = { action, resource: matchedRule.resource, scope }
-      const resourceId = getResourceId?.(req, ruleCtx)
-      const attributes = getResourceAttributes ? await getResourceAttributes(req, { ...ruleCtx, resourceId }) : {}
-      return engine.can(
-        userId,
-        action,
-        {
-          attributes,
-          id: resourceId,
-          type: matchedRule.resource,
-        },
-        getEnvironment(req),
-        scope,
-      )
+        const scope = matchedRule.scope ?? getScope?.(req, { action, resource: matchedRule.resource })
+        const ruleCtx = { action, resource: matchedRule.resource, scope }
+        const resourceId = getResourceId?.(req, ruleCtx)
+        const attributes = getResourceAttributes ? await getResourceAttributes(req, { ...ruleCtx, resourceId }) : {}
+        const allowed = await engine.can(
+          userId,
+          action,
+          {
+            attributes,
+            id: resourceId,
+            type: matchedRule.resource,
+          },
+          getEnvironment(req),
+          scope,
+        )
+        if (!allowed) return false
+      }
+      return true
     })
     if (result.phase === 'unauthorized') return onUnauthorized(req)
     if (result.phase === 'denied') return onDenied(req)

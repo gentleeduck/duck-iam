@@ -17,7 +17,16 @@ const reader: AccessControl.IRole<Action, ResourceType, RoleId> = {
   permissions: [{ action: 'read', resource: 'public' }],
 }
 
-function makeMiddleware() {
+type Rule = { action: Action; pattern: string; resource: ResourceType }
+
+function makeMiddleware(
+  rules: readonly Rule[] = [
+    // `/public` is listed first, as the more permissive rule usually is.
+    { action: 'read', pattern: '/public', resource: 'public' },
+    { action: 'read', pattern: '/admin', resource: 'admin' },
+  ],
+  basePath?: string,
+) {
   const engine = new IamEngine<Action, ResourceType, RoleId>({
     adapter: new IamMemoryAdapter<Action, ResourceType, RoleId>({
       assignments: { u1: ['reader'] },
@@ -27,14 +36,16 @@ function makeMiddleware() {
   })
   const can = vi.spyOn(engine, 'can')
   const mw = createIamNextMiddleware<Action, ResourceType, RoleId>(engine, {
+    ...(basePath !== undefined && { basePath }),
     getUserId: () => 'u1',
-    rules: [
-      // `/public` is listed first, as the more permissive rule usually is.
-      { action: 'read', pattern: '/public', resource: 'public' },
-      { action: 'read', pattern: '/admin', resource: 'admin' },
-    ],
+    rules: [...rules],
   })
   return { can, mw }
+}
+
+/** A request as Next hands it to a proxy: `nextUrl.pathname` is the path without the basePath and the locale. */
+function nextRequest(url: string, routed: string): Request {
+  return Object.assign(new Request(url), { nextUrl: new URL(routed, url) })
 }
 
 describe('next middleware: a string rule pattern matches as a prefix', () => {
@@ -97,5 +108,98 @@ describe('next middleware: a RegExp rule pattern answers every request the same 
     const statuses: Array<number | undefined> = []
     for (let i = 0; i < 4; i++) statuses.push((await mw(new Request('https://example.com/admin')))?.status)
     expect(statuses).toEqual([403, 403, 403, 403])
+  })
+})
+
+// SECURITY: with a `basePath` or the Pages Router's `i18n`, the URL holds `/app/admin` or `/fr/admin` while Next serves
+// the `/admin` page. A `/admin` rule matched on the URL let such a request through unchecked.
+describe('next middleware: rules match the path the app routes on', () => {
+  it.each([
+    ['https://example.com/fr/admin', '/admin'],
+    ['https://example.com/app/admin', '/admin'],
+    ['https://example.com/app/fr/admin/users', '/admin/users'],
+  ])('checks %s, which Next routes to %s, as admin', async (url, routed) => {
+    const { can, mw } = makeMiddleware()
+    const res = await mw(nextRequest(url, routed))
+    expect(res?.status).toBe(403)
+    expect(can.mock.calls[0]?.[2]).toMatchObject({ type: 'admin' })
+  })
+
+  it('takes the routed path first, so a rule on the URL cannot choose a laxer check', async () => {
+    const { can, mw } = makeMiddleware([
+      { action: 'read', pattern: '/fr', resource: 'public' },
+      { action: 'read', pattern: '/admin', resource: 'admin' },
+    ])
+    expect((await mw(nextRequest('https://example.com/fr/admin', '/admin')))?.status).toBe(403)
+    expect(can.mock.calls[0]?.[2]).toMatchObject({ type: 'admin' })
+  })
+
+  // SECURITY: 5.x checked `/app/settings` against the `/app/settings` rule. The `/settings` rule never matched there,
+  // and must not loosen that check now that the routed path reaches it.
+  it('runs the rule on the URL path too when it differs, and both must allow', async () => {
+    const { can, mw } = makeMiddleware([
+      { action: 'read', pattern: '/settings', resource: 'public' },
+      { action: 'read', pattern: '/app/settings', resource: 'admin' },
+    ])
+    expect((await mw(nextRequest('https://example.com/app/settings', '/settings')))?.status).toBe(403)
+    expect(can.mock.calls.map((call) => call[2])).toMatchObject([{ type: 'public' }, { type: 'admin' }])
+  })
+
+  it('still checks a rule written with the basePath, when no rule matches the routed path', async () => {
+    // Such a rule matched in 5.x, so dropping it would let the request through after an upgrade.
+    const { can, mw } = makeMiddleware([{ action: 'read', pattern: '/app/admin', resource: 'admin' }])
+    expect((await mw(nextRequest('https://example.com/app/admin', '/admin')))?.status).toBe(403)
+    expect(can).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a routed path that is ambiguous', async () => {
+    const { can, mw } = makeMiddleware()
+    const res = await mw(nextRequest('https://example.com/fr/public', '/admin/..%2fpublic'))
+    expect(res?.status).toBe(403)
+    expect(can).not.toHaveBeenCalled()
+  })
+})
+
+// SECURITY: with a basePath and the Pages Router's `i18n`, Next 16 hands middleware `/fr/app/fr/admin` for
+// `/app/fr/admin` in any locale but the default one, and `nextUrl` reads it as `/app/fr/admin` with no basePath. A page
+// at `/app/fr/admin` without a basePath reads the same, so only the app can say which one it is.
+describe('next middleware: the basePath option', () => {
+  const quirk = () =>
+    Object.assign(new Request('https://example.com/fr/app/fr/admin/users'), {
+      nextUrl: { basePath: '', locale: 'fr', pathname: '/app/fr/admin/users' },
+    })
+
+  it('takes the basePath and the locale off a path where Next left them', async () => {
+    const { can, mw } = makeMiddleware(undefined, '/app')
+    expect((await mw(quirk()))?.status).toBe(403)
+    expect(can.mock.calls[0]?.[2]).toMatchObject({ type: 'admin' })
+  })
+
+  // SECURITY: Next reads the locale in any letter case, so `/app/FR/admin` is the French `/admin` page too.
+  it('takes off the locale in any letter case', async () => {
+    const { can, mw } = makeMiddleware(undefined, '/app')
+    for (const written of ['FR', 'Fr']) {
+      const req = Object.assign(new Request(`https://example.com/fr/app/${written}/admin`), {
+        nextUrl: { basePath: '', locale: 'fr', pathname: `/app/${written}/admin` },
+      })
+      expect((await mw(req))?.status, written).toBe(403)
+    }
+    expect(can.mock.calls.map((call) => call[2])).toMatchObject([{ type: 'admin' }, { type: 'admin' }])
+  })
+
+  it('leaves a path alone where Next took the basePath off itself', async () => {
+    // `/app/app/settings` is the page `/app/settings`: stripping `/app` again would check the `/settings` rule.
+    const { can, mw } = makeMiddleware(
+      [
+        { action: 'read', pattern: '/settings', resource: 'public' },
+        { action: 'read', pattern: '/app/settings', resource: 'admin' },
+      ],
+      '/app',
+    )
+    const req = Object.assign(new Request('https://example.com/app/app/settings'), {
+      nextUrl: { basePath: '/app', locale: 'en', pathname: '/app/settings' },
+    })
+    expect((await mw(req))?.status).toBe(403)
+    expect(can.mock.calls[0]?.[2]).toMatchObject({ type: 'admin' })
   })
 })
