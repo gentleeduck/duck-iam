@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { and, eq, gt, inArray, isNull, or } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/sqlite-proxy'
 import { describe, expect, it, vi } from 'vitest'
+import { IamEngine } from '../../../core/engine'
 import { hasIamErrorCode } from '../../../core/errors'
 import type { AccessControl } from '../../../core/types'
 import { runAdapterCompliance } from '../../__compliance__/compliance'
@@ -410,6 +411,81 @@ describe('drizzle setSubjectAttributes when the read fails, against a real SQLit
 
     await adapter.setSubjectAttributes('u1', { tier: 'silver' })
     expect(JSON.parse(String(storedData(raw)?.data))).toEqual({ tier: 'silver' })
+  })
+})
+
+// SECURITY: a row the adapter cannot read denies every check until it is fixed, and an admin write is how it is fixed.
+// The writes count the table they would make from the stored rows, so a read that throws must not stop them.
+describe('an admin write repairs a row the adapter cannot read, against a real SQLite engine', () => {
+  const post = { attributes: {}, type: 'post' }
+  const editor: AccessControl.IRole<string, string, string> = {
+    id: 'editor',
+    name: 'Editor',
+    permissions: [{ action: 'read', resource: 'post' }],
+  }
+
+  function broken() {
+    const { db, raw } = makeEngine([])
+    const engine = new IamEngine({ adapter: adapterFor('sqlite', db, () => undefined), cacheTTL: 0 })
+    raw.prepare('insert into iam_assignments (id, subject_id, role_id) values (?, ?, ?)').run('a1', 'u1', 'editor')
+    // A half-written row, and a policy under the id that 6.0.0 keeps for the one built from the roles.
+    raw.prepare('insert into iam_roles (id, name, permissions) values (?, ?, ?)').run('editor', 'Editor', '[{"action":')
+    raw
+      .prepare('insert into iam_policies (id, name, algorithm, rules) values (?, ?, ?, ?)')
+      .run('__rbac__', 'old', 'deny-overrides', '[]')
+    return { engine, raw }
+  }
+
+  it('saves over one broken row while another is still broken, and checks work once both are gone', async () => {
+    const { engine } = broken()
+    expect(await engine.can('u1', 'read', post)).toBe(false)
+
+    await engine.admin.saveRole(editor)
+    expect(await engine.can('u1', 'read', post)).toBe(false)
+    await engine.admin.deletePolicy('__rbac__')
+    expect(await engine.can('u1', 'read', post)).toBe(true)
+  })
+
+  it('saves a policy, and imports in merge mode, while a row is broken', async () => {
+    const { engine, raw } = broken()
+    await engine.admin.savePolicy({ algorithm: 'deny-overrides', id: 'p1', name: 'P1', rules: [] })
+    await engine.admin.import(
+      { exportedAt: new Date(0).toISOString(), policies: [], roles: [editor], schemaVersion: 1 as const },
+      { mode: 'merge' },
+    )
+    expect(raw.prepare("select permissions from iam_roles where id = 'editor'").get()?.permissions).toBe(
+      JSON.stringify(editor.permissions),
+    )
+  })
+
+  it('still refuses a write that alone would make the table too large', async () => {
+    const { engine, raw } = broken()
+    // 1,001 actions and 1,000 resources: one cell too many for the table, and nothing else in it to count.
+    const permissions = [
+      ...Array.from({ length: 1001 }, (_, i) => ({ action: `a${i}`, resource: 'r0' })),
+      ...Array.from({ length: 999 }, (_, i) => ({ action: 'a0', resource: `r${i + 1}` })),
+    ]
+    const refused = await engine.admin.saveRole({ id: 'huge', name: 'Huge', permissions }).then(
+      () => [],
+      (err: unknown) => (hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') ? err.meta.issues : [err]),
+    )
+    expect(refused).toEqual([
+      'LIMIT_EXCEEDED: The table would hold 1001 actions x 1000 resources = 1001000 pairs; the limit is 1000000',
+    ])
+    expect(raw.prepare("select id from iam_roles where id = 'huge'").get()).toBeUndefined()
+  })
+
+  it('CONTROL: an import in replace mode stops, since it must list the rows it deletes', async () => {
+    const { engine, raw } = broken()
+    await expect(
+      engine.admin.import(
+        { exportedAt: new Date(0).toISOString(), policies: [], roles: [editor], schemaVersion: 1 as const },
+        { mode: 'replace' },
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) => hasIamErrorCode(err, 'IAM_UNREADABLE_POLICY') || hasIamErrorCode(err, 'IAM_UNREADABLE_ROLE'),
+    )
+    expect(raw.prepare("select permissions from iam_roles where id = 'editor'").get()?.permissions).toBe('[{"action":')
   })
 })
 

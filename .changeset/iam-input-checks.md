@@ -73,7 +73,8 @@ every limit of `validatePolicy` could ask for about twenty gigabytes. The table 
 1,000,000 pairs. Past that it is not built, and every check is denied with `IAM_TABLE_TOO_LARGE`. `admin.savePolicy`,
 `admin.saveRole` and `admin.import` refuse the write that would get there, with `IAM_VALIDATION_FAILED` and the issue
 `LIMIT_EXCEEDED`. To count, each of them now reads the stored policies and roles once, so a loop that saves thousands of
-rows one at a time is slower: use `admin.import` for those. Ten actions on a hundred resources are 1,000 pairs.
+rows one at a time is slower: use `admin.import` for those. A stored row the adapter cannot read is left out of the
+count, so it does not stop the write that repairs it. Ten actions on a hundred resources are 1,000 pairs.
 
 `validatePolicy()` reports such a pattern as `ERR_REGEX_CATASTROPHIC`. In a check its policy denies if it holds any deny
 rule, and `onPolicyError` names the field. **Run the new `validatePolicy()` over your stored policies before you put
@@ -160,7 +161,9 @@ role is gone it takes the grant back and throws `IAM_ROLE_NOT_FOUND`.
 policy built from the roles by its id, `__rbac__`, which `validatePolicy` accepted for any policy. One saved under it
 went after the roles' allow under `first-applicable`, so its deny was missed, and a rule of it that threw was skipped.
 `validatePolicy` now answers `RESERVED_ID`, which is a new code, and the engine refuses such a policy in the store like
-any other row it cannot read: every check is denied until it is deleted or saved under another id.
+any other row it cannot read: every check is denied until it is deleted. **Look for a policy with the id `__rbac__`
+before you upgrade.** Save its rules under another id and delete it. The admin's writes still work while one is stored,
+so you can also do this after the upgrade.
 
 **What a hook writes to the request stays with that check.** The engine keeps a person's subject for `cacheTTL`, and the
 hooks got the request that holds it. A `beforeEvaluate` that pushed a role onto `req.subject.roles` for one request gave

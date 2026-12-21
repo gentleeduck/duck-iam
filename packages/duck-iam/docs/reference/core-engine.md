@@ -1543,7 +1543,12 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   with `LIMIT_EXCEEDED`. Refused at `compileTable` instead, the write would deny
   every check, the admin's own with them. Two writes at once can pass it together;
   the table's own refusal then holds. The read costs each write one listing of
-  the store, so a loop of thousands of saves is slower than one `import`.
+  the store, so a loop of thousands of saves is slower than one `import`. A list
+  that throws `IAM_UNREADABLE_POLICY` or `IAM_UNREADABLE_ROLE` counts as empty
+  (`storedRowsToCount`, `readableOrNone`): the broken row already denies every
+  check, and a write is how an admin repairs it. `import` in `replace` mode reads
+  the store with `storedRows` instead, since it deletes what it lists, and stops
+  at such a row as it did before.
 
 ### `withTransaction(client)`
 

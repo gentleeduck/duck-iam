@@ -5,7 +5,7 @@ import type { Batch } from '../batch'
 import { appliedRows, batchResult, loopFallback } from '../batch'
 import { matchesUnconditionally } from '../conditions/conditions'
 import { MAX_CONDITION_DEPTH } from '../conditions/conditions.libs'
-import { throwIamError, throwIamValidationFailed } from '../errors'
+import { hasIamErrorCode, throwIamError, throwIamValidationFailed } from '../errors'
 import { BLOCKED_SEGMENTS, isPlain, matchesScope, readField } from '../resolve/resolve'
 import type { AccessControl, IamAdapter, IamClient, IamPrimitives, IamRequest } from '../types'
 import { isResolvablePath } from '../validate/validate.libs'
@@ -173,7 +173,14 @@ export function runSingleFlightKeyed<K, T>(
   )
 }
 
-/** Throw if the validate result has any `error`-type issue. */
+/** The rows of a list that was read, or none when the adapter could not read one of them. */
+function readableOrNone<TRow>(result: PromiseSettledResult<TRow[]>): readonly TRow[] {
+  if (result.status === 'fulfilled') return result.value
+  const reason: unknown = result.reason
+  if (hasIamErrorCode(reason, 'IAM_UNREADABLE_POLICY') || hasIamErrorCode(reason, 'IAM_UNREADABLE_ROLE')) return []
+  throw reason
+}
+
 /** The rows a store holds once `written` are saved over `stored`: the last row of each id. */
 function rowsAfterWrite<TRow extends { readonly id: string }>(
   stored: readonly TRow[],
@@ -182,6 +189,7 @@ function rowsAfterWrite<TRow extends { readonly id: string }>(
   return [...new Map([...stored, ...written].map((row) => [row?.id, row])).values()]
 }
 
+/** Throw if the validate result has any `error`-type issue. */
 function assertValidOrThrow(kind: 'policy' | 'role', result: IamValidate.IResult): void {
   if (result.valid) return
   // SECURITY: this guards the live admin write API (every server adapter's savePolicy/saveRole reaches here),
@@ -759,11 +767,21 @@ export function createAdmin<
   /** Runs one adapter call under `adapterTimeoutMs`; unbounded when the caller wired no `withTimeout`. */
   const run = <T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, label: string): Promise<T> =>
     engine.withTimeout ? engine.withTimeout(fn, label) : fn({ signal: NEVER_ABORTED })
-  const storedRows = () =>
-    Promise.all([
+  const listStored = () =>
+    [
       run((o) => adapter.listPolicies(o), 'admin.listPolicies'),
       run((o) => adapter.listRoles(o), 'admin.listRoles'),
-    ])
+    ] as const
+  const storedRows = () => Promise.all(listStored())
+  /**
+   * The stored rows, to count before a write. A list with a row the adapter cannot read counts as empty.
+   * SECURITY: such a row denies every check until it is fixed, and a write is how an admin fixes it, so it must not stop
+   * the write. The rows the write brings are still counted, and the table's own refusal holds after it.
+   */
+  const storedRowsToCount = async () => {
+    const [policies, roles] = await Promise.allSettled(listStored())
+    return [readableOrNone(policies), readableOrNone(roles)] as const
+  }
   /**
    * Refuses a write after which the table would hold more than {@link IAM_MAX_TABLE_PAIRS} cells.
    * SECURITY: the table would then not be built, and every check would be denied, the admin's own with them. Refused
@@ -948,7 +966,7 @@ export function createAdmin<
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       const { validatePolicy } = await _getValidate()
       assertValidOrThrow('policy', validatePolicy(policy))
-      const [policies, roles] = await storedRows()
+      const [policies, roles] = await storedRowsToCount()
       await assertTableFits('policy', rowsAfterWrite(policies, [policy]), roles)
       await writeThenInvalidate(
         () => run(() => adapter.savePolicy(policy, opts), 'admin.savePolicy'),
@@ -976,7 +994,7 @@ export function createAdmin<
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       const { validateRole } = await _getValidate()
       assertValidOrThrow('role', validateRole(role))
-      const [policies, roles] = await storedRows()
+      const [policies, roles] = await storedRowsToCount()
       await assertTableFits('role', policies, rowsAfterWrite(roles, [role]))
       await writeThenInvalidate(
         () => run(() => adapter.saveRole(role, opts), 'admin.saveRole'),
@@ -1136,7 +1154,8 @@ export function createAdmin<
       for (const r of snapshot.roles) assertValidOrThrow('role', validateRole(r))
 
       const mode = options.mode ?? 'merge'
-      const [existingPolicies, existingRoles] = await storedRows()
+      // `replace` deletes the stored rows it does not bring, so it must read every one, and one it cannot read stops it.
+      const [existingPolicies, existingRoles] = mode === 'replace' ? await storedRows() : await storedRowsToCount()
       // Before any write, so a refused import leaves the store as it was. In merge mode the stored rows stay.
       await assertTableFits(
         'policy',
