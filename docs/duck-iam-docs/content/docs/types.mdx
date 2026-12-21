@@ -317,14 +317,14 @@ The cache and the permission-key helpers are the exception: they come from `@gen
 | `iamIsCondition` | function | Type guard separating a leaf condition from a group |
 | `iamIsUserSourcedValue` | function | `true` when a value is a `$`-prefixed reference |
 | `iamGetCachedRegex` / `iamClearRegexCache` | function | Compile and memoise a `matches` pattern; drop the shared cache |
-| `iamDetectCatastrophicRegex` | function | ReDoS heuristic, also re-exported by `core/validate` as `detectCatastrophicRegex` |
+| `iamDetectCatastrophicRegex` | function | ReDoS screen, also re-exported by `core/validate` as `detectCatastrophicRegex` |
 | `VALID_POLICY_COMBINES` | const | `['and', 'allow-overrides', 'first-applicable']` |
 | `IAM_CRUD_ACTIONS` | const | `['create', 'read', 'update', 'delete']` - what `.grantCRUD()` expands to |
 | `IAM_MAX_CONDITION_DEPTH` | const | `10` - condition nesting cap |
 | `IAM_MAX_REGEX_LENGTH` | const | `128` - longest accepted `matches` pattern |
 | `IAM_MAX_REGEX_INPUT_LENGTH` | const | `2048` - longest string a `matches` pattern is run against |
 | `IAM_REGEX_CACHE_MAX` | const | `256` - regex cache capacity |
-| `IAM_MAX_BOUNDED_QUANTIFIER` / `IAM_MAX_UNBOUNDED_QUANTIFIERS` | const | `1000` and `4` - the ReDoS heuristic's two thresholds |
+| `IAM_MAX_BOUNDED_QUANTIFIER` / `IAM_MAX_UNBOUNDED_QUANTIFIERS` | const | `1000` and `4` - two limits of the ReDoS screen |
 | `IAM_RBAC_POLICY_ID` / `IAM_RBAC_CONDITION_DEPTH` | const | `'__rbac__'` and `1` - the id and condition depth of the policy `rolesToPolicy` generates |
 | `resolve` | function | Resolves a dot-path against a request |
 | `clearPathCache` | function | Drops the process-wide path-segment cache |
@@ -362,11 +362,11 @@ The condition engine throws the coded `IamError` for a condition it cannot answe
 |---|---|---|
 | `validatePolicy` / `validateRole` / `validateRoles` | function | Deep shape and semantic validation, returning `IamValidate.IResult` |
 | `parsePolicyRow` / `parseRoleRow` | function | Validate-then-narrow helpers for adapter rows |
-| `detectCatastrophicRegex` | function | ReDoS heuristic used by `matches` validation |
+| `detectCatastrophicRegex` | function | ReDoS screen used by `matches` validation |
 | `VALID_ALGORITHMS` / `VALID_EFFECTS` / `VALID_OPERATORS` | const | Accepted enum sets |
 | `POLICY_LIMITS` | const | Structural caps: `rulesPerPolicy` 1000, `actionsPerRule` 100, `resourcesPerRule` 100, `cartesianPerRule` 1000 |
 | `MAX_FIELD_LENGTH` / `MAX_CONDITION_VALUE_LENGTH` | const | `256` and `1024` - per-field and per-value length caps |
-| `MAX_UNBOUNDED_QUANTIFIERS` / `MAX_BOUNDED_QUANTIFIER` | const | `4` and `1000` - the ReDoS heuristic's thresholds |
+| `MAX_UNBOUNDED_QUANTIFIERS` / `MAX_BOUNDED_QUANTIFIER` | const | `4` and `1000` - two limits of the ReDoS screen |
 
 ### From the integration subpaths
 

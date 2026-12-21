@@ -388,9 +388,10 @@ adapter pattern in full.
 export function detectCatastrophicRegex(pattern: string): { safe: boolean; reason?: string }
 ```
 
-Heuristic ReDoS screen. `validatePolicy` calls it on every `matches` condition whose value
-is a literal string (a `$`-prefixed value is skipped, because the `matches` operator refuses
-`$`-resolved right-hand sides at evaluation time anyway).
+ReDoS screen: it refuses a pattern that could keep the process busy with one value.
+`validatePolicy` calls it on every `matches` condition whose value is a literal string (a
+`$`-prefixed value is skipped, because the `matches` operator refuses `$`-resolved right-hand
+sides at evaluation time anyway).
 
 The checks run in this order, so the most specific `reason` wins:
 
@@ -406,11 +407,28 @@ The checks run in this order, so the most specific `reason` wins:
 | More than `MAX_UNBOUNDED_QUANTIFIERS` (4) unbounded quantifiers | `<n> unbounded quantifiers exceed limit of 4` |
 | Adjacent unbounded quantifiers over overlapping characters, e.g. `\w+\d+` | `adjacent unbounded quantifiers over overlapping characters (<pair>) - polynomial backtracking risk` |
 | A chain of unbounded quantifiers competing for the same characters | `<n>+ unbounded quantifiers competing for the same characters (<chain>) - polynomial backtracking risk` |
+| Any other pattern that can take more than 500 million steps on a value of 2,048 characters, e.g. `(\d+)(\d+)x` | ``too many ways to split a value between its parts (e.g. `.*foo.*$` or `(\d+)(\d+)x`) - backtracking risk`` |
 | Otherwise | `{ safe: true }` |
 
-`a{5}` (an exact count) is not a range and is never flagged. Escapes and character-class
-bodies are stripped before the quantifier scan, so the literal `*` in a glob-shaped
-`^([a-z0-9*-])+$` does not read as a quantifier, and `(\+)+` is accepted.
+`a{5}` (an exact count) is not a range. The pattern is read the way `RegExp` reads it, so the
+literal `*` in a glob-shaped `^([a-z0-9*-])+$` is no quantifier, and `(\+)+` is accepted.
+
+Most of these rules name a mistake that people often make. The one that counts steps judges the
+pattern as a whole. When two parts can read the same characters, the matcher tries every place
+to split the value between them before it answers no. That goes for repeats inside groups
+(`(\d+)(\d+)x`), for parts that can be left out (`(\w\d?)+$`), for a group repeated a fixed
+number of times (`(.*,){11}P`), and for a pattern without `^`, which is tried again from every
+character. 500 million steps take a few tenths of a second.
+
+If your pattern is refused, one of these usually helps:
+
+- **Drop a leading `.*` and a trailing `.*$`.** `matches` looks anywhere in the value, so
+  `foo.*bar` finds what `.*foo.*bar` finds, and `foo` what `.*foo.*$` finds.
+- **Start with `^`** when the text has to be at the start. The matcher then tries one place
+  instead of every one.
+- **Say what stands between two repeats.** In `^/.*/.*$` any `/` of the value could be the second
+  one, and the matcher may have to try them all. In `^/[^/]+/[^/]+$` there is only one.
+- **Use another operator**: `starts_with`, `ends_with`, `eq` or `in`.
 
 An unsafe pattern surfaces as an error issue whose message is
 `Condition "matches" pattern rejected: <reason>`, so it never reaches the policy store. The

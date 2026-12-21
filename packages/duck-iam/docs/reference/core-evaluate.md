@@ -899,14 +899,37 @@ time can never be refused at evaluation time or the reverse
 | more than 4 unbounded quantifiers | `^a+b+c+d+e+$` |
 | adjacent unbounded quantifiers over overlapping atoms | `^a+a+$`, `.*.*` |
 | 3+ unbounded quantifiers competing for the same characters | `^.*\/.*\/.*\/.*\.json$` |
+| more than `MAX_REGEX_STEPS` (500 million) steps on a value of 2048 characters | `(\d+)(\d+)x`, `^(\w\d?)+$`, `.*foo.*bar` |
 
-The last two are the polynomial cases and they are not covered by the input cap:
-`2048^4` is astronomical, and a 513-character input already stalled
-`^a+a+a+a+$` for eight seconds. Overlap is decided by *probing* — each atom is
-compiled alone and tested against a probe set plus the pattern's own literals —
-rather than by parsing character classes by hand, so `[a-z]+@[a-z]+\.[a-z]+`
-stays accepted (neither `@` nor `.` is matchable by `[a-z]`, so each `+` is
-confined to its own segment) while `.*` chains are refused.
+The input cap alone does not cover the last three: `2048^4` is astronomical, and a
+513-character input already stalled `^a+a+a+a+$` for eight seconds.
+
+`parseRegex` (`regex/regex.parse.ts`) reads the pattern into parts the way
+`RegExp` does, and every rule works on those parts. Whether two parts can read
+the same character is decided by *probing* (`regex/regex.chars.ts`): each part of
+one character is compiled alone and tested against one sample of every stretch of
+characters that the pattern can tell apart. So `[a-z]+@[a-z]+\.[a-z]+` stays
+accepted (neither `@` nor `.` is matchable by `[a-z]`, so each `+` is confined to
+its own segment) while `.*` chains are refused. The engine is never asked about a
+group: a group like `((|)(|)(|)...)` can keep it busy for hours.
+
+The first rules name the usual mistakes. The last one, `countSteps`
+(`regex/regex.steps.ts`), judges the pattern as a whole. It writes the pattern out
+into states that read one character each, and bounds in how many ways the matcher
+can be in each state at each place in the value. That number, times what it tries
+from there, is what a value that does not match costs.
+
+- A repeat that can read one text in two ways has twice as many with every round,
+  so it has no useful limit: `(?:a?b?a?)+`.
+- A pattern without `^` starts with a repeat of its own, since it is tried from
+  every place. That is why `.*foo.*bar` is refused while `^.*foo.*bar` and
+  `foo.*bar` are not.
+- An end that cannot fail, such as the last `.*` of `^a.*`, is read once.
+
+The count is never too low. `regex.steps.test.ts` holds it against a matcher that
+follows ECMA-262 and takes every step, on every small pattern and on random ones.
+It is often a few times too high, because it adds up what the worst value for each
+state would cost.
 
 The detector is deliberately conservative in the safe direction, but two rounds
 of false positives were fixed because they refused the shapes deny guards are

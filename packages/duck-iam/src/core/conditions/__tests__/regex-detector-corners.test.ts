@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { detectCatastrophicRegex, getCachedRegex } from '../conditions.libs'
+import { detectCatastrophicRegex, getCachedRegex, MAX_REGEX_LENGTH } from '../conditions.libs'
 
 // The spellings a screen is easiest to get wrong: one quantifier written another way, or an atom that cannot be read
 // on its own. Each refused pattern has a close neighbour that has to stay allowed.
@@ -17,6 +17,14 @@ describe('the pattern screen reads every spelling of a quantifier', () => {
     expect(refused('a{2,1001}')).toBe('bounded-large-quantifier')
     expect(detectCatastrophicRegex('a{1000,}')).toEqual(SAFE)
     expect(detectCatastrophicRegex('a{1001}')).toEqual(SAFE)
+  })
+
+  it('a backreference that repeats, however it is written', () => {
+    for (const pattern of ['(a)\\1?', '(a)\\1*', '(a)\\1{2}', '(a)\\1{0,1}', '(a)\\1{1,}', '(?<n>a)\\k<n>+']) {
+      expect(refused(pattern), pattern).toBe('backref-quantifier')
+    }
+    expect(detectCatastrophicRegex('^(a)\\1$')).toEqual(SAFE)
+    expect(detectCatastrophicRegex('(a)\\\\1+')).toEqual(SAFE) // a backslash and the digit 1
   })
 
   it('a `{n,}` on a group, as it does `+`', () => {
@@ -92,6 +100,17 @@ describe('the pattern screen reads the whole pattern', () => {
     }
   })
 
+  it('reads a group however deep it is', () => {
+    expect(refused('(?=((b)+))')).toBe('lookaround-with-quantified-group')
+    expect(refused('((b|c)d)+')).toContain('alternation inside a quantified group')
+    expect(refused('(b)+(c)+((d)+(e)+)(f)+')).toContain('5 unbounded quantifiers')
+  })
+
+  it('allows a pattern of exactly the longest length', () => {
+    expect(detectCatastrophicRegex('a'.repeat(MAX_REGEX_LENGTH))).toEqual(SAFE)
+    expect(refused('a'.repeat(MAX_REGEX_LENGTH + 1))).toContain('exceeds MAX_REGEX_LENGTH (128)')
+  })
+
   it('ends a class at its first bracket, even an empty class', () => {
     expect(refused('[]a+b+c+d+e+[x]')).toContain('5 unbounded quantifiers')
   })
@@ -128,6 +147,20 @@ describe('the pattern screen weighs everything between two quantifiers', () => {
   it('names all three', () => {
     expect(refused('\\w+-?[a-z]+-?a+')).toContain('(`\\w` then `[a-z]` then `a`)')
   })
+
+  it('names two next to each other first', () => {
+    expect(refused('a+a+-?a+')).toContain('adjacent unbounded quantifiers')
+  })
+
+  it('an anchor separates nothing', () => {
+    expect(refused('^a+\\b-?a+\\b-?a+')).toContain('competing for the same characters')
+    expect(detectCatastrophicRegex('^a+\\b-?a+\\b')).toEqual(SAFE)
+  })
+
+  it('quantifiers in different branches do not compete', () => {
+    expect(detectCatastrophicRegex('^a+|a+$')).toEqual(SAFE)
+    expect(detectCatastrophicRegex('^a+-?a+|-?a+$')).toEqual(SAFE)
+  })
 })
 
 describe('the pattern screen on a pattern that does not compile', () => {
@@ -135,7 +168,7 @@ describe('the pattern screen on a pattern that does not compile', () => {
   it('counts an atom it cannot read as one that overlaps', () => {
     expect(refused('[b-a]+[d-c]+')).toContain('adjacent unbounded quantifiers')
     expect(refused('a+[b-a]a+[b-a]a+')).toContain('competing for the same characters')
-    expect(refused('a+x[b-a]+xa+')).toContain('competing for the same characters')
+    expect(refused('[b-a]+x[d-c]+x[f-e]+')).toContain('competing for the same characters')
     expect(detectCatastrophicRegex('[a-b]+[c-d]+')).toEqual(SAFE)
   })
 
@@ -158,5 +191,19 @@ describe('the pattern screen on a pattern that does not compile', () => {
   it('reads a brace that opens no quantifier as a character', () => {
     expect(detectCatastrophicRegex('^a{2$')).toEqual(SAFE)
     expect(getCachedRegex('^a{2$', new Map())?.test('a{2')).toBe(true)
+  })
+
+  // V8 runs a pattern in its interpreter until it has run once, on a value of under 1,000 characters. This one took
+  // eight times as long there as compiled, on Node 22 to 26. Both run here, so a slow machine slows both.
+  it('is handed back after one run, so a check runs it compiled', () => {
+    const pattern = `a{1,69}(?:${'()'.repeat(40)}a){1,69}(?!)`
+    const time = (re: RegExp | null): number => {
+      const started = performance.now()
+      expect(re?.test('a'.repeat(300))).toBe(false)
+      return performance.now() - started
+    }
+    // Another source, so that V8 shares nothing with the first. `|z` reads none of the `a`s.
+    const interpreted = time(new RegExp(`${pattern}|z`))
+    expect(time(getCachedRegex(pattern, new Map()))).toBeLessThan(interpreted / 3)
   })
 })

@@ -583,10 +583,11 @@ is exported, so you can screen a pattern before offering it in a form.
 | adjacent unbounded quantifiers over the same characters | `.*.*`, `a+a+` |
 | three or more unbounded quantifiers competing for the same characters | `.*/.*/.*` |
 | `bounded-large-quantifier` | `a{1,1000000}` (`a{1,1000}` is accepted, at the threshold) |
+| too many ways to split a value between its parts | `(\d+)(\d+)x`, `.*foo.*bar` |
 
-Escapes and character-class bodies are stripped before the quantifier scan, so
-the literal `*` in a glob-shaped `^([a-z0-9*-])+$` does not read as a
-quantifier. `(\+)+` is accepted for the same reason.
+The pattern is read the way `RegExp` reads it, so the literal `*` in a glob-shaped
+`^([a-z0-9*-])+$` is no quantifier. `(\+)+` is accepted for the same reason.
+[core-evaluate](./core-evaluate.md#regex-safety) says how the last rule counts.
 
 The invariant that matters is one level up and is pinned by
 `matches-pattern-agreement.test.ts`: **a `matches` pattern `validatePolicy`

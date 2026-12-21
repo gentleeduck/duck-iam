@@ -2,6 +2,9 @@ import { throwIamError } from '../errors'
 import { toErrorText } from '../errors/normalize'
 import { resolve } from '../resolve'
 import { type AccessControl, type IamPrimitives, type IamRequest, iamIsScalar } from '../types'
+import { type CharsOf, charReader } from './regex/regex.chars'
+import { type Branches, type Part, parseRegex, partsOf } from './regex/regex.parse'
+import { countSteps, countWaysAhead, LOOKAHEAD_STEPS } from './regex/regex.steps'
 
 /**
  * Max `matches` pattern length.
@@ -88,27 +91,11 @@ export const MAX_OVERLAPPING_UNBOUNDED_CHAIN = 2
 /** Largest bound allowed in `{n,m}` (upper) or `{n,}` (lower); the matcher can walk that many iterations. */
 export const MAX_BOUNDED_QUANTIFIER = 1_000
 
-/** Index of the `]` closing the character class opened at `start`, or -1. */
-function findClassEnd(pattern: string, start: number): number {
-  for (let i = start + 1; i < pattern.length; i++) {
-    if (pattern[i] === '\\') {
-      i++
-      continue
-    }
-    if (pattern[i] === ']') return i
-  }
-  return -1
-}
-
-/** Strips escapes and class bodies so a literal `*` in `[a-z0-9*-]` is not read as a quantifier. */
-function stripLiterals(fragment: string): string {
-  return fragment.replace(/\\./g, '').replace(/\[[^\]]*\]/g, 'C')
-}
-
-/** Whether a fragment contains a group immediately followed by `+`, `*` or `{n,}`. */
-function hasQuantifiedGroup(stripped: string): boolean {
-  return /\)[+*]/.test(stripped) || /\)\{\d+,\}/.test(stripped)
-}
+/**
+ * Most steps a pattern may take on a value of {@link MAX_REGEX_INPUT_LENGTH} characters, as {@link countSteps} bounds
+ * them. The slowest patterns this lets through took up to 0.6 seconds on Node 22 to 26.
+ */
+export const MAX_REGEX_STEPS = 500_000_000
 
 /**
  * Static ReDoS screen for a policy-supplied `matches` pattern, run before it is ever compiled.
@@ -123,320 +110,154 @@ export function detectCatastrophicRegex(pattern: string): { safe: boolean; reaso
       reason: `pattern length ${pattern.length} exceeds MAX_REGEX_LENGTH (${MAX_REGEX_LENGTH})`,
     }
   }
+  const branches = parseRegex(pattern)
+  const charsOf = charReader(pattern)
+  const reason =
+    findRiskyPart(partsOf(branches)) ??
+    findAdjacentRepeats(branches, charsOf) ??
+    findRepeatChain(branches, charsOf) ??
+    findLateStart(branches) ??
+    findTooManySteps(branches, charsOf)
+  return reason === null ? { safe: true } : { safe: false, reason }
+}
 
-  // Backreference plus quantifier (`\1+`, `\k<name>*`). Before the nested scan so `(\w+)\1+` gets this reason.
-  if (/\\[1-9]\d*\s*[+*?{]/.test(pattern) || /\\k<[^>]+>\s*[+*?{]/.test(pattern)) {
-    return { safe: false, reason: 'backref-quantifier' }
-  }
+/**
+ * Finds a `^` after a part that can read a character, as in `a?^b`. It can only match where all of those read nothing,
+ * so writing it first means the same.
+ * SECURITY: V8 then takes every part before it to read 255 characters. With a count such as `a{4}` and a capture among
+ * optional parts, a pattern of 117 characters took 0.4 seconds to compile on Node 22 to 25. A lookbehind reads
+ * backwards and is not slowed, nor is a `$`. A `(?m:^)` is judged too: Node 24 and 25 do not always apply a modifier
+ * where it stands.
+ */
+function findLateStart(branches: Branches): string | null {
+  const canRead = (part: Part): boolean =>
+    part.max > 0 &&
+    (part.kind === 'char' ||
+      part.kind === 'backref' ||
+      (part.kind === 'group' && part.branches.some((parts) => parts.some(canRead))))
 
-  // Lookaround bodies. Before the nested scan so `(?=(a+)+)` gets the more specific reason.
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i]
-    if (ch === '\\') {
-      i++
-      continue
-    }
-    if (ch !== '(') continue
-    const tail3 = pattern.slice(i, i + 3)
-    const tail4 = pattern.slice(i, i + 4)
-    const isLookahead = tail3 === '(?=' || tail3 === '(?!'
-    const isLookbehind = tail4 === '(?<=' || tail4 === '(?<!'
-    if (!isLookahead && !isLookbehind) continue
-    const bodyStart = i + (isLookahead ? 3 : 4)
-    let depth = 1
-    let j = bodyStart
-    while (j < pattern.length && depth > 0) {
-      const cj = pattern[j]
-      if (cj === '\\') {
-        j += 2
-        continue
-      }
-      if (cj === '(') depth++
-      else if (cj === ')') depth--
-      if (depth === 0) break
-      j++
-    }
-    if (depth !== 0) continue
-    // NOTE: only a quantified group in the body is refused; `^(?!.*admin)` is linear and a common deny guard.
-    if (hasQuantifiedGroup(stripLiterals(pattern.slice(bodyStart, j)))) {
-      return { safe: false, reason: 'lookaround-with-quantified-group' }
-    }
-    i = j
-  }
-
-  // `{n,m}` with a large upper bound, or `{n,}` with a large lower bound. Exact `{n}` is fine.
-  {
-    const re = /(?<!\\)\{(\d+)(?:,(\d*))?\}/g
-    let m: RegExpExecArray | null
-    // biome-ignore lint/suspicious/noAssignInExpressions: classic regex iteration
-    while ((m = re.exec(pattern)) !== null) {
-      const low = Number(m[1])
-      const upperStr = m[2]
-      if (upperStr === undefined) continue // `{n}` exact count - not a range.
-      if (upperStr === '') {
-        if (low > MAX_BOUNDED_QUANTIFIER) {
-          return { safe: false, reason: 'bounded-large-quantifier' }
+  // `read` tells whether a part before `branches` can have read a character.
+  const late = (branches: Branches, read: boolean): boolean =>
+    branches.some((parts) => {
+      let before = read
+      for (const part of parts) {
+        if (part.kind === 'edge' && part.source === '^' && before) return true
+        if (part.kind === 'ahead' && late(part.branches, before)) return true
+        // A lookahead in a lookbehind reads forwards again, from a place the lookbehind may have read past.
+        if (
+          part.kind === 'behind' &&
+          partsOf(part.branches).some((look) => look.kind === 'ahead' && late(look.branches, true))
+        ) {
+          return true
         }
-        continue
+        // A second round starts where the first one ended.
+        if (part.kind === 'group' && late(part.branches, before || (part.max > 1 && canRead(part)))) return true
+        before ||= canRead(part)
       }
-      const high = Number(upperStr)
-      if (Number.isFinite(high) && high > MAX_BOUNDED_QUANTIFIER) {
-        return { safe: false, reason: 'bounded-large-quantifier' }
-      }
-    }
-  }
+      return false
+    })
 
-  // Nested quantifiers: a group followed by `+`, `*` or `{n,` whose body has its own quantifier or alternation.
-  const stack: number[] = []
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i]
-    if (ch === '\\') {
-      i++
-      continue
-    }
-    if (ch === '(') {
-      stack.push(i)
-      continue
-    }
-    if (ch === ')') {
-      const openIdx = stack.pop()
-      if (openIdx === undefined) continue
-      const next = pattern[i + 1]
-      const isUnboundedQuant = next === '+' || next === '*' || (next === '{' && /^\{\d+,\}?/.test(pattern.slice(i + 1)))
-      if (!isUnboundedQuant) continue
-      const bodyStripped = stripLiterals(pattern.slice(openIdx + 1, i))
-      if (/[+*]/.test(bodyStripped) || /\{\d+,\d*\}/.test(bodyStripped)) {
-        return { safe: false, reason: 'nested quantifier (e.g. `(a+)+`) - catastrophic backtracking risk' }
-      }
-      if (bodyStripped.includes('|')) {
-        return { safe: false, reason: 'alternation inside a quantified group - catastrophic backtracking risk' }
-      }
-    }
-  }
-
-  // Count unbounded quantifiers outside escapes and character classes.
-  let unbounded = 0
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i]
-    if (ch === '\\') {
-      i++
-      continue
-    }
-    if (ch === '[') {
-      // A `*` or `+` inside a character class is a literal, not a quantifier.
-      const close = findClassEnd(pattern, i)
-      if (close !== -1) {
-        i = close
-        continue
-      }
-    }
-    if (ch === '+' || ch === '*') {
-      unbounded++
-      continue
-    }
-    if (ch === '{') {
-      // `{n,}` or `{n,m}` - only `{n,}` (no upper bound) is unbounded.
-      const close = pattern.indexOf('}', i)
-      if (close === -1) continue
-      const inner = pattern.slice(i + 1, close)
-      if (/^\d+,\s*$/.test(inner)) unbounded++
-      i = close
-    }
-  }
-  if (unbounded > MAX_UNBOUNDED_QUANTIFIERS) {
-    return {
-      safe: false,
-      reason: `${unbounded} unbounded quantifiers exceed limit of ${MAX_UNBOUNDED_QUANTIFIERS}`,
-    }
-  }
-
-  const atoms = scanQuantifiedAtoms(pattern)
-  const literals = literalProbeChars(pattern)
-
-  const adjacent = findAdjacentUnboundedOverlap(atoms, literals)
-  if (adjacent !== null) {
-    return {
-      safe: false,
-      reason: `adjacent unbounded quantifiers over overlapping characters (${adjacent}) - polynomial backtracking risk`,
-    }
-  }
-
-  const chain = findOverlappingUnboundedChain(atoms, literals)
-  if (chain !== null) {
-    return {
-      safe: false,
-      reason: `${MAX_OVERLAPPING_UNBOUNDED_CHAIN + 1}+ unbounded quantifiers competing for the same characters (${chain}) - polynomial backtracking risk`,
-    }
-  }
-
-  return { safe: true }
+  return late(branches, false) ? LATE_START : null
 }
 
-/**
- * Probe characters for atom overlap: atoms are compiled and tested, so the regex engine decides what a class matches.
- * Callers add the pattern's own literals so a class like `[q-s]` is still covered.
- */
-const OVERLAP_PROBE_CHARS = 'aZ0 _-./@:%\t'.split('')
+/** Whether a part can repeat more than once, and not always equally often: `+`, `*`, `{n,}` and `{n,m}`. */
+function isRange(part: Part): boolean {
+  return part.max > 1 && part.max !== part.min
+}
 
-/** Compile one atom for probing. Returns `null` if it will not compile alone. */
-function atomMatcher(source: string): RegExp | null {
-  try {
-    return new RegExp(`^(?:${source})$`)
-  } catch {
-    return null
+/** Judges each part on its own: what it repeats, and how often. */
+function findRiskyPart(parts: readonly Part[]): string | null {
+  // First, so `(\w+)\1+` gets this reason.
+  if (parts.some((part) => part.kind === 'backref' && (part.min !== 1 || part.max !== 1))) return 'backref-quantifier'
+
+  // NOTE: only a repeated group in the body is refused; `^(?!.*admin)` is linear and a common deny guard.
+  const looks = parts.filter((part) => part.kind === 'ahead' || part.kind === 'behind')
+  const held = looks.flatMap((look) => partsOf(look.branches))
+  if (held.some((part) => part.branches.length > 0 && part.max === Infinity)) return 'lookaround-with-quantified-group'
+
+  // The exact `{n}` is fine.
+  const ranges = parts.filter(isRange)
+  if (ranges.some((part) => (part.max === Infinity ? part.min : part.max) > MAX_BOUNDED_QUANTIFIER)) {
+    return 'bounded-large-quantifier'
   }
-}
 
-/** The pattern's own literal characters, added to {@link OVERLAP_PROBE_CHARS} so a class like `[q-s]` is covered. */
-function literalProbeChars(pattern: string): string[] {
-  return pattern.replace(/[^A-Za-z0-9]/g, '').split('')
-}
-
-/**
- * Whether two atoms can match the same character.
- * SECURITY: an atom that will not compile alone (a group, a backreference) counts as overlapping.
- */
-function atomsOverlap(a: string, b: string, extraProbes: readonly string[]): boolean {
-  if (a === b) return true
-  const ra = atomMatcher(a)
-  const rb = atomMatcher(b)
-  if (ra === null || rb === null) return true
-  for (const c of [...OVERLAP_PROBE_CHARS, ...extraProbes]) {
-    if (ra.test(c) && rb.test(c)) return true
+  for (const group of ranges) {
+    const body = partsOf(group.branches)
+    if (body.some(isRange)) return 'nested quantifier (e.g. `(a+)+`) - catastrophic backtracking risk'
+    if ([group, ...body].some((part) => part.branches.length > 1)) {
+      return 'alternation inside a quantified group - catastrophic backtracking risk'
+    }
   }
-  return false
+
+  const unbounded = parts.filter((part) => part.max === Infinity).length
+  return unbounded > MAX_UNBOUNDED_QUANTIFIERS
+    ? `${unbounded} unbounded quantifiers exceed limit of ${MAX_UNBOUNDED_QUANTIFIERS}`
+    : null
 }
 
-/**
- * Finds neighbouring unbounded quantifiers whose atoms overlap (`a+a+`, `.*.*`); the input cap does not bound these.
- * Separated runs are {@link findOverlappingUnboundedChain}'s job.
- * @param atoms - `pattern`'s atoms, from {@link scanQuantifiedAtoms}; shared with {@link findOverlappingUnboundedChain}
- *   so `detectCatastrophicRegex` scans the pattern once for both checks.
- * @param literals - `pattern`'s own literal characters, from {@link literalProbeChars}.
- * @returns The offending pair as `` `x` then `y` ``, or `null`.
- */
-function findAdjacentUnboundedOverlap(atoms: readonly QuantifiedAtom[], literals: readonly string[]): string | null {
-  let prev: QuantifiedAtom | undefined
-  for (const cur of atoms) {
-    const pair = prev
-    prev = cur
-    if (pair === undefined || !pair.unbounded || !cur.unbounded || !cur.adjacent) continue
-    if (atomsOverlap(pair.source, cur.source, literals)) return `\`${pair.source}\` then \`${cur.source}\``
+/** Whether two repeats can read the same character, or repeat the same group. */
+function overlap(a: Part, b: Part, charsOf: CharsOf): boolean {
+  return a.source === b.source || (charsOf(a) & charsOf(b)) !== 0n
+}
+
+/** Finds unbounded quantifiers side by side that can read the same character (`a+a+`, `.*.*`). */
+function findAdjacentRepeats(branches: Branches, charsOf: CharsOf): string | null {
+  for (const parts of branches) {
+    let before: Part | undefined
+    for (const part of parts) {
+      if (before?.max === Infinity && part.max === Infinity && overlap(before, part, charsOf)) {
+        return `adjacent unbounded quantifiers over overlapping characters (\`${before.source}\` then \`${part.source}\`) - polynomial backtracking risk`
+      }
+      before = part
+    }
   }
   return null
-}
-
-/**
- * Whether one character is matched by every atom in `sources`.
- * SECURITY: an atom that will not compile alone counts as matching.
- */
-function overlapsAll(sources: readonly string[], extraProbes: readonly string[]): boolean {
-  const matchers = sources.map(atomMatcher)
-  if (matchers.some((m) => m === null)) return true
-  for (const c of [...OVERLAP_PROBE_CHARS, ...extraProbes]) {
-    if (matchers.every((m) => m?.test(c) === true)) return true
-  }
-  return false
 }
 
 /**
  * Finds more than {@link MAX_OVERLAPPING_UNBOUNDED_CHAIN} unbounded quantifiers competing for the same characters.
- * A separator links two atoms only if optional or matched with both: `.*\/.*\/.*` links, `[a-z]+@[a-z]+` does not.
- * @param atoms - `pattern`'s atoms, from {@link scanQuantifiedAtoms}; shared with {@link findAdjacentUnboundedOverlap}
- *   so `detectCatastrophicRegex` scans the pattern once for both checks.
- * @param literals - `pattern`'s own literal characters, from {@link literalProbeChars}.
- * @returns The offending run as `` `x` then `y` then `z` ``, or `null`.
+ * A separator links two of them only if optional or matched with both: `.*\/.*\/.*` links, `[a-z]+@[a-z]+` does not.
  */
-function findOverlappingUnboundedChain(atoms: readonly QuantifiedAtom[], literals: readonly string[]): string | null {
-  let chain: QuantifiedAtom[] = []
-  let separators: QuantifiedAtom[] = []
-  for (const atom of atoms) {
-    if (!atom.unbounded) {
-      separators.push(atom)
-      continue
-    }
-    const prev = chain.at(-1)
-    const linked =
-      prev !== undefined &&
-      atomsOverlap(prev.source, atom.source, literals) &&
-      separators.every((sep) => sep.optional || overlapsAll([sep.source, prev.source, atom.source], literals))
-    chain = linked ? [...chain, atom] : [atom]
-    separators = []
-    if (chain.length > MAX_OVERLAPPING_UNBOUNDED_CHAIN) {
-      return chain.map((a) => `\`${a.source}\``).join(' then ')
+function findRepeatChain(branches: Branches, charsOf: CharsOf): string | null {
+  for (const parts of branches) {
+    let chain: Part[] = []
+    let separators: Part[] = []
+    for (const part of parts) {
+      if (part.kind === 'edge') continue
+      if (part.max !== Infinity) {
+        separators.push(part)
+        continue
+      }
+      const before = chain.at(-1)
+      const linked =
+        before !== undefined &&
+        overlap(before, part, charsOf) &&
+        separators.every((sep) => sep.min === 0 || (charsOf(sep) & charsOf(before) & charsOf(part)) !== 0n)
+      chain = linked ? [...chain, part] : [part]
+      separators = []
+      if (chain.length > MAX_OVERLAPPING_UNBOUNDED_CHAIN) {
+        const names = chain.map(({ source }) => `\`${source}\``).join(' then ')
+        return `${MAX_OVERLAPPING_UNBOUNDED_CHAIN + 1}+ unbounded quantifiers competing for the same characters (${names}) - polynomial backtracking risk`
+      }
     }
   }
   return null
 }
 
-interface QuantifiedAtom {
-  /** The atom's regex source, without its quantifier. */
-  readonly source: string
-  /** Carries a `+`, `*` or `{n,}` quantifier. */
-  readonly unbounded: boolean
-  /** Immediately follows the previous atom, with nothing in between. */
-  readonly adjacent: boolean
-  /** Can match zero characters (`?`, `*`, `{0,...}`), so it separates nothing. */
-  readonly optional: boolean
-}
+const TOO_MANY_STEPS =
+  'too many ways to split a value between its parts (e.g. `.*foo.*$` or `(\\d+)(\\d+)x`) - backtracking risk'
+const SLOW_TO_COMPILE = 'too many ways to read 8 characters in a row (e.g. 30 optional letters) - slow to compile'
+const LATE_START = '`^` after a part that can read a character (e.g. `a?^b`) - write it first; slow to compile'
 
-/** Splits a pattern into quantified atoms. Groups are opaque (the nested scan covers `(a+)+`), keeping this linear. */
-function scanQuantifiedAtoms(pattern: string): QuantifiedAtom[] {
-  const atoms: QuantifiedAtom[] = []
-  let i = 0
-  let prevEnd = -1
-  while (i < pattern.length) {
-    const start = i
-    const ch = pattern[i]
-    if (ch === '\\') {
-      i += 2
-    } else if (ch === '[') {
-      i++
-      while (i < pattern.length && pattern[i] !== ']') i += pattern[i] === '\\' ? 2 : 1
-      i++
-    } else if (ch === '(') {
-      let depth = 1
-      i++
-      while (i < pattern.length && depth > 0) {
-        if (pattern[i] === '\\') i++
-        else if (pattern[i] === '(') depth++
-        else if (pattern[i] === ')') depth--
-        i++
-      }
-    } else {
-      i++
-    }
-    const source = pattern.slice(start, i)
-
-    let unbounded = false
-    let optional = false
-    const q = pattern[i]
-    if (q === '+' || q === '*') {
-      unbounded = true
-      optional = q === '*'
-      i++
-    } else if (q === '{') {
-      const close = pattern.indexOf('}', i)
-      if (close !== -1) {
-        const inner = pattern.slice(i + 1, close)
-        if (/^\d+,\s*$/.test(inner)) unbounded = true
-        if (/^0\s*(,|$)/.test(inner)) optional = true
-        i = close + 1
-      }
-    } else if (q === '?') {
-      optional = true
-      i++
-    }
-    // A lazy `?` marker does not remove the backtracking.
-    if (pattern[i] === '?' && unbounded) i++
-
-    // Anchors and boundaries are not atoms an input character is split across.
-    if (source !== '^' && source !== '$' && source !== '\\b' && source !== '\\B') {
-      atoms.push({ adjacent: start === prevEnd, optional, source, unbounded })
-      prevEnd = i
-    }
-  }
-  return atoms
+/** Judges the pattern as a whole. The rules above name the usual mistakes; this one knows what any other costs. */
+function findTooManySteps(branches: Branches, charsOf: CharsOf): string | null {
+  const steps = countSteps(branches, charsOf, MAX_REGEX_INPUT_LENGTH)
+  // SECURITY: asked this way round because a pattern without a useful limit counts `Infinity` or `NaN`.
+  if (!(steps <= MAX_REGEX_STEPS)) return TOO_MANY_STEPS
+  // Only now, since this writes the pattern out once more, without the limits of the count.
+  const compiling = LOOKAHEAD_STEPS * countWaysAhead(branches, charsOf)
+  if (steps + compiling <= MAX_REGEX_STEPS) return null
+  return compiling > steps ? SLOW_TO_COMPILE : TOO_MANY_STEPS
 }
 
 /**
@@ -456,6 +277,9 @@ export function getCachedRegex(pattern: string, cache: Map<string, RegExp> = reg
   if (!detectCatastrophicRegex(pattern).safe) return null
   try {
     const re = new RegExp(pattern)
+    // PERF: V8 runs a pattern in its interpreter, up to 8 times slower, until the pattern has run once, on a value of
+    // under 1,000 characters. After this run the first check runs code compiled for it, as the guard counts.
+    re.test('')
     if (cache.size >= REGEX_CACHE_MAX) {
       const first = cache.keys().next().value
       if (first !== undefined) cache.delete(first)
