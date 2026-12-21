@@ -2,7 +2,7 @@
 '@gentleduck/iam': major
 ---
 
-**Eleven security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
+**Twelve security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
 changes for you. The first one can concern any app with a route that matches a whole path, and the fourth any app that
 reads attributes from a database.
 
@@ -117,3 +117,9 @@ must also be sent as `application/json`, which no form can do. **Send your admin
 application/json`**: `fetch` with a string body sends `text/plain` unless you set it, and `IamHttpAdapter` already sets
 it. An admin UI on another subdomain is refused now. Allow its origin as well as the default, with `csrfCheck: (req) =>
 iamDefaultCsrfCheck(req) || ADMIN_ORIGINS.has(origin)`.
+
+**Engines that share one Redis invalidator hear each other's writes.** The invalidator drops its own messages when the
+bus brings them back, and engines that share it send theirs under the same id. So a role revoked through one engine
+stayed granted in the others until their `cacheTTL` ran out. `publish` now hands the event to every engine on the
+invalidator first, whether or not Redis takes it. If you wrote your own invalidator and it drops its own messages, do
+the same in its `publish`.

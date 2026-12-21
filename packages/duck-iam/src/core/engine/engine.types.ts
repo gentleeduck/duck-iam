@@ -447,6 +447,8 @@ export namespace IamEngineTypes {
   /**
    * Cross-instance invalidation: engines `publish` after a write and apply what they receive via `subscribe`.
    * At-least-once delivery is enough, since invalidation is idempotent.
+   * SECURITY: engines can share one invalidator, so `publish` must reach every handler subscribed to it, the
+   * publisher's own included. An invalidator that drops its own messages from the bus has to hand them over itself.
    *
    * @template TRole - Union of valid role IDs.
    */

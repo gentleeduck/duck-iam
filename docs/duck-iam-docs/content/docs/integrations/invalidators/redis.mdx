@@ -223,6 +223,7 @@ This is the full path of a revoke on node A becoming a cache eviction on node B.
     Op->>A: admin.revokeRole u-1, admin
     A->>A: adapter.revokeRole write
     A->>A: cache.invalidateSubject u-1
+    A->>A: hand the event to every engine on this invalidator
     A->>R: PUBLISH signed envelope
     R-->>A: echo back to the publisher
     A->>A: instanceId matches self, ignored
@@ -238,7 +239,9 @@ Three details in that sequence are load-bearing.
 
 **The local invalidation happens first.** `cache.invalidateSubject` clears node A's own caches and *then* calls `invalidator.publish`. Node A is already correct before the broadcast leaves the process, which is why a publish failure is survivable.
 
-**Node A ignores its own message.** Redis delivers a published message to every subscriber on the channel, including the publisher's own subscriber connection. Without the `instanceId` filter, every local mutation would echo back and clear caches the process had already rebuilt - under write load that becomes an invalidation storm. The subscriber compares `payload.instanceId` against its own `instanceId` and returns early on a match. `redis-invalidator.test.ts` loops a published message straight back to its own bus and asserts no handler fires.
+**Node A ignores its own message.** Redis delivers a published message to every subscriber on the channel, including the publisher's own subscriber connection. Without the `instanceId` filter, every local mutation would echo back and clear caches the process had already rebuilt - under write load that becomes an invalidation storm. The subscriber compares `payload.instanceId` against its own `instanceId` and returns early on a match. `redis-invalidator.test.ts` loops a published message straight back to its own bus and asserts it adds nothing.
+
+**Engines that share one invalidator hear each other from `publish`.** The echo carries their invalidator's own `instanceId`, so it cannot reach them. Instead `publish` hands the event to every engine subscribed to that invalidator before it goes on the bus, whether or not Redis takes it. The engine that published clears again what it has just cleared, which costs nothing and publishes nothing. Until 6.0.0 it did not, and a role revoked through one engine stayed granted in the others until their `cacheTTL` ran out.
 
 **Node B applies with `broadcast: false`.** `applyInvalidateEvent` dispatches to the same `invalidate*` functions the local path uses, but with broadcasting suppressed. Without that, B would re-publish what it just received, C would re-publish B's copy, and the channel would never quiesce.
 
@@ -408,7 +411,7 @@ The guards in the diagram carry specific reasoning:
 - **Refusing a signed envelope in unsigned mode.** Unwrapping it without verifying would let an attacker choose `instanceId`. Set it to a value that collides with the receiver's own UUID and the self-echo filter silences *legitimate* invalidations from every other node - a stale-cache attack that leaves no trace. The envelope is dropped instead.
 - **The 30-second replay window.** Checked in both directions (`age > 30_000` or `age < -30_000`), so a message from a node whose clock runs fast is rejected too. Keep the fleet on NTP: this is the failure that looks like a network problem and is not one. A replay *within* the window is dropped too: each node remembers the signatures it accepted in the last 30 seconds (at most 5,000) and applies each one once.
 - **The event vocabulary is drop-only.** `all`, `policies`, `roles`, `subject`; there is no verb that grants anything. The worst a forger with the secret achieves is a cache wipe, never an allow the store does not have.
-- **Handler dispatch is per handler, in its own `try/catch`.** Two engines sharing one invalidator is a documented pattern, and an unguarded loop meant engine A's broken handler left engine B on a stale allow.
+- **Handler dispatch is per handler, in its own `try/catch`.** Two engines sharing one invalidator is a documented pattern, and an unguarded loop meant engine A's broken handler left engine B on a stale allow. The same dispatch runs for an inbound message and for the engines on the invalidator that published.
 
 ### Warn coalescing
 
@@ -542,7 +545,7 @@ const invalidator: IamEngineTypes.IInvalidator = {
 
 Works with NATS, Kafka, RabbitMQ, MQTT, or an in-process `EventEmitter`. Add `status()` if your bus can tell whether events arrive, so that `engine.healthCheck()` can report a node that receives none. Two things the Redis implementation does that a hand-rolled one must decide about deliberately:
 
-1. **Self-echo filtering.** If your bus delivers a publisher's own messages back to it, embed a per-process id and filter on it, or every mutation will clear caches twice.
+1. **Self-echo filtering.** If your bus delivers a publisher's own messages back to it, embed a per-invalidator id and filter on it, or every mutation will clear caches twice. Then hand each event to your own subscribers in `publish`, as the Redis one does: engines that share your invalidator hear each other only that way, and without it a revoke through one stays granted in the others.
 2. **Payload validation.** The snippet above trusts `msg.data` completely. On a bus reachable by anything other than your own fleet, validate the parsed event's `kind` and required fields before handing it to the engine.
 
 ## Gotchas

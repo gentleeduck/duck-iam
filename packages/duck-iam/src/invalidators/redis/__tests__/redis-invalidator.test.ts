@@ -277,7 +277,7 @@ describe('createIamRedisInvalidator', () => {
     expect(warns[0]).toMatch(/coalesced/)
   })
 
-  it('drops self-published messages (instanceId guard, unchanged from P0)', () => {
+  it('drops self-published messages (instanceId guard)', () => {
     const bus = makeBus()
     const ch = `t-self-${Math.random().toString(36).slice(2)}`
     const inv = createIamRedisInvalidator({ channel: ch, client: bus.client, secret: 'k' })
@@ -285,10 +285,11 @@ describe('createIamRedisInvalidator', () => {
     inv.subscribe((e) => received.push(e))
 
     inv.publish({ kind: 'all' })
-    // Loop the message back to ourselves.
+    // `publish` hands the event to its own handlers; the loop back from the bus adds nothing.
+    expect(received).toEqual([{ kind: 'all' }])
     bus.publish(bus.published[0]!)
 
-    expect(received).toEqual([])
+    expect(received).toEqual([{ kind: 'all' }])
   })
 
   describe('pre-auth DoS guard', () => {

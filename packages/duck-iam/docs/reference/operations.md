@@ -460,6 +460,11 @@ Notes on individual gates:
 - Self-echo filtering is by the per-instance UUID in the payload. Without it,
   every local invalidate would come back through the subscriber and re-clear the
   caches the node just rebuilt.
+- So the echo cannot reach the other engines on the same invalidator, and
+  `publish` hands the event to every one of them first, the publisher included
+  (`deliver`). Until 6.0.0 it did not: two engines sharing one invalidator never
+  heard each other, and a revoke through one stayed granted in the other until
+  its `cacheTTL` ran out (`redis-invalidator-handler-isolation.test.ts`).
 - Handler dispatch is per-handler in a `try/catch`. Two engines sharing one
   invalidator is a documented pattern, and an unguarded loop meant engine A's
   broken handler left engine B on a stale allow

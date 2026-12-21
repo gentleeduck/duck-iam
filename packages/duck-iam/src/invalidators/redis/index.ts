@@ -300,6 +300,19 @@ export function createIamRedisInvalidator<TRole extends string = string>(
   }
   const instanceId = generateInstanceId()
   const handlers = new Set<(event: IamEngineTypes.IInvalidateEvent<TRole>) => void>()
+  /**
+   * Hands `event` to every engine subscribed here, each on its own, so one that throws cannot cost another a revoke.
+   * NOTE: this is also how engines that share this invalidator hear each other, since the bus echo is dropped.
+   */
+  const deliver = (event: IamEngineTypes.IInvalidateEvent<TRole>): void => {
+    for (const h of handlers) {
+      try {
+        h(event)
+      } catch (err) {
+        console.error('[@gentleduck/iam:invalidator:redis] invalidation handler threw - continuing', err)
+      }
+    }
+  }
   // SECURITY: refuse an empty key rather than sign with it. `createHmac('sha256', '')` is legal, so the documented
   // `secret: process.env.IAM_INVALIDATE_SECRET` wiring would run "signed" with a key anyone can guess whenever the
   // variable is set but empty - and the unsigned-channel warning would stay silent because a secret was present.
@@ -399,16 +412,9 @@ export function createIamRedisInvalidator<TRole extends string = string>(
             acceptLegacyUnbound,
             seenEnvelopes,
           )
-          // NOTE: skip our own messages by instance id; local caches are already cleared.
+          // NOTE: skip our own messages by instance id; `publish` already handed them to every engine here.
           if (!parsed || parsed.instanceId === instanceId) return
-          // Guard each handler: engines sharing an invalidator must not miss a revoke because another threw.
-          for (const h of handlers) {
-            try {
-              h(parsed.event)
-            } catch (err) {
-              console.error('[@gentleduck/iam:invalidator:redis] invalidation handler threw - continuing', err)
-            }
-          }
+          deliver(parsed.event)
         }),
       )
         .then(() => {
@@ -427,6 +433,10 @@ export function createIamRedisInvalidator<TRole extends string = string>(
 
   return {
     publish(event) {
+      // SECURITY: first, and whatever the bus does. Engines that share this invalidator hear each other only here, so
+      // without it a role revoked through one stayed granted in the others until their caches expired. The engine that
+      // published clears again what it just cleared, which an applied event never publishes.
+      deliver(event)
       let payload: string
       if (secret !== null) {
         // SECURITY: sign the channel too; on a shared secret a signature alone only proves "some tenant".
