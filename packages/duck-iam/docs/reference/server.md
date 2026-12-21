@@ -448,7 +448,7 @@ flowchart TD
     K -.->|throws| ERR
 ```
 
-Guard defaults (`src/server/nest/index.ts`): `getUserId` is `req.user?.id ?? req.user?.sub ?? null`; `getEnvironment` is `iamExtractEnvironment(req)` (so `ip` is `undefined` even though express-backed Nest has `req.ip`); `getResourceId` is `req.params?.id`; `onUnauthorized` builds an `Error` with `status`/`statusCode` 401; `onError` returns `false`.
+Guard defaults (`src/server/nest/index.ts`): `getUserId` is `req.user?.id ?? req.user?.sub ?? null`; `getEnvironment` is `iamExtractEnvironment(req)` (so `ip` is `undefined` even though express-backed Nest has `req.ip`); `getResourceId` is `req.params?.id`; `onUnauthorized` builds an `Error` with `status`/`statusCode` 401; `onError` returns `false`. The guard allows on an `onError` answer of `true` alone, awaited (`allowsOnError`): Nest lets a request through on any truthy answer, and a hook that only logs often returns one, as winston's `logger.error()` returns the logger.
 
 A missing subject id throws what `onUnauthorized` returns, so a client sees 401 for "not logged in" and Nest's 403 for a denied check, as on the other adapters. `getResourceAttributes` receives the resolved `{ action, resource, resourceId, scope }` because the right attributes depend on which resource and scope the check runs against; values must be `AttributeValue`, so use `null` for "absent", never `undefined`.
 

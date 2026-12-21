@@ -238,6 +238,48 @@ describe('iamNestAccessGuard', () => {
     expect(await guard(ctx)).toBe(true)
     expect(onError).toHaveBeenCalledOnce()
   })
+
+  // SECURITY: Nest lets a request through on any truthy answer, and a hook that only logs often returns something: a
+  // winston logger returns itself, and an async hook a promise.
+  it.each([
+    ['a logger', () => ({ error: () => undefined })],
+    ['a promise of false', async () => false],
+    ['the text "false"', () => 'false'],
+  ])('an onError that answers %s denies', async (_name, answer) => {
+    vi.spyOn(engine, 'can').mockRejectedValue(new Error('boom'))
+    const guard = iamNestAccessGuard(engine, { onError: answer as unknown as () => boolean })
+    const handler = function h() {}
+    Object.defineProperty(handler, '__accessMeta', { value: { action: 'delete', resource: 'post' } })
+    expect(await guard(makeCtx({ user: { id: 'u' }, handler }))).toBe(false)
+  })
+
+  it('an onError that answers a promise of true allows', async () => {
+    vi.spyOn(engine, 'can').mockRejectedValue(new Error('boom'))
+    const guard = iamNestAccessGuard(engine, { onError: async () => true })
+    const handler = function h() {}
+    Object.defineProperty(handler, '__accessMeta', { value: { action: 'delete', resource: 'post' } })
+    expect(await guard(makeCtx({ user: { id: 'u' }, handler }))).toBe(true)
+  })
+
+  it.each([
+    ['unreadable metadata', { value: 'not an object' }, { id: 'u' }, (): string => 'u'],
+    [
+      'a getUserId that throws',
+      { value: { action: 'read', resource: 'post' } },
+      { id: 'u' },
+      (): never => {
+        throw new Error('no session')
+      },
+    ],
+  ])('a truthy onError answer for %s denies too', async (_name, meta, user, getUserId) => {
+    const handler = function h() {}
+    Object.defineProperty(handler, '__accessMeta', meta)
+    const guard = iamNestAccessGuard(engine, {
+      getUserId: getUserId as () => string,
+      onError: (() => ({ error: () => undefined })) as unknown as () => boolean,
+    })
+    expect(await guard(makeCtx({ user, handler }))).toBe(false)
+  })
 })
 
 describe('createIamEngineProvider', () => {

@@ -133,8 +133,11 @@ export namespace IamNest {
     ) => Readonly<IamPrimitives.Attributes> | Promise<Readonly<IamPrimitives.Attributes>>
     /** Defaults to a 401. */
     onUnauthorized?: RequestErrorBuilder
-    /** Handles thrown errors during evaluation; return `true` to allow, `false` to deny. */
-    onError?: (err: Error, request: NestRequest) => boolean
+    /**
+     * Handles thrown errors during evaluation; return `true` to allow. Anything else denies, so a hook that only logs
+     * and returns what the logger returned denies too. May be async.
+     */
+    onError?: (err: Error, request: NestRequest) => boolean | Promise<boolean>
   }
 
   /**
@@ -281,6 +284,13 @@ export function iamNestAccessGuard<
     onUnauthorized = () => adminHttpError('Unauthorized', 401),
     onError = () => false,
   } = opts
+  /**
+   * Whether `onError` lets the request through.
+   * SECURITY: Nest allows on any truthy answer, and a hook that only logs often returns one, such as a winston logger
+   * returning itself. Only `true` allows.
+   */
+  const allowsOnError = async (err: Error, request: NestRequest): Promise<boolean> =>
+    (await onError(err, request)) === true
 
   return async (context: NestExecutionContext): Promise<boolean> => {
     const request = context.switchToHttp().getRequest()
@@ -292,7 +302,7 @@ export function iamNestAccessGuard<
     if (meta === undefined) {
       // SECURITY: decorated but unreadable is a check that cannot run. It goes to `onError` (deny by default), so the
       // operator sees why instead of a silent 403.
-      return onError(
+      return allowsOnError(
         new Error(
           '[@gentleduck/iam:nest] handler carries @IamAuthorize metadata that is not readable ' +
             '(expected an object with optional string action/resource/scope and boolean infer); denying.',
@@ -306,7 +316,7 @@ export function iamNestAccessGuard<
       // Inside its own try, like every other extractor, so a throwing `getUserId` reaches `onError`.
       userId = getUserId(request)
     } catch (err) {
-      return onError(toError(err), request)
+      return allowsOnError(toError(err), request)
     }
     // SECURITY: kept outside both try blocks, so `onUnauthorized`'s default 401 reaches Nest's exception filter
     // directly - matching every other adapter's "401 without a user, 403 on deny" - instead of being re-caught
@@ -339,7 +349,7 @@ export function iamNestAccessGuard<
         scope,
       )
     } catch (err) {
-      return onError(toError(err), request)
+      return allowsOnError(toError(err), request)
     }
   }
 }

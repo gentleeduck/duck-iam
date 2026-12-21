@@ -250,7 +250,7 @@ export function iamNestAccessGuard<
 | `getScope` | `(req: NestRequest) => TScope \| undefined` | none | Used only when the decorator carries no `scope`. Without either, a scoped grant does not apply and a rule reading `scope` cannot fire. |
 | `getResourceAttributes` | `(req, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | Since 5.2.0. Computes `resource.attributes` before the check. |
 | `onUnauthorized` | `(req: NestRequest) => Error` | an `Error` with `status`/`statusCode` `401`, message `Unauthorized` | Builds the error thrown when `getUserId` names no subject. |
-| `onError` | `(err: Error, req: NestRequest) => boolean` | `() => false` | The decision when the check throws. Returning `true` fails open. |
+| `onError` | `(err: Error, req: NestRequest) => boolean \| Promise<boolean>` | `() => false` | The decision when the check throws. Only `true` allows, which fails open; any other answer denies. |
 
 ```ts
 const canActivate = iamNestAccessGuard(engine, {
@@ -271,7 +271,7 @@ The default `getUserId` reads `req.user.id` then `req.user.sub`, both populated 
 </Callout>
 
 <Callout tone="warning" title="onError decides the verdict">
-`onError` returns a boolean that becomes the guard's answer, not a response. The default `() => false` denies, which is the fail-closed posture the rest of the engine takes. Returning `true` turns an adapter outage into blanket access; the test `custom onError can override result` exists to document that it is possible, not that it is advisable.
+`onError` returns a boolean that becomes the guard's answer, not a response. The default `() => false` denies, which is the fail-closed posture the rest of the engine takes. Returning `true` turns an adapter outage into blanket access; the test `custom onError can override result` exists to document that it is possible, not that it is advisable. Only `true` allows: a hook that returns what its logger returned, such as `logger.error(err)` on winston, which returns the logger, denies.
 </Callout>
 
 ### `getResourceAttributes`

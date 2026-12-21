@@ -148,10 +148,12 @@ route template from `request.path` and `request.route`, which Express's request 
 ambiguous path such as `/public/../admin` was not refused. The guard now reads `request.url` and
 `request.routeOptions.url` there.
 
-**A hook that answers nothing no longer lets a request through on Hono and Next.** On Hono, and in Next's
+**A hook that only logs no longer lets a request through on Hono, Next and Nest.** On Hono, and in Next's
 `createIamNextMiddleware`, the request went on to the route when `onDenied`, `onError` or `onUnauthorized` gave no
 response, as a hook that only logs does. The types ask for a `Response`, so such a hook took plain JavaScript or a cast.
-It now gets the default response, and so do the hooks of `withIamAccess` and of both admin routers.
+It now gets the default response, and so do the hooks of `withIamAccess` and of both admin routers. Nest's guard let the
+request through when its `onError` returned anything truthy, such as the winston logger that `logger.error()` returns.
+Only `true` allows now, and the hook may be async.
 
 **A grant no longer outlives its role on Redis.** `assignRole` checked that the role was there, then added the grant. A
 `deleteRole` that ran in between removed the role and its grants before that grant existed, so it stayed, and whoever
