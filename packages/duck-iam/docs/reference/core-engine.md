@@ -1536,11 +1536,12 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   be gone with nothing written back.
 - **The validator is lazily imported** (~7 KB gzipped) and memoised, so only the
   first admin write waits for it.
-- **`savePolicy`, `saveRole` and `import` refuse a write past the table's size.**
-  `assertTableFits` reads the stored rows, puts the written ones over those of
-  their ids (`rowsAfterWrite`), and counts the table's pairs with
-  `tableNameCounts`. Past `IAM_MAX_TABLE_PAIRS` it throws `IAM_VALIDATION_FAILED`
-  with `LIMIT_EXCEEDED`. Refused at `compileTable` instead, the write would deny
+- **`savePolicy`, `saveRole` and `import` refuse a write the engine would not load.**
+  `assertStoreFits` reads the stored rows, puts the written ones over those of
+  their ids (`rowsAfterWrite`), and counts them against the engine's `maxPolicies`
+  and `maxRoles` (`rowCaps`, which the transaction view passes as well), then the
+  table's pairs with `tableNameCounts`. Past any of them it throws
+  `IAM_VALIDATION_FAILED` with `LIMIT_EXCEEDED`. Refused at `compileTable` instead, the write would deny
   every check, the admin's own with them. Two writes at once can pass it together;
   the table's own refusal then holds. The read costs each write one listing of
   the store, so a loop of thousands of saves is slower than one `import`. A list

@@ -694,3 +694,79 @@ describe('a table too large to build', () => {
     expect(await engine.can('u1', 'a0', POST_CHECK)).toBe(true)
   })
 })
+
+// SECURITY: the engine refuses to load more policies than `maxPolicies` or roles than `maxRoles`, and every check is then
+// denied, the admin's own with them. The write that would get there is refused instead, as one past the table's size.
+describe('a store with more rows than the engine loads', () => {
+  const POST_CHECK = { attributes: {}, type: 'post' }
+  const reader: AccessControl.IRole = {
+    id: 'reader',
+    name: 'reader',
+    permissions: [{ action: 'read', resource: 'post' }],
+  }
+  const policy = (id: string): AccessControl.IPolicy => ({ algorithm: 'deny-overrides', id, name: id, rules: [] })
+  const role = (id: string): AccessControl.IRole => ({ id, name: id, permissions: [] })
+
+  const capped = () => {
+    const stored = new IamMemoryAdapter({ assignments: { u1: ['reader'] }, policies: [policy('p1')], roles: [reader] })
+    // `withClient` hands out the same rows, as a transaction over them would.
+    const adapter = Object.assign(stored, { withClient: () => stored })
+    const engine = new IamEngine({ adapter, maxPolicies: 2, maxRoles: 2, mode: 'development' })
+    return { adapter, engine }
+  }
+
+  const issuesOf = async (write: Promise<unknown>): Promise<readonly string[]> => {
+    try {
+      await write
+    } catch (err) {
+      return metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED').issues
+    }
+    return []
+  }
+
+  it('admin.savePolicy refuses the policy past maxPolicies, and saves over a stored one', async () => {
+    const { adapter, engine } = capped()
+    await engine.admin.savePolicy(policy('p2'))
+    expect(await issuesOf(engine.admin.savePolicy(policy('p3')))).toEqual([
+      'LIMIT_EXCEEDED: The store would hold 3 policies; maxPolicies is 2',
+    ])
+    expect(await adapter.getPolicy('p3')).toBeNull()
+    await engine.admin.savePolicy({ ...policy('p2'), name: 'renamed' })
+    expect(await engine.can('u1', 'read', POST_CHECK)).toBe(true)
+  })
+
+  it('admin.saveRole refuses the role past maxRoles', async () => {
+    const { adapter, engine } = capped()
+    await engine.admin.saveRole(role('second'))
+    expect(await issuesOf(engine.admin.saveRole(role('third')))).toEqual([
+      'LIMIT_EXCEEDED: The store would hold 3 roles; maxRoles is 2',
+    ])
+    expect(await adapter.getRole('third')).toBeNull()
+    expect(await engine.can('u1', 'read', POST_CHECK)).toBe(true)
+  })
+
+  it('admin.import counts the rows it keeps', async () => {
+    const { adapter, engine } = capped()
+    const snapshot = {
+      exportedAt: new Date(0).toISOString(),
+      policies: [policy('p2'), policy('p3')],
+      roles: [],
+      schemaVersion: 1 as const,
+    }
+    expect(await issuesOf(engine.admin.import(snapshot))).toEqual([
+      'LIMIT_EXCEEDED: The store would hold 3 policies; maxPolicies is 2',
+    ])
+    expect(await adapter.getPolicy('p2')).toBeNull()
+    await engine.admin.import({ ...snapshot, roles: [reader] }, { mode: 'replace' })
+    expect(await engine.can('u1', 'read', POST_CHECK)).toBe(true)
+  })
+
+  it('the admin of a transaction view counts against the same caps', async () => {
+    const { adapter, engine } = capped()
+    await engine.admin.savePolicy(policy('p2'))
+    const bound = engine.withTransaction('tx')
+    expect(await issuesOf(bound.admin.savePolicy(policy('p3')))).toEqual([
+      'LIMIT_EXCEEDED: The store would hold 3 policies; maxPolicies is 2',
+    ])
+  })
+})

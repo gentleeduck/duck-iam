@@ -3,7 +3,7 @@ import { createPending, type Pending } from '../pending'
 import type { AccessControl, IamAdapter, IamClient, IamRequest } from '../types'
 import type { IamEngine as IamEngineImpl } from './engine'
 import { DEFAULT_HOOK_TIMEOUT_MS, safeHookCall } from './engine.hooks'
-import { createAdmin } from './engine.libs'
+import { createAdmin, rowCapsOf } from './engine.libs'
 import type { IamEngineTypes } from './engine.types'
 
 /** The transaction-bound view of an {@link IamEngineImpl}. */
@@ -115,6 +115,7 @@ export function buildBoundEngine<
       },
     },
     mutations,
+    rowCaps: rowCapsOf(config),
   })
   // `local.admin` would write through the transaction but invalidate and emit outside `pending`.
   Object.defineProperty(local, 'admin', { value: admin })

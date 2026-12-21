@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import type { AccessControl, IamAdapter, IamPrimitives } from '../../types'
-import { createAdmin } from '../engine.libs'
+import { createAdmin, rowCapsOf } from '../engine.libs'
 import { IamEngine } from '../index'
 
 const POLICY: AccessControl.IPolicy = {
@@ -149,6 +149,7 @@ describe('adapterTimeoutMs bounds the admin facade, not only the decision path',
     adapter.hang.add('listPolicies')
     const admin = createAdmin(adapter, {
       cache: { invalidatePolicies: () => {}, invalidateRoles: () => {}, invalidateSubject: () => {} },
+      rowCaps: rowCapsOf({}),
     })
     expect(await settle(admin.listPolicies(), 150)).toBe('HUNG')
   })

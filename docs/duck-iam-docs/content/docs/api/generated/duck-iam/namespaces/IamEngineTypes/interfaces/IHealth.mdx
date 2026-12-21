@@ -3,7 +3,7 @@ title: "Interface: IHealth"
 description: "Output of engine.healthCheck(). Wire to your /healthz route."
 ---
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:497](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L497)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:498](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L498)
 
 Output of `engine.healthCheck()`. Wire to your `/healthz` route.
 
@@ -13,7 +13,7 @@ Output of `engine.healthCheck()`. Wire to your `/healthz` route.
 
 > `readonly` **adapter**: `"ok"` \| `"fail"`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:501](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L501)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:502](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L502)
 
 IamAdapter probe outcome.
 
@@ -23,7 +23,7 @@ IamAdapter probe outcome.
 
 > `readonly` **adapterLatencyMs**: `number`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:505](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L505)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:506](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L506)
 
 Latency of the adapter probe in milliseconds (rounded).
 
@@ -33,7 +33,7 @@ Latency of the adapter probe in milliseconds (rounded).
 
 > `readonly` **cacheHitRate**: `number`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:503](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L503)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:504](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L504)
 
 Aggregate cache hit rate across all caches. `0` when no traffic yet.
 
@@ -43,7 +43,7 @@ Aggregate cache hit rate across all caches. `0` when no traffic yet.
 
 > `readonly` `optional` **invalidator?**: \{ `subscribed`: `false`; \}
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:512](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L512)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:513](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L513)
 
 Present when the invalidator is not receiving, so peer revocations stay cached for up to `cacheTTL`.
 NOTE: `ok` stays `true`, since failing every replica at once would be an outage. Misses a dropped subscription.
@@ -58,7 +58,7 @@ NOTE: `ok` stays `true`, since failing every replica at once would be an outage.
 
 > `readonly` `optional` **lastError?**: `string`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:507](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L507)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:508](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L508)
 
 IamAdapter error message when `adapter === 'fail'`.
 
@@ -68,7 +68,7 @@ IamAdapter error message when `adapter === 'fail'`.
 
 > `readonly` **ok**: `boolean`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:499](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L499)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:500](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L500)
 
 Overall result; `false` means the orchestrator should pull this instance.
 

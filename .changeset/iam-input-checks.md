@@ -75,7 +75,9 @@ every limit of `validatePolicy` could ask for about twenty gigabytes. The table 
 `admin.saveRole` and `admin.import` refuse the write that would get there, with `IAM_VALIDATION_FAILED` and the issue
 `LIMIT_EXCEEDED`. To count, each of them now reads the stored policies and roles once, so a loop that saves thousands of
 rows one at a time is slower: use `admin.import` for those. A stored row the adapter cannot read is left out of the
-count, so it does not stop the write that repairs it. Ten actions on a hundred resources are 1,000 pairs.
+count, so it does not stop the write that repairs it. Ten actions on a hundred resources are 1,000 pairs. They also
+refuse a write that would take the store past `maxPolicies` or `maxRoles`, after which the engine loaded no row and
+denied every check as well.
 
 `validatePolicy()` reports such a pattern as `ERR_REGEX_CATASTROPHIC`. In a check its policy denies if it holds any deny
 rule, and `onPolicyError` names the field. **Run the new `validatePolicy()` over your stored policies before you put

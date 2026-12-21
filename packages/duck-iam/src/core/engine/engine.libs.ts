@@ -173,6 +173,20 @@ export function runSingleFlightKeyed<K, T>(
   )
 }
 
+/** `maxPolicies` and `maxRoles` when the config sets none. */
+export const DEFAULT_MAX_ROWS = 10_000
+
+/** The most policies and the most roles an engine with `config` loads. */
+export function rowCapsOf(config: { readonly maxPolicies?: number; readonly maxRoles?: number }): IRowCaps {
+  return { maxPolicies: config.maxPolicies ?? DEFAULT_MAX_ROWS, maxRoles: config.maxRoles ?? DEFAULT_MAX_ROWS }
+}
+
+/** See {@link rowCapsOf}. */
+export interface IRowCaps {
+  readonly maxPolicies: number
+  readonly maxRoles: number
+}
+
 /** The rows of a list that was read, or none when the adapter could not read one of them. */
 function readableOrNone<TRow>(result: PromiseSettledResult<TRow[]>): readonly TRow[] {
   if (result.status === 'fulfilled') return result.value
@@ -187,6 +201,11 @@ function rowsAfterWrite<TRow extends { readonly id: string }>(
   written: readonly TRow[],
 ): TRow[] {
   return [...new Map([...stored, ...written].map((row) => [row?.id, row])).values()]
+}
+
+/** A `LIMIT_EXCEEDED` issue that says which limit a write would pass. */
+function limitExceeded(message: string): IamValidate.IIssue {
+  return { code: 'LIMIT_EXCEEDED', message, type: 'error' }
 }
 
 /** Throw if the validate result has any `error`-type issue. */
@@ -762,6 +781,8 @@ export function createAdmin<
      * PERF: omitted unless `hooks.onMutation` is set, so an unobserved install allocates no events.
      */
     mutations?: { emit(event: IamEngineTypes.IMutationEvent<TRole, TScope>): void | Promise<void> }
+    /** The engine's `maxPolicies` and `maxRoles`, which a write must not take the store past. */
+    rowCaps: IRowCaps
   },
 ): IamEngineTypes.IAdmin<TAction, TResource, TRole, TScope> {
   /** Runs one adapter call under `adapterTimeoutMs`; unbounded when the caller wired no `withTimeout`. */
@@ -783,24 +804,32 @@ export function createAdmin<
     return [readableOrNone(policies), readableOrNone(roles)] as const
   }
   /**
-   * Refuses a write after which the table would hold more than {@link IAM_MAX_TABLE_PAIRS} cells.
-   * SECURITY: the table would then not be built, and every check would be denied, the admin's own with them. Refused
-   * here, only the write fails. Two writes at once can pass it together, and then the table's own refusal holds.
+   * Refuses a write after which the engine would not load the store: more policies than `maxPolicies`, more roles than
+   * `maxRoles`, or a table of more than {@link IAM_MAX_TABLE_PAIRS} cells.
+   * SECURITY: every check would then be denied, the admin's own with them. Refused here, only the write fails. Two
+   * writes at once can pass it together, and then the engine's own refusal holds.
    */
-  const assertTableFits = async (
+  const assertStoreFits = async (
     kind: 'policy' | 'role',
     policies: readonly AccessControl.IPolicy[],
     roles: readonly AccessControl.IRole[],
   ): Promise<void> => {
+    const { maxPolicies, maxRoles } = engine.rowCaps
+    const over: IamValidate.IIssue[] = []
+    if (policies.length > maxPolicies) {
+      over.push(limitExceeded(`The store would hold ${policies.length} policies; maxPolicies is ${maxPolicies}`))
+    }
+    if (roles.length > maxRoles) {
+      over.push(limitExceeded(`The store would hold ${roles.length} roles; maxRoles is ${maxRoles}`))
+    }
+    if (over.length > 0) throwIamValidationFailed(kind, over)
     const { tableNameCounts } = await import('./compiled/compiled.compile')
     const { actions, resources } = tableNameCounts(roles, policies)
     if (actions * resources <= IAM_MAX_TABLE_PAIRS) return
     throwIamValidationFailed(kind, [
-      {
-        code: 'LIMIT_EXCEEDED',
-        message: `The table would hold ${actions} actions x ${resources} resources = ${actions * resources} pairs; the limit is ${IAM_MAX_TABLE_PAIRS}`,
-        type: 'error',
-      },
+      limitExceeded(
+        `The table would hold ${actions} actions x ${resources} resources = ${actions * resources} pairs; the limit is ${IAM_MAX_TABLE_PAIRS}`,
+      ),
     ])
   }
   /**
@@ -967,7 +996,7 @@ export function createAdmin<
       const { validatePolicy } = await _getValidate()
       assertValidOrThrow('policy', validatePolicy(policy))
       const [policies, roles] = await storedRowsToCount()
-      await assertTableFits('policy', rowsAfterWrite(policies, [policy]), roles)
+      await assertStoreFits('policy', rowsAfterWrite(policies, [policy]), roles)
       await writeThenInvalidate(
         () => run(() => adapter.savePolicy(policy, opts), 'admin.savePolicy'),
         () => engine.cache.invalidatePolicies(),
@@ -995,7 +1024,7 @@ export function createAdmin<
       const { validateRole } = await _getValidate()
       assertValidOrThrow('role', validateRole(role))
       const [policies, roles] = await storedRowsToCount()
-      await assertTableFits('role', policies, rowsAfterWrite(roles, [role]))
+      await assertStoreFits('role', policies, rowsAfterWrite(roles, [role]))
       await writeThenInvalidate(
         () => run(() => adapter.saveRole(role, opts), 'admin.saveRole'),
         () => engine.cache.invalidateRoles(role.id),
@@ -1157,7 +1186,7 @@ export function createAdmin<
       // `replace` deletes the stored rows it does not bring, so it must read every one, and one it cannot read stops it.
       const [existingPolicies, existingRoles] = mode === 'replace' ? await storedRows() : await storedRowsToCount()
       // Before any write, so a refused import leaves the store as it was. In merge mode the stored rows stay.
-      await assertTableFits(
+      await assertStoreFits(
         'policy',
         rowsAfterWrite(mode === 'replace' ? [] : existingPolicies, snapshot.policies),
         rowsAfterWrite(mode === 'replace' ? [] : existingRoles, snapshot.roles),

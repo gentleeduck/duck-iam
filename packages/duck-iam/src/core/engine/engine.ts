@@ -35,6 +35,7 @@ import {
   reportDeadPolicyTargets,
   reportUnmatchableRules,
   reportUnreachableRoleTargets,
+  rowCapsOf,
   runSingleFlight,
   VALID_MODES,
   VALID_SCOPE_COMBINES,
@@ -335,8 +336,9 @@ export class IamEngine<
       )
     }
 
-    this._maxPolicies = config.maxPolicies ?? 10_000
-    this._maxRoles = config.maxRoles ?? 10_000
+    const { maxPolicies, maxRoles } = rowCapsOf(config)
+    this._maxPolicies = maxPolicies
+    this._maxRoles = maxRoles
     this._adapterTimeoutMs = config.adapterTimeoutMs ?? 5_000
     this._hookTimeoutMs = config.hookTimeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS
     this._maxConcurrentSubjectLoads = config.maxConcurrentSubjectLoads ?? DEFAULT_MAX_CONCURRENT_SUBJECT_LOADS
@@ -1246,6 +1248,7 @@ export class IamEngine<
   get admin(): IamEngineTypes.IAdmin<TAction, TResource, TRole, TScope> {
     this._admin ??= createAdmin<TAction, TResource, TRole, TScope>(this._adapter, {
       cache: this.cache,
+      rowCaps: { maxPolicies: this._maxPolicies, maxRoles: this._maxRoles },
       withTimeout: (fn, label) => this._withTimeout(fn, label),
       // PERF: omitted without `onMutation`, so no events are built.
       ...(this._hooks.onMutation !== undefined && {

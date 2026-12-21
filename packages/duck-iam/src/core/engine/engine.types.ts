@@ -399,10 +399,11 @@ export namespace IamEngineTypes {
     readonly policyCombine?: AccessControl.PolicyCombine
     /**
      * Cap on policies loaded from the adapter. Defaults to `10_000`.
-     * An over-cap load throws on cache fill; lower it to fail loudly on a runaway adapter.
+     * An over-cap load throws on cache fill; lower it to fail loudly on a runaway adapter. `admin.savePolicy` and
+     * `admin.import` refuse a write past it.
      */
     readonly maxPolicies?: number
-    /** Hard ceiling on roles loaded from the adapter. Defaults to `10_000`. */
+    /** Hard ceiling on roles loaded from the adapter. Defaults to `10_000`. The admin refuses a write past it. */
     readonly maxRoles?: number
     /**
      * Must be `true` to use `defaultEffect: 'allow'`, in either mode; the constructor refuses it otherwise.

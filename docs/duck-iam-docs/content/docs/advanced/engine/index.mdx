@@ -115,8 +115,8 @@ const engine = iamEngine({ adapter })
 | `mode` | `'development' \| 'production'` | `'production'` | Return shape, and whether the interpreter runs alongside the compiled table |
 | `hooks` | `IamEngineTypes.IHooks` | `{}` | Lifecycle hooks |
 | `policyCombine` | `'and' \| 'allow-overrides' \| 'first-applicable'` | `'and'` | How verdicts from separate policies merge |
-| `maxPolicies` | `number` | `10000` | Hard ceiling on policies read from the adapter |
-| `maxRoles` | `number` | `10000` | Hard ceiling on roles read from the adapter |
+| `maxPolicies` | `number` | `10000` | Hard ceiling on policies read from the adapter. `admin.savePolicy` and `admin.import` refuse a write past it. |
+| `maxRoles` | `number` | `10000` | Hard ceiling on roles read from the adapter. `admin.saveRole` and `admin.import` refuse a write past it. |
 | `allowFailOpen` | `boolean` | `false` | Required acknowledgement for `defaultEffect: 'allow'` |
 | `adapterTimeoutMs` | `number` | `5000` | Per-adapter-call timeout; `0` disables it and logs a warning |
 | `hookTimeoutMs` | `number` | `5000` | How long `beforeEvaluate`, `afterEvaluate`, `onDeny`, `onError` and `onMutation` are waited for; `0` waits forever and logs a warning |
