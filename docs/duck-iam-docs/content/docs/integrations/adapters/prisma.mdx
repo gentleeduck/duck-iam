@@ -190,7 +190,7 @@ Row shapes are exported alongside it: `IamPrisma.IPolicyRow`, `IRoleRow`, `IAssi
 
 ## Storage layout
 
-Four models, one relation. `AccessAssignment.roleId` references `AccessRole.id` and cascades on delete; nothing else is related.
+Four models, one relation. `AccessAssignment.roleId` references `AccessRole.id` and cascades on delete; nothing else is related. The adapter does not rely on the relation: it deletes a role's grants itself, and looks a role up before it grants it, because `relationMode = "prisma"` checks no foreign key on a create.
 
 <MermaidDiagram chart={`erDiagram
     AccessRole ||--o{ AccessAssignment : "roleId onDelete Cascade"

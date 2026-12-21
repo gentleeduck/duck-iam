@@ -144,11 +144,14 @@ before those columns existed.
 Constraints on every dialect:
 
 - `pk_iam_assignments` on `id`.
-- `fk_iam_assignments_role` → `iam_roles(id)`, `ON DELETE CASCADE`. This is what
-  makes `assignRole` refuse an unknown role, and it does work no application
-  check can: it stops `deleteRole` leaving orphan grants that a role later
-  recreated under the same id would resurrect
-  (`src/shared/assignment-target.ts`). The constraint cannot reach the other
+- `fk_iam_assignments_role` → `iam_roles(id)`, `ON DELETE CASCADE`. The adapter
+  does the same work itself, since SQLite checks a foreign key only on a
+  connection that turns the checks on: `deleteRole` deletes the role's grants
+  before the role, and `assignRole` and `assignRoleMany` look the role up before
+  they write (`src/shared/assignment-target.ts`). An orphan grant would go to
+  everyone who held it as soon as a role is recreated under the same id. Where
+  the key is checked, it still refuses a grant that races a role delete, which
+  the look-up cannot. The constraint cannot reach the other
   place a role id is written down — `iam_roles.inherits` is a JSON array, not a
   referencing column — so `deleteRole` sweeps those edges itself
   (`iamRoleWithoutInherit`), on every adapter but http, which leaves it to the

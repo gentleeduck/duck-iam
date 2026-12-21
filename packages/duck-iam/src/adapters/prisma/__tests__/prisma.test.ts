@@ -63,7 +63,11 @@ function matchesWhere(row: AssignmentRow, where: Record<string, unknown>): boole
   return true
 }
 
-function makePrismaMock() {
+/**
+ * `foreignKeys: false` is a database that holds no key on `AccessAssignment.roleId`. Prisma's `relationMode = "prisma"`
+ * checks none on a create, and a schema can leave out `onDelete: Cascade`.
+ */
+function makePrismaMock({ foreignKeys = true } = {}) {
   const policies = new Map<string, PolicyRow>()
   const roles = new Map<string, RoleRow>()
   const assignments: AssignmentRow[] = []
@@ -99,7 +103,7 @@ function makePrismaMock() {
       deleteMany: vi.fn(async ({ where }: { where: { id: string } }) => {
         const count = roles.delete(where.id) ? 1 : 0
         // INFO: `AccessAssignment.role` is `onDelete: Cascade`, so the database drops the grants with the role.
-        for (let i = assignments.length - 1; i >= 0; i--) {
+        for (let i = assignments.length - 1; foreignKeys && i >= 0; i--) {
           if (assignments[i]?.roleId === where.id) assignments.splice(i, 1)
         }
         return { count }
@@ -129,7 +133,7 @@ function makePrismaMock() {
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
         const row = data as unknown as AssignmentRow
         // INFO: `AccessAssignment.role` is a required relation, so a grant naming a missing role raises P2003.
-        if (!roles.has(row.roleId)) {
+        if (foreignKeys && !roles.has(row.roleId)) {
           throw prismaError('P2003', 'Foreign key constraint failed on the field: `roleId`')
         }
         const clash = assignments.some(
@@ -185,6 +189,14 @@ function makePrismaMock() {
 runAdapterCompliance('IamPrismaAdapter', () => new IamPrismaAdapter(makePrismaMock()), {
   supports: OPTIONAL_SUPPORT.IamPrismaAdapter,
 })
+
+// SECURITY: a grant of a role that is not stored, or one left by a deleted role, applies once a role is created
+// under that id. The adapter must hold that line itself where the database does not.
+runAdapterCompliance(
+  'IamPrismaAdapter (no foreign key)',
+  () => new IamPrismaAdapter(makePrismaMock({ foreignKeys: false })),
+  { supports: OPTIONAL_SUPPORT.IamPrismaAdapter },
+)
 
 runEngineCapabilityCompliance('IamPrismaAdapter', () => new IamPrismaAdapter(makePrismaMock()))
 

@@ -2,7 +2,7 @@ import { throwIamError } from '../../core/errors'
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../../core/types'
 import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../../core/validate'
 import { iamAssertNoAssignOptions } from '../../shared/assign-options'
-import { iamUnknownRoleError } from '../../shared/assignment-target'
+import { iamAssertRoleExists, iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
 import {
   iamAssertSavablePolicy,
@@ -265,10 +265,13 @@ export class IamPrismaAdapter<
   }
 
   /**
-   * Removes a role by ID and every `inherits` edge pointing at it; a missing row is a no-op.
-   * SECURITY: an orphan edge re-attaches to a role recreated under the same id, as an orphan grant would.
+   * Removes a role by ID, with its grants and every `inherits` edge pointing at it; a missing row is a no-op.
+   * SECURITY: an orphan grant or edge re-attaches to a role recreated under the same id. The grants are deleted here,
+   * not left to `onDelete: Cascade`, which a database without the key never runs. They go first, so a failed role
+   * delete leaves the role without holders rather than grants without a role.
    */
   async deleteRole(id: string): Promise<void> {
+    await this._prisma.accessAssignment.deleteMany({ where: { roleId: id } })
     await this._prisma.accessRole.deleteMany({ where: { id } })
     for (const row of await this._prisma.accessRole.findMany()) {
       const role = this._readRole(row)
@@ -318,6 +321,9 @@ export class IamPrismaAdapter<
       where: { roleId, scope: scope ?? null, subjectId },
     })
     if (existing.length > 0) return
+    // `relationMode = "prisma"` checks no foreign key on a create, so the role is looked up first. The key, where there
+    // is one, still refuses a role deleted between the two.
+    iamAssertRoleExists('prisma', (await this._prisma.accessRole.findUnique({ where: { id: roleId } })) !== null)
     try {
       await this._prisma.accessAssignment.create({
         data: { roleId, scope: scope ?? null, subjectId, ...provenance(opts?.actor).create },

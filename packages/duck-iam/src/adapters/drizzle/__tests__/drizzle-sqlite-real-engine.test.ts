@@ -8,6 +8,8 @@ import { drizzle } from 'drizzle-orm/sqlite-proxy'
 import { describe, expect, it, vi } from 'vitest'
 import { hasIamErrorCode } from '../../../core/errors'
 import type { AccessControl } from '../../../core/types'
+import { runAdapterCompliance } from '../../__compliance__/compliance'
+import { OPTIONAL_SUPPORT } from '../../__compliance__/optional-support'
 import type { IamDrizzle } from '../index'
 import { IamDrizzleAdapter } from '../index'
 import { iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs } from '../sqlite'
@@ -49,9 +51,9 @@ interface IGates {
  * Real in-memory SQLite via drizzle's proxy driver. `log` records statements in order; the gates interleave writers.
  * NOTE: the mysql race sits between two statements, so `after` holds a writer once its read has answered "absent".
  */
-function makeEngine(log: string[], gates?: IGates) {
-  const raw = new DatabaseSync(':memory:')
-  raw.exec(DDL)
+function makeEngine(log: string[], gates?: IGates, { ddl = DDL, foreignKeys = true } = {}) {
+  const raw = new DatabaseSync(':memory:', { enableForeignKeyConstraints: foreignKeys })
+  raw.exec(ddl)
   const db = drizzle(async (sql, params, method) => {
     log.push(sql)
     await gates?.before?.(sql)
@@ -67,6 +69,12 @@ function makeEngine(log: string[], gates?: IGates) {
   })
   return { db, raw }
 }
+
+/** The DDL above with the foreign key the shipped schema puts on `role_id`. */
+const DDL_WITH_ROLE_KEY = DDL.replace(
+  'role_id text not null,',
+  'role_id text not null references iam_roles (id) on delete cascade,',
+)
 
 const TABLES = { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles }
 const OPS = { and, eq, gt, inArray, isNull, or }
@@ -317,11 +325,12 @@ describe('drizzle grants and revokes, against a real SQLite engine', () => {
   })
 
   it('assignRole reports a database failure as it is, not as an unknown role', async () => {
-    const { db } = makeEngine([], {
+    const { db, raw } = makeEngine([], {
       before: (sql) => {
         if (/^\s*insert/i.test(sql)) throw new Error('SQLITE_BUSY: database is locked')
       },
     })
+    raw.exec("insert into iam_roles (id, name, permissions) values ('editor', 'Editor', '[]')")
     const err = await adapterFor('sqlite', db)
       .assignRole('sub-1', 'editor')
       .catch((e: unknown) => e)
@@ -403,3 +412,14 @@ describe('drizzle setSubjectAttributes when the read fails, against a real SQLit
     expect(JSON.parse(String(storedData(raw)?.data))).toEqual({ tier: 'silver' })
   })
 })
+
+// SECURITY: SQLite checks a foreign key only on a connection that turns the checks on, and `bun:sqlite` and the
+// `sqlite3` shell leave them off. The grants of a deleted role must go with it, and a grant of a role that is not
+// stored must be refused, either way: otherwise a role recreated under an old id goes to its old holders again.
+for (const foreignKeys of [true, false]) {
+  runAdapterCompliance(
+    `IamDrizzleAdapter @ real SQLite (foreign keys ${foreignKeys ? 'on' : 'off'})`,
+    () => adapterFor('sqlite', makeEngine([], undefined, { ddl: DDL_WITH_ROLE_KEY, foreignKeys }).db),
+    { supports: OPTIONAL_SUPPORT.IamDrizzleAdapter },
+  )
+}

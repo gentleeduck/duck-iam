@@ -9,7 +9,7 @@ import { toError, toErrorMessage } from '../../core/errors/normalize'
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../../core/types'
 import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../../core/validate'
 import { iamAssertValidAssignWindow } from '../../shared/assign-options'
-import { iamIsForeignKeyViolation, iamUnknownRoleError } from '../../shared/assignment-target'
+import { iamAssertRoleExists, iamIsForeignKeyViolation, iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
 import { iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
@@ -537,10 +537,13 @@ export class IamDrizzleAdapter<
   }
 
   /**
-   * Removes a role by ID; the grants go with it through `ON DELETE CASCADE`, the `inherits` edges here.
-   * SECURITY: an orphan edge re-attaches to a role recreated under the same id, as an orphan grant would.
+   * Removes a role by ID, with its grants and the `inherits` edges that name it.
+   * SECURITY: an orphan grant or edge re-attaches to a role recreated under the same id. The grants are deleted here,
+   * not left to `ON DELETE CASCADE`: SQLite checks a foreign key only on a connection that turns the checks on. They go
+   * first, so a failed role delete leaves the role without holders rather than grants without a role.
    */
   async deleteRole(id: string): Promise<void> {
+    await this._db.delete(this._t.assignments).where(this._eq(this._t.assignments.roleId, id))
     await this._db.delete(this._t.roles).where(this._eq(this._t.roles.id, id))
     for (const row of await this._selectAll<IamDrizzle.RoleRow>(this._t.roles)) {
       const role = this._safeParseRole(row)
@@ -591,6 +594,7 @@ export class IamDrizzleAdapter<
     iamAssertAssignableScope('drizzle', scope)
     iamAssertValidAssignWindow('drizzle', opts)
     await this._refusingUnknownRole(async () => {
+      iamAssertRoleExists('drizzle', await this._roleIsStored(roleId))
       const existing = await this._findAssignment(subjectId, roleId, scope)
       if (existing && !this._isActive(existing, Date.now())) {
         await this._db.delete(this._t.assignments).where(this._eq(this._t.assignments.id, existing.id))
@@ -608,9 +612,15 @@ export class IamDrizzleAdapter<
     })
   }
 
+  /** Whether a role is stored under `id`. */
+  private async _roleIsStored(id: string): Promise<boolean> {
+    return (await this._selectFirst(this._t.roles, this._t.roles.id, id)) !== undefined
+  }
+
   /**
    * Runs a write and turns a `fk_iam_assignments_role` violation into the shared unknown-role error, keeping `cause`.
-   * NOTE: the FK is the check, since a pre-read races a role delete; drizzle hides the constraint under `Failed query`.
+   * NOTE: the read before the write refuses a role that is not stored where the database checks no foreign key, and the
+   * key still refuses a role deleted between the two. drizzle hides the constraint under `Failed query`.
    */
   private async _refusingUnknownRole<T>(write: () => Promise<T>): Promise<T> {
     try {
@@ -643,6 +653,9 @@ export class IamDrizzleAdapter<
       iamAssertValidAssignWindow('drizzle', r.opts)
     }
     if (rows.length === 0) return []
+    for (const roleId of new Set(rows.map((r) => r.roleId))) {
+      iamAssertRoleExists('drizzle', await this._roleIsStored(roleId))
+    }
     const now = Date.now()
     for (const r of rows) {
       const existing = await this._findAssignment(r.subjectId, r.roleId, r.scope)

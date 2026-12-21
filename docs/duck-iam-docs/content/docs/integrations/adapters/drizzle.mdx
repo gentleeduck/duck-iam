@@ -184,7 +184,7 @@ Named throughout with the prefixes `pk_`, `fk_`, `uq_`, `idx_`, `ch_`.
 | `idx_iam_assignments_subject_scope` | `iam_assignments` | The scoped-subject lookup. Partial (`WHERE scope IS NOT NULL`) on pg and sqlite, unfiltered on MySQL. |
 | `idx_iam_assignments_expires_at` | `iam_assignments` | Partial on pg and sqlite, unfiltered on MySQL. |
 | `ch_iam_policies_algorithm_valid` | `iam_policies` | SQLite only: it has no enum type, so the closed set is a CHECK there and the column type on the other two. |
-| `fk_iam_assignments_role` | `iam_assignments` | `role_id` references `iam_roles.id` with `ON DELETE CASCADE`: deleting a role removes its assignments. |
+| `fk_iam_assignments_role` | `iam_assignments` | `role_id` references `iam_roles.id` with `ON DELETE CASCADE`: deleting a role removes its assignments. The adapter does not rely on it, since SQLite checks the key only when the connection turns the checks on. |
 | `idx_iam_assignments_subject` | `iam_assignments` | Every subject read is `WHERE subject_id = ?`; this index is the hot path. |
 | `idx_iam_assignments_role` | `iam_assignments` | Serves the FK cascade and reverse "who has this role" lookups. |
 | `ch_iam_*_not_blank` | all | `name`, `subject_id`, and non-NULL `scope` must contain a non-whitespace character. |
@@ -387,7 +387,7 @@ A consumer table that declares a secondary unique index of its own is the case t
 - **`assignRole` is idempotent, `savePolicy` is an upsert, `revokeRole` is a no-op on an unknown grant.** All three tolerate repetition. `admin.import({ mode: 'merge' })` relies on the upserts.
 - **The engine, not the adapter, applies `adapterTimeoutMs`.** `IReadOptions.signal` is accepted for interface compatibility and ignored (Drizzle's builders take no signal) so a slow query keeps running in the background after the engine has already timed out and failed closed. Keep these queries fast, and set statement timeouts at the database.
 - **`listPolicies` and `listRoles` select the whole table.** The engine refuses result sets over `maxPolicies` / `maxRoles` (both default `10_000`). Raise the caps rather than paginating inside the adapter.
-- **A deleted role takes its assignments with it** through the FK cascade. Deleting a *policy* affects nothing else.
+- **A deleted role takes its assignments with it.** The adapter deletes them itself rather than leave them to the FK cascade, because SQLite checks a foreign key only on a connection that runs `PRAGMA foreign_keys = ON`, and `bun:sqlite` and the `sqlite3` shell do not. For the same reason `assignRole` and `assignRoleMany` look the role up before they write. Deleting a *policy* affects nothing else.
 - **`assignRoleMany` and `revokeRoleMany` return `null` on MySQL,** which has no `RETURNING`. That is not "nothing was written": the grants land, and `null` says the driver cannot name which of them were new, so the engine leaves `changed` off the outcome rather than guessing.
 - **Batch guards run over the whole batch before the first write.** One bad row refuses the batch entirely; a partially-applied revocation is the worse of the two outcomes.
 - **A MySQL identifier over 191 characters is a write error** and fine on the other two. On MySQL below 8.0.16 every `ch_*` CHECK is parsed and ignored, so a blank `subject_id` (the one of the three with no adapter-side guard) is stored.

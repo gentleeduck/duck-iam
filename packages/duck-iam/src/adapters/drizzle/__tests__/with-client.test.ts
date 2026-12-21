@@ -21,7 +21,13 @@ function makeDb(): { db: IamDrizzle.AnyDrizzleDb; rows: Row[] } {
         },
       }),
     }),
-    select: () => ({ from: () => ({ where: () => Promise.resolve([]) }) }),
+    // Every role is stored, since `assignRole` refuses a grant of one that is not.
+    select: () => ({
+      from: (table: unknown) => ({
+        where: () =>
+          table === TABLES.roles ? { limit: () => Promise.resolve([{ id: 'stored' }]) } : Promise.resolve([]),
+      }),
+    }),
     update: () => ({ set: () => ({ where: () => Promise.resolve() }) }),
   }
   return { db, rows }

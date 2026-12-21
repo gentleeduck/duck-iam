@@ -44,11 +44,12 @@ function makeMock(ops?: Partial<IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg'
           }
         },
       }),
-      // `limit` answers the attribute read `setSubjectAttributes` does first.
+      // `limit` answers the attribute read `setSubjectAttributes` does first, and the role read `assignRole` does:
+      // every role is stored, since a grant of one that is not is refused.
       select: () => ({
-        from: () => ({
+        from: (table: unknown) => ({
           where: () => ({
-            limit: () => Promise.resolve([]),
+            limit: () => Promise.resolve(table === tableRefs.roles ? [{ id: 'stored' }] : []),
             then: (onFulfilled: (v: unknown[]) => unknown) => Promise.resolve([]).then(onFulfilled),
           }),
         }),

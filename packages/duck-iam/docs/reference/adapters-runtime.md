@@ -109,16 +109,21 @@ write by name. A store that accepts `a/b` and then cannot find it is the failure
 mode the clause exists to catch, and a refusal must not be followed by a read
 that answers something.
 
-**A grant naming a role that is not stored is refused.** Drizzle and prisma get
-this from `fk_iam_assignments_role`; memory, file and redis check before
-writing; http delegates to the operator's server. The refusal is the same on
+**A grant naming a role that is not stored is refused.** Memory, file, redis,
+drizzle and prisma check before writing, and drizzle and prisma keep
+`fk_iam_assignments_role` for a grant that races a role delete. SQLite checks
+that key only on a connection that turns the checks on, and Prisma's
+`relationMode = "prisma"` never on a create. http delegates to the operator's
+server. The refusal is the same on
 every adapter that owns its roles: `IAM_ROLE_NOT_FOUND`, with only the adapter's
 name in `meta`. It deliberately does not echo the role id back, because it
 reaches operator logs (`iamUnknownRoleError` in `src/shared/assignment-target.ts`;
 the adapters reach it through `iamAssertRoleExists`).
 
-**`deleteRole` cascades.** The SQL schemas take the grants with the role, so
-every other adapter must too, or one call gives two answers. Keeping the orphan
+**`deleteRole` cascades.** The SQL schemas take the grants with the role, and
+the Drizzle and Prisma adapters delete them themselves too, for a database that
+does not check the key. Every other adapter must as well, or one call gives two
+answers. Keeping the orphan
 is not the harmless option: it still reads as a grant, and a role later
 recreated under the reused id hands it back to everyone who once held it with
 nobody granting anything.

@@ -27,7 +27,16 @@ function makeClient(): { client: IamPrisma.ILike; created: Row[] } {
     accessRole: {
       deleteMany: vi.fn(async () => ({ count: 0 })),
       findMany: vi.fn(async () => []),
-      findUnique: vi.fn(async () => null),
+      // Every role is stored, since `assignRole` refuses a grant of one that is not.
+      findUnique: vi.fn(async () => ({
+        description: null,
+        id: 'editor',
+        inherits: [],
+        metadata: null,
+        name: 'Editor',
+        permissions: [],
+        scope: null,
+      })),
       upsert: vi.fn(),
     },
     accessSubjectAttr: { findUnique: vi.fn(async () => null), upsert: vi.fn() },

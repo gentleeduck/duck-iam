@@ -2,7 +2,7 @@
 '@gentleduck/iam': major
 ---
 
-**Seven security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
+**Eight security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
 changes for you. The first one can concern any app with a route that matches a whole path.
 
 **A request that holds something else than text is denied.** A route that matches a whole path, `/files/*id` in Express
@@ -74,3 +74,13 @@ when each role inherits both roles of the next level, the ways double with every
 66 would take half an hour. Such a list now takes a few milliseconds. This matters when you call it on roles from a form
 or an import. A circle of 35 roles or more gets its `CIRCULAR_INHERIT` warning too, and one of 33 is no longer reported
 as too deep.
+
+**A deleted role takes its grants with it on every database.** The Drizzle adapter left that to the foreign key on
+`iam_assignments.role_id`, and the refusal of a role that is not stored as well. SQLite checks a foreign key only on a
+connection that runs `PRAGMA foreign_keys = ON`, and `bun:sqlite` and the `sqlite3` shell do not. There the grants of a
+deleted role stayed, and went back to everyone who held it once a role was created under the same id. A grant of a role
+that did not exist yet was stored too, and applied once the role was created. Prisma's `relationMode = "prisma"` checks
+no foreign key on a create either. Both adapters now delete a role's grants themselves and look a role up before they
+grant it. On MySQL such a grant was skipped without a word, and is now refused with `IAM_ROLE_NOT_FOUND`. **If you ran
+SQLite without that pragma, or Prisma in that mode, delete the grants already left behind**: they are the rows of
+`select * from iam_assignments where role_id not in (select id from iam_roles)`.

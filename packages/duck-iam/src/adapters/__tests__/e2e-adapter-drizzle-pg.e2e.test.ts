@@ -229,11 +229,15 @@ suite('IamDrizzleAdapter against rows only a real driver returns', () => {
       await expect(mem.assignRole('u1', 'ghost')).rejects.toThrow('IAM_ROLE_NOT_FOUND')
       expect(await mem.getSubjectRoles('u1')).toEqual([])
 
-      // Same call, same contract, same outcome - the database says it with the
-      // FK, memory says it with a check, and neither stores the row.
-      expect(await failureChain(() => adapter.assignRole('u1', 'ghost'))).toMatch(/fk_iam_assignments_role/)
+      // Same call, same contract, same outcome. The adapter looks the role up first, as memory does, so the refusal
+      // does not depend on a database that checks its foreign key, and neither stores the row.
+      await expect(adapter.assignRole('u1', 'ghost')).rejects.toThrow('IAM_ROLE_NOT_FOUND')
       const rows = await pool.query('SELECT count(*)::int AS n FROM iam_assignments')
       expect((rows.rows[0] as { n: number }).n).toBe(0)
+      // The key is still there, for a role deleted between that look-up and the insert.
+      await expect(
+        pool.query(`INSERT INTO iam_assignments (id, subject_id, role_id) VALUES ('a1','u1','ghost')`),
+      ).rejects.toThrow(/fk_iam_assignments_role/)
     })
 
     it('two policies with the same name and different ids now coexist', async () => {
@@ -251,17 +255,28 @@ suite('IamDrizzleAdapter against rows only a real driver returns', () => {
       expect((await adapter.listRoles()).map((r) => r.id).sort()).toEqual(['r1', 'r2'])
     })
 
-    it('the caller reads why the grant failed on the top-level message', async () => {
+    it('the caller reads why the grant failed on the top-level message, when the key refuses it', async () => {
       await reset()
-      // The adapter translates the FK violation into the refusal memory, file and redis raise,
+      await seedRole('racer')
+      // A role deleted between the adapter's look-up and its insert: a trigger deletes it just before the row lands, so
+      // the foreign key refuses the insert. The adapter translates that into the refusal memory, file and redis raise,
       // keeping drizzle's `Failed query` error as `cause`.
+      await pool.query(
+        `CREATE FUNCTION iam_test_drop_role() RETURNS trigger AS $$ BEGIN DELETE FROM iam_roles WHERE id = NEW.role_id; RETURN NEW; END $$ LANGUAGE plpgsql`,
+      )
+      await pool.query(
+        'CREATE TRIGGER iam_test_drop_role BEFORE INSERT ON iam_assignments FOR EACH ROW EXECUTE FUNCTION iam_test_drop_role()',
+      )
       let top = ''
       let cause: unknown
       try {
-        await adapter.assignRole('u1', 'ghost')
+        await adapter.assignRole('u1', 'racer')
       } catch (err) {
         top = err instanceof Error ? err.message : String(err)
         cause = err instanceof Error ? err.cause : undefined
+      } finally {
+        await pool.query('DROP TRIGGER iam_test_drop_role ON iam_assignments')
+        await pool.query('DROP FUNCTION iam_test_drop_role()')
       }
       expect(top).toBe('IAM_ROLE_NOT_FOUND')
       // The driver error is not discarded: whoever wants the constraint name

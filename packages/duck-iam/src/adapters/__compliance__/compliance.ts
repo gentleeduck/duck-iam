@@ -685,6 +685,20 @@ export function runAdapterCompliance(
           expect(await a.getSubjectRoles('user-1')).toEqual(['editor'])
         })
 
+        // SECURITY: a grant of a role that is not stored would apply once someone creates a role under that id.
+        it('assignRoleMany refuses a batch that names a role that is not stored, and grants none of it', async () => {
+          const a = await seeded(factory)
+          const assignMany = a.assignRoleMany
+          if (!assignMany) throw new Error(`${adapterName} is recorded as implementing assignRoleMany`)
+
+          const batch = [
+            { roleId: 'editor', subjectId: 'user-1' },
+            { roleId: 'no-such-role', subjectId: 'user-1' },
+          ]
+          await expect(assignMany.call(a, batch)).rejects.toThrow('IAM_ROLE_NOT_FOUND')
+          expect(await a.getSubjectRoles('user-1')).toEqual([])
+        })
+
         it('assignRoleMany credits a duplicated row once, not twice', async () => {
           // Two rows, one write: at most one index may name it (`creditWrites` credits the first).
           const a = await seeded(factory)
