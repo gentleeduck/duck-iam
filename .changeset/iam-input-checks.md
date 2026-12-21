@@ -168,7 +168,8 @@ it to that person on every later check until the cache ran out, and one that spl
 `afterEvaluate`, `onDeny` and `onError` could do the same, and so could a caller writing to what `explain()` returned.
 The types mark the subject read-only, so this took plain JavaScript or a cast. Each check now hands its hooks a copy of
 the subject, as deep as a condition can read. An object of a class among the attributes is not copied, so replace it
-rather than change it.
+rather than change it. The copy is made only when a hook runs, and adds about half a microsecond to a check for a
+subject with a dozen attributes.
 
 **Engines that share one Redis invalidator hear each other's writes.** The invalidator drops its own messages when the
 bus brings them back, and engines that share it send theirs under the same id. So a role revoked through one engine

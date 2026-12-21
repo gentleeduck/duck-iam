@@ -510,6 +510,50 @@ describe('a hook that writes to the request changes that check alone', () => {
     expect(await engine.can('u1', 'delete', post('other'))).toBe(false)
   })
 
+  // PERF: `onError` is wired for logging in most apps and fires only on an error. A copy made up front for it made every
+  // check three to twenty times slower.
+  it('a hook other than beforeEvaluate gets a copy only when it runs', async () => {
+    let reads = 0
+    const meta = {}
+    Object.defineProperty(meta, 'probe', {
+      enumerable: true,
+      get: () => {
+        reads++
+        return 1
+      },
+    })
+    const adapter = people()
+    adapter.getSubjectAttributes = async () => ({ meta, plan: 'free' }) as unknown as IamPrimitives.Attributes
+    const engine = new IamEngine<string, string, string, string, 'production'>({
+      adapter,
+      cacheTTL: 3600,
+      hooks: { onDeny: () => undefined, onError: () => undefined },
+      mode: 'production',
+    })
+    expect(await engine.can('u1', 'read', post('1'))).toBe(true)
+    reads = 0
+    expect(await engine.can('u1', 'read', post('2'))).toBe(true)
+    expect(await engine.permissions('u1', [{ action: 'read', resource: 'post' }])).toEqual({ 'read:post': true })
+    expect(reads).toBe(0)
+    // A deny runs `onDeny`, which gets one.
+    expect(await engine.can('u1', 'delete', post('3'))).toBe(false)
+    expect(reads).toBe(1)
+  })
+
+  it('an attribute onDeny sets on an object without a prototype is gone on the next check', async () => {
+    const adapter = people()
+    const attributes = Object.assign(Object.create(null), { plan: 'free' })
+    adapter.getSubjectAttributes = async () => attributes
+    const engine = new IamEngine<string, string, string, string, 'production'>({
+      adapter,
+      cacheTTL: 3600,
+      hooks: { onDeny: (req) => void ((req.subject.attributes as Record<string, unknown>).plan = 'pro') },
+      mode: 'production',
+    })
+    expect(await engine.can('u1', 'read', { attributes: {}, type: 'report' })).toBe(false)
+    expect(await engine.can('u1', 'read', { attributes: {}, type: 'report' })).toBe(false)
+  })
+
   it('what explain() returns about the subject is a copy', async () => {
     const engine = new IamEngine<string, string, string, string, 'development'>({
       adapter: people(),

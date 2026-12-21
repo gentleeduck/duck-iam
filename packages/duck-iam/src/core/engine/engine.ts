@@ -740,7 +740,11 @@ export class IamEngine<
     loaded: boolean,
   ): Promise<AccessControl.ModeResult<TMode>> {
     // SECURITY: a subject this engine loaded is the cached one, and a hook may write to it; see detachedSubject.
-    let req = loaded && this._hooksGetRequests() ? withSubject(request, detachedSubject(request.subject)) : request
+    // PERF: `beforeEvaluate` runs on every check, so its copy is made here. Another hook gets one only when it runs, so a
+    // check that runs none, such as an allow with only `onError` wired, copies nothing.
+    const early = loaded && this._hooks.beforeEvaluate !== undefined
+    let req = early ? withSubject(request, detachedSubject(request.subject)) : request
+    const late = loaded && !early
     // Also for `afterEvaluate`/`onDeny`, whose production decision needs a real `duration`.
     const t0 = this._observerT0()
 
@@ -760,7 +764,10 @@ export class IamEngine<
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error))
       // Wrapped, so a throwing `onError` cannot escape the fail-closed deny.
-      await this._safeHookCall(() => this._hooks.onError?.(err, req), 'onError')
+      await this._safeHookCall(
+        () => this._hooks.onError?.(err, late ? withSubject(req, detachedSubject(req.subject)) : req),
+        'onError',
+      )
       this._emitMetrics(req, false, t0, false)
       // NOTE: `afterEvaluate`/`onDeny` do not fire on the error path; `onError` reports it.
       if (this._mode === 'production') return this._asResult(false)
@@ -770,7 +777,7 @@ export class IamEngine<
     // Outside the evaluation try, each hook wrapped, so a hook throw cannot rewrite the decision or skip the others.
     // Production has no `IDecision`, so one is built from the verdict.
     const { allowed, decision = null } = verdict
-    await this._fireTrailingHooks(req, decision, allowed, t0, signals.failOpen === true, true)
+    await this._fireTrailingHooks(req, decision, allowed, t0, signals.failOpen === true, true, late)
     return this._asResult(this._mode === 'production' || decision === null ? allowed : decision)
   }
 
@@ -989,6 +996,7 @@ export class IamEngine<
   /**
    * Fires `afterEvaluate`/`onDeny` (if either is wired) and `onMetrics` (if `telemetry`) for one evaluated request.
    * Shared by `authorize()` and `permissions()`'s per-check loop, so the two can never drift on when a hook fires.
+   * `detach` when `req` holds the cached subject: the two hooks then share one copy, made when the first of them runs.
    */
   private async _fireTrailingHooks(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
@@ -997,12 +1005,16 @@ export class IamEngine<
     t0: number,
     failOpen: boolean,
     telemetry: boolean,
+    detach: boolean,
   ): Promise<void> {
     if (this._hooks.afterEvaluate || this._hooks.onDeny) {
       const d = decisionForHooks ?? this._verdictOnlyDecision(allowed, t0)
-      await this._safeHookCall(() => this._hooks.afterEvaluate?.(req, d), 'afterEvaluate')
+      let copy: IamRequest.IAccessRequest<TAction, TResource, TScope> | undefined
+      // SECURITY: see detachedSubject. Made inside the hook's call, so a subject that cannot be copied skips the hook.
+      const forHook = () => (copy ??= detach ? withSubject(req, detachedSubject(req.subject)) : req)
+      await this._safeHookCall(() => this._hooks.afterEvaluate?.(forHook(), d), 'afterEvaluate')
       if (!d.allowed) {
-        await this._safeHookCall(() => this._hooks.onDeny?.(req, d), 'onDeny')
+        await this._safeHookCall(() => this._hooks.onDeny?.(forHook(), d), 'onDeny')
       }
     }
     if (telemetry) this._emitMetrics(req, allowed, t0, failOpen)
@@ -1182,6 +1194,8 @@ export class IamEngine<
     // Forward onPolicyError so batch checks report per-policy throws too.
     const onPolicyError = this._onPolicyErrorAdapter()
     // SECURITY: a copy per check, as in authorize(), so what a hook writes is not held by the cache or the next check.
+    // PERF: made up front only for `beforeEvaluate`, as there. The error path is rare, so it copies for any hook.
+    const early = this._hooks.beforeEvaluate !== undefined
     const detach = this._hooksGetRequests()
 
     for (const c of checks) {
@@ -1205,7 +1219,7 @@ export class IamEngine<
           }
         }
 
-        const checked = detach ? detachedSubject(enrichedSubject) : enrichedSubject
+        const checked = early ? detachedSubject(enrichedSubject) : enrichedSubject
         req = await this._prepare(this._checkRequest(checked, c, environment), true)
         verdict = await this._evaluateOnce(req, onPolicyError, signals)
       } catch (error) {
@@ -1220,7 +1234,7 @@ export class IamEngine<
       map[key] = verdict.allowed
       // Outside the try, as in authorize(), so a hook throw cannot rewrite the verdict.
       const { allowed, decision = null } = verdict
-      await this._fireTrailingHooks(req, decision, allowed, t0, signals.failOpen === true, telemetry)
+      await this._fireTrailingHooks(req, decision, allowed, t0, signals.failOpen === true, telemetry, !early)
     }
 
     return this._asPermissionMap(map)

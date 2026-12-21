@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { AccessControl, IamRequest } from '../../types'
-import { deepFreezePolicy, ensureEnvNow, runSingleFlight, runSingleFlightKeyed, scopeAncestors } from '../engine.libs'
+import {
+  deepFreezePolicy,
+  detachedSubject,
+  ensureEnvNow,
+  runSingleFlight,
+  runSingleFlightKeyed,
+  scopeAncestors,
+} from '../engine.libs'
 
 function request(
   environment?: IamRequest.IAccessRequest['environment'],
@@ -381,5 +388,67 @@ describe('runSingleFlightKeyed', () => {
       ),
     ).rejects.toThrow('nope')
     expect(map.has('k')).toBe(false)
+  })
+})
+
+describe('detachedSubject', () => {
+  class Model {
+    constructor(readonly tier: string) {}
+  }
+
+  it('makes every list and plain object new, at any depth, and keeps the rest', () => {
+    const model = new Model('gold')
+    const subject = {
+      attributes: { model, org: { teams: ['support'] }, plan: 'free', when: new Date(0) },
+      id: 'u1',
+      roles: ['viewer'],
+    }
+    const copy = detachedSubject(subject as unknown as IamRequest.ISubject)
+    expect(copy).toEqual(subject)
+    expect(copy.roles).not.toBe(subject.roles)
+    expect(copy.attributes).not.toBe(subject.attributes)
+    expect(copy.attributes.org).not.toBe(subject.attributes.org)
+    expect((copy.attributes.org as unknown as { teams: string[] }).teams).not.toBe(subject.attributes.org.teams)
+    // An object of a class is read through, so it is the same one.
+    expect(copy.attributes.model).toBe(model)
+    expect(copy.attributes.when).toBe(subject.attributes.when)
+  })
+
+  it('copies an object without a prototype into one without a prototype', () => {
+    const attributes = Object.assign(Object.create(null), { plan: 'free' })
+    const copy = detachedSubject({ attributes, id: 'u1', roles: [] })
+    expect(copy.attributes).not.toBe(attributes)
+    expect(Object.getPrototypeOf(copy.attributes)).toBeNull()
+    expect(copy.attributes.plan).toBe('free')
+  })
+
+  it('keeps an own `__proto__` key a key, and the prototype as it was', () => {
+    const attributes = JSON.parse('{"__proto__": {"admin": true}, "plan": "free"}')
+    const copy = detachedSubject({ attributes, id: 'u1', roles: [] })
+    expect(Object.getPrototypeOf(copy.attributes)).toBe(Object.prototype)
+    expect(Object.hasOwn(copy.attributes, '__proto__')).toBe(true)
+    expect((copy.attributes as { admin?: boolean }).admin).toBeUndefined()
+  })
+
+  it('copies a cycle as a cycle', () => {
+    const org: Record<string, unknown> = { name: 'acme' }
+    org.self = org
+    org.members = [org]
+    const copy = detachedSubject({ attributes: { org }, id: 'u1', roles: [] } as unknown as IamRequest.ISubject)
+    const copied = copy.attributes.org as Record<string, unknown>
+    expect(copied).not.toBe(org)
+    expect(copied.self).toBe(copied)
+    expect((copied.members as unknown[])[0]).toBe(copied)
+  })
+
+  it('leaves out what a polluted prototype would add', () => {
+    const polluted = Object.prototype as Record<string, unknown>
+    polluted.injected = 'yes'
+    try {
+      const copy = detachedSubject({ attributes: { plan: 'free' }, id: 'u1', roles: [] })
+      expect(Object.keys(copy.attributes)).toEqual(['plan'])
+    } finally {
+      delete polluted.injected
+    }
   })
 })

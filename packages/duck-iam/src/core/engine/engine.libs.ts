@@ -58,32 +58,47 @@ export function withRoles(subject: IamRequest.ISubject, roles: readonly string[]
  * would be held on all of them, and one it spliced out would stay out.
  */
 export function detachedSubject(subject: IamRequest.ISubject): IamRequest.ISubject {
-  return copyPlain(subject, new Map()) as IamRequest.ISubject
+  return copyPlain(subject, [], []) as IamRequest.ISubject
 }
 
-/** {@link detachedSubject} of any value. `seen` maps what was copied to its copy, so a cycle is copied once. */
-function copyPlain(value: unknown, seen: Map<object, unknown>): unknown {
+/**
+ * {@link detachedSubject} of any value. `path` holds what is being copied, and `copies` its copies, so a cycle gets
+ * the copy being made.
+ * SECURITY: an object without a prototype is copied too. Rows of `node:sqlite` have none, and so does anything made
+ * with `Object.create(null)`.
+ * PERF: a path rather than a map of everything copied, which made a copy take twice as long. A subject is shallow, and
+ * an object two paths share is copied twice, which no reader can tell.
+ */
+function copyPlain(value: unknown, path: object[], copies: unknown[]): unknown {
   if (value === null || typeof value !== 'object') return value
-  const known = seen.get(value)
-  if (known !== undefined) return known
+  const at = path.indexOf(value)
+  if (at !== -1) return copies[at]
   if (Array.isArray(value)) {
     const list: unknown[] = []
-    seen.set(value, list)
-    for (const item of value) list.push(copyPlain(item, seen))
+    path.push(value)
+    copies.push(list)
+    for (let i = 0; i < value.length; i++) list.push(copyPlain(value[i], path, copies))
+    path.pop()
+    copies.pop()
     return list
   }
-  if (!isPlain(value)) return value
-  const copy: Record<string, unknown> = {}
-  seen.set(value, copy)
-  // NOTE: defined, not assigned, so an own `__proto__` key stays a key and does not set the copy's prototype.
-  for (const key of Object.keys(value)) {
-    Object.defineProperty(copy, key, {
-      configurable: true,
-      enumerable: true,
-      value: copyPlain(Reflect.get(value, key), seen),
-      writable: true,
-    })
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return value
+  const copy: Record<string, unknown> = proto === null ? Object.create(null) : {}
+  path.push(value)
+  copies.push(copy)
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) continue
+    const item = copyPlain((value as Record<string, unknown>)[key], path, copies)
+    // NOTE: an own `__proto__` key is defined, so it stays a key and does not set the copy's prototype.
+    if (key === '__proto__' && proto !== null) {
+      Object.defineProperty(copy, key, { configurable: true, enumerable: true, value: item, writable: true })
+    } else {
+      copy[key] = item
+    }
   }
+  path.pop()
+  copies.pop()
   return copy
 }
 

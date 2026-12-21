@@ -258,12 +258,20 @@ flowchart TD
 ```
 
 The hooks of a check that the engine loaded the subject for get a copy of it
-(`detachedSubject`): every list and plain object in it is new, at any depth, and
-an object of a class is kept. The subject is cached for `cacheTTL`, so a role a
-hook pushed onto the cached one would be held on every later check of that
-person. `onError` gets the copy as well, also when `beforeEvaluate` threw, and so
-does each check of `permissions()`. `explain()` copies the subject whether or not
-a hook is wired, since its trace hands the attributes to the caller.
+(`detachedSubject`): every list and plain object in it is new, at any depth, an
+object without a prototype included, and an object of a class is kept. The
+subject is cached for `cacheTTL`, so a role a hook pushed onto the cached one
+would be held on every later check of that person. `onError` gets the copy as
+well, also when `beforeEvaluate` threw, and so does each check of
+`permissions()`. `explain()` copies the subject whether or not a hook is wired,
+since its trace hands the attributes to the caller.
+
+The copy is made up front only for `beforeEvaluate`, since what it returns is
+what gets evaluated. `afterEvaluate` and `onDeny` share one copy, made when the
+first of them runs (`_fireTrailingHooks`), and `onError` gets its own when it
+runs. A check that runs no hook copies nothing. The copy keeps the path it is on
+rather than a map of everything copied, which halved its cost: an object that
+two fields share is copied twice, and a cycle stays a cycle.
 
 The request is checked *after* `beforeEvaluate`, so the hook may turn a list that
 a catch-all route gave into text, and what the hook returns is checked as well.
