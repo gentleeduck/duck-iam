@@ -58,10 +58,12 @@ still counted single-factor contexts until 5.17.0, so the range is `< 5.17.0`.
 
 ## Advisories
 
-Each published with a CVE requested from GitHub: the first six on 2026-10-25, GHSA-x3jh-hfw7-qxvf on 2026-10-27.
+Each published with a CVE requested from GitHub: the first six on 2026-10-25, GHSA-x3jh-hfw7-qxvf on 2026-10-27,
+GHSA-xhvq-x53c-vq67 on 2026-12-21.
 
 | Advisory | Package | Range | Severity | State |
 | --- | --- | --- | --- | --- |
+| [GHSA-xhvq-x53c-vq67](https://github.com/gentleeduck/duck-iam/security/advisories/GHSA-xhvq-x53c-vq67) | `@gentleduck/iam` | `< 6.0.0` | high | published |
 | [GHSA-x3jh-hfw7-qxvf](https://github.com/gentleeduck/duck-iam/security/advisories/GHSA-x3jh-hfw7-qxvf) | `@gentleduck/auth` | `< 5.18.0` | high | published |
 | [GHSA-5h9c-2cgg-j467](https://github.com/gentleeduck/duck-iam/security/advisories/GHSA-5h9c-2cgg-j467) | `@gentleduck/auth` | `< 5.17.0` | high | published, reported by EQSTLab |
 | [GHSA-r79m-2rfh-7rgf](https://github.com/gentleeduck/duck-iam/security/advisories/GHSA-r79m-2rfh-7rgf) | `@gentleduck/auth` | `< 5.17.0` | high | published |
