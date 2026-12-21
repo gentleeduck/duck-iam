@@ -110,12 +110,15 @@ mode the clause exists to catch, and a refusal must not be followed by a read
 that answers something.
 
 **A grant naming a role that is not stored is refused.** Memory, file, redis,
-drizzle and prisma check before writing, and drizzle and prisma keep
-`fk_iam_assignments_role` for a grant that races a role delete. Redis has no such
-key, so it looks again after writing (see 6.2). SQLite checks
-that key only on a connection that turns the checks on, and Prisma's
-`relationMode = "prisma"` never on a create. http delegates to the operator's
-server. The refusal is the same on
+drizzle and prisma check before writing. Redis, drizzle and prisma look again
+after writing, and drop the grants of a role that is gone by then (see 6.2):
+redis has no key to refuse a grant that races a role delete, SQLite checks
+`fk_iam_assignments_role` only on a connection that turns the checks on, and
+Prisma's `relationMode = "prisma"` never on a create. Their `deleteRole` deletes
+the grants before the role and again after it, so a grant stored in between goes
+too. Inside a transaction of the caller's, another connection sees the role until
+it commits, so there a grant can still outlive it without the key. http
+delegates to the operator's server. The refusal is the same on
 every adapter that owns its roles: `IAM_ROLE_NOT_FOUND`, with only the adapter's
 name in `meta`. It deliberately does not echo the role id back, because it
 reaches operator logs (`iamUnknownRoleError` in `src/shared/assignment-target.ts`;
@@ -788,6 +791,18 @@ sweeps, every grant falls on one side: added before the second read finds the
 role gone, so the sweep runs after it and removes it, or added after, so the
 second read takes it back. Not one Lua script over both keys, which on Redis
 Cluster fails unless they share a hash slot.
+
+Drizzle and Prisma do the same with their own statements where no foreign key
+refuses the grant. Their `deleteRole` deletes the grants first, so a failed role
+delete leaves the role without holders, then the role, then the grants again. A
+grant stored before that last delete goes with it, and one stored after finds
+the role gone when `assignRole` or `assignRoleMany` reads it again
+(`_refuseIfRoleGone` in drizzle), which drops it and throws
+`IAM_ROLE_NOT_FOUND`. A batch refused there keeps the rows of its other roles,
+as any batch that fails part way may; the engine invalidates every row it was
+asked for. Each statement commits on its own, so this holds across connections.
+Inside a transaction of the caller's, the role delete is not seen until it
+commits, and without the key a grant can then outlive the role.
 
 `keys` is optional on `ILike`. When the client does not expose it the role is
 deleted and the grants are **not**, and the adapter says so through

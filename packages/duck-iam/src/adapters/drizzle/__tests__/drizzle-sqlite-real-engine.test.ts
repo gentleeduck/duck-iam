@@ -489,6 +489,83 @@ describe('an admin write repairs a row the adapter cannot read, against a real S
   })
 })
 
+// SECURITY: where the database checks no foreign key, the adapter alone keeps a grant from outliving its role, also when
+// the grant and the delete of the role run at once. Otherwise a role created later under that id goes to its holder
+// again. With the key, `ON DELETE CASCADE` covers it, which the control pins.
+describe.each([
+  ['without a foreign key', DDL, false],
+  ['CONTROL: with the foreign key', DDL_WITH_ROLE_KEY, true],
+] as const)('a grant made while its role is deleted does not outlive it, on SQLite %s', (_label, ddl, foreignKeys) => {
+  type Adapter = ReturnType<typeof adapterFor>
+
+  /** An adapter whose next statement that `match`es is held, once, until `release` is called. */
+  function race() {
+    let armed: { match: (sql: string) => boolean; reached: () => void; held: Promise<void> } | undefined
+    const after = async (sql: string) => {
+      const gate = armed
+      if (gate === undefined || !gate.match(sql)) return
+      armed = undefined
+      gate.reached()
+      await gate.held
+    }
+    const { db, raw } = makeEngine([], { after }, { ddl, foreignKeys })
+    const pauseAfter = (match: (sql: string) => boolean) => {
+      let reached!: () => void
+      let release!: () => void
+      const atGate = new Promise<void>((resolve) => {
+        reached = resolve
+      })
+      armed = { held: new Promise<void>((resolve) => (release = resolve)), match, reached }
+      return { atGate, release: () => release() }
+    }
+    const grantsOf = (roleId: string) =>
+      raw.prepare('select subject_id from iam_assignments where role_id = ?').all(roleId)
+    return { adapter: adapterFor('sqlite', db), grantsOf, pauseAfter }
+  }
+
+  const roleRead = (sql: string) => isSelect(sql) && /from "iam_roles"/i.test(sql)
+  const grantSweep = (sql: string) => /^\s*delete from "iam_assignments"/i.test(sql)
+  const outcome = (call: Promise<unknown>) =>
+    call.then(
+      () => 'granted',
+      (err: unknown) => (hasIamErrorCode(err, 'IAM_ROLE_NOT_FOUND') ? 'refused' : err),
+    )
+  const grants: [string, (adapter: Adapter) => Promise<unknown>][] = [
+    ['assignRole', (adapter) => adapter.assignRole('mallory', 'temp')],
+    ['assignRoleMany', (adapter) => adapter.assignRoleMany([{ roleId: 'temp', subjectId: 'mallory' }])],
+  ]
+
+  it.each(grants)('%s that read the role before the delete is refused, and leaves no grant', async (_name, grant) => {
+    const { adapter, grantsOf, pauseAfter } = race()
+    await adapter.saveRole(role('temp', 'Temp'))
+    const { atGate, release } = pauseAfter(roleRead)
+    const granting = outcome(grant(adapter))
+    await atGate
+    await adapter.deleteRole('temp')
+    release()
+
+    expect(await granting).toBe('refused')
+    expect(grantsOf('temp')).toEqual([])
+    await adapter.saveRole(role('temp', 'Temp again'))
+    expect(await adapter.getSubjectRoles('mallory')).toEqual([])
+  })
+
+  it.each(grants)('%s made while the delete runs leaves no grant once the role is gone', async (_name, grant) => {
+    const { adapter, grantsOf, pauseAfter } = race()
+    await adapter.saveRole(role('temp', 'Temp'))
+    const { atGate, release } = pauseAfter(grantSweep)
+    const deleting = adapter.deleteRole('temp')
+    await atGate
+    await outcome(grant(adapter))
+    release()
+    await deleting
+
+    expect(grantsOf('temp')).toEqual([])
+    await adapter.saveRole(role('temp', 'Temp again'))
+    expect(await adapter.getSubjectRoles('mallory')).toEqual([])
+  })
+})
+
 // SECURITY: SQLite checks a foreign key only on a connection that turns the checks on, and `bun:sqlite` and the
 // `sqlite3` shell leave them off. The grants of a deleted role must go with it, and a grant of a role that is not
 // stored must be refused, either way: otherwise a role recreated under an old id goes to its old holders again.

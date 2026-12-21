@@ -112,9 +112,10 @@ connection that runs `PRAGMA foreign_keys = ON`, and `bun:sqlite` and the `sqlit
 deleted role stayed, and went back to everyone who held it once a role was created under the same id. A grant of a role
 that did not exist yet was stored too, and applied once the role was created. Prisma's `relationMode = "prisma"` checks
 no foreign key on a create either. Both adapters now delete a role's grants themselves and look a role up before they
-grant it. On MySQL such a grant was skipped without a word, and is now refused with `IAM_ROLE_NOT_FOUND`. **If you ran
-SQLite without that pragma, or Prisma in that mode, delete the grants already left behind**: they are the rows of
-`select * from iam_assignments where role_id not in (select id from iam_roles)`.
+grant it, and again after, so a grant made while the role is deleted does not stay either. On MySQL such a grant was
+skipped without a word, and is now refused with `IAM_ROLE_NOT_FOUND`. **If you ran SQLite without that pragma, or Prisma
+in that mode, delete the grants already left behind**: they are the rows of `select * from iam_assignments where role_id
+not in (select id from iam_roles)`.
 
 **A Next middleware rule applies under a `basePath` or a locale.** `createIamNextMiddleware` matched its rules on the
 path in the URL. Next serves the `/admin` page for `/fr/admin` under the Pages Router's `i18n`, and for `/app/admin`

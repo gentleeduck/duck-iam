@@ -52,7 +52,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/drizzle/__tests__/drizzle-actor-provenance.test.ts` | 11 | assignRole records who made the grant |
 | `adapters/drizzle/__tests__/drizzle-assignment-expiry-attributes.test.ts` | 54 | IamDrizzleAdapter assignment expiry |
 | `adapters/drizzle/__tests__/drizzle-native-attr-shape.test.ts` | 13 | IamDrizzleAdapter native JSONB shape validation |
-| `adapters/drizzle/__tests__/drizzle-sqlite-real-engine.test.ts` | 168 | drizzle sqlite dialect, against a real SQLite engine |
+| `adapters/drizzle/__tests__/drizzle-sqlite-real-engine.test.ts` | 176 | drizzle sqlite dialect, against a real SQLite engine |
 | `adapters/drizzle/__tests__/drizzle-update-assignment-scope.test.ts` | 7 | IamDrizzleAdapter.updateAssignmentScope |
 | `adapters/drizzle/__tests__/drizzle.test.ts` | 236 | IamDrizzleAdapter |
 | `adapters/drizzle/__tests__/ops-wiring-types.test.ts` | 3 | drizzle-orm operators satisfy the adapter ops bundle as-is |
@@ -91,14 +91,14 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/prisma/__tests__/prisma-unreadable-role.test.ts` | 6 | prisma names a role row it cannot read |
 | `adapters/prisma/__tests__/prisma-update-assignment-scope.test.ts` | 12 | IamPrismaAdapter.updateAssignmentScope |
 | `adapters/prisma/__tests__/prisma-with-client.test.ts` | 4 | IamPrismaAdapter.withClient rebinds writes onto the given client |
-| `adapters/prisma/__tests__/prisma.test.ts` | 189 | IamPrismaAdapter |
+| `adapters/prisma/__tests__/prisma.test.ts` | 195 | IamPrismaAdapter |
 | `adapters/redis/__tests__/redis-attributes-merge.test.ts` | 6 | redis setSubjectAttributes distinguishes corruption from a failed read |
 | `adapters/redis/__tests__/redis-input-shape.test.ts` | 5 | IamRedisAdapter direct-call input shape |
 | `adapters/redis/__tests__/redis-io-failure.test.ts` | 8 | IamRedisAdapter connection failure |
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 10 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
 | `adapters/redis/__tests__/redis.test.ts` | 134 | IamRedisAdapter |
-| **Subtotal** | **1962** | |
+| **Subtotal** | **1976** | |
 
 ---
 
@@ -470,7 +470,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Area | Files | Tests |
 |---|---|---|
 | Core / compiled engine | 13 | 278 |
-| Adapters | 58 | 1962 |
+| Adapters | 58 | 1976 |
 | Clients | 12 | 149 |
 | Core | 194 | 4086 |
 | Devtools | 16 | 327 |
@@ -480,4 +480,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 146 |
 | Package surface | 12 | 124 |
 | Other | 1 | 4 |
-| **Total** | **362** | **8326** |
+| **Total** | **362** | **8340** |

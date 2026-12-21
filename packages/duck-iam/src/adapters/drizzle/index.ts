@@ -540,11 +540,15 @@ export class IamDrizzleAdapter<
    * Removes a role by ID, with its grants and the `inherits` edges that name it.
    * SECURITY: an orphan grant or edge re-attaches to a role recreated under the same id. The grants are deleted here,
    * not left to `ON DELETE CASCADE`: SQLite checks a foreign key only on a connection that turns the checks on. They go
-   * first, so a failed role delete leaves the role without holders rather than grants without a role.
+   * first, so a failed role delete leaves the role without holders rather than grants without a role, and again after
+   * the role, so a grant stored meanwhile goes as well. One stored later finds the role gone: see `_refuseIfRoleGone`.
+   * WARN: inside a transaction of yours, another connection sees the role until it commits, so without the key a grant
+   * stored meanwhile can outlive it. Delete roles outside one there.
    */
   async deleteRole(id: string): Promise<void> {
-    await this._db.delete(this._t.assignments).where(this._eq(this._t.assignments.roleId, id))
+    await this._dropGrantsOf(id)
     await this._db.delete(this._t.roles).where(this._eq(this._t.roles.id, id))
+    await this._dropGrantsOf(id)
     for (const row of await this._selectAll<IamDrizzle.RoleRow>(this._t.roles)) {
       const role = this._safeParseRole(row)
       const stripped = iamRoleWithoutInherit(role, id)
@@ -599,7 +603,7 @@ export class IamDrizzleAdapter<
       if (existing && !this._isActive(existing, Date.now())) {
         await this._db.delete(this._t.assignments).where(this._eq(this._t.assignments.id, existing.id))
       }
-      return this._insertOrSkip(this._t.assignments, {
+      await this._insertOrSkip(this._t.assignments, {
         subjectId,
         roleId,
         scope: scope ?? null,
@@ -610,11 +614,33 @@ export class IamDrizzleAdapter<
         ...(opts?.actor !== undefined && { createdBy: opts.actor }),
       })
     })
+    await this._refuseIfRoleGone([roleId])
   }
 
   /** Whether a role is stored under `id`. */
   private async _roleIsStored(id: string): Promise<boolean> {
     return (await this._selectFirst(this._t.roles, this._t.roles.id, id)) !== undefined
+  }
+
+  /** Deletes every grant of `roleId`, in every scope and for every subject. */
+  private async _dropGrantsOf(roleId: string): Promise<void> {
+    await this._db.delete(this._t.assignments).where(this._eq(this._t.assignments.roleId, roleId))
+  }
+
+  /**
+   * Reads the roles of grants just stored once more, and refuses the write if one is gone, with the grants of it.
+   * SECURITY: a role deleted between the read before the write and the write itself leaves a grant without a role where
+   * no foreign key refuses it, and the grant goes to its holder again with a role created later under that id. Read
+   * after the write, the role is either still stored, so its delete takes the grant with it, or gone, so it goes here.
+   */
+  private async _refuseIfRoleGone(roleIds: Iterable<string>): Promise<void> {
+    let gone = false
+    for (const roleId of roleIds) {
+      if (await this._roleIsStored(roleId)) continue
+      await this._dropGrantsOf(roleId)
+      gone = true
+    }
+    iamAssertRoleExists('drizzle', !gone)
   }
 
   /**
@@ -653,7 +679,8 @@ export class IamDrizzleAdapter<
       iamAssertValidAssignWindow('drizzle', r.opts)
     }
     if (rows.length === 0) return []
-    for (const roleId of new Set(rows.map((r) => r.roleId))) {
+    const roleIds = new Set<string>(rows.map((r) => r.roleId))
+    for (const roleId of roleIds) {
       iamAssertRoleExists('drizzle', await this._roleIsStored(roleId))
     }
     const now = Date.now()
@@ -681,12 +708,16 @@ export class IamDrizzleAdapter<
     // INFO: MySQL's insert-ignore has no `RETURNING`; `null` tells the engine to leave `changed` unset.
     if (this._dialect === 'mysql') {
       await this._refusingUnknownRole(() => Promise.resolve(statement))
+      await this._refuseIfRoleGone(roleIds)
       return null
     }
+    const returned = returnedTriples(await this._refusingUnknownRole(() => statement.returning()))
+    // NOTE: a refusal here leaves the rows of the other roles stored, as a failed batch may; the engine invalidates all.
+    await this._refuseIfRoleGone(roleIds)
     // `r.scope ?? null` matches the stored column, keeping an unscoped row distinct from the `''` scope.
     return creditWrites(
       rows,
-      returnedTriples(await this._refusingUnknownRole(() => statement.returning())),
+      returned,
       (r, t) => r.subjectId === t.subjectId && r.roleId === t.roleId && (r.scope ?? null) === t.scope,
     )
   }

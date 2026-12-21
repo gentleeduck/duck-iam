@@ -268,11 +268,15 @@ export class IamPrismaAdapter<
    * Removes a role by ID, with its grants and every `inherits` edge pointing at it; a missing row is a no-op.
    * SECURITY: an orphan grant or edge re-attaches to a role recreated under the same id. The grants are deleted here,
    * not left to `onDelete: Cascade`, which a database without the key never runs. They go first, so a failed role
-   * delete leaves the role without holders rather than grants without a role.
+   * delete leaves the role without holders rather than grants without a role, and again after the role, so a grant
+   * stored meanwhile goes as well. One stored later finds the role gone: see `assignRole`.
+   * WARN: inside a transaction of yours, another connection sees the role until it commits, so without the key a grant
+   * stored meanwhile can outlive it. Delete roles outside one there.
    */
   async deleteRole(id: string): Promise<void> {
     await this._prisma.accessAssignment.deleteMany({ where: { roleId: id } })
     await this._prisma.accessRole.deleteMany({ where: { id } })
+    await this._prisma.accessAssignment.deleteMany({ where: { roleId: id } })
     for (const row of await this._prisma.accessRole.findMany()) {
       const role = this._readRole(row)
       const stripped = iamRoleWithoutInherit(role, id)
@@ -314,6 +318,9 @@ export class IamPrismaAdapter<
   async assignRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IAssignOptions): Promise<void> {
     iamAssertAssignableScope('prisma', scope)
     iamAssertNoAssignOptions('prisma', opts)
+    // `relationMode = "prisma"` checks no foreign key on a create, so the role is looked up first, also before a stored
+    // grant counts as done: one left by a deleted role is not a grant.
+    iamAssertRoleExists('prisma', await this._roleIsStored(roleId))
     // Read-then-write, not `upsert`: `upsert` cannot address a composite key with a `NULL` part.
     // WARN: the read is not atomic; racing unscoped grants need the `NULLS NOT DISTINCT` index from `schema.prisma`.
     const existing = await this._prisma.accessAssignment.findMany({
@@ -321,9 +328,6 @@ export class IamPrismaAdapter<
       where: { roleId, scope: scope ?? null, subjectId },
     })
     if (existing.length > 0) return
-    // `relationMode = "prisma"` checks no foreign key on a create, so the role is looked up first. The key, where there
-    // is one, still refuses a role deleted between the two.
-    iamAssertRoleExists('prisma', (await this._prisma.accessRole.findUnique({ where: { id: roleId } })) !== null)
     try {
       await this._prisma.accessAssignment.create({
         data: { roleId, scope: scope ?? null, subjectId, ...provenance(opts?.actor).create },
@@ -334,6 +338,17 @@ export class IamPrismaAdapter<
       // A racing writer inserted the same grant first; the row exists, so this is success.
       if (!isUniqueConstraintViolation(err)) throw err
     }
+    // SECURITY: a role deleted between the lookup and the create leaves a grant without a role where no key refuses it,
+    // and the grant goes to its holder again with a role created later under that id. Read after the create, the role
+    // is either still stored, so its delete takes the grant with it, or gone, so the grants of it go here.
+    if (await this._roleIsStored(roleId)) return
+    await this._prisma.accessAssignment.deleteMany({ where: { roleId } })
+    throw iamUnknownRoleError('prisma')
+  }
+
+  /** Whether a role is stored under `id`. */
+  private async _roleIsStored(id: string): Promise<boolean> {
+    return (await this._prisma.accessRole.findUnique({ where: { id } })) !== null
   }
 
   /** Removes the subject's assignment of `roleId`; with no `scope`, removes it in every scope. */

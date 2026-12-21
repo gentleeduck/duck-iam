@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { hasIamErrorCode } from '../../../core/errors'
 import type { AccessControl, IamAdapter } from '../../../core/types'
 import { runAdapterCompliance } from '../../__compliance__/compliance'
 import { runEngineCapabilityCompliance } from '../../__compliance__/engine-capability'
@@ -517,6 +518,86 @@ describe('IamPrismaAdapter', () => {
 })
 
 // A mock more forgiving than the driver would hide real divergences, so it must reject what Prisma rejects.
+// SECURITY: with `relationMode = "prisma"` the database checks no foreign key, so the adapter alone keeps a grant from
+// outliving its role, also when the grant and the delete of the role run at once. Otherwise a role created later under
+// that id goes to its holder again. With the key, `onDelete: Cascade` covers it, which the control pins.
+describe.each([
+  ['with `relationMode = "prisma"`', false],
+  ['CONTROL: with the foreign key', true],
+] as const)('a grant made while its role is deleted does not outlive it, %s', (_label, foreignKeys) => {
+  /** Holds the next call of `fn`, once it has run, until `release` is called. */
+  function pauseAfterNext(fn: ReturnType<typeof vi.fn>) {
+    const real = fn.getMockImplementation() as ((...args: unknown[]) => Promise<unknown>) | undefined
+    if (real === undefined) throw new Error('the mock has no implementation to hold')
+    let reached!: () => void
+    let release!: () => void
+    const atGate = new Promise<void>((resolve) => {
+      reached = resolve
+    })
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    fn.mockImplementationOnce(async (...args: unknown[]) => {
+      const out = await real(...args)
+      reached()
+      await held
+      return out
+    })
+    return { atGate, release: () => release() }
+  }
+
+  async function seeded() {
+    const mock = makePrismaMock({ foreignKeys })
+    await seedRoles(mock, 'temp')
+    const adapter = new IamPrismaAdapter<A, R, Ro, S>(mock)
+    const grantsOf = async (roleId: string) =>
+      (await mock.accessAssignment.findMany({ where: { subjectId: 'mallory' } })).filter((a) => a.roleId === roleId)
+    return { adapter, grantsOf, mock }
+  }
+
+  const outcome = (call: Promise<unknown>) =>
+    call.then(
+      () => 'granted',
+      (err: unknown) => (hasIamErrorCode(err, 'IAM_ROLE_NOT_FOUND') ? 'refused' : err),
+    )
+
+  it('assignRole that read the role before the delete is refused, and leaves no grant', async () => {
+    const { adapter, grantsOf, mock } = await seeded()
+    const { atGate, release } = pauseAfterNext(mock.accessRole.findUnique)
+    const granting = outcome(adapter.assignRole('mallory', 'temp' as Ro))
+    await atGate
+    await adapter.deleteRole('temp')
+    release()
+
+    expect(await granting).toBe('refused')
+    expect(await grantsOf('temp')).toEqual([])
+    await seedRoles(mock, 'temp')
+    expect(await adapter.getSubjectRoles('mallory')).toEqual([])
+  })
+
+  it('assignRole made while the delete runs leaves no grant once the role is gone', async () => {
+    const { adapter, grantsOf, mock } = await seeded()
+    const { atGate, release } = pauseAfterNext(mock.accessAssignment.deleteMany)
+    const deleting = adapter.deleteRole('temp')
+    await atGate
+    await outcome(adapter.assignRole('mallory', 'temp' as Ro))
+    release()
+    await deleting
+
+    expect(await grantsOf('temp')).toEqual([])
+    await seedRoles(mock, 'temp')
+    expect(await adapter.getSubjectRoles('mallory')).toEqual([])
+  })
+
+  it('assignRole refuses a role that is not stored, also where a grant of it was left behind', async () => {
+    const { adapter, mock } = await seeded()
+    await mock.accessRole.deleteMany({ where: { id: 'temp' } })
+    if (!foreignKeys)
+      await mock.accessAssignment.create({ data: { roleId: 'temp', scope: null, subjectId: 'mallory' } })
+    expect(await outcome(adapter.assignRole('mallory', 'temp' as Ro))).toBe('refused')
+  })
+})
+
 describe('the prisma mock rejects what Prisma rejects', () => {
   it('raises P2002 on a duplicate (subjectId, roleId, scope)', async () => {
     const prisma = makePrismaMock()
