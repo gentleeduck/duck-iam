@@ -8,8 +8,11 @@ changes for you. The first one can concern any app with a route that matches a w
 **A request that holds something else than text is denied.** A route that matches a whole path, `/files/*id` in Express
 5 or `[...id]` in Next, gives its parameter as a list, and the guards passed that list on as the resource id. A list
 equals no text, so a deny that names an id was skipped, while an allow on the type still applied. The guards now join
-the list with `/`, so the id is the path the route matched, and rules on it apply. They do that for the route's own `id`
-only. A list that your `getResourceId` returns, such as `?id=42&id=1` or a body field sent twice, is denied.
+the list with `/`, so the id is the path the route matched, and rules on it apply. A path with an empty, `.` or `..`
+segment, or with a `\`, is refused, because `path.join` opens `x/../secret` as `secret` where a deny on `secret` does
+not look. That goes for a route's `:id` as well, where a `%2F` arrives as a `/`. The guards join the list for the
+route's own `id` only. A list that your `getResourceId` returns, such as `?id=42&id=1` or a body field sent twice, is
+denied.
 
 The engine denies such a request wherever it comes from, and `onError` gets `IAM_VALIDATION_FAILED`. The `action`, the
 resource `type` and `id`, the `scope` and the `subject.id` must be text, and the subject's roles a list of text. Only a

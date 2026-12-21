@@ -206,11 +206,13 @@ Pass `getResourceId`. Every guard takes it: `iamGuard` in Express and Hono, `wit
 
 A catch-all route, `/files/*id` in Express 5 or `[...id]` in Next.js, gives its parameter as a list of path segments. The guards join the one called `id` with `/`, so the resource id is the path the route matched, such as `2026/plan.txt`, and that is what a rule on `resource.id` compares.
 
+A path that names a file in more than one way is refused: one with an empty, `.` or `..` segment, or with a `\`, such as `secret/`, `/secret` or `x/../secret`. A deny on `secret` would not cover those, while `path.join` opens the same file for them. The same goes for a route's `:id`, since Express, Nest and Hono decode a `%2F` in it into a `/`. The guard answers such a request through `onError`, with `IAM_VALIDATION_FAILED`.
+
 If the parameter has another name, or you call the engine yourself, join the list first. What your own `getResourceId` returns is passed on as it is, and the engine denies a request whose id is a list, because no rule could match it. That includes a query parameter or a body field that the caller sent twice.
 
-<Callout tone="warning" title="The id is the path as the caller wrote it">
-  `secret/`, `/secret` and `x/../secret` are other ids than `secret`, so a deny on `secret` does not cover them. If your
-  handler opens the same file for all of them, make one id out of the path first, and use it in both places:
+<Callout tone="warning" title="Your own id is the path as the caller wrote it">
+  The guards check only the id they take from the route themselves. If your `getResourceId` reads a path, `secret/`,
+  `/secret` and `x/../secret` are other ids than `secret`, so a deny on `secret` does not cover them. If your handler opens the same file for all of them, make one id out of the path first, and use it in both places:
 </Callout>
 
 ```ts

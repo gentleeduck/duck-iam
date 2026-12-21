@@ -393,7 +393,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/__tests__/development-engine.test.ts` | 19 | the admin helpers with an engine in development mode |
 | `server/__tests__/e2e-http-servers.e2e.test.ts` | 173 | harness |
 | `server/__tests__/guard-resource-attributes.test.ts` | 17 | a guard and the row it has not loaded |
-| `server/__tests__/guard-resource-id.test.ts` | 27 | a guard and the instance it names |
+| `server/__tests__/guard-resource-id.test.ts` | 34 | a guard and the instance it names |
 | `server/__tests__/guard-scope.test.ts` | 23 | a guard and the scope it runs under |
 | `server/__tests__/proceed-runs-outside-the-guard.test.ts` | 6 | an error from downstream is the framework’s, not the guard’s |
 | `server/express/__tests__/express-path-bypass.test.ts` | 12 | iamAccessMiddleware refuses a path it cannot map, even for a wildcard admin |
@@ -416,7 +416,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/next/__tests__/next-middleware-environment.test.ts` | 8 | createIamNextMiddleware environment |
 | `server/next/__tests__/next-middleware-rule-matching.test.ts` | 7 | next middleware: a string rule pattern matches as a prefix |
 | `server/next/__tests__/next.test.ts` | 34 | withIamAccess |
-| **Subtotal** | **1003** | |
+| **Subtotal** | **1010** | |
 
 ---
 
@@ -476,8 +476,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Devtools | 16 | 327 |
 | Invalidators | 14 | 164 |
 | Observability | 3 | 24 |
-| Server | 31 | 1003 |
+| Server | 31 | 1010 |
 | Shared | 8 | 146 |
 | Package surface | 12 | 123 |
 | Other | 1 | 4 |
-| **Total** | **362** | **7953** |
+| **Total** | **362** | **7960** |

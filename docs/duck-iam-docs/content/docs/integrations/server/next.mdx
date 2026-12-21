@@ -140,7 +140,7 @@ export function withIamAccess<
 | `getEnvironment` | `(req) => IamRequest.IEnvironment` | `iamExtractEnvironment({ headers: req.headers, method: req.method, url: req.url })` | `{ ip, userAgent, timestamp }`. |
 | `scope` | `TScope` | `undefined` | Fixed scope for this handler. Wins over `getScope`. |
 | `getScope` | `(req, params) => TScope \| undefined` | none: `scope` stays `undefined` | The scope the route names, such as `[orgId]`. Without either, a scoped grant does not apply and a rule reading `scope` cannot fire. |
-| `getResourceId` | `(req, params) => string \| undefined` | `params?.id` | Which instance the check is about. By default the list that a catch-all route such as `[...id]` gives is joined with `/`. What you return yourself has to be text, see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). |
+| `getResourceId` | `(req, params) => string \| undefined` | `params?.id` | Which instance the check is about. By default the list that a catch-all route such as `[...id]` gives is joined with `/`. A path with an empty, `.` or `..` segment, or with a `\`, is refused. What you return yourself has to be text, see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). |
 | `getResourceAttributes` | `(req, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | The record's own attributes. May be async, so this is where the wrapper can load the row. Use `null` for a value that is absent, never `undefined`. |
 | `onError` | `(err, req) => Response` | `Response.json({ error: 'Internal server error' }, { status: 500 })` | Runs when `ctx.params` rejects, or when an extractor or `engine.can()` throws. |
 

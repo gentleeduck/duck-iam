@@ -164,7 +164,7 @@ export function iamGuard<
 | --- | --- | --- | --- |
 | `scope` | `TScope` | none | Fixed scope for the route. Wins over `getScope`. |
 | `getScope` | `(c) => TScope \| undefined` | none: `scope` stays `undefined` | The scope the request names, such as `:orgId`. Without either, a scoped grant does not apply and a rule reading `scope` cannot fire. |
-| `getResourceId` | `(c) => string \| undefined` | `c.req.param('id')` | Which instance the check is about. |
+| `getResourceId` | `(c) => string \| undefined` | `c.req.param('id')` | Which instance the check is about. A path with an empty, `.` or `..` segment, or with a `\`, is refused. |
 | `getResourceAttributes` | `(c, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | The record's own attributes. May be async, so this is where a guard can load the row. Use `null` for a value that is absent, never `undefined`. |
 
 ```ts

@@ -193,7 +193,7 @@ export function iamGuard<
 | --- | --- | --- | --- |
 | `scope` | `TScope` | none | Fixed scope for the route. Wins over `getScope`. |
 | `getScope` | `(req) => TScope \| undefined` | none: `scope` stays `undefined` | The scope the request names, such as `:orgId`. Without either, a scoped grant does not apply and a rule reading `scope` cannot fire. |
-| `getResourceId` | `(req) => string \| undefined` | `req.params?.id` | Which instance the check is about. By default the list that a wildcard such as `/files/*id` gives is joined with `/`. What you return yourself has to be text, see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). |
+| `getResourceId` | `(req) => string \| undefined` | `req.params?.id` | Which instance the check is about. By default the list that a wildcard such as `/files/*id` gives is joined with `/`. A path with an empty, `.` or `..` segment, or with a `\`, is refused. What you return yourself has to be text, see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). |
 | `getResourceAttributes` | `(req, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | The record's own attributes. May be async, so this is where a guard can load the row. Use `null` for a value that is absent, never `undefined`. |
 
 `onError` defaults to the same fixed `500 { error: 'Internal server error' }` the middleware answers. It used to default to `next(err)`, which with no app error handler and `NODE_ENV !== 'production'` made finalhandler write `err.stack` into the response body.

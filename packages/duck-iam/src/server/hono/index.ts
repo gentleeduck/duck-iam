@@ -2,6 +2,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
+import { resourceIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
   iamAsRoleLiteral,
@@ -479,7 +480,7 @@ export function iamGuard<
     onDenied = (c) => c.json({ error: 'Forbidden' }, 403),
     onError = (_err, c) => c.json({ error: 'Internal server error' }, 500),
     getResourceAttributes,
-    getResourceId = (c: HonoContext) => c.req.param('id'),
+    getResourceId = (c: HonoContext) => resourceIdOf(c.req.param('id')),
     getScope,
     scope: staticScope,
   } = opts

@@ -207,6 +207,30 @@ describe('a guard and the instance it names', () => {
     expect(seen).toEqual(['42', 'drafts/42'])
   })
 
+  // `path.join` opens `drafts/../42` as `42`, and `path.resolve` opens `/42` from the root. A rule on the id has to see
+  // the path the handler opens, so a path that names it some other way is refused.
+  it.each(CATCH_ALL)('$name refuses a catch-all path with an empty, `.` or `..` segment', async ({ run }) => {
+    for (const value of [
+      ['drafts', '..', '42'],
+      ['drafts/../42'],
+      ['.', '42'],
+      ['', '42'],
+      ['42', ''],
+      ['a\\..\\42'],
+    ]) {
+      expect(await run(await makeEngine(), { param: 'id', value })).toBe(false)
+    }
+    expect(await run(await makeEngine(), { param: 'id', value: ['drafts', 'v1.2', '..42'] })).toBe(true)
+  })
+
+  // Express, Nest and Hono decode `%2F` inside a `:id`, so `drafts%2F..%2F42` arrives as `drafts/../42`.
+  it.each(GUARDS)('$name refuses such a path in the route’s :id as well', async ({ run }) => {
+    for (const value of ['drafts/../42', '../42', './42', '/42', '42/', 'a//42', 'a\\..\\42']) {
+      expect(await run(await makeEngine(), { param: 'id', value })).toBe(false)
+    }
+    expect(await run(await makeEngine(), { param: 'id', value: 'v1.2' })).toBe(true)
+  })
+
   // `?id=42&id=1` and the body `{ "id": ["42", "1"] }` are lists too. As `42/1` nobody denies them, and the handler
   // reads post 42.
   it.each(GUARDS)('$name refuses a list from getResourceId', async ({ run }) => {
