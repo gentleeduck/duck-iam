@@ -114,6 +114,8 @@ export function iamAccessMiddleware<
 | `onDenied` | `(c) => Response` | `c.json({ error: 'Forbidden' }, 403)` | Runs when `engine.can()` returns `false`. |
 | `onError` | `(err, c) => Response` | `c.json({ error: 'Internal server error' }, 500)` | Runs when an extractor or `engine.can()` throws. **Not** for a downstream route error; that goes to your `app.onError`. |
 
+A hook must answer with a `Response`. One that answers nothing, as a hook that only logs does in plain JavaScript or through a cast, gets the default response, and the route does not run. Before 6.0.0 the request went on to the route.
+
 The 401 response is fixed at `c.json({ error: 'Unauthorized' }, 401)` and has no option. The default `getResource` leaves `resource.attributes` at `{}`. Your own may fill it, but it is synchronous: attributes an earlier middleware already put on the context work, loading the row here does not.
 
 ```ts

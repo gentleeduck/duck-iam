@@ -2,6 +2,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
+import { iamHookOr } from '../../shared/hook-answer'
 import { resourceIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
@@ -130,19 +131,24 @@ export namespace IamHono {
   }
 }
 
+const forbidden = (c: HonoContext): Response => c.json({ error: 'Forbidden' }, 403)
+const unauthorized = (c: HonoContext): Response => c.json({ error: 'Unauthorized' }, 401)
+const internalError = (_err: Error, c: HonoContext): Response => c.json({ error: 'Internal server error' }, 500)
+
 /**
  * Maps the three failure phases from {@link iamRunAccessCheck} to the `Response` to send, or `undefined` when the
- * caller should fall through to `next()`. Shared by {@link iamAccessMiddleware} and {@link iamGuard}.
+ * check allowed and the caller should go on to `next()`. Shared by {@link iamAccessMiddleware} and {@link iamGuard}.
+ * SECURITY: only an allowing check gives `undefined`; a hook that answers nothing gets the default response.
  */
-function respondToAccessResult(
+async function respondToAccessResult(
   result: IamAccessCheckResult,
   c: HonoContext,
   onDenied: IamHono.OnRequestHandler,
   onError: IamHono.OnErrorHandler,
-): Response | undefined {
-  if (result.phase === 'unauthorized') return c.json({ error: 'Unauthorized' }, 401)
-  if (result.phase === 'denied') return onDenied(c)
-  if (result.phase === 'error') return onError(result.error, c)
+): Promise<Response | undefined> {
+  if (result.phase === 'unauthorized') return unauthorized(c)
+  if (result.phase === 'denied') return iamHookOr(onDenied, forbidden)(c)
+  if (result.phase === 'error') return iamHookOr(onError, internalError)(result.error, c)
   return undefined
 }
 
@@ -203,8 +209,8 @@ export function iamAccessMiddleware<
     trustCloudflareHeaders = false,
     getEnvironment = (c: HonoContext) => defaultEnv(c, trustCloudflareHeaders),
     getScope,
-    onDenied = (c) => c.json({ error: 'Forbidden' }, 403),
-    onError = (_err, c) => c.json({ error: 'Internal server error' }, 500),
+    onDenied = forbidden,
+    onError = internalError,
   } = opts
 
   return async (c, next) => {
@@ -213,8 +219,8 @@ export function iamAccessMiddleware<
     const result = await iamRunAccessCheck(c, getUserId, (userId) =>
       engine.can(userId, getAction(c), getResource(c), getEnvironment(c), getScope?.(c)),
     )
-    const response = respondToAccessResult(result, c, onDenied, onError)
-    if (response) return response
+    const response = await respondToAccessResult(result, c, onDenied, onError)
+    if (response !== undefined) return response
     // NOTE: outside the check, so a route's own error reaches the app's `app.onError`, not this `onError`.
     await next()
   }
@@ -266,8 +272,9 @@ export function iamBindAdminRouter<
   const { authorize, onAdminMutation, getMutationActor, redactPath, onAuditHookError, includeErrorMessage, csrfCheck } =
     opts
   const effectiveCsrfCheck = iamResolveCsrfCheck(csrfCheck)
-  const onUnauthorized = opts.onUnauthorized ?? ((c) => c.json({ error: 'Unauthorized' }, 401))
-  const onError = opts.onError ?? ((_, c) => c.json({ error: 'Internal server error' }, 500))
+  // SECURITY: see iamHookOr. A hook that answers nothing gets the default response.
+  const onUnauthorized = iamHookOr(opts.onUnauthorized ?? unauthorized, unauthorized)
+  const onError = iamHookOr(opts.onError ?? internalError, internalError)
 
   /**
    * CSRF + authorize phase shared by {@link gate} and {@link mutate}.
@@ -281,8 +288,8 @@ export function iamBindAdminRouter<
     if (authz.phase === 'forbidden') {
       return { ok: false, response: c.json({ error: 'Forbidden (CSRF check failed)' }, 403) }
     }
-    if (authz.phase === 'unauthorized') return { ok: false, response: onUnauthorized(c) }
-    if (authz.phase === 'error') return { ok: false, response: onError(authz.error, c) }
+    if (authz.phase === 'unauthorized') return { ok: false, response: await onUnauthorized(c) }
+    if (authz.phase === 'error') return { ok: false, response: await onError(authz.error, c) }
     return { ok: true, actor: authz.actor }
   }
 
@@ -477,8 +484,8 @@ export function iamGuard<
     getUserId = (c) => (c.get('userId') as string | undefined) ?? null,
     trustCloudflareHeaders = false,
     getEnvironment = (c: HonoContext) => defaultEnv(c, trustCloudflareHeaders),
-    onDenied = (c) => c.json({ error: 'Forbidden' }, 403),
-    onError = (_err, c) => c.json({ error: 'Internal server error' }, 500),
+    onDenied = forbidden,
+    onError = internalError,
     getResourceAttributes,
     getResourceId = (c: HonoContext) => resourceIdOf(c.req.param('id')),
     getScope,
@@ -494,8 +501,8 @@ export function iamGuard<
         : {}
       return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, getEnvironment(c), scope)
     })
-    const response = respondToAccessResult(result, c, onDenied, onError)
-    if (response) return response
+    const response = await respondToAccessResult(result, c, onDenied, onError)
+    if (response !== undefined) return response
     // NOTE: outside the check, so a route's own error reaches the app's `app.onError`, not this `onError`.
     await next()
   }

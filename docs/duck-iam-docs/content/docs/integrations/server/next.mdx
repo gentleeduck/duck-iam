@@ -326,6 +326,8 @@ export function createIamNextMiddleware<
 | `onUnauthorized` | `(req) => Response` | no | Default `401 { error: 'Unauthorized' }`. |
 | `onError` | `(err, req) => Response` | no | Default `500 { error: 'Internal server error' }`. |
 
+A hook must answer with a `Response`. One that answers nothing, as a hook that only logs does in plain JavaScript or through a cast, gets the default response. Before 6.0.0 the middleware gave back nothing too, which `?? NextResponse.next()` reads as "go on", so a refused request reached the page. The same holds for `onError` in `withIamAccess` and for the admin handlers' hooks.
+
 Rule fields:
 
 | Field | Type | Required | Meaning |

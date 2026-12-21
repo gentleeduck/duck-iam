@@ -488,3 +488,76 @@ describe('iamIsSubjectId itself', () => {
     }
   })
 })
+
+// SECURITY: Hono and Next went on to the route when a hook gave no response, as one that only logs does. The types ask
+// for a `Response`, so such a hook takes plain JavaScript or a cast. The request now stops because the check said no.
+describe('a hook that answers nothing still stops the request', () => {
+  // The types forbid both, so each stands for a hook written in plain JavaScript.
+  const silent: Record<string, () => Response> = {
+    'a sync': () => undefined as unknown as Response,
+    'an async': (async () => undefined) as unknown as () => Response,
+  }
+  const boom = () => {
+    throw new Error('idp down')
+  }
+
+  for (const [kind, hook] of Object.entries(silent)) {
+    it(`hono middleware and guard: ${kind} onDenied that answers nothing`, async () => {
+      const next = vi.fn(async () => undefined)
+      const denied = new RecordingEngine(false)
+      const mw = await honoMiddleware(denied, { onDenied: hook })(honoCtx('/posts/42', 'GET'), next)
+      const guard = await honoGuard(denied, 'read', 'posts', { onDenied: hook })(honoCtx('/posts/42', 'GET'), next)
+      expect([mw?.status, guard?.status]).toEqual([403, 403])
+      expect(await mw?.json()).toEqual({ error: 'Forbidden' })
+      expect(next).not.toHaveBeenCalled()
+    })
+
+    it(`hono middleware and guard: ${kind} onError that answers nothing`, async () => {
+      const next = vi.fn(async () => undefined)
+      const opts = { getUserId: boom, onError: hook }
+      const mw = await honoMiddleware(new RecordingEngine(), opts)(honoCtx('/posts/42', 'GET'), next)
+      const guard = await honoGuard(new RecordingEngine(), 'read', 'posts', opts)(honoCtx('/posts/42', 'GET'), next)
+      expect([mw?.status, guard?.status]).toEqual([500, 500])
+      expect(next).not.toHaveBeenCalled()
+    })
+
+    it(`createIamNextMiddleware: ${kind} hook that answers nothing, in each phase`, async () => {
+      const rules = [{ pattern: '/admin', resource: 'admin' }]
+      const statusOf = async (opts: Partial<Parameters<typeof createIamNextMiddleware>[1]>, path = '/admin') => {
+        const mw = createIamNextMiddleware(new RecordingEngine(false), { getUserId: () => USER, rules, ...opts })
+        return (await mw(new Request(`https://example.com${path}`)))?.status
+      }
+      expect(await statusOf({ onDenied: hook })).toBe(403)
+      // Refused before any check: the path reads two ways.
+      expect(await statusOf({ onDenied: hook }, '/admin/..%2fpublic')).toBe(403)
+      expect(await statusOf({ onDenied: hook }, '/admin/%2561')).toBe(403)
+      expect(await statusOf({ getUserId: () => null, onUnauthorized: hook })).toBe(401)
+      expect(await statusOf({ getUserId: boom, onError: hook })).toBe(500)
+    })
+
+    it(`withIamAccess: ${kind} onError that answers nothing`, async () => {
+      const handler = vi.fn(async () => new Response('ok'))
+      const res = await withIamAccess(new RecordingEngine(), 'read', 'posts', handler, {
+        getUserId: boom,
+        onError: hook,
+      })(new Request('https://example.com/posts/42'), { params: { id: '42' } })
+      expect(res.status).toBe(500)
+      expect(handler).not.toHaveBeenCalled()
+    })
+  }
+
+  it('control: a hook that answers keeps its own response', async () => {
+    const teapot = () => new Response('no', { status: 418 })
+    const mw = createIamNextMiddleware(new RecordingEngine(false), {
+      getUserId: () => USER,
+      onDenied: teapot,
+      rules: [{ pattern: '/admin', resource: 'admin' }],
+    })
+    expect((await mw(new Request('https://example.com/admin')))?.status).toBe(418)
+    const hono = await honoMiddleware(new RecordingEngine(false), { onDenied: teapot })(
+      honoCtx('/posts/42', 'GET'),
+      async () => undefined,
+    )
+    expect(hono?.status).toBe(418)
+  })
+})

@@ -541,7 +541,7 @@ It returns `Response | null` — `null` means "no opinion, carry on". Order insi
 
 Without `getResourceId` the resource carries **no id** here — only `type` (§2.7). `getEnvironment` defaults to `iamExtractEnvironment({ headers, method, url })`; this was the one integration that passed no environment at all, so a rule keyed on `environment.userAgent` was inert exactly where a Next app puts its edge checks.
 
-All three literal responses are hookable: `onUnauthorized` (401), `onDenied` (403, used for both denials *and* the two path refusals), `onError` (500).
+All three literal responses are hookable: `onUnauthorized` (401), `onDenied` (403, used for both denials *and* the two path refusals), `onError` (500). Each hook goes through `iamHookOr` (`src/shared/hook-answer.ts`), which awaits its answer and gives the default response when that is not an object. The middleware answers `null` to let the request go on, and a hook that answered nothing, as one that only logs does in plain JavaScript or through a cast, did the same. Hono's `respondToAccessResult` and both admin routers use it as well, and a Hono middleware goes on to `next()` only when the check allowed, not when the hook gave nothing.
 
 One platform limit worth knowing: `new Request(url)` resolves dot segments while constructing the URL, so a traversal written on the wire never reaches Next middleware or hono as a traversal — they are handed `/public` and authorize `public`, which is self-consistent and safe, while express, Nest and the generic helper still see the raw target and refuse it. Recorded as a deliberate divergence in `src/server/__tests__/e2e-http-servers.e2e.test.ts`.
 

@@ -6,6 +6,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamClient, IamPrimitives, IamRequest } from '../../core/types'
+import { iamHookOr } from '../../shared/hook-answer'
 import { resourceIdOf } from '../../shared/resource-id'
 import { iamAsActionLiteral, iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
 import {
@@ -164,6 +165,10 @@ export namespace IamNext {
   }
 }
 
+const forbidden = (): Response => Response.json({ error: 'Forbidden' }, { status: 403 })
+const unauthorized = (): Response => Response.json({ error: 'Unauthorized' }, { status: 401 })
+const internalError = (): Response => Response.json({ error: 'Internal server error' }, { status: 500 })
+
 /**
  * Wraps an App Router route handler with an access check: 401 without a user, 403 on deny, else the handler.
  * SECURITY: throws without `opts.getUserId`; identity never comes from request headers, which the caller controls.
@@ -214,10 +219,12 @@ export function withIamAccess<
     getEnvironment = (req) => iamExtractEnvironment({ headers: req.headers, method: req.method, url: req.url }),
     getScope,
     scope: staticScope,
-    onError = () => Response.json({ error: 'Internal server error' }, { status: 500 }),
+    onError = internalError,
     getResourceAttributes,
     getResourceId = (_req: Request, params: Record<string, string> | undefined) => resourceIdOf(params?.id),
   } = opts
+  // SECURITY: see iamHookOr. A hook that answers nothing gets the default response.
+  const answerError = iamHookOr(onError, internalError)
 
   return async (req, ctx) => {
     // INFO: `getUserId` runs inside the shared check, like every other extractor, so a throwing `getUserId`
@@ -232,13 +239,13 @@ export function withIamAccess<
       return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, getEnvironment(req), scope)
     })
     if (result.phase === 'unauthorized') {
-      return Response.json({ error: 'Unauthorized' }, { status: 401 })
+      return unauthorized()
     }
     if (result.phase === 'denied') {
-      return Response.json({ error: 'Forbidden' }, { status: 403 })
+      return forbidden()
     }
     if (result.phase === 'error') {
-      return onError(result.error, req)
+      return answerError(result.error, req)
     }
     // NOTE: outside the check, as in the hono guard, so a route's own error reaches Next and not this `onError`.
     return handler(req, ctx)
@@ -372,13 +379,18 @@ export function createIamNextMiddleware<
   const {
     getEnvironment = (req: Request) =>
       iamExtractEnvironment({ headers: req.headers, method: req.method, url: req.url }),
-    onDenied = () => Response.json({ error: 'Forbidden' }, { status: 403 }),
-    onUnauthorized = () => Response.json({ error: 'Unauthorized' }, { status: 401 }),
-    onError = () => Response.json({ error: 'Internal server error' }, { status: 500 }),
+    onDenied = forbidden,
+    onUnauthorized = unauthorized,
+    onError = internalError,
     getResourceAttributes,
     getResourceId,
     getScope,
   } = opts
+  // SECURITY: the caller goes on to the page when this answers `null`, as the docs' `?? NextResponse.next()` does, so a
+  // hook that answered nothing let a refused request through. See iamHookOr.
+  const answerDenied = iamHookOr(onDenied, forbidden)
+  const answerUnauthorized = iamHookOr(onUnauthorized, unauthorized)
+  const answerError = iamHookOr(onError, internalError)
 
   // SECURITY: a caller's /g or /y RegExp keeps `lastIndex` between calls, so every second request would match no
   // rule and pass unchecked. Strip the stateful flags once, here.
@@ -404,7 +416,7 @@ export function createIamNextMiddleware<
       // SECURITY: refused before canonicalising: `/admin/..%2fpublic` would match a `/public` rule while next
       // serves `/admin`.
       if (iamPathIsAmbiguous(pathname)) {
-        return onDenied(req)
+        return answerDenied(req)
       }
       // `//admin` and `/%61dmin` both survive `new URL()` and skip a `/admin`
       // rule while still routing to `/admin`. Match on the canonical form.
@@ -413,7 +425,7 @@ export function createIamNextMiddleware<
       // SECURITY: a `%` left after one decode may be decoded again downstream, picking the wrong rule or none (which
       // passes unchecked), so refuse it as `iamDefaultResource` does.
       if (path.includes('%')) {
-        return onDenied(req)
+        return answerDenied(req)
       }
       paths.push(path)
     }
@@ -450,9 +462,9 @@ export function createIamNextMiddleware<
       }
       return true
     })
-    if (result.phase === 'unauthorized') return onUnauthorized(req)
-    if (result.phase === 'denied') return onDenied(req)
-    if (result.phase === 'error') return onError(result.error, req)
+    if (result.phase === 'unauthorized') return answerUnauthorized(req)
+    if (result.phase === 'denied') return answerDenied(req)
+    if (result.phase === 'error') return answerError(result.error, req)
     return null
   }
 }
@@ -502,8 +514,9 @@ export function createIamAdminHandlers<
   const { authorize, onAdminMutation, getMutationActor, redactPath, onAuditHookError, includeErrorMessage, csrfCheck } =
     opts
   const effectiveCsrfCheck = iamResolveCsrfCheck(csrfCheck)
-  const onUnauthorized = opts.onUnauthorized ?? (() => Response.json({ error: 'Unauthorized' }, { status: 401 }))
-  const onError = opts.onError ?? (() => Response.json({ error: 'Internal server error' }, { status: 500 }))
+  // SECURITY: see iamHookOr. A hook that answers nothing gets the default response.
+  const onUnauthorized = iamHookOr(opts.onUnauthorized ?? unauthorized, unauthorized)
+  const onError = iamHookOr(opts.onError ?? internalError, internalError)
 
   /**
    * CSRF + authorize phase shared by {@link gate} and {@link mutate}.
@@ -516,8 +529,8 @@ export function createIamAdminHandlers<
     if (authz.phase === 'forbidden') {
       return { ok: false, response: Response.json({ error: 'Forbidden (CSRF check failed)' }, { status: 403 }) }
     }
-    if (authz.phase === 'unauthorized') return { ok: false, response: onUnauthorized(req) }
-    if (authz.phase === 'error') return { ok: false, response: onError(authz.error, req) }
+    if (authz.phase === 'unauthorized') return { ok: false, response: await onUnauthorized(req) }
+    if (authz.phase === 'error') return { ok: false, response: await onError(authz.error, req) }
     return { ok: true, actor: authz.actor }
   }
 
