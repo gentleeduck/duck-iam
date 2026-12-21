@@ -413,6 +413,7 @@ Concurrent cold callers share one build. When an invalidation lands in the middl
 `IAM_POLICY_COMPILE_FAILED` is raised by the pre-pass that checks the shape of every row:
 
 - a policy is an object with a list of `rules`, and each rule has `actions` and `resources` that are lists of text;
+- a policy's id is not `__rbac__`, which `explain()` and `first-applicable` read as the policy built from the roles;
 - `targets` is an object, or left out, and what it names is a list of text;
 - a role is an object with a text `id`, a list of `permissions`, and a list of text in `inherits` when it has one;
 - every permission has an `action` and a `resource`, both text.

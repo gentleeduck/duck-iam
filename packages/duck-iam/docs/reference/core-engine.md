@@ -1115,7 +1115,7 @@ not read:
 
 | Row | Refused when |
 | --- | --- |
-| a policy | it is not an object; `rules` is not an array; `targets` is there and is not an object; `targets.actions`, `targets.resources` or `targets.roles` is there and is not a list of strings |
+| a policy | it is not an object; `rules` is not an array; `targets` is there and is not an object; `targets.actions`, `targets.resources` or `targets.roles` is there and is not a list of strings; its `id` is `IAM_RBAC_POLICY_ID`, which `firstApplicableOrder` and the interpreter's abstain-on-throw read as the policy built from the roles (`storedPolicyProblem` in `evaluate.libs.ts`; the evaluators that run without an engine take that policy, so they check the shape alone) |
 | a rule | it is not an object; `actions` or `resources` is not a list of strings |
 | a role | it is not an object; `id` is not a string; `permissions` is not an array; `inherits` is there and is not a list of strings |
 | a permission | it is not an object; `action` or `resource` is not a string |

@@ -5,7 +5,8 @@ import type { AccessControl } from '../types'
 
 /**
  * Id of the single policy `rolesToPolicy` folds every role permission into.
- * NOTE: the evaluator uses it to tell these independent allow-only grants from an authored policy when a rule throws.
+ * NOTE: the evaluator uses it to tell these independent allow-only grants from an authored policy when a rule throws,
+ * and `first-applicable` to put them last. So `validatePolicy` refuses it, and so does the engine for a stored policy.
  */
 export const IAM_RBAC_POLICY_ID = '__rbac__'
 

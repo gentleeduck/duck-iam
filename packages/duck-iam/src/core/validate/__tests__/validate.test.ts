@@ -97,6 +97,23 @@ describe('validatePolicy()', () => {
     expect(result.issues.filter((i) => i.type === 'error')).toHaveLength(0)
   })
 
+  // SECURITY: the interpreter knows the policy it builds from the roles by this id. One saved under it was read as that
+  // policy by `explain()` and `first-applicable`, which went past its deny, and as an ordinary one by the table.
+  it('refuses the id the engine keeps for the policy it builds from the roles', () => {
+    const result = validatePolicy({ ...validPolicy, id: '__rbac__' })
+    expect(result.valid).toBe(false)
+    expect(result.issues).toContainEqual({
+      code: 'RESERVED_ID',
+      message: 'The id "__rbac__" is kept for the policy the engine builds from the roles',
+      path: 'id',
+      type: 'error',
+    })
+    // An id or a name that only looks like it is fine.
+    expect(validatePolicy({ ...validPolicy, id: '__rbac__2' }).valid).toBe(true)
+    expect(validatePolicy({ ...validPolicy, id: '__RBAC__' }).valid).toBe(true)
+    expect(validatePolicy({ ...validPolicy, name: '__rbac__' }).valid).toBe(true)
+  })
+
   it('rejects non-object input', () => {
     expect(validatePolicy(null).valid).toBe(false)
     expect(validatePolicy('string').valid).toBe(false)

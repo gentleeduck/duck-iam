@@ -1,12 +1,13 @@
 ---
 title: "Variable: IAM\\_RBAC\\_POLICY\\_ID"
-description: "Id of the single policy rolesToPolicy folds every role permission into. NOTE: the evaluator uses it to tell these independent allow-only grants from an authored policy when a rule throws."
+description: "Id of the single policy rolesToPolicy folds every role permission into. NOTE: the evaluator uses it to tell these independent allow-only grants from an authored policy when a rule throws, and first-applicable to put them last. So validatePolicy refuses it, and so does the engine for a stored policy."
 ---
 
 > `const` **IAM\_RBAC\_POLICY\_ID**: `"__rbac__"` = `'__rbac__'`
 
-Defined in: [packages/duck-iam/src/core/rbac/rbac.libs.ts:10](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/rbac/rbac.libs.ts#L10)
+Defined in: [packages/duck-iam/src/core/rbac/rbac.libs.ts:11](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/rbac/rbac.libs.ts#L11)
 
 Id of the single policy `rolesToPolicy` folds every role permission into.
-NOTE: the evaluator uses it to tell these independent allow-only grants from an authored policy when a rule throws.
+NOTE: the evaluator uses it to tell these independent allow-only grants from an authored policy when a rule throws,
+and `first-applicable` to put them last. So `validatePolicy` refuses it, and so does the engine for a stored policy.
 

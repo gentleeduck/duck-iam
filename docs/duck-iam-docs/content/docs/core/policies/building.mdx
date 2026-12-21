@@ -220,6 +220,7 @@ Errors a builder-built policy can hit:
 | Code | Trigger from the builder |
 | --- | --- |
 | `MISSING_FIELD` | Empty `id`; `on()` or `of()` called with zero arguments (actions/resources must be non-empty). Rule-level cases are caught by `RuleBuilder.build()` first |
+| `RESERVED_ID` | The id `'__rbac__'`, which the engine keeps for the policy it builds from the roles |
 | `INVALID_TYPE` | `priority(NaN)` / `priority(Infinity)`; non-number `version` |
 | `MISSING_VALUE` | An operator that needs a value got none, for example `check('subject.attributes.tier', 'eq')` |
 | `OPERAND_TYPE_MISMATCH` | The value has the wrong type for the operator, for example `attr('age', 'gt', '18')` |

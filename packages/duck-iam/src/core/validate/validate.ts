@@ -1,7 +1,7 @@
 import { textListProblem } from '../../shared/text-list'
 import { toErrorText } from '../errors/normalize'
 import { IAM_RBAC_CONDITION_DEPTH, MAX_INHERITANCE_DEPTH } from '../rbac'
-import { roleProblem } from '../rbac/rbac.libs'
+import { IAM_RBAC_POLICY_ID, roleProblem } from '../rbac/rbac.libs'
 import { matchesAction, matchesResource, matchesScope } from '../resolve'
 import type { AccessControl } from '../types'
 import {
@@ -384,6 +384,15 @@ export function validatePolicy(input: unknown, declared?: IamValidate.IDeclaredS
       type: 'error',
       code: 'MISSING_FIELD',
       message: 'Policy must have a non-empty string "id"',
+      path: 'id',
+    })
+  } else if (p.id === IAM_RBAC_POLICY_ID) {
+    // SECURITY: the interpreter knows the policy it builds from the roles by this id. One saved under it was read as
+    // that policy by `explain()` and `first-applicable`, which put it last and skipped a rule that threw.
+    issues.push({
+      type: 'error',
+      code: 'RESERVED_ID',
+      message: `The id "${IAM_RBAC_POLICY_ID}" is kept for the policy the engine builds from the roles`,
       path: 'id',
     })
   }

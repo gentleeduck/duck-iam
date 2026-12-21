@@ -7,9 +7,9 @@ import {
   assertReadableRows,
   isAlgorithm,
   isRuleEffect,
-  policyProblem,
   policyTargetsActionResource,
   ranksByPriority,
+  storedPolicyProblem,
 } from '../../evaluate/evaluate.libs'
 import { MAX_INHERITANCE_DEPTH } from '../../rbac'
 import { conditionsOf, effectiveScopeOf, roleProblem } from '../../rbac/rbac.libs'
@@ -125,7 +125,7 @@ export function tableNameCounts(
   policies: readonly AccessControl.IPolicy[],
 ): { actions: number; resources: number } {
   const readable = policies.filter(
-    (policy) => policy !== null && typeof policy === 'object' && policyProblem(policy) === undefined,
+    (policy) => policy !== null && typeof policy === 'object' && storedPolicyProblem(policy) === undefined,
   )
   const roles = lastOfEachId(roleRows.filter((role) => roleProblem(role) === undefined))
   const { actions, resources } = namesOf(

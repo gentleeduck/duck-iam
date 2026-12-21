@@ -116,6 +116,7 @@ What it checks, in order:
 |---|---|---|
 | Input is a plain object | error | `INVALID_TYPE` (returns immediately) |
 | `id` is a non-empty string | error | `MISSING_FIELD` |
+| `id` is not `'__rbac__'`, which the engine keeps for the policy it builds from the roles | error | `RESERVED_ID` |
 | `name` is a non-empty string | error | `MISSING_FIELD` |
 | `algorithm` is one of the four valid names | error | `INVALID_ALGORITHM` |
 | `description`, if present, is a string | error | `INVALID_TYPE` |
@@ -621,12 +622,15 @@ definePolicy('p1')
   `DUPLICATE_RULE_ID`, `EMPTY_ROLE`, and `CIRCULAR_INHERIT` are worth logging in CI.
 - **`validateRole` cannot see the bundle.** Duplicates, dangling inherits, cycles, and
   depth only come from `validateRoles`. Run both.
-- **The reserved names validate clean.** A rule with `actions: ['unknown']`, a permission
-  `{ action: 'unknown', resource: 'unknown' }`, and a policy with the id `'__rbac__'` all
-  return `valid: true` and store. The engine refuses any request naming `'unknown'` before
-  consulting a policy, so that grant is written, visible, and unanswerable; `'__rbac__'` is
-  the id of the synthetic policy `rolesToPolicy` generates, and an authored policy under it
-  makes traces unreadable. Keep both out of your vocabulary.
+- **`'unknown'` validates clean.** A rule with `actions: ['unknown']` and a permission
+  `{ action: 'unknown', resource: 'unknown' }` return `valid: true` and store. The engine
+  refuses any request naming `'unknown'` before consulting a policy, so that grant is
+  written, visible, and unanswerable. Keep it out of your vocabulary.
+- **`'__rbac__'` is refused as a policy id.** It is the id of the policy `rolesToPolicy`
+  builds, and `explain()` and `first-applicable` tell that policy by it. A policy saved
+  under it went after the roles' allow there, so its deny was missed. `validatePolicy`
+  answers `RESERVED_ID`, and the engine refuses such a policy in the store like any other
+  row it cannot read. Before 6.0.0 it validated clean.
 - **Control characters are checked on some fields and not others.** A rule's `actions` and
   `resources`, every `targets` entry, a role `id`, and a permission's `action` / `resource`
   are screened; a policy `id` or `name` and a rule `id` are not. Screen those in your admin form: a control

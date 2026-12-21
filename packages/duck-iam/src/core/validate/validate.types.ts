@@ -28,6 +28,7 @@ export namespace IamValidate {
     | 'MISSING_FIELD'
     | 'MISSING_VALUE'
     | 'OPERAND_TYPE_MISMATCH'
+    | 'RESERVED_ID'
     | 'UNREACHABLE_TARGET'
     | 'UNKNOWN_FIELD'
     | 'UNRESOLVABLE_FIELD'

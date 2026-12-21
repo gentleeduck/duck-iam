@@ -447,7 +447,8 @@ message is just the bare code).
 
 The one exception is a rule inside the synthetic `'__rbac__'` policy, where a throw abstains
 instead of failing the policy closed. That is safe only there, because `rolesToPolicy`
-emits `allow` and nothing else.
+emits `allow` and nothing else. The evaluator knows that policy by its id, so the engine
+refuses a stored policy under it, and `validatePolicy` answers `RESERVED_ID`.
 
 `{}` with literally no keys, an empty `all` and an empty `none` are unconditional, and
 `{ all: [] }` is the canonical spelling. An empty `any` is never true.

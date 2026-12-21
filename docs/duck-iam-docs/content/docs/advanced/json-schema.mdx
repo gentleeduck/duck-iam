@@ -69,6 +69,7 @@ schema but are not.
 | `OPERAND_TYPE_MISMATCH` on `eq`, `neq`, `contains` or `not_contains` | Nothing says that these four compare with a single value, so an array or an object passes |
 | `OPERAND_TYPE_MISMATCH` on a list that holds lists or objects | Only the length of the strings in a list is checked |
 | `INVALID_TYPE` on a control character in `targets` | `NO_CONTROL_CHARS` is on a rule's `actions` and `resources` only |
+| `RESERVED_ID` | The schema takes any non-empty `id`, `'__rbac__'` included |
 
 The caps are read from the constants the validator uses: `maxItems` from `POLICY_LIMITS`,
 `maxLength` from `MAX_FIELD_LENGTH` and `MAX_CONDITION_VALUE_LENGTH`. The validator also wants a

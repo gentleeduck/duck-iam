@@ -2,7 +2,7 @@
 '@gentleduck/iam': major
 ---
 
-**Nineteen security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
+**Twenty security weaknesses of 5.x are fixed.** Each of them now refuses what it used to let through, so look at what
 changes for you. The first one can concern any app with a route that matches a whole path, and the fourth any app that
 reads attributes from a database.
 
@@ -155,6 +155,12 @@ It now gets the default response, and so do the hooks of `withIamAccess` and of 
 `deleteRole` that ran in between removed the role and its grants before that grant existed, so it stayed, and whoever
 later created a role with the same id gave it back. `assignRole` now looks again after adding the grant, and when the
 role is gone it takes the grant back and throws `IAM_ROLE_NOT_FOUND`.
+
+**A policy can no longer take the id of the one built from the roles.** `explain()` and `first-applicable` tell the
+policy built from the roles by its id, `__rbac__`, which `validatePolicy` accepted for any policy. One saved under it
+went after the roles' allow under `first-applicable`, so its deny was missed, and a rule of it that threw was skipped.
+`validatePolicy` now answers `RESERVED_ID`, which is a new code, and the engine refuses such a policy in the store like
+any other row it cannot read: every check is denied until it is deleted or saved under another id.
 
 **What a hook writes to the request stays with that check.** The engine keeps a person's subject for `cacheTTL`, and the
 hooks got the request that holds it. A `beforeEvaluate` that pushed a role onto `req.subject.roles` for one request gave

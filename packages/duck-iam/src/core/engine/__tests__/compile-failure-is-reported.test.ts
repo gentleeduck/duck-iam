@@ -3,6 +3,7 @@ import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IAM_MAX_TABLE_PAIRS, iamEvaluate, iamEvaluatePolicy, iamEvaluatePolicyFast } from '../..'
 import { type IamError, metaOf, throwIamError } from '../../errors'
 import { explainEvaluation } from '../../explain'
+import { rolesToPolicy } from '../../rbac'
 import type { AccessControl } from '../../types'
 import { compileTable } from '../compiled/compiled.compile'
 import { IamEngine } from '../engine'
@@ -347,6 +348,12 @@ describe('a broken row is refused as well where no table is built', () => {
       ],
       ['a policy without `rules`', { policies: policy(undefined) }, 'guard', '`rules` is missing or not an array'],
       ['a role that is `null`', { roles: [...ROLES, null] }, '__rbac__', 'role at index 2 is not an object'],
+      [
+        'a policy under the id of the one built from the roles, whose deny went behind that one',
+        { policies: policy([rule('deny')], { id: '__rbac__' }) },
+        '__rbac__',
+        'the id "__rbac__" is kept for the policy the engine builds from the roles',
+      ],
     ]
 
   function build(stored: { policies?: unknown[]; roles?: unknown[] }, policyCombine: AccessControl.PolicyCombine) {
@@ -388,6 +395,42 @@ describe('a broken row is refused as well where no table is built', () => {
       expect(told).toEqual([[policyId, detail]])
     },
   )
+
+  it('admin.savePolicy and admin.import refuse that id, and nothing is stored', async () => {
+    const adapter = new IamMemoryAdapter({ assignments: { u1: ['staff'] }, roles: ROLES })
+    const engine = new IamEngine({ adapter, mode: 'development', policyCombine: 'first-applicable' })
+    const [mine] = policy([rule('deny')], { id: '__rbac__' }) as AccessControl.IPolicy[]
+    const snapshot = { exportedAt: new Date(0).toISOString(), policies: [mine!], roles: [], schemaVersion: 1 as const }
+    for (const write of [() => engine.admin.savePolicy(mine!), () => engine.admin.import(snapshot)]) {
+      let refused: unknown
+      try {
+        await write()
+      } catch (err) {
+        refused = err
+      }
+      expect(metaOf(refused as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED').issues).toEqual([
+        'RESERVED_ID at "id"',
+      ])
+    }
+    expect(await adapter.listPolicies()).toEqual([])
+    expect(await engine.can('u1', 'read', POST)).toBe(true)
+  })
+
+  it('the evaluators that run without an engine still take the policy built from the roles', () => {
+    const request = { action: 'read', resource: POST, subject: { attributes: {}, id: 'u1', roles: ['staff'] } }
+    const policies = [
+      rolesToPolicy(ROLES as AccessControl.IRole[]),
+      ...(policy([rule('deny')]) as AccessControl.IPolicy[]),
+    ]
+    const subject = { originalRoles: ['staff'], scopedRolesApplied: [], subjectId: 'u1' }
+    // The deny of `guard` comes first under `first-applicable`, so the roles' allow is not what decides.
+    expect(iamEvaluate(policies, request, 'deny', 'first-applicable').allowed).toBe(false)
+    expect(explainEvaluation(policies, request, 'deny', subject, 'first-applicable').decision.allowed).toBe(false)
+    expect(iamEvaluate(policies.slice(0, 1), request, 'deny', 'first-applicable').allowed).toBe(true)
+    expect(explainEvaluation(policies.slice(0, 1), request, 'deny', subject, 'first-applicable').decision.allowed).toBe(
+      true,
+    )
+  })
 
   // A person's roles are read before any of this, so it is there that a role they hold turns out to be broken.
   it.each([

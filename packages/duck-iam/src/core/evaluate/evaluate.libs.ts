@@ -83,7 +83,7 @@ function ruleProblem(rule: AccessControl.IRule | undefined): string | undefined 
 }
 
 /** What stops a stored policy from being read, if anything. */
-export function policyProblem(policy: AccessControl.IPolicy): string | undefined {
+function policyProblem(policy: AccessControl.IPolicy): string | undefined {
   if (!Array.isArray(policy.rules)) return '`rules` is missing or not an array'
   if (policy.targets != null) {
     // SECURITY: read as "no targets", the policy would apply to everyone.
@@ -104,13 +104,37 @@ export function policyProblem(policy: AccessControl.IPolicy): string | undefined
   return undefined
 }
 
+/**
+ * {@link policyProblem} for a policy from the store, which may not take the id of the policy built from the roles.
+ * SECURITY: the interpreter knows that policy by its id. One stored under it was read as that policy by `explain()` and
+ * `first-applicable`, which put it after the roles' allow and skipped a rule that threw, and as any other by the table.
+ */
+export function storedPolicyProblem(policy: AccessControl.IPolicy): string | undefined {
+  const problem = policyProblem(policy)
+  if (problem !== undefined || policy.id !== IAM_RBAC_POLICY_ID) return problem
+  return `the id ${JSON.stringify(IAM_RBAC_POLICY_ID)} is kept for the policy the engine builds from the roles`
+}
+
 /** Refuses, by its id or its place, a policy that cannot be read. See `IAM_POLICY_COMPILE_FAILED`. */
 export function assertReadablePolicy(policy: AccessControl.IPolicy, index = 0): void {
+  refuseUnreadablePolicy(policy, index, policyProblem)
+}
+
+/** As {@link assertReadablePolicy}, for a policy from the store. See {@link storedPolicyProblem}. */
+function assertStoredPolicy(policy: AccessControl.IPolicy, index: number): void {
+  refuseUnreadablePolicy(policy, index, storedPolicyProblem)
+}
+
+function refuseUnreadablePolicy(
+  policy: AccessControl.IPolicy,
+  index: number,
+  problemOf: (policy: AccessControl.IPolicy) => string | undefined,
+): void {
   if (policy === null || typeof policy !== 'object') {
     const detail = `policy at index ${index} is not an object`
     throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId: '<unnamed>', detail })
   }
-  const detail = policyProblem(policy)
+  const detail = problemOf(policy)
   if (detail === undefined) return
   if (typeof policy.id === 'string') throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId: policy.id, detail })
   throwIamError('IAM_POLICY_COMPILE_FAILED', {
@@ -136,7 +160,7 @@ export function assertReadableRows(
   policies: readonly AccessControl.IPolicy[],
   roles: readonly AccessControl.IRole[],
 ): void {
-  policies.forEach(assertReadablePolicy)
+  policies.forEach(assertStoredPolicy)
   roles.forEach(assertReadableRole)
 }
 
