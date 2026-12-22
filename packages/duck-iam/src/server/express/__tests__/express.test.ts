@@ -1397,3 +1397,61 @@ describe('an Express hook that answers late keeps its answer, and never stops th
     })
   })
 })
+
+// A hook that started its answer and then failed, as one whose awaited audit write rejects does, left the response
+// unfinished: the client waited on an answer nobody would finish.
+describe('an Express hook that fails halfway through its answer has the response cut off', () => {
+  /** Starts a JSON answer, then fails as an awaited audit write to a sink that is down does. */
+  const failHalfway = async (r: ExpressLikeResponse) => {
+    r.writeHead(403, { 'content-type': 'application/json' })
+    r.write('{"error":')
+    await Promise.reject(new Error('audit sink unavailable'))
+  }
+
+  it.each(LATE_GATES)('%s', async (_name, refuse) => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const res = new ExpressLikeResponse()
+      await refuse((_req, r) => failHalfway(r))(res)
+      expect(res.destroyed).toBe(true)
+      expect(res.refused).toEqual([])
+      expect(logged).toHaveBeenCalledOnce()
+      expect(String(logged.mock.calls[0]?.[0])).toContain('cut off')
+    } finally {
+      logged.mockRestore()
+    }
+  })
+
+  it('iamGuard onError', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const res = new ExpressLikeResponse()
+      const gate = iamGuard(makeEngine(), 'delete', 'post', {
+        getUserId: () => {
+          throw new Error('session store down')
+        },
+        onError: ((_err: Error, _req: unknown, r: ExpressLikeResponse) => failHalfway(r)) as never,
+      })
+      await gate(DENIED_POST as never, res as never, vi.fn())
+      expect(res.destroyed).toBe(true)
+      expect(String(logged.mock.calls[0]?.[0])).toContain('cut off')
+    } finally {
+      logged.mockRestore()
+    }
+  })
+
+  it('control: a hook that fails after it finished its answer keeps it', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const res = new ExpressLikeResponse()
+      await LATE_GATES[1][1](async (_req, r) => {
+        r.status(403).json({ error: 'mine' })
+        await Promise.reject(new Error('audit sink unavailable'))
+      })(res)
+      expect(await res.sent()).toEqual({ body: '{"error":"mine"}', status: 403 })
+      expect(res.destroyed).toBe(false)
+    } finally {
+      logged.mockRestore()
+    }
+  })
+})

@@ -8,7 +8,8 @@ returns, so a hook that threw stopped the process under Node's default rule for 
 async hook that rejected did the same, as an audit write to a sink that is down does. Every hook is now awaited and
 caught. A failing `onDenied` or `onUnauthorized` hands its error to `onError`, so the request gets a 500 by default, as
 on Hono and Next. A failing `onError` gets the default 500, and its error goes to `console.error`. A hook that fails
-after it has answered keeps its answer.
+after it has answered keeps its answer. One that fails halfway through its answer has the response cut off, so the
+client is not left waiting.
 
 **An Express hook that sends nothing gets the default answer.** A hook that only logs, or only sets a status, left the
 request open until the client gave up. A hook may still answer after it returns, as `res.render` always does on

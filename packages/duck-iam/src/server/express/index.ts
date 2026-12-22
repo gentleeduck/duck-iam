@@ -273,6 +273,25 @@ async function hookFailure(hook: () => unknown): Promise<Error | undefined> {
 }
 
 /**
+ * After a hook failed once its answer had started to go out: an answer it left unfinished is cut off, so the client is
+ * not left waiting on it, and the error is logged either way.
+ * NOTE: destroyed, not ended: ending would pass the half-written body off as a complete answer.
+ */
+function answeredBeforeFailing(res: Res, hook: string, err: Error): void {
+  if (Reflect.get(res, 'writableEnded') !== false) {
+    logHookFailure(`${hook} hook threw after it answered`, err)
+    return
+  }
+  logHookFailure(`${hook} hook threw halfway through its answer - the response was cut off`, err)
+  try {
+    const destroy: unknown = Reflect.get(res, 'destroy')
+    if (typeof destroy === 'function') Reflect.apply(destroy, res, [])
+  } catch {
+    // The connection is gone already.
+  }
+}
+
+/**
  * Answers `err` through `onError`. One that answers nothing gets the default 500 once its time is up; one that fails
  * gets it at once, and its error is logged.
  */
@@ -281,15 +300,15 @@ async function answerError(err: Error, req: Req, res: Res, onError: IamExpress.O
   if (failed === undefined) return answerIfSilent(res, internalError, 'onError')
   // The failed hook may still answer from a timer it set, after the 500 below.
   dropLateAnswers(res, 'onError')
-  if (headersSent(res)) return logHookFailure('onError hook threw after it answered', failed)
+  if (headersSent(res)) return answeredBeforeFailing(res, 'onError', failed)
   logHookFailure('onError hook threw - answered with the default 500', failed)
   internalError(res)
 }
 
 /**
  * Answers a refused request through `hook`, or with `fallback` once a hook that answers nothing has had its time, as
- * Hono and Next do. One that throws or rejects hands its error to `onError`, where the gate's own errors go, unless it
- * had already answered: then nothing is left to answer, and the error is logged.
+ * Hono and Next do. One that throws or rejects hands its error to `onError`, where the gate's own errors go, unless its
+ * answer had started to go out: then there is no other answer to send, and the error is logged.
  */
 async function answerThrough(
   name: string,
@@ -303,7 +322,7 @@ async function answerThrough(
   if (failed === undefined) return answerIfSilent(res, fallback, name)
   // The failed hook may still answer from a timer it set, after `onError` has answered.
   dropLateAnswers(res, name)
-  if (headersSent(res)) return logHookFailure(`${name} hook threw after it answered`, failed)
+  if (headersSent(res)) return answeredBeforeFailing(res, name, failed)
   await answerError(failed, req, res, onError)
 }
 
