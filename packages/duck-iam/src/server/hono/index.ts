@@ -250,7 +250,7 @@ function matchResultOf(req: object, routeIndex: number): readonly unknown[] | un
 interface IRouteReading {
   /** The segments of its pattern, past a `*` that ends it, which can match no segment at all. */
   readonly reach: readonly string[]
-  /** Read as a route of its own: the base path of its app. */
+  /** Read as a route of its own: the base path of its app, or none where Hono recorded no base path. */
   readonly own: readonly string[] | null
   /** Read as a mount point: the part of its pattern before `/*`, for a route for every method; else `own`. */
   readonly mount: readonly string[] | null
@@ -287,7 +287,9 @@ function sameSegments(a: readonly string[] | null, b: readonly string[] | null):
  * SECURITY: a route of one method is route-level use, and Express's `app.get('/files/*splat', mw, h)` checks
  * `files/<name>`. Read as a mount point, `app.get('/files/*', mw, h)` took the next segment the caller sent as the
  * type, and a deny on `files` never fired.
- * SECURITY: a route of its own whose base path Hono did not record, as text, gives `null`.
+ * SECURITY: hono is not a peer dependency, and a Hono 4 that records no base path on its routes hands over the method
+ * and the pattern alone. A route of its own there reads the whole path, as 6.0.0 did: refused, every such route was
+ * 403 after the upgrade. A mount point needs no base path. A base path that is there but is not text is refused.
  */
 function readingOf(route: IHonoRoute): IRouteReading {
   let reading = readings.get(route)
@@ -295,7 +297,7 @@ function readingOf(route: IHonoRoute): IRouteReading {
     const parts = segmentsOf(route.path)
     const reach = parts[parts.length - 1] === '*' ? parts.slice(0, -1) : parts
     const basePath = route.basePath
-    const own = typeof basePath === 'string' ? layable(segmentsOf(basePath)) : null
+    const own = basePath === undefined ? [] : typeof basePath === 'string' ? layable(segmentsOf(basePath)) : null
     const mounts = route.method === HONO_ALL_METHODS && route.path.endsWith('/*')
     const mount = mounts ? layable(reach) : own
     reading = { mount, own, reach, undecided: mounts && !sameSegments(own, mount) }

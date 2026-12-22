@@ -19,8 +19,9 @@ after `app.use('/api/*', mw)`, makes it a mount point, beside other middleware t
 nothing below, as in `app.all('/files/*', mw, handler)`, makes it a route of its own, so `/files/report.pdf` is checked
 as `files` with the file as its id, as in 6.0.0. Mounted on every path with `app.use('*', ...)`, it reads the whole
 path, as before. A mount point with a regular expression, an optional parameter or a wildcard can cover more than one
-segment, so it is refused: pass `getResource` there. The Nest guard now reads the type from the paths of the
-controller and the handler, without the prefix, the version and the module path, on Express and on Fastify alike.
+segment, so it is refused: pass `getResource` there. On a Hono 4 that records no base path on its routes, a route of its
+own reads the whole path, as before. The Nest guard now reads the type from the paths of the controller and the
+handler, without the prefix, the version and the module path, on Express and on Fastify alike.
 
 **One Hono shape keeps the 6.0.0 reading.** `app.use('/api/*', mw)` followed only by `app.all('/api/*', proxy)`, or
 by Hono 4's `app.mount('/api', ...)`, looks the same to the middleware as `app.all('/api/*', mw, proxy)`. Hono keeps

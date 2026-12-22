@@ -514,6 +514,49 @@ describe('iamAccessMiddleware under a mount point (hono)', () => {
     return `${resource?.type}/${resource?.id}`
   }
 
+  // INFO: hono is not a peer dependency, so any release can be in use, and a Hono 4 before the base path was recorded
+  // on each route hands over only `method` and `path`. Refused, every route of its own was 403 after the upgrade.
+  it('reads the whole path of a route of its own where Hono records no base path, as 6.0.0 did', async () => {
+    const files = [
+      { method: 'GET', path: '/files/*' },
+      { method: 'GET', path: '/files/*' },
+    ]
+    expect(await checkedAmong('/files/report.pdf', files)).toBe('files/report.pdf')
+    const posts = [
+      { method: 'POST', path: '/posts/*' },
+      { method: 'POST', path: '/posts/:id' },
+    ]
+    expect(await checkedAmong('/posts/1', posts, 'POST')).toBe('posts/1')
+    const admin = [
+      { method: 'GET', path: '/api/admin/:id' },
+      { method: 'GET', path: '/api/admin/:id' },
+    ]
+    expect(await checkedAmong('/api/admin/1', admin)).toBe('api/admin')
+    const all = [
+      { method: 'ALL', path: '/files/*' },
+      { method: 'ALL', path: '/files/*' },
+    ]
+    expect(await checkedAmong('/files/report.pdf', all)).toBe('files/report.pdf')
+  })
+
+  it('takes the mount point from the pattern where Hono records no base path', async () => {
+    const api = [
+      { method: 'ALL', path: '/api/*' },
+      { method: 'GET', path: '/api/admin/:id' },
+    ]
+    expect(await checkedAmong('/api/admin/1', api)).toBe('admin/1')
+  })
+
+  it('refuses a base path that is there but is not text', async () => {
+    const refused = `${IAM_UNKNOWN_RESOURCE}/undefined`
+    expect(await checkedAmong('/files/report.pdf', [{ basePath: 1, method: 'GET', path: '/files/*' }])).toBe(refused)
+    const all = [
+      { basePath: null, method: 'ALL', path: '/files/*' },
+      { basePath: null, method: 'ALL', path: '/files/*' },
+    ]
+    expect(await checkedAmong('/files/report.pdf', all)).toBe(refused)
+  })
+
   // SECURITY: what matched after the middleware decides how it reads the path, so one it cannot read is refused.
   it('refuses where a route that matched after it cannot be read', async () => {
     const routes = [{ basePath: '/', method: 'ALL', path: '/api/*' }, { method: 'GET' }]
