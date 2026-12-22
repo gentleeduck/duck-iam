@@ -1284,8 +1284,8 @@ describe('an Express hook that answers nothing still answers the request', () =>
 })
 
 /**
- * A response as Node makes it, with Express's `status` and `json`, and a `render` that answers on the next tick, as
- * Express 5's always does. It reports `headersSent` and emits `'finish'`. Once an answer went out it refuses another
+ * A response as Node makes it, with Express's `status` and `json`, and a `render` that answers after it returns, as
+ * Express's does. It reports `headersSent` and emits `'finish'`. Once an answer went out it refuses another
  * with a throw, and a write after the end with an `'error'` event; either stops the process in production, and here
  * `late` and the `'error'` listener record them in `refused`. Over an in-memory stream, so no socket is opened.
  */
@@ -1315,12 +1315,34 @@ class ExpressLikeResponse extends ServerResponse {
     this.end(JSON.stringify(body))
   }
 
-  render(view: string): void {
-    process.nextTick(() =>
-      this.late(() => {
-        this.setHeader('content-type', 'text/html')
-        this.end(`<h1>${view}</h1>`)
-      }),
+  /**
+   * Renders a view as Express's `render` does: {@link FILE_LOOKUP_MS} later, once the view is found, it hands the HTML
+   * to the callback, or without one sends it. A view with `missing` in its name is not found: the error goes to the
+   * callback, or without one to Express's error handler, which answers 500, or destroys the connection once the headers
+   * went out, so the next request on it fails.
+   */
+  render(view: string, options?: object | RenderCallback, callback?: RenderCallback): void {
+    const done = typeof options === 'function' ? options : callback
+    setTimeout(
+      () =>
+        this.late(() => {
+          if (view.includes('missing')) {
+            const err = new Error(`Failed to lookup view "${view}"`)
+            if (done) return done(err)
+            if (!this.headersSent) {
+              this.statusCode = 500
+              this.end('Internal Server Error')
+              return
+            }
+            this.refused.push(err)
+            this.destroy()
+            return
+          }
+          if (done) return done(null, `<h1>${view}</h1>`)
+          this.setHeader('content-type', 'text/html')
+          this.end(`<h1>${view}</h1>`)
+        }),
+      FILE_LOOKUP_MS,
     )
   }
 
@@ -1391,6 +1413,12 @@ type LateHook = (req: unknown, res: ExpressLikeResponse) => unknown
 /** The callback Express's file methods call once the file is sent, or with the error that stopped them. */
 type FileCallback = (err?: Error) => void
 
+/** Express's `render` callback: the error, or the HTML it rendered. */
+type RenderCallback = (err: Error | null, html?: string) => void
+
+/** A callback a file method or `render` takes. */
+type LateCallback = (err?: Error | null, html?: string) => void
+
 /** The options of Express's file methods that these tests pass. */
 type FileOptions = { root?: string }
 
@@ -1398,10 +1426,11 @@ type FileOptions = { root?: string }
 const FILE_LOOKUP_MS = 2
 
 /**
- * Each way a hook can send a file through Express, the method it calls, and whether it passes a callback. The callback
- * may come second, third or, for `download`, fourth, and Express takes the first function after the path.
+ * Each way a hook can answer through Express after the call returns, by sending a file or rendering a view, the method
+ * it calls, and whether it passes a callback. The callback may come second, third or, for `download`, fourth, and
+ * Express takes the first function after the path or the view.
  */
-const FILE_ANSWERS: [string, string, boolean, (r: ExpressLikeResponse, done: FileCallback) => void][] = [
+const DEFERRED_ANSWERS: [string, string, boolean, (r: ExpressLikeResponse, done: LateCallback) => void][] = [
   ['sendFile(path)', 'sendFile', false, (r) => r.sendFile('/views/403.html')],
   ['sendFile(path, fn)', 'sendFile', true, (r, done) => r.sendFile('/views/403.html', done)],
   ['sendFile(path, options, fn)', 'sendFile', true, (r, done) => r.sendFile('403.html', { root: '/views' }, done)],
@@ -1415,6 +1444,11 @@ const FILE_ANSWERS: [string, string, boolean, (r: ExpressLikeResponse, done: Fil
   ],
   ['sendfile(path), Express 4', 'sendfile', false, (r) => r.sendfile('/views/403.html')],
   ['sendfile(path, fn), Express 4', 'sendfile', true, (r, done) => r.sendfile('/views/403.html', done)],
+  ['render(view)', 'render', false, (r) => r.render('forbidden')],
+  ['render(view) of a view that is missing', 'render', false, (r) => r.render('missing')],
+  ['render(view, fn)', 'render', true, (r, done) => r.render('forbidden', done)],
+  ['render(view, locals, fn)', 'render', true, (r, done) => r.render('forbidden', { user: 'u' }, done)],
+  ['render(view, fn) of a view that is missing', 'render', true, (r, done) => r.render('missing', done)],
 ]
 
 /** Runs one refused request through a gate whose hook is `hook`, and checks the route never ran. */
@@ -1531,10 +1565,10 @@ describe('an Express hook that answers late keeps its answer, and never stops th
       }
     })
 
-    // A late `sendFile` or `download` went around the dropped methods: Express reads `headersSent` itself and passed
-    // its error to the callback, or to its error handler, which destroyed the connection, so the next request on a
-    // kept-alive socket failed.
-    it.each(FILE_ANSWERS)(
+    // A late `sendFile`, `download` or `render` went around the dropped methods. A file method reads `headersSent`
+    // itself, and a view that was missing went to Express as well: the error reached the callback, or Express's error
+    // handler, which destroyed the connection, so the next request on a kept-alive socket failed.
+    it.each(DEFERRED_ANSWERS)(
       'a %s after its time is up is dropped and logged, and its callback gets no error',
       async (_call, method, withCallback, send) => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -1673,6 +1707,36 @@ describe('an Express hook that answers late keeps its answer, and never stops th
       expect(res.refused).toEqual([])
       expect(res.destroyed).toBe(false)
       expect(await res.sent()).toEqual({ body: '<h1>/views/403.html</h1>', status: 200 })
+    })
+
+    // A view is found and rendered only after the call returns, as a file is. One the hook started just before its time
+    // was up came once the default had gone out, and a view that was missing then reached Express's error handler,
+    // which destroyed the connection.
+    it.each([
+      [
+        'a view the hook starts to render just before its time is up keeps its answer',
+        'forbidden',
+        200,
+        '<h1>forbidden</h1>',
+      ],
+      [
+        "a missing view the hook starts to render just before its time is up gets Express's 500, as in 6.0.0",
+        'missing',
+        500,
+        'Internal Server Error',
+      ],
+    ])('%s', async (_title, view, status, body) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const res = new ExpressLikeResponse()
+      const done = refuse((_req, r) => {
+        setTimeout(() => r.late(() => r.render(view)), GRACE_MS - 1)
+      })(res)
+      await untilChecked(done)
+      await vi.advanceTimersByTimeAsync(GRACE_MS + FILE_LOOKUP_MS)
+      await done
+      expect(res.refused).toEqual([])
+      expect(res.destroyed).toBe(false)
+      expect(await res.sent()).toEqual({ body, status })
     })
 
     it('a file under way whose callback answers nothing gets the default once its time is up again', async () => {

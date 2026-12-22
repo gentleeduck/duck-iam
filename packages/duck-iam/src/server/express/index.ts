@@ -153,11 +153,13 @@ const HEADER_METHODS = ['setHeader', 'appendHeader', 'setHeaders', 'removeHeader
 const BODY_METHODS = ['write', 'end'] as const
 
 /**
- * Express's methods that send a file. Each reads `headersSent` itself rather than call the methods above, and once it
- * is true passes its error to the callback, or without one to Express's error handler, which destroys the connection:
- * the next request on it fails. `sendfile` is Express 4's deprecated spelling, which does not go through `sendFile`.
+ * Express's methods that answer after they return, once the file they send or the view they render is found. Each can
+ * fail on its own once the headers went out: a file method reads `headersSent` itself rather than call the methods
+ * above, and `render` hands on a view it cannot find. The error goes to the callback, or without one to Express's error
+ * handler, which destroys the connection: the next request on it fails. `sendfile` is Express 4's deprecated spelling,
+ * which does not go through `sendFile`.
  */
-const FILE_METHODS = ['sendFile', 'download', 'sendfile'] as const
+const DEFERRED_METHODS = ['sendFile', 'download', 'sendfile', 'render'] as const
 
 /** Responses whose late answers are already dropped, so a second hook that fails does not wrap them again. */
 const guarded = new WeakSet<object>()
@@ -193,7 +195,7 @@ function logHookFailure(message: string, err: Error): void {
  * SECURITY: a hook can answer from a timer or a callback, outside anything the gate awaits. Once the gate or `onError`
  * has answered for it, Node refuses that answer with a throw nothing catches, or an `'error'` nothing listens for, and
  * either stops the process: one request could take the server down. Express refuses a file it is asked to send then,
- * and closes the connection.
+ * and a view it cannot find, and closes the connection.
  */
 function dropLateAnswers(res: Res, hook: string): void {
   if (guarded.has(res)) return
@@ -210,7 +212,7 @@ function dropLateAnswers(res: Res, hook: string): void {
   }
   for (const method of HEADER_METHODS) dropOnceRefused(res, method, 'headers', drop)
   for (const method of BODY_METHODS) dropOnceRefused(res, method, 'end', drop)
-  for (const method of FILE_METHODS) dropFileOnceRefused(res, method, drop, hook)
+  for (const method of DEFERRED_METHODS) dropDeferredOnceSent(res, method, drop, hook)
 }
 
 /**
@@ -230,18 +232,18 @@ function dropOnceRefused(res: Res, method: string, after: 'headers' | 'end', dro
 }
 
 /**
- * Wraps one of the {@link FILE_METHODS} so it is dropped once the headers went out, as the methods above are. Its
+ * Wraps one of the {@link DEFERRED_METHODS} so it is dropped once the headers went out, as the methods above are. Its
  * callback, if it has one, is then called on a later turn, as Express calls it, and with no error: one that passes its
  * error on to `next`, as Express's own default does, would have Express destroy the connection after all.
  */
-function dropFileOnceRefused(res: Res, method: string, drop: (method: string) => void, hook: string): void {
+function dropDeferredOnceSent(res: Res, method: string, drop: (method: string) => void, hook: string): void {
   const original: unknown = Reflect.get(res, method)
   if (typeof original !== 'function') return
   Reflect.set(res, method, function dropped(this: unknown, ...args: unknown[]): unknown {
     if (!headersSent(res)) return Reflect.apply(original, this, args)
     drop(method)
-    // Express takes the first function after the path as the callback: `(path, fn)`, `(path, options, fn)`, and for
-    // `download` also `(path, filename, options, fn)`.
+    // Express takes the first function after the path or the view as the callback: `(path, fn)`, `(path, options, fn)`,
+    // for `download` also `(path, filename, options, fn)`, and for `render` `(view, fn)` and `(view, locals, fn)`.
     const last = method === 'download' ? 4 : 3
     const callback = args.slice(1, last).find((arg): arg is () => unknown => typeof arg === 'function')
     if (callback) queueMicrotask(() => callDropped(callback, method, hook))
@@ -250,8 +252,8 @@ function dropFileOnceRefused(res: Res, method: string, drop: (method: string) =>
 }
 
 /**
- * Calls the callback of a dropped file method, as {@link hookFailure} runs a hook: what it throws, and what the promise
- * it answers rejects with, is logged.
+ * Calls the callback of a dropped file method or `render`, as {@link hookFailure} runs a hook: what it throws, and
+ * what the promise it answers rejects with, is logged.
  * SECURITY: it runs outside anything that would catch it, and nothing else awaits its answer, so either would stop the
  * process.
  */
@@ -299,19 +301,20 @@ function lateAnswer(res: Res): Promise<void> {
   })
 }
 
-/** Responses a hook started to send a file on while the gate waited for its answer. */
-const sendingFile = new WeakSet<object>()
+/** Responses a hook started to send a file on, or to render a view on, while the gate waited for its answer. */
+const answeringLater = new WeakSet<object>()
 
 /**
- * Notes on `res` that one of the {@link FILE_METHODS} was called, and runs the call as it did. Its headers go out only
- * once the file is found, after the call returns, so a file the hook started in time can be found after the time is up.
+ * Notes on `res` that one of the {@link DEFERRED_METHODS} was called, and runs the call as it did. Its headers go out
+ * only once the file or the view is found, after the call returns, so one the hook started in time can be found after
+ * the time is up.
  */
-function noteFileAnswers(res: Res): void {
-  for (const method of FILE_METHODS) {
+function noteDeferredAnswers(res: Res): void {
+  for (const method of DEFERRED_METHODS) {
     const original: unknown = Reflect.get(res, method)
     if (typeof original !== 'function') continue
     Reflect.set(res, method, function noted(this: unknown, ...args: unknown[]): unknown {
-      sendingFile.add(res)
+      answeringLater.add(res)
       return Reflect.apply(original, this, args)
     })
   }
@@ -319,15 +322,16 @@ function noteFileAnswers(res: Res): void {
 
 /**
  * Sends `fallback` for a hook that returned with nothing sent, once it has had {@link LATE_ANSWER_MS} to answer late,
- * as Hono and Next send theirs; a file it started to send in that time gets the time once more. An answer that comes
- * later still is dropped. Nothing is sent once the client has left.
+ * as Hono and Next send theirs; a file it started to send, or a view to render, in that time gets the time once more.
+ * An answer that comes later still is dropped. Nothing is sent once the client has left.
  */
 async function answerIfSilent(res: Res, fallback: (res: Res) => void, hook: string): Promise<void> {
   if (!awaitingAnswer(res)) return
-  noteFileAnswers(res)
+  noteDeferredAnswers(res)
   await lateAnswer(res)
-  // Sent the default while the file is looked up, Express would refuse the file and close the connection.
-  if (sendingFile.has(res) && awaitingAnswer(res)) await lateAnswer(res)
+  // Sent the default while the file or the view is looked up, Express would refuse the file, or hand on a missing view,
+  // and close the connection.
+  if (answeringLater.has(res) && awaitingAnswer(res)) await lateAnswer(res)
   if (!awaitingAnswer(res)) return
   dropLateAnswers(res, hook)
   fallback(res)
