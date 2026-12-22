@@ -333,6 +333,8 @@ adapter error surfaces as an inline alert; successes show a status line such as
 The tab is labelled *Metrics*; the pane titles itself *Telemetry*. It polls
 `engine.stats.get()` every `pollMs` and, when a `metrics` aggregator is wired, its
 `snapshot()` too. The reset button calls `engine.stats.reset()` and `metrics?.reset()`.
+Without a development signal it renders nothing and calls neither, not even once to fill its
+first render.
 
 It polls rather than subscribes deliberately: `onMetrics` fires once per check, and rendering
 from it would put the devtools on the hot path.
