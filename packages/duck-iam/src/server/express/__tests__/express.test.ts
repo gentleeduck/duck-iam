@@ -1560,6 +1560,65 @@ describe('an Express hook that answers late keeps its answer, and never stops th
       }
     })
 
+    // SECURITY: nothing awaits the callback of a dropped file method. One that is async and rejects left its rejection
+    // unhandled, which stops the process under Node's default rule.
+    it.each([
+      ['sendFile', (r: ExpressLikeResponse, done: FileCallback) => r.sendFile('/tmp/report.pdf', done)],
+      ['download', (r: ExpressLikeResponse, done: FileCallback) => r.download('/tmp/report.pdf', 'report.pdf', done)],
+    ])(
+      'the async callback of a late %s that rejects has its error logged, and nothing is left unhandled',
+      async (method, send) => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        try {
+          const res = new ExpressLikeResponse()
+          const cleanUp = async () => {
+            await Promise.resolve()
+            throw new Error('temporary file already gone')
+          }
+          const done = refuse((_req, r) => {
+            setTimeout(() => r.late(() => send(r, cleanUp)), GRACE_MS + 500)
+          })(res)
+          await vi.advanceTimersByTimeAsync(GRACE_MS)
+          await done
+          await vi.advanceTimersByTimeAsync(500 + FILE_LOOKUP_MS)
+          expect(await res.sent()).toEqual(fallback)
+          expect(logged).toHaveBeenCalledOnce()
+          expect(String(logged.mock.calls[0]?.[0])).toContain(`the callback of a late ${method}()`)
+          expect(String(logged.mock.calls[0]?.[1])).toContain('temporary file already gone')
+        } finally {
+          warned.mockRestore()
+          logged.mockRestore()
+        }
+      },
+    )
+
+    it('the callback of a late sendFile that throws a value with no text is still logged, and nothing throws', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      try {
+        const res = new ExpressLikeResponse()
+        // `String()` of an object with no prototype throws, so it cannot become an error message as it is.
+        const cleanUp = () => {
+          throw Object.create(null)
+        }
+        const done = refuse((_req, r) => {
+          setTimeout(() => r.late(() => r.sendFile('/tmp/report.pdf', cleanUp)), GRACE_MS + 500)
+        })(res)
+        await vi.advanceTimersByTimeAsync(GRACE_MS)
+        await done
+        await vi.advanceTimersByTimeAsync(500 + FILE_LOOKUP_MS)
+        expect(await res.sent()).toEqual(fallback)
+        expect(logged).toHaveBeenCalledOnce()
+        expect(String(logged.mock.calls[0]?.[0])).toContain('the callback of a late sendFile()')
+      } finally {
+        warned.mockRestore()
+        logged.mockRestore()
+      }
+    })
+
     it('control: a hook that sends a file within its time keeps that answer', async () => {
       const res = new ExpressLikeResponse()
       const calledWith: unknown[][] = []

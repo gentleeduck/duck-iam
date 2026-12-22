@@ -249,12 +249,28 @@ function dropFileOnceRefused(res: Res, method: string, drop: (method: string) =>
   })
 }
 
-/** Calls the callback of a dropped file method. It runs outside anything that would catch a throw, so one is logged. */
+/**
+ * Calls the callback of a dropped file method, as {@link hookFailure} runs a hook: what it throws, and what the promise
+ * it answers rejects with, is logged.
+ * SECURITY: it runs outside anything that would catch it, and nothing else awaits its answer, so either would stop the
+ * process.
+ */
 function callDropped(callback: () => unknown, method: string, hook: string): void {
+  const report = (err: unknown): void => {
+    let error: Error
+    try {
+      error = toError(err)
+    } catch {
+      // `String()` throws for some values, such as an object with no prototype.
+      error = new Error('a value that cannot be turned into text')
+    }
+    logHookFailure(`the callback of a late ${method}() after ${hook} threw`, error)
+  }
   try {
-    callback()
+    const answer = callback()
+    if (isThenable(answer)) answer.then(undefined, report)
   } catch (err) {
-    logHookFailure(`the callback of a late ${method}() after ${hook} threw`, toError(err))
+    report(err)
   }
 }
 
