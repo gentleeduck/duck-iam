@@ -19,20 +19,26 @@ through.** This is a security fix for 6.0.0. Redis keeps a hash field and a gran
 of a UTF-16 pair) becomes U+FFFD, while the row's JSON keeps the surrogate. 6.0.0 saved a role id with one, and its
 grants came back with U+FFFD, so nobody held the role. A deny that named it, in `targets.roles` or in a condition,
 reached none of its holders, while their other roles still allowed. The adapter now refuses a policy or role row that
-holds such text, as it refuses a row kept under another field, so every check denies until the row is fixed.
-`saveRole` and `savePolicy` refuse such text with `IAM_VALIDATION_FAILED`, and `assignRole` refuses such a role or scope
-with `IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`. `revokeRole` and `deleteRole` still take such a grant away. A subject id
+holds such text where Redis compares it, in its id, targets, scopes, `inherits` or conditions, as it refuses a row kept
+under another field, so every check denies until the row is fixed. A name, a description or metadata with such text is
+read as it is. `saveRole` and `savePolicy` refuse the same text with `IAM_VALIDATION_FAILED`, and `assignRole` refuses
+such a role or scope with `IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`. `revokeRole` and `deleteRole` still take such a
+grant away, and `deleteRole` by the U+FFFD form of an id also takes the edge out of the roles that inherit it.
+`getRole` and `getPolicy` with such an id answer `null` when Redis gives back the well-formed row of its U+FFFD form. A subject id
 is part of the keys of its grants and attributes, so `x\uD800`, `x\uDBFF` and `x\uFFFD` were one subject in 6.0.0, and
 each read the roles and attributes of the others. The adapter now refuses such a subject id with `IAM_VALIDATION_FAILED`
 when it reads or writes them, so a check for it denies, and `revokeRole` still takes its grants away.
 
 **A 6.0.0 Redis store that holds such a row denies every check after the upgrade, until the row is saved again.** Before
-you upgrade, read each row of the `policies` and `roles` hashes with `HSCAN` and parse it. A row is affected when a key
-or a string in it holds a lone surrogate, which `JSON.parse` gives back from an escape between `\ud800` and `\udfff`.
-The Redis adapter page has a script that does this. Save such a row again with well-formed text, under a well-formed id
-when the id is what is wrong, grant the new role to whoever held the old one, and then delete the old row with
-`deleteRole` or `deletePolicy`. A 6.0.0 store can also hold grants made under such a subject id, which any id that
-encodes to the same bytes reads. Look for subject ids in your own user data that are not well-formed.
+you upgrade, read each row of the `policies` and `roles` hashes with `HSCAN` and parse it. A row is affected when its
+id, targets, scopes, `inherits` or conditions hold a lone surrogate, which `JSON.parse` gives back from an escape between
+`\ud800` and `\udfff`. The Redis adapter page has a script that does this. Save such a row again with well-formed text,
+under a well-formed id when the id is what is wrong, grant the new role to whoever held the old one, and then delete the
+old row with `deleteRole` or `deletePolicy`. A 6.0.0 store can also hold grants and attributes written for such a
+subject id under the key of its U+FFFD form, which that form still reads, and `revokeRole` with the original id also
+changes what the U+FFFD form holds. Grants in such a scope are kept as U+FFFD too, so a ban granted in `org\uD800`
+misses requests in `org\uD800`, before the upgrade and after. The Redis adapter page shows how to list, with `SSCAN`,
+the grants whose subject, role or scope holds U+FFFD.
 
 **The engine refuses a subject id, role id or scope that is not well-formed text, which in 6.0.0 let one subject
 read another's grants on a SQL store.** This is a security fix for 6.0.0. node-postgres, mysql2, `node:sqlite` and

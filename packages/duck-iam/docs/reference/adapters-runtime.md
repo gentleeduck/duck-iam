@@ -948,33 +948,50 @@ role whose id has one reads back with U+FFFD: the role is held by nobody, and a
 deny that names it, in `targets.roles` or a condition, reaches none of its
 holders while their other roles still allow. 6.0.0 has that wrong allow. A row
 that names such a role needs no row for the role itself, so `_policyAt` and
-`_roleAt` refuse any row with text that is not well-formed, a key or a string
+`_roleAt` refuse a row with such text where Redis compares it
 (`storedRowProblem`), the same way as a row under another field: reported, then
-thrown as `IAM_UNREADABLE_POLICY` or `IAM_UNREADABLE_ROLE`. The `detail` names
-the text and what to do: an id that is not well-formed says to save the row
-again under a well-formed id and delete this one. The field must still be the id
-exactly. A regex finds a lone surrogate (Node 18 has no `isWellFormed`), and
-`illFormedTextIn` walks the row with a stack only when its JSON may hold one, a
-literal or a `\uD800` to `\uDFFF` escape, so a load costs one regex test per row
-and a check costs nothing.
+thrown as `IAM_UNREADABLE_POLICY` or `IAM_UNREADABLE_ROLE`. What is compared is
+the id, `targets` and the `conditions` of each rule of a policy, and the id,
+`scope`, `inherits`, and the `scope` and `conditions` of each permission of a
+role: `illFormedComparedTextIn` in `src/shared/well-formed.ts`, the set the
+engine checks on a load, a save and an import too. A name, a description or
+metadata is compared with nothing, so a 6.0.0 row with such text only there, a
+name cut inside an emoji say, stays readable. The `detail` names the text and
+what to do: an id that is not well-formed says to save the row again under a
+well-formed id and delete this one. The field must still be the id exactly. A
+regex finds a lone surrogate (Node 18 has no `isWellFormed`), and the walk runs
+only when the row's JSON may hold one, a literal or a `\uD800` to `\uDFFF`
+escape, so a load costs one regex test per row and a check costs nothing.
 
 The writes refuse what the read would: `saveRole` and `savePolicy` with
 `IAM_VALIDATION_FAILED`, `INVALID_TYPE` at the path of the text
 (`assertKeepableRow`), and `assignRole` a role or scope with
-`IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`. A grant can still be taken away:
-`revokeRole` with such an id looks for the member as Redis keeps it
+`IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`. The engine's `import` checks the same
+set on every row before it writes any, so a refused row cannot stop it halfway
+with an allow written and the deny after it not. A grant can still be taken
+away: `revokeRole` with such an id looks for the member as Redis keeps it
 (`asRedisKeepsIt`, the same as `Buffer.from(id, 'utf8').toString('utf8')`), and
-`deleteRole` sweeps the grants in that form, while it strips `inherits` edges by
-the id as the rows keep it. A 6.0.0 store with such a row denies every check
+`deleteRole` sweeps the grants in that form. It strips an `inherits` edge when
+the edge and the deleted id are the same as Redis keeps them, so a delete by
+`r\uFFFD`, the form a UI shows, takes out an edge written `r\uD800`.
+`getRole` and `getPolicy` with such an id answer `null` when the field it
+reaches holds the well-formed row of its U+FFFD form, which the id does not
+name, rather than blame that row. A 6.0.0 store with such a row denies every check
 after the upgrade until the row is saved again; the Redis page has a scan that
 finds them.
 
 A subject id is refused the same way where its keys are built: `_assignmentsKey`
-and `_attrsKey` throw `IAM_VALIDATION_FAILED` (`assertKeepableSubjectId`), so
-`x\uD800`, `x\uDBFF` and `x\uFFFD` cannot read each other's grants and
-attributes, and a check for such an id denies. `revokeRole` builds its key with
-`_assignmentsKeyToRemoveFrom`, in the form Redis keeps it, so it still takes
-such a grant away.
+and `_attrsKey` throw `IAM_VALIDATION_FAILED` (`assertKeepableSubjectId`), and
+the engine refuses it before it asks the adapter. So for data written after the
+upgrade, `x\uD800`, `x\uDBFF` and `x\uFFFD` cannot read each other's grants
+and attributes, and a check for such an id denies. For data 6.0.0 wrote,
+`x\uFFFD` still reads what was written for `x\uD800`, since it went to the same
+key. `revokeRole` builds its key with `_assignmentsKeyToRemoveFrom`, in the form
+Redis keeps it, so it still takes such a grant away, and
+`revokeRole('x\uD800', ...)` also changes what `x\uFFFD` holds. Scopes are kept
+the same way: a ban 6.0.0 granted in `org\uD800` is kept as `org\uFFFD`, and
+misses a request in `org\uD800` on both versions. The Redis page shows how to
+list grants whose subject, role or scope holds U+FFFD.
 
 ---
 

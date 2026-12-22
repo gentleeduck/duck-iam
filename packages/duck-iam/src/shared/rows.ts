@@ -88,7 +88,8 @@ export function iamUnreadableRole(adapter: string, id: string, detail: string): 
 }
 
 /**
- * The role rewritten without the `inherits` entry naming `deletedId`, or `null` when it never named it.
+ * The role rewritten without the `inherits` entries naming `deletedId`, or `null` when it never named it.
+ * `keptAs` gives an id as the store keeps it, so an edge and the deleted id are compared in that form.
  * SECURITY: an orphan edge re-attaches if the id is recreated, exactly as an orphan grant would.
  */
 export function iamRoleWithoutInherit<
@@ -99,10 +100,12 @@ export function iamRoleWithoutInherit<
 >(
   role: AccessControl.IRole<TAction, TResource, TRole, TScope>,
   deletedId: string,
+  keptAs: (id: string) => string = (id) => id,
 ): AccessControl.IRole<TAction, TResource, TRole, TScope> | null {
   const inherits = role.inherits
-  if (!Array.isArray(inherits) || !inherits.includes(deletedId)) return null
-  const kept = inherits.filter((parent) => parent !== deletedId)
+  const gone = keptAs(deletedId)
+  if (!Array.isArray(inherits) || !inherits.some((parent) => keptAs(parent) === gone)) return null
+  const kept = inherits.filter((parent) => keptAs(parent) !== gone)
   const { inherits: _dropped, ...rest } = role
   // An absent `inherits` is how every writer spells "inherits nothing"; an empty array is not the same row.
   return kept.length === 0 ? rest : { ...rest, inherits: kept }

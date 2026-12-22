@@ -296,32 +296,58 @@ A bad **policy** row throws `IAM_UNREADABLE_POLICY` (`meta: { adapter: 'redis', 
 
 A row whose `id` is not the hash field it is kept under is refused the same way, with the field as `policyId` or `roleId` and a `detail` that names the id. Reads go by field and the engine by id, so a role block copied with `HSET` under a new field that kept the id it came from used to stand in for that role, and everyone who held it got the copy's permissions. A policy copied that way went on deciding after `deletePolicy` removed the original. `deleteRole` still reads such a row while it sweeps, so it can take the deleted role out of its `inherits`. The adapter always writes a row under its own id, so only a hand edit makes one.
 
-Redis keeps a hash field and a set member as UTF-8, where a lone surrogate (half of a UTF-16 pair, such as `'\uD800'`) becomes U+FFFD, while a row's JSON keeps the surrogate as an escape. So a grant of such a role comes back with U+FFFD in its place: nobody holds the role, and a deny that names it, in `targets.roles` or in a condition, reaches none of its holders while their other roles still allow. A row with any text that is not well-formed, a key or a string, is therefore refused like a row under another field, with a `detail` that names the text and says what to do. `saveRole` and `savePolicy` refuse such a row with `IAM_VALIDATION_FAILED`, and `assignRole` refuses such a role or scope with `IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`. `revokeRole` and `deleteRole` with such an id still take its grants away, so a grant can always be removed.
+Redis keeps a hash field and a set member as UTF-8, where a lone surrogate (half of a UTF-16 pair, such as `'\uD800'`) becomes U+FFFD, while a row's JSON keeps the surrogate as an escape. So a grant of such a role comes back with U+FFFD in its place: nobody holds the role, and a deny that names it, in `targets.roles` or in a condition, reaches none of its holders while their other roles still allow. A row with such text where Redis compares it, in its id, `targets`, a scope, `inherits` or a condition, is therefore refused like a row under another field, with a `detail` that names the text and says what to do. A name, a description or metadata is compared with nothing, so a row with such text only there, such as a name cut inside an emoji, is read as it is. `saveRole` and `savePolicy` refuse the same text with `IAM_VALIDATION_FAILED`, and so does the engine's `import`, for every row before it writes any. `assignRole` refuses such a role or scope with `IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`. `revokeRole` and `deleteRole` with such an id still take its grants away, so a grant can always be removed. `getRole` and `getPolicy` with such an id answer `null` when the field it reaches holds the well-formed row of its U+FFFD form, which the id does not name.
 
-6.0.0 saved such rows, so a store that holds one denies every check after the upgrade, until the row is saved again. To find one, scan both hashes and parse each row; `JSON.parse` turns each `\ud800` escape back into the lone surrogate:
+6.0.0 saved such rows, so a store that holds one denies every check after the upgrade, until the row is saved again. To find one, scan both hashes and parse each row; `JSON.parse` turns each `\ud800` escape back into the lone surrogate. The script looks where the adapter does:
 
 ```ts
 import Redis from 'ioredis'
 
 const redis = new Redis()
 const lone = /[\uD800-\uDFFF]/u
+const holdsLone = (value: unknown): boolean =>
+  typeof value === 'string'
+    ? lone.test(value)
+    : Array.isArray(value)
+      ? value.some(holdsLone)
+      : value !== null && typeof value === 'object' && Object.entries(value).some(([k, v]) => lone.test(k) || holdsLone(v))
 for (const hash of ['policies', 'roles']) { // put your keyPrefix in front
   for await (const page of redis.hscanStream(hash)) {
     for (let i = 1; i < page.length; i += 2) {
-      let bad = false
-      const row = JSON.parse(page[i], (key, value) => {
-        if (lone.test(key) || (typeof value === 'string' && lone.test(value))) bad = true
-        return value
-      })
-      if (bad) console.log(hash, JSON.stringify(row.id))
+      const row = JSON.parse(page[i])
+      const compared =
+        hash === 'policies'
+          ? [row.id, row.targets, row.rules?.map((rule) => rule?.conditions)]
+          : [row.id, row.scope, row.inherits, row.permissions?.map((p) => [p?.scope, p?.conditions])]
+      if (holdsLone(compared)) console.log(hash, JSON.stringify(row.id))
     }
   }
 }
 ```
 
-To fix one, save the row again with well-formed text, under a well-formed id when the id is what is wrong, grant the new role to whoever held the old one, and update the policies that name it. Then delete the old row with `deleteRole` or `deletePolicy`, passing its id as the script prints it. `deleteRole` takes the old role's grants away as well.
+To fix one, save the row again with well-formed text, under a well-formed id when the id is what is wrong, grant the new role to whoever held the old one, and update the policies that name it. Then delete the old row with `deleteRole` or `deletePolicy`, passing its id as the script prints it, or as the field shows it, with U+FFFD. `deleteRole` takes the old role's grants away as well, and its edge out of every role that inherits it, in either form.
 
-A subject id is part of the keys `assignments:<id>` and `attrs:<id>`, so the same goes for it: `x\uD800`, `x\uDBFF` and `x\uFFFD` would be one subject, and each would read the roles and attributes of the others. `assignRole`, `setSubjectAttributes`, `getSubjectRoles`, `getSubjectScopedRoles` and `getSubjectAttributes` refuse a subject id with a lone surrogate with `IAM_VALIDATION_FAILED`, so a check for it denies. `revokeRole` still takes such a subject's grants away. A 6.0.0 store can hold grants made under such an id, which every id that Redis keeps the same way reads, so look for subject ids in your own user data that are not well-formed.
+A subject id is part of the keys `assignments:<id>` and `attrs:<id>`, so the same goes for it: `x\uD800`, `x\uDBFF` and `x\uFFFD` would be one subject, and each would read the roles and attributes of the others. `assignRole`, `setSubjectAttributes`, `getSubjectRoles`, `getSubjectScopedRoles` and `getSubjectAttributes` refuse a subject id with a lone surrogate with `IAM_VALIDATION_FAILED`, so a check for it denies, and the engine refuses it before it asks the adapter. That keeps apart what is written after the upgrade. A 6.0.0 store can hold grants and attributes written for `x\uD800` under the key of `x\uFFFD`, which `x\uFFFD` still reads, and `revokeRole('x\uD800', ...)` takes a grant away from that key, so it also changes what `x\uFFFD` holds.
+
+Scopes are kept the same way. A ban that 6.0.0 granted in `org\uD800` is kept as `org\uFFFD`, so a request in `org\uD800` misses it, before the upgrade and after. Look for U+FFFD in the subject ids, roles and scopes of your grants, and in the keys of your attributes:
+
+```ts
+for await (const keys of redis.scanStream({ match: 'assignments:*' })) { // put your keyPrefix in front
+  for (const key of keys) {
+    for await (const members of redis.sscanStream(key)) {
+      for (const member of members) {
+        const [role, scope = ''] = member.split('\0')
+        if (`${key}${role}${scope}`.includes('\uFFFD')) console.log(key, JSON.stringify(role), JSON.stringify(scope))
+      }
+    }
+  }
+}
+for await (const keys of redis.scanStream({ match: 'attrs:*' })) {
+  for (const key of keys) if (key.includes('\uFFFD')) console.log(key)
+}
+```
+
+A U+FFFD your own ids hold on purpose is fine. One that came from half of a pair names a subject, role or scope that requests still send the original way, so grant its roles to a well-formed id or scope and revoke the old grants.
 
 A `__proto__` key inside a stored bag is refused rather than read past, and a row stored under the id `__proto__` is returned rather than dropped, verified against a real server, because that is where a client's own `out[field] = value` materialisation would invoke the inherited setter.
 
