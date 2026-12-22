@@ -264,8 +264,6 @@ describe('under a global prefix, a version or a module path (a real Nest app)', 
     expect(await checked({ controllers: [controller('admin', ':id')] }, '/admin/1')).toEqual(['200 admin/1'])
   })
 
-  // SECURITY: on Express, Nest renames `@Get('*')` to `{*path}`, and the guard read no id from it, so a deny on one
-  // file never fired there, while Fastify's `params['*']` was read.
   // SECURITY: read as text, `posts{/:slug}` was the type `posts{`, which a deny on `posts` does not cover, while
   // Express's own middleware checks `/posts/1` as `posts`.
   it('a route path written in router syntax names no type', async () => {
@@ -276,6 +274,8 @@ describe('under a global prefix, a version or a module path (a real Nest app)', 
     ])
   })
 
+  // SECURITY: on Express, Nest renames `@Get('*')` to `{*path}`, and the guard read no id from it, so a deny on one
+  // file never fired there, while Fastify's `params['*']` was read.
   it('a wildcard route checks the file it matched, as on Fastify', async () => {
     const files = controller('files', '*')
     const setup = (app: INestApplication) => app.setGlobalPrefix('api')
