@@ -84,7 +84,9 @@ cp .env.example .env   # run inside each package directory you touch
 instead of silently connecting somewhere unexpected. `PORT` is optional per framework (defaults
 match the table below). Bun loads `.env` automatically for `express`/`hono`/`nest`/`next dev`;
 the one-off `db:migrate`/`db:seed` scripts under `next` run via `tsx --env-file=.env` since `tsx`
-doesn't load it on its own.
+doesn't load it on its own. Every `db:seed` script sets `NODE_ENV=development`, as `dev` and
+`start` do: duck-auth reads an unset `NODE_ENV` as production, and its production checks refuse
+this example's in-memory rate limiter and `http://localhost` base URL.
 
 ## The domain: DuckMarket
 

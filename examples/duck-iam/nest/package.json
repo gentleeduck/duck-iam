@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "db:migrate": "bun run src/db/migrate.ts",
-    "db:seed": "bun run src/db/seed.ts",
+    "db:seed": "NODE_ENV=development bun run src/db/seed.ts",
     "db:setup": "bun run db:migrate && bun run db:seed",
     "dev": "NODE_ENV=development bun --watch src/main.ts",
     "start": "NODE_ENV=development bun src/main.ts"
