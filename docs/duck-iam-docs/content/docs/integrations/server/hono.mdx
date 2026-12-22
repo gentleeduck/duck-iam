@@ -204,7 +204,13 @@ app.delete(
       return { ownerId: post?.ownerId ?? null, status: post?.status ?? null }
     },
   }),
-  deletePostHandler,
+  async (c) => {
+    // With no rule on its attributes, the guard allows a post it did not find, so this lookup keeps another org's out.
+    const post = await posts.find({ orgId: c.req.param('orgId'), id: c.req.param('postId') })
+    if (!post) return c.json({ error: 'Not found' }, 404)
+    await posts.delete(post.id)
+    return c.body(null, 204)
+  },
 )
 ```
 

@@ -171,8 +171,17 @@ On a nested route, name the parameter that holds the row, and the tenant, or the
 
 ```ts
 // app/api/orgs/[orgId]/posts/[postId]/route.ts
+async function deleteOrgPost(_req: Request, ctx: RouteContext) {
+  const { orgId, postId } = await ctx.params
+  // With no rule on its attributes, the wrapper allows a post it did not find, so this lookup keeps another org's out.
+  const post = orgId && postId ? await posts.find({ orgId, id: postId }) : null
+  if (!post) return Response.json({ error: 'Not found' }, { status: 404 })
+  await posts.delete(post.id)
+  return Response.json({ deleted: post.id })
+}
+
 // `iamResourceIdOf` (`@gentleduck/iam/server/generic`) keeps the checks the guard makes on its own `id`.
-export const DELETE = withIamAccess(engine, 'delete', 'post', handler, {
+export const DELETE = withIamAccess(engine, 'delete', 'post', deleteOrgPost, {
   getUserId,
   getResourceId: (_req, params) => iamResourceIdOf(params?.postId),
   getScope: (_req, params) => params?.orgId,
@@ -185,7 +194,7 @@ export const DELETE = withIamAccess(engine, 'delete', 'post', handler, {
 ```
 
 <Callout tone="warning" title="A scope the request names is only a claim">
-The client writes the `[orgId]` in the path, as it writes every header, the query and the body. Wherever the scope comes from, the record must belong to it. The wrapper names the record by its id and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope, as above and in the handler, and answer 404 when it is not there. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
+The client writes the `[orgId]` in the path, as it writes every header, the query and the body. Wherever the scope comes from, the record must belong to it. The wrapper names the record by its id and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope, in `getResourceAttributes` and in the handler as above, and answer 404 when it is not there. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
 </Callout>
 
 <Callout tone="warning" title="GetUserId is required and identity never comes from headers">

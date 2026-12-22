@@ -230,6 +230,20 @@ function fenced(text: string, code: boolean): string[] {
   return out
 }
 
+/** Each fenced code block of `text`, as one string. */
+function codeBlocks(text: string): string[] {
+  const out: string[] = []
+  let block: string[] | undefined
+  for (const line of text.split('\n')) {
+    if (!/^\s*```/.test(line)) block?.push(line)
+    else if (block) {
+      out.push(block.join('\n'))
+      block = undefined
+    } else block = []
+  }
+  return out
+}
+
 /** From `heading` to the next heading of its level or above. */
 function sectionOf(text: string, heading: string): string {
   const start = text.indexOf(heading)
@@ -284,6 +298,20 @@ describe('the docs say which request data is only a claim', () => {
       '### Where the scope comes from',
     )
     expect(overview).toContain('must belong to the scope it is checked in')
+  })
+
+  // With no rule on the attributes it loads, the guard allowed a post of another org, so only the handler's lookup held.
+  it('every nested-route sample looks the post up inside the org in its handler as well', () => {
+    for (const page of ['express', 'hono', 'next']) {
+      const text = read(`docs/duck-iam-docs/content/docs/integrations/server/${page}.mdx`)
+      const nested = codeBlocks(text).filter((code) => /orgs\/(:orgId|\[orgId\])\/posts/.test(code))
+      expect(nested, `${page}: no nested-route sample`).not.toEqual([])
+      for (const code of nested) {
+        // Once in `getResourceAttributes`, once in the handler, which answers 404 when the post is not in the org.
+        expect(code.match(/posts\.find\(\{ orgId/g)?.length ?? 0, page).toBeGreaterThanOrEqual(2)
+        expect(code, page).toMatch(/404/)
+      }
+    }
   })
 
   // On APFS and NTFS `SECRET.txt` opens `secret.txt` under another id, so a deny on the one missed the other.
