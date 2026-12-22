@@ -198,6 +198,48 @@ describe('a signed envelope is applied at most once', () => {
     expect(n.drops).toEqual(['replayed envelope (this signature was already applied)'])
   })
 
+  // SECURITY: `Buffer.from(sig, 'hex')` reads a character above U+00FF by its low byte, so U+0161 reads as `a` and
+  // U+4E35 as `5`. About 248 characters read as each hex digit, and every such spelling of a signature verified.
+  // Keyed by the received text, as up to 6.0.0, each one was a new entry, and a captured envelope could be applied
+  // again as often as anyone could send it.
+  it('a signature spelled with characters that only read as hex digits is refused, even when it comes first', () => {
+    const t = uniqueTenant('acme')
+    const captured = publisher(t, SECRET)({ kind: 'subject', subjectId: 'u1' })
+    const envelope = JSON.parse(captured)
+    const sig: string = envelope.sig
+    const aliased = (high: number, at: (i: number) => boolean): string =>
+      [...sig].map((ch, i) => (at(i) ? String.fromCharCode(high + ch.charCodeAt(0)) : ch)).join('')
+    const spellings = [
+      aliased(0x100, (i) => i === 0),
+      aliased(0x4e00, (i) => i === 31),
+      aliased(0xff00, (i) => i === 63),
+      aliased(0x100, () => true),
+    ]
+    for (const spelled of spellings) {
+      // The premise: each spelling decodes to the bytes of the real signature.
+      expect(Buffer.from(spelled, 'hex').equals(Buffer.from(sig, 'hex'))).toBe(true)
+      const n = node(t)
+      n.deliver(JSON.stringify({ ...envelope, sig: spelled }))
+      expect(n.events).toEqual([])
+      expect(n.drops).toEqual(['signature mismatch'])
+      n.deliver(captured)
+      expect(n.events).toEqual([{ kind: 'subject', subjectId: 'u1' }])
+    }
+  })
+
+  it('a signature that is not 64 hex digits is refused, whatever it decodes to', () => {
+    const t = uniqueTenant('acme')
+    const captured = publisher(t, SECRET)({ kind: 'subject', subjectId: 'u1' })
+    const envelope = JSON.parse(captured)
+    const sig: string = envelope.sig
+    for (const spelled of [`${sig}\n`, ` ${sig}`, `${sig}00`, sig.slice(0, 62), `0x${sig}`]) {
+      const n = node(t)
+      n.deliver(JSON.stringify({ ...envelope, sig: spelled }))
+      expect(n.events).toEqual([])
+      expect(n.drops).toEqual(['signature mismatch'])
+    }
+  })
+
   it('a replay is still refused after other envelopes have been applied in between', () => {
     const t = uniqueTenant('acme')
     const wire = publisher(t, SECRET)

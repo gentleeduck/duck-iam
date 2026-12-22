@@ -264,8 +264,17 @@ interface SignedEnvelope<TRole extends string> {
 const NONCE_BYTES = 16
 
 /**
+ * A signature as it may arrive: an HMAC-SHA256 in hex, either case. Upper case still verifies, as on 6.0.0.
+ * SECURITY: checked before `safeHexEqual`, which does not check it. `Buffer.from(s, 'hex')` reads a character above
+ * U+00FF by its low byte, so U+0161 reads as `a` and about 248 characters read as each digit.
+ */
+const SIGNATURE_SHAPE = /^[0-9a-f]{64}$/i
+
+/**
  * Compares two hex strings; `false` on any type, length or decode mismatch.
  * SECURITY: constant-time via `timingSafeEqual`, never `===`. Lengths go first because it throws on a mismatch.
+ * NOTE: a string that only reads as hex, such as one with U+0161 for `a`, decodes to the same bytes and compares equal;
+ * the caller refuses it first, with `SIGNATURE_SHAPE`.
  */
 function safeHexEqual(a: string, b: string): boolean {
   if (typeof a !== 'string' || typeof b !== 'string') return false
@@ -574,6 +583,12 @@ function parseIncoming<TRole extends string>(
     const payload = Reflect.get(parsed, 'payload')
     if (typeof sig !== 'string' || typeof payload !== 'object' || payload === null) {
       warnDropOnce(channel, 'malformed envelope')
+      return null
+    }
+    // SECURITY: refused before the HMAC, as every other wrong signature is. Up to 6.0.0 a `sig` spelled with characters
+    // that only read as hex digits verified, and the replay check took each spelling for a new signature.
+    if (!SIGNATURE_SHAPE.test(sig)) {
+      warnDropOnce(channel, 'signature mismatch')
       return null
     }
     // SECURITY: `payload` is already round-tripped, matching `signingPreimage`; compared in constant time.

@@ -446,7 +446,10 @@ Notes on individual gates:
 - Signature compare is `timingSafeEqual` over decoded hex, with a length check
   first so a mismatched length cannot short-circuit into a timing oracle. A
   static test asserts the `node:crypto` import so nobody refactors it back to
-  `===`.
+  `===`. Before it, a `sig` that is not 64 hex digits, in either case, is
+  dropped as `'signature mismatch'`: `Buffer.from(s, 'hex')` reads a character
+  above U+00FF by its low byte, so U+0161 reads as `a`, and about 248 characters
+  read as each digit (`envelope-replay.test.ts`).
 - The replay window is ±30 s and **symmetric**. A node whose clock is more than
   30 seconds off its peers drops every inbound envelope with
   `'replay window exceeded'`. Keep NTP healthy; this is the failure that looks
@@ -463,14 +466,15 @@ Notes on individual gates:
   in its window. It holds the signature this node computed (`expected`), not the
   `sig` that arrived: `safeHexEqual` reads `A-F` as `a-f`, so a copy with some
   letters of `sig` upper-cased still verifies. Up to 6.0.0 the set held the
-  received text, and each such spelling was applied again, with no secret
-  needed. Every publish signs a nonce of its own, so one event published twice
-  in the same millisecond gives two signatures and peers apply both. Up to 6.0.0
-  it gave one envelope twice, and peers dropped the second as a replay. That was
-  not the same wipe: a peer that had read the subject between the two writes,
-  such as two role revokes in a row, kept the state after the first one until
-  its `cacheTTL` ran out. A node still on 6.0.0 publishes that way during a
-  rolling upgrade.
+  received text, and with the low-byte spellings above, a captured envelope
+  could be spelled anew and applied again as often as anyone could send it, with
+  no secret needed. The 5 000 cap bounded only the memory. Every publish signs a
+  nonce of its own, so one event published twice in the same millisecond gives
+  two signatures and peers apply both. Up to 6.0.0 it gave one envelope twice,
+  and peers dropped the second as a replay. That was not the same wipe: a peer
+  that had read the subject between the two writes, such as two role revokes in
+  a row, kept the state after the first one until its `cacheTTL` ran out. A node
+  still on 6.0.0 publishes that way during a rolling upgrade.
 - A `v:1` envelope is refused in unsigned mode rather than accepted as
   best-effort: honouring it would let an attacker forge `instanceId`, and a
   forged match against the receiver's own id would *suppress* legitimate
@@ -522,7 +526,7 @@ The full set of `reason` strings:
 | `unsigned message with secret configured` | **This node signs, peer does not.** The other half. |
 | `v:1 envelope is not channel-bound` | Pre-v2 peer, and this node did not opt in |
 | `malformed envelope` | `sig` not a string, or `payload` not an object |
-| `signature mismatch` | HMAC failed — wrong secret, or tampering |
+| `signature mismatch` | `sig` not 64 hex digits, or HMAC failed — wrong secret, or tampering |
 | `malformed inner payload (channel)` | v:2 envelope with no string `channel` |
 | `envelope was signed for a different channel` | Cross-tenant relay refused |
 | `missing or invalid ts` | No finite timestamp to check the replay window against |
