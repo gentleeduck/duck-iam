@@ -472,6 +472,176 @@ describe('IamHttpAdapter I/O failure handling', () => {
       await expect(adapter.listPolicies()).rejects.toThrow('terminated')
       expect(fetch).toHaveBeenCalledTimes(3)
     })
+
+    // A 5xx is a status too. A gateway that gave up on the origin answers 502 or 504 after the origin applied the write,
+    // and the copy sent after the backoff landed after the revoke an admin sent meanwhile.
+    describe.each([500, 502, 503, 504])('when the server answers %i', (status) => {
+      it.each(WRITES)('%s is sent once, and rejects with that status', async (_name, write) => {
+        const fetch = vi.fn(async () => new Response('{"error":"upstream"}', { status }))
+        const adapter = new IamHttpAdapter<A, R, Ro, S>({
+          ...BASE,
+          backoffMs: 1,
+          fetch: fetch as unknown as typeof globalThis.fetch,
+          retries: 2,
+          timeoutMs: 0,
+        })
+        const err = await write(adapter).then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+        expect(hasIamErrorCode(err, 'IAM_HTTP_RESPONSE_ERROR') && err.meta.status).toBe(status)
+        expect(fetch).toHaveBeenCalledTimes(1)
+      })
+    })
+
+    it('does not give back a grant revoked while its 502 waited for a retry', async () => {
+      // The server applies every write, and a gateway in front of it answers the first grant 502.
+      const grants = new Set<string>()
+      const sent: string[] = []
+      const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+        sent.push(init?.method ?? 'GET')
+        if (init?.method === 'POST') {
+          grants.add((JSON.parse(String(init.body)) as { roleId: string }).roleId)
+          if (sent.length === 1) return new Response('{"error":"bad gateway"}', { status: 502 })
+          return new Response(null, { status: 204 })
+        }
+        grants.delete(decodeURIComponent(url.slice(url.lastIndexOf('/') + 1)))
+        return new Response(null, { status: 204 })
+      }) as unknown as typeof globalThis.fetch
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({ ...BASE, backoffMs: 50, fetch, retries: 2, timeoutMs: 0 })
+      const grant = adapter.assignRole('alice', 'viewer').then(
+        () => 'resolved',
+        (e: unknown) => (hasIamErrorCode(e, 'IAM_HTTP_RESPONSE_ERROR') ? e.meta.status : e),
+      )
+      await new Promise((r) => setTimeout(r, 10))
+      await adapter.revokeRole('alice', 'viewer')
+      expect(await grant).toBe(502)
+      // Long enough for the copy the backoff would have sent.
+      await new Promise((r) => setTimeout(r, 150))
+      expect({ grants: [...grants], sent }).toEqual({ grants: [], sent: ['POST', 'DELETE'] })
+    })
+
+    it('still counts the 5xx against the server, as it did once the retries ran out', async () => {
+      const fetch = vi.fn(async () => new Response('', { status: 503 }))
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        backoffMs: 1,
+        circuitBreakerCooldownMs: 60_000,
+        circuitBreakerThreshold: 1,
+        fetch: fetch as unknown as typeof globalThis.fetch,
+        retries: 2,
+        timeoutMs: 0,
+      })
+      await expect(adapter.saveRole(role)).rejects.toThrow('IAM_HTTP_RESPONSE_ERROR')
+      expect(await rejectsWithCode(adapter.listPolicies(), 'IAM_HTTP_CIRCUIT_OPEN')).toBe(true)
+      expect(fetch).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  // With no status the adapter cannot tell whether the server got the write: a connection cut after the request went
+  // out, or a timeout, may come after the server applied it. Only an error from before the request left shows that the
+  // server never saw it.
+  describe('a write that got no status is sent again only when it cannot have reached the server', () => {
+    const role = { id: 'viewer' as const, name: 'Viewer', permissions: [] }
+    const withCode = (code: string): Error => Object.assign(new Error(`connect ${code}`), { code })
+    /** What Node's own fetch rejects with: a `TypeError` whose `cause` is the socket's error. */
+    const fetchFailed = (cause: unknown): TypeError => Object.assign(new TypeError('fetch failed'), { cause })
+    const aborted = (): Error => Object.assign(new Error('This operation was aborted'), { name: 'AbortError' })
+
+    function failingFetch(err: () => unknown): { fetch: typeof globalThis.fetch; count: () => number } {
+      let calls = 0
+      const fetch = vi.fn(async () => {
+        calls++
+        throw err()
+      })
+      return { count: () => calls, fetch: fetch as unknown as typeof globalThis.fetch }
+    }
+
+    it.each([
+      ['a connection reset', () => withCode('ECONNRESET')],
+      ['a socket timeout', () => withCode('ETIMEDOUT')],
+      [
+        'a socket the server closed',
+        () => fetchFailed(Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' })),
+      ],
+      ['a network failure that names no cause', () => new TypeError('fetch failed')],
+      ['an abort', aborted],
+    ])('%s: the write is sent once, and the read is still retried', async (_what, err) => {
+      const write = failingFetch(err)
+      const writer = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        backoffMs: 1,
+        fetch: write.fetch,
+        retries: 2,
+        timeoutMs: 0,
+      })
+      await expect(writer.saveRole(role)).rejects.toBeInstanceOf(Error)
+      expect(write.count()).toBe(1)
+      const read = failingFetch(err)
+      const reader = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        backoffMs: 1,
+        fetch: read.fetch,
+        retries: 2,
+        timeoutMs: 0,
+      })
+      await expect(reader.listRoles()).rejects.toBeInstanceOf(Error)
+      expect(read.count()).toBe(3)
+    })
+
+    it("the adapter's own timeout: the write is sent once", async () => {
+      let calls = 0
+      const fetch = vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            calls++
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+          }),
+      ) as unknown as typeof globalThis.fetch
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({ ...BASE, backoffMs: 1, fetch, retries: 2, timeoutMs: 20 })
+      await expect(adapter.assignRole('alice', 'viewer')).rejects.toThrow('timed out after 20ms')
+      expect(calls).toBe(1)
+    })
+
+    it.each([
+      ['a refused connection', () => withCode('ECONNREFUSED')],
+      ['a name that does not resolve', () => withCode('ENOTFOUND')],
+      ["fetch's refused connection", () => fetchFailed(withCode('ECONNREFUSED'))],
+      [
+        "fetch's refused connection on every address of a name",
+        () => fetchFailed(Object.assign(new AggregateError([withCode('ECONNREFUSED')]), { code: 'ECONNREFUSED' })),
+      ],
+      ["fetch's name that does not resolve", () => fetchFailed(withCode('ENOTFOUND'))],
+      ["fetch's name that does not resolve for now", () => fetchFailed(withCode('EAI_AGAIN'))],
+    ])('%s: the write is sent again, up to the budget', async (_what, err) => {
+      const { count, fetch } = failingFetch(err)
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({ ...BASE, backoffMs: 1, fetch, retries: 2, timeoutMs: 0 })
+      await expect(adapter.revokeRole('alice', 'viewer')).rejects.toBeInstanceOf(Error)
+      expect(count()).toBe(3)
+    })
+
+    it('a headers function that fails: the write is tried again, since nothing was sent', async () => {
+      let asked = 0
+      const fetch = vi.fn(async () => new Response(null, { status: 204 })) as unknown as typeof globalThis.fetch
+      const headers = async (): Promise<Record<string, string>> => {
+        asked++
+        if (asked < 3) throw new TypeError('token service unreachable')
+        return { authorization: 'Bearer t' }
+      }
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        backoffMs: 1,
+        fetch,
+        headers,
+        retries: 2,
+        timeoutMs: 0,
+      })
+      await adapter.saveRole(role)
+      expect({ asked, sent: (fetch as unknown as { mock: { calls: unknown[] } }).mock.calls.length }).toEqual({
+        asked: 3,
+        sent: 1,
+      })
+    })
   })
 
   // The engine's `adapterTimeoutMs` ends a call through the caller's signal. The adapter treated that abort as transient:

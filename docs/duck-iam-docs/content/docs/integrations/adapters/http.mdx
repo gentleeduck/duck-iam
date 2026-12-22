@@ -47,7 +47,7 @@ const engine = new IamEngine({ adapter })
 | `headers` | `Record<string, string>` or `() => Record<string, string> \| Promise<…>` | `{}` | Static headers, or a function awaited before every request. This is how the adapter authenticates. |
 | `fetch` | `typeof globalThis.fetch` | `globalThis.fetch` | Custom fetch: a polyfill, or middleware for logging, tracing, or mTLS. |
 | `timeoutMs` | `number >= 0` | `5_000` | Per-request abort, the body included. `0` disables it and leaves only the engine's `adapterTimeoutMs`. |
-| `retries` | integer `>= 0` | `2` | Retries on a transient failure, so 3 attempts total. A write is not sent again once its status has come back. |
+| `retries` | integer `>= 0` | `2` | Retries on a transient failure, so 3 attempts total. A write is sent again only when it cannot have reached the server: a refused connection, or a name that does not resolve. Once any status has come back, a 5xx included, or after a cut connection or a timeout, it is not. |
 | `backoffMs` | `number >= 0` | `100` | Base for exponential backoff: attempt N waits `backoffMs * 2^(N-1)` plus jitter. |
 | `circuitBreakerThreshold` | integer `>= 1` | `5` | Consecutive failures before the circuit opens. It cannot be disabled through configuration; set a high threshold instead. |
 | `circuitBreakerCooldownMs` | `number >= 0` | `30_000` | How long the circuit stays open before allowing a half-open probe. |
@@ -227,13 +227,17 @@ A non-2xx response throws `IAM_HTTP_RESPONSE_ERROR` (`meta: { status, body }`). 
 
 | Class | Transient? | Behaviour |
 | --- | --- | --- |
-| 5xx | yes | Retried; the body is read once for the error message. |
+| 5xx | for a read | A read is retried; the body is read once for the error message. A write is not sent again: a gateway that gave up on your server answers 502 or 504 after the server applied the write, and a second copy could land after a later write, such as a grant after its revoke. It throws `IAM_HTTP_RESPONSE_ERROR` with that status. |
 | 4xx | no | Thrown immediately as a definitive answer, and it **resets** the breaker's failure counter: the server answered. |
-| `AbortError` (including the adapter's own timeout) | yes | Retried, unless the caller's own signal aborted, such as the engine's `adapterTimeoutMs`. That ends the call at once, since the signal stays aborted. |
-| A body cut off by the timeout or the network, after the headers came | for a read | A read is retried, like a request that got no answer. A write is not sent again: its status says the server applied or refused it, and a second copy could land after a later write, such as a grant after its revoke. Its error is thrown. A body that arrives whole but is not JSON is an answer: it is thrown, not retried. |
-| `TypeError` (fetch's network-failure class) | yes | Retried. |
-| `ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `ENOTFOUND` | yes | Retried. |
+| `AbortError` (including the adapter's own timeout) | for a read | A read is retried, unless the caller's own signal aborted, such as the engine's `adapterTimeoutMs`. That ends the call at once, since the signal stays aborted. A write is not sent again: it may have reached the server before the abort. |
+| A body cut off by the timeout or the network, after the headers came | for a read | A read is retried, like a request that got no answer. A write is not sent again: its status says the server applied or refused it, and a second copy could land after a later write. Its error is thrown. A body that arrives whole but is not JSON is an answer: it is thrown, not retried. |
+| `TypeError` (fetch's network-failure class) | for a read | A read is retried. A write is sent again only when the `cause` is a refused connection (`ECONNREFUSED`) or a name that does not resolve (`ENOTFOUND`, `EAI_AGAIN`), since then the request never left. A connection the server closed, `UND_ERR_SOCKET` in Node's fetch, is not one of them. |
+| `ECONNREFUSED`, `ENOTFOUND` | yes | Retried, a write included: the request never reached the server. |
+| `ECONNRESET`, `ETIMEDOUT` | for a read | A read is retried. A write is not sent again: the connection may have broken after the server got the request. |
+| An error thrown by your `headers` function | if transient | Retried by the rules above, a write included, since nothing was sent. |
 | Anything else | no | Thrown. Before the status it counts as a breaker failure; from the read of an answered body, such as `IAM_HTTP_RESPONSE_TOO_LARGE`, it counts as an answer. |
+
+A write that rejects with a 5xx or a network error may have been applied. Read the state back before you send it again, so the second copy cannot undo a later write.
 
 Backoff for attempt N is `min(backoffMs * 2^(N-1), 60_000)` plus a random jitter of up to `min(backoffMs, 5000)` ms. The 60-second ceiling exists so a misconfigured `retries` cannot push the delay past `setTimeout`'s 32-bit limit.
 
@@ -247,7 +251,7 @@ Backoff for attempt N is `min(backoffMs * 2^(N-1), 60_000)` plus a random jitter
     HalfOpen --> Open : "probe fails"
     Closed --> Closed : "any response, 4xx included, resets the counter"`} />
 
-**Closed** passes traffic. Each request that ends with no answer, after its retries, increments a consecutive-failure counter: a network error, a timeout or a 5xx before any other status came back, and for a read, a body cut off by the network or by `timeoutMs` after the status. An answer resets the counter to zero: a 2xx or 4xx, the error a body turns out to be (not JSON, too large), and the status of a write, whatever then happens to its body. When the caller's own signal ends a call, such as the engine's `adapterTimeoutMs`, the call counts as a failure if no status had come back, and as an answer if one had, so checks the engine gives up on while a slow body arrives do not open the circuit. At `circuitBreakerThreshold` the circuit opens.
+**Closed** passes traffic. Each request that ends with no answer, after its retries, increments a consecutive-failure counter: a network error, a timeout or a 5xx before any other status came back, and for a read, a body cut off by the network or by `timeoutMs` after the status. A write that got a 5xx counts too, though it is not sent again. An answer resets the counter to zero: a 2xx or 4xx, the error a body turns out to be (not JSON, too large), and the status below 500 of a write, whatever then happens to its body. When the caller's own signal ends a call, such as the engine's `adapterTimeoutMs`, the call counts as a failure if no status had come back, and as an answer if one had, so checks the engine gives up on while a slow body arrives do not open the circuit. At `circuitBreakerThreshold` the circuit opens.
 
 **Open** rejects immediately with `IAM_HTTP_CIRCUIT_OPEN` (`meta: { state: 'open' }`), without a fetch attempt, for `circuitBreakerCooldownMs`.
 
@@ -257,7 +261,7 @@ Breaker state is per adapter instance, not per process. It cannot be disabled by
 
 ### Timeouts
 
-Two timeouts stack. The adapter's own `timeoutMs` aborts the fetch with a transient error (so it is retried); the engine's `adapterTimeoutMs` aborts the whole adapter call (so it is not). `timeoutMs` runs until the body is read, the capped read of an error body included, so a server that sends its headers and then stalls is aborted at `timeoutMs` and retried. It used to stop at the headers, and such a read then went on until `adapterTimeoutMs` with no retry. Whichever fires first wins, and `IReadOptions.signal` from the engine is composed with the per-request timer, so when `adapterTimeoutMs` runs out the HTTP request is cancelled for real rather than left running. The adapter does not leave either timeout to `fetch`: it stops waiting and reading as soon as the signal aborts, and cancels the body, which closes the connection. Node's own `fetch` can lose the signal of a request whose body is being read once a garbage collection runs, and the read then went on past both timeouts. This is the only built-in adapter that honours the signal. An invalidation does not cancel a load that is already running. Set `timeoutMs: 0` to rely solely on the engine's.
+Two timeouts stack. The adapter's own `timeoutMs` aborts the fetch with a transient error (so a read is retried, and a write is not sent again); the engine's `adapterTimeoutMs` aborts the whole adapter call (so it is not). `timeoutMs` runs until the body is read, the capped read of an error body included, so a server that sends its headers and then stalls is aborted at `timeoutMs` and retried. It used to stop at the headers, and such a read then went on until `adapterTimeoutMs` with no retry. Whichever fires first wins, and `IReadOptions.signal` from the engine is composed with the per-request timer, so when `adapterTimeoutMs` runs out the HTTP request is cancelled for real rather than left running. The adapter does not leave either timeout to `fetch`: it stops waiting and reading as soon as the signal aborts, and cancels the body, which closes the connection. Node's own `fetch` can lose the signal of a request whose body is being read once a garbage collection runs, and the read then went on past both timeouts. This is the only built-in adapter that honours the signal. An invalidation does not cancel a load that is already running. Set `timeoutMs: 0` to rely solely on the engine's.
 
 ## Input and response guards
 
@@ -289,6 +293,7 @@ Every one of these throws, as it does on the other adapters. Returning the part 
 - **The breaker is per instance.** Constructing an adapter per request gives you no breaker at all, and re-fires the missing-`allowedHosts` warning check on a process-wide latch. Construct it once.
 - **`PUT` sends the whole object.** There is no partial update for policies or roles; the body is the full `IPolicy` or `IRole`, and your server upserts on its `id`.
 - **A `DELETE` of an unknown id must succeed.** The interface expects idempotent deletes, and the adapter turns a `404` on those paths into a thrown error.
+- **A write goes out once, unless it never reached your server.** Only a refused connection or a name that does not resolve sends it again. A write that rejects with a 5xx, a timeout or a cut connection may have been applied, so read the state back before you retry it yourself.
 - **Your server owns two guarantees the adapter cannot enforce:** `DELETE /roles/{id}` also removes the role's grants and its id from every other role's `inherits`, and `POST /subjects/{id}/roles` refuses a role it does not hold. Both are contract; the adapter only surfaces the non-2xx as a throw.
 - **The numeric options throw at construction.** `retries: Number(process.env.X)` on an unset variable is `NaN`, and `NaN` used to mean no request was issued at all.
 

@@ -598,7 +598,8 @@ field — the wide `HeadersInit` type had three shapes and the merge handled one
 of them by spreading, so a `Headers` instance carrying `Authorization` spread to
 `{}` and the write went out unauthenticated with nothing to see.
 
-**Response handling.** A `>= 500` is thrown as *transient* (retryable); any
+**Response handling.** A `>= 500` is thrown as *transient* (a read retries it,
+a write does not; §5.4); any
 other non-2xx throws `IAM_HTTP_RESPONSE_ERROR` (`{ status, body }`) after reading
 at most 4 KB of the body and cutting `body` to 200 characters
 (`readBodyCapped`, `src/adapters/http/index.ts`). Success bodies are read
@@ -685,11 +686,18 @@ timer stays armed until `_fetchOnce` has read it, the capped read of an error
 body included, so a body that stalls after the headers is aborted at
 `timeoutMs` and retried like a request that got no answer. A 4xx, or a body
 that arrives whole but is not JSON, is an answer: it is not retried, and the
-breaker counts it as a success. A write (any request with a method) is not
-sent again once its status has come back, whatever happens to its body: the
-server has applied or refused it, and a second copy could land after a later
-write, such as a grant after its revoke. Its error is thrown, and the breaker
-counts the status as an answer. The sleep before
+breaker counts it as a success. A write (any request with a method) is sent
+again only when it cannot have reached the server (`neverSent`): it failed
+before the request went out, as a `headers()` that throws does, or the error, or
+the `cause` that Node's fetch wraps it in, is `ECONNREFUSED`, `ENOTFOUND` or
+`EAI_AGAIN`. Once any status has come back, a 5xx included, and after
+`ECONNRESET`, `ETIMEDOUT`, `UND_ERR_SOCKET`, an abort or a `TypeError` with no
+such cause, the server may have applied it: a gateway answers 502 or 504 after
+the origin applied the write, and a second copy could land after a later write,
+such as a grant after its revoke. 6.0.0 sent a write that got a 5xx again, so a
+revoke sent during the backoff was undone. The error is thrown as it was once
+the retries ran out. The breaker counts a 5xx as a failure and a status below
+500 as an answer, whatever then happens to the body. The sleep before
 retry N is `min(backoffMs * 2^N, 60_000)` plus jitter of up to
 `min(backoffMs, 5000)`, where N counts from **zero** (`index.ts`) — so the
 first retry waits `backoffMs` itself, 100 ms by default, not double it; the
@@ -710,7 +718,7 @@ stateDiagram-v2
 A request counts as failed once, after its retries, whatever made it fail: a
 `headers()` that throws counts too, and so does a read whose body was cut off
 after the status on its last attempt. An answer counts as a success: a 2xx or
-4xx, the error a body turns out to be, and the status of a write. When the
+4xx, the error a body turns out to be, and the status below 500 of a write. When the
 caller's own signal (`readOpts.signal`, the engine's `adapterTimeoutMs`) has
 aborted, `_fetchWithRetry` stops without a retry, since every later attempt
 would fail on the same signal. It then counts a failure if no status had come

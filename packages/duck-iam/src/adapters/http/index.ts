@@ -24,8 +24,8 @@ function makeTransient<T extends Error>(err: T): T {
 }
 
 /**
- * True if the error should be retried: tagged {@link TRANSIENT}, a fetch `AbortError`/`TypeError`,
- * or a Node socket code (`ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `ENOTFOUND`).
+ * True if a read should be retried after the error: tagged {@link TRANSIENT}, a fetch `AbortError`/`TypeError`,
+ * or a Node socket code (`ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `ENOTFOUND`). A write also needs {@link neverSent}.
  */
 function isTransientError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false
@@ -34,6 +34,34 @@ function isTransientError(err: unknown): boolean {
   if (name === 'AbortError' || name === 'TypeError') return true
   const code = Reflect.get(err, 'code')
   return code === 'ECONNRESET' || code === 'ECONNREFUSED' || code === 'ETIMEDOUT' || code === 'ENOTFOUND'
+}
+
+/** Errors thrown before the request was handed to `fetch`. A set, so an error object of the caller's is not written to. */
+const NOT_SENT = new WeakSet<object>()
+
+/** Marks `err` as thrown before the request went out, such as by `headers`. Returns it. */
+function notSent(err: unknown): unknown {
+  if (typeof err === 'object' && err !== null) NOT_SENT.add(err)
+  return err
+}
+
+/** Socket codes that come before a request can reach the server: a refused connection, a name that does not resolve. */
+const BEFORE_THE_SERVER: ReadonlySet<unknown> = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'])
+
+/**
+ * True if the request cannot have reached the server: it failed before it went out, or the error, or the `cause` that
+ * Node's own fetch wraps it in, is a refused connection or a name that does not resolve.
+ * SECURITY: only such a write is sent again. A connection cut after the request went out, or a timeout, can come after
+ * the server applied it.
+ */
+function neverSent(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  if (NOT_SENT.has(err)) return true
+  const cause: unknown = Reflect.get(err, 'cause')
+  return (
+    BEFORE_THE_SERVER.has(Reflect.get(err, 'code')) ||
+    (!!cause && typeof cause === 'object' && BEFORE_THE_SERVER.has(Reflect.get(cause, 'code')))
+  )
 }
 
 /**
@@ -107,8 +135,10 @@ export namespace IamHttp {
      */
     timeoutMs?: number
     /**
-     * Retry attempts on transient failures (5xx, network errors, timeouts); 4xx is never retried, and a write is not
-     * sent again once its status has come back. Defaults to `2`.
+     * Retry attempts on transient failures (5xx, network errors, timeouts); 4xx is never retried. Defaults to `2`.
+     * SECURITY: a write is sent again only when it cannot have reached the server: a refused connection, or a name that
+     * does not resolve. Once any status has come back, a 5xx included, or after a cut connection or a timeout, it is
+     * not, since a second copy could land after a later write.
      */
     retries?: number
     /** Base backoff in ms: retry N waits `backoffMs * 2^(N-1)` (capped at 60 s) plus jitter. Defaults to `100`. */
@@ -525,8 +555,8 @@ export class IamHttpAdapter<
 
   /**
    * Fetches through the circuit breaker and reads the answer with `read`, retrying transient failures (5xx, network,
-   * timeout) with backoff. An answer that is an error, such as a 4xx, is thrown without retry. So is a write whose body
-   * is cut off after its status.
+   * timeout) with backoff, and a write only when it cannot have reached the server. An answer that is an error, such as
+   * a 4xx, is thrown without retry.
    */
   private async _fetchWithRetry<T>(
     path: string,
@@ -544,8 +574,9 @@ export class IamHttpAdapter<
       }
       this._cbHalfOpenInFlight = true
     }
-    // SECURITY: a write is sent again only while no status has come back. Once one has, the server has applied or
-    // refused it, and a second copy could land after a later write: a grant sent again after its revoke gives it back.
+    // SECURITY: a write is sent again only when it cannot have reached the server (`neverSent`). After any status, a 5xx
+    // from a gateway included, or a connection cut or timed out once the request went out, the server may have applied
+    // it, and a second copy could land after a later write: a grant sent again after its revoke gives it back.
     const isWrite = init?.method !== undefined
 
     // The caller's own signal ended the call, such as the engine's `adapterTimeoutMs`: trying again cannot help, since
@@ -561,7 +592,8 @@ export class IamHttpAdapter<
       } catch (err) {
         // No status below 500 came back in time, so this counts against the server, whoever gave up.
         lastError = err
-        if (!isTransientError(err) || attempt === this._retries || callerGaveUp()) {
+        const again = isTransientError(err) && (!isWrite || neverSent(err))
+        if (!again || attempt === this._retries || callerGaveUp()) {
           this._onCircuitFailure()
           throw err
         }
@@ -611,10 +643,14 @@ export class IamHttpAdapter<
     readOpts: IamAdapter.IReadOptions | undefined,
     read: IReader<T>,
   ): Promise<IAnswer<T>> {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      ...(typeof this._headers === 'function' ? await this._headers() : (this._headers ?? {})),
+    let own: Record<string, string>
+    try {
+      own = typeof this._headers === 'function' ? await this._headers() : (this._headers ?? {})
+    } catch (err) {
+      // Nothing has gone out yet, so even a write may be tried again.
+      throw notSent(err)
     }
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', ...own }
     const timeout = this._timeout()
     const controllers = [readOpts?.signal, timeout.signal].filter((s): s is AbortSignal => !!s)
     const signal = anySignal(controllers)

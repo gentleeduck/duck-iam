@@ -2,6 +2,18 @@
 '@gentleduck/iam': patch
 ---
 
+**The HTTP adapter no longer sends a write again after a 5xx, which could bring a revoked grant back.** This is a
+security fix for 6.0.0, which sent a write that got a 5xx again, as it does a read. A gateway in front of your IAM
+server answers 502 or 504 when it gives up waiting, often after the server has applied the write. The adapter then sent
+the write again after its backoff, so a revoke made in between was undone, and the subject had the role again. Any app
+that writes through the HTTP adapter can hit this when a grant and a revoke for one subject come close together. A
+write is now sent once. It goes out again only when it cannot have reached the server: a refused connection, or a name
+that does not resolve. After any status, a 5xx included, and after a cut connection or a timeout, it rejects with the
+error it gave once the retries ran out, `IAM_HTTP_RESPONSE_ERROR` with the status for a 5xx. The same holds when the
+body is cut off or stalls after the status. Reads are still retried. A write that rejects may have been applied, so read
+the state back before you send it again. To see whether this hit you, look in your server's logs for a grant answered
+with a 5xx and received again after a revoke of the same role, and check that subject's roles.
+
 **The file adapter keeps the store's file mode and group.** A write renames a temp file over the store, and the temp
 file got the process default mode and the process's group. Under the usual umask of 022, a store kept at `0600` became
 `0644` after the first admin write, so every local user could read its policies, roles and subject attributes, and a
@@ -50,10 +62,6 @@ can lose the signal of a request whose body is being read once a garbage collect
 both. A call whose signal has already aborted now rejects at once, even with a `fetch` that ignores the signal. If your
 `timeoutMs` is close to the time a large `listPolicies` takes to download, raise it, and keep the engine's
 `adapterTimeoutMs` above it, since that one ends the whole call, retries included.
-
-**The HTTP adapter does not send a write again once its status has come back**, even when the body is then cut off or
-stalls. The server has already applied or refused it, and a second copy could land after a later write: a grant sent
-again after its revoke gives the role back. Reads are still retried.
 
 **The HTTP adapter stops a call the engine gave up on.** When `adapterTimeoutMs` ends a call, the adapter no longer
 tries again against the aborted signal. The circuit breaker counts that call as a failure when no status had come
