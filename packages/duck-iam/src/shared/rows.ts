@@ -2,7 +2,7 @@ import { fail, type IamError, throwIamValidationFailed } from '../core/errors'
 import type { AccessControl } from '../core/types'
 import type { IamValidate } from '../core/validate'
 import { validatePolicy, validateRole } from '../core/validate'
-import { iamCloneRow, iamLostInCopy, iamLostKeyIssue } from './row-copy'
+import { iamCopyRow, iamLostInCopy, iamLostKeyIssue, iamUnwritableAsJson } from './row-copy'
 
 export { iamCloneRow } from './row-copy'
 
@@ -52,10 +52,23 @@ export function iamAssertCopyKept(kind: 'policy' | 'role', row: unknown, copy: u
 }
 
 /**
+ * Refuses a copy JSON cannot write: see {@link iamUnwritableAsJson}.
+ * @throws `IAM_VALIDATION_FAILED`, with the issue `INVALID_TYPE` at the first value JSON cannot write.
+ */
+function assertWritesAsJson(kind: 'policy' | 'role', copy: unknown): void {
+  const issue = iamUnwritableAsJson(copy)
+  if (issue !== null) throwIamValidationFailed(kind, [issue])
+}
+
+/**
  * The copy of `policy` an adapter stores or sends, checked as {@link iamAssertSavablePolicy} checks a policy.
  * SECURITY: check the copy and store that same copy. 6.0.0 checked the policy it was given and stored a copy, which
  * holds only own enumerable data, so a condition written with getters passed and was stored as `{}`: no condition.
- * @throws When the policy, or its copy, has an error-level issue, or the copy lost a key the policy shows.
+ * NOTE: a copy JSON cannot write, such as one with a `bigint` in `metadata`, is refused on every adapter. Five of the
+ * six write the row as JSON, where `JSON.stringify` threw a `TypeError` with no code, and memory refuses the same
+ * rows so that it stores what they store.
+ * @throws When the policy, or its copy, has an error-level issue, no copy can be made of it, the copy lost a key the
+ *   policy shows, or JSON cannot write the copy.
  */
 export function iamSavablePolicyCopy<TAction extends string, TResource extends string, TRole extends string>(
   adapter: string,
@@ -66,6 +79,7 @@ export function iamSavablePolicyCopy<TAction extends string, TResource extends s
   const copy = iamNormalizePolicy(policy)
   iamAssertCopyKept('policy', policy, copy)
   iamAssertSavablePolicy(adapter, copy)
+  assertWritesAsJson('policy', copy)
   return copy
 }
 
@@ -80,10 +94,20 @@ export function iamSavableRoleCopy<
   role: AccessControl.IRole<TAction, TResource, TRole, TScope>,
 ): AccessControl.IRole<TAction, TResource, TRole, TScope> {
   iamAssertSavableRole(adapter, role)
-  const copy = iamCloneRow(role)
+  const copy = iamRoleCopy(role)
   iamAssertCopyKept('role', role, copy)
   iamAssertSavableRole(adapter, copy)
+  assertWritesAsJson('role', copy)
   return copy
+}
+
+/**
+ * A copy of `role` for a store to keep.
+ * @throws `IAM_VALIDATION_FAILED`, with the issue `INVALID_TYPE` at the first value no copy can be made of, such as a
+ *   function or a `Proxy`. See {@link iamCopyRow}.
+ */
+export function iamRoleCopy<TRole>(role: TRole): TRole {
+  return iamCopyRow(role, (issue) => throwIamValidationFailed('role', [issue]))
 }
 
 /** Spreads `{ [key]: value }` into a row candidate, unless `value` is a SQL/Prisma NULL or an absent column. */
@@ -94,11 +118,13 @@ export function iamOmitNullishField(key: string, value: unknown): Record<string,
 /**
  * Copy of the policy in the one shape every adapter round-trips: `version` defaults to `1` (the SQL default),
  * absent optional keys stay absent (not `undefined`), and fields outside {@link AccessControl.IPolicy} are dropped.
+ * @throws `IAM_VALIDATION_FAILED`, with the issue `INVALID_TYPE` at the first value no copy can be made of, such as a
+ *   function or a `Proxy`. See {@link iamCopyRow}.
  */
 export function iamNormalizePolicy<TAction extends string, TResource extends string, TRole extends string>(
   policy: AccessControl.IPolicy<TAction, TResource, TRole>,
 ): AccessControl.IPolicy<TAction, TResource, TRole> {
-  const src = iamCloneRow(policy)
+  const src = iamCopyRow(policy, (issue) => throwIamValidationFailed('policy', [issue]))
   return {
     id: src.id,
     name: src.name,

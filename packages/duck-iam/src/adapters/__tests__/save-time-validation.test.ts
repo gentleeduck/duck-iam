@@ -416,3 +416,118 @@ describe('every adapter refuses an operand JSON would write as null', () => {
     },
   )
 })
+
+/** A policy whose one rule carries `metadata`. */
+const policyWithMetadata = (metadata: unknown) =>
+  ({
+    algorithm: 'deny-overrides',
+    id: 'p1',
+    name: 'P',
+    rules: [{ ...ruleWith({ all: [isOwner()] }), metadata }],
+  }) as never
+/** A role that carries `metadata`. */
+const roleWithMetadata = (metadata: unknown) =>
+  ({ id: 'editor', metadata, name: 'Editor', permissions: [{ action: 'edit', resource: 'doc' }] }) as never
+/** Metadata that holds itself. */
+const holdingItself = (): Record<string, unknown> => {
+  const metadata: Record<string, unknown> = { owner: 'ops' }
+  metadata.self = metadata
+  return metadata
+}
+
+// A row no copy can be made of, and one JSON cannot write. 6.0.0 threw the runtime's own DataCloneError, or, on the five
+// adapters that write JSON, TypeError, with no code and no path. Each failed closed, and is now refused with the code a
+// save refuses any row with. Memory refuses a row JSON cannot write too, so that it stores what the others store.
+describe('a row no copy can be made of is refused with its code and where', () => {
+  /** What a case saves, and the issue the save is refused with. */
+  type Refused = [label: string, save: (adapter: IamAdapter.IAdapter) => Promise<void>, issue: RegExp]
+
+  const UNCOPIABLE: Refused[] = [
+    [
+      'a policy that is a Proxy',
+      (adapter) => adapter.savePolicy(new Proxy(policyWith({ all: [isOwner()] }), {})),
+      /^INVALID_TYPE: /,
+    ],
+    [
+      'a policy with a Proxy condition',
+      (adapter) => adapter.savePolicy(policyWith({ all: [new Proxy(isOwner(), {})] })),
+      /^INVALID_TYPE at "rules\[0\]\.conditions\.all\[0\]": /,
+    ],
+    [
+      'a function in the metadata of a rule',
+      (adapter) => adapter.savePolicy(policyWithMetadata({ cb: () => 1 })),
+      /^INVALID_TYPE at "rules\[0\]\.metadata\.cb": /,
+    ],
+    [
+      'a role with a Proxy grant',
+      (adapter) => adapter.saveRole(roleWith(new Proxy({ action: 'edit', resource: 'doc' }, {}))),
+      /^INVALID_TYPE at "permissions\[0\]": /,
+    ],
+    [
+      'a symbol in the metadata of a role',
+      (adapter) => adapter.saveRole(roleWithMetadata({ tag: Symbol('x') })),
+      /^INVALID_TYPE at "metadata\.tag": /,
+    ],
+  ]
+
+  const UNWRITABLE_AS_JSON: Refused[] = [
+    [
+      'a bigint in the metadata of a rule',
+      (adapter) => adapter.savePolicy(policyWithMetadata({ n: 1n })),
+      /^INVALID_TYPE at "rules\[0\]\.metadata\.n": /,
+    ],
+    [
+      'metadata of a rule that holds itself',
+      (adapter) => adapter.savePolicy(policyWithMetadata(holdingItself())),
+      /^INVALID_TYPE at "rules\[0\]\.metadata\.self": /,
+    ],
+    [
+      'a bigint in the metadata of a role',
+      (adapter) => adapter.saveRole(roleWithMetadata({ n: 1n })),
+      /^INVALID_TYPE at "metadata\.n": /,
+    ],
+  ]
+
+  describe.each(ADAPTERS)('%s', (name) => {
+    it.each([...UNCOPIABLE, ...UNWRITABLE_AS_JSON])('refuses %s, and writes nothing', async (_label, save, issue) => {
+      const { adapter, written } = STORES[name]()
+      expect(await refusedWith(save(adapter))).toEqual([expect.stringMatching(issue)])
+      expect(await written()).toEqual([])
+    })
+  })
+
+  /** The HTTP adapter over a backend that holds nothing, for an admin write, which reads the store first. */
+  const emptyHttp = (): Store => {
+    const sent: string[] = []
+    const fetch = async (_url: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === 'PUT') sent.push(String(init.body))
+      return new Response('[]', { headers: { 'content-type': 'application/json' } })
+    }
+    const adapter = new IamHttpAdapter({
+      baseUrl: 'https://api.test',
+      fetch: fetch as unknown as typeof globalThis.fetch,
+      retries: 0,
+    })
+    return { adapter, written: async () => sent }
+  }
+
+  it.each<[string, () => Store]>([
+    ['file', STORES.file],
+    ['http', emptyHttp],
+  ])('on %s, engine.admin refuses a bigint before it hands the adapter the row', async (_name, store) => {
+    const { adapter, written } = store()
+    const admin = new IamEngine({ adapter, mode: 'production' }).admin
+    // The engine's own refusal, which carries no message.
+    expect(await refusedWith(admin.savePolicy(policyWithMetadata({ n: 1n })))).toEqual([
+      'INVALID_TYPE at "rules[0].metadata.n"',
+    ])
+    expect(await written()).toEqual([])
+  })
+
+  it.each(ADAPTERS)('CONTROL: %s stores metadata of plain data', async (name) => {
+    const { adapter, written } = STORES[name]()
+    await adapter.savePolicy(policyWithMetadata({ owner: 'ops', tags: ['a', 'b'] }))
+    await adapter.saveRole(roleWithMetadata({ owner: 'ops' }))
+    expect(await written()).toHaveLength(2)
+  })
+})

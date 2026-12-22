@@ -1,4 +1,4 @@
-import { iamCloneRow, iamLostInCopy, iamLostKeyIssue } from '../../shared/row-copy'
+import { iamCopyRow, iamLostInCopy, iamLostKeyIssue, iamUnwritableAsJson } from '../../shared/row-copy'
 import { iamAssertAssignableScope } from '../../shared/scope'
 import { iamAsRoleLiteral } from '../../shared/tenant-literals'
 import { textListProblem } from '../../shared/text-list'
@@ -222,10 +222,17 @@ function assertValidOrThrow(kind: 'policy' | 'role', result: IamValidate.IResult
   )
 }
 
+/** Refuses an admin write for `issue`, without its message, as {@link assertValidOrThrow} refuses one. */
+function refuseRow(kind: 'policy' | 'role', issue: IamValidate.IIssue): never {
+  return throwIamValidationFailed(kind, [{ ...issue, message: '' }])
+}
+
 /**
  * The copy of `row` an admin write hands the adapter: checked as given, then copied, then checked again as copied.
  * SECURITY: the adapter stores a copy or serializes the row, and either holds only its own enumerable data. Checked as
  * given, a condition written with getters passed and reached the store as `{}`, which reads as no condition.
+ * SECURITY: a copy JSON cannot write is refused here as the adapter would refuse it, so that `import` in `replace` mode
+ * refuses it before it deletes anything, not after.
  */
 function savableCopy<TRow>(
   kind: 'policy' | 'role',
@@ -233,10 +240,12 @@ function savableCopy<TRow>(
   validate: (input: unknown) => IamValidate.IResult,
 ): TRow {
   assertValidOrThrow(kind, validate(row))
-  const copy = iamCloneRow(row)
+  const copy = iamCopyRow(row, (issue) => refuseRow(kind, issue))
   const lost = iamLostInCopy(row, copy)
-  if (lost !== null) assertValidOrThrow(kind, { valid: false, issues: [iamLostKeyIssue(lost)] })
+  if (lost !== null) refuseRow(kind, iamLostKeyIssue(lost))
   assertValidOrThrow(kind, validate(copy))
+  const unwritable = iamUnwritableAsJson(copy)
+  if (unwritable !== null) refuseRow(kind, unwritable)
   return copy
 }
 

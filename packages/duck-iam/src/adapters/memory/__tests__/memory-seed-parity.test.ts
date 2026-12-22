@@ -216,6 +216,16 @@ describe('the memory adapter seed agrees with the equivalent write', () => {
       )
     })
 
+    // 6.0.0 threw the runtime's own DataCloneError, with no code and no path.
+    it('is refused with its code when no copy can be made of it', () => {
+      expect(() => new IamMemoryAdapter({ policies: [new Proxy(seededPolicy({ all: [isU1] }), {})] })).toThrow(
+        'IAM_VALIDATION_FAILED',
+      )
+      expect(() => new IamMemoryAdapter({ roles: [seededRole({ all: [new Proxy(isU1, {})] })] })).toThrow(
+        'IAM_VALIDATION_FAILED',
+      )
+    })
+
     it('CONTROL: a seed that is still malformed but loses nothing goes in as it is', async () => {
       const broken = { algorithm: 'deny-overrides', id: 'p', name: 'p', rules: [{ id: 'r' }] } as never
       const adapter = new IamMemoryAdapter({ policies: [broken] })

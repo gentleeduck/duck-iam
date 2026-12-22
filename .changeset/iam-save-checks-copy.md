@@ -36,6 +36,15 @@ Now the validators refuse such an operand with the issue `OPERAND_TYPE_MISMATCH`
 seeded into the memory adapter past the validator is Indeterminate when a check reads it, as an operand of the wrong
 type is. A `$`-reference that resolves to such a value is refused the same way. A literal `null` is kept as it is.
 
+**A row that is not plain data is refused with its code.** 6.0.0 failed closed here, but without a code or a path. A
+save of a `Proxy`, or of a row holding a function or a symbol, threw the runtime's own `DataCloneError`. A `bigint` in
+`metadata`, or an object that holds itself, threw a bare `TypeError` from `JSON.stringify` on the five adapters that
+write JSON. Both came from the adapter, so in `replace` mode `import` had already deleted the stored rows it did not
+bring. Now each is refused with `IAM_VALIDATION_FAILED` and the issue `INVALID_TYPE` at the first such value, and
+nothing is written: `engine.admin` refuses it before it calls the adapter. The memory adapter refuses a row JSON cannot
+write too, so that it stores what the others store, and a memory adapter seed that no copy can be made of throws
+`IAM_VALIDATION_FAILED` from the constructor.
+
 **Check after you upgrade.** A save that passed before can now be refused, if the row held getters or inherited keys.
 Write such rows as plain objects; a class whose fields are its own is fine. Rows already stored by 6.0.0 were stored as
 copies, so the lost data is not in them. Look for a condition group that is `{}`, and for a grant or a policy that lost

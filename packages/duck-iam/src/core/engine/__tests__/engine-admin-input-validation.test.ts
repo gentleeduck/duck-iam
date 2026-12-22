@@ -441,6 +441,42 @@ describe('an admin write checks the copy it hands the adapter', () => {
     expect(adapter.handed).toEqual([])
   })
 
+  // 6.0.0 threw the runtime's own DataCloneError for these, with no code and no path.
+  it.each<[string, (admin: Admin) => Promise<unknown>, string]>([
+    ['savePolicy', (admin) => admin.savePolicy(new Proxy(policy({ all: [isOwner()] }), {})), 'INVALID_TYPE'],
+    [
+      'saveRole',
+      (admin) =>
+        admin.saveRole({
+          id: 'editor',
+          metadata: { cb: () => 1 },
+          name: 'Editor',
+          permissions: [{ action: 'edit', resource: 'doc' }],
+        } as never),
+      'INVALID_TYPE at "metadata.cb"',
+    ],
+    [
+      'import',
+      (admin) =>
+        admin.import({
+          exportedAt: '',
+          policies: [policy({ all: [new Proxy(isOwner(), {})] })],
+          roles: [],
+          schemaVersion: 1,
+        }),
+      'INVALID_TYPE at "rules[0].conditions.all[0]"',
+    ],
+  ])('%s refuses a row no copy can be made of with its code, before the adapter', async (_name, write, issue) => {
+    const adapter = new Keeps()
+    const err = await write(adminOf(adapter)).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')).toBe(true)
+    expect(metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED').issues).toEqual([issue])
+    expect(adapter.handed).toEqual([])
+  })
+
   it('CONTROL: a plain row reaches the adapter as a copy equal to it', async () => {
     const adapter = new Keeps()
     const admin = adminOf(adapter)

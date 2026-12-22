@@ -953,7 +953,11 @@ condition written with getters passes a check of the object and is stored as
 `{}`, which reads as no condition. `iamSavablePolicyCopy` and
 `iamSavableRoleCopy` check the row, copy it, refuse the copy when it lost a key
 the row shows, check the copy again and return it. Up to 6.0.0 the adapters
-checked the row and stored the copy.
+checked the row and stored the copy. A row no copy can be made of, such as a
+`Proxy` or one holding a function, is refused with `IAM_VALIDATION_FAILED` and
+`INVALID_TYPE` at that value, not the runtime's `DataCloneError`. So is a copy
+JSON cannot write, such as one with a `bigint` or an object that holds itself,
+which `JSON.stringify` would throw a bare `TypeError` for.
 
 Then wire both suites, as in §2.3, and run them. The four things most likely to
 fail first:

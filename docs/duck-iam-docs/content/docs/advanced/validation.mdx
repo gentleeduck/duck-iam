@@ -74,6 +74,13 @@ left out, so a row that holds one is refused with `IAM_VALIDATION_FAILED` and th
 Up to 6.0.0 the save checked the row as given, so a condition written with getters passed and was
 stored as `{}`, which reads as no condition.
 
+A row no copy can be made of, such as a `Proxy` or one holding a function or a symbol, is refused
+the same way, with `INVALID_TYPE` at that value; 6.0.0 threw the runtime's own `DataCloneError`.
+So is a value JSON cannot write, such as a `bigint` in `metadata` or an object that holds itself.
+Five of the six adapters write rows as JSON, and 6.0.0 threw a bare `TypeError` there; the memory
+adapter refuses the same rows, so that it stores what the others store. `engine.admin` refuses
+both before the adapter is called, so `import` in `replace` mode deletes nothing.
+
 A `null` is **refused, not skipped**: the adapter reports the row and then throws
 `IAM_UNREADABLE_POLICY` or `IAM_UNREADABLE_ROLE`, so one bad row denies every request until it
 is repaired. A lost policy may have been the rule saying no. A lost role can switch one off: a

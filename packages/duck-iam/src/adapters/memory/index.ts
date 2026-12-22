@@ -13,6 +13,7 @@ import {
   iamAssertCopyKept,
   iamCloneRow,
   iamNormalizePolicy,
+  iamRoleCopy,
   iamRoleWithoutInherit,
   iamSavablePolicyCopy,
   iamSavableRoleCopy,
@@ -90,7 +91,7 @@ export class IamMemoryAdapter<
       this._policies.set(row.id, row)
     }
     for (const r of init?.roles ?? []) {
-      const row = iamCloneRow(r)
+      const row = iamRoleCopy(r)
       iamAssertCopyKept('role', r, row)
       this._roles.set(row.id, row)
     }

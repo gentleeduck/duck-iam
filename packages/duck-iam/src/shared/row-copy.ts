@@ -6,6 +6,121 @@ export function iamCloneRow<T>(row: T): T {
 }
 
 /**
+ * {@link iamCloneRow} for a row a save or a seed stores: when no copy can be made of it, `refuse` is handed the issue,
+ * at the first value that cannot be copied.
+ * NOTE: `structuredClone` throws its own `DataCloneError` for a function, a symbol, a `Proxy` and the like, with no
+ * code and no path. Any other error, such as one a getter of the row throws, is the caller's and is thrown as it is.
+ */
+export function iamCopyRow<T>(row: T, refuse: (issue: IamValidate.IIssue) => never): T {
+  try {
+    return structuredClone(row)
+  } catch (error) {
+    if (!isDataCloneError(error)) throw error
+    return refuse({
+      type: 'error',
+      code: 'INVALID_TYPE',
+      message:
+        'is a value no copy can be made of, such as a function, a symbol or a Proxy; write the row as plain data',
+      path: failingAt(row, cannotCopy, false),
+    })
+  }
+}
+
+/**
+ * The issue for the first value in `copy` that JSON cannot write, such as a `bigint` or an object that holds itself, or
+ * `null` when JSON writes all of it. `JSON.stringify` throws its own `TypeError` for either, with no code and no path.
+ */
+export function iamUnwritableAsJson(copy: unknown): IamValidate.IIssue | null {
+  try {
+    JSON.stringify(copy)
+    return null
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error
+    return {
+      type: 'error',
+      code: 'INVALID_TYPE',
+      message:
+        'is a value JSON cannot write, such as a bigint or an object that holds itself; a stored row must be JSON data',
+      path: failingAt(copy, cannotWriteAsJson, true),
+    }
+  }
+}
+
+/** Whether `error` is what `structuredClone` throws for a value it cannot copy. */
+function isDataCloneError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && Reflect.get(error, 'name') === 'DataCloneError'
+}
+
+/** Whether `structuredClone` refuses `value`. */
+function cannotCopy(value: unknown): boolean {
+  try {
+    structuredClone(value)
+    return false
+  } catch (error) {
+    return isDataCloneError(error)
+  }
+}
+
+/** Whether `JSON.stringify` refuses `value`. */
+function cannotWriteAsJson(value: unknown): boolean {
+  try {
+    JSON.stringify(value)
+    return false
+  } catch (error) {
+    return error instanceof TypeError
+  }
+}
+
+/** A key of a list that is one of its indices. */
+const INDEX = /^(?:0|[1-9]\d*)$/
+
+/**
+ * The path to the value in `row` that `refuses` refuses while it accepts everything that value holds, found from the
+ * top. With `loops` set, a key that leads back to a value above it is the one reported.
+ * PERF: runs only once `row` was refused, so a save that copies pays nothing. Each step down asks `refuses` of what one
+ * value holds, for at most {@link MAX_WALK_DEPTH} steps.
+ */
+function failingAt(row: unknown, refuses: (value: unknown) => boolean, loops: boolean): string {
+  const at: Array<string | number> = []
+  const above = new Set<unknown>()
+  let value = row
+  try {
+    while (typeof value === 'object' && value !== null && at.length < MAX_WALK_DEPTH) {
+      above.add(value)
+      const next = refusedIn(value, above, refuses, loops)
+      if (next === undefined) break
+      at.push(next.step)
+      if (next.loop) break
+      value = next.value
+    }
+  } catch {
+    // A `Proxy` whose trap throws: the value reached so far is the one to name.
+  }
+  return pathOf(at)
+}
+
+/** The first key of `value` whose value `refuses` refuses, or that leads back to a value `above` when `loops` is set. */
+function refusedIn(
+  value: object,
+  above: ReadonlySet<unknown>,
+  refuses: (value: unknown) => boolean,
+  loops: boolean,
+): { readonly step: string | number; readonly value: unknown; readonly loop: boolean } | undefined {
+  const list = Array.isArray(value)
+  for (const key of Object.keys(value)) {
+    const held: unknown = Reflect.get(value, key)
+    const step = list && INDEX.test(key) ? Number(key) : key
+    // A copy keeps a value that holds itself, so only JSON refuses one.
+    if (above.has(held)) {
+      if (loops) return { step, value: held, loop: true }
+      continue
+    }
+    if (refuses(held)) return { step, value: held, loop: false }
+  }
+  return undefined
+}
+
+/**
  * The keys the validators and the engine read on a row and on what it holds: a policy, its `targets`, a rule, a role,
  * a permission, a condition group and a condition.
  */

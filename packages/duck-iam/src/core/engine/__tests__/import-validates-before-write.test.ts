@@ -64,6 +64,26 @@ describe('admin.import validates the whole snapshot before writing', () => {
     expect((await adapter.listPolicies()).map((p) => p.id)).toEqual(['existing'])
   })
 
+  // 6.0.0 threw the runtime's own error for these from the adapter's save, after replace mode had deleted the stored rows.
+  it.each<[string, () => unknown]>([
+    [
+      'a bigint in metadata, which JSON cannot write',
+      () => {
+        const incoming = goodPolicy('incoming')
+        return { ...incoming, rules: incoming.rules.map((rule) => ({ ...rule, metadata: { n: 1n } })) }
+      },
+    ],
+    ['no copy, being a Proxy', () => new Proxy(goodPolicy('incoming'), {})],
+  ])('replace mode refuses a row with %s, before it deletes anything', async (_label, incoming) => {
+    const { adapter, engine } = engineWith([goodPolicy('existing')])
+    const err = await engine.admin.import(snapshot([incoming()]), { mode: 'replace' }).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')).toBe(true)
+    expect((await adapter.listPolicies()).map((p) => p.id)).toEqual(['existing'])
+  })
+
   it('a valid snapshot still applies in full', async () => {
     const { adapter, engine } = engineWith([])
     const incoming = snapshot([goodPolicy('p1'), goodPolicy('p2')], [goodRole('r1'), goodRole('r2')])
