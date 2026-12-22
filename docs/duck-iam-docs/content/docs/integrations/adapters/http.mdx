@@ -45,7 +45,7 @@ const engine = new IamEngine({ adapter })
 | `allowedHosts` | `string[]` | `undefined` | Host allowlist for `baseUrl`. Omitted, any host is accepted and a one-time `console.warn` fires. |
 | `allowPrivateHosts` | `boolean` | `false` | Permits a `baseUrl` whose hostname is an IP literal outside the public internet: private, loopback, link-local, CGNAT, multicast, reserved or documentation, or an IPv6 form carrying an IPv4. |
 | `headers` | `Record<string, string>` or `() => Record<string, string> \| Promise<…>` | `{}` | Static headers, or a function awaited before every request. This is how the adapter authenticates. |
-| `fetch` | `typeof globalThis.fetch` | `globalThis.fetch` | Custom fetch: a polyfill, or middleware for logging, tracing, or mTLS. |
+| `fetch` | `typeof globalThis.fetch` | `globalThis.fetch` | Custom fetch: a polyfill, or middleware for logging, tracing, or mTLS. It must not retry a write itself: when its first try is applied and its second is refused, the adapter sees `ECONNREFUSED` and sends the write once more, so a revoke made in between is undone. |
 | `timeoutMs` | `number >= 0` | `5_000` | Per-request abort, the body included. `0` disables it and leaves only the engine's `adapterTimeoutMs`. |
 | `retries` | integer `>= 0` | `2` | Retries on a transient failure, so 3 attempts total. A write is sent again only when it cannot have reached the server: a refused connection, or a name that does not resolve. Once any status has come back, a 5xx included, or after a cut connection or a timeout, it is not. |
 | `backoffMs` | `number >= 0` | `100` | Base for exponential backoff: attempt N waits `backoffMs * 2^(N-1)` plus jitter. |
@@ -237,7 +237,7 @@ A non-2xx response throws `IAM_HTTP_RESPONSE_ERROR` (`meta: { status, body }`). 
 | An error thrown by your `headers` function | if transient | Retried by the rules above, a write included, since nothing was sent. |
 | Anything else | no | Thrown. Before the status it counts as a breaker failure; from the read of an answered body, such as `IAM_HTTP_RESPONSE_TOO_LARGE`, it counts as an answer. |
 
-A write that rejects with a 5xx or a network error may have been applied. Read the state back before you send it again, so the second copy cannot undo a later write.
+A write that rejects with a 5xx or a network error may have been applied. Read the state back before you send it again, so the second copy cannot undo a later write. A write that timed out can also land later, after the adapter has given up on it, so a read made right after the timeout can miss it. Read again after a while, or make the write idempotent on your server, before you decide it was lost.
 
 Backoff for attempt N is `min(backoffMs * 2^(N-1), 60_000)` plus a random jitter of up to `min(backoffMs, 5000)` ms. The 60-second ceiling exists so a misconfigured `retries` cannot push the delay past `setTimeout`'s 32-bit limit.
 
@@ -293,7 +293,7 @@ Every one of these throws, as it does on the other adapters. Returning the part 
 - **The breaker is per instance.** Constructing an adapter per request gives you no breaker at all, and re-fires the missing-`allowedHosts` warning check on a process-wide latch. Construct it once.
 - **`PUT` sends the whole object.** There is no partial update for policies or roles; the body is the full `IPolicy` or `IRole`, and your server upserts on its `id`.
 - **A `DELETE` of an unknown id must succeed.** The interface expects idempotent deletes, and the adapter turns a `404` on those paths into a thrown error.
-- **A write goes out once, unless it never reached your server.** Only a refused connection or a name that does not resolve sends it again. A write that rejects with a 5xx, a timeout or a cut connection may have been applied, so read the state back before you retry it yourself.
+- **A write goes out once, unless it never reached your server.** Only a refused connection or a name that does not resolve sends it again. A write that rejects with a 5xx, a timeout or a cut connection may have been applied, so read the state back before you retry it yourself. Two cases break the rule. A custom `fetch` that retries on its own can have its first try applied and its second refused, and the adapter then sends the write once more, so such a `fetch` must not retry writes. And a write that timed out can still land later, so a read right after the timeout can miss it.
 - **Your server owns two guarantees the adapter cannot enforce:** `DELETE /roles/{id}` also removes the role's grants and its id from every other role's `inherits`, and `POST /subjects/{id}/roles` refuses a role it does not hold. Both are contract; the adapter only surfaces the non-2xx as a throw.
 - **The numeric options throw at construction.** `retries: Number(process.env.X)` on an unset variable is `NaN`, and `NaN` used to mean no request was issued at all.
 

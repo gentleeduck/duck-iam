@@ -696,7 +696,12 @@ such cause, the server may have applied it: a gateway answers 502 or 504 after
 the origin applied the write, and a second copy could land after a later write,
 such as a grant after its revoke. 6.0.0 sent a write that got a 5xx again, so a
 revoke sent during the backoff was undone. The error is thrown as it was once
-the retries ran out. The breaker counts a 5xx as a failure and a status below
+the retries ran out. Two cases still send a write twice, in 6.0.0 as now. A
+custom `fetch` that retries by itself can have its first try applied and its
+second refused, and `neverSent` then reads the `ECONNREFUSED` as a request that
+never left, so such a `fetch` must not retry writes. And a write the timeout
+aborted may still land on the server later, so a read made right after the
+timeout can miss it. The breaker counts a 5xx as a failure and a status below
 500 as an answer, whatever then happens to the body. The sleep before
 retry N is `min(backoffMs * 2^N, 60_000)` plus jitter of up to
 `min(backoffMs, 5000)`, where N counts from **zero** (`index.ts`) — so the
