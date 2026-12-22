@@ -321,6 +321,13 @@ describe('the docs say which request data is only a claim', () => {
     expect(bad).toEqual([])
   })
 
+  // The check saw a document in its own team, and a body that carried `teamId` then moved it into another team.
+  it('no course sample writes the request body into a document whole', () => {
+    const code = fenced(read('docs/duck-iam-docs/content/docs/course/chapter-6.mdx'), true).join('\n')
+    expect(code).toMatch(/(create|update)Document\(/)
+    expect(code).not.toMatch(/(create|update)Document\([^;]*(\.\.\.req\.body|await req\.json\(\)\s*\)|req\.body\s*\))/)
+  })
+
   // With no org on the session the lookup ran as `{ orgId: undefined }`, which an ORM such as Prisma drops, so it found
   // a post of any org while the comment said a post of another org is not found.
   it('the overview sample looks nothing up when the session has no org', () => {

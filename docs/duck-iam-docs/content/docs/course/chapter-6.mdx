@@ -221,8 +221,8 @@ app.post('/teams/:team/documents', async (req, res) => {
     res.status(403).json({ error: 'Forbidden' })
     return
   }
-  // In the team the check ran in, and owned by the caller, whatever the body says.
-  res.json(await createDocument({ ...req.body, teamId: req.params.team, ownerId: req.user.id }))
+  // In the team the check ran in and owned by the caller, whatever the body says. The body gives the status alone.
+  res.json(await createDocument({ teamId: req.params.team, ownerId: req.user.id, status: req.body.status }))
 })
 ```
 
@@ -363,7 +363,9 @@ import { engine } from '@/lib/access'
 export const PATCH = withIamAccess(engine, 'update', 'document',
   async (req, ctx) => {
     const params = await ctx.params
-    return Response.json(await updateDocument(params?.id, await req.json()))
+    // The body changes the status alone: the team and the owner stay as the check saw them.
+    const { status } = await req.json()
+    return Response.json(await updateDocument(params?.id, { status }))
   },
   {
     getUserId: async (req) => (await getSession(req))?.user.id ?? null,
