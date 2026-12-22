@@ -22,11 +22,16 @@ the hook `async` and await that work, since the gate waits for an async hook.
 
 **An admin `authorize` must return `true` or an actor to let a caller in.** The admin routers of all four frameworks
 took any truthy answer as a yes. In development mode `engine.check()` answers a decision object, which is truthy even
-when it denies, so `authorize: (req) => engine.check(...)` let every caller into the admin API. Now only `true`, a
-non-blank string, or an object that names the caller admits. Anything else is refused with 401: a decision, a number,
-an array, a blank string. The first such answer logs one `console.warn` that says what to return instead. If your
-`authorize` returns `engine.check(...)`, return `engine.can(...)`, which is a boolean in both modes, or the subject id
-when it allows. If it returns a number such as a database's `1`, compare it, as in `row.is_admin === 1`.
+when it denies, so `authorize: (req) => engine.check(...)` let every caller into the admin API. So did a Hono or Next
+`authorize` that answered a 403 `Response`, and a Nest one that returned `new UnauthorizedException()`. Now only
+`true`, a non-blank string, or an object that may name the caller admits. Anything else is refused with 401: a number,
+an array, a blank string, an `Error`, a boxed primitive such as `new Boolean(false)`, an object with an `allowed`, `ok`,
+`success` or `decision` field (a decision, a `Response`, a result object, an `explain()` result), and a plain object
+that is empty or holds only booleans (a `permissions()` map). The first such answer logs one `console.warn` that says
+what to return instead. If your `authorize` returns `engine.check(...)`, return `engine.can(...)`, which is a boolean in
+both modes, or the subject id when it allows. If it returns a number such as a database's `1`, compare it, as in
+`row.is_admin === 1`. If it returns your own user object and that object has one of those fields, or holds only
+booleans, it is now refused: return the user's id instead.
 
 **The Nest guard awaits an async `getUserId`.** It read the promise as no subject, so every request got a 401, and a
 promise that rejected went unhandled. It now reaches `onError`, as on the other frameworks.

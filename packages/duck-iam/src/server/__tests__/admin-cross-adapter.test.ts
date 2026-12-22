@@ -438,6 +438,19 @@ function developmentCheck(subject: string): () => Promise<unknown> {
   }
 }
 
+/** A development engine's `explain()` as an `authorize`: an object whether it allows or denies. */
+function developmentExplain(subject: string): () => Promise<unknown> {
+  const adapter = new IamMemoryAdapter({
+    assignments: { 'user-1': ['editor'] },
+    roles: [{ id: 'editor', name: 'Editor', permissions: [{ action: 'read', resource: 'post' }] }],
+  })
+  const engine = new IamEngine({ adapter, cacheTTL: 0, mode: 'development' })
+  return () => engine.explain(subject, 'read', { attributes: {}, type: 'post' })
+}
+
+/** A Nest `HttpException` extends `Error`, as this stand-in does. */
+class UnauthorizedException extends Error {}
+
 describe.each(CALLERS)('admin parity on the other routes: %s', (_name, request) => {
   const root = { authorize: () => 'root', csrfCheck: false }
   const boom = () => {
@@ -450,6 +463,23 @@ describe.each(CALLERS)('admin parity on the other routes: %s', (_name, request) 
     // SECURITY: a decision is an object, so it used to authorize even when it denied.
     ["a development engine's decision that denies", { authorize: developmentCheck('user-2'), csrfCheck: false }, 401],
     ["a development engine's decision that allows", { authorize: developmentCheck('user-1'), csrfCheck: false }, 401],
+    // SECURITY: each of these is an object that says no, or fails, and names no one; each used to authorize.
+    [
+      "a development engine's explain() that denies",
+      { authorize: developmentExplain('user-2'), csrfCheck: false },
+      401,
+    ],
+    [
+      'a 403 Response, as a Hono or Next authorize may answer',
+      { authorize: () => Response.json({ error: 'admins only' }, { status: 403 }), csrfCheck: false },
+      401,
+    ],
+    [
+      'a Nest UnauthorizedException',
+      { authorize: () => new UnauthorizedException('Unauthorized'), csrfCheck: false },
+      401,
+    ],
+    ['a boxed false', { authorize: () => new Boolean(false), csrfCheck: false }, 401],
   ] as const
 
   // A read hands out every policy and role, so it stands behind the same gate as a write.

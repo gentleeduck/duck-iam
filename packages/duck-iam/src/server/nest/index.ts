@@ -142,9 +142,11 @@ export namespace IamNest {
   }
 
   /**
-   * Required admin gate: a falsy answer or a throw blocks the operation, a truthy one lets it proceed.
+   * Required admin gate. `true` or an actor (a subject id, or an object that names the caller) lets the operation
+   * proceed; anything else refuses it through `onUnauthorized` (401), a decision or a returned `UnauthorizedException`
+   * included, and a throw goes to `onError` (500).
    * Prefer returning the actor over `true`, so the audit event and the write itself record who acted; a string
-   * answer also reaches `engine.admin`. See {@link IamAdminAuthzAnswer} and `getMutationActor`.
+   * answer also reaches `engine.admin`. See {@link IamAdminAuthzAnswer}, `iamIsNameableActor` and `getMutationActor`.
    */
   export type IAdminAuthorize = (request: NestRequest) => IamAdminAuthzAnswer | Promise<IamAdminAuthzAnswer>
 

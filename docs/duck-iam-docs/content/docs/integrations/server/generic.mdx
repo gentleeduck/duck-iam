@@ -457,7 +457,17 @@ export type IamAdminActor = string | object
 export type IamAdminAuthzAnswer = IamAdminActor | boolean | null | undefined
 ```
 
-Order is fixed: CSRF first - `authorize` is never called when it fails, and no audit event fires - then `authorize`. Only `true` or a value `iamIsNameableActor` accepts authorizes; anything else is `unauthorized`. That covers a falsy return and a truthy one that names no one: a number, an array, a blank string, a symbol, a function, and a decision, an object with a boolean `allowed`. Up to 6.0.0 any truthy return authorized, and a development-mode engine's `check()` answers a decision even when it denies, so `authorize: (req) => engine.check(...)` let every caller in. The first truthy refusal logs a one-time `console.warn` naming the shape and the fix: return `engine.can(...)`, which is a boolean in both modes, or the decision's `.allowed`. A throw is wrapped into `{ phase: 'error' }` with a real `Error` even when a non-Error was thrown; a *CSRF predicate* that throws is `forbidden` instead, because a predicate that cannot answer has not said yes.
+Order is fixed: CSRF first - `authorize` is never called when it fails, and no audit event fires - then `authorize`. Only `true` or a value `iamIsNameableActor` accepts authorizes; anything else is `unauthorized`. That covers a falsy return and a truthy one that names no one: a number, a blank string, a symbol, a function, and an object that answers rather than names someone. Up to 6.0.0 any truthy return authorized, and a development-mode engine's `check()` answers a decision even when it denies, so `authorize: (req) => engine.check(...)` let every caller in.
+
+`iamIsNameableActor` accepts a non-blank string, or an object that may name the caller. It refuses these objects, whatever they hold:
+
+- an array;
+- an `Error`, Nest's `UnauthorizedException` included;
+- a boxed primitive, such as `new Boolean(false)`;
+- an object with an `allowed`, `ok`, `success` or `decision` field, read through its prototype: a decision, a fetch `Response` (a 403 one included), a result object such as `{ ok: false }`, and an `explain()` result;
+- a plain object that is empty or holds only booleans, as a `permissions()` map does.
+
+A class instance is judged by those fields alone, so one that keeps its id behind a getter still names its caller. A user object of your own with an `allowed`, `ok`, `success` or `decision` field, or one holding only booleans, is refused too, since it cannot be told from an answer: return its id instead. The first truthy refusal logs a one-time `console.warn` naming the shape, never the value, and the fix: return `engine.can(...)`, which is a boolean in both modes, or the decision's `.allowed`. A throw is wrapped into `{ phase: 'error' }` with a real `Error` even when a non-Error was thrown; a *CSRF predicate* that throws is `forbidden` instead, because a predicate that cannot answer has not said yes.
 
 Express, Hono and Next write 403, 401 and 500 for the three phases. Nest throws instead, and the error has `status`, `statusCode` and a boolean `expose`, the shape of an `http-errors` error. Nest's base filter reads `statusCode` alone up to Nest 11 and all three from Nest 12; an error without them is answered with a 500.
 
@@ -559,7 +569,7 @@ An `IamError`, such as the one a refused document raises, is recorded as `'IamEr
 | `iamReadJsonBody(read)` | function | Parses a body, raising a `MALFORMED_JSON` validation error |
 | `iamRequireStringField`, `iamOptionalStringField`, `iamRequirePathParam` | functions | The shared admin edge validators |
 | `IAM_MAX_ADMIN_FIELD_LENGTH` | `1024` | The engine's own cap, applied at the edge so nothing the engine accepts is refused earlier |
-| `iamIsNameableActor(value)` | type guard | Whether an `authorize` return value can be recorded as `event.actor`: a non-blank string, or a non-array object that is not a decision |
+| `iamIsNameableActor(value)` | type guard | Whether an `authorize` return value can be recorded as `event.actor`: a non-blank string, or an object that may name the caller. An array, an `Error`, a boxed primitive, an object with an `allowed`, `ok`, `success` or `decision` field, and a plain object that is empty or holds only booleans are refused. See [`iamRunAdminAuthz`](#iamrunadminauthz). |
 | `iamRunAccessCheck(req, getUserId, check)` | function | The gate of the Express, Hono and Next.js wrappers; discriminated result |
 | `createIamSubjectCan(engine, subjectId, environment?)` | function | Subject-bound `can(action, resource, resourceId?, scope?, attributes?)` |
 | `generateIamPermissionMap(engine, subjectId, checks, environment?)` | function | Wraps `engine.permissions()` |

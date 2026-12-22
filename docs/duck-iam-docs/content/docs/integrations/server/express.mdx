@@ -340,7 +340,7 @@ Mutations write `req.method` and `req.path ?? req.url ?? ''` into the audit even
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `authorize` | `(req) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every endpoint, read and write. Only `true` or an actor admits. Anything else is 401: a falsy return, and a truthy one that names no one, such as a number, an array, a blank string or an engine decision. A throw is 500. Return the actor itself, not `true`; see below. |
+| `authorize` | `(req) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every endpoint, read and write. Only `true` or an actor admits. Anything else is 401: a falsy return, and a truthy one that names no one, such as a number, a blank string, an engine decision, an `Error` or an object with an `ok` field. A throw is 500. Return the actor itself, not `true`; see below. |
 | `csrfCheck` | `((req) => boolean \| Promise<boolean>) \| false` | `iamDefaultCsrfCheck` | Runs on **every** admin request, reads included. `false` disables the phase. |
 | `onUnauthorized` | `(req, res) => void` | `401 { error: 'Unauthorized' }` | Replaces the response to a refused `authorize`. One that has sent nothing a second after it returns gets the default 401; one that throws or rejects hands its error to `onError`. |
 | `onError` | `(err, req, res) => void` | `500 { error: 'Internal server error' }` | Same three-argument shape as the gates, and the same rules: one that has sent nothing a second after it returns gets the default 500, and so does one that fails, whose error is logged. |
@@ -369,7 +369,7 @@ All six routes (the two GETs included) run `iamDefaultCsrfCheck` **before** `aut
 </Callout>
 
 <Callout tone="warning" title="An engine decision is not a yes">
-Anything other than `true` or an actor is refused with 401, and the first such answer logs a one-time `console.warn` that names the fix. That covers `42`, `[]` and `'   '`, which authorized up to 6.0.0 because they are truthy, and an engine decision, an object with a boolean `allowed`. A development-mode engine's `check()` answers a decision even when it denies, so `authorize: (req) => engine.check(...)` let every caller in. Return `engine.can(...)`, which is a boolean in both modes, or the subject id when it allows, so the audit event names the caller.
+Anything other than `true` or an actor is refused with 401, and the first such answer logs a one-time `console.warn` that names the shape and the fix. That covers `42`, `[]` and `'   '`, which authorized up to 6.0.0 because they are truthy, and every object that answers rather than names someone: an engine decision, an `explain()` result, a `permissions()` map, an `Error`, `new Boolean(false)`, and any object with an `allowed`, `ok`, `success` or `decision` field. The [generic helpers page](/duck-iam/integrations/server/generic#iamrunadminauthz) lists the exact rule. A development-mode engine's `check()` answers a decision even when it denies, so `authorize: (req) => engine.check(...)` let every caller in. Return `engine.can(...)`, which is a boolean in both modes, or the subject id when it allows, so the audit event names the caller. A user object of your own with one of those fields is refused too: return its id.
 </Callout>
 
 ## API reference
