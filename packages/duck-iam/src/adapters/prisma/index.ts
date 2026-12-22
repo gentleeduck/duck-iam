@@ -4,6 +4,7 @@ import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../.
 import { iamAssertNoAssignOptions } from '../../shared/assign-options'
 import { iamAssertRoleExists, iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
+import { iamIsExactId, iamRefuseOtherSpelling } from '../../shared/exact-id'
 import {
   iamAssertSavablePolicy,
   iamAssertSavableRole,
@@ -114,6 +115,23 @@ function isForeignKeyViolation(err: unknown): boolean {
 }
 
 /**
+ * Whether every assignment row is of exactly `subjectId`, and whether one is.
+ * SECURITY: see {@link IamPrismaAdapter._findExact} for why a row of another spelling can come back.
+ */
+function grantsOf(
+  rows: readonly IamPrisma.IAssignmentRow[],
+  subjectId: string,
+): { readonly exact: boolean; readonly other: boolean } {
+  let exact = false
+  let other = false
+  for (const row of rows) {
+    if (iamIsExactId(row.subjectId, subjectId)) exact = true
+    else other = true
+  }
+  return { exact, other }
+}
+
+/**
  * Provenance columns for an upsert: `createdBy` on create, `updatedBy` on update.
  * Empty when no actor is named, so a table without the columns is untouched.
  */
@@ -178,8 +196,26 @@ export class IamPrismaAdapter<
     id: string,
     _opts?: IamAdapter.IReadOptions,
   ): Promise<AccessControl.IPolicy<TAction, TResource, TRole> | null> {
-    const row = await this._prisma.accessPolicy.findUnique({ where: { id } })
+    const row = await this._findExact(this._prisma.accessPolicy, id, 'absent')
     return row ? this._readPolicy(row) : null
+  }
+
+  /**
+   * The row `findUnique` answers for `id`, when it holds exactly that id.
+   * SECURITY: a column that compares without case or accents, as the `utf8mb4_unicode_ci` ones Prisma makes on MySQL
+   * do, answers `ADMIN` with the row of `admin`. `'absent'` reads that row as none. `'refuse'` throws, for a write or a
+   * delete, which would reach that row.
+   */
+  private async _findExact<TRow extends { readonly id: string }>(
+    model: IamPrisma.IModelOps<TRow>,
+    id: string,
+    otherSpelling: 'absent' | 'refuse',
+  ): Promise<TRow | null> {
+    const row = await model.findUnique({ where: { id } })
+    if (!row) return null
+    if (iamIsExactId(row.id, id)) return row
+    if (otherSpelling === 'refuse') iamRefuseOtherSpelling('id')
+    return null
   }
 
   /**
@@ -201,13 +237,15 @@ export class IamPrismaAdapter<
    * Upserts `data` by `id` through `model`, attaching provenance on create vs update.
    * Shared by {@link savePolicy} and {@link saveRole}; `setAttributes` keeps its own call; its create/update
    * payloads are not the same object (create also carries `subjectId`, which `where` already pins on update).
+   * SECURITY: a row stored under another spelling of `id` is refused, since `upsert` would save over it.
    */
   private async _upsertRow(
-    model: IamPrisma.IModelOps<unknown>,
+    model: IamPrisma.IModelOps<{ readonly id: string }>,
     id: string,
     data: Record<string, unknown>,
     actor: string | undefined,
   ): Promise<void> {
+    await this._findExact(model, id, 'refuse')
     const who = provenance(actor)
     await model.upsert({ where: { id }, create: { ...data, ...who.create }, update: { ...data, ...who.update } })
   }
@@ -221,8 +259,13 @@ export class IamPrismaAdapter<
     await this._upsertRow(this._prisma.accessPolicy, p.id, fromPolicy(iamNormalizePolicy(p)), opts?.actor)
   }
 
-  /** Removes a policy by ID; a missing row is a no-op. */
+  /**
+   * Removes a policy by ID; a missing row is a no-op.
+   * SECURITY: a policy stored under another spelling is refused, since the delete would remove it, and it may be the
+   * deny. See {@link IamPrismaAdapter._findExact}.
+   */
   async deletePolicy(id: string): Promise<void> {
+    await this._findExact(this._prisma.accessPolicy, id, 'refuse')
     await this._prisma.accessPolicy.deleteMany({ where: { id } })
   }
 
@@ -251,7 +294,7 @@ export class IamPrismaAdapter<
     id: string,
     _opts?: IamAdapter.IReadOptions,
   ): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope> | null> {
-    const row = await this._prisma.accessRole.findUnique({ where: { id } })
+    const row = await this._findExact(this._prisma.accessRole, id, 'absent')
     return row ? this._readRole(row) : null
   }
 
@@ -272,8 +315,11 @@ export class IamPrismaAdapter<
    * stored meanwhile goes as well. One stored later finds the role gone: see `assignRole`.
    * WARN: inside a transaction of yours, another connection sees the role until it commits, so without the key a grant
    * stored meanwhile can outlive it. Delete roles outside one there.
+   * SECURITY: a role stored under another spelling is refused. The deletes would take it and its grants, and the sweep
+   * below, which compares ids exactly, would leave the edges that name it.
    */
   async deleteRole(id: string): Promise<void> {
+    await this._findExact(this._prisma.accessRole, id, 'refuse')
     await this._prisma.accessAssignment.deleteMany({ where: { roleId: id } })
     await this._prisma.accessRole.deleteMany({ where: { id } })
     await this._prisma.accessAssignment.deleteMany({ where: { roleId: id } })
@@ -286,15 +332,22 @@ export class IamPrismaAdapter<
     }
   }
 
-  /** Deduplicated IDs of the subject's *unscoped* roles; scoped ones come from `getSubjectScopedRoles`. */
+  /**
+   * Deduplicated IDs of the subject's *unscoped* roles; scoped ones come from `getSubjectScopedRoles`.
+   * SECURITY: rows of another spelling are skipped. See {@link IamPrismaAdapter._findExact}.
+   */
   async getSubjectRoles(subjectId: string, _opts?: IamAdapter.IReadOptions): Promise<TRole[]> {
     const rows = await this._prisma.accessAssignment.findMany({
       where: { subjectId, scope: null },
     })
-    return [...new Set(rows.map((r) => iamAsRoleLiteral<TRole>(r.roleId)))]
+    const roles = new Set<TRole>()
+    for (const r of rows) {
+      if (iamIsExactId(r.subjectId, subjectId)) roles.add(iamAsRoleLiteral<TRole>(r.roleId))
+    }
+    return [...roles]
   }
 
-  /** The subject's scoped assignments as `(role, scope)` pairs; unscoped rows are excluded. */
+  /** The subject's scoped assignments as `(role, scope)` pairs; unscoped rows and other spellings are excluded. */
   async getSubjectScopedRoles(
     subjectId: string,
     _opts?: IamAdapter.IReadOptions,
@@ -305,7 +358,7 @@ export class IamPrismaAdapter<
     // Narrow per row, not with a `filter` predicate the mapper cannot see, so a `null` never passes as a scope.
     const out: IamRequest.IScopedRole<TRole, TScope>[] = []
     for (const r of rows) {
-      if (r.scope === null || r.scope === undefined) continue
+      if (r.scope === null || r.scope === undefined || !iamIsExactId(r.subjectId, subjectId)) continue
       out.push({ role: iamAsRoleLiteral<TRole>(r.roleId), scope: iamAsScopeLiteral<TScope>(r.scope) })
     }
     return out
@@ -327,7 +380,8 @@ export class IamPrismaAdapter<
       take: 1,
       where: { roleId, scope: scope ?? null, subjectId },
     })
-    if (existing.length > 0) return
+    // A grant of another spelling is not this one. Where the key folds, the create collides with it and is skipped.
+    if (grantsOf(existing, subjectId).exact) return
     try {
       await this._prisma.accessAssignment.create({
         data: { roleId, scope: scope ?? null, subjectId, ...provenance(opts?.actor).create },
@@ -346,9 +400,9 @@ export class IamPrismaAdapter<
     throw iamUnknownRoleError('prisma')
   }
 
-  /** Whether a role is stored under `id`. */
+  /** Whether a role is stored under exactly `id`. */
   private async _roleIsStored(id: string): Promise<boolean> {
-    return (await this._prisma.accessRole.findUnique({ where: { id } })) !== null
+    return (await this._findExact(this._prisma.accessRole, id, 'absent')) !== null
   }
 
   /** Removes the subject's assignment of `roleId`; with no `scope`, removes it in every scope. */
@@ -361,6 +415,8 @@ export class IamPrismaAdapter<
 
   /**
    * Moves an assignment to another scope in place, keeping its row (`id`, `createdAt`).
+   * SECURITY: only a grant of exactly `subjectId` moves. A grant of another spelling at either scope is refused, since
+   * the delete and the update below would reach it. See {@link IamPrismaAdapter._findExact}.
    * @returns `false` when no `(subjectId, roleId, fromScope)` row exists.
    */
   async updateAssignmentScope(
@@ -373,15 +429,20 @@ export class IamPrismaAdapter<
     iamAssertAssignableScope('prisma', fromScope, 'lookup')
     iamAssertAssignableScope('prisma', toScope)
     // Confirm the source row exists first, or a stale `fromScope` would delete the grant being moved onto.
-    const existing = await this._prisma.accessAssignment.findMany({
-      where: { subjectId, roleId, scope: fromScope ?? null },
-      take: 1,
-    })
-    if (existing.length === 0) return false
+    const sources = grantsOf(
+      await this._prisma.accessAssignment.findMany({ where: { subjectId, roleId, scope: fromScope ?? null } }),
+      subjectId,
+    )
+    if (!sources.exact) return false
     // Drop any existing target row so the update does not violate the unique index.
     // NOTE: scopes compare in JS; `NOT: { scope: from }` evaluates to `NULL` for a global target in SQL.
     const from = fromScope ?? null
     const to = toScope ?? null
+    const targets =
+      from === to
+        ? sources
+        : grantsOf(await this._prisma.accessAssignment.findMany({ where: { subjectId, roleId, scope: to } }), subjectId)
+    if (sources.other || targets.other) iamRefuseOtherSpelling('subjectId')
     if (from !== to) {
       await this._prisma.accessAssignment.deleteMany({
         where: { subjectId, roleId, scope: to },
@@ -406,7 +467,11 @@ export class IamPrismaAdapter<
     return stored.attrs
   }
 
-  /** Reads and narrows the stored bag: a failed query rejects, a corrupt row resolves `{ ok: false }`. */
+  /**
+   * Reads and narrows the stored bag: a failed query rejects, a corrupt row resolves `{ ok: false }`.
+   * SECURITY: a bag stored under another spelling throws. Read as none, it would no longer meet the deny that tests it,
+   * and a write would land on it. See {@link IamPrismaAdapter._findExact}.
+   */
   private async _readStoredAttributes(
     subjectId: string,
   ): Promise<
@@ -416,6 +481,7 @@ export class IamPrismaAdapter<
       where: { subjectId },
     })
     if (!row) return { ok: true, attrs: {} }
+    if (!iamIsExactId(row.subjectId, subjectId)) iamRefuseOtherSpelling('subjectId')
     const data = row.data
     // `iamNarrowAttributes` builds a fresh object, so the Prisma-managed one is never shared.
     const attrs = iamNarrowAttributes(data)

@@ -131,7 +131,7 @@ import type { IamPrisma } from '@gentleduck/iam/adapters/prisma'
       ON "iam_assignments" ("subject_id", "role_id", coalesce("scope", ''));
     ```
 
-    On MySQL the `ALTER TABLE` lines matter as much as the index. Prisma creates MySQL tables in `utf8mb4_unicode_ci`, which ignores case, accents and trailing spaces. On those tables `ALICE`, `Alíce` and `alice ` all read the grants and attributes of `alice`, and saving a role as `ADMIN` overwrites `admin`. Prisma cannot set a column's collation in the schema, so the migration does. The foreign key needs both of its columns on one collation, which is why the checks are off while they change. The index comes after them, so that it compares the same way.
+    On MySQL the `ALTER TABLE` lines matter as much as the index. Prisma creates MySQL tables in `utf8mb4_unicode_ci`, which ignores case, accents and trailing spaces. On those tables the database answers `ALICE`, `Alíce` and `alice ` with the rows of `alice`. Before 6.0.1 they read her grants and attributes, and saving a role as `ADMIN` overwrote `admin`. The adapter now checks the ids it gets back, as [Ids are compared exactly](#ids-are-compared-exactly) says, but a revoke still reaches every spelling until the columns change. Prisma cannot set a column's collation in the schema, so the migration does. The foreign key needs both of its columns on one collation, which is why the checks are off while they change. The index comes after them, so that it compares the same way.
   </Step>
   <Step>
     **Apply it and generate the client.**
@@ -174,6 +174,24 @@ Tables made from these models before 6.0.1 compare ids the way `utf8mb4_unicode_
    ```
 
 3. Apply it with `bunx prisma migrate dev`, then run the last check on that Drizzle page: every grant must still have its role.
+
+Do step 1 before you upgrade to 6.0.1. From that version the adapter compares ids exactly, as the next section says, so a spelling other than the stored one reads no grants as soon as you upgrade.
+
+### Ids are compared exactly
+
+From 6.0.1 the adapter checks the id of every row it reads, on every database, and keeps only the rows whose ids are exactly the ones it asked for. A column that ignores case, as the MySQL tables Prisma makes do until they are migrated, answers `ALICE` with the rows of `alice`. Then:
+
+- `getSubjectRoles` and `getSubjectScopedRoles` skip the grants of another spelling, and `getRole` and `getPolicy` read a row of another spelling as none.
+- Reading attributes stored under another spelling throws `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'`. A check for `ALICE` is then denied while the attributes of `alice` are stored, since read as none they would pass a deny on her `suspended`.
+- `savePolicy`, `saveRole`, `setSubjectAttributes`, `deletePolicy` and `deleteRole` under another spelling of a stored id throw the same refusal before they write. A delete under another spelling would remove that role and its grants, and leave the `inherits` edges that name it, so a role made again under that id would go to the holders of every role that inherits it.
+- `updateAssignmentScope` throws it too when a grant of another spelling sits at either scope, since its `deleteMany` and `updateMany` would reach that grant. With only another spelling's grant to move, it returns `false`.
+
+Until the columns compare exactly, two things still reach every spelling:
+
+- `revokeRole` removes the grants of every spelling. It only takes access away.
+- A grant to `ALICE` while `alice` holds the same role in the same scope is skipped as a duplicate.
+
+On Postgres and SQLite the columns from `schema.prisma` compare exactly, so nothing changes there. A column of your own that does not, such as a Postgres `citext`, or a `uuid` column given an id in capitals, now gets these refusals for every spelling but the stored one. Pass ids as they are stored.
 
 ## Options
 
@@ -281,21 +299,21 @@ The unique index over `subjectId`, `roleId` and `scope` is what `updateAssignmen
 | Adapter method | Prisma call |
 | --- | --- |
 | `listPolicies()` | `accessPolicy.findMany()`, each row through `parsePolicyRow` |
-| `getPolicy(id)` | `accessPolicy.findUnique({ where: { id } })` |
-| `savePolicy(p)` | `accessPolicy.upsert({ where: { id }, create, update })` |
-| `deletePolicy(id)` | `accessPolicy.deleteMany({ where: { id } })` |
+| `getPolicy(id)` | `accessPolicy.findUnique({ where: { id } })`, kept only when the row's `id` is exactly `id` |
+| `savePolicy(p)` | `findUnique`, refused when it answers another spelling, then `accessPolicy.upsert({ where: { id }, create, update })` |
+| `deletePolicy(id)` | `findUnique`, refused when it answers another spelling, then `accessPolicy.deleteMany({ where: { id } })` |
 | `listRoles()` | `accessRole.findMany()`, each row through `parseRoleRow` |
-| `getRole(id)` | `accessRole.findUnique({ where: { id } })` |
-| `saveRole(r)` | `accessRole.upsert({ where: { id }, create, update })` |
-| `getSubjectRoles(id)` | `accessAssignment.findMany({ where: { subjectId, scope: null } })`, deduplicated |
-| `getSubjectScopedRoles(id)` | `accessAssignment.findMany({ where: { subjectId } })`, then `filter(r => r.scope != null)` |
+| `getRole(id)` | `accessRole.findUnique({ where: { id } })`, kept only when the row's `id` is exactly `id` |
+| `saveRole(r)` | `findUnique`, refused when it answers another spelling, then `accessRole.upsert({ where: { id }, create, update })` |
+| `getSubjectRoles(id)` | `accessAssignment.findMany({ where: { subjectId, scope: null } })`, other spellings skipped, deduplicated |
+| `getSubjectScopedRoles(id)` | `accessAssignment.findMany({ where: { subjectId } })`, then the rows with a `scope` and exactly this `subjectId` |
 | `assignRole(id, role, scope?)` | `findMany` for an existing row, then `create` when there is none; a `P2002` from a racing writer is treated as success |
 | `revokeRole(id, role, scope?)` | `accessAssignment.deleteMany({ where: { subjectId, roleId, ...(scope !== undefined && { scope }) } })` |
-| `updateAssignmentScope(…)` | `findMany` + `deleteMany` + `updateMany`: see [below](#moving-an-assignment-between-scopes) |
-| `getSubjectAttributes(id)` | `accessSubjectAttr.findUnique({ where: { subjectId } })` |
+| `updateAssignmentScope(…)` | `findMany` for each scope + `deleteMany` + `updateMany`: see [below](#moving-an-assignment-between-scopes) |
+| `getSubjectAttributes(id)` | `accessSubjectAttr.findUnique({ where: { subjectId } })`, refused when it answers another spelling |
 | `setSubjectAttributes(id, attrs)` | read, merge in JavaScript, `accessSubjectAttr.upsert` |
 
-`deleteRole(id)` is `accessRole.deleteMany({ where: { id } })`, and the relation's `onDelete: Cascade` removes that role's assignments with it. It then reads every role and saves again each one that inherited the deleted id, without that id. Both deletes use `deleteMany` rather than `delete` because Prisma's `delete` raises `P2025` when nothing matches, so deleting a row that is already gone threw here and no-opped on the other five adapters.
+`deleteRole(id)` reads the role first and refuses one stored under another spelling. Then it is `accessRole.deleteMany({ where: { id } })`, and the relation's `onDelete: Cascade` removes that role's assignments with it. It then reads every role and saves again each one that inherited the deleted id, without that id. Both deletes use `deleteMany` rather than `delete` because Prisma's `delete` raises `P2025` when nothing matches, so deleting a row that is already gone threw here and no-opped on the other five adapters.
 
 ## Transactions and consistency
 
@@ -305,13 +323,13 @@ Otherwise every call is independent:
 
 | Operation | Statements | Atomic? |
 | --- | --- | --- |
-| `savePolicy` / `saveRole` | one `upsert` | yes |
+| `savePolicy` / `saveRole` | `findUnique`, then one `upsert` | the `upsert` is; the read only looks for another spelling |
 | `assignRole` | `findMany`, then `create` when absent | idempotent; atomicity comes from the unique index, not the read |
 | `revokeRole` | one `deleteMany` | yes |
-| `deletePolicy` | one `deleteMany` | yes |
-| `deleteRole` | `deleteMany`, `findMany`, then one `upsert` per role that inherited it | **no**: only the role and its grants go together |
+| `deletePolicy` | `findUnique`, then one `deleteMany` | the `deleteMany` is; the read only looks for another spelling |
+| `deleteRole` | `findUnique`, `deleteMany`, `findMany`, then one `upsert` per role that inherited it | **no**: only the role and its grants go together |
 | `setSubjectAttributes` | `findUnique`, merge in JS, `upsert` | **no**: read-modify-write |
-| `updateAssignmentScope` | `findMany`, `deleteMany`, `updateMany` | **no**: three statements |
+| `updateAssignmentScope` | `findMany` for each scope, `deleteMany`, `updateMany` | **no**: four statements |
 
 <Callout tone="warning" title="The read is a fast path, not the guarantee">
   `assignRole` reads first and creates only when it finds nothing, and treats the `P2002` a racing writer causes as success: the row the caller asked for exists, which is the whole of what `assignRole` promises. What makes that safe under concurrency is the unique index, which you have to install by hand for the unscoped case. Do not replace the read-then-write with a bare `create`: without the read, every repeat grant costs a round trip and a caught error.
@@ -361,6 +379,8 @@ Otherwise every call is independent:
   The conflict-drop used to guard the source row with `NOT: { scope: fromScope }`. On a nullable column that is three-valued logic: moving `org-1` to global asked for `scope IS NULL AND NOT (scope = 'org-1')`, whose second half is `NULL` for exactly the rows the first half selected. The global row was never deleted, the update left two of them, and which reading Prisma emitted for `NOT` had varied across client versions. The two scopes are compared in JavaScript now, where `null` compares the way it reads, and the e2e suite runs both readings of `NOT` so it stays that way.
 </Callout>
 
+Since 6.0.1 the source read is not `take 1`. It reads every row the ids match, which on a column that ignores case can include grants of other spellings, and refuses the move when one sits at either scope, as [Ids are compared exactly](#ids-are-compared-exactly) says.
+
 Other behaviours the tests pin: a global assignment moves by matching `scope: null` and a scoped one moves back to global the same way; other subjects and other roles of the same subject are untouched; and the moved grant is visible through `getSubjectScopedRoles` immediately afterwards. `actor` lands in `updated_by`; `created_by` and `updated_by` are written from the actor a caller supplies and stay NULL when none is named.
 
 ## Row validation
@@ -390,6 +410,7 @@ The returned object is rebuilt key by key into a fresh `Record` rather than hand
 - **Prisma hands back already-parsed JSON.** A `rules` column that arrives as a *string* (the shape a TEXT column migrated in from another adapter produces) is refused, not parsed. `'[]'` read loosely looks like a policy with no rules, which under `deny-overrides` denies nothing.
 - **Without the hand-written unique index,** duplicate unscoped grants accumulate under concurrency. The reads still answer one role and the revoke still clears all of them, so the damage is table growth rather than a wrong decision, but the fix is a migration, not a code change.
 - **The database.** The adapter works on Postgres, MySQL and SQLite. Only the two lines from [Setup](#setup) differ, plus the collation lines in the MySQL migration, which need MySQL 8.0.17 or later.
+- **Ids compare exactly on every database.** A row the database answers for another spelling is skipped or refused with `IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'`, see [Ids are compared exactly](#ids-are-compared-exactly).
 
 ## See also
 

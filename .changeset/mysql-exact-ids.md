@@ -27,8 +27,13 @@ widen access. Then `drizzle-kit generate` writes the `ALTER TABLE` lines. Put `S
 rebuild `uq_iam_assignments_subject_role_scope`, as that page shows.
 
 **Prisma on MySQL had the same problem.** Prisma creates MySQL tables in `utf8mb4_unicode_ci`, which ignores trailing
-spaces as well, and Prisma cannot set a column's collation. The Prisma adapter page now gives the SQL for a new
-migration, and the steps for tables that already hold rows.
+spaces as well, and Prisma cannot set a column's collation. The Prisma adapter now checks the ids of the rows it reads,
+on every database, as the Drizzle adapter does on MySQL. Grants of another spelling are skipped, and reading
+attributes, saving, deleting or moving a grant under another spelling of a stored id throws `IAM_ENGINE_PARAM_INVALID`
+with `reason: 'collides'`. Revokes still reach every spelling until the columns change. The tables `schema.prisma` makes
+on Postgres and SQLite compare exactly, so nothing changes there. A column of your own that does not, such as `citext`,
+or a `uuid` column given an id in capitals, now gets those refusals. The Prisma adapter page gives the SQL for a new
+migration, and the steps for tables that already hold rows: look for colliding ids before you upgrade.
 
 **On MySQL, an id longer than 191 characters is refused instead of cut.** `assignRole` used `INSERT IGNORE`, which
 stored the first 191 characters of a longer subject id or scope. The grant went to whoever holds that prefix, and

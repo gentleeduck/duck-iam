@@ -881,10 +881,20 @@ addresses a row by that key, so it does not miss it.
 
 On MySQL the same migration must also set the id and scope columns to
 `utf8mb4_0900_bin`, before it creates that index. Prisma creates MySQL tables in
-`utf8mb4_unicode_ci`, which ignores case, accents and trailing spaces, so `ALICE`
-and `alice ` both read the rows of `alice`, and Prisma cannot set a column's
-collation in the schema. The Prisma page has the SQL, and the steps for a
-database that already holds rows.
+`utf8mb4_unicode_ci`, which ignores case, accents and trailing spaces, so the
+database answers `ALICE` and `alice ` with the rows of `alice`, and Prisma cannot
+set a column's collation in the schema. The Prisma page has the SQL, and the
+steps for a database that already holds rows.
+
+The adapter has no dialect to branch on, so it compares ids on every database
+(`_findExact`, `grantsOf`, `iamIsExactId`). A row of another spelling is skipped
+by the grant reads and read as none by `getRole`, `getPolicy` and
+`_roleIsStored`. The attribute read, the two upserts, `deletePolicy`,
+`deleteRole` and `updateAssignmentScope` refuse it with
+`IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'`, for the reasons §5.5 gives
+for Drizzle. `revokeRole` stays one `deleteMany`, which reaches every spelling.
+The shipped columns on Postgres and SQLite compare exactly, so there the check
+never fires; a `citext` column of your own would make it.
 
 This is not hygiene. `assignRole` is a read-then-write — the composite key
 includes a nullable column, so `upsert` cannot address the row — and a read
@@ -930,6 +940,7 @@ without changing its constructor.
 | Deletes | `DELETE ... WHERE id = ?` | `deleteMany`, never `delete` |
 | Unknown role on assign | FK, translated from the driver error | FK, translated from `P2003` |
 | JSON encoding | `json: 'native' \| 'string'` | Prisma's own `Json` handling; never a string |
+| Ids compared again in JavaScript | on MySQL only | on every database |
 
 The support matrix is declared once in
 `src/adapters/__compliance__/optional-support.ts` and checked against the real
