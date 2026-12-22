@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { signSession } from '@blogduck/shared/session'
 
 // Starts the API the way `bun src/main.ts` does, on a database of its own, and talks to it over HTTP.
 
@@ -10,6 +11,9 @@ const SHARED_DIR = join(API_DIR, '../shared')
 /** 0 lets the system pick a free port; set TEST_PORT to pin the first one. */
 const BASE_PORT = Number(process.env.TEST_PORT ?? 0)
 let started = 0
+
+const SECRET = 'the key these tests sign their sessions with'
+const WEB_ORIGIN = 'http://localhost:3003'
 
 interface IApi {
   readonly url: string
@@ -21,7 +25,11 @@ interface IApi {
 async function startApi(env: Record<string, string> = {}): Promise<IApi> {
   const dir = mkdtempSync(join(tmpdir(), 'blogduck-api-'))
   const report = join(dir, 'listen.json')
-  const base = { ...process.env, BLOGDUCK_DB: join(dir, 'test.db') }
+  // The defaults are under test, so a value from the shell running the tests must not reach the API.
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => name !== 'API_HOST' && name !== 'WEB_ORIGIN'),
+  )
+  const base = { ...inherited, BLOGDUCK_DB: join(dir, 'test.db') }
 
   const seed = Bun.spawnSync([process.execPath, 'src/seed.ts'], { cwd: SHARED_DIR, env: base })
   if (seed.exitCode !== 0) throw new Error(`the seed failed:\n${seed.stderr.toString()}`)
@@ -29,7 +37,7 @@ async function startApi(env: Record<string, string> = {}): Promise<IApi> {
   const port = BASE_PORT === 0 ? 0 : BASE_PORT + started++
   const child = Bun.spawn([process.execPath, '--preload', './test/listen-loopback.ts', 'src/main.ts'], {
     cwd: API_DIR,
-    env: { ...base, PORT: String(port), LISTEN_REPORT: report, ...env },
+    env: { ...base, BLOGDUCK_SESSION_SECRET: SECRET, LISTEN_REPORT: report, PORT: String(port), ...env },
     stdout: 'ignore',
     stderr: 'pipe',
   })
@@ -53,6 +61,24 @@ async function startApi(env: Record<string, string> = {}): Promise<IApi> {
   return { askedHost: listened.askedHost, stop, url: `http://127.0.0.1:${listened.port}` }
 }
 
+/** `Authorization` with a session signed as the web app signs one. */
+function sessionOf(userId: string, secret = SECRET, now = Date.now()): Record<string, string> {
+  return { authorization: `Bearer ${signSession(userId, secret, now)}` }
+}
+
+async function postIds(api: IApi): Promise<number[]> {
+  const posts = (await (await fetch(`${api.url}/posts`)).json()) as { id: number }[]
+  return posts.map((p) => p.id)
+}
+
+/** A browser's preflight for `DELETE /posts/2` with a session, sent from `origin`. */
+function preflight(api: IApi, origin: string): Promise<Response> {
+  return fetch(`${api.url}/posts/2`, {
+    headers: { 'access-control-request-headers': 'authorization', 'access-control-request-method': 'DELETE', origin },
+    method: 'OPTIONS',
+  })
+}
+
 describe('the API, started as main.ts starts it', () => {
   let api: IApi
 
@@ -69,4 +95,109 @@ describe('the API, started as main.ts starts it', () => {
     const posts = (await res.json()) as { title: string }[]
     expect(posts.map((p) => p.title)).toEqual(['Hello World', 'Getting Started with duck-iam', 'Admin Announcement'])
   })
+
+  test('asks to listen on 127.0.0.1', () => {
+    expect(api.askedHost).toBe('127.0.0.1')
+  })
+
+  describe('takes the user from the session', () => {
+    test('one it signed: the admin may delete a post, the viewer may not', async () => {
+      const asCharlie = await fetch(`${api.url}/posts/3`, { headers: sessionOf('charlie'), method: 'DELETE' })
+      expect(asCharlie.status).toBe(200)
+      const asAlice = await fetch(`${api.url}/posts/2`, { headers: sessionOf('alice'), method: 'DELETE' })
+      expect(asAlice.status).toBe(403)
+    })
+
+    test('never from the x-user-id header', async () => {
+      const header = { 'x-user-id': 'charlie' }
+      expect((await fetch(`${api.url}/posts/1`, { headers: header, method: 'DELETE' })).status).toBe(401)
+      expect((await fetch(`${api.url}/permissions`, { headers: header })).status).toBe(401)
+      // Next to a session it changes nothing either.
+      const both = { ...sessionOf('alice'), ...header }
+      expect((await fetch(`${api.url}/posts/1`, { headers: both, method: 'DELETE' })).status).toBe(403)
+      expect(await postIds(api)).toContain(1)
+    })
+
+    test('nor from a session signed with another key, altered, expired or malformed', async () => {
+      const [charliePayload] = signSession('charlie', SECRET).split('.')
+      const [, aliceSignature] = signSession('alice', SECRET).split('.')
+      const refused = [
+        sessionOf('charlie', 'another key, just as long as the real one'),
+        { authorization: `Bearer ${charliePayload}.${aliceSignature}` },
+        sessionOf('charlie', SECRET, Date.now() - 9 * 60 * 60 * 1000),
+        { authorization: 'Bearer not-a-session' },
+        { authorization: `Basic ${btoa('charlie:')}` },
+      ]
+      for (const headers of refused) {
+        const res = await fetch(`${api.url}/posts/1`, { headers, method: 'DELETE' })
+        expect({ headers, status: res.status }).toEqual({ headers, status: 401 })
+      }
+      expect(await postIds(api)).toContain(1)
+    })
+
+    test("writes the session's user as the author of a new post", async () => {
+      const res = await fetch(`${api.url}/posts`, {
+        body: JSON.stringify({ body: 'Signed in as Bob.', title: 'From Bob' }),
+        headers: { ...sessionOf('bob'), 'content-type': 'application/json', 'x-user-id': 'charlie' },
+        method: 'POST',
+      })
+      expect(res.status).toBe(201)
+      expect(((await res.json()) as { authorId: string }).authorId).toBe('bob')
+    })
+
+    test("serves the session user's permission map", async () => {
+      const res = await fetch(`${api.url}/permissions`, { headers: sessionOf('bob') })
+      expect(res.status).toBe(200)
+      expect(await res.json()).toMatchObject({ 'create:post': true, 'delete:post': false })
+    })
+  })
+
+  describe("answers browsers from the web app's origin alone", () => {
+    test('a preflight from another site gets no grant', async () => {
+      const res = await preflight(api, 'https://evil.example')
+      expect(res.headers.get('access-control-allow-origin')).toBeNull()
+      const read = await fetch(`${api.url}/posts`, { headers: { origin: 'https://evil.example' } })
+      expect(read.headers.get('access-control-allow-origin')).toBeNull()
+    })
+
+    test('the web app may send its session', async () => {
+      const res = await preflight(api, WEB_ORIGIN)
+      expect(res.headers.get('access-control-allow-origin')).toBe(WEB_ORIGIN)
+      expect(res.headers.get('access-control-allow-headers')?.toLowerCase()).toContain('authorization')
+    })
+  })
+})
+
+describe('the API with API_HOST and WEB_ORIGIN set', () => {
+  let api: IApi
+
+  beforeAll(async () => {
+    api = await startApi({ API_HOST: '::1', WEB_ORIGIN: 'http://127.0.0.1:4000' })
+  })
+  afterAll(async () => {
+    await api?.stop()
+  })
+
+  test('asks to listen where API_HOST says', () => {
+    expect(api.askedHost).toBe('::1')
+  })
+
+  test('allows the origin WEB_ORIGIN names instead of the default one', async () => {
+    const named = await preflight(api, 'http://127.0.0.1:4000')
+    expect(named.headers.get('access-control-allow-origin')).toBe('http://127.0.0.1:4000')
+    const fallback = await preflight(api, WEB_ORIGIN)
+    expect(fallback.headers.get('access-control-allow-origin')).toBeNull()
+  })
+})
+
+test('the API refuses to start without BLOGDUCK_SESSION_SECRET', async () => {
+  let api: IApi
+  try {
+    api = await startApi({ BLOGDUCK_SESSION_SECRET: '' })
+  } catch (error) {
+    expect(String(error)).toContain('BLOGDUCK_SESSION_SECRET must hold at least 32 characters')
+    return
+  }
+  await api.stop()
+  throw new Error('the API started without BLOGDUCK_SESSION_SECRET')
 })

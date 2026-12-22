@@ -1,6 +1,18 @@
-import { Body, Controller, Delete, Get, Inject, Param, ParseIntPipe, Post, Put, Req } from '@nestjs/common'
-import type { Request } from 'express'
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Inject,
+  Param,
+  ParseIntPipe,
+  Post,
+  Put,
+  Req,
+  UnauthorizedException,
+} from '@nestjs/common'
 import { Authorize } from '../access/authorize'
+import type { SessionRequest } from '../access/session.middleware'
 import { PostsService } from './posts.service'
 
 @Controller('posts')
@@ -17,9 +29,10 @@ export class PostsController {
 
   @Post()
   @Authorize({ action: 'create', resource: 'post' })
-  create(@Req() req: Request, @Body() body: { title: string; body: string }) {
-    const userId = req.headers['x-user-id'] as string
-    return this.posts.create(userId, body)
+  create(@Req() req: SessionRequest, @Body() body: { title: string; body: string }) {
+    // The author is the session's user. The guard already answered 401 without one; this keeps the type honest.
+    if (req.user === undefined) throw new UnauthorizedException()
+    return this.posts.create(req.user.id, body)
   }
 
   @Put(':id')

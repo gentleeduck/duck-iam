@@ -20,6 +20,11 @@ cleanup() {
 
 trap cleanup SIGINT SIGTERM EXIT
 
+# The web app signs sessions with this key and the API checks them, so both get the same one: a new key each run,
+# unless BLOGDUCK_SESSION_SECRET is set already.
+BLOGDUCK_SESSION_SECRET="${BLOGDUCK_SESSION_SECRET:-$(bun -e 'console.log(require("node:crypto").randomBytes(32).toString("hex"))')}"
+export BLOGDUCK_SESSION_SECRET
+
 # ── 1. Build duck-iam ────────────────────────────────────────────
 echo "Building @gentleduck/iam..."
 cd "$REPO_ROOT/packages/duck-iam" && bun run build --silent 2>/dev/null

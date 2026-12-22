@@ -8,9 +8,9 @@ export class AccessGuard implements CanActivate {
   private check: (context: ExecutionContext) => Promise<boolean>
 
   constructor(@Inject(IAM_ACCESS_ENGINE_TOKEN) engine: IamEngine<AppAction, AppResource>) {
-    this.check = iamNestAccessGuard(engine, {
-      getUserId: (req) => (req.headers?.['x-user-id'] as string) ?? null,
-    })
+    // The default getUserId reads `req.user.id`, which sessionMiddleware sets from a verified session. Without one an
+    // @Authorize route answers 401.
+    this.check = iamNestAccessGuard(engine)
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
