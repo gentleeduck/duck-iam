@@ -65,9 +65,13 @@ without `keys` that way too. They now read `[@gentleduck/iam:redis] unfinished s
 `malformed row "roles:`, change it to look for `unfinished sweep "roles:`.
 
 **Check after the upgrade.** If you deleted a role on 6.0.0 with an ioredis `keyPrefix`, on a Cluster, or with replica
-reads, or a `deleteRole` there rejected with `IAM_UNREADABLE_ROLE`, and no role has been saved under its id since, call
-`deleteRole` again: it removes the grants the first call missed. If one has been saved since, its former holders hold
-the new role too. To find them, run `SCAN` with `MATCH '<client keyPrefix><keyPrefix>assignments:*'` on every master,
-read each set's members, and look for a member that is the role id, or starts with the role id and a NUL byte. The Redis
-adapter page has the code. Revoke the grants they should not have. With replica reads, also check the roles that
-inherited a deleted role, and the grants and attributes changed while the replicas were behind.
+reads, or a `deleteRole` there rejected with `IAM_UNREADABLE_ROLE`, `WRONGTYPE` or a connection error, and no role has
+been saved under its id since, call `deleteRole` again: it removes the grants the first call missed. If one has been
+saved since, its former holders hold the new role too. To find them, run `SCAN` with
+`MATCH '<client keyPrefix><keyPrefix>assignments:*'` on every master, read each set's members, and look for a member
+that is the role id, or starts with the role id and a NUL byte. The Redis adapter page has the code. Revoke the grants
+they should not have. After an `IAM_UNREADABLE_ROLE`, also check the roles that still inherit the id, whatever the
+setup: 6.0.0 stopped the `inherits` rewrite at the row it could not read, and the holders of a role that still inherits
+the id hold a role saved again under it. Fix or delete that row, then call `deleteRole` again, which takes those edges
+away too. Check as well that a role saved while a `deleteRole` ran still holds what was saved. With replica reads, also
+check the roles that inherited a deleted role, and the grants and attributes changed while the replicas were behind.

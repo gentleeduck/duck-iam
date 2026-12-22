@@ -291,6 +291,7 @@ The `inherits` edges go before the grants. While the sweep runs, a role saved ag
 
 The rewrite writes each role back only over the row it read. On a client with `eval` that is one Lua script, which sets the row only while it still holds what was read, so the Redis user needs `+eval`. Without `eval` the adapter reads the row again just before its `HSET`, and a `saveRole` that lands between those two commands is still lost. A row that changed is rewritten from what it holds now, five times at most, and then `deleteRole` reports it and rejects. A role deleted meanwhile is not stored again. Up to 6.0.0 the rewrite read every row once and wrote the copies back, so a `saveRole` that landed meanwhile was undone, a permission it took away included, and a role deleted meanwhile came back.
 
+Through `engine.admin`, a sweep that outlives `adapterTimeoutMs` (5 s by default) makes `deleteRole` reject with `timed out` while the sweep runs on. The engine drops its caches and publishes the invalidation at that moment, not when the sweep ends. A later error of the call reaches no caller, though its reports still go to `onPolicyError`. A role saved under the id before the sweep ends goes to the holders it has not reached yet, and every node keeps that answer cached until `cacheTTL`, also after the sweep has taken their grants. So raise `adapterTimeoutMs` when the sweep cannot walk your keyspace in time, and after a timeout call `deleteRole` again, until it returns without one, before anyone saves a role under that id.
 
 ### Legacy assignment encoding
 
