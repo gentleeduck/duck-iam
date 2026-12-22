@@ -898,18 +898,19 @@ import type { AccessControl, IamAdapter, IamPrimitives } from '@gentleduck/iam/c
 import { iamAssertNoAssignOptions } from '../../shared/assign-options'
 import { iamAssertRoleExists } from '../../shared/assignment-target'
 import { iamAssertAttributesParam } from '../../shared/attributes'
-import { iamAssertSavablePolicy, iamAssertSavableRole, iamNormalizePolicy } from '../../shared/rows'
+import { iamSavablePolicyCopy, iamSavableRoleCopy } from '../../shared/rows'
 import { iamAssertAssignableScope } from '../../shared/scope'
 
 class MyAdapter implements IamAdapter.IAdapter {
+  // Store the copy that was checked, never the object you were given: see the note below.
   async savePolicy(p: AccessControl.IPolicy): Promise<void> {
-    iamAssertSavablePolicy('mine', p)
-    await this.store.put('policies', p.id, iamNormalizePolicy(p))
+    const row = iamSavablePolicyCopy('mine', p)
+    await this.store.put('policies', row.id, row)
   }
 
   async saveRole(r: AccessControl.IRole): Promise<void> {
-    iamAssertSavableRole('mine', r)
-    await this.store.put('roles', r.id, r)
+    const row = iamSavableRoleCopy('mine', r)
+    await this.store.put('roles', row.id, row)
   }
 
   async deleteRole(id: string): Promise<void> {
@@ -945,6 +946,14 @@ class MyAdapter implements IamAdapter.IAdapter {
 Reusing the `iamAssert*` helpers is the practical way to pass §1.3, because the
 compliance suite asserts the exact code of several refusals and those functions
 are where they are thrown.
+
+Check the copy you store, not the object you were given. A `structuredClone`,
+and `JSON.stringify` too, keeps only an object's own enumerable data, so a
+condition written with getters passes a check of the object and is stored as
+`{}`, which reads as no condition. `iamSavablePolicyCopy` and
+`iamSavableRoleCopy` check the row, copy it, refuse the copy when it lost a key
+the row shows, check the copy again and return it. Up to 6.0.0 the adapters
+checked the row and stored the copy.
 
 Then wire both suites, as in §2.3, and run them. The four things most likely to
 fail first:

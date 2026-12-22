@@ -10,11 +10,12 @@ import {
 import { iamAssertRoleExists } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamCopyAttributes } from '../../shared/attributes'
 import {
-  iamAssertSavablePolicy,
-  iamAssertSavableRole,
+  iamAssertCopyKept,
   iamCloneRow,
   iamNormalizePolicy,
   iamRoleWithoutInherit,
+  iamSavablePolicyCopy,
+  iamSavableRoleCopy,
 } from '../../shared/rows'
 import { iamAssertAssignableScope } from '../../shared/scope'
 
@@ -79,10 +80,20 @@ export class IamMemoryAdapter<
   /** Creates a new in-memory adapter, optionally seeded with initial data. */
   constructor(init?: IamMemory.IInit<TAction, TResource, TRole, TScope>) {
     // NOTE: seeds use the same normaliser as `savePolicy`, so a seeded and a saved policy read back identically.
-    // They deliberately skip `iamAssertSavablePolicy`/`iamAssertSavableRole`: seeding a shape the write path
-    // refuses is how the suite reaches "a row that got into the store another way" and pins the read path on it.
-    for (const p of init?.policies ?? []) this._policies.set(p.id, iamNormalizePolicy(p))
-    for (const r of init?.roles ?? []) this._roles.set(r.id, iamCloneRow(r))
+    // They deliberately skip the validator: seeding a shape the write path refuses is how the suite reaches "a row
+    // that got into the store another way" and pins the read path on it.
+    // SECURITY: a copy that lost a key its seed shows is still refused. A condition written with getters would come
+    // out as `{}`, which reads as no condition, and this store never reads a row back through the validator.
+    for (const p of init?.policies ?? []) {
+      const row = iamNormalizePolicy(p)
+      iamAssertCopyKept('policy', p, row)
+      this._policies.set(row.id, row)
+    }
+    for (const r of init?.roles ?? []) {
+      const row = iamCloneRow(r)
+      iamAssertCopyKept('role', r, row)
+      this._roles.set(row.id, row)
+    }
     // NOTE: seeds get the same unknown-role refusal as `assignRole`, so a fixture cannot reach a state the
     // product forbids. Roles are seeded first, so an init naming its own roles passes.
     for (const [uid, roles] of Object.entries(init?.assignments ?? {})) {
@@ -113,8 +124,8 @@ export class IamMemoryAdapter<
 
   /** Stores or overwrites a policy keyed by its ID. */
   async savePolicy(p: AccessControl.IPolicy<TAction, TResource, TRole>): Promise<void> {
-    iamAssertSavablePolicy('memory', p)
-    this._policies.set(p.id, iamNormalizePolicy(p))
+    const row = iamSavablePolicyCopy('memory', p)
+    this._policies.set(row.id, row)
   }
 
   /** Removes a policy by ID; no-op when absent. */
@@ -137,8 +148,8 @@ export class IamMemoryAdapter<
 
   /** Stores or overwrites a role keyed by its ID. */
   async saveRole(r: AccessControl.IRole<TAction, TResource, TRole, TScope>): Promise<void> {
-    iamAssertSavableRole('memory', r)
-    this._roles.set(r.id, iamCloneRow(r))
+    const row = iamSavableRoleCopy('memory', r)
+    this._roles.set(row.id, row)
   }
 
   /**

@@ -13,11 +13,10 @@ import { iamAssertRoleExists, iamIsForeignKeyViolation, iamUnknownRoleError } fr
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
 import { iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
-  iamAssertSavablePolicy,
-  iamAssertSavableRole,
-  iamNormalizePolicy,
   iamOmitNullishField,
   iamRoleWithoutInherit,
+  iamSavablePolicyCopy,
+  iamSavableRoleCopy,
   iamUnreadablePolicy,
   iamUnreadableRole,
 } from '../../shared/rows'
@@ -494,10 +493,10 @@ export class IamDrizzleAdapter<
     p: AccessControl.IPolicy<TAction, TResource, TRole>,
     opts?: IamAdapter.IActorOptions,
   ): Promise<void> {
-    iamAssertSavablePolicy('drizzle', p)
-    const data = serializePolicy(iamNormalizePolicy(p), this._json)
+    const row = iamSavablePolicyCopy('drizzle', p)
+    const data = serializePolicy(row, this._json)
     const who = provenance(opts?.actor)
-    await this._upsert(this._t.policies, { ...data, ...who.insert }, this._t.policies.id, p.id, {
+    await this._upsert(this._t.policies, { ...data, ...who.insert }, this._t.policies.id, row.id, {
       ...data,
       ...who.update,
     })
@@ -530,10 +529,10 @@ export class IamDrizzleAdapter<
     r: AccessControl.IRole<TAction, TResource, TRole, TScope>,
     opts?: IamAdapter.IActorOptions,
   ): Promise<void> {
-    iamAssertSavableRole('drizzle', r)
-    const data = serializeRole(r, this._json)
+    const row = iamSavableRoleCopy('drizzle', r)
+    const data = serializeRole(row, this._json)
     const who = provenance(opts?.actor)
-    await this._upsert(this._t.roles, { ...data, ...who.insert }, this._t.roles.id, r.id, { ...data, ...who.update })
+    await this._upsert(this._t.roles, { ...data, ...who.insert }, this._t.roles.id, row.id, { ...data, ...who.update })
   }
 
   /**

@@ -343,3 +343,79 @@ describe('engine.admin input validation', () => {
     })
   })
 })
+
+// SECURITY: a copy holds only an object's own enumerable data. The engine checked the row it was given and handed the
+// adapter that row, which a store copies or serializes; a condition written with getters came out as `{}` there, which
+// reads as no condition. The engine checks a copy and hands the adapter that copy.
+describe('an admin write checks the copy it hands the adapter', () => {
+  const isOwner = () => ({ field: 'resource.attributes.ownerId', operator: 'eq', value: '$subject.id' })
+
+  /** "Owner only", written as a class: its fields are getters of the class. */
+  class OwnerOnly {
+    get field(): string {
+      return 'resource.attributes.ownerId'
+    }
+    get operator(): string {
+      return 'eq'
+    }
+    get value(): string {
+      return '$subject.id'
+    }
+  }
+
+  /** Keeps what it is handed and checks nothing, as a custom adapter may. */
+  class Keeps extends IamMemoryAdapter<string, string, string, string> {
+    readonly handed: unknown[] = []
+    override async savePolicy(p: AccessControl.IPolicy): Promise<void> {
+      this.handed.push(p)
+    }
+    override async saveRole(r: AccessControl.IRole): Promise<void> {
+      this.handed.push(r)
+    }
+  }
+
+  const adminOf = (adapter: Keeps) =>
+    new IamEngine<string, string, string, string, 'production'>({ adapter, mode: 'production' }).admin
+  const policy = (conditions: unknown) =>
+    ({
+      algorithm: 'deny-overrides',
+      id: 'p1',
+      name: 'P',
+      rules: [{ actions: ['edit'], conditions, effect: 'allow', id: 'r1', priority: 1, resources: ['doc'] }],
+    }) as never
+  const role = (conditions: unknown) =>
+    ({ id: 'editor', name: 'Editor', permissions: [{ action: 'edit', conditions, resource: 'doc' }] }) as never
+  type Admin = ReturnType<typeof adminOf>
+
+  it.each<[string, (admin: Admin) => Promise<unknown>]>([
+    ['savePolicy', (admin) => admin.savePolicy(policy({ all: [new OwnerOnly()] }))],
+    ['saveRole', (admin) => admin.saveRole(role({ all: [new OwnerOnly()] }))],
+    [
+      'import',
+      (admin) =>
+        admin.import({ exportedAt: '', policies: [policy({ all: [new OwnerOnly()] })], roles: [], schemaVersion: 1 }),
+    ],
+  ])('%s refuses a condition written as a class with getters, before the adapter', async (_name, write) => {
+    const adapter = new Keeps()
+    const err = await write(adminOf(adapter)).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')).toBe(true)
+    const { issues } = metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED')
+    expect(issues[0]).toMatch(/^INVALID_TYPE at "(rules|permissions)\[0\]\.conditions\.all\[0\]\.field"$/)
+    expect(adapter.handed).toEqual([])
+  })
+
+  it('CONTROL: a plain row reaches the adapter as a copy equal to it', async () => {
+    const adapter = new Keeps()
+    const admin = adminOf(adapter)
+    const p = policy({ all: [isOwner()] })
+    const r = role({ all: [isOwner()] })
+    await admin.savePolicy(p)
+    await admin.saveRole(r)
+    expect(adapter.handed).toEqual([p, r])
+    expect(adapter.handed[0]).not.toBe(p)
+    expect(adapter.handed[1]).not.toBe(r)
+  })
+})

@@ -1,3 +1,4 @@
+import { iamCloneRow, iamLostInCopy, iamLostKeyIssue } from '../../shared/row-copy'
 import { iamAssertAssignableScope } from '../../shared/scope'
 import { iamAsRoleLiteral } from '../../shared/tenant-literals'
 import { textListProblem } from '../../shared/text-list'
@@ -219,6 +220,24 @@ function assertValidOrThrow(kind: 'policy' | 'role', result: IamValidate.IResult
     kind,
     result.issues.map((issue) => ({ ...issue, message: '' })),
   )
+}
+
+/**
+ * The copy of `row` an admin write hands the adapter: checked as given, then copied, then checked again as copied.
+ * SECURITY: the adapter stores a copy or serializes the row, and either holds only its own enumerable data. Checked as
+ * given, a condition written with getters passed and reached the store as `{}`, which reads as no condition.
+ */
+function savableCopy<TRow>(
+  kind: 'policy' | 'role',
+  row: TRow,
+  validate: (input: unknown) => IamValidate.IResult,
+): TRow {
+  assertValidOrThrow(kind, validate(row))
+  const copy = iamCloneRow(row)
+  const lost = iamLostInCopy(row, copy)
+  if (lost !== null) assertValidOrThrow(kind, { valid: false, issues: [iamLostKeyIssue(lost)] })
+  assertValidOrThrow(kind, validate(copy))
+  return copy
 }
 
 export function assertNonEmptyStringParam(name: string, value: unknown): asserts value is string {
@@ -1018,14 +1037,14 @@ export function createAdmin<
     async savePolicy(policy: AccessControl.IPolicy<TAction, TResource, TRole>, opts?: IamEngineTypes.IActorOptions) {
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       const { validatePolicy } = await _getValidate()
-      assertValidOrThrow('policy', validatePolicy(policy))
+      const row = savableCopy('policy', policy, validatePolicy)
       const [policies, roles] = await storedRowsToCount()
-      await assertStoreFits('policy', rowsAfterWrite(policies, [policy]), roles)
+      await assertStoreFits('policy', rowsAfterWrite(policies, [row]), roles)
       await writeThenInvalidate(
-        () => run(() => adapter.savePolicy(policy, opts), 'admin.savePolicy'),
+        () => run(() => adapter.savePolicy(row, opts), 'admin.savePolicy'),
         () => engine.cache.invalidatePolicies(),
       )
-      await emit?.({ type: 'policy.saved', at: Date.now(), policyId: policy.id, ...actorOf(opts) })
+      await emit?.({ type: 'policy.saved', at: Date.now(), policyId: row.id, ...actorOf(opts) })
     },
     async deletePolicy(id: string, opts?: IamEngineTypes.IActorOptions) {
       assertNonEmptyStringParam('id', id)
@@ -1046,14 +1065,14 @@ export function createAdmin<
     async saveRole(role: AccessControl.IRole<TAction, TResource, TRole, TScope>, opts?: IamEngineTypes.IActorOptions) {
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       const { validateRole } = await _getValidate()
-      assertValidOrThrow('role', validateRole(role))
+      const row = savableCopy('role', role, validateRole)
       const [policies, roles] = await storedRowsToCount()
-      await assertStoreFits('role', policies, rowsAfterWrite(roles, [role]))
+      await assertStoreFits('role', policies, rowsAfterWrite(roles, [row]))
       await writeThenInvalidate(
-        () => run(() => adapter.saveRole(role, opts), 'admin.saveRole'),
-        () => engine.cache.invalidateRoles(role.id),
+        () => run(() => adapter.saveRole(row, opts), 'admin.saveRole'),
+        () => engine.cache.invalidateRoles(row.id),
       )
-      await emit?.({ type: 'role.saved', at: Date.now(), roleId: role.id, ...actorOf(opts) })
+      await emit?.({ type: 'role.saved', at: Date.now(), roleId: row.id, ...actorOf(opts) })
     },
     async deleteRole(id: string, opts?: IamEngineTypes.IActorOptions) {
       assertNonEmptyStringParam('id', id)
@@ -1201,10 +1220,11 @@ export function createAdmin<
           throwIamError('IAM_ENGINE_SNAPSHOT_FIELD_INVALID', { field })
         }
       }
-      // SECURITY: validate all before writing; in `replace` mode a late bad row would leave deny policies deleted.
+      // SECURITY: validate all before writing; in `replace` mode a late bad row would leave deny policies deleted. The
+      // copies are what is checked and what is written, as in `savePolicy` and `saveRole`.
       const { validatePolicy, validateRole } = await _getValidate()
-      for (const p of snapshot.policies) assertValidOrThrow('policy', validatePolicy(p))
-      for (const r of snapshot.roles) assertValidOrThrow('role', validateRole(r))
+      const incomingPolicies = snapshot.policies.map((p) => savableCopy('policy', p, validatePolicy))
+      const incomingRoles = snapshot.roles.map((r) => savableCopy('role', r, validateRole))
 
       const mode = options.mode ?? 'merge'
       // `replace` deletes the stored rows it does not bring, so it must read every one, and one it cannot read stops it.
@@ -1212,8 +1232,8 @@ export function createAdmin<
       // Before any write, so a refused import leaves the store as it was. In merge mode the stored rows stay.
       await assertStoreFits(
         'policy',
-        rowsAfterWrite(mode === 'replace' ? [] : existingPolicies, snapshot.policies),
-        rowsAfterWrite(mode === 'replace' ? [] : existingRoles, snapshot.roles),
+        rowsAfterWrite(mode === 'replace' ? [] : existingPolicies, incomingPolicies),
+        rowsAfterWrite(mode === 'replace' ? [] : existingRoles, incomingRoles),
       )
       let policiesDeleted = 0
       let rolesDeleted = 0
@@ -1222,8 +1242,8 @@ export function createAdmin<
       const at = Date.now()
       try {
         if (mode === 'replace') {
-          const incomingPolicyIds = new Set(snapshot.policies.map((p) => p.id))
-          const incomingRoleIds = new Set(snapshot.roles.map((r) => r.id))
+          const incomingPolicyIds = new Set(incomingPolicies.map((p) => p.id))
+          const incomingRoleIds = new Set(incomingRoles.map((r) => r.id))
           for (const p of existingPolicies) {
             if (!incomingPolicyIds.has(p.id)) {
               await run(() => adapter.deletePolicy(p.id), 'admin.deletePolicy')
@@ -1239,11 +1259,11 @@ export function createAdmin<
             }
           }
         }
-        for (const p of snapshot.policies) {
+        for (const p of incomingPolicies) {
           await run(() => adapter.savePolicy(p, opts), 'admin.savePolicy')
           if (emit) imported.push({ type: 'policy.saved', at, policyId: p.id, ...actorOf(opts) })
         }
-        for (const r of snapshot.roles) {
+        for (const r of incomingRoles) {
           await run(() => adapter.saveRole(r, opts), 'admin.saveRole')
           if (emit) imported.push({ type: 'role.saved', at, roleId: r.id, ...actorOf(opts) })
         }
@@ -1257,9 +1277,9 @@ export function createAdmin<
       }
       if (emit) for (const event of imported) await emit(event)
       return {
-        policiesAdded: snapshot.policies.length,
+        policiesAdded: incomingPolicies.length,
         policiesDeleted,
-        rolesAdded: snapshot.roles.length,
+        rolesAdded: incomingRoles.length,
         rolesDeleted,
       }
     },

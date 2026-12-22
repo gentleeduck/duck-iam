@@ -7,10 +7,9 @@ import { iamAssertRoleExists } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
 import { iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
-  iamAssertSavablePolicy,
-  iamAssertSavableRole,
-  iamNormalizePolicy,
   iamRoleWithoutInherit,
+  iamSavablePolicyCopy,
+  iamSavableRoleCopy,
   iamUnreadablePolicy,
   iamUnreadableRole,
 } from '../../shared/rows'
@@ -304,8 +303,8 @@ export class IamRedisAdapter<
 
   /** Stores or overwrites a policy under its id. */
   async savePolicy(p: AccessControl.IPolicy<TAction, TResource, TRole>): Promise<void> {
-    iamAssertSavablePolicy('redis', p)
-    await this._client.hset(this._policiesKey(), p.id, JSON.stringify(iamNormalizePolicy(p)))
+    const row = iamSavablePolicyCopy('redis', p)
+    await this._client.hset(this._policiesKey(), row.id, JSON.stringify(row))
   }
 
   /** Removes a policy by id. */
@@ -332,8 +331,8 @@ export class IamRedisAdapter<
 
   /** Stores or overwrites a role under its id. */
   async saveRole(r: AccessControl.IRole<TAction, TResource, TRole, TScope>): Promise<void> {
-    iamAssertSavableRole('redis', r)
-    await this._client.hset(this._rolesKey(), r.id, JSON.stringify(r))
+    const row = iamSavableRoleCopy('redis', r)
+    await this._client.hset(this._rolesKey(), row.id, JSON.stringify(row))
   }
 
   /**

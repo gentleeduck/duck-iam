@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { IamError, metaOf } from '../../core/errors'
-import type { AccessControl } from '../../core/types'
+import type { AccessControl, IamAdapter } from '../../core/types'
 import { validatePolicy } from '../../core/validate'
 import { iamAssertSavablePolicy, iamAssertSavableRole } from '../../shared/rows'
+import { IamDrizzleAdapter } from '../drizzle'
+import { type IamFile, IamFileAdapter } from '../file'
+import { IamHttpAdapter } from '../http'
 import { IamMemoryAdapter } from '../memory'
+import { IamPrismaAdapter } from '../prisma'
+import { IamRedisAdapter } from '../redis'
 
 // Pins save-time shape validation: a row the read path would drop is refused on write by every adapter,
 // so memory and file cannot hand the engine a row that redis/prisma/drizzle/http would read back as `null`.
@@ -101,5 +106,242 @@ describe('the memory adapter refuses the write instead of storing it', () => {
     const adapter = new IamMemoryAdapter({ roles: [] })
     await adapter.saveRole({ id: 'r1', name: 'R', permissions: [{ action: 'read', resource: 'post' }] })
     expect((await adapter.getRole('r1'))?.id).toBe('r1')
+  })
+})
+
+// SECURITY: a store keeps a copy of the row, and a copy holds only an object's own enumerable data. 6.0.0 checked the
+// row it was given and stored the copy, so a getter, an inherited key or a key that is not enumerable passed the check
+// and was not stored: a condition group came out as `{}`, which reads as no condition, and the rule granted everyone.
+const isOwner = () => ({ field: 'resource.attributes.ownerId', operator: 'eq', value: '$subject.id' })
+
+/** "Owner only", written as a class: its fields are getters of the class. */
+class OwnerOnly {
+  get field(): string {
+    return 'resource.attributes.ownerId'
+  }
+  get operator(): string {
+    return 'eq'
+  }
+  get value(): string {
+    return '$subject.id'
+  }
+}
+
+/** A group whose list sits in a private field, read through a getter. */
+class AllOf {
+  readonly #items: readonly unknown[]
+  constructor(items: readonly unknown[]) {
+    this.#items = items
+  }
+  get all(): readonly unknown[] {
+    return this.#items
+  }
+}
+
+/** A grant whose condition is a getter, so its copy is a grant with no condition. */
+class EditOwnDocs {
+  readonly action = 'edit'
+  readonly resource = 'doc'
+  get conditions(): unknown {
+    return { all: [isOwner()] }
+  }
+}
+
+/** "Owner only" in shapes the validator reads as written and a copy turns into no condition. */
+const LOSSY: readonly (readonly [string, () => unknown])[] = [
+  ['a condition written as a class with getters', () => ({ all: [new OwnerOnly()] })],
+  ['a group whose list is a getter', () => new AllOf([isOwner()])],
+  ['a group made with Object.create', () => Object.create({ all: [isOwner()] })],
+  [
+    'a group whose key is not enumerable',
+    () => Object.defineProperty({}, 'all', { enumerable: false, value: [isOwner()] }),
+  ],
+  ['an inner group whose list is a getter', () => ({ all: [isOwner(), new AllOf([isOwner()])] })],
+]
+
+const ruleWith = (conditions: unknown) => ({
+  actions: ['edit'],
+  conditions,
+  effect: 'allow',
+  id: 'r1',
+  priority: 1,
+  resources: ['doc'],
+})
+const policyWith = (conditions: unknown) =>
+  ({ algorithm: 'deny-overrides', id: 'p1', name: 'P', rules: [ruleWith(conditions)] }) as never
+const roleWith = (permission: unknown) => ({ id: 'editor', name: 'Editor', permissions: [permission] }) as never
+
+/** An in-memory `IFS`, so the file adapter runs its real load and flush. */
+function memFs(): IamFile.IFS {
+  const files = new Map<string, string>()
+  return {
+    async mkdir() {
+      return undefined
+    },
+    async readFile(path) {
+      const v = files.get(path)
+      if (v === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+      return v
+    },
+    async rename(from, to) {
+      const v = files.get(from)
+      if (v === undefined) throw new Error('ENOENT')
+      files.delete(from)
+      files.set(to, v)
+    },
+    async writeFile(path, data) {
+      files.set(path, data)
+    },
+  }
+}
+
+type Store = { adapter: IamAdapter.IAdapter; written: () => Promise<string[]> }
+
+/** Each adapter, with what it stored (memory, file) or handed its backend (the rest) as JSON. */
+const STORES: Record<(typeof ADAPTERS)[number], () => Store> = {
+  memory: () => {
+    const adapter = new IamMemoryAdapter()
+    const written = async () =>
+      [...(await adapter.listPolicies()), ...(await adapter.listRoles())].map((row) => JSON.stringify(row))
+    return { adapter, written }
+  },
+  file: () => {
+    const adapter = new IamFileAdapter({ fs: memFs(), path: '/store/iam.json', rootDir: '/store' })
+    const written = async () =>
+      [...(await adapter.listPolicies()), ...(await adapter.listRoles())].map((row) => JSON.stringify(row))
+    return { adapter, written }
+  },
+  redis: () => {
+    const sent: string[] = []
+    const client = {
+      async hset(_key: string, _field: string, value: string) {
+        sent.push(value)
+        return 1
+      },
+    }
+    return { adapter: new IamRedisAdapter({ client: client as never }), written: async () => sent }
+  },
+  prisma: () => {
+    const sent: string[] = []
+    const upsert = async ({ create }: { create: unknown }) => {
+      sent.push(JSON.stringify(create))
+    }
+    const prisma = { accessPolicy: { upsert }, accessRole: { upsert } }
+    return { adapter: new IamPrismaAdapter(prisma as never), written: async () => sent }
+  },
+  drizzle: () => {
+    const sent: string[] = []
+    const db = {
+      insert: () => ({
+        values: (row: unknown) => ({
+          onConflictDoUpdate: async () => {
+            sent.push(JSON.stringify(row))
+          },
+        }),
+      }),
+    }
+    const table = { id: {} }
+    const op = () => ({})
+    const adapter = new IamDrizzleAdapter({
+      db,
+      ops: { and: op, eq: op, isNull: op, or: op },
+      tables: { assignments: table, attrs: table, policies: table, roles: table },
+    } as never)
+    return { adapter, written: async () => sent }
+  },
+  http: () => {
+    const sent: string[] = []
+    const fetch = async (_url: string | URL | Request, init?: RequestInit) => {
+      sent.push(String(init?.body))
+      return new Response('{}', { headers: { 'content-type': 'application/json' } })
+    }
+    const adapter = new IamHttpAdapter({
+      baseUrl: 'https://api.test',
+      fetch: fetch as unknown as typeof globalThis.fetch,
+      retries: 0,
+    })
+    return { adapter, written: async () => sent }
+  },
+}
+
+describe('every adapter checks the copy it stores, not the object it was given', () => {
+  for (const [label, conditions] of LOSSY) {
+    it.each(ADAPTERS)(`%s refuses ${label}, in a policy and in a role, and stores nothing`, async (name) => {
+      const { adapter, written } = STORES[name]()
+      await expect(adapter.savePolicy(policyWith(conditions()))).rejects.toThrow('IAM_VALIDATION_FAILED')
+      const grant = { action: 'edit', conditions: conditions(), resource: 'doc' }
+      await expect(adapter.saveRole(roleWith(grant))).rejects.toThrow('IAM_VALIDATION_FAILED')
+      expect(await written()).toEqual([])
+    })
+  }
+
+  // The copy of these is valid, so only comparing it with the row can tell: each grants more than the row as written.
+  it.each(ADAPTERS)(
+    '%s refuses a grant whose condition is a getter, which its copy grants unconditionally',
+    async (name) => {
+      const { adapter, written } = STORES[name]()
+      await expect(adapter.saveRole(roleWith(new EditOwnDocs()))).rejects.toThrow('IAM_VALIDATION_FAILED')
+      expect(await written()).toEqual([])
+    },
+  )
+
+  it.each(ADAPTERS)(
+    '%s refuses a policy whose targets is a getter, which its copy applies to everyone',
+    async (name) => {
+      const { adapter, written } = STORES[name]()
+      const policy = Object.defineProperty(policyWith({ all: [isOwner()] }), 'targets', {
+        enumerable: false,
+        value: { roles: ['admin'] },
+      })
+      await expect(adapter.savePolicy(policy)).rejects.toThrow('IAM_VALIDATION_FAILED')
+      expect(await written()).toEqual([])
+    },
+  )
+
+  it('names where the copy lost the key', async () => {
+    const err = await new IamMemoryAdapter().savePolicy(policyWith({ all: [new OwnerOnly()] })).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    const { issues } = metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED')
+    expect(issues[0]).toContain('rules[0].conditions.all[0].field')
+  })
+
+  // A getter that answers one way to the check and another way to the copy: only checking the copy refuses it.
+  it('refuses a row whose getter hands the copy what the check would have refused', async () => {
+    let reads = 0
+    let honest = Number.POSITIVE_INFINITY
+    const rule = Object.defineProperty(ruleWith(undefined), 'conditions', {
+      enumerable: true,
+      get: () => (++reads <= honest ? { all: [isOwner()] } : {}),
+    })
+    const policy = { algorithm: 'deny-overrides', id: 'p1', name: 'P', rules: [rule] }
+    expect(validatePolicy(policy).valid).toBe(true)
+    // As many reads as the check makes answer honestly; the copy reads once more.
+    honest = reads
+    reads = 0
+    const adapter = new IamMemoryAdapter()
+    await expect(adapter.savePolicy(policy as never)).rejects.toThrow('IAM_VALIDATION_FAILED')
+    expect(await adapter.listPolicies()).toEqual([])
+  })
+
+  it.each(ADAPTERS)('CONTROL: %s stores the same rows written as plain objects, condition and all', async (name) => {
+    const { adapter, written } = STORES[name]()
+    await adapter.savePolicy(policyWith({ all: [isOwner()] }))
+    await adapter.saveRole(roleWith({ action: 'edit', conditions: { all: [isOwner()] }, resource: 'doc' }))
+    const rows = await written()
+    expect(rows).toHaveLength(2)
+    for (const row of rows) expect(row).toContain('resource.attributes.ownerId')
+  })
+
+  it.each(ADAPTERS)('CONTROL: %s stores a row built from a class whose fields are its own', async (name) => {
+    class Grant {
+      readonly action = 'edit'
+      readonly resource = 'doc'
+      readonly conditions = { all: [isOwner()] }
+    }
+    const { adapter, written } = STORES[name]()
+    await adapter.saveRole(roleWith(new Grant()))
+    expect(await written()).toHaveLength(1)
   })
 })

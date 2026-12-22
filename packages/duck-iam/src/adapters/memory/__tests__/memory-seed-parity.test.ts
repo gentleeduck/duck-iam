@@ -117,4 +117,63 @@ describe('the memory adapter seed agrees with the equivalent write', () => {
       expect(await adapter.getSubjectAttributes('u1')).toEqual({ dept: 'eng', level: 3 })
     })
   })
+
+  // SECURITY: the seed is copied as a save is, and a copy holds only own enumerable data. A condition written as a
+  // class came out as `{}`, which reads as no condition, and this store never reads a row back through the validator.
+  describe('a seeded row whose copy would lose a key', () => {
+    class OwnerOnly {
+      get field(): string {
+        return 'resource.attributes.ownerId'
+      }
+      get operator(): string {
+        return 'eq'
+      }
+      get value(): string {
+        return '$subject.id'
+      }
+    }
+    const rule = (conditions: unknown) => ({
+      actions: ['edit'],
+      conditions,
+      effect: 'allow',
+      id: 'r',
+      priority: 1,
+      resources: ['doc'],
+    })
+    const seededPolicy = (conditions: unknown) =>
+      ({ algorithm: 'deny-overrides', id: 'p', name: 'p', rules: [rule(conditions)] }) as never
+    const seededRole = (conditions: unknown) =>
+      ({ id: 'editor', name: 'Editor', permissions: [{ action: 'edit', conditions, resource: 'doc' }] }) as never
+
+    it('is refused for a policy, the way savePolicy refuses it', () => {
+      expect(() => new IamMemoryAdapter({ policies: [seededPolicy({ all: [new OwnerOnly()] })] })).toThrow(
+        'IAM_VALIDATION_FAILED',
+      )
+    })
+
+    it('is refused for a role, the way saveRole refuses it', () => {
+      expect(() => new IamMemoryAdapter({ roles: [seededRole({ all: [new OwnerOnly()] })] })).toThrow(
+        'IAM_VALIDATION_FAILED',
+      )
+    })
+
+    it("would otherwise have let anyone edit anyone else's doc", async () => {
+      let adapter: IamMemoryAdapter | undefined
+      try {
+        adapter = new IamMemoryAdapter({ policies: [seededPolicy({ all: [new OwnerOnly()] })] })
+      } catch {
+        /* expected */
+      }
+      if (adapter === undefined) return
+      const engine = new IamEngine({ adapter, mode: 'production' })
+      const othersDoc = { attributes: { ownerId: 'u2' }, id: 'd1', type: 'doc' } as const
+      expect(await engine.can('u1', 'edit', othersDoc)).toBe(false)
+    })
+
+    it('CONTROL: a seed that is still malformed but loses nothing goes in as it is', async () => {
+      const broken = { algorithm: 'deny-overrides', id: 'p', name: 'p', rules: [{ id: 'r' }] } as never
+      const adapter = new IamMemoryAdapter({ policies: [broken] })
+      expect((await adapter.listPolicies()).map((p) => p.id)).toEqual(['p'])
+    })
+  })
 })

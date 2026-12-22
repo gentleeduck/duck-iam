@@ -657,7 +657,7 @@ that has no `id`.
 
 | Guard | Applies to | Refuses |
 | --- | --- | --- |
-| `iamAssertSavablePolicy` / `iamAssertSavableRole` | `savePolicy`, `saveRole` | anything the read path would later refuse |
+| `iamSavablePolicyCopy` / `iamSavableRoleCopy` | `savePolicy`, `saveRole` | anything the read path would later refuse, checked on the copy that is serialized, and a copy that lost a key the row shows, such as a getter of a class |
 | `iamAssertAssignableScope` | `assignRole`, `revokeRole`, `updateAssignmentScope` (both ends), both batch methods | `''` always; `'*'` on a grant (not on a lookup) |
 | `iamAssertValidAssignWindow` | drizzle `assignRole`, `assignRoleMany` | `startsAt >= expiresAt`, and any `Invalid Date` |
 | `iamAssertNoAssignOptions` | **prisma** `assignRole` | `startsAt`, `expiresAt`, `attributes` |

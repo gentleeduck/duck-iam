@@ -40,6 +40,30 @@ describe('admin.import validates the whole snapshot before writing', () => {
     expect(remaining.map((p) => p.id)).toEqual(['existing'])
   })
 
+  // SECURITY: the adapter stores a copy, which holds only an object's own enumerable data. Checked as given, a condition
+  // written as a class passed and was stored as `{}`, after replace mode had deleted the stored rows.
+  it('replace mode refuses a row whose copy would lose its condition, before it deletes anything', async () => {
+    class OwnerOnly {
+      get field(): string {
+        return 'resource.attributes.ownerId'
+      }
+      get operator(): string {
+        return 'eq'
+      }
+      get value(): string {
+        return '$subject.id'
+      }
+    }
+    const { adapter, engine } = engineWith([goodPolicy('existing')])
+    const incoming = goodPolicy('incoming')
+    const lossy = {
+      ...incoming,
+      rules: incoming.rules.map((rule) => ({ ...rule, conditions: { all: [new OwnerOnly()] } })),
+    }
+    await expect(engine.admin.import(snapshot([lossy]), { mode: 'replace' })).rejects.toThrow('IAM_VALIDATION_FAILED')
+    expect((await adapter.listPolicies()).map((p) => p.id)).toEqual(['existing'])
+  })
+
   it('a valid snapshot still applies in full', async () => {
     const { adapter, engine } = engineWith([])
     const incoming = snapshot([goodPolicy('p1'), goodPolicy('p2')], [goodRole('r1'), goodRole('r2')])

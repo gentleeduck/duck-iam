@@ -5,11 +5,10 @@ import { iamAssertNoAssignOptions } from '../../shared/assign-options'
 import { iamAssertRoleExists, iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
 import {
-  iamAssertSavablePolicy,
-  iamAssertSavableRole,
-  iamNormalizePolicy,
   iamOmitNullishField,
   iamRoleWithoutInherit,
+  iamSavablePolicyCopy,
+  iamSavableRoleCopy,
   iamUnreadablePolicy,
   iamUnreadableRole,
 } from '../../shared/rows'
@@ -217,8 +216,8 @@ export class IamPrismaAdapter<
     p: AccessControl.IPolicy<TAction, TResource, TRole>,
     opts?: IamAdapter.IActorOptions,
   ): Promise<void> {
-    iamAssertSavablePolicy('prisma', p)
-    await this._upsertRow(this._prisma.accessPolicy, p.id, fromPolicy(iamNormalizePolicy(p)), opts?.actor)
+    const row = iamSavablePolicyCopy('prisma', p)
+    await this._upsertRow(this._prisma.accessPolicy, row.id, fromPolicy(row), opts?.actor)
   }
 
   /** Removes a policy by ID; a missing row is a no-op. */
@@ -260,8 +259,8 @@ export class IamPrismaAdapter<
     r: AccessControl.IRole<TAction, TResource, TRole, TScope>,
     opts?: IamAdapter.IActorOptions,
   ): Promise<void> {
-    iamAssertSavableRole('prisma', r)
-    await this._upsertRow(this._prisma.accessRole, r.id, fromRole(r), opts?.actor)
+    const row = iamSavableRoleCopy('prisma', r)
+    await this._upsertRow(this._prisma.accessRole, row.id, fromRole(row), opts?.actor)
   }
 
   /**

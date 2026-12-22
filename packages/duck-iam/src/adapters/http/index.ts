@@ -4,13 +4,7 @@ import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../.
 import { iamAssertNoAssignOptions } from '../../shared/assign-options'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
 import { iamRowErrorReporter } from '../../shared/row-error-reporter'
-import {
-  iamAssertSavablePolicy,
-  iamAssertSavableRole,
-  iamNormalizePolicy,
-  iamUnreadablePolicy,
-  iamUnreadableRole,
-} from '../../shared/rows'
+import { iamSavablePolicyCopy, iamSavableRoleCopy, iamUnreadablePolicy, iamUnreadableRole } from '../../shared/rows'
 import { iamAssertAssignableScope } from '../../shared/scope'
 import { iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
 
@@ -581,11 +575,11 @@ export class IamHttpAdapter<
   }
   /** Stores or overwrites a policy via `PUT /policies`. */
   async savePolicy(p: AccessControl.IPolicy<TAction, TResource, TRole>): Promise<void> {
-    iamAssertSavablePolicy('http', p)
-    assertReadableId(p?.id, 'policy id')
+    const row = iamSavablePolicyCopy('http', p)
+    assertReadableId(row.id, 'policy id')
     await this._request('/policies', {
       method: 'PUT',
-      body: JSON.stringify(iamNormalizePolicy(p)),
+      body: JSON.stringify(row),
     })
   }
   /** Removes a policy by ID via DELETE. */
@@ -609,9 +603,9 @@ export class IamHttpAdapter<
   }
   /** Stores or overwrites a role via `PUT /roles`. */
   async saveRole(r: AccessControl.IRole<TAction, TResource, TRole, TScope>): Promise<void> {
-    iamAssertSavableRole('http', r)
-    assertReadableId(r?.id, 'role id')
-    await this._request('/roles', { method: 'PUT', body: JSON.stringify(r) })
+    const row = iamSavableRoleCopy('http', r)
+    assertReadableId(row.id, 'role id')
+    await this._request('/roles', { method: 'PUT', body: JSON.stringify(row) })
   }
   /**
    * Removes a role by ID via DELETE; `http-compliance.test.ts` has a reference server.

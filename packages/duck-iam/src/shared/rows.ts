@@ -2,6 +2,9 @@ import { fail, type IamError, throwIamValidationFailed } from '../core/errors'
 import type { AccessControl } from '../core/types'
 import type { IamValidate } from '../core/validate'
 import { validatePolicy, validateRole } from '../core/validate'
+import { iamCloneRow, iamLostInCopy, iamLostKeyIssue } from './row-copy'
+
+export { iamCloneRow } from './row-copy'
 
 /**
  * Throws on any error-level issue, so every adapter refuses a malformed row at write time.
@@ -16,7 +19,8 @@ function assertValid(kind: 'policy' | 'role', issues: readonly IamValidate.IIssu
  *
  * @param adapter - Adapter name, kept for parity with this package's other adapter-boundary guards;
  *   `IAM_VALIDATION_FAILED` does not carry it.
- * @param policy  - The policy as the caller passed it; `unknown` because it checks untrusted input.
+ * @param policy  - The policy as the caller passed it, or the copy that is stored; `unknown` because it checks untrusted
+ *   input.
  * @throws When {@link validatePolicy} reports any error-level issue.
  */
 export function iamAssertSavablePolicy(adapter: string, policy: unknown): void {
@@ -29,7 +33,8 @@ export function iamAssertSavablePolicy(adapter: string, policy: unknown): void {
  *
  * @param adapter - Adapter name, kept for parity with this package's other adapter-boundary guards;
  *   `IAM_VALIDATION_FAILED` does not carry it.
- * @param role    - The role as the caller passed it; `unknown` because it checks untrusted input.
+ * @param role    - The role as the caller passed it, or the copy that is stored; `unknown` because it checks untrusted
+ *   input.
  * @throws When {@link validateRole} reports any error-level issue.
  */
 export function iamAssertSavableRole(adapter: string, role: unknown): void {
@@ -37,9 +42,48 @@ export function iamAssertSavableRole(adapter: string, role: unknown): void {
   assertValid('role', validateRole(role).issues)
 }
 
-/** A row the caller can no longer reach: a store that keeps their object serves later edits to it. */
-export function iamCloneRow<T>(row: T): T {
-  return structuredClone(row)
+/**
+ * Refuses a copy that lost a key its row shows: see {@link iamLostInCopy}.
+ * @throws `IAM_VALIDATION_FAILED`, with the issue `INVALID_TYPE` at the first key the copy lost.
+ */
+export function iamAssertCopyKept(kind: 'policy' | 'role', row: unknown, copy: unknown): void {
+  const lost = iamLostInCopy(row, copy)
+  if (lost !== null) throwIamValidationFailed(kind, [iamLostKeyIssue(lost)])
+}
+
+/**
+ * The copy of `policy` an adapter stores or sends, checked as {@link iamAssertSavablePolicy} checks a policy.
+ * SECURITY: check the copy and store that same copy. 6.0.0 checked the policy it was given and stored a copy, which
+ * holds only own enumerable data, so a condition written with getters passed and was stored as `{}`: no condition.
+ * @throws When the policy, or its copy, has an error-level issue, or the copy lost a key the policy shows.
+ */
+export function iamSavablePolicyCopy<TAction extends string, TResource extends string, TRole extends string>(
+  adapter: string,
+  policy: AccessControl.IPolicy<TAction, TResource, TRole>,
+): AccessControl.IPolicy<TAction, TResource, TRole> {
+  // First as given, so a value no copy can be made of, such as a function, is refused with the validator's issue.
+  iamAssertSavablePolicy(adapter, policy)
+  const copy = iamNormalizePolicy(policy)
+  iamAssertCopyKept('policy', policy, copy)
+  iamAssertSavablePolicy(adapter, copy)
+  return copy
+}
+
+/** The copy of `role` an adapter stores or sends, checked as {@link iamSavablePolicyCopy} checks a policy. */
+export function iamSavableRoleCopy<
+  TAction extends string,
+  TResource extends string,
+  TRole extends string,
+  TScope extends string,
+>(
+  adapter: string,
+  role: AccessControl.IRole<TAction, TResource, TRole, TScope>,
+): AccessControl.IRole<TAction, TResource, TRole, TScope> {
+  iamAssertSavableRole(adapter, role)
+  const copy = iamCloneRow(role)
+  iamAssertCopyKept('role', role, copy)
+  iamAssertSavableRole(adapter, copy)
+  return copy
 }
 
 /** Spreads `{ [key]: value }` into a row candidate, unless `value` is a SQL/Prisma NULL or an absent column. */
