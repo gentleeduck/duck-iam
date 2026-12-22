@@ -90,7 +90,10 @@ function holdersOf(roles: readonly AccessControl.IRole[], roleId: ReadonlyMap<st
   return holders
 }
 
-/** Of two roles with one id, the last, as in the interpreter. */
+/**
+ * One role per id, the last of two. `compileTable` has refused two roles with one id by then, so there it keeps every
+ * role. `tableSizeOf`, which sizes the rows before a write, counts such a pair once.
+ */
 function lastOfEachId(roles: readonly AccessControl.IRole[]): AccessControl.IRole[] {
   return [...new Map(roles.map((role) => [role.id, role])).values()]
 }
@@ -178,8 +181,8 @@ export function compileTable(
     // in place, and this table would go on reading the index an earlier one made.
     else residualPolicies.push({ ...policy, rules: [...policy.rules] })
   }
-  // SECURITY: of two roles with one id the last counts, as in the interpreter. Nobody holds the other, so it must not
-  // count as "some role grants this", or a default allow fails open.
+  // SECURITY: `assertReadableRows` above refused two roles with one id, since nobody could tell which one a holder
+  // holds. A role nobody holds must not count as "some role grants this", or a default allow fails open.
   const roles = lastOfEachId(roleRows)
 
   const names = namesOf(flatPolicies, roles)

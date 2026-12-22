@@ -149,7 +149,11 @@ export async function loadPolicies<
 /** The roles of each loaded list by id, so that loading a subject does not walk the whole catalog. */
 const roleMaps = new WeakMap<readonly AccessControl.IRole[], ReadonlyMap<string, AccessControl.IRole>>()
 
-/** `roles` by id, the last of two with one id winning. WARN: built once per list, so never edit a list it was given. */
+/**
+ * `roles` by id. Of two with one id the map keeps the last, but nothing answers from it: the row checks refuse the pair
+ * (`refuseSharedIds`) before a check, `explain()` or `getEffectiveRoles()` answers.
+ * WARN: built once per list, so never edit a list it was given.
+ */
 function rolesById(roles: readonly AccessControl.IRole[]): ReadonlyMap<string, AccessControl.IRole> {
   const known = roleMaps.get(roles)
   if (known) return known
