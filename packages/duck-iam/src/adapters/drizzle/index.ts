@@ -1,10 +1,10 @@
-import type { BinaryOperator, SQL, SQLWrapper } from 'drizzle-orm'
+import { type BinaryOperator, type SQL, type SQLWrapper, sql } from 'drizzle-orm'
 import type { MySqlTableWithColumns } from 'drizzle-orm/mysql-core/table'
 import type { PgTableWithColumns } from 'drizzle-orm/pg-core/table'
 import type { SQLiteTableWithColumns } from 'drizzle-orm/sqlite-core/table'
 import { creditWrites } from '../../core/batch'
 import type { IamConfig } from '../../core/config'
-import { fail } from '../../core/errors'
+import { fail, throwIamError } from '../../core/errors'
 import { toError, toErrorMessage } from '../../core/errors/normalize'
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../../core/types'
 import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../../core/validate'
@@ -160,6 +160,24 @@ function readJsonColumn(value: unknown): unknown {
   return typeof value === 'string' ? JSON.parse(value) : value
 }
 
+/**
+ * How many characters a column holds when its SQL type says so, as `varchar(191)` does.
+ * `undefined` for a type without a length, such as `text`, and for anything that is not a drizzle column.
+ */
+function declaredLength(column: unknown): number | undefined {
+  if (typeof column !== 'object' || column === null) return undefined
+  const getSQLType: unknown = Reflect.get(column, 'getSQLType')
+  if (typeof getSQLType !== 'function') return undefined
+  const type: unknown = Reflect.apply(getSQLType, column, [])
+  const length = typeof type === 'string' ? /^(?:var)?char\((\d+)\)/i.exec(type)?.[1] : undefined
+  return length === undefined ? undefined : Number(length)
+}
+
+/** More than `limit` characters as MySQL and Postgres count them, one per code point; `length` counts UTF-16 units. */
+function longerThan(value: string, limit: number): boolean {
+  return value.length > limit && [...value].length > limit
+}
+
 /** Whether an assignment row is exactly `(subjectId, roleId, scope)`, an `undefined` scope being the unscoped grant. */
 function isGrantAt(
   row: IamDrizzle.AssignmentRow,
@@ -168,6 +186,22 @@ function isGrantAt(
   scope: string | undefined,
 ): boolean {
   return row.subjectId === subjectId && row.roleId === roleId && (row.scope ?? undefined) === scope
+}
+
+/**
+ * The `set` of an `ON DUPLICATE KEY UPDATE` that leaves the stored row as it is, each column set to itself.
+ * NOTE: drizzle adds every `$onUpdate` column (the schemas' `updatedAt`) to a `set` that leaves it out, so each one
+ * is named here; `id` because a `set` cannot be empty. Wrapped in `sql`, which renders a column as a reference on
+ * every drizzle the peer range allows.
+ */
+function unchangedOnDuplicate(table: IamDrizzle.DrizzleTable): Record<string, SQL> {
+  const set: Record<string, SQL> = { id: sql`${table.id}` }
+  for (const [key, column] of Object.entries(table)) {
+    if (typeof column === 'object' && column !== null && Reflect.get(column, 'onUpdateFn') !== undefined) {
+      set[key] = sql`${column}`
+    }
+  }
+  return set
 }
 
 /** One assignment row as read back from a `RETURNING` clause. `null` is the unscoped row, as the column stores it. */
@@ -297,12 +331,16 @@ export class IamDrizzleAdapter<
   }
 
   /**
-   * Insert, skipping a row that already exists.
-   * INFO: MySQL's insert-ignore is `.ignore()` before `.values()`, not a trailing call like `onConflictDoNothing()`.
+   * Insert, leaving a row that already exists as it is.
+   * SECURITY: MySQL's is not `INSERT IGNORE`, which turns every error into a warning: it stored the first 191
+   * characters of a longer id, and skipped a row a CHECK or the foreign key refused. A duplicate alone is a no-op here.
    */
   private _insertOrSkip(table: IamDrizzle.DrizzleTable, values: Record<string, unknown> | Record<string, unknown>[]) {
     return this._dialect === 'mysql'
-      ? this._db.insert(table).ignore().values(values)
+      ? this._db
+          .insert(table)
+          .values(values)
+          .onDuplicateKeyUpdate({ set: unchangedOnDuplicate(table) })
       : this._db.insert(table).values(values).onConflictDoNothing()
   }
 
@@ -339,6 +377,33 @@ export class IamDrizzleAdapter<
       if (row.subjectId !== subjectId) return rows.filter((r) => r.subjectId === subjectId)
     }
     return rows
+  }
+
+  /**
+   * Refuses a value longer than the column it is written to, before anything is written.
+   * SECURITY: MySQL stores the first 191 characters instead under `INSERT IGNORE` or outside strict mode, and cuts
+   * trailing spaces in strict mode too, so the row would hold another id or scope than the one asked for.
+   */
+  private _assertFits(column: unknown, name: string, value: string | null | undefined): void {
+    if (value === null || value === undefined) return
+    const limit = declaredLength(column)
+    if (limit === undefined || !longerThan(value, limit)) return
+    throwIamError('IAM_ENGINE_PARAM_INVALID', { name, reason: 'too-long', length: value.length })
+  }
+
+  /** {@link IamDrizzleAdapter._assertFits} for an actor, which goes to `created_by` or `updated_by`. */
+  private _assertActorFits(table: IamDrizzle.DrizzleTable, actor: string | undefined): void {
+    this._assertFits(table.createdBy, 'actor', actor)
+    this._assertFits(table.updatedBy, 'actor', actor)
+  }
+
+  /** {@link IamDrizzleAdapter._assertFits} for every value a grant writes. */
+  private _assertGrantFits(subjectId: string, roleId: string, scope: string | undefined, actor?: string): void {
+    const t = this._t.assignments
+    this._assertFits(t.subjectId, 'subjectId', subjectId)
+    this._assertFits(t.roleId, 'roleId', roleId)
+    this._assertFits(t.scope, 'scope', scope)
+    this._assertActorFits(t, actor)
   }
 
   /**
@@ -518,6 +583,8 @@ export class IamDrizzleAdapter<
     opts?: IamAdapter.IActorOptions,
   ): Promise<void> {
     iamAssertSavablePolicy('drizzle', p)
+    this._assertFits(this._t.policies.id, 'id', p.id)
+    this._assertActorFits(this._t.policies, opts?.actor)
     const data = serializePolicy(iamNormalizePolicy(p), this._json)
     const who = provenance(opts?.actor)
     await this._upsert(this._t.policies, 'id', { ...data, ...who.insert }, { ...data, ...who.update })
@@ -551,6 +618,9 @@ export class IamDrizzleAdapter<
     opts?: IamAdapter.IActorOptions,
   ): Promise<void> {
     iamAssertSavableRole('drizzle', r)
+    this._assertFits(this._t.roles.id, 'id', r.id)
+    this._assertFits(this._t.roles.scope, 'scope', r.scope)
+    this._assertActorFits(this._t.roles, opts?.actor)
     const data = serializeRole(r, this._json)
     const who = provenance(opts?.actor)
     await this._upsert(this._t.roles, 'id', { ...data, ...who.insert }, { ...data, ...who.update })
@@ -617,6 +687,7 @@ export class IamDrizzleAdapter<
   async assignRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IAssignOptions): Promise<void> {
     iamAssertAssignableScope('drizzle', scope)
     iamAssertValidAssignWindow('drizzle', opts)
+    this._assertGrantFits(subjectId, roleId, scope, opts?.actor)
     await this._refusingUnknownRole(async () => {
       iamAssertRoleExists('drizzle', await this._roleIsStored(roleId))
       const existing = await this._findAssignment(subjectId, roleId, scope)
@@ -697,6 +768,7 @@ export class IamDrizzleAdapter<
     for (const r of rows) {
       iamAssertAssignableScope('drizzle', r.scope)
       iamAssertValidAssignWindow('drizzle', r.opts)
+      this._assertGrantFits(r.subjectId, r.roleId, r.scope, r.opts?.actor)
     }
     if (rows.length === 0) return []
     const roleIds = new Set<string>(rows.map((r) => r.roleId))
@@ -794,6 +866,8 @@ export class IamDrizzleAdapter<
   ): Promise<boolean> {
     iamAssertAssignableScope('drizzle', fromScope, 'lookup')
     iamAssertAssignableScope('drizzle', toScope)
+    this._assertFits(this._t.assignments.scope, 'toScope', toScope)
+    this._assertFits(this._t.assignments.updatedBy, 'actor', actor)
     if (!this._isNull) return false
     const table = this._t.assignments
     const isNull = this._isNull
@@ -908,6 +982,8 @@ export class IamDrizzleAdapter<
   ): Promise<void> {
     // Refuse a non-object `attrs`, which would spread into per-character keys.
     iamAssertAttributesParam('drizzle', subjectId, attrs)
+    this._assertFits(this._t.attrs.subjectId, 'subjectId', subjectId)
+    this._assertActorFits(this._t.attrs, opts?.actor)
     // Only a corrupt bag is overwritten; a failed read propagates instead of replacing the bag.
     const stored = await this._readStoredAttributes(subjectId)
     if (!stored.ok) this._reportPolicyError(stored.error, subjectId)

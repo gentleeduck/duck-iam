@@ -429,7 +429,7 @@ one was dark outside the Docker e2e tier.
 | --- | --- | --- | --- | --- |
 | JSON columns | `jsonb` | `json` | `TEXT` | `json: 'native'` for pg/mysql, `json: 'string'` for sqlite. Read path accepts both shapes on all three. |
 | Upsert | `onConflictDoUpdate({ target })` | select-then-branch | `onConflictDoUpdate({ target })` | `_upsert`, `index.ts` |
-| Insert-or-skip | `.values().onConflictDoNothing()` | `.ignore().values()` | `.values().onConflictDoNothing()` | `_insertOrSkip`, `index.ts` |
+| Insert-or-skip | `.values().onConflictDoNothing()` | `.values().onDuplicateKeyUpdate()`, setting each column to itself | `.values().onConflictDoNothing()` | `_insertOrSkip`, `index.ts` |
 | `RETURNING` | yes | **no** | yes | `assignRoleMany` / `revokeRoleMany` return `null` on MySQL |
 | Unique over NULL scope | `NULLS NOT DISTINCT` | `(coalesce(scope,''))` index | two partial indexes | schema, not adapter |
 | Partial indexes | yes | **no** | yes | MySQL indexes are unfiltered |
@@ -438,7 +438,7 @@ one was dark outside the Docker e2e tier.
 | CHECK constraints | enforced | 8.0.16+ only | enforced | below 8.0.16 MySQL parses and ignores them |
 | Timestamp precision | `timestamptz` (µs) | `datetime(3)` (ms) | `integer` epoch ms | see §5.4 |
 | `infinity` timestamps | yes | no | no | custom column type, pg only |
-| Identifier length | unbounded `text` | `varchar(191)` | unbounded `text` | see §5.5 |
+| Identifier length | unbounded `text` | `varchar(191)` | unbounded `text` | a longer value is refused before the write, see §5.5 |
 | Id comparison | exact | `utf8mb4_0900_bin`, MySQL 8.0.17+ | exact | reads keep only the exact id, see §5.5 |
 
 ### 5.2 Why MySQL upserts by hand
@@ -520,9 +520,14 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
 
 ### 5.5 What a MySQL deployment must do differently
 
-- Every identifier column is `varchar(191)` — a subject id, role id, policy id
-  or scope longer than 191 characters is a write error on MySQL and fine on the
-  other two. 191 is the usual `utf8mb4` index-length ceiling; widen it only if
+- Every identifier column is `varchar(191)`. The adapter refuses a subject id,
+  role id, policy id, scope or actor longer than its column before it writes,
+  with `IAM_ENGINE_PARAM_INVALID` and `reason: 'too-long'` (`_assertFits`,
+  `index.ts`). It counts code points, as MySQL does, and reads the limit from the
+  column's SQL type, so `text` columns, which pg and sqlite ship, have none.
+  Before 6.0.1 the grant insert was `INSERT IGNORE`, which kept the first 191
+  characters instead, and MySQL cuts trailing spaces past the limit even in
+  strict mode. 191 is the usual `utf8mb4` index-length ceiling; widen it only if
   your index limits allow.
 - Every id and scope column uses `utf8mb4_0900_bin`, which needs MySQL 8.0.17.
   MySQL's default, `utf8mb4_0900_ai_ci`, ignores case and accents, so before

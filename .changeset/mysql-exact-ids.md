@@ -1,0 +1,35 @@
+---
+'@gentleduck/iam': patch
+---
+
+**On MySQL, ids that differ only in case or accents no longer share grants.** The Drizzle schema left every id and scope
+column on MySQL's default collation, `utf8mb4_0900_ai_ci`, which ignores case and accents. So `ALICE` held the roles
+and read the attributes of `alice`, and so did a spelling with an accented letter. `revokeRole('DAVE', ...)` removed the
+grant of `dave`, and saving a role as `ADMIN` overwrote `admin`. This affects apps that keep their grants in MySQL, when
+two subjects, roles or policies can have ids that differ only that way, such as ids a user picks. Postgres and SQLite
+compare ids exactly and are not affected.
+
+The eight id and scope columns now use `utf8mb4_0900_bin`, so `alice`, `ALICE` and `alice ` with a trailing space are
+three different ids. That collation needs MySQL 8.0.17 or later. The adapter also checks every row it reads and keeps
+only the id it asked for, so a database that is not migrated yet stops sharing grants and attributes across spellings
+as soon as you upgrade. Deletes are not checked that way, and a grant that collides with another spelling is skipped, so
+migrate.
+
+**Migrate MySQL, and look for colliding ids first.** Run the three queries under "Upgrading MySQL to exact ids" on the
+Drizzle adapter page, and fix every row they return. Check the spelling your app passes too: after the migration each
+spelling reads only its own rows. Attributes stored under another spelling stop applying, and a missing `suspended` can
+widen access. Then `drizzle-kit generate` writes the `ALTER TABLE` lines. Put `SET FOREIGN_KEY_CHECKS` around them and
+rebuild `uq_iam_assignments_subject_role_scope`, as that page shows.
+
+**Prisma on MySQL had the same problem.** Prisma creates MySQL tables in `utf8mb4_unicode_ci`, which ignores trailing
+spaces as well, and Prisma cannot set a column's collation. The Prisma adapter page now gives the SQL for a new
+migration, and the steps for tables that already hold rows.
+
+**On MySQL, an id longer than 191 characters is refused instead of cut.** `assignRole` used `INSERT IGNORE`, which
+stored the first 191 characters of a longer subject id or scope. The grant went to whoever holds that prefix, and
+`revokeRole` with the same long id then removed nothing. Every Drizzle write now refuses an id, a scope or an actor
+longer than its column before it writes anything, with `IAM_ENGINE_PARAM_INVALID` and `reason: 'too-long'`. The limit
+comes from the column's type, so the Postgres and SQLite schemas, which use `text`, have none. The grant insert is now an
+`ON DUPLICATE KEY UPDATE` that changes nothing, so a repeated grant is still a no-op and every other error throws. A
+grant that a CHECK or the foreign key refuses, such as one for a subject id of only spaces, now throws where
+`INSERT IGNORE` skipped it.

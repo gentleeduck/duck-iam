@@ -1,11 +1,14 @@
-import type { SQL } from 'drizzle-orm'
+import { and, eq, isNull, or, type SQL } from 'drizzle-orm'
+import { drizzle as mysqlProxy } from 'drizzle-orm/mysql-proxy'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IamConfig } from '../../../core/config'
+import { hasIamErrorCode } from '../../../core/errors'
 import type { AccessControl, IamAdapter } from '../../../core/types'
 import { runAdapterCompliance } from '../../__compliance__/compliance'
 import { runEngineCapabilityCompliance } from '../../__compliance__/engine-capability'
 import { OPTIONAL_SUPPORT } from '../../__compliance__/optional-support'
 import { createIamDrizzleAdapter, type IamDrizzle, IamDrizzleAdapter, iamDrizzleAdapter } from '../index'
+import { iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs } from '../mysql'
 import { fakeSql } from './fake-sql'
 
 type TestConfig = IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg'>
@@ -27,6 +30,11 @@ function outcomeOf(write: Promise<unknown>): Promise<unknown> {
     () => 'resolved',
     (err: unknown) => err,
   )
+}
+
+/** The meta of an `IAM_ENGINE_PARAM_INVALID`, or whatever else the write ended with. */
+function paramInvalid(outcome: unknown): unknown {
+  return hasIamErrorCode(outcome, 'IAM_ENGINE_PARAM_INVALID') ? outcome.meta : outcome
 }
 
 interface WhereCondition {
@@ -1014,13 +1022,29 @@ describe('IamDrizzleAdapter', () => {
       expect(mock.tables.roles[0]?.name).toBe('editor-v2')
     })
 
-    it('assignRole inserts via ignore(), not onConflictDoNothing', async () => {
+    it('assignRole inserts one row, and leaves it as it is when the grant is made again', async () => {
       const mock = makeMysqlMock()
       const adapter = new IamDrizzleAdapter<A, R, Ro, S, IamDrizzle.AnyDrizzleDb, 'mysql'>(mock.config)
       // `fk_iam_assignments_role` is enforced, so the role must exist first.
       await adapter.saveRole({ id: 'editor' as Ro, name: 'editor', permissions: [] })
-      await adapter.assignRole('u1', 'editor' as Ro)
-      expect(mock.tables.assignments).toHaveLength(1)
+      await adapter.assignRole('u1', 'editor' as Ro, undefined, { actor: 'admin-1' })
+      await adapter.assignRole('u1', 'editor' as Ro, undefined, { actor: 'admin-2' })
+      expect(mock.tables.assignments).toEqual([expect.objectContaining({ createdBy: 'admin-1', subjectId: 'u1' })])
+    })
+
+    it('a grant the database refuses throws, where INSERT IGNORE skipped it', async () => {
+      // A subject id of spaces passes the adapter, and `ch_iam_assignments_subject_not_blank` refuses it.
+      const mock = makeMysqlMock()
+      const adapter = new IamDrizzleAdapter<A, R, Ro, S, IamDrizzle.AnyDrizzleDb, 'mysql'>(mock.config)
+      await adapter.saveRole({ id: 'editor' as Ro, name: 'editor', permissions: [] })
+      const outcomes = [
+        await outcomeOf(adapter.assignRole('   ', 'editor' as Ro)),
+        await outcomeOf(adapter.assignRoleMany([{ roleId: 'editor' as Ro, subjectId: '   ' }])),
+      ]
+      expect(outcomes.map(String)).toEqual([
+        "Error: Check constraint 'ch_iam_assignments_subject_not_blank' is violated.",
+        "Error: Check constraint 'ch_iam_assignments_subject_not_blank' is violated.",
+      ])
     })
 
     it('assignRoleMany writes every row and answers null, having no RETURNING to read', async () => {
@@ -1062,6 +1086,97 @@ describe('IamDrizzleAdapter', () => {
       const adapter = new IamDrizzleAdapter<A, R, Ro, S, IamDrizzle.AnyDrizzleDb, 'mysql'>(mock.config)
       await adapter.setSubjectAttributes('u1', { tier: 'gold' })
       expect(mock.tables.attrs).toHaveLength(1)
+    })
+
+    // SECURITY: `INSERT IGNORE` stored the first 191 characters of a longer id, so the grant went to whoever holds
+    // that prefix; trailing spaces are cut in strict mode as well.
+    describe('an id or a scope longer than its column', () => {
+      const longId = `${'a'.repeat(191)}-victim`
+      const setup = async () => {
+        const mock = makeMysqlMock()
+        const adapter = new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>(
+          mock.config,
+        )
+        await adapter.saveRole({ id: 'editor', name: 'editor', permissions: [] })
+        return { adapter, mock }
+      }
+
+      it('assignRole refuses the subject id instead of granting its first 191 characters', async () => {
+        const { adapter, mock } = await setup()
+        const outcome = await outcomeOf(adapter.assignRole(longId, 'editor'))
+        expect(mock.tables.assignments.map((r) => r.subjectId)).toEqual([])
+        expect(paramInvalid(outcome)).toEqual({ length: 198, name: 'subjectId', reason: 'too-long' })
+      })
+
+      it('assignRole refuses the scope instead of granting the scope it starts with', async () => {
+        const { adapter, mock } = await setup()
+        const longScope = `${'org-acme.'.repeat(21)}team-x`
+        const outcome = await outcomeOf(adapter.assignRole('bob', 'editor', longScope))
+        expect(mock.tables.assignments.map((r) => r.scope)).toEqual([])
+        expect(paramInvalid(outcome)).toEqual({ length: 195, name: 'scope', reason: 'too-long' })
+      })
+
+      it('refuses an id that only trailing spaces make too long, which strict mode cuts too', async () => {
+        const { adapter, mock } = await setup()
+        const outcome = await outcomeOf(adapter.assignRole(`${'b'.repeat(191)} `, 'editor'))
+        expect(mock.tables.assignments.map((r) => r.subjectId)).toEqual([])
+        expect(paramInvalid(outcome)).toEqual({ length: 192, name: 'subjectId', reason: 'too-long' })
+      })
+
+      it('assignRoleMany refuses the whole batch before it writes a row', async () => {
+        const { adapter, mock } = await setup()
+        const outcome = await outcomeOf(
+          adapter.assignRoleMany([
+            { roleId: 'editor', subjectId: 'u1' },
+            { roleId: 'editor', subjectId: longId },
+          ]),
+        )
+        expect(mock.tables.assignments).toEqual([])
+        expect(paramInvalid(outcome)).toEqual({ length: 198, name: 'subjectId', reason: 'too-long' })
+      })
+
+      type MysqlAdapter = IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>
+      const writes: [string, string, (a: MysqlAdapter) => Promise<unknown>][] = [
+        ['savePolicy id', 'id', (a) => a.savePolicy({ algorithm: 'deny-overrides', id: longId, name: 'P', rules: [] })],
+        ['saveRole id', 'id', (a) => a.saveRole({ id: longId, name: 'R', permissions: [] })],
+        ['saveRole scope', 'scope', (a) => a.saveRole({ id: 'scoped', name: 'R', permissions: [], scope: longId })],
+        ['setSubjectAttributes subjectId', 'subjectId', (a) => a.setSubjectAttributes(longId, { tier: 'gold' })],
+        ['updateAssignmentScope toScope', 'toScope', (a) => a.updateAssignmentScope('held', 'editor', 'org-1', longId)],
+        ['assignRole actor', 'actor', (a) => a.assignRole('u1', 'editor', undefined, { actor: longId })],
+        [
+          'savePolicy actor',
+          'actor',
+          (a) => a.savePolicy({ algorithm: 'deny-overrides', id: 'p1', name: 'P', rules: [] }, { actor: longId }),
+        ],
+        [
+          'setSubjectAttributes actor',
+          'actor',
+          (a) => a.setSubjectAttributes('u1', { tier: 'gold' }, { actor: longId }),
+        ],
+        [
+          'updateAssignmentScope actor',
+          'actor',
+          (a) => a.updateAssignmentScope('held', 'editor', 'org-1', 'org-2', longId),
+        ],
+      ]
+
+      it.each(writes)('%s is refused before anything is written', async (_label, name, write) => {
+        const { adapter, mock } = await setup()
+        await adapter.assignRole('held', 'editor', 'org-1')
+        const before = structuredClone(mock.tables)
+        const outcome = await outcomeOf(write(adapter))
+        expect(mock.tables).toEqual(before)
+        expect(paramInvalid(outcome)).toEqual({ length: 198, name, reason: 'too-long' })
+      })
+
+      it('counts characters by code point, as MySQL does', async () => {
+        const { adapter, mock } = await setup()
+        // One emoji is two UTF-16 units and one character of the column.
+        await adapter.assignRole('\u{1F600}'.repeat(191), 'editor')
+        const outcome = await outcomeOf(adapter.assignRole('\u{1F600}'.repeat(192), 'editor'))
+        expect(mock.tables.assignments.map((r) => [...String(r.subjectId)].length)).toEqual([191])
+        expect(paramInvalid(outcome)).toEqual({ length: 384, name: 'subjectId', reason: 'too-long' })
+      })
     })
 
     // SECURITY: a table created by 6.0.0 keeps the default collation until it is migrated, and folds case and accents,
@@ -1154,6 +1269,55 @@ describe('IamDrizzleAdapter', () => {
         expect({ moved, rows: mock.tables.assignments.map((r) => [r.subjectId, r.scope]) }).toEqual({
           moved: [false, false],
           rows: [['alice', 'org-1']],
+        })
+      })
+    })
+
+    // The shipped MySQL tables through drizzle's own MySQL dialect, so the SQL is what a real database receives.
+    describe('on the shipped MySQL tables, through drizzle', () => {
+      const STORED_ROLE = [
+        'editor',
+        'Editor',
+        null,
+        '[]',
+        '[]',
+        null,
+        null,
+        null,
+        null,
+        '2026-01-01 00:00:00.000',
+        '2026-01-01 00:00:00.000',
+      ]
+      const adapterOver = (log: string[]) =>
+        new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>({
+          db: mysqlProxy(async (sql, params, method) => {
+            log.push(sql)
+            if (method === 'execute') return { rows: [{ affectedRows: 1, insertId: 0 }] }
+            // `editor` is the one stored role; every other read finds nothing.
+            return { rows: sql.includes('from `iam_roles`') && params.includes('editor') ? [STORED_ROLE] : [] }
+          }),
+          dialect: 'mysql',
+          ops: { and, eq, isNull, or },
+          tables: { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles },
+        })
+
+      it('writes a grant with an ON DUPLICATE KEY UPDATE that changes nothing, not INSERT IGNORE', async () => {
+        const log: string[] = []
+        await adapterOver(log).assignRole('alice', 'editor')
+        const inserts = log.filter((s) => s.startsWith('insert'))
+        expect(inserts).toHaveLength(1)
+        // `updated_at` too: drizzle adds every `$onUpdate` column to the `set` unless it is named.
+        expect(inserts[0]).toMatch(
+          /^insert into `iam_assignments` .* on duplicate key update `id` = `iam_assignments`\.`id`, `updated_at` = `iam_assignments`\.`updated_at`$/,
+        )
+      })
+
+      it('refuses a subject id one character longer than the column before it sends a statement', async () => {
+        const log: string[] = []
+        const outcome = await outcomeOf(adapterOver(log).assignRole('a'.repeat(192), 'editor'))
+        expect({ log, refused: paramInvalid(outcome) }).toEqual({
+          log: [],
+          refused: { length: 192, name: 'subjectId', reason: 'too-long' },
         })
       })
     })
