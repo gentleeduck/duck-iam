@@ -201,6 +201,10 @@ export async function setRole(
   const rank = Math.max(rankOf(roleId), ...held.map(rankOf))
   const change = { type: 'users' as const, id: targetId, attributes: { rank } }
   if (!(await engine.can(actorId, 'manageRoles', change, undefined, scope))) return false
+  // WARN: `held` lists only the grants active now, so a grant that starts later stays in place, and
+  // `rank` leaves it out. A global grant stays too: revokeRole in this company cannot remove it.
+  // Nothing in this example writes either. An app that does must take them away as well, and count
+  // a grant that starts later in `rank`.
   for (const role of held) {
     if (isAppRole(role) && role !== roleId) await engine.admin.revokeRole(targetId, role, scope)
   }
