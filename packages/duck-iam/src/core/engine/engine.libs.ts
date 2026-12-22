@@ -610,7 +610,8 @@ export function reportUnmatchableRules(
 /**
  * Reports a condition naming a dot-path that can never resolve - a root outside `subject` / `resource` /
  * `environment`, or a segment the resolver refuses. `resolve` answers `null` for those on every request, so the
- * condition has one answer for any input. Unlike an absent attribute, this is decidable without seeing a request.
+ * condition has one answer for any input. Unlike an absent attribute, this is decidable without seeing a request. An
+ * empty segment is reported too: it reads a key named '', which no request should hold.
  */
 export function reportDeadConditionPaths(
   policies: readonly AccessControl.IPolicy[],
@@ -626,9 +627,9 @@ export function reportDeadConditionPaths(
         policy.id,
         `[@gentleduck/iam:engine] policy ${JSON.stringify(policy.id)} rule ${JSON.stringify(rule.id)} ` +
           `(${rule.effect}) reads ${JSON.stringify(path)}, which resolves to null on every request - the root must be ` +
-          '"subject", "resource" or "environment", and no segment may be a prototype key. So the condition gives every ' +
-          'request the same answer: never true with "eq" or "in", always true with "neq", "nin", "not_contains" or ' +
-          '"not_exists". Fix the path.',
+          '"subject", "resource" or "environment", and no segment may be empty or a prototype key. So the condition ' +
+          'gives every request the same answer: never true with "eq" or "in", always true with "neq", "nin", ' +
+          '"not_contains" or "not_exists". Fix the path.',
         report,
       )
     })

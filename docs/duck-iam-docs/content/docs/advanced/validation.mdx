@@ -153,14 +153,14 @@ Per condition leaf:
 |---|---|---|
 | `field` is a non-empty string | error | `MISSING_FIELD` |
 | `field.length` within `MAX_FIELD_LENGTH` | error | `LIMIT_EXCEEDED` |
-| `field` root resolves (`subject`, `resource`, `environment`, or the `action` / `scope` shorthands) | warning | `UNRESOLVABLE_FIELD` |
+| `field` root resolves (`subject`, `resource`, `environment`, or the `action` / `scope` shorthands), and no segment is empty | warning | `UNRESOLVABLE_FIELD` |
 | `operator` is in `VALID_OPERATORS` | error | `INVALID_OPERATOR` |
 | Any operator but `exists` / `not_exists` carries a `value` | error | `MISSING_VALUE` |
 | The operand's type matches what the operator compares | error | `OPERAND_TYPE_MISMATCH` |
 | No key outside the leaf shape | error | `UNKNOWN_FIELD` |
 | String `value` within `MAX_CONDITION_VALUE_LENGTH` | error | `LIMIT_EXCEEDED` |
 | Array `value`: first oversized string element only | error | `LIMIT_EXCEEDED` |
-| `$`-prefixed `value` resolves | warning | `UNRESOLVABLE_VALUE` |
+| `$`-prefixed `value` resolves, and no segment of its path is empty | warning | `UNRESOLVABLE_VALUE` |
 | `matches` with a literal string pattern passes `detectCatastrophicRegex` | error | `ERR_REGEX_CATASTROPHIC` |
 | `matches` pattern compiles | error | `ERR_REGEX_INVALID` |
 | `matches` pattern is not `$`-sourced from the request | error | `ERR_REGEX_USER_SOURCED` |

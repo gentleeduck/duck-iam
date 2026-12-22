@@ -61,5 +61,6 @@ nothing (see below). So such a copy denies below the scope, where the pattern 6.
 **A `$` reference with an empty segment resolves to nothing.** This holds for every condition, as for the copy above. A
 value such as `$resource.attributes.tenant.` or `$subject..id` read the field named `''`, and now makes its condition
 Indeterminate, so a policy with a deny rule denies and `onPolicyError` is called. `resolveConditionValue` returns `null`
-for one. A presence test (`exists`, `not_exists`) reads no value and is unchanged, and so is a field path. Look for a
-condition value that starts with `$` and ends with `.` or holds `..`.
+for one. A presence test (`exists`, `not_exists`) reads no value and is unchanged, and so is a field path.
+`validatePolicy` now warns about such a reference with `UNRESOLVABLE_VALUE`, and about a condition field with an empty
+segment with `UNRESOLVABLE_FIELD`. Look for a condition value that starts with `$` and ends with `.` or holds `..`.

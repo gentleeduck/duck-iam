@@ -257,7 +257,9 @@ The map itself (`pathCache`) and the root set (`ALLOWED_ROOTS`) are not exported
 [what is deliberately not exported](#what-is-deliberately-not-exported). `ALLOWED_ROOTS` is
 nevertheless the same set `isResolvablePath` in the validator consults, and the two share
 `BLOCKED_SEGMENTS` as well, which is what keeps the `UNRESOLVABLE_FIELD` warning honest
-about `__proto__` paths as well as typo'd roots.
+about `__proto__` paths as well as typo'd roots. It also warns about a path with an empty
+segment, such as `subject..id`: a `$` reference reads that as nothing, and a field reads
+it as a key named `''`, which is all but always a typo.
 
 ## Condition primitives
 

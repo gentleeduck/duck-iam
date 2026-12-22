@@ -79,11 +79,14 @@ const RESOLVABLE_SHORTHANDS = new Set(['action', 'scope'])
 /**
  * True when `path` would resolve to a real attribute at evaluation time.
  * NOTE: shares {@link ALLOWED_ROOTS} and {@link BLOCKED_SEGMENTS} with the resolver, so blocked segments are flagged.
+ * An empty segment is too: a `$` reference with one reads no field (see `resolveValue`), and a field reads it as a key
+ * named '', which is all but always a typo.
  *
- * @returns `true` when the path has a known root and no blocked segment.
+ * @returns `true` when the path has a known root, and no blocked or empty segment.
  */
 export function isResolvablePath(path: string): boolean {
   if (RESOLVABLE_SHORTHANDS.has(path)) return true
+  if (path.endsWith('.') || path.includes('..')) return false
   const segments = path.split('.')
   const root = segments[0]
   if (!root || !ALLOWED_ROOTS.has(root)) return false

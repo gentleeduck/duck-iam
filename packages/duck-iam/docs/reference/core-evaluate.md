@@ -850,6 +850,8 @@ that starts with `$` (`textCondition` in `rbac.libs.ts`), and the mark is a symb
 so no stored row carries it. `resolveValue` resolves a reference whose path has an
 empty segment, such as `$resource.attributes.tenant.`, to `null`, so a copy that
 lost the mark is Indeterminate rather than reading a key `''` the request supplies.
+`validatePolicy` warns about such a reference with `UNRESOLVABLE_VALUE`, as
+`isResolvablePath` refuses a path with an empty segment.
 
 Note that `condVal` is the **resolved** operand, which is what the validator
 cannot see: a `$`-reference is skipped at authoring time because its type is
