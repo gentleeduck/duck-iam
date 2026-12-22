@@ -2,12 +2,23 @@
 '@gentleduck/iam': patch
 ---
 
-**The file adapter keeps the store's file mode.** A write renames a temp file over the store, and the temp file got the
-process default mode. Under the usual umask of 022, a store kept at `0600` became `0644` after the first admin write, so
-every local user could read its policies, roles and subject attributes. A write now gives the temp file the store's
-mode, and a new store is created `0600`. This needs a driver with `stat` and `chmod`, which `node:fs/promises` has. A
-driver without them works as before. Check the mode of your store file after you upgrade: if an earlier write widened
-it, set it back with `chmod 600`, and the adapter keeps it from then on.
+**The file adapter keeps the store's file mode and group.** A write renames a temp file over the store, and the temp
+file got the process default mode and the process's group. Under the usual umask of 022, a store kept at `0600` became
+`0644` after the first admin write, so every local user could read its policies, roles and subject attributes, and a
+store kept at `0640` for a small group of readers moved to another group. A write now creates the temp file with the
+owner's bits alone, gives it the store's group, and its owner when the process runs as root, and then the store's mode.
+When the group cannot be kept, because the process is not in it or the driver cannot change it, the store loses its
+group bits instead. A new store is created `0600`. ACLs and extended attributes are still not kept. This needs a driver
+with `stat` and `chmod`, which `node:fs/promises` has. A driver without them works as before. Check the mode and group
+of your store file after you upgrade: if an earlier write widened them, set them back with `chmod` and `chgrp`, and the
+adapter keeps them from then on.
+
+**What changes for a custom file driver.** `IFS` gains optional `stat`, `chmod` and `chown`, and a driver with none of
+them works as it did. One that adds `stat` and `chmod` takes on a few things with them. Its `writeFile` gets
+`{ encoding: 'utf8', mode }` instead of `'utf8'` for a file the adapter creates. An error from `stat` other than
+`ENOENT`, or from `chmod`, fails the write. The temp file is only as narrow as that `writeFile` makes it until the
+`chmod`. A `stat` that reports no `gid` makes every write clear the store's group bits, since the adapter cannot tell
+whether the group changed. `chown` is optional even then.
 
 **The file adapter refuses a row whose id is not its key.** It reads policies and roles back by their key, and never
 compared the key with the `id` inside the row. A role copied under a new key that kept the old `id` replaced the
@@ -17,11 +28,37 @@ check denies until the file is fixed. The adapter always writes a row under its 
 affected. Before you upgrade, check that each key under `policies` and `roles` in your store file equals the `id`
 inside it.
 
+**The Redis adapter refuses a row whose id is not its hash field**, in the same way: `onPolicyError` names the field,
+and `listPolicies`, `getPolicy`, `listRoles` and `getRole` throw `IAM_UNREADABLE_POLICY` or `IAM_UNREADABLE_ROLE`. A role
+block copied with `HSET` under a new field that kept the old id stood in for the original, and a copied policy went on
+deciding after `deletePolicy`. The adapter always writes a row under its own id, so only a hand edit can be affected.
+Before you upgrade, check that each field of the `policies` and `roles` hashes equals the `id` inside it.
+
+**The engine refuses two stored policies, or two stored roles, with one id.** It held one role per id, the last, so the
+same copied role got through any adapter that cannot see it, such as HTTP. The engine now treats the pair like a row it
+cannot read: it reports `IAM_POLICY_COMPILE_FAILED` through `onPolicyError`, with `meta.detail` saying
+`two stored policies have this id` or naming the role, or prints its one line, and denies every check until the store
+is fixed. An HTTP server that returns a row twice, from a join for example, now denies everything: make it return each
+id once.
+
 **The HTTP adapter's `timeoutMs` covers the body.** It used to stop at the headers. A server that sent its headers and
 then stalled held the check until the engine's `adapterTimeoutMs`, 5 seconds by default, and the read was not retried.
 The timeout now runs until the body is read, so such a read is aborted at `timeoutMs`, retried like a request that got
 no answer, and counted as a failure by the circuit breaker. A 4xx, or a body that is not JSON, is still an answer and is
-not retried. If your `timeoutMs` is close to the time a large `listPolicies` takes to download, raise it.
+not retried. The adapter enforces both timeouts itself rather than leave them to `fetch`, because Node's own `fetch`
+can lose the signal of a request whose body is being read once a garbage collection runs, and such a read went on past
+both. A call whose signal has already aborted now rejects at once, even with a `fetch` that ignores the signal. If your
+`timeoutMs` is close to the time a large `listPolicies` takes to download, raise it, and keep the engine's
+`adapterTimeoutMs` above it, since that one ends the whole call, retries included.
+
+**The HTTP adapter does not send a write again once its status has come back**, even when the body is then cut off or
+stalls. The server has already applied or refused it, and a second copy could land after a later write: a grant sent
+again after its revoke gives the role back. Reads are still retried.
+
+**The HTTP adapter stops a call the engine gave up on.** When `adapterTimeoutMs` ends a call, the adapter no longer
+tries again against the aborted signal. The circuit breaker counts that call as a failure when no status had come
+back, and as an answer when one had, so checks the engine gives up on while a slow body arrives do not open the
+circuit.
 
 **A blocked `IamMetricsPanel` reads nothing.** Without a development signal it rendered nothing, but it still called
 `engine.stats.get()` and `metrics.snapshot()` once to fill its first render. It now checks first, as the other panels
