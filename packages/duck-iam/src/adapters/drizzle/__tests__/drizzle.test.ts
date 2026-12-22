@@ -480,7 +480,8 @@ runAdapterCompliance('IamDrizzleAdapter', () => new IamDrizzleAdapter(makeDrizzl
 // exercises the in-place and set-based paths rather than the fallbacks.
 runEngineCapabilityCompliance('IamDrizzleAdapter', () => new IamDrizzleAdapter(makeDrizzleMock().config))
 
-// The same matrix on the MySQL chain: select-then-branch upserts and `.ignore()` inserts are a second implementation.
+// The same matrix on the MySQL chain: select-then-branch upserts and `ON DUPLICATE KEY UPDATE` grant inserts are a
+// second implementation.
 runAdapterCompliance(
   'IamDrizzleAdapter (mysql)',
   () => new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>(makeMysqlMock().config),

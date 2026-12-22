@@ -864,7 +864,19 @@ DROP INDEX "iam_assignments_subject_id_role_id_scope_key";
 CREATE UNIQUE INDEX "iam_assignments_subject_id_role_id_scope_key"
   ON "iam_assignments" ("subject_id", "role_id", "scope") NULLS NOT DISTINCT;
 
--- MySQL 8.0.13+, with no `@@unique` in the model
+-- MySQL 8.0.17+, with no `@@unique` in the model: ids and scopes compared byte for byte, then the index
+SET FOREIGN_KEY_CHECKS = 0;
+ALTER TABLE `iam_policies` MODIFY `id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL;
+ALTER TABLE `iam_roles`
+  MODIFY `id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  MODIFY `scope` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL;
+ALTER TABLE `iam_assignments`
+  MODIFY `id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  MODIFY `subject_id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  MODIFY `role_id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  MODIFY `scope` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL;
+ALTER TABLE `iam_subject_attrs` MODIFY `subject_id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL;
+SET FOREIGN_KEY_CHECKS = 1;
 CREATE UNIQUE INDEX `iam_assignments_subject_id_role_id_scope_key`
   ON `iam_assignments` (`subject_id`, `role_id`, (coalesce(`scope`, '')));
 
@@ -879,8 +891,8 @@ expression. With `@@unique` in the model, every later `prisma migrate dev` tries
 to create the plain index again, under a name that is taken. The adapter never
 addresses a row by that key, so it does not miss it.
 
-On MySQL the same migration must also set the id and scope columns to
-`utf8mb4_0900_bin`, before it creates that index. Prisma creates MySQL tables in
+On MySQL the same migration sets the id and scope columns to
+`utf8mb4_0900_bin` before it creates that index. Prisma creates MySQL tables in
 `utf8mb4_unicode_ci`, which ignores case, accents and trailing spaces, so the
 database answers `ALICE` and `alice ` with the rows of `alice`, and Prisma cannot
 set a column's collation in the schema. The Prisma page has the SQL, and the

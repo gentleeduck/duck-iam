@@ -994,7 +994,7 @@ When the write loop throws part-way, `settlePartialBatch`
 | Adapter | `assignRoleMany` / `revokeRoleMany` | `changed` |
 | --- | --- | --- |
 | drizzle (pg/sqlite) | one lookup per row (an elapsed duplicate is deleted), then one multi-row `INSERT … ON CONFLICT DO NOTHING … RETURNING`; one `DELETE` with an `OR`ed `WHERE … RETURNING` | reported |
-| drizzle (mysql) | same statements, insert-ignore | **absent** — no `RETURNING` |
+| drizzle (mysql) | same statements, the insert an `ON DUPLICATE KEY UPDATE` that changes nothing | **absent** — no `RETURNING` |
 | drizzle without `ops.or` | `revokeRoleMany` degrades to one `DELETE` per row | reported |
 | prisma, memory, file, redis, http | not implemented — `createAdmin` loops the single-row methods | **absent** |
 

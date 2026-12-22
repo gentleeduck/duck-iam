@@ -6,9 +6,9 @@
 column on MySQL's default collation, `utf8mb4_0900_ai_ci`, which ignores case and accents. So `ALICE` held the roles
 and read the attributes of `alice`, and so did a spelling with an accented letter. `revokeRole('DAVE', ...)` removed the
 grant of `dave`, and saving a role as `ADMIN` overwrote `admin`. This affects apps that keep their grants in MySQL, when
-two subjects, roles or policies can have ids that differ only that way, such as ids a user picks. Postgres and SQLite
-are not affected. Their shipped `text` columns compare exactly, and a table of your own there, such as one with a
-`citext` or an integer id column, keeps comparing ids as its columns do, for reads and writes alike.
+two subjects, roles or policies can have ids that differ only that way, such as ids a user picks. The Drizzle adapter on
+Postgres and SQLite is not affected. Their shipped `text` columns compare exactly, and a table of your own there, such
+as one with a `citext` or an integer id column, keeps comparing ids as its columns do, for reads and writes alike.
 
 The eight id and scope columns now use `utf8mb4_0900_bin`, so `alice`, `ALICE` and `alice ` with a trailing space are
 three different ids. That collation needs MySQL 8.0.17 or later. On MySQL the adapter also checks every row it reads
@@ -43,3 +43,14 @@ comes from the column's type, so the Postgres and SQLite schemas, which use `tex
 `ON DUPLICATE KEY UPDATE` that changes nothing, so a repeated grant is still a no-op and every other error throws. A
 grant that a CHECK or the foreign key refuses, such as one for a subject id of only spaces, now throws where
 `INSERT IGNORE` skipped it.
+
+**Look for grants 6.0.0 already cut.** This lists the grants whose subject id or scope is exactly 191 characters, which
+may be a longer one cut short:
+
+```sql
+SELECT id, subject_id, role_id, scope FROM iam_assignments
+  WHERE CHAR_LENGTH(subject_id) = 191 OR CHAR_LENGTH(scope) = 191;
+```
+
+Review every row, and revoke the ones your app did not mean, with the id as stored. The Drizzle adapter page has the
+same step under "Upgrading MySQL to exact ids".

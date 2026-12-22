@@ -430,6 +430,16 @@ A consumer table that declares a secondary unique index of its own is the case t
     Fix every row they return: rewrite it to the spelling your app passes, or delete it. Check the spelling your app passes as well, before you upgrade. If it sends `Alice` and the rows say `alice`, that subject has no grants as soon as 6.0.1 runs, and every check for it is denied while its attributes are stored as `alice`. After the migration it has no attributes either. Missing attributes can widen access, because a deny that tests `subject.attributes.suspended` stops matching. A grant from the second query that you leave alone points at a role that no longer exists, since MySQL does not check the foreign key again.
   </Step>
   <Step>
+    **Look for grants that 6.0.0 cut short.** `assignRole` stored the first 191 characters of a longer subject id or scope, so the grant went to whoever holds that shorter id:
+
+    ```sql
+    SELECT id, subject_id, role_id, scope FROM iam_assignments
+      WHERE CHAR_LENGTH(subject_id) = 191 OR CHAR_LENGTH(scope) = 191;
+    ```
+
+    Review every row, and revoke the ones your app did not mean. Revoke with the id as stored: the longer one matches nothing, and 6.0.1 refuses to grant it. On a server that does not run in strict mode, which MySQL does by default, every write could cut an id, so run the same check on `iam_subject_attrs.subject_id`, `iam_roles.id` and `iam_policies.id`.
+  </Step>
+  <Step>
     **Generate the migration and add three lines.** `drizzle-kit generate` writes one `ALTER TABLE ... MODIFY COLUMN` per column. Put `SET FOREIGN_KEY_CHECKS = 0` before them and `SET FOREIGN_KEY_CHECKS = 1` after them. `fk_iam_assignments_role` needs `role_id` and `iam_roles.id` on the same collation, and MySQL refuses to change one side while it checks the key (error 3780). Then rebuild `uq_iam_assignments_subject_role_scope`, which keeps the old collation inside its `coalesce` until it is made again:
 
     ```sql
@@ -461,7 +471,7 @@ A consumer table that declares a secondary unique index of its own is the case t
 - **A deleted role takes its assignments with it.** The adapter deletes them itself rather than leave them to the FK cascade, because SQLite checks a foreign key only on a connection that runs `PRAGMA foreign_keys = ON`, and `bun:sqlite` and the `sqlite3` shell do not. For the same reason `assignRole` and `assignRoleMany` look the role up before they write, and again after: a role deleted in between is refused with `IAM_ROLE_NOT_FOUND`, and its grants go. `deleteRole` deletes the grants before the role and again after it, so a grant made while it runs goes too. Inside a transaction of your own, other connections still see the role until it commits, so without the foreign key, delete roles outside one. Deleting a *policy* affects nothing else.
 - **`assignRoleMany` and `revokeRoleMany` return `null` on MySQL,** which has no `RETURNING`. That is not "nothing was written": the grants land, and `null` says the driver cannot name which of them were new, so the engine leaves `changed` off the outcome rather than guessing.
 - **Batch guards run over the whole batch before the first write.** One bad row refuses the batch entirely; a partially-applied revocation is the worse of the two outcomes.
-- **An id or a scope longer than its column is refused before anything is written,** with `IAM_ENGINE_PARAM_INVALID` (`meta: { name, reason: 'too-long', length }`). On MySQL that is 191 characters, counted as MySQL counts them, so an emoji is one. The adapter reads the limit from the column type: a table of your own with `varchar(n)` gets the same check, and a `text` column, which Postgres and SQLite ship, has no limit. Before 6.0.1 MySQL kept the first 191 characters of a longer id, so the grant went to whoever holds that prefix.
+- **An id or a scope longer than its column is refused before anything is written,** with `IAM_ENGINE_PARAM_INVALID` (`meta: { name, reason: 'too-long', length }`). On MySQL that is 191 characters, counted as MySQL counts them, so an emoji is one. The adapter reads the limit from the column type: a table of your own with `varchar(n)` gets the same check, and a `text` column, which Postgres and SQLite ship, has no limit. Before 6.0.1 MySQL kept the first 191 characters of a longer id, so the grant went to whoever holds that prefix. [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids) has the query that finds those grants.
 - **On MySQL an id stored only under another spelling is refused,** with `IAM_ENGINE_PARAM_INVALID` (`meta: { name, reason: 'collides' }`), on a table that still folds case and accents. That covers a save, a `deleteRole` or `deletePolicy`, and an attribute read, so a check for that spelling is denied. See [MySQL compares ids byte for byte](#mysql-compares-ids-byte-for-byte).
 - **The shipped MySQL schema needs MySQL 8.0.17 or later,** for `utf8mb4_0900_bin`. MariaDB has no such collation.
 

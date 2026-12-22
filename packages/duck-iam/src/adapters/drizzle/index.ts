@@ -833,7 +833,7 @@ export class IamDrizzleAdapter<
         ...(anyActor && { createdBy: r.opts?.actor ?? null }),
       })),
     )
-    // INFO: MySQL's insert-ignore has no `RETURNING`; `null` tells the engine to leave `changed` unset.
+    // INFO: MySQL has no `RETURNING`; `null` tells the engine to leave `changed` unset.
     if (this._dialect === 'mysql') {
       await this._refusingUnknownRole(() => Promise.resolve(statement))
       await this._refuseIfRoleGone(roleIds)
