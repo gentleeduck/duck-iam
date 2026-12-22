@@ -267,6 +267,7 @@ describe('the server reference states the audit hook timing the code has', () =>
 describe('the Hono docs name the shapes Hono registers alike wherever they state the mount-point reading', () => {
   const LIMITS = '#shapes-hono-registers-alike'
   const honoPage = read('docs/duck-iam-docs/content/docs/integrations/server/hono.mdx')
+  const limits = honoPage.slice(honoPage.indexOf('#### Shapes Hono registers alike'))
 
   it('the Setup step names the guard in front of a proxy, the way out and where the shapes are listed', () => {
     const setup = honoPage.slice(honoPage.indexOf('<Step>Mount a gate</Step>'), honoPage.indexOf('</Steps>'))
@@ -291,5 +292,19 @@ describe('the Hono docs name the shapes Hono registers alike wherever they state
       .split('\n')
       .find((line) => line.startsWith('| resource type |'))
     expect(row).toContain(`(/duck-iam/integrations/server/hono${LIMITS})`)
+  })
+
+  // Which routes follow is read for each request, so a limit reaches every request a later route matches, or misses.
+  it('the Hono page names the later routes that widen each shape', () => {
+    expect(limits).toContain("app.get('/files/:name', ")
+    expect(limits).toContain('DELETE /api/admin/1')
+    expect(limits).toContain("app.get('/orgs/acme/posts', ")
+  })
+
+  it('the reference points at the shapes it lists rather than counting them', () => {
+    const docs = read('packages/duck-iam/docs/reference/server.md')
+    const row = docs.split('\n').find((line) => line.startsWith('| Express, hono and Nest derive the identical'))
+    expect(row).toContain('§4')
+    expect(row).not.toMatch(/\b(?:One|Two|Three|Four) hono shapes?\b/i)
   })
 })

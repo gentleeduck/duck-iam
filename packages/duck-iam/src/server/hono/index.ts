@@ -309,6 +309,10 @@ function readingOf(route: IHonoRoute): IRouteReading {
 /**
  * Whether a pattern that reaches `reach` lies strictly below a mount point at `mount`: more segments, with its first
  * ones the mount point's, where a `:param` segment matches any `:param` segment.
+ * WARN: a literal segment does not match a `:param` segment, either way round, so such a route does not make the
+ * running one a mount point. After `app.use('/orgs/:orgId/*', mw, logger)`, `app.get('/orgs/acme/posts')` leaves the
+ * logger's route to decide, and `/orgs/acme/posts` is the type `orgs`. Taken as below, `app.get('/:type/:id')` after
+ * `app.all('/files/*', mw, h)` would make `/files/report.pdf` the type `report.pdf`, where 6.0.0 read `files`.
  */
 function reachesBelow(reach: readonly string[], mount: readonly string[]): boolean {
   if (reach.length <= mount.length) return false
@@ -328,14 +332,16 @@ function reachesBelow(reach: readonly string[], mount: readonly string[]): boole
  * with or without other middleware on `/api/*`: it is a mount point. Read whole, `/api/admin/1` was the type `api`,
  * with the real type as its id, and a deny on `admin` never fired.
  * WARN: `app.all('/files/*', mw, h)` registers what `app.use('/files/*', mw, logger)` registers, so a route below it,
- * as `app.get('/files/:name/meta')` after it, makes it a mount point too: on the requests both match, the path below
- * `/files` is read, where 6.0.0 read `files`. `getResource` is the way out there.
+ * as `app.get('/files/:name')` after it, makes it a mount point too, even where `h` answers and that route never runs:
+ * on the requests both match, the path below `/files` is read, where 6.0.0 read `files`. A route of one method, as
+ * `app.get('/files/*', mw, h)`, or `getResource` is the way out there.
  * SECURITY: a route for every method on the very same pattern and base path follows it, and none below: it is a route
  * of its own, and that route is its handler's, as in `app.all('/files/*', mw, h)`. Read as a mount point, the file
  * name the caller sent was the type, and a deny on `files` that 6.0.0 enforced never fired.
  * WARN: `app.use('/api/*', mw)` followed only by `app.all('/api/*', proxy)` has that very shape, and Hono keeps nothing
- * that tells the two apart, so it reads as 6.0.0 read it: `/api/admin/1` is the type `api`. A sub-app or a base path,
- * whose mount point is the base path of its app and so reads no route after it, is the way out there, or
+ * that tells the two apart, so it reads as 6.0.0 read it: `/api/admin/1` is the type `api`. Which routes follow is read
+ * per request, so with a fallback on `/api/*` that holds on every request no route below `/api` matches. A sub-app or
+ * a base path, whose mount point is the base path of its app and so reads no route after it, is the way out there, or
  * `getResource`.
  * SECURITY: a route that matched after it but cannot be read could be either, so the request is refused.
  */

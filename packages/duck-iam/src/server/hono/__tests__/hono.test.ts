@@ -415,12 +415,17 @@ describe('iamAccessMiddleware under a mount point (hono)', () => {
   })
 
   // WARN: the other way round. `app.all(path, guard, h)` registers what `app.use(path, guard, logger)` registers, so a
-  // route below it that matched the same request makes it a mount point too. Those requests read below the pattern,
-  // where 6.0.0 read `files`; the docs name the shape, and `getResource` is the way out.
+  // route below it that matched the same request makes it a mount point too, even one that never runs. Those requests
+  // read below the pattern, where 6.0.0 read `files`; the docs name the shape, and a route of one method or
+  // `getResource` is the way out.
   it('a wildcard route for every method with its handler reads below its pattern where a route below it matched too', async () => {
     const app = (mw: MiddlewareHandler) => new Hono().all('/files/*', mw, ok).get('/files/:name/meta', ok)
     expect(await checked(app, '/files/report.pdf/meta')).toBe('report.pdf/meta')
     expect(await checked(app, '/files/report.pdf')).toBe('files/report.pdf')
+    // The handler answers first, so the later route never runs here, but it matched.
+    const named = (mw: MiddlewareHandler) => new Hono().all('/files/*', mw, ok).get('/files/:name', ok)
+    expect(await checked(named, '/files/report.pdf')).toBe('report.pdf/undefined')
+    expect(await checked(named, '/files/report.pdf', 'POST')).toBe('files/report.pdf')
   })
 
   // SECURITY: a route of one method is route-level use, and Express's `app.get('/files/*splat', mw, h)` checks
