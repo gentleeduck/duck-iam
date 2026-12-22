@@ -114,6 +114,17 @@ class AuthFakeRedis implements IamRedis.ILike {
     const all = [...this.strings.keys(), ...this.hashes.keys(), ...this.sets.keys()]
     return all.filter((k) => redisGlob(pattern).test(k))
   }
+  /**
+   * One `SCAN` page over every key in a fixed order. It looks at five keys at most, whatever `count` asks, so a sweep
+   * that does not follow the cursor to `'0'` misses keys.
+   */
+  async scanPage(cursor: string, pattern: string, count: number): Promise<[string, string[]]> {
+    const all = [...this.strings.keys(), ...this.hashes.keys(), ...this.sets.keys()].sort()
+    const start = Number(cursor)
+    const end = Math.min(start + Math.min(count, 5), all.length)
+    const match = redisGlob(pattern)
+    return [end === all.length ? '0' : String(end), all.slice(start, end).filter((k) => match.test(k))]
+  }
 
   // helpers for assertions
   rawHash(key: string): Map<string, string> | undefined {
@@ -121,6 +132,187 @@ class AuthFakeRedis implements IamRedis.ILike {
   }
   rawSet(key: string): Set<string> | undefined {
     return this.sets.get(key)
+  }
+}
+
+/**
+ * An ioredis `Redis` over `server`, keeping the two things ioredis does with its own `keyPrefix`: it goes in front of
+ * every key a command takes, and not in front of a `KEYS` or `SCAN` pattern, which match and answer whole key names.
+ */
+class FakeIoredis implements IamRedis.ILike {
+  readonly isCluster = false
+  readonly options: { keyPrefix: string; host: string; port: number }
+  /** The `KEYS` and `SCAN` calls, as sent. */
+  readonly listed: string[] = []
+  scanFails: Error | null = null
+
+  constructor(
+    readonly server: AuthFakeRedis,
+    keyPrefix = '',
+    port = 6379,
+  ) {
+    this.options = { host: '127.0.0.1', keyPrefix, port }
+  }
+  private k(key: string): string {
+    return this.options.keyPrefix + key
+  }
+  get(key: string) {
+    return this.server.get(this.k(key))
+  }
+  set(key: string, value: string) {
+    return this.server.set(this.k(key), value)
+  }
+  del(...keys: string[]) {
+    return this.server.del(...keys.map((key) => this.k(key)))
+  }
+  hset(key: string, field: string, value: string) {
+    return this.server.hset(this.k(key), field, value)
+  }
+  hget(key: string, field: string) {
+    return this.server.hget(this.k(key), field)
+  }
+  hdel(key: string, ...fields: string[]) {
+    return this.server.hdel(this.k(key), ...fields)
+  }
+  hkeys(key: string) {
+    return this.server.hkeys(this.k(key))
+  }
+  hvals(key: string) {
+    return this.server.hvals(this.k(key))
+  }
+  hgetall(key: string) {
+    return this.server.hgetall(this.k(key))
+  }
+  sadd(key: string, ...members: string[]) {
+    return this.server.sadd(this.k(key), ...members)
+  }
+  srem(key: string, ...members: string[]) {
+    return this.server.srem(this.k(key), ...members)
+  }
+  smembers(key: string) {
+    return this.server.smembers(this.k(key))
+  }
+  keys(pattern: string) {
+    this.listed.push(`KEYS ${pattern}`)
+    return this.server.keys(pattern)
+  }
+  async scan(cursor: string, _match: 'MATCH', pattern: string, _count: 'COUNT', count: number) {
+    this.listed.push(`SCAN ${cursor} MATCH ${pattern}`)
+    if (this.scanFails) throw this.scanFails
+    return this.server.scanPage(cursor, pattern, count)
+  }
+}
+
+/** The Redis Cluster slot of `key`: CRC16 (XMODEM) of its bytes, mod 16384. No key here has a hash tag. */
+function slotOf(key: string): number {
+  let crc = 0
+  for (const byte of new TextEncoder().encode(key)) {
+    crc ^= byte << 8
+    for (let bit = 0; bit < 8; bit++) crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff
+  }
+  return crc % 16384
+}
+
+/**
+ * An ioredis `Cluster` of three masters, each holding a third of the 16384 slots. A command that takes a key goes to
+ * the master of its slot, with the cluster's `keyPrefix` in front. `KEYS` and `SCAN` take no key and go to the first
+ * master, as ioredis sends them to one. `nodes('master')` gives each master's own client, which carries
+ * `redisOptions.keyPrefix` when that is how the prefix was set, and `slots` maps each slot to its master, as ioredis's do.
+ */
+class FakeCluster implements IamRedis.ILike {
+  readonly isCluster = true
+  readonly options: { keyPrefix?: string }
+  readonly masters: FakeIoredis[]
+  readonly slots: string[][] = []
+  /** The `KEYS` and `SCAN` calls sent through the cluster object itself. */
+  readonly listed: string[] = []
+  private readonly known: FakeIoredis[]
+
+  /** @param via - where the prefix is set: a cluster option, or `redisOptions`, which each master's client copies. */
+  constructor(keyPrefix?: string, via: 'cluster' | 'redisOptions' = 'cluster') {
+    this.options = keyPrefix === undefined ? {} : { keyPrefix }
+    const nodePrefix = via === 'redisOptions' ? (keyPrefix ?? '') : ''
+    this.masters = [0, 1, 2].map((i) => new FakeIoredis(new AuthFakeRedis(), nodePrefix, 7000 + i))
+    this.known = [...this.masters]
+    for (let slot = 0; slot < 16384; slot++) this.slots.push([`127.0.0.1:${7000 + this.ownerOf(slot)}`])
+  }
+  private ownerOf(slot: number): number {
+    return Math.floor((slot * 3) / 16384)
+  }
+  /** Which master holds `key`, a name as the adapter passes it, before the cluster's prefix. */
+  masterOf(key: string): number {
+    return this.ownerOf(slotOf((this.options.keyPrefix ?? '') + key))
+  }
+  /** Drops a master from `nodes()` while `slots` still names it, as when its connection has ended. */
+  forget(index: number): void {
+    this.known.splice(this.known.indexOf(this.masters[index]!), 1)
+  }
+  nodes(role: 'all' | 'master' | 'slave' = 'all'): FakeIoredis[] {
+    return role === 'slave' ? [] : [...this.known]
+  }
+  private at(key: string): { server: AuthFakeRedis; k: string } {
+    const k = (this.options.keyPrefix ?? '') + key
+    return { k, server: this.masters[this.ownerOf(slotOf(k))]!.server }
+  }
+  get(key: string) {
+    const { server, k } = this.at(key)
+    return server.get(k)
+  }
+  set(key: string, value: string) {
+    const { server, k } = this.at(key)
+    return server.set(k, value)
+  }
+  async del(...keys: string[]) {
+    let n = 0
+    for (const key of keys) {
+      const { server, k } = this.at(key)
+      n += await server.del(k)
+    }
+    return n
+  }
+  hset(key: string, field: string, value: string) {
+    const { server, k } = this.at(key)
+    return server.hset(k, field, value)
+  }
+  hget(key: string, field: string) {
+    const { server, k } = this.at(key)
+    return server.hget(k, field)
+  }
+  hdel(key: string, ...fields: string[]) {
+    const { server, k } = this.at(key)
+    return server.hdel(k, ...fields)
+  }
+  hkeys(key: string) {
+    const { server, k } = this.at(key)
+    return server.hkeys(k)
+  }
+  hvals(key: string) {
+    const { server, k } = this.at(key)
+    return server.hvals(k)
+  }
+  hgetall(key: string) {
+    const { server, k } = this.at(key)
+    return server.hgetall(k)
+  }
+  sadd(key: string, ...members: string[]) {
+    const { server, k } = this.at(key)
+    return server.sadd(k, ...members)
+  }
+  srem(key: string, ...members: string[]) {
+    const { server, k } = this.at(key)
+    return server.srem(k, ...members)
+  }
+  smembers(key: string) {
+    const { server, k } = this.at(key)
+    return server.smembers(k)
+  }
+  keys(pattern: string) {
+    this.listed.push(`KEYS ${pattern}`)
+    return this.masters[0]!.server.keys(pattern)
+  }
+  scan(cursor: string, _match: 'MATCH', pattern: string, _count: 'COUNT', count: number) {
+    this.listed.push(`SCAN ${cursor} MATCH ${pattern}`)
+    return this.masters[0]!.server.scanPage(cursor, pattern, count)
   }
 }
 
@@ -732,6 +924,191 @@ describe('deleteRole reaches the grants', () => {
     expect(seen).toHaveLength(1)
     expect(seen[0]?.rowId).toBe('roles:editor')
     expect(seen[0]?.message).toMatch(/grants were not/)
+  })
+})
+
+// SECURITY: ioredis puts its own `keyPrefix` in front of every key a command takes but not in front of a `KEYS`
+// pattern, and a `Cluster` sends `KEYS` to one master. The sweep found no set, or one master's, and every grant it
+// missed came back with the role id.
+describe('deleteRole reaches the grants behind an ioredis keyPrefix and on every Cluster master', () => {
+  type Adapter = IamRedisAdapter<string, string, string, string>
+  const ADMIN: AccessControl.IRole = {
+    id: 'admin',
+    name: 'Admin',
+    permissions: [{ action: 'delete', resource: 'post' }],
+  }
+  const HOLDERS = Array.from({ length: 12 }, (_, i) => `user-${i}`)
+
+  function setup(client: IamRedis.ILike): { adapter: Adapter; errors: string[] } {
+    const errors: string[] = []
+    const adapter = new IamRedisAdapter<string, string, string, string>({
+      client,
+      keyPrefix: 'iam:',
+      onPolicyError: (err, ctx) => errors.push(`${ctx.rowId}: ${err.message}`),
+    })
+    return { adapter, errors }
+  }
+
+  /** Saves `admin` and grants it to every holder, the last one in a scope. */
+  async function grantAll(adapter: Adapter): Promise<void> {
+    await adapter.saveRole(ADMIN)
+    for (const [i, u] of HOLDERS.entries()) {
+      await adapter.assignRole(u, 'admin', i === HOLDERS.length - 1 ? 'org-1' : undefined)
+    }
+  }
+
+  /** Who holds `admin` again once a role is saved under the id: nobody, when the sweep reached every set. */
+  async function heldAfterRecreate(adapter: Adapter): Promise<string[]> {
+    await adapter.saveRole(ADMIN)
+    const held: string[] = []
+    for (const u of HOLDERS) {
+      const scoped = await adapter.getSubjectScopedRoles(u)
+      if ((await adapter.getSubjectRoles(u)).includes('admin') || scoped.some((g) => g.role === 'admin')) held.push(u)
+    }
+    return held
+  }
+
+  it('ioredis with its own keyPrefix: no former holder keeps the role, and nothing is reported', async () => {
+    const server = new AuthFakeRedis()
+    const { adapter, errors } = setup(new FakeIoredis(server, 'app:'))
+    await grantAll(adapter)
+    // Control: the client put its prefix in front of the adapter's.
+    expect(server.rawSet('app:iam:assignments:user-0')?.size).toBe(1)
+
+    await adapter.deleteRole('admin')
+
+    expect(await heldAfterRecreate(adapter)).toEqual([])
+    expect(errors).toEqual([])
+  })
+
+  it('ioredis with its own keyPrefix: a role saved again under the id allows none of its former holders', async () => {
+    const { IamEngine } = await import('../../../core/engine')
+    const { adapter } = setup(new FakeIoredis(new AuthFakeRedis(), 'app:'))
+    const engine = new IamEngine<string, string, string, string>({ adapter, cacheTTL: 0 })
+    const post = { attributes: {}, id: 'p1', type: 'post' }
+    await grantAll(adapter)
+    expect(await engine.can('user-0', 'delete', post)).toBe(true)
+
+    await engine.admin.deleteRole('admin')
+    await engine.admin.saveRole({ ...ADMIN, name: 'Admin (another team)' })
+
+    const allowed: string[] = []
+    for (const u of HOLDERS) if (await engine.can(u, 'delete', post)) allowed.push(u)
+    expect(allowed).toEqual([])
+  })
+
+  // Unescaped, the client's `app[1]:` is a glob class that misses its own sets and matches `app1:`.
+  it('ioredis with a keyPrefix holding glob metacharacters: its own sets are swept, the look-alike is not', async () => {
+    const server = new AuthFakeRedis()
+    const mine = setup(new FakeIoredis(server, 'app[1]:'))
+    const neighbour = setup(new FakeIoredis(server, 'app1:'))
+    await grantAll(mine.adapter)
+    await grantAll(neighbour.adapter)
+
+    await mine.adapter.deleteRole('admin')
+
+    expect(await heldAfterRecreate(mine.adapter)).toEqual([])
+    expect(await neighbour.adapter.getSubjectRoles('user-0')).toEqual(['admin'])
+  })
+
+  // `KEYS` holds the server for the whole walk of the keyspace.
+  it('ioredis: lists the sets with SCAN, following the cursor, and never sends KEYS', async () => {
+    const client = new FakeIoredis(new AuthFakeRedis(), 'app:')
+    const { adapter } = setup(client)
+    await grantAll(adapter)
+
+    await adapter.deleteRole('admin')
+
+    expect(client.listed.filter((call) => call.startsWith('KEYS'))).toEqual([])
+    const scans = client.listed.filter((call) => call.startsWith('SCAN'))
+    expect(scans[0]).toBe('SCAN 0 MATCH app:iam:assignments:*')
+    // Thirteen keys, at most five looked at a page.
+    expect(scans).toHaveLength(3)
+    expect(await heldAfterRecreate(adapter)).toEqual([])
+  })
+
+  it('ioredis whose own keyPrefix is not a string: reported, since the sweep cannot name the keys', async () => {
+    const client = new FakeIoredis(new AuthFakeRedis(), 'app:')
+    const { adapter, errors } = setup(client)
+    await grantAll(adapter)
+    Object.assign(client.options, { keyPrefix: new TextEncoder().encode('app:') })
+
+    await adapter.deleteRole('admin')
+
+    expect(client.listed).toEqual([])
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toMatch(/^roles:admin: the role was deleted but some of its grants may not have been/)
+  })
+
+  it.each([
+    ['without a keyPrefix', undefined, 'cluster'],
+    ['with keyPrefix as a cluster option', 'app:', 'cluster'],
+    ['with keyPrefix in redisOptions, which each master client carries too', 'app:', 'redisOptions'],
+  ] as const)('Cluster %s: every master is swept, and nothing is reported', async (_label, prefix, via) => {
+    const cluster = new FakeCluster(prefix, via)
+    const { adapter, errors } = setup(cluster)
+    await grantAll(adapter)
+    // Control: every master holds grants, so a sweep of one is not enough.
+    expect(new Set(HOLDERS.map((u) => cluster.masterOf(`iam:assignments:${u}`))).size).toBe(3)
+
+    await adapter.deleteRole('admin')
+
+    expect(await heldAfterRecreate(adapter)).toEqual([])
+    expect(errors).toEqual([])
+    // Nothing went through the cluster object, which reaches one master.
+    expect(cluster.listed).toEqual([])
+  })
+
+  it('Cluster: a slot whose master the client has no connection to is reported; the masters it has are swept', async () => {
+    const cluster = new FakeCluster('app:')
+    const { adapter, errors } = setup(cluster)
+    await grantAll(adapter)
+    cluster.forget(2)
+
+    await adapter.deleteRole('admin')
+
+    const onForgotten = HOLDERS.filter((u) => cluster.masterOf(`iam:assignments:${u}`) === 2)
+    expect(onForgotten.length).toBeGreaterThan(0)
+    expect(await heldAfterRecreate(adapter)).toEqual(onForgotten)
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toMatch(/^roles:admin: the role was deleted but some of its grants may not have been/)
+  })
+
+  it('Cluster: a master whose SCAN fails does not stop the others, and deleteRole then rejects with it', async () => {
+    const cluster = new FakeCluster()
+    const { adapter } = setup(cluster)
+    await grantAll(adapter)
+    cluster.masters[1]!.scanFails = new Error('connection lost')
+
+    await expect(adapter.deleteRole('admin')).rejects.toThrow('connection lost')
+
+    expect(await heldAfterRecreate(adapter)).toEqual(
+      HOLDERS.filter((u) => cluster.masterOf(`iam:assignments:${u}`) === 1),
+    )
+  })
+
+  it.each([
+    ['has no node list', (c: FakeCluster) => Object.assign(c, { nodes: undefined }), HOLDERS.length],
+    [
+      'lists no master',
+      (c: FakeCluster) => {
+        for (const i of [0, 1, 2]) c.forget(i)
+      },
+      HOLDERS.length,
+    ],
+    ['has no slot map', (c: FakeCluster) => Object.assign(c, { slots: undefined }), 0],
+  ] as const)('Cluster whose client %s: reported', async (_label, damage, left) => {
+    const cluster = new FakeCluster()
+    const { adapter, errors } = setup(cluster)
+    await grantAll(adapter)
+    damage(cluster)
+
+    await adapter.deleteRole('admin')
+
+    expect(await heldAfterRecreate(adapter)).toHaveLength(left)
+    expect(cluster.listed).toEqual([])
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toMatch(/^roles:admin: the role was deleted but some of its grants may not have been/)
   })
 })
 

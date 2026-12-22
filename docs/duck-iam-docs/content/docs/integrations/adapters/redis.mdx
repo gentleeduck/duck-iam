@@ -4,7 +4,7 @@ description: Distributed policy, role, and assignment storage in Redis hashes an
 section: Integrations
 ---
 
-`IamRedisAdapter` keeps the whole store in four kinds of Redis key: two hashes for policies and roles, one set per subject for assignments, one string per subject for attributes. It needs twelve commands from your client. ioredis has all of them as they are; node-redis v4+ and Upstash spell some of them differently and need a small wrapper, shown below. There is no hard dependency on any Redis library.
+`IamRedisAdapter` keeps the whole store in four kinds of Redis key: two hashes for policies and roles, one set per subject for assignments, one string per subject for attributes. It needs twelve commands from your client. ioredis has all of them as they are, on one server and on a Redis Cluster; node-redis v4+ and Upstash spell some of them differently and need a small wrapper, shown below. [Clients and topologies](#clients-and-topologies) says what each one supports. There is no hard dependency on any Redis library.
 
 ## Install
 
@@ -31,6 +31,17 @@ const adapter = new IamRedisAdapter({
 })
 
 const engine = new IamEngine({ adapter })
+```
+
+```ts title="ioredis Cluster"
+import { Cluster } from 'ioredis'
+import { IamRedisAdapter } from '@gentleduck/iam/adapters/redis'
+
+const adapter = new IamRedisAdapter({
+  client: new Cluster([{ host: 'redis-1', port: 6379 }]),
+  keyPrefix: 'iam:',
+  onPolicyError: (err, ctx) => logger.error({ err, ...ctx }, 'iam adapter report'),
+})
 ```
 
 ```ts title="node-redis v4+"
@@ -92,6 +103,41 @@ const adapter = new IamRedisAdapter({ client, keyPrefix: 'iam:' })
 
 `iamRedisAdapter(config)` is the same constructor behind a factory function.
 
+## Clients and topologies
+
+Every command the adapter sends for a read or a write takes one key, and each client below sends it to the node that holds that key. `deleteRole` is the one call that has to find keys: it looks for every subject's assignment set, and how it finds them depends on the client.
+
+| Client | Topology | How `deleteRole` finds the assignment sets |
+| --- | --- | --- |
+| ioredis `Redis` | one server | `SCAN` on that server |
+| ioredis `Cluster` | Redis Cluster | `SCAN` on every master, through the client's connection to each |
+| node-redis v4+, through the wrapper above | one server | the wrapper's `keys` |
+| Upstash, through the wrapper above | REST | the wrapper's `keys` |
+| node-redis `createCluster` | Redis Cluster | not supported, see [Redis Cluster](#redis-cluster) |
+| a wrapper of your own | any | its `keys`, which must answer every matching key on every node |
+
+The adapter knows an ioredis client by its `isCluster` and `options` properties, so pass the ioredis instance itself. Wrapped in an object of your own, it is a wrapper like any other.
+
+### ioredis keyPrefix
+
+ioredis has a `keyPrefix` option of its own, and it goes in front of the adapter's: with `new Redis(url, { keyPrefix: 'app:' })` and `keyPrefix: 'iam:'`, the roles hash is `app:iam:roles`. ioredis adds its prefix to every key a command takes, but not to a `SCAN` or `KEYS` pattern. So the sweep puts the client's prefix in the pattern itself, escaped like the adapter's, and takes it off each key it finds before it reads and rewrites the set. Either prefix works, or both. The same holds on a `Cluster`, with the prefix set on the cluster or in `redisOptions`.
+
+A wrapper of your own that adds a prefix must do the same in its `keys`: add the prefix to the pattern, and take it off the keys it answers.
+
+<Callout tone="warning" title="Before 6.0.1, deleteRole missed grants behind ioredis's keyPrefix and on a Cluster">
+  The sweep left the client's prefix out of its pattern, so it found no assignment set at all, and on a Cluster it sent `KEYS` to one master, so only the grants stored there went. Nothing was reported. Every holder it missed kept the role id: a policy that targets the id kept allowing them, and a role saved again under the id gave them its permissions. If you deleted a role on 6.0.0 with either setup and no role has been saved under its id since, call `deleteRole` again on 6.0.1, which removes the grants the first call missed. If one has, its former holders hold the new role too: revoke the grants they should not have.
+</Callout>
+
+### Redis Cluster
+
+Pass ioredis's `Cluster` itself, as in the setup above. A command without a key goes to one master only, so the sweep asks the client for its masters, `cluster.nodes('master')`, and scans each one through its own connection.
+
+The sweep reaches the masters the client knows at that moment. First it checks the client's slot map: when some slot belongs to no master it can scan, for example after that master's connection ended, it sweeps the masters it has and then reports through `onPolicyError` that some grants may remain. A master whose `SCAN` fails does not stop the others: they are swept, and then `deleteRole` rejects with that error. Either way, call `deleteRole` again once every master is back. As long as no role was saved under the id in between, the second call only removes what the first one missed.
+
+Do not delete a role while the cluster moves slots between masters. A set that moves to a master the sweep has already scanned, from one it has not reached yet, is missed, and nothing reports it. Call `deleteRole` again after the move.
+
+node-redis's cluster client (`createCluster`) is not supported. It needs a wrapper, and the adapter cannot see the masters behind one: a `keys` that asks one node answers that node's sets only, and the grants on the other masters stay without a report. If you use it anyway, its `keys` must ask every master and answer all their keys. Otherwise revoke a role's grants yourself before you delete it.
+
 ## Options
 
 `IamRedis.IConfig<TClient>` is the single constructor argument.
@@ -99,7 +145,7 @@ const adapter = new IamRedisAdapter({ client, keyPrefix: 'iam:' })
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `client` | `TClient extends IamRedis.ILike` | required | Any client exposing the twelve commands below. Not typed against ioredis or node-redis specifically, so a shim or a test double works. |
-| `keyPrefix` | `string` | `''` | Prepended verbatim to every key. Include your own separator: `'iam:'` gives `iam:policies`, `'iam'` gives `iampolicies`. Glob metacharacters are escaped where the prefix meets a pattern; see [`deleteRole` and the sweep](#deleterole-and-the-sweep). |
+| `keyPrefix` | `string` | `''` | Prepended verbatim to every key. Include your own separator: `'iam:'` gives `iam:policies`, `'iam'` gives `iampolicies`. Glob metacharacters are escaped where the prefix meets a pattern; see [`deleteRole` and the sweep](#deleterole-and-the-sweep). ioredis's own `keyPrefix`, when set, goes in front of it; see [ioredis keyPrefix](#ioredis-keyprefix). |
 | `onPolicyError` | `(err, ctx: { adapter: 'redis'; rowId: string }) => void` | `console.warn` | Called for a row that does not parse or has the wrong shape (a read stops at the first one), for a corrupt attribute blob, for a `deleteRole` that could not sweep, and for a failed legacy migration. |
 | `migrateLegacyAssignments` | `boolean` | `false` | Rewrite space-separated assignment members into the NUL encoding on read. Off by default and should usually stay off - see [Legacy assignment encoding](#legacy-assignment-encoding). |
 
@@ -122,13 +168,16 @@ export namespace IamRedis {
     smembers(key: string): Promise<string[]>
     /** Optional Lua EVAL for a cross-process atomic legacy migration; ioredis positional shape. */
     eval?(script: string, numkeys: number, ...keysAndArgs: string[]): Promise<unknown>
-    /** Optional. Without it `deleteRole` cannot enumerate the assignment sets and does not cascade. */
+    /**
+     * Optional, for a client that is not ioredis: every key the pattern matches, on every node, named as the methods
+     * above take them. Without it `deleteRole` cannot find the assignment sets and does not cascade.
+     */
     keys?(pattern: string): Promise<string[]>
   }
 }
 ```
 
-Twelve required methods and two optional. `eval` buys cross-process atomicity for the [legacy migration](#legacy-assignment-encoding); `keys` is what makes `deleteRole` cascade. ioredis has both in this shape. `SCAN` is not used in place of `keys` because its cursor and options differ between clients, while `keys(pattern)` is spelled the same on all of them.
+Twelve required methods and two optional. `eval` buys cross-process atomicity for the [legacy migration](#legacy-assignment-encoding); `keys` is what makes `deleteRole` cascade on a client that is not ioredis. ioredis has both in this shape, but the adapter does not call its `keys`: it knows an ioredis client and lists the sets with `SCAN`, on every master of a `Cluster`. `SCAN` is not part of the interface, because node-redis spells its cursor and options differently, while `keys(pattern)` is spelled the same on every client.
 
 ## Key layout
 
@@ -177,15 +226,17 @@ Set semantics do the deduplication, which is what makes `assignRole` idempotent:
 
 `deleteRole` removes the role from the hash, drops its id from every other role's `inherits`, and then removes every grant naming it. A grant that outlives its role comes back with it: recreate the role under the same id and everyone who once held it holds it again, with nobody granting anything.
 
-There is no foreign key to remove the grants, so the adapter runs `KEYS ${prefix}assignments:*`, reads each set's members, and `SREM`s the ones whose decoded role matches; each key's rewrite serialised so a concurrent `assignRole` on that subject cannot land between the read and the removal. An `assignRole` that found the role just before it went looks for it again after its `SADD`. When it is gone, it takes the grant back and throws `IAM_ROLE_NOT_FOUND`, so a grant added after the sweep does not stay. Before 6.0.0 it stayed. A whole-keyspace sweep is acceptable because deleting a role is an admin-rate operation and never on a request path. A reverse index was rejected as the alternative: it would cascade only for grants written after the index existed and silently miss every older one.
+There is no foreign key to remove the grants, so the adapter lists every key that matches `${prefix}assignments:*`, reads each set's members, and `SREM`s the ones whose decoded role matches; each key's rewrite serialised so a concurrent `assignRole` on that subject cannot land between the read and the removal. On ioredis it lists the keys with `SCAN`, a page at a time, so the server goes on serving other clients during the walk, where `KEYS` would hold it for the whole keyspace; on a `Cluster` it does that on every master. Any other client is asked through its `keys`. An `assignRole` that found the role just before it went looks for it again after its `SADD`. When it is gone, it takes the grant back and throws `IAM_ROLE_NOT_FOUND`, so a grant added after the sweep does not stay. Before 6.0.0 it stayed. A whole-keyspace sweep is acceptable because deleting a role is an admin-rate operation and never on a request path. A reverse index was rejected as the alternative: it would cascade only for grants written after the index existed and silently miss every older one.
 
-The prefix is escaped before it reaches that pattern: `globLiteral` backslash-escapes `\ * ? [ ]`, the metacharacters `KEYS` understands. A prefix of `app[1]:` interpolated raw turns `[1]` into a character class, so the sweep misses every key it owns *and* matches `app1:assignments:*`, a different tenant's namespace, where it removes that tenant's grants of the same role id. Two failures at once, neither of which raises anything.
+The prefix is escaped before it reaches that pattern, and so is ioredis's own `keyPrefix` in front of it: `globLiteral` backslash-escapes `\ * ? [ ]`, the metacharacters `SCAN` and `KEYS` understand. A prefix of `app[1]:` interpolated raw turns `[1]` into a character class, so the sweep misses every key it owns *and* matches `app1:assignments:*`, a different tenant's namespace, where it removes that tenant's grants of the same role id. Two failures at once, neither of which raises anything.
 
 Escaping cannot help with a literal overlap, though. With `keyPrefix: 'iam:'` the sweep pattern is `iam:assignments:*`, whose trailing `*` matches any suffix, so a second adapter configured with `keyPrefix: 'iam:assignments:'` has every one of its keys inside the first adapter's sweep. Do not nest one prefix inside another.
 
 <Callout tone="warning" title="Without `keys`, `deleteRole` leaves the grants">
-  `keys` is optional on `ILike`. When the client does not expose it the role is deleted and its grants are not, and the adapter says so through `onPolicyError` with `rowId: "roles:<id>"` rather than leaving orphans unmentioned. The message says the role was deleted but its grants were not, that this client exposes no `keys` so the assignment sets cannot be enumerated, and that you should revoke them explicitly or pass a client (ioredis, node-redis v4+) that implements it.
+  `keys` is optional on `ILike`. When a client that is not ioredis does not expose it, the role is deleted and its grants are not, and the adapter says so through `onPolicyError` with `rowId: "roles:<id>"` rather than leaving orphans unmentioned. The message says the role was deleted but its grants were not, that this client exposes no `keys` so the assignment sets cannot be enumerated, and that you should revoke them explicitly or pass a client (ioredis, node-redis v4+) that implements it.
 </Callout>
+
+When the sweep cannot be sure it saw every set, it says so the same way, with `rowId: "roles:<id>"` and a message that starts `the role was deleted but some of its grants may not have been:`. That happens when ioredis's own `keyPrefix` is not a string, when a `Cluster` client does not list its masters, when some slot belongs to no master the client can scan, and when `SCAN` answers in a shape the adapter does not read. The sweep removes what it can reach first. Call `deleteRole` again once the cause is fixed, before anyone saves a role under that id, or revoke the remaining grants yourself.
 
 ### Legacy assignment encoding
 
@@ -232,7 +283,7 @@ Redis commands are individually atomic; the adapter groups nothing into `MULTI`.
 | `assignRole` | `HGET` on the role, one `SADD`, then `HGET` again, and `SREM` when the role went meanwhile | no, but idempotent, and a grant does not outlive a role deleted meanwhile |
 | `revokeRole` with a scope | one `SREM` covering both encodings | yes |
 | `revokeRole` without a scope | `SMEMBERS`, filter, then `SREM`, serialised per key | in this process only: a writer in another process can land between the two |
-| `deleteRole` | `HDEL`, then `HGETALL` + one `HSET` per role that inherited it, then `KEYS` + per-key `SMEMBERS`/`SREM` | no: the role goes first, then the rest |
+| `deleteRole` | `HDEL`, then `HGETALL` + one `HSET` per role that inherited it, then `SCAN` on each master (or the client's `keys`) + per-key `SMEMBERS`/`SREM` | no: the role goes first, then the rest |
 | `getSubjectAttributes` | one `GET` | yes |
 | `setSubjectAttributes` | `GET`, merge in JavaScript, `SET` | **no**: read-modify-write |
 

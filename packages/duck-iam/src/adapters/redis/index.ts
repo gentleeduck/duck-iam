@@ -39,8 +39,11 @@ export namespace IamRedis {
     /** Optional Lua EVAL (ioredis positional shape), used to migrate legacy assignments atomically across processes. */
     eval?(script: string, numkeys: number, ...keysAndArgs: string[]): Promise<unknown>
     /**
-     * Optional `KEYS`, used only by `deleteRole`; without it the role's grants stay and `onPolicyError` says so.
-     * NOTE: `KEYS`, not `SCAN`, because ioredis and node-redis share its signature but not `SCAN`'s.
+     * Optional `KEYS`, used only by `deleteRole` on a client that is not ioredis; without it the role's grants stay and
+     * `onPolicyError` says so. It must answer every key the pattern matches, on every node, named as the other methods
+     * take them, so a wrapper that adds a key prefix of its own adds it to the pattern and takes it off the names.
+     * NOTE: an ioredis `Redis` or `Cluster` is swept with `SCAN` on each master instead. `SCAN` is not part of this
+     * interface because node-redis spells it differently.
      */
     keys?(pattern: string): Promise<string[]>
   }
@@ -337,7 +340,7 @@ export class IamRedisAdapter<
   }
 
   /**
-   * Removes a role, every grant naming it (a `KEYS` sweep) and every `inherits` edge pointing at it.
+   * Removes a role, every grant naming it (a sweep of every assignment set) and every `inherits` edge pointing at it.
    * SECURITY: a kept orphan grant or edge would be held again by its old subjects if the id is recreated.
    */
   async deleteRole(id: string): Promise<void> {
@@ -357,12 +360,15 @@ export class IamRedisAdapter<
   }
 
   /**
-   * Drops every assignment naming `roleId`, scoped and global, for every subject.
-   * NOTE: each key is serialised because the read, filter and `SREM` are separate commands.
+   * Drops every assignment naming `roleId`, scoped and global, for every subject, on every node.
+   * NOTE: each key is serialised because the read, filter and `SREM` are separate commands. A node that cannot be
+   * listed does not stop the others: the call rejects with its error once they are swept, and doubts are reported
+   * after the sweep, so a throwing `onPolicyError` cannot cut it short.
    */
   private async _revokeEverywhere(roleId: string): Promise<void> {
-    const list = this._client.keys
-    if (list === undefined) {
+    const doubts: string[] = []
+    const listers = this._assignmentListers(doubts)
+    if (listers === null) {
       this._reportPolicyError(
         new Error(
           'the role was deleted but its grants were not: this client exposes no `keys`, ' +
@@ -373,14 +379,68 @@ export class IamRedisAdapter<
       )
       return
     }
-    const keys = await list.call(this._client, `${globLiteral(this._prefix)}assignments:*`)
-    for (const key of keys) {
-      await this._runSerialised(key, async () => {
-        const stale = (await this._client.smembers(key)).filter((m) => this._decodeAssignment(m).role === roleId)
-        if (stale.length === 0) return
-        await this._client.srem(key, ...stale)
-      })
+    let failure: { error: unknown } | undefined
+    for (const list of listers) {
+      let keys: Iterable<string>
+      try {
+        keys = await list()
+      } catch (error) {
+        failure ??= { error }
+        continue
+      }
+      for (const key of keys) {
+        await this._runSerialised(key, async () => {
+          const stale = (await this._client.smembers(key)).filter((m) => this._decodeAssignment(m).role === roleId)
+          if (stale.length === 0) return
+          await this._client.srem(key, ...stale)
+        })
+      }
     }
+    for (const doubt of doubts) {
+      this._reportPolicyError(
+        new Error(
+          `the role was deleted but some of its grants may not have been: ${doubt}. ` +
+            'Revoke them explicitly, or call deleteRole again once that is fixed.',
+        ),
+        `roles:${roleId}`,
+      )
+    }
+    if (failure !== undefined) throw failure.error
+  }
+
+  /**
+   * One lister per node that holds assignment sets, each answering the names the client's own commands take.
+   * Returns `null` for a client with no way to list keys at all, and adds to `doubts` whatever leaves the sweep unsure
+   * that it saw every node and every key.
+   * SECURITY: a set no lister reaches keeps its grants of the deleted role, and they come back with the id.
+   */
+  private _assignmentListers(doubts: string[]): Array<() => Promise<Iterable<string>>> | null {
+    const ioredis = asIoredis(this._client)
+    if (ioredis === null) {
+      // A wrapper's `keys` names keys as its other methods take them, so the adapter's prefix is the whole pattern.
+      const list = this._client.keys
+      if (list === undefined) return null
+      return [() => list.call(this._client, `${globLiteral(this._prefix)}assignments:*`)]
+    }
+    const clientPrefix = ioredis.options.keyPrefix ?? ''
+    if (typeof clientPrefix !== 'string') {
+      doubts.push('the client has a keyPrefix that is not a string, so the sweep cannot name the keys it would list')
+      return []
+    }
+    // INFO: ioredis puts its own `keyPrefix` in front of every key a command takes, and not in front of a `SCAN` or
+    // `KEYS` pattern. So the pattern carries it, and each name found loses it, since `SMEMBERS` and `SREM` add it again.
+    const pattern = `${globLiteral(clientPrefix + this._prefix)}assignments:*`
+    const unprefixed = (names: Iterable<string>): string[] => Array.from(names, (n) => n.slice(clientPrefix.length))
+    if (ioredis.isCluster) {
+      // `Cluster` sends a command without a key to one master, so each master is scanned through its own client.
+      return clusterMasters(ioredis, doubts).map(
+        (master) => async () => unprefixed(await scanAll(master, pattern, doubts)),
+      )
+    }
+    if (canScan(ioredis)) return [async () => unprefixed(await scanAll(ioredis, pattern, doubts))]
+    const list = this._client.keys
+    if (list === undefined) return null
+    return [async () => unprefixed(await list.call(this._client, pattern))]
   }
 
   /** Raw assignment members for a subject, migrating any legacy-encoded ones first. */
@@ -515,6 +575,96 @@ export class IamRedisAdapter<
  */
 function globLiteral(text: string): string {
   return text.replace(/[\\*?[\]]/g, (ch) => `\\${ch}`)
+}
+
+/**
+ * What the sweep reads of an ioredis `Redis` or `Cluster`. A wrapper has neither `isCluster` nor `options`, which is how
+ * the two are told apart.
+ */
+interface IIoredisShape {
+  readonly isCluster: boolean
+  readonly options: { readonly keyPrefix?: unknown; readonly host?: unknown; readonly port?: unknown }
+  /** On a `Cluster`, each of the 16384 slots as `[master, ...replicas]`, each one `host:port`. */
+  readonly slots?: unknown
+  nodes?(role: 'master'): unknown
+  scan?(cursor: string, matchToken: 'MATCH', pattern: string, countToken: 'COUNT', count: number): Promise<unknown>
+}
+
+type IScannable = IIoredisShape & Required<Pick<IIoredisShape, 'scan'>>
+
+/** How many keys one `SCAN` call looks at. A hint, so each call stays short and the server serves others between. */
+const SCAN_COUNT = 1000
+const CLUSTER_SLOTS = 16384
+
+/** `client` as ioredis, or `null` when it is anything else, a wrapper included. */
+function asIoredis(client: unknown): IIoredisShape | null {
+  if (typeof client !== 'object' || client === null) return null
+  const { isCluster, options } = client as { isCluster?: unknown; options?: unknown }
+  if (typeof isCluster !== 'boolean' || typeof options !== 'object' || options === null) return null
+  return client as IIoredisShape
+}
+
+function canScan(node: IIoredisShape): node is IScannable {
+  return typeof node.scan === 'function'
+}
+
+/**
+ * The masters of an ioredis `Cluster` that can be scanned, each through its own client.
+ * SECURITY: a master missing from the list holds sets nobody sweeps. That is the state after its connection ended, so a
+ * slot the client's own map gives to a master outside the list is a doubt.
+ */
+function clusterMasters(cluster: IIoredisShape, doubts: string[]): IScannable[] {
+  const listed: unknown = typeof cluster.nodes === 'function' ? cluster.nodes('master') : undefined
+  if (!Array.isArray(listed)) {
+    doubts.push('the cluster client does not list its masters')
+    return []
+  }
+  const masters: IScannable[] = []
+  const owners = new Set<string>()
+  for (const node of listed) {
+    const master = asIoredis(node)
+    if (master === null || !canScan(master)) continue
+    masters.push(master)
+    owners.add(`${String(master.options.host)}:${String(master.options.port)}`)
+  }
+  if (!coversEverySlot(cluster.slots, owners)) doubts.push('some slots belong to no master the cluster client can scan')
+  return masters
+}
+
+/** Whether the master that `slots` names for every slot is one of `owners`. */
+function coversEverySlot(slots: unknown, owners: ReadonlySet<string>): boolean {
+  if (!Array.isArray(slots)) return false
+  for (let slot = 0; slot < CLUSTER_SLOTS; slot++) {
+    const entry: unknown = slots[slot]
+    const master: unknown = Array.isArray(entry) ? entry[0] : undefined
+    if (typeof master !== 'string' || !owners.has(master)) return false
+  }
+  return true
+}
+
+/**
+ * Every key on `node` that `pattern` matches, through `SCAN`, which unlike `KEYS` does not hold the server for the whole
+ * keyspace. A key there for the whole walk is answered at least once; the set drops the repeats.
+ */
+async function scanAll(node: IScannable, pattern: string, doubts: string[]): Promise<Set<string>> {
+  const found = new Set<string>()
+  let cursor = '0'
+  do {
+    const reply = await node.scan(cursor, 'MATCH', pattern, 'COUNT', SCAN_COUNT)
+    if (!isScanReply(reply)) {
+      doubts.push('SCAN answered in a shape this adapter does not read')
+      return found
+    }
+    cursor = reply[0]
+    for (const name of reply[1]) found.add(name)
+  } while (cursor !== '0')
+  return found
+}
+
+/** `[cursor, names]`, as ioredis answers `SCAN`. */
+function isScanReply(reply: unknown): reply is [string, string[]] {
+  if (!Array.isArray(reply) || typeof reply[0] !== 'string' || !Array.isArray(reply[1])) return false
+  return reply[1].every((name) => typeof name === 'string')
 }
 
 /** Factory around {@link IamRedisAdapter}, for callers who prefer functions to `new`. */

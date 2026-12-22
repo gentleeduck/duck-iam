@@ -708,8 +708,9 @@ const adapter = new IamRedisAdapter({
 `keyPrefix`, `onPolicyError`, `migrateLegacyAssignments`. `IamRedis.ILike`
 is the minimal client surface — `get set del hset hget hdel hkeys hvals
 hgetall sadd srem smembers`, plus optional `eval` and optional `keys`, so the
-package takes no hard dependency on a client. ioredis satisfies it. node-redis v4+
-needs a small wrapper, because it spells the commands `hSet`, `hGetAll`, `sAdd`.
+package takes no hard dependency on a client. ioredis satisfies it, its `Cluster`
+too. node-redis v4+ needs a small wrapper, because it spells the commands `hSet`,
+`hGetAll`, `sAdd`.
 
 ### 6.1 Key layout
 
@@ -742,7 +743,9 @@ than storing a role that `assignRole` would then refuse to grant.
 **Prefix rules.** The prefix is free text and appears literally in every key.
 The one place it meets a *pattern* is the `deleteRole` sweep, and there it is
 escaped: `globLiteral` backslash-escapes `\ * ? [ ]`, the metacharacters
-Redis's `KEYS` matcher understands.
+Redis's `SCAN` and `KEYS` matchers understand. On ioredis the client's own
+`keyPrefix` goes in front of it in that pattern, escaped the same way, because
+ioredis adds it to every key a command takes but not to a pattern.
 
 ```ts
 function globLiteral(text: string): string {
@@ -772,14 +775,34 @@ async deleteRole(id: string): Promise<void> {
 ```
 
 `_disinheritEverywhere` rewrites every role that inherits the deleted one, also
-when the client has no `keys`. `_revokeEverywhere` runs `KEYS ${globLiteral(prefix)}assignments:*` and,
-for each key, reads the members, filters those whose decoded role matches, and
-`SREM`s them — each key's rewrite going through `_runSerialised` so a concurrent
-`assignRole` on that subject cannot land between the read and the removal. It is
-a whole-keyspace sweep, which is acceptable because deleting a role is an
-admin-rate operation and never on a request path. A reverse index was rejected
-as the alternative: it would cascade only for grants written after the index
-existed and silently miss every older one.
+when the client has no `keys`. `_revokeEverywhere` lists every key matching
+`${globLiteral(prefix)}assignments:*` and, for each key, reads the members,
+filters those whose decoded role matches, and `SREM`s them — each key's rewrite
+going through `_runSerialised` so a concurrent `assignRole` on that subject
+cannot land between the read and the removal. It is a whole-keyspace sweep,
+which is acceptable because deleting a role is an admin-rate operation and never
+on a request path. A reverse index was rejected as the alternative: it would
+cascade only for grants written after the index existed and silently miss every
+older one.
+
+How it lists the keys depends on the client (`_assignmentListers`). The adapter
+tells ioredis from a wrapper by its `isCluster` and `options` members.
+
+- ioredis `Redis`: `SCAN` with `MATCH` and `COUNT 1000`, following the cursor
+  back to `0`, so the server serves other clients during the walk. The client's
+  own `keyPrefix` goes in the pattern and comes off each name found, because
+  ioredis adds it to every key a command takes but not to a pattern.
+- ioredis `Cluster`: the same `SCAN` on every master in `cluster.nodes('master')`,
+  through that master's own client, because a command without a key goes to one
+  master. `clusterMasters` first checks that the client's `slots` map gives every
+  slot to one of those masters.
+- Anything else: the client's `keys`, with the pattern above as it is. A
+  wrapper's `keys` must answer every matching key on every node, named as its
+  other methods take them.
+
+Before 6.0.1 the sweep sent `KEYS` through the client. Behind an ioredis
+`keyPrefix` it found no set at all, and on a `Cluster` only one master's, and
+the grants it missed came back with the role id.
 
 The sweep cannot see a grant that is not there yet. `assignRole` checks the role,
 then `SADD`s, and a `deleteRole` from another process can run its `HDEL` and its
@@ -804,8 +827,8 @@ asked for. Each statement commits on its own, so this holds across connections.
 Inside a transaction of the caller's, the role delete is not seen until it
 commits, and without the key a grant can then outlive the role.
 
-`keys` is optional on `ILike`. When the client does not expose it the role is
-deleted and the grants are **not**, and the adapter says so through
+`keys` is optional on `ILike`. When a client that is not ioredis does not expose
+it, the role is deleted and the grants are **not**, and the adapter says so through
 `onPolicyError` with `rowId: 'roles:<id>'` rather than leaving orphans
 unmentioned:
 
@@ -815,8 +838,26 @@ sets cannot be enumerated. Revoke them explicitly, or pass a client (ioredis, no
 that implements it.
 ```
 
-`SCAN` is not used because its cursor and options differ between ioredis and
-node-redis, while `keys(pattern)` is spelled identically on both.
+`SCAN` is not part of `ILike`, because its cursor and options differ between
+ioredis and node-redis, while `keys(pattern)` is spelled identically on both. The
+adapter calls `scan` only on a client it knows as ioredis.
+
+When the sweep cannot be sure it saw every set, it reports through
+`onPolicyError` with `rowId: 'roles:<id>'` too. It does so after sweeping what it
+can reach, so a throwing handler cannot cut the sweep short:
+
+```
+the role was deleted but some of its grants may not have been: <cause>. Revoke them
+explicitly, or call deleteRole again once that is fixed.
+```
+
+The causes are: ioredis's own `keyPrefix` is not a string, and nothing is swept;
+a `Cluster` client does not list its masters, and nothing is swept; some slot
+belongs to no master the client can scan, which is the state after a master's
+connection ended; `SCAN` answers in a shape the adapter does not read. A master
+whose `SCAN` rejects does not stop the others, and `deleteRole` rejects with its
+error once they are swept. node-redis's cluster client is not supported: the
+adapter cannot see the masters behind its wrapper.
 
 ### 6.3 Serialisation and the legacy migration
 
