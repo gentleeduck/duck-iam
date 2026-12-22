@@ -186,7 +186,7 @@ A wrapper of your own that reads from replicas must send these reads to the mast
 | --- | --- | --- | --- |
 | `client` | `TClient extends IamRedis.ILike` | required | Any client exposing the twelve commands below. Not typed against ioredis or node-redis specifically, so a shim or a test double works. |
 | `keyPrefix` | `string` | `''` | Prepended verbatim to every key. Include your own separator: `'iam:'` gives `iam:policies`, `'iam'` gives `iampolicies`. Glob metacharacters are escaped where the prefix meets a pattern; see [`deleteRole` and the sweep](#deleterole-and-the-sweep). ioredis's own `keyPrefix`, when set, goes in front of it; see [ioredis keyPrefix](#ioredis-keyprefix). |
-| `onPolicyError` | `(err, ctx: { adapter: 'redis'; rowId: string }) => void` | `console.warn` | Called for a row that does not parse or has the wrong shape (a read stops at the first one), for a corrupt attribute blob, for a `deleteRole` that could not sweep, and for a failed legacy migration. |
+| `onPolicyError` | `(err, ctx: { adapter: 'redis'; rowId: string }) => void` | `console.warn` | Called for a row that does not parse or has the wrong shape (a read stops at the first one), for a corrupt attribute blob, for a `deleteRole` that could not sweep, and for a failed legacy migration. Without it, `console.warn` logs a sweep report as `[@gentleduck/iam:redis] unfinished sweep "roles:<id>": <reason>` and every other report as `[@gentleduck/iam:redis] malformed row "<id>": <reason>`. |
 | `migrateLegacyAssignments` | `boolean` | `false` | Rewrite space-separated assignment members into the NUL encoding on read. Off by default and should usually stay off - see [Legacy assignment encoding](#legacy-assignment-encoding). |
 
 ### The client interface
@@ -281,6 +281,8 @@ Escaping cannot help with a literal overlap, though. With `keyPrefix: 'iam:'` th
 </Callout>
 
 When the sweep cannot be sure it saw every set, it says so the same way, with `rowId: "roles:<id>"` and a message that starts `the role was deleted but some of its grants may not have been:`. That happens when ioredis's own `keyPrefix` is not a string, when a `Cluster` client does not list its masters, when some slot belongs to no master the client can scan, and when `SCAN` answers in a shape the adapter does not read. The sweep removes what it can reach first. Call `deleteRole` again once the cause is fixed, before anyone saves a role under that id, or revoke the remaining grants yourself.
+
+With no `onPolicyError`, `console.warn` logs both reports as `[@gentleduck/iam:redis] unfinished sweep "roles:<id>": <message>`. 6.0.0 logged the report for a client without `keys` as `malformed row "roles:<id>"`, so update a log alert that looks for that line.
 
 The grants go before the `inherits` edges, and each of the two steps runs even when the other one fails. A role row the adapter cannot read stops the `inherits` rewrite with `IAM_UNREADABLE_ROLE`, and by then the grants are gone. `deleteRole` rejects with the first error once both steps have run. Fix or delete that row, then call `deleteRole` again to finish the rewrite. Up to 6.0.0 the rewrite ran first, so such a row kept every grant of the deleted role.
 

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IamEngine } from '../../../core'
 import { hasIamErrorCode } from '../../../core/errors'
 import type { AccessControl, IamAdapter } from '../../../core/types'
@@ -1266,6 +1266,63 @@ describe('deleteRole takes the grants whatever else fails', () => {
     expect(await heldAfterRecreate(adapter)).toEqual(
       HOLDERS.filter((u) => cluster.masterOf(`iam:assignments:${u}`) === 1),
     )
+  })
+})
+
+// Without `onPolicyError`, these reports said `malformed row "roles:<id>"`, though no row is malformed, so whoever looks
+// through the log for a sweep that did not finish does not find one.
+describe('without onPolicyError, a sweep that could not finish is logged as one', () => {
+  /** What `deleteRole('admin')` warns with no hook set, after `damage` runs on a granted store. */
+  async function warningsOf(client: IamRedis.ILike, damage?: () => unknown): Promise<string[]> {
+    const adapter = new IamRedisAdapter<string, string, string, string>({ client, keyPrefix: 'iam:' })
+    await grantAll(adapter)
+    await damage?.()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await adapter.deleteRole('admin').catch(() => undefined)
+      return warn.mock.calls.map((args) => args.map(String).join(' '))
+    } finally {
+      warn.mockRestore()
+    }
+  }
+
+  it('a client with no way to list keys', async () => {
+    const r = new AuthFakeRedis()
+    const blind: IamRedis.ILike = {
+      del: r.del.bind(r),
+      get: r.get.bind(r),
+      hdel: r.hdel.bind(r),
+      hget: r.hget.bind(r),
+      hgetall: r.hgetall.bind(r),
+      hkeys: r.hkeys.bind(r),
+      hset: r.hset.bind(r),
+      hvals: r.hvals.bind(r),
+      sadd: r.sadd.bind(r),
+      set: r.set.bind(r),
+      smembers: r.smembers.bind(r),
+      srem: r.srem.bind(r),
+    }
+    expect(await warningsOf(blind)).toEqual([
+      '[@gentleduck/iam:redis] unfinished sweep "roles:admin": the role was deleted but its grants were not: this ' +
+        'client exposes no `keys`, so the assignment sets cannot be enumerated. Revoke them explicitly, or pass a ' +
+        'client (ioredis, node-redis v4+) that implements it.',
+    ])
+  })
+
+  it('a Cluster with a slot that belongs to no master the client can scan', async () => {
+    const cluster = new FakeCluster()
+    expect(await warningsOf(cluster, () => cluster.forget(2))).toEqual([
+      '[@gentleduck/iam:redis] unfinished sweep "roles:admin": the role was deleted but some of its grants may not ' +
+        'have been: some slots belong to no master the cluster client can scan. Revoke them explicitly, or call ' +
+        'deleteRole again once that is fixed.',
+    ])
+  })
+
+  it('control: a role row it cannot read is still logged as a malformed row', async () => {
+    const client = new FakeIoredis(new AuthFakeRedis())
+    const warnings = await warningsOf(client, () => client.hset('iam:roles', 'broken', '{not json'))
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toMatch(/^\[@gentleduck\/iam:redis\] malformed row "broken": /)
   })
 })
 

@@ -881,6 +881,13 @@ whose `SCAN` rejects does not stop the others, and `deleteRole` rejects with its
 error once they are swept. node-redis's cluster client is not supported: the
 adapter cannot see the masters behind its wrapper.
 
+With no `onPolicyError`, both reports go to `console.warn` as
+`[@gentleduck/iam:redis] unfinished sweep "roles:<id>": <message>`. They pass
+the `'sweep'` kind to `iamRowErrorReporter` (`src/shared/row-error-reporter.ts`),
+which changes only that line: the hook gets the same `(err, { adapter, rowId })`
+as for a bad row, and every other report still reads `malformed row "<id>"`.
+6.0.0 logged the report for a client without `keys` as a malformed row.
+
 ### 6.3 Serialisation and the legacy migration
 
 `_runSerialised` chains async tasks per assignments key, so

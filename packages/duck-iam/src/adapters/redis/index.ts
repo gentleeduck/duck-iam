@@ -5,7 +5,7 @@ import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../.
 import { iamAssertNoAssignOptions } from '../../shared/assign-options'
 import { iamAssertRoleExists } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
-import { iamRowErrorReporter } from '../../shared/row-error-reporter'
+import { type IamRowReportKind, iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
   iamAssertSavablePolicy,
   iamAssertSavableRole,
@@ -92,7 +92,7 @@ export class IamRedisAdapter<
 {
   private _client: TClient
   private _prefix: string
-  private _reportPolicyError: (err: Error, rowId: string) => void
+  private _reportPolicyError: (err: Error, rowId: string, kind?: IamRowReportKind) => void
   /**
    * Per-assignments-key promise chain, so a migration cannot re-add a member a concurrent revoke just removed.
    * NOTE: in-process only; across processes only the Lua `eval` migration is atomic.
@@ -458,6 +458,7 @@ export class IamRedisAdapter<
             'client (ioredis, node-redis v4+) that implements it.',
         ),
         `roles:${roleId}`,
+        'sweep',
       )
       return
     }
@@ -485,6 +486,7 @@ export class IamRedisAdapter<
             'Revoke them explicitly, or call deleteRole again once that is fixed.',
         ),
         `roles:${roleId}`,
+        'sweep',
       )
     }
     if (failure !== undefined) throw failure.error

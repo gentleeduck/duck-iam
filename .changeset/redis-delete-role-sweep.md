@@ -38,6 +38,13 @@ them its permissions. This affected any app on the Redis adapter that deleted a 
 grants now go before the `inherits` edges, and each step runs even when the other one fails. `deleteRole` still rejects
 with the first error, so fix or delete the row and call it again to finish the `inherits` rewrite.
 
+**A Redis sweep that could not finish is no longer logged as a malformed row.** With no `onPolicyError`, the reports of
+a `deleteRole` that may have left grants behind went to `console.warn` as
+`[@gentleduck/iam:redis] malformed row "roles:<id>"`, though no row was malformed. 6.0.0 logged its report for a client
+without `keys` that way too. They now read `[@gentleduck/iam:redis] unfinished sweep "roles:<id>": <message>`.
+`onPolicyError` gets the same arguments as before, and every other report keeps its wording. If a log alert looks for
+`malformed row "roles:`, change it to look for `unfinished sweep "roles:`.
+
 **Check after the upgrade.** If you deleted a role on 6.0.0 with an ioredis `keyPrefix`, on a Cluster, or with replica
 reads, or a `deleteRole` there rejected with `IAM_UNREADABLE_ROLE`, and no role has been saved under its id since, call
 `deleteRole` again: it removes the grants the first call missed. If one has been saved since, its former holders hold
