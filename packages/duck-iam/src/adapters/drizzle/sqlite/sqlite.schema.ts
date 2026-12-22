@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { check, foreignKey, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
-import { v7 as uuidv7 } from 'uuid'
 import type { AccessControl } from '../../../core/types'
+import { iamUuidV7 as uuidv7 } from '../uuid-v7'
 
 /**
  * SQLite schema for the drizzle adapter. Payload columns are TEXT, so the adapter must use `json: 'string'`.

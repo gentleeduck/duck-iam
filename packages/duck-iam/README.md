@@ -25,7 +25,7 @@
 
 Type-safe authorization engine for TypeScript. RBAC + ABAC with a policy engine, condition evaluation, scoped roles, and integrations for Express, NestJS, Hono, Next.js, React, Vue, and vanilla JS.
 
-Two small runtime dependencies: `@gentleduck/error` behind every error the package throws, and `uuid`, which only the Drizzle schema helpers load. Tree-shakeable - see [Module sizes](#module-sizes-gzipped) below for real per-module numbers.
+One small runtime dependency, `@gentleduck/error`, which `IamError` is built on. Tree-shakeable - see [Module sizes](#module-sizes-gzipped) below for real per-module numbers.
 
 ## Install
 

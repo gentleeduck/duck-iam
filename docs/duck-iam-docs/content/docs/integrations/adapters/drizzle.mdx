@@ -12,6 +12,8 @@ section: Integrations
 
 `drizzle-kit` is a dev dependency (`bun add -D drizzle-kit`). `drizzle-orm` is an optional peer dependency of `@gentleduck/iam`; nothing else is required.
 
+Each schema gives an assignment row that has no `id` a UUIDv7, made with Web Crypto. Node 18 has Web Crypto only when it starts with `--experimental-global-webcrypto`. Without the flag, a schema loaded with `require()` takes the random bytes from Node's `crypto` module instead, and one loaded with `import` throws an error that names the flag.
+
 The adapter lives at `@gentleduck/iam/adapters/drizzle`, and each dialect's schema at its own subpath:
 
 ```ts

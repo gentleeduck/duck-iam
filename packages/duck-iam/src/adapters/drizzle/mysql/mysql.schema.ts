@@ -12,8 +12,8 @@ import {
   uniqueIndex,
   varchar,
 } from 'drizzle-orm/mysql-core'
-import { v7 as uuidv7 } from 'uuid'
 import type { AccessControl, IamPrimitives } from '../../../core/types'
+import { iamUuidV7 as uuidv7 } from '../uuid-v7'
 
 /**
  * MySQL schema for the drizzle adapter. INFO: CHECK constraints are enforced from MySQL 8.0.16 and ignored below that.

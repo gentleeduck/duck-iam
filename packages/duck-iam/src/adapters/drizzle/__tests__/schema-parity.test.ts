@@ -5,10 +5,11 @@ import { join } from 'node:path'
 import { type MySqlTable, getTableConfig as mysqlConfig } from 'drizzle-orm/mysql-core'
 import { type PgTable, getTableConfig as pgConfig } from 'drizzle-orm/pg-core'
 import { type SQLiteTable, getTableConfig as sqliteConfig } from 'drizzle-orm/sqlite-core'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as mysql from '../mysql/mysql.schema'
 import * as pg from '../pg/pg.schema'
 import * as sqlite from '../sqlite/sqlite.schema'
+import { iamCreateUuidV7, iamUuidV7 } from '../uuid-v7'
 
 /** What a table declares, flattened to the parts every dialect can express. */
 interface IShape {
@@ -178,5 +179,85 @@ describe('the e2e SQL mirror matches the Postgres schema module', () => {
         .sort()
       expect(created).toEqual([...expected.indexes].filter((n) => n.startsWith('idx_')).sort())
     })
+  })
+})
+
+// The id default is the one value these schemas make in JavaScript. 6.0.0 took it from uuid 14, which reads a global
+// `crypto`: Node 18 has one only when started with --experimental-global-webcrypto.
+describe('the assignment id default', () => {
+  const V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+  const DEFAULTS = [
+    ['pg', pg.iamAssignments.id.defaultFn],
+    ['mysql', mysql.iamAssignments.id.defaultFn],
+    ['sqlite', sqlite.iamAssignments.id.defaultFn],
+  ] as const
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it.each(DEFAULTS)('%s makes a UUIDv7', (_dialect, makeId) => {
+    expect(makeId?.()).toMatch(V7)
+  })
+
+  // `__IAM_CJS__` is what the CommonJS build is built with. Vitest loads the source as ESM, and gives it `require`.
+  it.each(DEFAULTS)('%s makes one with no global crypto in the CommonJS build, as on Node 18', (_dialect, makeId) => {
+    vi.stubGlobal('crypto', undefined)
+    vi.stubGlobal('__IAM_CJS__', true)
+    expect(makeId?.()).toMatch(V7)
+  })
+
+  // SECURITY: fails closed. Nothing falls back to Math.random, whose ids another process could guess.
+  it.each(DEFAULTS)('%s throws with no crypto source in the ESM build, naming the Node 18 flag', (_dialect, makeId) => {
+    vi.stubGlobal('crypto', undefined)
+    expect(() => makeId?.()).toThrow(/--experimental-global-webcrypto/)
+  })
+})
+
+describe('the UUIDv7 the id default makes', () => {
+  const T = 0x0123456789ab
+  const zeros = (bytes: Uint8Array): void => {
+    bytes.fill(0)
+  }
+  const ones = (bytes: Uint8Array): void => {
+    bytes.fill(0xff)
+  }
+  const timeOf = (id: string): number => Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16)
+
+  it('puts the milliseconds, the version, the counter, the variant and the random bits where RFC 9562 says', () => {
+    expect(iamCreateUuidV7(() => T, zeros)()).toBe('01234567-89ab-7000-8000-000000000000')
+    // A counter starts below 0x800, so its top bit leaves 2048 ids of room in the millisecond.
+    expect(iamCreateUuidV7(() => T, ones)()).toBe('01234567-89ab-77ff-bfff-ffffffffffff')
+  })
+
+  it('takes the random bits from the source on every call', () => {
+    const ids = Array.from({ length: 1000 }, () => iamUuidV7())
+    expect(new Set(ids.map((id) => id.slice(19))).size).toBe(1000)
+  })
+
+  it('sorts the ids of one millisecond in the order they were made', () => {
+    const next = iamCreateUuidV7(
+      () => T,
+      (bytes) => globalThis.crypto.getRandomValues(bytes),
+    )
+    const ids = Array.from({ length: 5000 }, next)
+    expect(ids.every((id, i) => i === 0 || (ids[i - 1] ?? '') < id)).toBe(true)
+  })
+
+  it('takes the next millisecond when the counter runs out, and keeps the order', () => {
+    const next = iamCreateUuidV7(() => T, ones)
+    // From 0x7ff to 0xfff is 2049 ids.
+    const ids = Array.from({ length: 2050 }, next)
+    expect(ids.slice(0, 2049).every((id) => timeOf(id) === T)).toBe(true)
+    expect(timeOf(ids[2049] ?? '')).toBe(T + 1)
+    expect(ids.every((id, i) => i === 0 || (ids[i - 1] ?? '') < id)).toBe(true)
+  })
+
+  it('keeps the order when the clock goes back', () => {
+    const clock = [T, T - 1, T - 5, T + 1]
+    const next = iamCreateUuidV7(() => clock.shift() ?? T, zeros)
+    const ids = Array.from({ length: 4 }, next)
+    expect(ids.map(timeOf)).toEqual([T, T, T, T + 1])
+    expect(ids.every((id, i) => i === 0 || (ids[i - 1] ?? '') < id)).toBe(true)
   })
 })

@@ -70,4 +70,10 @@ export default createTsdownConfig({
     /^@gentleduck\/motion($|\/)/,
     'lucide-react',
   ],
+  // INFO: only the CommonJS build may `require('crypto')`, for Node 18, which has no global `crypto` to make an
+  // assignment id with (`src/adapters/drizzle/uuid-v7.ts`). In the ESM build the flag drops that code.
+  format: {
+    esm: { define: { __IAM_CJS__: 'false' } },
+    cjs: { define: { __IAM_CJS__: 'true' } },
+  },
 })

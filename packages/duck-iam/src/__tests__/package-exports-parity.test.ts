@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { glob } from 'node:fs/promises'
-import { join } from 'node:path'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 // A subpath reaches consumers only if it is in both `tsdown.config.ts` (built) and `package.json#exports`
@@ -101,5 +102,86 @@ describe('core barrels re-export and nothing else', () => {
       if (/^\s*(export )?(async )?(function|class|interface) /m.test(text)) offenders.push(file)
     }
     expect(offenders).toEqual([])
+  })
+})
+
+// `engines` lets in Node 18, and Node 20 before 20.19, where `require()` cannot load an ES module. Each CommonJS entry
+// requires the runtime dependencies it uses, so every one of them must ship CommonJS. uuid 14 ships ES modules alone,
+// and the three drizzle schema entries threw ERR_REQUIRE_ESM there.
+describe('every runtime dependency loads with require() on the oldest Node that engines allows', () => {
+  /** The conditions Node 18's `require()` matches. An `exports` object is read in its own key order. */
+  const REQUIRE_CONDITIONS = new Set(['require', 'node', 'default'])
+
+  function pick(target: unknown): string | undefined {
+    if (typeof target === 'string') return target
+    if (Array.isArray(target)) {
+      for (const t of target) {
+        const picked = pick(t)
+        if (picked !== undefined) return picked
+      }
+      return undefined
+    }
+    if (typeof target !== 'object' || target === null) return undefined
+    for (const [condition, value] of Object.entries(target)) {
+      if (!REQUIRE_CONDITIONS.has(condition)) continue
+      const picked = pick(value)
+      if (picked !== undefined) return picked
+    }
+    return undefined
+  }
+
+  /** The file `require(name)` loads, as Node 18 picks it from the dependency's `package.json`. */
+  function requireTarget(pkgDir: string): string | undefined {
+    const pkg: unknown = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'))
+    if (typeof pkg !== 'object' || pkg === null) return undefined
+    const exports: unknown = Reflect.get(pkg, 'exports')
+    if (exports === undefined) {
+      const main: unknown = Reflect.get(pkg, 'main')
+      return join(pkgDir, typeof main === 'string' ? main : 'index.js')
+    }
+    const root =
+      typeof exports === 'object' && exports !== null && !Array.isArray(exports) && '.' in exports
+        ? Reflect.get(exports, '.')
+        : exports
+    const picked = pick(root)
+    return picked === undefined ? undefined : join(pkgDir, picked)
+  }
+
+  /** `.mjs`, or `.js` under a `package.json` whose `type` is `module`, is an ES module. */
+  function isEsModule(file: string, pkgDir: string): boolean {
+    if (file.endsWith('.mjs')) return true
+    if (file.endsWith('.cjs')) return false
+    for (let dir = dirname(file); dir.startsWith(pkgDir); dir = dirname(dir)) {
+      const manifest = join(dir, 'package.json')
+      if (existsSync(manifest)) return Reflect.get(JSON.parse(readFileSync(manifest, 'utf8')), 'type') === 'module'
+    }
+    return false
+  }
+
+  function runtimeDependencies(): string[] {
+    const pkg: unknown = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+    const deps: unknown = typeof pkg === 'object' && pkg !== null ? Reflect.get(pkg, 'dependencies') : undefined
+    return typeof deps === 'object' && deps !== null ? Object.keys(deps) : []
+  }
+
+  function installedDir(name: string): string {
+    for (const dir of createRequire(join(ROOT, 'package.json')).resolve.paths(name) ?? []) {
+      if (existsSync(join(dir, name, 'package.json'))) return join(dir, name)
+    }
+    throw new Error(`${name} is not installed`)
+  }
+
+  it('finds the runtime dependencies, so the check below can fail', () => {
+    expect(runtimeDependencies()).toContain('@gentleduck/error')
+  })
+
+  it('requires CommonJS from each one', () => {
+    const notCommonJs = runtimeDependencies().flatMap((name) => {
+      const dir = installedDir(name)
+      const target = requireTarget(dir)
+      if (target === undefined) return [`${name}: exports no target for require()`]
+      return isEsModule(target, dir) ? [`${name}: ${target.slice(dir.length + 1)} is an ES module`] : []
+    })
+    expect(notCommonJs).toEqual([])
   })
 })
