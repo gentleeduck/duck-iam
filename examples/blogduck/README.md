@@ -130,7 +130,7 @@ const iamSubjectAttrs = sqliteTable('access_subject_attrs', { ... })
 const adapter = new IamDrizzleAdapter({
   db,
   tables: { policies: iamPolicies, roles: iamRoles, assignments: iamAssignments, attrs: iamSubjectAttrs },
-  ops: { eq, and },
+  ops: { and, eq, isNull, or },
 })
 ```
 

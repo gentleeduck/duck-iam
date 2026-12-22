@@ -1,6 +1,6 @@
 import { createIam, type IamAdapter } from '@gentleduck/iam'
 import { type IamDrizzle, IamDrizzleAdapter } from '@gentleduck/iam/adapters/drizzle'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, isNull, or } from 'drizzle-orm'
 import { db, iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs } from './db'
 
 // ── Config ──────────────────────────────────────────────────────
@@ -51,7 +51,7 @@ const adapter = new IamDrizzleAdapter({
     assignments: iamAssignments,
     attrs: iamSubjectAttrs,
   },
-  ops: { eq, and },
+  ops: { and, eq, isNull, or },
 } as unknown as IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg'>) as unknown as IamAdapter.IAdapter<
   AppAction,
   AppResource,

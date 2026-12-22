@@ -19,6 +19,8 @@ interface IApi {
   readonly url: string
   /** The address main.ts asked to listen on; `null` when it named none. */
   readonly askedHost: string | null
+  /** What the seed and then the API wrote to stderr, whole once `stop()` has returned. */
+  readonly stderr: Promise<string>
   stop(): Promise<void>
 }
 
@@ -58,7 +60,13 @@ async function startApi(env: Record<string, string> = {}): Promise<IApi> {
     await Bun.sleep(50)
   }
   const listened: { askedHost: string | null; port: number } = JSON.parse(readFileSync(report, 'utf8'))
-  return { askedHost: listened.askedHost, stop, url: `http://127.0.0.1:${listened.port}` }
+  const seedStderr = seed.stderr.toString()
+  return {
+    askedHost: listened.askedHost,
+    stderr: stderr.then((apiStderr) => seedStderr + apiStderr),
+    stop,
+    url: `http://127.0.0.1:${listened.port}`,
+  }
 }
 
 /** `Authorization` with a session signed as the web app signs one. */
@@ -227,6 +235,14 @@ describe('the API with API_HOST and WEB_ORIGIN set', () => {
     const fallback = await preflight(api, WEB_ORIGIN)
     expect(fallback.headers.get('access-control-allow-origin')).toBeNull()
   })
+})
+
+// The Drizzle adapter warns when it is built if its `ops` lack an operator it uses, so a seed and a start that print
+// nothing from it hand it all of them.
+test('seeds and starts with no warning from the Drizzle adapter', async () => {
+  const api = await startApi()
+  await api.stop()
+  expect(await api.stderr).not.toContain('[@gentleduck/iam:drizzle]')
 })
 
 test('the API refuses to start without BLOGDUCK_SESSION_SECRET', async () => {
