@@ -441,8 +441,10 @@ string prefix: `org-10` is not under `org-1`, and `org-a` is not under `org`.
 `scopeAncestors(scope)`, which cuts at each `.`; `scopeCovers` and the
 hierarchical `rolesToPolicy` condition get it by requiring `scope + '.'`.
 
-`override` never grants anything `union` would not (also pinned), but it can deny
-what `union` allows. The shape that surprises people is inheritance-driven:
+With roles alone, `override` never grants anything `union` would not (also
+pinned), but it can deny what `union` allows. With a deny that targets a role it
+can also grant what `union` denies, as the level it drops takes the deny with it.
+The shape that surprises people is inheritance-driven:
 
 > **Override shadowing.** `mgr` is assigned at `org-a` and inherits `team-tools`,
 > which *declares* `org-a.team-1`. The retag (§3.4) files a scoped role at
@@ -458,6 +460,19 @@ what `union` allows. The shape that surprises people is inheritance-driven:
 > scopes below the level you assign at, use `scopeCombine: 'union'` (the
 > default), or keep declared scopes off the inherited roles and let the
 > assignment scope carry the confinement.
+>
+> **A deny on the displaced role.** The same displacement drops a deny that
+> targets the displaced role, through `targets.roles` or a condition on
+> `subject.roles`. `admin` is assigned at `org-a`, a policy denies `delete` to
+> `admin`, and the person also holds `team-writer`, which grants `delete`, at
+> `org-a.team-1`: by an assignment there, or because `admin` inherits it and it
+> declares that scope. Under `override` the subject holds only `team-writer` at
+> `org-a.team-1`, the deny does not apply, and there `can(delete)` is `true`
+> where `union` answers `false`. `authorize()` answers the same, as it holds an
+> inherited role at its declared scope (pinned in
+> `engine-cross-scope-inheritance.test.ts`). Under `override`, write such a deny
+> against the action, the resource or attributes, which every level reads, or
+> stay on `union`.
 
 The engine's own scope walk is public, so callers doing scope-aware rank or reach
 calculations use the same relation rather than reimplementing it:
@@ -1051,9 +1066,11 @@ any of them is unsettled.
    or scope the assignment.
 2. **`scopeCombine: 'override'` reads the retagged scoped roles**, so an
    inherited role that declares a child scope shadows the parent assignment at
-   that child — §3.2, "Override shadowing". **Do:** stay on the default `union`
+   that child — §3.2, "Override shadowing". A deny that targets the shadowed
+   role stops applying there with it. **Do:** stay on the default `union`
    unless every declared scope in the catalog sits at or above the level you
-   assign at.
+   assign at, and under `override` write a deny against the action, the
+   resource or attributes, not a role.
 3. **A role-level `scope: '*'` is honoured as global at runtime, but the field
    is typed `TScope`.** `IPermission.scope` is `TScope | '*'`
    (`src/core/types/access-control.ts`); `IRole.scope` is `TScope`.

@@ -224,12 +224,14 @@ The prefix is a **path segment, not a string prefix**. `org-10` is not under `or
 
 A role assigned at an empty scope is held nowhere. The adapters refuse to store one, so one in the store is a scope that went missing. `scopeAncestors` stops before an empty level, so `''` is not the parent of `.x`.
 
-`override` never grants anything `union` would not, but it can deny what `union` allows, and the shape that surprises people is inheritance-driven.
+With roles alone, `override` never grants anything `union` would not, but it can deny what `union` allows, and the shape that surprises people is inheritance-driven. With a deny that targets a role, `override` can also grant what `union` denies, as the level it drops takes the deny with it.
 
 <Callout tone="warning" title="Override shadowing">
 `override` takes its input from the **retagged** scoped roles, not from the assignment rows. `mgr` is assigned at `org-a` and inherits `team-tools`, which declares `org-a.team-1`. The retag files a scoped role at `org-a.team-1` that nobody assigned there, so `org-a.team-1` is now "a level that has a grant" - and under `override` it wins, discarding `mgr` itself. At `org-a.team-1` the subject holds `['team-tools']` and `can(write)` is `false`; at `org-a` it is `true`.
 
-If your catalog has roles that declare scopes below the level you assign at, stay on the default `scopeCombine: 'union'`, or keep declared scopes off the inherited roles and let the assignment scope carry the confinement.
+The same displacement drops a deny that targets the displaced role, through `targets.roles` or a condition on `subject.roles`. Say `admin` is assigned at `org-a`, and a policy denies `delete` to `admin`. If the person also holds `team-writer`, which grants `delete`, at `org-a.team-1`, by an assignment there or because `admin` inherits it and it declares that scope, then `override` keeps only `org-a.team-1`. The subject does not hold `admin` there, so the deny does not apply: at `org-a.team-1`, `can(delete)` is `true` under `override` and `false` under `union`. `authorize()` answers the same, as it holds an inherited role at the scope the role declares.
+
+If your catalog has roles that declare scopes below the level you assign at, stay on the default `scopeCombine: 'union'`, or keep declared scopes off the inherited roles and let the assignment scope carry the confinement. Under `override`, write a deny against the action, the resource or attributes, which every level reads, rather than against a role, or stay on `union`.
 </Callout>
 
 The engine's own scope walk is exported, so callers doing scope-aware rank or reach calculations use the same relation rather than reimplementing it:

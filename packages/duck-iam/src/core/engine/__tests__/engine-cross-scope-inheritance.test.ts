@@ -487,4 +487,60 @@ describe('Engine.authorize() - roles held through inherits', () => {
       expect(await engine.authorize({ action: 'read', resource: post, scope: 'org-2', subject })).toBe(false)
     },
   )
+
+  // `override` reads only the most specific level that holds a grant, and an inherited role is held at the scope it
+  // declares. There it displaces the role that confers it, and a deny that targets that role with it. Up to 6.0.0
+  // `authorize()` held no inherited role, so it still denied there. See "Override shadowing" in the scoped roles guide.
+  it.each(['production', 'development'] as const)(
+    'under override, a role inherited at a narrower scope displaces the one assigned there, as in can() (%s)',
+    async (mode) => {
+      const catalog: AccessControl.IRole[] = [
+        { id: 'admin', inherits: ['team-writer'], name: 'Admin', permissions: [{ action: 'read', resource: 'post' }] },
+        {
+          id: 'team-writer',
+          name: 'Team writer',
+          permissions: [{ action: 'delete', resource: 'post' }],
+          scope: 'org-1.team-a',
+        },
+      ]
+      const noAdminDelete: AccessControl.IPolicy = {
+        algorithm: 'deny-overrides',
+        id: 'no-admin-delete',
+        name: 'Admins never delete',
+        rules: [anything('d', 'deny', ['delete'])],
+        targets: { roles: ['admin'] },
+      }
+      const verdicts = async (scopeCombine: 'union' | 'override') => {
+        const adapter = new IamMemoryAdapter({ policies: [noAdminDelete], roles: catalog })
+        await adapter.assignRole('alice', 'admin', 'org-1')
+        const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({
+          adapter,
+          mode,
+          scopeCombine,
+          scopeMode: 'hierarchical',
+        })
+        const subject = { attributes: {}, id: 'alice', roles: [], scopedRoles: [{ role: 'admin', scope: 'org-1' }] }
+        const seen: Record<string, boolean> = {}
+        for (const scope of ['org-1', 'org-1.team-a']) {
+          seen[`can@${scope}`] = await engine.can('alice', 'delete', post, undefined, scope)
+          const authorized = await engine.authorize({ action: 'delete', resource: post, scope, subject })
+          seen[`authorize@${scope}`] = verdictOf(authorized)
+        }
+        return seen
+      }
+      expect(await verdicts('union')).toEqual({
+        'authorize@org-1': false,
+        'authorize@org-1.team-a': false,
+        'can@org-1': false,
+        'can@org-1.team-a': false,
+      })
+      // At org-1.team-a the subject holds `team-writer` alone, so the deny on `admin` does not apply.
+      expect(await verdicts('override')).toEqual({
+        'authorize@org-1': false,
+        'authorize@org-1.team-a': true,
+        'can@org-1': false,
+        'can@org-1.team-a': true,
+      })
+    },
+  )
 })
