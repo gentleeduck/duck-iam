@@ -306,8 +306,8 @@ well, also when `beforeEvaluate` threw, and so does each check of
 since its trace hands the attributes to the caller.
 
 The copy is made up front only for `beforeEvaluate`, since what it returns is
-what gets evaluated. `afterEvaluate` and `onDeny` share one copy, made when the
-first of them runs (`_fireTrailingHooks`), and `onError` gets its own when it
+what gets evaluated. `afterEvaluate` and `onDeny` share one copy, made when one
+of them is to run (`_fireTrailingHooks`), and `onError` gets its own when it
 runs. A check that runs no hook copies nothing. The copy keeps the path it is on
 rather than a map of everything copied, which halved its cost: an object that
 two fields share is copied twice, and a cycle stays a cycle.
@@ -336,7 +336,9 @@ copied, such as one with a getter that throws, is an evaluation error like any
 other: `onError` gets it once, the check is an `'evaluation'` deny, neither
 `afterEvaluate` nor `onDeny` fires, and neither call rejects. `explain()` throws
 it, as it throws for a stored policy it cannot read. `can()` reads the engine's
-verdict and copies nothing. `onDeny` fires on that
+verdict and copies nothing for itself. In `can()` and `permissions()` such a
+rule fails only the hooks' copy: neither hook fires, `onError` gets the error
+once per check, and the verdict stands. `onDeny` fires on that
 verdict too, not on `decision.allowed`, which a hook may have written to.
 `explain()` returns a copy of its whole trace (`detachedTrace`), as the deciding
 rule of each policy and the list each condition expected are the stored ones.

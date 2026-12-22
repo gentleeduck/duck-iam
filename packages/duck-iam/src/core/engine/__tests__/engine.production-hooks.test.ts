@@ -862,6 +862,65 @@ describe('a write to a decision changes that decision alone', () => {
     expect(await new IamEngine({ adapter, mode: 'production' }).can('u1', 'read', doc)).toBe(true)
   })
 
+  // can() and permissions() hand out no rule, so a rule that cannot be copied fails the hooks' copy alone. The hooks
+  // must not get the cached rule, so they are skipped, and onError hears of it once per check, as for any failed copy.
+  it('a rule the hooks cannot copy is reported to onError once per check of can() and permissions()', async () => {
+    const corrupt = new Error('lazy metadata column is corrupt')
+    const lazy = (effect: string, action: string) => {
+      const rule = { actions: [action], conditions: { all: [] }, effect, id: `${effect}-${action}`, priority: 1 }
+      Object.defineProperty(rule, 'metadata', {
+        enumerable: true,
+        get: () => {
+          throw corrupt
+        },
+      })
+      return Object.assign(rule, { resources: ['doc'] })
+    }
+    const adapter = new IamMemoryAdapter<string, string, string, string>({})
+    const stored = [
+      {
+        algorithm: 'deny-overrides',
+        id: 'lazy',
+        name: 'Lazy columns',
+        rules: [lazy('allow', 'read'), lazy('deny', 'delete')],
+      },
+    ]
+    adapter.listPolicies = async () => stored as unknown as AccessControl.IPolicy[]
+    const errors: [unknown, string][] = []
+    const hooked: string[] = []
+    const engine = new IamEngine<string, string, string, string, 'development'>({
+      adapter,
+      hooks: {
+        afterEvaluate: (_req, d) => void hooked.push(`afterEvaluate:${d.allowed}`),
+        onDeny: () => void hooked.push('onDeny'),
+        onError: (err, req) => void errors.push([err, req.action]),
+      },
+      mode: 'development',
+    })
+    const doc = { attributes: {}, id: 'd1', type: 'doc' }
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect(await engine.can('u1', 'read', doc)).toBe(true)
+      expect(await engine.can('u1', 'delete', doc)).toBe(false)
+      expect(errors).toEqual([
+        [corrupt, 'read'],
+        [corrupt, 'delete'],
+      ])
+      const checks = [
+        { action: 'read', resource: 'doc' },
+        { action: 'delete', resource: 'doc' },
+      ]
+      expect(Object.values(await engine.permissions('u1', checks))).toEqual([true, false])
+      expect(errors.slice(2)).toEqual([
+        [corrupt, 'read'],
+        [corrupt, 'delete'],
+      ])
+      expect(hooked).toEqual([])
+    } finally {
+      quiet.mockRestore()
+    }
+  })
+
   // An adapter of your own may hand over rules made of a class, such as an ORM's models.
   it('a rule made of a class is copied too, so a hook that redacts it changes no later check', async () => {
     class RuleRow {

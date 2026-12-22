@@ -1070,7 +1070,7 @@ export class IamEngine<
   /**
    * Fires `afterEvaluate`/`onDeny` (if either is wired) and `onMetrics` (if `telemetry`) for one evaluated request.
    * Shared by `authorize()` and `permissions()`'s per-check loop, so the two can never drift on when a hook fires.
-   * `detach` when `req` holds the cached subject: the two hooks then share one copy, made when the first of them runs.
+   * `detach` when `req` holds the cached subject: the two hooks then share one copy, made when a hook is to run.
    */
   private async _fireTrailingHooks(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
@@ -1081,24 +1081,30 @@ export class IamEngine<
     telemetry: boolean,
     detach: boolean,
   ): Promise<void> {
-    if (this._hooks.afterEvaluate || this._hooks.onDeny) {
+    // PERF: an allow with only `onDeny` wired runs no hook, so it copies and builds nothing.
+    if (this._hooks.afterEvaluate || (!allowed && this._hooks.onDeny)) {
       let d = decisionForHooks ?? this._verdictOnlyDecision(allowed, t0)
-      let copy: IamRequest.IAccessRequest<TAction, TResource, TScope> | undefined
-      // SECURITY: see detachedSubject and detachedDecision. Made inside the hook's call, so one that cannot be copied
-      // skips the hook, and the decision first, so no hook gets the one the engine holds. Production's decision is made
-      // for the hooks and names no rule, so it is not copied. PERF: no other variable, as the hooks' closures hold these.
-      const forHook = () => {
-        if (copy === undefined) {
-          if (this._mode !== 'production') d = detachedDecision(d)
-          copy = detach ? withSubject(req, detachedSubject(req.subject)) : req
-        }
-        return copy
+      let copy: IamRequest.IAccessRequest<TAction, TResource, TScope>
+      // SECURITY: see detachedSubject and detachedDecision. The decision first, so no hook gets the one the engine
+      // holds. Production's decision is made for the hooks and names no rule, so it is not copied. One that cannot be
+      // copied, such as a rule whose getter throws, skips both hooks, and `onError` gets the error once, as `authorize()`
+      // reports a copy it cannot make. The verdict stands: the check itself was evaluated.
+      try {
+        if (this._mode !== 'production') d = detachedDecision(d)
+        copy = detach ? withSubject(req, detachedSubject(req.subject)) : req
+      } catch (error) {
+        const err = error instanceof Error ? error : new Error(String(error))
+        await this._safeHookCall(
+          () => this._hooks.onError?.(err, detach ? withSubject(req, detachedSubject(req.subject)) : req),
+          'onError',
+        )
+        if (telemetry) this._emitMetrics(req, allowed, t0, failOpen)
+        return
       }
-      // `forHook()` comes first, so `d` is read once it is copied.
-      await this._safeHookCall(() => this._hooks.afterEvaluate?.(forHook(), d), 'afterEvaluate')
+      await this._safeHookCall(() => this._hooks.afterEvaluate?.(copy, d), 'afterEvaluate')
       // The engine's verdict, as a hook may have written to the decision.
       if (!allowed) {
-        await this._safeHookCall(() => this._hooks.onDeny?.(forHook(), d), 'onDeny')
+        await this._safeHookCall(() => this._hooks.onDeny?.(copy, d), 'onDeny')
       }
     }
     if (telemetry) this._emitMetrics(req, allowed, t0, failOpen)
