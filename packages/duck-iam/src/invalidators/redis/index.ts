@@ -99,25 +99,33 @@ const MAX_SEEN_SIGNATURES = 5_000
 /** Signatures already applied on this channel, so a verbatim envelope is not replayed inside the window. */
 interface ISeenEnvelopes {
   /**
-   * `false` when this signature was already accepted; recording it otherwise.
+   * `false` when this signature was already accepted; recording it otherwise, for as long as its envelope can pass the
+   * window. `ts` is the envelope's signed timestamp and `now` the time the window was checked at.
    * SECURITY: pass the signature as this node computed it, never as received. Hex reads `A-F` as `a-f`, so one signature
    * can arrive spelled many ways, and keyed by the received text each spelling was a new entry.
    */
-  accept(sig: string, now: number): boolean
+  accept(sig: string, ts: number, now: number): boolean
 }
 
-/** Entries are inserted in time order, so pruning stops at the first one still inside the window. */
+/**
+ * Keeps each signature until `max(now, ts) + REPLAY_WINDOW_MS`, the last moment its envelope passes the window.
+ * SECURITY: the window is checked against `ts`, not against arrival. Kept for 30s after it arrived, as up to 6.0.0, an
+ * envelope from a node whose clock ran ahead was still inside its window when its entry went, and a copy sent then was
+ * applied again. `now` must be the time the window was checked at, so the two cannot disagree by a tick.
+ * NOTE: entries go in by arrival but expire by `ts`, so the prune stops at the first one still kept, and an expired one
+ * behind it stays until then. Its envelope cannot reach `accept` meanwhile: the window already drops it.
+ */
 function createSeenEnvelopes(): ISeenEnvelopes {
   const seen = new Map<string, number>()
   return {
-    accept(sig, now) {
-      for (const [seenSig, at] of seen) {
-        if (now - at <= REPLAY_WINDOW_MS) break
+    accept(sig, ts, now) {
+      for (const [seenSig, keptUntil] of seen) {
+        if (now <= keptUntil) break
         seen.delete(seenSig)
       }
       if (seen.has(sig)) return false
-      seen.set(sig, now)
-      // Oldest first, matching insertion order; the window prune above usually gets there first.
+      seen.set(sig, Math.max(now, ts) + REPLAY_WINDOW_MS)
+      // Oldest first, by arrival; the prune above usually gets there first.
       while (seen.size > MAX_SEEN_SIGNATURES) {
         const oldest = seen.keys().next()
         if (oldest.done) break
@@ -592,7 +600,8 @@ function parseIncoming<TRole extends string>(
       warnDropOnce(channel, 'missing or invalid ts')
       return null
     }
-    const age = Date.now() - ts
+    const now = Date.now()
+    const age = now - ts
     if (age > REPLAY_WINDOW_MS || age < -REPLAY_WINDOW_MS) {
       warnDropOnce(channel, 'replay window exceeded')
       return null
@@ -600,9 +609,10 @@ function parseIncoming<TRole extends string>(
     // SECURITY: in-window verbatim replay. The signature covers the payload and its per-publish nonce, so the same one
     // twice is the same publish twice, and anyone with channel access could otherwise repeat it for the whole window.
     // Keyed by `expected`, not `sig`: a captured `sig` with some letters upper-cased still verifies, and keyed by `sig`
-    // each such spelling was applied again.
+    // each such spelling was applied again. It gets `ts` and the `now` the window was checked at, so it keeps the entry
+    // for as long as the window lets the envelope through.
     // WARN: a 6.0.0 node signs no nonce, so its two publishes of one event in one millisecond still look like one.
-    if (seenEnvelopes !== null && !seenEnvelopes.accept(expected, Date.now())) {
+    if (seenEnvelopes !== null && !seenEnvelopes.accept(expected, ts, now)) {
       warnDropOnce(channel, 'replayed envelope (this signature was already applied)')
       return null
     }

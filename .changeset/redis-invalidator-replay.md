@@ -30,3 +30,11 @@ allow. The check now remembers the signature as the node computes it, so every s
 and the copies are dropped as `replayed envelope (this signature was already applied)`. Nodes on 6.0.0 and this release
 send lower-case hex and keep accepting each other's envelopes, so nothing changes in a rolling upgrade. If such drops
 come in volume, someone is repeating captured envelopes on your channel: tighten the Redis ACL.
+
+**A copy of an envelope from a node whose clock runs ahead is no longer applied again.** This is a weakness of 6.0.0. A
+node remembered each signature for 30 seconds after it arrived, but it checks the window against the envelope's `ts`. An
+envelope from a node whose clock ran 10 seconds ahead still passed the window for 40 seconds after it arrived, so a copy
+sent in the last 10 of them was applied again, without the secret. The further ahead the clock, up to the 30 seconds the
+window allows, the longer that gap. A node now keeps each signature until its envelope can no longer pass the window: 30
+seconds after its `ts` or after it arrived, whichever is later. As above, the cost was load on the store, never a wrong
+allow.

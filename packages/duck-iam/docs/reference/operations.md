@@ -456,18 +456,21 @@ Notes on individual gates:
   copy with `'replayed envelope (this signature was already applied)'`. The set
   is per node, not per fleet, holds at most 5 000 signatures, and exists only in
   signed mode - an unsigned channel has nothing authentic to dedupe
-  (`envelope-replay.test.ts`,
-  `e2e-invalidation-failure-modes.e2e.test.ts`). It holds the signature this node
-  computed (`expected`), not the `sig` that arrived: `safeHexEqual` reads `A-F`
-  as `a-f`, so a copy with some letters of `sig` upper-cased still verifies. Up
-  to 6.0.0 the set held the received text, and each such spelling was applied
-  again, with no secret needed. Every publish signs a nonce of
-  its own, so one event published twice in the same millisecond gives two
-  signatures and peers apply both. Up to 6.0.0 it gave one envelope twice, and
-  peers dropped the second as a replay. That was not the same wipe: a peer that
-  had read the subject between the two writes, such as two role revokes in a row,
-  kept the state after the first one until its `cacheTTL` ran out. A node still on
-  6.0.0 publishes that way during a rolling upgrade.
+  (`envelope-replay.test.ts`, `e2e-invalidation-failure-modes.e2e.test.ts`). It
+  keeps each signature until its envelope can no longer pass the window,
+  `max(arrival, ts) + 30 s`. Up to 6.0.0 it kept each 30 s from arrival, so a
+  copy of an envelope from a node whose clock ran ahead was applied again late
+  in its window. It holds the signature this node computed (`expected`), not the
+  `sig` that arrived: `safeHexEqual` reads `A-F` as `a-f`, so a copy with some
+  letters of `sig` upper-cased still verifies. Up to 6.0.0 the set held the
+  received text, and each such spelling was applied again, with no secret
+  needed. Every publish signs a nonce of its own, so one event published twice
+  in the same millisecond gives two signatures and peers apply both. Up to 6.0.0
+  it gave one envelope twice, and peers dropped the second as a replay. That was
+  not the same wipe: a peer that had read the subject between the two writes,
+  such as two role revokes in a row, kept the state after the first one until
+  its `cacheTTL` ran out. A node still on 6.0.0 publishes that way during a
+  rolling upgrade.
 - A `v:1` envelope is refused in unsigned mode rather than accepted as
   best-effort: honouring it would let an attacker forge `instanceId`, and a
   forged match against the receiver's own id would *suppress* legitimate

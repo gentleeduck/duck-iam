@@ -106,6 +106,68 @@ describe('a signed envelope is applied at most once', () => {
     expect(n.events).toEqual([{ kind: 'subject', subjectId: 'u1' }])
   })
 
+  // SECURITY: the window is checked against the envelope's `ts`, but a signature was kept for 30 seconds after it
+  // arrived. An envelope from a node whose clock ran ahead was still inside its window after its entry went, and a copy
+  // sent then was applied again, with no secret.
+  describe('a signature is kept until its envelope can no longer pass the window', () => {
+    const T0 = 1_770_000_000_000
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    /** An envelope published at `T0 + ahead` by the publisher's clock, which a fresh node receives at `T0`. */
+    function receivedFromAhead(ahead: number) {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      const t = uniqueTenant('acme')
+      vi.setSystemTime(T0 + ahead)
+      const captured = publisher(t, SECRET)({ kind: 'subject', subjectId: 'u1' })
+      vi.setSystemTime(T0)
+      const n = node(t)
+      n.deliver(captured)
+      expect(n.events).toEqual([{ kind: 'subject', subjectId: 'u1' }])
+      return { captured, n }
+    }
+
+    it('a copy of an envelope from a clock 10 s ahead, sent 30.5 s after it, is still a replay', () => {
+      const { captured, n } = receivedFromAhead(10_000)
+      vi.setSystemTime(T0 + 30_500)
+      n.deliver(captured)
+      expect(n.events).toHaveLength(1)
+      expect(n.drops).toEqual(['replayed envelope (this signature was already applied)'])
+    })
+
+    it('it is kept to the last millisecond of that window, and one past it the window drops the copy', () => {
+      const last = receivedFromAhead(10_000)
+      vi.setSystemTime(T0 + 40_000)
+      last.n.deliver(last.captured)
+      expect(last.n.events).toHaveLength(1)
+      expect(last.n.drops).toEqual(['replayed envelope (this signature was already applied)'])
+
+      const past = receivedFromAhead(10_000)
+      vi.setSystemTime(T0 + 40_001)
+      past.n.deliver(past.captured)
+      expect(past.n.events).toHaveLength(1)
+      expect(past.n.drops).toEqual(['replay window exceeded'])
+    })
+
+    it('a clock at the far edge of the window, 30 s ahead, is held to the full window too', () => {
+      const { captured, n } = receivedFromAhead(30_000)
+      vi.setSystemTime(T0 + 60_000)
+      n.deliver(captured)
+      expect(n.events).toHaveLength(1)
+      expect(n.drops).toEqual(['replayed envelope (this signature was already applied)'])
+    })
+
+    it('control: from a clock 10 s behind, a copy is a replay until the window drops it', () => {
+      const { captured, n } = receivedFromAhead(-10_000)
+      vi.setSystemTime(T0 + 20_000)
+      n.deliver(captured)
+      expect(n.events).toHaveLength(1)
+      expect(n.drops).toEqual(['replayed envelope (this signature was already applied)'])
+    })
+  })
+
   // Hex reads `A-F` as `a-f`, so a signature with some letters upper-cased still verifies. Each such spelling counted as
   // a signature of its own, and a captured envelope could be applied again once per spelling, with no secret.
   it('the same envelope with letters of its signature in upper case is still a replay', () => {
