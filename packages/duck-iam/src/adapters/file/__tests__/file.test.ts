@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { IamEngine } from '../../../core/engine'
 import { hasIamErrorCode, type IamError, metaOf } from '../../../core/errors'
 import type { AccessControl } from '../../../core/types'
 import { runAdapterCompliance } from '../../__compliance__/compliance'
@@ -203,7 +204,7 @@ describe('IamFileAdapter', () => {
     it('refuses a policy entry that fails validation, rather than keeping the rest', async () => {
       const seeded = JSON.stringify({
         policies: {
-          good: policy,
+          good: { ...policy, id: 'good' },
           // Missing required `algorithm` and `rules` fields.
           bad: { id: 'bad', name: 'broken' },
         },
@@ -241,6 +242,72 @@ describe('IamFileAdapter', () => {
       })
       await expect(adapter.listRoles()).rejects.toThrow('IAM_UNREADABLE_ROLE')
       expect(errors[0]?.rowId).toBe('bad')
+    })
+
+    // Rows are read back by their key, and the engine keeps one role per id. A role block copied under a new key that
+    // kept the old id stood in for the original, so every holder of `viewer` got the copy's permissions.
+    it('refuses a role stored under a key that is not its id', async () => {
+      const seeded = JSON.stringify({
+        roles: {
+          viewer: { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },
+          editor: {
+            id: 'viewer',
+            name: 'Editor',
+            permissions: [
+              { action: 'read', resource: 'post' },
+              { action: 'write', resource: 'post' },
+            ],
+          },
+        },
+        assignments: { bob: [{ role: 'viewer' }] },
+      })
+      const errors: Array<{ message: string; rowId: string }> = []
+      const adapter = new IamFileAdapter<Action, Resource, Role, Scope>({
+        path: '/store.json',
+        fs: makeFakeFS(seeded),
+        onPolicyError: (err, ctx) => errors.push({ message: err.message, rowId: ctx.rowId }),
+      })
+      const engine = new IamEngine({ adapter, cacheTTL: 0 })
+      expect(await engine.can('bob', 'write', { attributes: {}, type: 'post' })).toBe(false)
+      const err = await rejected(adapter.listRoles())
+      expect(hasIamErrorCode(err, 'IAM_UNREADABLE_ROLE') && err.meta.roleId).toBe('editor')
+      expect(errors[0]).toEqual({ message: expect.stringContaining('"viewer"'), rowId: 'editor' })
+    })
+
+    // A policy under the wrong key is refused the way a broken one is: the whole store, so a deny in it still denies.
+    it('refuses a policy stored under a key that is not its id, and its deny still denies', async () => {
+      const seeded = JSON.stringify({
+        policies: {
+          'no-write-copy': {
+            algorithm: 'deny-overrides',
+            id: 'no-write',
+            name: 'No write',
+            rules: [
+              {
+                actions: ['write'],
+                conditions: { all: [] },
+                effect: 'deny',
+                id: 'r1',
+                priority: 10,
+                resources: ['post'],
+              },
+            ],
+          },
+        },
+        roles: { editor: { id: 'editor', name: 'Editor', permissions: [{ action: 'write', resource: 'post' }] } },
+        assignments: { bob: [{ role: 'editor' }] },
+      })
+      const errors: Array<{ message: string; rowId: string }> = []
+      const adapter = new IamFileAdapter<Action, Resource, Role, Scope>({
+        path: '/store.json',
+        fs: makeFakeFS(seeded),
+        onPolicyError: (err, ctx) => errors.push({ message: err.message, rowId: ctx.rowId }),
+      })
+      const err = await rejected(adapter.listPolicies())
+      expect(hasIamErrorCode(err, 'IAM_UNREADABLE_POLICY') && err.meta.policyId).toBe('no-write-copy')
+      expect(errors[0]).toEqual({ message: expect.stringContaining('"no-write"'), rowId: 'no-write-copy' })
+      const engine = new IamEngine({ adapter, cacheTTL: 0 })
+      expect(await engine.can('bob', 'write', { attributes: {}, type: 'post' })).toBe(false)
     })
 
     it('reports a malformed JSON file via onPolicyError + throws', async () => {

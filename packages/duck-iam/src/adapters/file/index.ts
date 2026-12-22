@@ -135,6 +135,15 @@ function errorCode(err: unknown): unknown {
 }
 
 /**
+ * The issue of a valid policy or role row stored under a key that is not its id.
+ * SECURITY: reads go by key and the engine goes by id, keeping one role per id, so a role copied under a new key that
+ * kept the old id stood in for the original, and its holders got the copy's permissions.
+ */
+function idIsNotKey(id: string): string {
+  return `its id "${id}" is not the key it is stored under`
+}
+
+/**
  * Persists the access store as a single JSON file; single-writer model (no external locking).
  *
  * @template TAction - Constrains valid action strings.
@@ -324,17 +333,21 @@ export class IamFileAdapter<
         }
         const parsed = parsedRaw
 
-        // Validate rows: a bad policy or role throws. Null-proto dicts block prototype pollution.
+        // Validate rows: a bad policy or role throws, and so does one whose id is not its key. Null-proto dicts block
+        // prototype pollution.
         const policies: Record<string, AccessControl.IPolicy<TAction, TResource, TRole>> = Object.create(null)
         const policiesRaw = this._rootField(parsed, 'policies')
         for (const [rowId, p] of Object.entries(policiesRaw)) {
           const policy = parsePolicyRow<TAction, TResource, TRole>(p)
-          if (policy !== null) {
+          if (policy !== null && policy.id === rowId) {
             policies[rowId] = policy
           } else {
-            const issues = validatePolicy(p)
-              .issues.map((i) => i.message)
-              .join('; ')
+            const issues =
+              policy === null
+                ? validatePolicy(p)
+                    .issues.map((i) => i.message)
+                    .join('; ')
+                : idIsNotKey(policy.id)
             this._reportPolicyError(new Error(`Invalid policy "${rowId}": ${issues}`), rowId)
             throw iamUnreadablePolicy('file', rowId, issues)
           }
@@ -343,12 +356,15 @@ export class IamFileAdapter<
         const rolesRaw = this._rootField(parsed, 'roles')
         for (const [rowId, r] of Object.entries(rolesRaw)) {
           const role = parseRoleRow<TAction, TResource, TRole, TScope>(r)
-          if (role !== null) {
+          if (role !== null && role.id === rowId) {
             roles[rowId] = role
           } else {
-            const issues = validateRole(r)
-              .issues.map((i) => i.message)
-              .join('; ')
+            const issues =
+              role === null
+                ? validateRole(r)
+                    .issues.map((i) => i.message)
+                    .join('; ')
+                : idIsNotKey(role.id)
             this._reportPolicyError(new Error(`Invalid role "${rowId}": ${issues}`), rowId)
             throw iamUnreadableRole('file', rowId, issues)
           }

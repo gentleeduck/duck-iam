@@ -411,6 +411,7 @@ read error cannot pin the adapter in permanent failure until restart.
 | `policies`, `roles`, `assignments` or `attributes` field is not an object | Throws `IAM_FILE_STORE_FIELD_INVALID` (`{ field, got }`). Treating a corrupt `policies` field as `{}` would report zero policies, which reads as "no denies exist"; a corrupt `assignments` or `attributes` would take away what those denies look at. |
 | One malformed policy row | Reported, then throws `IAM_UNREADABLE_POLICY`. |
 | One malformed role row | Reported, then throws `IAM_UNREADABLE_ROLE`. No part of the catalog loads. |
+| A valid policy or role row whose `id` is not its key | Reported and thrown the same way, with the key as the id in the error. Reads go by key and the engine keeps one role per `id`, so a role copied under a new key that kept the old `id` stood in for the original. |
 | One malformed assignment **entry** | Reported with its index, and the whole row moves into `corruptAssignments`, keyed by subject. Serving the entries that did parse is what turns a `targets.roles` deny into an allow. |
 | One malformed attributes row | Moved into `corruptAttributes`, keyed by subject. |
 

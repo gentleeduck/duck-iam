@@ -185,7 +185,7 @@ One JSON object with four maps, written with `JSON.stringify(state, null, 2)` so
 
 Points that matter when you edit it by hand:
 
-- **`policies` and `roles` are keyed by id**, and the adapter reads rows back by their *map key*, not by the `id` field inside the row. Keep them the same.
+- **`policies` and `roles` are keyed by id**, and the adapter reads rows back by their *map key*, not by the `id` field inside the row. Keep them the same: a row whose `id` is not its key is refused like a broken row, so the file does not load and every check is denied until you fix it. It used to load, and a role block copied under a new key that kept the old `id` replaced the original for everyone who held it.
 - **Assignments carry the scope inline.** An entry with no `scope` is a global grant and surfaces through `getSubjectRoles`; an entry with a `scope` surfaces only through `getSubjectScopedRoles`. A `scope` must be a non-empty string when present.
 - **Missing top-level keys are fine.** `{}` is a valid store; every map that is absent or `null` defaults to empty with no warning.
 - **A hand edit is picked up on the next load, not immediately.** Once the adapter has read the file it serves from its in-memory cache until the process restarts, and the next write overwrites your edit with the cached state. Edit while the process is stopped.
@@ -225,6 +225,7 @@ Reading the branches from the top: the containment check runs first, so a hostil
 | `policies`, `roles`, `assignments` or `attributes` is present, not `null`, and not an object | throws `IAM_FILE_STORE_FIELD_INVALID` (`meta: { field, got }`). An empty list counts too: write `{}`, or leave the field out | no |
 | A **policy** row fails `parsePolicyRow` | reported, then the read **throws** `IAM_UNREADABLE_POLICY` (`meta: { adapter: 'file', policyId, detail }`) - no policy is returned | yes, with the row's key and the validator's issues |
 | A **role** row fails `parseRoleRow` | reported, then the read **throws** `IAM_UNREADABLE_ROLE` (`meta: { adapter: 'file', roleId, detail }`) - no role is returned | yes, with the row's key and the validator's issues |
+| A policy or role row is valid, but its `id` is not the key it is stored under | the same as a row that fails to parse: reported, then the read **throws** `IAM_UNREADABLE_POLICY` or `IAM_UNREADABLE_ROLE`, with the key as `policyId` or `roleId` | yes, with the row's key, and a `detail` that names the `id` |
 | One `assignments` entry is malformed | that subject is marked corrupt: reading or changing its roles **throws** `IAM_FILE_ASSIGNMENTS_CORRUPT` (`meta: { subjectId }`). The row stays in the file as it was, so repair it there | yes, with the index of the entry |
 | One `attributes` row is not an object, or holds a value nested deeper than one flat record | that subject is marked corrupt; `getSubjectAttributes` **throws** `IAM_ATTRIBUTES_CORRUPT` (`meta: { adapter: 'file', subjectId, reason: 'not-object' }`) until an admin write replaces it | yes |
 | Subject id is `__proto__` or `constructor` | reads return `[]` / `{}`; writes do not touch `Object.prototype` | no |

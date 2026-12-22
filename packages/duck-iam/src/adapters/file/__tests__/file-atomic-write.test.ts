@@ -52,7 +52,7 @@ describe('file adapter writes atomically when the driver supports rename', () =>
 
   it('leaves the previous contents intact when the rename never happens', async () => {
     const { files, fs } = fakeFs(true)
-    files.set(PATH, JSON.stringify({ policies: { old: policy }, roles: {} }))
+    files.set(PATH, JSON.stringify({ policies: { old: { ...policy, id: 'old' } }, roles: {} }))
     const failing: IamFile.IFS = {
       ...fs,
       async rename() {
@@ -61,7 +61,7 @@ describe('file adapter writes atomically when the driver supports rename', () =>
     }
     const adapter = new IamFileAdapter({ fs: failing, path: PATH, rootDir: ROOT })
     await expect(adapter.savePolicy(policy)).rejects.toThrow('crash before rename')
-    expect(JSON.parse(files.get(PATH) ?? '{}').policies.old.id).toBe('p1')
+    expect(JSON.parse(files.get(PATH) ?? '{}').policies.old.id).toBe('old')
   })
 
   it('falls back to an in-place write when the driver has no rename', async () => {
@@ -161,7 +161,10 @@ describe('concurrent flushes are serialised', () => {
 
   it('a write issued after a failure succeeds, and the refused write is not in it', async () => {
     const { files, fs } = fakeFs(true)
-    files.set(PATH, JSON.stringify({ assignments: {}, attributes: {}, policies: { old: policy }, roles: {} }))
+    files.set(
+      PATH,
+      JSON.stringify({ assignments: {}, attributes: {}, policies: { old: { ...policy, id: 'old' } }, roles: {} }),
+    )
     const adapter = new IamFileAdapter({ fs: flakyOnce(fs), path: PATH, rootDir: ROOT })
 
     await expect(adapter.savePolicy({ ...policy, id: 'doomed' })).rejects.toThrow('transient')
