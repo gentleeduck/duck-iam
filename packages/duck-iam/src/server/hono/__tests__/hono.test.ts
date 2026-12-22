@@ -1,4 +1,4 @@
-import { type Context, Hono, type MiddlewareHandler } from 'hono'
+import { Context, Hono, type MiddlewareHandler } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamEngine } from '../../../core/engine'
@@ -437,6 +437,19 @@ describe('iamAccessMiddleware under a mount point (hono)', () => {
     const routed = { ...ctx, req: { ...ctx.req, routeIndex: 0 } }
     await iamAccessMiddleware(engine, { getUserId: () => 'u' })(
       routed,
+      vi.fn(async () => undefined),
+    )
+    expect(can.mock.calls[0]?.[2]?.type).toBe(IAM_UNKNOWN_RESOURCE)
+  })
+
+  // INFO: as the Hono page says. A unit test that builds a Context this way goes through `app.request()` instead.
+  it("refuses a Context built with Hono's own class outside app.request(), which has routeIndex but no route", async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+    const c = new Context(new Request('http://x/posts/1'))
+    expect(c.req.routeIndex).toBe(0)
+    await iamAccessMiddleware(engine, { getUserId: () => 'u' })(
+      c as never,
       vi.fn(async () => undefined),
     )
     expect(can.mock.calls[0]?.[2]?.type).toBe(IAM_UNKNOWN_RESOURCE)

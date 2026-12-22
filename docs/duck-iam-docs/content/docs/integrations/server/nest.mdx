@@ -219,7 +219,11 @@ So `@Controller('posts')` with `@Get(':id')` infers `posts`, and `@Controller('a
 
 The global prefix, the URI version and a `RouterModule` path are not part of the route's own path. Under `app.setGlobalPrefix('api')`, `app.enableVersioning({ type: VersioningType.URI })` or `RouterModule.register([{ path: 'admin', module: AdminModule }])`, `@Controller('posts')` with `@Get(':id')` is still the type `posts`, on Express and on Fastify. A version in a header or a media type never was in the path.
 
-Before 6.0.1 the guard read the matched template, which starts with all three, so every route under `setGlobalPrefix('api')` was the type `api`, `v1` under URI versioning, and the module's path under `RouterModule`. A policy written for that type stops matching on upgrade: write it for the route's own type. To see what each request is checked as, log it from the engine:
+Before 6.0.1 the guard read the matched template, which starts with all three, so every route under `setGlobalPrefix('api')` was the type `api`, `v1` under URI versioning, and the module's path under `RouterModule`. A policy written for that type stops matching on upgrade. For a deny, that means it stops protecting. Under `RouterModule.register([{ path: 'admin', module: AdminModule }])`, as above, or under `setGlobalPrefix('admin')`, a deny on `admin` refused `/admin/users/5`. That request is now checked as `users`, the deny does not apply, and a broader allow, such as `read` on `*`, lets it through. Before upgrading, write such a deny for each route's own type, or name the resource with `@IamAuthorize({ resource })`.
+
+A catch-all route, such as `@Get('*')` with `infer: true`, took its type from the prefix or the module path. It now has no type of its own and is refused, as it already was without a prefix. A policy cannot fix that: name the resource in the decorator, as `@IamAuthorize({ resource: 'files' })`.
+
+To see what each request is checked as, log it from the engine:
 
 ```ts
 const engine = new IamEngine({

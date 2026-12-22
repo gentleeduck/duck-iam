@@ -18,9 +18,25 @@ parameter or a wildcard can cover more than one segment, so it is refused: pass 
 reads the type from the paths of the controller and the handler, without the prefix, the version and the module path, on
 Express and on Fastify alike.
 
-If you wrote a policy for the prefix type, such as `api`, it stops matching on upgrade. Write it for the real type, such
-as `admin` or `posts`. To see what each request is checked as, log `req.resource` from the engine's `afterEvaluate`
-hook. The Hono and Nest pages show how.
+**Before you upgrade, check every policy written for the type of a prefix.** A policy for the prefix type, such as
+`api`, stops matching. An allow on it stops allowing. A deny on it stops protecting the routes below the prefix, and a
+broader allow, such as `read` on `*`, decides them instead. A deny on `admin` refused `/admin/users/5` under
+`app.use('/admin/*', ...)`, `app.all('/admin/*', ...)`, `app.route('/admin', ...)` or `basePath('/admin')` on Hono, and
+under `app.setGlobalPrefix('admin')` or a `RouterModule` path `admin` on Nest. After the upgrade that request is checked
+as `users`, and the deny does not apply. Write such a deny for each real type below the prefix, or name the resource on
+those routes (`iamGuard` on Hono, `@IamAuthorize({ resource })` on Nest), then confirm with the log below.
+
+A Nest catch-all route under a global prefix or a module path, such as `@Get('*')` with `@IamAuthorize()` under
+`setGlobalPrefix('api')`, took its type from them. It now has no type of its own and is refused, as it already was
+without a prefix. Rewriting a policy does not help there: name the resource, as in
+`@IamAuthorize({ resource: 'files' })`.
+
+A Hono `Context` built with Hono's own class outside `app.request()`, as some unit tests do, carries Hono's
+`routeIndex` but no route, so the middleware now refuses it. Test through `app.request()`. A plain object with no
+`routeIndex` still has its whole path read.
+
+To see what each request is checked as, log `req.resource` from the engine's `afterEvaluate` hook. The Hono and Nest
+pages show how.
 
 **The Nest guard names the file a wildcard route matched.** `@Get('files/*')` gives the path as `params['*']` on
 Fastify, and as the list `params.path` on Express, where Nest renames the route `/files/{*path}`. The guard read only
