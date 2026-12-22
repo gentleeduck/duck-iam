@@ -396,13 +396,21 @@ function segmentsOf(path: string): string[] {
 }
 
 /**
+ * Router syntax in a segment of a route path: a wildcard `*`, a group `{}`, a regular expression `()` or `[]`, a
+ * modifier `?`, `+` or `!`, a parameter `:` past the segment's start, an escape `\`, or a `%`.
+ */
+const ROUTER_SYNTAX = /[*{}()[\]?+!:\\%]/
+
+/**
  * Resource type from the first literal segment of a route path: `root` with none.
- * SECURITY: a `%` or `*` segment gives {@link IAM_UNKNOWN_RESOURCE}; `'*'` is the engine's wildcard pattern.
+ * SECURITY: a segment with router syntax in it gives {@link IAM_UNKNOWN_RESOURCE}. It matches other text than itself,
+ * so it names no type: `'*'` is the engine's wildcard pattern, and read as text, `@Controller('posts{/:slug}')` was the
+ * type `posts{`, which a deny on `posts` does not cover.
  */
 function typeOfSegments(segments: readonly string[]): string {
   const first = segments.find((segment: string) => !segment.startsWith(':'))
   if (first === undefined) return 'root'
-  return first.includes('%') || first.includes('*') ? IAM_UNKNOWN_RESOURCE : first
+  return ROUTER_SYNTAX.test(first) ? IAM_UNKNOWN_RESOURCE : first
 }
 
 /** Nest's metadata key for the paths `@Controller()` and `@Get()` record: `PATH_METADATA` in `@nestjs/common`. */

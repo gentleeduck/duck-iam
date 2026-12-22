@@ -44,3 +44,9 @@ Fastify, and as the list `params.path` on Express, where Nest renames the route 
 the wildcard when the route names no `:id`, and refuses a path with an empty, `.` or `..` segment, or with a `\`, as it
 does for the list `/files/*id` gives on Express. `/files/` itself names no file. A wildcard of another name, such as
 `files/*rest`, is still not read: name it `id`, or pass `getResourceId`.
+
+**A Nest route path written in router syntax names no type.** With `@IamAuthorize()`, `@Controller('posts{/:slug}')`
+was the type `posts{`, which a deny on `posts` does not cover, while Express's middleware checks `/posts/1` as `posts`.
+A first literal segment with router syntax in it, such as a group `{}`, a regular expression, a modifier `?`, `+` or
+`!`, or a parameter inside the segment, as in `v:version`, is now refused. Name the resource on such a route:
+`@IamAuthorize({ resource: 'posts' })`.

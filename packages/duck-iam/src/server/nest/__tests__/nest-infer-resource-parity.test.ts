@@ -74,6 +74,9 @@ describe('route template', () => {
     ['/*', IAM_UNKNOWN_RESOURCE],
     ['*', IAM_UNKNOWN_RESOURCE],
     ['/:id', 'root'],
+    // SECURITY: router syntax matches other text than itself, so it names no type.
+    ['/posts{/:slug}/:id', IAM_UNKNOWN_RESOURCE],
+    ['/v:version/admin', IAM_UNKNOWN_RESOURCE],
   ])('%s -> %s', async (routePath, expected) => {
     expect(await inferredResource({ path: '/whatever/1', routePath })).toBe(expected)
   })
@@ -263,6 +266,16 @@ describe('under a global prefix, a version or a module path (a real Nest app)', 
 
   // SECURITY: on Express, Nest renames `@Get('*')` to `{*path}`, and the guard read no id from it, so a deny on one
   // file never fired there, while Fastify's `params['*']` was read.
+  // SECURITY: read as text, `posts{/:slug}` was the type `posts{`, which a deny on `posts` does not cover, while
+  // Express's own middleware checks `/posts/1` as `posts`.
+  it('a route path written in router syntax names no type', async () => {
+    const posts = controller('posts{/:slug}', ':id')
+    expect(await checked({ controllers: [posts] }, '/posts/1', '/posts/s/1')).toEqual([
+      `200 ${IAM_UNKNOWN_RESOURCE}/1`,
+      `200 ${IAM_UNKNOWN_RESOURCE}/1`,
+    ])
+  })
+
   it('a wildcard route checks the file it matched, as on Fastify', async () => {
     const files = controller('files', '*')
     const setup = (app: INestApplication) => app.setGlobalPrefix('api')
@@ -314,6 +327,11 @@ describe("the route's own paths", () => {
     ['files', '*', 'files'],
     ['/', '*', IAM_UNKNOWN_RESOURCE],
     ['%61dmin', ':id', IAM_UNKNOWN_RESOURCE],
+    ['posts{/:slug}', ':id', IAM_UNKNOWN_RESOURCE],
+    [':tenant', 'files{.:ext}', IAM_UNKNOWN_RESOURCE],
+    ['v:version', 'admin/:id', IAM_UNKNOWN_RESOURCE],
+    ['posts(.*)', ':id', IAM_UNKNOWN_RESOURCE],
+    ['posts', 'ab?cd', 'posts'],
   ])('@Controller(%j) @Get(%j) is %s, whatever the prefix', async (paths, handlerPaths, expected) => {
     expect(await inferredDecoratedResource({ handlerPaths, paths, routePath: '/api/v1/x/y' })).toBe(expected)
   })

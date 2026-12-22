@@ -211,9 +211,12 @@ export class PostsController {
 | `files`, `*path` | `files` |
 | none, `*` or `*path` | `unknown` |
 | `%61dmin`, `:id` | `unknown` |
+| `posts{/:slug}`, `:id` | `unknown` |
 | `:id` or none, none | `root` |
 
 So `@Controller('posts')` with `@Get(':id')` infers `posts`, and `@Controller('admin')` with `@Get('users/:id/roles')` infers `admin`, not `roles`. Taking the *last* segment (the historical behaviour) authorized `/posts/42` against `42` on any platform with no `request.route`. Returning `'*'` verbatim was worse: `'*'` is the engine's wildcard *pattern* sentinel, so a `@Get('*')` route matched every `resources: ['*']` allow and no targeted deny.
+
+A segment written in router syntax names no type either: a group such as `posts{/:slug}` or `files{.:ext}`, a regular expression, a modifier `?`, `+` or `!`, a parameter inside a segment such as `v:version`, or an escape. It matches other text than itself, so it is the refusal token. Before 6.0.1 `@Controller('posts{/:slug}')` was the type `posts{`, which a deny on `posts` does not cover. Name the resource on such a route: `@IamAuthorize({ resource: 'posts' })`.
 
 #### Under a global prefix, a version or a module path
 
