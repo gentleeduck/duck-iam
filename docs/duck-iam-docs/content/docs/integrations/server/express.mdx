@@ -109,6 +109,8 @@ This sequence diagram traces `DELETE /posts/42` through the Express stack with `
 
 Every extractor runs **inside** the `try`, `getUserId` included, so a throwing or rejecting one reaches `onError` rather than the framework boundary. That placement is Express-specific in its consequences: `getUserId` is the extractor most likely to do I/O - JWT verification, a session lookup, an IdP call - and an Express 4 middleware that returns a rejected promise writes nothing to the socket, so the client hung until it timed out.
 
+The other extractors are typed as synchronous, but one that is `async` in plain JavaScript or through a cast is awaited too, and its rejection reaches `onError`. Up to 6.0.0 only `getUserId` was: the engine took the promise itself for the action, resource, environment or scope, so the check was denied or ran without the value, and a promise that rejected stopped the process.
+
 The one call outside it is your route. `next()` runs after the check is over, so an error the route throws reaches Express's own error middleware. It is never answered by `onError` as if the authorization had failed.
 
 ## `iamAccessMiddleware`

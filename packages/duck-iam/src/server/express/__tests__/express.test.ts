@@ -1502,3 +1502,120 @@ describe('an Express hook that fails halfway through its answer has the response
     }
   })
 })
+
+/** A request `user-viewer` may make: viewers read posts. */
+const VIEWER_READ = { method: 'GET', params: { id: '1' }, path: '/post/1', user: { id: 'user-viewer' } }
+
+/** An extractor that is async in plain JavaScript, or through a cast, and answers `value`. */
+const resolving = (value: unknown) => async () => {
+  await Promise.resolve()
+  return value
+}
+
+/** An extractor that is async and fails, as a lookup against a store that is down does. */
+const rejecting = async () => {
+  await Promise.resolve()
+  throw new Error('lookup failed')
+}
+
+type Extractors = Record<string, unknown>
+type ExpressGate = ReturnType<typeof iamAccessMiddleware>
+
+/**
+ * The extractors each gate takes, the value an async one answers, and where that value lands among `engine.can`'s
+ * arguments: `(subject, action, resource, environment, scope)`.
+ */
+const ASYNC_EXTRACTORS: [string, (opts: Extractors) => ExpressGate, string, unknown, (args: unknown[]) => unknown][] = [
+  ['iamAccessMiddleware getAction', (o) => iamAccessMiddleware(o.engine as never, o), 'getAction', 'read', (a) => a[1]],
+  [
+    'iamAccessMiddleware getResource',
+    (o) => iamAccessMiddleware(o.engine as never, o),
+    'getResource',
+    { attributes: {}, id: '1', type: 'post' },
+    (a) => a[2],
+  ],
+  [
+    'iamAccessMiddleware getEnvironment',
+    (o) => iamAccessMiddleware(o.engine as never, o),
+    'getEnvironment',
+    { ip: '10.0.0.1' },
+    (a) => a[3],
+  ],
+  ['iamAccessMiddleware getScope', (o) => iamAccessMiddleware(o.engine as never, o), 'getScope', 'org-1', (a) => a[4]],
+  ['iamGuard getScope', (o) => iamGuard(o.engine as never, 'read', 'post', o), 'getScope', 'org-1', (a) => a[4]],
+  [
+    'iamGuard getResourceId',
+    (o) => iamGuard(o.engine as never, 'read', 'post', o),
+    'getResourceId',
+    '7',
+    (a) => (a[2] as { id?: string }).id,
+  ],
+  [
+    'iamGuard getEnvironment',
+    (o) => iamGuard(o.engine as never, 'read', 'post', o),
+    'getEnvironment',
+    { ip: '10.0.0.1' },
+    (a) => a[3],
+  ],
+]
+
+// SECURITY: the gates read these extractors without awaiting them. An async one, from plain JavaScript or a cast, handed
+// the engine a promise for an action, resource, environment or scope, and a promise that rejected went unhandled, which
+// stops the process. Only `getUserId` was awaited.
+describe('an Express extractor that is async in plain JavaScript is awaited', () => {
+  it.each(ASYNC_EXTRACTORS)('%s that resolves hands the engine its value', async (_name, gate, key, value, arg) => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    const next = vi.fn()
+    const res = makeRes()
+    await gate({ engine, [key]: resolving(value) })(VIEWER_READ as never, res as never, next)
+    expect(can).toHaveBeenCalledOnce()
+    expect(arg(can.mock.calls[0] ?? [])).toEqual(value)
+  })
+
+  it.each(ASYNC_EXTRACTORS.slice(0, 2))(
+    '%s that resolves lets an allowed request through',
+    async (_name, gate, key, value) => {
+      const next = vi.fn()
+      await gate({ engine: makeEngine(), [key]: resolving(value) })(VIEWER_READ as never, makeRes() as never, next)
+      expect(next).toHaveBeenCalledOnce()
+    },
+  )
+
+  it.each(ASYNC_EXTRACTORS)('%s that rejects reaches onError', async (_name, gate, key) => {
+    const onError = vi.fn((_err: Error, _req: unknown, res: MockRes) => res.status(503).json({ error: 'down' }))
+    const next = vi.fn()
+    const res = makeRes()
+    expect(
+      await settle(() =>
+        gate({ engine: makeEngine(), [key]: rejecting, onError })(VIEWER_READ as never, res as never, next),
+      ),
+    ).toEqual(CLEAN)
+    expect(onError).toHaveBeenCalledOnce()
+    expect(onError.mock.calls[0]?.[0]?.message).toBe('lookup failed')
+    expect(next).not.toHaveBeenCalled()
+    expect(res.statusCode).toBe(503)
+  })
+
+  it('an extractor that throws after an async one answered leaves no rejection unhandled', async () => {
+    const onError = vi.fn((_err: Error, _req: unknown, res: MockRes) => res.status(503).json({ error: 'down' }))
+    const gate = iamAccessMiddleware(makeEngine(), {
+      getAction: rejecting as never,
+      getResource: () => {
+        throw new Error('no resource')
+      },
+      onError: onError as never,
+    })
+    expect(await settle(() => gate(VIEWER_READ as never, makeRes() as never, vi.fn()))).toEqual(CLEAN)
+    expect(onError.mock.calls[0]?.[0]?.message).toBe('no resource')
+  })
+
+  it('control: a synchronous extractor still answers without waiting a turn', async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    const next = vi.fn()
+    await iamAccessMiddleware(engine, { getScope: () => 'org-1' })(VIEWER_READ as never, makeRes() as never, next)
+    expect(can.mock.calls[0]?.[4]).toBe('org-1')
+    expect(next).toHaveBeenCalledOnce()
+  })
+})

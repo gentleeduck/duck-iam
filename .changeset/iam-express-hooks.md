@@ -33,6 +33,11 @@ both modes, or the subject id when it allows. If it returns a number such as a d
 `row.is_admin === 1`. If it returns your own user object and that object has one of those fields, or holds only
 booleans, it is now refused: return the user's id instead.
 
+**The Express gates await an async extractor.** `getAction`, `getResource`, `getEnvironment`, `getScope` and
+`getResourceId` are typed as synchronous, but one that is `async` in plain JavaScript or through a cast handed the
+engine its promise, so the check was denied or ran without the value, and a promise that rejected stopped the process.
+Each is now awaited when it answers a promise, and a rejection reaches `onError`.
+
 **The Nest guard awaits an async `getUserId`.** It read the promise as no subject, so every request got a 401, and a
 promise that rejected went unhandled. It now reaches `onError`, as on the other frameworks.
 

@@ -18,9 +18,9 @@ export function iamHookOr<TArgs extends unknown[]>(
 /**
  * True for anything `await` treats as a promise, so a hook's answer is awaited only when it is one.
  * NOTE: a copy of the engine's, so the server integrations do not import the engine. Reading `then` can throw, so call
- * it inside a `try`.
+ * it inside a `try`. Generic, so `isThenable(x) ? await x : x` keeps the type of a callback typed as synchronous.
  */
-export function isThenable(value: unknown): value is PromiseLike<unknown> {
+export function isThenable<T>(value: T): value is T & PromiseLike<Awaited<T>> {
   if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return false
   return typeof Reflect.get(value, 'then') === 'function'
 }

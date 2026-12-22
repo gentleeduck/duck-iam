@@ -307,6 +307,18 @@ async function answerError(err: Error, req: Req, res: Res, onError: IamExpress.O
 }
 
 /**
+ * Marks a promise an extractor answered as handled, when a later extractor threw before it could be awaited: its
+ * rejection would otherwise go unhandled, which stops the process. The error that is reported is the one thrown.
+ */
+function ignoreRejection(answer: unknown): void {
+  try {
+    if (isThenable(answer)) answer.then(undefined, () => undefined)
+  } catch {
+    // Its `then` cannot be read, so it is no promise.
+  }
+}
+
+/**
  * The default `onError` of the gates and the admin router. A hook's error that reaches it is logged first, as Hono and
  * Next log a hook that throws: otherwise a broken hook is a 500 nobody can explain. The gate's own errors are not.
  */
@@ -409,9 +421,32 @@ export function iamAccessMiddleware<
   return async (req, res, next) => {
     // INFO: `getUserId` runs inside the shared check because it may do I/O, and Express 4 answers nothing for a
     // rejected middleware promise, leaving the client to time out.
-    const result = await iamRunAccessCheck(req, getUserId, (userId) =>
-      engine.can(userId, getAction(req), getResource(req), getEnvironment(req), getScope?.(req)),
-    )
+    const result = await iamRunAccessCheck(req, getUserId, (userId) => {
+      // SECURITY: an extractor typed as synchronous may still be async, in plain JavaScript or through a cast. The
+      // engine took its promise for the action, resource, environment or scope, and a rejection went unhandled, which
+      // stops the process. Such an answer is awaited inside the check's try; a synchronous one is not, so the usual
+      // path neither waits a turn nor allocates.
+      let action: TAction | undefined
+      let resource: IamRequest.IResource<TResource> | undefined
+      let environment: IamRequest.IEnvironment | undefined
+      try {
+        action = getAction(req)
+        resource = getResource(req)
+        environment = getEnvironment(req)
+        const scope = getScope?.(req)
+        if (isThenable(action) || isThenable(resource) || isThenable(environment) || isThenable(scope)) {
+          return Promise.all([action, resource, environment, scope]).then(([a, r, e, s]) =>
+            engine.can(userId, a, r, e, s),
+          )
+        }
+        return engine.can(userId, action, resource, environment, scope)
+      } catch (err) {
+        ignoreRejection(action)
+        ignoreRejection(resource)
+        ignoreRejection(environment)
+        throw err
+      }
+    })
     if (result.phase !== 'ok') return respondToRefusal(result, req, res, onDenied, onError)
     // NOTE: outside the check, as in the hono and next guards, so a route's own error reaches Express's error
     // middleware rather than being answered here as an authorization failure.
@@ -487,12 +522,18 @@ export function iamGuard<
 
   return async (req, res, next) => {
     const result = await iamRunAccessCheck(req, getUserId, async (userId) => {
-      const scope = staticScope ?? getScope?.(req)
-      const resourceId = getResourceId(req)
+      // SECURITY: each extractor's answer is awaited when it is a promise, as in `iamAccessMiddleware`, and at once, so a
+      // rejection reaches `onError` and none is left unhandled.
+      const scopeAnswer = staticScope ?? getScope?.(req)
+      const scope = isThenable(scopeAnswer) ? await scopeAnswer : scopeAnswer
+      const idAnswer = getResourceId(req)
+      const resourceId = isThenable(idAnswer) ? await idAnswer : idAnswer
       const attributes = getResourceAttributes
         ? await getResourceAttributes(req, { action, resource: resourceType, resourceId, scope })
         : {}
-      return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, getEnvironment(req), scope)
+      const environmentAnswer = getEnvironment(req)
+      const environment = isThenable(environmentAnswer) ? await environmentAnswer : environmentAnswer
+      return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, environment, scope)
     })
     if (result.phase !== 'ok') return respondToRefusal(result, req, res, onDenied, onError)
     // NOTE: outside the check, for the same reason as the middleware above.
