@@ -285,6 +285,24 @@ describe('the docs say which request data is only a claim', () => {
     )
     expect(overview).toContain('must belong to the scope it is checked in')
   })
+
+  // On APFS and NTFS `SECRET.txt` opens `secret.txt` under another id, so a deny on the one missed the other.
+  it('the whole-path section says where one id per file holds, and keys rules on the real path elsewhere', () => {
+    const section = sectionOf(
+      read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx'),
+      '### My route matches a whole path',
+    )
+    expect(section).not.toContain('One id per file, however the path is written')
+    expect(section).toMatch(/ignores? case/)
+    expect(section).toMatch(/Unicode normali[sz]ation/)
+    // Lower-casing the path misses what APFS folds: it opens `secret.txt` for the name written with a long s.
+    expect(section).toContain('\u017fecret.txt')
+    expect(fenced(section, true).join('\n')).toContain('realpathSync.native')
+
+    const reference = sectionOf(read('packages/duck-iam/docs/reference/server.md'), '### 2.7')
+    expect(reference).toMatch(/ignores? case/)
+    expect(reference).toContain('realpathSync.native')
+  })
 })
 
 describe('the engine reference keeps up with the config type', () => {

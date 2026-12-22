@@ -229,7 +229,7 @@ Pass `getResourceId`. Every guard takes it: `iamGuard` in Express and Hono, `wit
 
 A catch-all route, `/files/*id` in Express 5 or `[...id]` in Next.js, gives its parameter as a list of path segments. The guards join the one called `id` with `/`, so the resource id is the path the route matched, such as `2026/plan.txt`, and that is what a rule on `resource.id` compares.
 
-A path that names a file in more than one way is refused: one with an empty, `.` or `..` segment, or with a `\`, such as `secret/`, `/secret` or `x/../secret`. A deny on `secret` would not cover those, while `path.join` opens the same file for them. The same goes for a route's `:id`, since Express, Nest and Hono decode a `%2F` in it into a `/`. The guard answers such a request through `onError`, with `IAM_VALIDATION_FAILED`.
+A path that names a file in more than one way through its slashes and dots is refused: one with an empty, `.` or `..` segment, or with a `\`, such as `secret/`, `/secret` or `x/../secret`. A deny on `secret` would not cover those, while `path.join` opens the same file for them. The same goes for a route's `:id`, since Express, Nest and Hono decode a `%2F` in it into a `/`. The guard answers such a request through `onError`, with `IAM_VALIDATION_FAILED`.
 
 If the parameter has another name, read it through `iamResourceIdOf`, which joins the list and refuses such a path as the guards do. If you call the engine yourself, join the list first. What your own `getResourceId` returns is passed on as it is, and the engine denies a request whose id is a list, because no rule could match it. That includes a query parameter or a body field that the caller sent twice.
 
@@ -241,13 +241,33 @@ If the parameter has another name, read it through `iamResourceIdOf`, which join
 ```ts
 import path from 'node:path'
 
-/** One id per file, however the path is written: `secret/` and `x/../secret` are `/secret` too. */
+/** One id per path, however its slashes and dots are written: `secret/` and `x/../secret` are `/secret` too. */
 const fileIdOf = (req: Request) => path.posix.resolve('/', [req.params.path].flat().join('/'))
 
 app.get('/files/*path', iamGuard(engine, 'read', 'file', { getResourceId: fileIdOf }), (req, res) => {
   res.sendFile(fileIdOf(req), { root: FILES_DIR })
 })
 ```
+
+That is one id per file only where the file system tells every spelling of a name apart, as Linux does by default. macOS and Windows ignore case, so `SECRET.txt` and `Secret.TXT` open `secret.txt` there. macOS also ignores Unicode normalization, so `café.txt` written with a combining accent, `e` and then U+0301, opens the `café.txt` written with `é`. Each spelling is another id, so a deny on `/secret.txt` misses the others, and the same goes for the id the guards take from the route themselves. Lower-casing the path is not enough: macOS also opens `secret.txt` for `ſecret.txt`, written with a long s.
+
+On such a file system, key the rules on an id the file has only once: the id of its record, where files have one, or its real path. `fs.realpathSync.native` gives that path with each name spelled as the disk stores it:
+
+```ts
+import { realpathSync } from 'node:fs'
+
+const ROOT = realpathSync.native(FILES_DIR)
+
+/** The file's own path under ROOT: `SECRET.txt`, `Secret.TXT` and `secret.txt` all give `/secret.txt`. */
+const realFileIdOf = (req: Request) =>
+  `/${path.relative(ROOT, realpathSync.native(path.join(ROOT, fileIdOf(req)))).split(path.sep).join('/')}`
+
+app.get('/files/*path', iamGuard(engine, 'read', 'file', { getResourceId: realFileIdOf }), (req, res) => {
+  res.sendFile(fileIdOf(req), { root: FILES_DIR })
+})
+```
+
+Write the rules with the names as the disk stores them. A link gets the id of the file it points to. A file that is not there has no real path, so `realpathSync.native` throws, and the guard answers through `onError`.
 
 ### Owner checks
 
