@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { IamError, metaOf } from '../../errors'
 import type { AccessControl, IamRequest } from '../../types'
 import { evalConditionGroup, matchesUnconditionally } from '../conditions'
-import { evalCondition } from '../conditions.libs'
+import { evalCondition, groupKeyOf } from '../conditions.libs'
 
 const req: IamRequest.IAccessRequest = {
   action: 'read',
@@ -184,5 +184,45 @@ describe('a list item that is neither a condition nor a group is refused', () =>
   it('reads as no unconditional match', () => {
     expect(matchesUnconditionally(group({ all: holed() }))).toBe(false)
     expect(matchesUnconditionally(group({ none: [null] }))).toBe(false)
+  })
+})
+
+// PERF: `matchesUnconditionally` returns early for a group with `any` or with items. It must answer as reading every key
+// first does, or the compiled table makes a constant cell of a refused group.
+describe('matchesUnconditionally answers as the full key check does', () => {
+  const reference = (node: object): boolean => {
+    const key = groupKeyOf(node)
+    if (key === 'all' || key === 'none') {
+      const list: unknown = Reflect.get(node, key)
+      return Array.isArray(list) && list.length === 0
+    }
+    return key === '' && Object.keys(node).length === 0
+  }
+  const lists: unknown[] = [[], [isEng], undefined, null, 'x', {}]
+  const shapes: object[] = [{}, { extra: 1 }, { extra: undefined }, Object.create({ all: [] }), []]
+  for (const a of lists) {
+    for (const b of lists) {
+      for (const [one, two] of [
+        ['all', 'none'],
+        ['all', 'any'],
+        ['none', 'any'],
+        ['all', 'extra'],
+        ['none', 'extra'],
+        ['any', 'extra'],
+      ]) {
+        shapes.push({ [String(one)]: a }, { [String(one)]: a, [String(two)]: b })
+      }
+    }
+  }
+
+  it('on every shape built from these keys and values', () => {
+    for (const node of shapes) {
+      expect(matchesUnconditionally(group(node)), JSON.stringify(node)).toBe(reference(node))
+    }
+  })
+
+  it('CONTROL: the shapes include both answers', () => {
+    expect(shapes.some((node) => reference(node))).toBe(true)
+    expect(shapes.some((node) => !reference(node))).toBe(true)
   })
 })

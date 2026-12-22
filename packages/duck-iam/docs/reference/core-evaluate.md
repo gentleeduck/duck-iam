@@ -489,6 +489,10 @@ Behaviours that follow from that shape:
 // conditions.ts
 export function matchesUnconditionally(group: AccessControl.IConditionGroup | undefined): boolean {
   if (group === null || typeof group !== 'object') return false
+  // A group with `any`, or with a list that has items, is not unconditional whatever else it holds.
+  if ('any' in group) return false
+  const items: unknown = 'all' in group ? group.all : 'none' in group ? group.none : undefined
+  if (items !== undefined && !(Array.isArray(items) && items.length === 0)) return false
   const key = groupKeyOf(group)
   if (key === 'all') return Array.isArray(group.all) && group.all.length === 0
   if (key === 'none') return Array.isArray(group.none) && group.none.length === 0

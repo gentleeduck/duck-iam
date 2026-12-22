@@ -141,6 +141,11 @@ export function evalConditionGroup(
  */
 export function matchesUnconditionally(group: AccessControl.IConditionGroup | undefined): boolean {
   if (group === null || typeof group !== 'object') return false
+  // PERF: a group with `any`, or with a list that has items, is not unconditional whatever else it holds, so its other
+  // keys are read only for an empty list or no list. Indexing a policy and compiling the table ask this of every rule.
+  if ('any' in group) return false
+  const items: unknown = 'all' in group ? group.all : 'none' in group ? group.none : undefined
+  if (items !== undefined && !(Array.isArray(items) && items.length === 0)) return false
   const key = groupKeyOf(group)
   if (key === 'all') return Array.isArray(group.all) && group.all.length === 0
   if (key === 'none') return Array.isArray(group.none) && group.none.length === 0
