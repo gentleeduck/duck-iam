@@ -40,6 +40,9 @@ export function useCan(input: ICanInput | null) {
 		staleTime: 5_000,
 		queryFn: async () => {
 			if (!currentUserId || !input) return false;
+			// WARN: the engine takes the scope from the fifth argument only. In the
+			// fourth, the environment, it is just another value, so a role
+			// assigned in a workspace would not count.
 			const decision = await engine.can(
 				currentUserId,
 				input.action,
@@ -48,7 +51,8 @@ export function useCan(input: ICanInput | null) {
 					id: input.resource.id,
 					attributes: input.resource.attributes ?? {},
 				} as never,
-				input.scope ? ({ scope: input.scope } as never) : undefined,
+				undefined,
+				input.scope,
 			);
 			if (typeof decision === "boolean") return decision;
 			const d = decision as { allowed?: boolean };
@@ -107,6 +111,7 @@ export function useExplain(input: ICanInput | null) {
 		staleTime: 5_000,
 		queryFn: async () => {
 			if (!currentUserId || !input) return null;
+			// WARN: the scope is the fifth argument here too, as in `useCan`.
 			return engine.explain(
 				currentUserId,
 				input.action,
@@ -115,7 +120,8 @@ export function useExplain(input: ICanInput | null) {
 					id: input.resource.id,
 					attributes: input.resource.attributes ?? {},
 				} as never,
-				input.scope ? ({ scope: input.scope } as never) : undefined,
+				undefined,
+				input.scope,
 			);
 		},
 	});

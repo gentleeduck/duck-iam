@@ -19,7 +19,12 @@ and persists nothing across reloads.
 - TanStack Query hooks that cache decisions per
   `(subjectId, action, resource, scope)`.
 - `<Authorize>` component for declarative UI gating, plus `useCan` and
-  `useExplain` hooks.
+  `useExplain` hooks. They check in the scope they are given, which they pass
+  as the scope argument of `engine.can` and `engine.explain`, the one after
+  the environment. `<Authorize>` uses the current user's workspace when you
+  give no scope. The users page assigns roles in the user's workspace, so
+  such a role shows in these gates. The click-time checks on the posts page
+  (`gateAction`) pass no scope, so they count only roles assigned without one.
 - The full [`@gentleduck/iam/dt`](../../../src/dt) devtools panel mounted at
   `/iam`, wired to the same engine + metrics aggregator the app uses.
 
@@ -44,6 +49,18 @@ Use the **Acting as** dropdown in the top bar to switch subjects:
 Switch users and watch buttons appear/disappear, posts get hidden by the
 workspace gate, and `Why publish?` traces flip from ALLOW to DENY.
 
+## Test
+
+```bash
+bun run test
+```
+
+`src/iam/hooks.test.tsx` renders `useCan` and `useExplain` in jsdom. It makes
+Dan an editor in `workspace-alpha` alone and checks that he may create posts
+there, and not in `workspace-beta` or without a scope. `vitest.config.ts`
+points `@gentleduck/iam` at the package source, so the tests need no build
+first, and it leaves out the TanStack Start plugins of `vite.config.ts`.
+
 ## Project layout
 
 ```
@@ -57,6 +74,7 @@ src/
 │   ├── engine.ts              # IamMemoryAdapter + metrics + Engine
 │   ├── auth-context.tsx       # current subject + user switcher state
 │   ├── hooks.tsx              # useCan, useExplain, <Authorize>
+│   ├── hooks.test.tsx         # the hooks check in the scope they are given
 │   └── queries.ts             # TanStack Query hooks for posts/comments/users
 ├── components/
 │   ├── Header.tsx
