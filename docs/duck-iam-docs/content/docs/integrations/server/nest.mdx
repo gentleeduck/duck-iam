@@ -523,7 +523,7 @@ The namespace is type-only and costs nothing at runtime.
 - A `@IamAuthorize` carrying a bad value (`null`, a string, `{scope: 7}`) denies through `onError` rather than allowing. Only a genuinely absent decorator allows.
 - `__accessMeta` is read with `in`, which walks the prototype chain, so an inherited decorator decides an overriding handler's request.
 - Nothing in this module ever answers 404. Every refusal it produces is 400, 401, 403 or 500.
-- `getUserId` here is typed synchronous, unlike the Next.js wrapper's. An async one is awaited; up to 6.0.0 the guard read the promise it returned as no subject, so every request got a 401, and a rejection went unhandled. Resolving the session in an earlier guard or middleware, and putting the id on `req.user`, `req.session`, or `req.identity`, keeps the type honest.
+- `getUserId` here is typed synchronous, unlike the Next.js wrapper's. An async one is awaited; up to 6.0.0 the guard read the promise it returned as no subject, so every request got a 401, and a rejection went unhandled. `getScope`, `getResourceId` and `getEnvironment` are awaited the same way when they answer a promise; up to 6.0.0 the engine took the promise for the value, and a rejection stopped the process. Resolving the session in an earlier guard or middleware, and putting the id on `req.user`, `req.session`, or `req.identity`, keeps the type honest.
 - `reflect-metadata` is optional but recommended: load it once at the application entry point so the metadata is visible to Nest's own tooling as well as to this guard.
 - Admin operations throw instead of returning. Nest's base filter answers with the status the error carries; a filter of your own has to read `err.statusCode` itself.
 

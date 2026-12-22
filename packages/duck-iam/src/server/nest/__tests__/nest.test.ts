@@ -662,3 +662,82 @@ describe('createIamAdminOperations onAdminMutation', () => {
     )
   })
 })
+
+/** Runs `run` and reports the rejections nobody handled meanwhile: Node stops the process on one. */
+async function unhandledDuring(run: () => Promise<unknown>): Promise<unknown[]> {
+  const unhandled: unknown[] = []
+  const record = (reason: unknown) => {
+    unhandled.push(reason)
+  }
+  process.on('unhandledRejection', record)
+  try {
+    await run()
+    // Node reports an unhandled rejection once the microtasks have run; a timer comes after that.
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  } finally {
+    process.off('unhandledRejection', record)
+  }
+  return unhandled
+}
+
+/** A callback that is async in plain JavaScript, or through a cast, and answers `value`. */
+const resolving = (value: unknown) => async () => {
+  await Promise.resolve()
+  return value
+}
+
+/** A callback that is async and fails, as a lookup against a store that is down does. */
+const rejecting = async () => {
+  await Promise.resolve()
+  throw new Error('lookup failed')
+}
+
+/** A handler that reads a post, which viewers may do. */
+function readsPost() {
+  const handler = function h() {}
+  Object.defineProperty(handler, '__accessMeta', { value: { action: 'read', resource: 'post' } })
+  return handler
+}
+
+/** Each guard extractor, the value an async one answers, and where it lands among `engine.can`'s arguments. */
+const ASYNC_EXTRACTORS: [string, unknown, (args: unknown[]) => unknown][] = [
+  ['getScope', 'org-1', (a) => a[4]],
+  ['getResourceId', '7', (a) => (a[2] as { id?: string }).id],
+  ['getEnvironment', { ip: '10.0.0.1' }, (a) => a[3]],
+]
+
+// SECURITY: the guard read these extractors without awaiting them. An async one, from plain JavaScript or a cast, handed
+// the engine a promise for a scope, an id or an environment, and a promise that rejected went unhandled, which stops the
+// process.
+describe('a Nest guard extractor that is async in plain JavaScript is awaited', () => {
+  const viewer = () => makeCtx({ handler: readsPost(), params: { id: '1' }, user: { id: 'user-viewer' } })
+
+  it.each(ASYNC_EXTRACTORS)('%s that resolves hands the engine its value', async (key, value, arg) => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    await iamNestAccessGuard(engine, { [key]: resolving(value) })(viewer())
+    expect(can).toHaveBeenCalledOnce()
+    expect(arg(can.mock.calls[0] ?? [])).toEqual(value)
+  })
+
+  it.each(ASYNC_EXTRACTORS)('%s that rejects reaches onError', async (key) => {
+    const onError = vi.fn(() => false)
+    let answer: boolean | undefined
+    const guard = iamNestAccessGuard(makeEngine(), { [key]: rejecting, onError })
+    expect(
+      await unhandledDuring(async () => {
+        answer = await guard(viewer())
+      }),
+    ).toEqual([])
+    expect(answer).toBe(false)
+    expect(onError).toHaveBeenCalledOnce()
+    expect((onError.mock.calls[0] as unknown[] | undefined)?.[0]).toMatchObject({ message: 'lookup failed' })
+  })
+
+  it('control: a synchronous extractor still lets an allowed request through', async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    expect(await iamNestAccessGuard(engine, { getResourceId: () => '7' })(viewer())).toBe(true)
+    expect((can.mock.calls[0]?.[2] as { id?: string }).id).toBe('7')
+  })
+})

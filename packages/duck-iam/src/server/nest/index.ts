@@ -340,20 +340,21 @@ export function iamNestAccessGuard<
       const resource = iamAsResourceLiteral<TResource>(
         meta.infer ? inferResource(request) : (meta.resource ?? 'unknown'),
       )
-      const scope =
+      // SECURITY: an extractor typed as synchronous may still be async, in plain JavaScript or through a cast. The
+      // engine took its promise for the scope, id or environment, and a rejection went unhandled, which stops the
+      // process. Each answer is awaited when it is a promise, and at once, so a rejection reaches `onError`.
+      const scopeAnswer =
         (meta.scope === undefined ? undefined : iamAsScopeLiteral<TScope>(meta.scope)) ?? getScope?.(request)
+      const scope = isThenable(scopeAnswer) ? await scopeAnswer : scopeAnswer
 
-      const resourceId = getResourceId(request)
+      const idAnswer = getResourceId(request)
+      const resourceId = isThenable(idAnswer) ? await idAnswer : idAnswer
       const attributes = getResourceAttributes
         ? await getResourceAttributes(request, { action, resource, resourceId, scope })
         : {}
-      return await engine.can(
-        userId,
-        action,
-        { type: resource, id: resourceId, attributes },
-        getEnvironment(request),
-        scope,
-      )
+      const environmentAnswer = getEnvironment(request)
+      const environment = isThenable(environmentAnswer) ? await environmentAnswer : environmentAnswer
+      return await engine.can(userId, action, { type: resource, id: resourceId, attributes }, environment, scope)
     } catch (err) {
       return allowsOnError(toError(err), request)
     }
