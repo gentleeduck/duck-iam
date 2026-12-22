@@ -1,0 +1,22 @@
+---
+'@gentleduck/iam': patch
+---
+
+**A second invalidation in the same millisecond is no longer dropped as a replay.** With `secret` set, the Redis
+invalidator signs every envelope, and each node applies a signature once. The signed payload had no nonce, so one event
+published twice in the same millisecond was signed alike, and every peer dropped the second publish as a replayed
+envelope. Ordinary admin writes do that, such as revoking two roles of one person in a row, or assigning a new role and
+revoking the old one. A peer that had read the person between the two writes kept the state after the first one, a
+revoked role included, until its `cacheTTL` ran out. The publisher also logged its own echo as a replay.
+
+Every signed envelope now carries a `nonce` of 16 random bytes in its payload, so no two publishes share a signature.
+Receivers never read it and verify the payload as it arrives. Nodes on 5.13 and 6.0.0 accept the new envelopes and this
+release accepts theirs, so a rolling upgrade needs no flag. Until every node is upgraded, an old node's two identical
+publishes in one millisecond still count as one. A `replayed envelope (this signature was already applied)` drop while
+old nodes remain can be that case.
+
+**Two invalidators on one channel each report their own drops.** The 60-second window that coalesces drop reports was
+kept for the whole process, per channel. With two invalidators on one channel, such as one per engine, the first to drop
+a message used up the window, and the other's `onMessageDropped` heard nothing for 60 seconds. Each invalidator now keeps
+its own windows, one for inbound drops and one for publish failures, on the same schedule. Without the hook, such a
+process now logs one warning per invalidator instead of one per channel.

@@ -31,7 +31,7 @@ async function roundTrip(event: IamEngineTypes.IInvalidateEvent, secret?: string
 }
 
 describe('signed Redis invalidator pre-image', () => {
-  // Silence only: drop warnings coalesce per channel at module scope, so delivery is the signal, not the warning.
+  // Silence only: delivery is the signal, not the warning.
   let warnSpy: ReturnType<typeof vi.spyOn>
 
   beforeEach(() => {

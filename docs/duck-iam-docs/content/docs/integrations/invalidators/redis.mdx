@@ -360,7 +360,7 @@ onMessageDropped?: (reason: string, channel: string, suppressed: number) => void
 Three properties of the hook are deliberate:
 
 - **`reason` is one of the module's own fixed strings, never anything from the message.** A drop reason reaches a log or an alert and must not be attacker-composed. The one exception is `publish failed (<message>)`, which interpolates the client's own error text - so if you label a counter with `reason`, normalise that row to a constant first or the label is unbounded.
-- **It fires on the same coalescing schedule as the warning it replaces** - at most once per 60 s per channel per kind. Inbound traffic is attacker-driven, and a hook invoked per message would be an amplifier pointed at your own alerting. `suppressed` carries the count coalesced since the last report, so wire it as `counter.inc(1 + suppressed)` to see the true rate.
+- **It fires on the same coalescing schedule as the warning it replaces** - at most once per 60 s per invalidator and kind. Inbound traffic is attacker-driven, and a hook invoked per message would be an amplifier pointed at your own alerting. `suppressed` carries the count coalesced since the last report, so wire it as `counter.inc(1 + suppressed)` to see the true rate.
 - **A throwing hook is swallowed.** A pub/sub callback that throws takes the client's listener down with it.
 
 The hook replaces the console warning rather than doubling it. Read the reason, not the count:
@@ -419,13 +419,15 @@ The guards in the diagram carry specific reasoning:
 
 ### Warn coalescing
 
-Drop warns are rate-limited per channel to one every 60 seconds. The first drop on a channel warns immediately and opens the window; further drops inside it are counted silently; the next drop after the window closes warns again and reports how many were suppressed:
+Drop warns are rate-limited per invalidator to one of each kind every 60 seconds. The first drop warns immediately and opens the window; further drops inside it are counted silently; the next drop after the window closes warns again and reports how many were suppressed:
 
 ```
 [@gentleduck/iam:invalidator:redis] dropping unverifiable message on channel "duck-iam:invalidate" (signature mismatch). 412 prior drops coalesced.
 ```
 
-The window replaced a one-shot latch that an attacker could burn on a benign first drop and then flood behind. The rate-limit state lives at module scope and is keyed by **kind plus channel**, so two invalidators on the same channel in one process share one window - but inbound drops and publish failures do not. Keying on the channel alone meant one junk message a minute claimed the window and coalesced away the publish-failure warning for a broker outage happening at the same time: the report an operator needs most, suppressed by traffic anyone with PUBLISH rights can generate.
+The window replaced a one-shot latch that an attacker could burn on a benign first drop and then flood behind. Each invalidator keeps one window per **kind**, so inbound drops and publish failures never share one. A single window for both meant one junk message a minute claimed it and coalesced away the publish-failure warning for a broker outage happening at the same time: the report an operator needs most, suppressed by traffic anyone with PUBLISH rights can generate.
+
+Two invalidators on one channel in one process, such as one per engine, each report their own drops on that schedule. Up to 6.0.0 the windows lived at module scope, keyed by channel, so the first of the two to drop a message used up the window and the other's `onMessageDropped` heard nothing for 60 seconds.
 
 <Callout tone="info" title="A tenant-scoped channel is logged redacted">
   Every console warning that names a channel runs it through a redactor first: a plain channel logs unchanged, but a `tenantId`-derived channel (`...:tenant:<slug>`) has the slug replaced with an 8-character SHA-256 digest of itself before it reaches any log line. The tenant slug never appears in cleartext in a warning, even though it does appear in the pub/sub channel name itself.
@@ -483,7 +485,7 @@ Returns an invalidator bound to the resolved channel. For an engine whose roles 
 | `secret` | `string \| null` | `null` | Shared HMAC-SHA256 secret. When set, publishes `v:2` channel-bound signed envelopes and drops anything that does not verify. Required in production. An empty string is refused at construction with `IAM_REDIS_INVALIDATOR_SECRET_EMPTY`, so a variable that is set but empty does not pass for a secret |
 | `onPublishError` | `(err: Error, channel: string) => void` | rate-limited `console.warn` | Called when `client.publish` throws **or rejects**. Receives the effective channel |
 | `onSubscribeError` | `(err: Error, channel: string) => void` | `console.warn` on every failed attempt | Called when `client.subscribe` throws or rejects. Page on this |
-| `onMessageDropped` | `(reason: string, channel: string, suppressed: number) => void` | rate-limited `console.warn` | An inbound message was refused. Coalesced to one call per 60 s per channel per kind |
+| `onMessageDropped` | `(reason: string, channel: string, suppressed: number) => void` | rate-limited `console.warn` | An inbound message was refused. Coalesced to one call per 60 s per invalidator and kind |
 | `acceptLegacyUnboundEnvelopes` | `boolean` | `false` | Accept pre-v2, channel-unbound envelopes during a rolling upgrade. Turn it off after |
 
 ### `IamRedisInvalidator.IPubSubLike`

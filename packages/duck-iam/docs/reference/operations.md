@@ -534,7 +534,7 @@ Three properties of the hook are deliberate:
   counter with `reason`, normalise that row to a constant first or it is
   unbounded cardinality.
 - **It fires on the same coalescing schedule as the warning it replaces** — at
-  most once per 60 s per channel per kind. Inbound traffic is attacker-driven,
+  most once per 60 s per invalidator and kind. Inbound traffic is attacker-driven,
   and a hook invoked per message would be an amplifier pointed at the operator's
   own alerting. `suppressed` carries the count coalesced since the last report,
   so a hook wired to a counter sees the true rate rather than one event per
@@ -548,13 +548,18 @@ table: if you wire `onMessageDropped` but not `onPublishError`, publish failures
 arrive at `onMessageDropped` too, with a `publish failed (...)` reason, because
 `reportPublishFailure` falls through to the same reporter.
 
-**Inbound drops and publish failures no longer share a coalescing budget.** The
-latch state is module-level and was keyed on the channel alone, so one junk
-message a minute claimed the window and coalesced away the publish-failure
-warning for a broker outage happening at the same time — the report an operator
-needs most, suppressed by traffic anyone with PUBLISH rights can generate. The
-key now carries the kind (`'inbound\0<channel>'` vs `'publish\0<channel>'`), and
-a NUL cannot occur in a channel name so the namespaces cannot collide
+**Inbound drops and publish failures no longer share a coalescing budget.** One
+window for both meant one junk message a minute claimed it and coalesced away the
+publish-failure warning for a broker outage happening at the same time — the
+report an operator needs most, suppressed by traffic anyone with PUBLISH rights
+can generate. Each kind now has its own window
+(`redis-invalidator-drop-reporting.test.ts`).
+
+**Each invalidator keeps its own windows.** Two invalidators on one channel in
+one process, such as one per engine, each report their own drops on the same
+60 s schedule. Up to 6.0.0 the state lived at module scope, keyed by channel, so
+the first of the two to drop a message used up the window, and the other's
+`onMessageDropped` heard nothing for 60 s
 (`redis-invalidator-drop-reporting.test.ts`).
 
 **What an operator should do about a drop.** Read the reason, not the count:

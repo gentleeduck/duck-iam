@@ -55,7 +55,7 @@ export namespace IamRedisInvalidator {
      */
     onSubscribeError?: (err: Error, channel: string) => void
     /**
-     * Replaces the drop warning, coalesced per channel per 60s; `suppressed` counts drops since the last call.
+     * Replaces the drop warning, coalesced per invalidator per 60s; `suppressed` counts drops since the last call.
      * Also receives publish failures when `onPublishError` is unset. A throwing hook is ignored.
      * SECURITY: `reason` never carries inbound message content, and coalescing stops inbound traffic flooding the hook.
      */
@@ -149,9 +149,7 @@ function warnOncePerChannel(warned: Set<string>, channel: string, message: strin
   console.warn(message)
 }
 
-/** Drop-warn coalescing state per key: time of the last warn and drops suppressed since. */
-const _DROP_WARN_STATE = new Map<string, { lastWarn: number; suppressed: number }>()
-/** Minimum gap between drop warns for a single channel. */
+/** Minimum gap between drop warns of one kind from one invalidator. */
 const DROP_WARN_WINDOW_MS = 60_000
 /**
  * Minimum gap between `subscribe` retries after a failure.
@@ -347,14 +345,19 @@ export function createIamRedisInvalidator<TRole extends string = string>(
   }
 
   /**
-   * Reports an inbound drop or publish failure, at most once per kind and channel per window.
+   * Drop-warn coalescing state per kind: time of the last warn and drops suppressed since.
+   * SECURITY: per invalidator. At module scope, keyed by channel, the first of two invalidators on one channel to drop
+   * a message used up the window, and the other's `onMessageDropped` heard nothing for 60s.
+   */
+  const dropWarnState = new Map<'inbound' | 'publish', { lastWarn: number; suppressed: number }>()
+
+  /**
+   * Reports an inbound drop or publish failure, at most once per kind per window.
    * SECURITY: each kind has its own budget, so attacker-sent junk cannot coalesce away a publish-failure warning.
    */
   function reportDrop(kind: 'inbound' | 'publish', channelName: string, reason: string): void {
     const now = Date.now()
-    // NUL-separated, so the two kinds never share a key.
-    const key = `${kind}\u0000${channelName}`
-    const state = _DROP_WARN_STATE.get(key)
+    const state = dropWarnState.get(kind)
     const emit = (suppressed: number, tail: string): void => {
       if (tryHook(config.onMessageDropped, reason, channelName, suppressed)) return
       console.warn(
@@ -362,7 +365,7 @@ export function createIamRedisInvalidator<TRole extends string = string>(
       )
     }
     if (!state) {
-      _DROP_WARN_STATE.set(key, { lastWarn: now, suppressed: 0 })
+      dropWarnState.set(kind, { lastWarn: now, suppressed: 0 })
       emit(0, `Further drops within ${DROP_WARN_WINDOW_MS}ms are coalesced.`)
       return
     }
