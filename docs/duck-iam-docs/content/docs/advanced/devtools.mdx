@@ -412,7 +412,11 @@ const engine = new IamEngine({
 
 `afterEvaluate` fires in both modes whenever it is wired - it is not gated to `development`
 the way `explain()` is. Wiring the flow recorder in a production engine works and records
-real traffic; the panel simply will not render there to read it. A listener that throws is
+real traffic. The devtools shell renders nothing in production, so its Flow tab shows none
+of it, but `IamFlowPanel` on its own has no production guard: it takes the recorder and no
+engine, so there is nothing for it to ask. Mounted on a production page, it shows whoever
+opens that page every recorded check, subject ids included. Keep it off production pages,
+or do not wire the recorder there. A listener that throws is
 caught and logged with
 `[@gentleduck/iam:dt:flow] listener threw - continuing`, so one broken subscriber cannot
 break the recorder.
