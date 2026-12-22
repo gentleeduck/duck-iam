@@ -70,12 +70,19 @@ export namespace IamFile {
      */
     rename?(oldPath: string, newPath: string): Promise<void>
     /**
-     * Optional, used with `chmod`: reads a file's mode, so a write keeps the store's mode.
+     * Optional, used with `chmod`: reads a file's mode, and its owner and group when the driver knows them, so a write
+     * keeps the store's.
      * WARN: without both, the temp file renamed over the store gets the driver's default mode, which the umask sets.
      */
-    stat?(path: string): Promise<{ mode: number }>
+    stat?(path: string): Promise<{ mode: number; uid?: number; gid?: number }>
     /** Optional, used with `stat`: sets a file's mode. The adapter sets the temp file's before the rename. */
     chmod?(path: string, mode: number): Promise<void>
+    /**
+     * Optional, used with `stat` and `chmod`: gives a file an owner and a group. The adapter gives the temp file the
+     * store's before the rename. Without it, or when the process may not, a store whose group the temp file did not
+     * get loses its group bits, rather than become readable by another group.
+     */
+    chown?(path: string, uid: number, gid: number): Promise<void>
   }
 
   /** Describes initialization options for {@link IamFileAdapter}. */
@@ -142,6 +149,13 @@ let _ROOTDIR_WARNED_FIRED = false
 /** A caught value's `.code` (Node's errno tag), or `undefined` when the value carries none. */
 function errorCode(err: unknown): unknown {
   return err !== null && err !== undefined ? Reflect.get(Object(err), 'code') : undefined
+}
+
+/** The permission bits, owner and group of the store file, as far as the driver reports them. */
+interface IStoreOwnership {
+  readonly mode: number
+  readonly uid?: number
+  readonly gid?: number
 }
 
 /**
@@ -461,30 +475,80 @@ export class IamFileAdapter<
       }
     }
     const data = JSON.stringify(this._serializableState(state), null, 2)
+    const { chmod, stat } = this._fs
+    const keepsOwnership = stat !== undefined && chmod !== undefined
     if (!this._fs.rename) {
-      // WARN: no rename (test fake, browser shim) means an in-place write, which a crash can truncate.
+      // WARN: no rename (test fake, browser shim) means an in-place write, which a crash can truncate. A write in place
+      // keeps the mode, owner and group of a store that is there; only a new one is given its mode.
+      if (keepsOwnership && (await this._storeOwnership()) === null) {
+        await this._fs.writeFile(this._path, data, { encoding: 'utf8', mode: 0o600 })
+        await chmod.call(this._fs, this._path, 0o600)
+        return
+      }
       await this._fs.writeFile(this._path, data, 'utf8')
       return
     }
     // WARN: temp file then rename, so a crash mid-write leaves the old store, not a truncated one with no denies.
     const tmpPath = `${this._path}.${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}.tmp`
-    if (this._fs.stat && this._fs.chmod) {
-      // SECURITY: the rename gives the store the temp file's mode, and a file created without one gets the umask's
-      // default, 0644 under umask 022. So the temp file is created with the store's mode, never wider, and set to it
-      // before the rename, since the umask can clear bits at creation.
-      let mode = 0o600
-      try {
-        mode = (await this._fs.stat(this._path)).mode & 0o777
-      } catch (err) {
-        // A new store is created 0600. Any other failure surfaces, rather than guess at a mode.
-        if (errorCode(err) !== 'ENOENT') throw err
-      }
-      await this._fs.writeFile(tmpPath, data, { encoding: 'utf8', mode })
-      await this._fs.chmod(tmpPath, mode)
+    if (keepsOwnership) {
+      // SECURITY: the rename gives the store the temp file's mode, owner and group, and a file created without a mode
+      // gets the umask's default, 0644 under umask 022. A new store is created 0600.
+      const store = (await this._storeOwnership()) ?? { mode: 0o600 }
+      // Created with the owner's bits alone, so no group or other user reads it before its group is right. The umask
+      // can clear bits too, so its mode is set again after.
+      await this._fs.writeFile(tmpPath, data, { encoding: 'utf8', mode: store.mode & 0o700 })
+      await chmod.call(this._fs, tmpPath, await this._takeOwnership(tmpPath, store))
     } else {
       await this._fs.writeFile(tmpPath, data, 'utf8')
     }
     await this._fs.rename(tmpPath, this._path)
+  }
+
+  /**
+   * The store's permission bits, owner and group, or `null` when there is no store yet.
+   * NOTE: any failure but ENOENT surfaces, rather than guess at a mode.
+   */
+  private async _storeOwnership(): Promise<IStoreOwnership | null> {
+    const stat = this._fs.stat
+    if (!stat) return null
+    try {
+      const { gid, mode, uid } = await stat.call(this._fs, this._path)
+      return { gid, mode: mode & 0o777, uid }
+    } catch (err) {
+      if (errorCode(err) !== 'ENOENT') throw err
+      return null
+    }
+  }
+
+  /**
+   * Gives the temp file the store's owner and group where the process may, and returns the mode the temp file may then
+   * have: the store's, or the store's without its group bits when the group could not be kept.
+   * SECURITY: the temp file gets the process's group, or the folder's on BSD and under a setgid folder. Renamed over a
+   * store at 0640 in a small group, it made the store readable by every member of that other group. The owner can only
+   * be kept as root; elsewhere the process owns the new store, and it could already read the old one.
+   */
+  private async _takeOwnership(tmpPath: string, store: IStoreOwnership): Promise<number> {
+    const withoutGroup = store.mode & ~0o070
+    const { chown, stat } = this._fs
+    // A new store, or a driver whose `stat` reports no group: nothing says the temp file is in the store's group.
+    if (store.gid === undefined || !stat) return withoutGroup
+    const tmp = await stat.call(this._fs, tmpPath)
+    const sameGroup = tmp.gid === store.gid
+    const sameOwner = store.uid === undefined || tmp.uid === store.uid
+    if (sameGroup && sameOwner) return store.mode
+    if (chown) {
+      // The store's owner first, which only root may give; then the process's own, with a group the process is in.
+      for (const uid of sameOwner ? [tmp.uid] : [store.uid, tmp.uid]) {
+        if (uid === undefined) continue
+        try {
+          await chown.call(this._fs, tmpPath, uid, store.gid)
+          return store.mode
+        } catch {
+          // Not allowed: the next owner, or no group at all.
+        }
+      }
+    }
+    return sameGroup ? store.mode : withoutGroup
   }
 
   /** Lists every policy persisted on disk. */

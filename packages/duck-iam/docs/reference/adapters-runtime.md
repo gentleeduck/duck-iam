@@ -377,9 +377,10 @@ const adapter = new IamFileAdapter({
 | `onPolicyError` | no | `(err, { adapter: 'file', rowId }) => void`. Called for every malformed row. Without it the row is named through `console.warn`. |
 
 `IamFile.IFS` (`src/adapters/file/index.ts`) needs `readFile`, `writeFile`
-and `mkdir`; `realpath`, `rename`, `stat` and `chmod` are optional and each
-disables a protection when absent. `stat` and `chmod` work as a pair: with
-both, a write keeps the store's file mode. `mkdir` is always called **without options**, so only the immediate
+and `mkdir`; `realpath`, `rename`, `stat`, `chmod` and `chown` are optional and
+each disables a protection when absent. `stat` and `chmod` work as a pair: with
+both, a write keeps the store's file mode, and its group when `stat` reports
+`gid`. `chown` lets it keep a group the temp file did not get. `mkdir` is always called **without options**, so only the immediate
 parent is created — a typo in `path` cannot silently build a deep tree, and a
 missing grandparent throws `IAM_FILE_MKDIR_FAILED` (`{ path, code }`).
 
@@ -473,14 +474,26 @@ load as zero policies — that is, as if every deny had been deleted. Without
 documented on `IamFile.IFS.rename` and is the reason to pass the real
 `node:fs/promises`.
 
-The rename gives the store the temp file's mode, so with `stat` and `chmod`
-available `_writeState` reads the store's permission bits first (`0600` when
-there is no store yet), creates the temp file with them, and sets them again
-with `chmod` before the rename, since the umask can clear bits at creation.
-The temp file is never wider than the store, even before the `chmod`. Without
-the pair the temp file gets the driver's default, which was `0644` under umask
-`022` for a store kept at `0600`. An error from `stat` other than `ENOENT`, or
-from `chmod`, fails the write.
+The rename gives the store the temp file's mode, owner and group, so with
+`stat` and `chmod` available `_writeState` reads the store's first
+(`_storeOwnership`: `0600` and no owner when there is no store yet). It creates
+the temp file with the owner's bits alone (`mode & 0o700`), so no group or
+other user can read it before its group is right, as long as the driver's
+`writeFile` honours `mode`. `_takeOwnership` then compares the temp file's
+`uid` and `gid` with the store's. When they differ it tries `chown` to the
+store's owner and group, which only root may do, then to the process's own
+user with the store's group, which a member of that group may do. The mode set
+with `chmod` before the rename is the store's, or the store's without its group
+bits (`& ~0o070`) when the group could not be kept or `stat` reports no `gid`.
+The temp file's group is the process's, or the folder's on macOS and BSD and
+under a setgid folder, so keeping the group bits there made a store at `0640`
+readable by another group. Without the pair the temp file gets the driver's
+default, which was `0644` under umask `022` for a store kept at `0600`. An
+error from `stat` other than `ENOENT`, or from `chmod`, fails the write; a
+refused `chown` does not, it narrows the mode. ACLs and extended attributes
+are not copied. Without `rename`, a write in place keeps an existing store's
+mode, owner and group, and a new store is created `0600` when the driver has
+the pair.
 
 A **failed** flush discards `_cache` (`_flushNow`,
 `src/adapters/file/index.ts`). Before that, a rejected write left its
