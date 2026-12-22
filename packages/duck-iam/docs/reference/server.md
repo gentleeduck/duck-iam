@@ -267,7 +267,7 @@ In TypeScript the gates need a cast where they are mounted: `iamGuard(engine, 'd
 
 Three express-specific decisions:
 
-- **`getUserId` is called inside the check.** It is the extractor most likely to do I/O — JWT verification, a session lookup, an IdP call — and an Express 4 middleware that returns a rejected promise writes nothing to the socket. The client hung until it timed out. All five integrations now call it inside their check; only express could actually stop responding.
+- **`getUserId` is called inside the check.** It is the extractor most likely to do I/O — JWT verification, a session lookup, an IdP call — and an Express 4 middleware that returns a rejected promise writes nothing to the socket. The client hung until it timed out. All five integrations now call it inside their check; only express could actually stop responding. Nest's guard called it without awaiting up to 6.0.0, so an async one was read as no subject and its rejection went unhandled; it awaits it now.
 - **`next()` sits outside the check**, as `await next()` does in hono (§4) and
   `handler(req, ctx)` does in next (§6). Express 4 invokes the next middleware
   synchronously, so a route that threw synchronously came back out of `next()`,
@@ -766,7 +766,7 @@ Keeping tenant ids out of the invalidator's log lines is done in `src/invalidato
 | Next middleware refuses exactly what the others call `unknown`. | the ambiguity + residue checks in `createIamNextMiddleware` |
 | All five pass a defined `environment` object to `engine.can`. | every adapter's `getEnvironment` default |
 | None of the five populates `environment.ip` without an opt-in. | `iamExtractEnvironment` |
-| A throwing `getUserId` reaches the adapter's own `onError`, never the framework boundary. | `iamRunAccessCheck`, and the guard's own `try` in nest |
+| A throwing or rejecting `getUserId` reaches the adapter's own `onError`, never the framework boundary. | `iamRunAccessCheck`, and the guard's own `try` in nest |
 | A throwing *route* reaches the framework, never the adapter's `onError`. | `next()` in express and hono and `handler()` in next, all outside the check |
 | No blank or non-string subject id reaches the engine. | `iamIsSubjectId` at all seven entry points |
 | The handler that runs is the one the check was made about. | the path refusals; asserted per-integration over real HTTP |

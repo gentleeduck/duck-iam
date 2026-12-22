@@ -244,7 +244,7 @@ export function iamNestAccessGuard<
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `getUserId` | `(req: NestRequest) => string \| null` | `req.user?.id ?? req.user?.sub ?? null` | Subject id. Synchronous only. |
+| `getUserId` | `(req: NestRequest) => string \| null` | `req.user?.id ?? req.user?.sub ?? null` | Subject id. Typed synchronous, but an async one is awaited, and its rejection reaches `onError`. |
 | `getEnvironment` | `(req: NestRequest) => IamRequest.IEnvironment` | `iamExtractEnvironment(req)` | `{ ip, userAgent, timestamp }`. |
 | `getResourceId` | `(req: NestRequest) => string \| undefined` | `req.params?.id` | Which instance the check is about. On `/orgs/:id/posts/:postId` the default names the org, not the post. By default the list that a wildcard such as `files/*id` gives is joined with `/`. A path with an empty, `.` or `..` segment, or with a `\`, is refused. Read your own through `iamResourceIdOf` from `@gentleduck/iam/server/generic` to keep that refusal. What you return yourself has to be text, see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). |
 | `getScope` | `(req: NestRequest) => TScope \| undefined` | none | Used only when the decorator carries no `scope`. Without either, a scoped grant does not apply and a rule reading `scope` cannot fire. |
@@ -345,7 +345,7 @@ A condition on `environment.ip` without that opt-in reads as a **non-match**, no
 | handler metadata is present but unreadable | `onError(err, req)`, default `false` | `403 Forbidden` from Nest, plus the `onError` report |
 | `engine.can()` returns `false` | returns `false` | `403 Forbidden` from Nest |
 | `getEnvironment`, `getResourceAttributes`, or `engine.can()` throws | `onError(err, req)`, default `false` | `403 Forbidden` from Nest |
-| `getUserId` throws | inside the guard's `try` | `onError(err, req)`, default `false` |
+| `getUserId` throws or rejects | inside the guard's `try` | `onError(err, req)`, default `false` |
 
 So a client can tell "not logged in" from "not allowed", as on the other adapters. The error `onUnauthorized` returns goes to Nest's exception filter. Return an `UnauthorizedException`, or any `HttpException`: from Nest 12 the base filter answers every other `Error` with a 500 unless it has `status`, `statusCode` and a boolean `expose`, which the default error has.
 
@@ -523,7 +523,7 @@ The namespace is type-only and costs nothing at runtime.
 - A `@IamAuthorize` carrying a bad value (`null`, a string, `{scope: 7}`) denies through `onError` rather than allowing. Only a genuinely absent decorator allows.
 - `__accessMeta` is read with `in`, which walks the prototype chain, so an inherited decorator decides an overriding handler's request.
 - Nothing in this module ever answers 404. Every refusal it produces is 400, 401, 403 or 500.
-- `getUserId` here is synchronous, unlike the Next.js wrapper. Resolve the session in an earlier guard or middleware and put the id on `req.user`, `req.session`, or `req.identity`.
+- `getUserId` here is typed synchronous, unlike the Next.js wrapper's. An async one is awaited; up to 6.0.0 the guard read the promise it returned as no subject, so every request got a 401, and a rejection went unhandled. Resolving the session in an earlier guard or middleware, and putting the id on `req.user`, `req.session`, or `req.identity`, keeps the type honest.
 - `reflect-metadata` is optional but recommended: load it once at the application entry point so the metadata is visible to Nest's own tooling as well as to this guard.
 - Admin operations throw instead of returning. Nest's base filter answers with the status the error carries; a filter of your own has to read `err.statusCode` itself.
 

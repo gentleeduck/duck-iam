@@ -280,6 +280,43 @@ describe('iamNestAccessGuard', () => {
     })
     expect(await guard(makeCtx({ user, handler }))).toBe(false)
   })
+
+  // An async `getUserId`, from plain JavaScript or a cast, was read as the promise it returned: no subject, so a 401 for
+  // every request, and a rejection nobody handled, which stops the process under Node's default rule.
+  describe('an async getUserId', () => {
+    const decorated = () => {
+      const handler = function h() {}
+      Object.defineProperty(handler, '__accessMeta', { value: { action: 'delete', resource: 'post' } })
+      return handler
+    }
+
+    it('is awaited, so the subject it resolves to is checked', async () => {
+      const guard = iamNestAccessGuard(engine, { getUserId: (async () => 'user-editor') as never })
+      expect(await guard(makeCtx({ handler: decorated() }))).toBe(true)
+    })
+
+    it('that rejects reaches onError, and leaves nothing unhandled', async () => {
+      const unhandled: unknown[] = []
+      const record = (reason: unknown) => {
+        unhandled.push(reason)
+      }
+      process.on('unhandledRejection', record)
+      try {
+        const onError = vi.fn(() => false)
+        const getUserId = async () => {
+          await Promise.resolve()
+          throw new Error('session store down')
+        }
+        const guard = iamNestAccessGuard(engine, { getUserId: getUserId as never, onError })
+        expect(await guard(makeCtx({ handler: decorated() }))).toBe(false)
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        expect(onError).toHaveBeenCalledOnce()
+        expect(unhandled).toEqual([])
+      } finally {
+        process.off('unhandledRejection', record)
+      }
+    })
+  })
 })
 
 describe('createIamEngineProvider', () => {

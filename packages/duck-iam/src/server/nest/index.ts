@@ -2,6 +2,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
+import { isThenable } from '../../shared/hook-answer'
 import { resourceIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
@@ -311,10 +312,13 @@ export function iamNestAccessGuard<
       )
     }
 
-    let userId: string | null
+    let userId: unknown
     try {
       // Inside its own try, like every other extractor, so a throwing `getUserId` reaches `onError`.
-      userId = getUserId(request)
+      // SECURITY: awaited when it is async, as the other adapters await theirs. A promise names no subject, so every
+      // request got a 401, and its rejection went unhandled, which stops the process under Node's default rule.
+      const answer: unknown = getUserId(request)
+      userId = isThenable(answer) ? await answer : answer
     } catch (err) {
       return allowsOnError(toError(err), request)
     }
