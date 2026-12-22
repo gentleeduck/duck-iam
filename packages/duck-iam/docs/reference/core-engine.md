@@ -306,8 +306,12 @@ two fields share is copied twice, and a cycle stays a cycle.
 A development decision names the rule that decided it, and that rule is the one
 the cached policies hold: the table and the interpreter read it on every check
 until `cacheTTL` ends. So `afterEvaluate` and `onDeny` share a copy of the
-decision as well (`detachedDecision`), its rule copied as deep as the subject,
-made when the first of them runs. `check()` and `authorize()` return a copy of
+decision as well (`detachedDecision`), made when the first of them runs. Its
+rule is copied as the subject is, but by a loop rather than by calls
+(`copyStored`), as an adapter of your own may hand over `metadata` thousands of
+levels deep, where calls would run out of stack and fail the check. An object
+two fields of the rule share stays one object in the copy. `check()` and
+`authorize()` return a copy of
 their own, so what a hook wrote to its copy is not what the caller gets, and
 `can()` reads the engine's verdict and copies nothing. `onDeny` fires on that
 verdict too, not on `decision.allowed`, which a hook may have written to.

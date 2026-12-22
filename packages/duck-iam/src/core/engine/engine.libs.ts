@@ -78,7 +78,7 @@ export function detachedSubject(subject: IamRequest.ISubject): IamRequest.ISubje
  */
 export function detachedDecision(decision: AccessControl.IDecision): AccessControl.IDecision {
   if (decision.rule === undefined) return { ...decision }
-  return { ...decision, rule: copyPlain(decision.rule, [], []) as AccessControl.IRule }
+  return { ...decision, rule: copyStored(decision.rule) as AccessControl.IRule }
 }
 
 /**
@@ -87,7 +87,54 @@ export function detachedDecision(decision: AccessControl.IDecision): AccessContr
  * what the cached policies hold.
  */
 export function detachedTrace(trace: Explain.IResult): Explain.IResult {
-  return copyPlain(trace, [], []) as Explain.IResult
+  return copyStored(trace) as Explain.IResult
+}
+
+/**
+ * {@link copyPlain} of what the stored policies hold, at any depth: a rule's `metadata` nests as deep as its adapter
+ * read it, and copied by calls it would run out of stack, so the check would fail. Each object is copied once, so one
+ * that two paths share stays shared, and a cycle stays a cycle.
+ * PERF: a map of what is copied, and a list of what is still to fill. Only development copies a rule.
+ */
+function copyStored(value: unknown): unknown {
+  const copies = new Map<object, unknown>()
+  const unfilled: [from: object, to: Record<string, unknown> | unknown[]][] = []
+  const copyOf = (item: unknown): unknown => {
+    if (item === null || typeof item !== 'object') return item
+    const known = copies.get(item)
+    if (known !== undefined) return known
+    let copy: Record<string, unknown> | unknown[]
+    if (Array.isArray(item)) {
+      copy = []
+    } else {
+      const proto = Object.getPrototypeOf(item)
+      if (proto !== Object.prototype && proto !== null) return item
+      copy = proto === null ? Object.create(null) : {}
+    }
+    copies.set(item, copy)
+    unfilled.push([item, copy])
+    return copy
+  }
+  const top = copyOf(value)
+  for (let next = unfilled.pop(); next !== undefined; next = unfilled.pop()) {
+    const [from, to] = next
+    if (Array.isArray(to)) {
+      const list = from as unknown[]
+      for (let i = 0; i < list.length; i++) to.push(copyOf(list[i]))
+      continue
+    }
+    for (const key in from) {
+      if (!Object.hasOwn(from, key)) continue
+      const item = copyOf((from as Record<string, unknown>)[key])
+      // NOTE: as in copyPlain, an own `__proto__` key stays a key.
+      if (key === '__proto__' && Object.getPrototypeOf(to) !== null) {
+        Object.defineProperty(to, key, { configurable: true, enumerable: true, value: item, writable: true })
+      } else {
+        to[key] = item
+      }
+    }
+  }
+  return top
 }
 
 /**

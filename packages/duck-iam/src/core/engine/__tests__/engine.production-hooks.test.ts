@@ -741,4 +741,70 @@ describe('a write to a decision changes that decision alone', () => {
     ;(leaf as { expected: string[] }).expected.splice(0, 2, 'none')
     expect(await engine.can('alice', 'update', ARCHIVED)).toBe(false)
   })
+
+  // An adapter of your own may read a metadata column as deep as it was written. The copy must reach its end.
+  it.each([
+    ['deny', false],
+    ['allow', true],
+  ] as const)('a decision whose %s rule holds metadata 20,000 levels deep is copied whole', async (effect, allowed) => {
+    type Nested = { leaf?: true; v?: Nested }
+    let metadata: Nested = { leaf: true }
+    for (let i = 0; i < 20_000; i++) metadata = { v: metadata }
+    const depthOf = (value: unknown) => {
+      let depth = 0
+      let at = value as Nested | undefined
+      for (; at?.v !== undefined; at = at.v) depth++
+      return at?.leaf === true ? depth : -1
+    }
+    const adapter = new IamMemoryAdapter<string, string, string, string>({
+      assignments: { alice: ['viewer'] },
+      roles: [{ id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'doc' }] }],
+    })
+    const rule = {
+      actions: ['read'],
+      conditions: { all: [] },
+      effect,
+      id: 'deep',
+      metadata,
+      priority: 0,
+      resources: ['doc'],
+    }
+    // Not what the types allow, but what an adapter that reads a JSON column as it is hands over.
+    const stored = [{ algorithm: 'deny-overrides', id: 'deep-meta', name: 'Deep metadata', rules: [rule] }]
+    adapter.listPolicies = async () => stored as unknown as AccessControl.IPolicy[]
+    const seen: unknown[] = []
+    const engine = new IamEngine<string, string, string, string, 'development'>({
+      adapter,
+      hooks: {
+        afterEvaluate: (_req, d) => void seen.push(d.rule?.metadata),
+        onDeny: (_req, d) => void seen.push(d.rule?.metadata),
+        onError: (err) => void seen.push(err),
+      },
+      mode: 'development',
+    })
+    const doc = { attributes: {}, id: 'd1', type: 'doc' }
+    const reason = `${allowed ? 'Allowed' : 'Denied'} by rule "deep"`
+    const checked = await engine.check('alice', 'read', doc)
+    expect({ allowed: checked.allowed, failure: checked.failure, reason: checked.reason }).toEqual({
+      allowed,
+      failure: undefined,
+      reason,
+    })
+    expect(depthOf(checked.rule?.metadata)).toBe(20_000)
+    // Compared by identity alone: a failing `toBe` compares deeply as well, and runs out of stack.
+    expect(checked.rule?.metadata === metadata).toBe(false)
+    const subject = { attributes: {}, id: 'alice', roles: ['viewer'] }
+    const authorized = await engine.authorize({ action: 'read', resource: doc, subject })
+    expect({ allowed: authorized.allowed, reason: authorized.reason }).toEqual({ allowed, reason })
+    expect(depthOf(authorized.rule?.metadata)).toBe(20_000)
+    const explained = await engine.explain('alice', 'read', doc)
+    expect({ allowed: explained.decision.allowed, reason: explained.decision.reason }).toEqual({ allowed, reason })
+    expect(depthOf(explained.decision.rule?.metadata)).toBe(20_000)
+    // `afterEvaluate` for check() and authorize(), and `onDeny` too on a deny. `onError` never.
+    expect(seen).toHaveLength(allowed ? 2 : 4)
+    for (const copy of seen) {
+      expect(depthOf(copy)).toBe(20_000)
+      expect(copy === metadata).toBe(false)
+    }
+  })
 })

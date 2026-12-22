@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AccessControl, IamRequest } from '../../types'
 import {
   deepFreezePolicy,
+  detachedDecision,
   detachedSubject,
   ensureEnvNow,
   runSingleFlight,
@@ -450,5 +451,93 @@ describe('detachedSubject', () => {
     } finally {
       delete polluted.injected
     }
+  })
+})
+
+// A rule is copied without calls, as its metadata nests as deep as an adapter read it; it is copied as a subject is.
+describe('detachedDecision', () => {
+  class Model {
+    constructor(readonly tier: string) {}
+  }
+  const decided = (metadata: unknown): AccessControl.IDecision => ({
+    allowed: false,
+    duration: 0,
+    effect: 'deny',
+    reason: 'Denied by rule "r1"',
+    rule: {
+      actions: ['read'],
+      conditions: { all: [{ field: 'resource.attributes.tags', operator: 'contains', value: 'secret' }] },
+      effect: 'deny',
+      id: 'r1',
+      metadata: metadata as AccessControl.IRule['metadata'],
+      priority: 0,
+      resources: ['doc'],
+    },
+    timestamp: 0,
+  })
+  const metadataOf = (decision: AccessControl.IDecision) => decision.rule?.metadata as Record<string, unknown>
+
+  it('makes every list and plain object of the rule new, and keeps the rest', () => {
+    const model = new Model('gold')
+    const decision = decided({ model, owner: { teams: ['support'] }, when: new Date(0) })
+    const copy = detachedDecision(decision)
+    expect(copy).toEqual(decision)
+    expect(copy).not.toBe(decision)
+    expect(copy.rule).not.toBe(decision.rule)
+    expect(copy.rule?.conditions).not.toBe(decision.rule?.conditions)
+    const leafOf = (d: AccessControl.IDecision) => (d.rule?.conditions as { all: unknown[] }).all[0]
+    expect(leafOf(copy)).not.toBe(leafOf(decision))
+    expect(metadataOf(copy).owner).not.toBe(metadataOf(decision).owner)
+    expect(metadataOf(copy).model).toBe(model)
+    expect(metadataOf(copy).when).toBe(metadataOf(decision).when)
+  })
+
+  it('copies an object without a prototype into one without a prototype', () => {
+    const metadata = Object.assign(Object.create(null), { plan: 'free' })
+    const copied = metadataOf(detachedDecision(decided(metadata)))
+    expect(copied).not.toBe(metadata)
+    expect(Object.getPrototypeOf(copied)).toBeNull()
+    expect(copied.plan).toBe('free')
+  })
+
+  it('keeps an own `__proto__` key a key, and the prototype as it was', () => {
+    const copied = metadataOf(detachedDecision(decided(JSON.parse('{"__proto__": {"admin": true}, "plan": "free"}'))))
+    expect(Object.getPrototypeOf(copied)).toBe(Object.prototype)
+    expect(Object.hasOwn(copied, '__proto__')).toBe(true)
+    expect(copied.admin).toBeUndefined()
+  })
+
+  it('copies a cycle as a cycle, and what two fields share as one copy', () => {
+    const org: Record<string, unknown> = { name: 'acme' }
+    org.self = org
+    org.members = [org]
+    const shared = { level: 1 }
+    const copied = metadataOf(detachedDecision(decided({ a: shared, b: shared, org })))
+    const copiedOrg = copied.org as Record<string, unknown>
+    expect(copiedOrg).not.toBe(org)
+    expect(copiedOrg.self).toBe(copiedOrg)
+    expect((copiedOrg.members as unknown[])[0]).toBe(copiedOrg)
+    expect(copied.a).not.toBe(shared)
+    expect(copied.a).toBe(copied.b)
+  })
+
+  it('leaves out what a polluted prototype would add', () => {
+    const polluted = Object.prototype as Record<string, unknown>
+    polluted.injected = 'yes'
+    try {
+      expect(Object.keys(metadataOf(detachedDecision(decided({ plan: 'free' }))))).toEqual(['plan'])
+    } finally {
+      delete polluted.injected
+    }
+  })
+
+  it('copies metadata at any depth', () => {
+    let metadata: Record<string, unknown> = { leaf: true }
+    for (let i = 0; i < 100_000; i++) metadata = { v: metadata }
+    let at = metadataOf(detachedDecision(decided(metadata)))
+    let depth = 0
+    for (; at.v !== undefined; at = at.v as Record<string, unknown>) depth++
+    expect(depth).toBe(100_000)
+    expect(at.leaf).toBe(true)
   })
 })
