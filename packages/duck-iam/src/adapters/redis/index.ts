@@ -415,21 +415,18 @@ export class IamRedisAdapter<
    */
   async deleteRole(id: string): Promise<void> {
     await this._client.hdel(this._rolesKey(), id)
-    // SECURITY: the grants go first, and each step runs whatever the other did. The `inherits` rewrite throws on a role
-    // row it cannot read. Run first, that throw kept every grant of a role already gone, and a role saved again under
-    // the id went back to all of them. The first error still reaches the caller.
-    let failure: { error: unknown } | undefined
-    try {
-      await this._revokeEverywhere(id)
-    } catch (error) {
-      failure = { error }
-    }
+    // SECURITY: the edges go first, and the grants go whatever the rewrite did. With the edges left in place while the
+    // sweep walked the keyspace, a role saved again under the id meanwhile went to everyone holding a role that
+    // inherited the old one. A rewrite that throws must not stop the sweep: up to 6.0.0 it did, and every grant of the
+    // deleted role went back to its holders with the id. When both fail, the sweep's error is thrown.
+    let rewrite: { error: unknown } | undefined
     try {
       await this._disinheritEverywhere(id)
     } catch (error) {
-      failure ??= { error }
+      rewrite = { error }
     }
-    if (failure !== undefined) throw failure.error
+    await this._revokeEverywhere(id)
+    if (rewrite !== undefined) throw rewrite.error
   }
 
   /** Rewrites every role that inherits `deletedId` without that edge; throws at the first role row it cannot read. */

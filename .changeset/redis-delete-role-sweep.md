@@ -35,8 +35,9 @@ a grant revoked a moment ago again in the new scope.
 rewrite throws `IAM_UNREADABLE_ROLE` on a role row it cannot read, such as a corrupt or foreign entry in the roles hash,
 so the sweep never ran. The call rejected, but every holder kept the role id, and a role saved again under the id gave
 them its permissions. This affected any app on the Redis adapter that deleted a role while such a row was stored. The
-grants now go before the `inherits` edges, and each step runs even when the other one fails. `deleteRole` still rejects
-with the first error, so fix or delete the row and call it again to finish the `inherits` rewrite.
+sweep now runs whatever the rewrite did. The edges still go before the grants, so that no role saved again under the id
+while the sweep runs reaches anyone through them. `deleteRole` still rejects with `IAM_UNREADABLE_ROLE`, so fix or
+delete the row and call it again to finish the `inherits` rewrite.
 
 **A Redis sweep that could not finish is no longer logged as a malformed row.** With no `onPolicyError`, the reports of
 a `deleteRole` that may have left grants behind went to `console.warn` as

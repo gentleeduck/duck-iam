@@ -1252,7 +1252,7 @@ describe('deleteRole takes the grants whatever else fails', () => {
     )
   })
 
-  it('when both fail, the grants it reached are gone, the row is reported, and the first error is the one thrown', async () => {
+  it("when both fail, the grants it reached are gone, the row is reported, and the sweep's error is the one thrown", async () => {
     const cluster = new FakeCluster()
     const { adapter, errors } = setup(cluster)
     await grantAll(adapter)
@@ -1266,6 +1266,38 @@ describe('deleteRole takes the grants whatever else fails', () => {
     expect(await heldAfterRecreate(adapter)).toEqual(
       HOLDERS.filter((u) => cluster.masterOf(`iam:assignments:${u}`) === 1),
     )
+  })
+})
+
+// SECURITY: the grants went first and the `inherits` edges after them, so every edge was still there while the sweep
+// walked the keyspace. A role saved again under the id meanwhile went to everyone holding a role that inherited the old
+// one, until the rewrite reached that role.
+describe('deleteRole takes the inherits edges away before it sweeps the grants', () => {
+  it('a role saved again under the id while the grants go is not inherited through an old edge', async () => {
+    const { IamEngine } = await import('../../../core/engine')
+    const client = new FakeIoredis(new AuthFakeRedis())
+    const { adapter } = setup(client)
+    const engine = new IamEngine<string, string, string, string>({ adapter, cacheTTL: 0 })
+    await grantAll(adapter)
+    await adapter.saveRole({ id: 'editor', inherits: ['admin'], name: 'Editor', permissions: [] })
+    await adapter.assignRole('erin', 'editor')
+    let midSweep: { editorInherits: readonly string[]; erinCanDelete: boolean } | null | undefined
+    const smembers = client.smembers.bind(client)
+    client.smembers = async (key: string) => {
+      if (midSweep === undefined) {
+        midSweep = null
+        await adapter.saveRole({ ...ADMIN, name: 'Admin v2' })
+        midSweep = {
+          editorInherits: (await adapter.getRole('editor'))?.inherits ?? [],
+          erinCanDelete: await engine.can('erin', 'delete', { attributes: {}, type: 'post' }),
+        }
+      }
+      return smembers(key)
+    }
+
+    await adapter.deleteRole('admin')
+
+    expect(midSweep).toEqual({ editorInherits: [], erinCanDelete: false })
   })
 })
 

@@ -769,22 +769,19 @@ literal.
 ```ts
 async deleteRole(id: string): Promise<void> {
   await this._client.hdel(this._rolesKey(), id)
-  let failure: { error: unknown } | undefined
-  try {
-    await this._revokeEverywhere(id)
-  } catch (error) {
-    failure = { error }
-  }
+  let rewrite: { error: unknown } | undefined
   try {
     await this._disinheritEverywhere(id)
   } catch (error) {
-    failure ??= { error }
+    rewrite = { error }
   }
-  if (failure !== undefined) throw failure.error
+  await this._revokeEverywhere(id)
+  if (rewrite !== undefined) throw rewrite.error
 }
 ```
 
-`_revokeEverywhere` lists every key matching
+`_disinheritEverywhere` rewrites every role that inherits the deleted one, also
+when the client has no `keys`. `_revokeEverywhere` then lists every key matching
 `${globLiteral(prefix)}assignments:*` and, for each key, reads the members,
 filters those whose decoded role matches, and `SREM`s them — each key's rewrite
 going through `_runSerialised` so a concurrent `assignRole` on that subject
@@ -792,15 +789,16 @@ cannot land between the read and the removal. It is a whole-keyspace sweep,
 which is acceptable because deleting a role is an admin-rate operation and never
 on a request path. A reverse index was rejected as the alternative: it would
 cascade only for grants written after the index existed and silently miss every
-older one. `_disinheritEverywhere` then rewrites every role that inherits the
-deleted one, also when the client has no `keys`.
+older one.
 
-Each of the two runs whatever the other did, and the first error is thrown once
-both have run. The grants go first because `_disinheritEverywhere` throws at the
-first role row it cannot read. Up to 6.0.0 it ran first, so such a row kept
-every grant of a role that was already gone, and a role saved again under the id
-went back to all of them. The SQL adapters also remove the grants before the
-edges.
+The edges go first because the sweep takes a while. A role saved again under the
+id meanwhile goes to every holder the sweep has not reached yet, and with the
+edges still in place it also went to everyone holding a role that inherited the
+old one. The sweep runs whatever the rewrite did: up to 6.0.0 the rewrite threw
+at the first role row it could not read, and that throw kept every grant of a
+role that was already gone. When both fail, the sweep's error is thrown, since it
+is the one about grants that may remain. Drizzle and Prisma remove the grants
+first, but there each removal is one statement, not a walk over the keyspace.
 
 How it lists the keys depends on the client (`_assignmentListers`). The adapter
 tells ioredis from a wrapper by its `isCluster` and `options` members.
