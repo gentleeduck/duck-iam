@@ -953,9 +953,12 @@ older version of a role, the attribute merge dropped the patch before it, and
 `revokeRole` left a grant given just before it.
 
 A client that reads from replicas and has no `eval` is refused with a plain
-`Error`, before anything is written. A script reply in a shape no Redis answers
-with is refused the same way. With `scaleReads` at `'master'` or unset nothing
-changes: the adapter sends the plain commands, and no `EVAL`.
+`Error`, and so is a script reply in a shape no Redis answers with. A Redis user
+without `+eval` gets `NOPERM` from the same calls. `assignRole`, `revokeRole` and
+`setSubjectAttributes` have written nothing by then. `deleteRole` has removed the
+role, as with any failure after its `HDEL`, and completes when it is called
+again. With `scaleReads` at `'master'` or unset nothing changes: the adapter
+sends the plain commands, and no `EVAL`.
 
 The reads behind a check still follow `scaleReads`, and so do the engine's admin
 reads: the row counts before `savePolicy` and `saveRole`, `holdsGrant` before the

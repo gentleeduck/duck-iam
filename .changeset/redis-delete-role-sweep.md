@@ -25,9 +25,10 @@ On ioredis, `deleteRole` now sends `SCAN` on each master instead of `KEYS`, so t
 `deleteRole` missed the grants a replica had not received yet, `assignRole` could grant a role deleted a moment before,
 the `inherits` rewrite and `setSubjectAttributes` could write an older version back, and `revokeRole` without a scope
 could leave a grant given just before it. Nothing was reported. These reads now go to the master as a one-line Lua
-script through `EVAL`, so such a client needs `eval` and the Redis user needs `+eval`. Checks and the engine's admin
-reads still follow `scaleReads`. Keep it at `'master'` unless stale reads there are acceptable: `updateAssignmentScope`,
-for one, can give a grant revoked a moment ago again in the new scope.
+script through `EVAL`, so such a client needs `eval` and the Redis user needs `+eval`. If `deleteRole` rejected with
+`NOPERM` there, grant `+eval` and call `deleteRole` again. Checks and the engine's admin reads still follow
+`scaleReads`. Keep it at `'master'` unless stale reads there are acceptable: `updateAssignmentScope`, for one, can give
+a grant revoked a moment ago again in the new scope.
 
 **Check after the upgrade.** If you deleted a role on 6.0.0 with an ioredis `keyPrefix`, on a Cluster, or with replica
 reads, and no role has been saved under its id since, call `deleteRole` again: it removes the grants the first call
