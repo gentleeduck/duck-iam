@@ -1171,6 +1171,9 @@ The detail names where the text is, as in `` `targets.roles[0]` is
 "r\ud800" ``, and says to save the row again. Names, descriptions, metadata,
 rule ids, and the actions and resources of rules and permissions are compared
 with nothing a store keeps, so a row with such text there still loads.
+The pass runs once per load. Measured on 2,000 roles and 200 policies, in 20
+pairs of processes against the build before it, it adds about 1 ms to a preload
+of about 18 ms, and a check, cached or not, takes as long as it did.
 
 The types already claim all of this, and that claim does not survive a row from an
 adapter, a database or a hand-written config. Few of these shapes throw by
