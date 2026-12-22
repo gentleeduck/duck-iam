@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -100,58 +100,6 @@ describe('the API, started as main.ts starts it', () => {
     expect(api.askedHost).toBe('127.0.0.1')
   })
 
-  describe('takes the user from the session', () => {
-    test('one it signed: the admin may delete a post, the viewer may not', async () => {
-      const asCharlie = await fetch(`${api.url}/posts/3`, { headers: sessionOf('charlie'), method: 'DELETE' })
-      expect(asCharlie.status).toBe(200)
-      const asAlice = await fetch(`${api.url}/posts/2`, { headers: sessionOf('alice'), method: 'DELETE' })
-      expect(asAlice.status).toBe(403)
-    })
-
-    test('never from the x-user-id header', async () => {
-      const header = { 'x-user-id': 'charlie' }
-      expect((await fetch(`${api.url}/posts/1`, { headers: header, method: 'DELETE' })).status).toBe(401)
-      expect((await fetch(`${api.url}/permissions`, { headers: header })).status).toBe(401)
-      // Next to a session it changes nothing either.
-      const both = { ...sessionOf('alice'), ...header }
-      expect((await fetch(`${api.url}/posts/1`, { headers: both, method: 'DELETE' })).status).toBe(403)
-      expect(await postIds(api)).toContain(1)
-    })
-
-    test('nor from a session signed with another key, altered, expired or malformed', async () => {
-      const [charliePayload] = signSession('charlie', SECRET).split('.')
-      const [, aliceSignature] = signSession('alice', SECRET).split('.')
-      const refused = [
-        sessionOf('charlie', 'another key, just as long as the real one'),
-        { authorization: `Bearer ${charliePayload}.${aliceSignature}` },
-        sessionOf('charlie', SECRET, Date.now() - 9 * 60 * 60 * 1000),
-        { authorization: 'Bearer not-a-session' },
-        { authorization: `Basic ${btoa('charlie:')}` },
-      ]
-      for (const headers of refused) {
-        const res = await fetch(`${api.url}/posts/1`, { headers, method: 'DELETE' })
-        expect({ headers, status: res.status }).toEqual({ headers, status: 401 })
-      }
-      expect(await postIds(api)).toContain(1)
-    })
-
-    test("writes the session's user as the author of a new post", async () => {
-      const res = await fetch(`${api.url}/posts`, {
-        body: JSON.stringify({ body: 'Signed in as Bob.', title: 'From Bob' }),
-        headers: { ...sessionOf('bob'), 'content-type': 'application/json', 'x-user-id': 'charlie' },
-        method: 'POST',
-      })
-      expect(res.status).toBe(201)
-      expect(((await res.json()) as { authorId: string }).authorId).toBe('bob')
-    })
-
-    test("serves the session user's permission map", async () => {
-      const res = await fetch(`${api.url}/permissions`, { headers: sessionOf('bob') })
-      expect(res.status).toBe(200)
-      expect(await res.json()).toMatchObject({ 'create:post': true, 'delete:post': false })
-    })
-  })
-
   describe("answers browsers from the web app's origin alone", () => {
     test('a preflight from another site gets no grant', async () => {
       const res = await preflight(api, 'https://evil.example')
@@ -165,6 +113,70 @@ describe('the API, started as main.ts starts it', () => {
       expect(res.headers.get('access-control-allow-origin')).toBe(WEB_ORIGIN)
       expect(res.headers.get('access-control-allow-headers')?.toLowerCase()).toContain('authorization')
     })
+  })
+})
+
+// Each test here starts an API and a database of its own, so a post one test deletes by mistake cannot fail the next
+// test in its place.
+describe('the API takes the user from the session', () => {
+  let api: IApi
+
+  beforeEach(async () => {
+    api = await startApi()
+  })
+  afterEach(async () => {
+    await api?.stop()
+  })
+
+  test('one it signed: the admin may delete a post, the viewer may not', async () => {
+    const asCharlie = await fetch(`${api.url}/posts/3`, { headers: sessionOf('charlie'), method: 'DELETE' })
+    expect(asCharlie.status).toBe(200)
+    const asAlice = await fetch(`${api.url}/posts/2`, { headers: sessionOf('alice'), method: 'DELETE' })
+    expect(asAlice.status).toBe(403)
+  })
+
+  test('never from the x-user-id header', async () => {
+    const header = { 'x-user-id': 'charlie' }
+    expect((await fetch(`${api.url}/posts/1`, { headers: header, method: 'DELETE' })).status).toBe(401)
+    expect((await fetch(`${api.url}/permissions`, { headers: header })).status).toBe(401)
+    // Next to a session it changes nothing either.
+    const both = { ...sessionOf('alice'), ...header }
+    expect((await fetch(`${api.url}/posts/1`, { headers: both, method: 'DELETE' })).status).toBe(403)
+    expect(await postIds(api)).toContain(1)
+  })
+
+  // This one guards the check of the session itself. An API that ignored Authorization, as 6.0.0's did, passes it too.
+  test('nor from a session signed with another key, altered, expired or malformed', async () => {
+    const [charliePayload] = signSession('charlie', SECRET).split('.')
+    const [, aliceSignature] = signSession('alice', SECRET).split('.')
+    const refused = [
+      sessionOf('charlie', 'another key, just as long as the real one'),
+      { authorization: `Bearer ${charliePayload}.${aliceSignature}` },
+      sessionOf('charlie', SECRET, Date.now() - 9 * 60 * 60 * 1000),
+      { authorization: 'Bearer not-a-session' },
+      { authorization: `Basic ${btoa('charlie:')}` },
+    ]
+    for (const headers of refused) {
+      const res = await fetch(`${api.url}/posts/1`, { headers, method: 'DELETE' })
+      expect({ headers, status: res.status }).toEqual({ headers, status: 401 })
+    }
+    expect(await postIds(api)).toContain(1)
+  })
+
+  test("writes the session's user as the author of a new post", async () => {
+    const res = await fetch(`${api.url}/posts`, {
+      body: JSON.stringify({ body: 'Signed in as Bob.', title: 'From Bob' }),
+      headers: { ...sessionOf('bob'), 'content-type': 'application/json', 'x-user-id': 'charlie' },
+      method: 'POST',
+    })
+    expect(res.status).toBe(201)
+    expect(((await res.json()) as { authorId: string }).authorId).toBe('bob')
+  })
+
+  test("serves the session user's permission map", async () => {
+    const res = await fetch(`${api.url}/permissions`, { headers: sessionOf('bob') })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ 'create:post': true, 'delete:post': false })
   })
 })
 
