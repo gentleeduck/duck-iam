@@ -1,32 +1,16 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import React from "react";
 import { useCurrentUser } from "../iam/auth-context";
-import { engine } from "../iam/engine";
-import { Authorize } from "../iam/hooks";
+import { Authorize, gateAction } from "../iam/hooks";
 import {
 	useCreatePost,
 	useDeletePost,
 	usePosts,
 	useUpdatePost,
 } from "../iam/queries";
-import type { AppAction, Post } from "../iam/types";
+import type { Post } from "../iam/types";
 
 export const Route = createFileRoute("/posts")({ component: PostsPage });
-
-async function gateAction(
-	subjectId: string,
-	action: AppAction,
-	resource: { type: "post"; id: string; attributes: Record<string, unknown> },
-	run: () => void,
-) {
-	const decision = await engine.can(subjectId, action, resource as never);
-	const allowed =
-		typeof decision === "boolean"
-			? decision
-			: Boolean((decision as { allowed?: boolean }).allowed);
-	if (allowed) run();
-	else console.warn("[gate] blocked", { subjectId, action, resource });
-}
 
 function PostsPage() {
 	const me = useCurrentUser();

@@ -13,16 +13,19 @@ import {
 	afterAll,
 	afterEach,
 	beforeAll,
+	beforeEach,
 	describe,
 	expect,
 	test,
 	vi,
 } from "vitest";
+import { Route as PostsRoute } from "../routes/posts";
 import { Route as PostRoute } from "../routes/posts.$postId";
 import { Route as UsersRoute } from "../routes/users";
 import { Provider } from "./auth-context";
 import { engine, seedSubjectAttributes } from "./engine";
 import { type ICanInput, useCan, useExplain } from "./hooks";
+import { mockBackend } from "./mock-backend";
 import type { AppScope } from "./types";
 
 // The pages link with the router's <Link>, which needs a router around it.
@@ -35,6 +38,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 }));
 
 const UsersPage = UsersRoute.options.component as React.ComponentType;
+const PostsPage = PostsRoute.options.component as React.ComponentType;
 const PostPage = PostRoute.options.component as React.ComponentType;
 
 // Dan is a reader. Here he is also an editor in workspace-alpha alone, as the
@@ -53,6 +57,7 @@ beforeAll(async () => {
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
+	vi.useRealTimers();
 });
 
 afterAll(async () => {
@@ -191,5 +196,50 @@ describe("the pages check in the resource's workspace", () => {
 			([, , resource]) => (resource as { id?: string }).id === "c-3",
 		);
 		expect(await can.mock.results[call]?.value).toBe(false);
+	});
+});
+
+// The publish and delete buttons on the posts page check when they are
+// clicked. The click must give the answer the gates and the trace give.
+describe("the publish button on the posts page", () => {
+	beforeEach(() => {
+		// The publish window reads the hour, so these run at noon.
+		vi.setSystemTime(new Date(2026, 11, 22, 12));
+	});
+
+	test("publishes for Dan, editor in workspace-alpha, an alpha post, as the Why publish? trace allows", async () => {
+		vi.spyOn(PostRoute, "useParams").mockReturnValue({
+			postId: "p-1",
+		} as never);
+		const trace = render(<PostPage />, { wrapper: app() });
+		await screen.findByText("ALLOW");
+		trace.unmount();
+
+		const update = vi.spyOn(mockBackend, "updatePost").mockResolvedValue(null);
+		render(<PostsPage />, { wrapper: app() });
+		const row = (await screen.findByText("Welcome to duck-iam")).closest("li");
+		fireEvent.click(
+			within(row as HTMLElement).getByRole("button", { name: "unpublish" }),
+		);
+		await waitFor(() =>
+			expect(update).toHaveBeenCalledWith("p-1", { published: false }),
+		);
+	});
+
+	test("refuses Dan's click on a beta post", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const update = vi.spyOn(mockBackend, "updatePost").mockResolvedValue(null);
+		render(<PostsPage />, { wrapper: app() });
+		const row = (await screen.findByText("Beta workspace post")).closest("li");
+		fireEvent.click(
+			within(row as HTMLElement).getByRole("button", { name: "unpublish" }),
+		);
+		await waitFor(() =>
+			expect(warn).toHaveBeenCalledWith(
+				"[gate] blocked",
+				expect.objectContaining({ action: "publish" }),
+			),
+		);
+		expect(update).not.toHaveBeenCalled();
 	});
 });

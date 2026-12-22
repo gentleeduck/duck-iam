@@ -60,6 +60,21 @@ function isAllowed(
 }
 
 /**
+ * Checks once, when a button is clicked, and runs `run` only on an allow. It
+ * checks as `useCan` does, in the resource's workspace, so a click gets the
+ * answer the gates and the trace on the page give.
+ */
+export async function gateAction(
+	subjectId: string,
+	action: AppAction,
+	resource: ICanInput["resource"],
+	run: () => void,
+): Promise<void> {
+	if (await isAllowed(subjectId, { action, resource })) run();
+	else console.warn("[gate] blocked", { subjectId, action, resource });
+}
+
+/**
  * Live ABAC/RBAC decision hook, checked in the resource's workspace. Cached
  * per (subjectId, action, resource, scope) so render-time gating is cheap.
  * Auto-invalidates on subject switch.
