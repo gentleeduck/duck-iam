@@ -152,7 +152,7 @@ export function isAppRole(value: unknown): value is AppRole {
 // Structural, not `AppEngine`, so a caller whose own DI type widens the role generic to `string`
 // (NestJS's guard type does) can still pass its engine in without a cast.
 interface RoleAdmin {
-  cache: { invalidateSubject(subjectId: string): void }
+  cache: { invalidatePolicies(): void; invalidateSubject(subjectId: string): void }
   can(
     subjectId: string,
     action: 'manageRoles',
@@ -162,16 +162,18 @@ interface RoleAdmin {
   ): Promise<boolean>
   getEffectiveRoles(subjectId: string, scope: string): Promise<readonly string[]>
   admin: {
+    getPolicy(id: string): Promise<unknown>
     assignRole(subjectId: string, roleId: string, scope: string): Promise<unknown>
     revokeRole(subjectId: string, roleId: string, scope: string): Promise<unknown>
   }
 }
 
 // Gives `targetId` the role `roleId` in `scope` on behalf of `actorId`. Returns false, having
-// written nothing, when the role-ceiling policy refuses the change. assignRole is additive RBAC (a
-// subject can hold several roles per scope); DuckMarket's model is "one role per company", so the
-// target's other roles in scope are revoked before the new one is assigned. One shared function so
-// all four frameworks enforce that the same way.
+// written nothing, when the role-ceiling policy refuses the change, and throws, having written
+// nothing, when the database does not hold that policy. assignRole is additive RBAC (a subject can
+// hold several roles per scope); DuckMarket's model is "one role per company", so the target's
+// other roles in scope are revoked before the new one is assigned. One shared function so all four
+// frameworks enforce that the same way.
 export async function setRole(
   engine: RoleAdmin,
   actorId: string,
@@ -179,10 +181,20 @@ export async function setRole(
   roleId: AppRole,
   scope: AppScope,
 ): Promise<boolean> {
-  // SECURITY: decide on the roles stored now. Another server on this database may have changed
-  // either user's roles within the engine's 30-second cache.
+  // SECURITY: decide on the roles and policies stored now. Another server on this database may have
+  // changed either user's roles within the engine's 30-second cache, and db:seed may have loaded
+  // the ceiling since this server last read the policies.
+  engine.cache.invalidatePolicies()
   engine.cache.invalidateSubject(actorId)
   engine.cache.invalidateSubject(targetId)
+  // SECURITY: the manager role grants manageRoles on every user, and only the stored ceiling
+  // narrows it. A database seeded before the ceiling existed lacks it, so refuse every change there
+  // rather than decide without it.
+  if (!(await engine.admin.getPolicy(roleCeilingPolicy.id))) {
+    throw new Error(
+      `No role can change: the database holds no '${roleCeilingPolicy.id}' policy. Run \`bun run db:seed\` to load it.`,
+    )
+  }
   // The target's roles in this company, global ones included. A role rankOf() does not know
   // counts above admin, so nobody can change that user's role here.
   const held = await engine.getEffectiveRoles(targetId, scope)

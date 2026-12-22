@@ -30,9 +30,11 @@ per backend:
   `POST /users/:id/role` handler shares one implementation: `isAppRole` and `setRole(engine,
   actorId, targetId, roleId, scope)`. `setRole` asks the engine whether the actor may make the
   change, and returns `false` without writing anything when the `role-ceiling` policy refuses it;
-  the handler then answers `403`. Otherwise it revokes every other role the target holds in that
-  scope before assigning the new one (`assignRole` alone is additive RBAC, but DuckMarket's model
-  is one role per company).
+  the handler then answers `403`. When the database holds no `role-ceiling` policy at all, it
+  throws without writing anything, so the handler answers `500` and the server logs that
+  `bun run db:seed` loads the policy. Otherwise it revokes every other role the target holds in
+  that scope before assigning the new one (`assignRole` alone is additive RBAC, but DuckMarket's
+  model is one role per company).
 - `@examples/duck-iam-shared/auth` — `buildAuth(db)`, wiring `@gentleduck/auth`'s
   `drizzlePgAdapter`, a `passwords()` provider, and a cookie transport over the same `db`; and
   `resolveIdentityId(auth, headers)`, the one place every framework's session middleware calls
@@ -112,11 +114,13 @@ part 4 "IAM"), scaled down to something a reader can hold in their head in one s
   away only roles ranked below your own, so a manager can move viewers and staff but cannot make
   anyone a manager or an admin, cannot change an admin, and cannot change their own role. Nobody
   outranks admin, so `POST /users/:id/role` makes no admins: the seeded `admin@acme.test` and
-  whoever signs up a new company are the only ones. `setRole` reads both users' roles fresh, since
-  another framework's server may have changed them within the engine's 30-second cache, and puts
-  the highest rank the change touches on the resource as `rank`. The route guards and
-  `GET /me/permissions` check without a `rank`, so they only say whether you may manage roles at
-  all. A database seeded before this policy existed needs `bun run db:seed` again to load it.
+  whoever signs up a new company are the only ones. `setRole` reads both users' roles and the
+  policies fresh, since another framework's server or `db:seed` may have changed them within the
+  engine's 30-second cache, and puts the highest rank the change touches on the resource as
+  `rank`. The route guards and `GET /me/permissions` check without a `rank`, so they only say
+  whether you may manage roles at all. A database seeded before this policy existed needs
+  `bun run db:seed` again to load it. Until then no role can change: without the stored policy
+  nothing would stop a manager, so `setRole` refuses to decide.
 - **Anonymous subject:** an unauthenticated request resolves to subject id `anonymous`, seeded
   with zero role assignments anywhere — fail-closed, never `null`.
 - **Derived permission batch:** `GET /me/permissions` calls `engine.permissions()` once per

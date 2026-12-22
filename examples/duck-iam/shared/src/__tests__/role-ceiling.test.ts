@@ -8,6 +8,7 @@ import {
   access,
   allPolicies,
   allRoles,
+  denySelfAccountDeletePolicy,
   setRole,
 } from '../iam'
 
@@ -154,5 +155,42 @@ describe('setRole', () => {
     await engine.admin.assignRole('staff-2', 'auditor' as AppRole, COMPANY)
     expect(await setRole(engine, 'admin-1', 'staff-2', 'viewer', COMPANY)).toBe(false)
     expect(await rolesOf(engine, 'staff-2')).toEqual(['auditor', 'staff', 'viewer'])
+  })
+})
+
+describe('setRole on a database seeded before the role ceiling', () => {
+  /** What db:seed stored before the ceiling existed: the same roles, and deny-self-account-delete alone. */
+  async function seededBeforeTheCeiling() {
+    const adapter = new IamMemoryAdapter<AppAction, AppResource, AppRole, AppScope>({
+      roles: allRoles,
+      policies: [denySelfAccountDeletePolicy],
+    })
+    const engine = access.createEngine({ adapter, cacheTTL: 30 })
+    for (const role of access.roles) await engine.admin.assignRole(`${role}-1`, role, COMPANY)
+    return { adapter, engine }
+  }
+
+  it('refuses every change, and writes nothing, until db:seed loads the policy', async () => {
+    // No stored policy would refuse a manager here, so setRole must not decide at all.
+    const { engine } = await seededBeforeTheCeiling()
+    await expect(setRole(engine, 'manager-1', 'manager-1', 'admin', COMPANY)).rejects.toThrow('bun run db:seed')
+    await expect(setRole(engine, 'manager-1', 'admin-1', 'viewer', COMPANY)).rejects.toThrow('bun run db:seed')
+    await expect(setRole(engine, 'admin-1', 'staff-1', 'viewer', COMPANY)).rejects.toThrow('bun run db:seed')
+    for (const role of access.roles) expect(await rolesOf(engine, `${role}-1`)).toEqual(inherited(role))
+  })
+
+  it('applies the ceiling as soon as db:seed loads it, whatever the server has cached', async () => {
+    const { adapter, engine: server } = await seededBeforeTheCeiling()
+    // The running server reads the old policies and keeps them for its 30-second cache.
+    const anyUser = { type: 'users' as const, attributes: {} }
+    expect(await server.can('manager-1', 'manageRoles', anyUser, undefined, COMPANY)).toBe(true)
+    // db:seed runs in a process of its own, with an engine of its own.
+    const seed = access.createEngine({ adapter })
+    await seed.admin.import(
+      { exportedAt: new Date().toISOString(), policies: allPolicies, roles: allRoles, schemaVersion: 1 },
+      { mode: 'replace' },
+    )
+    expect(await setRole(server, 'manager-1', 'manager-1', 'admin', COMPANY)).toBe(false)
+    expect(await rolesOf(server, 'manager-1')).toEqual(inherited('manager'))
   })
 })
