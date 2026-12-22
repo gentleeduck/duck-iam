@@ -1,7 +1,20 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { IamError, metaOf } from '../../errors'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../types'
 import { evalConditionGroup, evaluateOperator as iamEvaluateOperator } from '../conditions'
+import { iamClearRegexCache } from '../index'
+import { parseRegex } from '../regex/regex.parse'
+
+// Lets a test count how often the guard judges a pattern: it parses the pattern each time. Otherwise unchanged.
+vi.mock('../regex/regex.parse', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../regex/regex.parse')>()
+  return { ...actual, parseRegex: vi.fn(actual.parseRegex) }
+})
+
+/** How many times the guard has parsed `pattern` so far. */
+function guardRuns(pattern: string): number {
+  return vi.mocked(parseRegex).mock.calls.filter(([source]) => source === pattern).length
+}
 
 function makeReq(overrides: Partial<IamRequest.IAccessRequest> = {}): IamRequest.IAccessRequest {
   return {
@@ -474,6 +487,108 @@ describe('regex cache LRU (M1)', () => {
     for (let i = REGEX_CACHE_MAX; i < REGEX_CACHE_MAX * 2 - 1; i++) getCachedRegex(`cold-${i}`)
     expect(regexCache.has(hot)).toBe(true)
     regexCache.clear()
+  })
+})
+
+describe('a refused pattern costs the guard once', () => {
+  // From the 2026-12-22 audit: 79 characters that take the guard tens of milliseconds to refuse, and do not compile.
+  const SLOW = '^(\\1){0,200}\\B(\\1)(?:\\1(\\1){00}\\1|)(?m:\\1\\1){*0,200a(?i:{00}(?a.?=a)\\1,(?a{0,):'
+
+  it.each([
+    ['refused by the guard', '(a+)+'],
+    ['slow to refuse', SLOW],
+    ['approved by the guard but not a regular expression', '[b-a]'],
+  ])('a pattern %s is judged once, however many checks meet it', async (_label, pattern) => {
+    const { getCachedRegex } = await import('../conditions.libs')
+    const cache = new Map<string, RegExp>()
+    const before = guardRuns(pattern)
+    expect(getCachedRegex(pattern, cache)).toBeNull()
+    const once = guardRuns(pattern)
+    expect(once).toBeGreaterThan(before)
+    for (let i = 0; i < 10; i++) expect(getCachedRegex(pattern, cache)).toBeNull()
+    expect(guardRuns(pattern)).toBe(once)
+    // Refusals are kept beside the cache, which holds only what compiled.
+    expect(cache.size).toBe(0)
+  })
+
+  it('a rule holding one stays Indeterminate on every check, and only the first runs the guard', async () => {
+    const { getCachedRegex } = await import('../conditions.libs')
+    const start = guardRuns(SLOW)
+    getCachedRegex(SLOW, new Map())
+    const oneJudgement = guardRuns(SLOW) - start
+    const caches = { path: new Map<string, string[] | null>(), regex: new Map<string, RegExp>() }
+    const group: AccessControl.IConditionGroup = { all: [{ field: 'subject.id', operator: 'matches', value: SLOW }] }
+    const before = guardRuns(SLOW)
+    for (let i = 0; i < 10; i++) {
+      expect(() => evalConditionGroup(makeReq(), group, 0, caches)).toThrow('IAM_CONDITION_PATTERN_REFUSED')
+    }
+    expect(oneJudgement).toBeGreaterThan(0)
+    expect(guardRuns(SLOW) - before).toBe(oneJudgement)
+  })
+
+  it('keeps REGEX_CACHE_MAX refusals, the most recently met, and judges a forgotten one again', async () => {
+    const { getCachedRegex, REGEX_CACHE_MAX } = await import('../conditions.libs')
+    const cache = new Map<string, RegExp>()
+    const [oldest, recent] = ['(old+)+', '(recent+)+']
+    getCachedRegex(oldest, cache)
+    getCachedRegex(recent, cache)
+    const runs = [guardRuns(oldest), guardRuns(recent)]
+    for (let i = 0; i < REGEX_CACHE_MAX - 1; i++) {
+      getCachedRegex(`(cold${i}+)+`, cache)
+      // Met again on every check, so it stays.
+      getCachedRegex(recent, cache)
+    }
+    expect([guardRuns(oldest), guardRuns(recent)]).toEqual(runs)
+    getCachedRegex(oldest, cache)
+    expect(guardRuns(oldest)).toBeGreaterThan(runs[0] ?? 0)
+    getCachedRegex(recent, cache)
+    expect(guardRuns(recent)).toBe(runs[1])
+  })
+
+  it('iamClearRegexCache forgets the process-wide refusals and leaves an engine cache its own', async () => {
+    const { getCachedRegex } = await import('../conditions.libs')
+    const tenant = new Map<string, RegExp>()
+    const pattern = '(clear+)+'
+    getCachedRegex(pattern)
+    getCachedRegex(pattern, tenant)
+    const runs = guardRuns(pattern)
+    getCachedRegex(pattern)
+    getCachedRegex(pattern, tenant)
+    expect(guardRuns(pattern)).toBe(runs)
+    iamClearRegexCache()
+    getCachedRegex(pattern, tenant)
+    expect(guardRuns(pattern)).toBe(runs)
+    getCachedRegex(pattern)
+    expect(guardRuns(pattern)).toBeGreaterThan(runs)
+    iamClearRegexCache()
+  })
+
+  it("one engine cache's refusals do not answer for another's", async () => {
+    const { getCachedRegex } = await import('../conditions.libs')
+    const pattern = '(tenant+)+'
+    getCachedRegex(pattern, new Map())
+    const runs = guardRuns(pattern)
+    getCachedRegex(pattern, new Map())
+    expect(guardRuns(pattern)).toBeGreaterThan(runs)
+  })
+
+  it('a pattern longer than the limit is refused without being kept', async () => {
+    const { getCachedRegex, MAX_REGEX_LENGTH } = await import('../conditions.libs')
+    const cache = new Map<string, RegExp>()
+    // The guard refuses it before it parses anything, so keeping it would only hold memory.
+    expect(getCachedRegex(`^${'a'.repeat(MAX_REGEX_LENGTH)}`, cache)).toBeNull()
+    expect(cache.size).toBe(0)
+  })
+
+  it('CONTROL: an approved pattern still compiles once and is served from the cache', async () => {
+    const { getCachedRegex } = await import('../conditions.libs')
+    const cache = new Map<string, RegExp>()
+    const pattern = '^approved-[a-z]+$'
+    const re = getCachedRegex(pattern, cache)
+    const runs = guardRuns(pattern)
+    expect(re?.test('approved-ok')).toBe(true)
+    expect(getCachedRegex(pattern, cache)).toBe(re)
+    expect(guardRuns(pattern)).toBe(runs)
   })
 })
 

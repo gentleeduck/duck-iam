@@ -173,7 +173,7 @@ A field that is there and of a type the operator cannot compare throws `IAM_COND
 
 The evaluator catches each one and reports it through `onPolicyError`. The policy still votes: deny if it carries any deny rule, otherwise `defaultEffect`. Refusing rather than answering `false` is deliberate: a `deny` rule guarded by `matches` must not flip to allow on an oversized input.
 
-Compiled patterns live in an LRU of `REGEX_CACHE_MAX` (256) entries. Each engine instance owns its own regex cache (`iamCreateEvalCaches()`), and the process-wide one is cleared by `iamClearRegexCache()`, or by `iamFlushSharedCaches()` together with the path cache. Both come from `@gentleduck/iam`.
+Compiled patterns live in an LRU of `REGEX_CACHE_MAX` (256) entries, and refused ones in a second LRU of the same size beside it, so a refused pattern costs the guard once. Each engine instance owns its own regex cache (`iamCreateEvalCaches()`), and the process-wide one and its refusals are cleared by `iamClearRegexCache()`, or by `iamFlushSharedCaches()` together with the path cache. Both come from `@gentleduck/iam`.
 
 ## When a rule does not fire
 

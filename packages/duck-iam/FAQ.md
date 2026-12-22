@@ -102,7 +102,8 @@ Two things in the hot path would otherwise be recomputed on every check:
 - **Dot paths.** `subject.attributes.department` is split and validated once and
   memoized in a path cache (`resolve.ts`, capped at 10k entries, FIFO eviction).
 - **Regexes.** The `matches` operator compiles patterns once into a regex cache
-  (`conditions.libs.ts`, capped at 256).
+  (`conditions.libs.ts`, capped at 256). A pattern the guard refuses is
+  remembered too, up to 256 of them, so the guard judges it once.
 
 Both caches are **per engine instance** by default, which matters for
 multi-tenancy: one tenant flooding cold patterns cannot evict another tenant's

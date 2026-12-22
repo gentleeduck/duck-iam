@@ -586,8 +586,8 @@ Both `resolve` and the `matches` operator take an optional per-Engine cache
 (`{ regex?: Map<string, RegExp>; path?: Map<string, string[] | null> }`) threaded
 through every evaluator entry point. Omitting it falls back to the module-global
 `pathCache` / `regexCache`. Multi-tenant deployments should pass per-Engine maps
-so one tenant cannot evict another's compiled patterns. `iamClearRegexCache()`
-flushes the process-wide pool only.
+so one tenant cannot evict another's compiled patterns, or its refusals.
+`iamClearRegexCache()` flushes the process-wide pool and its refusals only.
 
 ---
 
@@ -1036,7 +1036,14 @@ classes, so the literal `*` in `^([a-z0-9*-])+$` read as a quantifier.
 
 `getCachedRegex` (`conditions.libs.ts`) is an LRU of 256, re-inserting on
 hit so eviction drops the least *recently used* rather than the oldest inserted.
-A refused pattern never reaches `new RegExp` and is never cached.
+A pattern the detector refuses never reaches `new RegExp`. A refused pattern,
+whether the detector refused it or `new RegExp` threw a `SyntaxError`, is kept
+in a second LRU of 256 beside the cache (`refusedPatterns`, a `WeakMap` from
+each cache to its own set), so it costs the detector once. Up to 6.0.0 it ran
+again on every check, and the slowest refusals take it tens of milliseconds.
+The cache map still holds only compiled patterns. A pattern longer than
+`MAX_REGEX_LENGTH` is not kept, since the detector refuses it before parsing,
+and neither is a refusal for any other error, which may not recur.
 
 ---
 

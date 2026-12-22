@@ -490,8 +490,12 @@ than a compiled regex) for any pattern `iamDetectCatastrophicRegex` rejects and 
 pattern that does not compile, so a pattern the validator refuses is refused here as well,
 however it reached the store. Eviction is least-recently-used, bounded at
 `IAM_REGEX_CACHE_MAX`, so pattern churn from one tenant cannot grow memory without bound.
-Pass a per-engine cache to keep tenants from evicting each other, or call
-`iamClearRegexCache()` to flush the process-wide one.
+A refused pattern is remembered beside the cache the same way, up to `IAM_REGEX_CACHE_MAX`
+of them, so asking again returns `null` without running the screen. The cache map itself
+still holds only compiled patterns. A pattern longer than `IAM_MAX_REGEX_LENGTH` is not
+remembered, since the screen refuses it at once. Pass a per-engine cache to keep tenants
+from evicting each other, each with its own refusals, or call `iamClearRegexCache()` to
+flush the process-wide one and its refusals.
 
 The cache map itself is not exported: seating a permissive `RegExp` under a pattern a deny
 rule relies on is a one-line bypass.
