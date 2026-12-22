@@ -529,12 +529,18 @@ export function resolveValue(
   value: IamPrimitives.AttributeValue,
   caches?: { path?: Map<string, string[] | null> },
 ): IamPrimitives.AttributeValue {
-  if (typeof value === 'string' && value.startsWith('$')) {
-    // A leading `.` leaves the root empty, which `resolve` refuses already.
-    if (value.endsWith('.') || value.includes('..')) return null
-    return resolve(req, value.slice(1), caches)
-  }
-  return value
+  return typeof value === 'string' && value.startsWith('$') ? referenced(req, value, caches) : value
+}
+
+/** What the `$`-reference `value` names in the request; see {@link resolveValue}. */
+function referenced(
+  req: IamRequest.IAccessRequest,
+  value: string,
+  caches: { path?: Map<string, string[] | null> } | undefined,
+): IamPrimitives.AttributeValue {
+  // A leading `.` leaves the root empty, which `resolve` refuses already.
+  if (value.endsWith('.') || value.includes('..')) return null
+  return resolve(req, value.slice(1), caches)
 }
 
 /**
@@ -568,17 +574,21 @@ export function literalCondition(
 /**
  * What `cond` compares its field with: {@link resolveValue} of its `value`, or the value as it is written for a
  * condition {@link literalCondition} made.
- * PERF: the mark is read only for a value that starts with `$`.
+ * PERF: runs on every leaf a check meets. The value is tested once, and the mark is read only for a value that starts
+ * with `$`.
  */
 export function operandOf(
   req: IamRequest.IAccessRequest,
   cond: AccessControl.ICondition,
   caches?: { path?: Map<string, string[] | null> },
 ): IamPrimitives.AttributeValue {
-  const value = cond.value ?? null
-  if (!isUserSourcedValue(value) || Reflect.get(cond, LITERAL_VALUE) === true) return value
-  return resolveValue(req, value, caches)
+  const value = cond.value
+  if (typeof value !== 'string' || !value.startsWith('$')) return value ?? null
+  return (cond as Marked)[LITERAL_VALUE] === true ? value : referenced(req, value, caches)
 }
+
+/** A condition as {@link literalCondition} may have marked it. */
+type Marked = AccessControl.ICondition & { readonly [LITERAL_VALUE]?: true }
 
 /**
  * Evaluates one flat condition against the request.
