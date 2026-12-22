@@ -422,6 +422,7 @@
         "@examples/duck-iam-shared": "workspace:*",
         "@gentleduck/auth": "workspace:*",
         "@gentleduck/iam": "workspace:*",
+        "@node-rs/argon2": "2.1.0",
         "drizzle-orm": "^0.45.2",
         "next": "catalog:",
         "pg": "^8.23.0",
