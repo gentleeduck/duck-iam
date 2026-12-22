@@ -12,11 +12,13 @@ each handler loads the record inside the org the check ran in, or that a policy 
 `$scope`. `SECURITY.md` has a new section on this, "Scope sourcing".
 
 **One id per file holds only where the file system tells every spelling of a name apart.** The server overview promised
-one id per file however the path is written. That holds for slashes and dots only. macOS and Windows ignore case, and
-macOS also ignores Unicode normalization, so `SECRET.txt` opens `secret.txt` under another id, and a deny on
-`/secret.txt` misses it. The docs now key such rules on the file's record id, or on its real path from
-`fs.realpathSync.native`. If you serve files from macOS or Windows with rules on the file's path, check which id your
-rules name.
+one id per file however the path is written. That holds for slashes and dots only. macOS and Windows ignore case, and so
+do some Linux mounts, such as a CIFS share, a vfat or exFAT disk, an ext4 casefold folder or a folder Docker mounts from
+a Mac. macOS also ignores Unicode normalization. So `SECRET.txt` opens `secret.txt` under another id, and a deny on
+`/secret.txt` misses it. The docs now key such rules on the file's record id, or on its real path with each name checked
+against what its directory lists. `fs.realpathSync.native` alone is not enough on Linux, where it keeps each name as the
+request spelled it. A hard link is a second real path, so only the record id covers it. If you serve files from macOS,
+Windows or such a Linux mount with rules on the file's path, check which id your rules name.
 
 **A Next middleware rule does not see where a rewrite goes.** Middleware runs before the rewrites in `next.config`, so a
 `/admin` rule does not cover the admin page that a rewrite serves at `/dashboard`, nor the server actions on that page.

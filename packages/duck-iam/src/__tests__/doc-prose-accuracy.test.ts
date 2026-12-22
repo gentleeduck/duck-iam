@@ -304,6 +304,36 @@ describe('the docs say which request data is only a claim', () => {
     expect(reference).toContain('realpathSync.native')
   })
 
+  // realpath(3) asks the file system for each name on macOS and Windows only. On Linux it keeps the request's spelling,
+  // so on a mount that folds case, such as a folder Docker mounts from a Mac, `SECRET.txt` kept an id of its own.
+  it('the real-path remedy says Linux keeps the spelling of the request, and checks each name against its directory', () => {
+    const section = sectionOf(
+      read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx'),
+      '### My route matches a whole path',
+    )
+    const prose = fenced(section, false).join('\n')
+    expect(prose).not.toContain('`fs.realpathSync.native` gives that path with each name spelled as the disk stores it')
+    expect(prose).toMatch(/Linux[^.]*keeps each name as the request spelled it/)
+    expect(prose).toMatch(/casefold/)
+    expect(fenced(section, true).join('\n')).toContain('readdirSync')
+
+    const reference = sectionOf(read('packages/duck-iam/docs/reference/server.md'), '### 2.7')
+    expect(reference).toMatch(/Linux[^.]*keeps each name as the request spelled it/)
+    expect(reference).toContain('readdirSync')
+  })
+
+  // A hard link is a second real path, so `hard.txt` kept an id of its own and the deny on `/secret.txt` missed it.
+  it('the whole-path section does not promise one id for a hard link', () => {
+    const section = sectionOf(
+      read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx'),
+      '### My route matches a whole path',
+    )
+    const prose = fenced(section, false).join('\n')
+    expect(prose).not.toMatch(/(^|\. )A link gets the id of the file it points to/m)
+    expect(prose).toMatch(/A hard link is another real path/)
+    expect(sectionOf(read('packages/duck-iam/docs/reference/server.md'), '### 2.7')).toMatch(/hard link/)
+  })
+
   // Middleware runs before next.config rewrites, so `/dashboard` served the `/admin` page and its server actions.
   it('the Next page says a middleware rule sees the path before next.config rewrites', () => {
     const section = sectionOf(
