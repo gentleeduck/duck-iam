@@ -187,9 +187,23 @@ function isGrantAt(
   roleId: string,
   scope: string | undefined,
 ): boolean {
-  return (
-    iamIsExactId(row.subjectId, subjectId) && iamIsExactId(row.roleId, roleId) && (row.scope ?? undefined) === scope
-  )
+  return grantSpelledOtherIn(row, subjectId, roleId, scope, 'scope') === undefined
+}
+
+/**
+ * The parameter whose id an assignment row spells otherwise than `(subjectId, roleId, scope)`, or `undefined` when the
+ * row is exactly that grant. `scopeName` is what the scope parameter is called.
+ */
+function grantSpelledOtherIn(
+  row: IamDrizzle.AssignmentRow,
+  subjectId: string,
+  roleId: string,
+  scope: string | undefined,
+  scopeName: string,
+): string | undefined {
+  if (!iamIsExactId(row.subjectId, subjectId)) return 'subjectId'
+  if (!iamIsExactId(row.roleId, roleId)) return 'roleId'
+  return (row.scope ?? undefined) === scope ? undefined : scopeName
 }
 
 /**
@@ -900,6 +914,9 @@ export class IamDrizzleAdapter<
    * source row instead. If that hold has elapsed, it is cleared and the source row moves into its place.
    * Returns `false` when nothing matches, and always without `ops.isNull` (unscoped needs `IS NULL`); the engine then
    * writes nothing.
+   * SECURITY: on MySQL only a row of exactly this grant counts, for the reason {@link IamDrizzleAdapter._selectExact}
+   * gives, and a grant of another spelling at either scope is refused before anything is written: the `DELETE` and the
+   * `UPDATE` below compare as the columns do, so they would move or drop it too.
    */
   async updateAssignmentScope(
     subjectId: string,
@@ -923,28 +940,18 @@ export class IamDrizzleAdapter<
       this._eq(table.roleId, roleId),
       scopeCondition(fromScope),
     )
-    // SECURITY: on MySQL only a row of exactly this grant counts, for the reason `_selectExact` gives. The unique key
-    // keeps one row per folded grant, so a statement that matches the exact row matches no other.
-    const existing: IamDrizzle.AssignmentRow[] = await this._db
-      .select()
-      .from(this._t.assignments)
-      .where(fromCondition)
-      .limit(1)
-    if (!existing[0] || (this._exactIds && !isGrantAt(existing[0], subjectId, roleId, fromScope))) return false
+    const source = await this._grantAt(fromCondition, subjectId, roleId, fromScope, 'fromScope')
+    if (source.row === undefined) return false
+    if (source.otherSpelling !== undefined) iamRefuseOtherSpelling(source.otherSpelling)
 
     const toCondition = this._and(
       this._eq(table.subjectId, subjectId),
       this._eq(table.roleId, roleId),
       scopeCondition(toScope),
     )
-    const found: IamDrizzle.AssignmentRow[] = await this._db
-      .select()
-      .from(this._t.assignments)
-      .where(toCondition)
-      .limit(1)
-    // Another spelling's grant at `toScope` is no conflict: the move then collides with it on the key and throws.
-    const conflict =
-      found[0] && (!this._exactIds || isGrantAt(found[0], subjectId, roleId, toScope)) ? found[0] : undefined
+    const target = await this._grantAt(toCondition, subjectId, roleId, toScope, 'toScope')
+    if (target.otherSpelling !== undefined) iamRefuseOtherSpelling(target.otherSpelling)
+    const conflict = target.row
     if (conflict && this._isActive(conflict, Date.now())) {
       // Target scope is already actively granted; drop the source row rather than collide with it.
       await this._db.delete(this._t.assignments).where(fromCondition)
@@ -960,6 +967,34 @@ export class IamDrizzleAdapter<
       .set({ scope: toScope ?? null, ...(actor !== undefined && { updatedBy: actor }) })
       .where(fromCondition)
     return true
+  }
+
+  /**
+   * The assignment row of exactly `(subjectId, roleId, scope)` among the rows `where` matches, and on MySQL the
+   * parameter whose id another of those rows spells otherwise, if one does. Elsewhere the first row is the grant.
+   */
+  private async _grantAt(
+    where: SQLWrapper | undefined,
+    subjectId: string,
+    roleId: string,
+    scope: string | undefined,
+    scopeName: 'fromScope' | 'toScope',
+  ): Promise<{ readonly row: IamDrizzle.AssignmentRow | undefined; readonly otherSpelling: string | undefined }> {
+    const query = this._db.select().from(this._t.assignments).where(where)
+    if (!this._exactIds) {
+      const first: IamDrizzle.AssignmentRow[] = await query.limit(1)
+      return { otherSpelling: undefined, row: first[0] }
+    }
+    // No `LIMIT 1`: a table of your own without the unique key can hold the grant and another spelling of it.
+    const rows: IamDrizzle.AssignmentRow[] = await query
+    let row: IamDrizzle.AssignmentRow | undefined
+    let otherSpelling: string | undefined
+    for (const candidate of rows) {
+      const other = grantSpelledOtherIn(candidate, subjectId, roleId, scope, scopeName)
+      if (other === undefined) row ??= candidate
+      else otherSpelling ??= other
+    }
+    return { otherSpelling, row }
   }
 
   /**

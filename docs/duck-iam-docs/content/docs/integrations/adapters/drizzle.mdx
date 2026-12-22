@@ -252,6 +252,7 @@ On MySQL the adapter also checks every row it reads, and keeps only the rows who
 - Reading attributes stored under another spelling of the subject. Read as no attributes, `ERIN` would pass a deny that tests the `suspended` of `erin`, so a check for `ERIN` is denied, and `onError` gets the refusal.
 - Saving a policy, a role or attributes while another spelling of that id is stored, where 6.0.0 overwrote the stored row.
 - Deleting a policy or a role while another spelling of that id is stored. The delete would take the role of `admin` for `ADMIN`, and leave the `inherits` edges that name `admin`, so a role made again as `admin` would go to the holders of every role that inherits it.
+- Moving a grant to another scope while a grant of another spelling sits at either scope, see [Moving an assignment between scopes](#moving-an-assignment-between-scopes).
 
 It does not cover everything there, so migrate as [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids) says. Until then:
 
@@ -340,6 +341,8 @@ rows.filter((r) => r.scope != null && isActive(r, now)).map((r) => ({ role: r.ro
 `updateAssignmentScope(subjectId, roleId, fromScope, toScope, actor?)` (since 5.5.0) moves a grant in place, preserving the row's `id` and `created_at` instead of destroying and recreating it. It returns `false` in two cases: `ops.isNull` was not configured, or nothing matched `fromScope`. The engine reads `false` as "no such grant" and writes nothing.
 
 When the target scope already has its own active row, the source row is deleted rather than updated, because an `UPDATE` would violate `uq_iam_assignments_subject_role_scope`. If that row's time window is not open, it is the one deleted, and the source row moves into its place. The method returns `true` either way: the caller asked for "this subject holds this role at `toScope`", and afterwards they do. `actor`, when given, lands in `updated_by`.
+
+On a MySQL table not yet migrated to exact ids, the move throws `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'` before it writes anything when a grant of another spelling sits at either scope. That is `ALICE` holding the role at `toScope` while the grant of `alice` moves, for example, or both spellings at `fromScope` in a table of your own without `uq_iam_assignments_subject_role_scope`. Its `DELETE` and `UPDATE` compare as the columns do, so they would move or delete that grant too. With only another spelling's grant at `fromScope`, it returns `false`.
 
 ### Temporal grants and per-grant attributes
 

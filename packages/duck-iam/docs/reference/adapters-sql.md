@@ -545,6 +545,8 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
   `suspended`. `'refuse'` throws whenever one is stored, for the upsert,
   `deletePolicy` and `deleteRole`: their `WHERE` compares as the column does, so
   it would reach that row too, and a delete would leave the edges that name it.
+  `updateAssignmentScope` reads both scopes the same way (`_grantAt`, §7.5) and
+  refuses a grant of another spelling at either one.
   Revokes are not checked, since they only take access away. The exact read has
   no `LIMIT 1`, so a table of your own without the key still finds the exact row
   among other spellings. The migration is on the Drizzle page, under
@@ -777,6 +779,13 @@ Drizzle (`index.ts`):
    `true`; the target scope is already granted, so collapsing onto it is the
    answer. Present with a window that is not open → delete that row and go on.
 4. Otherwise `UPDATE ... SET scope = ?`, plus `updated_by` when an actor is named.
+
+On MySQL both selects read every row the `WHERE` matches, without `LIMIT 1`
+(`_grantAt`), and only a row of exactly this grant counts. A row of another
+spelling at either scope throws `IAM_ENGINE_PARAM_INVALID` with
+`reason: 'collides'` before anything is written, since the `DELETE` and the
+`UPDATE` compare as the columns do and would move or delete that grant too. With
+only another spelling's grant at the source, the answer is `false`.
 
 Prisma (`prisma/index.ts`) has no time windows, so it deletes the *target*
 row when there is one and then moves the source row onto that scope, with

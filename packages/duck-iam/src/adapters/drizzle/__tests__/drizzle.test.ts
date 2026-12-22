@@ -1340,6 +1340,76 @@ describe('IamDrizzleAdapter', () => {
           rows: [['alice', 'org-1']],
         })
       })
+
+      // SECURITY: the `DELETE` and the `UPDATE` of a move compare as the columns do, so they would reach a grant of
+      // another spelling at either scope too. A table of your own without the unique key can hold both at one scope.
+      describe('a move while a grant of another spelling is stored', () => {
+        const grant = (id: string, subjectId: string, scope: string, fields: Row = {}): Row => ({
+          id,
+          roleId: 'editor',
+          scope,
+          subjectId,
+          ...fields,
+        })
+        const elapsed = { expiresAt: new Date(Date.now() - 60_000) }
+        const cases: [string, Row[], string][] = [
+          [
+            'another subject at the source, stored after',
+            [grant('g1', 'alice', 'org-1'), grant('g2', 'ALICE', 'org-1')],
+            'subjectId',
+          ],
+          [
+            'another subject at the source, stored first',
+            [grant('g1', 'ALICE', 'org-1'), grant('g2', 'alice', 'org-1')],
+            'subjectId',
+          ],
+          [
+            'another role at the source',
+            [grant('g1', 'alice', 'org-1'), grant('g2', 'alice', 'org-1', { roleId: 'EDITOR' })],
+            'roleId',
+          ],
+          ['another scope at the source', [grant('g1', 'alice', 'org-1'), grant('g2', 'alice', 'ORG-1')], 'fromScope'],
+          [
+            'another subject at the target',
+            [grant('g1', 'alice', 'org-1'), grant('g2', 'ALICE', 'org-2')],
+            'subjectId',
+          ],
+          [
+            'another subject next to an elapsed grant at the target',
+            [grant('g1', 'alice', 'org-1'), grant('g2', 'alice', 'org-2', elapsed), grant('g3', 'ALICE', 'org-2')],
+            'subjectId',
+          ],
+        ]
+
+        it.each(cases)('%s refuses it and writes nothing', async (_label, rows, name) => {
+          const { adapter, mock } = await setup()
+          mock.tables.assignments.push(...rows)
+          const before = structuredClone(mock.tables)
+          const outcome = await outcomeOf(adapter.updateAssignmentScope('alice', 'editor', 'org-1', 'org-2'))
+          expect({ outcome: paramInvalid(outcome), tables: mock.tables }).toEqual({
+            outcome: { name, reason: 'collides' },
+            tables: before,
+          })
+        })
+
+        it('CONTROL: moves the grant when the other rows are of other subjects and roles', async () => {
+          const { adapter, mock } = await setup()
+          mock.tables.assignments.push(
+            grant('g1', 'alice', 'org-1'),
+            grant('g2', 'bob', 'org-1'),
+            grant('g3', 'alice', 'org-1', { roleId: 'viewer' }),
+          )
+          const moved = await adapter.updateAssignmentScope('alice', 'editor', 'org-1', 'org-2')
+          expect({ moved, rows: mock.tables.assignments.map((r) => [r.subjectId, r.roleId, r.scope]) }).toEqual({
+            moved: true,
+            rows: [
+              ['alice', 'editor', 'org-2'],
+              ['bob', 'editor', 'org-1'],
+              ['alice', 'viewer', 'org-1'],
+            ],
+          })
+        })
+      })
     })
 
     // The shipped MySQL tables through drizzle's own MySQL dialect, so the SQL is what a real database receives.
