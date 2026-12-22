@@ -1,7 +1,8 @@
 /**
  * E2E: `IamRedisAdapter` on a real `valkey/valkey:9-alpine` and ioredis, covering what the in-repo fake cannot: how a real
- * client materialises `HGETALL`, two connections writing at once, ioredis's own `keyPrefix`, and a three-master Cluster.
- * Starts and removes its own containers.
+ * client materialises `HGETALL`, two connections writing at once, ioredis's own `keyPrefix`, and a Cluster of three
+ * masters with a replica each, read from its masters and from replicas that are behind. Starts and removes its own
+ * containers.
  */
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -93,10 +94,53 @@ async function accepts(port: number): Promise<boolean> {
 }
 
 const CLUSTER_CONTAINER = `duck-iam-adapterconf-redis-cluster-${randomBytes(4).toString('hex')}`
-/** The three masters' ports in the container. Each is published on a free port, and `natMap` points ioredis there. */
-const CLUSTER_PORTS = [7000, 7001, 7002]
+/**
+ * The ports of the six nodes in the container: three masters and a replica of each. Each is published on a free port,
+ * and `natMap` points ioredis there.
+ */
+const CLUSTER_PORTS = [7000, 7001, 7002, 7003, 7004, 7005]
 
-/** Starts a Cluster of three masters, no replicas, in one container, and answers the `natMap` that reaches them. */
+/** Runs `valkey-cli` in the cluster's container. */
+function clusterCli(...args: string[]): Promise<string> {
+  return docker(['exec', CLUSTER_CONTAINER, 'valkey-cli', ...args], 30_000)
+}
+
+/** The container ports of the nodes that are replicas. */
+async function clusterReplicaPorts(): Promise<number[]> {
+  const replicas: number[] = []
+  for (const port of CLUSTER_PORTS) {
+    if ((await clusterCli('-p', String(port), 'ROLE')).split('\n')[0] === 'slave') replicas.push(port)
+  }
+  return replicas
+}
+
+/** Waits until every replica's link to its master is `up` or `down`. */
+async function replicaLinks(state: 'up' | 'down', replicas: number[]): Promise<void> {
+  for (const port of replicas) {
+    await waitFor(`replica ${port} with its master link ${state}`, async () =>
+      (await clusterCli('-p', String(port), 'INFO', 'replication')).includes(`master_link_status:${state}`),
+    )
+  }
+}
+
+/**
+ * Cuts every replica off its master with a wrong `masterauth`. A replica keeps answering reads from what it had, so it
+ * stays behind every write until the returned function lets it catch up.
+ */
+async function holdReplicasBehind(): Promise<() => Promise<void>> {
+  const replicas = await clusterReplicaPorts()
+  for (const port of replicas) {
+    await clusterCli('-p', String(port), 'CONFIG', 'SET', 'masterauth', 'wrong-on-purpose')
+    await clusterCli('-p', String(port), 'CLIENT', 'KILL', 'TYPE', 'master')
+  }
+  await replicaLinks('down', replicas)
+  return async () => {
+    for (const port of replicas) await clusterCli('-p', String(port), 'CONFIG', 'SET', 'masterauth', '')
+    await replicaLinks('up', replicas)
+  }
+}
+
+/** Starts a Cluster of three masters with a replica each, in one container, and answers the `natMap` that reaches them. */
 async function startCluster(): Promise<NatMap> {
   const servers = CLUSTER_PORTS.map(
     (port) =>
@@ -116,18 +160,28 @@ async function startCluster(): Promise<NatMap> {
     '-c',
     `${servers.join(' && ')} && exec tail -f /dev/null`,
   ])
-  const cli = (...args: string[]) => docker(['exec', CLUSTER_CONTAINER, 'valkey-cli', ...args], 30_000)
   for (const port of CLUSTER_PORTS) {
     await waitFor(`${CLUSTER_CONTAINER}:${port} answering PING`, async () =>
-      (await cli('-p', String(port), 'PING').catch(() => '')).includes('PONG'),
+      (await clusterCli('-p', String(port), 'PING').catch(() => '')).includes('PONG'),
     )
   }
   const nodes = CLUSTER_PORTS.map((port) => `127.0.0.1:${port}`)
-  await cli('--cluster', 'create', ...nodes, '--cluster-replicas', '0', '--cluster-yes')
+  await clusterCli('--cluster', 'create', ...nodes, '--cluster-replicas', '1', '--cluster-yes')
   for (const port of CLUSTER_PORTS) {
     await waitFor(`${CLUSTER_CONTAINER}:${port} reporting cluster_state:ok`, async () =>
-      (await cli('-p', String(port), 'CLUSTER', 'INFO').catch(() => '')).includes('cluster_state:ok'),
+      (await clusterCli('-p', String(port), 'CLUSTER', 'INFO').catch(() => '')).includes('cluster_state:ok'),
     )
+  }
+  const replicas = await clusterReplicaPorts()
+  if (replicas.length !== 3) throw new Error(`expected three replicas, found ${replicas.length}`)
+  await replicaLinks('up', replicas)
+  // A node lists a replica in `CLUSTER SLOTS` once it has heard that the replica synced, some seconds after its link is
+  // up. A client that asks before then knows no replica, and sends to a master every read meant for one.
+  for (const port of CLUSTER_PORTS) {
+    await waitFor(`${CLUSTER_CONTAINER}:${port} listing every node in CLUSTER SLOTS`, async () => {
+      const listed = (await clusterCli('-p', String(port), 'CLUSTER', 'SLOTS').catch(() => '')).split('\n')
+      return CLUSTER_PORTS.every((node) => listed.includes(String(node)))
+    })
   }
   const natMap: NatMap = {}
   for (const port of CLUSTER_PORTS) {
@@ -165,7 +219,7 @@ function ioredisClient(port: number, options: { keyPrefix?: string } = {}): Redi
   return redis
 }
 
-/** A real ioredis `Cluster` over the three masters, reached through `natMap`. */
+/** A real ioredis `Cluster` over the six nodes, reached through `natMap`. */
 function clusterClient(options: ClusterOptions = {}): Cluster {
   const natMap = CLUSTER_NAT as Record<string, { host: string; port: number }>
   const cluster = new Cluster(Object.values(natMap), { ...options, natMap })
@@ -638,4 +692,73 @@ clusterSuite('deleteRole on a Redis Cluster through ioredis', () => {
 
     expect(await run.deleteAndRecreate()).toEqual({ allowed: [], held: [], reported: [] })
   })
+})
+
+// SECURITY: with `scaleReads` other than 'master', ioredis sends a read-only command to a replica. Read from a replica
+// that was behind, the deleteRole sweep missed the newest grants, assignRole accepted a role deleted a moment ago,
+// revokeRole without a scope left the newest grant, and the inherits rewrite and the attribute merge wrote an older
+// version back.
+clusterSuite("a Redis Cluster read through its replicas (scaleReads 'slave') while they are behind", () => {
+  it('deleteRole, assignRole, revokeRole and setSubjectAttributes read what they depend on from the masters', async () => {
+    const namespace = `lag-${randomBytes(4).toString('hex')}:`
+    const reported: string[] = []
+    const reading = clusterClient({ keyPrefix: 'app:', scaleReads: 'slave' })
+    const adapter = new IamRedisAdapter<string, string, string, string>({
+      client: reading,
+      keyPrefix: namespace,
+      onPolicyError: (err, ctx) => reported.push(`${ctx.rowId}: ${err.message}`),
+    })
+    /** The same store, read from the masters. */
+    const masters = new IamRedisAdapter<string, string, string, string>({
+      client: clusterClient({ keyPrefix: 'app:' }),
+      keyPrefix: namespace,
+    })
+    const refund = { action: 'refund', resource: 'invoice' }
+    await adapter.saveRole(SWEPT)
+    await adapter.saveRole({ id: 'editor', inherits: ['admin'], name: 'Editor v1', permissions: [refund] })
+    await adapter.saveRole({ id: 'viewer', name: 'Viewer', permissions: [] })
+    // Control: the client knows a replica of each master, so its reads go to replicas.
+    expect(reading.nodes('slave')).toHaveLength(3)
+    await waitFor('the replicas to hold the roles', async () => (await adapter.listRoles()).length === 3)
+
+    const letCatchUp = await holdReplicasBehind()
+    let mallory = 'not asked'
+    try {
+      for (const u of HOLDERS) await adapter.assignRole(u, 'admin')
+      // Control: a read through this client comes from a replica that has not seen the grants.
+      expect(await adapter.getSubjectRoles(HOLDERS[1] as string)).toEqual([])
+      // v2 takes the refund permission away.
+      await adapter.saveRole({ id: 'editor', inherits: ['admin'], name: 'Editor v2', permissions: [] })
+      await adapter.deleteRole('admin')
+      mallory = await adapter.assignRole('mallory', 'admin').then(
+        () => 'granted',
+        (err: Error) => err.message,
+      )
+      await adapter.assignRole('carol', 'viewer', 'org-1')
+      await adapter.revokeRole('carol', 'viewer')
+      await adapter.setSubjectAttributes('dave', { suspended: true })
+      await adapter.setSubjectAttributes('dave', { plan: 'pro' })
+    } finally {
+      await letCatchUp()
+    }
+
+    const holding: string[] = []
+    for (const u of [...HOLDERS, 'mallory']) if ((await masters.getSubjectRoles(u)).length > 0) holding.push(u)
+    const editor = await masters.getRole('editor')
+    expect({
+      carol: await masters.getSubjectScopedRoles('carol'),
+      dave: await masters.getSubjectAttributes('dave'),
+      editor: { name: editor?.name, permissions: editor?.permissions },
+      holding,
+      mallory,
+      reported,
+    }).toEqual({
+      carol: [],
+      dave: { plan: 'pro', suspended: true },
+      editor: { name: 'Editor v2', permissions: [] },
+      holding: [],
+      mallory: expect.stringContaining('IAM_ROLE_NOT_FOUND'),
+      reported: [],
+    })
+  }, 90_000)
 })

@@ -36,7 +36,11 @@ export namespace IamRedis {
     sadd(key: string, ...members: string[]): Promise<number>
     srem(key: string, ...members: string[]): Promise<number>
     smembers(key: string): Promise<string[]>
-    /** Optional Lua EVAL (ioredis positional shape), used to migrate legacy assignments atomically across processes. */
+    /**
+     * Optional Lua EVAL (ioredis positional shape), used to migrate legacy assignments atomically across processes.
+     * On an ioredis `Cluster` whose `scaleReads` is not `'master'`, the reads a write depends on go through it too, so
+     * that the master answers them and not a replica.
+     */
     eval?(script: string, numkeys: number, ...keysAndArgs: string[]): Promise<unknown>
     /**
      * Optional `KEYS`, used only by `deleteRole` on a client that is not ioredis; without it the role's grants stay and
@@ -225,6 +229,72 @@ export class IamRedisAdapter<
   }
 
   /**
+   * One-call Lua scripts for the reads a write depends on. ioredis never sends `EVAL` to a replica, whatever
+   * `scaleReads` says, so each is answered by the master of its key, which has every write.
+   */
+  private static readonly _LATEST = {
+    field: `return redis.call('HGET', KEYS[1], ARGV[1])`,
+    hash: `return redis.call('HGETALL', KEYS[1])`,
+    members: `return redis.call('SMEMBERS', KEYS[1])`,
+    value: `return redis.call('GET', KEYS[1])`,
+  } as const
+
+  /**
+   * Runs one of the {@link IamRedisAdapter._LATEST} scripts on the master of `key`.
+   * SECURITY: a client that reads from replicas and has no `eval` is refused. Reading a replica instead could build the
+   * write on a state that is gone.
+   */
+  private async _onMaster(script: string, key: string, ...args: string[]): Promise<unknown> {
+    const evalFn = this._client.eval
+    if (evalFn === undefined) {
+      throw new Error(
+        'IamRedisAdapter: this Cluster client reads from replicas (its scaleReads is not "master") and has no eval, ' +
+          'so a read that a write depends on cannot be sent to the master.',
+      )
+    }
+    return evalFn.call(this._client, script, 1, key, ...args)
+  }
+
+  /**
+   * The reads below come before a write that depends on them, so they must see every write before them.
+   * SECURITY: an ioredis `Cluster` whose `scaleReads` is not `'master'` sends a read-only command to a replica, and a
+   * replica that is behind answers with the state before the latest writes. Read there, the `deleteRole` sweep missed
+   * the newest grants, `assignRole` found a role deleted a moment ago, `revokeRole` without a scope left the newest
+   * grant, and the inherits rewrite and the attribute merge wrote an older version back. On such a client these reads
+   * go to the master instead.
+   */
+  private async _latestMembers(key: string): Promise<string[]> {
+    if (!readsFromReplicas(this._client)) return this._client.smembers(key)
+    const reply = await this._onMaster(IamRedisAdapter._LATEST.members, key)
+    if (!isStringList(reply)) throw unreadableReply('SMEMBERS')
+    return reply
+  }
+
+  private async _latestField(key: string, field: string): Promise<string | null> {
+    if (!readsFromReplicas(this._client)) return this._client.hget(key, field)
+    const reply = await this._onMaster(IamRedisAdapter._LATEST.field, key, field)
+    if (reply !== null && typeof reply !== 'string') throw unreadableReply('HGET')
+    return reply
+  }
+
+  /** `HGETALL` as `[field, value]` pairs, which Lua answers as one flat list. */
+  private async _latestHashEntries(key: string): Promise<Array<[string, string]>> {
+    if (!readsFromReplicas(this._client)) return Object.entries(await this._client.hgetall(key))
+    const flat = await this._onMaster(IamRedisAdapter._LATEST.hash, key)
+    if (!isStringList(flat) || flat.length % 2 !== 0) throw unreadableReply('HGETALL')
+    const entries: Array<[string, string]> = []
+    for (let i = 0; i < flat.length; i += 2) entries.push([flat[i] as string, flat[i + 1] as string])
+    return entries
+  }
+
+  private async _latestValue(key: string): Promise<string | null> {
+    if (!readsFromReplicas(this._client)) return this._client.get(key)
+    const reply = await this._onMaster(IamRedisAdapter._LATEST.value, key)
+    if (reply !== null && typeof reply !== 'string') throw unreadableReply('GET')
+    return reply
+  }
+
+  /**
    * Re-encodes the subject's legacy members in the NUL form. Idempotent and best-effort.
    * NOTE: failures are reported, not thrown, so a migration never blocks authorization; the next read retries.
    */
@@ -351,8 +421,7 @@ export class IamRedisAdapter<
 
   /** Rewrites every readable role that inherits `deletedId` without that edge. */
   private async _disinheritEverywhere(deletedId: string): Promise<void> {
-    const entries = await this._client.hgetall(this._rolesKey())
-    for (const [rowId, raw] of Object.entries(entries)) {
+    for (const [rowId, raw] of await this._latestHashEntries(this._rolesKey())) {
       const role = this._safeParseRole(raw, rowId)
       const stripped = iamRoleWithoutInherit(role, deletedId)
       if (stripped !== null) await this._client.hset(this._rolesKey(), rowId, JSON.stringify(stripped))
@@ -390,7 +459,7 @@ export class IamRedisAdapter<
       }
       for (const key of keys) {
         await this._runSerialised(key, async () => {
-          const stale = (await this._client.smembers(key)).filter((m) => this._decodeAssignment(m).role === roleId)
+          const stale = (await this._latestMembers(key)).filter((m) => this._decodeAssignment(m).role === roleId)
           if (stale.length === 0) return
           await this._client.srem(key, ...stale)
         })
@@ -501,9 +570,12 @@ export class IamRedisAdapter<
     iamAssertRoleExists('redis', kept)
   }
 
-  /** Whether a role is stored under `roleId`. `hget`, not `hexists`, so the client interface needs no other method. */
+  /**
+   * Whether a role is stored under `roleId`, as last written. `hget`, not `hexists`, so the client interface needs no
+   * other method.
+   */
   private async _roleStored(roleId: string): Promise<boolean> {
-    return (await this._client.hget(this._rolesKey(), roleId)) !== null
+    return (await this._latestField(this._rolesKey(), roleId)) !== null
   }
 
   /** Revokes a role grant; without `scope`, removes the role in every scope and globally. */
@@ -519,7 +591,7 @@ export class IamRedisAdapter<
         await this._client.srem(key, migrated, legacy)
         return
       }
-      const members = await this._client.smembers(key)
+      const members = await this._latestMembers(key)
       const targets = members.filter((m) => this._decodeAssignment(m).role === roleId)
       if (targets.length > 0) {
         await this._client.srem(key, ...targets)
@@ -529,7 +601,11 @@ export class IamRedisAdapter<
 
   /** Reads the subject's attributes, or `{}` when none are stored; throws on a corrupt blob. */
   async getSubjectAttributes(subjectId: string, _opts?: IamAdapter.IReadOptions): Promise<IamPrimitives.Attributes> {
-    const value = await this._client.get(this._attrsKey(subjectId))
+    return this._parseAttributes(subjectId, await this._client.get(this._attrsKey(subjectId)))
+  }
+
+  /** The attributes a stored blob holds, or `{}` for none; reports and throws on a corrupt blob. */
+  private _parseAttributes(subjectId: string, value: string | null): IamPrimitives.Attributes {
     if (value === null) return {}
     let parsed: unknown
     try {
@@ -558,7 +634,7 @@ export class IamRedisAdapter<
     // `instanceof`, so a duplicated package copy of IamError still matches.
     let existing: IamPrimitives.Attributes
     try {
-      existing = await this.getSubjectAttributes(subjectId)
+      existing = this._parseAttributes(subjectId, await this._latestValue(this._attrsKey(subjectId)))
     } catch (err) {
       if (!hasIamErrorCode(err, 'IAM_ATTRIBUTES_CORRUPT')) throw err
       this._reportPolicyError(err, subjectId)
@@ -583,7 +659,13 @@ function globLiteral(text: string): string {
  */
 interface IIoredisShape {
   readonly isCluster: boolean
-  readonly options: { readonly keyPrefix?: unknown; readonly host?: unknown; readonly port?: unknown }
+  readonly options: {
+    readonly keyPrefix?: unknown
+    readonly host?: unknown
+    readonly port?: unknown
+    /** On a `Cluster`, where read-only commands go: `'master'` (the default), `'slave'`, `'all'`, or a function. */
+    readonly scaleReads?: unknown
+  }
   /** On a `Cluster`, each of the 16384 slots as `[master, ...replicas]`, each one `host:port`. */
   readonly slots?: unknown
   nodes?(role: 'master'): unknown
@@ -606,6 +688,26 @@ function asIoredis(client: unknown): IIoredisShape | null {
 
 function canScan(node: IIoredisShape): node is IScannable {
   return typeof node.scan === 'function'
+}
+
+/**
+ * Whether `client` is an ioredis `Cluster` that sends read-only commands to replicas, which may be behind their
+ * masters. ioredis reads from masters when `scaleReads` is `'master'` or not set.
+ */
+function readsFromReplicas(client: unknown): boolean {
+  const ioredis = asIoredis(client)
+  if (ioredis === null || !ioredis.isCluster) return false
+  const { scaleReads } = ioredis.options
+  return scaleReads !== undefined && scaleReads !== 'master'
+}
+
+function isStringList(reply: unknown): reply is string[] {
+  return Array.isArray(reply) && reply.every((item) => typeof item === 'string')
+}
+
+/** A read from the master that answered in a shape no Redis answers with, so the write that needed it does not run. */
+function unreadableReply(command: string): Error {
+  return new Error(`IamRedisAdapter: ${command} on the master answered in a shape this adapter does not read`)
 }
 
 /**
@@ -663,8 +765,7 @@ async function scanAll(node: IScannable, pattern: string, doubts: string[]): Pro
 
 /** `[cursor, names]`, as ioredis answers `SCAN`. */
 function isScanReply(reply: unknown): reply is [string, string[]] {
-  if (!Array.isArray(reply) || typeof reply[0] !== 'string' || !Array.isArray(reply[1])) return false
-  return reply[1].every((name) => typeof name === 'string')
+  return Array.isArray(reply) && typeof reply[0] === 'string' && isStringList(reply[1])
 }
 
 /** Factory around {@link IamRedisAdapter}, for callers who prefer functions to `new`. */

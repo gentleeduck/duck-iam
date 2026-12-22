@@ -126,6 +126,15 @@ class AuthFakeRedis implements IamRedis.ILike {
     return [end === all.length ? '0' : String(end), all.slice(start, end).filter((k) => match.test(k))]
   }
 
+  /** A copy of everything stored, as a replica holds it when its link to the master drops. */
+  clone(): AuthFakeRedis {
+    const copy = new AuthFakeRedis()
+    for (const [k, v] of this.strings) copy.strings.set(k, v)
+    for (const [k, h] of this.hashes) copy.hashes.set(k, new Map(h))
+    for (const [k, s] of this.sets) copy.sets.set(k, new Set(s))
+    return copy
+  }
+
   // helpers for assertions
   rawHash(key: string): Map<string, string> | undefined {
     return this.hashes.get(key)
@@ -218,15 +227,21 @@ function slotOf(key: string): number {
  * the master of its slot, with the cluster's `keyPrefix` in front. `KEYS` and `SCAN` take no key and go to the first
  * master, as ioredis sends them to one. `nodes('master')` gives each master's own client, which carries
  * `redisOptions.keyPrefix` when that is how the prefix was set, and `slots` maps each slot to its master, as ioredis's do.
+ * Each master has a replica. With `scaleReads` other than `'master'`, a read-only command goes to the replica, which
+ * answers from an old copy while `lagReplicas()` holds it back, and `EVAL`, which is not read-only, goes to the master.
  */
 class FakeCluster implements IamRedis.ILike {
   readonly isCluster = true
-  readonly options: { keyPrefix?: string }
+  readonly options: { keyPrefix?: string; scaleReads?: unknown }
   readonly masters: FakeIoredis[]
   readonly slots: string[][] = []
   /** The `KEYS` and `SCAN` calls sent through the cluster object itself. */
   readonly listed: string[] = []
+  /** The scripts sent with `EVAL`. */
+  readonly evals: string[] = []
   private readonly known: FakeIoredis[]
+  /** Each master's replica while it is behind: the master as it was when `lagReplicas()` ran. `null` when in sync. */
+  private behind: AuthFakeRedis[] | null = null
 
   /** @param via - where the prefix is set: a cluster option, or `redisOptions`, which each master's client copies. */
   constructor(keyPrefix?: string, via: 'cluster' | 'redisOptions' = 'cluster') {
@@ -247,6 +262,14 @@ class FakeCluster implements IamRedis.ILike {
   forget(index: number): void {
     this.known.splice(this.known.indexOf(this.masters[index]!), 1)
   }
+  /** Holds every replica where its master is now, as when the replication links are down. */
+  lagReplicas(): void {
+    this.behind = this.masters.map((m) => m.server.clone())
+  }
+  /** Lets the replicas catch up with their masters. */
+  syncReplicas(): void {
+    this.behind = null
+  }
   nodes(role: 'all' | 'master' | 'slave' = 'all'): FakeIoredis[] {
     return role === 'slave' ? [] : [...this.known]
   }
@@ -254,8 +277,30 @@ class FakeCluster implements IamRedis.ILike {
     const k = (this.options.keyPrefix ?? '') + key
     return { k, server: this.masters[this.ownerOf(slotOf(k))]!.server }
   }
+  /** Where a read-only command on `key` goes: the replica when `scaleReads` sends reads there, else the master. */
+  private readAt(key: string): { server: AuthFakeRedis; k: string } {
+    const master = this.at(key)
+    const scaleReads = this.options.scaleReads
+    if (this.behind === null || scaleReads === undefined || scaleReads === 'master') return master
+    return { k: master.k, server: this.behind[this.ownerOf(slotOf(master.k))]! }
+  }
+  /**
+   * `EVAL` of a script that makes one call on `KEYS[1]`, run on the key's master and answered the way Lua answers it:
+   * `HGETALL` as a flat list of fields and values.
+   */
+  async eval(script: string, numkeys: number, ...keysAndArgs: string[]): Promise<unknown> {
+    this.evals.push(script)
+    const call = /^\s*return redis\.call\('(\w+)', KEYS\[1\](, ARGV\[1\])?\)\s*$/.exec(script)
+    if (call === null || numkeys !== 1) throw new Error(`this fake runs one-call scripts only: ${script}`)
+    const { server, k } = this.at(keysAndArgs[0]!)
+    if (call[1] === 'GET') return server.get(k)
+    if (call[1] === 'HGET') return server.hget(k, keysAndArgs[1]!)
+    if (call[1] === 'HGETALL') return Object.entries(await server.hgetall(k)).flat()
+    if (call[1] === 'SMEMBERS') return server.smembers(k)
+    throw new Error(`this fake does not run ${call[1]}`)
+  }
   get(key: string) {
-    const { server, k } = this.at(key)
+    const { server, k } = this.readAt(key)
     return server.get(k)
   }
   set(key: string, value: string) {
@@ -275,7 +320,7 @@ class FakeCluster implements IamRedis.ILike {
     return server.hset(k, field, value)
   }
   hget(key: string, field: string) {
-    const { server, k } = this.at(key)
+    const { server, k } = this.readAt(key)
     return server.hget(k, field)
   }
   hdel(key: string, ...fields: string[]) {
@@ -283,15 +328,15 @@ class FakeCluster implements IamRedis.ILike {
     return server.hdel(k, ...fields)
   }
   hkeys(key: string) {
-    const { server, k } = this.at(key)
+    const { server, k } = this.readAt(key)
     return server.hkeys(k)
   }
   hvals(key: string) {
-    const { server, k } = this.at(key)
+    const { server, k } = this.readAt(key)
     return server.hvals(k)
   }
   hgetall(key: string) {
-    const { server, k } = this.at(key)
+    const { server, k } = this.readAt(key)
     return server.hgetall(k)
   }
   sadd(key: string, ...members: string[]) {
@@ -303,7 +348,7 @@ class FakeCluster implements IamRedis.ILike {
     return server.srem(k, ...members)
   }
   smembers(key: string) {
-    const { server, k } = this.at(key)
+    const { server, k } = this.readAt(key)
     return server.smembers(k)
   }
   keys(pattern: string) {
@@ -927,50 +972,51 @@ describe('deleteRole reaches the grants', () => {
   })
 })
 
+// Shared by the two describes below: an `admin` role, twelve holders, and an adapter that collects its reports.
+type Adapter = IamRedisAdapter<string, string, string, string>
+const ADMIN: AccessControl.IRole = {
+  id: 'admin',
+  name: 'Admin',
+  permissions: [{ action: 'delete', resource: 'post' }],
+}
+const HOLDERS = Array.from({ length: 12 }, (_, i) => `user-${i}`)
+
+function setup(client: IamRedis.ILike): { adapter: Adapter; errors: string[] } {
+  const errors: string[] = []
+  const adapter = new IamRedisAdapter<string, string, string, string>({
+    client,
+    keyPrefix: 'iam:',
+    onPolicyError: (err, ctx) => errors.push(`${ctx.rowId}: ${err.message}`),
+  })
+  return { adapter, errors }
+}
+
+/** Saves `admin` and grants it to every holder, the last one in a scope. */
+async function grantAll(adapter: Adapter): Promise<void> {
+  await adapter.saveRole(ADMIN)
+  for (const [i, u] of HOLDERS.entries()) {
+    await adapter.assignRole(u, 'admin', i === HOLDERS.length - 1 ? 'org-1' : undefined)
+  }
+}
+
+/** Who holds `admin` again once a role is saved under the id: nobody, when the sweep reached every set. */
+async function heldAfterRecreate(adapter: Adapter): Promise<string[]> {
+  await adapter.saveRole(ADMIN)
+  const held: string[] = []
+  for (const u of HOLDERS) {
+    const scoped = await adapter.getSubjectScopedRoles(u)
+    if ((await adapter.getSubjectRoles(u)).includes('admin') || scoped.some((g) => g.role === 'admin')) held.push(u)
+  }
+  return held
+}
+
+/** The report the sweep makes when it may have missed some grants. */
+const MAY_HAVE_MISSED = /^roles:admin: the role was deleted but some of its grants may not have been/
+
 // SECURITY: ioredis puts its own `keyPrefix` in front of every key a command takes but not in front of a `KEYS`
 // pattern, and a `Cluster` sends `KEYS` to one master. The sweep found no set, or one master's, and every grant it
 // missed came back with the role id.
 describe('deleteRole reaches the grants behind an ioredis keyPrefix and on every Cluster master', () => {
-  type Adapter = IamRedisAdapter<string, string, string, string>
-  const ADMIN: AccessControl.IRole = {
-    id: 'admin',
-    name: 'Admin',
-    permissions: [{ action: 'delete', resource: 'post' }],
-  }
-  const HOLDERS = Array.from({ length: 12 }, (_, i) => `user-${i}`)
-
-  function setup(client: IamRedis.ILike): { adapter: Adapter; errors: string[] } {
-    const errors: string[] = []
-    const adapter = new IamRedisAdapter<string, string, string, string>({
-      client,
-      keyPrefix: 'iam:',
-      onPolicyError: (err, ctx) => errors.push(`${ctx.rowId}: ${err.message}`),
-    })
-    return { adapter, errors }
-  }
-
-  /** Saves `admin` and grants it to every holder, the last one in a scope. */
-  async function grantAll(adapter: Adapter): Promise<void> {
-    await adapter.saveRole(ADMIN)
-    for (const [i, u] of HOLDERS.entries()) {
-      await adapter.assignRole(u, 'admin', i === HOLDERS.length - 1 ? 'org-1' : undefined)
-    }
-  }
-
-  /** Who holds `admin` again once a role is saved under the id: nobody, when the sweep reached every set. */
-  async function heldAfterRecreate(adapter: Adapter): Promise<string[]> {
-    await adapter.saveRole(ADMIN)
-    const held: string[] = []
-    for (const u of HOLDERS) {
-      const scoped = await adapter.getSubjectScopedRoles(u)
-      if ((await adapter.getSubjectRoles(u)).includes('admin') || scoped.some((g) => g.role === 'admin')) held.push(u)
-    }
-    return held
-  }
-
-  /** The report the sweep makes when it may have missed some grants. */
-  const MAY_HAVE_MISSED = /^roles:admin: the role was deleted but some of its grants may not have been/
-
   it('ioredis with its own keyPrefix: no former holder keeps the role, and nothing is reported', async () => {
     const server = new AuthFakeRedis()
     const { adapter, errors } = setup(new FakeIoredis(server, 'app:'))
@@ -1171,6 +1217,157 @@ describe('deleteRole reaches the grants behind an ioredis keyPrefix and on every
     expect(cluster.listed).toEqual([])
     expect(errors).toHaveLength(1)
     expect(errors[0]).toMatch(MAY_HAVE_MISSED)
+  })
+})
+
+// SECURITY: with `scaleReads` other than 'master', ioredis sends a read-only command to a replica, and a replica that is
+// behind answers with the state before the latest write. Read there, the sweep missed the newest grants, assignRole's
+// checks found a role deleted a moment ago, revokeRole without a scope left the newest grant, and the inherits rewrite
+// and the attribute merge wrote an old version back.
+describe('on a Cluster that reads from replicas, a read that a write depends on goes to the master', () => {
+  /** A Cluster whose read-only commands go where `scaleReads` sends them. */
+  function replicaReading(scaleReads: unknown, keyPrefix?: string): FakeCluster {
+    const cluster = new FakeCluster(keyPrefix)
+    cluster.options.scaleReads = scaleReads
+    return cluster
+  }
+
+  it.each([
+    ["scaleReads 'slave'", 'slave'],
+    ["scaleReads 'all'", 'all'],
+    ['a scaleReads function', () => []],
+  ] as const)('%s: deleteRole removes the grants the replicas have not seen', async (_label, scaleReads) => {
+    const cluster = replicaReading(scaleReads, 'app:')
+    const { adapter, errors } = setup(cluster)
+    await adapter.saveRole(ADMIN)
+    cluster.lagReplicas()
+    for (const u of HOLDERS) await adapter.assignRole(u, 'admin')
+    // Control: a read through the cluster comes from a replica that has not seen the grants.
+    expect(await adapter.getSubjectRoles('user-0')).toEqual([])
+
+    await adapter.deleteRole('admin')
+    cluster.syncReplicas()
+
+    expect(await heldAfterRecreate(adapter)).toEqual([])
+    expect(errors).toEqual([])
+  })
+
+  it("deleteRole's inherits rewrite does not put back an older version of the inheriting role", async () => {
+    const cluster = replicaReading('slave')
+    const { adapter } = setup(cluster)
+    await adapter.saveRole(ADMIN)
+    const refund = { action: 'refund', resource: 'invoice' }
+    await adapter.saveRole({ id: 'editor', inherits: ['admin'], name: 'Editor v1', permissions: [refund] })
+    cluster.lagReplicas()
+    // v2 takes the refund permission away.
+    await adapter.saveRole({ id: 'editor', inherits: ['admin'], name: 'Editor v2', permissions: [] })
+
+    await adapter.deleteRole('admin')
+    cluster.syncReplicas()
+
+    const editor = await adapter.getRole('editor')
+    expect(editor?.name).toBe('Editor v2')
+    expect(editor?.permissions).toEqual([])
+    expect(editor?.inherits ?? []).toEqual([])
+  })
+
+  it('assignRole refuses a role deleted a moment ago, and keeps no grant of it', async () => {
+    const cluster = replicaReading('slave')
+    const { adapter } = setup(cluster)
+    await adapter.saveRole(ADMIN)
+    cluster.lagReplicas()
+    await adapter.deleteRole('admin')
+
+    await expect(adapter.assignRole('mallory', 'admin')).rejects.toThrow('IAM_ROLE_NOT_FOUND')
+
+    cluster.syncReplicas()
+    await adapter.saveRole(ADMIN)
+    expect(await adapter.getSubjectRoles('mallory')).toEqual([])
+  })
+
+  it('assignRole grants a role saved a moment ago, before the replicas have it', async () => {
+    const cluster = replicaReading('slave')
+    const { adapter } = setup(cluster)
+    cluster.lagReplicas()
+    await adapter.saveRole(ADMIN)
+
+    await adapter.assignRole('user-0', 'admin')
+
+    cluster.syncReplicas()
+    expect(await adapter.getSubjectRoles('user-0')).toEqual(['admin'])
+  })
+
+  it('revokeRole without a scope removes a grant the replicas have not seen', async () => {
+    const cluster = replicaReading('slave')
+    const { adapter } = setup(cluster)
+    await adapter.saveRole(ADMIN)
+    cluster.lagReplicas()
+    await adapter.assignRole('user-0', 'admin', 'org-1')
+
+    await adapter.revokeRole('user-0', 'admin')
+
+    cluster.syncReplicas()
+    expect(await adapter.getSubjectScopedRoles('user-0')).toEqual([])
+  })
+
+  it('setSubjectAttributes merges into the attributes as last written, not a replica copy', async () => {
+    const cluster = replicaReading('slave')
+    const { adapter } = setup(cluster)
+    cluster.lagReplicas()
+    await adapter.setSubjectAttributes('user-0', { suspended: true })
+
+    await adapter.setSubjectAttributes('user-0', { plan: 'pro' })
+
+    cluster.syncReplicas()
+    expect(await adapter.getSubjectAttributes('user-0')).toEqual({ plan: 'pro', suspended: true })
+  })
+
+  it.each([
+    ["scaleReads 'master'", 'master'],
+    ['no scaleReads', undefined],
+  ] as const)('%s: every read already goes to the master, so none is sent as EVAL', async (_label, scaleReads) => {
+    const cluster = replicaReading(scaleReads)
+    const { adapter } = setup(cluster)
+    await grantAll(adapter)
+    await adapter.revokeRole('user-0', 'admin')
+    await adapter.setSubjectAttributes('user-0', { plan: 'pro' })
+
+    await adapter.deleteRole('admin')
+
+    expect(cluster.evals).toEqual([])
+    expect(await heldAfterRecreate(adapter)).toEqual([])
+  })
+
+  it('a Cluster that reads from replicas and has no eval: the write fails rather than trust a replica', async () => {
+    const cluster = replicaReading('slave')
+    Object.assign(cluster, { eval: undefined })
+    const { adapter } = setup(cluster)
+    await adapter.saveRole(ADMIN)
+
+    await expect(adapter.assignRole('user-0', 'admin')).rejects.toThrow(/eval/)
+
+    expect(await adapter.getSubjectRoles('user-0')).toEqual([])
+  })
+
+  it.each([
+    ['SMEMBERS answered with something that is not a list', 'revokeRole', 42],
+    ['SMEMBERS answered with a member that is not a string', 'revokeRole', ['admin\0', 7]],
+    ['HGETALL answered with a field and no value', 'deleteRole', ['admin']],
+    ['HGET answered with a number', 'assignRole', 1],
+    ['GET answered with a list', 'setSubjectAttributes', ['{}']],
+  ] as const)('a read from the master whose %s: %s rejects', async (_label, call, reply) => {
+    const cluster = replicaReading('slave')
+    const { adapter } = setup(cluster)
+    await adapter.saveRole(ADMIN)
+    Object.assign(cluster, { eval: async () => reply })
+    const run = {
+      assignRole: () => adapter.assignRole('user-0', 'admin'),
+      deleteRole: () => adapter.deleteRole('admin'),
+      revokeRole: () => adapter.revokeRole('user-0', 'admin'),
+      setSubjectAttributes: () => adapter.setSubjectAttributes('user-0', { plan: 'pro' }),
+    }[call]
+
+    await expect(run()).rejects.toThrow(/answered/)
   })
 })
 
