@@ -52,7 +52,12 @@ const adapter = new IamDrizzleAdapter({
     attrs: iamSubjectAttrs,
   },
   ops: { eq, and },
-} as unknown as IamDrizzle.IConfig) as unknown as IamAdapter<AppAction, AppResource, string, never>
+} as unknown as IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg'>) as unknown as IamAdapter.IAdapter<
+  AppAction,
+  AppResource,
+  string,
+  never
+>
 
 // ── Engine ──────────────────────────────────────────────────────
 

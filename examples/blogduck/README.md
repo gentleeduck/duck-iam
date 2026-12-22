@@ -22,7 +22,11 @@ bun run dev:api                                 # :3001
 bun run dev:web                                 # :3003
 ```
 
-Three environment variables shift the defaults: `PORT` on the API (default `3001`), and `API_URL` / `NEXT_PUBLIC_API_URL` on the web app, which both default to `http://localhost:3001`. The frontend port is fixed by `next dev --port 3003` in `packages/web/package.json`.
+Three environment variables shift the defaults: `PORT` on the API (default `3001`), and `API_URL` / `NEXT_PUBLIC_API_URL` on the web app, which both default to `http://localhost:3001`. The frontend port is fixed by `next dev --port 3003` in `packages/web/package.json`. `BLOGDUCK_DB` points the API and the seed at another SQLite file than `packages/shared/data.db`.
+
+The API has tests: `cd packages/api && bun test` seeds a database of its own, starts the API the way `bun src/main.ts` does and talks to it over HTTP. They need the built package too.
+
+The BlogDuck packages are not workspaces of the repo, so nothing links `@blogduck/shared` into `node_modules`. The API finds it through `paths` in `packages/api/tsconfig.json`, which Bun reads.
 
 ## Project Structure
 
@@ -37,6 +41,7 @@ blogduck/
 |   |       |-- seed.ts             # Create tables + seed data
 |   |       +-- index.ts            # Re-exports
 |   |-- api/                        # NestJS backend
+|   |   |-- test/                   # Starts the API and checks it over HTTP
 |   |   +-- src/
 |   |       |-- main.ts             # Entry point
 |   |       |-- app.module.ts       # Root module with global guard

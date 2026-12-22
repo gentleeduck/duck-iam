@@ -2,7 +2,7 @@
 set -e
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT="$(cd "$ROOT/../../../.." && pwd)"
+REPO_ROOT="$(cd "$ROOT/../.." && pwd)"
 API_PID=""
 WEB_PID=""
 DB_FILE="$ROOT/packages/shared/data.db"

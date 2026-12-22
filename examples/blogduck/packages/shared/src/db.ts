@@ -51,6 +51,7 @@ export const iamSubjectAttrs = sqliteTable('access_subject_attrs', {
 
 // ── Database connection ─────────────────────────────────────────
 
-const dbPath = new URL('../data.db', import.meta.url).pathname
+/** `packages/shared/data.db`, or the file BLOGDUCK_DB names, as the API's tests do. */
+export const dbPath = process.env.BLOGDUCK_DB || new URL('../data.db', import.meta.url).pathname
 const sqlite = new Database(dbPath)
 export const db = drizzle({ client: sqlite })

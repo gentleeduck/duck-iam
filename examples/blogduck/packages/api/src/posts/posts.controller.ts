@@ -1,11 +1,14 @@
-import { Body, Controller, Delete, Get, Param, ParseIntPipe, Post, Put, Req } from '@nestjs/common'
+import { Body, Controller, Delete, Get, Inject, Param, ParseIntPipe, Post, Put, Req } from '@nestjs/common'
 import type { Request } from 'express'
 import { Authorize } from '../access/authorize'
-import type { PostsService } from './posts.service'
+import { PostsService } from './posts.service'
 
 @Controller('posts')
 export class PostsController {
-  constructor(private readonly posts: PostsService) {}
+  // WARN: `@Inject` names the class, so the import stays a value import. Imported as a type only, which biome's
+  // useImportType suggests when nothing else uses the class as a value, the class is gone from the decorator metadata
+  // and Nest cannot inject it: the API does not start.
+  constructor(@Inject(PostsService) private readonly posts: PostsService) {}
 
   @Get()
   findAll() {
