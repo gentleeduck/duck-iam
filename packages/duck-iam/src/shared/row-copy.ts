@@ -50,29 +50,59 @@ const MAX_WALK_DEPTH = 64
  * without it: a condition group came out as `{}`, which reads as no condition, and a grant's `conditions` or a policy's
  * `targets` went missing. Each grants more than the row as written.
  * NOTE: presence only. The copy is validated after this, so a getter that answers one way to the check and another to
- * the copy cannot store what the check refuses.
- * PERF: one read of each key above on each object of the row. Runs on a save, never on a check.
+ * the copy cannot store what the check refuses. A list is walked up to its first hole: the validators and the engine
+ * read a list by index and refuse a hole, and read nothing after it first.
+ * PERF: one read of each key above on each object of the row, and a path only for the key it reports. Runs on a save,
+ * never on a check.
  */
 export function iamLostInCopy(row: unknown, copy: unknown): string | null {
-  const pending: Array<readonly [unknown, unknown, string, number]> = [[row, copy, '', 0]]
-  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    const [from, to, path, depth] = next
-    if (typeof from !== 'object' || from === null) continue
-    if (depth > MAX_WALK_DEPTH || typeof to !== 'object' || to === null) return path
-    if (Array.isArray(from)) {
-      for (let i = 0; i < from.length; i++) pending.push([from[i], Reflect.get(to, i), `${path}[${i}]`, depth + 1])
-      continue
+  const at: Array<string | number> = []
+  return lostIn(row, copy, at) ? pathOf(at) : null
+}
+
+/**
+ * Whether `copy` lost a key `row` shows, leaving in `at` the keys that lead to it.
+ * NOTE: recursion, at most {@link MAX_WALK_DEPTH} deep, so that what is pending is one key a level and not every item of
+ * every list met.
+ */
+function lostIn(row: unknown, copy: unknown, at: Array<string | number>): boolean {
+  if (typeof row !== 'object' || row === null) return false
+  if (at.length > MAX_WALK_DEPTH || typeof copy !== 'object' || copy === null) return true
+  if (Array.isArray(row)) {
+    for (let i = 0; i < row.length; i++) {
+      const value: unknown = row[i]
+      // The first hole: whatever follows it is read only after the hole is, and the hole is refused.
+      if (value === undefined) return false
+      at.push(i)
+      if (lostAt(value, Reflect.get(copy, i), at)) return true
+      at.pop()
     }
-    for (const key of READ_KEYS) {
-      const value: unknown = Reflect.get(from, key)
-      if (value === undefined) continue
-      const at = path === '' ? key : `${path}.${key}`
-      const kept: unknown = Reflect.get(to, key)
-      if (kept === undefined) return at
-      if (!OPAQUE_KEYS.has(key)) pending.push([value, kept, at, depth + 1])
-    }
+    return false
   }
-  return null
+  for (const key of READ_KEYS) {
+    const value: unknown = Reflect.get(row, key)
+    if (value === undefined) continue
+    at.push(key)
+    const kept: unknown = Reflect.get(copy, key)
+    if (OPAQUE_KEYS.has(key) ? kept === undefined : lostAt(value, kept, at)) return true
+    at.pop()
+  }
+  return false
+}
+
+/** Whether `kept`, the copy of `value`, is missing or lost a key `value` shows. */
+function lostAt(value: unknown, kept: unknown, at: Array<string | number>): boolean {
+  return kept === undefined || lostIn(value, kept, at)
+}
+
+/** `rules[0].conditions.all[1]` for the keys `['rules', 0, 'conditions', 'all', 1]`. */
+function pathOf(at: readonly (string | number)[]): string {
+  let path = ''
+  for (const step of at) {
+    if (typeof step === 'number') path = `${path}[${step}]`
+    else path = path === '' ? step : `${path}.${step}`
+  }
+  return path
 }
 
 /** The issue a save reports for the key {@link iamLostInCopy} found. */
