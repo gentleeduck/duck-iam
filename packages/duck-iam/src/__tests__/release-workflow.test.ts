@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { gzipSync } from 'node:zlib'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 // `.github/workflows/publish.yml` builds both packages and publishes them. A build runs code that the lockfile picks
@@ -350,33 +351,83 @@ type Entry = {
   tarball: { path: string; integrity: string }
 }
 
-/** The packages under `packages/` that npm receives, at the versions this commit has. */
-const releasable: { name: string; version: string }[] = readdirSync(join(REPO, 'packages'), { withFileTypes: true })
+type Package = { name: string; version: string; dir: string; manifest: Buffer }
+
+/** The packages under `packages/` that npm receives, at the versions this commit has, with their package.json bytes. */
+const releasable: Package[] = readdirSync(join(REPO, 'packages'), { withFileTypes: true })
   .filter((d) => d.isDirectory())
   .flatMap((d) => {
-    let raw: string
+    let raw: Buffer
     try {
-      raw = readFileSync(join(REPO, 'packages', d.name, 'package.json'), 'utf8')
+      raw = readFileSync(join(REPO, 'packages', d.name, 'package.json'))
     } catch {
       return []
     }
-    const manifest = JSON.parse(raw) as { name: string; version: string; private?: boolean }
-    return manifest.private === true ? [] : [{ name: manifest.name, version: manifest.version }]
+    const manifest = JSON.parse(raw.toString('utf8')) as { name: string; version: string; private?: boolean }
+    if (manifest.private === true) return []
+    return [{ name: manifest.name, version: manifest.version, dir: `packages/${d.name}`, manifest: raw }]
   })
 
 /** A real package that the same npm token can publish, and that is not in this repo. */
 const OUTSIDER = '@gentleduck/error'
+
+/** This commit's package.json of `p` with `publishConfig` changed, as a compromised build could pack it. */
+function withPublishConfig(p: Package, change: Record<string, unknown>): string {
+  const manifest = JSON.parse(p.manifest.toString('utf8')) as { publishConfig?: Record<string, unknown> }
+  return `${JSON.stringify({ ...manifest, publishConfig: { ...manifest.publishConfig, ...change } }, null, 2)}\n`
+}
+
+/** What a publishConfig can add so that npm sends the token through a proxy that reads it. */
+const PROXY = { 'https-proxy': 'http://127.0.0.1:9/', 'strict-ssl': false }
+
+type TarEntry = { path: string; data: Buffer | string; type?: string } | 'zero block'
+
+/**
+ * A gzipped tar of `entries`, with POSIX ustar headers like the ones `npm pack` writes. It is built by hand so that a
+ * test can put in what `npm pack` never writes.
+ */
+function tarball(entries: TarEntry[]): Buffer {
+  const blocks: Buffer[] = []
+  for (const entry of entries) {
+    if (entry === 'zero block') {
+      blocks.push(Buffer.alloc(512))
+      continue
+    }
+    const data = Buffer.from(entry.data)
+    const header = Buffer.alloc(512)
+    header.write(entry.path, 0, 'latin1')
+    header.write('000644 \0', 100, 'latin1')
+    header.write(`${data.length.toString(8).padStart(11, '0')}\0`, 124, 'latin1')
+    // 1985-10-26T08:15:00Z, the time npm pack gives every file.
+    header.write('03560116604\0', 136, 'latin1')
+    header.write(entry.type ?? '0', 156, 'latin1')
+    header.write('ustar\u000000', 257, 'latin1')
+    header.write(' '.repeat(8), 148, 'latin1')
+    const sum = header.reduce((total, byte) => total + byte, 0)
+    header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 'latin1')
+    blocks.push(header, data, Buffer.alloc((512 - (data.length % 512)) % 512))
+  }
+  return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]))
+}
+
+/** A PAX extended header record, `<length> <key>=<value>\n`, whose length counts its own digits. */
+function paxRecord(key: string, value: string): string {
+  const body = ` ${key}=${value}\n`
+  let length = body.length + 1
+  while (`${length}${body}`.length !== length) length++
+  return `${length}${body}`
+}
 
 describe('check-release-pack lets the npm token publish only what this commit releases', () => {
   let work = ''
   const tarballs = new Map<string, string>()
   let impostor = ''
 
-  /** `npm pack` of a package with only a manifest and one file: a real tarball, as the build job makes them. */
-  function npmPack(dir: string, manifest: { name: string; version: string }): string {
+  /** `npm pack` of a package with `manifest` as its package.json and one more file: a real tarball. */
+  function npmPack(dir: string, manifest: Buffer | string): string {
     const src = join(dir, 'src')
     mkdirSync(src, { recursive: true })
-    writeFileSync(join(src, 'package.json'), JSON.stringify(manifest))
+    writeFileSync(join(src, 'package.json'), manifest)
     writeFileSync(join(src, 'index.js'), 'export {}\n')
     const args = ['pack', src, '--pack-destination', dir, '--json', '--ignore-scripts']
     const r = spawnSync('npm', args, { cwd: dir, encoding: 'utf8' })
@@ -413,7 +464,20 @@ describe('check-release-pack lets the npm token publish only what this commit re
     return { status: r.status, out: `${r.stdout}${r.stderr}` }
   }
 
-  const first = (): { name: string; version: string; tarball: string } => {
+  /** Checks a pack directory whose plan publishes `p` from `file`, with the integrity `file` has. */
+  function checkAs(p: Package, file: string): { status: number | null; out: string } {
+    const e = entry(p.name, p.version, file)
+    return check(packDir([e], [[e.tarball.path, file]]))
+  }
+
+  /** Writes a hand-built tarball where the plan expects one for `p`. */
+  function crafted(p: Package, entries: TarEntry[]): string {
+    const file = join(mkdtempSync(join(work, 'crafted-')), fileName(p.name, p.version))
+    writeFileSync(file, tarball(entries))
+    return file
+  }
+
+  const first = (): Package & { tarball: string } => {
     const [p] = releasable
     if (p === undefined) throw new Error('no package under packages/ to release')
     return { ...p, tarball: tarballs.get(p.name) ?? '' }
@@ -421,8 +485,8 @@ describe('check-release-pack lets the npm token publish only what this commit re
 
   beforeAll(() => {
     work = mkdtempSync(join(tmpdir(), 'check-release-pack-test-'))
-    for (const [k, p] of releasable.entries()) tarballs.set(p.name, npmPack(join(work, `pkg-${k}`), p))
-    impostor = npmPack(join(work, 'impostor'), { name: OUTSIDER, version: first().version })
+    for (const [k, p] of releasable.entries()) tarballs.set(p.name, npmPack(join(work, `pkg-${k}`), p.manifest))
+    impostor = npmPack(join(work, 'impostor'), JSON.stringify({ name: OUTSIDER, version: first().version }))
   }, 120_000)
 
   afterAll(() => {
@@ -444,6 +508,13 @@ describe('check-release-pack lets the npm token publish only what this commit re
     expect(r.status).toBe(0)
   })
 
+  it('CONTROL: accepts a hand-built tarball that holds only the package.json of this commit', () => {
+    const p = first()
+    const r = checkAs(p, crafted(p, [{ path: 'package/package.json', data: p.manifest }]))
+    expect(r.out).toContain(`ok ${p.name}@${p.version}`)
+    expect(r.status).toBe(0)
+  }, 60_000)
+
   it('refuses a tarball from which npm reads another package than the plan names', () => {
     const p = first()
     const e = entry(p.name, p.version, impostor)
@@ -451,6 +522,73 @@ describe('check-release-pack lets the npm token publish only what this commit re
     expect(r.out).toContain(`npm reads ${OUTSIDER}@${p.version}`)
     expect(r.status).toBe(1)
   }, 60_000)
+
+  // npm applies the publishConfig of the package.json it reads out of a tarball as its own config, every key but those
+  // on its command line, and changesets passes only --json, --access and --tag.
+  it.each<[string, Record<string, unknown>]>([
+    [
+      'sends the token over plain http through a proxy',
+      { registry: 'http://registry.npmjs.org/', proxy: PROXY['https-proxy'] },
+    ],
+    ['sends the token through a proxy that may present any certificate', PROXY],
+  ])(
+    'refuses a package.json whose publishConfig %s',
+    (_, change) => {
+      const p = first()
+      const r = checkAs(p, npmPack(mkdtempSync(join(work, 'redirect-')), withPublishConfig(p, change)))
+      expect(r.out).toContain(`is not ${p.dir}/package.json of this commit`)
+      expect(r.status).toBe(1)
+    },
+    60_000,
+  )
+
+  // npm extracts every entry with the first path segment stripped, later ones over earlier ones, and reads the
+  // package.json that is left. A reader that looks up package/package.json by name can find another one.
+  it.each<[string, (clean: Buffer, redirected: string) => TarEntry[], string]>([
+    [
+      'a second package.json outside package/, which npm reads in place of the first',
+      (clean, redirected) => [
+        { path: 'package/package.json', data: clean },
+        { path: 'x/package.json', data: redirected },
+      ],
+      'x/package.json, outside package/',
+    ],
+    [
+      'package/package.json twice, where npm reads the second',
+      (clean, redirected) => [
+        { path: 'package/package.json', data: clean },
+        { path: 'package/package.json', data: redirected },
+      ],
+      'package/package.json twice',
+    ],
+    [
+      'an entry hidden after a lone zero block, which npm still reads',
+      (clean, redirected) => [
+        { path: 'package/package.json', data: clean },
+        'zero block',
+        { path: 'package/package.json', data: redirected },
+      ],
+      'after the end of the archive',
+    ],
+    [
+      'a PAX header that renames the next file to package/package.json',
+      (clean, redirected) => [
+        { path: 'package/package.json', data: clean },
+        { path: 'PaxHeader/notes.txt', type: 'x', data: paxRecord('path', 'package/package.json') },
+        { path: 'package/notes.txt', data: redirected },
+      ],
+      'not a regular file',
+    ],
+  ])(
+    'refuses a tarball with %s',
+    (_, entries, message) => {
+      const p = first()
+      const r = checkAs(p, crafted(p, entries(p.manifest, withPublishConfig(p, PROXY))))
+      expect(r.out).toContain(message)
+      expect(r.status).toBe(1)
+    },
+    60_000,
+  )
 
   it.each<[string, (e: Entry) => Entry, string]>([
     ['a package that is not under packages/', (e) => ({ ...e, name: OUTSIDER }), 'is not a package under packages/'],

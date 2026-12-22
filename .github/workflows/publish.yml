@@ -11,11 +11,15 @@ name: Release
 #                    package under packages/* and uploads the tarballs. The
 #                    build runs code from many dependencies, so this job holds
 #                    no secret and only a read token.
-#   3. publish    -> runs after build. Checks the tarballs against this commit,
-#                    publishes them to npm, then pushes the release tags and
-#                    creates the GitHub releases. It builds nothing and runs no
-#                    install script, so no build tool runs next to the npm
-#                    token or a token that can write to the repo.
+#   3. publish    -> runs after build. Checks each tarball against this
+#                    commit: a package under packages/* at the version this
+#                    commit has, holding this commit's package.json byte for
+#                    byte, so that its publishConfig cannot point npm or the
+#                    token elsewhere. Then publishes the tarballs to npm,
+#                    pushes the release tags and creates the GitHub releases.
+#                    It builds nothing and runs no install script, so no build
+#                    tool runs next to the npm token or a token that can write
+#                    to the repo.
 #
 # publish runs in the `npm` environment. It waits for a reviewer only if that
 # environment has a required reviewer, which is set in the repo settings, not
@@ -87,9 +91,10 @@ jobs:
     name: Build and pack
     if: "startsWith(github.event.head_commit.message, 'chore: version packages') || github.event_name == 'workflow_dispatch'"
     runs-on: ubuntu-latest
-    # turbo, tsdown and the install scripts bun trusts run here. Whatever they
-    # do, they find no secret and no token that can write. The publish job
-    # checks what this job uploads.
+    # turbo, tsdown and the install scripts bun trusts run here. They find no
+    # secret, and the job's GITHUB_TOKEN can only read. What this job uploads is
+    # no more trusted than they are, so the publish job checks it before npm
+    # reads it.
     permissions:
       contents: read
     steps:
@@ -164,9 +169,11 @@ jobs:
           name: release-pack
           path: ${{ runner.temp }}/release-pack
 
-      # The token can publish more than this repo's packages. This stops the
-      # job unless every tarball is a package under packages/* at the version
-      # this commit has.
+      # The token can publish more than this repo's packages, and npm applies
+      # the publishConfig of the package.json in each tarball as its own config,
+      # a registry or a proxy included. This stops the job unless every tarball
+      # is a package under packages/* at the version this commit has, holding
+      # this commit's package.json byte for byte and nothing outside package/.
       - name: Check packages
         run: node scripts/check-release-pack.mjs "$RUNNER_TEMP/release-pack"
 
