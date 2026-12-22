@@ -46,8 +46,11 @@ export namespace IamFile {
   export interface IFS {
     /** Reads a file as UTF-8 text. */
     readFile(path: string, encoding: 'utf8'): Promise<string>
-    /** Writes a file as UTF-8 text. */
-    writeFile(path: string, data: string, encoding: 'utf8'): Promise<void>
+    /**
+     * Writes a file as UTF-8 text. With a `mode`, a file it creates gets that mode, less the bits the umask clears.
+     * The adapter passes a `mode` only to a driver that has `stat` and `chmod`, and plain `'utf8'` to any other.
+     */
+    writeFile(path: string, data: string, options: 'utf8' | { encoding: 'utf8'; mode: number }): Promise<void>
     /**
      * Creates a directory. The adapter never passes `options`, so it creates the store's own folder and nothing above.
      * NOTE: non-recursive so a typo in `init.path` cannot build a deep tree.
@@ -66,6 +69,13 @@ export namespace IamFile {
      * @param newPath - Absolute path to replace.
      */
     rename?(oldPath: string, newPath: string): Promise<void>
+    /**
+     * Optional, used with `chmod`: reads a file's mode, so a write keeps the store's mode.
+     * WARN: without both, the temp file renamed over the store gets the driver's default mode, which the umask sets.
+     */
+    stat?(path: string): Promise<{ mode: number }>
+    /** Optional, used with `stat`: sets a file's mode. The adapter sets the temp file's before the rename. */
+    chmod?(path: string, mode: number): Promise<void>
   }
 
   /** Describes initialization options for {@link IamFileAdapter}. */
@@ -458,7 +468,22 @@ export class IamFileAdapter<
     }
     // WARN: temp file then rename, so a crash mid-write leaves the old store, not a truncated one with no denies.
     const tmpPath = `${this._path}.${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}.tmp`
-    await this._fs.writeFile(tmpPath, data, 'utf8')
+    if (this._fs.stat && this._fs.chmod) {
+      // SECURITY: the rename gives the store the temp file's mode, and a file created without one gets the umask's
+      // default, 0644 under umask 022. So the temp file is created with the store's mode, never wider, and set to it
+      // before the rename, since the umask can clear bits at creation.
+      let mode = 0o600
+      try {
+        mode = (await this._fs.stat(this._path)).mode & 0o777
+      } catch (err) {
+        // A new store is created 0600. Any other failure surfaces, rather than guess at a mode.
+        if (errorCode(err) !== 'ENOENT') throw err
+      }
+      await this._fs.writeFile(tmpPath, data, { encoding: 'utf8', mode })
+      await this._fs.chmod(tmpPath, mode)
+    } else {
+      await this._fs.writeFile(tmpPath, data, 'utf8')
+    }
     await this._fs.rename(tmpPath, this._path)
   }
 

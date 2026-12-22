@@ -89,17 +89,22 @@ The minimal `node:fs/promises` surface the adapter uses. `realpath` is optional;
 ```ts
 export interface IFS {
   readFile(path: string, encoding: 'utf8'): Promise<string>
-  writeFile(path: string, data: string, encoding: 'utf8'): Promise<void>
+  /** Gets `{ encoding: 'utf8', mode }` only when the driver has `stat` and `chmod`, and plain 'utf8' otherwise. */
+  writeFile(path: string, data: string, options: 'utf8' | { encoding: 'utf8'; mode: number }): Promise<void>
   /** Always called WITHOUT options, so it creates the store's own folder and nothing above it. */
   mkdir(path: string, options?: { recursive?: boolean }): Promise<unknown>
   /** Optional. Used for the rootDir symlink check when available. */
   realpath?(path: string): Promise<string>
   /** Optional. Its absence turns the tmp-file-plus-rename write into an in-place overwrite. */
   rename?(from: string, to: string): Promise<void>
+  /** Optional, used with chmod. Without both, a write gives the store the driver's default mode. */
+  stat?(path: string): Promise<{ mode: number }>
+  /** Optional, used with stat. Sets the temp file's mode before the rename. */
+  chmod?(path: string, mode: number): Promise<void>
 }
 ```
 
-Both optional members disable a protection when absent, which is the reason to pass the real `node:fs/promises` rather than a hand-rolled driver in production.
+Each optional member disables a protection when absent, which is the reason to pass the real `node:fs/promises` rather than a hand-rolled driver in production. A driver written for 6.0.0, with none of the new members, still works as it did.
 
 An in-memory driver, the shape the package's own tests use:
 
@@ -262,6 +267,8 @@ Every mutation is a full read-modify-write of the entire document.
     Note over A,C: "a rejected flush discards the cache instead of serving it"`} />
 
 When the driver exposes `rename`, the write is not an overwrite: the adapter writes `${path}.<base36-time>-<random>.tmp` and renames it over the store, so a crash mid-write leaves the previous file intact rather than a truncated one that would load as zero policies - that is, as if every deny had been deleted. Without `rename` it writes in place, which a crash can truncate. That is the reason to pass the real `node:fs/promises`.
+
+A write keeps the store's file mode when the driver has `stat` and `chmod`, as `node:fs/promises` does. The adapter reads the store's mode, creates the temp file with it, and sets it again before the rename, since the umask can clear bits when a file is created. A new store is created `0600`. Before this, the temp file got the process default, so a store kept at `0600` became `0644`, readable by every local user, after the first admin write. A driver without `stat` and `chmod` still gets the default mode. A store that an earlier version wrote to may already be `0644`: check its mode after you upgrade and set it back with `chmod`, because a write now keeps whatever mode the file has.
 
 Three consequences either way:
 

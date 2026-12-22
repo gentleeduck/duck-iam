@@ -377,8 +377,9 @@ const adapter = new IamFileAdapter({
 | `onPolicyError` | no | `(err, { adapter: 'file', rowId }) => void`. Called for every malformed row. Without it the row is named through `console.warn`. |
 
 `IamFile.IFS` (`src/adapters/file/index.ts`) needs `readFile`, `writeFile`
-and `mkdir`; `realpath` and `rename` are optional and each disables a protection
-when absent. `mkdir` is always called **without options**, so only the immediate
+and `mkdir`; `realpath`, `rename`, `stat` and `chmod` are optional and each
+disables a protection when absent. `stat` and `chmod` work as a pair: with
+both, a write keeps the store's file mode. `mkdir` is always called **without options**, so only the immediate
 parent is created — a typo in `path` cannot silently build a deep tree, and a
 missing grandparent throws `IAM_FILE_MKDIR_FAILED` (`{ path, code }`).
 
@@ -471,6 +472,15 @@ load as zero policies — that is, as if every deny had been deleted. Without
 `rename` the adapter writes in place, which a crash can truncate; this is
 documented on `IamFile.IFS.rename` and is the reason to pass the real
 `node:fs/promises`.
+
+The rename gives the store the temp file's mode, so with `stat` and `chmod`
+available `_writeState` reads the store's permission bits first (`0600` when
+there is no store yet), creates the temp file with them, and sets them again
+with `chmod` before the rename, since the umask can clear bits at creation.
+The temp file is never wider than the store, even before the `chmod`. Without
+the pair the temp file gets the driver's default, which was `0644` under umask
+`022` for a store kept at `0600`. An error from `stat` other than `ENOENT`, or
+from `chmod`, fails the write.
 
 A **failed** flush discards `_cache` (`_flushNow`,
 `src/adapters/file/index.ts`). Before that, a rejected write left its

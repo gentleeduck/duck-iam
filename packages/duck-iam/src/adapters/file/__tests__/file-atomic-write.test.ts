@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { hasIamErrorCode } from '../../../core/errors'
 import { type IamFile, IamFileAdapter } from '../index'
@@ -70,6 +72,122 @@ describe('file adapter writes atomically when the driver supports rename', () =>
     await adapter.savePolicy(policy)
     expect(writes).toEqual([PATH])
     expect([...files.keys()]).toEqual([PATH])
+  })
+})
+
+// The temp file renamed over the store used to get the process umask's default, so a store kept at 0600 was 0644,
+// readable by every local user, after the first admin write.
+describe('a write keeps the store file mode', () => {
+  /** A driver with modes as on POSIX: a new file gets the mode it is created with, less the bits `umask` clears. */
+  function modalFs(umask: number) {
+    const files = new Map<string, { data: string; mode: number }>()
+    const log: string[] = []
+    const name = (path: string) => (path === PATH ? 'store' : 'tmp')
+    const enoent = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    const fs: IamFile.IFS = {
+      async chmod(path: string, mode: number) {
+        const file = files.get(path)
+        if (file === undefined) throw enoent()
+        file.mode = mode
+        log.push(`chmod ${name(path)} ${mode.toString(8)}`)
+      },
+      async mkdir() {
+        return undefined
+      },
+      async readFile(path) {
+        const file = files.get(path)
+        if (file === undefined) throw enoent()
+        return file.data
+      },
+      async rename(oldPath: string, newPath: string) {
+        const file = files.get(oldPath)
+        if (file === undefined) throw enoent()
+        files.delete(oldPath)
+        files.set(newPath, file)
+        log.push('rename')
+      },
+      async stat(path: string) {
+        const file = files.get(path)
+        if (file === undefined) throw enoent()
+        // A regular file's type bits ride along, as `fs.stat` reports them.
+        return { mode: 0o100000 | file.mode }
+      },
+      async writeFile(path: string, data: string, options: 'utf8' | { encoding: 'utf8'; mode: number }) {
+        const existing = files.get(path)
+        const mode = existing?.mode ?? (typeof options === 'object' ? options.mode : 0o666) & ~umask
+        files.set(path, { data, mode })
+        log.push(`write ${name(path)} ${mode.toString(8)}`)
+      },
+    }
+    return { files, fs, log }
+  }
+
+  const modeOf = (files: Map<string, { mode: number }>) => files.get(PATH)?.mode.toString(8)
+
+  it('creates the temp file no wider than the store and sets its mode before the rename', async () => {
+    const { files, fs, log } = modalFs(0o077)
+    files.set(PATH, { data: JSON.stringify({ policies: {} }), mode: 0o640 })
+    const adapter = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    await adapter.savePolicy(policy)
+    // The umask clears the group bit at creation, so only the chmod gives the store its 0640 back.
+    expect(log).toEqual(['write tmp 600', 'chmod tmp 640', 'rename'])
+    expect(modeOf(files)).toBe('640')
+  })
+
+  it('keeps a store at 0600 when the umask would make it 0644', async () => {
+    const { files, fs } = modalFs(0o022)
+    files.set(PATH, { data: JSON.stringify({ policies: {} }), mode: 0o600 })
+    const adapter = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    await adapter.savePolicy(policy)
+    expect(modeOf(files)).toBe('600')
+  })
+
+  it('creates a new store 0600', async () => {
+    const { files, fs } = modalFs(0o022)
+    const adapter = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    await adapter.savePolicy(policy)
+    expect(modeOf(files)).toBe('600')
+  })
+
+  it('still passes plain `utf8` to a driver that has no stat and chmod', async () => {
+    const { fs, writes } = fakeFs(true)
+    const seen: unknown[] = []
+    const adapter = new IamFileAdapter({
+      fs: {
+        ...fs,
+        async writeFile(path: string, data: string, options: unknown) {
+          seen.push(options)
+          await fs.writeFile(path, data, 'utf8')
+        },
+      },
+      path: PATH,
+      rootDir: ROOT,
+    })
+    await adapter.savePolicy(policy)
+    expect(seen).toEqual(['utf8'])
+    expect(writes).toHaveLength(1)
+  })
+
+  // The same as the audit's probe: the real `node:fs/promises`, a store at 0600, and the usual umask of 022.
+  it.skipIf(process.platform === 'win32')('keeps a 0600 store at 0600 on disk', async () => {
+    const nodeFs = await import('node:fs/promises')
+    const dir = await nodeFs.mkdtemp(join(tmpdir(), 'duck-iam-file-mode-'))
+    const before = process.umask(0o022)
+    try {
+      const path = join(dir, 'iam.json')
+      await nodeFs.writeFile(
+        path,
+        JSON.stringify({ roles: { admin: { id: 'admin', name: 'Admin', permissions: [] } } }),
+      )
+      await nodeFs.chmod(path, 0o600)
+      const adapter = new IamFileAdapter({ fs: nodeFs, path, rootDir: dir })
+      await adapter.assignRole('alice', 'admin')
+      expect(((await nodeFs.stat(path)).mode & 0o777).toString(8)).toBe('600')
+      expect(await new IamFileAdapter({ fs: nodeFs, path, rootDir: dir }).getSubjectRoles('alice')).toEqual(['admin'])
+    } finally {
+      process.umask(before)
+      await nodeFs.rm(dir, { force: true, recursive: true })
+    }
   })
 })
 
