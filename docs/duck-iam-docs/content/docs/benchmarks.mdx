@@ -138,7 +138,7 @@ A wildcard in a *role's* permission is different: it is looked up like any other
 
 ### Role inheritance
 
-Inheritance is worked out when the table is built, so a check costs the same at any depth. Development pays more, because the interpreter reads the roles as policy rules, and every role gets a copy of each permission it inherits: 20 roles in one chain with five permissions each become 1,050 rules.
+Inheritance is worked out when the table is built, so a check costs the same at any depth. Development pays more, because the interpreter reads the roles as policy rules, and every role gets a copy of each permission it inherits: 20 roles in one chain with five permissions each become 1,050 rules. `authorize()` also closes a subject you build over `inherits` on each call, where `can()` closes the subject it loads once per load. For a scoped role that inherits another, a production `authorize()` takes about a fifth longer than in 6.0.0, which dropped the inherited role, and allocates about as much, 3,430 bytes against 3,380.
 
 ### Batching
 

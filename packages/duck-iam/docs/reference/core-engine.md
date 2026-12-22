@@ -280,14 +280,20 @@ What this costs a check is kept small, as `authorize()` runs it on every call
 where `can()` closes a subject once per load. The cached list is read without a
 promise (`cachedRoles`), which costs a clock read. What each role inherits is
 kept per role list (`closures`), so a subject that holds a role that inherits
-others costs a copy of its role list, not a walk of the graph. A list read after
-an admin write is another list, so a role is closed as written. The depth limit
-counts the shortest way to a role from any role held, so a subject holding
-several roles is closed in one walk when one role's own way is too long, as
+others costs a copy of its role list, not a walk of the graph. With a scope, the
+roles inherited go onto one copy of the scoped roles given, and no loop takes an
+iterator. A list made at its size would hold no room to spare, but
+`new Array(n)` has holes, and `enrichSubjectWithScopedRoles` would then meet two
+kinds of list and allocate more on every check. So a scoped role that inherits
+costs its new entries, one list, the subject and the request, and allocates
+about as much as in 6.0.0, which did not close it. A list read after an admin
+write is another list, so a role is closed as written. The depth limit counts
+the shortest way to a role from any role held, so a subject holding several
+roles is closed in one walk when one role's own way is too long, as
 `resolveSubject` closes it. The closure is a method of its own (`_closedGiven`),
-as every variable of `_authorize` makes the frame of every check bigger, and
-`L` and `M` are skipped when none of `afterEvaluate`, `onDeny` and `onMetrics`
-is wired: called but not folded into the check by the optimizer, they cost a
+as every variable of `_authorize` makes the frame of every check bigger, and `L`
+and `M` are skipped when none of `afterEvaluate`, `onDeny` and `onMetrics` is
+wired: called but not folded into the check by the optimizer, they cost a
 promise.
 
 The hooks of a check that the engine loaded the subject for get a copy of it

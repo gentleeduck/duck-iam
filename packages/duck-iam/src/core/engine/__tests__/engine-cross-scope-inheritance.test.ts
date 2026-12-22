@@ -334,6 +334,43 @@ describe('Engine.authorize() - roles held through inherits', () => {
     expect(given).toEqual(['ghost', 'editor'])
   })
 
+  it('beforeEvaluate sees the scoped roles closed, each inherited one at its scope, after the ones given', async () => {
+    const seen: unknown[] = []
+    const ladder: AccessControl.IRole[] = [
+      { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },
+      { id: 'auditor', name: 'Auditor', permissions: [{ action: 'export', resource: 'post' }], scope: 'org-9' },
+      { id: 'editor', inherits: ['viewer'], name: 'Editor', permissions: [{ action: 'delete', resource: 'post' }] },
+      { id: 'lead', inherits: ['editor', 'auditor'], name: 'Lead', permissions: [] },
+    ]
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ roles: ladder }),
+      hooks: {
+        beforeEvaluate: (req) => {
+          seen.push(req.subject.scopedRoles)
+          return req
+        },
+      },
+    })
+    const given = [
+      { role: 'lead', scope: 'org-1' },
+      { role: 'viewer', scope: 'org-2' },
+      { attributes: { seat: 'a' }, role: 'editor', scope: 'org-3' },
+    ]
+    const subject = { attributes: {}, id: 'alice', roles: [], scopedRoles: given }
+    expect(await engine.authorize({ action: 'read', resource: post, scope: 'org-1', subject })).toBe(true)
+    expect(seen).toEqual([
+      [
+        ...given,
+        { role: 'editor', scope: 'org-1' },
+        { role: 'viewer', scope: 'org-1' },
+        { role: 'auditor', scope: 'org-9' },
+        { attributes: { seat: 'a' }, role: 'viewer', scope: 'org-3' },
+      ],
+    ])
+    expect((seen[0] as unknown[])[0]).toBe(given[0])
+    expect(given).toHaveLength(3)
+  })
+
   // The hook runs before the request is refused, so it may repair it.
   it.each(['production', 'development'] as const)(
     'roles that beforeEvaluate repairs are closed as well (%s)',

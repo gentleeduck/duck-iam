@@ -342,19 +342,26 @@ export function closedSubject(
   if (!scoped || !Array.isArray(assigned) || !holdsAnHeir(byId, assigned)) {
     return roles === held ? subject : withRoles(subject, roles)
   }
-  const inherited: IamRequest.IScopedRole[] = []
-  for (const sr of assigned) {
+  // PERF: this runs on every authorize() of such a subject, so the roles inherited go straight onto one copy of the
+  // list, and no loop takes an iterator. A list made at its size with `new Array(n)` has holes, and the merge of scoped
+  // roles, meeting two kinds of list, would allocate more on every check.
+  let scopedRoles: IamRequest.IScopedRole[] | undefined
+  for (let i = 0; i < assigned.length; i++) {
+    const sr: unknown = assigned[i]
     if (typeof sr !== 'object' || sr === null) continue
     // Read once, through the assignment, as a copy would lose the getters of a class.
-    const { attributes, role: assignedRole, scope } = sr
+    const { attributes, role: assignedRole, scope } = sr as IamRequest.IScopedRole
     if (typeof assignedRole !== 'string' || !inheritsAny(byId, assignedRole)) continue
-    for (const role of closureOfOne(deps, allRoles, byId, assignedRole)) {
-      if (role === assignedRole) continue
+    // The role first, then what it inherits, each once.
+    const closure = closureOfOne(deps, allRoles, byId, assignedRole)
+    for (let j = 1; j < closure.length; j++) {
+      const role = closure[j] as string
       const at = inheritedScope(byId, role, scope)
-      inherited.push(attributes === undefined ? { role, scope: at } : { attributes, role, scope: at })
+      scopedRoles ??= [...assigned]
+      scopedRoles.push(attributes === undefined ? { role, scope: at } : { attributes, role, scope: at })
     }
   }
-  return withHeldRoles(subject, roles, [...assigned, ...inherited])
+  return withHeldRoles(subject, roles, scopedRoles ?? [...assigned])
 }
 
 /** The cached role list, or `undefined` when it has to be loaded. PERF: read without a promise. */
