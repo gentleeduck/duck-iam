@@ -9,10 +9,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 // (turbo, tsdown, rolldown, TypeScript, the install scripts bun trusts), so it has to run in a job that holds no secret
 // and no token that can write to the repo. The publish job then publishes the tarballs the build job packed, once
 // `scripts/check-release-pack.mjs` has checked them against this commit.
+//
+// The files this test reads lie outside the package, where turbo does not look, so `.github/workflows/main.yml` runs it
+// on every CI run. After changing one of them, run this file directly.
 
 const PKG = join(import.meta.dirname, '../..')
 const REPO = join(PKG, '../..')
 const WORKFLOW_FILE = '.github/workflows/publish.yml'
+const CI_FILE = '.github/workflows/main.yml'
 const CHECK = join(REPO, 'scripts/check-release-pack.mjs')
 
 type Yaml = string | Yaml[] | { [key: string]: Yaml }
@@ -20,11 +24,11 @@ type YamlMap = { [key: string]: Yaml }
 type Line = { indent: number; text: string; raw: string }
 
 /**
- * Reads the block YAML the workflow is written in: mappings, sequences, plain or quoted scalars, `|` blocks and
- * comments. The repo declares no YAML parser for this package. This one throws on anything else, so a workflow that
- * outgrows it fails here instead of being misread.
+ * Reads the block YAML the workflows are written in: mappings, sequences, plain or quoted scalars, flow sequences of
+ * plain scalars such as `[main]`, `|` blocks and comments. The repo declares no YAML parser for this package. This one
+ * throws on anything else, so a workflow that outgrows it fails here instead of being misread.
  */
-function readYaml(source: string): Yaml {
+function readYaml(source: string, file: string): Yaml {
   const lines: Line[] = source.split('\n').map((raw) => ({
     indent: raw.length - raw.trimStart().length,
     text: raw.trim(),
@@ -43,8 +47,14 @@ function readYaml(source: string): Yaml {
     const single = /^'((?:[^']|'')*)'(?:\s+#.*)?$/.exec(raw)
     if (single) return (single[1] ?? '').replaceAll("''", "'")
     if (raw === '{}') return {}
-    if (raw === '[]') return []
-    if (/^[[{&*!|>%@`'"]/.test(raw)) throw new Error(`${WORKFLOW_FILE}:${n}: unsupported YAML: ${raw}`)
+    const flow = /^\[([^[\]{}'"#]*)\](?:\s+#.*)?$/.exec(raw)
+    if (flow) {
+      const items = (flow[1] ?? '').split(',').map((item) => item.trim())
+      if (items.length === 1 && items[0] === '') return []
+      // An empty item, as in `[a, , b]`, falls through to the throw below.
+      if (!items.includes('')) return items
+    }
+    if (/^[[{&*!|>%@`'"]/.test(raw)) throw new Error(`${file}:${n}: unsupported YAML: ${raw}`)
     return raw.replace(/\s+#.*$/, '')
   }
 
@@ -82,11 +92,11 @@ function readYaml(source: string): Yaml {
       const l = lines[i]
       if (l === undefined || l.indent < indent || isItem(l, indent)) break
       const n = i + 1
-      if (l.indent > indent) throw new Error(`${WORKFLOW_FILE}:${n}: unexpected indentation`)
+      if (l.indent > indent) throw new Error(`${file}:${n}: unexpected indentation`)
       const m = /^([\w.-]+):(?:\s+(.*))?$/.exec(l.text)
       const key = m?.[1]
-      if (key === undefined) throw new Error(`${WORKFLOW_FILE}:${n}: expected "key: value", got ${l.text}`)
-      if (Object.hasOwn(out, key)) throw new Error(`${WORKFLOW_FILE}:${n}: duplicate key ${key}`)
+      if (key === undefined) throw new Error(`${file}:${n}: expected "key: value", got ${l.text}`)
+      if (Object.hasOwn(out, key)) throw new Error(`${file}:${n}: duplicate key ${key}`)
       i++
       out[key] = value(m?.[2] ?? '', indent, n)
     }
@@ -113,18 +123,26 @@ function readYaml(source: string): Yaml {
 
   const doc = block()
   skipBlank()
-  if (i < lines.length) throw new Error(`${WORKFLOW_FILE}:${i + 1}: not read: ${lines[i]?.text}`)
+  if (i < lines.length) throw new Error(`${file}:${i + 1}: not read: ${lines[i]?.text}`)
   return doc
 }
 
 const isMap = (v: Yaml | undefined): v is YamlMap => typeof v === 'object' && !Array.isArray(v)
 const text = (v: Yaml | undefined): string => (typeof v === 'string' ? v : '')
 function asMap(v: Yaml | undefined, where: string): YamlMap {
-  if (!isMap(v)) throw new Error(`${WORKFLOW_FILE}: ${where} is not a mapping`)
+  if (!isMap(v)) throw new Error(`${where} is not a mapping`)
   return v
 }
 
-type Step = { job: string; name: string; uses: string; run: string; with: YamlMap; env: YamlMap }
+type Step = {
+  job: string
+  name: string
+  uses: string
+  run: string
+  workingDirectory: string
+  with: YamlMap
+  env: YamlMap
+}
 type Job = {
   id: string
   if: string
@@ -135,32 +153,39 @@ type Job = {
   source: string
 }
 
-const workflow = asMap(readYaml(readFileSync(join(REPO, WORKFLOW_FILE), 'utf8')), 'the file')
-const jobs: Job[] = Object.entries(asMap(workflow.jobs, 'jobs')).map(([id, node]) => {
-  const job = asMap(node, `jobs.${id}`)
-  if (!Array.isArray(job.steps)) throw new Error(`${WORKFLOW_FILE}: jobs.${id}.steps is not a list`)
-  const environment = isMap(job.environment) ? text(job.environment.name) : text(job.environment)
-  return {
-    id,
-    if: text(job.if),
-    // A job without its own block gets the workflow's.
-    permissions: job.permissions ?? workflow.permissions ?? '',
-    environment,
-    needs: Array.isArray(job.needs) ? job.needs.map(text) : text(job.needs) === '' ? [] : [text(job.needs)],
-    steps: job.steps.map((node, k) => {
-      const step = asMap(node, `jobs.${id}.steps[${k}]`)
-      return {
-        job: id,
-        name: text(step.name) || `step ${k + 1}`,
-        uses: text(step.uses),
-        run: text(step.run),
-        with: isMap(step.with) ? step.with : {},
-        env: isMap(step.env) ? step.env : {},
-      }
-    }),
-    source: JSON.stringify(job),
-  }
-})
+/** A workflow's top-level mapping, and its jobs with their steps. */
+function readWorkflow(file: string): { workflow: YamlMap; jobs: Job[] } {
+  const workflow = asMap(readYaml(readFileSync(join(REPO, file), 'utf8'), file), `${file}: the file`)
+  const jobs = Object.entries(asMap(workflow.jobs, `${file}: jobs`)).map(([id, node]): Job => {
+    const job = asMap(node, `${file}: jobs.${id}`)
+    if (!Array.isArray(job.steps)) throw new Error(`${file}: jobs.${id}.steps is not a list`)
+    const environment = isMap(job.environment) ? text(job.environment.name) : text(job.environment)
+    return {
+      id,
+      if: text(job.if),
+      // A job without its own block gets the workflow's.
+      permissions: job.permissions ?? workflow.permissions ?? '',
+      environment,
+      needs: Array.isArray(job.needs) ? job.needs.map(text) : text(job.needs) === '' ? [] : [text(job.needs)],
+      steps: job.steps.map((node, k) => {
+        const step = asMap(node, `${file}: jobs.${id}.steps[${k}]`)
+        return {
+          job: id,
+          name: text(step.name) || `step ${k + 1}`,
+          uses: text(step.uses),
+          run: text(step.run),
+          workingDirectory: text(step['working-directory']),
+          with: isMap(step.with) ? step.with : {},
+          env: isMap(step.env) ? step.env : {},
+        }
+      }),
+      source: JSON.stringify(job),
+    }
+  })
+  return { workflow, jobs }
+}
+
+const { workflow, jobs } = readWorkflow(WORKFLOW_FILE)
 const job = (id: string): Job | undefined => jobs.find((j) => j.id === id)
 
 /** What a step hands to a shell or to an action that runs it: `run`, and inputs such as `publish-script`. */
@@ -292,6 +317,21 @@ describe('the release build runs in a job with no secret and no write token', ()
       changelog: '@changesets/cli/changelog',
       commit: false,
     })
+  })
+
+  it('runs in CI on every pull request and push, outside turbo, which does not see the files it reads', () => {
+    // turbo picks the packages to test by the files changed inside them. A pull request that changes only publish.yml
+    // or the pack check selects no package, and on main turbo replays a cached pass.
+    const ci = readWorkflow(CI_FILE)
+    expect(Object.keys(asMap(ci.workflow.on, `${CI_FILE}: on`))).toEqual(
+      expect.arrayContaining(['pull_request', 'push']),
+    )
+    const runs = ci.jobs
+      .flatMap((j) => j.steps)
+      .filter((s) => /\bvitest\s+run\b.*\bsrc\/__tests__\/release-workflow\.test\.ts\b/.test(s.run))
+    expect(runs.map((s) => ({ job: s.job, cwd: s.workingDirectory, turbo: /\bturbo\b/.test(s.run) }))).toEqual([
+      { job: 'test', cwd: 'packages/duck-iam', turbo: false },
+    ])
   })
 
   it('pins every action to a full commit hash', () => {

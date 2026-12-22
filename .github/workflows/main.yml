@@ -142,6 +142,13 @@ jobs:
         env:
           AFFECTED: ${{ steps.aff.outputs.filter }}
         run: bunx turbo run test --filter="$AFFECTED"
+      # turbo picks the packages to test by the files changed inside them. The release workflow, the
+      # pack check and the changeset config live outside every package, so a pull request that changes
+      # only them tests nothing there, and on main turbo replays a cached pass. This runs the test that
+      # guards them on every run.
+      - name: Test the release workflow
+        working-directory: packages/duck-iam
+        run: bunx vitest run src/__tests__/release-workflow.test.ts
 
   # The e2e tier - 19 files, ~700 tests - ran in no job at all: `bun run test`
   # excludes `**/*.e2e.test.ts`, and nothing invoked `test:e2e`. Every path that
