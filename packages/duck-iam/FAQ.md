@@ -281,6 +281,11 @@ schedule: it clears only the process-global fallback caches used by direct
 Sharing one engine across tenants shares the per-instance caches it does not
 clear, so give each tenant its own engine. See `SECURITY.md`.
 
+Each check also has to run in the right scope. A scope the request names, in a
+header such as `x-org-id` or in the path, is only a claim, so take it from the
+session or from the record, and make sure the record belongs to the scope it
+is checked in. See "Scope sourcing" in `SECURITY.md`.
+
 ### What are the built-in limits?
 
 | Setting | Default | What it does |

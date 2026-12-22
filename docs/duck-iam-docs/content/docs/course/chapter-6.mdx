@@ -139,6 +139,8 @@ Write `deny when environment.ip in BLOCKLIST` on a default wiring and it never f
 
     The cast is only for TypeScript: the package does not depend on Express, so it brings its own request type.
 
+    The team in the path is only a claim: Bob writes it himself, and he can name `acme.design` for a document of another team. The document must belong to the team it is checked in, and chapter 5's `tenantIsolation` holds it there. It denies when the document's own `teamId`, which chapter 4's `beforeEvaluate` hook loads, is not the scope.
+
     `opts` also accepts `getUserId`, `getEnvironment`, `getResourceId`, `getResourceAttributes`, `onDenied`, `onError`, and a **static** `scope`. A guard that throws answers a 500 with a fixed body unless you pass `onError`.
   </Step>
 
@@ -219,7 +221,8 @@ app.post('/teams/:team/documents', async (req, res) => {
     res.status(403).json({ error: 'Forbidden' })
     return
   }
-  res.json(await createDocument(req.body))
+  // In the team the check ran in, and owned by the caller, whatever the body says.
+  res.json(await createDocument({ ...req.body, teamId: req.params.team, ownerId: req.user.id }))
 })
 ```
 

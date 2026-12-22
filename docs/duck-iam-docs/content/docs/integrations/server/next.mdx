@@ -176,12 +176,17 @@ export const DELETE = withIamAccess(engine, 'delete', 'post', handler, {
   getUserId,
   getResourceId: (_req, params) => iamResourceIdOf(params?.postId),
   getScope: (_req, params) => params?.orgId,
-  getResourceAttributes: async (_req, { resourceId }) => {
-    const post = resourceId ? await posts.findById(resourceId) : null
+  // The org in the path is the client's claim, so the post is looked up inside it, here and in the handler.
+  getResourceAttributes: async (_req, { resourceId, scope }) => {
+    const post = resourceId && scope ? await posts.find({ orgId: scope, id: resourceId }) : null
     return { ownerId: post?.ownerId ?? null, status: post?.status ?? null }
   },
 })
 ```
+
+<Callout tone="warning" title="A scope the request names is only a claim">
+The client writes the `[orgId]` in the path, as it writes every header, the query and the body. Wherever the scope comes from, the record must belong to it. The wrapper names the record by its id and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope, as above and in the handler, and answer 404 when it is not there. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
+</Callout>
 
 <Callout tone="warning" title="GetUserId is required and identity never comes from headers">
 `withIamAccess` throws at construction when `opts.getUserId` is omitted: the coded `IamError` `IAM_SERVER_GET_USER_ID_REQUIRED` (`meta: { framework: 'next' }`) - deriving identity from request headers is unsafe. Before 2.1.0 the default trusted the `x-user-id` request header, which any unauthenticated client can forge with `curl -H 'X-User-Id: admin'`. The test `throws at construction when getUserId is omitted` pins the current behaviour. Derive the subject from NextAuth `auth()`, Clerk, a verified JWT, or your own cookie session.

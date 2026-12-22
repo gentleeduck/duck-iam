@@ -221,6 +221,8 @@ app.delete('/orgs/:orgId/posts/:postId', iamGuard(engine, 'delete', 'post', {
 
 `ctx.scope` on `getResourceAttributes` is the resolved scope, so an attribute loader can fetch the row from the right tenant.
 
+A scope the request names, `:orgId` in the path, a header such as `x-org-id`, a query or a body field, is only a claim. The client picks it, and it picks one where it holds a role. So the record must belong to the scope it is checked in. The guards name the record by its id and never load it, so they cannot see which tenant it is in, and a role in one tenant passes the check for a row of another. Look the row up inside `ctx.scope`, in `getResourceAttributes` and in the handler, and answer 404 when it is not there. Or return the row's own tenant from `getResourceAttributes` and deny in a policy when it differs from `$scope`: a row with no tenant is denied too. Taking the scope from the session keeps the client from naming it, and the record must still be in it.
+
 `src/server/__tests__/guard-scope.test.ts` drives all five surfaces against one policy denying scope `org-1`: unscoped the deny misses, `getScope` reading `:orgId` fires it, a fixed `scope` still works, and a fixed scope beats `getScope`.
 
 ---
@@ -339,7 +341,8 @@ class IamGuard implements CanActivate {
   // The engine is captured once; `canActivate` is the returned closure.
   canActivate = iamNestAccessGuard(engine, {
     getUserId: (req) => req.user?.id ?? req.session?.identityId ?? null,
-    getScope: (req) => req.headers?.['x-tenant'] as string | undefined,
+    // The tenant the session is in, not one the request names (§2.8).
+    getScope: (req) => (typeof req.session?.tenantId === 'string' ? req.session.tenantId : undefined),
   })
 }
 

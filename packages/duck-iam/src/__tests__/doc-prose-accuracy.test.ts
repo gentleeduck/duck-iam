@@ -199,6 +199,94 @@ describe('counts and cross-references stay true', () => {
   })
 })
 
+/** The docs a reader copies from, past and generated pages left out. */
+const READER_DOCS = [
+  'README.md',
+  'guides/duck-iam-setup.md',
+  'skills/duck-iam/**/*.md',
+  'packages/duck-iam/*.md',
+  'packages/duck-iam/docs/**/*.md',
+  'docs/duck-iam-docs/content/docs/**/*.mdx',
+  'examples/**/README.md',
+]
+
+async function readerDocs(): Promise<string[]> {
+  const out: string[] = []
+  for await (const doc of glob(READER_DOCS, { cwd: REPO })) {
+    if (/changelog\.mdx?$|ARCHITECTURE-PERF\.md$|\/api\/generated\/|node_modules/i.test(doc)) continue
+    out.push(doc)
+  }
+  return out.sort()
+}
+
+/** The lines of `text` inside code fences (`code: true`) or outside them. */
+function fenced(text: string, code: boolean): string[] {
+  const out: string[] = []
+  let inside = false
+  for (const line of text.split('\n')) {
+    if (/^\s*```/.test(line)) inside = !inside
+    else if (inside === code) out.push(line)
+  }
+  return out
+}
+
+/** From `heading` to the next heading of its level or above. */
+function sectionOf(text: string, heading: string): string {
+  const start = text.indexOf(heading)
+  expect(start, `${heading} not found`).toBeGreaterThan(-1)
+  const level = heading.indexOf(' ')
+  const end = text.slice(start + heading.length).search(new RegExp(`\\n#{1,${level}} `))
+  return end === -1 ? text.slice(start) : text.slice(start, start + heading.length + end)
+}
+
+describe('the docs say which request data is only a claim', () => {
+  // A member of one org named that org in a header, and the gate allowed her on another org's record.
+  it('no code sample takes the scope from a header the client sends', async () => {
+    const bad: string[] = []
+    const docs = await readerDocs()
+    for (const doc of docs) {
+      const lines = fenced(read(doc), true)
+      for (const [i, line] of lines.entries()) {
+        // A `getScope` body may go on over the lines indented below it.
+        const indent = line.search(/\S/)
+        let body = line
+        for (const next of lines.slice(i + 1)) {
+          if (next.trim() === '' || next.search(/\S/) <= indent) break
+          body += `\n${next}`
+        }
+        const readsScope = /\bgetScope\b/.test(line) || /\bscope\s*[:=]/.test(line)
+        if (
+          (readsScope && /\bheaders?\b/i.test(body)) ||
+          /['"]x-(org|tenant|team|workspace|company|account|scope)/i.test(line)
+        )
+          bad.push(`${doc}: ${line.trim()}`)
+      }
+    }
+    expect(docs.length).toBeGreaterThan(100)
+    expect(bad).toEqual([])
+  })
+
+  it('every page that shows a getScope says the scope is a claim the record must belong to', async () => {
+    const shown: string[] = []
+    const silent: string[] = []
+    for (const doc of await readerDocs()) {
+      const text = read(doc)
+      if (!fenced(text, true).some((line) => /\bgetScope\s*:/.test(line))) continue
+      shown.push(doc)
+      const prose = fenced(text, false).join('\n')
+      if (!/is only a claim/.test(prose) || !/must belong to/.test(prose)) silent.push(doc)
+    }
+    expect(shown).toContain('docs/duck-iam-docs/content/docs/integrations/server/express.mdx')
+    expect(silent).toEqual([])
+    // The framework pages send the reader there for the whole rule.
+    const overview = sectionOf(
+      read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx'),
+      '### Where the scope comes from',
+    )
+    expect(overview).toContain('must belong to the scope it is checked in')
+  })
+})
+
 describe('the engine reference keeps up with the config type', () => {
   /** Top-level `readonly x?:` members of `IConfig`; nested object members sit deeper and are skipped. */
   function configOptionNames(): string[] {

@@ -255,7 +255,8 @@ export function iamNestAccessGuard<
 ```ts
 const canActivate = iamNestAccessGuard(engine, {
   getUserId: (req) => req.identity?.id ?? req.user?.id ?? null,
-  getScope: (req) => (typeof req.headers?.['x-org-id'] === 'string' ? req.headers['x-org-id'] : undefined),
+  // The org your auth layer put on the session, not one the request names.
+  getScope: (req) => (typeof req.user?.orgId === 'string' ? req.user.orgId : undefined),
   // `iamResourceIdOf` (`@gentleduck/iam/server/generic`) keeps the checks the guard makes on its own `id`.
   getResourceId: (req) => iamResourceIdOf(req.params?.postId),
   onError: (err, req) => {
@@ -264,6 +265,10 @@ const canActivate = iamNestAccessGuard(engine, {
   },
 })
 ```
+
+<Callout tone="warning" title="A scope the request names is only a claim">
+A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it. The guard names the record by its id and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope, in `getResourceAttributes` through its `ctx.scope` and in your handler, and answer 404 when it is not there. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
+</Callout>
 
 The exported `NestRequest` interface is the shape the guard touches: `user`, `params`, `method`, `path`, `route`, `headers`, `ip`, plus `session` and `identity` slots for auth middleware (duck-auth's guard fills `identity`), and a string index signature for everything else.
 

@@ -111,6 +111,17 @@ The Express default reads `req.user?.id`; the Nest default falls back to
 reads `c.get('userId')` only. The Next `withIamAccess` requires `getUserId`
 to be supplied explicitly.
 
+### Scope sourcing
+
+No integration reads a scope by default; `getScope` or a fixed `scope` names
+it. A scope the request names, in a header such as `x-org-id`, the path, the
+query or the body, is only a claim: the client picks one where it holds a
+role. So the record must belong to the scope it is checked in. The guards
+name the record by its id and never load it, so look the row up inside the
+scope, in `getResourceAttributes` and in the handler, or deny in a policy when
+the row's own tenant differs from `$scope`. Taking the scope from the session
+keeps the client from naming it, and the record must still be in it.
+
 ### Admin router CSRF
 
 `iamAdminRouter` / `iamBindAdminRouter` / `createIamAdminHandlers` /

@@ -123,11 +123,16 @@ app.use(
   '/api/*',
   iamAccessMiddleware(engine, {
     getUserId: (c) => (c.get('userId') as string | undefined) ?? null,
-    getScope: (c) => c.req.header('x-org-id'),
+    // The org your auth middleware set from the session, as it set `userId`, not one the request names.
+    getScope: (c) => c.get('orgId') as string | undefined,
     onDenied: (c) => c.json({ error: 'Forbidden', path: c.req.path }, 403),
   }),
 )
 ```
+
+<Callout tone="warning" title="A scope the request names is only a claim">
+A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it. This middleware names the record by its path and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope in your handler, and answer 404 when it is not there. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
+</Callout>
 
 Resource types come from the URL verbatim, so `/posts/42` checks `posts`, not `post`, and `/posts/search` passes `id: 'search'`. Supply `getResource` on such routes.
 
@@ -193,8 +198,9 @@ app.delete(
   iamGuard(engine, 'delete', 'post', {
     getResourceId: (c) => iamResourceIdOf(c.req.param('postId')),
     getScope: (c) => c.req.param('orgId'),
-    getResourceAttributes: async (_c, { resourceId }) => {
-      const post = resourceId ? await posts.findById(resourceId) : null
+    // The org in the path is the client's claim, so the post is looked up inside it, here and in the handler.
+    getResourceAttributes: async (_c, { resourceId, scope }) => {
+      const post = resourceId && scope ? await posts.find({ orgId: scope, id: resourceId }) : null
       return { ownerId: post?.ownerId ?? null, status: post?.status ?? null }
     },
   }),
