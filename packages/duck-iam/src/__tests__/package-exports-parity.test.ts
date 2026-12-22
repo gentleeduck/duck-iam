@@ -105,9 +105,9 @@ describe('core barrels re-export and nothing else', () => {
   })
 })
 
-// `engines` lets in Node 18, and Node 20 before 20.19, where `require()` cannot load an ES module. Each CommonJS entry
-// requires the runtime dependencies it uses, so every one of them must ship CommonJS. uuid 14 ships ES modules alone,
-// and the three drizzle schema entries threw ERR_REQUIRE_ESM there.
+// `engines` lets in Node 18, Node 20 before 20.19 and Node 22 before 22.12, where `require()` cannot load an ES module.
+// Each CommonJS entry requires the runtime dependencies it uses, so every one of them must ship CommonJS. uuid 14 ships
+// ES modules alone, and the three drizzle schema entries threw ERR_REQUIRE_ESM there.
 describe('every runtime dependency loads with require() on the oldest Node that engines allows', () => {
   /** The conditions Node 18's `require()` matches. An `exports` object is read in its own key order. */
   const REQUIRE_CONDITIONS = new Set(['require', 'node', 'default'])

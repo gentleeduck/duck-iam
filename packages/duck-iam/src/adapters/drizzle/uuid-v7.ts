@@ -1,11 +1,14 @@
 /**
  * RFC 9562 UUIDv7, the id the three drizzle schemas give an assignment row that names none.
  * INFO: in place of the `uuid` package. Its 14.x ships ES modules alone, which `require()` cannot load before Node
- * 20.19, and it reads a global `crypto`, which Node 18 has only when started with `--experimental-global-webcrypto`.
+ * 20.19 or on Node 22 before 22.12, and it reads `globalThis.crypto`, which Node 18 has only when started with
+ * `--experimental-global-webcrypto`.
  *
  * Layout, most significant bits first: 48 bits of Unix milliseconds, the version 7, a 12-bit counter (`rand_a`), the
  * variant `10`, and 62 random bits (`rand_b`). The counter is RFC 9562's method 1. It starts each millisecond at a
- * random value below 2048 and counts up, so the ids one process makes sort in the order it made them, as uuid's did.
+ * random value below 2048 and counts up, so the ids one copy of this module makes sort in the order it made them. A
+ * process that loads both the CommonJS and the ESM build holds two copies, and two ids they make in the same
+ * millisecond can sort out of order.
  */
 
 /** Fills `bytes` with crypto-strength random values. */
@@ -44,8 +47,9 @@ export function iamCreateUuidV7(now: () => number, fill: RandomFill): () => stri
 }
 
 /**
- * Crypto-strength bytes from Web Crypto, which Node 19+, Bun, Deno, workers and browsers have. Node 18 has it only when
- * started with `--experimental-global-webcrypto`, so there the CommonJS build takes them from Node's `crypto` module.
+ * Crypto-strength bytes from `globalThis.crypto`, which Node 19+, Bun, Deno, workers and browsers have. Node 18 has it
+ * only when started with `--experimental-global-webcrypto`, so there the CommonJS build takes them from Node's `crypto`
+ * module.
  * SECURITY: with neither, it throws. Nothing falls back to `Math.random`, whose ids another process could guess.
  */
 function fillRandom(bytes: Uint8Array<ArrayBuffer>): void {
