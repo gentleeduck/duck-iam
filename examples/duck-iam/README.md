@@ -91,7 +91,8 @@ match the table below). Bun loads `.env` automatically for `express`/`hono`/`nes
 the one-off `db:migrate`/`db:seed` scripts under `next` run via `tsx --env-file=.env` since `tsx`
 doesn't load it on its own. Every `db:seed` script sets `NODE_ENV=development`, as `dev` and
 `start` do: duck-auth reads an unset `NODE_ENV` as production, and its production checks refuse
-this example's in-memory rate limiter and `http://localhost` base URL.
+this example's in-memory rate limiter, its `http://localhost` base URL and its lack of a `lockout`
+event handler.
 
 ## The domain: DuckMarket
 
@@ -199,7 +200,10 @@ actually per-framework: routing, the adapter wiring, its own `pg.Pool`. Run any 
 `cp .env.example .env && bun run db:setup && bun run dev` from inside its directory (only one
 framework needs to run `db:setup` — every process migrates and seeds the same shared database).
 Run `db:setup` again after pulling changes: `db:migrate` applies any new migration and `db:seed`
-reloads the roles and policies. Both can run again on a database they already set up.
+reloads the roles and policies. Both can run again on a database they already set up. A rerun of
+`db:seed` also resets every demo account's password to `duckiam-examples` and gives each one its
+seeded role again, on top of any role set since, so a demoted `manager@acme.test` is a manager
+again. It puts back seeded rows you deleted and leaves the rest as they are.
 
 `bun run test` in `shared/` or `next/` runs that package's tests. They need no database.
 

@@ -56,7 +56,8 @@ bun run dev
 ```
 
 All five packages (`shared/` plus the four frameworks) share one Postgres database, so only one
-of them needs to run `db:setup`.
+of them needs to run `db:setup`. Running it again also resets the demo accounts' passwords and
+gives them back their seeded roles.
 
 Full walkthrough - the shared package layout, the domain model, a signed-in `curl` session
 including the CSRF handshake, and the build/verification checklist - is in
