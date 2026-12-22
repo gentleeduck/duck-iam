@@ -1084,3 +1084,116 @@ describe('a failing Express hook neither stops the process nor leaves the reques
     )
   })
 })
+
+// A hook that only logs, as one written in plain JavaScript or through a cast can, used to leave the request open until
+// the client gave up. Hono and Next answer such a hook with the default response; so does Express now.
+describe('an Express hook that answers nothing still answers the request', () => {
+  type GateOpts = Pick<IamExpress.IOptions, 'getUserId' | 'onDenied' | 'onError'>
+  type Gate = ReturnType<typeof iamAccessMiddleware>
+  const DENIED_REQUEST = { method: 'DELETE', params: { id: '1' }, path: '/post/1' }
+  const SILENT: [string, () => unknown][] = [
+    ['a sync', () => undefined],
+    ['an async', async () => undefined],
+  ]
+  const boom = () => {
+    throw new Error('session store down')
+  }
+
+  const GATES: [string, (opts: GateOpts) => Gate][] = [
+    ['iamAccessMiddleware', (opts) => iamAccessMiddleware(makeEngine(), { getUserId: () => 'user-viewer', ...opts })],
+    ['iamGuard', (opts) => iamGuard(makeEngine(), 'delete', 'post', { getUserId: () => 'user-viewer', ...opts })],
+  ]
+
+  async function answer(gate: Gate, res: { statusCode: number } = makeNodeRes()) {
+    const next = vi.fn()
+    await gate(DENIED_REQUEST as never, res as never, next)
+    expect(next).not.toHaveBeenCalled()
+    return res as ReturnType<typeof makeNodeRes>
+  }
+
+  describe.each(GATES)('%s', (_name, make) => {
+    it.each(SILENT)('%s onDenied that answers nothing gets the default 403', async (_kind, onDenied) => {
+      const res = await answer(make({ onDenied }))
+      expect([res.statusCode, res.body]).toEqual([403, { error: 'Forbidden' }])
+    })
+
+    it.each(SILENT)('%s onError that answers nothing gets the default 500', async (_kind, onError) => {
+      const res = await answer(make({ getUserId: boom, onError }))
+      expect([res.statusCode, res.body]).toEqual([500, { error: 'Internal server error' }])
+    })
+
+    it('control: a hook that answers keeps its own answer', async () => {
+      const res = await answer(make({ onDenied: (_req, r) => r.status(418).json({ error: 'teapot' }) }))
+      expect([res.statusCode, res.body]).toEqual([418, { error: 'teapot' }])
+    })
+
+    it('control: a hook that sets its status and answers later, as res.render can, is left to answer', async () => {
+      const late: unknown[] = []
+      const onDenied = (_req: unknown, r: ReturnType<typeof makeNodeRes>) => {
+        r.status(403)
+        setTimeout(() => {
+          try {
+            r.json({ error: 'rendered' })
+          } catch (err) {
+            late.push(err)
+          }
+        }, 5)
+      }
+      const res = await answer(make({ onDenied: onDenied as never }))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(late).toEqual([])
+      expect([res.statusCode, res.body]).toEqual([403, { error: 'rendered' }])
+    })
+
+    it('control: a response that does not report headersSent is not answered for', async () => {
+      // Answering one that may have been sent risks a second answer, which Node refuses with a throw.
+      const res = makeRes()
+      await answer(make({ onDenied: () => undefined }), res)
+      expect([res.statusCode, res.body]).toEqual([0, undefined])
+    })
+  })
+
+  describe('iamAdminRouter', () => {
+    type RouteHandler = (req: never, res: never) => Promise<void> | void
+
+    async function call(opts: Partial<Parameters<typeof iamAdminRouter>[1]>, key: string, req: object = {}) {
+      const engine = makeEngine()
+      vi.spyOn(engine.admin, 'listPolicies').mockRejectedValue(new Error('db down'))
+      const handlers: Record<string, RouteHandler> = {}
+      const record = (method: string) => (path: string, h: RouteHandler) => {
+        handlers[`${method} ${path}`] = h
+      }
+      const router = {
+        delete: vi.fn(record('DELETE')),
+        get: vi.fn(record('GET')),
+        post: vi.fn(record('POST')),
+        put: vi.fn(record('PUT')),
+      }
+      iamAdminRouter(engine, { authorize: () => false, csrfCheck: false, ...opts })(() => router as never)
+      const res = makeNodeRes()
+      await handlers[key]?.({ headers: JSON_TYPE, method: key.split(' ')[0], ...req } as never, res as never)
+      return res
+    }
+
+    it.each(SILENT)('%s onUnauthorized that answers nothing gets the default 401', async (_kind, onUnauthorized) => {
+      const res = await call({ onUnauthorized }, 'GET /policies')
+      expect([res.statusCode, res.body]).toEqual([401, { error: 'Unauthorized' }])
+    })
+
+    it.each(SILENT)(
+      '%s onError that answers nothing when authorize throws gets the default 500',
+      async (_k, onError) => {
+        const res = await call({ authorize: boom, onError }, 'PUT /policies', { body: {} })
+        expect([res.statusCode, res.body]).toEqual([500, { error: 'Internal server error' }])
+      },
+    )
+
+    it.each(SILENT)(
+      '%s onError that answers nothing when the store throws gets the default 500',
+      async (_k, onError) => {
+        const res = await call({ authorize: () => 'root', onError }, 'GET /policies')
+        expect([res.statusCode, res.body]).toEqual([500, { error: 'Internal server error' }])
+      },
+    )
+  })
+})

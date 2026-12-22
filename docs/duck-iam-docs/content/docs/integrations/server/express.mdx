@@ -137,7 +137,9 @@ export function iamAccessMiddleware<
 | `onDenied` | `(req, res) => void` | `res.status(403).json({ error: 'Forbidden' })` | Runs when `engine.can()` returns `false`. |
 | `onError` | `(err, req, res) => void` | `res.status(500).json({ error: 'Internal server error' })` | Runs when any extractor or `engine.can()` throws, and when `onDenied` fails. **Three arguments: `next` is not passed.** |
 
-A hook may be async, and it is awaited. One that throws or rejects, as an audit write to a sink that is down does, hands its error to `onError`, where the gate's own errors go, so the request gets a 500 by default. When `onError` fails too, the request gets the default 500 and the error is logged with `console.error`. A hook that fails after it has answered keeps its answer, and its error is logged. Before 6.0.1 a hook that rejected stopped the process, and on Express 4 so did one that threw.
+A hook may be async, and it is awaited. One that throws or rejects, as an audit write to a sink that is down does, hands its error to `onError`, where the gate's own errors go, so the request gets a 500 by default. When `onError` fails too, the request gets the default 500 and the error is logged with `console.error`. A hook that fails after it has answered keeps its answer, and its error is logged. Up to 6.0.0 a hook that rejected stopped the process, and on Express 4 so did one that threw.
+
+A hook that returns without answering, as one that only logs does, gets the default answer for its outcome, as on Hono and Next: 403 after `onDenied`, 500 after `onError`. It used to leave the request open until the client gave up. A hook that answers after it returns, as `res.render` does with a view engine that reads from disk, must set the status first, as in `res.status(403).render('forbidden')`. The gate then leaves the answer to it, since a second answer would make the hook's own throw.
 
 The 401 response is fixed at `{ error: 'Unauthorized' }` and has no option. The default `getResource` leaves `resource.attributes` at `{}`, because the middleware never loads the record. Your own `getResource` may fill it, but it is synchronous: attributes an earlier middleware already attached to the request work, loading the row here does not.
 
@@ -340,8 +342,8 @@ Mutations write `req.method` and `req.path ?? req.url ?? ''` into the audit even
 | --- | --- | --- | --- |
 | `authorize` | `(req) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every endpoint, read and write. A falsy return (`false`, `0`, `''`, `null`, `undefined`, `NaN`) is 401; a throw is 500. Return the actor itself, not `true`; see below. |
 | `csrfCheck` | `((req) => boolean \| Promise<boolean>) \| false` | `iamDefaultCsrfCheck` | Runs on **every** admin request, reads included. `false` disables the phase. |
-| `onUnauthorized` | `(req, res) => void` | `401 { error: 'Unauthorized' }` | Replaces the falsy-`authorize` response. One that throws or rejects hands its error to `onError`. |
-| `onError` | `(err, req, res) => void` | `500 { error: 'Internal server error' }` | Same three-argument shape as the gates, and the same rule: one that fails gets the default 500, and its error is logged. |
+| `onUnauthorized` | `(req, res) => void` | `401 { error: 'Unauthorized' }` | Replaces the falsy-`authorize` response. One that answers nothing gets the default 401; one that throws or rejects hands its error to `onError`. |
+| `onError` | `(err, req, res) => void` | `500 { error: 'Internal server error' }` | Same three-argument shape as the gates, and the same rules: one that answers nothing gets the default 500, and so does one that fails, whose error is logged. |
 | `onAdminMutation` | `IamAdminAudit.Hook` | none | Fire-and-forget, fires on success and failure, never on GET. |
 | `getMutationActor` | `(actor: IamAdminActor) => string \| undefined` | none | Names the caller for `engine.admin`, which the adapters store as `created_by` / `updated_by`. A string from `authorize` is used without it; an object names nobody until this picks the field. |
 | `redactPath` | `(path: string) => string` | identity | Rewrites `event.path` before the hook. |
@@ -393,6 +395,7 @@ The namespace is type-only and costs nothing at runtime.
 ## Gotchas
 
 - Neither gate's `onError` receives `next`. Resuming a request whose decision could not be computed is a fail-open, so the option to do it was removed.
+- A hook that answers late must set the status before it returns. `res.render('forbidden')` with no status, on a view engine that reads from disk, gets the default answer first, and the render then throws when it tries to send.
 - Nothing in this module ever answers 404. Every refusal it produces is 400, 401, 403 or 500; a 404 on an admin path comes from your own routing table.
 - The guard reads `req.params.id` unless told otherwise. On `/orgs/:id/posts/:postId` that is the org's id, not the post's: pass `getResourceId`.
 - Path-derived resource types are plural when your URLs are plural: `/posts/42` checks `posts`, not `post`. Name resources after URL segments or supply `getResource`.

@@ -141,6 +141,15 @@ function headersSent(res: Res): boolean {
   return Reflect.get(res, 'headersSent') === true
 }
 
+/**
+ * Whether a hook that returned left the request unanswered: nothing sent, and the status as it found it. A hook that
+ * set a status may still be answering, as `res.render` does with a view engine that reads from disk, and a second
+ * answer would make its own throw. A response that does not report `headersSent` is never answered for.
+ */
+function leftUnanswered(res: Res, statusBefore: unknown): boolean {
+  return Reflect.get(res, 'headersSent') === false && Reflect.get(res, 'statusCode') === statusBefore
+}
+
 /** Logs the failure of a hook that has nothing left to answer. `console.error` can throw too, on a closed stdout. */
 function logHookFailure(message: string, err: Error): void {
   try {
@@ -166,28 +175,41 @@ async function hookFailure(hook: () => unknown): Promise<Error | undefined> {
   }
 }
 
-/** Answers `err` through `onError`, or with the default 500 when `onError` fails too, which is then logged. */
+/**
+ * Answers `err` through `onError`, or with the default 500 when `onError` answers nothing, or fails too, which is then
+ * logged.
+ */
 async function answerError(err: Error, req: Req, res: Res, onError: IamExpress.OnErrorHandler): Promise<void> {
+  const status = Reflect.get(res, 'statusCode')
   const failed = await hookFailure(() => onError(err, req, res))
-  if (failed === undefined) return
+  if (failed === undefined) {
+    if (leftUnanswered(res, status)) internalError(res)
+    return
+  }
   if (headersSent(res)) return logHookFailure('onError hook threw after it answered', failed)
   logHookFailure('onError hook threw - answered with the default 500', failed)
   internalError(res)
 }
 
 /**
- * Answers a refused request through `hook`. One that throws or rejects hands its error to `onError`, where the gate's
- * own errors go, unless it had already answered: then nothing is left to answer, and the error is logged.
+ * Answers a refused request through `hook`, or with `fallback` when the hook answers nothing, as Hono and Next do. One
+ * that throws or rejects hands its error to `onError`, where the gate's own errors go, unless it had already
+ * answered: then nothing is left to answer, and the error is logged.
  */
 async function answerThrough(
   name: string,
   hook: () => unknown,
+  fallback: (res: Res) => void,
   req: Req,
   res: Res,
   onError: IamExpress.OnErrorHandler,
 ): Promise<void> {
+  const status = Reflect.get(res, 'statusCode')
   const failed = await hookFailure(hook)
-  if (failed === undefined) return
+  if (failed === undefined) {
+    if (leftUnanswered(res, status)) fallback(res)
+    return
+  }
   if (headersSent(res)) return logHookFailure(`${name} hook threw after it answered`, failed)
   await answerError(failed, req, res, onError)
 }
@@ -204,7 +226,8 @@ async function respondToRefusal(
   onError: IamExpress.OnErrorHandler,
 ): Promise<void> {
   if (result.phase === 'unauthorized') return unauthorized(res)
-  if (result.phase === 'denied') return answerThrough('onDenied', () => onDenied(req, res), req, res, onError)
+  if (result.phase === 'denied')
+    return answerThrough('onDenied', () => onDenied(req, res), forbidden, req, res, onError)
   return answerError(result.error, req, res, onError)
 }
 
@@ -414,7 +437,7 @@ export function iamAdminRouter<
       return undefined
     }
     if (authz.phase === 'unauthorized') {
-      await answerThrough('onUnauthorized', () => onUnauthorized(req, res), req, res, onError)
+      await answerThrough('onUnauthorized', () => onUnauthorized(req, res), unauthorized, req, res, onError)
       return undefined
     }
     if (authz.phase === 'error') {
