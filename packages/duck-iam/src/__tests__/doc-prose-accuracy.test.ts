@@ -300,6 +300,18 @@ describe('the docs say which request data is only a claim', () => {
     expect(overview).toContain('must belong to the scope it is checked in')
   })
 
+  // With no org on the session the lookup ran as `{ orgId: undefined }`, which an ORM such as Prisma drops, so it found
+  // a post of any org while the comment said a post of another org is not found.
+  it('the overview sample looks nothing up when the session has no org', () => {
+    const section = sectionOf(
+      read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx'),
+      '### Where the scope comes from',
+    )
+    const code = fenced(section, true).join('\n')
+    expect(code).not.toMatch(/posts\.find\(\{ orgId: orgOf\(req\)/)
+    expect(code).toMatch(/orgId \? await posts\.find\(\{ orgId,/)
+  })
+
   // With no rule on the attributes it loads, the guard allowed a post of another org, so only the handler's lookup held.
   it('every nested-route sample looks the post up inside the org in its handler as well', () => {
     for (const page of ['express', 'hono', 'next']) {

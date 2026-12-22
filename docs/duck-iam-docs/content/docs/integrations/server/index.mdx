@@ -96,8 +96,9 @@ So the record must belong to the scope it is checked in. The wrappers name a rec
 const orgOf = (req: Request) => req.user?.orgId
 
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post', { getScope: orgOf }), async (req, res) => {
-  // Looked up inside that org, so a post of another org is not found.
-  const post = await posts.find({ orgId: orgOf(req), id: req.params.id })
+  const orgId = orgOf(req)
+  // Looked up inside that org, so a post of another org is not found. With no org on the session, none is.
+  const post = orgId ? await posts.find({ orgId, id: req.params.id }) : null
   if (!post) return res.status(404).end()
   await posts.delete(post.id)
   res.status(204).end()
