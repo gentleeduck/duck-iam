@@ -513,6 +513,18 @@ and every divergence ran prod-allows / dev-denies. It reads the keys through
 by its `all` alone, so the compiled table made a constant allow cell, or a
 plain role grant, of a group the evaluator should have refused.
 
+Reading every key has a price when a policy is indexed, and it is not won back.
+For a group with `any`, or with a list that has items, the answer comes before
+the keys are read, but an empty list or `{}` still needs them all, to refuse a
+second key. On the evaluate bench's policy of 100 rules, each with `{ all: [] }`,
+`iamIndexPolicy` the first time it sees the policy took 63 microseconds against
+59 for 6.0.0, best of five; the median of the five paired runs was 16 percent
+slower. A check costs about what it did in 6.0.0: 9.6 against 9.3 microseconds for the
+role-count bench's 32 conditional grants, best of five, 5 percent faster by the
+median of the paired runs, and it allocates 5.0 KB a check against 8.6 KB, since
+the lists are no longer read with a callback. The machine was busy for all of
+these runs, so read them as a range, not a figure.
+
 ---
 
 ## 6. The request context conditions read from
