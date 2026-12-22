@@ -1836,6 +1836,24 @@ describe('an Express extractor that is async in plain JavaScript is awaited', ()
     expect(onError.mock.calls[0]?.[0]?.message).toBe('no resource')
   })
 
+  // SECURITY: the scope was left out of the answers marked as handled when a check of an earlier one threw, so a
+  // getScope that rejected went unhandled, which stops the process.
+  it('a getScope that rejects while an earlier answer cannot be read leaves no rejection unhandled', async () => {
+    const onError = vi.fn((_err: Error, _req: unknown, res: MockRes) => res.status(503).json({ error: 'down' }))
+    const unreadable = {
+      get then() {
+        throw new Error('no then')
+      },
+    }
+    const gate = iamAccessMiddleware(makeEngine(), {
+      getAction: (() => unreadable) as never,
+      getScope: rejecting as never,
+      onError: onError as never,
+    })
+    expect(await settle(() => gate(VIEWER_READ as never, makeRes() as never, vi.fn()))).toEqual(CLEAN)
+    expect(onError.mock.calls[0]?.[0]?.message).toBe('no then')
+  })
+
   it('control: a synchronous extractor still answers without waiting a turn', async () => {
     const engine = makeEngine()
     const can = vi.spyOn(engine, 'can')

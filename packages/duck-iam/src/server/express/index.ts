@@ -493,11 +493,12 @@ export function iamAccessMiddleware<
       let action: TAction | undefined
       let resource: IamRequest.IResource<TResource> | undefined
       let environment: IamRequest.IEnvironment | undefined
+      let scope: TScope | undefined
       try {
         action = getAction(req)
         resource = getResource(req)
         environment = getEnvironment(req)
-        const scope = getScope?.(req)
+        scope = getScope?.(req)
         if (isThenable(action) || isThenable(resource) || isThenable(environment) || isThenable(scope)) {
           return canOnceSettled(engine, userId, action, resource, environment, scope)
         }
@@ -506,6 +507,7 @@ export function iamAccessMiddleware<
         ignoreRejection(action)
         ignoreRejection(resource)
         ignoreRejection(environment)
+        ignoreRejection(scope)
         throw err
       }
     })

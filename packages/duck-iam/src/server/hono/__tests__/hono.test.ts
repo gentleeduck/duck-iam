@@ -854,6 +854,32 @@ describe('a Hono extractor that is async in plain JavaScript is awaited', () => 
     expect(onError.mock.calls[0]?.[0]?.message).toBe('no resource')
   })
 
+  // SECURITY: the scope was left out of the answers marked as handled when a check of an earlier one threw, so a
+  // getScope that rejected went unhandled, which stops the process.
+  it('a getScope that rejects while an earlier answer cannot be read leaves no rejection unhandled', async () => {
+    const onError = vi.fn((_err: Error, c: { json(d: unknown, s: number): Response }) => c.json({ error: 'down' }, 503))
+    const unreadable = {
+      get then() {
+        throw new Error('no then')
+      },
+    }
+    const gate = iamAccessMiddleware(makeEngine(), {
+      getAction: (() => unreadable) as never,
+      getScope: rejecting as never,
+      onError: onError as never,
+    })
+    const { ctx } = viewerRead()
+    expect(
+      await unhandledDuring(() =>
+        gate(
+          ctx as never,
+          vi.fn(async () => undefined),
+        ),
+      ),
+    ).toEqual([])
+    expect(onError.mock.calls[0]?.[0]?.message).toBe('no then')
+  })
+
   it('control: a synchronous extractor still lets an allowed request through', async () => {
     const engine = makeEngine()
     const can = vi.spyOn(engine, 'can')
