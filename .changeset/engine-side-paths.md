@@ -44,6 +44,13 @@ Production returns what it returned before.
 characters, as is an input past 2,048. The table compares the text and allowed. So in development such a check was
 denied with `IAM_ENGINE_INTERPRETER_DISAGREEMENT`, and `explain()` reported a deny, for an 88-character `$` scope or a
 request scope over 2,048 characters. Production was right. The test now compares text, with a value marked in memory
-as not a reference. A copy of the generated policy made through JSON loses that mark and then denies below such a
-scope, rather than allowing. If you store what `rolesToPolicy()` returns as JSON, build it again from the roles when you
-load it.
+as not a reference. A copy of the generated policy made through JSON or `structuredClone` loses that mark and reads
+the value as a reference again. That value is the scope and a `.`, a path with an empty segment, which now resolves to
+nothing (see below). So such a copy denies below the scope, where the pattern 6.0.0 wrote allowed. If you store what
+`rolesToPolicy()` returns, build it again from the roles when you load it.
+
+**A `$` reference with an empty segment resolves to nothing.** This holds for every condition, as for the copy above. A
+value such as `$resource.attributes.tenant.` or `$subject..id` read the field named `''`, and now makes its condition
+Indeterminate, so a policy with a deny rule denies and `onPolicyError` is called. `resolveConditionValue` returns `null`
+for one. A presence test (`exists`, `not_exists`) reads no value and is unchanged, and so is a field path. Look for a
+condition value that starts with `$` and ends with `.` or holds `..`.

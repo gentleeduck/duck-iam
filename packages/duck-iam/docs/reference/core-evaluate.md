@@ -847,7 +847,9 @@ read-time cannot drift apart — one table, two call sites.
 for a condition `literalCondition` made, whose value is compared as it is written
 even when it starts with `$`. Only the package makes one, for what is below a scope
 that starts with `$` (`textCondition` in `rbac.libs.ts`), and the mark is a symbol,
-so no stored row carries it.
+so no stored row carries it. `resolveValue` resolves a reference whose path has an
+empty segment, such as `$resource.attributes.tenant.`, to `null`, so a copy that
+lost the mark is Indeterminate rather than reading a key `''` the request supplies.
 
 Note that `condVal` is the **resolved** operand, which is what the validator
 cannot see: a `$`-reference is skipped at authoring time because its type is

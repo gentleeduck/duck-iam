@@ -144,3 +144,65 @@ describe('B-F2 not_contains takes a scalar operand', () => {
     }).toEqual({ allowed: false, writeRefuses: ['OPERAND_TYPE_MISMATCH'] })
   })
 })
+
+// SECURITY: `rolesToPolicy` marks the test for what is below a `$` scope as text, and a JSON copy drops the mark. Read as
+// a reference, its `$resource.attributes.tenant.` compared the scope with `tenant['']`, a value the request supplies.
+describe('a $-reference with an empty segment reads no field', () => {
+  const holding: IamRequest.IAccessRequest = {
+    ...REQUEST_BASE,
+    resource: { attributes: { '': { tenant: 'victim-org' }, tenant: { '': 'victim-org' } }, type: 'post' },
+    scope: 'victim-org.team',
+  }
+  const tenantPolicy = (effect: AccessControl.Effect, value: string): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id: 'tenant',
+    name: 'tenant',
+    rules: [
+      {
+        actions: ['read'],
+        conditions: { all: [{ field: 'scope', operator: 'starts_with', value }] },
+        effect,
+        id: 'below-tenant',
+        priority: 1,
+        resources: ['post'],
+      },
+      ...(effect === 'deny'
+        ? [
+            {
+              actions: ['read'],
+              conditions: { all: [] },
+              effect: 'allow' as const,
+              id: 'all',
+              priority: 0,
+              resources: ['post'],
+            },
+          ]
+        : []),
+    ],
+  })
+
+  it.each(['$resource.attributes.tenant.', '$resource.attributes..tenant'])(
+    '%s is Indeterminate, also where the request holds a value under an empty key',
+    (value) => {
+      expect(() => evalCondition(holding, { field: 'scope', operator: 'starts_with', value })).toThrow(
+        'IAM_CONDITION_OPERAND_TYPE',
+      )
+      expect(evaluate([tenantPolicy('allow', value)], holding, 'deny').allowed).toBe(false)
+    },
+  )
+
+  // Indeterminate denies where the policy holds a deny, so no stored policy that reads such a path allows more.
+  it('a deny written so denies, where the value under the empty key let the request through', () => {
+    const elsewhere = { ...holding, scope: 'other-org.team' }
+    expect(evaluate([tenantPolicy('deny', '$resource.attributes.tenant.')], elsewhere, 'deny').allowed).toBe(false)
+    expect(evaluate([tenantPolicy('deny', '$resource.attributes.other')], elsewhere, 'deny').allowed).toBe(false)
+  })
+
+  it('a presence test reads no operand, and a field with an empty segment is read as it is written', () => {
+    const value = '$resource.attributes.tenant.'
+    expect(evalCondition(holding, { field: 'resource.attributes.tenant', operator: 'exists', value })).toBe(true)
+    expect(evalCondition(holding, { field: 'resource.attributes.tenant.', operator: 'eq', value: 'victim-org' })).toBe(
+      true,
+    )
+  })
+})

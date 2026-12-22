@@ -516,13 +516,22 @@ export function isCondition(
   return 'field' in item
 }
 
-/** Resolves a `$`-prefixed reference (e.g. `$subject.id`) against the request; other values pass through unchanged. */
+/**
+ * Resolves a `$`-prefixed reference (e.g. `$subject.id`) against the request; other values pass through unchanged. A
+ * reference whose path has an empty segment, such as `$resource.attributes.tenant.`, resolves to nothing.
+ * SECURITY: such a path reads a field named `''`, which the request supplies. What `rolesToPolicy` tests below a scope
+ * that starts with `$` is that scope and a `.`, and a copy that lost its mark ({@link LITERAL_VALUE}) reads it as a path:
+ * it compared the request's scope with a value the request chose. No policy needs a field named `''`, so the condition
+ * is Indeterminate instead.
+ */
 export function resolveValue(
   req: IamRequest.IAccessRequest,
   value: IamPrimitives.AttributeValue,
   caches?: { path?: Map<string, string[] | null> },
 ): IamPrimitives.AttributeValue {
   if (typeof value === 'string' && value.startsWith('$')) {
+    // A leading `.` leaves the root empty, which `resolve` refuses already.
+    if (value.endsWith('.') || value.includes('..')) return null
     return resolve(req, value.slice(1), caches)
   }
   return value
@@ -539,8 +548,10 @@ export function isUserSourcedValue(value: IamPrimitives.AttributeValue): boolean
 /**
  * Marks a condition whose `value` is compared as it is written, even when it starts with `$`. Only the package sets it,
  * on a condition it builds from text that is no reference, such as the scope a role declares.
- * SECURITY: a symbol, so no stored row or request body can carry it. A copy made through JSON drops it and reads the
- * value as a reference again, which resolves to nothing and is Indeterminate.
+ * SECURITY: a symbol, so no stored row or request body can carry it. A copy made through JSON or `structuredClone`
+ * drops it and reads the value as a reference again. The package marks only the test for what is below a scope, whose
+ * value ends with `.`, so such a copy names an empty segment, which {@link resolveValue} resolves to nothing, and the
+ * condition is Indeterminate.
  */
 const LITERAL_VALUE: unique symbol = Symbol('@gentleduck/iam:literal-value')
 

@@ -266,8 +266,10 @@ writes as a `starts_with` that `literalCondition` (`conditions.libs.ts`) marks w
 a symbol, and `operandOf` reads the value of a marked condition as it is written.
 A pattern (`matches`) did this before, and stopped at `MAX_REGEX_LENGTH` and at
 `MAX_REGEX_INPUT_LENGTH`, where the table's `scopeCovers` compares any length. A
-JSON copy drops the mark and reads the text as a path, which resolves to nothing
-and denies. To
+JSON or `structuredClone` copy drops the mark and reads the text as a path. It
+ends with `.`, and `resolveValue` resolves a `$` path with an empty segment to
+nothing, so the copy's test is Indeterminate and denies below the scope, also
+where the request holds a key `''` there. To
 grant in the person's own org, put the reference in the permission's `conditions`:
 `{ field: 'scope', operator: 'eq', value: '$subject.attributes.org' }`.
 `role-rows-read-alike.test.ts` checks both engines.
