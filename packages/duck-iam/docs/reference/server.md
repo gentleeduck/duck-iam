@@ -268,7 +268,7 @@ In TypeScript the gates need a cast where they are mounted: `iamGuard(engine, 'd
 Three express-specific decisions:
 
 - **`getUserId` is called inside the check.** It is the extractor most likely to do I/O — JWT verification, a session lookup, an IdP call — and an Express 4 middleware that returns a rejected promise writes nothing to the socket. The client hung until it timed out. All five integrations now call it inside their check; only express could actually stop responding. Nest's guard called it without awaiting up to 6.0.0, so an async one was read as no subject and its rejection went unhandled; it awaits it now.
-- **The other Express extractors are awaited when they answer a promise.** `getAction`, `getResource`, `getEnvironment` and `getScope` (`iamAccessMiddleware`), and `getScope`, `getResourceId` and `getEnvironment` (`iamGuard`) are typed as synchronous, but one can be `async` in plain JavaScript or through a cast. Up to 6.0.0 the engine took its promise for the value, so the check was denied or ran without it, and a rejection went unhandled, which stops the process. Each answer is now checked with `isThenable` and awaited only when it is a promise, inside the check's `try`, so the synchronous path neither waits a turn nor allocates. In `iamAccessMiddleware`, which reads all four before awaiting any, a later extractor that throws first marks an earlier one's promise as handled (`ignoreRejection`), and the error reported to `onError` is the one thrown.
+- **The other Express extractors are awaited when they answer a promise.** `getAction`, `getResource`, `getEnvironment` and `getScope` (`iamAccessMiddleware`), and `getScope`, `getResourceId` and `getEnvironment` (`iamGuard`) are typed as synchronous, but one can be `async` in plain JavaScript or through a cast. Up to 6.0.0 the engine took its promise for the value, so the check was denied or ran without it, and a rejection went unhandled, which stops the process. Each answer is now checked with `isThenable` and awaited only when it is a promise, inside the check's `try`, so a synchronous answer does not wait a turn. What the checks cost per allowed check is in §9. In `iamAccessMiddleware`, which reads all four before awaiting any, a later extractor that throws first marks an earlier one's promise as handled (`ignoreRejection`), and the error reported to `onError` is the one thrown.
 - **`next()` sits outside the check**, as `await next()` does in hono (§4) and
   `handler(req, ctx)` does in next (§6). Express 4 invokes the next middleware
   synchronously, so a route that threw synchronously came back out of `next()`,
@@ -782,6 +782,21 @@ Keeping tenant ids out of the invalidator's log lines is done in `src/invalidato
 | No blank or non-string subject id reaches the engine. | `iamIsSubjectId` at all seven entry points |
 | The handler that runs is the one the check was made about. | the path refusals; asserted per-integration over real HTTP |
 | An engine throw denies rather than falling through, and does not leak the message. | fixed 500 bodies + `onError` defaults |
+
+**What checking the extractors' answers costs.** Every adapter checks each extractor's answer with `isThenable` before it uses one (§3 to §6). An allowed check whose extractors answer synchronously settles in as many microtasks as in 6.0.0, on every gate. It allocates a few bytes more. The checks themselves allocate nothing: with V8's inlining turned off, every gate is within 16 bytes of 6.0.0, the slots the extra locals take in an async guard's frame. But V8 inlines less of a check whose answers are checked, so it removes fewer of the objects the check makes. Bytes per allowed check over 6.0.0, on Node 25.8, the mean of three runs of 20,000 checks a round:
+
+| Gate | With a stub `engine.can` | With a real engine |
+| --- | --- | --- |
+| Express `iamAccessMiddleware` | +7 | +6 |
+| Express `iamGuard` | +16 | +11 |
+| Hono `iamAccessMiddleware` | none | none |
+| Hono `iamGuard`, Hono 4 and Hono 5 | +8, +7 | +22, +47 |
+| Next `withIamAccess` | +7 | +1 |
+| Next `createIamNextMiddleware` | +27 | +11 |
+| Nest guard, resource named | +72 | +10 |
+| Nest guard, resource inferred | +8 | none |
+
+The stub's `can` is small enough for V8 to inline, so 6.0.0's shorter guards shed objects that a real engine keeps, which the Nest guard with a named resource shows most. In the Express and Hono middleware the step that runs once a promise answer settles is a module-level function, `canOnceSettled` in `src/shared/hook-answer.ts`, and every guard keeps one local per answer, which won back most of what the checks first cost. Writing them other ways, in a helper, without the `try`, or with the `{}` for `attributes` made at the call, changed nothing. Only leaving an answer unchecked wins the rest back, and an unchecked promise is the unhandled rejection this release fixes.
 
 ---
 

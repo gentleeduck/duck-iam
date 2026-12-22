@@ -2,7 +2,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, type IamError, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
-import { ignoreRejection, isThenable } from '../../shared/hook-answer'
+import { canOnceSettled, ignoreRejection, isThenable } from '../../shared/hook-answer'
 import { resourceIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
@@ -489,7 +489,7 @@ export function iamAccessMiddleware<
       // SECURITY: an extractor typed as synchronous may still be async, in plain JavaScript or through a cast. The
       // engine took its promise for the action, resource, environment or scope, and a rejection went unhandled, which
       // stops the process. Such an answer is awaited inside the check's try; a synchronous one is not, so the usual
-      // path neither waits a turn nor allocates.
+      // path does not wait a turn.
       let action: TAction | undefined
       let resource: IamRequest.IResource<TResource> | undefined
       let environment: IamRequest.IEnvironment | undefined
@@ -499,9 +499,7 @@ export function iamAccessMiddleware<
         environment = getEnvironment(req)
         const scope = getScope?.(req)
         if (isThenable(action) || isThenable(resource) || isThenable(environment) || isThenable(scope)) {
-          return Promise.all([action, resource, environment, scope]).then(([a, r, e, s]) =>
-            engine.can(userId, a, r, e, s),
-          )
+          return canOnceSettled(engine, userId, action, resource, environment, scope)
         }
         return engine.can(userId, action, resource, environment, scope)
       } catch (err) {
@@ -588,15 +586,16 @@ export function iamGuard<
     const result = await iamRunAccessCheck(req, getUserId, async (userId) => {
       // SECURITY: each extractor's answer is awaited when it is a promise, as in `iamAccessMiddleware`, and at once, so a
       // rejection reaches `onError` and none is left unhandled.
-      const scopeAnswer = staticScope ?? getScope?.(req)
-      const scope = isThenable(scopeAnswer) ? await scopeAnswer : scopeAnswer
-      const idAnswer = getResourceId(req)
-      const resourceId = isThenable(idAnswer) ? await idAnswer : idAnswer
+      // NOTE: one local per answer, awaited in place: each local is a slot of the frame this async callback keeps.
+      let scope = staticScope ?? getScope?.(req)
+      if (isThenable(scope)) scope = await scope
+      let resourceId = getResourceId(req)
+      if (isThenable(resourceId)) resourceId = await resourceId
       const attributes = getResourceAttributes
         ? await getResourceAttributes(req, { action, resource: resourceType, resourceId, scope })
         : {}
-      const environmentAnswer = getEnvironment(req)
-      const environment = isThenable(environmentAnswer) ? await environmentAnswer : environmentAnswer
+      let environment = getEnvironment(req)
+      if (isThenable(environment)) environment = await environment
       return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, environment, scope)
     })
     if (result.phase !== 'ok') return respondToRefusal(result, req, res, onDenied, onError)

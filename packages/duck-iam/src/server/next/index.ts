@@ -235,15 +235,16 @@ export function withIamAccess<
       // SECURITY: an extractor typed as synchronous may still be async, in plain JavaScript or through a cast. The
       // engine took its promise for the scope, id or environment, and a rejection went unhandled, which stops the
       // process. Each answer is awaited when it is a promise, and at once, so a rejection reaches `onError`.
-      const scopeAnswer = staticScope ?? getScope?.(req, params)
-      const scope = isThenable(scopeAnswer) ? await scopeAnswer : scopeAnswer
-      const idAnswer = getResourceId(req, params)
-      const resourceId = isThenable(idAnswer) ? await idAnswer : idAnswer
+      // NOTE: one local per answer, awaited in place: each local is a slot of the frame this async callback keeps.
+      let scope = staticScope ?? getScope?.(req, params)
+      if (isThenable(scope)) scope = await scope
+      let resourceId = getResourceId(req, params)
+      if (isThenable(resourceId)) resourceId = await resourceId
       const attributes = getResourceAttributes
         ? await getResourceAttributes(req, { action, resource: resourceType, resourceId, scope })
         : {}
-      const environmentAnswer = getEnvironment(req)
-      const environment = isThenable(environmentAnswer) ? await environmentAnswer : environmentAnswer
+      let environment = getEnvironment(req)
+      if (isThenable(environment)) environment = await environment
       return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, environment, scope)
     })
     if (result.phase === 'unauthorized') {
@@ -451,15 +452,15 @@ export function createIamNextMiddleware<
         // widens through the named helper the other adapters use.
         const action: TAction = matchedRule.action ?? iamAsActionLiteral<TAction>(iamActionForMethod(req.method))
 
-        // SECURITY: each extractor's answer is awaited when it is a promise, as in `withIamAccess`.
-        const scopeAnswer = matchedRule.scope ?? getScope?.(req, { action, resource: matchedRule.resource })
-        const scope = isThenable(scopeAnswer) ? await scopeAnswer : scopeAnswer
+        // SECURITY: each extractor's answer is awaited when it is a promise, as in `withIamAccess`, with one local each.
+        let scope = matchedRule.scope ?? getScope?.(req, { action, resource: matchedRule.resource })
+        if (isThenable(scope)) scope = await scope
         const ruleCtx = { action, resource: matchedRule.resource, scope }
-        const idAnswer = getResourceId?.(req, ruleCtx)
-        const resourceId = isThenable(idAnswer) ? await idAnswer : idAnswer
+        let resourceId = getResourceId?.(req, ruleCtx)
+        if (isThenable(resourceId)) resourceId = await resourceId
         const attributes = getResourceAttributes ? await getResourceAttributes(req, { ...ruleCtx, resourceId }) : {}
-        const environmentAnswer = getEnvironment(req)
-        const environment = isThenable(environmentAnswer) ? await environmentAnswer : environmentAnswer
+        let environment = getEnvironment(req)
+        if (isThenable(environment)) environment = await environment
         const allowed = await engine.can(
           userId,
           action,

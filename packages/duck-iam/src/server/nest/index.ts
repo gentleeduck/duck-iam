@@ -319,8 +319,8 @@ export function iamNestAccessGuard<
       // Inside its own try, like every other extractor, so a throwing `getUserId` reaches `onError`.
       // SECURITY: awaited when it is async, as the other adapters await theirs. A promise names no subject, so every
       // request got a 401, and its rejection went unhandled, which stops the process under Node's default rule.
-      const answer: unknown = getUserId(request)
-      userId = isThenable(answer) ? await answer : answer
+      userId = getUserId(request)
+      if (isThenable(userId)) userId = await userId
     } catch (err) {
       return allowsOnError(toError(err), request)
     }
@@ -345,17 +345,17 @@ export function iamNestAccessGuard<
       // SECURITY: an extractor typed as synchronous may still be async, in plain JavaScript or through a cast. The
       // engine took its promise for the scope, id or environment, and a rejection went unhandled, which stops the
       // process. Each answer is awaited when it is a promise, and at once, so a rejection reaches `onError`.
-      const scopeAnswer =
-        (meta.scope === undefined ? undefined : iamAsScopeLiteral<TScope>(meta.scope)) ?? getScope?.(request)
-      const scope = isThenable(scopeAnswer) ? await scopeAnswer : scopeAnswer
+      // NOTE: one local per answer, awaited in place: each local is a slot of the frame this async guard keeps.
+      let scope = (meta.scope === undefined ? undefined : iamAsScopeLiteral<TScope>(meta.scope)) ?? getScope?.(request)
+      if (isThenable(scope)) scope = await scope
 
-      const idAnswer = getResourceId(request)
-      const resourceId = isThenable(idAnswer) ? await idAnswer : idAnswer
+      let resourceId = getResourceId(request)
+      if (isThenable(resourceId)) resourceId = await resourceId
       const attributes = getResourceAttributes
         ? await getResourceAttributes(request, { action, resource, resourceId, scope })
         : {}
-      const environmentAnswer = getEnvironment(request)
-      const environment = isThenable(environmentAnswer) ? await environmentAnswer : environmentAnswer
+      let environment = getEnvironment(request)
+      if (isThenable(environment)) environment = await environment
       return await engine.can(userId, action, { type: resource, id: resourceId, attributes }, environment, scope)
     } catch (err) {
       return allowsOnError(toError(err), request)

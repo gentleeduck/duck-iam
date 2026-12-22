@@ -1,3 +1,6 @@
+import type { IamEngine } from '../core'
+import type { AccessControl, IamRequest } from '../core/types'
+
 /**
  * `hook`, answering as `fallback` does when the hook gives no response.
  * SECURITY: a hook typed to return a `Response` can still return nothing from plain JavaScript or through a cast, as
@@ -23,6 +26,28 @@ export function iamHookOr<TArgs extends unknown[]>(
 export function isThenable<T>(value: T): value is T & PromiseLike<Awaited<T>> {
   if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return false
   return typeof Reflect.get(value, 'then') === 'function'
+}
+
+/**
+ * Runs `engine.can` once every extractor answer has settled, for a check where one of them answered a promise. It
+ * rejects with the first answer that rejects, and the others are handled, as `Promise.all` handles them.
+ * NOTE: module-level, and handed `userId` and the answers. Written inside a gate's check callback, the continuation
+ * captures `userId`, and V8 then allocates a context on every call of that callback, the synchronous ones included.
+ */
+export function canOnceSettled<
+  TAction extends string,
+  TResource extends string,
+  TRole extends string,
+  TScope extends string,
+>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  userId: string,
+  action: TAction,
+  resource: IamRequest.IResource<TResource>,
+  environment: IamRequest.IEnvironment,
+  scope: TScope | undefined,
+): Promise<boolean> {
+  return Promise.all([action, resource, environment, scope]).then(([a, r, e, s]) => engine.can(userId, a, r, e, s))
 }
 
 /**

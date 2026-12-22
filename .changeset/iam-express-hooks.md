@@ -37,7 +37,9 @@ booleans, it is now refused: return the user's id instead.
 **The Express, Hono, Next and Nest gates await an async extractor.** `getAction`, `getResource`, `getEnvironment`,
 `getScope` and `getResourceId` are typed as synchronous, but one that is `async` in plain JavaScript or through a cast
 handed the engine its promise, so the check was denied or ran without the value, and a promise that rejected stopped the
-process. Each is now awaited when it answers a promise, and a rejection reaches `onError`.
+process. Each is now awaited when it answers a promise, and a rejection reaches `onError`. One that answers
+synchronously still does not wait a turn. Checking the answers costs a few bytes per allowed check, at most 47 with a
+real engine, on Hono 5's `iamGuard`; the server reference gives the numbers for every gate.
 
 **Nest awaits an async error builder before it throws.** The guard's `onUnauthorized` and the admin operations'
 `onUnauthorized`, `onForbidden` and `onError` return the error to throw. One that is `async` in plain JavaScript or
