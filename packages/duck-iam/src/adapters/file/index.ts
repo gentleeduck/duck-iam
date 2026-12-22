@@ -48,7 +48,8 @@ export namespace IamFile {
     readFile(path: string, encoding: 'utf8'): Promise<string>
     /**
      * Writes a file as UTF-8 text. With a `mode`, a file it creates gets that mode, less the bits the umask clears.
-     * The adapter passes a `mode` only to a driver that has `stat` and `chmod`, and plain `'utf8'` to any other.
+     * The adapter passes a `mode` only for a file it creates, and only to a driver that has `stat` and `chmod`; it
+     * passes plain `'utf8'` otherwise.
      */
     writeFile(path: string, data: string, options: 'utf8' | { encoding: 'utf8'; mode: number }): Promise<void>
     /**
@@ -73,6 +74,7 @@ export namespace IamFile {
      * Optional, used with `chmod`: reads a file's mode, and its owner and group when the driver knows them, so a write
      * keeps the store's.
      * WARN: without both, the temp file renamed over the store gets the driver's default mode, which the umask sets.
+     * Without `gid`, a write clears the store's group bits, since nothing says the temp file is in the store's group.
      */
     stat?(path: string): Promise<{ mode: number; uid?: number; gid?: number }>
     /** Optional, used with `stat`: sets a file's mode. The adapter sets the temp file's before the rename. */
