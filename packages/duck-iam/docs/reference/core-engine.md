@@ -261,7 +261,10 @@ flowchart TD
 Between `B` and `C`, a subject the caller built gets the roles it inherits
 (`closedSubject` in `engine.loaders.ts`), against the cached `loadRoles()`. Its
 `roles` are closed over `inherits`, and with a scope each of its `scopedRoles`
-too, by the rule of section 9.1. The roles given keep their places and the
+too, by the rule of section 9.1. So an inherited role that declares a scope of
+its own is held at that scope, also when no scoped role given is there, and its
+permissions and the policies that target it apply there, as in `can()`. Up to
+6.0.0 `authorize()` held it nowhere. The roles given keep their places and the
 inherited ones are appended, so a condition that reads one by its place still
 finds it. A subject whose roles inherit nothing is passed on as it is. Up to
 6.0.0 there was no closure here, so a deny whose `targets.roles` or

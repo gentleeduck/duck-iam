@@ -8,16 +8,20 @@ the roles you listed. A deny on `viewer` did not stop a subject you gave `['edit
 `viewer`. This affects any app that builds the subject itself, such as one that projects a session into it as the
 duck-auth guide does, and that has a policy on a role another role inherits. `authorize()` now adds every role the
 given ones inherit, from the role list the engine loads, and with a scope it does the same for each of
-`subject.scopedRoles`, each inherited role held at its own declared scope, as `can()` does. The roles you gave keep
-their places and the inherited ones come after them, and `beforeEvaluate` sees them. Roles that are not a list of text
-are still left for `beforeEvaluate` to repair, and what it returns gets the inherited roles too. A subject whose roles
-inherit nothing is passed on as it was. Check your allow policies too: one that targets an inherited role applies now,
-as it does in `can()`. A subject holding a role more than 32 levels below another is denied, and `onError` gets
-`IAM_INHERITANCE_TOO_DEEP`. If you closed the roles yourself with `resolveEffectiveRoles`, you may stop. A production
-check still allocates no more than in 6.0.0, and most allocate less, as the engine no longer calls the step that fires
-`afterEvaluate`, `onDeny` and `onMetrics` when none of them is wired. The exceptions are in `authorize()`. It reads
-the cached role list on each call, which costs a clock read when one of those hooks is wired, and a subject whose roles
-inherit others gets a new role list, and with a scope new scoped roles.
+`subject.scopedRoles`, each inherited role held at its own declared scope, as `can()` does. So an inherited role that
+declares a scope of its own is held at that scope even when none of the scoped roles you passed is in it, and its
+permissions and the policies that target it apply there. Say `editor` inherits `org2-admin`, declared at `org-2`, and
+you pass `editor` in `org-1` only: a check in `org-2` now gets what `org2-admin` grants. Look for roles that inherit a
+role scoped elsewhere. The roles you gave keep their places and the inherited ones come after them, and
+`beforeEvaluate` sees them. Roles that are not a list of text are still left for `beforeEvaluate` to repair, and what
+it returns gets the inherited roles too. A subject whose roles inherit nothing is passed on as it was. Check your
+allow policies too: one that targets an inherited role applies now, as it does in `can()`. A subject holding a role
+more than 32 levels below another is denied, and `onError` gets `IAM_INHERITANCE_TOO_DEEP`. If you closed the roles
+yourself with `resolveEffectiveRoles`, you may stop. A production check still allocates no more than in 6.0.0, and
+most allocate less, as the engine no longer calls the step that fires `afterEvaluate`, `onDeny` and `onMetrics` when
+none of them is wired. The exceptions are in `authorize()`. It reads the cached role list on each call, which costs a
+clock read when one of those hooks is wired, and a subject whose roles inherit others gets a new role list, and with a
+scope new scoped roles.
 
 **`explain()` and `policyCombine: 'first-applicable'` refuse a role and policy set too large for the table.** Past a
 million action and resource pairs, building the compiled table throws `IAM_TABLE_TOO_LARGE` and every check is
@@ -31,8 +35,9 @@ and `authorize()` return, and that `afterEvaluate` and `onDeny` get, was the cac
 rules in an `explain()` trace. A hook or a caller that wrote to it, such as one that redacts condition values before
 logging them, changed every later verdict for every subject until the policies were loaded again. A hook that wrote
 `decision.allowed` also changed what `check()` and `can()` returned. Now the caller gets a copy, and the hooks share
-one of their own. The verdict, and whether `onDeny` fires, come from the engine's own result. Production returns what
-it returned before.
+one of their own. The verdict, and whether `onDeny` fires, come from the engine's own result. So in both modes
+`onDeny` now fires on every deny, also when an `afterEvaluate` hook wrote `allowed`, where production used to skip it.
+Production returns what it returned before.
 
 **A role scoped to a value that starts with `$` covers what is below it at any length.** In `'hierarchical'` mode,
 `rolesToPolicy` tested what is below such a scope with a `matches` pattern, and a pattern is refused past 128

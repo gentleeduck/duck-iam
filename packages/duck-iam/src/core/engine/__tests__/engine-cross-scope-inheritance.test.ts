@@ -448,4 +448,43 @@ describe('Engine.authorize() - roles held through inherits', () => {
     await engine.admin.saveRole({ ...editorRole, inherits: ['viewer'] })
     expect(await engine.authorize(request)).toBe(false)
   })
+
+  // `can()` has always held such a role there (see "Scope and inheritance" in the scoped roles guide). Up to 6.0.0
+  // `authorize()` did not, so this is what an app that projects memberships into `scopedRoles` gets on upgrade.
+  it.each(['flat', 'hierarchical'] as const)(
+    'an inherited role that declares a scope of its own is held at that scope, also where no grant given is (%s)',
+    async (scopeMode) => {
+      const catalog: AccessControl.IRole[] = [
+        {
+          id: 'org2-admin',
+          name: 'Org 2 admin',
+          permissions: [{ action: 'delete', resource: 'post' }],
+          scope: 'org-2',
+        },
+        { id: 'editor', inherits: ['org2-admin'], name: 'Editor', permissions: [{ action: 'read', resource: 'post' }] },
+      ]
+      const org2AdminsExport: AccessControl.IPolicy = {
+        algorithm: 'allow-overrides',
+        id: 'org2-admins-export',
+        name: 'Org 2 admins export',
+        rules: [anything('x', 'allow', ['export'])],
+        targets: { roles: ['org2-admin'] },
+      }
+      const adapter = new IamMemoryAdapter({ policies: [org2AdminsExport], roles: catalog })
+      await adapter.assignRole('alice', 'editor', 'org-1')
+      const engine = new IamEngine({ adapter, scopeMode })
+      // The one grant given is at org-1.
+      const subject = { attributes: {}, id: 'alice', roles: [], scopedRoles: [{ role: 'editor', scope: 'org-1' }] }
+      for (const action of ['read', 'delete', 'export']) {
+        for (const scope of ['org-1', 'org-2']) {
+          const authorized = await engine.authorize({ action, resource: post, scope, subject })
+          expect(authorized, `${action} at ${scope}`).toBe(await engine.can('alice', action, post, undefined, scope))
+        }
+      }
+      // Both what the inherited role grants and an allow that targets it answer at org-2.
+      expect(await engine.authorize({ action: 'delete', resource: post, scope: 'org-2', subject })).toBe(true)
+      expect(await engine.authorize({ action: 'export', resource: post, scope: 'org-2', subject })).toBe(true)
+      expect(await engine.authorize({ action: 'read', resource: post, scope: 'org-2', subject })).toBe(false)
+    },
+  )
 })
