@@ -50,6 +50,15 @@ import type { Pg } from '@gentleduck/iam/adapters/drizzle/pg'
     bunx drizzle-kit generate
     bunx drizzle-kit migrate
     ```
+
+    On MySQL before 6.0.1, drizzle-kit 0.31 wrote one line of this first migration wrong: it quoted the expression of `uq_iam_assignments_subject_role_scope` as column names. MySQL refuses that migration, and `drizzle-kit migrate` stops without a message and makes no tables. 6.0.1 declares the index so that drizzle-kit writes it right. On 6.0.0, fix that line in the generated file before you migrate, and nothing else:
+
+    ```sql
+    -- drizzle-kit wrote:
+    CONSTRAINT `uq_iam_assignments_subject_role_scope` UNIQUE(`subject_id`,`role_id`,`(coalesce(`scope``,` ''))`),
+    -- make it:
+    CONSTRAINT `uq_iam_assignments_subject_role_scope` UNIQUE(`subject_id`,`role_id`,(coalesce(`scope`, ''))),
+    ```
   </Step>
   <Step>
     **Construct the adapter** with the `db`, the four tables, and the operators. `or` is optional and only slower without it. Without `isNull` scope moves do nothing, so pass it. The adapter warns about either at construction.
@@ -391,6 +400,7 @@ The tables are regular Drizzle tables, so `drizzle-kit generate` against your ba
 | Version | Change | What to do |
 | --- | --- | --- |
 | 6.0.1 | MySQL: the eight id and scope columns move to `utf8mb4_0900_bin` | Look for ids that collide first, then regenerate and add three lines to the migration: see [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids). |
+| 6.0.1 | MySQL: `uq_iam_assignments_subject_role_scope` is declared so that `drizzle-kit generate` writes a first migration MySQL takes | Nothing. The index is the same, and a migration generated over a 6.0.0 snapshot leaves it alone. |
 | 5.10.0 | SQLite's one unique index over `coalesce(scope, '')` becomes two partial ones | Regenerate. |
 | 5.8.1 | Postgres drops the unique indexes on policy and role `name`; MySQL and SQLite gain the CHECKs that a scope is not blank; MySQL gains the `inherits` default and `idx_iam_assignments_subject_scope` | Regenerate. An existing Postgres database keeps `uq_iam_policies_name` and `uq_iam_roles_name_scope` until you drop them. |
 | 5.6.0 | `iam_assignments` gains `starts_at`, `expires_at`, `attributes` on all three dialects | Regenerate. Existing rows get NULLs and behave exactly as before. |
@@ -487,6 +497,7 @@ A consumer table that declares a secondary unique index of its own is the case t
 - **An id or a scope longer than its column is refused before anything is written,** with `IAM_ENGINE_PARAM_INVALID` (`meta: { name, reason: 'too-long', length }`). On MySQL that is 191 characters, counted as MySQL counts them, so an emoji is one. The adapter reads the limit from the column type: a table of your own with `varchar(n)` gets the same check, and a `text` column, which Postgres and SQLite ship, has no limit. Before 6.0.1 MySQL kept the first 191 characters of a longer id, so the grant went to whoever holds that prefix. [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids) has the query that finds those grants.
 - **On MySQL a write is refused while another spelling of its id is stored,** with `IAM_ENGINE_PARAM_INVALID` (`meta: { name, reason: 'collides' }`), on a table that still ignores case and accents, or trailing spaces. That covers a save, a `deleteRole` and a `deletePolicy`. An `updateAssignmentScope` is refused while a grant of another spelling sits at either scope, and returns `false` when only another spelling holds the grant. Reading attributes stored only under another spelling is refused the same way, so every check for that subject is denied, even one that only tests roles, and someone else can cause that until the migration runs. See [MySQL compares ids byte for byte](#mysql-compares-ids-byte-for-byte).
 - **The shipped MySQL schema needs MySQL 8.0.17 or later,** for `utf8mb4_0900_bin`. MariaDB has no such collation.
+- **drizzle-kit 0.31 quotes a MySQL unique index over an expression with a comma as column names.** It splits the parts of the index at every comma. The shipped schema gives the `coalesce` of `uq_iam_assignments_subject_role_scope` in two pieces, split at its comma, so the first migration comes out right. Do the same in a unique index of your own. A migration that adds such an index to a table that already exists comes out wrong whichever way you declare it, so write that line by hand, as step 3 of [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids) does.
 
 ## See also
 

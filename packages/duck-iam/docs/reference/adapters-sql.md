@@ -173,8 +173,15 @@ differently.** SQL unique indexes treat NULLs as distinct, so a plain
 `UNIQUE (subject_id, role_id, scope)` does not stop two identical *unscoped*
 grants. Postgres uses `NULLS NOT DISTINCT` (`.nullsNotDistinct()`,
 `pg.schema.ts`). MySQL has no such clause and indexes the coalesced value,
-`(coalesce(scope, ''))` (`mysql.schema.ts`). SQLite uses two partial indexes
-(`sqlite.schema.ts`): `uq_iam_assignments_subject_role_scope` covers the rows with
+`(coalesce(scope, ''))` (`mysql.schema.ts`). The schema gives that expression in
+two pieces, split at its comma: drizzle-kit 0.31 splits the parts of a MySQL
+unique index at every comma, so the one piece 6.0.0 gave came out quoted as two
+column names, and MySQL refused the first migration (ERROR 1064). drizzle-kit
+compares an index by its parts joined at commas, so a migration generated over a
+6.0.0 snapshot leaves the index alone. A migration that adds the index to a
+table that already exists still comes out wrong, so that line is written by
+hand, as the MySQL upgrade on the Drizzle page does. SQLite uses two partial
+indexes (`sqlite.schema.ts`): `uq_iam_assignments_subject_role_scope` covers the rows with
 a scope, `uq_iam_assignments_subject_role_global` the rows without one. All three
 mean the same thing, and all three are load-bearing: the adapter's insert-or-skip
 depends on the database catching the duplicate, not on a read that raced.

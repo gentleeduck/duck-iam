@@ -131,7 +131,17 @@ export const iamAssignments = mysqlTable(
       columns: [t.roleId],
       foreignColumns: [iamRoles.id],
     }).onDelete('cascade'),
-    uniqueIndex('uq_iam_assignments_subject_role_scope').on(t.subjectId, t.roleId, sql`(coalesce(${t.scope}, ''))`),
+    // NOTE: the expression is given in two pieces, split at its comma. drizzle-kit 0.31 writes a MySQL unique index
+    // as a constraint and splits its parts at every comma, so one piece came out quoted as two column names, which
+    // MySQL refuses (ERROR 1064). Split here, the pieces are written as they are and joined at that comma again,
+    // into `(coalesce(scope, ''))`: one key part, the index 6.0.0 meant. drizzle-kit compares an index by its parts
+    // joined at commas, so a migration generated over a 6.0.0 snapshot leaves this index alone.
+    uniqueIndex('uq_iam_assignments_subject_role_scope').on(
+      t.subjectId,
+      t.roleId,
+      sql`(coalesce(${t.scope}`,
+      sql` ''))`,
+    ),
     index('idx_iam_assignments_subject').on(t.subjectId),
     index('idx_iam_assignments_role').on(t.roleId),
     // INFO: MySQL has no partial indexes, so this and the expiry index are unfiltered (pg/sqlite filter `IS NOT NULL`).
