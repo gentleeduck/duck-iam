@@ -1,5 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+	cleanup,
+	fireEvent,
+	render,
+	renderHook,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import type React from "react";
 import {
 	afterAll,
@@ -10,10 +18,24 @@ import {
 	test,
 	vi,
 } from "vitest";
+import { Route as PostRoute } from "../routes/posts.$postId";
+import { Route as UsersRoute } from "../routes/users";
 import { Provider } from "./auth-context";
-import { engine } from "./engine";
+import { engine, seedSubjectAttributes } from "./engine";
 import { type ICanInput, useCan, useExplain } from "./hooks";
 import type { AppScope } from "./types";
+
+// The pages link with the router's <Link>, which needs a router around it.
+// A plain anchor does here.
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@tanstack/react-router")>()),
+	Link: ({ children }: { children: React.ReactNode }) => (
+		<a href="/">{children}</a>
+	),
+}));
+
+const UsersPage = UsersRoute.options.component as React.ComponentType;
+const PostPage = PostRoute.options.component as React.ComponentType;
 
 // Dan is a reader. Here he is also an editor in workspace-alpha alone, as the
 // users page can make him, which lets him create posts there and nowhere else.
@@ -22,6 +44,9 @@ const DAN = "u-dan";
 
 beforeAll(async () => {
 	window.localStorage.setItem("iam-demo:current-user", DAN);
+	// The workspace gate compares the post with Dan's workspace attribute, so
+	// it must be there before the first check.
+	await seedSubjectAttributes();
 	await engine.admin.assignRole(DAN, "editor", "workspace-alpha");
 });
 
@@ -47,12 +72,16 @@ function app() {
 	);
 }
 
-function createPost(scope?: AppScope): ICanInput {
-	return { action: "create", resource: { type: "post" }, scope };
+/** Creating a post in `workspace`, which the new post names as its own. */
+function createPost(workspace?: AppScope): ICanInput {
+	return {
+		action: "create",
+		resource: { type: "post", attributes: { workspaceId: workspace } },
+	};
 }
 
 describe("useCan", () => {
-	test("checks in the scope it is given", async () => {
+	test("checks in the workspace the resource names", async () => {
 		const can = vi.spyOn(engine, "can");
 		const { result } = renderHook(() => useCan(createPost("workspace-alpha")), {
 			wrapper: app(),
@@ -71,13 +100,13 @@ describe("useCan", () => {
 	});
 
 	test.each([
-		["in workspace-beta", "workspace-beta"],
-		["without a scope", undefined],
+		["on a post of workspace-beta", "workspace-beta"],
+		["on a post that names no workspace", undefined],
 	] as const)(
 		"the role in workspace-alpha grants nothing %s",
-		async (_, scope) => {
+		async (_, workspace) => {
 			const can = vi.spyOn(engine, "can");
-			const { result } = renderHook(() => useCan(createPost(scope)), {
+			const { result } = renderHook(() => useCan(createPost(workspace)), {
 				wrapper: app(),
 			});
 
@@ -91,7 +120,7 @@ describe("useCan", () => {
 });
 
 describe("useExplain", () => {
-	test("explains the check in the scope it is given", async () => {
+	test("explains the check in the workspace the resource names", async () => {
 		const { result } = renderHook(
 			() => useExplain(createPost("workspace-alpha")),
 			{ wrapper: app() },
@@ -101,5 +130,66 @@ describe("useExplain", () => {
 		expect(result.current.data?.request.scope).toBe("workspace-alpha");
 		expect(result.current.data?.subject.scopedRolesApplied).toContain("editor");
 		expect(result.current.data?.decision.allowed).toBe(true);
+	});
+});
+
+// A role assigned in a workspace is for that workspace's resources alone. The
+// users page assigns every role in the user's own workspace, so Dan's roles
+// here are all in workspace-alpha, and none may open a workspace-beta gate.
+describe("the pages check in the resource's workspace", () => {
+	test("Dan, admin in workspace-alpha, manages the roles of alpha's users, not beta's", async () => {
+		await engine.admin.assignRole(DAN, "admin", "workspace-alpha");
+		try {
+			const can = vi.spyOn(engine, "can");
+			render(<UsersPage />, { wrapper: app() });
+
+			fireEvent.click(await screen.findByText("Bob"));
+			await screen.findByText("Role assignment · Bob");
+
+			fireEvent.click(screen.getByText("Cara"));
+			await screen.findByText("no permission to manage roles");
+			// Cara is in workspace-beta, so her gate is checked there.
+			expect(can).toHaveBeenCalledWith(
+				DAN,
+				"update",
+				expect.objectContaining({ type: "user", id: "u-cara" }),
+				undefined,
+				"workspace-beta",
+			);
+			expect(screen.queryByText("Role assignment · Cara")).toBeNull();
+		} finally {
+			await engine.admin.revokeRole(DAN, "admin", "workspace-alpha");
+		}
+	});
+
+	test("Dan, editor in workspace-alpha, deletes comments under alpha's posts, not beta's", async () => {
+		const can = vi.spyOn(engine, "can");
+		const params = vi.spyOn(PostRoute, "useParams");
+
+		params.mockReturnValue({ postId: "p-1" } as never);
+		const alpha = render(<PostPage />, { wrapper: app() });
+		const underAlpha = (await screen.findByText("Nice intro!")).closest("li");
+		await within(underAlpha as HTMLElement).findByRole("button", {
+			name: "delete",
+		});
+		alpha.unmount();
+
+		params.mockReturnValue({ postId: "p-3" } as never);
+		render(<PostPage />, { wrapper: app() });
+		await screen.findByText("Beta gating works.");
+		// A comment is in its post's workspace, so this one is checked in
+		// workspace-beta, where Dan holds no role.
+		const onBeta = [
+			DAN,
+			"delete",
+			expect.objectContaining({ type: "comment", id: "c-3" }),
+			undefined,
+			"workspace-beta",
+		] as const;
+		await waitFor(() => expect(can).toHaveBeenCalledWith(...onBeta));
+		const call = can.mock.calls.findIndex(
+			([, , resource]) => (resource as { id?: string }).id === "c-3",
+		);
+		expect(await can.mock.results[call]?.value).toBe(false);
 	});
 });

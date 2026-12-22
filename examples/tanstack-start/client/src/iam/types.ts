@@ -78,7 +78,8 @@ export interface AppCtx extends DotPath.IDefaultContext {
 			workspaceId: AppScope;
 			tagCount: number;
 		};
-		comment: { ownerId: string; postId: string };
+		/** `workspaceId` is the workspace of the comment's post. */
+		comment: { ownerId: string; postId: string; workspaceId: AppScope };
 		user: { id: string; tier: "free" | "pro"; workspaceId: AppScope };
 	};
 	environment: { now: number; hour: number; ip: string };

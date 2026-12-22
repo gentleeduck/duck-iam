@@ -12,19 +12,28 @@ and persists nothing across reloads.
   and a per-resource attribute map for `post`, `comment`, and `user`.
 - RBAC role tree: `guest → reader → author → editor → admin`.
 - ABAC policy bundle covering:
-  - **Workspace gate** — every request must match the resource's workspace.
+  - **Workspace gate** — allows reading, updating, deleting, publishing and
+    commenting on a post of the subject's own workspace. Comments and users
+    have no workspace rule.
   - **Draft visibility** — drafts hidden from non-owners unless editor+.
-  - **Publish window** — editors only publish ≥ 9am; admins bypass.
-  - **Comment delete** — owner OR editor+ may delete.
+  - **Publish window** — also allows admins and pro-tier editors to publish
+    from 9am, whatever the post's workspace.
+  - **Comment delete** — names the owner, editors and admins. Only the editor
+    and admin roles grant deleting a comment, though, so an owner below
+    editor cannot.
 - TanStack Query hooks that cache decisions per
   `(subjectId, action, resource, scope)`.
 - `<Authorize>` component for declarative UI gating, plus `useCan` and
-  `useExplain` hooks. They check in the scope they are given, which they pass
-  as the scope argument of `engine.can` and `engine.explain`, the one after
-  the environment. `<Authorize>` uses the current user's workspace when you
-  give no scope. The users page assigns roles in the user's workspace, so
-  such a role shows in these gates. The click-time checks on the posts page
-  (`gateAction`) pass no scope, so they count only roles assigned without one.
+  `useExplain` hooks. They check in the workspace the resource names in
+  `attributes.workspaceId`, and a comment names its post's. They pass it as
+  the scope argument of `engine.can` and `engine.explain`, the one after the
+  environment. So a role assigned in a workspace, as the users page assigns
+  them, counts for that workspace's posts, comments and users alone. A
+  resource that names no workspace, such as the users list, is checked
+  without a scope, where only roles assigned without one count. The seeded
+  roles are assigned without one, so they hold in every workspace. The
+  click-time checks on the posts page (`gateAction`) pass no scope, so they
+  count only roles assigned without one.
 - The full [`@gentleduck/iam/dt`](../../../src/dt) devtools panel mounted at
   `/iam`, wired to the same engine + metrics aggregator the app uses.
 
@@ -55,9 +64,12 @@ workspace gate, and `Why publish?` traces flip from ALLOW to DENY.
 bun run test
 ```
 
-`src/iam/hooks.test.tsx` renders `useCan` and `useExplain` in jsdom. It makes
-Dan an editor in `workspace-alpha` alone and checks that he may create posts
-there, and not in `workspace-beta` or without a scope. `vitest.config.ts`
+`src/iam/hooks.test.tsx` renders `useCan` and `useExplain` in jsdom, and the
+users and post pages too. It makes Dan an editor in `workspace-alpha` alone
+and checks that he may create posts there, and not in `workspace-beta` or
+for a post that names no workspace. It also checks that a role he holds in
+`workspace-alpha` lets him manage alpha's users and delete comments under
+alpha's posts, and opens neither for `workspace-beta`. `vitest.config.ts`
 points `@gentleduck/iam` at the package source, so the tests need no build
 first, and it leaves out the TanStack Start plugins of `vite.config.ts`.
 
@@ -74,7 +86,7 @@ src/
 │   ├── engine.ts              # IamMemoryAdapter + metrics + Engine
 │   ├── auth-context.tsx       # current subject + user switcher state
 │   ├── hooks.tsx              # useCan, useExplain, <Authorize>
-│   ├── hooks.test.tsx         # the hooks check in the scope they are given
+│   ├── hooks.test.tsx         # hooks and pages check in the resource's workspace
 │   └── queries.ts             # TanStack Query hooks for posts/comments/users
 ├── components/
 │   ├── Header.tsx

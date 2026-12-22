@@ -1,22 +1,68 @@
 import { useQuery } from "@tanstack/react-query";
 import type React from "react";
-import { useAuth, useCurrentUser } from "./auth-context";
+import { useAuth } from "./auth-context";
 import { engine } from "./engine";
-import type { AppAction, AppResource, AppScope } from "./types";
+import {
+	APP_SCOPES,
+	type AppAction,
+	type AppResource,
+	type AppScope,
+} from "./types";
 
 export interface ICanInput {
 	action: AppAction;
 	resource: {
 		type: AppResource;
 		id?: string;
+		/** `workspaceId` names the workspace the resource belongs to. */
 		attributes?: Record<string, unknown>;
 	};
-	scope?: AppScope;
 }
 
 /**
- * Live ABAC/RBAC decision hook. Cached per (subjectId, action, resource, scope)
- * so render-time gating is cheap. Auto-invalidates on subject switch.
+ * The scope a check runs in: the workspace the resource names in
+ * `attributes.workspaceId`. A comment names its post's.
+ * SECURITY: a role assigned in a workspace is for that workspace's resources
+ * alone, so the scope comes from the resource and never from the viewer.
+ * Checked in the viewer's workspace, a role there would open another
+ * workspace's users and comments. A resource that names no workspace is
+ * checked without a scope, where only roles assigned without one count.
+ */
+export function scopeOf(resource: ICanInput["resource"]): AppScope | undefined {
+	const workspaceId = resource.attributes?.workspaceId;
+	return APP_SCOPES.find((scope) => scope === workspaceId);
+}
+
+/** The resource as `engine.can` and `engine.explain` take it. */
+function engineResource(resource: ICanInput["resource"]) {
+	return {
+		type: resource.type,
+		id: resource.id,
+		attributes: resource.attributes ?? {},
+	} as never;
+}
+
+/** One check for `subjectId`, in the resource's workspace. */
+function isAllowed(
+	subjectId: string,
+	{ action, resource }: ICanInput,
+): Promise<boolean> {
+	// WARN: the engine takes the scope from the fifth argument only. In the
+	// fourth, the environment, it is just another value, so a role assigned
+	// in a workspace would not count.
+	return engine.can(
+		subjectId,
+		action,
+		engineResource(resource),
+		undefined,
+		scopeOf(resource),
+	);
+}
+
+/**
+ * Live ABAC/RBAC decision hook, checked in the resource's workspace. Cached
+ * per (subjectId, action, resource, scope) so render-time gating is cheap.
+ * Auto-invalidates on subject switch.
  */
 export function useCan(input: ICanInput | null) {
 	const { currentUserId } = useAuth();
@@ -33,30 +79,14 @@ export function useCan(input: ICanInput | null) {
 			input?.action,
 			input?.resource.type,
 			input?.resource.id,
-			input?.scope,
+			input ? scopeOf(input.resource) : undefined,
 			attrFingerprint,
 		],
 		enabled,
 		staleTime: 5_000,
 		queryFn: async () => {
 			if (!currentUserId || !input) return false;
-			// WARN: the engine takes the scope from the fifth argument only. In the
-			// fourth, the environment, it is just another value, so a role
-			// assigned in a workspace would not count.
-			const decision = await engine.can(
-				currentUserId,
-				input.action,
-				{
-					type: input.resource.type,
-					id: input.resource.id,
-					attributes: input.resource.attributes ?? {},
-				} as never,
-				undefined,
-				input.scope,
-			);
-			if (typeof decision === "boolean") return decision;
-			const d = decision as { allowed?: boolean };
-			return Boolean(d?.allowed);
+			return isAllowed(currentUserId, input);
 		},
 	});
 
@@ -68,39 +98,33 @@ export function useCan(input: ICanInput | null) {
 }
 
 /**
- * Conditional render based on `useCan`. Renders nothing while loading; pass
- * `fallback` for explicit deny UI.
+ * Conditional render based on `useCan`, so it checks in the resource's
+ * workspace too. Renders nothing while loading; pass `fallback` for explicit
+ * deny UI.
  */
 export function Authorize({
 	action,
 	resource,
-	scope,
 	fallback = null,
 	loading = null,
 	children,
 }: {
 	action: AppAction;
-	resource: {
-		type: AppResource;
-		id?: string;
-		attributes?: Record<string, unknown>;
-	};
-	scope?: AppScope;
+	resource: ICanInput["resource"];
 	fallback?: React.ReactNode;
 	loading?: React.ReactNode;
 	children: React.ReactNode;
 }) {
-	const me = useCurrentUser();
-	const effectiveScope = scope ?? me?.workspaceId;
-	const can = useCan({ action, resource, scope: effectiveScope });
+	const can = useCan({ action, resource });
 	if (can.loading) return <>{loading}</>;
 	if (!can.allowed) return <>{fallback}</>;
 	return <>{children}</>;
 }
 
 /**
- * Resolve a trace for the current subject + request. Used by the live UI to
- * surface "why denied" hints next to disabled buttons.
+ * Resolve a trace for the current subject + request, in the resource's
+ * workspace as `useCan` checks it. Used by the live UI to surface "why denied"
+ * hints next to disabled buttons.
  */
 export function useExplain(input: ICanInput | null) {
 	const { currentUserId } = useAuth();
@@ -111,17 +135,13 @@ export function useExplain(input: ICanInput | null) {
 		staleTime: 5_000,
 		queryFn: async () => {
 			if (!currentUserId || !input) return null;
-			// WARN: the scope is the fifth argument here too, as in `useCan`.
+			// WARN: the scope is the fifth argument here too, as in `isAllowed`.
 			return engine.explain(
 				currentUserId,
 				input.action,
-				{
-					type: input.resource.type,
-					id: input.resource.id,
-					attributes: input.resource.attributes ?? {},
-				} as never,
+				engineResource(input.resource),
 				undefined,
-				input.scope,
+				scopeOf(input.resource),
 			);
 		},
 	});
