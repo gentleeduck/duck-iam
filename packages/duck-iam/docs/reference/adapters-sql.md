@@ -814,20 +814,22 @@ had deleted the grant, on every dialect.
 
 A scope column that ignores case finds the source row at the target of a move
 from `org-1` to `ORG-1` as well: `citext`, `collate nocase` and a MySQL table
-not yet migrated all do. Before 6.0.1 step 3 took it for a grant already held
-there, and the move deleted the grant. So step 3 now tells the rows there from
-the source row by the grant each one stores: its subject, role and scope as the
-row holds them. That is the key `uq_iam_assignments_subject_role_scope` holds
-and, on the shipped tables, the row its `id` names (`isSameStoredGrant`). When
-the target holds the source row, the column takes the two scopes for one,
-nothing there is a conflict, and step 4 moves every row the column puts at the
-source. That target read has no `LIMIT 1` on any dialect, so it finds the source
-row among the rows of a table of your own without the key. The shipped SQLite
-key indexes `scope` itself, so it takes the column's `collate nocase` and holds
-the grant under one case only. A SQLite table of your own with a key over
-`coalesce(scope, '')` instead, as before 5.10.0, can hold it under both cases,
-since SQLite compares that expression as bytes. A move between the two cases
-then fails on that key and writes nothing.
+not yet migrated all do. That MySQL table also takes `orgé` for `orge`, and
+`org-1 ` with a trailing space for `org-1` where its collation pads, as
+`utf8mb4_unicode_ci` and `utf8mb4_general_ci` do. Before 6.0.1 step 3 took it
+for a grant already held there, and the move deleted the grant. So step 3 now
+tells the rows there from the source row by the grant each one stores: its
+subject, role and scope as the row holds them. That is the key
+`uq_iam_assignments_subject_role_scope` holds and, on the shipped tables, the
+row its `id` names (`isSameStoredGrant`). When the target holds the source row,
+the column takes the two scopes for one, nothing there is a conflict, and step 4
+moves every row the column puts at the source. That target read has no `LIMIT 1`
+on any dialect, so it finds the source row among the rows of a table of your own
+without the key. The shipped SQLite key indexes `scope` itself, so it takes the
+column's `collate nocase` and holds the grant under one case only. A SQLite
+table of your own with a key over `coalesce(scope, '')` instead, as before
+5.10.0, can hold it under both cases, since SQLite compares that expression as
+bytes. A move between the two cases then fails on that key and writes nothing.
 
 On MySQL both selects read every row the `WHERE` matches, without `LIMIT 1`
 (`_grantAt`), and only a row of exactly this grant counts. A row of another
@@ -837,8 +839,8 @@ spelling at either scope throws `IAM_ENGINE_PARAM_INVALID` with
 source row found at the target does not count. With only another spelling's
 grant at the source, the answer is `false`.
 
-Prisma (`prisma/index.ts`) has no time windows, so it deletes the *target*
-row when there is one and then moves the source row onto that scope, with
+Prisma (`prisma/index.ts`) has no time windows, so it deletes the *target* row
+when there is one and then moves the source row onto that scope, with
 `findMany`/`deleteMany`/`updateMany`. That delete carries a hard-won correction.
 It used to guard the source row with `NOT: { scope: fromScope }`, and on a
 nullable column that is three-valued logic: moving `org-1` to global asked for
@@ -849,9 +851,9 @@ across client versions. The clause is gone; the two scopes are compared in
 JavaScript, where `null` compares the way it reads. The e2e suite runs both
 readings of `NOT` so it stays that way. The delete is also skipped when the rows
 at the target include a source row, by the grant each one stores, as for
-Drizzle: a column that ignores case finds the source row there for a move from
-`org-1` to `ORG-1`, and before 6.0.1 the delete took it and the move returned
-`false`.
+Drizzle: a column that ignores case, accents or trailing spaces finds the source
+row there for a move from `org-1` to `ORG-1`, `orge` to `orgé` or `org-1` to
+`org-1 `, and before 6.0.1 the delete took it and the move returned `false`.
 
 ### 7.6 Provenance
 
