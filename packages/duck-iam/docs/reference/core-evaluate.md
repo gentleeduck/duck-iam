@@ -433,9 +433,11 @@ export function evalConditionGroup(req, group, depth = 0, caches?): boolean {
   if (group === null || typeof group !== 'object') throwIamError('IAM_CONDITION_GROUP_INVALID', { reason: 'unknown-keys', ... })
   const key = groupKeyOf(group) // 'all' | 'any' | 'none', '' for none of them, null for keys the validator refuses
   if (key === null) refuseGroupKeys(group) // reason 'several-keys' or 'unknown-keys'
-  if (key === 'all')  return assertItems(group.all,  'all' ).every((i) => evalItem(req, i, depth + 1, caches))
-  if (key === 'any')  return assertItems(group.any,  'any' ).some ((i) => evalItem(req, i, depth + 1, caches))
-  if (key === 'none') return !assertItems(group.none,'none').some ((i) => evalItem(req, i, depth + 1, caches))
+  // Each list is read by index, and stops at the item that settles the group. evalItem refuses an item that is
+  // not an object (null, undefined, a hole, a primitive) with reason 'unknown-keys' before it asks isCondition.
+  if (key === 'all')  { for (const i of assertItems(group.all, 'all'))   if (!evalItem(req, i, depth + 1, caches)) return false; return true }
+  if (key === 'any')  { for (const i of assertItems(group.any, 'any'))   if (evalItem(req, i, depth + 1, caches))  return true;  return false }
+  if (key === 'none') { for (const i of assertItems(group.none, 'none')) if (evalItem(req, i, depth + 1, caches))  return false; return true }
   if (Object.keys(group).length === 0) return true
   throwIamError('IAM_CONDITION_GROUP_INVALID', { reason: 'unknown-keys', ... })
 }
@@ -456,8 +458,8 @@ Behaviours that follow from that shape:
 - **A leaf that also carries `all`, `any` or `none`** throws
   `reason: 'leaf-and-group'` from `evalCondition`, before the operator is
   read. Read as a leaf, the group it carried would be passed over.
-- **`{}` is unconditionally true.** So is `{ all: [] }` (`.every` on empty) and
-  `{ none: [] }`. `{ any: [] }` is unconditionally **false** — `.some` on empty.
+- **`{}` is unconditionally true.** So is `{ all: [] }` and `{ none: [] }`.
+  `{ any: [] }` is unconditionally **false**: no item is true.
 - **`MAX_CONDITION_DEPTH` is 10** (`conditions.libs.ts`) and the comparison
   is `>=`, so a tree exactly 10 groups deep evaluates and 11 throws. Role
   permissions start at depth `IAM_RBAC_CONDITION_DEPTH = 1`, not 0, because
@@ -472,6 +474,14 @@ Behaviours that follow from that shape:
   non-object test runs before the key tests because `'all' in undefined` raises
   a bare `TypeError`, which is Indeterminate to a caller but unreportable — the
   arm written to describe a non-object could never be reached.
+- **An item in a list that is not an object**, such as `{ all: [null] }`,
+  throws `IAM_CONDITION_GROUP_INVALID` with `reason: 'unknown-keys'` from
+  `evalItem` (`refuseConditionItem`), for the same reason: `isCondition` reads
+  an item with `in`. A hole is read as `undefined` and refused too. Up to 6.0.0
+  the lists were read with `every` and `some`, which pass over a hole, so
+  `{ none: [ , ] }` was true for every request. `conditionsMayThrow` reads a
+  list by index for the same reason, so such a rule is handed to the
+  interpreter.
 
 ### `matchesUnconditionally`
 
@@ -608,7 +618,7 @@ never by string-matching `err.name`.
 | Code | Thrown when |
 |---|---|
 | `IAM_CONDITION_OPERAND_TYPE` | operand absent, wrongly typed, or a `$`-reference that resolved to nothing |
-| `IAM_CONDITION_GROUP_INVALID` | group nested past `MAX_CONDITION_DEPTH`, not an object, carrying no recognised key, carrying more than one, or carrying another key beside its one; or a leaf that also carries a group key |
+| `IAM_CONDITION_GROUP_INVALID` | group nested past `MAX_CONDITION_DEPTH`, not an object, carrying no recognised key, carrying more than one, or carrying another key beside its one; a leaf that also carries a group key; or an item in a list that is not an object, a hole included |
 | `IAM_CONDITION_ITEMS_NOT_ARRAY` | `all` / `any` / `none`'s value is not an array |
 | `IAM_CONDITION_OPERATOR_UNKNOWN` | the operator is not one of `ops`' own keys — an unknown name, a typo, or anything that is not text, such as the list `['eq']` |
 | `IAM_CONDITION_REGEX_INPUT_TOO_LARGE` | `matches` field exceeds `MAX_REGEX_INPUT_LENGTH` (2048 UTF-16 code units) |

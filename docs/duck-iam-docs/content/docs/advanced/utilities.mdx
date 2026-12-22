@@ -427,6 +427,7 @@ pattern, resolves both sides, applies the operand-type table, then dispatches. `
 | more than one of `all`, `any` and `none`, such as `{ all: [...], none: [...] }` | **throws** `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'several-keys', detail }`) |
 | one of the three keys and another key beside it, such as `{ all: [...], nnone: [...] }` | **throws** `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'unknown-keys', detail }`) |
 | an item with `field` that also carries `all`, `any` or `none` | **throws** `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'leaf-and-group', detail }`) |
+| an item in a list that is `null`, `undefined`, a hole or a primitive, such as `{ all: [null] }` | **throws** `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'unknown-keys', detail }`) |
 | `all`, `any` or `none` holding something other than an array | **throws** `IAM_CONDITION_ITEMS_NOT_ARRAY` (`meta: { key }`) |
 
 <Callout tone="warning" title="These refuse rather than answering false">

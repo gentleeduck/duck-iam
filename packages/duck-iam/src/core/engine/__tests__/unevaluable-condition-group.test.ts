@@ -134,6 +134,36 @@ describe('a group the validators refuse grants nothing, in either mode', () => {
   )
 })
 
+/** `items` with a hole after them: `every` and `some` pass over a hole, and reading one gives `undefined`. */
+function holed(...items: unknown[]): unknown[] {
+  const list = [...items]
+  list.length += 1
+  return list
+}
+
+/** "Owners may edit", with an item in its list that is neither a condition nor a group. */
+const NOT_AN_ITEM: readonly [string, unknown][] = [
+  ['null', { all: [isOwner, null] }],
+  ['undefined', { all: [isOwner, undefined] }],
+  ['a string', { all: [isOwner, 'x'] }],
+  ['null in none', { all: [isOwner, { none: [null] }] }],
+  // Passed over as no item at all, so these two allowed everyone.
+  ['a hole in all', { all: holed() }],
+  ['a hole in none', { none: holed() }],
+]
+
+describe('a list item that is neither a condition nor a group grants nothing, in either mode', () => {
+  for (const mode of ['production', 'development'] as const) {
+    for (const kind of ['policy', 'role'] as const) {
+      it.each(NOT_AN_ITEM)(`${mode}, in a ${kind}: %s`, async (_label, conditions) => {
+        const { engine, errors } = editEngine(kind, conditions, mode)
+        expect(await engine.can('u1', 'edit', doc('published'))).toBe(false)
+        expect(errors).toContain('IAM_CONDITION_GROUP_INVALID')
+      })
+    }
+  }
+})
+
 /** Serves its roles as stored, past the memory adapter's copy, as an adapter that does not validate on read does. */
 class StoredRoles extends IamMemoryAdapter {
   constructor(private readonly rows: AccessControl.IRole[]) {

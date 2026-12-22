@@ -1,5 +1,5 @@
 import { evalConditionGroup, resolveConditionValue } from '../conditions/conditions'
-import { evalCondition, isCondition } from '../conditions/conditions.libs'
+import { evalCondition, isCondition, refuseConditionItem } from '../conditions/conditions.libs'
 import { toErrorMessage, toErrorText } from '../errors/normalize'
 import {
   combiners,
@@ -52,13 +52,18 @@ function traceGroup(
 ): Explain.IGroupTrace {
   const result = evalConditionGroup(req, group, depth)
   const [logic, items] = itemsOf(group)
-  const children = items.flatMap((item): Explain.Trace[] => {
+  const children: Explain.Trace[] = []
+  // By index, as `evalConditionGroup` reads the list, so a hole is refused here as it is there.
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
     try {
-      return [isCondition(item) ? traceLeaf(req, item) : traceGroup(req, item, depth + 1)]
+      // SECURITY: refused as `evalConditionGroup` refuses it; `isCondition` throws a bare `TypeError` on a non-object.
+      if (item === null || typeof item !== 'object') refuseConditionItem(item)
+      children.push(isCondition(item) ? traceLeaf(req, item) : traceGroup(req, item, depth + 1))
     } catch {
-      return []
+      // Left out: see the NOTE above.
     }
-  })
+  }
   return { type: 'group', logic, result, children }
 }
 

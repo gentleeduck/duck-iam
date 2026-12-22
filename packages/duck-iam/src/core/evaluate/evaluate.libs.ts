@@ -428,10 +428,13 @@ function conditionsMayThrow(group: unknown, depth = 0): boolean {
   if (key === '') return Object.keys(group).length !== 0
   const items: unknown = Reflect.get(group, key)
   if (!Array.isArray(items)) return true
-  return items.some((item: unknown) => {
+  // By index, as `evalConditionGroup` reads the list: a hole is `undefined`, which throws there.
+  for (let i = 0; i < items.length; i++) {
+    const item: unknown = items[i]
     const isLeaf = item !== null && typeof item === 'object' && 'field' in item
-    return isLeaf ? conditionMayThrow(item) : conditionsMayThrow(item, depth + 1)
-  })
+    if (isLeaf ? conditionMayThrow(item) : conditionsMayThrow(item, depth + 1)) return true
+  }
+  return false
 }
 
 /**

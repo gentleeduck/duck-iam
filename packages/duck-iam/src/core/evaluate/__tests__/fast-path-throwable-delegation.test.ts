@@ -115,6 +115,31 @@ describe('a policy that can throw is decided by the interpreter, whatever the fa
     expect(() => evaluatePolicyFast(policy, req, 'deny'), 'the fast path skipped the deny').toThrow()
   })
 
+  /** `items` with a hole after them; `some`, which the index read the list with, passes over a hole. */
+  const holed = (...items: unknown[]): unknown[] => {
+    const list = [...items]
+    list.length += 1
+    return list
+  }
+  it.each<[string, unknown]>([
+    ['null in a list', { all: [CONDITION, null] }],
+    ['a string in a list', { any: ['x'] }],
+    ['a hole in a list', { all: holed(CONDITION) }],
+    ['a hole in none', { none: holed() }],
+  ])('a deny with an item that is not an object is not skipped behind an allow: %s', (_name, conditions) => {
+    const deny = { ...plainRule('r-deny', 'deny'), conditions } as AccessControl.IRule
+    const policy: AccessControl.IPolicy = {
+      algorithm: 'allow-overrides',
+      id: 'p',
+      name: 'p',
+      rules: [plainRule('r-ok', 'allow'), deny],
+    }
+    const req = request('curl/8.0')
+    expect(indexPolicy(policy).mayThrow).toBe(true)
+    expect(() => evaluatePolicy(policy, req, 'deny')).toThrow('IAM_CONDITION_GROUP_INVALID')
+    expect(() => evaluatePolicyFast(policy, req, 'deny')).toThrow('IAM_CONDITION_GROUP_INVALID')
+  })
+
   it('the same policies allow when nothing throws - the deny above is the throw, not the shape', () => {
     // Control: a fast path that always answered `false` would pass the assertions above and fail here.
     const req = request('curl/8.0')

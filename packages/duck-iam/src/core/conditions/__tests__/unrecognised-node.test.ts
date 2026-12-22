@@ -147,3 +147,42 @@ describe('a leaf that also carries a group key is refused', () => {
     expect(() => evalCondition(req, value as never)).toThrow('IAM_CONDITION_OPERATOR_UNKNOWN')
   })
 })
+
+/** `items` with a hole after them: `every` and `some` pass over a hole, and reading one gives `undefined`. */
+function holed(...items: unknown[]): unknown[] {
+  const list = [...items]
+  list.length += 1
+  return list
+}
+
+// SECURITY: `isCondition` reads an item with `in`, which throws a bare TypeError on anything but an object, and
+// `every` and `some` passed over a hole, so `{ none: [ , ] }` read as true. Each is refused as a non-object group is.
+describe('a list item that is neither a condition nor a group is refused', () => {
+  it.each([
+    ['null', { all: [null] }, 'null'],
+    ['undefined', { all: [undefined] }, 'undefined'],
+    ['a string', { all: ['x'] }, 'string'],
+    ['a number', { any: [7] }, 'number'],
+    ['a boolean', { any: [true] }, 'boolean'],
+    ['null in none', { none: [null] }, 'null'],
+    ['null after a true item', { all: [isEng, null] }, 'null'],
+    ['a hole in all', { all: holed() }, 'undefined'],
+    ['a hole in none', { none: holed() }, 'undefined'],
+    ['a hole after a true item', { all: holed(isEng) }, 'undefined'],
+  ])('%s', (_label, node, saw) => {
+    const meta = refusal(() => evalConditionGroup(req, group(node)))
+    expect(meta.reason).toBe('unknown-keys')
+    expect(meta.detail).toBe(`condition item is not an object (saw ${saw})`)
+  })
+
+  it('CONTROL: an item after the one that settles the group is not read, as before', () => {
+    expect(evalConditionGroup(req, group({ any: [isEng, null] }))).toBe(true)
+    expect(evalConditionGroup(req, group({ all: [isSales, null] }))).toBe(false)
+    expect(evalConditionGroup(req, group({ none: [isEng, null] }))).toBe(false)
+  })
+
+  it('reads as no unconditional match', () => {
+    expect(matchesUnconditionally(group({ all: holed() }))).toBe(false)
+    expect(matchesUnconditionally(group({ none: [null] }))).toBe(false)
+  })
+})

@@ -69,9 +69,9 @@ type IConditionGroup =
 
 `evalConditionGroup(req, group, depth = 0, caches?)` evaluates:
 
-- `all` with `every`, `any` with `some`, `none` with `!some`. The entries are read in order, and reading stops as soon as the answer is known.
+- `all` is true when every item is, `any` when one is, and `none` when none is. The items are read in order, by index, and reading stops as soon as the answer is known.
 - `{}`, an empty `all` and an empty `none` are `true`. An empty `any` is `false`.
-- A group it cannot read throws instead of answering `false`, which would switch off a deny rule. `IAM_CONDITION_GROUP_INVALID` stands for a group nested deeper than `MAX_CONDITION_DEPTH` (10), one that is not an object, one with none of the three keys, one with more than one of them, or one with another key beside its one. The engine refuses the shapes the validator refuses, rather than read one key and pass over the rest. `IAM_CONDITION_ITEMS_NOT_ARRAY` stands for a key that holds no list. The policy then casts the vote of [a condition that cannot be answered](/duck-iam/core/policies/conditions).
+- A group it cannot read throws instead of answering `false`, which would switch off a deny rule. `IAM_CONDITION_GROUP_INVALID` stands for a group nested deeper than `MAX_CONDITION_DEPTH` (10), one that is not an object, one with none of the three keys, one with more than one of them, or one with another key beside its one. It also stands for an item in a list that is not an object: `null`, `undefined`, a hole or a primitive. The engine refuses the shapes the validator refuses, rather than read one key and pass over the rest. `IAM_CONDITION_ITEMS_NOT_ARRAY` stands for a key that holds no list. The policy then casts the vote of [a condition that cannot be answered](/duck-iam/core/policies/conditions).
 - A leaf is anything with a `field` key (`isCondition`). A leaf that also carries `all`, `any` or `none` throws `IAM_CONDITION_GROUP_INVALID` (`reason: 'leaf-and-group'`), since an item is a condition or a group, not both.
 
 ## Field resolution

@@ -26,6 +26,14 @@ test `group.all !== undefined` instead, because `in` no longer narrows it to the
 still compile: a second key set to `undefined`, as in `{ all: [x], any: undefined }`, unless that option is on, and a
 condition in a list that also carries `all`, `any` or `none`.
 
+**An item in a list that is not an object is refused by its code.** `null`, `undefined`, a string or a number as an
+item of `all`, `any` or `none`, such as `{ all: [null] }`, threw a bare `TypeError`. It granted nothing, but
+`onPolicyError` got an error without a code. It now throws `IAM_CONDITION_GROUP_INVALID` with `reason: 'unknown-keys'`,
+as a group that is not an object does, in the engine, `explain()` and the `iamEvaluate` functions. A hole in a list,
+such as `{ none: [ , ] }`, was passed over, so `{ all: [ , ] }` and `{ none: [ , ] }` were true for every request, and
+an allow written with one let everyone through. A hole is now refused the same way. Only code makes a hole, JSON never
+does, and the validators already refused all of these, so this concerns the same rows as above.
+
 **A deeply nested role no longer denies every check in development.** Development mode builds a policy from your roles
 and freezes it. The freeze recursed without a bound, so a role nested about 2,500 groups deep, from an adapter that does
 not validate on read, overflowed the stack. Every check, for every person, then denied. The freeze now stops at the depth

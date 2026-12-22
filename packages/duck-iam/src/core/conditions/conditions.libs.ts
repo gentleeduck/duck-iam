@@ -589,6 +589,19 @@ export function groupKeyOf(group: object): GroupKey | '' | null {
   return key
 }
 
+/**
+ * Throws `IAM_CONDITION_GROUP_INVALID` for a list item that is neither a condition nor a group: `null`, `undefined`, a
+ * hole or a primitive. Check `item === null || typeof item !== 'object'` before calling, as {@link isCondition} cannot.
+ * SECURITY: `isCondition` reads an item with `in`, which throws a bare `TypeError` on one, and `every` and `some` pass
+ * over a hole, so `{ none: [ , ] }` read as true. Indeterminate, with the code a non-object group gets.
+ */
+export function refuseConditionItem(item: unknown): never {
+  throwIamError('IAM_CONDITION_GROUP_INVALID', {
+    reason: 'unknown-keys',
+    detail: `condition item is not an object (saw ${item === null ? 'null' : typeof item})`,
+  })
+}
+
 /** Throws `IAM_CONDITION_GROUP_INVALID` for a group {@link groupKeyOf} refuses, naming the keys it found. */
 export function refuseGroupKeys(group: object): never {
   const present = GROUP_KEYS.filter((key) => key in group)

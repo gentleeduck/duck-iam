@@ -42,7 +42,7 @@ when()
 
 ## Evaluation order and short-circuiting
 
-`evalConditionGroup()` walks children in the order the builder appended them and stops as soon as the answer is known: `all` uses `Array.prototype.every` (stops at the first `false`), `any` uses `some` (stops at the first `true`), and `none` is `!some` (also stops at the first `true`).
+`evalConditionGroup()` walks children in the order the builder appended them, by index, and stops as soon as the answer is known: `all` stops at the first `false`, `any` at the first `true`, and `none` also at the first `true`. Reading by index means a hole in a list is read as `undefined` and refused, where `every` and `some` would pass over it.
 
 <MermaidDiagram chart={`flowchart TD
     G["group at depth d"] --> D{"d >= 10?"}
@@ -68,7 +68,7 @@ Four consequences of the `D`, `A1`/`B1`/`C1`, `U`, and `X` nodes:
 - **A group has exactly one key, and nothing else.** A group with two of `all`, `any` and `none`, such as `{ all: [], any: [somethingFalse] }`, throws `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'several-keys', detail }`). So does a group with another key beside its one key (`reason: 'unknown-keys'`), and a leaf that also carries `all`, `any` or `none` (`reason: 'leaf-and-group'`). These are the shapes the validator refuses, and the type refuses two keys in one group too. Before 6.0.1 the evaluator read the first key and passed over the rest, so a restriction written in the second key never ran. To say "owners, except drafts", nest the groups: `{ all: [isOwner, { none: [isDraft] }] }`.
 - **Order is yours to choose.** Put the cheapest and most selective check first. A leaf that resolves a subject attribute costs a cached path split plus a property walk; a `matches` leaf may compile a regex. In an `all` group, a leading `w.role('admin')` skips everything after it for non-admins.
 - **A short-circuited branch never throws.** The `matches` operator throws the coded `IamError` `IAM_CONDITION_REGEX_INPUT_TOO_LARGE` on an input over 2048 characters (see [conditions](/duck-iam/core/policies/conditions#regex-safety-matches)). If an earlier sibling in the same `all` group already returned `false`, the `matches` leaf is never reached and the policy is not dropped: `{ all: [falseLeaf, oversizeMatches] }` returns `false`, while `{ all: [oversizeMatches] }` throws.
-- **Only a literally empty object is unconditional.** `{}` returns `true`. A group carrying keys the evaluator does not recognise - a typo'd `all`, a hand-edited store row - throws `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'unknown-keys', detail }`) naming the keys it saw. Reading it as "no conditions" would turn a conditional allow into an unconditional one; answering `false` would retire a deny just as silently. An array as a group is read structurally: `[]` has no keys and returns `true`, a non-empty array throws with its numeric indices named. `null`, `undefined` and primitives as a group throw the same code. Only a `null` or a primitive as an item inside a list raises a plain `TypeError`, which is still Indeterminate to every caller - so match on `hasIamErrorCode`/`instanceof TypeError`, never on `err.name`.
+- **Only a literally empty object is unconditional.** `{}` returns `true`. A group carrying keys the evaluator does not recognise - a typo'd `all`, a hand-edited store row - throws `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'unknown-keys', detail }`) naming the keys it saw. Reading it as "no conditions" would turn a conditional allow into an unconditional one; answering `false` would retire a deny just as silently. An array as a group is read structurally: `[]` has no keys and returns `true`, a non-empty array throws with its numeric indices named. `null`, `undefined` and primitives throw the same code, as a group and as an item inside a list, and so does a hole in a list, such as `{ none: [ , ] }`. Up to 6.0.0 such an item raised a plain `TypeError` instead, and a hole was passed over, so `{ none: [ , ] }` and `{ all: [ , ] }` were `true` for every request. Match on `hasIamErrorCode`, never on `err.name`.
 
 Groups are pure functions of the request; nothing is memoised between children, so writing the same leaf twice costs twice.
 
@@ -174,12 +174,12 @@ The practical budget with the builder: `when()` is the root group, so you get **
 
 | Group | Result | Why |
 | --- | --- | --- |
-| `{ all: [] }` | `true` | `[].every(...)` is vacuously true - zero requirements, all met |
-| `{ any: [] }` | `false` | `[].some(...)` is false - no alternative can succeed |
-| `{ none: [] }` | `true` | `![].some(...)` - nothing was violated |
+| `{ all: [] }` | `true` | vacuously true - zero requirements, all met |
+| `{ any: [] }` | `false` | no alternative can succeed |
+| `{ none: [] }` | `true` | nothing was violated |
 | `{}` | `true` | no conditions at all |
 
-These fall out of `every` / `some` directly; there is no special case in the evaluator. The asymmetry is the contract, and the builder relies on it in both directions.
+These fall out of the loops directly, as they would out of `every` and `some`; there is no special case in the evaluator. The asymmetry is the contract, and the builder relies on it in both directions.
 
 ```ts
 defineRule('x').allow().build().conditions                    // { all: [] }  - matches unconditionally

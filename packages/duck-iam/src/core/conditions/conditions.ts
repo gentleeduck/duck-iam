@@ -8,6 +8,7 @@ import {
   isOperator,
   MAX_CONDITION_DEPTH,
   ops,
+  refuseConditionItem,
   refuseGroupKeys,
   resolveValue,
 } from './conditions.libs'
@@ -39,13 +40,18 @@ export function resolveConditionValue(
   return resolveValue(req, value)
 }
 
-/** Evaluate a single condition or condition group item, dispatching to the appropriate handler. */
+/**
+ * Evaluate a single condition or condition group item, dispatching to the appropriate handler.
+ * SECURITY: an item that is not an object, a hole read as `undefined` included, is refused by
+ * {@link refuseConditionItem}; `isCondition` would throw a bare `TypeError` on it.
+ */
 function evalItem(
   req: IamRequest.IAccessRequest,
-  item: AccessControl.ICondition | AccessControl.IConditionGroup,
+  item: AccessControl.ICondition | AccessControl.IConditionGroup | undefined,
   depth: number,
   caches?: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> },
 ): boolean {
+  if (item === null || typeof item !== 'object') refuseConditionItem(item)
   return isCondition(item) ? evalCondition(req, item, caches) : evalConditionGroup(req, item, depth, caches)
 }
 
@@ -97,16 +103,24 @@ export function evalConditionGroup(
   const key = groupKeyOf(group)
   if (key === null) refuseGroupKeys(group)
 
+  // SECURITY: by index, so a hole is read as `undefined` and refused; `every` and `some` pass over one. Each stops at
+  // the item that settles the group, as they do.
   if (key === 'all') {
-    return assertItems(group.all, 'all').every((item) => evalItem(req, item, depth + 1, caches))
+    const items = assertItems(group.all, 'all')
+    for (let i = 0; i < items.length; i++) if (!evalItem(req, items[i], depth + 1, caches)) return false
+    return true
   }
 
   if (key === 'any') {
-    return assertItems(group.any, 'any').some((item) => evalItem(req, item, depth + 1, caches))
+    const items = assertItems(group.any, 'any')
+    for (let i = 0; i < items.length; i++) if (evalItem(req, items[i], depth + 1, caches)) return true
+    return false
   }
 
   if (key === 'none') {
-    return !assertItems(group.none, 'none').some((item) => evalItem(req, item, depth + 1, caches))
+    const items = assertItems(group.none, 'none')
+    for (let i = 0; i < items.length; i++) if (evalItem(req, items[i], depth + 1, caches)) return false
+    return true
   }
 
   // `{}` means no conditions, which is unconditionally true.
