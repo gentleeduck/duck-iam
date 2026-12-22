@@ -85,7 +85,7 @@ This sequence diagram traces `DELETE /posts/42` through a Hono app with the auth
 
 **`await next()` sits outside the check, deliberately.** Inside it, a business-logic error thrown by the route would come back out of `await next()` and be reported through this middleware's `onError`, pre-empting the app's own `app.onError` and turning every route failure into an authorization-shaped 500. Both `iamAccessMiddleware` and `iamGuard` let a route error past, as the Express gates and the Next.js handler wrapper do. An evaluation error still reaches `onError`.
 
-Everything before that (`getUserId` included) runs inside the check, so a throwing or rejecting extractor reaches this middleware's `onError` rather than the framework boundary.
+Everything before that (`getUserId` included) runs inside the check, so a throwing or rejecting extractor reaches this middleware's `onError` rather than the framework boundary. The extractors other than `getUserId` are typed as synchronous, but one that is `async` in plain JavaScript or through a cast is awaited too. Up to 6.0.0 the engine took its promise for the action, resource, environment or scope, so the check was denied or ran without the value, and a promise that rejected stopped the process.
 
 ## `iamAccessMiddleware`
 

@@ -24,3 +24,15 @@ export function isThenable<T>(value: T): value is T & PromiseLike<Awaited<T>> {
   if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return false
   return typeof Reflect.get(value, 'then') === 'function'
 }
+
+/**
+ * Marks a promise an extractor answered as handled, when a later extractor threw before it could be awaited: its
+ * rejection would otherwise go unhandled, which stops the process. The error that is reported is the one thrown.
+ */
+export function ignoreRejection(answer: unknown): void {
+  try {
+    if (isThenable(answer)) answer.then(undefined, () => undefined)
+  } catch {
+    // Its `then` cannot be read, so it is no promise.
+  }
+}

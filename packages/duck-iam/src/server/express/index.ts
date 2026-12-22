@@ -2,7 +2,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, type IamError, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
-import { isThenable } from '../../shared/hook-answer'
+import { ignoreRejection, isThenable } from '../../shared/hook-answer'
 import { resourceIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
@@ -304,18 +304,6 @@ async function answerError(err: Error, req: Req, res: Res, onError: IamExpress.O
   if (headersSent(res)) return answeredBeforeFailing(res, 'onError', failed)
   logHookFailure('onError hook threw - answered with the default 500', failed)
   internalError(res)
-}
-
-/**
- * Marks a promise an extractor answered as handled, when a later extractor threw before it could be awaited: its
- * rejection would otherwise go unhandled, which stops the process. The error that is reported is the one thrown.
- */
-function ignoreRejection(answer: unknown): void {
-  try {
-    if (isThenable(answer)) answer.then(undefined, () => undefined)
-  } catch {
-    // Its `then` cannot be read, so it is no promise.
-  }
 }
 
 /**

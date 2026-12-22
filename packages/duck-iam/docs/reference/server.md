@@ -320,6 +320,8 @@ Hono is the only adapter with a built-in IP opt-in, `trustCloudflareHeaders`. Of
 
 This was first written up as hono being "the only one of the five", which was wrong, and wrong in a way worth recording: the sweep behind that claim looked for an *awaited* downstream call inside the try. `withIamAccess` spelled its call `return handler(req, ctx)`, with no `await`, so it did not match — and an unawaited `return` inside a try still routes a *synchronous* throw to the catch, while letting a rejection past. Same route error, two different outcomes, decided by whether the route handler was declared `async`. See §6.1.
 
+**The other extractors are awaited when they answer a promise, as on Express.** `getAction`, `getResource`, `getEnvironment` and `getScope` (`iamAccessMiddleware`), and `getScope`, `getResourceId` and `getEnvironment` (`iamGuard`) are typed as synchronous, but one can be `async` in plain JavaScript or through a cast. Up to 6.0.0 the engine took its promise for the value and a rejection went unhandled. The code is the Express gates' own: `isThenable` before each `await`, and `ignoreRejection` when a later extractor throws first.
+
 ---
 
 ## 5. Nest

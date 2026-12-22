@@ -2,7 +2,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
-import { iamHookOr } from '../../shared/hook-answer'
+import { iamHookOr, ignoreRejection, isThenable } from '../../shared/hook-answer'
 import { resourceIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
@@ -217,9 +217,32 @@ export function iamAccessMiddleware<
   return async (c, next) => {
     // INFO: `getUserId` runs inside the shared check, like every other extractor, so a throwing `getUserId`
     // reaches `onError`.
-    const result = await iamRunAccessCheck(c, getUserId, (userId) =>
-      engine.can(userId, getAction(c), getResource(c), getEnvironment(c), getScope?.(c)),
-    )
+    const result = await iamRunAccessCheck(c, getUserId, (userId) => {
+      // SECURITY: an extractor typed as synchronous may still be async, in plain JavaScript or through a cast. The
+      // engine took its promise for the action, resource, environment or scope, and a rejection went unhandled, which
+      // stops the process. Such an answer is awaited inside the check's try; a synchronous one is not, so the usual
+      // path neither waits a turn nor allocates.
+      let action: TAction | undefined
+      let resource: IamRequest.IResource<TResource> | undefined
+      let environment: IamRequest.IEnvironment | undefined
+      try {
+        action = getAction(c)
+        resource = getResource(c)
+        environment = getEnvironment(c)
+        const scope = getScope?.(c)
+        if (isThenable(action) || isThenable(resource) || isThenable(environment) || isThenable(scope)) {
+          return Promise.all([action, resource, environment, scope]).then(([a, r, e, s]) =>
+            engine.can(userId, a, r, e, s),
+          )
+        }
+        return engine.can(userId, action, resource, environment, scope)
+      } catch (err) {
+        ignoreRejection(action)
+        ignoreRejection(resource)
+        ignoreRejection(environment)
+        throw err
+      }
+    })
     const response = await respondToAccessResult(result, c, onDenied, onError)
     if (response !== undefined) return response
     // NOTE: outside the check, so a route's own error reaches the app's `app.onError`, not this `onError`.
@@ -495,12 +518,18 @@ export function iamGuard<
 
   return async (c, next) => {
     const result = await iamRunAccessCheck(c, getUserId, async (userId) => {
-      const scope = staticScope ?? getScope?.(c)
-      const resourceId = getResourceId(c)
+      // SECURITY: each extractor's answer is awaited when it is a promise, as in `iamAccessMiddleware`, and at once, so a
+      // rejection reaches `onError` and none is left unhandled.
+      const scopeAnswer = staticScope ?? getScope?.(c)
+      const scope = isThenable(scopeAnswer) ? await scopeAnswer : scopeAnswer
+      const idAnswer = getResourceId(c)
+      const resourceId = isThenable(idAnswer) ? await idAnswer : idAnswer
       const attributes = getResourceAttributes
         ? await getResourceAttributes(c, { action, resource: resourceType, resourceId, scope })
         : {}
-      return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, getEnvironment(c), scope)
+      const environmentAnswer = getEnvironment(c)
+      const environment = isThenable(environmentAnswer) ? await environmentAnswer : environmentAnswer
+      return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, environment, scope)
     })
     const response = await respondToAccessResult(result, c, onDenied, onError)
     if (response !== undefined) return response
