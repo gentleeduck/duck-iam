@@ -1244,15 +1244,21 @@ describe('IamDrizzleAdapter', () => {
         )
         await adapter.savePolicy({ algorithm: 'deny-overrides', id: 'p1', name: 'P', rules: [] })
         mock.tables.policies.push({ ...mock.tables.policies[0], id: 'P1', name: 'Other' })
+        await adapter.assignRole('bob', 'editor')
+        mock.tables.roles.push({ ...mock.tables.roles[0], id: 'EDITOR', name: 'Other' })
         const before = structuredClone(mock.tables)
         const outcomes = [
           await outcomeOf(adapter.setSubjectAttributes('erin', { plan: 'pro' })),
           await outcomeOf(adapter.savePolicy({ algorithm: 'allow-overrides', id: 'p1', name: 'P', rules: [] })),
           await outcomeOf(adapter.deletePolicy('p1')),
+          await outcomeOf(adapter.saveRole({ id: 'editor', name: 'Editor 2', permissions: [] })),
+          await outcomeOf(adapter.deleteRole('editor')),
         ]
         expect({ outcomes: outcomes.map(paramInvalid), tables: mock.tables }).toEqual({
           outcomes: [
             { name: 'subjectId', reason: 'collides' },
+            { name: 'id', reason: 'collides' },
+            { name: 'id', reason: 'collides' },
             { name: 'id', reason: 'collides' },
             { name: 'id', reason: 'collides' },
           ],
