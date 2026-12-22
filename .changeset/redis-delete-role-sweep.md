@@ -17,6 +17,22 @@ rejects with that error. The stored keys are the same as in 6.0.0. A wrapper of 
 `keys`, which must answer every matching key on every node, named as its other methods take them. node-redis's cluster
 client is not supported, and the docs now say so.
 
-**Check after the upgrade.** If you deleted a role on 6.0.0 with an ioredis `keyPrefix` or on a Cluster, and no role has
-been saved under its id since, call `deleteRole` again: it removes the grants the first call missed. If one has been
-saved since, its former holders hold the new role too, so revoke the grants they should not have.
+On ioredis, `deleteRole` now sends `SCAN` on each master instead of `KEYS`, so the Redis user needs `+scan`. If
+`deleteRole` rejected with `NOPERM`, grant that permission and call `deleteRole` again.
+
+**On a Cluster that reads from replicas, the reads a write depends on go to the master.** With `scaleReads` set to
+`'slave'`, `'all'` or a function, ioredis sent the adapter's reads to a replica, and a replica can be behind. So
+`deleteRole` missed the grants a replica had not received yet, `assignRole` could grant a role deleted a moment before,
+the `inherits` rewrite and `setSubjectAttributes` could write an older version back, and `revokeRole` without a scope
+could leave a grant given just before it. Nothing was reported. These reads now go to the master as a one-line Lua
+script through `EVAL`, so such a client needs `eval` and the Redis user needs `+eval`. Checks and the engine's admin
+reads still follow `scaleReads`. Keep it at `'master'` unless stale reads there are acceptable: `updateAssignmentScope`,
+for one, can give a grant revoked a moment ago again in the new scope.
+
+**Check after the upgrade.** If you deleted a role on 6.0.0 with an ioredis `keyPrefix`, on a Cluster, or with replica
+reads, and no role has been saved under its id since, call `deleteRole` again: it removes the grants the first call
+missed. If one has been saved since, its former holders hold the new role too. To find them, run `SCAN` with
+`MATCH '<client keyPrefix><keyPrefix>assignments:*'` on every master, read each set's members, and look for a member
+that is the role id, or starts with the role id and a NUL byte. The Redis adapter page has the code. Revoke the grants
+they should not have. With replica reads, also check the roles that inherited a deleted role, and the grants and
+attributes changed while the replicas were behind.

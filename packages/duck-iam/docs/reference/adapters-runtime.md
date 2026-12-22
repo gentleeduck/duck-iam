@@ -804,6 +804,11 @@ Before 6.0.1 the sweep sent `KEYS` through the client. Behind an ioredis
 `keyPrefix` it found no set at all, and on a `Cluster` only one master's, and
 the grants it missed came back with the role id.
 
+So on ioredis the Redis user needs `+scan` now. Without it `deleteRole` rejects
+with `NOPERM` after the role is gone: grant the permission and call `deleteRole`
+again. The Redis adapter page shows how to find the former holders of a role
+that was deleted on 6.0.0 and saved again since.
+
 The sweep cannot see a grant that is not there yet. `assignRole` checks the role,
 then `SADD`s, and a `deleteRole` from another process can run its `HDEL` and its
 whole sweep in between. That grant outlived the role, and whoever created the id
@@ -919,6 +924,46 @@ A `__proto__` key inside a stored bag is refused rather than read past, and
 `__proto__` rather than dropping it — verified against a real server, because
 that is where a client's own `out[field] = value` materialisation would invoke
 the inherited setter.
+
+### 6.5 Reading from replicas
+
+An ioredis `Cluster` sends a read-only command where its `scaleReads` option
+says: to the master by default, to a replica with `'slave'`, to any node with
+`'all'`, or to the node a function picks. A replica can be behind its master.
+`readsFromReplicas` is true for an ioredis `Cluster` whose `scaleReads` is set
+and is not `'master'`.
+
+On such a client the reads a write depends on go through `_latestMembers`,
+`_latestField`, `_latestHashEntries` and `_latestValue`, which send a one-line
+Lua script from `_LATEST` through `eval`. ioredis never sends `EVAL` to a
+replica, because the command is not read-only. It follows `MOVED` for it, and
+adds its `keyPrefix` to the script's key as it does for any other command.
+
+| Call | What it reads on the master |
+| --- | --- |
+| `assignRole` | the role, before and after the `SADD` (`_roleStored`) |
+| `revokeRole` without a scope | the subject's set |
+| `deleteRole` | the roles hash for the `inherits` rewrite, and each set the sweep rewrites |
+| `setSubjectAttributes` | the bag the patch merges onto |
+
+On 6.0.0 these reads followed `scaleReads`. Read on a replica that was behind,
+the sweep missed the newest grants with no report, `assignRole` accepted a role
+deleted a moment before and the grant stayed, the `inherits` rewrite saved an
+older version of a role, the attribute merge dropped the patch before it, and
+`revokeRole` left a grant given just before it.
+
+A client that reads from replicas and has no `eval` is refused with a plain
+`Error`, before anything is written. A script reply in a shape no Redis answers
+with is refused the same way. With `scaleReads` at `'master'` or unset nothing
+changes: the adapter sends the plain commands, and no `EVAL`.
+
+The reads behind a check still follow `scaleReads`, and so do the engine's admin
+reads: the row counts before `savePolicy` and `saveRole`, `holdsGrant` before the
+`updateAssignmentScope` fallback, and the rows `import` replaces. On a replica
+that is behind, a check can find a grant revoked a moment ago, and the engine
+caches that answer until `cacheTTL`. The `updateAssignmentScope` fallback can
+find such a grant too, and give it again in the new scope. The adapter cannot
+tell those reads from a check's, so keep `scaleReads` at `'master'`.
 
 ---
 

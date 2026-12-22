@@ -118,6 +118,8 @@ Every command the adapter sends for a read or a write takes one key, and each cl
 
 The adapter knows an ioredis client by its `isCluster` and `options` properties, so pass the ioredis instance itself. Wrapped in an object of your own, it is a wrapper like any other.
 
+On ioredis, `deleteRole` now sends `SCAN`, on each master of a `Cluster`, instead of `KEYS`, so the Redis user needs `+scan`. Without it, `deleteRole` rejects with `NOPERM` once the role itself is gone. Grant the permission and call `deleteRole` again. A `Cluster` that reads from replicas needs `+eval` as well, see [Reading from replicas](#reading-from-replicas).
+
 ### ioredis keyPrefix
 
 ioredis has a `keyPrefix` option of its own, and it goes in front of the adapter's: with `new Redis(url, { keyPrefix: 'app:' })` and `keyPrefix: 'iam:'`, the roles hash is `app:iam:roles`. ioredis adds its prefix to every key a command takes, but not to a `SCAN` or `KEYS` pattern. So the sweep puts the client's prefix in the pattern itself, escaped like the adapter's, and takes it off each key it finds before it reads and rewrites the set. Either prefix works, or both. The same holds on a `Cluster`, with the prefix set on the cluster or in `redisOptions`.
@@ -125,7 +127,31 @@ ioredis has a `keyPrefix` option of its own, and it goes in front of the adapter
 A wrapper of your own that adds a prefix must do the same in its `keys`: add the prefix to the pattern, and take it off the keys it answers.
 
 <Callout tone="warning" title="Before 6.0.1, deleteRole missed grants behind ioredis's keyPrefix and on a Cluster">
-  The sweep left the client's prefix out of its pattern, so it found no assignment set at all, and on a Cluster it sent `KEYS` to one master, so only the grants stored there went. Nothing was reported. Every holder it missed kept the role id: a policy that targets the id kept allowing them, and a role saved again under the id gave them its permissions. If you deleted a role on 6.0.0 with either setup and no role has been saved under its id since, call `deleteRole` again on 6.0.1, which removes the grants the first call missed. If one has, its former holders hold the new role too: revoke the grants they should not have.
+The sweep left the client's prefix out of its pattern, so it found no assignment set at all, and on a Cluster it sent `KEYS` to one master, so only the grants stored there went. Nothing was reported. Every holder it missed kept the role id: a policy that targets the id kept allowing them, and a role saved again under the id gave them its permissions. If you deleted a role on 6.0.0 with either setup and no role has been saved under its id since, call `deleteRole` again on 6.0.1, which removes the grants the first call missed.
+
+If one has, its former holders hold the new role too. To find them, run this on the server, or on every master of a Cluster, through a client without a `keyPrefix`, so the names `SCAN` answers are the names `SMEMBERS` takes:
+
+```ts
+import { Redis } from 'ioredis'
+
+/** The assignment sets on one node that still grant `roleId`, at any scope. */
+async function setsGranting(node: Redis, pattern: string, roleId: string): Promise<string[]> {
+  const found: string[] = []
+  for await (const keys of node.scanStream({ match: pattern, count: 1000 })) {
+    for (const key of keys as string[]) {
+      const members = await node.smembers(key)
+      // A member is the role id, a NUL byte, then the scope, which is empty for a grant without one.
+      if (members.some((m) => m === roleId || m.startsWith(`${roleId}\0`))) found.push(key)
+    }
+  }
+  return found
+}
+
+// ioredis's keyPrefix, then the adapter's, then `assignments:*`. Escape any `\ * ? [ ]` in the prefixes.
+await setsGranting(new Redis({ host: 'redis-1', port: 6379 }), 'app:iam:assignments:*', 'admin')
+```
+
+The subject id is the rest of each key after `assignments:`. Revoke the grants they should not have.
 </Callout>
 
 ### Redis Cluster
@@ -137,6 +163,20 @@ The sweep reaches the masters the client knows at that moment. First it checks t
 Do not delete a role while the cluster moves slots between masters. A set that moves to a master the sweep has already scanned, from one it has not reached yet, is missed, and nothing reports it. Call `deleteRole` again after the move.
 
 node-redis's cluster client (`createCluster`) is not supported. It needs a wrapper, and the adapter cannot see the masters behind one: a `keys` that asks one node answers that node's sets only, and the grants on the other masters stay without a report. If you use it anyway, its `keys` must ask every master and answer all their keys. Otherwise revoke a role's grants yourself before you delete it.
+
+### Reading from replicas
+
+ioredis's `Cluster` has a `scaleReads` option. Set to `'slave'`, `'all'` or a function, it sends read-only commands to replicas, and a replica can be behind its master.
+
+Some of the adapter's reads come right before a write that depends on them: the two role checks in `assignRole`, the set `revokeRole` reads when it has no scope, the roles hash and the assignment sets `deleteRole` rewrites, and the attributes `setSubjectAttributes` merges into. On such a client the adapter sends each of them to the master of its key, as a one-line Lua script through `EVAL`, which ioredis never sends to a replica. So the Redis user needs `+eval` too. A client like this without `eval` is refused: these calls reject before they write.
+
+Everything else still follows `scaleReads`, and so do the engine's own reads. A check can read a replica that has not seen the latest grant, revoke or policy, and the engine caches that answer until `cacheTTL`. The engine's admin calls read before they write too: they count the stored rows before `savePolicy` and `saveRole`, look for the grant `updateAssignmentScope` moves, and list the rows `import` replaces. On a replica that is behind, `updateAssignmentScope` can find a grant revoked a moment ago and give it again in the new scope. Keep `scaleReads` at `'master'`, the default, unless all of that is acceptable.
+
+A wrapper of your own that reads from replicas must send these reads to the master itself. The adapter cannot see where a wrapper sends a command.
+
+<Callout tone="warning" title="Before 6.0.1, these reads followed scaleReads">
+  On 6.0.0 they went to a replica as well, and nothing was reported. A `deleteRole` missed the grants the replica had not received yet. An `assignRole` could grant a role deleted a moment before. Rewriting the roles that inherited a deleted role could save an older version of them, and a `setSubjectAttributes` could drop the attributes written just before it. A `revokeRole` without a scope could leave a grant given just before it. If you ran 6.0.0 on a `Cluster` with `scaleReads` other than `'master'`, call `deleteRole` again on 6.0.1 for each role you deleted, as long as no role has been saved under its id since. Then check the roles that inherited a deleted role, and the grants and attributes you changed while the replicas were behind.
+</Callout>
 
 ## Options
 
@@ -166,7 +206,11 @@ export namespace IamRedis {
     sadd(key: string, ...members: string[]): Promise<number>
     srem(key: string, ...members: string[]): Promise<number>
     smembers(key: string): Promise<string[]>
-    /** Optional Lua EVAL for a cross-process atomic legacy migration; ioredis positional shape. */
+    /**
+     * Optional Lua EVAL (ioredis positional shape), used to migrate legacy assignments atomically across processes.
+     * On an ioredis `Cluster` whose `scaleReads` is not `'master'`, the reads a write depends on go through it too, so
+     * that the master answers them and not a replica.
+     */
     eval?(script: string, numkeys: number, ...keysAndArgs: string[]): Promise<unknown>
     /**
      * Optional, for a client that is not ioredis: every key the pattern matches, on every node, named as the methods
@@ -177,7 +221,7 @@ export namespace IamRedis {
 }
 ```
 
-Twelve required methods and two optional. `eval` buys cross-process atomicity for the [legacy migration](#legacy-assignment-encoding); `keys` is what makes `deleteRole` cascade on a client that is not ioredis. ioredis has both in this shape, but the adapter does not call its `keys`: it knows an ioredis client and lists the sets with `SCAN`, on every master of a `Cluster`. `SCAN` is not part of the interface, because node-redis spells its cursor and options differently, while `keys(pattern)` is spelled the same on every client.
+Twelve required methods and two optional. `eval` buys cross-process atomicity for the [legacy migration](#legacy-assignment-encoding), and on a `Cluster` that reads from replicas it is how the reads a write depends on reach the master, see [Reading from replicas](#reading-from-replicas); `keys` is what makes `deleteRole` cascade on a client that is not ioredis. ioredis has both in this shape, but the adapter does not call its `keys`: it knows an ioredis client and lists the sets with `SCAN`, on every master of a `Cluster`. `SCAN` is not part of the interface, because node-redis spells its cursor and options differently, while `keys(pattern)` is spelled the same on every client.
 
 ## Key layout
 
@@ -286,6 +330,8 @@ Redis commands are individually atomic; the adapter groups nothing into `MULTI`.
 | `deleteRole` | `HDEL`, then `HGETALL` + one `HSET` per role that inherited it, then `SCAN` on each master (or the client's `keys`) + per-key `SMEMBERS`/`SREM` | no: the role goes first, then the rest |
 | `getSubjectAttributes` | one `GET` | yes |
 | `setSubjectAttributes` | `GET`, merge in JavaScript, `SET` | **no**: read-modify-write |
+
+On an ioredis `Cluster` that reads from replicas, the `HGET`, `HGETALL`, `SMEMBERS` and `GET` in the `assignRole`, `revokeRole`, `deleteRole` and `setSubjectAttributes` rows go to the master, as `EVAL` of a one-line script. See [Reading from replicas](#reading-from-replicas).
 
 <Callout tone="warning" title="`setSubjectAttributes` can lose a concurrent write">
   The merge is `{ ...existing, ...attrs }` computed between a `GET` and a `SET`, so two concurrent patches to the same subject can leave only one of them. Use a Lua script or `WATCH`/`MULTI`/`EXEC` against `${p}attrs:${subjectId}` if you patch attributes under contention.
