@@ -1487,11 +1487,11 @@ describe('an Express hook that fails halfway through its answer has the response
     }
   })
 
-  it('control: a hook that fails after it finished its answer keeps it', async () => {
+  it.each(LATE_GATES)('control: %s keeps an answer the hook finished before it failed', async (_name, refuse) => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     try {
       const res = new ExpressLikeResponse()
-      await LATE_GATES[1][1](async (_req, r) => {
+      await refuse(async (_req, r) => {
         r.status(403).json({ error: 'mine' })
         await Promise.reject(new Error('audit sink unavailable'))
       })(res)
