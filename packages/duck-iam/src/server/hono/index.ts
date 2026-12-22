@@ -327,6 +327,9 @@ function reachesBelow(reach: readonly string[], mount: readonly string[]): boole
  * SECURITY: a route below the mount point matched too, as `app.get('/api/admin/:id')` after `app.use('/api/*', mw)`,
  * with or without other middleware on `/api/*`: it is a mount point. Read whole, `/api/admin/1` was the type `api`,
  * with the real type as its id, and a deny on `admin` never fired.
+ * WARN: `app.all('/files/*', mw, h)` registers what `app.use('/files/*', mw, logger)` registers, so a route below it,
+ * as `app.get('/files/:name/meta')` after it, makes it a mount point too: on the requests both match, the path below
+ * `/files` is read, where 6.0.0 read `files`. `getResource` is the way out there.
  * SECURITY: a route for every method on the very same pattern and base path follows it, and none below: it is a route
  * of its own, and that route is its handler's, as in `app.all('/files/*', mw, h)`. Read as a mount point, the file
  * name the caller sent was the type, and a deny on `files` that 6.0.0 enforced never fired.

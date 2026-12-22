@@ -34,8 +34,11 @@ page shows one.
 broader allow, such as `read` on `*`, decides them instead. A deny on `admin` refused `/admin/users/5` under
 `app.use('/admin/*', ...)`, `app.all('/admin/*', ...)`, `app.route('/admin', ...)` or `basePath('/admin')` on Hono, and
 under `app.setGlobalPrefix('admin')` or a `RouterModule` path `admin` on Nest. After the upgrade that request is checked
-as `users`, and the deny does not apply. Write such a deny for each real type below the prefix, or name the resource on
-those routes (`iamGuard` on Hono, `@IamAuthorize({ resource })` on Nest), then confirm with the log below.
+as `users`, and the deny does not apply. The same holds on Hono for `app.all('/files/*', mw, handler)` on a request
+that also matches a route below it, such as `app.get('/files/:name/meta')` registered after it: Hono registers it as
+it registers `app.use('/files/*', mw, logger)`, so `/files/report.pdf/meta` is checked as `report.pdf`, and a deny on
+`files` does not apply there. Write such a deny for each real type below the prefix, or name the resource on those
+routes (`iamGuard` on Hono, `@IamAuthorize({ resource })` on Nest), then confirm with the log below.
 
 A Nest catch-all route under a global prefix or a module path, such as `@Get('*')` with `@IamAuthorize()` under
 `setGlobalPrefix('api')`, took its type from them. It now has no type of its own and is refused, as it already was

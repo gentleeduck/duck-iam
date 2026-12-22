@@ -368,6 +368,15 @@ describe('iamAccessMiddleware under a mount point (hono)', () => {
     expect(await checked((mw) => new Hono().use('/api/*', mw).all('/api/*', ok), '/api/admin/1')).toBe('api/admin')
   })
 
+  // WARN: the other way round. `app.all(path, guard, h)` registers what `app.use(path, guard, logger)` registers, so a
+  // route below it that matched the same request makes it a mount point too. Those requests read below the pattern,
+  // where 6.0.0 read `files`; the docs name the shape, and `getResource` is the way out.
+  it('a wildcard route for every method with its handler reads below its pattern where a route below it matched too', async () => {
+    const app = (mw: MiddlewareHandler) => new Hono().all('/files/*', mw, ok).get('/files/:name/meta', ok)
+    expect(await checked(app, '/files/report.pdf/meta')).toBe('report.pdf/meta')
+    expect(await checked(app, '/files/report.pdf')).toBe('files/report.pdf')
+  })
+
   // SECURITY: a route of one method is route-level use, and Express's `app.get('/files/*splat', mw, h)` checks
   // `files/<name>`. Read as a mount point, the next segment the caller sent was the type, so a deny on `files` never
   // fired, where 6.0.0 enforced it.
