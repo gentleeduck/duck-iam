@@ -19,7 +19,8 @@ name: Release
 #                    pushes the release tags and creates the GitHub releases.
 #                    It builds nothing and runs no install script, so no build
 #                    tool runs next to the npm token or a token that can write
-#                    to the repo.
+#                    to the repo. Only the changesets CLI and npm hold both
+#                    tokens, in the Publish step.
 #
 # publish runs in the `npm` environment. It waits for a reviewer only if that
 # environment has a required reviewer, which is set in the repo settings, not
@@ -178,7 +179,9 @@ jobs:
         run: node scripts/check-release-pack.mjs "$RUNNER_TEMP/release-pack"
 
       # Publishes the tarballs as packed. npm runs no lifecycle script for a
-      # tarball, so nothing rebuilds here.
+      # tarball, so nothing rebuilds here. changesets/action/publish hands the
+      # job's GITHUB_TOKEN to this script as well, so the changesets CLI and npm
+      # hold it next to the npm token.
       - name: Publish
         uses: changesets/action/publish@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:

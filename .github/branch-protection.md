@@ -61,10 +61,17 @@ Install the GitHub App once per org: https://github.com/marketplace/coderabbit
 Public, scheduled supply-chain security analysis. Configured via `.github/workflows/scorecard.yml`.
 Results published to the OpenSSF Scorecard API.
 
-## Required repo secrets
+## Required secrets
 
 | Secret | Purpose |
 |---|---|
 | `NPM_AUTH_TOKEN` | Publish releases (Changesets). Only the `Publish` step of `.github/workflows/publish.yml` reads it |
 | `TURBO_TOKEN` | Remote cache (optional) |
 | `TURBO_TEAM` | Remote cache team (optional) |
+
+`NPM_AUTH_TOKEN` is an org secret today, so workflows in the org's other repos can read it too. Move it into the
+`npm` environment that the publish job runs in, or limit the org secret to this repo. Give that environment a
+required reviewer and a deployment branch policy that allows `main` only. With trusted publishing, name the `npm`
+environment in the package's trusted publisher settings.
+
+The repo secret `NPM_TOKEN` is no longer read by any workflow. Delete it.
