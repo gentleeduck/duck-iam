@@ -586,8 +586,9 @@ Both `resolve` and the `matches` operator take an optional per-Engine cache
 (`{ regex?: Map<string, RegExp>; path?: Map<string, string[] | null> }`) threaded
 through every evaluator entry point. Omitting it falls back to the module-global
 `pathCache` / `regexCache`. Multi-tenant deployments should pass per-Engine maps
-so one tenant cannot evict another's compiled patterns, or its refusals.
-`iamClearRegexCache()` flushes the process-wide pool and its refusals only.
+so one tenant cannot evict another's compiled patterns, or crowd out its
+refusals. `iamClearRegexCache()` flushes the process-wide pool and its refusals
+only.
 
 ---
 
@@ -1036,14 +1037,25 @@ classes, so the literal `*` in `^([a-z0-9*-])+$` read as a quantifier.
 
 `getCachedRegex` (`conditions.libs.ts`) is an LRU of 256, re-inserting on
 hit so eviction drops the least *recently used* rather than the oldest inserted.
-A pattern the detector refuses never reaches `new RegExp`. A refused pattern,
-whether the detector refused it or `new RegExp` threw a `SyntaxError`, is kept
-in a second LRU of 256 beside the cache (`refusedPatterns`, a `WeakMap` from
+A new pattern goes through `new RegExp` before the detector. V8 and
+JavaScriptCore only check the syntax there, in microseconds, and compile a
+pattern when it first runs, so the detector still judges every pattern before
+it runs. The three slowest patterns the detector is known to refuse, at tens
+of milliseconds each, do not compile, and are now refused without it. A
+refused pattern, whether the detector refused it or `new RegExp` threw a
+`SyntaxError`, is kept beside the cache (`refusedPatterns`, a `WeakMap` from
 each cache to its own set), so it costs the detector once. Up to 6.0.0 it ran
-again on every check, and the slowest refusals take it tens of milliseconds.
-The cache map still holds only compiled patterns. A pattern longer than
-`MAX_REGEX_LENGTH` is not kept, since the detector refuses it before parsing,
-and neither is a refusal for any other error, which may not recur.
+again on every check.
+
+The set keeps the first 256 refusals a cache meets and then takes no more. It
+does not evict the oldest, as the cache of compiled patterns does: a policy with
+257 refused patterns, met in turn on every check, would then push out each one
+just before it came round again, and every check would run the detector on all
+of them, as 6.0.0 did. A refusal is final, so keeping an old one is never wrong;
+it only takes a place. Past 256, a new refusal is judged each time it is met. The
+cache map still holds only compiled patterns. A pattern longer than
+`MAX_REGEX_LENGTH` is neither read nor kept, and neither is a refusal for any
+other error, which may not recur.
 
 ---
 

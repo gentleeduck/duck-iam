@@ -28,7 +28,11 @@ and freezes it. The freeze recursed without a bound, so a role nested about 2,50
 not validate on read, overflowed the stack. Every check, for every person, then denied. The freeze now stops at the depth
 the evaluator reads, so such a role fails its own grant and nothing else, as it already did in production.
 
-**A refused `matches` pattern costs the guard once.** The engine kept only the patterns it accepted, so a refused one went
-through the whole guard again on every check that met it. The slowest take the guard tens of milliseconds each time.
-Refused patterns are now kept beside the regex cache, up to 256 of them, and each engine keeps its own.
-`iamClearRegexCache()` clears the process-wide ones along with the cache.
+**A refused `matches` pattern costs the guard once.** The engine kept only the patterns it accepted, so a refused one, from
+a row that skipped the validator, went through the whole guard again on every check that met it. The slowest take the
+guard tens of milliseconds each time. A pattern that does not compile is now refused before the guard runs, in
+microseconds, and the slowest known are of that kind. A refused pattern is kept beside the regex cache, and each engine
+keeps its own. Each cache keeps the first 256 refused patterns it meets and then takes no more, so one met after that is
+still judged on every check that meets it. To find such rows, run `engine.preload({ validator: true })`, or
+`validatePolicy` and `validateRole` over your store. `iamClearRegexCache()` clears the process-wide refusals along with
+the cache.

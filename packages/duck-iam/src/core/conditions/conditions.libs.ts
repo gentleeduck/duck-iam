@@ -76,9 +76,12 @@ export const REGEX_CACHE_MAX = 256
 export const regexCache = new Map<string, RegExp>()
 
 /**
- * The patterns {@link getCachedRegex} refused, kept beside each regex cache: up to {@link REGEX_CACHE_MAX}, the most
- * recently met. A refusal is final, since the guard judges the pattern alone and an invalid pattern never compiles.
- * SECURITY: one set per cache, so one tenant's refusals cannot push out another's; it goes when its cache does.
+ * The patterns {@link getCachedRegex} refused, kept beside each regex cache: the first {@link REGEX_CACHE_MAX} met. A
+ * refusal is final, since the guard judges the pattern alone and an invalid pattern never compiles.
+ * SECURITY: a full set keeps what it holds and takes no more. Pushing out the one met longest ago, as the cache of
+ * compiled patterns does, would let a policy with one refused pattern more than the set holds, met in turn on every
+ * check, push out each just before it comes round again, so that every check ran the guard on every one. One set per
+ * cache, so one tenant's refusals cannot crowd out another's; it goes when its cache does.
  */
 const refusedPatterns = new WeakMap<Map<string, RegExp>, Set<string>>()
 
@@ -117,7 +120,7 @@ export const MAX_BOUNDED_QUANTIFIER = 1_000
 export const MAX_REGEX_STEPS = 500_000_000
 
 /**
- * Static ReDoS screen for a policy-supplied `matches` pattern, run before it is ever compiled.
+ * Static ReDoS screen for a policy-supplied `matches` pattern, run before the pattern first runs, which compiles it.
  * SECURITY: errs toward refusing; a refused pattern fails closed, a missed one stalls the process.
  * @returns `{ safe: true }`, or `{ safe: false, reason }` naming the most specific shape found.
  */
@@ -290,8 +293,9 @@ function findTooManySteps(branches: Branches, charsOf: CharsOf): string | null {
 
 /**
  * Compiled regex for `pattern`, or `null` when it is invalid or refused by {@link detectCatastrophicRegex}.
- * PERF: a hit is re-inserted, so Map order is recency order and eviction is LRU. A refusal is kept the same way, beside
- * the cache, so a refused pattern costs the guard once: the slowest take it tens of milliseconds.
+ * PERF: a hit is re-inserted, so Map order is recency order and eviction is LRU. A refusal is kept beside the cache, so
+ * a refused pattern costs the guard once: the slowest take it tens of milliseconds. Past {@link REGEX_CACHE_MAX}
+ * refusals, a new one is judged each time it is met.
  * @param pattern - Regex source.
  * @param cache - Per-Engine cache that isolates tenants; defaults to the process-wide `regexCache`.
  */
@@ -303,19 +307,21 @@ export function getCachedRegex(pattern: string, cache: Map<string, RegExp> = reg
     cache.set(pattern, cached)
     return cached
   }
+  // The guard refuses these before it reads them, so they are neither read here nor kept.
+  if (typeof pattern !== 'string' || pattern.length > MAX_REGEX_LENGTH) return null
   const refused = refusedFor(cache)
-  if (refused.delete(pattern)) {
-    refused.add(pattern)
-    return null
-  }
-  if (!detectCatastrophicRegex(pattern).safe) return refuse(refused, pattern)
+  if (refused.has(pattern)) return null
   let re: RegExp
   try {
+    // PERF: before the guard, because V8 and JavaScriptCore only check the syntax here, in microseconds, and compile a
+    // pattern when it first runs. The slowest patterns the guard is known to refuse do not compile.
     re = new RegExp(pattern)
   } catch (err) {
     // A pattern that does not compile never will. Anything else, such as a full stack, may pass, so it is not kept.
     return err instanceof SyntaxError ? refuse(refused, pattern) : null
   }
+  // SECURITY: the guard judges the pattern before its first run, the run that compiles it.
+  if (!detectCatastrophicRegex(pattern).safe) return refuse(refused, pattern)
   try {
     // PERF: V8 runs a pattern in its interpreter, up to 8 times slower, until the pattern has run once, on a value of
     // under 1,000 characters. After this run the first check runs code compiled for it, as the guard counts.
@@ -331,18 +337,9 @@ export function getCachedRegex(pattern: string, cache: Map<string, RegExp> = reg
   }
 }
 
-/**
- * Keeps `pattern` among the refusals, pushing out the one met longest ago when there are {@link REGEX_CACHE_MAX}.
- * NOTE: a pattern longer than {@link MAX_REGEX_LENGTH} is not kept: the guard refuses it before it parses anything, and
- * keeping it would only hold memory.
- */
+/** Keeps `pattern` among the refusals while they are fewer than {@link REGEX_CACHE_MAX}; see {@link refusedPatterns}. */
 function refuse(refused: Set<string>, pattern: string): null {
-  if (typeof pattern !== 'string' || pattern.length > MAX_REGEX_LENGTH) return null
-  if (refused.size >= REGEX_CACHE_MAX) {
-    const first = refused.values().next().value
-    if (first !== undefined) refused.delete(first)
-  }
-  refused.add(pattern)
+  if (refused.size < REGEX_CACHE_MAX) refused.add(pattern)
   return null
 }
 

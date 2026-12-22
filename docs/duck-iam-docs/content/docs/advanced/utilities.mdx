@@ -490,12 +490,19 @@ than a compiled regex) for any pattern `iamDetectCatastrophicRegex` rejects and 
 pattern that does not compile, so a pattern the validator refuses is refused here as well,
 however it reached the store. Eviction is least-recently-used, bounded at
 `IAM_REGEX_CACHE_MAX`, so pattern churn from one tenant cannot grow memory without bound.
-A refused pattern is remembered beside the cache the same way, up to `IAM_REGEX_CACHE_MAX`
-of them, so asking again returns `null` without running the screen. The cache map itself
-still holds only compiled patterns. A pattern longer than `IAM_MAX_REGEX_LENGTH` is not
-remembered, since the screen refuses it at once. Pass a per-engine cache to keep tenants
-from evicting each other, each with its own refusals, or call `iamClearRegexCache()` to
-flush the process-wide one and its refusals.
+A new pattern goes through `new RegExp` first, which only checks its syntax, so one that
+does not compile is refused in microseconds without the screen. The screen still judges a
+pattern before it first runs, and that run is what compiles it. A refused pattern is
+remembered beside the cache, so asking again returns `null` without running the screen.
+Each cache remembers the first `IAM_REGEX_CACHE_MAX` refused patterns it meets and then
+takes no more, so a later one is judged again each time it is asked for. Evicting the
+oldest instead would let a policy holding one refused pattern more than that push out each
+one just before it comes round again, and every check would run the screen on all of them.
+The cache map itself still holds only compiled patterns. A pattern longer than
+`IAM_MAX_REGEX_LENGTH` is not remembered, since it is refused before anything reads it.
+Pass a per-engine cache to keep tenants from evicting each other, each with its own
+refusals, or call `iamClearRegexCache()` to flush the process-wide one and its refusals.
+Clearing a map of your own does not forget its refusals; pass a new map for that.
 
 The cache map itself is not exported: seating a permissive `RegExp` under a pattern a deny
 rule relies on is a one-line bypass.

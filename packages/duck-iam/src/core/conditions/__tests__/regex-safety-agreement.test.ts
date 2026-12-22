@@ -37,7 +37,7 @@ describe('regex safety: one predicate, two call sites', () => {
     expect(evalMatchesOp('https', '(https?)*', new Map())).toBe(true)
   })
 
-  it('a refused pattern never reaches new RegExp', () => {
+  it('a refused pattern is never cached', () => {
     const cache = new Map<string, RegExp>()
     expect(getCachedRegex('(a+)+', cache)).toBeNull()
     expect(cache.size).toBe(0)
