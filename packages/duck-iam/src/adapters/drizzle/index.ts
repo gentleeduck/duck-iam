@@ -911,12 +911,14 @@ export class IamDrizzleAdapter<
 
   /**
    * Moves `(subjectId, roleId, fromScope)` to `toScope` in place; if `toScope` is already actively held, drops the
-   * source row instead. If that hold has elapsed, it is cleared and the source row moves into its place.
+   * source row instead. If that hold has elapsed, it is cleared and the source row moves into its place. A move to the
+   * scope the grant already has leaves the row as it is, and records only the actor.
    * Returns `false` when nothing matches, and always without `ops.isNull` (unscoped needs `IS NULL`); the engine then
    * writes nothing.
    * SECURITY: on MySQL only a row of exactly this grant counts, for the reason {@link IamDrizzleAdapter._selectExact}
-   * gives, and a grant of another spelling at either scope is refused before anything is written: the `DELETE` and the
-   * `UPDATE` below compare as the columns do, so they would move or drop it too.
+   * gives, so a grant stored only under another spelling reads as none. While the grant itself is stored, a grant of
+   * another spelling at either scope is refused before anything is written: the `DELETE` and the `UPDATE` below compare
+   * as the columns do, so they would move or drop it too.
    */
   async updateAssignmentScope(
     subjectId: string,
@@ -944,22 +946,26 @@ export class IamDrizzleAdapter<
     if (source.row === undefined) return false
     if (source.otherSpelling !== undefined) iamRefuseOtherSpelling(source.otherSpelling)
 
-    const toCondition = this._and(
-      this._eq(table.subjectId, subjectId),
-      this._eq(table.roleId, roleId),
-      scopeCondition(toScope),
-    )
-    const target = await this._grantAt(toCondition, subjectId, roleId, toScope, 'toScope')
-    if (target.otherSpelling !== undefined) iamRefuseOtherSpelling(target.otherSpelling)
-    const conflict = target.row
-    if (conflict && this._isActive(conflict, Date.now())) {
-      // Target scope is already actively granted; drop the source row rather than collide with it.
-      await this._db.delete(this._t.assignments).where(fromCondition)
-      return true
-    }
-    if (conflict) {
-      // Target scope's existing grant has elapsed; clear it so the source row can move into its place instead.
-      await this._db.delete(this._t.assignments).where(toCondition)
+    // SECURITY: at the scope the grant already has, the row at the target is the source row itself. Dropped as a
+    // conflict, it would take the grant away, so the update below runs alone.
+    if (fromScope !== toScope) {
+      const toCondition = this._and(
+        this._eq(table.subjectId, subjectId),
+        this._eq(table.roleId, roleId),
+        scopeCondition(toScope),
+      )
+      const target = await this._grantAt(toCondition, subjectId, roleId, toScope, 'toScope')
+      if (target.otherSpelling !== undefined) iamRefuseOtherSpelling(target.otherSpelling)
+      const conflict = target.row
+      if (conflict && this._isActive(conflict, Date.now())) {
+        // Target scope is already actively granted; drop the source row rather than collide with it.
+        await this._db.delete(this._t.assignments).where(fromCondition)
+        return true
+      }
+      if (conflict) {
+        // Target scope's existing grant has elapsed; clear it so the source row can move into its place instead.
+        await this._db.delete(this._t.assignments).where(toCondition)
+      }
     }
 
     await this._db

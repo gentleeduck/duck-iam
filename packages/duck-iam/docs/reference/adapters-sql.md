@@ -785,10 +785,15 @@ Drizzle (`index.ts`):
 
 1. `if (!this._isNull) return false` — the unscoped case needs `IS NULL`.
 2. Select the source row. Absent → `false`.
-3. Select the target row. Present and active → delete the *source* and return
-   `true`; the target scope is already granted, so collapsing onto it is the
-   answer. Present with a window that is not open → delete that row and go on.
+3. Unless both scopes are the same, select the target row. Present and active →
+   delete the *source* and return `true`; the target scope is already granted,
+   so collapsing onto it is the answer. Present with a window that is not open →
+   delete that row and go on.
 4. Otherwise `UPDATE ... SET scope = ?`, plus `updated_by` when an actor is named.
+
+At the same scope, step 3 would find the source row itself as the target, so it
+is skipped. Before 6.0.1 it was not, and a move to the scope the grant already
+had deleted the grant, on every dialect.
 
 On MySQL both selects read every row the `WHERE` matches, without `LIMIT 1`
 (`_grantAt`), and only a row of exactly this grant counts. A row of another
