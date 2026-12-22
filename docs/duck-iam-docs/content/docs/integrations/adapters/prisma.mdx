@@ -89,7 +89,7 @@ import type { IamPrisma } from '@gentleduck/iam/adapters/prisma'
     ```
   </Step>
   <Step>
-    **On MySQL or SQLite, change two lines.** Neither has arrays, so write `inherits Json` instead of `inherits String[] @default([])`. And leave `@@unique([subjectId, roleId, scope])` out: the next step makes that index by hand, and with the line still there every `prisma migrate dev` tries to create the plain one again. The adapter does not use it.
+    **On MySQL or SQLite, change two lines.** Neither has arrays, so write `inherits Json` instead of `inherits String[] @default([])`. And leave `@@unique([subjectId, roleId, scope])` out: the next step makes that index by hand, and with the line still there every `prisma migrate dev` tries to create the plain one again. The adapter does not use it. On MySQL the next step also sets how ids compare.
 
     SQL Server cannot hold these models, because Prisma has no `Json` type there.
   </Step>
@@ -110,7 +110,19 @@ import type { IamPrisma } from '@gentleduck/iam/adapters/prisma'
     CREATE UNIQUE INDEX "iam_assignments_subject_id_role_id_scope_key"
       ON "iam_assignments" ("subject_id", "role_id", "scope") NULLS NOT DISTINCT;
 
-    -- MySQL 8.0.13+, with no `@@unique` in the model
+    -- MySQL 8.0.17+, with no `@@unique` in the model: ids and scopes compared byte for byte, then the index
+    SET FOREIGN_KEY_CHECKS = 0;
+    ALTER TABLE `iam_policies` MODIFY `id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL;
+    ALTER TABLE `iam_roles`
+      MODIFY `id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+      MODIFY `scope` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL;
+    ALTER TABLE `iam_assignments`
+      MODIFY `id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+      MODIFY `subject_id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+      MODIFY `role_id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+      MODIFY `scope` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL;
+    ALTER TABLE `iam_subject_attrs` MODIFY `subject_id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL;
+    SET FOREIGN_KEY_CHECKS = 1;
     CREATE UNIQUE INDEX `iam_assignments_subject_id_role_id_scope_key`
       ON `iam_assignments` (`subject_id`, `role_id`, (coalesce(`scope`, '')));
 
@@ -118,6 +130,8 @@ import type { IamPrisma } from '@gentleduck/iam/adapters/prisma'
     CREATE UNIQUE INDEX "iam_assignments_subject_id_role_id_scope_key"
       ON "iam_assignments" ("subject_id", "role_id", coalesce("scope", ''));
     ```
+
+    On MySQL the `ALTER TABLE` lines matter as much as the index. Prisma creates MySQL tables in `utf8mb4_unicode_ci`, which ignores case, accents and trailing spaces. On those tables `ALICE`, `Alíce` and `alice ` all read the grants and attributes of `alice`, and saving a role as `ADMIN` overwrites `admin`. Prisma cannot set a column's collation in the schema, so the migration does. The foreign key needs both of its columns on one collation, which is why the checks are off while they change. The index comes after them, so that it compares the same way.
   </Step>
   <Step>
     **Apply it and generate the client.**
@@ -145,6 +159,21 @@ import type { IamPrisma } from '@gentleduck/iam/adapters/prisma'
 </Steps>
 
 `iamPrismaAdapter(prisma)` is the same thing for callers who prefer a factory to `new`.
+
+### MySQL tables that already hold rows
+
+Tables made from these models before 6.0.1 compare ids the way `utf8mb4_unicode_ci` does. To make them exact:
+
+1. Run the three queries under [Upgrading MySQL to exact ids](/duck-iam/integrations/adapters/drizzle#upgrading-mysql-to-exact-ids) on the Drizzle page. The tables and columns have the same names here. Fix every row they return first, and check the spelling your app passes, as that page says. These tables also take `alice ` for `alice`, so a trailing space is one more way for two ids to collide.
+2. Run `bunx prisma migrate dev --create-only --name iam-exact-ids`, which makes an empty migration. Put the `SET` and `ALTER TABLE` lines from the MySQL part of the Setup step in it, then make the unique index again, since it keeps the old collation until it is rebuilt:
+
+   ```sql
+   DROP INDEX `iam_assignments_subject_id_role_id_scope_key` ON `iam_assignments`;
+   CREATE UNIQUE INDEX `iam_assignments_subject_id_role_id_scope_key`
+     ON `iam_assignments` (`subject_id`, `role_id`, (coalesce(`scope`, '')));
+   ```
+
+3. Apply it with `bunx prisma migrate dev`, then run the last check on that Drizzle page: every grant must still have its role.
 
 ## Options
 
@@ -360,7 +389,7 @@ The returned object is rebuilt key by key into a fresh `Record` rather than hand
 - **An unstored `roleId` is refused, and the refusal is translated.** The relation always made the database reject it, but Prisma leaked ``Foreign key constraint failed on the field: `roleId` `` straight from the driver where the other five raise the shared message. The error *code* `P2003` is matched rather than the message text, because the code does not move with the server's locale.
 - **Prisma hands back already-parsed JSON.** A `rules` column that arrives as a *string* (the shape a TEXT column migrated in from another adapter produces) is refused, not parsed. `'[]'` read loosely looks like a policy with no rules, which under `deny-overrides` denies nothing.
 - **Without the hand-written unique index,** duplicate unscoped grants accumulate under concurrency. The reads still answer one role and the revoke still clears all of them, so the damage is table growth rather than a wrong decision, but the fix is a migration, not a code change.
-- **The database.** The adapter works on Postgres, MySQL and SQLite. Only the two lines from [Setup](#setup) differ.
+- **The database.** The adapter works on Postgres, MySQL and SQLite. Only the two lines from [Setup](#setup) differ, plus the collation lines in the MySQL migration, which need MySQL 8.0.17 or later.
 
 ## See also
 

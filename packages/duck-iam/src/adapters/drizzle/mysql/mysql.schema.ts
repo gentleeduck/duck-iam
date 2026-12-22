@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
 import {
   check,
+  customType,
   datetime,
   foreignKey,
   index,
@@ -16,7 +17,8 @@ import { v7 as uuidv7 } from 'uuid'
 import type { AccessControl, IamPrimitives } from '../../../core/types'
 
 /**
- * MySQL schema for the drizzle adapter. INFO: CHECK constraints are enforced from MySQL 8.0.16 and ignored below that.
+ * MySQL schema for the drizzle adapter. INFO: CHECK constraints are enforced from MySQL 8.0.16 and ignored below that;
+ * the id and scope columns need 8.0.17 for their collation.
  * No partial indexes, so NULL-scope rows are de-duplicated by a `COALESCE(scope, '')` functional unique index.
  */
 
@@ -30,6 +32,16 @@ const IAM_COMBINE_ALGORITHMS = [
 
 /** Per-row current timestamp with millisecond precision. */
 const nowMs = sql`CURRENT_TIMESTAMP(3)`
+
+/**
+ * A `varchar(191)` compared byte for byte, for every column that holds an id or a scope.
+ * SECURITY: MySQL 8's default collation, `utf8mb4_0900_ai_ci`, folds case and accents, so `ALICE` read and overwrote
+ * the rows of `alice`. `utf8mb4_0900_bin` (8.0.17+) is also NO PAD: `utf8mb4_bin` would take `alice ` for `alice`.
+ * INFO: a custom type because drizzle's `varchar` takes no collation.
+ */
+const exactId = customType<{ data: string; driverData: string }>({
+  dataType: () => 'varchar(191) character set utf8mb4 collate utf8mb4_0900_bin',
+})
 
 /**
  * The `created_by`/`updated_by`/`created_at`/`updated_at` columns every table carries.
@@ -51,7 +63,7 @@ function auditColumns() {
 /** The `id`/`name`/`description` columns both `iam_policies` and `iam_roles` carry; a factory for the same reason as {@link auditColumns}. */
 function identityColumns() {
   return {
-    id: varchar('id', { length: 191 }).notNull(),
+    id: exactId('id').notNull(),
     name: varchar('name', { length: 191 }).notNull(),
     description: varchar('description', { length: 1024 }),
   }
@@ -84,7 +96,7 @@ export const iamRoles = mysqlTable(
     permissions: json('permissions').$type<AccessControl.IPermission[]>().notNull(),
     // INFO: an expression default is the only form MySQL accepts on a JSON column (8.0.13+).
     inherits: json('inherits').$type<string[]>().notNull().default(sql`('[]')`),
-    scope: varchar('scope', { length: 191 }),
+    scope: exactId('scope'),
     metadata: json('metadata').$type<IamPrimitives.Attributes>(),
     ...auditColumns(),
   },
@@ -101,12 +113,12 @@ export const iamRoles = mysqlTable(
 export const iamAssignments = mysqlTable(
   'iam_assignments',
   {
-    id: varchar('id', { length: 191 })
+    id: exactId('id')
       .notNull()
       .$defaultFn(() => uuidv7()),
-    subjectId: varchar('subject_id', { length: 191 }).notNull(),
-    roleId: varchar('role_id', { length: 191 }).notNull(),
-    scope: varchar('scope', { length: 191 }),
+    subjectId: exactId('subject_id').notNull(),
+    roleId: exactId('role_id').notNull(),
+    scope: exactId('scope'),
     startsAt: datetime('starts_at', { fsp: 3 }),
     expiresAt: datetime('expires_at', { fsp: 3 }),
     attributes: json('attributes').$type<IamPrimitives.Attributes>(),
@@ -138,7 +150,7 @@ export const iamAssignments = mysqlTable(
 export const iamSubjectAttrs = mysqlTable(
   'iam_subject_attrs',
   {
-    subjectId: varchar('subject_id', { length: 191 }).notNull(),
+    subjectId: exactId('subject_id').notNull(),
     data: json('data').$type<IamPrimitives.Attributes>().notNull(),
     ...auditColumns(),
   },

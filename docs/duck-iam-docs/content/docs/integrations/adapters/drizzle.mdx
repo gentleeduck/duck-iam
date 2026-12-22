@@ -206,7 +206,7 @@ All three define the same four tables with the same names and the same column na
 | Import | `@gentleduck/iam/adapters/drizzle/pg` | `…/drizzle/mysql` | `…/drizzle/sqlite` |
 | `json` mode | `'native'` | `'native'` | **`'string'` required** |
 | Payload columns | `jsonb` | `json` | `text` |
-| Id / name columns | `text` | `varchar(191)` | `text` |
+| Id / name columns | `text` | `varchar(191)`; ids and scopes in `utf8mb4_0900_bin`, MySQL 8.0.17+ | `text` |
 | `description` | `text` | `varchar(1024)` | `text` |
 | Timestamps | `timestamptz`, `defaultNow()` | `datetime(3)` defaulting to `CURRENT_TIMESTAMP(3)` | `integer` epoch-ms, defaulting to `unixepoch() * 1000` |
 | `algorithm` | `pgEnum` named `iam_combine_algorithm`, exported as `combineAlgorithm` | `mysqlEnum` | `text` plus `ch_iam_policies_algorithm_valid` CHECK |
@@ -240,6 +240,20 @@ Postgres spells "never expires" as `expires_at = 'infinity'`, and node-postgres 
 So the pg schema declares a custom column type that keeps `±Infinity` as numbers. The SQL type is unchanged, so this is not a migration, and the comparisons then give all four spellings the right answer with no special case: `now < -Infinity` is false, so a `-infinity` start has always begun; `now >= Infinity` is false, so an `infinity` expiry never lapses. MySQL and SQLite have no infinity value: there, "never expires" is `NULL`, which the same code already handles.
 
 `dialect` and `json` are independent knobs. `dialect` picks the write API (conflict handling); `json` picks the encoding. MySQL uses `dialect: 'mysql'` with `json: 'native'`; SQLite uses `dialect: 'sqlite'` with `json: 'string'`.
+
+### MySQL compares ids byte for byte
+
+Every MySQL column that holds an id or a scope uses the collation `utf8mb4_0900_bin`. So `alice`, `ALICE`, `Alíce` and `alice ` (with a trailing space) are four different subjects, as they are on Postgres and SQLite. That collation needs MySQL 8.0.17 or later.
+
+Before 6.0.1 these columns had the database default, `utf8mb4_0900_ai_ci`, which ignores case and accents. `ALICE` read the grants and attributes of `alice`, `revokeRole('DAVE', ...)` removed the grant of `dave`, and saving a role as `ADMIN` overwrote `admin`. The schema does not use `utf8mb4_bin` instead, because that one ignores trailing spaces and would still take `alice ` for `alice`.
+
+The adapter also checks every row it reads, and keeps only the rows whose ids are exactly the ones it asked for. On a table not yet migrated, that stops another spelling from reading a subject's grants and attributes, or a role or policy. It does not cover everything there, so migrate as [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids) says. Until then:
+
+- `revokeRole`, `revokeRoleMany`, `deletePolicy` and `deleteRole` still remove the rows of every spelling.
+- A grant to `ALICE` while `alice` holds the same role in the same scope is skipped as a duplicate.
+- Saving a policy, a role or attributes under another spelling of a stored id throws a duplicate-entry error, where 6.0.0 overwrote the stored row.
+
+Postgres and SQLite ship `text` columns, which compare exactly. A table of your own with a case-insensitive type, such as Postgres `citext` or SQLite `COLLATE NOCASE`, folds ids the same way MySQL did. The read check covers reads there too, but keep id columns exact.
 
 ## Transactions and consistency
 
@@ -361,6 +375,7 @@ The tables are regular Drizzle tables, so `drizzle-kit generate` against your ba
 
 | Version | Change | What to do |
 | --- | --- | --- |
+| 6.0.1 | MySQL: the eight id and scope columns move to `utf8mb4_0900_bin` | Look for ids that collide first, then regenerate and add three lines to the migration: see [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids). |
 | 5.10.0 | SQLite's one unique index over `coalesce(scope, '')` becomes two partial ones | Regenerate. |
 | 5.8.1 | Postgres drops the unique indexes on policy and role `name`; MySQL and SQLite gain the CHECKs that a scope is not blank; MySQL gains the `inherits` default and `idx_iam_assignments_subject_scope` | Regenerate. An existing Postgres database keeps `uq_iam_policies_name` and `uq_iam_roles_name_scope` until you drop them. |
 | 5.6.0 | `iam_assignments` gains `starts_at`, `expires_at`, `attributes` on all three dialects | Regenerate. Existing rows get NULLs and behave exactly as before. |
@@ -382,6 +397,56 @@ attrs:       subjectId data createdBy updatedBy createdAt updatedAt
 
 A consumer table that declares a secondary unique index of its own is the case the MySQL upsert branch protects; the shipped schemas have none.
 
+### Upgrading MySQL to exact ids
+
+6.0.1 moves the eight MySQL id and scope columns to `utf8mb4_0900_bin`. Under the old collation, ids that differ only in case, accents or trailing spaces answered to one another. After the migration each one answers only to its own spelling, so look first.
+
+<Steps>
+  <Step>
+    **Look for ids that already collide.** Run these on the database you are about to migrate:
+
+    ```sql
+    -- A subject whose grants are stored under more than one spelling.
+    SELECT subject_id, COUNT(DISTINCT CAST(subject_id AS BINARY)) AS spellings
+      FROM iam_assignments GROUP BY subject_id HAVING spellings > 1;
+
+    -- A grant whose role id is spelled differently from the stored role.
+    SELECT a.subject_id, a.role_id, r.id AS stored_role
+      FROM iam_assignments a JOIN iam_roles r ON r.id = a.role_id
+      WHERE CAST(a.role_id AS BINARY) <> CAST(r.id AS BINARY);
+
+    -- Attributes stored under another spelling of a subject that holds grants.
+    SELECT DISTINCT a.subject_id, s.subject_id AS attributes_stored_as
+      FROM iam_assignments a JOIN iam_subject_attrs s ON s.subject_id = a.subject_id
+      WHERE CAST(a.subject_id AS BINARY) <> CAST(s.subject_id AS BINARY);
+    ```
+
+    Fix every row they return before you migrate: rewrite it to the spelling your app passes, or delete it. Check the spelling your app passes as well. If it sends `Alice` and the rows say `alice`, that subject has no grants and no attributes after the migration. Missing attributes can widen access, because a deny that tests `subject.attributes.suspended` stops matching. A grant from the second query that you leave alone points at a role that no longer exists, since MySQL does not check the foreign key again.
+  </Step>
+  <Step>
+    **Generate the migration and add three lines.** `drizzle-kit generate` writes one `ALTER TABLE ... MODIFY COLUMN` per column. Put `SET FOREIGN_KEY_CHECKS = 0` before them and `SET FOREIGN_KEY_CHECKS = 1` after them. `fk_iam_assignments_role` needs `role_id` and `iam_roles.id` on the same collation, and MySQL refuses to change one side while it checks the key (error 3780). Then rebuild `uq_iam_assignments_subject_role_scope`, which keeps the old collation inside its `coalesce` until it is made again:
+
+    ```sql
+    SET FOREIGN_KEY_CHECKS = 0;--> statement-breakpoint
+    ALTER TABLE `iam_assignments` MODIFY COLUMN `id` varchar(191) character set utf8mb4 collate utf8mb4_0900_bin NOT NULL;--> statement-breakpoint
+    -- ... the other seven ALTER TABLE lines drizzle-kit wrote, each ending in --> statement-breakpoint ...
+    SET FOREIGN_KEY_CHECKS = 1;--> statement-breakpoint
+    ALTER TABLE `iam_assignments` DROP INDEX `uq_iam_assignments_subject_role_scope`,
+      ADD UNIQUE INDEX `uq_iam_assignments_subject_role_scope` (`subject_id`, `role_id`, (coalesce(`scope`, '')));
+    ```
+
+    `drizzle-kit migrate` runs a migration on one connection, so the `SET` lines hold for the statements between them.
+  </Step>
+  <Step>
+    **Apply it, then check that every grant still has its role.** This should return no rows:
+
+    ```sql
+    SELECT a.subject_id, a.role_id FROM iam_assignments a
+      LEFT JOIN iam_roles r ON r.id = a.role_id WHERE r.id IS NULL;
+    ```
+  </Step>
+</Steps>
+
 ## Gotchas
 
 - **`assignRole` is idempotent, `savePolicy` is an upsert, `revokeRole` is a no-op on an unknown grant.** All three tolerate repetition. `admin.import({ mode: 'merge' })` relies on the upserts.
@@ -391,6 +456,7 @@ A consumer table that declares a secondary unique index of its own is the case t
 - **`assignRoleMany` and `revokeRoleMany` return `null` on MySQL,** which has no `RETURNING`. That is not "nothing was written": the grants land, and `null` says the driver cannot name which of them were new, so the engine leaves `changed` off the outcome rather than guessing.
 - **Batch guards run over the whole batch before the first write.** One bad row refuses the batch entirely; a partially-applied revocation is the worse of the two outcomes.
 - **A MySQL identifier over 191 characters is a write error** and fine on the other two. On MySQL below 8.0.16 every `ch_*` CHECK is parsed and ignored, so a blank `subject_id` (the one of the three with no adapter-side guard) is stored.
+- **The shipped MySQL schema needs MySQL 8.0.17 or later,** for `utf8mb4_0900_bin`. MariaDB has no such collation.
 
 ## See also
 

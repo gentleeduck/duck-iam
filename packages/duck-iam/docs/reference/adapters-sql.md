@@ -53,6 +53,10 @@ assignments: id subjectId roleId scope startsAt expiresAt attributes createdBy u
 attrs:       subjectId data createdBy updatedBy createdAt updatedAt
 ```
 
+On MySQL every column that holds an id or a scope is also declared
+`collate utf8mb4_0900_bin`, so ids compare byte for byte as they do on the other
+two. See §5.5.
+
 `schema-parity.test.ts` (`src/adapters/drizzle/__tests__/schema-parity.test.ts`)
 holds the three dialect modules to one shape: same columns, same
 NOT-NULL-without-default set, same named indexes, same CHECKs, same foreign
@@ -435,6 +439,7 @@ one was dark outside the Docker e2e tier.
 | Timestamp precision | `timestamptz` (µs) | `datetime(3)` (ms) | `integer` epoch ms | see §5.4 |
 | `infinity` timestamps | yes | no | no | custom column type, pg only |
 | Identifier length | unbounded `text` | `varchar(191)` | unbounded `text` | see §5.5 |
+| Id comparison | exact | `utf8mb4_0900_bin`, MySQL 8.0.17+ | exact | reads keep only the exact id, see §5.5 |
 
 ### 5.2 Why MySQL upserts by hand
 
@@ -519,8 +524,17 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
   or scope longer than 191 characters is a write error on MySQL and fine on the
   other two. 191 is the usual `utf8mb4` index-length ceiling; widen it only if
   your index limits allow.
+- Every id and scope column uses `utf8mb4_0900_bin`, which needs MySQL 8.0.17.
+  MySQL's default, `utf8mb4_0900_ai_ci`, ignores case and accents, so before
+  6.0.1 `ALICE` read the grants of `alice` and saving `ADMIN` overwrote `admin`.
+  `utf8mb4_bin` is not enough: it ignores trailing spaces. The adapter also keeps
+  only rows whose ids are exactly the ones asked for (`_selectExact`,
+  `_subjectAssignmentRows`, `isGrantAt`), so a table not yet migrated cannot hand
+  one subject another's rows. Deletes are not checked that way. The migration is
+  on the Drizzle page, under "Upgrading MySQL to exact ids".
 - `description` is `varchar(1024)`, where pg and sqlite are unbounded text.
-- On MySQL below 8.0.16, every `ch_*` CHECK is parsed and ignored, so the
+- The shipped schema needs 8.0.17, so its CHECKs are enforced. On a table of
+  your own on MySQL below 8.0.16, every `ch_*` CHECK is parsed and ignored, so the
   database stores what it would otherwise reject. On `iam_assignments` the adapter
   still refuses an empty scope (`iamAssertAssignableScope`; a scope of only spaces
   passes) and `startsAt >= expiresAt` (`iamAssertValidAssignWindow`). A blank
@@ -843,6 +857,13 @@ On Postgres, Prisma sees no difference between this index and its own, so
 expression. With `@@unique` in the model, every later `prisma migrate dev` tries
 to create the plain index again, under a name that is taken. The adapter never
 addresses a row by that key, so it does not miss it.
+
+On MySQL the same migration must also set the id and scope columns to
+`utf8mb4_0900_bin`, before it creates that index. Prisma creates MySQL tables in
+`utf8mb4_unicode_ci`, which ignores case, accents and trailing spaces, so `ALICE`
+and `alice ` both read the rows of `alice`, and Prisma cannot set a column's
+collation in the schema. The Prisma page has the SQL, and the steps for a
+database that already holds rows.
 
 This is not hygiene. `assignRole` is a read-then-write — the composite key
 includes a nullable column, so `upsert` cannot address the row — and a read

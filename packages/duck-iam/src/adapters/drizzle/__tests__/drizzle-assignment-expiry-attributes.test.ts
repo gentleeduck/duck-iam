@@ -51,11 +51,11 @@ function makeMock(json: 'native' | 'string' = 'native') {
 
   const config: IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg'> = {
     db: {
-      // Every role is stored, since `assignRole` refuses a grant of one that is not.
+      // Every role is stored, under the id asked for, since `assignRole` refuses a grant of one that is not.
       select: () => ({
         from: (table: unknown) =>
           table === tableRefs.roles
-            ? { where: () => ({ limit: () => Promise.resolve([{ id: 'stored' }]) }) }
+            ? { where: (c: { val?: unknown }) => ({ limit: () => Promise.resolve([{ id: c.val }]) }) }
             : buildSelect(),
       }),
       insert: () => ({

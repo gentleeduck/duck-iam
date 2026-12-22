@@ -21,11 +21,11 @@ function makeDb(): { db: IamDrizzle.AnyDrizzleDb; rows: Row[] } {
         },
       }),
     }),
-    // Every role is stored, since `assignRole` refuses a grant of one that is not.
+    // Every role is stored, under the id asked for, since `assignRole` refuses a grant of one that is not.
     select: () => ({
       from: (table: unknown) => ({
-        where: () =>
-          table === TABLES.roles ? { limit: () => Promise.resolve([{ id: 'stored' }]) } : Promise.resolve([]),
+        where: (cond: { val?: unknown }) =>
+          table === TABLES.roles ? { limit: () => Promise.resolve([{ id: cond.val }]) } : Promise.resolve([]),
       }),
     }),
     update: () => ({ set: () => ({ where: () => Promise.resolve() }) }),
@@ -40,10 +40,10 @@ const TABLES = {
   roles: {},
 } as unknown as IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg'>['tables']
 
-const OPS = { and: () => undefined, eq: () => fakeSql({}) } satisfies IamDrizzle.IConfig<
-  IamDrizzle.AnyDrizzleDb,
-  'pg'
->['ops']
+const OPS = {
+  and: () => undefined,
+  eq: (_col: unknown, val: unknown) => fakeSql({ val }),
+} satisfies IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg'>['ops']
 
 describe('IamAdapter.withClient', () => {
   it('the memory adapter deliberately does not implement it', () => {

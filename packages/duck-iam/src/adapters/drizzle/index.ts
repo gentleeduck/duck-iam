@@ -160,6 +160,16 @@ function readJsonColumn(value: unknown): unknown {
   return typeof value === 'string' ? JSON.parse(value) : value
 }
 
+/** Whether an assignment row is exactly `(subjectId, roleId, scope)`, an `undefined` scope being the unscoped grant. */
+function isGrantAt(
+  row: IamDrizzle.AssignmentRow,
+  subjectId: string,
+  roleId: string,
+  scope: string | undefined,
+): boolean {
+  return row.subjectId === subjectId && row.roleId === roleId && (row.scope ?? undefined) === scope
+}
+
 /** One assignment row as read back from a `RETURNING` clause. `null` is the unscoped row, as the column stores it. */
 type ReturnedTriple = { roleId: string; scope: string | null; subjectId: string }
 
@@ -260,24 +270,27 @@ export class IamDrizzleAdapter<
   }
 
   /**
-   * Insert-or-update keyed on `target` = `targetValue`.
+   * Insert-or-update keyed on the `key` column, whose value `values` holds.
    * NOTE: MySQL reads first instead of `onDuplicateKeyUpdate`, which fires on any unique index and could overwrite
    * another row.
+   * SECURITY: on MySQL only a row holding exactly that id is updated. A table that still folds case answers `ADMIN`
+   * with the row of `admin`, so the insert that follows collides with it and throws instead of saving over it.
    */
   private async _upsert(
     table: IamDrizzle.DrizzleTable,
+    key: 'id' | 'subjectId',
     values: Record<string, unknown>,
-    target: SQLWrapper,
-    targetValue: unknown,
     set: Record<string, unknown>,
   ) {
+    const target: SQLWrapper = table[key]
     if (this._dialect !== 'mysql') {
       await this._db.insert(table).values(values).onConflictDoUpdate({ target, set })
       return
     }
-    const existing = await this._db.select().from(table).where(this._eq(target, targetValue)).limit(1)
-    if (existing.length > 0) {
-      await this._db.update(table).set(set).where(this._eq(target, targetValue))
+    const id = values[key]
+    const existing: Record<string, unknown>[] = await this._db.select().from(table).where(this._eq(target, id)).limit(1)
+    if (existing[0]?.[key] === id) {
+      await this._db.update(table).set(set).where(this._eq(target, id))
     } else {
       await this._db.insert(table).values(values)
     }
@@ -297,25 +310,35 @@ export class IamDrizzleAdapter<
   private async _selectAll<T>(table: IamDrizzle.DrizzleTable): Promise<T[]> {
     return await this._db.select().from(table)
   }
-  private async _selectFirst<T>(
+  /**
+   * The row whose `key` column, the table's primary key, holds exactly `value`.
+   * SECURITY: a MySQL table that still folds case and accents answers `ALICE` with the row of `alice`, so the row is
+   * compared again here. The key keeps one row per folded value, so `LIMIT 1` cannot hide the exact one.
+   */
+  private async _selectExact<T extends Readonly<Record<TKey, unknown>>, TKey extends 'id' | 'subjectId'>(
     table: IamDrizzle.DrizzleTable,
-    whereCol: SQLWrapper,
-    whereVal: unknown,
+    key: TKey,
+    value: string,
   ): Promise<T | undefined> {
-    const rows = await this._db.select().from(table).where(this._eq(whereCol, whereVal)).limit(1)
-    return rows[0]
-  }
-  private async _selectWhere<T>(table: IamDrizzle.DrizzleTable, whereCol: SQLWrapper, whereVal: unknown): Promise<T[]> {
-    return await this._db.select().from(table).where(this._eq(whereCol, whereVal))
+    const rows: T[] = await this._db.select().from(table).where(this._eq(table[key], value)).limit(1)
+    const row = rows[0]
+    return row !== undefined && row[key] === value ? row : undefined
   }
 
-  /** Every assignment row for `subjectId`, active or not; callers filter by window and scope themselves. */
+  /**
+   * Every assignment row of exactly `subjectId`, active or not; callers filter by window and scope themselves.
+   * SECURITY: rows of another spelling are dropped, for the reason {@link IamDrizzleAdapter._selectExact} gives.
+   */
   private async _subjectAssignmentRows(subjectId: string): Promise<IamDrizzle.AssignmentRow[]> {
-    return await this._selectWhere<IamDrizzle.AssignmentRow>(
-      this._t.assignments,
-      this._t.assignments.subjectId,
-      subjectId,
-    )
+    const rows: IamDrizzle.AssignmentRow[] = await this._db
+      .select()
+      .from(this._t.assignments)
+      .where(this._eq(this._t.assignments.subjectId, subjectId))
+    // INFO: a new array only when the database answered with another spelling.
+    for (const row of rows) {
+      if (row.subjectId !== subjectId) return rows.filter((r) => r.subjectId === subjectId)
+    }
+    return rows
   }
 
   /**
@@ -429,7 +452,7 @@ export class IamDrizzleAdapter<
   /**
    * The one assignment row at `(subjectId, roleId, scope)`, or `undefined`.
    * NOTE: scoped in JS, not SQL: without `ops.isNull` no query can match an unscoped row, and an assignment must
-   * work without that op.
+   * work without that op. The ids are compared again, for the reason {@link IamDrizzleAdapter._selectExact} gives.
    */
   private async _findAssignment(
     subjectId: string,
@@ -442,7 +465,7 @@ export class IamDrizzleAdapter<
       .where(
         this._and(this._eq(this._t.assignments.subjectId, subjectId), this._eq(this._t.assignments.roleId, roleId)),
       )
-    return rows.find((r) => (r.scope ?? undefined) === scope)
+    return rows.find((r) => isGrantAt(r, subjectId, roleId, scope))
   }
 
   /**
@@ -485,7 +508,7 @@ export class IamDrizzleAdapter<
     id: string,
     _opts?: IamAdapter.IReadOptions,
   ): Promise<AccessControl.IPolicy<TAction, TResource, TRole> | null> {
-    const row = await this._selectFirst<IamDrizzle.PolicyRow>(this._t.policies, this._t.policies.id, id)
+    const row = await this._selectExact<IamDrizzle.PolicyRow, 'id'>(this._t.policies, 'id', id)
     return row ? this._safeParsePolicy(row) : null
   }
 
@@ -497,10 +520,7 @@ export class IamDrizzleAdapter<
     iamAssertSavablePolicy('drizzle', p)
     const data = serializePolicy(iamNormalizePolicy(p), this._json)
     const who = provenance(opts?.actor)
-    await this._upsert(this._t.policies, { ...data, ...who.insert }, this._t.policies.id, p.id, {
-      ...data,
-      ...who.update,
-    })
+    await this._upsert(this._t.policies, 'id', { ...data, ...who.insert }, { ...data, ...who.update })
   }
 
   /** Removes a policy by ID. */
@@ -521,7 +541,7 @@ export class IamDrizzleAdapter<
     id: string,
     _opts?: IamAdapter.IReadOptions,
   ): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope> | null> {
-    const row = await this._selectFirst<IamDrizzle.RoleRow>(this._t.roles, this._t.roles.id, id)
+    const row = await this._selectExact<IamDrizzle.RoleRow, 'id'>(this._t.roles, 'id', id)
     return row ? this._safeParseRole(row) : null
   }
 
@@ -533,7 +553,7 @@ export class IamDrizzleAdapter<
     iamAssertSavableRole('drizzle', r)
     const data = serializeRole(r, this._json)
     const who = provenance(opts?.actor)
-    await this._upsert(this._t.roles, { ...data, ...who.insert }, this._t.roles.id, r.id, { ...data, ...who.update })
+    await this._upsert(this._t.roles, 'id', { ...data, ...who.insert }, { ...data, ...who.update })
   }
 
   /**
@@ -617,9 +637,9 @@ export class IamDrizzleAdapter<
     await this._refuseIfRoleGone([roleId])
   }
 
-  /** Whether a role is stored under `id`. */
+  /** Whether a role is stored under exactly `id`. */
   private async _roleIsStored(id: string): Promise<boolean> {
-    return (await this._selectFirst(this._t.roles, this._t.roles.id, id)) !== undefined
+    return (await this._selectExact(this._t.roles, 'id', id)) !== undefined
   }
 
   /** Deletes every grant of `roleId`, in every scope and for every subject. */
@@ -785,21 +805,33 @@ export class IamDrizzleAdapter<
       this._eq(table.roleId, roleId),
       scopeCondition(fromScope),
     )
-    const existing = await this._db.select().from(this._t.assignments).where(fromCondition).limit(1)
-    if (!existing[0]) return false
+    // SECURITY: only a row of exactly this grant counts, for the reason `_selectExact` gives. The unique key keeps one
+    // row per folded grant, so a statement that matches the exact row matches no other.
+    const existing: IamDrizzle.AssignmentRow[] = await this._db
+      .select()
+      .from(this._t.assignments)
+      .where(fromCondition)
+      .limit(1)
+    if (!existing[0] || !isGrantAt(existing[0], subjectId, roleId, fromScope)) return false
 
     const toCondition = this._and(
       this._eq(table.subjectId, subjectId),
       this._eq(table.roleId, roleId),
       scopeCondition(toScope),
     )
-    const conflict = await this._db.select().from(this._t.assignments).where(toCondition).limit(1)
-    if (conflict[0] && this._isActive(conflict[0], Date.now())) {
+    const found: IamDrizzle.AssignmentRow[] = await this._db
+      .select()
+      .from(this._t.assignments)
+      .where(toCondition)
+      .limit(1)
+    // Another spelling's grant at `toScope` is no conflict: the move then collides with it on the key and throws.
+    const conflict = found[0] && isGrantAt(found[0], subjectId, roleId, toScope) ? found[0] : undefined
+    if (conflict && this._isActive(conflict, Date.now())) {
       // Target scope is already actively granted; drop the source row rather than collide with it.
       await this._db.delete(this._t.assignments).where(fromCondition)
       return true
     }
-    if (conflict[0]) {
+    if (conflict) {
       // Target scope's existing grant has elapsed; clear it so the source row can move into its place instead.
       await this._db.delete(this._t.assignments).where(toCondition)
     }
@@ -827,7 +859,7 @@ export class IamDrizzleAdapter<
   ): Promise<
     { readonly ok: true; readonly attrs: IamPrimitives.Attributes } | { readonly ok: false; readonly error: Error }
   > {
-    const row = await this._selectFirst<IamDrizzle.AttrRow>(this._t.attrs, this._t.attrs.subjectId, subjectId)
+    const row = await this._selectExact<IamDrizzle.AttrRow, 'subjectId'>(this._t.attrs, 'subjectId', subjectId)
     if (!row) return { ok: true, attrs: {} }
     const data = row.data
     if (typeof data === 'string') {
@@ -883,10 +915,12 @@ export class IamDrizzleAdapter<
     const mergedObj = { ...existing, ...attrs }
     const merged = this._json === 'string' ? JSON.stringify(mergedObj) : mergedObj
     const who = provenance(opts?.actor)
-    await this._upsert(this._t.attrs, { subjectId, data: merged, ...who.insert }, this._t.attrs.subjectId, subjectId, {
-      data: merged,
-      ...who.update,
-    })
+    await this._upsert(
+      this._t.attrs,
+      'subjectId',
+      { subjectId, data: merged, ...who.insert },
+      { data: merged, ...who.update },
+    )
   }
 }
 

@@ -142,6 +142,36 @@ describe('the dialect-only allow-list stays honest', () => {
   })
 })
 
+// SECURITY: MySQL 8's default collation, `utf8mb4_0900_ai_ci`, folds case and accents, so `ALICE` read the grants and
+// attributes of `alice`, and a role saved as `ADMIN` overwrote `admin`. Postgres and SQLite compare `text` exactly.
+describe('the MySQL schema compares every id and scope byte for byte', () => {
+  const isIdOrScope = (name: string): boolean => name === 'id' || name.endsWith('_id') || name === 'scope'
+  const columns = TABLES.flatMap((t) =>
+    mysqlConfig(t.mysql)
+      .columns.filter((c) => isIdOrScope(c.name))
+      .map((c) => ({ column: `${t.name}.${c.name}`, type: c.getSQLType() })),
+  )
+
+  it('finds the eight id and scope columns', () => {
+    expect(columns.map((c) => c.column)).toEqual([
+      'iam_policies.id',
+      'iam_roles.id',
+      'iam_roles.scope',
+      'iam_assignments.id',
+      'iam_assignments.subject_id',
+      'iam_assignments.role_id',
+      'iam_assignments.scope',
+      'iam_subject_attrs.subject_id',
+    ])
+  })
+
+  it('declares each one with a binary collation that does not pad', () => {
+    // `utf8mb4_0900_bin`, not `utf8mb4_bin`: that one pads, so it takes `alice ` for `alice`.
+    const loose = columns.filter((c) => c.type !== 'varchar(191) character set utf8mb4 collate utf8mb4_0900_bin')
+    expect(loose).toEqual([])
+  })
+})
+
 // `src/test/pg-e2e-schema.sql` hand-mirrors `pg.schema.ts`, so drift lets e2e pass on a schema consumers never get.
 // Compares what a regex reads reliably: column names and named constraints and indexes.
 describe('the e2e SQL mirror matches the Postgres schema module', () => {
