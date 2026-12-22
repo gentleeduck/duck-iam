@@ -406,7 +406,7 @@ export class AccessGuard implements CanActivate {
 remove(@Param('id') id: string) { /* ... */ }
 ```
 
-A handler with **no** `@IamAuthorize` decorator is allowed through untouched - the guard only enforces what you annotate. `@IamAuthorize({ infer: true })` derives the action from the HTTP method and the resource from the first non-parameter route segment, so `/teams/:team/documents/:id` is checked as `teams`. Name the resource yourself on nested routes. `getResourceAttributes` receives the resolved `{ action, resource, resourceId, scope }` so you can load the right row; return `null` for an absent value, never `undefined`.
+A handler with **no** `@IamAuthorize` decorator is allowed through untouched - the guard only enforces what you annotate. `@IamAuthorize({ infer: true })` derives the action from the HTTP method and the resource from the first non-parameter segment of the route's own path, the controller's and the handler's, so `/teams/:team/documents/:id` is checked as `teams`. A global prefix, a URI version or a `RouterModule` path in front of it does not count. Name the resource yourself on nested routes. `getResourceAttributes` receives the resolved `{ action, resource, resourceId, scope }` so you can load the right row; return `null` for an absent value, never `undefined`.
 
 `createIamEngineProvider(factory)` gives you a `{ provide, useFactory }` descriptor bound to the exported token `IAM_ACCESS_ENGINE_TOKEN`, and `createIamAdminOperations(engine, { authorize })` returns the admin methods for your own controller.
 

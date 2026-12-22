@@ -67,6 +67,8 @@ export interface NestExecutionContext {
   switchToHttp(): { getRequest(): NestRequest }
   // NestJS returns Function; we use `object` as the compatible supertype.
   getHandler(): object
+  /** The controller class. Nest's context always has it; `infer: true` reads the controller's path from it. */
+  getClass?(): object
 }
 
 /** Metadata key for the @IamAuthorize decorator. */
@@ -332,7 +334,7 @@ export function iamNestAccessGuard<
         meta.infer || meta.action === undefined ? iamActionForMethod(request.method) : meta.action,
       )
       const resource = iamAsResourceLiteral<TResource>(
-        meta.infer ? inferResource(request) : (meta.resource ?? 'unknown'),
+        meta.infer ? inferResource(request, context, handler) : (meta.resource ?? 'unknown'),
       )
       const scope =
         (meta.scope === undefined ? undefined : iamAsScopeLiteral<TScope>(meta.scope)) ?? getScope?.(request)
@@ -372,24 +374,132 @@ function routeTemplate(request: NestRequest): string | undefined {
   return typeof template === 'string' ? template : undefined
 }
 
+/** The non-empty segments of a route path. */
+function segmentsOf(path: string): string[] {
+  return path.split('/').filter((segment: string) => segment.length > 0)
+}
+
 /**
- * Resource type from the route template's first literal segment, else {@link iamDefaultResource} on the raw path.
- * SECURITY: a `%` or `*` template segment gives {@link IAM_UNKNOWN_RESOURCE}; `'*'` is the engine's wildcard pattern.
+ * Resource type from the first literal segment of a route path: `root` with none.
+ * SECURITY: a `%` or `*` segment gives {@link IAM_UNKNOWN_RESOURCE}; `'*'` is the engine's wildcard pattern.
  */
-function inferResource(request: NestRequest): string {
+function typeOfSegments(segments: readonly string[]): string {
+  const first = segments.find((segment: string) => !segment.startsWith(':'))
+  if (first === undefined) return 'root'
+  return first.includes('%') || first.includes('*') ? IAM_UNKNOWN_RESOURCE : first
+}
+
+/** Nest's metadata key for the paths `@Controller()` and `@Get()` record: `PATH_METADATA` in `@nestjs/common`. */
+const NEST_PATH_METADATA = 'path'
+
+/** One path Nest registers a handler at, from the controller's path and the handler's, and the type it names. */
+interface IOwnPath {
+  readonly segments: readonly string[]
+  readonly type: string
+}
+
+/**
+ * What a route's own paths say about its type: the one type they all name, or the paths, for the template to pick
+ * from, or `absent` for a context that carries no paths, which Nest's router never runs.
+ */
+type IOwnRoute =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'type'; readonly type: string }
+  | { readonly kind: 'paths'; readonly paths: readonly IOwnPath[]; readonly byTemplate: Map<string, string> }
+
+const ABSENT: IOwnRoute = { kind: 'absent' }
+const UNREADABLE: IOwnRoute = { kind: 'type', type: IAM_UNKNOWN_RESOURCE }
+
+/** The templates a route keeps the answer for. Nest registers a route at a few of them, so this is never reached. */
+const MAX_TEMPLATES = 32
+
+/** By handler, then by controller class, since a handler a base class declares serves every controller that extends it. */
+const ownRoutes = new WeakMap<object, WeakMap<object, IOwnRoute>>()
+
+/** The paths `target` records: `undefined` for none, `null` for what is not a string or a non-empty list of them. */
+function nestPathsOf(target: object): readonly string[] | null | undefined {
+  const raw: unknown = Reflect?.getMetadata ? Reflect.getMetadata(NEST_PATH_METADATA, target) : undefined
+  if (raw === undefined) return undefined
+  if (typeof raw === 'string') return [raw]
+  return Array.isArray(raw) && raw.length > 0 && raw.every((path) => typeof path === 'string') ? raw : null
+}
+
+/**
+ * The paths Nest registers a handler at, below the global prefix, the version and the module's path: every pair of
+ * a controller path and a handler path, as Nest's `RoutePathFactory` joins them.
+ */
+function ownRouteOf(controller: object, handler: object): IOwnRoute {
+  let byController = ownRoutes.get(handler)
+  let route = byController?.get(controller)
+  if (route !== undefined) return route
+  const controllerPaths = nestPathsOf(controller)
+  const handlerPaths = nestPathsOf(handler)
+  if (controllerPaths === undefined || handlerPaths === undefined) {
+    route = ABSENT
+  } else if (controllerPaths === null || handlerPaths === null) {
+    route = UNREADABLE
+  } else {
+    const paths = controllerPaths.flatMap((controllerPath) =>
+      handlerPaths.map((handlerPath) => {
+        const segments = [...segmentsOf(controllerPath), ...segmentsOf(handlerPath)]
+        return { segments, type: typeOfSegments(segments) }
+      }),
+    )
+    const type = paths[0]?.type ?? IAM_UNKNOWN_RESOURCE
+    route = paths.every((path) => path.type === type)
+      ? { kind: 'type', type }
+      : { byTemplate: new Map(), kind: 'paths', paths }
+  }
+  if (byController === undefined) {
+    byController = new WeakMap()
+    ownRoutes.set(handler, byController)
+  }
+  byController.set(controller, route)
+  return route
+}
+
+/**
+ * The type of the one path, of several, that the matched template ends in.
+ * SECURITY: when none does, or paths of different types do, nothing says which one matched, and it is refused.
+ */
+function typeByTemplate(route: { paths: readonly IOwnPath[]; byTemplate: Map<string, string> }, template: string) {
+  const known = route.byTemplate.get(template)
+  if (known !== undefined) return known
+  const segments = segmentsOf(template)
+  let type: string | undefined
+  for (const path of route.paths) {
+    const offset = segments.length - path.segments.length
+    if (offset < 0 || !path.segments.every((segment, i) => segments[offset + i] === segment)) continue
+    if (type !== undefined && type !== path.type) {
+      type = IAM_UNKNOWN_RESOURCE
+      break
+    }
+    type = path.type
+  }
+  type ??= IAM_UNKNOWN_RESOURCE
+  if (route.byTemplate.size < MAX_TEMPLATES) route.byTemplate.set(template, type)
+  return type
+}
+
+/**
+ * Resource type from the route's own path: the first literal segment of the controller's path and the handler's.
+ * SECURITY: the matched template starts with the global prefix, the URI version and the RouterModule path. Read from
+ * it, every route under `app.setGlobalPrefix('api')` was the type `api`, and a deny on `admin` never fired.
+ * A context with no paths to read, which Nest's router never runs, falls back to the template's first literal segment,
+ * else to {@link iamDefaultResource} on the raw path.
+ */
+function inferResource(request: NestRequest, context: NestExecutionContext, handler: object): string {
   const path = requestPath(request)
   // SECURITY: before the template branch: a matched template does not make an ambiguous target safe
   // (`/public/../admin` matches `/public/*`).
   if (path !== undefined && iamPathIsAmbiguous(path)) return IAM_UNKNOWN_RESOURCE
+  const controller: unknown = typeof context.getClass === 'function' ? context.getClass() : undefined
+  const route = typeof controller === 'function' ? ownRouteOf(controller, handler) : ABSENT
+  if (route.kind === 'type') return route.type
   const template = routeTemplate(request)
+  if (route.kind === 'paths') return template === undefined ? IAM_UNKNOWN_RESOURCE : typeByTemplate(route, template)
   if (template === undefined) return iamDefaultResource(path).type
-
-  const first = template
-    .split('/')
-    .filter((segment: string) => segment.length > 0)
-    .find((segment: string) => !segment.startsWith(':'))
-  if (first === undefined) return 'root'
-  return first.includes('%') || first.includes('*') ? IAM_UNKNOWN_RESOURCE : first
+  return typeOfSegments(segmentsOf(template))
 }
 
 /** DI token for the access Engine in NestJS. */

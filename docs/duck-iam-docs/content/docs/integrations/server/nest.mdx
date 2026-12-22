@@ -196,24 +196,40 @@ export class PostsController {
 | action | `iamActionForMethod(request.method)`: an unmapped method yields the reserved refusal token, **not** `'read'` |
 | resource | `inferResource(request)`, below |
 
-`inferResource` has to agree with `iamDefaultResource`, or a policy written against Express silently does not apply under Nest. The order matters:
+`inferResource` has to agree with `iamDefaultResource`, or a policy written against Express silently does not apply under Nest. The type is the **first** non-`:param` segment of the route's own path: the controller's path from `@Controller()` and the handler's from `@Get()` and the other method decorators, joined as Nest joins them. The order matters:
 
-1. The path is `request.path` on Express, and on `@nestjs/platform-fastify`, whose request has no `path`, `request.url` without its query. If it is ambiguous, return the refusal token, **before** looking at the route template. A matched template does not make an ambiguous target safe; it only records which route Express picked for it. Express matched `/public/*` for `/public/../admin`, so an earlier version returned a confident `public` while Hono and Next served `/admin`.
-2. The template is `request.route.path` on Express and `request.routeOptions.url` on Fastify. If there is none, as when no route matched, delegate to `iamDefaultResource` of the path. Before 6.0.0 the guard read only Express's fields, so on Fastify every route was `root`.
-3. Otherwise take the **first** non-`:param` segment of the template.
+1. The path is `request.path` on Express, and on `@nestjs/platform-fastify`, whose request has no `path`, `request.url` without its query. If it is ambiguous, return the refusal token, **before** looking at the route. A matched route does not make an ambiguous target safe; it only records which route Express picked for it. Express matched `/public/*` for `/public/../admin`, so an earlier version returned a confident `public` while Hono and Next served `/admin`.
+2. Read the controller's and the handler's paths from Nest's metadata, through `context.getClass()` and `context.getHandler()`. A controller or a handler with several paths, such as `@Controller(['posts', 'articles'])`, is registered at every pair of them. When the pairs all name one type, that is the type. When they name different types, the pair the matched template ends with decides: `request.route.path` on Express, `request.routeOptions.url` on Fastify. With no template, or with none or several such pairs, the result is the refusal token, and so it is for a path that is not text.
+3. A context that carries no such metadata, as one built by hand in a unit test, falls back to the first non-`:param` segment of the template, and with no template, to `iamDefaultResource` of the path. Before 6.0.0 the guard read only Express's fields, so on Fastify every route was `root`.
 
-| Template | Resource |
+| Controller path, handler path | Resource |
 | --- | --- |
-| `/posts/:id` | `posts` |
-| `posts` | `posts` |
-| `/orgs/:orgId/members/:id` | `orgs` |
-| `/secrets/*` | `secrets` |
-| `/files/*path` | `files` |
-| `/*`, `*`, `/*path` | `unknown` |
-| `/%61dmin` | `unknown` |
-| `/:id`, `/` | `root` |
+| `posts`, `:id` | `posts` |
+| `posts`, none | `posts` |
+| `orgs`, `:orgId/members/:id` | `orgs` |
+| `secrets`, `*` | `secrets` |
+| `files`, `*path` | `files` |
+| none, `*` or `*path` | `unknown` |
+| `%61dmin`, `:id` | `unknown` |
+| `:id` or none, none | `root` |
 
-So `@Controller('posts')` with `@Get(':id')` infers `posts`, and `/admin/users/:id/roles` infers `admin`, not `roles`. Taking the *last* segment (the historical behaviour) authorized `/posts/42` against `42` on any platform with no `request.route`. Returning `'*'` verbatim was worse: `'*'` is the engine's wildcard *pattern* sentinel, so a `@Get('*')` route matched every `resources: ['*']` allow and no targeted deny.
+So `@Controller('posts')` with `@Get(':id')` infers `posts`, and `@Controller('admin')` with `@Get('users/:id/roles')` infers `admin`, not `roles`. Taking the *last* segment (the historical behaviour) authorized `/posts/42` against `42` on any platform with no `request.route`. Returning `'*'` verbatim was worse: `'*'` is the engine's wildcard *pattern* sentinel, so a `@Get('*')` route matched every `resources: ['*']` allow and no targeted deny.
+
+#### Under a global prefix, a version or a module path
+
+The global prefix, the URI version and a `RouterModule` path are not part of the route's own path. Under `app.setGlobalPrefix('api')`, `app.enableVersioning({ type: VersioningType.URI })` or `RouterModule.register([{ path: 'admin', module: AdminModule }])`, `@Controller('posts')` with `@Get(':id')` is still the type `posts`, on Express and on Fastify. A version in a header or a media type never was in the path.
+
+Before 6.0.1 the guard read the matched template, which starts with all three, so every route under `setGlobalPrefix('api')` was the type `api`, `v1` under URI versioning, and the module's path under `RouterModule`. A policy written for that type stops matching on upgrade: write it for the route's own type. To see what each request is checked as, log it from the engine:
+
+```ts
+const engine = new IamEngine({
+  adapter,
+  hooks: {
+    afterEvaluate: (req, decision) =>
+      console.log(req.action, req.resource.type, req.resource.id, decision.allowed),
+  },
+})
+```
 
 For typed actions and resources, parameterise the decorator at the call site rather than looking for a factory:
 
@@ -311,7 +327,7 @@ Values must be `IamPrimitives.AttributeValue`. Express an absent value as `null`
 | --- | --- |
 | subject id | `getUserId(request)`, default `req.user?.id ?? req.user?.sub ?? null` |
 | action | `@IamAuthorize({ action })`, or `iamActionForMethod(request.method)` when `infer: true` or no `action` is given |
-| resource type | `@IamAuthorize({ resource })`, or the first non-parameter route segment when `infer: true`, else the refusal token `'unknown'` |
+| resource type | `@IamAuthorize({ resource })`, or the first non-parameter segment of the route's own path, without the global prefix, version or module path, when `infer: true`, else the refusal token `'unknown'` |
 | resource id | `getResourceId(request)`, default `req.params?.id` |
 | resource attributes | `getResourceAttributes(request, ctx)`, default `{}` |
 | scope | `@IamAuthorize({ scope })` when present, otherwise `getScope(request)` |
@@ -519,6 +535,7 @@ The namespace is type-only and costs nothing at runtime.
 
 - Undecorated handlers are allowed. Global registration is not blanket protection.
 - `infer: true` overrides an explicit `action` and `resource` in the same decorator; do not combine them.
+- `infer: true` reads the route's own path, not the URL. Under `app.setGlobalPrefix('api')`, `/api/posts/42` on `@Controller('posts')` is the type `posts`, not `api`.
 - Without `infer`, an omitted `resource` becomes the literal `'unknown'`: the engine's reserved refusal token, which `authorize` refuses before consulting any policy. The route is dead-denied, not merely unmatched. An omitted `action` comes from the HTTP method, so a `DELETE` route is checked for `delete`.
 - A `@IamAuthorize` carrying a bad value (`null`, a string, `{scope: 7}`) denies through `onError` rather than allowing. Only a genuinely absent decorator allows.
 - `__accessMeta` is read with `in`, which walks the prototype chain, so an inherited decorator decides an overriding handler's request.

@@ -463,22 +463,24 @@ A missing subject id throws what `onUnauthorized` returns, so a client sees 401 
 
 ### 5.5 `inferResource`
 
-`inferResource` (`src/server/nest/index.ts`) has to agree with `iamDefaultResource`, or a policy written against express silently does not apply under Nest. The order matters:
+`inferResource` (`src/server/nest/index.ts`) has to agree with `iamDefaultResource`, or a policy written against express silently does not apply under Nest. The type is the **first** non-`:param` segment of the route's own path, from Nest's `PATH_METADATA` (the key `'path'`) on the controller class, `context.getClass()`, and on the handler, `context.getHandler()`. The order matters:
 
-1. The path is `request.path` on express, and on `@nestjs/platform-fastify`, whose request has no `path`, `request.url` cut at its `?` or `#` (`requestPath`). If it is ambiguous (`iamPathIsAmbiguous`), return `IAM_UNKNOWN_RESOURCE` — **before** looking at the route template. A matched template does not make an ambiguous target safe; it only records which route express picked for it. Express matched `/public/*` for `/public/../admin`, so an earlier version returned a confident `public` while hono and next served `/admin`.
-2. The template is `request.route.path` on express and `request.routeOptions.url` on Fastify (`routeTemplate`). If neither is a string, as when no route matched, delegate to `iamDefaultResource` of the path outright. Read as express's, a Fastify request had neither, so before 6.0.0 every route there was `root` and no path was ambiguous. The admin routers' audit event takes its `path` from the same two functions.
-3. Otherwise take the **first** non-`:param` segment of the template. `undefined` (all params) → `'root'`. A segment containing `%` or `*` → `IAM_UNKNOWN_RESOURCE`.
+1. The path is `request.path` on express, and on `@nestjs/platform-fastify`, whose request has no `path`, `request.url` cut at its `?` or `#` (`requestPath`). If it is ambiguous (`iamPathIsAmbiguous`), return `IAM_UNKNOWN_RESOURCE` — **before** looking at the route. A matched template does not make an ambiguous target safe; it only records which route express picked for it. Express matched `/public/*` for `/public/../admin`, so an earlier version returned a confident `public` while hono and next served `/admin`.
+2. Read the controller's and the handler's paths (`ownRouteOf`). Each is a string or a list of them, and Nest registers the handler at every pair, joined as its `RoutePathFactory` joins them: segments of the controller path, then of the handler path. Each pair's type is its first non-`:param` segment: none → `'root'`, a segment with `%` or `*` → `IAM_UNKNOWN_RESOURCE`. When every pair names one type, that is the answer. When they differ, the template decides (`typeByTemplate`): the pairs whose segments end the template's, and their one type. No template, no such pair, or two of different types → `IAM_UNKNOWN_RESOURCE`. A path that is not a string or a non-empty list of strings → `IAM_UNKNOWN_RESOURCE`.
+3. A context with no such metadata, which Nest's router never builds (no `getClass`, no `reflect-metadata`, or no `'path'` entry), falls back to the template: `request.route.path` on express and `request.routeOptions.url` on Fastify (`routeTemplate`), and its first non-`:param` segment by the same rule. If neither is a string, as when no route matched, delegate to `iamDefaultResource` of the path outright. Read as express's, a Fastify request had neither, so before 6.0.0 every route there was `root` and no path was ambiguous. The admin routers' audit event takes its `path` from the same two functions.
 
-| Template | Resource |
+| Controller path, handler path | Resource |
 | --- | --- |
-| `/posts/:id` | `posts` |
-| `posts` | `posts` |
-| `/orgs/:orgId/members/:id` | `orgs` |
-| `/secrets/*` | `secrets` |
-| `/files/*path` | `files` |
-| `/*`, `*`, `/*path` | `unknown` |
-| `/%61dmin` | `unknown` |
-| `/:id`, `/` | `root` |
+| `posts`, `:id` | `posts` |
+| `posts`, `/` | `posts` |
+| `orgs`, `:orgId/members/:id` | `orgs` |
+| `secrets`, `*` | `secrets` |
+| `files`, `*path` | `files` |
+| `/`, `*` or `*path` | `unknown` |
+| `%61dmin`, `:id` | `unknown` |
+| `:id` or `/`, `/` | `root` |
+
+**The global prefix, the URI version and the `RouterModule` path are left out.** The template starts with all three (`globalPrefix + /vN + modulePath + controller + handler`), so read from it, every route under `app.setGlobalPrefix('api')` was the type `api`, with the real type nowhere in the request, and a deny on `admin` never fired; under URI versioning it was `v1`, under `RouterModule` the module's path. Express, mounted with `app.use('/api', ...)`, checked the route's own type. The answer is cached per handler and controller class, a `WeakMap` in a `WeakMap`, since a handler a base class declares serves every controller that extends it, so past the first request this step reads two maps and allocates nothing. The pairs that need the template keep its answer per template, up to 32.
 
 Taking the *last* segment (the historical behaviour) authorized `/posts/42` against `42` on any platform with no `request.route`. Returning `'*'` verbatim was worse: `'*'` is the engine's wildcard *pattern* sentinel, so a `@Get('*')` route matched every `resources: ['*']` allow and no targeted deny.
 
@@ -765,7 +767,7 @@ Keeping tenant ids out of the invalidator's log lines is done in `src/invalidato
 
 | Invariant | Where it is enforced |
 | --- | --- |
-| Express, hono and Nest derive the identical `(action, resourceType)` for the same method and path below the point where the gate is mounted. | `iamActionForMethod` + `iamDefaultResource` / `inferResource` |
+| Express, hono and Nest derive the identical `(action, resourceType)` for the same method and path, read below where the gate is mounted: Express's `app.use('/api')`, hono's `/api/*`, and Nest's global prefix, version and module path. | `iamActionForMethod` + `iamDefaultResource` / `inferResource` |
 | Next middleware refuses exactly what the others call `unknown`. | the ambiguity + residue checks in `createIamNextMiddleware` |
 | All five pass a defined `environment` object to `engine.can`. | every adapter's `getEnvironment` default |
 | None of the five populates `environment.ip` without an opt-in. | `iamExtractEnvironment` |
