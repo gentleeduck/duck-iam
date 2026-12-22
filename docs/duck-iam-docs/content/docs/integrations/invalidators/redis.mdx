@@ -144,6 +144,7 @@ Three wire formats exist. Which one the invalidator writes is decided by `secret
     "channel": "duck-iam:invalidate:tenant:acme",
     "event": { "kind": "subject", "subjectId": "u-1" },
     "instanceId": "0d3f1b9c-7a42-4a1e-9d6b-2e5c0f8a1234",
+    "nonce": "9b1e6f0c2a7d4e8b3f5a1c6d0e9b2a47",
     "ts": 1764700000000
   },
   "sig": "5f3c9a1e8b7d4c2a0f6e9d8c7b6a5948372615049382716f5e4d3c2b1a0f9e8d",
@@ -158,14 +159,17 @@ Three wire formats exist. Which one the invalidator writes is decided by `secret
 | `payload.channel` | `string` | The effective channel this envelope was signed for. Compared with the channel it arrived on. |
 | `payload.event` | `IamEngineTypes.IInvalidateEvent` | The invalidation to apply. |
 | `payload.instanceId` | `string` | UUID generated once per invalidator instance. Drives self-echo filtering. |
+| `payload.nonce` | `string` (hex) | 16 random bytes from `node:crypto`, new for every publish. Since 6.0.1. |
 | `payload.ts` | `number` | `Date.now()` at publish time. Drives the replay window. |
+
+**Why every envelope carries a nonce.** A receiver applies each signature once, to refuse a replay. Up to 6.0.0 the payload had no nonce, so one event published twice in the same millisecond was signed alike, and every peer dropped the second publish as a replay. Ordinary admin flows do that, such as revoking two roles of one person in a row. A peer that had read the person between the two writes kept the state after the first one until its `cacheTTL` ran out. Receivers never read the nonce: they verify the signature over the payload as it arrives. So a 5.13 or 6.0.0 node accepts an envelope with a nonce, and a 6.0.1 node accepts one without.
 
 **Why the channel is inside the signature.** v1's pre-image was `{event, instanceId, ts}`. A signature over that says only "someone holding the secret wrote this" - and on a shared fleet secret, that is every tenant. An envelope validly signed for tenant A therefore verified on tenant B's channel byte for byte, and was honoured. Channel routing decides who Redis *delivers* to; it says nothing about what a node accepts from someone publishing to its channel directly. v2 signs the channel and the verifier compares it with the channel the message arrived on.
 
 The HMAC pre-image is **not** the bytes on the wire - it is `canonicalJSON(payload)`, a serialisation with object keys sorted lexicographically at every level and array order preserved. Publisher and verifier therefore agree byte-for-byte regardless of how either host's JSON engine orders keys. For the envelope above the pre-image is:
 
 ```json
-{"channel":"duck-iam:invalidate:tenant:acme","event":{"kind":"subject","subjectId":"u-1"},"instanceId":"0d3f1b9c-7a42-4a1e-9d6b-2e5c0f8a1234","ts":1764700000000}
+{"channel":"duck-iam:invalidate:tenant:acme","event":{"kind":"subject","subjectId":"u-1"},"instanceId":"0d3f1b9c-7a42-4a1e-9d6b-2e5c0f8a1234","nonce":"9b1e6f0c2a7d4e8b3f5a1c6d0e9b2a47","ts":1764700000000}
 ```
 
 The payload is signed *after* a JSON round-trip, not as the in-memory object. `canonicalJSON` walking the live value emitted the literal token `undefined` for a property `JSON.stringify` drops outright, so the two sides hashed different byte strings and the signature could never match. `cache.invalidateRoles()` with no argument publishes exactly that shape - `{kind:'roles', roleId: undefined}` - so a blanket role revoke stopped propagating the moment signing was enabled. Round-tripping first also covers `Date`, `toJSON`, functions, symbols and array holes without enumerating them.
@@ -366,7 +370,7 @@ The hook replaces the console warning rather than doubling it. Read the reason, 
 | Either `without secret configured`, or `unsigned message with secret configured` | The fleet is split mid-rollout. Finish it now - every node is serving up to one `cacheTTL` of stale allow. |
 | `v:1 envelope is not channel-bound` | Old nodes remain. Finish the upgrade, or set `acceptLegacyUnboundEnvelopes: true` on the new nodes for the duration and remove it after. |
 | `replay window exceeded` | Check clock skew across replicas before suspecting the network. |
-| `replayed envelope (this signature was already applied)` | Somebody repeats captured messages, or something between the nodes delivers each one twice. Nothing is applied twice. |
+| `replayed envelope (this signature was already applied)` | Somebody repeats captured messages, or something between the nodes delivers each one twice. Nothing is applied twice. A node on 6.0.0 or older also causes it when it publishes one event twice in the same millisecond, and then the second one was real: upgrade that node. |
 | `signature mismatch` in volume | A half-applied secret rotation, or somebody is publishing to your channel. |
 | `oversize` / `depth/key` / `malformed` / `invalid JSON` | Someone else has PUBLISH rights on the channel. Tighten the Redis ACL. |
 | `envelope was signed for a different channel` | A relay between tenants. Investigate who can PUBLISH across them. |
@@ -409,7 +413,7 @@ The guards in the diagram carry specific reasoning:
 - **16 KB byte cap.** Measured with `Buffer.byteLength(s, 'utf8')`, not `s.length`. A payload of four-byte emoji would sail past a UTF-16 code-unit cap while carrying four times the bytes; a test builds exactly that blob and asserts it is dropped.
 - **Depth 8 and 64 keys.** The canonical-JSON serialiser used to compute the HMAC pre-image is recursive, so an adversary who could hand it an arbitrarily deep object could stack-overflow the verifier before authentication. The measuring walker is itself iterative - a 100k-deep payload must not `RangeError`, and a test asserts it does not. `canonicalJSON` additionally carries its own depth-16 cap as defence in depth for the publish path.
 - **Refusing a signed envelope in unsigned mode.** Unwrapping it without verifying would let an attacker choose `instanceId`. Set it to a value that collides with the receiver's own UUID and the self-echo filter silences *legitimate* invalidations from every other node - a stale-cache attack that leaves no trace. The envelope is dropped instead.
-- **The 30-second replay window.** Checked in both directions (`age > 30_000` or `age < -30_000`), so a message from a node whose clock runs fast is rejected too. Keep the fleet on NTP: this is the failure that looks like a network problem and is not one. A replay *within* the window is dropped too: each node remembers the signatures it accepted in the last 30 seconds (at most 5,000) and applies each one once.
+- **The 30-second replay window.** Checked in both directions (`age > 30_000` or `age < -30_000`), so a message from a node whose clock runs fast is rejected too. Keep the fleet on NTP: this is the failure that looks like a network problem and is not one. A replay *within* the window is dropped too: each node remembers the signatures it accepted in the last 30 seconds (at most 5,000) and applies each one once. Each publish signs a nonce of its own, so two real publishes never share a signature, even of one event in the same millisecond.
 - **The event vocabulary is drop-only.** `all`, `policies`, `roles`, `subject`; there is no verb that grants anything. The worst a forger with the secret achieves is a cache wipe, never an allow the store does not have.
 - **Handler dispatch is per handler, in its own `try/catch`.** Two engines sharing one invalidator is a documented pattern, and an unguarded loop meant engine A's broken handler left engine B on a stale allow. The same dispatch runs for an inbound message and for the engines on the invalidator that published.
 

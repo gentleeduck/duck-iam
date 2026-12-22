@@ -1,4 +1,7 @@
+import { createHmac } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { IamMemoryAdapter } from '../../../adapters/memory'
+import { IamEngine } from '../../../core/engine/engine'
 import { createIamRedisInvalidator, type IamRedisInvalidator } from '../index'
 
 // SECURITY: a signed envelope verifies for the whole 30s window, so without a seen-set anyone with channel
@@ -137,15 +140,108 @@ describe('a signed envelope is applied at most once', () => {
     expect(second.events).toEqual([{ kind: 'subject', subjectId: 'u1' }])
   })
 
-  it('one node publishing the same event twice within a millisecond dedupes, which is safe for a cache wipe', () => {
+  it('one node publishing the same event twice within a millisecond is applied twice, not taken for a replay', () => {
+    // Two writes to one person in a row publish the same event. A peer may have read that person in between.
     const t = uniqueTenant('acme')
     vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000)
     const wire = publisher(t, SECRET)
     const n = node(t)
     n.deliver(wire({ kind: 'subject', subjectId: 'u1' }))
     n.deliver(wire({ kind: 'subject', subjectId: 'u1' }))
+    expect(n.events).toEqual([
+      { kind: 'subject', subjectId: 'u1' },
+      { kind: 'subject', subjectId: 'u1' },
+    ])
+    expect(n.drops).toEqual([])
+  })
+
+  it('each publish signs a nonce of its own, so the same event in the same millisecond gets two signatures', () => {
+    const t = uniqueTenant('acme')
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000)
+    const wire = publisher(t, SECRET)
+    const [first, second] = [wire({ kind: 'subject', subjectId: 'u1' }), wire({ kind: 'subject', subjectId: 'u1' })]
+      .map((m) => JSON.parse(m))
+      .map((envelope) => ({ nonce: Reflect.get(envelope.payload, 'nonce'), sig: Reflect.get(envelope, 'sig') }))
+    expect(first?.nonce).toMatch(/^[0-9a-f]{32}$/)
+    expect(second?.nonce).toMatch(/^[0-9a-f]{32}$/)
+    expect(second?.nonce).not.toBe(first?.nonce)
+    expect(second?.sig).not.toBe(first?.sig)
+  })
+
+  it('a peer that reads a person between two revokes in one millisecond does not keep the second role', async () => {
+    const t = uniqueTenant('acme')
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000)
+    const busA = bus()
+    const busB = bus()
+    const adapter = new IamMemoryAdapter({
+      assignments: { mallory: ['reader', 'deleter'] },
+      roles: [
+        { id: 'reader', name: 'Reader', permissions: [{ action: 'read', resource: 'post' }] },
+        { id: 'deleter', name: 'Deleter', permissions: [{ action: 'delete', resource: 'post' }] },
+      ],
+    })
+    const a = new IamEngine({
+      adapter,
+      cacheTTL: 3600,
+      invalidator: createIamRedisInvalidator({ client: busA.client, secret: SECRET, tenantId: t }),
+    })
+    const b = new IamEngine({
+      adapter,
+      cacheTTL: 3600,
+      invalidator: createIamRedisInvalidator({ client: busB.client, secret: SECRET, tenantId: t }),
+    })
+    const post = { attributes: {}, type: 'post' as const }
+    try {
+      await a.admin.revokeRole('mallory', 'reader')
+      for (const m of busA.published.splice(0)) busB.deliver(m)
+      // B reads mallory after the first revoke, so it caches her with `deleter` still held.
+      expect(await b.can('mallory', 'delete', post)).toBe(true)
+
+      await a.admin.revokeRole('mallory', 'deleter')
+      for (const m of busA.published.splice(0)) busB.deliver(m)
+      expect(await adapter.getSubjectRoles('mallory')).toEqual([])
+      expect(await b.can('mallory', 'delete', post)).toBe(false)
+    } finally {
+      a.dispose()
+      b.dispose()
+    }
+  })
+
+  it('the publisher does not report its own echo of such a pair as a replay', () => {
+    const t = uniqueTenant('acme')
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000)
+    const b = bus()
+    const drops: string[] = []
+    const inv = createIamRedisInvalidator({
+      client: b.client,
+      onMessageDropped: (reason) => drops.push(reason),
+      secret: SECRET,
+      tenantId: t,
+    })
+    inv.subscribe(() => {})
+    inv.publish({ kind: 'subject', subjectId: 'u1' })
+    inv.publish({ kind: 'subject', subjectId: 'u1' })
+    // Redis hands every message back to the publisher's own subscriber.
+    for (const m of b.published) b.deliver(m)
+    expect(b.published).toHaveLength(2)
+    expect(drops).toEqual([])
+  })
+
+  it('an envelope from a 6.0.0 node, which carries no nonce, still applies', () => {
+    // Nodes on 6.0.0 keep publishing this shape during a rolling upgrade.
+    const t = uniqueTenant('acme')
+    const n = node(t)
+    const payload = {
+      channel: `duck-iam:invalidate:tenant:${t}`,
+      event: { kind: 'subject', subjectId: 'u1' },
+      instanceId: 'node-on-6.0.0',
+      ts: Date.now(),
+    }
+    // The keys are already in canonical order at every level, so plain JSON is the signed pre-image.
+    const sig = createHmac('sha256', SECRET).update(JSON.stringify(payload)).digest('hex')
+    n.deliver(JSON.stringify({ payload, sig, v: 2 }))
     expect(n.events).toEqual([{ kind: 'subject', subjectId: 'u1' }])
-    expect(n.drops).toEqual(['replayed envelope (this signature was already applied)'])
+    expect(n.drops).toEqual([])
   })
 
   it('the remembered set is capped, so a flood costs bounded memory and evicts the oldest', () => {

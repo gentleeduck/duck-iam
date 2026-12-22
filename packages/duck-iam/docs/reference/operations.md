@@ -329,10 +329,17 @@ has a `secret`.
     "channel":    "duck-iam:invalidate:tenant:acme",
     "instanceId": "<uuid, per invalidator instance>",
     "event":      { "kind": "roles", "roleId": "editor" },
+    "nonce":      "<32 hex chars, new for every publish>",
     "ts":         1757000000000
   }
 }
 ```
+
+`nonce` is 16 random bytes from `node:crypto`, new for every publish, since
+6.0.1. It makes each signature unique, so the replay check below never takes a
+second real publish for a replay. Receivers never read it and verify the
+signature over the payload as it arrives, so 5.13 and 6.0.0 nodes accept an
+envelope with a nonce, and 6.0.1 nodes accept one without.
 
 **v1, signed but channel-unbound (legacy).** Same shape without
 `payload.channel`. Refused by default; accepted only under
@@ -448,11 +455,15 @@ Notes on individual gates:
   refused: each node remembers the signatures it has applied and drops a second
   copy with `'replayed envelope (this signature was already applied)'`. The set
   is per node, not per fleet, holds at most 5 000 signatures, and exists only in
-  signed mode - an unsigned channel has nothing authentic to dedupe. One
-  consequence: a node that publishes the same event twice inside one millisecond
-  produces one envelope twice, and peers apply it once, which is the same wipe
+  signed mode - an unsigned channel has nothing authentic to dedupe
   (`envelope-replay.test.ts`,
-  `e2e-invalidation-failure-modes.e2e.test.ts`).
+  `e2e-invalidation-failure-modes.e2e.test.ts`). Every publish signs a nonce of
+  its own, so one event published twice in the same millisecond gives two
+  signatures and peers apply both. Up to 6.0.0 it gave one envelope twice, and
+  peers dropped the second as a replay. That was not the same wipe: a peer that
+  had read the subject between the two writes, such as two role revokes in a row,
+  kept the state after the first one until its `cacheTTL` ran out. A node still on
+  6.0.0 publishes that way during a rolling upgrade.
 - A `v:1` envelope is refused in unsigned mode rather than accepted as
   best-effort: honouring it would let an attacker forge `instanceId`, and a
   forged match against the receiver's own id would *suppress* legitimate
@@ -509,7 +520,7 @@ The full set of `reason` strings:
 | `envelope was signed for a different channel` | Cross-tenant relay refused |
 | `missing or invalid ts` | No finite timestamp to check the replay window against |
 | `replay window exceeded` | Older or newer than ±30 s — usually clock skew |
-| `replayed envelope (this signature was already applied)` | A verbatim second copy of an envelope this node already applied |
+| `replayed envelope (this signature was already applied)` | A verbatim second copy of an envelope this node already applied, or, from a node on 6.0.0 or older, the same event published twice in one millisecond |
 | `malformed inner payload (instanceId)` / `(event)` | Signed but shape-invalid |
 | `malformed legacy payload (instanceId)` / `(event)` | Unsigned and shape-invalid |
 | `publish failed (<message>)` | See below — this one is an *outbound* failure |
@@ -553,7 +564,7 @@ a NUL cannot occur in a channel name so the namespaces cannot collide
 | The two `without secret configured` / `unsigned message` reasons | Your fleet is split mid-rollout. Finish the rollout **now** — every node is serving up to one `cacheTTL` of stale allow. |
 | `v:1 envelope is not channel-bound` | Old nodes remain. Either finish the upgrade or set `acceptLegacyUnboundEnvelopes: true` on the new nodes for the duration, and remove it after. |
 | `replay window exceeded` | Check clock skew across replicas before suspecting the network. |
-| `replayed envelope` in volume | Somebody is repeating captured envelopes on your channel. Tighten the Redis ACL; the drops themselves are harmless. |
+| `replayed envelope` in volume | Somebody is repeating captured envelopes on your channel. Tighten the Redis ACL; the drops themselves are harmless. From a node on 6.0.0 or older it can also be a second real publish of one event in the same millisecond, which was not harmless: upgrade that node. |
 | `signature mismatch` in volume | Either a secret rotation half-applied, or somebody is publishing to your channel. |
 | `oversize` / `depth/key` / `malformed` / `invalid JSON` | Someone else has PUBLISH rights on the channel. Tighten the Redis ACL. |
 | `envelope was signed for a different channel` | A relay between tenants. Investigate who can PUBLISH across them. |

@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { isApplicableEvent } from '../../core/engine/engine.invalidation'
 import type { IamEngineTypes } from '../../core/engine/engine.types'
 import { throwIamError } from '../../core/errors'
@@ -241,9 +241,17 @@ interface SignedEnvelope<TRole extends string> {
     readonly channel: string
     readonly instanceId: string
     readonly event: IamEngineTypes.IInvalidateEvent<TRole>
+    /**
+     * Random hex, new for every publish, so no two publishes share a signature.
+     * NOTE: never read on receive, so an envelope from a 6.0.0 node, which has none, still verifies.
+     */
+    readonly nonce: string
     readonly ts: number
   }
 }
+
+/** Bytes of randomness in each envelope's nonce. */
+const NONCE_BYTES = 16
 
 /**
  * Compares two hex strings; `false` on any type, length or decode mismatch.
@@ -439,8 +447,11 @@ export function createIamRedisInvalidator<TRole extends string = string>(
       deliver(event)
       let payload: string
       if (secret !== null) {
-        // SECURITY: sign the channel too; on a shared secret a signature alone only proves "some tenant".
-        const inner = { channel, event, instanceId, ts: Date.now() }
+        // SECURITY: sign the channel too; on a shared secret a signature alone only proves "some tenant". The nonce
+        // keeps the same event published twice in one millisecond from signing alike: peers refuse a signature they
+        // have seen, and would drop the second write's invalidation as a replay.
+        const nonce = randomBytes(NONCE_BYTES).toString('hex')
+        const inner = { channel, event, instanceId, nonce, ts: Date.now() }
         const sig = createHmac('sha256', secret).update(signingPreimage(inner)).digest('hex')
         const envelope: SignedEnvelope<TRole> = { payload: inner, sig, v: ENVELOPE_V }
         payload = JSON.stringify(envelope)
@@ -579,8 +590,9 @@ function parseIncoming<TRole extends string>(
       warnDropOnce(channel, 'replay window exceeded')
       return null
     }
-    // SECURITY: in-window verbatim replay. The signature covers the payload, so the same one twice is the same
-    // publish twice, and anyone with channel access could otherwise repeat it for the whole window.
+    // SECURITY: in-window verbatim replay. The signature covers the payload and its per-publish nonce, so the same one
+    // twice is the same publish twice, and anyone with channel access could otherwise repeat it for the whole window.
+    // WARN: a 6.0.0 node signs no nonce, so its two publishes of one event in one millisecond still look like one.
     if (seenEnvelopes !== null && !seenEnvelopes.accept(sig, Date.now())) {
       warnDropOnce(channel, 'replayed envelope (this signature was already applied)')
       return null
