@@ -642,8 +642,9 @@ export class IamDrizzleAdapter<
 
   /**
    * Removes a policy by ID.
-   * SECURITY: on MySQL a policy stored only under another spelling is refused, since the delete would remove it, and it
-   * may be the deny. See {@link IamDrizzleAdapter._selectExact}.
+   * SECURITY: on MySQL the delete is refused while a policy of another spelling is stored, even next to this one. Its
+   * `WHERE` compares as the column does, so it would remove that policy too, and it may be the deny. See
+   * {@link IamDrizzleAdapter._selectExact}.
    */
   async deletePolicy(id: string): Promise<void> {
     if (this._exactIds) await this._selectExact(this._t.policies, 'id', id, 'refuse')
@@ -689,8 +690,9 @@ export class IamDrizzleAdapter<
    * the role, so a grant stored meanwhile goes as well. One stored later finds the role gone: see `_refuseIfRoleGone`.
    * WARN: inside a transaction of yours, another connection sees the role until it commits, so without the key a grant
    * stored meanwhile can outlive it. Delete roles outside one there.
-   * SECURITY: on MySQL a role stored only under another spelling is refused. The delete would take that role and its
-   * grants, while the sweep below, which compares ids exactly, would leave the edges that name it.
+   * SECURITY: on MySQL the delete is refused while a role of another spelling is stored, even next to this one. Its
+   * `WHERE` would take that role and its grants too, while the sweep below, which compares ids exactly, would leave the
+   * edges that name it.
    */
   async deleteRole(id: string): Promise<void> {
     if (this._exactIds) await this._selectExact(this._t.roles, 'id', id, 'refuse')

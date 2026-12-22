@@ -14,9 +14,11 @@ export function iamIsExactId(stored: unknown, asked: string): boolean {
 }
 
 /**
- * Refuses an id the store holds only under another spelling, which its column does not tell apart from this one.
+ * Refuses an id because the store holds another spelling of it, which its column does not tell apart from this one.
+ * The caller decides when: a read when no row holds the id itself, a write or a delete whenever the other is stored.
  * SECURITY: read as absent, a bag stored under the other spelling would no longer meet the deny that tests it, and a
- * write would land on the other spelling's row. The message names the parameter, never either id.
+ * write or a delete, whose `WHERE` compares as the column does, would reach the other spelling's row too. The message
+ * names the parameter, never either id.
  *
  * @param name - The parameter that holds the id, such as `'subjectId'`.
  * @throws Always, `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'`.
