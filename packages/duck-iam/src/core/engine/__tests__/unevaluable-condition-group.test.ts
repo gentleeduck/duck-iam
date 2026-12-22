@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
+import type { AccessControl } from '../../types'
 import { IamEngine } from '../index'
 
 // The group counterpart of `unvalidated-policy-operand.test.ts`: `false` for an unevaluable group retires a deny.
@@ -131,4 +132,47 @@ describe('a group the validators refuse grants nothing, in either mode', () => {
       }
     },
   )
+})
+
+/** Serves its roles as stored, past the memory adapter's copy, as an adapter that does not validate on read does. */
+class StoredRoles extends IamMemoryAdapter {
+  constructor(private readonly rows: AccessControl.IRole[]) {
+    const empty = rows.map(({ id, name }) => ({ id, name, permissions: [] }))
+    super({ assignments: { u1: ['reader'], u2: ['writer'] }, roles: empty })
+  }
+
+  override async listRoles(): Promise<AccessControl.IRole[]> {
+    return this.rows
+  }
+}
+
+// Development mode built its policies from every role it read, and froze each one by recursion without a bound.
+describe('a role nested far past the depth bound fails only its own grant, in either mode', () => {
+  let deep: unknown = { all: [] }
+  for (let i = 0; i < 100_000; i++) deep = { all: [deep] }
+  const rows = [
+    { id: 'reader', name: 'reader', permissions: [{ action: 'read', conditions: deep, resource: 'doc' }] },
+    { id: 'writer', name: 'writer', permissions: [{ action: 'write', resource: 'doc' }] },
+  ] as unknown as AccessControl.IRole[]
+
+  it.each(['production', 'development'] as const)('%s', async (mode) => {
+    const errors: string[] = []
+    const engine = new IamEngine({
+      adapter: new StoredRoles(rows),
+      hooks: {
+        onError: (err) => {
+          errors.push(`${err.constructor.name}: ${err.message}`)
+        },
+        onPolicyError: (err) => {
+          errors.push(err.message)
+        },
+      },
+      mode,
+    })
+    const doc = { attributes: {}, type: 'doc' }
+    expect(await engine.can('u2', 'write', doc)).toBe(true)
+    expect(await engine.can('u1', 'read', doc)).toBe(false)
+    expect(errors.filter((message) => message.startsWith('RangeError'))).toEqual([])
+    expect(errors).toContain('IAM_CONDITION_GROUP_INVALID')
+  })
 })

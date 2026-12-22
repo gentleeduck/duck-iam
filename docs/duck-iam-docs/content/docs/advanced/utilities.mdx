@@ -697,8 +697,11 @@ See [custom adapters](/duck-iam/integrations/adapters/custom) for the full inter
 - **`IamLRUCache.clear()` keeps stats; `resetStats()` keeps entries.** They are deliberately
   independent.
 - **Engine-supplied policies are deep-frozen.** The synthetic RBAC policy the engine caches
-  is recursively `Object.freeze`d: the policy, its `rules` array, each rule, each rule's
-  `actions` and `resources` arrays, and the whole condition tree. Every development-mode check
+  is `Object.freeze`d all the way down: the policy, its `rules` array, each rule, each rule's
+  `actions` and `resources` arrays, and the condition tree down to the depth the evaluator
+  reads (`IAM_MAX_CONDITION_DEPTH`). A stored role nested deeper than that fails its own grant
+  and nothing else, as it does in production; up to 6.0.0 freezing it overflowed the stack, and
+  every check in development mode denied. Every development-mode check
   and `explain` read the same reference, so mutating it would corrupt every later request. In strict mode the write throws; build your own copy instead.
 
 ## See also

@@ -281,7 +281,7 @@ function formatErrInterp(value: unknown, maxLen = 64): string {
   return t
 }
 
-/** Recursively freeze a policy's rules, condition groups, and condition leaves. */
+/** Freezes a policy's rules, and the condition groups and leaves the evaluator reads. */
 export function deepFreezePolicy<TPolicy extends AccessControl.IPolicy>(policy: TPolicy): TPolicy {
   for (const rule of policy.rules) {
     if (Array.isArray(rule.actions)) Object.freeze(rule.actions)
@@ -294,14 +294,35 @@ export function deepFreezePolicy<TPolicy extends AccessControl.IPolicy>(policy: 
 }
 
 /**
- * Freezes a condition, or a group and everything in it.
+ * Freezes a condition, or a group and what the evaluator reads of it: each group down to `MAX_CONDITION_DEPTH`, its
+ * item lists and its leaves. The evaluator refuses a group at that depth before it reads anything in it.
  * NOTE: a stored row can hold anything here. The evaluator refuses what it cannot read, for that rule alone; an error
- * from here would fail every check.
+ * from here would fail every check. So it walks with a list of its own, not by recursion, which a deep row overflows.
+ * PERF: an object shared by many parents is walked once for the shallowest depth it is reached at, not once for each
+ * path to it. Runs when the policy is built, never per check.
  */
-function freezeConditions(node: unknown): void {
-  if (typeof node !== 'object' || node === null) return
-  if (!('field' in node)) Object.values(node).forEach(freezeConditions)
-  Object.freeze(node)
+function freezeConditions(root: unknown): void {
+  const walkedAt = new Map<object, number>()
+  const pending: Array<readonly [unknown, number]> = [[root, 0]]
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const [node, depth] = next
+    if (typeof node !== 'object' || node === null) continue
+    const walked = walkedAt.get(node)
+    // Reached before at this depth or above it, so everything below it within the bound is done.
+    if (walked !== undefined && walked <= depth) continue
+    walkedAt.set(node, depth)
+    Object.freeze(node)
+    // A leaf is frozen as it is. A group at the bound is frozen too, but nothing reads what it holds.
+    if ('field' in node || depth >= MAX_CONDITION_DEPTH) continue
+    for (const value of Object.values(node)) {
+      if (!Array.isArray(value)) {
+        pending.push([value, depth + 1])
+        continue
+      }
+      Object.freeze(value)
+      for (const item of value) pending.push([item, depth + 1])
+    }
+  }
 }
 
 /** Accepted `IConfig.mode` values; the constructor refuses anything else, as it does for `policyCombine`. */

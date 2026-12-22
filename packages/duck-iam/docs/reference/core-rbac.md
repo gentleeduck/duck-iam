@@ -585,7 +585,12 @@ directly assigned ids alone.
 - The generated `__rbac__` policy in `rbacPolicyCache`, for `explain()` and
   `'first-applicable'`, so not in production. It is deep-frozen before caching so a
   caller mutating a rule in place cannot silently rewrite the authorization model
-  for everyone.
+  for everyone. `deepFreezePolicy` walks each condition tree with a list of its
+  own rather than by recursion, down to `MAX_CONDITION_DEPTH`, and walks an
+  object shared by many parents once. A stored role nested deeper fails its own
+  grant and nothing else. Up to 6.0.0 the freeze recursed without a bound, so a
+  role about 2,500 groups deep overflowed the stack and every check in
+  development mode denied.
 
 Two mechanisms guard the subject cache:
 
