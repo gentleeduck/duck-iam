@@ -968,6 +968,9 @@ describe('deleteRole reaches the grants behind an ioredis keyPrefix and on every
     return held
   }
 
+  /** The report the sweep makes when it may have missed some grants. */
+  const MAY_HAVE_MISSED = /^roles:admin: the role was deleted but some of its grants may not have been/
+
   it('ioredis with its own keyPrefix: no former holder keeps the role, and nothing is reported', async () => {
     const server = new AuthFakeRedis()
     const { adapter, errors } = setup(new FakeIoredis(server, 'app:'))
@@ -1037,7 +1040,35 @@ describe('deleteRole reaches the grants behind an ioredis keyPrefix and on every
 
     expect(client.listed).toEqual([])
     expect(errors).toHaveLength(1)
-    expect(errors[0]).toMatch(/^roles:admin: the role was deleted but some of its grants may not have been/)
+    expect(errors[0]).toMatch(MAY_HAVE_MISSED)
+  })
+
+  it('ioredis whose SCAN answers in a shape the adapter does not read: reported', async () => {
+    const client = new FakeIoredis(new AuthFakeRedis(), 'app:')
+    const { adapter, errors } = setup(client)
+    await grantAll(adapter)
+    Object.assign(client, { scan: async () => ({ cursor: '0', keys: [] }) })
+
+    await adapter.deleteRole('admin')
+
+    expect(await heldAfterRecreate(adapter)).toHaveLength(HOLDERS.length)
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toMatch(MAY_HAVE_MISSED)
+    expect(errors[0]).toContain('SCAN answered in a shape')
+  })
+
+  // ioredis does not put its own prefix in front of a `KEYS` pattern either.
+  it('a client shaped like ioredis without scan: KEYS with its own keyPrefix in the pattern, and every set swept', async () => {
+    const client = new FakeIoredis(new AuthFakeRedis(), 'app:')
+    Object.assign(client, { scan: undefined })
+    const { adapter, errors } = setup(client)
+    await grantAll(adapter)
+
+    await adapter.deleteRole('admin')
+
+    expect(client.listed).toEqual(['KEYS app:iam:assignments:*'])
+    expect(await heldAfterRecreate(adapter)).toEqual([])
+    expect(errors).toEqual([])
   })
 
   it.each([
@@ -1071,7 +1102,7 @@ describe('deleteRole reaches the grants behind an ioredis keyPrefix and on every
     expect(onForgotten.length).toBeGreaterThan(0)
     expect(await heldAfterRecreate(adapter)).toEqual(onForgotten)
     expect(errors).toHaveLength(1)
-    expect(errors[0]).toMatch(/^roles:admin: the role was deleted but some of its grants may not have been/)
+    expect(errors[0]).toMatch(MAY_HAVE_MISSED)
   })
 
   it('Cluster: a master whose SCAN fails does not stop the others, and deleteRole then rejects with it', async () => {
@@ -1084,6 +1115,37 @@ describe('deleteRole reaches the grants behind an ioredis keyPrefix and on every
 
     expect(await heldAfterRecreate(adapter)).toEqual(
       HOLDERS.filter((u) => cluster.masterOf(`iam:assignments:${u}`) === 1),
+    )
+  })
+
+  it('Cluster: a master whose client cannot SCAN is reported, and the others are swept', async () => {
+    const cluster = new FakeCluster()
+    const { adapter, errors } = setup(cluster)
+    await grantAll(adapter)
+    Object.assign(cluster.masters[1]!, { scan: undefined })
+
+    await adapter.deleteRole('admin')
+
+    expect(await heldAfterRecreate(adapter)).toEqual(
+      HOLDERS.filter((u) => cluster.masterOf(`iam:assignments:${u}`) === 1),
+    )
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toMatch(MAY_HAVE_MISSED)
+  })
+
+  it('Cluster: a failed SCAN does not hide a doubt; the doubt is reported and deleteRole rejects', async () => {
+    const cluster = new FakeCluster()
+    const { adapter, errors } = setup(cluster)
+    await grantAll(adapter)
+    cluster.masters[1]!.scanFails = new Error('connection lost')
+    cluster.forget(2)
+
+    await expect(adapter.deleteRole('admin')).rejects.toThrow('connection lost')
+
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toMatch(MAY_HAVE_MISSED)
+    expect(await heldAfterRecreate(adapter)).toEqual(
+      HOLDERS.filter((u) => cluster.masterOf(`iam:assignments:${u}`) !== 0),
     )
   })
 
@@ -1108,7 +1170,7 @@ describe('deleteRole reaches the grants behind an ioredis keyPrefix and on every
     expect(await heldAfterRecreate(adapter)).toHaveLength(left)
     expect(cluster.listed).toEqual([])
     expect(errors).toHaveLength(1)
-    expect(errors[0]).toMatch(/^roles:admin: the role was deleted but some of its grants may not have been/)
+    expect(errors[0]).toMatch(MAY_HAVE_MISSED)
   })
 })
 
