@@ -20,8 +20,11 @@ its default effect. A role permission that holds one grants nothing, and `onPoli
 **Check before you upgrade.** A policy or role that relied on the first key winning in silence is now refused, and must
 be rewritten with nested groups, such as `{ all: [isOwner, { none: [isDraft] }] }`. To find such rows, run
 `engine.preload({ validator: true })`, or `validatePolicy` and `validateRole` over your store. The type of a group now
-rules out a second key as well, so TypeScript flags a group written with two keys when it compiles. Code that narrows a
-group with `'all' in group` must test `group.all !== undefined` instead, because `in` no longer narrows it to the list.
+rules out a second key as well, so TypeScript flags a group written with two keys when it compiles. With
+`exactOptionalPropertyTypes` off, which is TypeScript's default, code that narrows a group with `'all' in group` must
+test `group.all !== undefined` instead, because `in` no longer narrows it to the list. Two shapes the engine refuses
+still compile: a second key set to `undefined`, as in `{ all: [x], any: undefined }`, unless that option is on, and a
+condition in a list that also carries `all`, `any` or `none`.
 
 **A deeply nested role no longer denies every check in development.** Development mode builds a policy from your roles
 and freezes it. The freeze recursed without a bound, so a role nested about 2,500 groups deep, from an adapter that does
