@@ -149,6 +149,28 @@ describe('a policy that can throw is decided by the interpreter, whatever the fa
     }
   })
 
+  // PERF: the index walks the conditions only of a rule that has some, since one without cannot throw from them.
+  it('a rule with conditions after unconditional ones still sends the policy to the interpreter', () => {
+    const policy: AccessControl.IPolicy = {
+      algorithm: 'allow-overrides',
+      id: 'p-late',
+      name: 'p',
+      rules: [
+        plainRule('r-ok', 'allow'),
+        { ...plainRule('r-empty', 'allow'), conditions: {} },
+        throwingRule('r-boom', 'deny'),
+      ],
+    }
+    expect(indexPolicy(policy).mayThrow).toBe(true)
+    expect(() => evaluatePolicyFast(policy, request(OVERSIZED), 'deny')).toThrow()
+  })
+
+  it('a rule with no conditions and an effect it cannot read still sends the policy to the interpreter', () => {
+    const odd = { ...plainRule('r-odd', 'allow'), effect: 'maybe' } as unknown as AccessControl.IRule
+    const policy: AccessControl.IPolicy = { algorithm: 'deny-overrides', id: 'p-odd', name: 'p', rules: [odd] }
+    expect(indexPolicy(policy).mayThrow).toBe(true)
+  })
+
   it('a policy with no throwable condition still takes the fast path', () => {
     // PERF: the delegation must stay narrow, or every policy pays the interpreter's price.
     const policy: AccessControl.IPolicy = {

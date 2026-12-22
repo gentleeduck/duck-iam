@@ -472,9 +472,13 @@ export function indexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRule
 
   let mayThrow = false
   for (const [order, rule] of policy.rules.entries()) {
+    const c = rule.conditions
+    const hasConditions = needsConditionEval(c)
     // An unrecognised effect throws in the interpreter, so the fast path must delegate rather than scan past it.
     // NOTE: a non-finite priority needs no flag here; `evaluatePolicyFast` refuses one before it builds the index.
-    if (!mayThrow && (conditionsMayThrow(rule.conditions) || !isRuleEffect(rule.effect))) {
+    // PERF: a rule with no conditions to evaluate cannot throw from them, and the fast path never evaluates them, so
+    // only a rule that has some is walked by `conditionsMayThrow`. Each walk reads the keys of every group.
+    if (!mayThrow && ((hasConditions && conditionsMayThrow(c)) || !isRuleEffect(rule.effect))) {
       mayThrow = true
     }
     const actions = new Set<string>(rule.actions)
@@ -493,8 +497,6 @@ export function indexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRule
         break
       }
     }
-    const c = rule.conditions
-    const hasConditions = needsConditionEval(c)
     const entry: Evaluate.IIndexedRule = {
       rule,
       actions,

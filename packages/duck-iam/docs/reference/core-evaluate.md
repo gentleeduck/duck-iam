@@ -706,7 +706,8 @@ It deliberately over-approximates. It flags:
 | `value` absent on a non-valueless operator | `ICondition.value` is optional in the type, so this is a *type-valid* policy |
 | `value` is a `$`-string | its resolved type is unknowable at index time |
 | `value` fails `operandHasType` | decidable outright for a literal |
-| a non-object node: `null`, a primitive, a function | `evalConditionGroup` refuses it, and `conditions` is a required field |
+| a non-object node: `null`, a primitive, a function, or a hole in a list | `evalConditionGroup` refuses it, and `conditions` is a required field |
+| a group with two of `all`, `any` and `none`, another key beside its one, or a leaf that carries one | `groupKeyOf` and `evalCondition` refuse it |
 | non-array `all`/`any`/`none` body | `assertItems` throws |
 | a node with keys but none recognised | `evalConditionGroup` refuses it |
 | one condition, or a list of them, where a rule's group belongs | the same: at the top neither has an `all`, `any` or `none` |
@@ -718,7 +719,9 @@ That last row and the one about `field` were added in 6.0.0, for the same reason
 
 The cost is one interpreter pass for any policy that trips a row above — in
 practice one that uses `matches` or compares with a `$`-reference. `mayThrow` is
-computed once per rules array and cached with the index.
+computed once per rules array and cached with the index. A rule whose conditions
+`matchesUnconditionally` accepts is not walked: the fast path never evaluates
+them, and none of `{}`, an empty `all` or an empty `none` can throw.
 
 ---
 
