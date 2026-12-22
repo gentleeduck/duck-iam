@@ -423,7 +423,10 @@ const UNREADABLE: IOwnRoute = { kind: 'type', type: IAM_UNKNOWN_RESOURCE }
 /** The templates a route keeps the answer for. Nest registers a route at a few of them, so this is never reached. */
 const MAX_TEMPLATES = 32
 
-/** By handler, then by controller class, since a handler a base class declares serves every controller that extends it. */
+/**
+ * The answers by handler, then by controller class: a handler a base class declares serves every controller that
+ * extends it.
+ */
 const ownRoutes = new WeakMap<object, WeakMap<object, IOwnRoute>>()
 
 /** The paths `target` records: `undefined` for none, `null` for what is not a string or a non-empty list of them. */

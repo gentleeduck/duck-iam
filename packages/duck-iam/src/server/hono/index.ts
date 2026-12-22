@@ -272,7 +272,8 @@ function segmentIsAmbiguous(path: string, from: number, to: number): boolean {
 }
 
 /**
- * `path` below `mount`, a `:param` segment of which covers any one segment; `undefined` if `mount` does not lie over it.
+ * `path` below `mount`, or `undefined` if `mount` does not lie over it. A `:param` segment of `mount` covers any one
+ * segment.
  * SECURITY: the segments a parameter covered are checked as {@link iamDefaultResource} checks the rest, since a mount
  * point does not make an ambiguous path safe.
  */
@@ -296,10 +297,11 @@ function pathBelow(path: string, mount: readonly string[]): string | undefined {
 }
 
 /**
- * {@link iamDefaultResource} of the path below the mount point of the route that is running, as Express reads `req.path`.
- * SECURITY: `c.req.path` is the whole path. Read whole, `app.use('/api/*', ...)` checked every request as the type `api`,
- * with the real type as its id, so a deny on a type never fired. A context with no `routeIndex` did not come from
- * Hono's router, so nothing mounted it: its whole path is read. A routed one whose mount point cannot be read is refused.
+ * {@link iamDefaultResource} of the path below the mount point of the running route, as Express reads `req.path`.
+ * SECURITY: `c.req.path` is the whole path. Read whole, `app.use('/api/*', ...)` checked every request as the type
+ * `api`, with the real type as its id, so a deny on a type never fired. A context with no `routeIndex` did not come
+ * from Hono's router, so nothing mounted it: its whole path is read. A routed one whose mount point cannot be read is
+ * refused.
  */
 function routedResource(c: HonoContext): ReturnType<typeof iamDefaultResource> {
   const path = c.req.path
@@ -314,8 +316,9 @@ function routedResource(c: HonoContext): ReturnType<typeof iamDefaultResource> {
 /**
  * Builds Hono middleware that runs `engine.can(...)` on every request: 401 without a user, 403 on deny.
  * The default `getResource` reads the path below the middleware's mount point: under `app.use('/api/*', ...)`,
- * `app.route('/api', ...)` or `basePath('/api')`, `/api/posts/42` is the post `42`. On a route of its own, such as
- * `app.get('/api/posts/:id', mw, handler)`, it reads the path below the base path of the app, as an Express route does.
+ * `app.route('/api', ...)` or `basePath('/api')`, `/api/posts/42` is the type `posts` with the id `42`. On a route of
+ * its own, such as `app.get('/api/posts/:id', mw, handler)`, it reads the path below the base path of the app, as an
+ * Express route does.
  *
  * SECURITY: a rule reading `resource.attributes.*` sees only what `getResource` puts there, and it is synchronous:
  * attributes an earlier middleware already attached work, loading the row here does not.

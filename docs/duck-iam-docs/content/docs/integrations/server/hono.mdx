@@ -53,7 +53,7 @@ app.use('/api/*', iamAccessMiddleware(engine))
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), deletePostHandler)
 ```
 
-Under `/api/*` the middleware reads the path below `/api`, so `/api/posts/42` is the post `42`, as under Express's `app.use('/api', ...)`. See [The path the middleware reads](#the-path-the-middleware-reads).
+Under `/api/*` the middleware reads the path below `/api`, so `/api/posts/42` is checked as the type `posts` with the id `42`, as under Express's `app.use('/api', ...)`. See [The path the middleware reads](#the-path-the-middleware-reads).
 </Steps>
 
 ## One guarded request
@@ -146,7 +146,7 @@ The default `getResource` reads the path below the point where the middleware is
 | `app.get('/api/admin/:id', mw, handler)` | type `api`, id `admin` |
 | `sub.get('/admin/:id', mw, handler)`, with `app.route('/api', sub)` | type `admin`, id `1` |
 
-A pattern that ends in `/*` mounts at the part before it, whatever the method, so `app.post('/api/*', mw)` reads below `/api` too. On a route of its own, the middleware reads the path below the base path of its app, the way an Express route reads the path below the mount point of its router. A `:param` in the mount point covers one segment, so under `app.use('/orgs/:orgId/*', mw)`, `/orgs/acme/posts/1` is the post `1`.
+A pattern that ends in `/*` mounts at the part before it, whatever the method, so `app.post('/api/*', mw)` reads below `/api` too. On a route of its own, the middleware reads the path below the base path of its app, the way an Express route reads the path below the mount point of its router. A `:param` in the mount point covers one segment, so under `app.use('/orgs/:orgId/*', mw)`, `/orgs/acme/posts/1` is checked as the type `posts` with the id `1`.
 
 A mount point with a regular expression, an optional parameter or a wildcard, such as `/:tenant{[a-z]+}/*`, can cover more than one segment, so where it ends is unknown. Every request under it is checked as the refusal token `'unknown'` and denied: pass `getResource` there. A context built by hand, as in a unit test, has no mount point, and its whole path is read.
 

@@ -165,7 +165,8 @@ describe('a Fastify request', () => {
 
 // SECURITY: a global prefix, a URI version and a RouterModule path all sit in front of the route's own path, so the
 // template's first segment was `api`, `v1` or the module's path. Every route was checked as that type, with the real
-// type nowhere, and a deny on `admin` never fired. The type now comes from the controller's and the handler's own paths.
+// type nowhere, and a deny on `admin` never fired. The type now comes from the controller's and the handler's own
+// paths.
 describe('under a global prefix, a version or a module path (a real Nest app)', () => {
   /** Applies method decorators as TypeScript does, last listed first. */
   function decorate(target: { prototype: object }, key: string, ...decorators: MethodDecorator[]): void {
