@@ -695,7 +695,14 @@ stateDiagram-v2
 ```
 
 A request counts as failed once, after its retries, whatever made it fail: a
-`headers()` that throws counts too. While the circuit is open every call rejects
+`headers()` that throws counts too, and so does a read whose body was cut off
+after the status on its last attempt. An answer counts as a success: a 2xx or
+4xx, the error a body turns out to be, and the status of a write. When the
+caller's own signal (`readOpts.signal`, the engine's `adapterTimeoutMs`) has
+aborted, `_fetchWithRetry` stops without a retry, since every later attempt
+would fail on the same signal. It then counts a failure if no status had come
+back and a success if one had, which is how calls the caller gave up on were
+counted before the body was part of the attempt. While the circuit is open every call rejects
 with `IAM_HTTP_CIRCUIT_OPEN` (`{ state: 'open' }`). In half-open, exactly one probe
 is allowed through, and concurrent callers reject with the same code and
 `{ state: 'half-open-busy' }`. A success resets the failure count and clears the

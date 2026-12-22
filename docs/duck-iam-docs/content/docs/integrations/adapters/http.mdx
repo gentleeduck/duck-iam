@@ -229,11 +229,11 @@ A non-2xx response throws `IAM_HTTP_RESPONSE_ERROR` (`meta: { status, body }`). 
 | --- | --- | --- |
 | 5xx | yes | Retried; the body is read once for the error message. |
 | 4xx | no | Thrown immediately as a definitive answer, and it **resets** the breaker's failure counter: the server answered. |
-| `AbortError` (including the adapter's own timeout) | yes | Retried. |
+| `AbortError` (including the adapter's own timeout) | yes | Retried, unless the caller's own signal aborted, such as the engine's `adapterTimeoutMs`. That ends the call at once, since the signal stays aborted. |
 | A body cut off by the timeout or the network, after the headers came | for a read | A read is retried, like a request that got no answer. A write is not sent again: its status says the server applied or refused it, and a second copy could land after a later write, such as a grant after its revoke. Its error is thrown. A body that arrives whole but is not JSON is an answer: it is thrown, not retried. |
 | `TypeError` (fetch's network-failure class) | yes | Retried. |
 | `ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `ENOTFOUND` | yes | Retried. |
-| Anything else | no | Thrown, and counted as a breaker failure. |
+| Anything else | no | Thrown. Before the status it counts as a breaker failure; from the read of an answered body, such as `IAM_HTTP_RESPONSE_TOO_LARGE`, it counts as an answer. |
 
 Backoff for attempt N is `min(backoffMs * 2^(N-1), 60_000)` plus a random jitter of up to `min(backoffMs, 5000)` ms. The 60-second ceiling exists so a misconfigured `retries` cannot push the delay past `setTimeout`'s 32-bit limit.
 
@@ -247,7 +247,7 @@ Backoff for attempt N is `min(backoffMs * 2^(N-1), 60_000)` plus a random jitter
     HalfOpen --> Open : "probe fails"
     Closed --> Closed : "any response, 4xx included, resets the counter"`} />
 
-**Closed** passes traffic. Each request that ends in a thrown error increments a consecutive-failure counter; any response at all (2xx or 4xx) resets it to zero. At `circuitBreakerThreshold` the circuit opens.
+**Closed** passes traffic. Each request that ends with no answer, after its retries, increments a consecutive-failure counter: a network error, a timeout or a 5xx before any other status came back, and for a read, a body cut off by the network or by `timeoutMs` after the status. An answer resets the counter to zero: a 2xx or 4xx, the error a body turns out to be (not JSON, too large), and the status of a write, whatever then happens to its body. When the caller's own signal ends a call, such as the engine's `adapterTimeoutMs`, the call counts as a failure if no status had come back, and as an answer if one had, so checks the engine gives up on while a slow body arrives do not open the circuit. At `circuitBreakerThreshold` the circuit opens.
 
 **Open** rejects immediately with `IAM_HTTP_CIRCUIT_OPEN` (`meta: { state: 'open' }`), without a fetch attempt, for `circuitBreakerCooldownMs`.
 

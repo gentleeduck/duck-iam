@@ -548,6 +548,10 @@ export class IamHttpAdapter<
     // refused it, and a second copy could land after a later write: a grant sent again after its revoke gives it back.
     const isWrite = init?.method !== undefined
 
+    // The caller's own signal ended the call, such as the engine's `adapterTimeoutMs`: trying again cannot help, since
+    // the signal stays aborted.
+    const callerGaveUp = (): boolean => readOpts?.signal?.aborted === true
+
     let attempt = 0
     let lastError: unknown
     while (attempt <= this._retries) {
@@ -555,16 +559,18 @@ export class IamHttpAdapter<
       try {
         answer = await this._fetchOnce(path, init, readOpts, read)
       } catch (err) {
+        // No status below 500 came back in time, so this counts against the server, whoever gave up.
         lastError = err
-        if (!isTransientError(err) || attempt === this._retries) {
+        if (!isTransientError(err) || attempt === this._retries || callerGaveUp()) {
           this._onCircuitFailure()
           throw err
         }
         await this._backoff(attempt++)
         continue
       }
-      // A read whose body was cut off after the status is retried like one that got no answer.
-      if (answer.kind === 'cut' && !isWrite) {
+      // A read whose body was cut off after the status is retried like one that got no answer. When the caller gave
+      // up, the status counts as the server's answer, as it did before the body was part of the attempt.
+      if (answer.kind === 'cut' && !isWrite && !callerGaveUp()) {
         lastError = answer.error
         if (attempt === this._retries) {
           this._onCircuitFailure()
@@ -623,6 +629,7 @@ export class IamHttpAdapter<
       try {
         return { kind: 'value', value: await read(res, signal) }
       } catch (err) {
+        // A 4xx whose error body the timeout cut short is still a 4xx: the capped read keeps what it got.
         return { kind: isTransientError(err) ? 'cut' : 'error', error: err }
       }
     } finally {

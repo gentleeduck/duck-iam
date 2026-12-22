@@ -474,6 +474,96 @@ describe('IamHttpAdapter I/O failure handling', () => {
     })
   })
 
+  // The engine's `adapterTimeoutMs` ends a call through the caller's signal. The adapter treated that abort as transient:
+  // it backed off and tried again against the aborted signal, and since the body joined the attempt, it counted a slow
+  // body the engine gave up on as the server failing, so a few slow checks opened the circuit.
+  describe('a caller that gives up is not retried', () => {
+    /** Answers 200 with a body that sends `[` and then nothing, ending only when its signal aborts. */
+    const slowBody = (init?: RequestInit): Response => {
+      const signal = init?.signal
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('['))
+          signal?.addEventListener('abort', () => controller.error(signal.reason))
+        },
+      })
+      return new Response(body, { status: 200 })
+    }
+
+    it('stops when the caller gives up while the body is read, and counts the status as the answer', async () => {
+      let calls = 0
+      const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+        calls++
+        return calls === 1 ? slowBody(init) : new Response('[]', { status: 200 })
+      }) as unknown as typeof globalThis.fetch
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        backoffMs: 1,
+        circuitBreakerCooldownMs: 60_000,
+        circuitBreakerThreshold: 1,
+        fetch,
+        retries: 2,
+        timeoutMs: 60_000,
+      })
+      const caller = new AbortController()
+      const read = adapter.listPolicies({ signal: caller.signal })
+      setTimeout(() => caller.abort(), 10)
+      await expect(read).rejects.toThrow(/aborted/)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(await adapter.listPolicies()).toEqual([])
+    })
+
+    it('denies at the engine timeout without opening the circuit, as before the body joined the attempt', async () => {
+      let policyReads = 0
+      const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/attributes')) return new Response('{}', { status: 200 })
+        if (!url.endsWith('/policies')) return new Response('[]', { status: 200 })
+        policyReads++
+        return policyReads === 1 ? slowBody(init) : new Response('[]', { status: 200 })
+      }) as unknown as typeof globalThis.fetch
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        backoffMs: 0,
+        circuitBreakerCooldownMs: 60_000,
+        circuitBreakerThreshold: 1,
+        fetch,
+        retries: 2,
+        timeoutMs: 60_000,
+      })
+      const engine = new IamEngine({ adapter, adapterTimeoutMs: 30, cacheTTL: 0 })
+      expect(await engine.can('user-1', 'read', { attributes: {}, type: 'post' })).toBe(false)
+      // The engine answers at its timeout; give the adapter's own call the time to finish behind it.
+      await new Promise((r) => setTimeout(r, 50))
+      expect(policyReads).toBe(1)
+      expect(await adapter.listPolicies()).toEqual([])
+    })
+
+    it('stops when the caller gives up before the status, and counts one failure, as it did', async () => {
+      const fetch = vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+          }),
+      ) as unknown as typeof globalThis.fetch
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        backoffMs: 1,
+        circuitBreakerCooldownMs: 60_000,
+        circuitBreakerThreshold: 1,
+        fetch,
+        retries: 2,
+        timeoutMs: 60_000,
+      })
+      const caller = new AbortController()
+      const read = adapter.listPolicies({ signal: caller.signal })
+      setTimeout(() => caller.abort(), 10)
+      await expect(read).rejects.toThrow(/aborted/)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      // No status came back, so the server did not answer in time.
+      expect(await rejectsWithCode(adapter.listPolicies(), 'IAM_HTTP_CIRCUIT_OPEN')).toBe(true)
+    })
+  })
+
   describe('circuit breaker half-open', () => {
     it('rejects a concurrent caller while the half-open probe is in flight', async () => {
       let release: (() => void) | undefined
