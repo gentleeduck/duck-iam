@@ -219,19 +219,19 @@ describe('RuleBuilder', () => {
 
   it('forScope() adds scope condition', () => {
     const rule = new RuleBuilder<string, string, string>('r1').forScope('org-1').build()
-    const conditions = 'all' in rule.conditions ? rule.conditions.all : []
+    const conditions = rule.conditions.all ?? []
     expect(conditions.some((c) => 'field' in c && c.field === 'scope' && c.operator === 'eq')).toBe(true)
   })
 
   it('forScope() with multiple scopes uses in operator', () => {
     const rule = new RuleBuilder<string, string, string>('r1').forScope('org-1', 'org-2').build()
-    const conditions = 'all' in rule.conditions ? rule.conditions.all : []
+    const conditions = rule.conditions.all ?? []
     expect(conditions.some((c) => 'field' in c && c.field === 'scope' && c.operator === 'in')).toBe(true)
   })
 
   it('forScope("*") is a no-op', () => {
     const rule = new RuleBuilder<string, string, string>('r1').forScope('*').build()
-    const conditions = 'all' in rule.conditions ? rule.conditions.all : []
+    const conditions = rule.conditions.all ?? []
     expect(conditions.some((c) => 'field' in c && c.field === 'scope')).toBe(false)
   })
 
@@ -240,7 +240,7 @@ describe('RuleBuilder', () => {
       .forScope('org-1')
       .when((w) => w.eq('action', 'read'))
       .build()
-    const conditions = 'all' in rule.conditions ? rule.conditions.all : []
+    const conditions = rule.conditions.all ?? []
     expect(conditions.length).toBe(2) // scope + action
   })
 })
@@ -470,7 +470,7 @@ describe('RuleBuilder (uncovered paths)', () => {
 
   it('forScope drops "*" but keeps concrete scopes from the same call', () => {
     const rule = new RuleBuilder<string, string, string>('r1').forScope('*', 'org-1').build()
-    const conditions = 'all' in rule.conditions ? rule.conditions.all : []
+    const conditions = rule.conditions.all ?? []
     expect(conditions).toEqual([{ field: 'scope', operator: 'eq', value: 'org-1' }])
   })
 

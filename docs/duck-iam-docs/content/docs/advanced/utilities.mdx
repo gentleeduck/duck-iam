@@ -412,8 +412,8 @@ function iamEvalConditionGroup(
 ```
 
 The real evaluation entry points, as opposed to the raw `iamEvaluateOperator`.
-`iamEvalCondition` refuses a user-sourced `matches` pattern, resolves both sides, applies
-the operand-type table, then dispatches. `iamEvalConditionGroup` walks `all` / `any` /
+`iamEvalCondition` refuses a leaf that also carries a group key and a user-sourced `matches`
+pattern, resolves both sides, applies the operand-type table, then dispatches. `iamEvalConditionGroup` walks `all` / `any` /
 `none`.
 
 | Group | Result |
@@ -424,10 +424,14 @@ the operand-type table, then dispatches. `iamEvalConditionGroup` walks `all` / `
 | `{}` (literally no keys) | `true`: no conditions means unconditional |
 | `depth >= IAM_MAX_CONDITION_DEPTH` | **throws** `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'depth', detail }`) |
 | none of the three keys but others (a typo'd `all`, a hand-edited row), or not an object | **throws** `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'unknown-keys', detail }`) |
+| more than one of `all`, `any` and `none`, such as `{ all: [...], none: [...] }` | **throws** `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'several-keys', detail }`) |
+| one of the three keys and another key beside it, such as `{ all: [...], nnone: [...] }` | **throws** `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'unknown-keys', detail }`) |
+| an item with `field` that also carries `all`, `any` or `none` | **throws** `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'leaf-and-group', detail }`) |
 | `all`, `any` or `none` holding something other than an array | **throws** `IAM_CONDITION_ITEMS_NOT_ARRAY` (`meta: { key }`) |
 
 <Callout tone="warning" title="These refuse rather than answering false">
-All three failure paths throw. Reading an uninterpretable group as "no conditions" turns a
+Every failure path throws. A group is refused in the shapes the validator refuses, so a key the
+evaluator does not read can never hold a restriction that is passed over. Reading an uninterpretable group as "no conditions" turns a
 conditional allow into an unconditional one; answering `false` retires a deny just as
 silently, and that one was measured through `engine.can`. Neither verdict is honest about a
 group nobody can interpret, so the group refuses and the engine fails closed on
@@ -462,7 +466,8 @@ function iamMatchesUnconditionally(group: AccessControl.IConditionGroup | undefi
 
 `true` when `iamEvalConditionGroup` returns `true` for this group whatever the request holds: `{}`,
 an empty `all` or an empty `none`. A rule without a `conditions` key is not one of them, so
-`undefined` is `false`.
+`undefined` is `false`. Neither is a group the evaluator refuses, such as `{ all: [], none: [...] }`,
+so a fast path never answers it from a precomputed cell.
 
 ### `iamDetectCatastrophicRegex`, `iamGetCachedRegex`, `iamClearRegexCache`, and the regex constants
 

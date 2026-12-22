@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { PolicyBuilder } from '../../builder'
 import { evalConditionGroup } from '../../conditions/conditions'
+import { hasIamErrorCode } from '../../errors'
 import type { IamRequest } from '../../types'
 import { parsePolicyRow, validatePolicy } from '../validate'
 
@@ -26,6 +27,13 @@ function basePolicy(): Record<string, unknown> {
 
 function issuesFor(policy: unknown): { code: string; path?: string }[] {
   return validatePolicy(policy).issues.map((i) => ({ code: i.code, path: i.path }))
+}
+
+const request: IamRequest.IAccessRequest = {
+  action: 'read',
+  environment: {},
+  resource: { attributes: {}, type: 'post' },
+  subject: { attributes: {}, id: 'u1', roles: [] },
 }
 
 describe('unknown fields', () => {
@@ -136,16 +144,10 @@ describe('a condition group carrying more than one key', () => {
     expect(validatePolicy(twoKeys).valid).toBe(false)
   })
 
-  // An error, not a warning: `any` here would deny, but the evaluator reads `all` alone and allows.
-  it('because the evaluator honours only the first key it finds', () => {
-    const request: IamRequest.IAccessRequest = {
-      action: 'read',
-      environment: {},
-      resource: { attributes: {}, type: 'post' },
-      subject: { attributes: {}, id: 'u1', roles: [] },
-    }
+  // An error, not a warning: `any` here would deny, and reading `all` alone would allow. The evaluator refuses it too.
+  it('and the evaluator refuses it rather than read the first key', () => {
     const group = JSON.parse('{"all":[],"any":[{"field":"subject.id","operator":"eq","value":"nobody"}]}')
-    expect(evalConditionGroup(request, group, 0)).toBe(true)
+    expect(() => evalConditionGroup(request, group, 0)).toThrow('IAM_CONDITION_GROUP_INVALID')
     expect(
       evalConditionGroup(request, JSON.parse('{"any":[{"field":"subject.id","operator":"eq","value":"nobody"}]}'), 0),
     ).toBe(false)
@@ -170,3 +172,43 @@ describe('a condition group carrying more than one key', () => {
     }
   })
 })
+
+/** Whether the evaluator refuses `conditions` as a shape it cannot read. Any other error fails the test. */
+function evaluatorRefuses(conditions: unknown): boolean {
+  try {
+    evalConditionGroup(request, conditions as never, 0)
+    return false
+  } catch (err) {
+    if (hasIamErrorCode(err, 'IAM_CONDITION_GROUP_INVALID')) return true
+    throw err
+  }
+}
+
+const leaf = { field: 'subject.id', operator: 'eq', value: 'u1' }
+
+// SECURITY: a shape the validators refuse used to reach the engine through a seed or an adapter of one's own, and the
+// engine read part of it. Each side must refuse exactly what the other refuses.
+describe('the evaluator refuses the group shapes the validator refuses, and reads the ones it accepts', () => {
+  it.each([
+    ['all and any', { all: [], any: [leaf] }, true],
+    ['none before all', { none: [leaf], all: [] }, true],
+    ['all three', { all: [], any: [], none: [] }, true],
+    ['a second key holding undefined', { all: [leaf], any: undefined }, true],
+    ['an unknown key beside the one key', { all: [], mode: 'strict' }, true],
+    ['a typo of a second key', { all: [leaf], nnone: [leaf] }, true],
+    ['a leaf carrying all', { all: [{ ...leaf, all: [] }] }, true],
+    ['a leaf carrying none', { any: [{ ...leaf, none: [leaf] }] }, true],
+    ['one key', { all: [leaf] }, false],
+    ['an unknown key holding undefined', { all: [leaf], mode: undefined }, false],
+    ['a leaf whose group key holds undefined', { any: [{ ...leaf, all: undefined }] }, false],
+  ])('%s', (_label, conditions, refused) => {
+    const policy = { ...basePolicy(), rules: [{ ...firstRule(), conditions }] }
+    expect(validatePolicy(policy).valid).toBe(!refused)
+    expect(evaluatorRefuses(conditions)).toBe(refused)
+  })
+})
+
+function firstRule(): Record<string, unknown> {
+  const [rule] = basePolicy().rules as Record<string, unknown>[]
+  return { ...rule }
+}

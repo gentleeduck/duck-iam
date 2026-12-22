@@ -118,8 +118,9 @@ Three things in that graph are easy to miss:
   non-matching policy still produces an `IPolicyTrace`, with `targetMatch: false`, an empty
   `rules` array, and `result` set to the engine's `defaultEffect`.
 - `traceGroup` takes a group's `result` from the engine's own evaluator, so it **throws** where
-  the engine refuses to answer. Groups nested more than 10 deep throw the coded `IamError`
-  `IAM_CONDITION_GROUP_INVALID` rather than returning `false`, for example. `traceRule` catches
+  the engine refuses to answer. Groups nested more than 10 deep, or with two of `all`, `any`
+  and `none`, throw the coded `IamError` `IAM_CONDITION_GROUP_INVALID` rather than returning
+  `false`, for example. `traceRule` catches
   that, records its message - the bare code, since an `IamError`'s `message` is just its
   `code` and the detail lives on `meta` - on the rule trace's `conditionError` field, and
   leaves `conditions` as an empty failing `all` group. `tracePolicy` then casts the

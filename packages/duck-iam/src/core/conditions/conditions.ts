@@ -1,7 +1,16 @@
 import { throwIamError } from '../errors'
 import { toErrorText } from '../errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../types'
-import { evalCondition, isCondition, isOperator, MAX_CONDITION_DEPTH, ops, resolveValue } from './conditions.libs'
+import {
+  evalCondition,
+  groupKeyOf,
+  isCondition,
+  isOperator,
+  MAX_CONDITION_DEPTH,
+  ops,
+  refuseGroupKeys,
+  resolveValue,
+} from './conditions.libs'
 
 /**
  * Applies one raw operator to two already-resolved operands, for linters and condition previews.
@@ -56,8 +65,8 @@ function assertItems(
 
 /**
  * Evaluates an `all` (AND) / `any` (OR) / `none` (NOR) condition tree against the request.
- * SECURITY: too deep, a non-object, or unknown keys throw `IAM_CONDITION_GROUP_INVALID`; `false` would retire a
- * deny rule.
+ * SECURITY: too deep, a non-object, more than one of the three keys, or unknown keys throw
+ * `IAM_CONDITION_GROUP_INVALID`; `false` would retire a deny rule.
  * @param req - The access request providing field values.
  * @param group - The condition group to evaluate.
  * @param depth - Current recursion depth (internal, do not set).
@@ -84,15 +93,19 @@ export function evalConditionGroup(
     })
   }
 
-  if ('all' in group) {
+  // SECURITY: refused as the validators refuse it. Read by one of its keys, it would pass over the others.
+  const key = groupKeyOf(group)
+  if (key === null) refuseGroupKeys(group)
+
+  if (key === 'all') {
     return assertItems(group.all, 'all').every((item) => evalItem(req, item, depth + 1, caches))
   }
 
-  if ('any' in group) {
+  if (key === 'any') {
     return assertItems(group.any, 'any').some((item) => evalItem(req, item, depth + 1, caches))
   }
 
-  if ('none' in group) {
+  if (key === 'none') {
     return !assertItems(group.none, 'none').some((item) => evalItem(req, item, depth + 1, caches))
   }
 
@@ -109,12 +122,13 @@ export function evalConditionGroup(
 
 /**
  * Whether {@link evalConditionGroup} returns `true` for this group on any request: `{}`, empty `all`, empty `none`.
- * WARN: an empty `any` is always `false`, not unconditional; key precedence must match `evalConditionGroup`.
+ * WARN: an empty `any` is always `false`, not unconditional, and a group whose keys it refuses is neither; the keys
+ * must be read as `evalConditionGroup` reads them, or the compiled table makes a constant cell of a refused group.
  */
 export function matchesUnconditionally(group: AccessControl.IConditionGroup | undefined): boolean {
   if (group === null || typeof group !== 'object') return false
-  if ('all' in group) return Array.isArray(group.all) && group.all.length === 0
-  if ('any' in group) return false
-  if ('none' in group) return Array.isArray(group.none) && group.none.length === 0
-  return Object.keys(group).length === 0
+  const key = groupKeyOf(group)
+  if (key === 'all') return Array.isArray(group.all) && group.all.length === 0
+  if (key === 'none') return Array.isArray(group.none) && group.none.length === 0
+  return key === '' && Object.keys(group).length === 0
 }

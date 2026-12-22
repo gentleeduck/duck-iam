@@ -8,7 +8,7 @@ function scopeConditionsOf(policy: AccessControl.IPolicy, description: string): 
   const rule = policy.rules.find((r) => r.description === description)
   if (!rule) throw new Error(`no rule described "${description}", have: ${policy.rules.map((r) => r.description)}`)
   const group = rule.conditions
-  if (!group || !('all' in group)) throw new Error('expected an `all` group')
+  if (!group || group.all === undefined) throw new Error('expected an `all` group')
   return group.all.filter((c) => 'field' in c && c.field === 'scope')
 }
 

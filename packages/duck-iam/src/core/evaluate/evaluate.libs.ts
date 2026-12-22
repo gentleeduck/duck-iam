@@ -2,7 +2,9 @@
 import { textListProblem } from '../../shared/text-list'
 import { evalConditionGroup, matchesUnconditionally } from '../conditions/conditions'
 import {
+  groupKeyOf,
   isOperator,
+  leafHasGroupKey,
   MAX_CONDITION_DEPTH,
   OPERAND_TYPES,
   operandHasType,
@@ -399,6 +401,7 @@ function needsConditionEval(c: AccessControl.IConditionGroup | undefined): boole
 
 /** Whether evaluating one condition can throw: see {@link conditionsMayThrow}. */
 function conditionMayThrow(condition: object): boolean {
+  if (leafHasGroupKey(condition)) return true
   const field = Reflect.get(condition, 'field')
   const operator = Reflect.get(condition, 'operator')
   if (typeof field !== 'string' || !isOperator(operator)) return true
@@ -420,8 +423,9 @@ function conditionMayThrow(condition: object): boolean {
  */
 function conditionsMayThrow(group: unknown, depth = 0): boolean {
   if (depth >= MAX_CONDITION_DEPTH || group === null || typeof group !== 'object') return true
-  const key = (['all', 'any', 'none'] as const).find((name) => name in group)
-  if (key === undefined) return Object.keys(group).length !== 0
+  const key = groupKeyOf(group)
+  if (key === null) return true
+  if (key === '') return Object.keys(group).length !== 0
   const items: unknown = Reflect.get(group, key)
   if (!Array.isArray(items)) return true
   return items.some((item: unknown) => {

@@ -262,7 +262,7 @@ interface AccessControl.ICondition {
   readonly value?: IamPrimitives.AttributeValue
 }
 type AccessControl.IConditionGroup = IConditionAll | IConditionAny | IConditionNone
-// { all: [...] } | { any: [...] } | { none: [...] }
+// { all: [...] } | { any: [...] } | { none: [...] }, exactly one key each
 
 type IamPrimitives.Scalar = string | number | boolean | null
 type IamPrimitives.AttributeValue = Scalar | Scalar[] | Record<string, Scalar>

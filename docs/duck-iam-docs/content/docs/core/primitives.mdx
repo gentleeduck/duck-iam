@@ -272,14 +272,16 @@ interface ICondition {
   readonly value?: IamPrimitives.AttributeValue
 }
 
-interface IConditionAll  { readonly all:  ReadonlyArray<ICondition | IConditionGroup> }
-interface IConditionAny  { readonly any:  ReadonlyArray<ICondition | IConditionGroup> }
-interface IConditionNone { readonly none: ReadonlyArray<ICondition | IConditionGroup> }
+type Items = ReadonlyArray<ICondition | IConditionGroup>
+
+interface IConditionAll  { readonly all:  Items; readonly any?: never; readonly none?: never }
+interface IConditionAny  { readonly any:  Items; readonly all?: never; readonly none?: never }
+interface IConditionNone { readonly none: Items; readonly all?: never; readonly any?: never }
 
 type IConditionGroup = IConditionAll | IConditionAny | IConditionNone
 ```
 
-The three arms are named interfaces rather than anonymous object literals on purpose: a schema generator that walks anonymous arms inlines the recursive tree into itself until the stack goes. Exactly one key must be present. Groups nest. One nested deeper than `MAX_CONDITION_DEPTH` (10) throws `IAM_CONDITION_GROUP_INVALID`, and its policy votes as a whole: deny when it has any deny rule, otherwise `defaultEffect`.
+The three arms are named interfaces rather than anonymous object literals on purpose: a schema generator that walks anonymous arms inlines the recursive tree into itself until the stack goes. Exactly one key must be present, and the `?: never` keys make a second one a type error. The engine refuses a group with two keys, or with any other key beside its one, by throwing `IAM_CONDITION_GROUP_INVALID`, and so it refuses a leaf that also carries a group key. To read a group's items, test the key's value (`group.all !== undefined`): `'all' in group` keeps all three arms, so it no longer narrows `group.all` to the list. Groups nest. One nested deeper than `MAX_CONDITION_DEPTH` (10) throws `IAM_CONDITION_GROUP_INVALID`, and its policy votes as a whole: deny when it has any deny rule, otherwise `defaultEffect`.
 
 ### `AccessControl.IRule`
 

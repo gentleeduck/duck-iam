@@ -38,7 +38,7 @@ describe('matchesScope treats an empty scope as a value, not a wildcard', () => 
 // comparison enforce it, so they are pinned too.
 function scopeConditionValue(policy: AccessControl.IPolicy): string | undefined {
   const group = policy.rules[0]?.conditions
-  if (group === undefined || !('all' in group)) throw new Error('expected an `all` group')
+  if (group === undefined || group.all === undefined) throw new Error('expected an `all` group')
   for (const item of group.all) {
     if ('field' in item && item.field === 'scope') return typeof item.value === 'string' ? item.value : undefined
   }

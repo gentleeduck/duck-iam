@@ -198,7 +198,7 @@ describe('rolesToPolicy()', () => {
     for (const rule of policy.rules) {
       expect(rule.effect).toBe('allow')
       // Each rule should require subject.roles contains the role id
-      const conditions = 'all' in rule.conditions ? rule.conditions.all : []
+      const conditions = rule.conditions.all ?? []
       const hasRoleCheck = conditions.some(
         (c) => 'field' in c && c.field === 'subject.roles' && c.operator === 'contains',
       )
@@ -221,7 +221,7 @@ describe('rolesToPolicy()', () => {
     const rules = policy.rules.filter((r) => r.description?.startsWith('Org Editor:'))
     expect(rules.length).toBe(1)
 
-    const conditions = 'all' in rules[0]!.conditions ? rules[0]!.conditions.all : []
+    const conditions = rules[0]!.conditions.all ?? []
     const hasScopeCheck = conditions.some(
       (c) => 'field' in c && c.field === 'scope' && c.operator === 'eq' && c.value === 'org-1',
     )
@@ -236,7 +236,7 @@ describe('rolesToPolicy()', () => {
       permissions: [{ action: 'read', resource: 'post' }],
     }
     const policy = rolesToPolicy([globalRole])
-    const conditions = 'all' in policy.rules[0]!.conditions ? policy.rules[0]!.conditions.all : []
+    const conditions = policy.rules[0]!.conditions.all ?? []
     const hasScopeCheck = conditions.some((c) => 'field' in c && c.field === 'scope')
     expect(hasScopeCheck).toBe(false)
   })
@@ -258,7 +258,7 @@ describe('rolesToPolicy()', () => {
     const policy = rolesToPolicy([condRole])
     const rule = policy.rules[0]!
     // Two siblings: the base group, then the author's group whole, so its depth doesn't depend on its key.
-    const top = 'all' in rule.conditions ? rule.conditions.all : []
+    const top = rule.conditions.all ?? []
     expect(top).toHaveLength(2)
     const fields = JSON.stringify(top)
     expect(fields).toContain('subject.roles')

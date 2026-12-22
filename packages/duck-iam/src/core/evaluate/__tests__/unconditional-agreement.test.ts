@@ -57,9 +57,10 @@ const SHAPES: Array<{ conditions: unknown; label: string; unconditional: boolean
     unconditional: false,
   },
   {
+    // Refused, as the validators refuse two keys. Read by its `all` alone, it was taken for no condition at all.
     conditions: { all: [], any: [{ field: 'subject.id', operator: 'eq', value: 'nobody' }] },
     label: 'empty `all` beside a real `any`',
-    unconditional: true,
+    unconditional: false,
   },
   {
     conditions: { all: [{ field: 'subject.id', operator: 'eq', value: 'nobody' }], any: [] },

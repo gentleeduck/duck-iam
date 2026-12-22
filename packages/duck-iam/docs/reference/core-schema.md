@@ -99,11 +99,15 @@ stop, but given anonymous arms it inlines the tree into itself until the stack
 goes — `nestia sdk` died with SIGSEGV and no message.
 
 Exactly one key must be present. `{ all: [...], any: [...] }` is refused
-(`INVALID_CONDITION`), because `evalConditionGroup` reads one key and ignores
-the rest: the author's second restriction is simply gone. The test at
-`src/core/validate/__tests__/validate-unknown-keys.test.ts` measures it —
-`{ all: [], any: [<a condition that fails>] }` evaluates to `true`, while the
-`any` alone evaluates to `false`.
+(`INVALID_CONDITION`), and since 6.0.1 `evalConditionGroup` refuses it too,
+with `IAM_CONDITION_GROUP_INVALID` (`reason: 'several-keys'`). Up to 6.0.0 the
+evaluator read one key and ignored the rest, so the author's second restriction
+was simply gone. The same goes for a group with another key beside its one
+(`UNKNOWN_FIELD` here, `reason: 'unknown-keys'` there) and a leaf that also
+carries a group key (`UNKNOWN_FIELD`, `reason: 'leaf-and-group'`). The test at
+`src/core/validate/__tests__/validate-unknown-keys.test.ts` holds the validator
+and the evaluator to the same answer for each of these shapes. The type refuses
+two keys as well: each arm declares the other two keys as `?: never`.
 
 Nesting is capped at `MAX_CONDITION_DEPTH` = 10 (`conditions.libs.ts`).
 Deeper than that is `LIMIT_EXCEEDED`, and the comparison in the validator is
@@ -478,7 +482,7 @@ Errors block. Warnings do not.
 | `INVALID_ALGORITHM` | error | policy | `algorithm` is not one of the four | Use `deny-overrides`, `allow-overrides`, `first-match` or `highest-priority` |
 | `INVALID_EFFECT` | error | rule | `effect` is not `allow` or `deny` | — |
 | `INVALID_RULE` | error | rule | The rule is not a plain object (`null`, a string, an array) | — |
-| `INVALID_CONDITION` | error | condition | Not an object; no `all`/`any`/`none` key; **more than one** of them; the group key's value is not an array | Split a multi-key group into nested single-key groups. The evaluator honours only one key, so the others are silently dropped |
+| `INVALID_CONDITION` | error | condition | Not an object; no `all`/`any`/`none` key; **more than one** of them; the group key's value is not an array | Split a multi-key group into nested single-key groups. The evaluator refuses such a group too, and its policy then votes as one it cannot evaluate |
 | `INVALID_OPERATOR` | error | condition | `operator` is absent or outside the 19 | See §3.5 |
 | `MISSING_VALUE` | error | condition | An operator other than `exists`/`not_exists` has no `value`, or has `value: undefined` | Supply an operand. `JSON.stringify` drops `undefined`, so both spellings arrive at a store identically, and the evaluator throws `IAM_CONDITION_OPERAND_TYPE` on both |
 | `OPERAND_TYPE_MISMATCH` | error | condition | The operand's type does not match what the operator compares. See the matrix in §3.5 | Fix the operand type. `nin: 'gold'` should be `nin: ['gold']` |

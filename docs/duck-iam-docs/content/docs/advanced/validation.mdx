@@ -88,7 +88,9 @@ and `validateRole` find every such row, and `engine.preload({ validator: true })
 the whole store at boot and throws `IAM_ENGINE_PRELOAD_VALIDATION_FAILED` if any row fails. Inside a condition,
 `evalCondition` re-applies the operand-type table and throws the coded `IamError`
 `IAM_CONDITION_OPERAND_TYPE`, a bad `matches` pattern throws `IAM_CONDITION_PATTERN_REFUSED`,
-and an over-deep group throws `IAM_CONDITION_GROUP_INVALID`. Each makes the policy
+and an over-deep group throws `IAM_CONDITION_GROUP_INVALID`, as does a group with two keys or
+a stray key beside its one, and a leaf that also carries a group: the shapes the validator
+refuses. Each makes the policy
 Indeterminate: it denies if it holds a deny rule, else it votes `defaultEffect`. The validator
 makes that path rare; it is not the only line.
 </Callout>

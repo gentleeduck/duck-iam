@@ -431,9 +431,11 @@ A rule's `conditions` is an `AccessControl.IConditionGroup`: exactly one of
 export function evalConditionGroup(req, group, depth = 0, caches?): boolean {
   if (depth >= MAX_CONDITION_DEPTH) throwIamError('IAM_CONDITION_GROUP_INVALID', { reason: 'depth', ... })
   if (group === null || typeof group !== 'object') throwIamError('IAM_CONDITION_GROUP_INVALID', { reason: 'unknown-keys', ... })
-  if ('all' in group)  return assertItems(group.all,  'all' ).every((i) => evalItem(req, i, depth + 1, caches))
-  if ('any' in group)  return assertItems(group.any,  'any' ).some ((i) => evalItem(req, i, depth + 1, caches))
-  if ('none' in group) return !assertItems(group.none,'none').some ((i) => evalItem(req, i, depth + 1, caches))
+  const key = groupKeyOf(group) // 'all' | 'any' | 'none', '' for none of them, null for keys the validator refuses
+  if (key === null) refuseGroupKeys(group) // reason 'several-keys' or 'unknown-keys'
+  if (key === 'all')  return assertItems(group.all,  'all' ).every((i) => evalItem(req, i, depth + 1, caches))
+  if (key === 'any')  return assertItems(group.any,  'any' ).some ((i) => evalItem(req, i, depth + 1, caches))
+  if (key === 'none') return !assertItems(group.none,'none').some ((i) => evalItem(req, i, depth + 1, caches))
   if (Object.keys(group).length === 0) return true
   throwIamError('IAM_CONDITION_GROUP_INVALID', { reason: 'unknown-keys', ... })
 }
@@ -441,9 +443,19 @@ export function evalConditionGroup(req, group, depth = 0, caches?): boolean {
 
 Behaviours that follow from that shape:
 
-- **Key precedence is `all` > `any` > `none`, and extra keys are ignored.**
-  `{ all: [], any: [<something false>] }` evaluates `all` and returns `true`.
-  The validator reports a multi-key group; the evaluator does not.
+- **A group has one key and nothing else, as the validator says.**
+  `groupKeyOf` (`conditions.libs.ts`) counts keys the way
+  `validateConditionGroup` does: a group key with `in`, and any other key only
+  when it is the group's own, enumerable and not `undefined`. A group with two
+  of `all`, `any` and `none` throws `reason: 'several-keys'`, and a group with
+  another key beside its one throws `reason: 'unknown-keys'`, both naming the
+  keys. Up to 6.0.0 the evaluator read the first key and ignored the rest, so
+  `{ all: [], any: [<something false>] }` returned `true` and a restriction
+  written in the second key never ran. `groupKeyOf` allocates nothing; the
+  message is built only on the way to the throw.
+- **A leaf that also carries `all`, `any` or `none`** throws
+  `reason: 'leaf-and-group'` from `evalCondition`, before the operator is
+  read. Read as a leaf, the group it carried would be passed over.
 - **`{}` is unconditionally true.** So is `{ all: [] }` (`.every` on empty) and
   `{ none: [] }`. `{ any: [] }` is unconditionally **false** — `.some` on empty.
 - **`MAX_CONDITION_DEPTH` is 10** (`conditions.libs.ts`) and the comparison
@@ -467,10 +479,10 @@ Behaviours that follow from that shape:
 // conditions.ts
 export function matchesUnconditionally(group: AccessControl.IConditionGroup | undefined): boolean {
   if (group === null || typeof group !== 'object') return false
-  if ('all' in group) return Array.isArray(group.all) && group.all.length === 0
-  if ('any' in group) return false
-  if ('none' in group) return Array.isArray(group.none) && group.none.length === 0
-  return Object.keys(group).length === 0
+  const key = groupKeyOf(group)
+  if (key === 'all') return Array.isArray(group.all) && group.all.length === 0
+  if (key === 'none') return Array.isArray(group.none) && group.none.length === 0
+  return key === '' && Object.keys(group).length === 0
 }
 ```
 
@@ -482,7 +494,10 @@ one-directional: `true` promises `evalConditionGroup` would also answer `true`;
 false, which is not the same as unconditional — skipping the evaluator for it
 would turn a rule that never fires into one that always does. Two fast paths
 used to classify this themselves, both read `{ typo: 1 }` as "no conditions",
-and every divergence ran prod-allows / dev-denies.
+and every divergence ran prod-allows / dev-denies. It reads the keys through
+`groupKeyOf` for the same reason: up to 6.0.0 it read `{ all: [], none: [x] }`
+by its `all` alone, so the compiled table made a constant allow cell, or a
+plain role grant, of a group the evaluator should have refused.
 
 ---
 
@@ -592,7 +607,7 @@ never by string-matching `err.name`.
 | Code | Thrown when |
 |---|---|
 | `IAM_CONDITION_OPERAND_TYPE` | operand absent, wrongly typed, or a `$`-reference that resolved to nothing |
-| `IAM_CONDITION_GROUP_INVALID` | group nested past `MAX_CONDITION_DEPTH`, not an object, or carrying no recognised key |
+| `IAM_CONDITION_GROUP_INVALID` | group nested past `MAX_CONDITION_DEPTH`, not an object, carrying no recognised key, carrying more than one, or carrying another key beside its one; or a leaf that also carries a group key |
 | `IAM_CONDITION_ITEMS_NOT_ARRAY` | `all` / `any` / `none`'s value is not an array |
 | `IAM_CONDITION_OPERATOR_UNKNOWN` | the operator is not one of `ops`' own keys — an unknown name, a typo, or anything that is not text, such as the list `['eq']` |
 | `IAM_CONDITION_REGEX_INPUT_TOO_LARGE` | `matches` field exceeds `MAX_REGEX_INPUT_LENGTH` (2048 UTF-16 code units) |

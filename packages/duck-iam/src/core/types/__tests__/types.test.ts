@@ -52,6 +52,39 @@ type ResCtx = { resourceAttributes: { post: { ownerId: string }; comment: { flag
 type _ResolvedNarrow = Expect<Equal<DotPath.ResolvedResourceAttrPaths<ResCtx, 'post'>, 'ownerId'>>
 type _ResolvedWildcard = Expect<Equal<DotPath.ResolvedResourceAttrPaths<ResCtx, '*'>, 'ownerId' | 'flagged'>>
 
+// AccessControl.IConditionGroup holds exactly one of `all`, `any` and `none`, as the engine reads it.
+type Items = readonly AccessControl.ICondition[]
+type _GroupOneKey = Expect<Extends<{ readonly none: Items }, AccessControl.IConditionGroup>>
+type _GroupRejectsAllAndNone = Expect<
+  Equal<Extends<{ readonly all: Items; readonly none: Items }, AccessControl.IConditionGroup>, false>
+>
+type _GroupRejectsAnyAndNone = Expect<
+  Equal<Extends<{ readonly any: Items; readonly none: Items }, AccessControl.IConditionGroup>, false>
+>
+type _GroupRejectsAllThree = Expect<
+  Equal<
+    Extends<{ readonly all: Items; readonly any: Items; readonly none: Items }, AccessControl.IConditionGroup>,
+    false
+  >
+>
+// What the `When` builder's `buildAll()` returns is still a group.
+type _GroupTakesBuilderOutput = Expect<
+  Extends<
+    { readonly all: ReadonlyArray<AccessControl.ICondition | AccessControl.IConditionGroup> },
+    AccessControl.IConditionGroup
+  >
+>
+const ownerRule: AccessControl.IRule = {
+  actions: ['edit'],
+  // @ts-expect-error - "owners, except drafts" in one group: the engine refuses it, so the type does too.
+  conditions: { all: [{ field: 'resource.attributes.ownerId', operator: 'eq', value: '$subject.id' }], none: [] },
+  effect: 'allow',
+  id: 'edit-own',
+  priority: 1,
+  resources: ['doc'],
+}
+void ownerRule
+
 // AccessControl mode-conditional returns.
 type _ModeResultProd = Expect<Equal<AccessControl.ModeResult<'production'>, boolean>>
 type _ModeResultDev = Expect<Equal<AccessControl.ModeResult<'development'>, AccessControl.IDecision>>

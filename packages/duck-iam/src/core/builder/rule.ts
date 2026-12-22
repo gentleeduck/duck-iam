@@ -224,7 +224,8 @@ export class RuleBuilder<
 
     if (this._scopeCondition) {
       conditions = {
-        all: 'all' in conditions ? [this._scopeCondition, ...conditions.all] : [this._scopeCondition, conditions],
+        all:
+          conditions.all === undefined ? [this._scopeCondition, conditions] : [this._scopeCondition, ...conditions.all],
       }
     }
 

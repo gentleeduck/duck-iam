@@ -516,6 +516,79 @@ export function isCondition(
   return 'field' in item
 }
 
+/** The keys a condition group is read by. */
+type GroupKey = 'all' | 'any' | 'none'
+
+const GROUP_KEYS: readonly GroupKey[] = ['all', 'any', 'none']
+
+/** Whether `node` holds `key` the way `checkKnownKeys` counts one: as its own, enumerable, and not `undefined`. */
+function holdsOwn(node: object, key: string): boolean {
+  return Object.prototype.propertyIsEnumerable.call(node, key) && Reflect.get(node, key) !== undefined
+}
+
+/**
+ * The one key a condition group is read by, `''` when it has none of the three, or `null` when the validators refuse its
+ * keys: more than one of `all`, `any` and `none`, or another key beside its one. Counts as `validateConditionGroup`
+ * does: a group key with `in`, and any other key only when {@link holdsOwn} holds it.
+ * SECURITY: read by its first key, a group passes over the others, and any restriction written in them.
+ * PERF: allocates nothing, since it runs for every group of every check.
+ */
+export function groupKeyOf(group: object): GroupKey | '' | null {
+  const all = 'all' in group
+  const any = 'any' in group
+  const none = 'none' in group
+  if ((all && (any || none)) || (any && none)) return null
+  const key = all ? 'all' : any ? 'any' : none ? 'none' : ''
+  // As the validator, which looks for other keys only on an object that is not an array.
+  if (key === '' || Array.isArray(group)) return key
+  for (const name in group) {
+    if (name !== key && holdsOwn(group, name)) return null
+  }
+  return key
+}
+
+/** Throws `IAM_CONDITION_GROUP_INVALID` for a group {@link groupKeyOf} refuses, naming the keys it found. */
+export function refuseGroupKeys(group: object): never {
+  const present = GROUP_KEYS.filter((key) => key in group)
+  if (present.length > 1) {
+    throwIamError('IAM_CONDITION_GROUP_INVALID', {
+      reason: 'several-keys',
+      detail: `condition group has ${present.join(' and ')}; exactly one of "all", "any" or "none" is read`,
+    })
+  }
+  const others = Object.keys(group).filter((name) => name !== present[0] && holdsOwn(group, name))
+  throwIamError('IAM_CONDITION_GROUP_INVALID', {
+    reason: 'unknown-keys',
+    detail: `condition group has ${present[0]} and also ${others.join(', ')}, which nothing reads`,
+  })
+}
+
+/**
+ * Whether a leaf also carries `all`, `any` or `none`, seen as `validateConditionItem` sees one: through
+ * {@link holdsOwn}. {@link evalCondition} refuses such a leaf.
+ * SECURITY: a leaf is read as a leaf, so the group it carries would be passed over, and a restriction with it.
+ */
+export function leafHasGroupKey(cond: object): boolean {
+  // NOTE: a caller of the exported `evalCondition` can hand it anything. A primitive is no leaf, and `in` would throw a
+  // bare `TypeError` on it before the coded refusals below could name it.
+  if (typeof cond !== 'object' || cond === null) return false
+  // PERF: `in` first. It is cheap, false for nearly every leaf, and true wherever `holdsOwn` is.
+  return (
+    ('all' in cond && holdsOwn(cond, 'all')) ||
+    ('any' in cond && holdsOwn(cond, 'any')) ||
+    ('none' in cond && holdsOwn(cond, 'none'))
+  )
+}
+
+/** Throws `IAM_CONDITION_GROUP_INVALID` for a leaf {@link leafHasGroupKey} refuses, naming the keys it carries. */
+function refuseLeafWithGroup(cond: AccessControl.ICondition): never {
+  const keys = GROUP_KEYS.filter((key) => holdsOwn(cond, key))
+  throwIamError('IAM_CONDITION_GROUP_INVALID', {
+    reason: 'leaf-and-group',
+    detail: `condition on ${toErrorText(cond.field)} also has ${keys.join(' and ')}; an item is a condition or a group, not both`,
+  })
+}
+
 /** Resolves a `$`-prefixed reference (e.g. `$subject.id`) against the request; other values pass through unchanged. */
 export function resolveValue(
   req: IamRequest.IAccessRequest,
@@ -545,7 +618,9 @@ export function evalCondition(
   cond: AccessControl.ICondition,
   caches?: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> },
 ): boolean {
-  // SECURITY: first, since every check below goes by the operator's name. Unknown is Indeterminate; `false` would
+  // SECURITY: the shape before what it holds. The validators refuse a leaf that carries a group too.
+  if (leafHasGroupKey(cond)) refuseLeafWithGroup(cond)
+  // SECURITY: next, since every check below goes by the operator's name. Unknown is Indeterminate; `false` would
   // retire a deny rule.
   if (!isOperator(cond.operator)) {
     throwIamError('IAM_CONDITION_OPERATOR_UNKNOWN', { operator: toErrorText(cond.operator), field: cond.field })

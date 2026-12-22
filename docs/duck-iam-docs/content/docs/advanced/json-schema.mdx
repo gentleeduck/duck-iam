@@ -138,7 +138,7 @@ Neither checks a policy's `id` or `name`, or a rule's `id`.
 `conditionGroup` is a `oneOf` over three single-key objects (`{ all }`, `{ any }`, and
 `{ none }`, each `additionalProperties: false` and requiring its key) so a
 `{ all: [...], any: [...] }` group is a schema violation, matching the runtime's
-`INVALID_CONDITION`.
+`INVALID_CONDITION` and the evaluator, which throws `IAM_CONDITION_GROUP_INVALID` for it.
 
 Nesting is **not** a self-recursive `$ref`. It is a finite chain generated from
 `MAX_CONDITION_DEPTH`: `conditionList` admits a `condition` or a `conditionGroup1`,

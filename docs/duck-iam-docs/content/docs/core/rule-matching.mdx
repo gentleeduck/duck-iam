@@ -58,7 +58,7 @@ Policy targets use the same matchers (`policyTargetsActionResource`), so the rul
 
 ## Condition groups
 
-A condition group is one of three shapes, and groups nest.
+A condition group is one of three shapes, each with exactly one key, and groups nest.
 
 ```ts
 type IConditionGroup =
@@ -71,8 +71,8 @@ type IConditionGroup =
 
 - `all` with `every`, `any` with `some`, `none` with `!some`. The entries are read in order, and reading stops as soon as the answer is known.
 - `{}`, an empty `all` and an empty `none` are `true`. An empty `any` is `false`.
-- A group it cannot read throws instead of answering `false`, which would switch off a deny rule. `IAM_CONDITION_GROUP_INVALID` stands for a group nested deeper than `MAX_CONDITION_DEPTH` (10), one that is not an object, or one with none of the three keys. `IAM_CONDITION_ITEMS_NOT_ARRAY` stands for a key that holds no list. The policy then casts the vote of [a condition that cannot be answered](/duck-iam/core/policies/conditions).
-- A leaf is anything with a `field` key (`isCondition`).
+- A group it cannot read throws instead of answering `false`, which would switch off a deny rule. `IAM_CONDITION_GROUP_INVALID` stands for a group nested deeper than `MAX_CONDITION_DEPTH` (10), one that is not an object, one with none of the three keys, one with more than one of them, or one with another key beside its one. The engine refuses the shapes the validator refuses, rather than read one key and pass over the rest. `IAM_CONDITION_ITEMS_NOT_ARRAY` stands for a key that holds no list. The policy then casts the vote of [a condition that cannot be answered](/duck-iam/core/policies/conditions).
+- A leaf is anything with a `field` key (`isCondition`). A leaf that also carries `all`, `any` or `none` throws `IAM_CONDITION_GROUP_INVALID` (`reason: 'leaf-and-group'`), since an item is a condition or a group, not both.
 
 ## Field resolution
 

@@ -87,12 +87,21 @@ describe('one condition where a permission needs a group of them', () => {
     it.each([
       ['holds', idIs('u1'), true],
       ['does not hold', idIs('u2'), false],
-      // On its own, `all: []` is no condition at all.
-      ['does not hold, beside an empty `all`', { ...idIs('u2'), all: [] }, false],
-      ['holds, beside an empty `any`', { ...idIs('u1'), any: [] }, true],
     ])('is that condition: %s', async (_label, conditions, expected) => {
       const permission = { ...target, conditions } as unknown as AccessControl.IPermission
       expect(await verdicts({ id: 'r' }, permission, 'flat')).toEqual(everywhere(expected))
+    })
+
+    // The validators refuse a condition that carries a group too. Read as a condition it was judged by that alone,
+    // and read as a group by its other keys, where an empty `all` is no condition at all.
+    it.each([
+      ['an empty `all`, beside one that does not hold', { ...idIs('u2'), all: [] }],
+      ['an empty `all`, beside one that holds', { ...idIs('u1'), all: [] }],
+      ['an empty `any`, beside one that holds', { ...idIs('u1'), any: [] }],
+    ])('carrying a group too fails that permission and no other: %s', async (_label, conditions) => {
+      const broken = { ...target, conditions } as unknown as AccessControl.IPermission
+      expect(await verdicts({ id: 'r' }, broken, 'flat')).toEqual(everywhere(false))
+      expect(await verdicts({ id: 'r' }, [broken, target], 'flat')).toEqual(everywhere(true))
     })
 
     it.each(['"owner"', '7', '{"all":"owner"}', '{"all":["owner"]}', '{"all":[null]}', '{"all":[{"any":[7]}]}'])(

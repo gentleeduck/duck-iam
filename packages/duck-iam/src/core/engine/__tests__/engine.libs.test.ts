@@ -103,9 +103,9 @@ function branch(group: AccessControl.IConditionGroup | undefined, key: 'all' | '
   if (group === undefined || !(key in group)) {
     throw new Error(`expected a "${key}" condition group, got ${JSON.stringify(group)}`)
   }
-  if (key === 'all' && 'all' in group) return group.all
-  if (key === 'any' && 'any' in group) return group.any
-  if (key === 'none' && 'none' in group) return group.none
+  if (key === 'all' && group.all !== undefined) return group.all
+  if (key === 'any' && group.any !== undefined) return group.any
+  if (key === 'none' && group.none !== undefined) return group.none
   throw new Error(`unreachable: "${key}" branch missing after the guard`)
 }
 

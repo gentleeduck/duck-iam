@@ -26,13 +26,16 @@ function traceLeaf(req: IamRequest.IAccessRequest, cond: AccessControl.IConditio
   return { type: 'condition', field: cond.field, operator: cond.operator, expected, actual, result }
 }
 
-/** A group's items, and the key the engine reads them under. `{}` is no conditions, the same as an empty `all`. */
+/**
+ * A group's items, and the key the engine reads them under. `{}` is no conditions, the same as an empty `all`.
+ * NOTE: called once `evalConditionGroup` has read the group, so it holds one of the keys, with a list, or none.
+ */
 function itemsOf(
   group: AccessControl.IConditionGroup,
 ): [Explain.IGroupTrace['logic'], ReadonlyArray<AccessControl.ICondition | AccessControl.IConditionGroup>] {
-  if ('all' in group) return ['all', group.all]
-  if ('any' in group) return ['any', group.any]
-  if ('none' in group) return ['none', group.none]
+  if (group.all !== undefined) return ['all', group.all]
+  if (group.any !== undefined) return ['any', group.any]
+  if (group.none !== undefined) return ['none', group.none]
   return ['all', []]
 }
 
