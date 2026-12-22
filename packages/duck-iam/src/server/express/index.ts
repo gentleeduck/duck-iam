@@ -19,7 +19,6 @@ import {
   type IamIAdminAuthzOk,
   type IamResourceAttributesContext,
   iamActionForMethod,
-  iamAdminActorOptions,
   iamAuditIdOf,
   iamDefaultResource,
   iamExtractEnvironment,
@@ -31,6 +30,7 @@ import {
   iamRunAdminAuthz,
   iamWithAdminAudit,
 } from '../generic'
+import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 
 /** Minimal Express request shape. */
 export interface Req {
@@ -634,7 +634,7 @@ export function iamAdminRouter<
             onAuditHookError,
             includeErrorMessage,
           },
-          () => handler(req, res, iamAdminActorOptions(authz.actor, getMutationActor)),
+          async () => handler(req, res, await iamSettledAdminActorOptions(authz.actor, getMutationActor)),
         )
       } catch (err) {
         // A rejected body is the caller's mistake: answer 400, since a 500 invites retrying what can never succeed.

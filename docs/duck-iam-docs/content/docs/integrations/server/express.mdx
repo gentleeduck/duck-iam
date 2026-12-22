@@ -347,7 +347,7 @@ Mutations write `req.method` and `req.path ?? req.url ?? ''` into the audit even
 | `onUnauthorized` | `(req, res) => void` | `401 { error: 'Unauthorized' }` | Replaces the response to a refused `authorize`. One that has sent nothing a second after it returns gets the default 401; one that throws or rejects hands its error to `onError`. |
 | `onError` | `(err, req, res) => void` | `500 { error: 'Internal server error' }` | Same three-argument shape as the gates, and the same rules: one that has sent nothing a second after it returns gets the default 500, and so does one that fails, whose error is logged. |
 | `onAdminMutation` | `IamAdminAudit.Hook` | none | Fire-and-forget, fires on success and failure, never on GET. |
-| `getMutationActor` | `(actor: IamAdminActor) => string \| undefined` | none | Names the caller for `engine.admin`, which the adapters store as `created_by` / `updated_by`. A string from `authorize` is used without it; an object names nobody until this picks the field. |
+| `getMutationActor` | `(actor: IamAdminActor) => string \| undefined` | none | Names the caller for `engine.admin`, which the adapters store as `created_by` / `updated_by`. A string from `authorize` is used without it; an object names nobody until this picks the field. An async one is awaited, and one that throws or rejects refuses the write. |
 | `redactPath` | `(path: string) => string` | identity | Rewrites `event.path` before the hook. |
 | `onAuditHookError` | `(err, event) => void` | `console.error` | Sink for a throwing hook. |
 | `includeErrorMessage` | `boolean` | `false` | `event.error` becomes `err.message` instead of the class name. |

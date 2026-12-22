@@ -46,6 +46,10 @@ error it resolves to is now thrown, and a builder that fails throws its own erro
 **The Nest guard awaits an async `getUserId`.** It read the promise as no subject, so every request got a 401, and a
 promise that rejected went unhandled. It now reaches `onError`, as on the other frameworks.
 
+**An async `getMutationActor` is awaited.** The admin routers read its promise as no actor, so every write was
+recorded as nobody's, and a promise that rejected stopped the process. It is now awaited, and one that rejects refuses
+the write, as one that throws already did.
+
 **An async `redactPath` is awaited before the audit hook runs.** The hook got its promise for `event.path`, and a
 promise that rejected stopped the process. The hook now sees the path it resolves to, and one that rejects is treated
 as a redactor that throws: the hook is skipped and the error goes to `onAuditHookError`.

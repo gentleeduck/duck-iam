@@ -511,7 +511,7 @@ export const DELETE = h.revokeRole
 | `onUnauthorized` | `(req) => Response` | `401 { error: 'Unauthorized' }` | Replaces the response to a refused `authorize`. |
 | `onError` | `(err, req) => Response` | `500 { error: 'Internal server error' }` | Wraps a throwing `authorize`, param resolution, or handler. |
 | `onAdminMutation` | `IamAdminAudit.Hook` | none | Fire-and-forget, fires on success and failure, never on a read. |
-| `getMutationActor` | `(actor: IamAdminActor) => string \| undefined` | none | Names the caller for `engine.admin`, which the adapters store as `created_by` / `updated_by`. A string from `authorize` is used without it; an object names nobody until this picks the field. |
+| `getMutationActor` | `(actor: IamAdminActor) => string \| undefined` | none | Names the caller for `engine.admin`, which the adapters store as `created_by` / `updated_by`. A string from `authorize` is used without it; an object names nobody until this picks the field. An async one is awaited, and one that throws or rejects refuses the write. |
 | `redactPath` | `(path: string) => string` | identity | Rewrites `event.path` before the hook. |
 | `onAuditHookError` | `(err, event) => void` | `console.error` | Sink for a throwing hook. |
 | `includeErrorMessage` | `boolean` | `false` | `event.error` becomes `err.message` instead of the class name. |

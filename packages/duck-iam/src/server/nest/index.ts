@@ -17,7 +17,6 @@ import {
   type IamAdminAuthzAnswer,
   type IamResourceAttributesContext,
   iamActionForMethod,
-  iamAdminActorOptions,
   iamAuditIdOf,
   iamDefaultResource,
   iamExtractEnvironment,
@@ -30,6 +29,7 @@ import {
   iamRunAdminAuthz,
   iamWithAdminAudit,
 } from '../generic'
+import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 
 // Reflect.defineMetadata/getMetadata come from reflect-metadata (used by NestJS)
 declare namespace Reflect {
@@ -544,7 +544,7 @@ export function createIamAdminOperations<
           onAuditHookError,
           includeErrorMessage,
         },
-        () => handler(iamAdminActorOptions(actor, getMutationActor)),
+        async () => handler(await iamSettledAdminActorOptions(actor, getMutationActor)),
       )
     } catch (err) {
       // The wrapper has already audited the failure; `asThrowable` only decides what the framework sees.

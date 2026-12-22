@@ -17,7 +17,6 @@ import {
   type IamAdminAuthzAnswer,
   type IamResourceAttributesContext,
   iamActionForMethod,
-  iamAdminActorOptions,
   iamAuditIdOf,
   iamDefaultResource,
   iamExtractEnvironment,
@@ -30,6 +29,7 @@ import {
   iamRunAdminAuthz,
   iamWithAdminAudit,
 } from '../generic'
+import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 
 /** Minimal Hono context shape. */
 export interface HonoContext {
@@ -360,15 +360,13 @@ export function iamBindAdminRouter<
         includeErrorMessage,
       }
       try {
-        return await iamWithAdminAudit(auditCtx, () =>
-          Promise.resolve(
-            handler(
-              c,
-              (id) => {
-                auditCtx.targetId = id
-              },
-              iamAdminActorOptions(authz.actor, getMutationActor),
-            ),
+        return await iamWithAdminAudit(auditCtx, async () =>
+          handler(
+            c,
+            (id) => {
+              auditCtx.targetId = id
+            },
+            await iamSettledAdminActorOptions(authz.actor, getMutationActor),
           ),
         )
       } catch (err) {

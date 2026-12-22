@@ -16,7 +16,6 @@ import {
   type IamAdminAuthzAnswer,
   type IamResourceAttributesContext,
   iamActionForMethod,
-  iamAdminActorOptions,
   iamAuditIdOf,
   iamExtractEnvironment,
   iamNormalizePathname,
@@ -30,6 +29,7 @@ import {
   iamRunAdminAuthz,
   iamWithAdminAudit,
 } from '../generic'
+import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 
 /** Next.js route handler context with params. */
 export type RouteContext = { params: Promise<Record<string, string>> | Record<string, string> }
@@ -603,14 +603,14 @@ export function createIamAdminHandlers<
         includeErrorMessage,
       }
       try {
-        return await iamWithAdminAudit(auditCtx, () =>
+        return await iamWithAdminAudit(auditCtx, async () =>
           fn(
             req,
             { params: resolvedParams as P },
             (id) => {
               auditCtx.targetId = id
             },
-            iamAdminActorOptions(authz.actor, getMutationActor),
+            await iamSettledAdminActorOptions(authz.actor, getMutationActor),
           ),
         )
       } catch (err) {
