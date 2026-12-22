@@ -311,9 +311,16 @@ the cached policies hold: the table and the interpreter read it on every check
 until `cacheTTL` ends. So `afterEvaluate` and `onDeny` share a copy of the
 decision as well (`detachedDecision`), made when the first of them runs. Its
 rule is copied as the subject is, but by a loop rather than by calls
-(`copyStored`), as an adapter of your own may hand over `metadata` thousands of
+(`storedCopier`), as an adapter of your own may hand over `metadata` thousands of
 levels deep, where calls would run out of stack and fail the check. An object
-two fields of the rule share stays one object in the copy. `check()` and
+two fields of the rule share stays one object in the copy. Unlike the subject's
+copy, a rule, a group or a leaf made of a class is copied too, into a plain
+object: its own fields, and what the engine reads of it (`READ_OF`), read once
+through the getters of its class. Kept, it was the cached rule, so a hook that
+redacted it for a log changed every later check. An object of a class that the
+rule holds as a value, such as in its `metadata`, is kept, as no check reads it.
+What the engine reads is copied first, so an object that a condition and the
+`metadata` share is copied as a condition. `check()` and
 `authorize()` return a copy of their own, made inside the evaluation's `try`
 (`handedOut` in `_authorize`), and the hooks' copy is made from it. So what a
 hook wrote to its copy is not what the caller gets, and a rule that cannot be

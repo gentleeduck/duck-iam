@@ -78,7 +78,7 @@ export function detachedSubject(subject: IamRequest.ISubject): IamRequest.ISubje
  */
 export function detachedDecision(decision: AccessControl.IDecision): AccessControl.IDecision {
   if (decision.rule === undefined) return { ...decision }
-  return { ...decision, rule: copyStored(decision.rule) as AccessControl.IRule }
+  return { ...decision, rule: storedCopier()(decision.rule, 'rule') as AccessControl.IRule }
 }
 
 /**
@@ -87,19 +87,58 @@ export function detachedDecision(decision: AccessControl.IDecision): AccessContr
  * what the cached policies hold.
  */
 export function detachedTrace(trace: Explain.IResult): Explain.IResult {
-  return copyStored(trace) as Explain.IResult
+  const copyOf = storedCopier()
+  // The rules first, so that the trace's paths to them find these copies.
+  copyOf(trace.decision.rule, 'rule')
+  for (const policy of trace.policies) copyOf(policy.decidingRule, 'rule')
+  return copyOf(trace, 'value') as Explain.IResult
+}
+
+/** What a stored object is to the engine: a rule, a condition (a group or a leaf), or a value it holds. */
+type Held = 'rule' | 'condition' | 'value'
+
+/** The fields the engine reads of a rule, and of a group or a leaf. */
+const READ_OF: Readonly<Record<Exclude<Held, 'value'>, readonly string[]>> = {
+  condition: ['all', 'any', 'none', 'field', 'operator', 'value'],
+  rule: ['actions', 'conditions', 'effect', 'id', 'priority', 'resources'],
+}
+
+/** What the field `key` of something `held` is. A list is what its items are. */
+function heldAt(held: Held, key: string): Held {
+  if (held === 'rule') return key === 'conditions' ? 'condition' : 'value'
+  if (held === 'condition') return key === 'all' || key === 'any' || key === 'none' ? 'condition' : 'value'
+  return 'value'
+}
+
+/** Whether `key` is a field of `value`'s class, own or defined on a prototype below `Object.prototype`. */
+function hasClassField(value: object, key: string): boolean {
+  for (
+    let from: object | null = value;
+    from !== null && from !== Object.prototype;
+    from = Object.getPrototypeOf(from)
+  ) {
+    if (Object.hasOwn(from, key)) return true
+  }
+  return false
 }
 
 /**
  * {@link copyPlain} of what the stored policies hold, at any depth: a rule's `metadata` nests as deep as its adapter
  * read it, and copied by calls it would run out of stack, so the check would fail. Each object is copied once, so one
- * that two paths share stays shared, and a cycle stays a cycle.
- * PERF: a map of what is copied, and a list of what is still to fill. Only development copies a rule.
+ * that two paths share stays shared, and a cycle stays a cycle. One copier may copy several values that share objects.
+ * SECURITY: a rule, a group or a leaf made of a class, such as an ORM's model, is copied into a plain object too: its
+ * own fields, and what the engine reads of it (see READ_OF), also when its class defines that as getters. Kept, it would
+ * be the cached rule. An object of a class that the rule holds as a value, such as in its `metadata`, is kept, as the
+ * engine does not read it to decide. What the engine reads is copied before the rest, so an object that a condition and
+ * the `metadata` share is copied as a condition.
+ * PERF: a map of what is copied, and lists of what is still to fill. Only development copies a rule.
  */
-function copyStored(value: unknown): unknown {
+function storedCopier(): (value: unknown, held: Held) => unknown {
+  type Unfilled = [from: object, to: Record<string, unknown> | unknown[], held: Held]
   const copies = new Map<object, unknown>()
-  const unfilled: [from: object, to: Record<string, unknown> | unknown[]][] = []
-  const copyOf = (item: unknown): unknown => {
+  const unfilledRead: Unfilled[] = []
+  const unfilled: Unfilled[] = []
+  const copyOf = (item: unknown, held: Held): unknown => {
     if (item === null || typeof item !== 'object') return item
     const known = copies.get(item)
     if (known !== undefined) return known
@@ -108,33 +147,46 @@ function copyStored(value: unknown): unknown {
       copy = []
     } else {
       const proto = Object.getPrototypeOf(item)
-      if (proto !== Object.prototype && proto !== null) return item
+      const plain = proto === Object.prototype || proto === null
+      if (!plain && held === 'value') return item
       copy = proto === null ? Object.create(null) : {}
     }
     copies.set(item, copy)
-    unfilled.push([item, copy])
+    ;(held === 'value' ? unfilled : unfilledRead).push([item, copy, held])
     return copy
   }
-  const top = copyOf(value)
-  for (let next = unfilled.pop(); next !== undefined; next = unfilled.pop()) {
-    const [from, to] = next
-    if (Array.isArray(to)) {
-      const list = from as unknown[]
-      for (let i = 0; i < list.length; i++) to.push(copyOf(list[i]))
-      continue
-    }
-    for (const key in from) {
-      if (!Object.hasOwn(from, key)) continue
-      const item = copyOf((from as Record<string, unknown>)[key])
-      // NOTE: as in copyPlain, an own `__proto__` key stays a key.
-      if (key === '__proto__' && Object.getPrototypeOf(to) !== null) {
-        Object.defineProperty(to, key, { configurable: true, enumerable: true, value: item, writable: true })
-      } else {
-        to[key] = item
+  return (value, held) => {
+    const top = copyOf(value, held)
+    for (
+      let next = unfilledRead.pop() ?? unfilled.pop();
+      next !== undefined;
+      next = unfilledRead.pop() ?? unfilled.pop()
+    ) {
+      const [from, to, held] = next
+      if (Array.isArray(to)) {
+        const list = from as unknown[]
+        for (let i = 0; i < list.length; i++) to.push(copyOf(list[i], held))
+        continue
+      }
+      for (const key in from) {
+        if (!Object.hasOwn(from, key)) continue
+        const item = copyOf((from as Record<string, unknown>)[key], heldAt(held, key))
+        // NOTE: as in copyPlain, an own `__proto__` key stays a key.
+        if (key === '__proto__' && Object.getPrototypeOf(to) !== null) {
+          Object.defineProperty(to, key, { configurable: true, enumerable: true, value: item, writable: true })
+        } else {
+          to[key] = item
+        }
+      }
+      if (held === 'value' || isPlain(from)) continue
+      // A getter of the class, or a field it does not list, which `for...in` does not see. Read once, as the engine does.
+      for (const key of READ_OF[held]) {
+        if (Object.hasOwn(to, key) || !hasClassField(from, key)) continue
+        to[key] = copyOf((from as Record<string, unknown>)[key], heldAt(held, key))
       }
     }
+    return top
   }
-  return top
 }
 
 /**

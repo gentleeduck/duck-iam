@@ -540,4 +540,93 @@ describe('detachedDecision', () => {
     expect(depth).toBe(100_000)
     expect(at.leaf).toBe(true)
   })
+
+  // SECURITY: an adapter of your own may hand over a rule, a group or a leaf made of a class, such as an ORM's model. Kept
+  // as it is, the copy would be the cached rule, and a hook that redacts it for a log would change every later check.
+  it('copies a rule made of a class as a plain object, and writes to it reach no stored part', () => {
+    class RuleRow {
+      constructor(fields: object) {
+        Object.assign(this, fields)
+      }
+    }
+    const leaf = { field: 'resource.attributes.status', operator: 'eq', value: 'locked' }
+    const stored = new RuleRow({
+      ...decided(undefined).rule,
+      conditions: { all: [leaf] },
+      metadata: { model: new Model('x') },
+    })
+    const copy = detachedDecision({ ...decided(undefined), rule: stored as AccessControl.IRule })
+    const rule = copy.rule as unknown as { conditions: { all: { value: string }[] }; metadata: { model: Model } }
+    expect(Object.getPrototypeOf(rule)).toBe(Object.prototype)
+    expect(rule).toEqual({ ...stored })
+    ;(rule.conditions.all[0] as { value: string }).value = '[redacted]'
+    expect(leaf.value).toBe('locked')
+    // What the engine never reads to decide keeps its class, as in a plain rule.
+    expect(rule.metadata.model).toBe((stored as unknown as { metadata: { model: Model } }).metadata.model)
+  })
+
+  it('copies what the engine reads of a rule, a group and a leaf through the getters of its class', () => {
+    class Row {
+      readonly #fields: Record<string, unknown>
+      constructor(fields: Record<string, unknown>) {
+        this.#fields = fields
+      }
+      get field() {
+        return this.#fields.field
+      }
+      get operator() {
+        return this.#fields.operator
+      }
+      get value() {
+        return this.#fields.value
+      }
+      get all() {
+        return this.#fields.all
+      }
+      get actions() {
+        return this.#fields.actions
+      }
+      get conditions() {
+        return this.#fields.conditions
+      }
+      get effect() {
+        return this.#fields.effect
+      }
+      get id() {
+        return this.#fields.id
+      }
+      get priority() {
+        return this.#fields.priority
+      }
+      get resources() {
+        return this.#fields.resources
+      }
+    }
+    const values = ['archived', 'locked']
+    const leaf = new Row({ field: 'resource.attributes.status', operator: 'in', value: values })
+    const group = new Row({ all: [leaf] })
+    const stored = new Row({
+      actions: ['update'],
+      conditions: group,
+      effect: 'deny',
+      id: 'r1',
+      priority: 0,
+      resources: ['post'],
+    })
+    const copy = detachedDecision({ ...decided(undefined), rule: stored as unknown as AccessControl.IRule })
+    // Compared as a boolean: printed, the prototype would read the getters, which throw on it.
+    expect(Object.getPrototypeOf(copy.rule) === Object.prototype).toBe(true)
+    expect(copy.rule).toEqual({
+      actions: ['update'],
+      conditions: { all: [{ field: 'resource.attributes.status', operator: 'in', value: ['archived', 'locked'] }] },
+      effect: 'deny',
+      id: 'r1',
+      priority: 0,
+      resources: ['post'],
+    })
+    const copied = (copy.rule?.conditions as unknown as { all: { value: string[] }[] }).all[0] as { value: string[] }
+    expect(Object.getPrototypeOf(copied)).toBe(Object.prototype)
+    copied.value.splice(0, 2, 'none')
+    expect(values).toEqual(['archived', 'locked'])
+  })
 })

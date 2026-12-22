@@ -861,4 +861,57 @@ describe('a write to a decision changes that decision alone', () => {
     }
     expect(await new IamEngine({ adapter, mode: 'production' }).can('u1', 'read', doc)).toBe(true)
   })
+
+  // An adapter of your own may hand over rules made of a class, such as an ORM's models.
+  it('a rule made of a class is copied too, so a hook that redacts it changes no later check', async () => {
+    class RuleRow {
+      constructor(fields: object) {
+        Object.assign(this, fields)
+      }
+    }
+    const leaf = { field: 'resource.attributes.status', operator: 'eq', value: 'locked' }
+    const denyLocked = new RuleRow({
+      actions: ['read'],
+      conditions: { all: [leaf] },
+      effect: 'deny',
+      id: 'deny-locked',
+      priority: 10,
+      resources: ['doc'],
+    })
+    const allowRead = {
+      actions: ['read'],
+      conditions: { all: [] },
+      effect: 'allow',
+      id: 'allow-read',
+      priority: 1,
+      resources: ['doc'],
+    }
+    const adapter = new IamMemoryAdapter<string, string, string, string>({})
+    const stored = [
+      { algorithm: 'deny-overrides', id: 'no-locked', name: 'No locked docs', rules: [denyLocked, allowRead] },
+    ]
+    adapter.listPolicies = async () => stored as unknown as AccessControl.IPolicy[]
+    const dev = new IamEngine<string, string, string, string, 'development'>({
+      adapter,
+      hooks: { onDeny: (_req, d) => redact(writable(d.rule).conditions) },
+      mode: 'development',
+    })
+    const locked = { attributes: { status: 'locked' }, id: 'd1', type: 'doc' }
+    const first = await dev.check('alice', 'read', locked)
+    expect(first.allowed).toBe(false)
+    expect(Object.getPrototypeOf(first.rule)).toBe(Object.prototype)
+    expect(await dev.check('bob', 'read', locked)).toMatchObject({
+      allowed: false,
+      reason: 'Denied by rule "deny-locked"',
+    })
+    expect(leaf.value).toBe('locked')
+    // A redacted copy is the caller's own as well.
+    redact(writable(first.rule).conditions)
+    expect(await dev.can('carol', 'read', locked)).toBe(false)
+    const trace = await dev.explain('dave', 'read', locked)
+    redact(writable(trace.decision.rule).conditions)
+    redact(writable(trace.policies[0]?.decidingRule).conditions)
+    expect(leaf.value).toBe('locked')
+    expect(await dev.can('erin', 'read', locked)).toBe(false)
+  })
 })
