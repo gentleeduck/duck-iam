@@ -1137,6 +1137,27 @@ describe('a failing Express hook neither stops the process nor leaves the reques
 /** How long a gate gives a hook that returned with nothing sent to answer late: `LATE_ANSWER_MS` in the source. */
 const GRACE_MS = 1000
 
+/**
+ * Lets a gate run its check before a test moves the fake clock: returns once the gate, or the hook it called, has set
+ * a timer, or once the gate is done.
+ * NOTE: the first check in a test file loads the engine's compiler, which takes real time. A clock moved before then
+ * moved on without the gate's timer, so the first late-answer test to run waited forever, whichever one it was.
+ */
+async function untilChecked(gate: unknown): Promise<void> {
+  const timers = vi.getTimerCount()
+  let done = false
+  Promise.resolve(gate).then(
+    () => {
+      done = true
+    },
+    () => {
+      done = true
+    },
+  )
+  while (!done && vi.getTimerCount() === timers) await new Promise((resolve) => setImmediate(resolve))
+  await vi.advanceTimersByTimeAsync(0)
+}
+
 // A hook that only logs, as one written in plain JavaScript or through a cast can, used to leave the request open until
 // the client gave up. Hono and Next answer such a hook with the default response; so does Express now, once the hook
 // has had its time to answer late.
@@ -1167,6 +1188,7 @@ describe('an Express hook that answers nothing still answers the request', () =>
   async function answer(gate: Gate, res: { statusCode: number } = makeNodeRes()) {
     const next = vi.fn()
     const done = gate(DENIED_REQUEST as never, res as never, next)
+    await untilChecked(done)
     await vi.advanceTimersByTimeAsync(GRACE_MS)
     await done
     expect(next).not.toHaveBeenCalled()
@@ -1232,6 +1254,7 @@ describe('an Express hook that answers nothing still answers the request', () =>
       iamAdminRouter(engine, { authorize: () => false, csrfCheck: false, ...opts })(() => router as never)
       const res = makeNodeRes()
       const done = handlers[key]?.({ headers: JSON_TYPE, method: key.split(' ')[0], ...req } as never, res as never)
+      await untilChecked(done)
       await vi.advanceTimersByTimeAsync(GRACE_MS)
       await done
       return res
@@ -1473,6 +1496,7 @@ describe('an Express hook that answers late keeps its answer, and never stops th
       const done = refuse((_req, r) => {
         r.status(403)
       })(res)
+      await untilChecked(done)
       await vi.advanceTimersByTimeAsync(GRACE_MS)
       await done
       expect(await res.sent()).toEqual(fallback)
@@ -1493,6 +1517,7 @@ describe('an Express hook that answers late keeps its answer, and never stops th
             GRACE_MS + 500,
           )
         })(res)
+        await untilChecked(done)
         await vi.advanceTimersByTimeAsync(GRACE_MS)
         await done
         await vi.advanceTimersByTimeAsync(500)
@@ -1520,6 +1545,7 @@ describe('an Express hook that answers late keeps its answer, and never stops th
           const done = refuse((_req, r) => {
             setTimeout(() => r.late(() => send(r, (...args) => calledWith.push(args))), GRACE_MS + 500)
           })(res)
+          await untilChecked(done)
           await vi.advanceTimersByTimeAsync(GRACE_MS)
           await done
           await vi.advanceTimersByTimeAsync(500 + FILE_LOOKUP_MS)
@@ -1548,6 +1574,7 @@ describe('an Express hook that answers late keeps its answer, and never stops th
         const done = refuse((_req, r) => {
           setTimeout(() => r.late(() => r.sendFile('/tmp/report.pdf', cleanUp)), GRACE_MS + 500)
         })(res)
+        await untilChecked(done)
         await vi.advanceTimersByTimeAsync(GRACE_MS)
         await done
         await vi.advanceTimersByTimeAsync(500 + FILE_LOOKUP_MS)
@@ -1580,6 +1607,7 @@ describe('an Express hook that answers late keeps its answer, and never stops th
           const done = refuse((_req, r) => {
             setTimeout(() => r.late(() => send(r, cleanUp)), GRACE_MS + 500)
           })(res)
+          await untilChecked(done)
           await vi.advanceTimersByTimeAsync(GRACE_MS)
           await done
           await vi.advanceTimersByTimeAsync(500 + FILE_LOOKUP_MS)
@@ -1607,6 +1635,7 @@ describe('an Express hook that answers late keeps its answer, and never stops th
         const done = refuse((_req, r) => {
           setTimeout(() => r.late(() => r.sendFile('/tmp/report.pdf', cleanUp)), GRACE_MS + 500)
         })(res)
+        await untilChecked(done)
         await vi.advanceTimersByTimeAsync(GRACE_MS)
         await done
         await vi.advanceTimersByTimeAsync(500 + FILE_LOOKUP_MS)
@@ -1638,6 +1667,7 @@ describe('an Express hook that answers late keeps its answer, and never stops th
       const done = refuse((_req, r) => {
         setTimeout(() => r.late(() => r.sendFile('/views/403.html')), GRACE_MS - 1)
       })(res)
+      await untilChecked(done)
       await vi.advanceTimersByTimeAsync(GRACE_MS + FILE_LOOKUP_MS)
       await done
       expect(res.refused).toEqual([])
@@ -1651,6 +1681,7 @@ describe('an Express hook that answers late keeps its answer, and never stops th
       const done = refuse((_req, r) => {
         setTimeout(() => r.late(() => r.sendFile('/views/missing.html', () => undefined)), GRACE_MS - 1)
       })(res)
+      await untilChecked(done)
       await vi.advanceTimersByTimeAsync(GRACE_MS)
       expect(res.headersSent).toBe(false)
       await vi.advanceTimersByTimeAsync(GRACE_MS)
@@ -1662,7 +1693,7 @@ describe('an Express hook that answers late keeps its answer, and never stops th
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       const res = new ExpressLikeResponse()
       const done = refuse(() => undefined)(res)
-      await new Promise((resolve) => setImmediate(resolve))
+      await untilChecked(done)
       res.stream.destroy()
       await done
       expect(res.headersSent).toBe(false)
