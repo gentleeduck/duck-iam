@@ -446,6 +446,17 @@ and when the subject holds, in any scope, a role whose `inherits` cannot be read
 (`assertWholeRoles`, `engine.loaders.ts`). A check does not need that last one. It
 asks the table, and the table cannot be built while such a role is stored.
 
+After the subject, it runs `_loadForChecks()`, the load every check runs: the
+table, whose build runs `assertReadableRows` (with `refuseSharedIds`), or under
+`first-applicable` `loadAllPolicies`, which runs the same checks. So it rejects
+with `IAM_POLICY_COMPILE_FAILED`, reported to `onPolicyError`, wherever every
+check denies on a stored row, as `explain()` does: a policy or role that cannot
+be read, or two with one id, whoever holds them. It used to answer from those
+rows: the subject's closure reads roles by id, the last of two with one id
+winning, and never reads `permissions`, so it named roles the checks refuse,
+such as an `admin` that a copy of `viewer` inherits. The load is from the cache
+when a check has run, so it costs a read of the built table.
+
 Unlike `can`/`check`/`explain`, `getEffectiveRoles` calls
 `enrichSubjectWithScopedRoles` unconditionally; the function itself returns the
 subject unchanged when `scope` is absent or `''`, or nothing matches.
@@ -599,7 +610,7 @@ precisely because role permissions are allow-only — there is no deny to lose.
 | `setInvalidator(x)` | `x` is neither `null` nor an object with `publish` **and** `subscribe` methods (`IAM_ENGINE_INVALIDATOR_SHAPE_INVALID`) |
 | `explain()` | Engine is in production mode, `subjectId` is malformed, the request holds something else than text where text belongs (§5.1), or the subject cannot be resolved, as for `getEffectiveRoles()` below (no catch on this path either) |
 | `permissions()` | `subjectId` malformed, `checks.length > 1024`, or a check whose `action`, `resource`, `resourceId` or `scope` is not text |
-| `getEffectiveRoles()` | `scope` is not text, the adapter read fails or does not answer with role ids, or the subject holds a role with a chain of more than 32 levels or with an `inherits` that cannot be read (no catch on this path) |
+| `getEffectiveRoles()` | `scope` is not text, the adapter read fails or does not answer with role ids, the subject holds a role with a chain of more than 32 levels or with an `inherits` that cannot be read, or a stored policy or role cannot be read or shares its id with another, as for `explain()` (no catch on this path) |
 | `withTransaction(client)` | The adapter has no `withClient` |
 | `engine.admin.*` | Input validation (see §9), validator rejection, adapter errors |
 | `preload()` | The policy or role load fails, the table cannot be built, or `{ validator: true }` finds an invalid stored policy or role |

@@ -395,13 +395,17 @@ describe('a broken row is refused as well where no table is built', () => {
       ],
     ]
 
-  function build(stored: { policies?: unknown[]; roles?: unknown[] }, policyCombine: AccessControl.PolicyCombine) {
+  function build<TMode extends AccessControl.Mode = 'development'>(
+    stored: { policies?: unknown[]; roles?: unknown[] },
+    policyCombine: AccessControl.PolicyCombine,
+    mode: TMode = 'development' as TMode,
+  ) {
     const told: unknown[] = []
     const errors: unknown[] = []
     const adapter = new IamMemoryAdapter({ assignments: { u1: ['staff'] }, roles: ROLES })
     adapter.listPolicies = async () => (stored.policies ?? []) as AccessControl.IPolicy[]
     adapter.listRoles = async () => (stored.roles ?? ROLES) as AccessControl.IRole[]
-    const engine = new IamEngine({
+    const engine = new IamEngine<string, string, string, string, TMode>({
       adapter,
       hooks: {
         onError: (err) => {
@@ -411,7 +415,7 @@ describe('a broken row is refused as well where no table is built', () => {
           told.push([id, metaOf(err as IamError<'IAM_POLICY_COMPILE_FAILED'>, 'IAM_POLICY_COMPILE_FAILED').detail])
         },
       },
-      mode: 'development',
+      mode,
       policyCombine,
     })
     return { adapter, engine, errors, told }
@@ -434,6 +438,40 @@ describe('a broken row is refused as well where no table is built', () => {
       expect(told).toEqual([[policyId, detail]])
     },
   )
+
+  // Every engine a person can build: production refuses `first-applicable`, which the table cannot represent.
+  const ENGINES = [
+    ['and', 'development'],
+    ['first-applicable', 'development'],
+    ['and', 'production'],
+  ] as const
+
+  // Its docs say it is the list the checks evaluate against. It answered from rows they refuse, such as a copy of a
+  // role that kept the id and inherits another, and named roles that nobody holds.
+  it.each(ROWS.flatMap((row) => ENGINES.map(([combine, mode]) => [...row, combine, mode] as const)))(
+    'getEffectiveRoles() refuses and names %s',
+    async (_what, stored, policyId, detail, combine, mode) => {
+      const { engine, told } = build(stored, combine, mode)
+      await expect(engine.getEffectiveRoles('u1')).rejects.toThrow('IAM_POLICY_COMPILE_FAILED')
+      expect(told).toEqual([[policyId, detail]])
+      expect(await engine.can('u1', 'read', POST)).toBe(false)
+    },
+  )
+
+  it.each([
+    ['a copy of the role that kept its id and inherits another', 'role "staff": two stored roles have this id'],
+    ['permissions that are text', 'role "staff": `permissions` is not an array'],
+  ] as const)('getEffectiveRoles() does not list the roles of %s', async (what, detail) => {
+    const admin = { id: 'admin', name: 'Admin', permissions: [{ action: '*', resource: '*' }] }
+    const roles = what.startsWith('a copy')
+      ? [ROLES[0], admin, { ...ROLES[0], inherits: ['admin'], name: 'Copy', permissions: [] }]
+      : [{ ...ROLES[0], inherits: ['admin'], permissions: 'read:post' }, admin]
+    for (const [combine, mode] of ENGINES) {
+      const { engine, told } = build({ roles }, combine, mode)
+      await expect(engine.getEffectiveRoles('u1')).rejects.toThrow('IAM_POLICY_COMPILE_FAILED')
+      expect(told).toEqual([['__rbac__', detail]])
+    }
+  })
 
   it('admin.savePolicy and admin.import refuse that id, and nothing is stored', async () => {
     const adapter = new IamMemoryAdapter({ assignments: { u1: ['staff'] }, roles: ROLES })
@@ -490,9 +528,11 @@ describe('a broken row is refused as well where no table is built', () => {
         await expect(explain).rejects.toThrow('IAM_POLICY_COMPILE_FAILED')
         await expect(engine.getEffectiveRoles(id, scope)).rejects.toThrow('IAM_POLICY_COMPILE_FAILED')
         expect(seen.told).toEqual([told, told, told])
-        // Somebody else's roles are all there.
+        // Somebody else is refused too, as every check of theirs is.
         await adapter.assignRole('u3', 'banned')
-        expect(await engine.getEffectiveRoles('u3', scope)).toEqual(['banned'])
+        await expect(engine.getEffectiveRoles('u3', scope)).rejects.toThrow('IAM_POLICY_COMPILE_FAILED')
+        expect(await engine.can('u3', 'read', POST, undefined, scope)).toBe(false)
+        expect(seen.told).toEqual([told, told, told, told, told])
       }
     }
   })
