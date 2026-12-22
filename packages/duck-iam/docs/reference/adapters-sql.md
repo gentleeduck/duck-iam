@@ -945,7 +945,9 @@ for Drizzle, so on MySQL tables not yet migrated a bag stored under another
 spelling locks a subject out here too, as §5.5 says. `revokeRole` stays one
 `deleteMany`, which reaches every spelling. The shipped columns on Postgres and
 SQLite compare exactly, so there the check never fires; a `citext` column of
-your own would make it.
+your own would make it. On such a column a bag stored under another spelling
+locks a subject out as well, and no migration of the library ends that: only a
+column that compares exactly does.
 
 This is not hygiene. `assignRole` is a read-then-write — the composite key
 includes a nullable column, so `upsert` cannot address the row — and a read

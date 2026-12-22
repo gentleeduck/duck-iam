@@ -36,9 +36,10 @@ attributes, saving or deleting under another spelling of a stored id throws `IAM
 `reason: 'collides'`. A scope move throws it too while a grant of another spelling sits at either scope, and returns
 `false` when only another spelling holds the grant. Revokes still reach every spelling until the columns change. The
 tables `schema.prisma` makes on Postgres and SQLite compare exactly, so nothing changes there. A column of your own
-that does not, such as `citext`, or a `uuid` column given an id in capitals, now gets those refusals. The Prisma
-adapter page gives the SQL for a new migration, and the steps for tables that already hold rows: look for colliding ids
-before you upgrade.
+that does not, such as `citext`, or a `uuid` column given an id in capitals, now gets those refusals. Use one that
+ignores case only if your app treats two spellings as one person: the lockout below can happen there too, and only a
+column that compares exactly ends it. The Prisma adapter page gives the SQL for a new migration, and the steps for
+tables that already hold rows: look for colliding ids before you upgrade.
 
 **Until the migration runs, someone else can lock a user out.** On a MySQL table not yet migrated, with either adapter,
 a subject that has no attributes of its own is denied every check while attributes are stored under an id that differs
