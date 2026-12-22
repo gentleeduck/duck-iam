@@ -367,6 +367,22 @@ describe('iamAccessMiddleware under a mount point (hono)', () => {
     expect(await checked((mw) => new Hono().use('/api/*', mw).all('/api/*', ok), '/api/admin/1')).toBe('api/admin')
   })
 
+  // INFO: the way out of the limit. On a sub-app or under a base path, the mount point is the base path of its app, so
+  // the two readings are one and no route after it is read: it reads below its mount point whatever follows it.
+  it('mounted on a sub-app or under a base path, it reads below its mount point in front of a proxy too', async () => {
+    const routed = (mw: MiddlewareHandler) => new Hono().route('/api', new Hono().use('*', mw)).all('/api/*', ok)
+    expect(await checked(routed, '/api/admin/1')).toBe('admin/1')
+    const based = (mw: MiddlewareHandler) => {
+      const app = new Hono()
+      app.basePath('/api').use('*', mw)
+      return app.all('/api/*', ok)
+    }
+    expect(await checked(based, '/api/admin/1')).toBe('admin/1')
+    const orgs = (mw: MiddlewareHandler) =>
+      new Hono().route('/orgs/:orgId', new Hono().use('*', mw, pass)).get('/orgs/acme/posts', ok)
+    expect(await checked(orgs, '/orgs/acme/posts')).toBe('posts/undefined')
+  })
+
   // SECURITY: a twin is a route for every method on the very same pattern and base path. Taken for one, a later
   // `sub.all('*')` under `app.route('/api', sub)`, which is `/api/*` on the base path `/api`, a route of one method, or
   // middleware on another pattern would make `app.use('/api/*', mw)` read `/api/admin/1` as `api`, and a deny on

@@ -334,8 +334,9 @@ function reachesBelow(reach: readonly string[], mount: readonly string[]): boole
  * of its own, and that route is its handler's, as in `app.all('/files/*', mw, h)`. Read as a mount point, the file
  * name the caller sent was the type, and a deny on `files` that 6.0.0 enforced never fired.
  * WARN: `app.use('/api/*', mw)` followed only by `app.all('/api/*', proxy)` has that very shape, and Hono keeps nothing
- * that tells the two apart, so it reads as 6.0.0 read it: `/api/admin/1` is the type `api`. `getResource` is the way
- * out there.
+ * that tells the two apart, so it reads as 6.0.0 read it: `/api/admin/1` is the type `api`. A sub-app or a base path,
+ * whose mount point is the base path of its app and so reads no route after it, is the way out there, or
+ * `getResource`.
  * SECURITY: a route that matched after it but cannot be read could be either, so the request is refused.
  */
 function startOf(
@@ -410,8 +411,16 @@ function routedResource(c: HonoContext): ReturnType<typeof iamDefaultResource> {
  * Builds Hono middleware that runs `engine.can(...)` on every request: 401 without a user, 403 on deny.
  * The default `getResource` reads the path below the middleware's mount point: under `app.use('/api/*', ...)`,
  * `app.route('/api', ...)` or `basePath('/api')`, `/api/posts/42` is the type `posts` with the id `42`. On a route of
- * its own, such as `app.get('/api/posts/:id', mw, handler)`, `app.get('/files/*', mw, handler)` or
- * `app.all('/files/*', mw, handler)`, it reads the path below the base path of the app, as an Express route does.
+ * its own, such as `app.get('/api/posts/:id', mw, handler)` or `app.get('/files/*', mw, handler)`, it reads the path
+ * below the base path of the app, as an Express route does, and so does `app.all('/files/*', mw, handler)` on a request
+ * no later route below `/files` matches.
+ *
+ * WARN: Hono registers `app.use('/api/*', mw)` followed by `app.all('/api/*', proxy)` as it registers
+ * `app.all('/api/*', mw, proxy)`. On a request no route below `/api` matches, `/api/posts/42` is then the type `api`,
+ * and a deny on `posts` does not apply. In front of a proxy, mount it with
+ * `app.route('/api', new Hono().use('*', mw))` or `app.basePath('/api').use('*', mw)`, which read below `/api`
+ * whatever follows on a Hono that records the base path of each route. The Hono integration page lists each shape
+ * Hono registers alike, under "Shapes Hono registers alike".
  *
  * SECURITY: a rule reading `resource.attributes.*` sees only what `getResource` puts there, and it is synchronous:
  * attributes an earlier middleware already attached work, loading the row here does not.

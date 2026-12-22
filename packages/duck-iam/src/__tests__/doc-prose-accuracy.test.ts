@@ -259,3 +259,37 @@ describe('the server reference states the audit hook timing the code has', () =>
     expect(fire.slice(0, fire.indexOf('\n}'))).not.toMatch(/await hook|await opts/)
   })
 })
+
+// SECURITY: the Hono middleware reads the path below its mount point, except where Hono registers two shapes alike, as
+// `app.use('/api/*', mw)` before `app.all('/api/*', proxy)` and `app.all('/api/*', mw, proxy)`. A reader who stops at
+// the Setup step or the IDE hover, which state the reading, wrote a deny on `admin` that never fired in front of a
+// proxy.
+describe('the Hono docs name the shapes Hono registers alike wherever they state the mount-point reading', () => {
+  const LIMITS = '#shapes-hono-registers-alike'
+  const honoPage = read('docs/duck-iam-docs/content/docs/integrations/server/hono.mdx')
+
+  it('the Setup step names the guard in front of a proxy, the way out and where the shapes are listed', () => {
+    const setup = honoPage.slice(honoPage.indexOf('<Step>Mount a gate</Step>'), honoPage.indexOf('</Steps>'))
+    expect(setup).toContain("app.all('/api/*', proxy)")
+    expect(setup).toContain("app.route('/api', new Hono().use('*', ")
+    expect(setup).toContain(`(${LIMITS})`)
+    // The heading the link names.
+    expect(honoPage).toContain('\n#### Shapes Hono registers alike\n')
+  })
+
+  it("the middleware's JSDoc, which the IDE and the API pages show, names them too", () => {
+    const src = readFileSync(join(PKG, 'src/server/hono/index.ts'), 'utf8')
+    const at = src.indexOf('export function iamAccessMiddleware')
+    const jsdoc = src.slice(src.lastIndexOf('/**', at), at)
+    expect(jsdoc).toContain("app.all('/api/*', proxy)")
+    expect(jsdoc).toContain("app.route('/api', new Hono().use('*', mw))")
+    expect(jsdoc).toContain('"Shapes Hono registers alike"')
+  })
+
+  it('the server overview links them from the row that states the reading', () => {
+    const row = read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx')
+      .split('\n')
+      .find((line) => line.startsWith('| resource type |'))
+    expect(row).toContain(`(/duck-iam/integrations/server/hono${LIMITS})`)
+  })
+})

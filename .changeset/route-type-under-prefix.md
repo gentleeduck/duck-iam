@@ -23,11 +23,13 @@ segment, so it is refused: pass `getResource` there. On a Hono 4 that records no
 own reads the whole path, as before. The Nest guard now reads the type from the paths of the controller and the
 handler, without the prefix, the version and the module path, on Express and on Fastify alike.
 
-**One Hono shape keeps the 6.0.0 reading.** `app.use('/api/*', mw)` followed only by `app.all('/api/*', proxy)`, or
-by Hono 4's `app.mount('/api', ...)`, looks the same to the middleware as `app.all('/api/*', mw, proxy)`. Hono keeps
-nothing that tells the two apart, so `/api/admin/1` is still checked as `api` with the id `admin`, and a deny on
-`admin` does not apply there. Pass a `getResource` that reads the path below `/api` on such a mount point. The Hono
-page shows one.
+**A Hono guard in front of a proxy keeps the 6.0.0 reading.** `app.use('/api/*', mw)` followed only by
+`app.all('/api/*', proxy)`, by Hono 4's `app.mount('/api', ...)` or by Hono 5's `app.all('/api/*', mount(...))`, looks
+the same to the middleware as `app.all('/api/*', mw, proxy)`. Hono keeps nothing that tells the two apart, so
+`/api/admin/1` is still checked as `api` with the id `admin`, and a deny on `admin` does not apply there. Mount such a
+guard with `app.route('/api', new Hono().use('*', mw))` or `app.basePath('/api').use('*', mw)` instead, which reads
+below `/api` whatever follows it. On a Hono 4 that records no base path on its routes, pass a `getResource` that reads
+below `/api`. The Hono page shows one, under "Shapes Hono registers alike".
 
 **Before you upgrade, check every policy written for the type of a prefix.** A policy for the prefix type, such as
 `api`, stops matching. An allow on it stops allowing. A deny on it stops protecting the routes below the prefix, and a

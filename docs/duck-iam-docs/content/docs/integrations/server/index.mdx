@@ -70,7 +70,7 @@ No wrapper reads `x-user-id` or any other client-controlled header. Hono used to
 
 | Field | Express / Hono default | Next.js | NestJS |
 | --- | --- | --- | --- |
-| resource type | first segment of the path below the mount point (`/posts/42` gives `posts`, and so does `/api/posts/42` under `/api`), `'root'` when that path is `/` | `resourceType` argument or rule `resource` | `@IamAuthorize({ resource })` or inferred from the route's own path, without the global prefix |
+| resource type | first segment of the path below the mount point (`/posts/42` gives `posts`, and so does `/api/posts/42` under `/api`, but not in [the shapes Hono registers alike](/duck-iam/integrations/server/hono#shapes-hono-registers-alike), such as a guard in front of `app.all('/api/*', proxy)`), `'root'` when that path is `/` | `resourceType` argument or rule `resource` | `@IamAuthorize({ resource })` or inferred from the route's own path, without the global prefix |
 | resource id | second segment of that path (middleware) or `getResourceId`, default `params.id` (guard) | `getResourceId`, default `params.id` (handler) or none (middleware) | `getResourceId`, default `params.id`, else the path a wildcard route matched |
 | resource attributes | `{}`; `getResource` (middleware) or `getResourceAttributes` (guard) fills them | `{}`; `getResourceAttributes` fills them | `{}`; `getResourceAttributes` fills them |
 | action | `iamActionForMethod(method)` | argument or rule `action` or method map | `@IamAuthorize({ action })` or method map |
