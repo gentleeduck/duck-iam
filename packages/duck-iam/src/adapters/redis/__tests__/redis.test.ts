@@ -124,6 +124,40 @@ class AuthFakeRedis implements IamRedis.ILike {
   }
 }
 
+/** Text as Redis keeps it, in UTF-8: a lone surrogate comes back as U+FFFD. */
+const wire = (text: string): string => Buffer.from(text, 'utf8').toString('utf8')
+
+/** {@link AuthFakeRedis} that sends every key, field and value through UTF-8, as Redis and ioredis do. */
+class Utf8FakeRedis extends AuthFakeRedis {
+  async get(key: string): Promise<string | null> {
+    return super.get(wire(key))
+  }
+  async set(key: string, value: string): Promise<unknown> {
+    return super.set(wire(key), wire(value))
+  }
+  async hset(key: string, field: string, value: string): Promise<number> {
+    return super.hset(wire(key), wire(field), wire(value))
+  }
+  async hget(key: string, field: string): Promise<string | null> {
+    return super.hget(wire(key), wire(field))
+  }
+  async hdel(key: string, ...fields: string[]): Promise<number> {
+    return super.hdel(wire(key), ...fields.map(wire))
+  }
+  async hgetall(key: string): Promise<Record<string, string>> {
+    return super.hgetall(wire(key))
+  }
+  async sadd(key: string, ...members: string[]): Promise<number> {
+    return super.sadd(wire(key), ...members.map(wire))
+  }
+  async srem(key: string, ...members: string[]): Promise<number> {
+    return super.srem(wire(key), ...members.map(wire))
+  }
+  async smembers(key: string): Promise<string[]> {
+    return super.smembers(wire(key))
+  }
+}
+
 // IamAdapter compliance - fresh AuthFakeRedis per call.
 runAdapterCompliance('IamRedisAdapter', () => new IamRedisAdapter({ client: new AuthFakeRedis() }), {
   supports: OPTIONAL_SUPPORT.IamRedisAdapter,
@@ -550,6 +584,101 @@ describe('IamRedisAdapter', () => {
       const adapter = new IamRedisAdapter<A, R, Ro, S>({ client: redis })
       await redis.set('attrs:user-1', '')
       await expect(adapter.getSubjectAttributes('user-1')).rejects.toMatchObject({ code: 'IAM_ATTRIBUTES_CORRUPT' })
+    })
+  })
+
+  // Redis keeps a hash field as UTF-8, where a lone surrogate becomes U+FFFD, and JSON keeps the surrogate in the row.
+  // 6.0.0 saved such an id, and the check that a row's id is its field then refused it: every check of every subject
+  // denied, until somebody deleted the row.
+  describe('an id with a lone surrogate', () => {
+    const member = { id: 'member', name: 'Member', permissions: [{ action: 'read', resource: 'post' }] }
+    const lone: AccessControl.IRole<A, R, Ro, S> = {
+      id: 'r\uD800' as Ro,
+      name: 'Lone',
+      permissions: [{ action: 'write', resource: 'post' }],
+    }
+    const lonePolicy: AccessControl.IPolicy<A, R, Ro> = {
+      algorithm: 'deny-overrides',
+      id: 'p\uD800',
+      name: 'Lone',
+      rules: [],
+      version: 1,
+    }
+
+    /** A store 6.0.0 wrote: `member`, held by alice, and the row with the lone surrogate. */
+    async function stored(kind: 'role' | 'policy'): Promise<Utf8FakeRedis> {
+      const client = new Utf8FakeRedis()
+      await client.hset('roles', 'member', JSON.stringify(member))
+      if (kind === 'role') await client.hset('roles', lone.id, JSON.stringify(lone))
+      else await client.hset('policies', lonePolicy.id, JSON.stringify(lonePolicy))
+      await client.sadd('assignments:alice', 'member\0')
+      return client
+    }
+
+    async function aliceMayRead(store: IamRedisAdapter<A, R, Ro, S>): Promise<boolean> {
+      const { IamEngine } = await import('../../../core/engine')
+      return new IamEngine<A, R, Ro, S>({ adapter: store, cacheTTL: 0, mode: 'production' }).can('alice', 'read', {
+        attributes: {},
+        type: 'post',
+      })
+    }
+
+    it('a role saved by 6.0.0 is read under the field Redis made of its id, and checks decide', async () => {
+      const client = await stored('role')
+      expect([...(client.rawHash('roles')?.keys() ?? [])]).toEqual(['member', 'r\uFFFD'])
+      const errors: string[] = []
+      const store = new IamRedisAdapter<A, R, Ro, S>({ client, onPolicyError: (err) => errors.push(err.message) })
+      expect((await store.listRoles()).map((role) => role.id)).toEqual(['member', 'r\uD800'])
+      expect((await store.getRole('r\uD800' as Ro))?.id).toBe('r\uD800')
+      expect(await aliceMayRead(store)).toBe(true)
+      expect(errors).toEqual([])
+    })
+
+    it('a policy saved by 6.0.0 is read the same way, and checks decide', async () => {
+      const client = await stored('policy')
+      const errors: string[] = []
+      const store = new IamRedisAdapter<A, R, Ro, S>({ client, onPolicyError: (err) => errors.push(err.message) })
+      expect((await store.listPolicies()).map((policy) => policy.id)).toEqual(['p\uD800'])
+      expect((await store.getPolicy('p\uD800'))?.id).toBe('p\uD800')
+      expect(await aliceMayRead(store)).toBe(true)
+      expect(errors).toEqual([])
+    })
+
+    it('a row under a field its id does not make is still refused, surrogate or not', async () => {
+      const client = new Utf8FakeRedis()
+      // A copy of the lone-surrogate role under another field, and a row whose id makes another U+FFFD field.
+      await client.hset('roles', 'other', JSON.stringify(lone))
+      const roles = new IamRedisAdapter<A, R, Ro, S>({ client, onPolicyError: () => {} })
+      await expect(roles.listRoles()).rejects.toMatchObject({ code: 'IAM_UNREADABLE_ROLE', meta: { roleId: 'other' } })
+      const other = new Utf8FakeRedis()
+      await other.hset('policies', 'q\uFFFD', JSON.stringify(lonePolicy))
+      const policies = new IamRedisAdapter<A, R, Ro, S>({ client: other, onPolicyError: () => {} })
+      await expect(policies.listPolicies()).rejects.toMatchObject({
+        code: 'IAM_UNREADABLE_POLICY',
+        meta: { policyId: 'q\uFFFD' },
+      })
+    })
+
+    it('saveRole and savePolicy refuse an id that is not well-formed, and store nothing', async () => {
+      const client = new Utf8FakeRedis()
+      const store = new IamRedisAdapter<A, R, Ro, S>({ client })
+      for (const save of [
+        () => store.saveRole({ ...lone, id: 'r\uD800' as Ro }),
+        () => store.saveRole({ ...lone, id: 'r\uDC00x' as Ro }),
+        () => store.savePolicy({ ...lonePolicy, id: 'p\uDBFF' }),
+      ]) {
+        const err = await save().then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+        expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') && err.meta.issues).toEqual([
+          expect.stringMatching(/^INVALID_TYPE at "id": "id" must be well-formed text/),
+        ])
+      }
+      expect([client.rawHash('roles')?.size ?? 0, client.rawHash('policies')?.size ?? 0]).toEqual([0, 0])
+      // A surrogate pair is well-formed, and keeps its field.
+      await store.saveRole({ ...lone, id: 'r\uD83D\uDE00' as Ro })
+      expect((await store.listRoles()).map((role) => role.id)).toEqual(['r\uD83D\uDE00'])
     })
   })
 

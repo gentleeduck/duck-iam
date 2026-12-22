@@ -942,6 +942,19 @@ sweep reads with `_safeParseRole` alone, so a row refused this way still loses
 its edge to the deleted role, rather than stopping the sweep after the role is
 already gone.
 
+Redis keeps keys, fields and set members as UTF-8, where a lone surrogate
+becomes U+FFFD, and the row's JSON keeps it as a `\u` escape. The check is
+`isFieldOf`: the id equals the field, or does once both have each lone
+surrogate replaced by U+FFFD (`asRedisKeepsIt`, the same as
+`Buffer.from(id, 'utf8').toString('utf8')`). So a row 6.0.0 saved under such an
+id reads again; before this, `listRoles` threw on it and every check denied. A
+copy under any other field is still refused. `saveRole` and `savePolicy` refuse
+such an id (`assertKeepableId`, a regex, since Node 18 has no `isWellFormed`)
+with `IAM_VALIDATION_FAILED`, `INVALID_TYPE` at `id`. A grant goes through the
+same round trip, so a 6.0.0 role with a lone surrogate is held by nobody: its
+holders read back a U+FFFD id that no role defines, and a deny that names the
+role does not reach them. The engine warns about that grant.
+
 ---
 
 ## 7. Writing your own adapter

@@ -1,4 +1,4 @@
-import { hasIamErrorCode, throwIamError } from '../../core/errors'
+import { hasIamErrorCode, throwIamError, throwIamValidationFailed } from '../../core/errors'
 import { toError, toErrorMessage } from '../../core/errors/normalize'
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../../core/types'
 import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../../core/validate'
@@ -67,6 +67,44 @@ export namespace IamRedis {
 /** The issue of a valid policy or role row kept under a hash field that is not its id. */
 function idIsNotField(id: string): string {
   return `its id ${JSON.stringify(id)} is not the field it is stored under`
+}
+
+/** Half of a UTF-16 surrogate pair without the other half. Under the `u` flag a whole pair is one code point. */
+const LONE_SURROGATE = /[\uD800-\uDFFF]/u
+const LONE_SURROGATES = /[\uD800-\uDFFF]/gu
+
+/**
+ * `text` as Redis gives it back. Redis keeps keys and hash fields as UTF-8, where a lone surrogate becomes U+FFFD,
+ * as `Buffer.from(text, 'utf8').toString('utf8')` does, while a row's JSON keeps the surrogate as a `\u` escape.
+ */
+function asRedisKeepsIt(text: string): string {
+  return text.replace(LONE_SURROGATES, '\uFFFD')
+}
+
+/**
+ * True if `id` is what the field becomes once Redis has kept it, so the row is stored under its own id.
+ * SECURITY: an id with a lone surrogate, saved by 6.0.0, reads back under a field with U+FFFD in its place. Only such a
+ * row is let through; a block copied under any other field is still refused.
+ */
+function isFieldOf(id: string, field: string): boolean {
+  return id === field || asRedisKeepsIt(id) === asRedisKeepsIt(field)
+}
+
+/**
+ * Refuses an id Redis cannot keep. Its hash field would read back with U+FFFD for each lone surrogate, while the JSON
+ * kept the surrogate, so the row would no longer be stored under its id.
+ * NOTE: a regex, not `String.prototype.isWellFormed`, which Node 18 does not have.
+ */
+function assertKeepableId(kind: 'policy' | 'role', id: string): void {
+  if (!LONE_SURROGATE.test(id)) return
+  throwIamValidationFailed(kind, [
+    {
+      code: 'INVALID_TYPE',
+      message: '"id" must be well-formed text: Redis keeps it as UTF-8, where a lone surrogate becomes U+FFFD',
+      path: 'id',
+      type: 'error',
+    },
+  ])
 }
 
 /**
@@ -149,27 +187,29 @@ export class IamRedisAdapter<
   }
 
   /**
-   * {@link _safeParsePolicy} for a row read by its hash field, which must be the policy's id.
+   * {@link _safeParsePolicy} for a row read by its hash field, which must be the policy's id as Redis keeps it
+   * ({@link isFieldOf}).
    * SECURITY: `deletePolicy` removes the field and the engine goes by id, so a copy kept under another field with the
    * id it was copied with went on deciding after that policy was deleted.
    */
   private _policyAt(field: string, raw: string): AccessControl.IPolicy<TAction, TResource, TRole> {
     const policy = this._safeParsePolicy(raw, field)
-    if (policy.id === field) return policy
+    if (isFieldOf(policy.id, field)) return policy
     const detail = idIsNotField(policy.id)
     this._reportPolicyError(new Error(`Invalid policy "${field}": ${detail}`), field)
     throw iamUnreadablePolicy('redis', field, detail)
   }
 
   /**
-   * {@link _safeParseRole} for a row read by its hash field, which must be the role's id.
+   * {@link _safeParseRole} for a row read by its hash field, which must be the role's id as Redis keeps it
+   * ({@link isFieldOf}).
    * SECURITY: the engine holds one role per id, so a role block copied under a new field that kept the id it was copied
    * with stood in for that role, and its holders got the copy's permissions.
    * NOTE: `deleteRole`'s sweep reads with `_safeParseRole`, so it still strips an edge from such a row.
    */
   private _roleAt(field: string, raw: string): AccessControl.IRole<TAction, TResource, TRole, TScope> {
     const role = this._safeParseRole(raw, field)
-    if (role.id === field) return role
+    if (isFieldOf(role.id, field)) return role
     const detail = idIsNotField(role.id)
     this._reportPolicyError(new Error(`Invalid role "${field}": ${detail}`), field)
     throw iamUnreadableRole('redis', field, detail)
@@ -334,9 +374,10 @@ export class IamRedisAdapter<
     return value === null ? null : this._policyAt(id, value)
   }
 
-  /** Stores or overwrites a policy under its id. */
+  /** Stores or overwrites a policy under its id. Refuses an id with a lone surrogate, which Redis cannot keep. */
   async savePolicy(p: AccessControl.IPolicy<TAction, TResource, TRole>): Promise<void> {
     iamAssertSavablePolicy('redis', p)
+    assertKeepableId('policy', p.id)
     await this._client.hset(this._policiesKey(), p.id, JSON.stringify(iamNormalizePolicy(p)))
   }
 
@@ -362,9 +403,10 @@ export class IamRedisAdapter<
     return value === null ? null : this._roleAt(id, value)
   }
 
-  /** Stores or overwrites a role under its id. */
+  /** Stores or overwrites a role under its id. Refuses an id with a lone surrogate, which Redis cannot keep. */
   async saveRole(r: AccessControl.IRole<TAction, TResource, TRole, TScope>): Promise<void> {
     iamAssertSavableRole('redis', r)
+    assertKeepableId('role', r.id)
     await this._client.hset(this._rolesKey(), r.id, JSON.stringify(r))
   }
 

@@ -296,6 +296,8 @@ A bad **policy** row throws `IAM_UNREADABLE_POLICY` (`meta: { adapter: 'redis', 
 
 A row whose `id` is not the hash field it is kept under is refused the same way, with the field as `policyId` or `roleId` and a `detail` that names the id. Reads go by field and the engine by id, so a role block copied with `HSET` under a new field that kept the id it came from used to stand in for that role, and everyone who held it got the copy's permissions. A policy copied that way went on deciding after `deletePolicy` removed the original. `deleteRole` still reads such a row while it sweeps, so it can take the deleted role out of its `inherits`. The adapter always writes a row under its own id, so only a hand edit makes one.
 
+Redis keeps a hash field as UTF-8, where a lone surrogate (half of a UTF-16 pair, such as `'\uD800'`) becomes U+FFFD, while the row's JSON keeps the surrogate. So a row is also read when its field is its `id` with U+FFFD in place of each lone surrogate, which is how 6.0.0 saved such an id. `saveRole` and `savePolicy` now refuse an id with a lone surrogate, with `IAM_VALIDATION_FAILED`. A role saved that way by 6.0.0 still has a problem: its grants come back with U+FFFD too, so nobody holds it, and a deny that names it by id reaches nobody. Rename it, and the policies that name it, with well-formed text.
+
 A `__proto__` key inside a stored bag is refused rather than read past, and a row stored under the id `__proto__` is returned rather than dropped, verified against a real server, because that is where a client's own `out[field] = value` materialisation would invoke the inherited setter.
 
 <Callout tone="warning" title="SEC-058: a corrupt attribute blob throws, it does not return `{}`">

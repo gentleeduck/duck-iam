@@ -46,6 +46,13 @@ block copied with `HSET` under a new field that kept the old id stood in for the
 deciding after `deletePolicy`. The adapter always writes a row under its own id, so only a hand edit can be affected.
 Before you upgrade, check that each field of the `policies` and `roles` hashes equals the `id` inside it.
 
+Redis keeps a field as UTF-8, where a lone surrogate (half of a UTF-16 pair) becomes U+FFFD, while the row keeps it. So a
+field that is the `id` with U+FFFD in place of each lone surrogate counts as that id, and a row 6.0.0 saved under such an
+id reads as before. `saveRole` and `savePolicy` now refuse an id with a lone surrogate, with `IAM_VALIDATION_FAILED`.
+Nobody holds a role 6.0.0 saved that way, since its grants come back with U+FFFD as well, and a deny that names it
+reaches nobody. Look for U+FFFD in the fields of the `roles` and `policies` hashes, and rename such a role, with the
+policies and grants that name it, to well-formed text.
+
 **The engine refuses two stored policies, or two stored roles, with one id.** It held one role per id, the last, so the
 same copied role got through any adapter that cannot see it, such as HTTP. The engine now treats the pair like a row it
 cannot read: it reports `IAM_POLICY_COMPILE_FAILED` through `onPolicyError`, with `meta.detail` saying
