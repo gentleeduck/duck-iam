@@ -80,8 +80,9 @@ function foldId(value: string): string {
  * `foreignKeys: false` is a database that holds no key on `AccessAssignment.roleId`. Prisma's `relationMode = "prisma"`
  * checks none on a create, and a schema can leave out `onDelete: Cascade`. `folds: true` is a database whose id columns
  * compare without case, accents or trailing spaces: it answers `ALICE` with the row of `alice`, and holds one of them.
+ * `uniqueKey: false` is a table without `@@unique([subjectId, roleId, scope])`, as a schema of your own can be.
  */
-function makePrismaMock({ foreignKeys = true, folds = false } = {}) {
+function makePrismaMock({ foreignKeys = true, folds = false, uniqueKey = true } = {}) {
   const policies = new Map<string, PolicyRow>()
   const roles = new Map<string, RoleRow>()
   const assignments: AssignmentRow[] = []
@@ -156,7 +157,9 @@ function makePrismaMock({ foreignKeys = true, folds = false } = {}) {
         const clash = assignments.some(
           (a) => same(a.subjectId, row.subjectId) && same(a.roleId, row.roleId) && same(a.scope, row.scope),
         )
-        if (clash) throw prismaError('P2002', 'Unique constraint failed on the fields: (`subjectId`,`roleId`,`scope`)')
+        if (uniqueKey && clash) {
+          throw prismaError('P2002', 'Unique constraint failed on the fields: (`subjectId`,`roleId`,`scope`)')
+        }
         assignments.push(row)
         return row
       }),
@@ -833,6 +836,28 @@ describe('on a database that compares ids without case or accents, as the MySQL 
       onlyScope: { moved: { resolved: false }, unchanged: true },
       roleAtTarget: { moved: { name: 'roleId', reason: 'collides' }, unchanged: true },
       scopeAtTarget: { moved: { name: 'toScope', reason: 'collides' }, unchanged: true },
+    })
+  })
+
+  // The read before the create answers `editor` at `org-1` with a grant of `EDITOR`, or one at `ORG-1`. Only the
+  // subject id was compared, so that grant passed for this one, and on a table without the key nothing was written:
+  // the role asked for was never granted. Where the key folds, the create collides with that grant and is skipped.
+  it('grants a role where only another spelling of the role or the scope is held, on a table without the key', async () => {
+    const granted = async (held: AssignmentRow) => {
+      const mock = makePrismaMock({ folds: true, uniqueKey: false })
+      const adapter = new IamPrismaAdapter(mock)
+      await adapter.saveRole(editor)
+      await mock.accessAssignment.create({ data: { ...held } })
+      await adapter.assignRole('erin', 'editor', 'org-1')
+      const rows = await mock.accessAssignment.findMany({ where: { subjectId: 'erin' } })
+      return rows.map((row) => `${row.roleId}@${row.scope}`)
+    }
+    expect({
+      onlyRole: await granted({ roleId: 'EDITOR', scope: 'org-1', subjectId: 'erin' }),
+      onlyScope: await granted({ roleId: 'editor', scope: 'ORG-1', subjectId: 'erin' }),
+    }).toEqual({
+      onlyRole: ['EDITOR@org-1', 'editor@org-1'],
+      onlyScope: ['editor@ORG-1', 'editor@org-1'],
     })
   })
 
