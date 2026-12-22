@@ -25,8 +25,8 @@ real database - not just in an isolated snippet.
 - **Scoped, multi-tenant roles** - every assignment is scoped to a `company`, resolved the same
   way on every framework.
 - **A derived client permission map** - `GET /me/permissions` calls `engine.permissions()` once
-  per request; the Next.js dashboard renders `<Can>` off the result via
-  `@gentleduck/iam/client/react`.
+  per request, scoped to the caller's company; the Next.js dashboard renders `<Can>` off the result
+  via `@gentleduck/iam/client/react` and passes the same company as each gate's `scope`.
 - **Real authentication in front of it** - `@gentleduck/auth` password credentials and cookie
   sessions, CSRF-guarded mutations, not a stubbed bearer token.
 - **`engine.healthCheck()`** behind an unauthenticated health route on all four frameworks, for

@@ -113,7 +113,9 @@ part 4 "IAM"), scaled down to something a reader can hold in their head in one s
   with zero role assignments anywhere — fail-closed, never `null`.
 - **Derived permission batch:** `GET /me/permissions` calls `engine.permissions()` once per
   request and returns exactly what the guards enforce, the same shape as iryss's own
-  `GET /auth/permissions`.
+  `GET /auth/permissions`. Every check carries the caller's company as its scope, so every key
+  starts with `@<companyId>:`. The Next.js dashboard passes that company as `scope` to each
+  `<Can>`; a gate without it looks for an unscoped key that is not there and stays hidden.
 
 duck-iam itself is authorization only — it has no opinion on how a subject proves who it is.
 These examples used to stub that out with a fake `POST /session { email }` bearer token. They now
@@ -185,6 +187,6 @@ actually per-framework: routing, the adapter wiring, its own `pg.Pool`. Run any 
 `cp .env.example .env && bun run db:setup && bun run dev` from inside its directory (only one
 framework needs to run `db:setup` — every process migrates and seeds the same shared database).
 
-`bun run test` in `shared/` runs the shared package's tests. They need no database.
+`bun run test` in `shared/` or `next/` runs that package's tests. They need no database.
 
 See `TODO.md` for the build/verification checklist.
