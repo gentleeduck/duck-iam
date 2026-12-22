@@ -9,6 +9,7 @@ import {
   IAM_METHOD_ACTION_MAP,
   iamErrorToAuditString,
   iamExtractEnvironment,
+  iamRunAccessCheck,
 } from '../index'
 
 type Action = 'read' | 'create' | 'update' | 'delete'
@@ -212,5 +213,51 @@ describe('iamErrorToAuditString', () => {
     expect(iamErrorToAuditString(null)).toBe('null')
     expect(iamErrorToAuditString(undefined, true)).toBe('undefined')
     expect(iamErrorToAuditString(null, true)).toBe('null')
+  })
+})
+
+// The check turned what it caught into an error inside its catch. For a value with no text that threw again, so the
+// check rejected instead of answering, and on Express 4 nothing handled that rejection, which stops the process.
+describe('iamRunAccessCheck() given a thrown value that has no text', () => {
+  const VALUES: [string, () => unknown][] = [
+    ['an object with no prototype', () => Object.create(null)],
+    [
+      'a Proxy whose getPrototypeOf throws',
+      () =>
+        new Proxy(
+          {},
+          {
+            getPrototypeOf() {
+              throw new Error('no prototype to read')
+            },
+          },
+        ),
+    ],
+  ]
+  const errorText = async (result: Promise<unknown>) => {
+    const answer = (await result) as { phase: string; error?: unknown }
+    return [answer.phase, answer.error instanceof Error ? answer.error.message : answer.error]
+  }
+
+  it.each(VALUES)('answers the error phase when getUserId throws %s', async (_name, value) => {
+    const check = iamRunAccessCheck(
+      {},
+      () => {
+        throw value()
+      },
+      async () => true,
+    )
+    expect(await errorText(check)).toEqual(['error', 'a value that cannot be turned into text'])
+  })
+
+  it.each(VALUES)('answers the error phase when the check rejects with %s', async (_name, value) => {
+    const check = iamRunAccessCheck(
+      {},
+      () => 'user-1',
+      async () => {
+        throw value()
+      },
+    )
+    expect(await errorText(check)).toEqual(['error', 'a value that cannot be turned into text'])
   })
 })

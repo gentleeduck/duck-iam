@@ -258,16 +258,8 @@ function dropDeferredOnceSent(res: Res, method: string, drop: (method: string) =
  * process.
  */
 function callDropped(callback: () => unknown, method: string, hook: string): void {
-  const report = (err: unknown): void => {
-    let error: Error
-    try {
-      error = toError(err)
-    } catch {
-      // `String()` throws for some values, such as an object with no prototype.
-      error = new Error('a value that cannot be turned into text')
-    }
-    logHookFailure(`the callback of a late ${method}() after ${hook} threw`, error)
-  }
+  const report = (err: unknown): void =>
+    logHookFailure(`the callback of a late ${method}() after ${hook} threw`, toError(err))
   try {
     const answer = callback()
     if (isThenable(answer)) answer.then(undefined, report)

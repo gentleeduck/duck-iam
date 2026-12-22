@@ -9,7 +9,10 @@ async hook that rejected did the same, as an audit write to a sink that is down 
 caught. A failing `onDenied` or `onUnauthorized` hands its error to `onError`, so the request gets a 500 by default, as
 on Hono and Next, and the default `onError` logs the hook's error with `console.error` first. A failing `onError` gets
 the default 500, and its error goes to `console.error` too. A hook that fails after it has answered keeps its answer.
-One that fails halfway through its answer has the response cut off, so the client is not left waiting.
+One that fails halfway through its answer has the response cut off, so the client is not left waiting. A hook or an
+extractor that throws a value with no text, such as an object with no prototype, no longer stops it either: turning that
+value into an error threw again inside the gate's catch. On every framework, `onError` now gets an `Error` that reads
+`a value that cannot be turned into text`.
 
 **An Express hook that sends nothing gets the default answer.** A hook that only logs, or only sets a status, left the
 request open until the client gave up. A hook may still answer after it returns, as `res.render` always does on

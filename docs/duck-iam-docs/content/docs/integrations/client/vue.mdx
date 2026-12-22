@@ -279,7 +279,7 @@ Behaviour worth knowing:
 - **Supersession is a monotonic run id.** Two loads can be in flight and the earlier one can resolve last; a boolean cannot express that.
 - **There is no unmount guard.** A late response still writes to the ref of a disposed component. The ref is garbage by then, so the effect is a wasted write rather than a leak, but it is a real difference from React, which carries an `unmounted` flag set by its effect cleanup.
 - **There is no dependency list.** React's `usePermissions` takes one; Vue's does not. Re-run by calling `refetch`.
-- **`error` is normalised** to `err instanceof Error ? err : new Error(String(err))`.
+- **`error` is normalised** to `err instanceof Error ? err : new Error(String(err))`, or to an `Error` that reads `a value that cannot be turned into text` when that throws, as `String()` does for an object with no prototype.
 
 ## Can and Cannot
 

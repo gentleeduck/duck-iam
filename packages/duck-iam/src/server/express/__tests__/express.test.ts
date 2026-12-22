@@ -922,6 +922,26 @@ async function settle(run: () => unknown): Promise<{ rejected: unknown; unhandle
 
 const CLEAN = { rejected: undefined, unhandled: [] }
 
+/**
+ * Values whose text cannot be read: `String()` throws for an object with no prototype, and `instanceof` for a Proxy
+ * whose `getPrototypeOf` throws.
+ */
+const NO_TEXT_VALUES: [string, () => unknown][] = [
+  ['an object with no prototype', () => Object.create(null)],
+  [
+    'a Proxy whose getPrototypeOf throws',
+    () =>
+      new Proxy(
+        {},
+        {
+          getPrototypeOf() {
+            throw new Error('no prototype to read')
+          },
+        },
+      ),
+  ],
+]
+
 /** Hooks that fail as an awaited audit write to a sink that is down does, and as a plain bug does. */
 const FAILING_HOOKS: [string, () => unknown][] = [
   [
@@ -943,7 +963,7 @@ const FAILING_HOOKS: [string, () => unknown][] = [
 // promise a middleware returns, and Node stops the process on a rejection nobody handles, so a hook that threw stopped
 // it there. Express 5 catches the middleware's own promise, but an `async` hook's rejection was not part of it.
 describe('a failing Express hook neither stops the process nor leaves the request open', () => {
-  type GateOpts = Pick<IamExpress.IOptions, 'getUserId' | 'onDenied' | 'onError'>
+  type GateOpts = Pick<IamExpress.IOptions<Scope>, 'getScope' | 'getUserId' | 'onDenied' | 'onError'>
   type Gate = ReturnType<typeof iamAccessMiddleware>
   const DENIED_REQUEST = { method: 'DELETE', params: { id: '1' }, path: '/post/1' }
 
@@ -1042,6 +1062,79 @@ describe('a failing Express hook neither stops the process nor leaves the reques
       } finally {
         logged.mockRestore()
       }
+    })
+  })
+
+  // The gate turned what a hook or an extractor threw into an error inside its catch, and for a value with no text that
+  // threw again, from the catch. Express 4 ignores the promise a middleware returns, so the process stopped.
+  describe.each(GATES)('%s, given a thrown value that has no text', (_name, make) => {
+    const throwing = (value: () => unknown) => () => {
+      throw value()
+    }
+    const DEFAULT_500 = [500, { error: 'Internal server error' }]
+
+    it.each(NO_TEXT_VALUES)('a getUserId that throws %s gets the default 500', async (_kind, value) => {
+      const res = makeNodeRes()
+      expect(await run(make({ getUserId: throwing(value) }), res)).toEqual(CLEAN)
+      expect([res.statusCode, res.body]).toEqual(DEFAULT_500)
+    })
+
+    it.each(NO_TEXT_VALUES)('a getUserId whose then getter throws %s gets the default 500', async (_kind, value) => {
+      const res = makeNodeRes()
+      const getUserId = () => ({
+        get then() {
+          throw value()
+        },
+      })
+      expect(await run(make({ getUserId: getUserId as never }), res)).toEqual(CLEAN)
+      expect([res.statusCode, res.body]).toEqual(DEFAULT_500)
+    })
+
+    it.each(NO_TEXT_VALUES)('a getScope that throws %s gets the default 500', async (_kind, value) => {
+      const res = makeNodeRes()
+      expect(await run(make({ getScope: throwing(value) }), res)).toEqual(CLEAN)
+      expect([res.statusCode, res.body]).toEqual(DEFAULT_500)
+    })
+
+    it.each(NO_TEXT_VALUES)('an onDenied that throws %s gets the default 500, and is logged', async (_kind, value) => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      try {
+        const res = makeNodeRes()
+        expect(await run(make({ onDenied: throwing(value) }), res)).toEqual(CLEAN)
+        expect([res.statusCode, res.body]).toEqual(DEFAULT_500)
+        expect(logged).toHaveBeenCalledOnce()
+        expect(String(logged.mock.calls[0]?.[0])).toContain('onDenied')
+      } finally {
+        logged.mockRestore()
+      }
+    })
+
+    it.each(NO_TEXT_VALUES)('an onError that throws %s gets the default 500, and is logged', async (_kind, value) => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      try {
+        const res = makeNodeRes()
+        const getUserId = () => {
+          throw new Error('session store down')
+        }
+        expect(await run(make({ getUserId, onError: throwing(value) }), res)).toEqual(CLEAN)
+        expect([res.statusCode, res.body]).toEqual(DEFAULT_500)
+        expect(logged).toHaveBeenCalledOnce()
+        expect(String(logged.mock.calls[0]?.[0])).toContain('onError')
+      } finally {
+        logged.mockRestore()
+      }
+    })
+
+    it.each(NO_TEXT_VALUES)('an onError is handed %s as an Error with a fixed text', async (_kind, value) => {
+      const handed: unknown[] = []
+      const onError = (err: Error, _req: unknown, res: { status(c: number): { json(b: unknown): void } }) => {
+        handed.push(err instanceof Error ? err.message : err)
+        res.status(503).json({ error: 'Try again' })
+      }
+      const res = makeNodeRes()
+      expect(await run(make({ getUserId: throwing(value), onError: onError as never }), res)).toEqual(CLEAN)
+      expect(handed).toEqual(['a value that cannot be turned into text'])
+      expect(res.statusCode).toBe(503)
     })
   })
 

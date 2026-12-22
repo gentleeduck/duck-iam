@@ -317,6 +317,52 @@ describe('iamNestAccessGuard', () => {
       }
     })
   })
+
+  // `toError` threw for a value with no text, inside the guard's catch, so the guard rejected and `onError` never ran.
+  describe('a thrown value that has no text', () => {
+    const decorated = () => {
+      const handler = function h() {}
+      Object.defineProperty(handler, '__accessMeta', { value: { action: 'delete', resource: 'post' } })
+      return handler
+    }
+    const VALUES: [string, () => unknown][] = [
+      ['an object with no prototype', () => Object.create(null)],
+      [
+        'a Proxy whose getPrototypeOf throws',
+        () =>
+          new Proxy(
+            {},
+            {
+              getPrototypeOf() {
+                throw new Error('no prototype to read')
+              },
+            },
+          ),
+      ],
+    ]
+    const seenBy = (seen: unknown[]) => (err: Error) => {
+      seen.push(err instanceof Error ? err.message : err)
+      return false
+    }
+
+    it.each(VALUES)('from getUserId, %s, reaches onError as an Error, and denies', async (_name, value) => {
+      const seen: unknown[] = []
+      const getUserId = () => {
+        throw value()
+      }
+      const guard = iamNestAccessGuard(engine, { getUserId, onError: seenBy(seen) })
+      expect(await guard(makeCtx({ handler: decorated() }))).toBe(false)
+      expect(seen).toEqual(['a value that cannot be turned into text'])
+    })
+
+    it.each(VALUES)('from the check, %s, reaches onError as an Error, and denies', async (_name, value) => {
+      const seen: unknown[] = []
+      vi.spyOn(engine, 'can').mockRejectedValue(value())
+      const guard = iamNestAccessGuard(engine, { onError: seenBy(seen) })
+      expect(await guard(makeCtx({ user: { id: 'u' }, handler: decorated() }))).toBe(false)
+      expect(seen).toEqual(['a value that cannot be turned into text'])
+    })
+  })
 })
 
 describe('createIamEngineProvider', () => {
