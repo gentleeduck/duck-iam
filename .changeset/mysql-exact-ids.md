@@ -7,13 +7,14 @@ column on MySQL's default collation, `utf8mb4_0900_ai_ci`, which ignores case an
 and read the attributes of `alice`, and so did a spelling with an accented letter. `revokeRole('DAVE', ...)` removed the
 grant of `dave`, and saving a role as `ADMIN` overwrote `admin`. This affects apps that keep their grants in MySQL, when
 two subjects, roles or policies can have ids that differ only that way, such as ids a user picks. Postgres and SQLite
-compare ids exactly and are not affected.
+are not affected. Their shipped `text` columns compare exactly, and a table of your own there, such as one with a
+`citext` or an integer id column, keeps comparing ids as its columns do, for reads and writes alike.
 
 The eight id and scope columns now use `utf8mb4_0900_bin`, so `alice`, `ALICE` and `alice ` with a trailing space are
-three different ids. That collation needs MySQL 8.0.17 or later. The adapter also checks every row it reads and keeps
-only the id it asked for, so a database that is not migrated yet stops sharing grants and attributes across spellings
-as soon as you upgrade. Deletes are not checked that way, and a grant that collides with another spelling is skipped, so
-migrate.
+three different ids. That collation needs MySQL 8.0.17 or later. On MySQL the adapter also checks every row it reads
+and keeps only the id it asked for, so a database that is not migrated yet stops sharing grants and attributes across
+spellings as soon as you upgrade. Deletes are not checked that way, and a grant that collides with another spelling is
+skipped, so migrate.
 
 **Migrate MySQL, and look for colliding ids first.** Run the three queries under "Upgrading MySQL to exact ids" on the
 Drizzle adapter page, and fix every row they return. Check the spelling your app passes too: after the migration each

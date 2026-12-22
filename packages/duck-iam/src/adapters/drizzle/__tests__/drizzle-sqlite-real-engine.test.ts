@@ -566,6 +566,129 @@ describe.each([
   })
 })
 
+/** The DDL above with the subject columns a table of your own may declare instead of exact text. */
+const NOCASE_SUBJECTS_DDL = DDL.replace(
+  'subject_id text not null, role_id',
+  'subject_id text not null collate nocase, role_id',
+).replace('subject_id text primary key not null, data', 'subject_id text primary key not null collate nocase, data')
+const INTEGER_SUBJECTS_DDL = DDL.replace(
+  'subject_id text not null, role_id',
+  'subject_id integer not null, role_id',
+).replace('subject_id text primary key not null, data', 'subject_id integer primary key not null, data')
+
+// SECURITY: Postgres and SQLite compare ids as the column does. The shipped `text` compares exactly, while a table of
+// your own may fold case (`collate nocase`, `citext`) or hold numbers. Reads and writes must then answer alike, or a
+// write under another spelling saves over a bag the read did not find, and the deny that tests the bag lapses.
+describe('a table of your own whose subject ids are not exact text, against a real SQLite engine', () => {
+  const post = { attributes: {}, type: 'post' }
+  const editor: AccessControl.IRole<string, string, string> = {
+    id: 'editor',
+    name: 'Editor',
+    permissions: [{ action: 'delete', resource: 'post' }],
+  }
+  /** Allows everything, except to a subject whose attributes say it is suspended. */
+  const noSuspended: AccessControl.IPolicy<string, string, string> = {
+    algorithm: 'deny-overrides',
+    id: 'no-suspended',
+    name: 'No suspended',
+    rules: [
+      {
+        actions: ['*'],
+        conditions: { all: [{ field: 'subject.attributes.suspended', operator: 'eq', value: true }] },
+        effect: 'deny',
+        id: 'deny-suspended',
+        priority: 0,
+        resources: ['*'],
+      },
+      { actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'allow-rest', priority: 0, resources: ['*'] },
+    ],
+  }
+  const bags = (raw: DatabaseSync) =>
+    raw
+      .prepare('select subject_id, data from iam_subject_attrs')
+      .all()
+      .map((row) => ({ data: JSON.parse(String(row.data)), subject_id: row.subject_id }))
+
+  it('the DDL of each table differs from the shipped one', () => {
+    expect([NOCASE_SUBJECTS_DDL, INTEGER_SUBJECTS_DDL].map((ddl) => ddl === DDL)).toEqual([false, false])
+  })
+
+  it('with collate nocase, attributes set under another case merge into the bag, and its deny holds', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_SUBJECTS_DDL })
+    const adapter = adapterFor('sqlite', db)
+    const engine = new IamEngine({ adapter, cacheTTL: 0 })
+    await engine.admin.saveRole(editor)
+    await engine.admin.savePolicy(noSuspended)
+    await engine.admin.assignRole('erin@example.com', 'editor')
+    await engine.admin.setAttributes('erin@example.com', { suspended: true })
+
+    await engine.admin.setAttributes('Erin@example.com', { plan: 'pro' })
+
+    expect({
+      bags: bags(raw),
+      erinMayDelete: await engine.can('erin@example.com', 'delete', post),
+      // The column folds case, so the other spelling is the same subject for reads as for writes.
+      otherCase: {
+        attrs: await adapter.getSubjectAttributes('Erin@example.com'),
+        roles: await adapter.getSubjectRoles('Erin@example.com'),
+      },
+    }).toEqual({
+      bags: [{ data: { plan: 'pro', suspended: true }, subject_id: 'erin@example.com' }],
+      erinMayDelete: false,
+      otherCase: { attrs: { plan: 'pro', suspended: true }, roles: ['editor'] },
+    })
+  })
+
+  it('with an integer subject id, the grants and the bag of the id are read, and a later write merges', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: INTEGER_SUBJECTS_DDL })
+    const adapter = adapterFor('sqlite', db)
+    const engine = new IamEngine({ adapter, cacheTTL: 0 })
+    await engine.admin.saveRole(editor)
+    await engine.admin.savePolicy(noSuspended)
+    await engine.admin.assignRole('42', 'editor')
+    await engine.admin.setAttributes('42', { suspended: true })
+
+    await engine.admin.setAttributes('42', { plan: 'pro' })
+
+    expect({
+      attrs: await adapter.getSubjectAttributes('42'),
+      bags: bags(raw),
+      mayDelete: await engine.can('42', 'delete', post),
+      roles: await adapter.getSubjectRoles('42'),
+    }).toEqual({
+      attrs: { plan: 'pro', suspended: true },
+      bags: [{ data: { plan: 'pro', suspended: true }, subject_id: 42 }],
+      mayDelete: false,
+      roles: ['editor'],
+    })
+  })
+
+  // The mysql branch compares ids in JavaScript, which must still find an id its column holds as a number.
+  it('on the mysql dialect, an integer subject id reads its rows, and a write merges into its bag', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: INTEGER_SUBJECTS_DDL })
+    raw.exec(`
+      insert into iam_roles (id, name, permissions) values ('editor', 'Editor', '[]');
+      insert into iam_assignments (id, subject_id, role_id) values ('a1', 42, 'editor');
+      insert into iam_subject_attrs (subject_id, data) values (42, '{"suspended":true}');
+    `)
+    const adapter = adapterFor('mysql', db)
+
+    const write = await adapter.setSubjectAttributes('42', { plan: 'pro' }).then(() => 'resolved', classify)
+
+    expect({
+      attrs: await adapter.getSubjectAttributes('42'),
+      bags: bags(raw),
+      roles: await adapter.getSubjectRoles('42'),
+      write,
+    }).toEqual({
+      attrs: { plan: 'pro', suspended: true },
+      bags: [{ data: { plan: 'pro', suspended: true }, subject_id: 42 }],
+      roles: ['editor'],
+      write: 'resolved',
+    })
+  })
+})
+
 // SECURITY: SQLite checks a foreign key only on a connection that turns the checks on, and `bun:sqlite` and the
 // `sqlite3` shell leave them off. The grants of a deleted role must go with it, and a grant of a role that is not
 // stored must be refused, either way: otherwise a role recreated under an old id goes to its old holders again.

@@ -247,13 +247,13 @@ Every MySQL column that holds an id or a scope uses the collation `utf8mb4_0900_
 
 Before 6.0.1 these columns had the database default, `utf8mb4_0900_ai_ci`, which ignores case and accents. `ALICE` read the grants and attributes of `alice`, `revokeRole('DAVE', ...)` removed the grant of `dave`, and saving a role as `ADMIN` overwrote `admin`. The schema does not use `utf8mb4_bin` instead, because that one ignores trailing spaces and would still take `alice ` for `alice`.
 
-The adapter also checks every row it reads, and keeps only the rows whose ids are exactly the ones it asked for. On a table not yet migrated, that stops another spelling from reading a subject's grants and attributes, or a role or policy. It does not cover everything there, so migrate as [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids) says. Until then:
+On MySQL the adapter also checks every row it reads, and keeps only the rows whose ids are exactly the ones it asked for. On a table not yet migrated, that stops another spelling from reading a subject's grants and attributes, or a role or policy. It does not cover everything there, so migrate as [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids) says. Until then:
 
 - `revokeRole`, `revokeRoleMany`, `deletePolicy` and `deleteRole` still remove the rows of every spelling.
 - A grant to `ALICE` while `alice` holds the same role in the same scope is skipped as a duplicate.
 - Saving a policy, a role or attributes under another spelling of a stored id throws a duplicate-entry error, where 6.0.0 overwrote the stored row.
 
-Postgres and SQLite ship `text` columns, which compare exactly. A table of your own with a case-insensitive type, such as Postgres `citext` or SQLite `COLLATE NOCASE`, folds ids the same way MySQL did. The read check covers reads there too, but keep id columns exact.
+Postgres and SQLite ship `text` columns, which compare exactly, and there the adapter takes each row as the database answers it. A table of your own with a case-insensitive type, such as Postgres `citext` or SQLite `COLLATE NOCASE`, makes `alice` and `ALICE` one subject, for reads, writes and deletes alike, as it did in 6.0.0. Use one only if your app treats them as one person. An integer or `uuid` column works the same way: the database decides which id a row belongs to.
 
 ## Transactions and consistency
 

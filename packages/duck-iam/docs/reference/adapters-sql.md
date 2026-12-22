@@ -439,7 +439,7 @@ one was dark outside the Docker e2e tier.
 | Timestamp precision | `timestamptz` (µs) | `datetime(3)` (ms) | `integer` epoch ms | see §5.4 |
 | `infinity` timestamps | yes | no | no | custom column type, pg only |
 | Identifier length | unbounded `text` | `varchar(191)` | unbounded `text` | a longer value is refused before the write, see §5.5 |
-| Id comparison | exact | `utf8mb4_0900_bin`, MySQL 8.0.17+ | exact | reads keep only the exact id, see §5.5 |
+| Id comparison | as the column compares | `utf8mb4_0900_bin`, MySQL 8.0.17+ | as the column compares | on MySQL reads keep only the exact id, see §5.5 |
 
 ### 5.2 Why MySQL upserts by hand
 
@@ -532,11 +532,19 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
 - Every id and scope column uses `utf8mb4_0900_bin`, which needs MySQL 8.0.17.
   MySQL's default, `utf8mb4_0900_ai_ci`, ignores case and accents, so before
   6.0.1 `ALICE` read the grants of `alice` and saving `ADMIN` overwrote `admin`.
-  `utf8mb4_bin` is not enough: it ignores trailing spaces. The adapter also keeps
-  only rows whose ids are exactly the ones asked for (`_selectExact`,
-  `_subjectAssignmentRows`, `isGrantAt`), so a table not yet migrated cannot hand
-  one subject another's rows. Deletes are not checked that way. The migration is
-  on the Drizzle page, under "Upgrading MySQL to exact ids".
+  `utf8mb4_bin` is not enough: it ignores trailing spaces. On MySQL the adapter
+  also keeps only rows whose ids are exactly the ones asked for (`_selectExact`,
+  `_subjectAssignmentRows`, `isGrantAt`, all behind `_exactIds`), so a table not
+  yet migrated cannot hand one subject another's rows. Deletes are not checked
+  that way. The migration is on the Drizzle page, under "Upgrading MySQL to exact
+  ids". A number column of your own still matches: `iamIsExactId` compares it as
+  its decimal text.
+- Only MySQL gets that check. On pg and sqlite the adapter takes rows as the
+  database answers them: the shipped `text` columns compare exactly, and a
+  `citext`, `collate nocase` or integer column of your own decides which id a row
+  belongs to, for reads and writes alike. Comparing again in JavaScript there
+  would make a read miss the row that `onConflictDoUpdate` then overwrites, so a
+  write under another case would replace a bag holding `suspended: true`.
 - `description` is `varchar(1024)`, where pg and sqlite are unbounded text.
 - The shipped schema needs 8.0.17, so its CHECKs are enforced. On a table of
   your own on MySQL below 8.0.16, every `ch_*` CHECK is parsed and ignored, so the

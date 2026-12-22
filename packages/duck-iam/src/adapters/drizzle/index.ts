@@ -11,6 +11,7 @@ import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../.
 import { iamAssertValidAssignWindow } from '../../shared/assign-options'
 import { iamAssertRoleExists, iamIsForeignKeyViolation, iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
+import { iamIsExactId } from '../../shared/exact-id'
 import { iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
   iamAssertSavablePolicy,
@@ -38,7 +39,8 @@ export namespace IamDrizzle {
   export interface IConfig<TDb extends AnyDrizzleDb, TType extends 'pg' | 'mysql' | 'sqlite'> {
     /**
      * SQL dialect of `db`; defaults to `'pg'`.
-     * INFO: MySQL has no `ON CONFLICT` (it has `onDuplicateKeyUpdate()`/`ignore()`), so upserts branch on this.
+     * INFO: MySQL has no `ON CONFLICT` (it has `onDuplicateKeyUpdate()`/`ignore()`), so upserts branch on this. On
+     * `'mysql'` the adapter also compares the ids of the rows it reads, since MySQL's default collations fold case.
      */
     dialect?: TType
     /** Drizzle database, or a transaction handle with the same builders. */
@@ -185,7 +187,9 @@ function isGrantAt(
   roleId: string,
   scope: string | undefined,
 ): boolean {
-  return row.subjectId === subjectId && row.roleId === roleId && (row.scope ?? undefined) === scope
+  return (
+    iamIsExactId(row.subjectId, subjectId) && iamIsExactId(row.roleId, roleId) && (row.scope ?? undefined) === scope
+  )
 }
 
 /**
@@ -273,6 +277,13 @@ export class IamDrizzleAdapter<
   private readonly _or?: IamDrizzle.IConfig<TDb, TType>['ops']['or']
   private readonly _json: 'native' | 'string'
   private readonly _dialect: 'pg' | 'mysql' | 'sqlite'
+  /**
+   * Whether the ids of a row read back are compared again in JavaScript: on MySQL only.
+   * SECURITY: MySQL's default collations fold case and accents, and tables made before 6.0.1 still have one. Postgres
+   * and SQLite compare as the column does: the shipped `text` exactly, and a type of your own such as `citext` or
+   * `collate nocase` the same way for reads, writes and deletes, so its rows are taken as the database answers them.
+   */
+  private readonly _exactIds: boolean
   private readonly _reportPolicyError: (err: Error, rowId: string) => void
   /** Retained whole so {@link IamDrizzleAdapter.withClient} can re-make this adapter with only `db` swapped. */
   private readonly _config: IamDrizzle.IConfig<TDb, TType>
@@ -288,6 +299,7 @@ export class IamDrizzleAdapter<
     this._or = config.ops.or
     this._json = config.json ?? 'native'
     this._dialect = config.dialect ?? 'pg'
+    this._exactIds = this._dialect === 'mysql'
     this._reportPolicyError = iamRowErrorReporter('drizzle', config.onPolicyError)
     warnMissingOps(config.ops)
   }
@@ -313,6 +325,7 @@ export class IamDrizzleAdapter<
   private async _upsert(
     table: IamDrizzle.DrizzleTable,
     key: 'id' | 'subjectId',
+    id: string,
     values: Record<string, unknown>,
     set: Record<string, unknown>,
   ) {
@@ -321,9 +334,8 @@ export class IamDrizzleAdapter<
       await this._db.insert(table).values(values).onConflictDoUpdate({ target, set })
       return
     }
-    const id = values[key]
     const existing: Record<string, unknown>[] = await this._db.select().from(table).where(this._eq(target, id)).limit(1)
-    if (existing[0]?.[key] === id) {
+    if (existing[0] !== undefined && iamIsExactId(existing[0][key], id)) {
       await this._db.update(table).set(set).where(this._eq(target, id))
     } else {
       await this._db.insert(table).values(values)
@@ -349,9 +361,9 @@ export class IamDrizzleAdapter<
     return await this._db.select().from(table)
   }
   /**
-   * The row whose `key` column, the table's primary key, holds exactly `value`.
-   * SECURITY: a MySQL table that still folds case and accents answers `ALICE` with the row of `alice`, so the row is
-   * compared again here. The key keeps one row per folded value, so `LIMIT 1` cannot hide the exact one.
+   * The row whose `key` column, the table's primary key, holds `value`.
+   * SECURITY: on MySQL it must hold exactly `value`. A table that still folds case and accents answers `ALICE` with the
+   * row of `alice`, so the row is compared again. The key keeps one row per folded value, so `LIMIT 1` hides no row.
    */
   private async _selectExact<T extends Readonly<Record<TKey, unknown>>, TKey extends 'id' | 'subjectId'>(
     table: IamDrizzle.DrizzleTable,
@@ -360,21 +372,23 @@ export class IamDrizzleAdapter<
   ): Promise<T | undefined> {
     const rows: T[] = await this._db.select().from(table).where(this._eq(table[key], value)).limit(1)
     const row = rows[0]
-    return row !== undefined && row[key] === value ? row : undefined
+    return row !== undefined && (!this._exactIds || iamIsExactId(row[key], value)) ? row : undefined
   }
 
   /**
    * Every assignment row of exactly `subjectId`, active or not; callers filter by window and scope themselves.
-   * SECURITY: rows of another spelling are dropped, for the reason {@link IamDrizzleAdapter._selectExact} gives.
+   * SECURITY: on MySQL rows of another spelling are dropped, for the reason {@link IamDrizzleAdapter._selectExact}
+   * gives.
    */
   private async _subjectAssignmentRows(subjectId: string): Promise<IamDrizzle.AssignmentRow[]> {
     const rows: IamDrizzle.AssignmentRow[] = await this._db
       .select()
       .from(this._t.assignments)
       .where(this._eq(this._t.assignments.subjectId, subjectId))
+    if (!this._exactIds) return rows
     // INFO: a new array only when the database answered with another spelling.
     for (const row of rows) {
-      if (row.subjectId !== subjectId) return rows.filter((r) => r.subjectId === subjectId)
+      if (!iamIsExactId(row.subjectId, subjectId)) return rows.filter((r) => iamIsExactId(r.subjectId, subjectId))
     }
     return rows
   }
@@ -517,7 +531,8 @@ export class IamDrizzleAdapter<
   /**
    * The one assignment row at `(subjectId, roleId, scope)`, or `undefined`.
    * NOTE: scoped in JS, not SQL: without `ops.isNull` no query can match an unscoped row, and an assignment must
-   * work without that op. The ids are compared again, for the reason {@link IamDrizzleAdapter._selectExact} gives.
+   * work without that op. On MySQL the ids are compared again, for the reason {@link IamDrizzleAdapter._selectExact}
+   * gives.
    */
   private async _findAssignment(
     subjectId: string,
@@ -530,7 +545,9 @@ export class IamDrizzleAdapter<
       .where(
         this._and(this._eq(this._t.assignments.subjectId, subjectId), this._eq(this._t.assignments.roleId, roleId)),
       )
-    return rows.find((r) => isGrantAt(r, subjectId, roleId, scope))
+    return rows.find((r) =>
+      this._exactIds ? isGrantAt(r, subjectId, roleId, scope) : (r.scope ?? undefined) === scope,
+    )
   }
 
   /**
@@ -587,7 +604,7 @@ export class IamDrizzleAdapter<
     this._assertActorFits(this._t.policies, opts?.actor)
     const data = serializePolicy(iamNormalizePolicy(p), this._json)
     const who = provenance(opts?.actor)
-    await this._upsert(this._t.policies, 'id', { ...data, ...who.insert }, { ...data, ...who.update })
+    await this._upsert(this._t.policies, 'id', p.id, { ...data, ...who.insert }, { ...data, ...who.update })
   }
 
   /** Removes a policy by ID. */
@@ -623,7 +640,7 @@ export class IamDrizzleAdapter<
     this._assertActorFits(this._t.roles, opts?.actor)
     const data = serializeRole(r, this._json)
     const who = provenance(opts?.actor)
-    await this._upsert(this._t.roles, 'id', { ...data, ...who.insert }, { ...data, ...who.update })
+    await this._upsert(this._t.roles, 'id', r.id, { ...data, ...who.insert }, { ...data, ...who.update })
   }
 
   /**
@@ -879,14 +896,14 @@ export class IamDrizzleAdapter<
       this._eq(table.roleId, roleId),
       scopeCondition(fromScope),
     )
-    // SECURITY: only a row of exactly this grant counts, for the reason `_selectExact` gives. The unique key keeps one
-    // row per folded grant, so a statement that matches the exact row matches no other.
+    // SECURITY: on MySQL only a row of exactly this grant counts, for the reason `_selectExact` gives. The unique key
+    // keeps one row per folded grant, so a statement that matches the exact row matches no other.
     const existing: IamDrizzle.AssignmentRow[] = await this._db
       .select()
       .from(this._t.assignments)
       .where(fromCondition)
       .limit(1)
-    if (!existing[0] || !isGrantAt(existing[0], subjectId, roleId, fromScope)) return false
+    if (!existing[0] || (this._exactIds && !isGrantAt(existing[0], subjectId, roleId, fromScope))) return false
 
     const toCondition = this._and(
       this._eq(table.subjectId, subjectId),
@@ -899,7 +916,8 @@ export class IamDrizzleAdapter<
       .where(toCondition)
       .limit(1)
     // Another spelling's grant at `toScope` is no conflict: the move then collides with it on the key and throws.
-    const conflict = found[0] && isGrantAt(found[0], subjectId, roleId, toScope) ? found[0] : undefined
+    const conflict =
+      found[0] && (!this._exactIds || isGrantAt(found[0], subjectId, roleId, toScope)) ? found[0] : undefined
     if (conflict && this._isActive(conflict, Date.now())) {
       // Target scope is already actively granted; drop the source row rather than collide with it.
       await this._db.delete(this._t.assignments).where(fromCondition)
@@ -994,6 +1012,7 @@ export class IamDrizzleAdapter<
     await this._upsert(
       this._t.attrs,
       'subjectId',
+      subjectId,
       { subjectId, data: merged, ...who.insert },
       { data: merged, ...who.update },
     )
