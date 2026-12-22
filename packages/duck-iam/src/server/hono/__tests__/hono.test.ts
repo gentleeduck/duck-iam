@@ -1,8 +1,10 @@
+import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamEngine } from '../../../core/engine'
 import { hasIamErrorCode } from '../../../core/errors'
 import type { AccessControl } from '../../../core/types'
+import { IAM_UNKNOWN_RESOURCE } from '../../generic'
 import { iamAccessMiddleware, iamBindAdminRouter, iamGuard } from '../index'
 
 type Action = 'read' | 'create' | 'update' | 'delete'
@@ -270,6 +272,139 @@ describe('iamAccessMiddleware (hono)', () => {
     )
     expect(can.mock.calls[0]?.[4]).toBe('org-1')
     can.mockRestore()
+  })
+})
+
+// SECURITY: `c.req.path` is the whole path, mount point included. Read whole, `app.use('/api/*', ...)` checked every
+// request as the type `api`, with the real type as its id, so a deny on `admin` never fired. These run a real Hono app.
+describe('iamAccessMiddleware under a mount point (hono)', () => {
+  const ok = (c: Context) => c.text('ok')
+
+  /** The `type/id` the middleware asks the engine about for `path`, in the app `build` makes around it. */
+  async function checked(build: (mw: MiddlewareHandler) => Hono, path: string): Promise<string> {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+    // `as never` only bridges hono's context generics to the structural `HonoContext`.
+    await build(iamAccessMiddleware(engine, { getUserId: () => 'u' }) as never).request(path)
+    const resource = can.mock.calls[0]?.[2]
+    return `${resource?.type}/${resource?.id}`
+  }
+
+  it('app.use("/api/*") checks the path below /api, as Express does below app.use("/api")', async () => {
+    expect(await checked((mw) => new Hono().use('/api/*', mw).get('/api/admin/:id', ok), '/api/admin/1')).toBe(
+      'admin/1',
+    )
+  })
+
+  it('app.route("/api", sub) with the middleware inside sub checks the path below /api', async () => {
+    const app = (mw: MiddlewareHandler) => new Hono().route('/api', new Hono().use('*', mw).get('/admin/:id', ok))
+    expect(await checked(app, '/api/admin/1')).toBe('admin/1')
+  })
+
+  it('basePath("/api") checks the path below /api', async () => {
+    const app = (mw: MiddlewareHandler) => new Hono().basePath('/api').use('*', mw).get('/admin/:id', ok)
+    expect(await checked(app, '/api/admin/1')).toBe('admin/1')
+  })
+
+  it('a base path inside a routed app adds to the mount point', async () => {
+    const sub = (mw: MiddlewareHandler) => new Hono().basePath('/v1').use('*', mw).get('/admin/:id', ok)
+    expect(await checked((mw) => new Hono().route('/api', sub(mw)), '/api/v1/admin/1')).toBe('admin/1')
+  })
+
+  it('a parameter in the mount point covers one segment', async () => {
+    const app = (mw: MiddlewareHandler) => new Hono().use('/orgs/:orgId/*', mw).get('/orgs/:orgId/posts/:id', ok)
+    expect(await checked(app, '/orgs/acme/posts/1')).toBe('posts/1')
+    expect(await checked(app, '/orgs/v1.2/posts/1')).toBe('posts/1')
+  })
+
+  // Hono's own docs mount middleware for one method this way: `app.post('/posts/*', basicAuth())`.
+  it('a pattern that ends in /* mounts at the part before it, whatever the method', async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+    const app = new Hono()
+      .post('/api/*', iamAccessMiddleware(engine, { getUserId: () => 'u' }) as never)
+      .post('/api/admin/:id', ok)
+    await app.request('/api/admin/1', { method: 'POST' })
+    expect(can.mock.calls[0]?.[1]).toBe('create')
+    expect(can.mock.calls[0]?.[2]).toMatchObject({ id: '1', type: 'admin' })
+  })
+
+  it('the mount point itself is the root, as `/api` is below app.use("/api") in Express', async () => {
+    expect(await checked((mw) => new Hono().use('/api/*', mw).get('/api', ok), '/api')).toBe('root/undefined')
+  })
+
+  it('a middleware the app wraps in its own function keeps the mount point', async () => {
+    const app = (mw: MiddlewareHandler) => new Hono().use('/api/*', (c, next) => mw(c, next)).get('/api/admin/:id', ok)
+    expect(await checked(app, '/api/admin/1')).toBe('admin/1')
+  })
+
+  it('mounted on every path, it checks the whole path, as before', async () => {
+    expect(await checked((mw) => new Hono().use('*', mw).get('/api/admin/:id', ok), '/api/admin/1')).toBe('api/admin')
+    expect(await checked((mw) => new Hono().use(mw).get('/api/admin/:id', ok), '/api/admin/1')).toBe('api/admin')
+  })
+
+  // INFO: an Express route checks the path below the mount point of its router; on the app, the whole path.
+  it('on one route, it checks the path below the base path of its app, as an Express route does', async () => {
+    expect(await checked((mw) => new Hono().get('/api/admin/:id', mw, ok), '/api/admin/1')).toBe('api/admin')
+    const sub = (mw: MiddlewareHandler) => new Hono().get('/admin/:id', mw, ok)
+    expect(await checked((mw) => new Hono().route('/api', sub(mw)), '/api/admin/1')).toBe('admin/1')
+  })
+
+  // SECURITY: a regular expression can match more than one segment, so where the mount point ends is unknown.
+  it('refuses a mount point it cannot lay over the path', async () => {
+    const app = (mw: MiddlewareHandler) => new Hono().use('/:tenant{[a-z]+}/*', mw).get('*', ok)
+    expect(await checked(app, '/acme/posts/1')).toBe(`${IAM_UNKNOWN_RESOURCE}/undefined`)
+  })
+
+  it('still refuses an ambiguous path, in the mount point as well', async () => {
+    const api = (mw: MiddlewareHandler) => new Hono().use('/api/*', mw).get('*', ok)
+    expect(await checked(api, '/api/%252e%252e/admin/1')).toBe(`${IAM_UNKNOWN_RESOURCE}/undefined`)
+    const orgs = (mw: MiddlewareHandler) => new Hono().use('/orgs/:orgId/*', mw).get('*', ok)
+    expect(await checked(orgs, '/orgs/%252e%252e/posts/1')).toBe(`${IAM_UNKNOWN_RESOURCE}/undefined`)
+  })
+
+  it('a deny on a type applies under the mount point', async () => {
+    const adapter = new IamMemoryAdapter({
+      assignments: { u: ['reader'] },
+      policies: [
+        {
+          algorithm: 'deny-overrides',
+          id: 'p',
+          name: 'p',
+          rules: [
+            {
+              actions: ['*'],
+              conditions: { all: [] },
+              effect: 'deny',
+              id: 'no-admin',
+              priority: 10,
+              resources: ['admin'],
+            },
+          ],
+        },
+      ],
+      roles: [{ id: 'reader', name: 'Reader', permissions: [{ action: 'read', resource: '*' }] }],
+    })
+    const engine = new IamEngine({ adapter, cacheTTL: 0 })
+    const app = new Hono()
+      .use('/api/*', iamAccessMiddleware(engine, { getUserId: () => 'u' }) as never)
+      .get('/api/:type/:id', ok)
+    expect((await app.request('/api/admin/1')).status).toBe(403)
+    expect((await app.request('/api/posts/1')).status).toBe(200)
+  })
+
+  // SECURITY: a context that carries Hono's `routeIndex` comes from a router, which may have mounted it. Without the
+  // route that is running, the mount point is unknown, so the request is refused rather than read as a whole path.
+  it('refuses a Hono request whose running route it cannot read', async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+    const { ctx } = makeContext({ method: 'GET', path: '/post/1' })
+    const routed = { ...ctx, req: { ...ctx.req, routeIndex: 0 } }
+    await iamAccessMiddleware(engine, { getUserId: () => 'u' })(
+      routed,
+      vi.fn(async () => undefined),
+    )
+    expect(can.mock.calls[0]?.[2]?.type).toBe(IAM_UNKNOWN_RESOURCE)
   })
 })
 

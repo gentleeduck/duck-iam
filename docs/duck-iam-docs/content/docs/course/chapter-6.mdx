@@ -347,7 +347,7 @@ iamBindAdminRouter(admin, engine, { authorize: (c) => platformAdminId(c) })
 app.route('/api/iam-admin', admin)
 ```
 
-`iamAccessMiddleware` takes the same options as on Express. Name the parameter in the path you mount it on: `/teams/:team/*` gives `getScope` a team, `/teams/*` does not.
+`iamAccessMiddleware` takes the same options as on Express. Name the parameter in the path you mount it on: `/teams/:team/*` gives `getScope` a team, `/teams/*` does not. Its default `getResource` reads the path below that mount point, as Express's `req.path` is, so `/teams/t1/documents/doc-1` is checked as `documents`. In a `getResource` of your own, `c.req.path` is the whole path.
 
 `iamBindAdminRouter(router, engine, opts)` wires the same six routes onto a router you already own and returns it for chaining.
 

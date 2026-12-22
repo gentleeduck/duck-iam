@@ -52,6 +52,8 @@ app.use('/api/*', iamAccessMiddleware(engine))
 // or
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), deletePostHandler)
 ```
+
+Under `/api/*` the middleware reads the path below `/api`, so `/api/posts/42` is the post `42`, as under Express's `app.use('/api', ...)`. See [The path the middleware reads](#the-path-the-middleware-reads).
 </Steps>
 
 ## One guarded request
@@ -106,7 +108,7 @@ export function iamAccessMiddleware<
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `getUserId` | `(c) => string \| null` | `c.get('userId') ?? null` | Subject id. Never reads a header. |
-| `getResource` | `(c) => IamRequest.IResource<TResource>` | first two segments of `c.req.path` | `{ type: parts[0] ?? 'root', id: parts[1], attributes: {} }`. |
+| `getResource` | `(c) => IamRequest.IResource<TResource>` | first two segments of the path below the mount point | `{ type: parts[0] ?? 'root', id: parts[1], attributes: {} }`. See [The path the middleware reads](#the-path-the-middleware-reads). |
 | `getAction` | `(c) => TAction` | `iamActionForMethod(c.req.method)` | Method map from the generic helpers; an unmapped method yields the reserved refusal token, **not** `'read'`. |
 | `trustCloudflareHeaders` | `boolean` | `false` | Opt in to reading `cf-connecting-ip` into `environment.ip`. Off, `ip` stays `undefined`. |
 | `getEnvironment` | `(c) => IamRequest.IEnvironment` | the Hono `defaultEnv` below | `{ ip, userAgent, timestamp }`. |
@@ -130,6 +132,35 @@ app.use(
 ```
 
 Resource types come from the URL verbatim, so `/posts/42` checks `posts`, not `post`, and `/posts/search` passes `id: 'search'`. Supply `getResource` on such routes.
+
+### The path the middleware reads
+
+The default `getResource` reads the path below the point where the middleware is mounted, as Express reads `req.path`. For `GET /api/admin/1`:
+
+| Mounted with | Checked as |
+| --- | --- |
+| `app.use('/api/*', mw)` | type `admin`, id `1` |
+| `app.route('/api', sub)`, with `sub.use('*', mw)` | type `admin`, id `1` |
+| `new Hono().basePath('/api').use('*', mw)` | type `admin`, id `1` |
+| `app.use('*', mw)` or `app.use(mw)` | type `api`, id `admin` |
+| `app.get('/api/admin/:id', mw, handler)` | type `api`, id `admin` |
+| `sub.get('/admin/:id', mw, handler)`, with `app.route('/api', sub)` | type `admin`, id `1` |
+
+A pattern that ends in `/*` mounts at the part before it, whatever the method, so `app.post('/api/*', mw)` reads below `/api` too. On a route of its own, the middleware reads the path below the base path of its app, the way an Express route reads the path below the mount point of its router. A `:param` in the mount point covers one segment, so under `app.use('/orgs/:orgId/*', mw)`, `/orgs/acme/posts/1` is the post `1`.
+
+A mount point with a regular expression, an optional parameter or a wildcard, such as `/:tenant{[a-z]+}/*`, can cover more than one segment, so where it ends is unknown. Every request under it is checked as the refusal token `'unknown'` and denied: pass `getResource` there. A context built by hand, as in a unit test, has no mount point, and its whole path is read.
+
+Before 6.0.1 the middleware read the whole path, so under `/api/*` every request was checked as the type `api`, with the real type as its id. A policy written for `api` stops matching on upgrade: write it for the real type. To see what each request is checked as, log it from the engine:
+
+```ts
+const engine = new IamEngine({
+  adapter,
+  hooks: {
+    afterEvaluate: (req, decision) =>
+      console.log(req.action, req.resource.type, req.resource.id, decision.allowed),
+  },
+})
+```
 
 ## `iamGuard`
 
@@ -211,8 +242,8 @@ Neither gate falls back to the `x-user-id` header; that fallback was removed in 
 | Field | Where it comes from | Override |
 | --- | --- | --- |
 | subject id | `c.get('userId')` | `getUserId` (both gates) |
-| resource type | first segment of `c.req.path` (middleware) or the `resourceType` argument (guard) | `getResource` / the argument |
-| resource id | second path segment (middleware) or `c.req.param('id')` (guard) | `getResource` / `getResourceId` |
+| resource type | first segment of the path below the mount point (middleware) or the `resourceType` argument (guard) | `getResource` / the argument |
+| resource id | second segment of that path (middleware) or `c.req.param('id')` (guard) | `getResource` / `getResourceId` |
 | resource attributes | `{}` | `getResource`, synchronous (middleware) / `getResourceAttributes`, may be async (guard) |
 | action | `iamActionForMethod(c.req.method)` (middleware) or the `action` argument (guard) | `getAction` / the argument |
 | scope | none: `undefined` | `getScope` (both gates) / a fixed `scope` (guard), which wins |
@@ -414,6 +445,7 @@ The namespace is type-only and costs nothing at runtime.
 ## Gotchas
 
 - `await next()` sits **outside** the check. A route-handler exception reaches your `app.onError`, not this middleware's.
+- The middleware reads the path below its mount point, not `c.req.path` whole. Mounted on every path, as `app.use('*', mw)`, it reads the whole path.
 - Nothing in this module ever answers 404. Every refusal it produces is 400, 401, 403 or 500.
 - `c.get('userId')` is typed `unknown`; the default extractor narrows it to `string | undefined`. A non-string value in that slot is treated as absent, giving a 401.
 - `trustCloudflareHeaders` is off by default, so `environment.ip` is `undefined` until you turn it on. Only turn it on when Cloudflare is genuinely the sole ingress.

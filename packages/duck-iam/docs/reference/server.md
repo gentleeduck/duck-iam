@@ -310,6 +310,15 @@ app.route('/admin', admin)
 
 `getUserId` defaults to `c.get('userId')` and **nothing else** (`src/server/hono/index.ts`). There is deliberately no `x-user-id` header fallback: a header is caller-controlled, and a test pins that a request carrying `x-user-id: spoofed-admin` with no upstream `c.set` gets a 401.
 
+**`getResource` reads the path below the mount point.** `c.req.path` is the whole path, so read whole, `app.use('/api/*', mw)` checked every request as the type `api`, with the real type as its id, and a deny on `admin` never fired. Express's `req.path` is already below `app.use('/api', mw)`. `routedResource` now finds the route that is running and lays its mount point over the path:
+
+- `app.use('/api/*')`, `app.route('/api', sub)` with `sub.use('*')`, and `basePath('/api')` all register `/api/*`, which mounts at `/api`. `/api/admin/1` is `{ type: 'admin', id: '1' }`. A pattern that ends in `/*` mounts there whatever the method, since Hono's own docs mount middleware for one method as `app.post('/posts/*', mw)`.
+- `app.use('*')` and `app.use(mw)` register `/*`, which mounts at the root, so the whole path is read, as before.
+- A route of its own, such as `app.get('/api/admin/:id', mw, h)`, mounts at the base path of its app: the root here, so `api/admin`, as an Express route on the app sees; `admin/1` when `sub.get('/admin/:id', mw, h)` sits under `app.route('/api', sub)`, as one on a router at `/api` does.
+- A `:param` in the mount point covers one segment. A regular expression, an optional parameter or a wildcard can cover more, so such a mount point is refused as `IAM_UNKNOWN_RESOURCE`, and so is a routed request whose running route cannot be read. A segment a `:param` covered goes through `iamPathIsAmbiguous` like the rest of the path, so `/orgs/%252e%252e/posts/1` is still refused.
+
+The route comes from what Hono matched: entry `c.req.routeIndex` of the list behind the request's one symbol-keyed getter (`GET_MATCH_RESULT`, which `hono/route` reads), each `[[handler, { path, basePath }], params]`. Hono 5 dropped `c.req.routePath` and `c.req.matchedRoutes`, and the module imports nothing from hono, so it takes that getter from the request's prototypes; Hono 4's `matchedRoutes` is the fallback. The getter list is cached per prototype and the mount point per route, so past the first request a check adds one substring, the path below the mount point. A context with no `routeIndex` did not come from Hono's router, as in a unit test, and its whole path is read.
+
 Hono is the only adapter with a built-in IP opt-in, `trustCloudflareHeaders`. Off, `environment.ip` is `undefined`. On, `defaultEnv` (`src/server/hono/index.ts`) passes `cf-connecting-ip` as `req.ip` and sets `trustProxy: true`, so the chain becomes `cf-connecting-ip` → `x-forwarded-for` → `x-real-ip`. `cf-connecting-ip` is trustworthy only when Cloudflare is the sole ingress; a hono app exposed directly lets any client set it. An app behind its own proxy should use `getEnvironment` instead.
 
 **`await next()` sits outside the try, deliberately.** Hono awaited the downstream handler inside its own try, so a business-logic error thrown by the route came back out of `await next()`, was caught here, and was reported through the middleware's `onError` — documented as "handles thrown errors during evaluation". That pre-empted the app's own `app.onError` and turned every route failure into an authorization-shaped 500. Both `iamAccessMiddleware` and `iamGuard` now let a route error past. An evaluation error still reaches `onError`.
@@ -756,7 +765,7 @@ Keeping tenant ids out of the invalidator's log lines is done in `src/invalidato
 
 | Invariant | Where it is enforced |
 | --- | --- |
-| Express, hono and Nest derive the identical `(action, resourceType)` for the same method and path. | `iamActionForMethod` + `iamDefaultResource` / `inferResource` |
+| Express, hono and Nest derive the identical `(action, resourceType)` for the same method and path below the point where the gate is mounted. | `iamActionForMethod` + `iamDefaultResource` / `inferResource` |
 | Next middleware refuses exactly what the others call `unknown`. | the ambiguity + residue checks in `createIamNextMiddleware` |
 | All five pass a defined `environment` object to `engine.can`. | every adapter's `getEnvironment` default |
 | None of the five populates `environment.ip` without an opt-in. | `iamExtractEnvironment` |

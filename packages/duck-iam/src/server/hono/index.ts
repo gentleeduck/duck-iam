@@ -11,6 +11,7 @@ import {
   iamResourceAtCallerType,
 } from '../../shared/tenant-literals'
 import {
+  IAM_UNKNOWN_RESOURCE,
   type IamAccessCheckResult,
   type IamAdminActor,
   type IamAdminAudit,
@@ -22,6 +23,7 @@ import {
   iamDefaultResource,
   iamExtractEnvironment,
   iamOptionalStringField,
+  iamPathIsAmbiguous,
   iamReadJsonBody,
   iamRequirePathParam,
   iamRequireStringField,
@@ -172,8 +174,148 @@ function defaultEnv(c: HonoContext, trustCloudflareHeaders = false): IamRequest.
   )
 }
 
+/** A route as Hono registers it: its pattern, and the base path of the app it was added to. */
+interface IHonoRoute {
+  readonly path: string
+  readonly basePath?: unknown
+}
+
+/**
+ * The symbol-keyed getters of a request's prototype chain, by prototype.
+ * INFO: Hono keeps the routes that matched behind one of them (`GET_MATCH_RESULT`, which `hono/route` reads), and from
+ * Hono 5 nothing else gives them. This module imports nothing from hono, so it takes the getter from the request's own
+ * prototypes, which works for whichever copy of hono the app loads.
+ */
+const symbolGetters = new WeakMap<object, readonly symbol[]>()
+
+function symbolGettersOf(proto: object): readonly symbol[] {
+  let keys = symbolGetters.get(proto)
+  if (keys === undefined) {
+    const found: symbol[] = []
+    for (let at: object | null = proto; at !== null && at !== Object.prototype; at = Object.getPrototypeOf(at)) {
+      for (const key of Object.getOwnPropertySymbols(at)) {
+        if (typeof Object.getOwnPropertyDescriptor(at, key)?.get === 'function') found.push(key)
+      }
+    }
+    keys = found
+    symbolGetters.set(proto, keys)
+  }
+  return keys
+}
+
+function isHonoRoute(value: unknown): value is IHonoRoute {
+  return typeof value === 'object' && value !== null && typeof Reflect.get(value, 'path') === 'string'
+}
+
+/** Reads `key` of `target`, or `undefined` where the read throws, as a getter reached through a proxy does. */
+function readOrUndefined(target: object, key: PropertyKey): unknown {
+  try {
+    return Reflect.get(target, key)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The route whose handler is running: entry `routeIndex` of what matched, each `[[handler, route], params]`, as
+ * `matchedRoutes` in `hono/route` reads it. Hono 4 also has `c.req.matchedRoutes`, which copies the list on every read.
+ */
+function runningRoute(req: object, routeIndex: number): IHonoRoute | undefined {
+  const proto: unknown = Object.getPrototypeOf(req)
+  const keys = typeof proto === 'object' && proto !== null ? symbolGettersOf(proto) : []
+  for (let i = 0; i < keys.length; i++) {
+    const match = readOrUndefined(req, keys[i] as symbol)
+    const entry: unknown = Array.isArray(match) && Array.isArray(match[0]) ? match[0][routeIndex] : undefined
+    const route: unknown = Array.isArray(entry) && Array.isArray(entry[0]) ? entry[0][1] : undefined
+    if (isHonoRoute(route)) return route
+  }
+  const routes = readOrUndefined(req, 'matchedRoutes')
+  const route: unknown = Array.isArray(routes) ? routes[routeIndex] : undefined
+  return isHonoRoute(route) ? route : undefined
+}
+
+/** The segments of each route's mount point, or `null` where they cannot be laid over a path. */
+const mountPoints = new WeakMap<IHonoRoute, readonly string[] | null>()
+
+/**
+ * Where a route is mounted. A pattern that ends in `/*` mounts at the part before it, whatever the method:
+ * `app.use('/api/*')`, `app.post('/api/*')`, and the `*` of `app.route('/api', sub)` or `basePath('/api')`, which Hono
+ * registers as `/api/*`. A route of its own, such as `/api/admin/:id`, sits on the base path of its app, as an Express
+ * route sits on the mount point of its router.
+ * SECURITY: a regular expression, an optional parameter or a wildcard can cover another number of segments than one,
+ * so where such a mount point ends is unknown, and it gives `null`. So does a segment that is itself ambiguous, and a
+ * route of its own whose base path Hono did not record.
+ */
+function mountPointOf(route: IHonoRoute): readonly string[] | null {
+  let segments = mountPoints.get(route)
+  if (segments === undefined) {
+    const mount = route.path.endsWith('/*') ? route.path.slice(0, -2) : route.basePath
+    const parts = typeof mount === 'string' ? mount.split('/').filter((part) => part !== '') : undefined
+    const unreadable =
+      parts === undefined || parts.some((part) => /[*?{}]/.test(part) || (part[0] !== ':' && iamPathIsAmbiguous(part)))
+    segments = unreadable ? null : parts
+    mountPoints.set(route, segments)
+  }
+  return segments
+}
+
+/**
+ * Whether `path.slice(from, to)`, one segment, could be read another way, as {@link iamPathIsAmbiguous} judges it.
+ * Only a `.`, a `\` or a `%` can make it so, and a segment with none of them is passed without being copied.
+ */
+function segmentIsAmbiguous(path: string, from: number, to: number): boolean {
+  for (let i = from; i < to; i++) {
+    const code = path.charCodeAt(i)
+    if (code === 46 || code === 92 || code === 37) return iamPathIsAmbiguous(path.slice(from, to))
+  }
+  return false
+}
+
+/**
+ * `path` below `mount`, a `:param` segment of which covers any one segment; `undefined` if `mount` does not lie over it.
+ * SECURITY: the segments a parameter covered are checked as {@link iamDefaultResource} checks the rest, since a mount
+ * point does not make an ambiguous path safe.
+ */
+function pathBelow(path: string, mount: readonly string[]): string | undefined {
+  // `at` is the index of the `/` that starts the next segment of `path`.
+  let at = 0
+  for (let i = 0; i < mount.length; i++) {
+    const segment = mount[i] as string
+    if (path.charCodeAt(at) !== 47) return undefined
+    const end = path.indexOf('/', at + 1)
+    const stop = end === -1 ? path.length : end
+    if (stop === at + 1) return undefined
+    if (segment[0] === ':') {
+      if (segmentIsAmbiguous(path, at + 1, stop)) return undefined
+    } else if (stop - at - 1 !== segment.length || !path.startsWith(segment, at + 1)) {
+      return undefined
+    }
+    at = stop
+  }
+  return at === path.length ? '/' : path.slice(at)
+}
+
+/**
+ * {@link iamDefaultResource} of the path below the mount point of the route that is running, as Express reads `req.path`.
+ * SECURITY: `c.req.path` is the whole path. Read whole, `app.use('/api/*', ...)` checked every request as the type `api`,
+ * with the real type as its id, so a deny on a type never fired. A context with no `routeIndex` did not come from
+ * Hono's router, so nothing mounted it: its whole path is read. A routed one whose mount point cannot be read is refused.
+ */
+function routedResource(c: HonoContext): ReturnType<typeof iamDefaultResource> {
+  const path = c.req.path
+  const routeIndex: unknown = Reflect.get(c.req, 'routeIndex')
+  if (typeof routeIndex !== 'number' || typeof path !== 'string') return iamDefaultResource(path)
+  const route = runningRoute(c.req, routeIndex)
+  const mount = route === undefined ? null : mountPointOf(route)
+  const below = mount === null ? undefined : pathBelow(path, mount)
+  return below === undefined ? { attributes: {}, id: undefined, type: IAM_UNKNOWN_RESOURCE } : iamDefaultResource(below)
+}
+
 /**
  * Builds Hono middleware that runs `engine.can(...)` on every request: 401 without a user, 403 on deny.
+ * The default `getResource` reads the path below the middleware's mount point: under `app.use('/api/*', ...)`,
+ * `app.route('/api', ...)` or `basePath('/api')`, `/api/posts/42` is the post `42`. On a route of its own, such as
+ * `app.get('/api/posts/:id', mw, handler)`, it reads the path below the base path of the app, as an Express route does.
  *
  * SECURITY: a rule reading `resource.attributes.*` sees only what `getResource` puts there, and it is synchronous:
  * attributes an earlier middleware already attached work, loading the row here does not.
@@ -204,7 +346,7 @@ export function iamAccessMiddleware<
   const {
     // Read only from upstream-set `c.get('userId')`; never trust client headers.
     getUserId = (c) => (c.get('userId') as string | undefined) ?? null,
-    getResource = (c) => iamResourceAtCallerType<TResource>(iamDefaultResource(c.req.path)),
+    getResource = (c) => iamResourceAtCallerType<TResource>(routedResource(c)),
     getAction = (c) => iamAsActionLiteral<TAction>(iamActionForMethod(c.req.method)),
     trustCloudflareHeaders = false,
     getEnvironment = (c: HonoContext) => defaultEnv(c, trustCloudflareHeaders),
