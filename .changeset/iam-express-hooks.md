@@ -7,7 +7,8 @@ and `onUnauthorized` without awaiting them or catching what they threw. Express 
 returns, so a hook that threw stopped the process under Node's default rule for an unhandled rejection. On Express 5 an
 async hook that rejected did the same, as an audit write to a sink that is down does. Every hook is now awaited and
 caught. A failing `onDenied` or `onUnauthorized` hands its error to `onError`, so the request gets a 500 by default, as
-on Hono and Next. A failing `onError` gets the default 500, and its error goes to `console.error`. A hook that fails
+on Hono and Next, and the default `onError` logs the hook's error with `console.error` first. A failing `onError` gets
+the default 500, and its error goes to `console.error` too. A hook that fails
 after it has answered keeps its answer. One that fails halfway through its answer has the response cut off, so the
 client is not left waiting.
 

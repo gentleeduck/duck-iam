@@ -976,6 +976,37 @@ describe('a failing Express hook neither stops the process nor leaves the reques
       expect(res.statusCode).toBe(503)
     })
 
+    it.each(FAILING_HOOKS)('%s onDenied that fails is logged when onError is the default', async (_kind, onDenied) => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      try {
+        const res = makeNodeRes()
+        expect(await run(make({ onDenied }), res)).toEqual(CLEAN)
+        expect(res.statusCode).toBe(500)
+        expect(logged).toHaveBeenCalledOnce()
+        expect(String(logged.mock.calls[0]?.[0])).toContain('onDenied')
+        expect(logged.mock.calls[0]?.[1]).toBeInstanceOf(Error)
+      } finally {
+        logged.mockRestore()
+      }
+    })
+
+    it('control: a failing onDenied is left to an onError that is given', async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      try {
+        const onError = vi.fn((_err: Error, _req: unknown, res: { status(c: number): { json(b: unknown): void } }) =>
+          res.status(500).json({ error: 'mine' }),
+        )
+        const onDenied = () => {
+          throw new Error('hook bug')
+        }
+        expect(await run(make({ onDenied, onError: onError as never }), makeNodeRes())).toEqual(CLEAN)
+        expect(onError).toHaveBeenCalledOnce()
+        expect(logged).not.toHaveBeenCalled()
+      } finally {
+        logged.mockRestore()
+      }
+    })
+
     it.each(FAILING_HOOKS)('%s onError that fails gets the default 500, and is logged', async (_kind, onError) => {
       const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
       try {
@@ -1045,6 +1076,22 @@ describe('a failing Express hook neither stops the process nor leaves the reques
       expect([res.statusCode, res.body]).toEqual([500, { error: 'Internal server error' }])
       expect(onError).toHaveBeenCalledOnce()
     })
+
+    it.each(FAILING_HOOKS)(
+      '%s onUnauthorized that fails is logged when onError is the default',
+      async (_kind, onUnauthorized) => {
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        try {
+          const { call, res } = mount({ onUnauthorized })
+          expect(await call('GET /policies')).toEqual(CLEAN)
+          expect([res.statusCode, res.body]).toEqual([500, { error: 'Internal server error' }])
+          expect(logged).toHaveBeenCalledOnce()
+          expect(String(logged.mock.calls[0]?.[0])).toContain('onUnauthorized')
+        } finally {
+          logged.mockRestore()
+        }
+      },
+    )
 
     it.each(FAILING_HOOKS)(
       '%s onError that fails when authorize throws gets the default 500',

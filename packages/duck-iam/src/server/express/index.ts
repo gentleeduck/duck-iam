@@ -306,6 +306,14 @@ async function answerError(err: Error, req: Req, res: Res, onError: IamExpress.O
 }
 
 /**
+ * The default `onError` of the gates and the admin router. A hook's error that reaches it is logged first, as Hono and
+ * Next log a hook that throws: otherwise a broken hook is a 500 nobody can explain. The gate's own errors are not.
+ */
+function defaultOnError(_err: Error, _req: Req, res: Res): void {
+  internalError(res)
+}
+
+/**
  * Answers a refused request through `hook`, or with `fallback` once a hook that answers nothing has had its time, as
  * Hono and Next do. One that throws or rejects hands its error to `onError`, where the gate's own errors go, unless its
  * answer had started to go out: then there is no other answer to send, and the error is logged.
@@ -323,6 +331,7 @@ async function answerThrough(
   // The failed hook may still answer from a timer it set, after `onError` has answered.
   dropLateAnswers(res, name)
   if (headersSent(res)) return answeredBeforeFailing(res, name, failed)
+  if (onError === defaultOnError) logHookFailure(`${name} hook threw - answered with the default 500`, failed)
   await answerError(failed, req, res, onError)
 }
 
@@ -393,7 +402,7 @@ export function iamAccessMiddleware<
     getEnvironment = iamExtractEnvironment,
     getScope,
     onDenied = (_, res) => forbidden(res),
-    onError = (_err, _, res) => internalError(res),
+    onError = defaultOnError,
   } = opts
 
   return async (req, res, next) => {
@@ -468,7 +477,7 @@ export function iamGuard<
     onDenied = (_, res) => forbidden(res),
     // SECURITY: a fixed 500 body, not `next(err)`: without an app error handler, express's finalhandler writes
     // `err.stack` into the response outside production.
-    onError = (_err, _, res) => internalError(res),
+    onError = defaultOnError,
     getResourceAttributes,
     getResourceId = (req: Req) => resourceIdOf(req.params?.id),
     getScope,
@@ -532,7 +541,7 @@ export function iamAdminRouter<
   const { authorize, onAdminMutation, getMutationActor, redactPath, onAuditHookError, includeErrorMessage, csrfCheck } =
     opts
   const onUnauthorized = opts.onUnauthorized ?? ((_, res) => unauthorized(res))
-  const onError = opts.onError ?? ((_, __, res) => internalError(res))
+  const onError = opts.onError ?? defaultOnError
   const onForbidden = (res: Res) => res.status(403).json({ error: 'Forbidden (CSRF check failed)' })
   const onBadRequest = (res: Res, err: Error & { meta: IamError.Meta<'IAM_VALIDATION_FAILED'> }) =>
     res.status(400).json({ error: `Invalid ${err.meta.kind}`, issues: err.meta.issues })
