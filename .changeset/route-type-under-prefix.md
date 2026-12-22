@@ -12,11 +12,21 @@ too, `v1` under URI versioning, and the module's path under `RouterModule`. A de
 The Hono middleware now reads the path below the point where `app.use()` or `app.all()` mounts it, as Express reads
 `req.path`. A route registered for one method is a route of its own, even when its pattern ends in `/*`:
 `app.get('/api/admin/:id', mw, handler)` and `app.get('/files/*', mw, handler)` read the path below the base path of
-their app, as an Express route does, and `app.post('/api/*', mw)` reads the whole path, as before. Mounted on every path
-with `app.use('*', ...)`, it reads the whole path, as before. A mount point with a regular expression, an optional
-parameter or a wildcard can cover more than one segment, so it is refused: pass `getResource` there. The Nest guard now
-reads the type from the paths of the controller and the handler, without the prefix, the version and the module path, on
-Express and on Fastify alike.
+their app, as an Express route does, and `app.post('/api/*', mw)` reads the whole path, as before. Hono registers
+`app.use()` and `app.all()` the same way, one route for every method per handler, so for a pattern that ends in `/*` the
+middleware looks at the routes that matched after it. A route below the mount point, such as `app.get('/api/admin/:id')`
+after `app.use('/api/*', mw)`, makes it a mount point, beside other middleware too. A handler on its very pattern with
+nothing below, as in `app.all('/files/*', mw, handler)`, makes it a route of its own, so `/files/report.pdf` is checked
+as `files` with the file as its id, as in 6.0.0. Mounted on every path with `app.use('*', ...)`, it reads the whole
+path, as before. A mount point with a regular expression, an optional parameter or a wildcard can cover more than one
+segment, so it is refused: pass `getResource` there. The Nest guard now reads the type from the paths of the
+controller and the handler, without the prefix, the version and the module path, on Express and on Fastify alike.
+
+**One Hono shape keeps the 6.0.0 reading.** `app.use('/api/*', mw)` followed only by `app.all('/api/*', proxy)`, or
+by Hono 4's `app.mount('/api', ...)`, looks the same to the middleware as `app.all('/api/*', mw, proxy)`. Hono keeps
+nothing that tells the two apart, so `/api/admin/1` is still checked as `api` with the id `admin`, and a deny on
+`admin` does not apply there. Pass a `getResource` that reads the path below `/api` on such a mount point. The Hono
+page shows one.
 
 **Before you upgrade, check every policy written for the type of a prefix.** A policy for the prefix type, such as
 `api`, stops matching. An allow on it stops allowing. A deny on it stops protecting the routes below the prefix, and a
