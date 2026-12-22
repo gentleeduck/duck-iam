@@ -260,6 +260,19 @@ describe('under a global prefix, a version or a module path (a real Nest app)', 
   it('control: with no prefix, the route was already its own type', async () => {
     expect(await checked({ controllers: [controller('admin', ':id')] }, '/admin/1')).toEqual(['200 admin/1'])
   })
+
+  // SECURITY: on Express, Nest renames `@Get('*')` to `{*path}`, and the guard read no id from it, so a deny on one
+  // file never fired there, while Fastify's `params['*']` was read.
+  it('a wildcard route checks the file it matched, as on Fastify', async () => {
+    const files = controller('files', '*')
+    const setup = (app: INestApplication) => app.setGlobalPrefix('api')
+    const paths = ['/api/files/secret.txt', '/api/files/2026/plan.txt', '/api/files/']
+    expect(await checked({ controllers: [files], setup }, ...paths)).toEqual([
+      '200 files/secret.txt',
+      '200 files/2026/plan.txt',
+      '200 files/undefined',
+    ])
+  })
 })
 
 /** A context as Nest builds it: the controller class from `getClass`, decorated as `paths` and `handlerPaths` say. */

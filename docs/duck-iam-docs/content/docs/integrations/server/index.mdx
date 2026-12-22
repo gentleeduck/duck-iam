@@ -71,7 +71,7 @@ No wrapper reads `x-user-id` or any other client-controlled header. Hono used to
 | Field | Express / Hono default | Next.js | NestJS |
 | --- | --- | --- | --- |
 | resource type | first segment of the path below the mount point (`/posts/42` gives `posts`, and so does `/api/posts/42` under `/api`), `'root'` when that path is `/` | `resourceType` argument or rule `resource` | `@IamAuthorize({ resource })` or inferred from the route's own path, without the global prefix |
-| resource id | second segment of that path (middleware) or `getResourceId`, default `params.id` (guard) | `getResourceId`, default `params.id` (handler) or none (middleware) | `getResourceId`, default `params.id`, else Fastify's `params['*']` |
+| resource id | second segment of that path (middleware) or `getResourceId`, default `params.id` (guard) | `getResourceId`, default `params.id` (handler) or none (middleware) | `getResourceId`, default `params.id`, else the path a wildcard route matched |
 | resource attributes | `{}`; `getResource` (middleware) or `getResourceAttributes` (guard) fills them | `{}`; `getResourceAttributes` fills them | `{}`; `getResourceAttributes` fills them |
 | action | `iamActionForMethod(method)` | argument or rule `action` or method map | `@IamAuthorize({ action })` or method map |
 | environment | `iamExtractEnvironment(req)` | `iamExtractEnvironment({ headers, method, url })` | `iamExtractEnvironment(req)` |
@@ -204,7 +204,7 @@ Pass `getResourceId`. Every guard takes it: `iamGuard` in Express and Hono, `wit
 
 ### My route matches a whole path
 
-A catch-all route, `/files/*id` in Express 5 or `[...id]` in Next.js, gives its parameter as a list of path segments. The guards join the one called `id` with `/`, so the resource id is the path the route matched, such as `2026/plan.txt`, and that is what a rule on `resource.id` compares. On Fastify, Nest's `@Get('files/*')` gives the path as the text `params['*']`, and the Nest guard reads it when the route names no `:id`. Before 6.0.1 it read no id there, so a deny on one file never fired.
+A catch-all route, `/files/*id` in Express 5 or `[...id]` in Next.js, gives its parameter as a list of path segments. The guards join the one called `id` with `/`, so the resource id is the path the route matched, such as `2026/plan.txt`, and that is what a rule on `resource.id` compares. Nest's `@Get('files/*')` gives the path as the text `params['*']` on Fastify, and as the list `params.path` on Express, where Nest renames the wildcard `{*path}`. The Nest guard reads either one when the route names no `:id`. Before 6.0.1 it read no id there, so a deny on one file never fired. A wildcard of another name, such as `files/*rest`, is not read: name it `id`.
 
 A path that names a file in more than one way is refused: one with an empty, `.` or `..` segment, or with a `\`, such as `secret/`, `/secret` or `x/../secret`. A deny on `secret` would not cover those, while `path.join` opens the same file for them. The same goes for a route's `:id`, since Express, Nest and Hono decode a `%2F` in it into a `/`. The guard answers such a request through `onError`, with `IAM_VALIDATION_FAILED`.
 

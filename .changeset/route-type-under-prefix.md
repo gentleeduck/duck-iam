@@ -22,7 +22,9 @@ If you wrote a policy for the prefix type, such as `api`, it stops matching on u
 as `admin` or `posts`. To see what each request is checked as, log `req.resource` from the engine's `afterEvaluate`
 hook. The Hono and Nest pages show how.
 
-**On Fastify, the Nest guard names the file a wildcard route matched.** `@Get('files/*')` gives the path as
-`params['*']`, and the guard read only `params.id`, so the check ran with no id and a deny on `secret.txt` never fired.
-The guard now reads `params['*']` when the route names no `:id`, and refuses a path with an empty, `.` or `..` segment,
-or with a `\`, as it does for the list `/files/*id` gives on Express. `/files/` itself names no file.
+**The Nest guard names the file a wildcard route matched.** `@Get('files/*')` gives the path as `params['*']` on
+Fastify, and as the list `params.path` on Express, where Nest renames the route `/files/{*path}`. The guard read only
+`params.id`, so the check ran with no id on both platforms and a deny on `secret.txt` never fired. The guard now reads
+the wildcard when the route names no `:id`, and refuses a path with an empty, `.` or `..` segment, or with a `\`, as it
+does for the list `/files/*id` gives on Express. `/files/` itself names no file. A wildcard of another name, such as
+`files/*rest`, is still not read: name it `id`, or pass `getResourceId`.
