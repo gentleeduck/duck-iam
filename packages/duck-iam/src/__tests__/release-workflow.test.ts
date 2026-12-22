@@ -278,6 +278,22 @@ describe('the release build runs in a job with no secret and no write token', ()
     )
   })
 
+  it('versions with the changesets CLI alone: no formatter, the built-in changelog and no commit module', () => {
+    // changesets/action runs the version script with the job's GITHUB_TOKEN in its environment. In its default `auto`
+    // mode, changesets then formats the changelogs it wrote with the first formatter it finds in node_modules, which
+    // here is a prettier that the lockfile installs for another package.
+    const root = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8')) as { scripts: Record<string, string> }
+    expect(Object.entries(root.scripts).filter(([name]) => /^(?:pre|post)?version-packages$/.test(name))).toEqual([
+      ['version-packages', 'changeset version'],
+    ])
+    const config = JSON.parse(readFileSync(join(REPO, '.changeset/config.json'), 'utf8')) as Record<string, unknown>
+    expect({ format: config.format, changelog: config.changelog, commit: config.commit }).toEqual({
+      format: false,
+      changelog: '@changesets/cli/changelog',
+      commit: false,
+    })
+  })
+
   it('pins every action to a full commit hash', () => {
     const uses = jobs.flatMap((j) => j.steps.map((s) => s.uses)).filter((u) => u !== '')
     expect(uses.length).toBeGreaterThan(0)

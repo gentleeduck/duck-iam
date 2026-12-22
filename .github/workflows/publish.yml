@@ -47,7 +47,9 @@ jobs:
     runs-on: ubuntu-latest
     # changesets/action commits the version bump and opens the PR. With these
     # permissions the job builds nothing, restores no cache and runs no
-    # install script.
+    # install script. Nor does changesets run a formatter on the changelogs:
+    # `format` is false in .changeset/config.json, because by default it runs
+    # whichever formatter it finds in node_modules.
     permissions:
       contents: write
       pull-requests: write
