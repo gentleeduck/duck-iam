@@ -537,6 +537,39 @@ export function isUserSourcedValue(value: IamPrimitives.AttributeValue): boolean
 }
 
 /**
+ * Marks a condition whose `value` is compared as it is written, even when it starts with `$`. Only the package sets it,
+ * on a condition it builds from text that is no reference, such as the scope a role declares.
+ * SECURITY: a symbol, so no stored row or request body can carry it. A copy made through JSON drops it and reads the
+ * value as a reference again, which resolves to nothing and is Indeterminate.
+ */
+const LITERAL_VALUE: unique symbol = Symbol('@gentleduck/iam:literal-value')
+
+/** A condition that compares `field` with `value` as it is written; see {@link LITERAL_VALUE}. */
+export function literalCondition(
+  field: string,
+  operator: AccessControl.Operator,
+  value: string,
+): AccessControl.ICondition {
+  const condition = { field, operator, value, [LITERAL_VALUE]: true }
+  return condition
+}
+
+/**
+ * What `cond` compares its field with: {@link resolveValue} of its `value`, or the value as it is written for a
+ * condition {@link literalCondition} made.
+ * PERF: the mark is read only for a value that starts with `$`.
+ */
+export function operandOf(
+  req: IamRequest.IAccessRequest,
+  cond: AccessControl.ICondition,
+  caches?: { path?: Map<string, string[] | null> },
+): IamPrimitives.AttributeValue {
+  const value = cond.value ?? null
+  if (!isUserSourcedValue(value) || Reflect.get(cond, LITERAL_VALUE) === true) return value
+  return resolveValue(req, value, caches)
+}
+
+/**
  * Evaluates one flat condition against the request.
  * SECURITY: throws instead of returning `false` when the condition cannot be answered (Indeterminate).
  */
@@ -557,7 +590,7 @@ export function evalCondition(
   }
   const held = resolveHeld(req, cond.field, caches)
   const fieldVal = iamIsAttributeValue(held) ? held : null
-  const condVal = resolveValue(req, cond.value ?? null, caches)
+  const condVal = operandOf(req, cond, caches)
   // SECURITY: wrong-typed operands are Indeterminate, checked before every operator (`matches` included):
   // seeded or migrated rows skip the validator, and a `$`-reference only has a type once resolved.
   if (!VALUELESS_OPERATORS.has(cond.operator)) {

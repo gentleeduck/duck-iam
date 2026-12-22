@@ -255,7 +255,13 @@ scope value. Testing truthiness here let `scope: ''` grant everywhere.
 **A scope is plain text**, and so is a role's `id`. The compiled table compares
 them as they are written. The interpreter gets them as conditions, where a value
 that starts with `$` is looked up in the request, so `rolesToPolicy` writes such a
-text as a list of one (`in`) or as a pattern (`matches`), which never are. To
+text as a list of one (`in`), whose items never are. What is below such a scope it
+writes as a `starts_with` that `literalCondition` (`conditions.libs.ts`) marks with
+a symbol, and `operandOf` reads the value of a marked condition as it is written.
+A pattern (`matches`) did this before, and stopped at `MAX_REGEX_LENGTH` and at
+`MAX_REGEX_INPUT_LENGTH`, where the table's `scopeCovers` compares any length. A
+JSON copy drops the mark and reads the text as a path, which resolves to nothing
+and denies. To
 grant in the person's own org, put the reference in the permission's `conditions`:
 `{ field: 'scope', operator: 'eq', value: '$subject.attributes.org' }`.
 `role-rows-read-alike.test.ts` checks both engines.

@@ -69,6 +69,20 @@ describe.each(PERMISSIONS)('%s', (_name, permission) => {
       expect(await verdicts({ id: 'r', scope: ORG }, permission, scopeMode, `x${ORG}.team`)).toEqual(everywhere(false))
     })
 
+    // A pattern stops at 128 characters, and the text it reads at 2048. The table compares the scope at any length.
+    it('a scope that starts with `$` covers what is below it at any length, only when hierarchical', async () => {
+      const below = everywhere(scopeMode === 'hierarchical')
+      expect(await verdicts({ id: 'r', scope: '$org' }, permission, scopeMode, `$org.${'x'.repeat(2100)}`)).toEqual(
+        below,
+      )
+      const long = `$${'o'.repeat(87)}`
+      expect(await verdicts({ id: 'r', scope: long }, permission, scopeMode, `${long}.team`)).toEqual(below)
+      expect(await verdicts({ id: 'r', scope: long }, permission, scopeMode, `${long}-2.team`)).toEqual(
+        everywhere(false),
+      )
+      expect(await verdicts({ id: 'r', scope: long }, permission, scopeMode, long)).toEqual(everywhere(true))
+    })
+
     // What a nullable column reads back as, when an adapter passes the row on as it is.
     it('a scope of `null` is no scope', async () => {
       expect(await verdicts({ id: 'r', scope: null }, permission, scopeMode, 'org-1')).toEqual(everywhere(true))

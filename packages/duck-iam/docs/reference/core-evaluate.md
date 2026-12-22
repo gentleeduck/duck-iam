@@ -843,6 +843,12 @@ or passed straight to `iamEvaluate`**. `OPERAND_TYPES`
 (`conditions.libs.ts`) is imported by `validate.libs` so write-time and
 read-time cannot drift apart — one table, two call sites.
 
+`condVal` comes from `operandOf(req, cond)`: `resolveValue` of `cond.value`, except
+for a condition `literalCondition` made, whose value is compared as it is written
+even when it starts with `$`. Only the package makes one, for what is below a scope
+that starts with `$` (`textCondition` in `rbac.libs.ts`), and the mark is a symbol,
+so no stored row carries it.
+
 Note that `condVal` is the **resolved** operand, which is what the validator
 cannot see: a `$`-reference is skipped at authoring time because its type is
 unknowable then, and it lands here as whatever the request actually carried.
