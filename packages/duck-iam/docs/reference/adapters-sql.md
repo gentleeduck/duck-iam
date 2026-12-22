@@ -568,6 +568,13 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
   the migration is what ends it: run it before the upgrade or in the same deploy.
   Deleting the other bag is no safe way around it: the app may store it again,
   and until then a deny that tests it no longer applies to the other subject.
+- After the migration a bag belongs only to the id it is stored under. 6.0.0
+  wrote the attributes of two subjects whose ids differ only in case or accents
+  to one bag, so it may hold a `suspended` the app set for the other subject,
+  and after the migration that flag no longer applies to that subject. The app
+  sets both bags again from its own records right after the migration, deny
+  attributes first, as step 1 of "Upgrading MySQL to exact ids" on the Drizzle
+  page says.
 - `description` is `varchar(1024)`, where pg and sqlite are unbounded text.
 - The shipped schema needs 8.0.17, so its CHECKs are enforced. On a table of
   your own on MySQL below 8.0.16, every `ch_*` CHECK is parsed and ignored, so the

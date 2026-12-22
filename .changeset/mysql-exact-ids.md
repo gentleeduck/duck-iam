@@ -20,12 +20,11 @@ policy, and moving a grant to another scope throw while another spelling of the 
 spelling, and a grant that collides with another spelling is skipped, so migrate.
 
 **Migrate MySQL, and look for colliding ids before you upgrade.** Run the three queries under "Upgrading MySQL to exact
-ids" on the Drizzle adapter page, and fix every row they return. Leave the rows of two users whose ids differ only in
-case or accents as they are: after the migration each reads its own. Check the spelling your app passes too. As soon
-as you upgrade, a spelling other than the stored one reads no grants, and every check for it is denied while its
-attributes are stored under the other spelling. After the migration those attributes stop applying, and a missing
-`suspended` can widen access. Then `drizzle-kit generate` writes the `ALTER TABLE` lines. Put `SET FOREIGN_KEY_CHECKS`
-around them and rebuild `uq_iam_assignments_subject_role_scope`, as that page shows.
+ids" on the Drizzle adapter page, and fix every row they return. Check the spelling your app passes too. As soon as you
+upgrade, a spelling other than the stored one reads no grants, and every check for it is denied while its attributes
+are stored under the other spelling. After the migration those attributes stop applying, and a missing `suspended` can
+widen access. Then `drizzle-kit generate` writes the `ALTER TABLE` lines. Put `SET FOREIGN_KEY_CHECKS` around them and
+rebuild `uq_iam_assignments_subject_role_scope`, as that page shows.
 
 **Prisma on MySQL had the same problem.** Prisma creates MySQL tables in `utf8mb4_unicode_ci`, which ignores trailing
 spaces as well, and Prisma cannot set a column's collation. The Prisma adapter now checks the ids of the rows it reads,
@@ -45,6 +44,14 @@ none stored. 6.0.0 read those attributes as hers, which is what this release fix
 a deny that tests one, so the adapter refuses instead. The migration ends it. If people choose their ids in your app,
 run it before the upgrade or in the same deploy. Deleting the other user's attributes is not a safe way around it: the
 app may store them again, and until then a deny that tests them no longer applies to that user.
+
+**Under 6.0.0, two users whose ids differ only in case or accents shared one bag of attributes.** 6.0.0 read and wrote
+the two ids as one subject, so the bag stored under one spelling may hold what your app set for the other user, such as
+a `suspended` an admin set. After the migration it belongs only to the id it is stored under. If an admin suspended
+`alice` while the bag was stored as `ALICE`, then after the migration `alice` is no longer suspended, and `ALICE` is.
+Right after the migration, set the attributes of both users again from your app's own records, deny attributes such as
+`suspended` first, and check their grants against those records too. Step 1 of "Upgrading MySQL to exact ids" on the
+Drizzle adapter page says how to find such pairs.
 
 **On MySQL, an id longer than 191 characters is refused instead of cut.** `assignRole` used `INSERT IGNORE`, which
 stored the first 191 characters of a longer subject id or scope. The grant went to whoever holds that prefix, and

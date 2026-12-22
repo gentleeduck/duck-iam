@@ -173,7 +173,7 @@ Tables made from these models before 6.0.1 compare ids the way `utf8mb4_unicode_
      ON `iam_assignments` (`subject_id`, `role_id`, (coalesce(`scope`, '')));
    ```
 
-3. Apply it with `bunx prisma migrate dev`, then run the last check on that Drizzle page: every grant must still have its role.
+3. Apply it with `bunx prisma migrate dev`, then run the last check on that Drizzle page: every grant must still have its role. Then set the attributes of two users whose ids collided again from your app's own records, deny attributes such as `suspended` first. 6.0.0 kept one bag for the two, and after the migration it applies only to the id it is stored under, as step 1 on that page says.
 
 Do step 1 before you upgrade to 6.0.1. From that version the adapter compares ids exactly, as the next section says, so a spelling other than the stored one reads no grants as soon as you upgrade. If people choose their ids in your app, do steps 2 and 3 before the upgrade or in the same deploy too: until they run, someone else can lock a user out, as the next section says.
 
@@ -192,7 +192,7 @@ Until the columns compare exactly, two things still reach every spelling:
 - A grant to `ALICE` while `alice` holds the same role in the same scope is skipped as a duplicate.
 
 <Callout tone="warning" title="Until the migration runs, someone else can lock a user out">
-  In an app that lets people choose their ids, one user can get another denied every check while the MySQL tables are not migrated. Sign up as `ALICE`, or as `alice ` with a trailing space, and once the app stores attributes for that id, `alice` is denied every check if she has no attributes stored, and the app cannot store hers. 6.0.0 read those attributes as hers, which is what 6.0.1 fixes, and reading none could let her past a deny that tests one, so the adapter refuses. The migration in [MySQL tables that already hold rows](#mysql-tables-that-already-hold-rows) ends it. If people choose their ids in your app, run it before you upgrade or in the same deploy. Deleting the other user's attributes is not a safe way around it: the app may store them again, and until it does, a deny that tests them no longer applies to that user.
+  In an app that lets people choose their ids, one user can get another denied every check while the MySQL tables are not migrated. Sign up as `ALICE`, or as `alice ` with a trailing space, and once the app stores attributes for that id, `alice` is denied every check if she has no attributes stored, and the app cannot store hers. 6.0.0 read those attributes as hers, which is what 6.0.1 fixes, and reading none could let her past a deny that tests one, so the adapter refuses. The migration in [MySQL tables that already hold rows](#mysql-tables-that-already-hold-rows) ends it. If people choose their ids in your app, run it before you upgrade or in the same deploy, and right after it set the attributes of both users again, since 6.0.0 kept one bag for the two. Deleting the other user's attributes is not a safe way around it: the app may store them again, and until it does, a deny that tests them no longer applies to that user.
 </Callout>
 
 On Postgres and SQLite the columns from `schema.prisma` compare exactly, so nothing changes there. A column of your own that does not, such as a Postgres `citext`, or a `uuid` column given an id in capitals, now gets these refusals for every spelling but the stored one. Pass ids as they are stored.
