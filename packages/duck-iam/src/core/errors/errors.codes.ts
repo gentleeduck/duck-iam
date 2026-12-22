@@ -45,7 +45,12 @@ export const IAM_ERRORS = {
   IAM_BUILDER_WHEN_GROUP_CONFLICT: 500,
   IAM_BUILDER_RULE_SCOPE_EMPTY: detail<{ ruleId: string }>(500),
   IAM_BUILDER_RULE_UNCONFIGURED: detail<{ ruleId: string }>(500),
-  IAM_ENGINE_PARAM_INVALID: detail<{ name: string; reason: 'empty' | 'too-long'; got?: string; length?: number }>(400),
+  IAM_ENGINE_PARAM_INVALID: detail<{
+    name: string
+    reason: 'empty' | 'too-long' | 'collides'
+    got?: string
+    length?: number
+  }>(400),
   IAM_ENGINE_ATTRIBUTES_PARAM_INVALID: detail<{
     reason: 'not-object' | 'too-many-keys' | 'too-deep'
     got?: string

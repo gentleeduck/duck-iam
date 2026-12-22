@@ -12,13 +12,17 @@ are not affected. Their shipped `text` columns compare exactly, and a table of y
 
 The eight id and scope columns now use `utf8mb4_0900_bin`, so `alice`, `ALICE` and `alice ` with a trailing space are
 three different ids. That collation needs MySQL 8.0.17 or later. On MySQL the adapter also checks every row it reads
-and keeps only the id it asked for, so a database that is not migrated yet stops sharing grants and attributes across
-spellings as soon as you upgrade. Deletes are not checked that way, and a grant that collides with another spelling is
-skipped, so migrate.
+and keeps only the id it asked for, so a database that is not migrated yet stops sharing grants across spellings as
+soon as you upgrade. Where the row of another spelling cannot safely read as no row, the adapter refuses with
+`IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'`: a check for a subject whose attributes are stored under another
+spelling is denied, and saving or deleting a role or a policy, or saving attributes, under another spelling of a stored
+id throws. Revokes still reach every spelling, and a grant that collides with another spelling is skipped, so
+migrate.
 
-**Migrate MySQL, and look for colliding ids first.** Run the three queries under "Upgrading MySQL to exact ids" on the
-Drizzle adapter page, and fix every row they return. Check the spelling your app passes too: after the migration each
-spelling reads only its own rows. Attributes stored under another spelling stop applying, and a missing `suspended` can
+**Migrate MySQL, and look for colliding ids before you upgrade.** Run the three queries under "Upgrading MySQL to exact
+ids" on the Drizzle adapter page, and fix every row they return. Check the spelling your app passes too. As soon as you
+upgrade, a spelling other than the stored one reads no grants, and every check for it is denied while its attributes
+are stored under the other spelling. After the migration those attributes stop applying, and a missing `suspended` can
 widen access. Then `drizzle-kit generate` writes the `ALTER TABLE` lines. Put `SET FOREIGN_KEY_CHECKS` around them and
 rebuild `uq_iam_assignments_subject_role_scope`, as that page shows.
 

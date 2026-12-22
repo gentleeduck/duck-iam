@@ -452,7 +452,9 @@ throws, because the conflict is not on the column it was told to expect. So on
 MySQL the adapter probes by `target` first and issues a plain `UPDATE` or a
 plain `INSERT` (`index.ts`), and a genuine secondary-index collision
 surfaces as a thrown duplicate-entry error, matching the fail-closed behaviour
-of the other two.
+of the other two. The probe is `_selectExact(..., 'refuse')`: an id stored only
+under another spelling throws `reason: 'collides'` instead of being saved over
+or stored next to it (§5.5).
 
 On the shipped schemas that collision cannot arise: `iam_policies` and
 `iam_roles` carry a primary key and no other unique index (§2.1). What the
@@ -535,10 +537,16 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
   `utf8mb4_bin` is not enough: it ignores trailing spaces. On MySQL the adapter
   also keeps only rows whose ids are exactly the ones asked for (`_selectExact`,
   `_subjectAssignmentRows`, `isGrantAt`, all behind `_exactIds`), so a table not
-  yet migrated cannot hand one subject another's rows. Deletes are not checked
-  that way. The migration is on the Drizzle page, under "Upgrading MySQL to exact
-  ids". A number column of your own still matches: `iamIsExactId` compares it as
-  its decimal text.
+  yet migrated cannot hand one subject another's rows. Where the other spelling's
+  row cannot safely read as no row, `_selectExact(..., 'refuse')` throws
+  `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'`: the attribute read, whose
+  empty bag would pass a deny on `suspended`, the upsert, and `deletePolicy` and
+  `deleteRole`, which would remove the other spelling's row and leave the edges
+  that name it. Revokes are not checked, since they only take access away. The
+  exact read has no `LIMIT 1`, so a table of your own without the key still finds
+  the exact row among other spellings. The migration is on the Drizzle page, under
+  "Upgrading MySQL to exact ids". A number column of your own still matches:
+  `iamIsExactId` compares it as its decimal text.
 - Only MySQL gets that check. On pg and sqlite the adapter takes rows as the
   database answers them: the shipped `text` columns compare exactly, and a
   `citext`, `collate nocase` or integer column of your own decides which id a row

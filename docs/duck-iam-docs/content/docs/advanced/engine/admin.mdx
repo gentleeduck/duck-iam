@@ -231,7 +231,7 @@ Every admin method validates before doing anything. Every guard throws a coded `
 | Nesting depth at most 16 | `attrs` | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'too-deep', depth }`) |
 | Schema validity | `policy`, `role` | `IAM_VALIDATION_FAILED` (`meta: { kind, issues }`) |
 
-The adapter can refuse a write too: `IAM_ROLE_NOT_FOUND` for granting a role nothing defines, `IAM_ASSIGN_OPTIONS_UNSUPPORTED` as above, and on Drizzle `IAM_ENGINE_PARAM_INVALID` with `reason: 'too-long'` for an id or scope longer than its column, which is 191 characters on MySQL. A call that takes longer than `adapterTimeoutMs` throws a plain `Error`, `admin.savePolicy timed out after 5000ms`. The write may still have landed by then, so the caches are dropped either way.
+The adapter can refuse a write too: `IAM_ROLE_NOT_FOUND` for granting a role nothing defines, `IAM_ASSIGN_OPTIONS_UNSUPPORTED` as above, and on Drizzle `IAM_ENGINE_PARAM_INVALID` with `reason: 'too-long'` for an id or scope longer than its column, which is 191 characters on MySQL. On MySQL it throws the same code with `reason: 'collides'` for a write or a delete under another spelling of a stored id, such as `ADMIN` where `admin` is stored, on a table not yet migrated to exact ids. A call that takes longer than `adapterTimeoutMs` throws a plain `Error`, `admin.savePolicy timed out after 5000ms`. The write may still have landed by then, so the caches are dropped either way.
 
 The 1024-character cap exists because these values become URL segments on the HTTP adapter, key components on Redis, and column values on SQL. The 256-key and depth-16 attribute caps bound what a hostile caller can push into a JSON column and what the dot-path resolver has to walk.
 

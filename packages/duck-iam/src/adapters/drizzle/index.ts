@@ -11,7 +11,7 @@ import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../.
 import { iamAssertValidAssignWindow } from '../../shared/assign-options'
 import { iamAssertRoleExists, iamIsForeignKeyViolation, iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
-import { iamIsExactId } from '../../shared/exact-id'
+import { iamIsExactId, iamRefuseOtherSpelling } from '../../shared/exact-id'
 import { iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
   iamAssertSavablePolicy,
@@ -316,11 +316,11 @@ export class IamDrizzleAdapter<
   }
 
   /**
-   * Insert-or-update keyed on the `key` column, whose value `values` holds.
+   * Insert-or-update keyed on the `key` column, whose value `values` holds as `id`.
    * NOTE: MySQL reads first instead of `onDuplicateKeyUpdate`, which fires on any unique index and could overwrite
    * another row.
    * SECURITY: on MySQL only a row holding exactly that id is updated. A table that still folds case answers `ADMIN`
-   * with the row of `admin`, so the insert that follows collides with it and throws instead of saving over it.
+   * with the row of `admin`, and the write is refused rather than saved over it or stored next to it.
    */
   private async _upsert(
     table: IamDrizzle.DrizzleTable,
@@ -334,8 +334,7 @@ export class IamDrizzleAdapter<
       await this._db.insert(table).values(values).onConflictDoUpdate({ target, set })
       return
     }
-    const existing: Record<string, unknown>[] = await this._db.select().from(table).where(this._eq(target, id)).limit(1)
-    if (existing[0] !== undefined && iamIsExactId(existing[0][key], id)) {
+    if ((await this._selectExact(table, key, id, 'refuse')) !== undefined) {
       await this._db.update(table).set(set).where(this._eq(target, id))
     } else {
       await this._db.insert(table).values(values)
@@ -363,16 +362,28 @@ export class IamDrizzleAdapter<
   /**
    * The row whose `key` column, the table's primary key, holds `value`.
    * SECURITY: on MySQL it must hold exactly `value`. A table that still folds case and accents answers `ALICE` with the
-   * row of `alice`, so the row is compared again. The key keeps one row per folded value, so `LIMIT 1` hides no row.
+   * row of `alice`, so the rows are compared again. When only another spelling is stored, `'absent'` reads it as no
+   * row, and `'refuse'` throws: as no row, a bag would lose the attribute a deny tests, and a write or a delete would
+   * reach the other spelling's row.
    */
   private async _selectExact<T extends Readonly<Record<TKey, unknown>>, TKey extends 'id' | 'subjectId'>(
     table: IamDrizzle.DrizzleTable,
     key: TKey,
     value: string,
+    otherSpelling: 'absent' | 'refuse',
   ): Promise<T | undefined> {
-    const rows: T[] = await this._db.select().from(table).where(this._eq(table[key], value)).limit(1)
-    const row = rows[0]
-    return row !== undefined && (!this._exactIds || iamIsExactId(row[key], value)) ? row : undefined
+    const query = this._db.select().from(table).where(this._eq(table[key], value))
+    if (!this._exactIds) {
+      const first: T[] = await query.limit(1)
+      return first[0]
+    }
+    // No `LIMIT 1`: a table of your own without the key can hold the other spelling too, and answer with it first.
+    const rows: T[] = await query
+    for (const row of rows) {
+      if (iamIsExactId(row[key], value)) return row
+    }
+    if (rows.length > 0 && otherSpelling === 'refuse') iamRefuseOtherSpelling(key)
+    return undefined
   }
 
   /**
@@ -590,7 +601,7 @@ export class IamDrizzleAdapter<
     id: string,
     _opts?: IamAdapter.IReadOptions,
   ): Promise<AccessControl.IPolicy<TAction, TResource, TRole> | null> {
-    const row = await this._selectExact<IamDrizzle.PolicyRow, 'id'>(this._t.policies, 'id', id)
+    const row = await this._selectExact<IamDrizzle.PolicyRow, 'id'>(this._t.policies, 'id', id, 'absent')
     return row ? this._safeParsePolicy(row) : null
   }
 
@@ -607,8 +618,13 @@ export class IamDrizzleAdapter<
     await this._upsert(this._t.policies, 'id', p.id, { ...data, ...who.insert }, { ...data, ...who.update })
   }
 
-  /** Removes a policy by ID. */
+  /**
+   * Removes a policy by ID.
+   * SECURITY: on MySQL a policy stored only under another spelling is refused, since the delete would remove it, and it
+   * may be the deny. See {@link IamDrizzleAdapter._selectExact}.
+   */
   async deletePolicy(id: string): Promise<void> {
+    if (this._exactIds) await this._selectExact(this._t.policies, 'id', id, 'refuse')
     await this._db.delete(this._t.policies).where(this._eq(this._t.policies.id, id))
   }
 
@@ -625,7 +641,7 @@ export class IamDrizzleAdapter<
     id: string,
     _opts?: IamAdapter.IReadOptions,
   ): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope> | null> {
-    const row = await this._selectExact<IamDrizzle.RoleRow, 'id'>(this._t.roles, 'id', id)
+    const row = await this._selectExact<IamDrizzle.RoleRow, 'id'>(this._t.roles, 'id', id, 'absent')
     return row ? this._safeParseRole(row) : null
   }
 
@@ -651,8 +667,11 @@ export class IamDrizzleAdapter<
    * the role, so a grant stored meanwhile goes as well. One stored later finds the role gone: see `_refuseIfRoleGone`.
    * WARN: inside a transaction of yours, another connection sees the role until it commits, so without the key a grant
    * stored meanwhile can outlive it. Delete roles outside one there.
+   * SECURITY: on MySQL a role stored only under another spelling is refused. The delete would take that role and its
+   * grants, while the sweep below, which compares ids exactly, would leave the edges that name it.
    */
   async deleteRole(id: string): Promise<void> {
+    if (this._exactIds) await this._selectExact(this._t.roles, 'id', id, 'refuse')
     await this._dropGrantsOf(id)
     await this._db.delete(this._t.roles).where(this._eq(this._t.roles.id, id))
     await this._dropGrantsOf(id)
@@ -727,7 +746,7 @@ export class IamDrizzleAdapter<
 
   /** Whether a role is stored under exactly `id`. */
   private async _roleIsStored(id: string): Promise<boolean> {
-    return (await this._selectExact(this._t.roles, 'id', id)) !== undefined
+    return (await this._selectExact(this._t.roles, 'id', id, 'absent')) !== undefined
   }
 
   /** Deletes every grant of `roleId`, in every scope and for every subject. */
@@ -951,7 +970,13 @@ export class IamDrizzleAdapter<
   ): Promise<
     { readonly ok: true; readonly attrs: IamPrimitives.Attributes } | { readonly ok: false; readonly error: Error }
   > {
-    const row = await this._selectExact<IamDrizzle.AttrRow, 'subjectId'>(this._t.attrs, 'subjectId', subjectId)
+    // A bag stored only under another spelling throws, so a check fails closed and a write cannot land on it.
+    const row = await this._selectExact<IamDrizzle.AttrRow, 'subjectId'>(
+      this._t.attrs,
+      'subjectId',
+      subjectId,
+      'refuse',
+    )
     if (!row) return { ok: true, attrs: {} }
     const data = row.data
     if (typeof data === 'string') {

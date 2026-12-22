@@ -663,6 +663,37 @@ describe('a table of your own whose subject ids are not exact text, against a re
     })
   })
 
+  // SECURITY: the mysql branch compares ids in JavaScript, as a MySQL table not yet migrated needs. A bag stored under
+  // another case is then neither read as no bag, which would lift the deny, nor saved over.
+  it('on the mysql dialect, a subject whose bag is stored under another case is refused, and so is its write', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_SUBJECTS_DDL })
+    const adapter = adapterFor('mysql', db)
+    await adapter.saveRole(editor)
+    await adapter.savePolicy(noSuspended)
+    await adapter.setSubjectAttributes('erin@example.com', { suspended: true })
+    raw
+      .prepare('insert into iam_assignments (id, subject_id, role_id) values (?, ?, ?)')
+      .run('a1', 'Erin@example.com', 'editor')
+    const engine = new IamEngine({ adapter, cacheTTL: 0 })
+    const refusal = (call: Promise<unknown>) =>
+      call.then(
+        () => 'resolved',
+        (err: unknown) => (hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : classify(err)),
+      )
+
+    expect({
+      mayDelete: await engine.can('Erin@example.com', 'delete', post),
+      read: await refusal(adapter.getSubjectAttributes('Erin@example.com')),
+      write: await refusal(engine.admin.setAttributes('Erin@example.com', { plan: 'pro' })),
+      bags: bags(raw),
+    }).toEqual({
+      mayDelete: false,
+      read: { name: 'subjectId', reason: 'collides' },
+      write: { name: 'subjectId', reason: 'collides' },
+      bags: [{ data: { suspended: true }, subject_id: 'erin@example.com' }],
+    })
+  })
+
   // The mysql branch compares ids in JavaScript, which must still find an id its column holds as a number.
   it('on the mysql dialect, an integer subject id reads its rows, and a write merges into its bag', async () => {
     const { db, raw } = makeEngine([], undefined, { ddl: INTEGER_SUBJECTS_DDL })

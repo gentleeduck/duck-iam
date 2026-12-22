@@ -1211,16 +1211,27 @@ describe('IamDrizzleAdapter', () => {
         })
       })
 
-      it('reads no attributes of another spelling of the subject', async () => {
+      // SECURITY: read as no bag, the other spelling would pass every deny that tests the bag, such as `suspended`.
+      it('refuses to read attributes stored under another spelling of the subject', async () => {
         const { adapter } = await setup()
         await adapter.setSubjectAttributes('erin', { suspended: true })
         expect({
-          ERIN: await adapter.getSubjectAttributes('ERIN'),
+          ERIN: paramInvalid(await outcomeOf(adapter.getSubjectAttributes('ERIN'))),
           erin: await adapter.getSubjectAttributes('erin'),
         }).toEqual({
-          ERIN: {},
+          ERIN: { name: 'subjectId', reason: 'collides' },
           erin: { suspended: true },
         })
+      })
+
+      it('reads the exact row on a table of your own that holds other spellings too', async () => {
+        const { adapter, mock } = await setup()
+        // A table without the primary key can hold both spellings, and the other one may come first.
+        mock.tables.attrs.push(
+          { data: { plan: 'free' }, subjectId: 'Erin' },
+          { data: { suspended: true }, subjectId: 'erin' },
+        )
+        expect(await adapter.getSubjectAttributes('erin')).toEqual({ suspended: true })
       })
 
       it('finds no role or policy under another spelling of its id', async () => {
@@ -1243,7 +1254,7 @@ describe('IamDrizzleAdapter', () => {
         await adapter.savePolicy({ algorithm: 'deny-overrides', id: 'p1', name: 'P', rules: [] })
         await adapter.setSubjectAttributes('erin', { suspended: true })
         const before = structuredClone(mock.tables)
-        // The key still folds, so the other spelling's insert collides with the stored row and throws.
+        // Refused before the write, rather than left to the key, which a table of your own may not have.
         const outcomes = [
           await outcomeOf(adapter.saveRole({ id: 'EDITOR', name: 'Taken over', permissions: [] })),
           await outcomeOf(
@@ -1252,11 +1263,43 @@ describe('IamDrizzleAdapter', () => {
           await outcomeOf(adapter.setSubjectAttributes('ERIN', { suspended: false })),
         ]
         expect(mock.tables).toEqual(before)
-        expect(outcomes.map((o) => o instanceof Error && o.message.startsWith('Duplicate entry'))).toEqual([
-          true,
-          true,
-          true,
+        expect(outcomes.map(paramInvalid)).toEqual([
+          { name: 'id', reason: 'collides' },
+          { name: 'id', reason: 'collides' },
+          { name: 'subjectId', reason: 'collides' },
         ])
+      })
+
+      // SECURITY: the delete would take the role of another spelling, and leave the `inherits` edges that name it, so a
+      // role created again under that id would go to every holder of a role that inherits it.
+      it('does not delete a role or a policy stored under another spelling', async () => {
+        const { adapter, mock } = await setup()
+        await adapter.saveRole({ id: 'staff', inherits: ['editor'], name: 'Staff', permissions: [] })
+        await adapter.assignRole('vic', 'staff')
+        await adapter.assignRole('bob', 'editor')
+        await adapter.savePolicy({ algorithm: 'deny-overrides', id: 'p1', name: 'P', rules: [] })
+        const before = structuredClone(mock.tables)
+        const outcomes = [await outcomeOf(adapter.deleteRole('EDITOR')), await outcomeOf(adapter.deletePolicy('P1'))]
+        expect({ outcomes: outcomes.map(paramInvalid), tables: mock.tables }).toEqual({
+          outcomes: [
+            { name: 'id', reason: 'collides' },
+            { name: 'id', reason: 'collides' },
+          ],
+          tables: before,
+        })
+      })
+
+      it('CONTROL: deletes a role and a policy stored under the id itself, and the edges that name it', async () => {
+        const { adapter, mock } = await setup()
+        await adapter.saveRole({ id: 'staff', inherits: ['editor'], name: 'Staff', permissions: [] })
+        await adapter.savePolicy({ algorithm: 'deny-overrides', id: 'p1', name: 'P', rules: [] })
+        await adapter.deleteRole('editor')
+        await adapter.deletePolicy('p1')
+        await adapter.deletePolicy('never-stored')
+        expect({
+          inherits: (await adapter.listRoles()).map((r) => [r.id, r.inherits ?? []]),
+          policies: mock.tables.policies,
+        }).toEqual({ inherits: [['staff', []]], policies: [] })
       })
 
       it('moves no grant of another spelling to another scope', async () => {
