@@ -39,6 +39,15 @@ sweep now runs whatever the rewrite did. The edges still go before the grants, s
 while the sweep runs reaches anyone through them. `deleteRole` still rejects with `IAM_UNREADABLE_ROLE`, so fix or
 delete the row and call it again to finish the `inherits` rewrite.
 
+**One set the Redis sweep cannot read no longer stops it.** This is a weakness of 6.0.0. The sweep stopped at the first
+assignment set it could not read or write, and every set after it kept its grants of the deleted role. On a server the
+adapter shares with another app and no `keyPrefix`, one string key of that app such as `assignments:2026-q1` was enough:
+it answers `WRONGTYPE`, so every `deleteRole` stopped there. On a Cluster, one closed connection was enough. A `SCAN`
+that failed part way dropped the sets its earlier pages had found, and either error skipped the reports of what the
+sweep could not be sure of. The sweep now goes on past such a set, sweeps what a failed `SCAN` had found, and reports
+each cause through `onPolicyError`, naming up to ten sets it could not sweep. `deleteRole` still rejects with the first
+error. On a server shared with another app, give the adapter a `keyPrefix` of its own.
+
 **A Redis sweep that could not finish is no longer logged as a malformed row.** With no `onPolicyError`, the reports of
 a `deleteRole` that may have left grants behind went to `console.warn` as
 `[@gentleduck/iam:redis] malformed row "roles:<id>"`, though no row was malformed. 6.0.0 logged its report for a client

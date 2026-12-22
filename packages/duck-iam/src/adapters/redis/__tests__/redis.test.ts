@@ -84,7 +84,14 @@ class AuthFakeRedis implements IamRedis.ILike {
     for (const [k, v] of this.hashes.get(key)?.entries() ?? []) out[k] = v
     return out
   }
+  /** Redis refuses a set command on a key that holds a string or a hash. */
+  private assertSetOrNone(key: string): void {
+    if (this.strings.has(key) || this.hashes.has(key)) {
+      throw new Error('WRONGTYPE Operation against a key holding the wrong kind of value')
+    }
+  }
   async sadd(key: string, ...members: string[]): Promise<number> {
+    this.assertSetOrNone(key)
     if (!this.sets.has(key)) this.sets.set(key, new Set())
     const s = this.sets.get(key)!
     let n = 0
@@ -97,6 +104,7 @@ class AuthFakeRedis implements IamRedis.ILike {
     return n
   }
   async srem(key: string, ...members: string[]): Promise<number> {
+    this.assertSetOrNone(key)
     const s = this.sets.get(key)
     if (!s) return 0
     let n = 0
@@ -104,6 +112,7 @@ class AuthFakeRedis implements IamRedis.ILike {
     return n
   }
   async smembers(key: string): Promise<string[]> {
+    this.assertSetOrNone(key)
     return Array.from(this.sets.get(key) ?? [])
   }
   /**
@@ -1179,7 +1188,7 @@ describe('deleteRole reaches the grants behind an ioredis keyPrefix and on every
     expect(errors[0]).toMatch(MAY_HAVE_MISSED)
   })
 
-  it('Cluster: a failed SCAN does not hide a doubt; the doubt is reported and deleteRole rejects', async () => {
+  it('Cluster: a failed SCAN does not hide a doubt; both are reported and deleteRole rejects', async () => {
     const cluster = new FakeCluster()
     const { adapter, errors } = setup(cluster)
     await grantAll(adapter)
@@ -1188,8 +1197,9 @@ describe('deleteRole reaches the grants behind an ioredis keyPrefix and on every
 
     await expect(adapter.deleteRole('admin')).rejects.toThrow('connection lost')
 
-    expect(errors).toHaveLength(1)
-    expect(errors[0]).toMatch(MAY_HAVE_MISSED)
+    expect(errors).toEqual([expect.stringMatching(MAY_HAVE_MISSED), expect.stringMatching(MAY_HAVE_MISSED)])
+    expect(errors.join('\n')).toContain('some slots belong to no master')
+    expect(errors.join('\n')).toContain('could not all be listed (connection lost)')
     expect(await heldAfterRecreate(adapter)).toEqual(
       HOLDERS.filter((u) => cluster.masterOf(`iam:assignments:${u}`) !== 0),
     )
@@ -1222,7 +1232,8 @@ describe('deleteRole reaches the grants behind an ioredis keyPrefix and on every
 
 // SECURITY: `deleteRole` rewrote the `inherits` edges before it swept the grants, and a role row it could not read
 // stopped the rewrite with a throw. The role was gone by then and its grants stayed, so a role saved again under the
-// id went back to every former holder.
+// id went back to every former holder. In the sweep, one set it could not read or write stopped it the same way, a
+// `SCAN` that failed part way dropped the sets its earlier pages had found, and either throw skipped the reports.
 describe('deleteRole takes the grants whatever else fails', () => {
   it('a role row it cannot read stops the inherits rewrite, not the grant sweep, and deleteRole still rejects', async () => {
     const client = new FakeIoredis(new AuthFakeRedis())
@@ -1252,7 +1263,7 @@ describe('deleteRole takes the grants whatever else fails', () => {
     )
   })
 
-  it("when both fail, the grants it reached are gone, the row is reported, and the sweep's error is the one thrown", async () => {
+  it("when both fail, the grants it reached are gone, both are reported, and the sweep's error is the one thrown", async () => {
     const cluster = new FakeCluster()
     const { adapter, errors } = setup(cluster)
     await grantAll(adapter)
@@ -1261,11 +1272,96 @@ describe('deleteRole takes the grants whatever else fails', () => {
 
     await expect(adapter.deleteRole('admin')).rejects.toThrow('connection lost')
 
-    expect(errors).toHaveLength(1)
-    expect(errors[0]).toMatch(/^broken: /)
+    expect(errors).toEqual([expect.stringMatching(/^broken: /), expect.stringMatching(MAY_HAVE_MISSED)])
     expect(await heldAfterRecreate(adapter)).toEqual(
       HOLDERS.filter((u) => cluster.masterOf(`iam:assignments:${u}`) === 1),
     )
+  })
+
+  it('a key under the prefix that is not a set does not stop the sweep; it is reported, and deleteRole rejects', async () => {
+    const server = new AuthFakeRedis()
+    const errors: string[] = []
+    // No keyPrefix, so the sweep's pattern is `assignments:*`, and another app's string key matches it.
+    const adapter = new IamRedisAdapter<string, string, string, string>({
+      client: new FakeIoredis(server),
+      onPolicyError: (err, ctx) => errors.push(`${ctx.rowId}: ${err.message}`),
+    })
+    await grantAll(adapter)
+    await server.set('assignments:2026-q1', 'quarterly report')
+
+    await expect(adapter.deleteRole('admin')).rejects.toThrow('WRONGTYPE')
+
+    expect(await heldAfterRecreate(adapter)).toEqual([])
+    expect(errors).toEqual([expect.stringMatching(MAY_HAVE_MISSED)])
+    expect(errors[0]).toContain('could not be swept (WRONGTYPE')
+    expect(errors[0]).toContain(': assignments:2026-q1.')
+  })
+
+  /** The first set the sweep reaches on a Cluster: if a failure there stops the sweep, no set after it is swept. */
+  function firstSwept(cluster: FakeCluster): string {
+    const onFirstMaster = HOLDERS.filter((u) => cluster.masterOf(`iam:assignments:${u}`) === 0).sort()
+    expect(onFirstMaster.length).toBeGreaterThan(0)
+    return onFirstMaster[0]!
+  }
+
+  /** Makes every read of `subjectId`'s set fail, as a connection that closed under that one command does. */
+  function failReadOf(cluster: FakeCluster, subjectId: string): () => void {
+    const smembers = cluster.smembers.bind(cluster)
+    cluster.smembers = async (key: string) => {
+      if (key === `iam:assignments:${subjectId}`) throw new Error('Connection is closed.')
+      return smembers(key)
+    }
+    return () => {
+      cluster.smembers = smembers
+    }
+  }
+
+  it('Cluster: a set it cannot read stops neither its master nor the others; it is reported, and deleteRole rejects', async () => {
+    const cluster = new FakeCluster()
+    const { adapter, errors } = setup(cluster)
+    await grantAll(adapter)
+    const victim = firstSwept(cluster)
+    const restore = failReadOf(cluster, victim)
+
+    await expect(adapter.deleteRole('admin')).rejects.toThrow('Connection is closed.')
+
+    restore()
+    expect(await heldAfterRecreate(adapter)).toEqual([victim])
+    expect(errors).toEqual([expect.stringMatching(MAY_HAVE_MISSED)])
+    expect(errors[0]).toContain(`could not be swept (Connection is closed.): iam:assignments:${victim}.`)
+  })
+
+  it('Cluster: a set it cannot read does not hide a doubt; both are reported', async () => {
+    const cluster = new FakeCluster()
+    const { adapter, errors } = setup(cluster)
+    await grantAll(adapter)
+    cluster.forget(2)
+    const restore = failReadOf(cluster, firstSwept(cluster))
+
+    await expect(adapter.deleteRole('admin')).rejects.toThrow('Connection is closed.')
+
+    restore()
+    expect(errors).toEqual([expect.stringMatching(MAY_HAVE_MISSED), expect.stringMatching(MAY_HAVE_MISSED)])
+    expect(errors.join('\n')).toContain('some slots belong to no master')
+  })
+
+  it('a SCAN that fails part way still sweeps the sets its earlier pages found; it is reported, and deleteRole rejects', async () => {
+    const client = new FakeIoredis(new AuthFakeRedis())
+    const { adapter, errors } = setup(client)
+    await grantAll(adapter)
+    const firstPage = new Set((await client.server.scanPage('0', 'iam:assignments:*', 1000))[1])
+    const scan = client.scan.bind(client)
+    client.scan = async (cursor: string, match: 'MATCH', pattern: string, count: 'COUNT', n: number) => {
+      if (cursor !== '0') throw new Error('SCAN page 2 failed')
+      return scan(cursor, match, pattern, count, n)
+    }
+
+    await expect(adapter.deleteRole('admin')).rejects.toThrow('SCAN page 2 failed')
+
+    expect(firstPage.size).toBeGreaterThan(0)
+    expect(await heldAfterRecreate(adapter)).toEqual(HOLDERS.filter((u) => !firstPage.has(`iam:assignments:${u}`)))
+    expect(errors).toEqual([expect.stringMatching(MAY_HAVE_MISSED)])
+    expect(errors[0]).toContain('could not all be listed (SCAN page 2 failed)')
   })
 })
 

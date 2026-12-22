@@ -800,6 +800,14 @@ role that was already gone. When both fail, the sweep's error is thrown, since i
 is the one about grants that may remain. Drizzle and Prisma remove the grants
 first, but there each removal is one statement, not a walk over the keyspace.
 
+`_revokeEverywhere` does not stop at the first thing it cannot do. It goes on
+past a node whose listing fails, a `SCAN` that fails part way (`scanAll` answers
+the keys its earlier pages found, with the error), and a set it cannot read or
+write, such as another app's string key that answers `WRONGTYPE`. It reports
+every doubt, and up to ten of the sets it could not sweep, in a `finally`, and
+then throws the first error. Up to 6.0.0 the first such failure ended the sweep,
+and the reports with it.
+
 How it lists the keys depends on the client (`_assignmentListers`). The adapter
 tells ioredis from a wrapper by its `isCluster` and `options` members.
 
@@ -874,7 +882,8 @@ explicitly, or call deleteRole again once that is fixed.
 The causes are: ioredis's own `keyPrefix` is not a string, and nothing is swept;
 a `Cluster` client does not list its masters, and nothing is swept; some slot
 belongs to no master the client can scan, which is the state after a master's
-connection ended; `SCAN` answers in a shape the adapter does not read. A master
+connection ended; `SCAN` answers in a shape the adapter does not read; listing
+the sets fails or stops part way; a set cannot be read or written. A master
 whose `SCAN` rejects does not stop the others, and `deleteRole` rejects with its
 error once they are swept. node-redis's cluster client is not supported: the
 adapter cannot see the masters behind its wrapper.

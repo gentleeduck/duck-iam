@@ -441,8 +441,9 @@ export class IamRedisAdapter<
   /**
    * Drops every assignment naming `roleId`, scoped and global, for every subject, on every node.
    * NOTE: each key is serialised because the read, filter and `SREM` are separate commands. A node that cannot be
-   * listed does not stop the others: the call rejects with its error once they are swept, and doubts are reported
-   * after the sweep, so a throwing `onPolicyError` cannot cut it short.
+   * listed, a listing that stops part way and a set that cannot be read or written stop nothing else: the call rejects
+   * with the first error once the rest is swept. Doubts and the sets left are reported after the sweep, so a throwing
+   * `onPolicyError` cannot cut it short, and before that error, so it cannot skip them.
    */
   private async _revokeEverywhere(roleId: string): Promise<void> {
     const doubts: string[] = []
@@ -460,31 +461,48 @@ export class IamRedisAdapter<
       return
     }
     let failure: { error: unknown } | undefined
-    for (const list of listers) {
-      let keys: Iterable<string>
-      try {
-        keys = await list()
-      } catch (error) {
-        failure ??= { error }
-        continue
+    const left: string[] = []
+    let leftBecause = ''
+    try {
+      for (const list of listers) {
+        let listing: IListing
+        try {
+          listing = await list()
+        } catch (error) {
+          listing = { failure: { error }, names: [] }
+        }
+        if (listing.failure !== undefined) {
+          failure ??= listing.failure
+          doubts.push(`the assignment sets could not all be listed (${toErrorMessage(listing.failure.error)})`)
+        }
+        // SECURITY: one set it cannot read or write, such as another app's string key under the same prefix, must not
+        // stop the sweep. Up to 6.0.0 it did, and every set after it kept its grants of the deleted role.
+        for (const key of listing.names) {
+          try {
+            await this._runSerialised(key, async () => {
+              const stale = (await this._latestMembers(key)).filter((m) => this._decodeAssignment(m).role === roleId)
+              if (stale.length === 0) return
+              await this._client.srem(key, ...stale)
+            })
+          } catch (error) {
+            failure ??= { error }
+            if (left.length === 0) leftBecause = toErrorMessage(error)
+            left.push(key)
+          }
+        }
       }
-      for (const key of keys) {
-        await this._runSerialised(key, async () => {
-          const stale = (await this._latestMembers(key)).filter((m) => this._decodeAssignment(m).role === roleId)
-          if (stale.length === 0) return
-          await this._client.srem(key, ...stale)
-        })
+    } finally {
+      if (left.length > 0) doubts.push(unsweptSets(left, leftBecause))
+      for (const doubt of doubts) {
+        this._reportPolicyError(
+          new Error(
+            `the role was deleted but some of its grants may not have been: ${doubt}. ` +
+              'Revoke them explicitly, or call deleteRole again once that is fixed.',
+          ),
+          `roles:${roleId}`,
+          'sweep',
+        )
       }
-    }
-    for (const doubt of doubts) {
-      this._reportPolicyError(
-        new Error(
-          `the role was deleted but some of its grants may not have been: ${doubt}. ` +
-            'Revoke them explicitly, or call deleteRole again once that is fixed.',
-        ),
-        `roles:${roleId}`,
-        'sweep',
-      )
     }
     if (failure !== undefined) throw failure.error
   }
@@ -495,13 +513,13 @@ export class IamRedisAdapter<
    * that it saw every node and every key.
    * SECURITY: a set no lister reaches keeps its grants of the deleted role, and they come back with the id.
    */
-  private _assignmentListers(doubts: string[]): Array<() => Promise<Iterable<string>>> | null {
+  private _assignmentListers(doubts: string[]): Array<() => Promise<IListing>> | null {
     const ioredis = asIoredis(this._client)
     if (ioredis === null) {
       // A wrapper's `keys` names keys as its other methods take them, so the adapter's prefix is the whole pattern.
       const list = this._client.keys
       if (list === undefined) return null
-      return [() => list.call(this._client, `${globLiteral(this._prefix)}assignments:*`)]
+      return [async () => ({ names: await list.call(this._client, `${globLiteral(this._prefix)}assignments:*`) })]
     }
     const clientPrefix = ioredis.options.keyPrefix ?? ''
     if (typeof clientPrefix !== 'string') {
@@ -511,7 +529,10 @@ export class IamRedisAdapter<
     // INFO: ioredis puts its own `keyPrefix` in front of every key a command takes, and not in front of a `SCAN` or
     // `KEYS` pattern. So the pattern carries it, and each name found loses it, since `SMEMBERS` and `SREM` add it again.
     const pattern = `${globLiteral(clientPrefix + this._prefix)}assignments:*`
-    const unprefixed = (names: Iterable<string>): string[] => Array.from(names, (n) => n.slice(clientPrefix.length))
+    const unprefixed = (listing: IListing): IListing => ({
+      ...listing,
+      names: Array.from(listing.names, (n) => n.slice(clientPrefix.length)),
+    })
     if (ioredis.isCluster) {
       // `Cluster` sends a command without a key to one master, so each master is scanned through its own client.
       return clusterMasters(ioredis, doubts).map(
@@ -521,7 +542,7 @@ export class IamRedisAdapter<
     if (canScan(ioredis)) return [async () => unprefixed(await scanAll(ioredis, pattern, doubts))]
     const list = this._client.keys
     if (list === undefined) return null
-    return [async () => unprefixed(await list.call(this._client, pattern))]
+    return [async () => unprefixed({ names: await list.call(this._client, pattern) })]
   }
 
   /** Raw assignment members for a subject, migrating any legacy-encoded ones first. */
@@ -759,20 +780,43 @@ function coversEverySlot(slots: unknown, owners: ReadonlySet<string>): boolean {
 /**
  * Every key on `node` that `pattern` matches, through `SCAN`, which unlike `KEYS` does not hold the server for the whole
  * keyspace. A key there for the whole walk is answered at least once; the set drops the repeats.
+ * SECURITY: a `SCAN` that fails part way still answers the keys its earlier pages found. Thrown away with the error, as
+ * up to 6.0.0, they kept their grants of the deleted role.
  */
-async function scanAll(node: IScannable, pattern: string, doubts: string[]): Promise<Set<string>> {
+async function scanAll(node: IScannable, pattern: string, doubts: string[]): Promise<IListing> {
   const found = new Set<string>()
   let cursor = '0'
-  do {
-    const reply = await node.scan(cursor, 'MATCH', pattern, 'COUNT', SCAN_COUNT)
-    if (!isScanReply(reply)) {
-      doubts.push('SCAN answered in a shape this adapter does not read')
-      return found
-    }
-    cursor = reply[0]
-    for (const name of reply[1]) found.add(name)
-  } while (cursor !== '0')
-  return found
+  try {
+    do {
+      const reply = await node.scan(cursor, 'MATCH', pattern, 'COUNT', SCAN_COUNT)
+      if (!isScanReply(reply)) {
+        doubts.push('SCAN answered in a shape this adapter does not read')
+        return { names: found }
+      }
+      cursor = reply[0]
+      for (const name of reply[1]) found.add(name)
+    } while (cursor !== '0')
+  } catch (error) {
+    return { failure: { error }, names: found }
+  }
+  return { names: found }
+}
+
+/** What one lister found: the names it answered and, when it could not finish, why. */
+interface IListing {
+  readonly names: Iterable<string>
+  readonly failure?: { readonly error: unknown }
+}
+
+/** How many of the sets it could not sweep a report names; the count covers the rest. */
+const UNSWEPT_NAMED = 10
+
+/** The doubt for the sets the sweep could not read or write, named up to {@link UNSWEPT_NAMED}, with the first error. */
+function unsweptSets(left: readonly string[], firstError: string): string {
+  const named = left.slice(0, UNSWEPT_NAMED).join(', ')
+  const rest = left.length > UNSWEPT_NAMED ? ` and ${left.length - UNSWEPT_NAMED} more` : ''
+  const sets = left.length === 1 ? 'an assignment set' : `${left.length} assignment sets`
+  return `${sets} could not be swept (${firstError}): ${named}${rest}`
 }
 
 /** `[cursor, names]`, as ioredis answers `SCAN`. */
