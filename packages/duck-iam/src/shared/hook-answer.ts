@@ -14,3 +14,13 @@ export function iamHookOr<TArgs extends unknown[]>(
     return typeof answer === 'object' && answer !== null ? (answer as Response) : fallback(...args)
   }
 }
+
+/**
+ * True for anything `await` treats as a promise, so a hook's answer is awaited only when it is one.
+ * NOTE: a copy of the engine's, so the server integrations do not import the engine. Reading `then` can throw, so call
+ * it inside a `try`.
+ */
+export function isThenable(value: unknown): value is PromiseLike<unknown> {
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return false
+  return typeof Reflect.get(value, 'then') === 'function'
+}

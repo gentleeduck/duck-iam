@@ -3,7 +3,7 @@ import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamEngine } from '../../../core/engine'
 import { hasIamErrorCode } from '../../../core/errors'
 import type { AccessControl } from '../../../core/types'
-import { iamAccessMiddleware, iamAdminRouter, iamGuard } from '../index'
+import { type IamExpress, iamAccessMiddleware, iamAdminRouter, iamGuard } from '../index'
 
 /** The content type Express's `express.json()` reads a body under. */
 const JSON_TYPE = { 'content-type': 'application/json' }
@@ -868,5 +868,219 @@ describe('iamAdminRouter validates the fields it used to cast', () => {
       res as never,
     )
     expectRefusedAsBadRequest(res, onError)
+  })
+})
+
+/**
+ * A response like Node's: it starts at 200, reports `headersSent` once it is sent, and refuses a second answer as
+ * Express does.
+ */
+function makeNodeRes() {
+  return {
+    body: undefined as unknown,
+    headersSent: false,
+    statusCode: 200,
+    json(body: unknown) {
+      if (this.headersSent) {
+        throw Object.assign(new Error('Cannot set headers after they are sent to the client'), {
+          code: 'ERR_HTTP_HEADERS_SENT',
+        })
+      }
+      this.body = body
+      this.headersSent = true
+    },
+    status(code: number) {
+      this.statusCode = code
+      return this
+    },
+  }
+}
+
+/**
+ * Runs `run` and reports whether its promise rejected, and which rejections nobody handled meanwhile. Express 4 hands
+ * neither to its error handler, and Node stops the process on a rejection nobody handles.
+ */
+async function settle(run: () => unknown): Promise<{ rejected: unknown; unhandled: unknown[] }> {
+  const unhandled: unknown[] = []
+  const record = (reason: unknown) => {
+    unhandled.push(reason)
+  }
+  process.on('unhandledRejection', record)
+  let rejected: unknown
+  try {
+    await run()
+  } catch (err) {
+    rejected = err
+  }
+  // Node reports an unhandled rejection once the microtasks have run; a timer comes after that.
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  process.off('unhandledRejection', record)
+  return { rejected, unhandled }
+}
+
+const CLEAN = { rejected: undefined, unhandled: [] }
+
+/** Hooks that fail as an awaited audit write to a sink that is down does, and as a plain bug does. */
+const FAILING_HOOKS: [string, () => unknown][] = [
+  [
+    'an async',
+    async () => {
+      await Promise.resolve()
+      throw new Error('audit sink unavailable')
+    },
+  ],
+  [
+    'a sync',
+    () => {
+      throw new Error('hook bug')
+    },
+  ],
+]
+
+// SECURITY: the gates and the admin router called their hooks without awaiting or catching them. Express 4 ignores the
+// promise a middleware returns, and Node stops the process on a rejection nobody handles, so a hook that threw stopped
+// it there. Express 5 catches the middleware's own promise, but an `async` hook's rejection was not part of it.
+describe('a failing Express hook neither stops the process nor leaves the request open', () => {
+  type GateOpts = Pick<IamExpress.IOptions, 'getUserId' | 'onDenied' | 'onError'>
+  type Gate = ReturnType<typeof iamAccessMiddleware>
+  const DENIED_REQUEST = { method: 'DELETE', params: { id: '1' }, path: '/post/1' }
+
+  /** Both gates, for a viewer, who may not delete a post. */
+  const GATES: [string, (opts: GateOpts) => Gate][] = [
+    ['iamAccessMiddleware', (opts) => iamAccessMiddleware(makeEngine(), { getUserId: () => 'user-viewer', ...opts })],
+    ['iamGuard', (opts) => iamGuard(makeEngine(), 'delete', 'post', { getUserId: () => 'user-viewer', ...opts })],
+  ]
+
+  const run = (gate: Gate, res: ReturnType<typeof makeNodeRes>, next = vi.fn()) =>
+    settle(() => gate(DENIED_REQUEST as never, res as never, next))
+
+  describe.each(GATES)('%s', (_name, make) => {
+    it.each(FAILING_HOOKS)('%s onDenied that fails gets the default 500', async (_kind, onDenied) => {
+      const res = makeNodeRes()
+      const next = vi.fn()
+      expect(await run(make({ onDenied }), res, next)).toEqual(CLEAN)
+      expect([res.statusCode, res.body]).toEqual([500, { error: 'Internal server error' }])
+      expect(next).not.toHaveBeenCalled()
+    })
+
+    it.each(FAILING_HOOKS)('%s onDenied that fails hands its error to onError', async (_kind, onDenied) => {
+      const onError = vi.fn((_err: Error, _req: unknown, res: { status(c: number): { json(b: unknown): void } }) =>
+        res.status(503).json({ error: 'Try again' }),
+      )
+      const res = makeNodeRes()
+      expect(await run(make({ onDenied, onError: onError as never }), res)).toEqual(CLEAN)
+      expect(onError).toHaveBeenCalledOnce()
+      expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(Error)
+      expect(res.statusCode).toBe(503)
+    })
+
+    it.each(FAILING_HOOKS)('%s onError that fails gets the default 500, and is logged', async (_kind, onError) => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      try {
+        const res = makeNodeRes()
+        const gate = make({
+          getUserId: () => {
+            throw new Error('session store down')
+          },
+          onError,
+        })
+        expect(await run(gate, res)).toEqual(CLEAN)
+        expect([res.statusCode, res.body]).toEqual([500, { error: 'Internal server error' }])
+        expect(logged).toHaveBeenCalledOnce()
+        expect(String(logged.mock.calls[0]?.[0])).toContain('onError')
+      } finally {
+        logged.mockRestore()
+      }
+    })
+
+    it('an onDenied that fails after it answered keeps its answer, and is logged', async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      try {
+        const onError = vi.fn()
+        const res = makeNodeRes()
+        const onDenied = async (_req: unknown, r: ReturnType<typeof makeNodeRes>) => {
+          r.status(403).json({ error: 'Forbidden' })
+          await Promise.reject(new Error('audit sink unavailable'))
+        }
+        expect(await run(make({ onDenied: onDenied as never, onError }), res)).toEqual(CLEAN)
+        expect([res.statusCode, res.body]).toEqual([403, { error: 'Forbidden' }])
+        expect(onError).not.toHaveBeenCalled()
+        expect(logged).toHaveBeenCalledOnce()
+      } finally {
+        logged.mockRestore()
+      }
+    })
+  })
+
+  describe('iamAdminRouter', () => {
+    type RouteHandler = (req: never, res: never) => Promise<void> | void
+
+    function mount(opts: Partial<Parameters<typeof iamAdminRouter>[1]>) {
+      const engine = makeEngine()
+      const handlers: Record<string, RouteHandler> = {}
+      const record = (key: string) => (path: string, h: RouteHandler) => {
+        handlers[`${key} ${path}`] = h
+      }
+      const router = {
+        delete: vi.fn(record('DELETE')),
+        get: vi.fn(record('GET')),
+        post: vi.fn(record('POST')),
+        put: vi.fn(record('PUT')),
+      }
+      iamAdminRouter(engine, { authorize: () => false, csrfCheck: false, ...opts })(() => router as never)
+      const res = makeNodeRes()
+      const call = (key: string, req: object = {}) =>
+        settle(() => handlers[key]?.({ headers: JSON_TYPE, method: key.split(' ')[0], ...req } as never, res as never))
+      return { call, engine, res }
+    }
+
+    it.each(FAILING_HOOKS)('%s onUnauthorized that fails gets the default 500', async (_kind, onUnauthorized) => {
+      const onError = vi.fn((_err: Error, _req: unknown, res: { status(c: number): { json(b: unknown): void } }) =>
+        res.status(500).json({ error: 'Internal server error' }),
+      )
+      const { call, res } = mount({ onError: onError as never, onUnauthorized })
+      expect(await call('GET /policies')).toEqual(CLEAN)
+      expect([res.statusCode, res.body]).toEqual([500, { error: 'Internal server error' }])
+      expect(onError).toHaveBeenCalledOnce()
+    })
+
+    it.each(FAILING_HOOKS)(
+      '%s onError that fails when authorize throws gets the default 500',
+      async (_kind, onError) => {
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        try {
+          const authorize = () => {
+            throw new Error('idp down')
+          }
+          const { call, res } = mount({ authorize, onError })
+          expect(await call('PUT /policies', { body: {} })).toEqual(CLEAN)
+          expect([res.statusCode, res.body]).toEqual([500, { error: 'Internal server error' }])
+          expect(logged).toHaveBeenCalledOnce()
+        } finally {
+          logged.mockRestore()
+        }
+      },
+    )
+
+    it.each(FAILING_HOOKS)(
+      '%s onError that fails when the store throws gets the default 500',
+      async (_kind, onError) => {
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        try {
+          const { call, engine, res } = mount({ authorize: () => 'root', onError })
+          vi.spyOn(engine.admin, 'listPolicies').mockRejectedValue(new Error('db down'))
+          expect(await call('GET /policies')).toEqual(CLEAN)
+          expect([res.statusCode, res.body]).toEqual([500, { error: 'Internal server error' }])
+
+          const write = mount({ authorize: () => 'root', onError })
+          vi.spyOn(write.engine.admin, 'assignRole').mockRejectedValue(new Error('db down'))
+          const grant = { body: { roleId: 'editor' }, params: { id: 'user-1' } }
+          expect(await write.call('POST /subjects/:id/roles', grant)).toEqual(CLEAN)
+          expect(write.res.statusCode).toBe(500)
+        } finally {
+          logged.mockRestore()
+        }
+      },
+    )
   })
 })

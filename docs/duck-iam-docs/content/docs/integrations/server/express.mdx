@@ -135,7 +135,9 @@ export function iamAccessMiddleware<
 | `getEnvironment` | `(req) => IamRequest.IEnvironment` | `iamExtractEnvironment` | `{ ip, userAgent, timestamp }`, with `ip` left `undefined`. |
 | `getScope` | `(req) => TScope \| undefined` | none: `scope` stays `undefined` | Multi-tenant scope. |
 | `onDenied` | `(req, res) => void` | `res.status(403).json({ error: 'Forbidden' })` | Runs when `engine.can()` returns `false`. |
-| `onError` | `(err, req, res) => void` | `res.status(500).json({ error: 'Internal server error' })` | Runs when any extractor or `engine.can()` throws. **Three arguments: `next` is not passed.** |
+| `onError` | `(err, req, res) => void` | `res.status(500).json({ error: 'Internal server error' })` | Runs when any extractor or `engine.can()` throws, and when `onDenied` fails. **Three arguments: `next` is not passed.** |
+
+A hook may be async, and it is awaited. One that throws or rejects, as an audit write to a sink that is down does, hands its error to `onError`, where the gate's own errors go, so the request gets a 500 by default. When `onError` fails too, the request gets the default 500 and the error is logged with `console.error`. A hook that fails after it has answered keeps its answer, and its error is logged. Before 6.0.1 a hook that rejected stopped the process, and on Express 4 so did one that threw.
 
 The 401 response is fixed at `{ error: 'Unauthorized' }` and has no option. The default `getResource` leaves `resource.attributes` at `{}`, because the middleware never loads the record. Your own `getResource` may fill it, but it is synchronous: attributes an earlier middleware already attached to the request work, loading the row here does not.
 
@@ -279,6 +281,8 @@ Under `trustProxy` the chain is `req.ip`, then the leftmost `x-forwarded-for` ho
 | `engine.can()` returns `false` | after the call | `onDenied`, default `403 { error: 'Forbidden' }` |
 | any extractor throws or rejects, `getUserId` included | inside the check | `onError`, default `500 { error: 'Internal server error' }` |
 | `engine.can()` rejects | inside the check | `onError` |
+| `onDenied` throws or rejects | around the hook | `onError`, default 500 |
+| `onError` throws or rejects | around the hook | the default 500; the error is logged |
 | the route handler throws | not caught here: `next()` runs outside the check | your app's own error middleware |
 
 A blank subject id is refused **here**, not by the engine. `engine.can` guards `length === 0`, not `trim()`, so `'   '` is a perfectly good cache key to it and any assignment stored under that key would grant its permissions. `iamIsSubjectId` is the only layer that closes that, and it answers 401 rather than a plain 403.
@@ -336,8 +340,8 @@ Mutations write `req.method` and `req.path ?? req.url ?? ''` into the audit even
 | --- | --- | --- | --- |
 | `authorize` | `(req) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every endpoint, read and write. A falsy return (`false`, `0`, `''`, `null`, `undefined`, `NaN`) is 401; a throw is 500. Return the actor itself, not `true`; see below. |
 | `csrfCheck` | `((req) => boolean \| Promise<boolean>) \| false` | `iamDefaultCsrfCheck` | Runs on **every** admin request, reads included. `false` disables the phase. |
-| `onUnauthorized` | `(req, res) => void` | `401 { error: 'Unauthorized' }` | Replaces the falsy-`authorize` response. |
-| `onError` | `(err, req, res) => void` | `500 { error: 'Internal server error' }` | Same three-argument shape as the gates. |
+| `onUnauthorized` | `(req, res) => void` | `401 { error: 'Unauthorized' }` | Replaces the falsy-`authorize` response. One that throws or rejects hands its error to `onError`. |
+| `onError` | `(err, req, res) => void` | `500 { error: 'Internal server error' }` | Same three-argument shape as the gates, and the same rule: one that fails gets the default 500, and its error is logged. |
 | `onAdminMutation` | `IamAdminAudit.Hook` | none | Fire-and-forget, fires on success and failure, never on GET. |
 | `getMutationActor` | `(actor: IamAdminActor) => string \| undefined` | none | Names the caller for `engine.admin`, which the adapters store as `created_by` / `updated_by`. A string from `authorize` is used without it; an object names nobody until this picks the field. |
 | `redactPath` | `(path: string) => string` | identity | Rewrites `event.path` before the hook. |

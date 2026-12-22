@@ -278,6 +278,7 @@ Three express-specific decisions:
   `proceed-runs-outside-the-guard.test.ts` runs the same assertion against all
   three adapters.
 - **`onError` is not handed `next`.** It used to be, and the obvious handler to write with it — `(err, req, res, next) => next()` — resumes the request with no decision made, i.e. fails open on the exact path where the decision could not be computed. `iamGuard`'s default was also `next(err)`, which with no app error handler and `NODE_ENV !== 'production'` makes finalhandler write `err.stack` into the response body. Both now answer a fixed 500. `src/server/__tests__/cross-adapter.test.ts` asserts `onError.mock.calls[0].length === 3`.
+- **Every hook is awaited and caught.** `onDenied`, `onError` and the admin router's `onUnauthorized` and `onError` go through `hookFailure` (`src/server/express/index.ts`). Up to 6.0.0 they were called without either: Express 4 ignores the promise a middleware returns, so a hook that threw stopped the process under Node's default rule for an unhandled rejection, and on Express 5 an `async` hook that rejected did the same, since nothing awaited it. A failing `onDenied` or `onUnauthorized` now hands its error to `onError`, as the gate's own errors go there, and a failing `onError` gets the default 500, its error logged. A hook that fails after it answered keeps its answer. The error never goes to `next(err)`, for the stack trace finalhandler would print.
 
 ---
 
@@ -736,13 +737,14 @@ Rate limiting is out of scope. Compose it at the mount point: `express-rate-limi
 
 ## 8. Logging and reporting
 
-`src/server/` writes to the console in exactly three places, all in `server/generic`, and none of them prints a request path, a tenant id, or a caller-supplied string:
+`src/server/` writes to the console in exactly four places, three in `server/generic` and one in `server/express`. None of them prints a request path, a tenant id, or a caller-supplied string of its own; the express one prints the error the app's own hook threw, as Hono and Next do with a hook that throws:
 
 | Site | Level | Frequency |
 | --- | --- | --- |
 | `iamNoticeCsrfDefaultIfNeeded` | `console.info` | Once per process, only when no `csrfCheck` was passed. Says what the default CSRF check refuses. |
 | `noticeUnnameableActor` | `console.warn` | Once per process, when `authorize` first returns a truthy value that names nobody. Prints the *shape* (`a boolean`, `an array`, `a blank string`), never the value. |
 | `reportAuditHookError` | `console.error` | Per hook failure, and only when no `onAuditHookError` is configured. Prints the tag plus `err.message`. |
+| `logHookFailure` (express) | `console.error` | Per failure of an `onError`, or of a hook that had already answered: the errors nothing is left to answer. Prints the tag and the error the app's hook threw. |
 
 Both notices are per-process latches (`_CSRF_DEFAULT_NOTICED`, `_ACTOR_NOTICED`) shared by all four adapters, since they all import the same module — mounting an express router and a hono router in one process still yields one notice each.
 

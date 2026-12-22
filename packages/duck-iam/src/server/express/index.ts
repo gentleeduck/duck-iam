@@ -2,6 +2,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, type IamError, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
+import { isThenable } from '../../shared/hook-answer'
 import { resourceIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
@@ -63,10 +64,16 @@ export interface ExpressRouterLike {
 
 /** Express server integration types. Type-only namespace - zero bundle cost. */
 export namespace IamExpress {
-  /** A hook that answers a blocked request itself, without producing a value the caller inspects. */
+  /**
+   * A hook that answers a blocked request itself, without producing a value the caller inspects. It may be async: it is
+   * awaited, and one that throws or rejects hands its error to `onError`.
+   * NOTE: `void`, not `void | Promise<void>`, which takes an `async` hook as well but refuses one that returns what its
+   * logger returned.
+   */
   export type OnRequestHandler = (req: Req, res: Res) => void
   /**
-   * A hook that answers a request derailed by a thrown error.
+   * A hook that answers a request derailed by a thrown error. It may be async: one that throws or rejects is answered
+   * with the default 500, and its error is logged.
    * SECURITY: `next` is not passed: calling it would resume the request with no decision made (fail open).
    */
   export type OnErrorHandler = (err: Error, req: Req, res: Res) => void
@@ -94,9 +101,9 @@ export namespace IamExpress {
     getEnvironment?: (req: Req) => IamRequest.IEnvironment
     /** Determines the scope used for the access check. */
     getScope?: (req: Req) => TScope | undefined
-    /** Handles a denied request (defaults to 403 JSON). */
+    /** Handles a denied request (defaults to 403 JSON). One that throws or rejects hands its error to `onError`. */
     onDenied?: OnRequestHandler
-    /** Handles thrown errors during evaluation (defaults to 500 JSON). */
+    /** Handles thrown errors during evaluation, and an `onDenied` that fails (defaults to 500 JSON). */
     onError?: OnErrorHandler
   }
 
@@ -111,9 +118,9 @@ export namespace IamExpress {
   export interface IAdminRouterOptions extends IamAdminAudit.IOptions {
     /** Required. Runs before every admin handler (read or write). */
     authorize: IAdminAuthorize
-    /** Overrides the 401 unauthorized response. */
+    /** Overrides the 401 unauthorized response. One that throws or rejects hands its error to `onError`. */
     onUnauthorized?: OnRequestHandler
-    /** Overrides the 500 internal error response. */
+    /** Overrides the 500 internal error response; it also answers an `onUnauthorized` that fails. */
     onError?: OnErrorHandler
     /** Audit hook fired after every mutation, on success or failure; see {@link IamAdminAudit}. */
     onAdminMutation?: IamAdminAudit.Hook
@@ -125,30 +132,80 @@ export namespace IamExpress {
   }
 }
 
+const forbidden = (res: Res): void => res.status(403).json({ error: 'Forbidden' })
+const unauthorized = (res: Res): void => res.status(401).json({ error: 'Unauthorized' })
+const internalError = (res: Res): void => res.status(500).json({ error: 'Internal server error' })
+
+/** Whether the response has gone out. Read, not typed: `Res` is a minimal shape, and Node's response reports it. */
+function headersSent(res: Res): boolean {
+  return Reflect.get(res, 'headersSent') === true
+}
+
+/** Logs the failure of a hook that has nothing left to answer. `console.error` can throw too, on a closed stdout. */
+function logHookFailure(message: string, err: Error): void {
+  try {
+    console.error(`[@gentleduck/iam:express] ${message}`, err)
+  } catch {
+    // Nothing is left to report to.
+  }
+}
+
 /**
- * Answers the three failure phases from {@link iamRunAccessCheck} and reports whether one fired, so the caller
- * knows to stop instead of falling through to `next()`. Shared by {@link iamAccessMiddleware} and {@link iamGuard}.
+ * Runs a hook that answers through `res`, awaiting it when it is async, and returns what it threw or rejected with.
+ * SECURITY: never throws or rejects. Express 4 ignores the promise a middleware returns, so a hook that threw there
+ * stopped the process under Node's default rule for an unhandled rejection. Express 5 catches that promise, but not
+ * the rejection of a hook nobody awaited.
  */
-function respondToAccessResult(
-  result: IamAccessCheckResult,
+async function hookFailure(hook: () => unknown): Promise<Error | undefined> {
+  try {
+    const answer = hook()
+    if (isThenable(answer)) await answer
+    return undefined
+  } catch (err) {
+    return toError(err)
+  }
+}
+
+/** Answers `err` through `onError`, or with the default 500 when `onError` fails too, which is then logged. */
+async function answerError(err: Error, req: Req, res: Res, onError: IamExpress.OnErrorHandler): Promise<void> {
+  const failed = await hookFailure(() => onError(err, req, res))
+  if (failed === undefined) return
+  if (headersSent(res)) return logHookFailure('onError hook threw after it answered', failed)
+  logHookFailure('onError hook threw - answered with the default 500', failed)
+  internalError(res)
+}
+
+/**
+ * Answers a refused request through `hook`. One that throws or rejects hands its error to `onError`, where the gate's
+ * own errors go, unless it had already answered: then nothing is left to answer, and the error is logged.
+ */
+async function answerThrough(
+  name: string,
+  hook: () => unknown,
+  req: Req,
+  res: Res,
+  onError: IamExpress.OnErrorHandler,
+): Promise<void> {
+  const failed = await hookFailure(hook)
+  if (failed === undefined) return
+  if (headersSent(res)) return logHookFailure(`${name} hook threw after it answered`, failed)
+  await answerError(failed, req, res, onError)
+}
+
+/**
+ * Answers the three refusal phases from {@link iamRunAccessCheck}. Shared by {@link iamAccessMiddleware} and
+ * {@link iamGuard}.
+ */
+async function respondToRefusal(
+  result: Exclude<IamAccessCheckResult, { phase: 'ok' }>,
   req: Req,
   res: Res,
   onDenied: IamExpress.OnRequestHandler,
   onError: IamExpress.OnErrorHandler,
-): boolean {
-  if (result.phase === 'unauthorized') {
-    res.status(401).json({ error: 'Unauthorized' })
-    return true
-  }
-  if (result.phase === 'denied') {
-    onDenied(req, res)
-    return true
-  }
-  if (result.phase === 'error') {
-    onError(result.error, req, res)
-    return true
-  }
-  return false
+): Promise<void> {
+  if (result.phase === 'unauthorized') return unauthorized(res)
+  if (result.phase === 'denied') return answerThrough('onDenied', () => onDenied(req, res), req, res, onError)
+  return answerError(result.error, req, res, onError)
 }
 
 /**
@@ -200,8 +257,8 @@ export function iamAccessMiddleware<
     getAction = (req) => iamAsActionLiteral<TAction>(iamActionForMethod(req.method)),
     getEnvironment = iamExtractEnvironment,
     getScope,
-    onDenied = (_, res) => res.status(403).json({ error: 'Forbidden' }),
-    onError = (_err, _, res) => res.status(500).json({ error: 'Internal server error' }),
+    onDenied = (_, res) => forbidden(res),
+    onError = (_err, _, res) => internalError(res),
   } = opts
 
   return async (req, res, next) => {
@@ -210,7 +267,7 @@ export function iamAccessMiddleware<
     const result = await iamRunAccessCheck(req, getUserId, (userId) =>
       engine.can(userId, getAction(req), getResource(req), getEnvironment(req), getScope?.(req)),
     )
-    if (respondToAccessResult(result, req, res, onDenied, onError)) return
+    if (result.phase !== 'ok') return respondToRefusal(result, req, res, onDenied, onError)
     // NOTE: outside the check, as in the hono and next guards, so a route's own error reaches Express's error
     // middleware rather than being answered here as an authorization failure.
     next()
@@ -273,10 +330,10 @@ export function iamGuard<
   const {
     getUserId = (req) => req.user?.id ?? null,
     getEnvironment = iamExtractEnvironment,
-    onDenied = (_, res) => res.status(403).json({ error: 'Forbidden' }),
+    onDenied = (_, res) => forbidden(res),
     // SECURITY: a fixed 500 body, not `next(err)`: without an app error handler, express's finalhandler writes
     // `err.stack` into the response outside production.
-    onError = (_err, _, res) => res.status(500).json({ error: 'Internal server error' }),
+    onError = (_err, _, res) => internalError(res),
     getResourceAttributes,
     getResourceId = (req: Req) => resourceIdOf(req.params?.id),
     getScope,
@@ -292,7 +349,7 @@ export function iamGuard<
         : {}
       return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, getEnvironment(req), scope)
     })
-    if (respondToAccessResult(result, req, res, onDenied, onError)) return
+    if (result.phase !== 'ok') return respondToRefusal(result, req, res, onDenied, onError)
     // NOTE: outside the check, for the same reason as the middleware above.
     next()
   }
@@ -339,8 +396,8 @@ export function iamAdminRouter<
   }
   const { authorize, onAdminMutation, getMutationActor, redactPath, onAuditHookError, includeErrorMessage, csrfCheck } =
     opts
-  const onUnauthorized = opts.onUnauthorized ?? ((_, res) => res.status(401).json({ error: 'Unauthorized' }))
-  const onError = opts.onError ?? ((_, __, res) => res.status(500).json({ error: 'Internal server error' }))
+  const onUnauthorized = opts.onUnauthorized ?? ((_, res) => unauthorized(res))
+  const onError = opts.onError ?? ((_, __, res) => internalError(res))
   const onForbidden = (res: Res) => res.status(403).json({ error: 'Forbidden (CSRF check failed)' })
   const onBadRequest = (res: Res, err: Error & { meta: IamError.Meta<'IAM_VALIDATION_FAILED'> }) =>
     res.status(400).json({ error: `Invalid ${err.meta.kind}`, issues: err.meta.issues })
@@ -357,11 +414,11 @@ export function iamAdminRouter<
       return undefined
     }
     if (authz.phase === 'unauthorized') {
-      onUnauthorized(req, res)
+      await answerThrough('onUnauthorized', () => onUnauthorized(req, res), req, res, onError)
       return undefined
     }
     if (authz.phase === 'error') {
-      onError(authz.error, req, res)
+      await answerError(authz.error, req, res, onError)
       return undefined
     }
     return authz
@@ -374,7 +431,7 @@ export function iamAdminRouter<
     try {
       await handler(req, res)
     } catch (err) {
-      onError(toError(err), req, res)
+      await answerError(toError(err), req, res, onError)
     }
   }
 
@@ -408,7 +465,7 @@ export function iamAdminRouter<
       } catch (err) {
         // A rejected body is the caller's mistake: answer 400, since a 500 invites retrying what can never succeed.
         if (hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')) return onBadRequest(res, err)
-        onError(toError(err), req, res)
+        await answerError(toError(err), req, res, onError)
       }
     }
 
