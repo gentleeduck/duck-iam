@@ -415,11 +415,24 @@ export class IamRedisAdapter<
    */
   async deleteRole(id: string): Promise<void> {
     await this._client.hdel(this._rolesKey(), id)
-    await this._disinheritEverywhere(id)
-    await this._revokeEverywhere(id)
+    // SECURITY: the grants go first, and each step runs whatever the other did. The `inherits` rewrite throws on a role
+    // row it cannot read. Run first, that throw kept every grant of a role already gone, and a role saved again under
+    // the id went back to all of them. The first error still reaches the caller.
+    let failure: { error: unknown } | undefined
+    try {
+      await this._revokeEverywhere(id)
+    } catch (error) {
+      failure = { error }
+    }
+    try {
+      await this._disinheritEverywhere(id)
+    } catch (error) {
+      failure ??= { error }
+    }
+    if (failure !== undefined) throw failure.error
   }
 
-  /** Rewrites every readable role that inherits `deletedId` without that edge. */
+  /** Rewrites every role that inherits `deletedId` without that edge; throws at the first role row it cannot read. */
   private async _disinheritEverywhere(deletedId: string): Promise<void> {
     for (const [rowId, raw] of await this._latestHashEntries(this._rolesKey())) {
       const role = this._safeParseRole(raw, rowId)

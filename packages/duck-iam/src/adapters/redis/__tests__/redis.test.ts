@@ -1220,6 +1220,55 @@ describe('deleteRole reaches the grants behind an ioredis keyPrefix and on every
   })
 })
 
+// SECURITY: `deleteRole` rewrote the `inherits` edges before it swept the grants, and a role row it could not read
+// stopped the rewrite with a throw. The role was gone by then and its grants stayed, so a role saved again under the
+// id went back to every former holder.
+describe('deleteRole takes the grants whatever else fails', () => {
+  it('a role row it cannot read stops the inherits rewrite, not the grant sweep, and deleteRole still rejects', async () => {
+    const client = new FakeIoredis(new AuthFakeRedis())
+    const { adapter, errors } = setup(client)
+    await grantAll(adapter)
+    await client.hset('iam:roles', 'broken', '{not json')
+
+    await expect(adapter.deleteRole('admin')).rejects.toThrow('IAM_UNREADABLE_ROLE')
+
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toMatch(/^broken: /)
+    expect(await heldAfterRecreate(adapter)).toEqual([])
+  })
+
+  it('a grant sweep that fails on one master does not stop the inherits rewrite, and deleteRole rejects', async () => {
+    const cluster = new FakeCluster()
+    const { adapter } = setup(cluster)
+    await grantAll(adapter)
+    await adapter.saveRole({ id: 'editor', inherits: ['admin'], name: 'Editor', permissions: [] })
+    cluster.masters[1]!.scanFails = new Error('connection lost')
+
+    await expect(adapter.deleteRole('admin')).rejects.toThrow('connection lost')
+
+    expect((await adapter.getRole('editor'))?.inherits ?? []).toEqual([])
+    expect(await heldAfterRecreate(adapter)).toEqual(
+      HOLDERS.filter((u) => cluster.masterOf(`iam:assignments:${u}`) === 1),
+    )
+  })
+
+  it('when both fail, the grants it reached are gone, the row is reported, and the first error is the one thrown', async () => {
+    const cluster = new FakeCluster()
+    const { adapter, errors } = setup(cluster)
+    await grantAll(adapter)
+    await cluster.hset('iam:roles', 'broken', '{not json')
+    cluster.masters[1]!.scanFails = new Error('connection lost')
+
+    await expect(adapter.deleteRole('admin')).rejects.toThrow('connection lost')
+
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toMatch(/^broken: /)
+    expect(await heldAfterRecreate(adapter)).toEqual(
+      HOLDERS.filter((u) => cluster.masterOf(`iam:assignments:${u}`) === 1),
+    )
+  })
+})
+
 // SECURITY: with `scaleReads` other than 'master', ioredis sends a read-only command to a replica, and a replica that is
 // behind answers with the state before the latest write. Read there, the sweep missed the newest grants, assignRole's
 // checks found a role deleted a moment ago, revokeRole without a scope left the newest grant, and the inherits rewrite
