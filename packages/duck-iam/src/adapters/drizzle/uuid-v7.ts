@@ -1,8 +1,8 @@
 /**
  * RFC 9562 UUIDv7, the id the three drizzle schemas give an assignment row that names none.
- * INFO: in place of the `uuid` package. Its 14.x ships ES modules alone, which `require()` cannot load before Node
- * 20.19 or on Node 22 before 22.12, and it reads `globalThis.crypto`, which Node 18 has only when started with
- * `--experimental-global-webcrypto`.
+ * INFO: in place of the `uuid` package. Its 14.x ships ES modules alone, which `require()` cannot load on Node 18, 19
+ * and 21, on Node 20 before 20.19 or on Node 22 before 22.12, and it reads `globalThis.crypto`, which Node 18 has only
+ * when started with `--experimental-global-webcrypto`.
  *
  * Layout, most significant bits first: 48 bits of Unix milliseconds, the version 7, a 12-bit counter (`rand_a`), the
  * variant `10`, and 62 random bits (`rand_b`). The counter is RFC 9562's method 1. It starts each millisecond at a
@@ -61,7 +61,7 @@ function fillRandom(bytes: Uint8Array<ArrayBuffer>): void {
   const nodeFill = nodeRandomFill()
   if (nodeFill === undefined) {
     throw new Error(
-      '[@gentleduck/iam:drizzle] no Web Crypto to make an assignment id with. On Node 18, start Node with --experimental-global-webcrypto.',
+      '[@gentleduck/iam:drizzle] no globalThis.crypto to make an assignment id with. On Node 18, start Node with --experimental-global-webcrypto.',
     )
   }
   nodeFill(bytes)

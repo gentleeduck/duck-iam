@@ -210,7 +210,8 @@ describe('the assignment id default', () => {
   // SECURITY: fails closed. Nothing falls back to Math.random, whose ids another process could guess.
   it.each(DEFAULTS)('%s throws with no crypto source in the ESM build, naming the Node 18 flag', (_dialect, makeId) => {
     vi.stubGlobal('crypto', undefined)
-    expect(() => makeId?.()).toThrow(/--experimental-global-webcrypto/)
+    // Node 18 has Web Crypto under require('crypto').webcrypto. Only the global needs the flag, so the message names it.
+    expect(() => makeId?.()).toThrow(/no globalThis\.crypto .*--experimental-global-webcrypto/)
   })
 })
 
