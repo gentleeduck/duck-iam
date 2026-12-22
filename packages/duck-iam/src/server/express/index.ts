@@ -66,14 +66,15 @@ export interface ExpressRouterLike {
 export namespace IamExpress {
   /**
    * A hook that answers a blocked request itself, without producing a value the caller inspects. It may be async: it is
-   * awaited, and one that throws or rejects hands its error to `onError`.
+   * awaited, and one that throws or rejects hands its error to `onError`. One that has sent nothing a second after it
+   * returns gets the default answer, and an answer it sends later still is dropped.
    * NOTE: `void`, not `void | Promise<void>`, which takes an `async` hook as well but refuses one that returns what its
    * logger returned.
    */
   export type OnRequestHandler = (req: Req, res: Res) => void
   /**
    * A hook that answers a request derailed by a thrown error. It may be async: one that throws or rejects is answered
-   * with the default 500, and its error is logged.
+   * with the default 500, and its error is logged. One that answers nothing gets the 500 a second after it returns.
    * SECURITY: `next` is not passed: calling it would resume the request with no decision made (fail open).
    */
   export type OnErrorHandler = (err: Error, req: Req, res: Res) => void
@@ -136,27 +137,123 @@ const forbidden = (res: Res): void => res.status(403).json({ error: 'Forbidden' 
 const unauthorized = (res: Res): void => res.status(401).json({ error: 'Unauthorized' })
 const internalError = (res: Res): void => res.status(500).json({ error: 'Internal server error' })
 
-/** Whether the response has gone out. Read, not typed: `Res` is a minimal shape, and Node's response reports it. */
+/**
+ * How long a hook that returned with nothing sent is given to answer late, before the gate sends the default answer.
+ * NOTE: a hook may answer after it returns, as `res.render` always does on Express 5 and as code that answers from a
+ * callback does. Until it answers or this time is up, it cannot be told from a hook that only logs.
+ */
+const LATE_ANSWER_MS = 1000
+
+/**
+ * The response methods Node refuses once an answer has gone out. The first five throw once the headers are sent; the
+ * last two emit an `'error'` that nothing listens for once the response has ended. Either stops the process.
+ */
+const HEADER_METHODS = ['setHeader', 'appendHeader', 'setHeaders', 'removeHeader', 'writeHead'] as const
+const BODY_METHODS = ['write', 'end'] as const
+
+/** Responses whose late answers are already dropped, so a second hook that fails does not wrap them again. */
+const guarded = new WeakSet<object>()
+
+/** Whether the answer has started to go out. Read, not typed: `Res` is a minimal shape, and Node's response reports it. */
 function headersSent(res: Res): boolean {
   return Reflect.get(res, 'headersSent') === true
 }
 
-/**
- * Whether a hook that returned left the request unanswered: nothing sent, and the status as it found it. A hook that
- * set a status may still be answering, as `res.render` does with a view engine that reads from disk, and a second
- * answer would make its own throw. A response that does not report `headersSent` is never answered for.
- */
-function leftUnanswered(res: Res, statusBefore: unknown): boolean {
-  return Reflect.get(res, 'headersSent') === false && Reflect.get(res, 'statusCode') === statusBefore
+/** Whether nothing has gone out and the client is still there. A response that does not report it is never answered. */
+function awaitingAnswer(res: Res): boolean {
+  return Reflect.get(res, 'headersSent') === false && Reflect.get(res, 'destroyed') !== true
 }
 
-/** Logs the failure of a hook that has nothing left to answer. `console.error` can throw too, on a closed stdout. */
-function logHookFailure(message: string, err: Error): void {
+/** Logs what a hook did that nothing is left to answer. `console` can throw too, on a closed stdout. */
+function logHook(level: 'error' | 'warn', message: string, err?: Error): void {
   try {
-    console.error(`[@gentleduck/iam:express] ${message}`, err)
+    if (level === 'warn') console.warn(`[@gentleduck/iam:express] ${message}`)
+    else console.error(`[@gentleduck/iam:express] ${message}`, err)
   } catch {
     // Nothing is left to report to.
   }
+}
+
+/** Logs the failure of a hook that has nothing left to answer. */
+function logHookFailure(message: string, err: Error): void {
+  logHook('error', message, err)
+}
+
+/**
+ * Makes an answer that comes after the request was answered harmless: a call Node would refuse is dropped, and the
+ * first one is logged. Every other call goes through as before.
+ * SECURITY: a hook can answer from a timer or a callback, outside anything the gate awaits. Once the gate or `onError`
+ * has answered for it, Node refuses that answer with a throw nothing catches, or an `'error'` nothing listens for, and
+ * either stops the process: one request could take the server down.
+ */
+function dropLateAnswers(res: Res, hook: string): void {
+  if (guarded.has(res)) return
+  guarded.add(res)
+  let logged = false
+  const drop = (method: string): void => {
+    if (logged) return
+    logged = true
+    logHook(
+      'warn',
+      `dropped a late ${method}() after ${hook}: the request had already been answered. A hook must answer before ` +
+        `it returns or within ${LATE_ANSWER_MS} ms.`,
+    )
+  }
+  for (const method of HEADER_METHODS) dropOnceRefused(res, method, 'headers', drop)
+  for (const method of BODY_METHODS) dropOnceRefused(res, method, 'end', drop)
+}
+
+/**
+ * Wraps `res[method]` so it is dropped once Node would refuse it: after the headers went out, or after the end. Before
+ * that it runs as it did.
+ */
+function dropOnceRefused(res: Res, method: string, after: 'headers' | 'end', drop: (method: string) => void): void {
+  const original: unknown = Reflect.get(res, method)
+  if (typeof original !== 'function') return
+  Reflect.set(res, method, function dropped(this: unknown, ...args: unknown[]): unknown {
+    const refused = after === 'headers' ? headersSent(res) : Reflect.get(res, 'writableEnded') === true
+    if (!refused) return Reflect.apply(original, this, args)
+    drop(method)
+    // `write` answers whether to go on writing: yes, so a pipe drains into nothing rather than wait forever.
+    return method === 'write' ? true : this
+  })
+}
+
+/**
+ * Resolves once `res` finishes or closes, or after {@link LATE_ANSWER_MS}, whichever comes first. A response that does
+ * not emit those events is given the whole time.
+ */
+function lateAnswer(res: Res): Promise<void> {
+  return new Promise((resolve) => {
+    const once: unknown = Reflect.get(res, 'once')
+    const off: unknown = Reflect.get(res, 'removeListener')
+    const listen = typeof once === 'function' && typeof off === 'function'
+    const done = (): void => {
+      clearTimeout(timer)
+      if (listen) {
+        Reflect.apply(off, res, ['finish', done])
+        Reflect.apply(off, res, ['close', done])
+      }
+      resolve()
+    }
+    const timer = setTimeout(done, LATE_ANSWER_MS)
+    if (listen) {
+      Reflect.apply(once, res, ['finish', done])
+      Reflect.apply(once, res, ['close', done])
+    }
+  })
+}
+
+/**
+ * Sends `fallback` for a hook that returned with nothing sent, once it has had {@link LATE_ANSWER_MS} to answer late,
+ * as Hono and Next send theirs. An answer that comes later still is dropped. Nothing is sent once the client has left.
+ */
+async function answerIfSilent(res: Res, fallback: (res: Res) => void, hook: string): Promise<void> {
+  if (!awaitingAnswer(res)) return
+  await lateAnswer(res)
+  if (!awaitingAnswer(res)) return
+  dropLateAnswers(res, hook)
+  fallback(res)
 }
 
 /**
@@ -176,25 +273,23 @@ async function hookFailure(hook: () => unknown): Promise<Error | undefined> {
 }
 
 /**
- * Answers `err` through `onError`, or with the default 500 when `onError` answers nothing, or fails too, which is then
- * logged.
+ * Answers `err` through `onError`. One that answers nothing gets the default 500 once its time is up; one that fails
+ * gets it at once, and its error is logged.
  */
 async function answerError(err: Error, req: Req, res: Res, onError: IamExpress.OnErrorHandler): Promise<void> {
-  const status = Reflect.get(res, 'statusCode')
   const failed = await hookFailure(() => onError(err, req, res))
-  if (failed === undefined) {
-    if (leftUnanswered(res, status)) internalError(res)
-    return
-  }
+  if (failed === undefined) return answerIfSilent(res, internalError, 'onError')
+  // The failed hook may still answer from a timer it set, after the 500 below.
+  dropLateAnswers(res, 'onError')
   if (headersSent(res)) return logHookFailure('onError hook threw after it answered', failed)
   logHookFailure('onError hook threw - answered with the default 500', failed)
   internalError(res)
 }
 
 /**
- * Answers a refused request through `hook`, or with `fallback` when the hook answers nothing, as Hono and Next do. One
- * that throws or rejects hands its error to `onError`, where the gate's own errors go, unless it had already
- * answered: then nothing is left to answer, and the error is logged.
+ * Answers a refused request through `hook`, or with `fallback` once a hook that answers nothing has had its time, as
+ * Hono and Next do. One that throws or rejects hands its error to `onError`, where the gate's own errors go, unless it
+ * had already answered: then nothing is left to answer, and the error is logged.
  */
 async function answerThrough(
   name: string,
@@ -204,12 +299,10 @@ async function answerThrough(
   res: Res,
   onError: IamExpress.OnErrorHandler,
 ): Promise<void> {
-  const status = Reflect.get(res, 'statusCode')
   const failed = await hookFailure(hook)
-  if (failed === undefined) {
-    if (leftUnanswered(res, status)) fallback(res)
-    return
-  }
+  if (failed === undefined) return answerIfSilent(res, fallback, name)
+  // The failed hook may still answer from a timer it set, after `onError` has answered.
+  dropLateAnswers(res, name)
   if (headersSent(res)) return logHookFailure(`${name} hook threw after it answered`, failed)
   await answerError(failed, req, res, onError)
 }

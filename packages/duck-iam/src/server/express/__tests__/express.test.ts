@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { IncomingMessage, ServerResponse } from 'node:http'
+import { PassThrough } from 'node:stream'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamEngine } from '../../../core/engine'
 import { hasIamErrorCode } from '../../../core/errors'
@@ -1085,9 +1087,20 @@ describe('a failing Express hook neither stops the process nor leaves the reques
   })
 })
 
+/** How long a gate gives a hook that returned with nothing sent to answer late: `LATE_ANSWER_MS` in the source. */
+const GRACE_MS = 1000
+
 // A hook that only logs, as one written in plain JavaScript or through a cast can, used to leave the request open until
-// the client gave up. Hono and Next answer such a hook with the default response; so does Express now.
+// the client gave up. Hono and Next answer such a hook with the default response; so does Express now, once the hook
+// has had its time to answer late.
 describe('an Express hook that answers nothing still answers the request', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   type GateOpts = Pick<IamExpress.IOptions, 'getUserId' | 'onDenied' | 'onError'>
   type Gate = ReturnType<typeof iamAccessMiddleware>
   const DENIED_REQUEST = { method: 'DELETE', params: { id: '1' }, path: '/post/1' }
@@ -1106,7 +1119,9 @@ describe('an Express hook that answers nothing still answers the request', () =>
 
   async function answer(gate: Gate, res: { statusCode: number } = makeNodeRes()) {
     const next = vi.fn()
-    await gate(DENIED_REQUEST as never, res as never, next)
+    const done = gate(DENIED_REQUEST as never, res as never, next)
+    await vi.advanceTimersByTimeAsync(GRACE_MS)
+    await done
     expect(next).not.toHaveBeenCalled()
     return res as ReturnType<typeof makeNodeRes>
   }
@@ -1127,20 +1142,18 @@ describe('an Express hook that answers nothing still answers the request', () =>
       expect([res.statusCode, res.body]).toEqual([418, { error: 'teapot' }])
     })
 
-    it('control: a hook that sets its status and answers later, as res.render can, is left to answer', async () => {
+    it('control: a hook that answers later, as res.render does, keeps its answer', async () => {
       const late: unknown[] = []
       const onDenied = (_req: unknown, r: ReturnType<typeof makeNodeRes>) => {
-        r.status(403)
         setTimeout(() => {
           try {
-            r.json({ error: 'rendered' })
+            r.status(403).json({ error: 'rendered' })
           } catch (err) {
             late.push(err)
           }
         }, 5)
       }
       const res = await answer(make({ onDenied: onDenied as never }))
-      await new Promise((resolve) => setTimeout(resolve, 20))
       expect(late).toEqual([])
       expect([res.statusCode, res.body]).toEqual([403, { error: 'rendered' }])
     })
@@ -1171,7 +1184,9 @@ describe('an Express hook that answers nothing still answers the request', () =>
       }
       iamAdminRouter(engine, { authorize: () => false, csrfCheck: false, ...opts })(() => router as never)
       const res = makeNodeRes()
-      await handlers[key]?.({ headers: JSON_TYPE, method: key.split(' ')[0], ...req } as never, res as never)
+      const done = handlers[key]?.({ headers: JSON_TYPE, method: key.split(' ')[0], ...req } as never, res as never)
+      await vi.advanceTimersByTimeAsync(GRACE_MS)
+      await done
       return res
     }
 
@@ -1195,5 +1210,190 @@ describe('an Express hook that answers nothing still answers the request', () =>
         expect([res.statusCode, res.body]).toEqual([500, { error: 'Internal server error' }])
       },
     )
+  })
+})
+
+/**
+ * A response as Node makes it, with Express's `status` and `json`, and a `render` that answers on the next tick, as
+ * Express 5's always does. It reports `headersSent` and emits `'finish'`. Once an answer went out it refuses another
+ * with a throw, and a write after the end with an `'error'` event; either stops the process in production, and here
+ * `late` and the `'error'` listener record them in `refused`. Over an in-memory stream, so no socket is opened.
+ */
+class ExpressLikeResponse extends ServerResponse {
+  readonly refused: unknown[] = []
+  readonly stream: PassThrough
+  private wire = ''
+
+  constructor() {
+    const stream = new PassThrough()
+    super(new IncomingMessage(stream as never))
+    this.stream = stream
+    stream.on('data', (chunk: Buffer) => {
+      this.wire += chunk.toString()
+    })
+    this.assignSocket(stream as never)
+    this.on('error', (err) => this.refused.push(err))
+  }
+
+  status(code: number): this {
+    this.statusCode = code
+    return this
+  }
+
+  json(body: unknown): void {
+    this.setHeader('content-type', 'application/json')
+    this.end(JSON.stringify(body))
+  }
+
+  render(view: string): void {
+    process.nextTick(() =>
+      this.late(() => {
+        this.setHeader('content-type', 'text/html')
+        this.end(`<h1>${view}</h1>`)
+      }),
+    )
+  }
+
+  /** Runs an answer as a timer or a callback does: a throw from it reaches no one. */
+  late(answer: () => void): void {
+    try {
+      answer()
+    } catch (err) {
+      this.refused.push(err)
+    }
+  }
+
+  /** The status and body that reached the client. */
+  async sent(): Promise<{ body: string; status: number }> {
+    await new Promise((resolve) => setImmediate(resolve))
+    const [head = '', body = ''] = this.wire.split('\r\n\r\n')
+    return { body, status: Number(/^HTTP\/1\.1 (\d{3})/.exec(head)?.[1] ?? 0) }
+  }
+}
+
+type LateHook = (req: unknown, res: ExpressLikeResponse) => unknown
+
+/** Runs one refused request through a gate whose hook is `hook`, and checks the route never ran. */
+type Refuse = (hook: LateHook) => (res: ExpressLikeResponse) => Promise<void>
+
+const DENIED_POST = { method: 'DELETE', params: { id: '1' }, path: '/post/1' }
+
+/** Each gate with a hook that answers a refused request, and the default answer that hook stands in for. */
+const LATE_GATES: [string, Refuse, { body: string; status: number }][] = [
+  [
+    'iamAccessMiddleware onDenied',
+    (hook) => async (res) => {
+      const next = vi.fn()
+      const gate = iamAccessMiddleware(makeEngine(), { getUserId: () => 'user-viewer', onDenied: hook as never })
+      await gate(DENIED_POST as never, res as never, next)
+      expect(next).not.toHaveBeenCalled()
+    },
+    { body: '{"error":"Forbidden"}', status: 403 },
+  ],
+  [
+    'iamGuard onDenied',
+    (hook) => async (res) => {
+      const next = vi.fn()
+      const gate = iamGuard(makeEngine(), 'delete', 'post', { getUserId: () => 'user-viewer', onDenied: hook as never })
+      await gate(DENIED_POST as never, res as never, next)
+      expect(next).not.toHaveBeenCalled()
+    },
+    { body: '{"error":"Forbidden"}', status: 403 },
+  ],
+  [
+    'iamAdminRouter onUnauthorized',
+    (hook) => async (res) => {
+      const handlers = new Map<string, (req: never, res: never) => Promise<void> | void>()
+      const record = (method: string) => (path: string, h: (req: never, res: never) => Promise<void> | void) => {
+        handlers.set(`${method} ${path}`, h)
+      }
+      const router = { delete: record('DELETE'), get: record('GET'), post: record('POST'), put: record('PUT') }
+      iamAdminRouter(makeEngine(), { authorize: () => false, csrfCheck: false, onUnauthorized: hook as never })(
+        () => router as never,
+      )
+      await handlers.get('GET /policies')?.({ headers: {}, method: 'GET' } as never, res as never)
+    },
+    { body: '{"error":"Unauthorized"}', status: 401 },
+  ],
+]
+
+// SECURITY: a hook can answer after it returns. Express 5's `res.render` always calls back on a later tick, and code
+// that answers from a callback or a timer does so later still. The gates sent the default as soon as such a hook
+// returned with nothing sent and its status unchanged, so the hook's own answer then threw, outside anything the gate
+// awaited, and that stops the process: one request took the server down.
+describe('an Express hook that answers late keeps its answer, and never stops the process', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  describe.each(LATE_GATES)('%s', (_name, refuse, fallback) => {
+    it('a hook that answers on the next tick with no status, as res.render does on Express 5, keeps its answer', async () => {
+      const res = new ExpressLikeResponse()
+      await refuse((_req, r) => r.render('forbidden'))(res)
+      const sent = await res.sent()
+      expect(res.refused).toEqual([])
+      expect(sent).toEqual({ body: '<h1>forbidden</h1>', status: 200 })
+    })
+
+    it('a hook that answers from a callback keeps its answer', async () => {
+      const res = new ExpressLikeResponse()
+      await refuse((_req, r) => {
+        setTimeout(() => r.late(() => r.status(403).json({ error: 'logged' })), 5)
+      })(res)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      const sent = await res.sent()
+      expect(res.refused).toEqual([])
+      expect(sent).toEqual({ body: '{"error":"logged"}', status: 403 })
+    })
+
+    it('a hook that sets a status and sends nothing gets the default once its time is up', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const res = new ExpressLikeResponse()
+      const done = refuse((_req, r) => {
+        r.status(403)
+      })(res)
+      await vi.advanceTimersByTimeAsync(GRACE_MS)
+      await done
+      expect(await res.sent()).toEqual(fallback)
+    })
+
+    it('a hook that answers after its time is up is dropped and logged, and nothing throws', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      try {
+        const res = new ExpressLikeResponse()
+        const done = refuse((_req, r) => {
+          setTimeout(
+            () =>
+              r.late(() => {
+                r.status(418).json({ error: 'too late' })
+                r.write('more')
+              }),
+            GRACE_MS + 500,
+          )
+        })(res)
+        await vi.advanceTimersByTimeAsync(GRACE_MS)
+        await done
+        await vi.advanceTimersByTimeAsync(500)
+        const sent = await res.sent()
+        expect(res.refused).toEqual([])
+        expect(sent).toEqual(fallback)
+        expect(warned).toHaveBeenCalledOnce()
+        expect(String(warned.mock.calls[0]?.[0])).toContain('late')
+      } finally {
+        warned.mockRestore()
+      }
+    })
+
+    it('a client that leaves while the hook may still answer ends the wait, and nothing is sent', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const res = new ExpressLikeResponse()
+      const done = refuse(() => undefined)(res)
+      await new Promise((resolve) => setImmediate(resolve))
+      res.stream.destroy()
+      await done
+      expect(res.headersSent).toBe(false)
+      expect(res.refused).toEqual([])
+    })
   })
 })

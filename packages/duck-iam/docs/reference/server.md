@@ -279,7 +279,8 @@ Three express-specific decisions:
   three adapters.
 - **`onError` is not handed `next`.** It used to be, and the obvious handler to write with it — `(err, req, res, next) => next()` — resumes the request with no decision made, i.e. fails open on the exact path where the decision could not be computed. `iamGuard`'s default was also `next(err)`, which with no app error handler and `NODE_ENV !== 'production'` makes finalhandler write `err.stack` into the response body. Both now answer a fixed 500. `src/server/__tests__/cross-adapter.test.ts` asserts `onError.mock.calls[0].length === 3`.
 - **Every hook is awaited and caught.** `onDenied`, `onError` and the admin router's `onUnauthorized` and `onError` go through `hookFailure` (`src/server/express/index.ts`). Up to 6.0.0 they were called without either: Express 4 ignores the promise a middleware returns, so a hook that threw stopped the process under Node's default rule for an unhandled rejection, and on Express 5 an `async` hook that rejected did the same, since nothing awaited it. A failing `onDenied` or `onUnauthorized` now hands its error to `onError`, as the gate's own errors go there, and a failing `onError` gets the default 500, its error logged. The default `onError` logs nothing, so an app that wants to see a hook's error passes one. A hook that fails after it answered keeps its answer. The error never goes to `next(err)`, for the stack trace finalhandler would print.
-- **A hook that answers nothing gets the default answer.** `leftUnanswered` sends 403, 401 or 500 for the hook's outcome when `res.headersSent` is `false` and `res.statusCode` is what the hook found, as `iamHookOr` does on Hono and Next. Up to 6.0.0 such a hook left the request open. A hook that set a status may still be answering, as `res.render` does with a view engine that reads from disk, so it is left to answer; a second answer would make its own send throw. A response that does not report `headersSent` is never answered for.
+- **A hook that answers nothing gets the default answer, a second later.** A hook may answer after it returns: Express 5's `res.render` always calls back on a later tick, and code that answers from a callback does so later still. Until it answers, it cannot be told from one that only logs. So `answerIfSilent` waits up to `LATE_ANSWER_MS` (1000) for the response's `'finish'` or `'close'`, then sends 403, 401 or 500 for the hook's outcome if nothing has gone out and the client is still there, as `iamHookOr` does on Hono and Next. Up to 6.0.0 such a hook left the request open. Answering at once instead would make a late answer throw `ERR_HTTP_HEADERS_SENT` outside any promise chain, which stops the process. A response that does not report `headersSent` is never answered for.
+- **A late answer cannot stop the process.** Whenever the gate or `onError` answers for a hook, `dropLateAnswers` wraps that response's `setHeader`, `appendHeader`, `setHeaders`, `removeHeader` and `writeHead` (which Node makes throw once the headers are sent) and `write` and `end` (which emit an `'error'` nothing listens for once the response has ended). A call Node would refuse is dropped and logged once with `console.warn`; every other call goes through unchanged, so a hook that answers in time is untouched. An error a hook's own timer throws is out of reach.
 
 ---
 
@@ -740,7 +741,7 @@ Rate limiting is out of scope. Compose it at the mount point: `express-rate-limi
 
 ## 8. Logging and reporting
 
-`src/server/` writes to the console in exactly five places, four in `server/generic` and one in `server/express`. None of them prints a request path, a tenant id, or a caller-supplied string of its own; the express one prints the error the app's own hook threw, as Hono and Next do with a hook that throws:
+`src/server/` writes to the console in exactly six places, four in `server/generic` and two in `server/express`. None of them prints a request path, a tenant id, or a caller-supplied string of its own; one express site prints the error the app's own hook threw, as Hono and Next do with a hook that throws:
 
 | Site | Level | Frequency |
 | --- | --- | --- |
@@ -749,6 +750,7 @@ Rate limiting is out of scope. Compose it at the mount point: `express-rate-limi
 | `noticeRefusedAnswer` | `console.warn` | Once per process, when `authorize` first returns a truthy value that is neither `true` nor an actor, and is refused. Prints the shape (`a number`, `an array`, `a blank string`, `a decision`) and the fix, never the value. |
 | `reportAuditHookError` | `console.error` | Per hook failure, and only when no `onAuditHookError` is configured. Prints the tag plus `err.message`. |
 | `logHookFailure` (express) | `console.error` | Per failure of an `onError`, or of a hook that had already answered: the errors nothing is left to answer. Prints the tag and the error the app's hook threw. |
+| `dropLateAnswers` (express) | `console.warn` | Once per response, when a hook answers after the gate answered for it. Prints the tag, the method dropped and the hook's option name. |
 
 The three notices are per-process latches (`_CSRF_DEFAULT_NOTICED`, `_ACTOR_NOTICED`, `_ANSWER_REFUSED_NOTICED`) shared by all four adapters, since they all import the same module — mounting an express router and a hono router in one process still yields one notice each.
 

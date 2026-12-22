@@ -10,11 +10,13 @@ caught. A failing `onDenied` or `onUnauthorized` hands its error to `onError`, s
 on Hono and Next. A failing `onError` gets the default 500, and its error goes to `console.error`. A hook that fails
 after it has answered keeps its answer.
 
-**An Express hook that sends nothing gets the default answer.** A hook that only logs left the request open until the
-client gave up. It now gets 403, 401 or 500 for its outcome, as on Hono and Next. A hook that answers after it returns,
-as `res.render` does with a view engine that reads from disk, must set the status first, as in
-`res.status(403).render('forbidden')`. The gate then leaves the answer to it. If one of your hooks renders without a
-status, add one.
+**An Express hook that sends nothing gets the default answer.** A hook that only logs, or only sets a status, left the
+request open until the client gave up. A hook may still answer after it returns, as `res.render` always does on
+Express 5 and as code that answers from a callback does, so the gate now gives it a second. If it has sent nothing by
+then, the gate sends 403, 401 or 500 for its outcome, as Hono and Next do. An answer that comes later than that is
+dropped and logged with `console.warn`, instead of throwing and stopping the process. If one of your hooks answers more
+than a second after it returns, as one that waits on a slow callback can, it now loses its answer to the default: make
+the hook `async` and await that work, since the gate waits for an async hook.
 
 **An admin `authorize` must return `true` or an actor to let a caller in.** The admin routers of all four frameworks
 took any truthy answer as a yes. In development mode `engine.check()` answers a decision object, which is truthy even
