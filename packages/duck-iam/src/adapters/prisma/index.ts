@@ -132,6 +132,15 @@ function grantsOf(
 }
 
 /**
+ * Whether two assignment rows hold one grant as stored: the same subject, role and scope, as the rows hold them.
+ * INFO: that is the grant's key, `@@unique([subjectId, roleId, scope])`, and in a table without it a copy of the grant
+ * is the same grant.
+ */
+function isSameStoredGrant(a: IamPrisma.IAssignmentRow, b: IamPrisma.IAssignmentRow): boolean {
+  return a.subjectId === b.subjectId && a.roleId === b.roleId && (a.scope ?? null) === (b.scope ?? null)
+}
+
+/**
  * Provenance columns for an upsert: `createdBy` on create, `updatedBy` on update.
  * Empty when no actor is named, so a table without the columns is untouched.
  */
@@ -429,21 +438,26 @@ export class IamPrismaAdapter<
     iamAssertAssignableScope('prisma', fromScope, 'lookup')
     iamAssertAssignableScope('prisma', toScope)
     // Confirm the source row exists first, or a stale `fromScope` would delete the grant being moved onto.
-    const sources = grantsOf(
-      await this._prisma.accessAssignment.findMany({ where: { subjectId, roleId, scope: fromScope ?? null } }),
-      subjectId,
-    )
+    const sourceRows = await this._prisma.accessAssignment.findMany({
+      where: { subjectId, roleId, scope: fromScope ?? null },
+    })
+    const sources = grantsOf(sourceRows, subjectId)
     if (!sources.exact) return false
     // Drop any existing target row so the update does not violate the unique index.
     // NOTE: scopes compare in JS; `NOT: { scope: from }` evaluates to `NULL` for a global target in SQL.
     const from = fromScope ?? null
     const to = toScope ?? null
-    const targets =
+    const targetRows =
       from === to
-        ? sources
-        : grantsOf(await this._prisma.accessAssignment.findMany({ where: { subjectId, roleId, scope: to } }), subjectId)
+        ? sourceRows
+        : await this._prisma.accessAssignment.findMany({ where: { subjectId, roleId, scope: to } })
+    const targets = grantsOf(targetRows, subjectId)
     if (sources.other || targets.other) iamRefuseOtherSpelling('subjectId')
-    if (from !== to) {
+    // SECURITY: a column that ignores case, as `citext` or the MySQL tables Prisma makes do, answers a move from `org-1`
+    // to `ORG-1` with the source row at the target too. The delete would remove the grant being moved, and the update
+    // below would then find nothing. So the target rows are told from the source rows by the grant each one stores.
+    // When the target holds a source row, the column takes the two scopes for one, and nothing there is in the way.
+    if (!targetRows.some((t) => sourceRows.some((s) => isSameStoredGrant(s, t)))) {
       await this._prisma.accessAssignment.deleteMany({
         where: { subjectId, roleId, scope: to },
       })

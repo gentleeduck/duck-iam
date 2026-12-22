@@ -385,6 +385,8 @@ Otherwise every call is independent:
 
 Since 6.0.1 the source read is not `take 1`. It reads every row the ids match, which on a column that ignores case can include grants of other spellings, and refuses the move when one sits at either scope, as [Ids are compared exactly](#ids-are-compared-exactly) says.
 
+The `deleteMany` at `to` is also skipped when the rows there include a source row, which the adapter tells by the grant each row stores, not by the two scopes alone. A column that ignores case, such as `citext` or the MySQL tables Prisma makes until they are migrated, takes `ORG-1` for `org-1`, so a move between the two finds the grant being moved at the target. Before 6.0.1 the delete took it, the update then found nothing, and the move returned `false` with the grant gone. Now the row stays and takes the scope as you wrote it.
+
 Other behaviours the tests pin: a global assignment moves by matching `scope: null` and a scoped one moves back to global the same way; other subjects and other roles of the same subject are untouched; and the moved grant is visible through `getSubjectScopedRoles` immediately afterwards. `actor` lands in `updated_by`; `created_by` and `updated_by` are written from the actor a caller supplies and stay NULL when none is named.
 
 ## Row validation

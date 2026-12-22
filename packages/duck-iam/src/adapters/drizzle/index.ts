@@ -207,6 +207,15 @@ function grantSpelledOtherIn(
 }
 
 /**
+ * Whether two assignment rows hold one grant as stored: the same subject, role and scope, as the rows hold them.
+ * INFO: that is the grant's key, `uq_iam_assignments_subject_role_scope`, so on the shipped tables it picks the row its
+ * `id` does. A table of your own may have no `id`, or no such key, and there a copy of the grant is the same grant.
+ */
+function isSameStoredGrant(a: IamDrizzle.AssignmentRow, b: IamDrizzle.AssignmentRow): boolean {
+  return a.subjectId === b.subjectId && a.roleId === b.roleId && (a.scope ?? null) === (b.scope ?? null)
+}
+
+/**
  * The `set` of an `ON DUPLICATE KEY UPDATE` that leaves the stored row as it is, each column set to itself.
  * NOTE: drizzle adds every `$onUpdate` column (the schemas' `updatedAt`) to a `set` that leaves it out, so each one
  * is named here; `id` because a `set` cannot be empty. Wrapped in `sql`, which renders a column as a reference on
@@ -914,13 +923,15 @@ export class IamDrizzleAdapter<
   /**
    * Moves `(subjectId, roleId, fromScope)` to `toScope` in place; if `toScope` is already actively held, drops the
    * source row instead. If that hold has elapsed, it is cleared and the source row moves into its place. A move to the
-   * scope the grant already has leaves the row as it is, and records only the actor.
+   * scope the grant already has leaves the row as it is, and records only the actor. So does a move to a scope its
+   * column takes for that one, such as `ORG-1` for `org-1` where the column ignores case, except that the row takes the
+   * scope as asked.
    * Returns `false` when nothing matches, and always without `ops.isNull` (unscoped needs `IS NULL`); the engine then
    * writes nothing.
    * SECURITY: on MySQL only a row of exactly this grant counts, for the reason {@link IamDrizzleAdapter._selectExact}
    * gives, so a grant stored only under another spelling reads as none. While the grant itself is stored, a grant of
    * another spelling at either scope is refused before anything is written: the `DELETE` and the `UPDATE` below compare
-   * as the columns do, so they would move or drop it too.
+   * as the columns do, so they would move or drop it too. The grant being moved is not such a grant.
    */
   async updateAssignmentScope(
     subjectId: string,
@@ -949,16 +960,19 @@ export class IamDrizzleAdapter<
     if (source.otherSpelling !== undefined) iamRefuseOtherSpelling(source.otherSpelling)
 
     // SECURITY: at the scope the grant already has, the row at the target is the source row itself. Dropped as a
-    // conflict, it would take the grant away, so the update below runs alone.
+    // conflict, it would take the grant away, so the update below runs alone. A column that ignores case, such as
+    // `citext`, `collate nocase` or a MySQL table not yet migrated, also answers a move from `org-1` to `ORG-1` with the
+    // source row, so the rows at the target are told from it by the grant they store, not by the two scopes asked for.
     if (fromScope !== toScope) {
       const toCondition = this._and(
         this._eq(table.subjectId, subjectId),
         this._eq(table.roleId, roleId),
         scopeCondition(toScope),
       )
-      const target = await this._grantAt(toCondition, subjectId, roleId, toScope, 'toScope')
+      const target = await this._grantAt(toCondition, subjectId, roleId, toScope, 'toScope', source.row)
       if (target.otherSpelling !== undefined) iamRefuseOtherSpelling(target.otherSpelling)
-      const conflict = target.row
+      // With the source row there, the column takes the two scopes for one: every row it finds there moves below.
+      const conflict = target.holdsSource ? undefined : target.row
       if (conflict && this._isActive(conflict, Date.now())) {
         // Target scope is already actively granted; drop the source row rather than collide with it.
         await this._db.delete(this._t.assignments).where(fromCondition)
@@ -980,6 +994,8 @@ export class IamDrizzleAdapter<
   /**
    * The assignment row of exactly `(subjectId, roleId, scope)` among the rows `where` matches, and on MySQL the
    * parameter whose id another of those rows spells otherwise, if one does. Elsewhere the first row is the grant.
+   * With `source`, a row that stores the same grant as `source` is left out of both, and `holdsSource` says one was
+   * found: the column then takes this scope for the one `source` holds.
    */
   private async _grantAt(
     where: SQLWrapper | undefined,
@@ -987,22 +1003,33 @@ export class IamDrizzleAdapter<
     roleId: string,
     scope: string | undefined,
     scopeName: 'fromScope' | 'toScope',
-  ): Promise<{ readonly row: IamDrizzle.AssignmentRow | undefined; readonly otherSpelling: string | undefined }> {
+    source?: IamDrizzle.AssignmentRow,
+  ): Promise<{
+    readonly row: IamDrizzle.AssignmentRow | undefined
+    readonly otherSpelling: string | undefined
+    readonly holdsSource: boolean
+  }> {
     const query = this._db.select().from(this._t.assignments).where(where)
-    if (!this._exactIds) {
+    if (!this._exactIds && source === undefined) {
       const first: IamDrizzle.AssignmentRow[] = await query.limit(1)
-      return { otherSpelling: undefined, row: first[0] }
+      return { holdsSource: false, otherSpelling: undefined, row: first[0] }
     }
-    // No `LIMIT 1`: a table of your own without the unique key can hold the grant and another spelling of it.
+    // No `LIMIT 1`: a table of your own without the unique key can hold the grant and another spelling of it, and the
+    // source row can be any of the rows there.
     const rows: IamDrizzle.AssignmentRow[] = await query
     let row: IamDrizzle.AssignmentRow | undefined
     let otherSpelling: string | undefined
+    let holdsSource = false
     for (const candidate of rows) {
-      const other = grantSpelledOtherIn(candidate, subjectId, roleId, scope, scopeName)
+      if (source !== undefined && isSameStoredGrant(candidate, source)) {
+        holdsSource = true
+        continue
+      }
+      const other = this._exactIds ? grantSpelledOtherIn(candidate, subjectId, roleId, scope, scopeName) : undefined
       if (other === undefined) row ??= candidate
       else otherSpelling ??= other
     }
-    return { otherSpelling, row }
+    return { holdsSource, otherSpelling, row }
   }
 
   /**

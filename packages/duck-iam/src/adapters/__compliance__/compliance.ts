@@ -664,6 +664,18 @@ export function runAdapterCompliance(
             expect(await requireScoped(a)('user-1')).toEqual([{ role: 'editor', scope: 'org-1' }])
           }
         })
+
+        it('moving a grant to a scope that differs from its own only in case keeps it, under the new case', async () => {
+          // A scope column that ignores case finds the grant itself at the target, which must not be dropped as a
+          // grant already held there.
+          const a = await seeded(factory)
+          await a.assignRole('user-1', 'editor', 'org-1')
+
+          expect(await requireMove(a)('user-1', 'editor', 'org-1', 'ORG-1')).toBe(true)
+          if (supports.getSubjectScopedRoles) {
+            expect(await requireScoped(a)('user-1')).toEqual([{ role: 'editor', scope: 'ORG-1' }])
+          }
+        })
       }
 
       // Batch writes only optimise the per-row loop, so the engine suite pins the behaviour where they are absent.

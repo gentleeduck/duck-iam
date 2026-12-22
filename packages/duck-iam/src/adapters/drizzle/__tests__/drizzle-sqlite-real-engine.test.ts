@@ -720,6 +720,113 @@ describe('a table of your own whose subject ids are not exact text, against a re
   })
 })
 
+/** The DDL above with a grant scope that a table of your own may declare to ignore case. */
+const NOCASE_SCOPE_DDL = DDL.replace(
+  'role_id text not null, scope text,',
+  'role_id text not null, scope text collate nocase,',
+)
+
+// SECURITY: a scope column that ignores case, such as `collate nocase`, `citext` or a MySQL table not yet migrated,
+// answers a move from `org-1` to `ORG-1` with the grant being moved at both scopes. Taken for a grant already held at
+// the target, it was dropped as one, and the move took the role away.
+describe('a scope move on a scope column that ignores case, against a real SQLite engine', () => {
+  const grants = (raw: DatabaseSync) =>
+    raw
+      .prepare('select subject_id, role_id, scope, updated_by from iam_assignments order by rowid')
+      .all()
+      .map((row) => ({ role: row.role_id, scope: row.scope, subject: row.subject_id, updatedBy: row.updated_by }))
+  const outcome = (call: Promise<boolean>) =>
+    call.then(
+      (moved) => moved,
+      (err: unknown) => (hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : classify(err)),
+    )
+
+  it('the DDL differs from the shipped one', () => {
+    expect(NOCASE_SCOPE_DDL).not.toBe(DDL)
+  })
+
+  // The mysql dialect stands for a MySQL table not yet migrated: it compares ids in JavaScript, the table does not.
+  // The grant goes in as SQL, since SQLite has no `ON DUPLICATE KEY UPDATE` for the mysql grant insert.
+  for (const dialect of ['sqlite', 'mysql'] as const) {
+    it(`on the ${dialect} dialect, a move to another case of the scope keeps the grant, under the new case`, async () => {
+      const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_SCOPE_DDL })
+      const adapter = adapterFor(dialect, db)
+      await adapter.saveRole(role('editor', 'Editor'))
+      raw.exec(`insert into iam_assignments (id, subject_id, role_id, scope) values ('a1', 'erin', 'editor', 'org-1')`)
+
+      const moved = await outcome(adapter.updateAssignmentScope('erin', 'editor', 'org-1', 'ORG-1', 'admin-1'))
+
+      expect({ grants: grants(raw), moved, scoped: await adapter.getSubjectScopedRoles('erin') }).toEqual({
+        grants: [{ role: 'editor', scope: 'ORG-1', subject: 'erin', updatedBy: 'admin-1' }],
+        moved: true,
+        scoped: [{ role: 'editor', scope: 'ORG-1' }],
+      })
+    })
+  }
+
+  // The unique index compares `coalesce(scope, '')`, which SQLite compares as bytes even on this column, so the table
+  // can hold the grant under both cases of its scope. Both rows are then the grant, at either scope.
+  it('on the sqlite dialect, with the grant under both cases, that move refuses and deletes neither row', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_SCOPE_DDL })
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+    raw.exec(`
+      insert into iam_assignments (id, subject_id, role_id, scope) values ('a1', 'erin', 'editor', 'org-1');
+      insert into iam_assignments (id, subject_id, role_id, scope) values ('a2', 'erin', 'editor', 'ORG-1');
+    `)
+
+    const moved = await outcome(adapter.updateAssignmentScope('erin', 'editor', 'org-1', 'ORG-1'))
+
+    expect({ grants: grants(raw), moved }).toEqual({
+      grants: [
+        { role: 'editor', scope: 'org-1', subject: 'erin', updatedBy: null },
+        { role: 'editor', scope: 'ORG-1', subject: 'erin', updatedBy: null },
+      ],
+      moved: 'threw: duplicate key',
+    })
+  })
+
+  it('on the sqlite dialect, a table without the unique key keeps both rows of the grant through that move', async () => {
+    const keyless = NOCASE_SCOPE_DDL.replace(
+      "create unique index uq_iam_assignments_subject_role_scope\n  on iam_assignments (subject_id, role_id, coalesce(scope, ''));",
+      '',
+    )
+    expect(keyless).not.toContain('uq_iam_assignments_subject_role_scope')
+    const { db, raw } = makeEngine([], undefined, { ddl: keyless })
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+    raw.exec(`
+      insert into iam_assignments (id, subject_id, role_id, scope) values ('a1', 'erin', 'editor', 'org-1');
+      insert into iam_assignments (id, subject_id, role_id, scope) values ('a2', 'erin', 'editor', 'ORG-1');
+    `)
+
+    const moved = await outcome(adapter.updateAssignmentScope('erin', 'editor', 'org-1', 'ORG-1'))
+
+    expect({ grants: grants(raw), moved }).toEqual({
+      grants: [
+        { role: 'editor', scope: 'ORG-1', subject: 'erin', updatedBy: null },
+        { role: 'editor', scope: 'ORG-1', subject: 'erin', updatedBy: null },
+      ],
+      moved: true,
+    })
+  })
+
+  it('CONTROL: a move onto a grant held under another case of the target scope drops the source row', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_SCOPE_DDL })
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+    await adapter.assignRole('erin', 'editor', 'org-1')
+    await adapter.assignRole('erin', 'editor', 'ORG-2')
+
+    const moved = await outcome(adapter.updateAssignmentScope('erin', 'editor', 'org-1', 'org-2'))
+
+    expect({ grants: grants(raw), moved }).toEqual({
+      grants: [{ role: 'editor', scope: 'ORG-2', subject: 'erin', updatedBy: null }],
+      moved: true,
+    })
+  })
+})
+
 // SECURITY: SQLite checks a foreign key only on a connection that turns the checks on, and `bun:sqlite` and the
 // `sqlite3` shell leave them off. The grants of a deleted role must go with it, and a grant of a role that is not
 // stored must be refused, either way: otherwise a role recreated under an old id goes to its old holders again.

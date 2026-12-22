@@ -801,6 +801,21 @@ describe('on a database that compares ids without case or accents, as the MySQL 
     })
   })
 
+  // SECURITY: the column takes `ORG-1` for `org-1`, so the grant being moved is also the row at the target. Cleared
+  // there as a grant in the way, it was deleted, and the move then found nothing to update and reported false.
+  it('moves a grant to another case of its scope, rather than deleting it', async () => {
+    const { adapter } = await setup()
+    expect({
+      moved: await refusal(adapter.updateAssignmentScope('erin', 'editor', 'org-1', 'ORG-1', 'admin-1')),
+      roles: await adapter.getSubjectRoles('erin'),
+      scoped: await adapter.getSubjectScopedRoles('erin'),
+    }).toEqual({
+      moved: { resolved: true },
+      roles: ['editor'],
+      scoped: [{ role: 'editor', scope: 'ORG-1' }],
+    })
+  })
+
   it('CONTROL: reads, writes, moves and deletes the rows of the id itself', async () => {
     const { adapter } = await setup()
     await adapter.setSubjectAttributes('erin', { suspended: false })
