@@ -44,6 +44,7 @@ async explain(
 | `subjectId` not a string, empty, or over 1024 chars | Throws the coded `IamError` `IAM_ENGINE_PARAM_INVALID` (`meta: { name: 'explain(): subjectId', reason: 'empty' \| 'too-long', got?, length? }`) |
 | A request that cannot be read, such as a `resource.id` that is a list | Throws the coded `IamError` `IAM_VALIDATION_FAILED` (`meta: { kind: 'request', issues }`) |
 | A stored policy or role that cannot be read | Throws the coded `IamError` `IAM_POLICY_COMPILE_FAILED` (`meta: { policyId, detail }`) |
+| Stored roles and policies past the compiled table's limit | Throws the coded `IamError` `IAM_TABLE_TOO_LARGE` (`meta: { actions, resources, indexed, limit }`) |
 
 The explain module is loaded with a dynamic `import('../explain')` *after* the mode check,
 so a production bundle never pulls in the explain chunk at all.
@@ -58,7 +59,8 @@ call fills the same loader caches a check does, but never builds the compiled ta
 
 It does not use the [compiled table](/duck-iam/advanced/engine/compiled) either, but it refuses
 the same rows. If a stored role or policy is so broken that the table cannot be built, every
-check is denied, and `explain()` throws the error that names the row.
+check is denied, and `explain()` throws the error that names the row. If the rows name more
+than the table holds, `explain()` throws `IAM_TABLE_TOO_LARGE`, as building the table does.
 
 ### The reserved refusal token
 

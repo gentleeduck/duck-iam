@@ -38,6 +38,15 @@ export interface IIamLoaderDeps<
   refuseBrokenRows: (policies: readonly AccessControl.IPolicy[], roles: readonly AccessControl.IRole[]) => void
 
   /**
+   * Throws for rows the compiled table refuses, one that cannot be read or more than it holds, and reports it, as
+   * building the table does.
+   */
+  refuseUnusableRows: (
+    policies: readonly AccessControl.IPolicy[],
+    roles: readonly AccessControl.IRole[],
+  ) => Promise<void>
+
+  /**
    * Reports a policy whose targets make it unreachable - a `targets.roles` naming no stored role, or an
    * action/resource target no rule can match. Called from here and from the compiled-table build, since either
    * path can be the only one that runs.
@@ -301,7 +310,8 @@ export function loadRbacPolicy<
 
 /**
  * {@link mergePolicies} for the cached roles and policies, memoized.
- * SECURITY: what reads this reads nothing else, so it refuses the rows that building the table refuses.
+ * SECURITY: what reads this reads nothing else, so it refuses the rows that building the table refuses: one that cannot
+ * be read, and more than the table holds.
  */
 export async function loadAllPolicies<
   TAction extends string,
@@ -315,7 +325,7 @@ export async function loadAllPolicies<
     slot: deps.inFlight.merged,
     build: async () => {
       const [policies, roles] = await Promise.all([loadPolicies(deps), loadRoles(deps)])
-      deps.refuseBrokenRows(policies, roles)
+      await deps.refuseUnusableRows(policies, roles)
       deps.reportPolicyTargetProblems(policies, roles)
       return { notAfter: expiryOf(policies, roles), value: mergePolicies(loadRbacPolicy(deps, roles), policies) }
     },

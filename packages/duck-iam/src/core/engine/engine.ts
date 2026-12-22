@@ -482,6 +482,14 @@ export class IamEngine<
       maxConcurrentSubjectLoads: this._maxConcurrentSubjectLoads,
       reportUndefinedAssignedRole: (subjectId, roleId) => this._reportUndefinedAssignedRole(subjectId, roleId),
       refuseBrokenRows: (policies, roles) => this._readOrReport(() => assertReadableRows(policies, roles)),
+      // One read, as the table build makes: `_readOrReport` logs again after any read that works.
+      refuseUnusableRows: async (policies, roles) => {
+        const { assertTableFits } = await import('./compiled/compiled.compile')
+        this._readOrReport(() => {
+          assertReadableRows(policies, roles)
+          assertTableFits(roles, policies)
+        })
+      },
       reportPolicyTargetProblems: (policies, roles) => this._reportPolicyTargetProblems(policies, roles),
       scopeMode: this._scopeMode,
       withTimeout: (fn, label) => this._withTimeout(fn, label),

@@ -607,6 +607,65 @@ describe('a table too large to build', () => {
     }
   })
 
+  // SECURITY: `explain()` and `first-applicable` build no table. The interpreter read the rows with no limit of its own,
+  // so it answered where every check was denied: `explain()` said allowed, and `first-applicable` allowed.
+  describe('where no table is built', () => {
+    const devEngineOver = (
+      roles: AccessControl.IRole[],
+      policyCombine: AccessControl.PolicyCombine,
+      onError?: (err: Error) => void,
+    ) =>
+      new IamEngine({
+        adapter: new IamMemoryAdapter({ assignments: { u1: ['actions'] }, roles }),
+        hooks: { onError },
+        mode: 'development',
+        policyCombine,
+      })
+
+    it.each(['and', 'first-applicable'] as const)(
+      'explain() throws one pair past it and answers at it (policyCombine: %s)',
+      async (policyCombine) => {
+        const error = spyError()
+        try {
+          const over = devEngineOver(wide(1000, 999), policyCombine)
+          await expect(over.explain('u1', 'a0', POST_CHECK)).rejects.toThrow('IAM_TABLE_TOO_LARGE')
+          await expect(over.explain('u1', 'a0', POST_CHECK)).rejects.toThrow('IAM_TABLE_TOO_LARGE')
+          expect(error).toHaveBeenCalledTimes(1)
+          expect(String(error.mock.calls[0]?.[0])).toContain(CANNOT_USE)
+        } finally {
+          error.mockRestore()
+        }
+        const at = devEngineOver(wide(999, 999), policyCombine)
+        expect((await at.explain('u1', 'a0', POST_CHECK)).decision.allowed).toBe(true)
+      },
+    )
+
+    it('first-applicable denies every check one pair past it, as do preload() and healthCheck()', async () => {
+      const error = spyError()
+      const seen: Error[] = []
+      try {
+        const engine = devEngineOver(wide(1000, 999), 'first-applicable', (err) => seen.push(err))
+        expect([await engine.can('u1', 'a0', POST_CHECK), await engine.can('u1', 'a1', POST_CHECK)]).toEqual([
+          false,
+          false,
+        ])
+        expect(metaOf(seen[0] as IamError<'IAM_TABLE_TOO_LARGE'>, 'IAM_TABLE_TOO_LARGE')).toEqual({
+          actions: 1001,
+          indexed: 0,
+          limit: 1_000_000,
+          resources: 1000,
+        })
+        expect(await engine.permissions('u1', [{ action: 'a0', resource: 'post' }])).toEqual({ 'a0:post': false })
+        await expect(engine.preload()).rejects.toThrow('IAM_TABLE_TOO_LARGE')
+        expect(await engine.healthCheck()).toMatchObject({ lastError: 'IAM_TABLE_TOO_LARGE', ok: false })
+        expect(error).toHaveBeenCalledTimes(1)
+      } finally {
+        error.mockRestore()
+      }
+      expect(await devEngineOver(wide(999, 999), 'first-applicable').can('u1', 'a0', POST_CHECK)).toBe(true)
+    })
+  })
+
   it('counts the names of a rule too, and refuses before it fills a cell', () => {
     const names = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => `${prefix}${i}`)
     const policy: AccessControl.IPolicy = {

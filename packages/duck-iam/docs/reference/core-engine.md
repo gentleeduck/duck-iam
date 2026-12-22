@@ -562,7 +562,7 @@ configuration mistake throws.
 | A rule is unreachable from its own contents (empty `actions`/`resources`, an empty `any`, `in` against an empty list) | **not a deny** — no request can reach the rule | `onPolicyError` once per policy and rule, else one `console.warn` |
 | A subject holds a role nothing defines | **not a deny** — the id stays an effective role, but its `inherits` are unwalkable, so a deny targeting a role it conferred retires | `onPolicyError` once per role id, else one `console.warn` |
 | A stored policy or role cannot be read, so the compiled table cannot be built | `false` for every request until fixed. `explain()` throws | `onError`, plus `onPolicyError` for `IAM_POLICY_COMPILE_FAILED`. Without that hook, and for anything else, one `console.error` |
-| The stored rows name more than `IAM_MAX_TABLE_PAIRS` (1,000,000) pairs of an action and a resource, each entry in the index of a policy with a wildcard counted as twelve | `false` for every request until fixed. The admin refuses a write that would get there | `onError` with `IAM_TABLE_TOO_LARGE`, plus one `console.error` |
+| The stored rows name more than `IAM_MAX_TABLE_PAIRS` (1,000,000) pairs of an action and a resource, each entry in the index of a policy with a wildcard counted as twelve | `false` for every request until fixed, `'first-applicable'` too. `explain()` throws. The admin refuses a write that would get there | `onError` with `IAM_TABLE_TOO_LARGE`, plus one `console.error` |
 | Development table/interpreter disagreement | `false` + `console.error` | `onError` |
 | The adapter returns more than `maxRoles` roles or `maxPolicies` policies | `false` for every request until the cap is raised | `onError` with `IAM_ENGINE_ROW_CAP_EXCEEDED` |
 | The subject holds a role that inherits another from more than 32 levels up | `false` for every request of that subject — a role list cut short would lose the denies on the role it misses | `onError` with `IAM_INHERITANCE_TOO_DEEP` |
@@ -597,7 +597,7 @@ precisely because role permissions are allow-only — there is no deny to lose.
 | --- | --- |
 | `new IamEngine(...)` | Any of the config guards in §2.2 |
 | `setInvalidator(x)` | `x` is neither `null` nor an object with `publish` **and** `subscribe` methods (`IAM_ENGINE_INVALIDATOR_SHAPE_INVALID`) |
-| `explain()` | Engine is in production mode, `subjectId` is malformed, the request holds something else than text where text belongs (§5.1), or the subject cannot be resolved, as for `getEffectiveRoles()` below (no catch on this path either) |
+| `explain()` | Engine is in production mode, `subjectId` is malformed, the request holds something else than text where text belongs (§5.1), the subject cannot be resolved, as for `getEffectiveRoles()` below (no catch on this path either), or the stored rows are ones the compiled table refuses: one it cannot read, or more than `IAM_MAX_TABLE_PAIRS` (§7.4) |
 | `permissions()` | `subjectId` malformed, `checks.length > 1024`, or a check whose `action`, `resource`, `resourceId` or `scope` is not text |
 | `getEffectiveRoles()` | `scope` is not text, the adapter read fails or does not answer with role ids, or the subject holds a role with a chain of more than 32 levels or with an `inherits` that cannot be read (no catch on this path) |
 | `withTransaction(client)` | The adapter has no `withClient` |
@@ -1153,8 +1153,10 @@ The compiler runs before the checks for rules that can never match (§8.1), so a
 nobody can read is named as such and does not break one of those first.
 
 `explain()` and `'first-applicable'` build no table, and read what `loadAllPolicies`
-merges. It runs the same check first, because the interpreter is no better at these
-rows: it passes over a deny whose action is not text.
+merges. It runs the same checks first, `assertReadableRows` and the size count
+`assertTableFits` makes from `tableSizeOf`, because the interpreter is no better at
+these rows: it passes over a deny whose action is not text, and it has no limit of its
+own, so it would answer for rows the table refuses.
 
 `_readOrReport` wraps both, and routes the two cases apart:
 
