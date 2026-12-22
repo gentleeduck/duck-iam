@@ -800,13 +800,25 @@ role that was already gone. When both fail, the sweep's error is thrown, since i
 is the one about grants that may remain. Drizzle and Prisma remove the grants
 first, but there each removal is one statement, not a walk over the keyspace.
 
-`_revokeEverywhere` does not stop at the first thing it cannot do. It goes on
-past a node whose listing fails, a `SCAN` that fails part way (`scanAll` answers
-the keys its earlier pages found, with the error), and a set it cannot read or
-write, such as another app's string key that answers `WRONGTYPE`. It reports
-every doubt, and up to ten of the sets it could not sweep, in a `finally`, and
-then throws the first error. Up to 6.0.0 the first such failure ended the sweep,
-and the reports with it.
+Neither step stops at the first thing it cannot do. `_disinheritEverywhere`
+reports a role row it cannot read, rewrites the others, and throws the first
+error at the end. `_revokeEverywhere` goes on past a node whose listing fails, a
+`SCAN` that fails part way (`scanAll` answers the keys its earlier pages found,
+with the error), and a set it cannot read or write, such as another app's string
+key that answers `WRONGTYPE`. It reports every doubt, and up to ten of the sets
+it could not sweep, in a `finally`, and then throws the first error. Up to 6.0.0
+the first such failure ended the sweep, and the reports with it.
+
+`_disinherit` writes a role back only over the row that was read, through
+`_setFieldIfHeld`. With `eval` that is `_SET_IF_HELD_LUA`, an `HGET`, a compare
+and an `HSET` in one script, which answers what the field held. Without `eval` it
+is `_latestField` just before the `HSET`, which leaves a `saveRole` that lands
+between those two commands lost. A row that changed since it was read is
+rewritten from what it holds now, `REWRITE_TRIES` (5) writes at most, and then
+the row is reported and the rewrite throws. A row that is gone stays gone. Up to
+6.0.0 the rewrite wrote the copies it read at the start back, so a `saveRole`
+that landed meanwhile was undone, a permission it took away included, and a role
+deleted meanwhile was stored again.
 
 How it lists the keys depends on the client (`_assignmentListers`). The adapter
 tells ioredis from a wrapper by its `isCluster` and `options` members.
@@ -827,10 +839,11 @@ Before 6.0.1 the sweep sent `KEYS` through the client. Behind an ioredis
 `keyPrefix` it found no set at all, and on a `Cluster` only one master's, and
 the grants it missed came back with the role id.
 
-So on ioredis the Redis user needs `+scan` now. Without it `deleteRole` rejects
-with `NOPERM` after the role is gone: grant the permission and call `deleteRole`
-again. The Redis adapter page shows how to find the former holders of a role
-that was deleted on 6.0.0 and saved again since.
+So on ioredis the Redis user needs `+scan` now, and `+eval` for the `inherits`
+rewrite, which sends `_SET_IF_HELD_LUA` on every client that has `eval`. Without
+one of them `deleteRole` rejects with `NOPERM` after the role is gone: grant the
+permission and call `deleteRole` again. The Redis adapter page shows how to find
+the former holders of a role that was deleted on 6.0.0 and saved again since.
 
 The sweep cannot see a grant that is not there yet. `assignRole` checks the role,
 then `SADD`s, and a `deleteRole` from another process can run its `HDEL` and its

@@ -118,7 +118,7 @@ Every command the adapter sends for a read or a write takes one key, and each cl
 
 The adapter knows an ioredis client by its `isCluster` and `options` properties, so pass the ioredis instance itself. Wrapped in an object of your own, it is a wrapper like any other.
 
-On ioredis, `deleteRole` now sends `SCAN`, on each master of a `Cluster`, instead of `KEYS`, so the Redis user needs `+scan`. Without it, `deleteRole` rejects with `NOPERM` once the role itself is gone. Grant the permission and call `deleteRole` again. A `Cluster` that reads from replicas needs `+eval` as well, see [Reading from replicas](#reading-from-replicas).
+On ioredis, `deleteRole` now sends `SCAN`, on each master of a `Cluster`, instead of `KEYS`, so the Redis user needs `+scan`. On a client with `eval`, ioredis included, it also writes back each role that inherits the deleted one through a short Lua script, so the user needs `+eval` too. Without one of them, `deleteRole` rejects with `NOPERM` once the role itself is gone. Grant the permission and call `deleteRole` again. A `Cluster` that reads from replicas needs `+eval` for more than that, see [Reading from replicas](#reading-from-replicas).
 
 ### ioredis keyPrefix
 
@@ -207,7 +207,8 @@ export namespace IamRedis {
     srem(key: string, ...members: string[]): Promise<number>
     smembers(key: string): Promise<string[]>
     /**
-     * Optional Lua EVAL (ioredis positional shape), used to migrate legacy assignments atomically across processes.
+     * Optional Lua EVAL (ioredis positional shape), used to migrate legacy assignments atomically across processes,
+     * and by `deleteRole` to write a role that inherits the deleted one back only while it holds what was read.
      * On an ioredis `Cluster` whose `scaleReads` is not `'master'`, the reads a write depends on go through it too, so
      * that the master answers them and not a replica.
      */
@@ -221,7 +222,7 @@ export namespace IamRedis {
 }
 ```
 
-Twelve required methods and two optional. `eval` buys cross-process atomicity for the [legacy migration](#legacy-assignment-encoding), and on a `Cluster` that reads from replicas it is how the reads a write depends on reach the master, see [Reading from replicas](#reading-from-replicas); `keys` is what makes `deleteRole` cascade on a client that is not ioredis. ioredis has both in this shape, but the adapter does not call its `keys`: it knows an ioredis client and lists the sets with `SCAN`, on every master of a `Cluster`. `SCAN` is not part of the interface, because node-redis spells its cursor and options differently, while `keys(pattern)` is spelled the same on every client.
+Twelve required methods and two optional. `eval` buys cross-process atomicity for the [legacy migration](#legacy-assignment-encoding) and for the `inherits` rewrite in [`deleteRole`](#deleterole-and-the-sweep), and on a `Cluster` that reads from replicas it is how the reads a write depends on reach the master, see [Reading from replicas](#reading-from-replicas); `keys` is what makes `deleteRole` cascade on a client that is not ioredis. ioredis has both in this shape, but the adapter does not call its `keys`: it knows an ioredis client and lists the sets with `SCAN`, on every master of a `Cluster`. `SCAN` is not part of the interface, because node-redis spells its cursor and options differently, while `keys(pattern)` is spelled the same on every client.
 
 ## Key layout
 
@@ -286,7 +287,10 @@ A key under `<keyPrefix>assignments:` that is not a set answers `WRONGTYPE`. On 
 
 With no `onPolicyError`, `console.warn` logs both reports as `[@gentleduck/iam:redis] unfinished sweep "roles:<id>": <message>`. 6.0.0 logged the report for a client without `keys` as `malformed row "roles:<id>"`, so update a log alert that looks for that line.
 
-The `inherits` edges go before the grants. While the sweep runs, a role saved again under the id goes to every holder it has not reached yet, and with the edges still in place it also went to everyone holding a role that inherited the old one. The grants go whatever the rewrite did. A role row the adapter cannot read stops the `inherits` rewrite with `IAM_UNREADABLE_ROLE`, and `deleteRole` rejects with that error once the sweep has run. Fix or delete that row, then call `deleteRole` again to finish the rewrite. When the sweep fails as well, `deleteRole` rejects with the sweep's error. Up to 6.0.0 the rewrite's error stopped the sweep, so such a row kept every grant of the deleted role.
+The `inherits` edges go before the grants. While the sweep runs, a role saved again under the id goes to every holder it has not reached yet, and with the edges still in place it also went to everyone holding a role that inherited the old one. The grants go whatever the rewrite did. A role row the adapter cannot read is reported, the other roles are still rewritten, and `deleteRole` rejects with `IAM_UNREADABLE_ROLE` once the sweep has run. Fix or delete that row, then call `deleteRole` again, since the row may inherit the deleted role itself. When the sweep fails as well, `deleteRole` rejects with the sweep's error. Up to 6.0.0 the rewrite stopped at such a row and its error stopped the sweep, so the roles after the row kept their edge, and every grant of the deleted role stayed.
+
+The rewrite writes each role back only over the row it read. On a client with `eval` that is one Lua script, which sets the row only while it still holds what was read, so the Redis user needs `+eval`. Without `eval` the adapter reads the row again just before its `HSET`, and a `saveRole` that lands between those two commands is still lost. A row that changed is rewritten from what it holds now, five times at most, and then `deleteRole` reports it and rejects. A role deleted meanwhile is not stored again. Up to 6.0.0 the rewrite read every row once and wrote the copies back, so a `saveRole` that landed meanwhile was undone, a permission it took away included, and a role deleted meanwhile came back.
+
 
 ### Legacy assignment encoding
 
@@ -333,7 +337,7 @@ Redis commands are individually atomic; the adapter groups nothing into `MULTI`.
 | `assignRole` | `HGET` on the role, one `SADD`, then `HGET` again, and `SREM` when the role went meanwhile | no, but idempotent, and a grant does not outlive a role deleted meanwhile |
 | `revokeRole` with a scope | one `SREM` covering both encodings | yes |
 | `revokeRole` without a scope | `SMEMBERS`, filter, then `SREM`, serialised per key | in this process only: a writer in another process can land between the two |
-| `deleteRole` | `HDEL`, then `HGETALL` + one `HSET` per role that inherited it, then `SCAN` on each master (or the client's `keys`) + per-key `SMEMBERS`/`SREM` | no: the role goes first, then the `inherits` edges, then the grants |
+| `deleteRole` | `HDEL`, then `HGETALL` + one `EVAL` per role that inherited it (`HGET` + `HSET` without `eval`), then `SCAN` on each master (or the client's `keys`) + per-key `SMEMBERS`/`SREM` | no: the role goes first, then the `inherits` edges, then the grants. With `eval` each edge goes by compare-and-set |
 | `getSubjectAttributes` | one `GET` | yes |
 | `setSubjectAttributes` | `GET`, merge in JavaScript, `SET` | **no**: read-modify-write |
 

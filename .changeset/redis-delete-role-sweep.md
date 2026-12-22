@@ -33,11 +33,12 @@ a grant revoked a moment ago again in the new scope.
 **A role row that cannot be read no longer keeps a deleted role's grants on Redis.** This is a weakness of 6.0.0.
 `deleteRole` removed the role, then rewrote the `inherits` of the other roles, and only then swept the grants. The
 rewrite throws `IAM_UNREADABLE_ROLE` on a role row it cannot read, such as a corrupt or foreign entry in the roles hash,
-so the sweep never ran. The call rejected, but every holder kept the role id, and a role saved again under the id gave
-them its permissions. This affected any app on the Redis adapter that deleted a role while such a row was stored. The
-sweep now runs whatever the rewrite did. The edges still go before the grants, so that no role saved again under the id
-while the sweep runs reaches anyone through them. `deleteRole` still rejects with `IAM_UNREADABLE_ROLE`, so fix or
-delete the row and call it again to finish the `inherits` rewrite.
+so it stopped there and the sweep never ran. The call rejected, but every holder kept the role id, and a role saved
+again under the id gave them its permissions. The roles after that row kept their `inherits` edge to the id too, so
+their holders got it as well. This affected any app on the Redis adapter that deleted a role while such a row was
+stored. The sweep now runs whatever the rewrite did, and the rewrite reports such a row and goes on with the others. The
+edges still go before the grants, so that no role saved again under the id while the sweep runs reaches anyone through
+them. `deleteRole` still rejects with `IAM_UNREADABLE_ROLE`, so fix or delete the row and call it again.
 
 **One set the Redis sweep cannot read no longer stops it.** This is a weakness of 6.0.0. The sweep stopped at the first
 assignment set it could not read or write, and every set after it kept its grants of the deleted role. On a server the
@@ -47,6 +48,14 @@ that failed part way dropped the sets its earlier pages had found, and either er
 sweep could not be sure of. The sweep now goes on past such a set, sweeps what a failed `SCAN` had found, and reports
 each cause through `onPolicyError`, naming up to ten sets it could not sweep. `deleteRole` still rejects with the first
 error. On a server shared with another app, give the adapter a `keyPrefix` of its own.
+
+**A role saved while `deleteRole` runs on Redis is no longer written back as it was before.** This is a weakness of
+6.0.0. The `inherits` rewrite read every role row once and wrote the changed copies back. A `saveRole` that landed
+meanwhile on a role that inherited the deleted one was undone, a permission it took away included, and a role deleted
+meanwhile was stored again. Each role is now written back only over the row that was read. On a client with `eval`,
+ioredis included, that is one Lua script, so the Redis user needs `+eval` for `deleteRole` as well. If `deleteRole`
+rejects with `NOPERM`, grant it and call `deleteRole` again. Without `eval` the adapter reads the row again just before
+it writes, and a save that lands between those two commands is still lost.
 
 **A Redis sweep that could not finish is no longer logged as a malformed row.** With no `onPolicyError`, the reports of
 a `deleteRole` that may have left grants behind went to `console.warn` as

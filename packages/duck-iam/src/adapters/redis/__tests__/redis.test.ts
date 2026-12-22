@@ -299,6 +299,15 @@ class FakeCluster implements IamRedis.ILike {
    */
   async eval(script: string, numkeys: number, ...keysAndArgs: string[]): Promise<unknown> {
     this.evals.push(script)
+    // The inherits rewrite's compare-and-set: the field becomes ARGV[3] only while it holds ARGV[2], and the answer is
+    // what it held.
+    if (numkeys === 1 && script.includes("redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])")) {
+      const [key, field, expected, next] = keysAndArgs as [string, string, string, string]
+      const { server, k } = this.at(key)
+      const held = await server.hget(k, field)
+      if (held === expected) await server.hset(k, field, next)
+      return held
+    }
     const call = /^\s*return redis\.call\('(\w+)', KEYS\[1\](, ARGV\[1\])?\)\s*$/.exec(script)
     if (call === null || numkeys !== 1) throw new Error(`this fake runs one-call scripts only: ${script}`)
     const { server, k } = this.at(keysAndArgs[0]!)
@@ -1394,6 +1403,130 @@ describe('deleteRole takes the inherits edges away before it sweeps the grants',
     await adapter.deleteRole('admin')
 
     expect(midSweep).toEqual({ editorInherits: [], erinCanDelete: false })
+  })
+})
+
+// SECURITY: the inherits rewrite read every role row once and wrote each changed copy back. A `saveRole` landing in
+// between was undone, a permission it took away included, and a role deleted in between was stored again.
+describe("deleteRole's inherits rewrite writes a role back only over the row it read", () => {
+  const refund = { action: 'refund', resource: 'invoice' }
+  const v1: AccessControl.IRole = { id: 'editor', inherits: ['admin'], name: 'Editor v1', permissions: [refund] }
+  const v2: AccessControl.IRole = { id: 'editor', inherits: ['admin'], name: 'Editor v2', permissions: [] }
+  const clients = [
+    ['a client without eval, which reads the row again before the write', () => new FakeIoredis(new AuthFakeRedis())],
+    ['a client with eval, which compares and writes in one script', () => new FakeCluster()],
+  ] as const
+
+  /** Runs `during` once, right after the rewrite has read the roles hash. */
+  function afterTheRolesAreRead(client: IamRedis.ILike, during: () => Promise<unknown>): void {
+    const hgetall = client.hgetall.bind(client)
+    let fired = false
+    client.hgetall = async (key: string) => {
+      const rows = await hgetall(key)
+      if (!fired && key === 'iam:roles') {
+        fired = true
+        await during()
+      }
+      return rows
+    }
+  }
+
+  async function expectEditorV2WithoutTheEdge(adapter: Adapter): Promise<void> {
+    const editor = await adapter.getRole('editor')
+    expect(editor?.name).toBe('Editor v2')
+    expect(editor?.permissions).toEqual([])
+    expect(editor?.inherits ?? []).toEqual([])
+  }
+
+  it.each(clients)('%s: a saveRole that lands meanwhile is kept, and the edge still goes', async (_label, make) => {
+    const client = make()
+    const { adapter } = setup(client)
+    await adapter.saveRole(ADMIN)
+    await adapter.saveRole(v1)
+    afterTheRolesAreRead(client, () => adapter.saveRole(v2))
+
+    await adapter.deleteRole('admin')
+
+    await expectEditorV2WithoutTheEdge(adapter)
+  })
+
+  it.each(clients)('%s: a role deleted meanwhile is not stored again', async (_label, make) => {
+    const client = make()
+    const { adapter } = setup(client)
+    await adapter.saveRole(ADMIN)
+    await adapter.saveRole(v1)
+    afterTheRolesAreRead(client, () => client.hdel('iam:roles', 'editor'))
+
+    await adapter.deleteRole('admin')
+
+    expect(await adapter.getRole('editor')).toBeNull()
+  })
+
+  it('with eval, a saveRole that lands just before the write is kept as well', async () => {
+    const cluster = new FakeCluster()
+    const { adapter } = setup(cluster)
+    await adapter.saveRole(ADMIN)
+    await adapter.saveRole(v1)
+    // Lands right before the command that writes the row back, whichever command that is.
+    let landed = false
+    const land = async (): Promise<void> => {
+      if (landed) return
+      landed = true
+      await adapter.saveRole(v2)
+    }
+    const hset = cluster.hset.bind(cluster)
+    cluster.hset = async (key: string, field: string, value: string) => {
+      if (field === 'editor') await land()
+      return hset(key, field, value)
+    }
+    const run = cluster.eval.bind(cluster)
+    cluster.eval = async (script: string, numkeys: number, ...keysAndArgs: string[]) => {
+      if (script.includes('HSET')) await land()
+      return run(script, numkeys, ...keysAndArgs)
+    }
+
+    await adapter.deleteRole('admin')
+
+    expect(landed).toBe(true)
+    await expectEditorV2WithoutTheEdge(adapter)
+  })
+
+  it('a role row it cannot read does not stop the rewrite of the others', async () => {
+    const client = new FakeIoredis(new AuthFakeRedis())
+    const { adapter, errors } = setup(client)
+    await adapter.saveRole(ADMIN)
+    await client.hset('iam:roles', 'broken', '{not json')
+    await adapter.saveRole({ id: 'viewer', inherits: ['admin'], name: 'Viewer', permissions: [] })
+    await adapter.saveRole(v2)
+
+    await expect(adapter.deleteRole('admin')).rejects.toThrow('IAM_UNREADABLE_ROLE')
+
+    expect((await adapter.getRole('viewer'))?.inherits ?? []).toEqual([])
+    await expectEditorV2WithoutTheEdge(adapter)
+    expect(errors).toEqual([expect.stringMatching(/^broken: /)])
+  })
+
+  it('a row that changes before every write stops the rewrite after a few tries; it is reported, and the grants go', async () => {
+    const cluster = new FakeCluster()
+    const { adapter, errors } = setup(cluster)
+    await grantAll(adapter)
+    await adapter.saveRole(v1)
+    let version = 1
+    const run = cluster.eval.bind(cluster)
+    cluster.eval = async (script: string, numkeys: number, ...keysAndArgs: string[]) => {
+      if (script.includes('HSET')) {
+        version += 1
+        await cluster.hset('iam:roles', 'editor', JSON.stringify({ ...v1, name: `Editor v${version}` }))
+      }
+      return run(script, numkeys, ...keysAndArgs)
+    }
+
+    await expect(adapter.deleteRole('admin')).rejects.toThrow(/"editor" changed/)
+
+    cluster.eval = run
+    expect(version).toBeLessThan(10)
+    expect(errors).toEqual([expect.stringMatching(/^roles:admin: the role was deleted but role "editor" may still/)])
+    expect(await heldAfterRecreate(adapter)).toEqual([])
   })
 })
 

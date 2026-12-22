@@ -37,7 +37,8 @@ export namespace IamRedis {
     srem(key: string, ...members: string[]): Promise<number>
     smembers(key: string): Promise<string[]>
     /**
-     * Optional Lua EVAL (ioredis positional shape), used to migrate legacy assignments atomically across processes.
+     * Optional Lua EVAL (ioredis positional shape), used to migrate legacy assignments atomically across processes,
+     * and by `deleteRole` to write a role that inherits the deleted one back only while it holds what was read.
      * On an ioredis `Cluster` whose `scaleReads` is not `'master'`, the reads a write depends on go through it too, so
      * that the master answers them and not a replica.
      */
@@ -429,14 +430,79 @@ export class IamRedisAdapter<
     if (rewrite !== undefined) throw rewrite.error
   }
 
-  /** Rewrites every role that inherits `deletedId` without that edge; throws at the first role row it cannot read. */
+  /**
+   * Rewrites every role that inherits `deletedId` without that edge. A row it cannot read or write does not stop the
+   * others; the first error is thrown once they are done.
+   */
   private async _disinheritEverywhere(deletedId: string): Promise<void> {
+    let failure: { error: unknown } | undefined
     for (const [rowId, raw] of await this._latestHashEntries(this._rolesKey())) {
-      const role = this._safeParseRole(raw, rowId)
-      const stripped = iamRoleWithoutInherit(role, deletedId)
-      if (stripped !== null) await this._client.hset(this._rolesKey(), rowId, JSON.stringify(stripped))
+      try {
+        await this._disinherit(rowId, raw, deletedId)
+      } catch (error) {
+        failure ??= { error }
+      }
+    }
+    if (failure !== undefined) throw failure.error
+  }
+
+  /**
+   * Writes role `rowId` back without its edge to `deletedId`, over the row as it was read and nothing newer.
+   * SECURITY: the rows are read once for the whole rewrite. Writing a copy back over a `saveRole` made since undid it,
+   * a permission it took away included, and over a role deleted since stored it again. A row that changed is rewritten
+   * from what it holds now, a bounded number of times.
+   */
+  private async _disinherit(rowId: string, read: string, deletedId: string): Promise<void> {
+    let raw: string | null = read
+    for (let tries = 0; raw !== null; tries++) {
+      const stripped = iamRoleWithoutInherit(this._safeParseRole(raw, rowId), deletedId)
+      if (stripped === null) return
+      if (tries === REWRITE_TRIES) {
+        this._reportPolicyError(
+          new Error(
+            `the role was deleted but role "${rowId}" may still inherit it: that row changed before each of ` +
+              `${REWRITE_TRIES} writes. Call deleteRole again.`,
+          ),
+          `roles:${deletedId}`,
+          'sweep',
+        )
+        throw new Error(
+          `IamRedisAdapter: role "${rowId}" changed before each of ${REWRITE_TRIES} writes that would take away its ` +
+            `inherits edge to "${deletedId}"`,
+        )
+      }
+      const held = await this._setFieldIfHeld(this._rolesKey(), rowId, raw, JSON.stringify(stripped))
+      if (held === raw) return
+      raw = held
     }
   }
+
+  /**
+   * Sets `field` of hash `key` to `next` only while it holds `expected`. Answers what the field held: `expected` when
+   * the set ran, else its value now, or `null` once it is gone.
+   * SECURITY: with `eval`, one Lua script, so no write lands between the compare and the set. Without it, the field is
+   * read again just before the set, and a write landing between those two commands is still overwritten.
+   */
+  private async _setFieldIfHeld(key: string, field: string, expected: string, next: string): Promise<string | null> {
+    const evalFn = this._client.eval
+    if (evalFn !== undefined) {
+      const reply = await evalFn.call(this._client, IamRedisAdapter._SET_IF_HELD_LUA, 1, key, field, expected, next)
+      if (reply !== null && typeof reply !== 'string') throw unreadableReply('HGET')
+      return reply
+    }
+    const held = await this._latestField(key, field)
+    if (held === expected) await this._client.hset(key, field, next)
+    return held
+  }
+
+  /** `HSET KEYS[1] ARGV[1] ARGV[3]` only while that field holds `ARGV[2]`; answers what it held, nil when absent. */
+  private static readonly _SET_IF_HELD_LUA = `
+    local held = redis.call('HGET', KEYS[1], ARGV[1])
+    if held == ARGV[2] then
+      redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
+    end
+    return held
+  `
 
   /**
    * Drops every assignment naming `roleId`, scoped and global, for every subject, on every node.
@@ -818,6 +884,9 @@ function unsweptSets(left: readonly string[], firstError: string): string {
   const sets = left.length === 1 ? 'an assignment set' : `${left.length} assignment sets`
   return `${sets} could not be swept (${firstError}): ${named}${rest}`
 }
+
+/** How many times the inherits rewrite writes one role row back before it gives up on a row that keeps changing. */
+const REWRITE_TRIES = 5
 
 /** `[cursor, names]`, as ioredis answers `SCAN`. */
 function isScanReply(reply: unknown): reply is [string, string[]] {
