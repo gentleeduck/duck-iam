@@ -15,9 +15,10 @@ three different ids. That collation needs MySQL 8.0.17 or later. On MySQL the ad
 and keeps only the id it asked for, so a database that is not migrated yet stops sharing grants across spellings as
 soon as you upgrade. Where the row of another spelling cannot safely read as no row, the adapter refuses with
 `IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'`. Reading attributes stored only under another spelling of the
-subject throws, so every check for that subject is denied. Saving a role, a policy or attributes, deleting a role or a
-policy, and moving a grant to another scope throw while another spelling of the id is stored. Revokes still reach every
-spelling, and a grant that collides with another spelling is skipped, so migrate.
+subject throws, so every check for that subject is denied. Saving a role, a policy or attributes, and deleting a role
+or a policy, throw while another spelling of the id is stored. Moving a grant to another scope throws while a grant of
+another spelling sits at either scope, and returns `false` when only another spelling holds the grant. Revokes still
+reach every spelling, and a grant that collides with another spelling is skipped, so migrate.
 
 **Migrate MySQL, and look for colliding ids before you upgrade.** Run the three queries under "Upgrading MySQL to exact
 ids" on the Drizzle adapter page, and fix every row they return. Check the spelling your app passes too. As soon as you
@@ -29,11 +30,13 @@ rebuild `uq_iam_assignments_subject_role_scope`, as that page shows.
 **Prisma on MySQL had the same problem.** Prisma creates MySQL tables in `utf8mb4_unicode_ci`, which ignores trailing
 spaces as well, and Prisma cannot set a column's collation. The Prisma adapter now checks the ids of the rows it reads,
 on every database, as the Drizzle adapter does on MySQL. Grants of another spelling are skipped, and reading
-attributes, saving, deleting or moving a grant under another spelling of a stored id throws `IAM_ENGINE_PARAM_INVALID`
-with `reason: 'collides'`. Revokes still reach every spelling until the columns change. The tables `schema.prisma` makes
-on Postgres and SQLite compare exactly, so nothing changes there. A column of your own that does not, such as `citext`,
-or a `uuid` column given an id in capitals, now gets those refusals. The Prisma adapter page gives the SQL for a new
-migration, and the steps for tables that already hold rows: look for colliding ids before you upgrade.
+attributes, saving or deleting under another spelling of a stored id throws `IAM_ENGINE_PARAM_INVALID` with
+`reason: 'collides'`. A scope move throws it too while a grant of another spelling sits at either scope, and returns
+`false` when only another spelling holds the grant. Revokes still reach every spelling until the columns change. The
+tables `schema.prisma` makes on Postgres and SQLite compare exactly, so nothing changes there. A column of your own
+that does not, such as `citext`, or a `uuid` column given an id in capitals, now gets those refusals. The Prisma
+adapter page gives the SQL for a new migration, and the steps for tables that already hold rows: look for colliding ids
+before you upgrade.
 
 **Until the migration runs, someone else can lock a user out.** On a MySQL table not yet migrated, with either adapter,
 a subject that has no attributes of its own is denied every check while attributes are stored under an id that differs
