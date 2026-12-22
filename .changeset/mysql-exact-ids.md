@@ -14,17 +14,18 @@ The eight id and scope columns now use `utf8mb4_0900_bin`, so `alice`, `ALICE` a
 three different ids. That collation needs MySQL 8.0.17 or later. On MySQL the adapter also checks every row it reads
 and keeps only the id it asked for, so a database that is not migrated yet stops sharing grants across spellings as
 soon as you upgrade. Where the row of another spelling cannot safely read as no row, the adapter refuses with
-`IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'`: a check for a subject whose attributes are stored under another
-spelling is denied, and saving or deleting a role or a policy, or saving attributes, under another spelling of a stored
-id throws. Revokes still reach every spelling, and a grant that collides with another spelling is skipped, so
-migrate.
+`IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'`. Reading attributes stored only under another spelling of the
+subject throws, so every check for that subject is denied. Saving a role, a policy or attributes, deleting a role or a
+policy, and moving a grant to another scope throw while another spelling of the id is stored. Revokes still reach every
+spelling, and a grant that collides with another spelling is skipped, so migrate.
 
 **Migrate MySQL, and look for colliding ids before you upgrade.** Run the three queries under "Upgrading MySQL to exact
-ids" on the Drizzle adapter page, and fix every row they return. Check the spelling your app passes too. As soon as you
-upgrade, a spelling other than the stored one reads no grants, and every check for it is denied while its attributes
-are stored under the other spelling. After the migration those attributes stop applying, and a missing `suspended` can
-widen access. Then `drizzle-kit generate` writes the `ALTER TABLE` lines. Put `SET FOREIGN_KEY_CHECKS` around them and
-rebuild `uq_iam_assignments_subject_role_scope`, as that page shows.
+ids" on the Drizzle adapter page, and fix every row they return. Leave the rows of two users whose ids differ only in
+case or accents as they are: after the migration each reads its own. Check the spelling your app passes too. As soon
+as you upgrade, a spelling other than the stored one reads no grants, and every check for it is denied while its
+attributes are stored under the other spelling. After the migration those attributes stop applying, and a missing
+`suspended` can widen access. Then `drizzle-kit generate` writes the `ALTER TABLE` lines. Put `SET FOREIGN_KEY_CHECKS`
+around them and rebuild `uq_iam_assignments_subject_role_scope`, as that page shows.
 
 **Prisma on MySQL had the same problem.** Prisma creates MySQL tables in `utf8mb4_unicode_ci`, which ignores trailing
 spaces as well, and Prisma cannot set a column's collation. The Prisma adapter now checks the ids of the rows it reads,
@@ -34,6 +35,16 @@ with `reason: 'collides'`. Revokes still reach every spelling until the columns 
 on Postgres and SQLite compare exactly, so nothing changes there. A column of your own that does not, such as `citext`,
 or a `uuid` column given an id in capitals, now gets those refusals. The Prisma adapter page gives the SQL for a new
 migration, and the steps for tables that already hold rows: look for colliding ids before you upgrade.
+
+**Until the migration runs, someone else can lock a user out.** On a MySQL table not yet migrated, with either adapter,
+a subject that has no attributes of its own is denied every check while attributes are stored under an id that differs
+from its own only in case or accents, or in trailing spaces on the tables Prisma makes. That includes checks that only
+test roles. Its own `setAttributes` throws the same refusal. In an app that lets people choose their ids, another user
+can cause this: sign up as `ALICE`, and once the app stores attributes for that id, `alice` is locked out if she has
+none stored. 6.0.0 read those attributes as hers, which is what this release fixes, and reading none could let her past
+a deny that tests one, so the adapter refuses instead. The migration ends it. If people choose their ids in your app,
+run it before the upgrade or in the same deploy. Deleting the other user's attributes is not a safe way around it: the
+app may store them again, and until then a deny that tests them no longer applies to that user.
 
 **On MySQL, an id longer than 191 characters is refused instead of cut.** `assignRole` used `INSERT IGNORE`, which
 stored the first 191 characters of a longer subject id or scope. The grant went to whoever holds that prefix, and

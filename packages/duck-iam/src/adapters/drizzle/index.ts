@@ -1014,6 +1014,8 @@ export class IamDrizzleAdapter<
     { readonly ok: true; readonly attrs: IamPrimitives.Attributes } | { readonly ok: false; readonly error: Error }
   > {
     // A bag stored only under another spelling throws, so a check fails closed. The write refuses it on its own read.
+    // WARN: so until the migration runs, a bag of another spelling denies this subject every check, RBAC-only ones too,
+    // and its own writes, and another user can store one. Reading none instead could skip a deny.
     const row = await this._selectExact<IamDrizzle.AttrRow, 'subjectId'>(
       this._t.attrs,
       'subjectId',

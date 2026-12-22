@@ -452,9 +452,9 @@ throws, because the conflict is not on the column it was told to expect. So on
 MySQL the adapter probes by `target` first and issues a plain `UPDATE` or a
 plain `INSERT` (`index.ts`), and a genuine secondary-index collision
 surfaces as a thrown duplicate-entry error, matching the fail-closed behaviour
-of the other two. The probe is `_selectExact(..., 'refuse')`: an id stored only
-under another spelling throws `reason: 'collides'` instead of being saved over
-or stored next to it (§5.5).
+of the other two. The probe is `_selectExact(..., 'refuse')`: while another
+spelling of the id is stored, the save throws `reason: 'collides'` instead of
+saving over that row or storing one next to it (§5.5).
 
 On the shipped schemas that collision cannot arise: `iam_policies` and
 `iam_roles` carry a primary key and no other unique index (§2.1). What the
@@ -546,18 +546,28 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
   `deletePolicy` and `deleteRole`: their `WHERE` compares as the column does, so
   it would reach that row too, and a delete would leave the edges that name it.
   `updateAssignmentScope` reads both scopes the same way (`_grantAt`, §7.5) and
-  refuses a grant of another spelling at either one.
-  Revokes are not checked, since they only take access away. The exact read has
-  no `LIMIT 1`, so a table of your own without the key still finds the exact row
-  among other spellings. The migration is on the Drizzle page, under
-  "Upgrading MySQL to exact ids". A number column of your own still matches:
-  `iamIsExactId` compares it as its decimal text.
+  refuses a grant of another spelling at either one. Revokes are not checked,
+  since they only take access away. The exact read has no `LIMIT 1`, so a table
+  of your own without the key still finds the exact row among other spellings.
+  The migration is on the Drizzle page, under "Upgrading MySQL to exact ids". A
+  number column of your own still matches: `iamIsExactId` compares it as its
+  decimal text.
 - Only MySQL gets that check. On pg and sqlite the adapter takes rows as the
   database answers them: the shipped `text` columns compare exactly, and a
   `citext`, `collate nocase` or integer column of your own decides which id a row
   belongs to, for reads and writes alike. Comparing again in JavaScript there
   would make a read miss the row that `onConflictDoUpdate` then overwrites, so a
   write under another case would replace a bag holding `suspended: true`.
+- On MySQL, until the migration runs, the `'refuse-alone'` read can lock a
+  subject out. Every check reads the subject's attributes, so a subject with no
+  bag of its own is denied every check, RBAC-only ones too, while a bag is stored
+  under another spelling of its id, and its own `setSubjectAttributes` is refused
+  by the same read. Where people choose their ids, another user can cause that by
+  having a bag stored under such an id. Reading that bag as the subject's is the
+  bug 6.0.1 fixes, and reading none could skip a deny, so the refusal stays, and
+  the migration is what ends it: run it before the upgrade or in the same deploy.
+  Deleting the other bag is no safe way around it: the app may store it again,
+  and until then a deny that tests it no longer applies to the other subject.
 - `description` is `varchar(1024)`, where pg and sqlite are unbounded text.
 - The shipped schema needs 8.0.17, so its CHECKs are enforced. On a table of
   your own on MySQL below 8.0.16, every `ch_*` CHECK is parsed and ignored, so the
@@ -916,9 +926,11 @@ by the grant reads and read as none by `getRole`, `getPolicy` and
 `_roleIsStored`. The attribute read, the two upserts, `deletePolicy`,
 `deleteRole` and `updateAssignmentScope` refuse it with
 `IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'`, for the reasons §5.5 gives
-for Drizzle. `revokeRole` stays one `deleteMany`, which reaches every spelling.
-The shipped columns on Postgres and SQLite compare exactly, so there the check
-never fires; a `citext` column of your own would make it.
+for Drizzle, so on MySQL tables not yet migrated a bag stored under another
+spelling locks a subject out here too, as §5.5 says. `revokeRole` stays one
+`deleteMany`, which reaches every spelling. The shipped columns on Postgres and
+SQLite compare exactly, so there the check never fires; a `citext` column of
+your own would make it.
 
 This is not hygiene. `assignRole` is a read-then-write — the composite key
 includes a nullable column, so `upsert` cannot address the row — and a read

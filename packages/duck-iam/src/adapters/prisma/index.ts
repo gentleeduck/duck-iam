@@ -471,6 +471,8 @@ export class IamPrismaAdapter<
    * Reads and narrows the stored bag: a failed query rejects, a corrupt row resolves `{ ok: false }`.
    * SECURITY: a bag stored under another spelling throws. Read as none, it would no longer meet the deny that tests it,
    * and a write would land on it. See {@link IamPrismaAdapter._findExact}.
+   * WARN: until the columns compare exactly, that denies this subject every check, RBAC-only ones too, and refuses its
+   * own writes, and another user can cause it by storing a bag under such a spelling.
    */
   private async _readStoredAttributes(
     subjectId: string,

@@ -249,7 +249,7 @@ Before 6.0.1 these columns had the database default, `utf8mb4_0900_ai_ci`, which
 
 On MySQL the adapter also checks every row it reads, and keeps only the rows whose ids are exactly the ones it asked for. On a table not yet migrated, that stops another spelling from reading a subject's grants, or a role or policy. Where reading the other spelling's row as no row would be unsafe, the adapter refuses with `IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'` instead:
 
-- Reading attributes stored under another spelling of the subject. Read as no attributes, `ERIN` would pass a deny that tests the `suspended` of `erin`, so a check for `ERIN` is denied, and `onError` gets the refusal.
+- Reading attributes stored only under another spelling of the subject. Read as no attributes, `ERIN` would pass a deny that tests the `suspended` of `erin`, so every check for `ERIN` is denied, and `onError` gets the refusal.
 - Saving a policy, a role or attributes while another spelling of that id is stored, where 6.0.0 overwrote the stored row.
 - Deleting a policy or a role while another spelling of that id is stored. The delete would take the role of `admin` for `ADMIN`, and leave the `inherits` edges that name `admin`, so a role made again as `admin` would go to the holders of every role that inherits it.
 - Moving a grant to another scope while a grant of another spelling sits at either scope, see [Moving an assignment between scopes](#moving-an-assignment-between-scopes).
@@ -258,7 +258,11 @@ It does not cover everything there, so migrate as [Upgrading MySQL to exact ids]
 
 - `revokeRole` and `revokeRoleMany` still remove the grants of every spelling. They only take access away.
 - A grant to `ALICE` while `alice` holds the same role in the same scope is skipped as a duplicate.
-- A subject whose attributes are stored under another spelling is denied every check, as above.
+- A subject whose attributes are stored only under another spelling is denied every check, as above, even a check that only tests roles. Its own `setSubjectAttributes` is refused too.
+
+<Callout tone="warning" title="Until the migration runs, someone else can lock a user out">
+  In an app that lets people choose their ids, one user can get another denied every check. Sign up as `ALICE`, and once the app stores attributes for that id, `alice` is denied every check if she has no attributes stored, and the app cannot store hers. 6.0.0 read the attributes of `ALICE` as hers, which is what 6.0.1 fixes, and reading none could let her past a deny that tests one, so the adapter refuses. The migration ends it. If people choose their ids in your app, run it before you upgrade or in the same deploy. Deleting the attributes of `ALICE` is not a safe way around it: the app may store them again, and until it does, a deny that tests them no longer applies to `ALICE`.
+</Callout>
 
 Postgres and SQLite ship `text` columns, which compare exactly, and there the adapter takes each row as the database answers it. A table of your own with a case-insensitive type, such as Postgres `citext` or SQLite `COLLATE NOCASE`, makes `alice` and `ALICE` one subject, for reads, writes and deletes alike, as it did in 6.0.0. Use one only if your app treats them as one person. An integer or `uuid` column works the same way: the database decides which id a row belongs to.
 
@@ -312,7 +316,7 @@ On the shipped schemas that collision cannot arise: `iam_policies` and `iam_role
     F -- "no" --> H["INSERT"]
     H --> I["secondary unique collision: driver throws"]`} />
 
-So on MySQL the adapter checks for the row by `id` first and issues a plain `UPDATE` or `INSERT`. That `SELECT` reads every row the id matches, without `LIMIT 1`, and only a row holding exactly that id counts as existing. When the table holds the id only under another spelling, the save is refused with `IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'`, see [MySQL compares ids byte for byte](#mysql-compares-ids-byte-for-byte). A genuine secondary-unique collision then surfaces as a thrown duplicate-entry error from the `INSERT`, matching the fail-closed behaviour of the other two dialects instead of corrupting a neighbouring row. The cost is the extra `SELECT` and the loss of atomicity noted in the table above: two concurrent `saveRole` calls for the same new id can both see nothing and both insert. The primary key rejects the loser, loudly, which is the right failure, but it is a failure a pg or sqlite deployment does not see.
+So on MySQL the adapter checks for the row by `id` first and issues a plain `UPDATE` or `INSERT`. That `SELECT` reads every row the id matches, without `LIMIT 1`, and only a row holding exactly that id counts as existing. When the table holds another spelling of the id, the save is refused with `IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'`, see [MySQL compares ids byte for byte](#mysql-compares-ids-byte-for-byte). A genuine secondary-unique collision then surfaces as a thrown duplicate-entry error from the `INSERT`, matching the fail-closed behaviour of the other two dialects instead of corrupting a neighbouring row. The cost is the extra `SELECT` and the loss of atomicity noted in the table above: two concurrent `saveRole` calls for the same new id can both see nothing and both insert. The primary key rejects the loser, loudly, which is the right failure, but it is a failure a pg or sqlite deployment does not see.
 
 `assignRole` takes the same shape at a smaller scale: `insert().values().onConflictDoNothing()` on pg and sqlite, and on MySQL `insert().values().onDuplicateKeyUpdate()` with a `set` that writes `id` and `updated_at` back as they are. Either way a repeated `(subject, role, scope)` is a no-op, which is the idempotency the compliance suite requires, and every other error throws. Before 6.0.1 MySQL used `INSERT IGNORE`, which turns errors into warnings. It stored the first 191 characters of a longer id, and skipped a grant that a CHECK or the foreign key refused. A row whose time window is not open, because it has ended or has not started, does not count as a repeat: it is deleted first, so the new grant takes its place.
 
@@ -408,7 +412,7 @@ A consumer table that declares a secondary unique index of its own is the case t
 
 ### Upgrading MySQL to exact ids
 
-6.0.1 moves the eight MySQL id and scope columns to `utf8mb4_0900_bin`. Under the old collation, ids that differ only in case, accents or trailing spaces answered to one another. The adapter compares ids exactly as soon as you upgrade, and after the migration the database does too, so look first, before you upgrade.
+6.0.1 moves the eight MySQL id and scope columns to `utf8mb4_0900_bin`. Under the old collation, ids that differ only in case, accents or trailing spaces answered to one another. The adapter compares ids exactly as soon as you upgrade, and after the migration the database does too, so look first, before you upgrade. If people choose their ids in your app, apply the migration before the upgrade or in the same deploy: until it runs, someone else can lock a user out, as [MySQL compares ids byte for byte](#mysql-compares-ids-byte-for-byte) says.
 
 <Steps>
   <Step>
@@ -430,7 +434,7 @@ A consumer table that declares a secondary unique index of its own is the case t
       WHERE CAST(a.subject_id AS BINARY) <> CAST(s.subject_id AS BINARY);
     ```
 
-    Fix every row they return: rewrite it to the spelling your app passes, or delete it. Check the spelling your app passes as well, before you upgrade. If it sends `Alice` and the rows say `alice`, that subject has no grants as soon as 6.0.1 runs, and every check for it is denied while its attributes are stored as `alice`. After the migration it has no attributes either. Missing attributes can widen access, because a deny that tests `subject.attributes.suspended` stops matching. A grant from the second query that you leave alone points at a role that no longer exists, since MySQL does not check the foreign key again.
+    Fix every row they return: rewrite it to the spelling your app passes, or delete it. The one exception is two users whose ids differ only in case or accents, as can happen when people choose their ids. When the first or the third query returns their rows, leave them as they are, since after the migration each reads its own. Check the spelling your app passes as well, before you upgrade. If it sends `Alice` and the rows say `alice`, that subject has no grants as soon as 6.0.1 runs, and every check for it is denied while its attributes are stored as `alice`. After the migration it has no attributes either. Missing attributes can widen access, because a deny that tests `subject.attributes.suspended` stops matching. A grant from the second query that you leave alone points at a role that no longer exists, since MySQL does not check the foreign key again.
   </Step>
   <Step>
     **Look for grants that 6.0.0 cut short.** `assignRole` stored the first 191 characters of a longer subject id or scope, so the grant went to whoever holds that shorter id:
@@ -475,7 +479,7 @@ A consumer table that declares a secondary unique index of its own is the case t
 - **`assignRoleMany` and `revokeRoleMany` return `null` on MySQL,** which has no `RETURNING`. That is not "nothing was written": the grants land, and `null` says the driver cannot name which of them were new, so the engine leaves `changed` off the outcome rather than guessing.
 - **Batch guards run over the whole batch before the first write.** One bad row refuses the batch entirely; a partially-applied revocation is the worse of the two outcomes.
 - **An id or a scope longer than its column is refused before anything is written,** with `IAM_ENGINE_PARAM_INVALID` (`meta: { name, reason: 'too-long', length }`). On MySQL that is 191 characters, counted as MySQL counts them, so an emoji is one. The adapter reads the limit from the column type: a table of your own with `varchar(n)` gets the same check, and a `text` column, which Postgres and SQLite ship, has no limit. Before 6.0.1 MySQL kept the first 191 characters of a longer id, so the grant went to whoever holds that prefix. [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids) has the query that finds those grants.
-- **On MySQL an id stored only under another spelling is refused,** with `IAM_ENGINE_PARAM_INVALID` (`meta: { name, reason: 'collides' }`), on a table that still folds case and accents. That covers a save, a `deleteRole` or `deletePolicy`, and an attribute read, so a check for that spelling is denied. See [MySQL compares ids byte for byte](#mysql-compares-ids-byte-for-byte).
+- **On MySQL a write is refused while another spelling of its id is stored,** with `IAM_ENGINE_PARAM_INVALID` (`meta: { name, reason: 'collides' }`), on a table that still folds case and accents. That covers a save, a `deleteRole` or `deletePolicy`, and an `updateAssignmentScope`. Reading attributes stored only under another spelling is refused the same way, so every check for that subject is denied, even one that only tests roles, and someone else can cause that until the migration runs. See [MySQL compares ids byte for byte](#mysql-compares-ids-byte-for-byte).
 - **The shipped MySQL schema needs MySQL 8.0.17 or later,** for `utf8mb4_0900_bin`. MariaDB has no such collation.
 
 ## See also
