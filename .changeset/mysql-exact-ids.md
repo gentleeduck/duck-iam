@@ -23,11 +23,13 @@ another spelling sits at either scope, and returns `false` when only another spe
 reach every spelling, and a grant that collides with another spelling is skipped, so migrate.
 
 **Migrate MySQL, and look for colliding ids before you upgrade.** Run the three queries under "Upgrading MySQL to exact
-ids" on the Drizzle adapter page, and fix every row they return. Check the spelling your app passes too. As soon as you
-upgrade, a spelling other than the stored one reads no grants, and every check for it is denied while its attributes
-are stored under the other spelling. After the migration those attributes stop applying, and a missing `suspended` can
-widen access. Then `drizzle-kit generate` writes the `ALTER TABLE` lines. Put `SET FOREIGN_KEY_CHECKS` around them and
-rebuild `uq_iam_assignments_subject_role_scope`, as that page shows.
+ids" on the Drizzle adapter page. Rewrite the rows of one user or role stored under two spellings to the spelling your
+app passes, or delete them. Leave the rows of two users whose ids collide until the migration, as that page says.
+Rewriting them to one spelling would give one user the grants of the other. Check the spelling your app passes too. As
+soon as you upgrade, a spelling other than the stored one reads no grants, and every check for it is denied while its
+attributes are stored under the other spelling. After the migration those attributes stop applying, and a missing
+`suspended` can widen access. Then `drizzle-kit generate` writes the `ALTER TABLE` lines. Put `SET FOREIGN_KEY_CHECKS`
+around them and rebuild `uq_iam_assignments_subject_role_scope`, as that page shows.
 
 **Prisma on MySQL had the same problem.** Prisma creates MySQL tables in `utf8mb4_unicode_ci`, which ignores trailing
 spaces as well, and Prisma cannot set a column's collation. The Prisma adapter now checks the ids of the rows it reads,
