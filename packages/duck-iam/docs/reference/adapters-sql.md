@@ -963,7 +963,10 @@ set a column's collation in the schema. The Prisma page has the SQL, and the
 steps for a database that already holds rows.
 
 The adapter has no dialect to branch on, so it compares ids on every database
-(`_findExact`, `grantsOf`, `iamIsExactId`). A row of another spelling is skipped
+(`_findExact`, `grantsOf`, `iamIsExactId`). A grant row is this grant only when
+its subject, role and scope are all exactly the ones asked for
+(`grantSpelledOtherIn`), as `isGrantAt` checks for Drizzle on MySQL. A row of
+another spelling is skipped
 by the grant reads and read as none by `getRole`, `getPolicy` and
 `_roleIsStored`. The attribute read, the two upserts, `deletePolicy`,
 `deleteRole` and `updateAssignmentScope` refuse it with

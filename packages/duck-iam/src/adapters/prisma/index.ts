@@ -115,18 +115,40 @@ function isForeignKeyViolation(err: unknown): boolean {
 }
 
 /**
- * Whether every assignment row is of exactly `subjectId`, and whether one is.
- * SECURITY: see {@link IamPrismaAdapter._findExact} for why a row of another spelling can come back.
+ * The parameter whose id an assignment row spells otherwise than `(subjectId, roleId, scope)`, or `undefined` for a
+ * row of exactly that grant.
+ * SECURITY: see {@link IamPrismaAdapter._findExact} for why a row of another spelling can come back. A column that
+ * folds answers `editor` with a grant of `EDITOR`, and `org-1` with one at `ORG-1`, as it does for the subject.
+ */
+function grantSpelledOtherIn(
+  row: IamPrisma.IAssignmentRow,
+  subjectId: string,
+  roleId: string,
+  scope: string | null,
+  scopeName: string,
+): string | undefined {
+  if (!iamIsExactId(row.subjectId, subjectId)) return 'subjectId'
+  if (!iamIsExactId(row.roleId, roleId)) return 'roleId'
+  return (row.scope ?? null) === scope ? undefined : scopeName
+}
+
+/**
+ * Whether one of the rows is exactly the grant `(subjectId, roleId, scope)`, and the parameter that another row spells
+ * otherwise, if one does. See {@link grantSpelledOtherIn}.
  */
 function grantsOf(
   rows: readonly IamPrisma.IAssignmentRow[],
   subjectId: string,
-): { readonly exact: boolean; readonly other: boolean } {
+  roleId: string,
+  scope: string | null,
+  scopeName: string,
+): { readonly exact: boolean; readonly other: string | undefined } {
   let exact = false
-  let other = false
+  let other: string | undefined
   for (const row of rows) {
-    if (iamIsExactId(row.subjectId, subjectId)) exact = true
-    else other = true
+    const spelled = grantSpelledOtherIn(row, subjectId, roleId, scope, scopeName)
+    if (spelled === undefined) exact = true
+    else other ??= spelled
   }
   return { exact, other }
 }
@@ -390,7 +412,7 @@ export class IamPrismaAdapter<
       where: { roleId, scope: scope ?? null, subjectId },
     })
     // A grant of another spelling is not this one. Where the key folds, the create collides with it and is skipped.
-    if (grantsOf(existing, subjectId).exact) return
+    if (grantsOf(existing, subjectId, roleId, scope ?? null, 'scope').exact) return
     try {
       await this._prisma.accessAssignment.create({
         data: { roleId, scope: scope ?? null, subjectId, ...provenance(opts?.actor).create },
@@ -424,9 +446,10 @@ export class IamPrismaAdapter<
 
   /**
    * Moves an assignment to another scope in place, keeping its row (`id`, `createdAt`).
-   * SECURITY: only a grant of exactly `subjectId` moves. A grant of another spelling at either scope is refused, since
-   * the delete and the update below would reach it. See {@link IamPrismaAdapter._findExact}.
-   * @returns `false` when no `(subjectId, roleId, fromScope)` row exists.
+   * SECURITY: only a grant of exactly this subject, role and scope moves. A grant of another spelling of any of them at
+   * either scope is refused, since the delete and the update below would reach it. See
+   * {@link IamPrismaAdapter._findExact}.
+   * @returns `false` when no row of exactly `(subjectId, roleId, fromScope)` exists.
    */
   async updateAssignmentScope(
     subjectId: string,
@@ -437,27 +460,33 @@ export class IamPrismaAdapter<
   ): Promise<boolean> {
     iamAssertAssignableScope('prisma', fromScope, 'lookup')
     iamAssertAssignableScope('prisma', toScope)
-    // Confirm the source row exists first, or a stale `fromScope` would delete the grant being moved onto.
-    const sourceRows = await this._prisma.accessAssignment.findMany({
-      where: { subjectId, roleId, scope: fromScope ?? null },
-    })
-    const sources = grantsOf(sourceRows, subjectId)
-    if (!sources.exact) return false
-    // Drop any existing target row so the update does not violate the unique index.
-    // NOTE: scopes compare in JS; `NOT: { scope: from }` evaluates to `NULL` for a global target in SQL.
     const from = fromScope ?? null
     const to = toScope ?? null
+    // Confirm the source row exists first, or a stale `fromScope` would delete the grant being moved onto.
+    const sourceRows = await this._prisma.accessAssignment.findMany({ where: { subjectId, roleId, scope: from } })
+    const sources = grantsOf(sourceRows, subjectId, roleId, from, 'fromScope')
+    if (!sources.exact) return false
+    if (sources.other !== undefined) iamRefuseOtherSpelling(sources.other)
+    // Drop any existing target row so the update does not violate the unique index.
+    // NOTE: scopes compare in JS; `NOT: { scope: from }` evaluates to `NULL` for a global target in SQL.
     const targetRows =
       from === to
         ? sourceRows
         : await this._prisma.accessAssignment.findMany({ where: { subjectId, roleId, scope: to } })
-    const targets = grantsOf(targetRows, subjectId)
-    if (sources.other || targets.other) iamRefuseOtherSpelling('subjectId')
     // SECURITY: a column that ignores case, as `citext` or the MySQL tables Prisma makes do, answers a move from `org-1`
     // to `ORG-1` with the source row at the target too. The delete would remove the grant being moved, and the update
     // below would then find nothing. So the target rows are told from the source rows by the grant each one stores.
     // When the target holds a source row, the column takes the two scopes for one, and nothing there is in the way.
-    if (!targetRows.some((t) => sourceRows.some((s) => isSameStoredGrant(s, t)))) {
+    const isSource = (row: IamPrisma.IAssignmentRow): boolean => sourceRows.some((s) => isSameStoredGrant(s, row))
+    const targets = grantsOf(
+      targetRows.filter((row) => !isSource(row)),
+      subjectId,
+      roleId,
+      to,
+      'toScope',
+    )
+    if (targets.other !== undefined) iamRefuseOtherSpelling(targets.other)
+    if (!targetRows.some(isSource)) {
       await this._prisma.accessAssignment.deleteMany({
         where: { subjectId, roleId, scope: to },
       })

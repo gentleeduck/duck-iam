@@ -34,17 +34,18 @@ grant still has its role, as the last step on that page shows: with the checks o
 key again, so a grant that names its role in another spelling points at no role after the migration.
 
 **Prisma on MySQL had the same problem.** Prisma creates MySQL tables in `utf8mb4_unicode_ci`, which ignores trailing
-spaces as well, and Prisma cannot set a column's collation. The Prisma adapter now checks the ids of the rows it reads,
-on every database, as the Drizzle adapter does on MySQL. Grants of another spelling are skipped, and reading
+spaces as well, and Prisma cannot set a column's collation. The Prisma adapter now checks the ids of the rows it
+reads, on every database, as the Drizzle adapter does on MySQL. Grants of another spelling are skipped, and reading
 attributes, saving or deleting under another spelling of a stored id throws `IAM_ENGINE_PARAM_INVALID` with
 `reason: 'collides'`. A scope move throws it too while a grant of another spelling sits at either scope, and returns
-`false` when only another spelling holds the grant. Revokes still reach every spelling until the columns change. The
-tables `schema.prisma` makes on Postgres and SQLite compare exactly, so nothing changes there. A column of your own
-that does not, such as `citext`, or a `uuid` column given an id in capitals, now gets those refusals. Use one that
-ignores case only if your app treats two spellings as one person: the lockout below can happen there too, and only a
-column that compares exactly ends it. The Prisma adapter page gives the SQL for a new migration, and the steps for
-tables that already hold rows: look for colliding ids before you upgrade, and once the migration is applied, check that
-every grant still has its role.
+`false` when only another spelling holds the grant, of the subject, the role or the scope. 6.0.0 moved a grant stored
+as `EDITOR`, or at `ORG-1`, when asked to move `editor` at `org-1`. Revokes still reach every spelling until the
+columns change. The tables `schema.prisma` makes on Postgres and SQLite compare exactly, so nothing changes there. A
+column of your own that does not, such as `citext`, or a `uuid` column given an id in capitals, now gets those
+refusals. Use one that ignores case only if your app treats two spellings as one person: the lockout below can happen
+there too, and only a column that compares exactly ends it. The Prisma adapter page gives the SQL for a new migration,
+and the steps for tables that already hold rows: look for colliding ids before you upgrade, and once the migration is
+applied, check that every grant still has its role.
 
 **Until the migration runs, someone else can lock a user out.** On a MySQL table not yet migrated, with either adapter,
 a subject that has no attributes of its own is denied every check while attributes are stored under an id that differs

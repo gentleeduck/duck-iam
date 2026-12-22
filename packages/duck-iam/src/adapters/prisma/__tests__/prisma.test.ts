@@ -801,6 +801,41 @@ describe('on a database that compares ids without case or accents, as the MySQL 
     })
   })
 
+  // The column answers `editor` with a grant of `EDITOR`, and `org-1` with one at `ORG-1`. Only the subject id was
+  // compared again, so such a grant moved as if it were this one, and one at the target was dropped as in the way.
+  // Drizzle on MySQL compares all three, and answers false or refuses.
+  it('does not move a grant of another spelling of the role or the scope, nor drop one in the way', async () => {
+    const spelled = async (rows: readonly AssignmentRow[], move: readonly [string, string, string, string]) => {
+      const mock = makePrismaMock({ folds: true })
+      const adapter = new IamPrismaAdapter(mock)
+      await adapter.saveRole(editor)
+      for (const row of rows) await mock.accessAssignment.create({ data: { ...row } })
+      // As text, since the mock hands out its rows themselves and the update changes them in place.
+      const rowsNow = async () => JSON.stringify(await mock.accessAssignment.findMany({ where: { subjectId: 'erin' } }))
+      const before = await rowsNow()
+      const moved = await refusal(adapter.updateAssignmentScope(...move))
+      return { moved, unchanged: (await rowsNow()) === before }
+    }
+    const grant = (roleId: string, scope: string): AssignmentRow => ({ roleId, scope, subjectId: 'erin' })
+    expect({
+      onlyRole: await spelled([grant('EDITOR', 'org-1')], ['erin', 'editor', 'org-1', 'org-2']),
+      onlyScope: await spelled([grant('editor', 'ORG-1')], ['erin', 'editor', 'org-1', 'org-2']),
+      roleAtTarget: await spelled(
+        [grant('editor', 'org-1'), grant('EDITOR', 'org-2')],
+        ['erin', 'editor', 'org-1', 'org-2'],
+      ),
+      scopeAtTarget: await spelled(
+        [grant('editor', 'org-1'), grant('editor', 'ORG-2')],
+        ['erin', 'editor', 'org-1', 'org-2'],
+      ),
+    }).toEqual({
+      onlyRole: { moved: { resolved: false }, unchanged: true },
+      onlyScope: { moved: { resolved: false }, unchanged: true },
+      roleAtTarget: { moved: { name: 'roleId', reason: 'collides' }, unchanged: true },
+      scopeAtTarget: { moved: { name: 'toScope', reason: 'collides' }, unchanged: true },
+    })
+  })
+
   // SECURITY: the column takes `ORG-1` for `org-1`, so the grant being moved is also the row at the target. Cleared
   // there as a grant in the way, it was deleted, and the move then found nothing to update and reported false.
   it('moves a grant to another case of its scope, rather than deleting it', async () => {
