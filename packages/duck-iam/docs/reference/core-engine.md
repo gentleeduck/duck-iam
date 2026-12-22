@@ -1149,6 +1149,16 @@ not a string``. A role is reported under `__rbac__`, the id of the policy the
 interpreter turns roles into, and the detail names the role. A row without an `id` is
 named by its place in the list.
 
+Once every row reads, two policies with one id, or two roles with one id, are refused
+as well (`refuseSharedIds` in `evaluate.libs.ts`): `two stored policies have this
+id` under the policy's id, or `role "<id>": two stored roles have this id` under
+`__rbac__`. The engine holds one role per id, the last, so a role block copied under a
+new key or hash field that kept the id it came from stood in for the original for
+everyone who held it, and a copied policy went on deciding after the policy was
+deleted by its id. Only the store can say which of the two was meant. The file and
+Redis adapters refuse a row whose `id` is not its key or field; this catches what they
+cannot see, such as a server that sends a row twice, or a custom adapter.
+
 The compiler runs before the checks for rules that can never match (§8.1), so a row
 nobody can read is named as such and does not break one of those first.
 

@@ -162,6 +162,27 @@ export function assertReadableRows(
 ): void {
   policies.forEach(assertStoredPolicy)
   roles.forEach(assertReadableRole)
+  refuseSharedIds(policies, roles)
+}
+
+/**
+ * Throws for the second of two stored policies, or of two stored roles, with one id.
+ * SECURITY: the engine holds one role per id, the last. A role block copied under a new key or hash field that kept
+ * the id of the row it came from stood in for that role, and its holders got the copy's permissions; a copy of a
+ * policy went on deciding after the policy was deleted by its id. Only the store can say which row was meant.
+ */
+function refuseSharedIds(policies: readonly AccessControl.IPolicy[], roles: readonly AccessControl.IRole[]): void {
+  const policyIds = new Set<string>()
+  for (const { id } of policies) {
+    if (policyIds.has(id))
+      throwIamError('IAM_POLICY_COMPILE_FAILED', { detail: 'two stored policies have this id', policyId: id })
+    policyIds.add(id)
+  }
+  const roleIds = new Set<string>()
+  for (const { id } of roles) {
+    if (roleIds.has(id)) refuseRole(`role ${JSON.stringify(id)}`, ': two stored roles have this id')
+    roleIds.add(id)
+  }
 }
 
 /**

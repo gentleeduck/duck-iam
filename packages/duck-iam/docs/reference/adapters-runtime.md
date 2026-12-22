@@ -924,6 +924,16 @@ A `__proto__` key inside a stored bag is refused rather than read past, and
 that is where a client's own `out[field] = value` materialisation would invoke
 the inherited setter.
 
+`listPolicies`, `getPolicy`, `listRoles` and `getRole` read a row by its hash
+field, and refuse one whose `id` is another (`_policyAt`, `_roleAt`): reported
+through `onPolicyError`, then thrown as `IAM_UNREADABLE_POLICY` or
+`IAM_UNREADABLE_ROLE` with the field as the id. The engine holds one role per
+id, so a role copied with `HSET` under a new field that kept the old id stood in
+for the original, and a copied policy outlived `deletePolicy`. The `deleteRole`
+sweep reads with `_safeParseRole` alone, so a row refused this way still loses
+its edge to the deleted role, rather than stopping the sweep after the role is
+already gone.
+
 ---
 
 ## 7. Writing your own adapter

@@ -490,6 +490,62 @@ describe('IamRedisAdapter', () => {
       await expect(adapter.getRole('empty')).rejects.toThrow('IAM_UNREADABLE_ROLE')
     })
 
+    // SECURITY: reads go by hash field and the engine by id. A role block copied under a new field that kept the id it
+    // was copied with stood in for that role, and its holders got the copy's permissions.
+    it('listRoles and getRole refuse a role kept under a field that is not its id', async () => {
+      const errors: Array<{ msg: string; rowId: string }> = []
+      const adapter = new IamRedisAdapter<A, R, Ro, S>({
+        client: redis,
+        onPolicyError: (err, ctx) => errors.push({ msg: err.message, rowId: ctx.rowId }),
+      })
+      const viewer = { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] }
+      await redis.hset('roles', 'viewer', JSON.stringify(viewer))
+      // The viewer block, made into an editor under a new field, with the id it was copied with.
+      const copy = { ...viewer, name: 'Editor', permissions: [{ action: 'write', resource: 'post' }] }
+      await redis.hset('roles', 'editor', JSON.stringify(copy))
+      const detail = 'its id "viewer" is not the field it is stored under'
+
+      await expect(adapter.listRoles()).rejects.toMatchObject({
+        code: 'IAM_UNREADABLE_ROLE',
+        meta: { adapter: 'redis', detail, roleId: 'editor' },
+      })
+      await expect(adapter.getRole('editor')).rejects.toThrow('IAM_UNREADABLE_ROLE')
+      expect(await adapter.getRole('viewer')).toEqual(viewer)
+      expect(errors).toEqual([
+        { msg: `Invalid role "editor": ${detail}`, rowId: 'editor' },
+        { msg: `Invalid role "editor": ${detail}`, rowId: 'editor' },
+      ])
+    })
+
+    it('listPolicies and getPolicy refuse a policy kept under a field that is not its id', async () => {
+      const errors: Array<{ msg: string; rowId: string }> = []
+      const adapter = new IamRedisAdapter<A, R, Ro, S>({
+        client: redis,
+        onPolicyError: (err, ctx) => errors.push({ msg: err.message, rowId: ctx.rowId }),
+      })
+      // A copy that kept the id of the policy it came from, which then goes on deciding once that one is deleted.
+      const copy = { algorithm: 'deny-overrides', id: 'guard', name: 'Copy', rules: [] }
+      await redis.hset('policies', 'audit', JSON.stringify(copy))
+      const detail = 'its id "guard" is not the field it is stored under'
+
+      await expect(adapter.listPolicies()).rejects.toMatchObject({
+        code: 'IAM_UNREADABLE_POLICY',
+        meta: { adapter: 'redis', detail, policyId: 'audit' },
+      })
+      await expect(adapter.getPolicy('audit')).rejects.toThrow('IAM_UNREADABLE_POLICY')
+      expect(errors.map(({ rowId }) => rowId)).toEqual(['audit', 'audit'])
+      expect(errors[0]?.msg).toBe(`Invalid policy "audit": ${detail}`)
+    })
+
+    // `deleteRole` removes the role first, so a sweep that stopped at such a row would leave orphan grants and edges.
+    it('deleteRole still strips its edge from a role kept under a field that is not its id', async () => {
+      await redis.hset('roles', 'viewer', JSON.stringify({ id: 'viewer', name: 'Viewer', permissions: [] }))
+      const copy = { id: 'editor', inherits: ['viewer'], name: 'Copy', permissions: [] }
+      await redis.hset('roles', 'copy', JSON.stringify(copy))
+      await adapter.deleteRole('viewer')
+      expect(JSON.parse((await redis.hget('roles', 'copy')) ?? '{}').inherits ?? []).toEqual([])
+    })
+
     it('getSubjectAttributes throws on a stored empty string rather than reading it as {}', async () => {
       const adapter = new IamRedisAdapter<A, R, Ro, S>({ client: redis })
       await redis.set('attrs:user-1', '')

@@ -164,6 +164,22 @@ describe('a compile failure fails closed and is reported', () => {
       'Policy "__rbac__": role "bad": `permissions` is not an array',
     ],
     ['role that is `null`', { roles: [...rolesOf(1), null] }, 'Policy "__rbac__": role at index 1 is not an object'],
+    // A copy kept under another key or field, or sent twice by a server, that kept the id of the row it came from.
+    [
+      'policy id used twice',
+      {
+        policies: [
+          { algorithm: 'deny-overrides', id: 'twice', name: 'One', rules: [] },
+          { algorithm: 'deny-overrides', id: 'twice', name: 'Two', rules: [] },
+        ],
+      },
+      'Policy "twice": two stored policies have this id',
+    ],
+    [
+      'role id used twice',
+      { roles: [...rolesOf(1), { id: 'role-0', name: 'Copy', permissions: [{ action: 'delete', resource: 'post' }] }] },
+      'Policy "__rbac__": role "role-0": two stored roles have this id',
+    ],
   ])('prints one line for a broken %s when no onPolicyError is set', async (_kind, stored, why) => {
     const error = spyError()
     try {
@@ -353,6 +369,29 @@ describe('a broken row is refused as well where no table is built', () => {
         { policies: policy([rule('deny')], { id: '__rbac__' }) },
         '__rbac__',
         'the id "__rbac__" is kept for the policy the engine builds from the roles',
+      ],
+      [
+        'two policies with one id, so a copy of a policy deleted by its id went on deciding',
+        {
+          policies: [
+            ...policy([rule('allow')], { id: 'twice' }),
+            ...policy([rule('allow')], { id: 'twice', name: 'Copy' }),
+          ],
+        },
+        'twice',
+        'two stored policies have this id',
+      ],
+      [
+        'two roles with one id, so a copy under a new name stood in for the role its holders hold',
+        {
+          roles: [
+            ROLES[0],
+            { ...ROLES[0], name: 'Copy', permissions: [{ action: 'delete', resource: 'post' }] },
+            ROLES[1],
+          ],
+        },
+        '__rbac__',
+        'role "staff": two stored roles have this id',
       ],
     ]
 

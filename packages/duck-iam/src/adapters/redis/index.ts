@@ -64,6 +64,11 @@ export namespace IamRedis {
   }
 }
 
+/** The issue of a valid policy or role row kept under a hash field that is not its id. */
+function idIsNotField(id: string): string {
+  return `its id ${JSON.stringify(id)} is not the field it is stored under`
+}
+
 /**
  * Redis-backed adapter using hashes and sets.
  * INFO: keys are `${p}policies` (hash), `${p}roles` (hash), `${p}assignments:${id}` (set of `roleId\x00scope`)
@@ -141,6 +146,33 @@ export class IamRedisAdapter<
       throw iamUnreadableRole('redis', rowId, issues)
     }
     return role
+  }
+
+  /**
+   * {@link _safeParsePolicy} for a row read by its hash field, which must be the policy's id.
+   * SECURITY: `deletePolicy` removes the field and the engine goes by id, so a copy kept under another field with the
+   * id it was copied with went on deciding after that policy was deleted.
+   */
+  private _policyAt(field: string, raw: string): AccessControl.IPolicy<TAction, TResource, TRole> {
+    const policy = this._safeParsePolicy(raw, field)
+    if (policy.id === field) return policy
+    const detail = idIsNotField(policy.id)
+    this._reportPolicyError(new Error(`Invalid policy "${field}": ${detail}`), field)
+    throw iamUnreadablePolicy('redis', field, detail)
+  }
+
+  /**
+   * {@link _safeParseRole} for a row read by its hash field, which must be the role's id.
+   * SECURITY: the engine holds one role per id, so a role block copied under a new field that kept the id it was copied
+   * with stood in for that role, and its holders got the copy's permissions.
+   * NOTE: `deleteRole`'s sweep reads with `_safeParseRole`, so it still strips an edge from such a row.
+   */
+  private _roleAt(field: string, raw: string): AccessControl.IRole<TAction, TResource, TRole, TScope> {
+    const role = this._safeParseRole(raw, field)
+    if (role.id === field) return role
+    const detail = idIsNotField(role.id)
+    this._reportPolicyError(new Error(`Invalid role "${field}": ${detail}`), field)
+    throw iamUnreadableRole('redis', field, detail)
   }
 
   private _policiesKey(): string {
@@ -289,7 +321,7 @@ export class IamRedisAdapter<
   async listPolicies(_opts?: IamAdapter.IReadOptions): Promise<AccessControl.IPolicy<TAction, TResource, TRole>[]> {
     const entries = await this._client.hgetall(this._policiesKey())
     const out: AccessControl.IPolicy<TAction, TResource, TRole>[] = []
-    for (const [rowId, raw] of Object.entries(entries)) out.push(this._safeParsePolicy(raw, rowId))
+    for (const [rowId, raw] of Object.entries(entries)) out.push(this._policyAt(rowId, raw))
     return out
   }
 
@@ -299,7 +331,7 @@ export class IamRedisAdapter<
     _opts?: IamAdapter.IReadOptions,
   ): Promise<AccessControl.IPolicy<TAction, TResource, TRole> | null> {
     const value = await this._client.hget(this._policiesKey(), id)
-    return value === null ? null : this._safeParsePolicy(value, id)
+    return value === null ? null : this._policyAt(id, value)
   }
 
   /** Stores or overwrites a policy under its id. */
@@ -317,7 +349,7 @@ export class IamRedisAdapter<
   async listRoles(_opts?: IamAdapter.IReadOptions): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope>[]> {
     const entries = await this._client.hgetall(this._rolesKey())
     const out: AccessControl.IRole<TAction, TResource, TRole, TScope>[] = []
-    for (const [rowId, raw] of Object.entries(entries)) out.push(this._safeParseRole(raw, rowId))
+    for (const [rowId, raw] of Object.entries(entries)) out.push(this._roleAt(rowId, raw))
     return out
   }
 
@@ -327,7 +359,7 @@ export class IamRedisAdapter<
     _opts?: IamAdapter.IReadOptions,
   ): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope> | null> {
     const value = await this._client.hget(this._rolesKey(), id)
-    return value === null ? null : this._safeParseRole(value, id)
+    return value === null ? null : this._roleAt(id, value)
   }
 
   /** Stores or overwrites a role under its id. */

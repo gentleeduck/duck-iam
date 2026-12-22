@@ -294,6 +294,8 @@ await tenant2.getPolicy('p1') // null
 
 A bad **policy** row throws `IAM_UNREADABLE_POLICY` (`meta: { adapter: 'redis', policyId, detail }`) and a bad **role** row throws `IAM_UNREADABLE_ROLE` (`meta: { adapter: 'redis', roleId, detail }`), and the engine denies until it is repaired. A dropped policy may be the one that says NO. A dropped role can take its id, or the ids it inherits, out of what a subject holds, and a deny can select on those ids. `getPolicy` and `getRole` on a corrupt row throw rather than returning `null`: `null` is the answer for a row that is not there, and a corrupt row must not be able to impersonate a deleted one.
 
+A row whose `id` is not the hash field it is kept under is refused the same way, with the field as `policyId` or `roleId` and a `detail` that names the id. Reads go by field and the engine by id, so a role block copied with `HSET` under a new field that kept the id it came from used to stand in for that role, and everyone who held it got the copy's permissions. A policy copied that way went on deciding after `deletePolicy` removed the original. `deleteRole` still reads such a row while it sweeps, so it can take the deleted role out of its `inherits`. The adapter always writes a row under its own id, so only a hand edit makes one.
+
 A `__proto__` key inside a stored bag is refused rather than read past, and a row stored under the id `__proto__` is returned rather than dropped, verified against a real server, because that is where a client's own `out[field] = value` materialisation would invoke the inherited setter.
 
 <Callout tone="warning" title="SEC-058: a corrupt attribute blob throws, it does not return `{}`">

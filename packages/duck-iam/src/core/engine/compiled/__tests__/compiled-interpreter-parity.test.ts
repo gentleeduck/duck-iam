@@ -404,8 +404,9 @@ describe('compiled table / interpreter parity (round 13)', () => {
   })
 
   describe('A-F4 a duplicate role id casts no phantom RBAC vote', () => {
-    // `compileTable` reads permissions positionally from the array, but roleId is
-    // last-wins - so the middle entry's grant is held by nobody.
+    // `compileTable` read permissions positionally from the array, but a role id is held once, the last, so the middle
+    // entry's grant was held by nobody. Two stored roles with one id are now refused before any vote is cast, since the
+    // second can be a copy under a new name that stands in for the first.
     const SHADOWED: [string, Partial<AccessControl.IPermission>][] = [
       ['plain', {}],
       ['scoped', { scope: 'org1' }],
@@ -419,24 +420,29 @@ describe('compiled table / interpreter parity (round 13)', () => {
       { id: 'dup', name: 'Shadowed', permissions: [{ action: 'read', resource: 'post', ...shadowed }] },
       { id: 'dup', name: 'Survivor', permissions: [] },
     ]
-    const request: IamRequest.IAccessRequest = { ...REQUEST, subject: { ...REQUEST.subject, roles: ['dup'] } }
 
-    it.each(SHADOWED)('availability: the ABAC allow is not cancelled by a %s grant nobody holds', (_, shadowed) => {
-      const policies: AccessControl.IPolicy[] = [
-        {
-          algorithm: 'deny-overrides',
-          id: 'p0',
-          name: 'p0',
-          rules: [
-            { actions: ['read'], conditions: { all: [] }, effect: 'allow', id: 'a', priority: 0, resources: ['post'] },
-          ],
-        },
-      ]
-      expect(both(rolesWith(shadowed), policies, request, 'and', 'deny')).toEqual({ compiled: true, interpreted: true })
+    it.each(SHADOWED)('the table refuses the role id, with a %s grant on the first', (_, shadowed) => {
+      let refused: unknown
+      try {
+        compileTable(rolesWith(shadowed), [], 'and', 'flat')
+      } catch (err) {
+        refused = err
+      }
+      expect(metaOf(refused as IamError<'IAM_POLICY_COMPILE_FAILED'>, 'IAM_POLICY_COMPILE_FAILED')).toEqual({
+        detail: 'role "dup": two stored roles have this id',
+        policyId: '__rbac__',
+      })
     })
 
-    it.each(SHADOWED)("security: a %s phantom vote does not fail open under defaultEffect 'allow'", (_, shadowed) => {
-      const policies: AccessControl.IPolicy[] = [
+    it.each(
+      (['production', 'development'] as const).flatMap((mode) =>
+        SHADOWED.map(([kind, shadowed]) => [mode, kind, shadowed] as const),
+      ),
+    )("%s: a %s phantom vote does not fail open under defaultEffect 'allow'", async (mode, _kind, shadowed) => {
+      const held: AccessControl.IRole[] = [{ id: 'dup', name: 'Dup', permissions: [] }]
+      const adapter = new IamMemoryAdapter({ assignments: { u: ['dup'] }, roles: held })
+      adapter.listRoles = async () => rolesWith(shadowed)
+      adapter.listPolicies = async () => [
         {
           algorithm: 'deny-overrides',
           id: 'p0',
@@ -446,10 +452,20 @@ describe('compiled table / interpreter parity (round 13)', () => {
           ],
         },
       ]
-      expect(both(rolesWith(shadowed), policies, request, 'allow-overrides', 'allow')).toEqual({
-        compiled: false,
-        interpreted: false,
-      })
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        const engine = new IamEngine({
+          adapter,
+          allowFailOpen: true,
+          defaultEffect: 'allow',
+          mode,
+          policyCombine: 'allow-overrides',
+        })
+        expect(await engine.can('u', 'read', { attributes: {}, type: 'post' }, undefined, 'org1')).toBe(false)
+        expect(error).toHaveBeenCalledTimes(1)
+      } finally {
+        error.mockRestore()
+      }
     })
   })
 })
