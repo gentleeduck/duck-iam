@@ -52,10 +52,13 @@ per backend:
   table's plain `text` column checks that an email looks like one — and `readTrimmedString(body,
   key)`, used for every free-text name (`signUp`'s `name`/`companyName`, a company's or product's
   `name`), which trims and rejects whitespace-only input `readString` would otherwise accept.
-- `@examples/duck-iam-shared/deletion-guards` — `companyHasUsers(db, companyId)` and
-  `userOwnsRows(db, userId)`. None of the domain FKs cascade, so `DELETE /companies/:id` and
-  `DELETE /users/:id` check first and answer `409 Conflict` when the target still has dependents,
-  instead of letting Postgres refuse the statement with an unhandled constraint-violation error.
+- `@examples/duck-iam-shared/deletion-guards` — `companyHasUsers(db, companyId)`,
+  `userOwnsRows(db, userId)`, and `deleteCompanyUser(db, companyId, userId)`, the one
+  implementation of every framework's `DELETE /users/:id`. None of the domain FKs cascade, so
+  `DELETE /companies/:id` and `DELETE /users/:id` check first and answer `409 Conflict` when the
+  target still has dependents, instead of letting Postgres refuse the statement with an unhandled
+  constraint-violation error. `deleteCompanyUser` looks the user up within the caller's company
+  before that check, so another company's user gets the same `404` as an id that does not exist.
 - `@examples/duck-iam-shared/db` — `createDb()`, a `pg.Pool` + `drizzle-orm/node-postgres`
   connection factory. Each framework calls this once, from its own `src/db/index.ts` — a
   separate OS process can't share a live pool object, but every process points at the same

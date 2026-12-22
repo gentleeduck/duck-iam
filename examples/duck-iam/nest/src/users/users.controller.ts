@@ -1,5 +1,5 @@
 import { readString } from '@examples/duck-iam-shared/body'
-import { userOwnsRows } from '@examples/duck-iam-shared/deletion-guards'
+import { deleteCompanyUser } from '@examples/duck-iam-shared/deletion-guards'
 import { isAppRole, setRole } from '@examples/duck-iam-shared/iam'
 import { users } from '@examples/duck-iam-shared/schema'
 import type { IamEngine } from '@gentleduck/iam'
@@ -64,15 +64,12 @@ export class UsersController {
   async remove(@Req() req: Request, @Param('id') id: string) {
     const companyId = sessionOf(req)?.companyId
     if (!companyId) throw new NotFoundException({ error: 'not found' })
-    // Same FK-violation reasoning as companies.controller.ts: check before the DB refuses it the hard way.
-    if (await userOwnsRows(db, id)) {
+    const outcome = await deleteCompanyUser(db, companyId, id)
+    if (outcome === 'not-found') throw new NotFoundException({ error: 'not found' })
+    // Same FK-violation reasoning as companies.controller.ts: refused before the DB refuses it the hard way.
+    if (outcome === 'owns-rows') {
       throw new ConflictException({ error: 'cannot delete a user who owns products or orders' })
     }
-    const deleted = await db
-      .delete(users)
-      .where(and(eq(users.id, id), eq(users.companyId, companyId)))
-      .returning({ id: users.id })
-    if (deleted.length === 0) throw new NotFoundException({ error: 'not found' })
     return { ok: true }
   }
 

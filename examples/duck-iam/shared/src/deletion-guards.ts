@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import type { AppDb } from './iam'
 import { orders, products, users } from './schema'
 
@@ -19,4 +19,26 @@ export async function userOwnsRows(db: AppDb, userId: string): Promise<boolean> 
   if (product) return true
   const [order] = await db.select({ id: orders.id }).from(orders).where(eq(orders.ownerId, userId)).limit(1)
   return !!order
+}
+
+/** What `deleteCompanyUser` did, for each framework's `DELETE /users/:id` to answer. */
+export type DeleteUserOutcome = 'deleted' | 'not-found' | 'owns-rows'
+
+// DELETE /users/:id, written once so all four frameworks check in the same order.
+export async function deleteCompanyUser(db: AppDb, companyId: string, userId: string): Promise<DeleteUserOutcome> {
+  // SECURITY: find the user within the caller's company before anything else. Another company's
+  // user then gets the same 'not-found' as an id that does not exist, and nothing below says
+  // whether they exist or own rows.
+  const [member] = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.id, userId), eq(users.companyId, companyId)))
+    .limit(1)
+  if (!member) return 'not-found'
+  if (await userOwnsRows(db, member.id)) return 'owns-rows'
+  const deleted = await db
+    .delete(users)
+    .where(and(eq(users.id, member.id), eq(users.companyId, companyId)))
+    .returning({ id: users.id })
+  return deleted.length === 0 ? 'not-found' : 'deleted'
 }
