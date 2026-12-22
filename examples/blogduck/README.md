@@ -143,12 +143,16 @@ The NestJS integration gives you `@Authorize` - a typed decorator that checks pe
 ```ts
 @Post()
 @Authorize({ action: 'create', resource: 'post' })
-create(@Req() req: SessionRequest, @Body() body: { title: string; body: string }) {
+create(@Req() req: SessionRequest, @Body() body: unknown) {
   // Only reached if the session's user has 'create' permission on 'post'
   if (req.user === undefined) throw new UnauthorizedException()
-  return this.posts.create(req.user.id, body)
+  const { title, body: text } = writableFields(body)
+  if (title === undefined || text === undefined) throw new BadRequestException('A post needs a title and a body.')
+  return this.posts.create(req.user.id, { body: text, title })
 }
 ```
+
+The handlers take only the title and the body from the request. The author is the session's user and the id is the database's, so a body naming either changes neither, and an edit keeps the author.
 
 Behind the scenes, `main.ts` runs `sessionMiddleware` before every route. It checks the session the request carries in `Authorization: Bearer`, its signature and its expiry, and sets `req.user` from it. The global `AccessGuard` is `iamNestAccessGuard` with its default `getUserId`, which reads `req.user.id`. It looks up that user's roles in the database, resolves inherited permissions, and evaluates the request. Without a valid session an `@Authorize` route answers 401. A user the rules do not allow gets 403. Nothing reads `x-user-id` or any other header the caller fills in. You write one guard, register it once, and every `@Authorize` decorator just works.
 

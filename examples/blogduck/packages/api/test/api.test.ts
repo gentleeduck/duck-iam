@@ -165,12 +165,39 @@ describe('the API takes the user from the session', () => {
 
   test("writes the session's user as the author of a new post", async () => {
     const res = await fetch(`${api.url}/posts`, {
-      body: JSON.stringify({ body: 'Signed in as Bob.', title: 'From Bob' }),
+      body: JSON.stringify({ authorId: 'charlie', body: 'Signed in as Bob.', id: 99, title: 'From Bob' }),
       headers: { ...sessionOf('bob'), 'content-type': 'application/json', 'x-user-id': 'charlie' },
       method: 'POST',
     })
     expect(res.status).toBe(201)
-    expect(((await res.json()) as { authorId: string }).authorId).toBe('bob')
+    // The id is the database's, the next one after the three seeded posts.
+    expect(await res.json()).toMatchObject({ authorId: 'bob', id: 4 })
+  })
+
+  test('keeps the author and the id when a post is edited', async () => {
+    const asBob = { ...sessionOf('bob'), 'content-type': 'application/json' }
+    const res = await fetch(`${api.url}/posts/1`, {
+      body: JSON.stringify({ authorId: 'charlie', id: 7, title: 'Edited by Bob' }),
+      headers: asBob,
+      method: 'PUT',
+    })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      authorId: 'alice',
+      body: 'This is the first post.',
+      id: 1,
+      title: 'Edited by Bob',
+    })
+
+    // An edit with nothing a client may change is refused, and changes nothing.
+    const authorOnly = await fetch(`${api.url}/posts/1`, {
+      body: JSON.stringify({ authorId: 'charlie' }),
+      headers: asBob,
+      method: 'PUT',
+    })
+    expect(authorOnly.status).toBe(400)
+    const posts = (await (await fetch(`${api.url}/posts`)).json()) as { authorId: string; id: number }[]
+    expect(posts.find((p) => p.id === 1)?.authorId).toBe('alice')
   })
 
   test("serves the session user's permission map", async () => {
