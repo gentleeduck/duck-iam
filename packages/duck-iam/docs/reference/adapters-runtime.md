@@ -815,9 +815,14 @@ and an `HSET` in one script, which answers `1` when it wrote and otherwise what
 the field holds. It does not answer what the field held, because a row that is
 not UTF-8, written by another client, never equals what was read in the script
 but reads back the same, so that answer would look like a write. `_disinherit`
-reports such a row and throws at once. Without `eval` it is `_latestField` just
-before the `HSET`, which leaves a `saveRole` that lands between those two
-commands lost. A row that changed since it was read is rewritten from what it
+reports such a row and throws at once. Without `eval`, or when the server
+refuses the script (`isEvalRefused`: `NOPERM`, or `ERR unknown command`), it is
+`_setFieldIfReadAgain`, `_latestField` just before the `HSET`, which leaves a
+`saveRole` that lands between those two commands lost. Up to 6.0.0 `deleteRole`
+sent no `EVAL` here, so a refusal does not make it reject: once that write has
+run, `_warnEvalRefused` warns once per adapter, and the script is tried again on
+each later write, so granting `+eval` closes the race. Any other error of the
+script is thrown. A row that changed since it was read is rewritten from what it
 holds now, `REWRITE_TRIES` (5) writes at most, and then the row is reported and
 the rewrite throws. A row that is gone stays gone. Up to 6.0.0 the rewrite wrote
 the copies it read at the start back, so a `saveRole` that landed meanwhile was
@@ -843,11 +848,13 @@ Before 6.0.1 the sweep sent `KEYS` through the client. Behind an ioredis
 `keyPrefix` it found no set at all, and on a `Cluster` only one master's, and
 the grants it missed came back with the role id.
 
-So on ioredis the Redis user needs `+scan` now, and `+eval` for the `inherits`
-rewrite, which sends `_SET_IF_HELD_LUA` on every client that has `eval`. Without
-one of them `deleteRole` rejects with `NOPERM` after the role is gone: grant the
-permission and call `deleteRole` again. The Redis adapter page shows how to find
-the former holders of a role that was deleted on 6.0.0 and saved again since.
+So on ioredis the Redis user needs `+scan` now. Without it `deleteRole` rejects
+with `NOPERM` after the role is gone: grant it and call `deleteRole` again. The
+`inherits` rewrite sends `_SET_IF_HELD_LUA` on every client that has `eval`, and
+`+eval` closes its race; a server that refuses the script gets the write without
+`eval`, and `deleteRole` does not reject for that. The Redis adapter page shows
+how to find the former holders of a role that was deleted on 6.0.0 and saved
+again since.
 
 The sweep cannot see a grant that is not there yet. `assignRole` checks the role,
 then `SADD`s, and a `deleteRole` from another process can run its `HDEL` and its

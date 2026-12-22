@@ -100,6 +100,8 @@ export class IamRedisAdapter<
    */
   private _assignmentWriteLocks = new Map<string, Promise<unknown>>()
   private _migrateLegacyAssignments: boolean
+  /** Whether this adapter has said that the server refuses `EVAL`; it says so once. */
+  private _evalRefusedWarned = false
 
   constructor(config: IamRedis.IConfig<TClient>) {
     this._client = config.client
@@ -497,26 +499,47 @@ export class IamRedisAdapter<
   /**
    * Sets `field` of hash `key` to `next` only while it holds `expected`. Answers whether it did, and if not what the
    * field holds now, `null` once it is gone.
-   * SECURITY: with `eval`, one Lua script, so no write lands between the compare and the set. Without it, the field is
-   * read again just before the set, and a write landing between those two commands is still overwritten.
+   * SECURITY: with `eval`, one Lua script, so no write lands between the compare and the set. Without it, or when the
+   * server refuses the script, the field is read again just before the set, and a write landing between those two
+   * commands is still overwritten.
    */
-  private async _setFieldIfHeld(
-    key: string,
-    field: string,
-    expected: string,
-    next: string,
-  ): Promise<{ readonly written: true } | { readonly written: false; readonly held: string | null }> {
+  private async _setFieldIfHeld(key: string, field: string, expected: string, next: string): Promise<SetOutcome> {
     const evalFn = this._client.eval
-    if (evalFn !== undefined) {
-      const reply = await evalFn.call(this._client, IamRedisAdapter._SET_IF_HELD_LUA, 1, key, field, expected, next)
-      if (reply === 1) return { written: true }
-      if (reply !== null && typeof reply !== 'string') throw unreadableReply('EVAL')
-      return { held: reply, written: false }
+    if (evalFn === undefined) return this._setFieldIfReadAgain(key, field, expected, next)
+    let reply: unknown
+    try {
+      reply = await evalFn.call(this._client, IamRedisAdapter._SET_IF_HELD_LUA, 1, key, field, expected, next)
+    } catch (error) {
+      // Up to 6.0.0 deleteRole sent no EVAL here, so a patch must not make it need `+eval`: a server that refuses the
+      // script gets the write a client without `eval` gets. It is tried again each time, so granting `+eval` is enough.
+      if (!isEvalRefused(error)) throw error
+      const outcome = await this._setFieldIfReadAgain(key, field, expected, next)
+      this._warnEvalRefused(error)
+      return outcome
     }
+    if (reply === 1) return { written: true }
+    if (reply !== null && typeof reply !== 'string') throw unreadableReply('EVAL')
+    return { held: reply, written: false }
+  }
+
+  /** {@link _setFieldIfHeld} without `eval`: the field is read again just before the `HSET`, which leaves a race. */
+  private async _setFieldIfReadAgain(key: string, field: string, expected: string, next: string): Promise<SetOutcome> {
     const held = await this._latestField(key, field)
     if (held !== expected) return { held, written: false }
     await this._client.hset(key, field, next)
     return { written: true }
+  }
+
+  private _warnEvalRefused(error: unknown): void {
+    if (this._evalRefusedWarned) return
+    this._evalRefusedWarned = true
+    // The server's words without the arguments an unknown-command error repeats, which hold the script and the row.
+    const reason = toErrorMessage(error).split(', with args beginning with')[0]
+    console.warn(
+      `[@gentleduck/iam:redis] the server refused EVAL (${reason}), so deleteRole writes each role ` +
+        'that inherits the deleted one back by reading it again just before the HSET. A saveRole that lands between ' +
+        'those two commands is lost. Grant the Redis user +eval to close that race.',
+    )
   }
 
   /**
@@ -917,6 +940,20 @@ function unsweptSets(left: readonly string[], firstError: string): string {
 
 /** How many times the inherits rewrite writes one role row back before it gives up on a row that keeps changing. */
 const REWRITE_TRIES = 5
+
+/** What a compare-and-set did: wrote, or found the field holding something else, `null` once it is gone. */
+type SetOutcome = { readonly written: true } | { readonly written: false; readonly held: string | null }
+
+/**
+ * Whether `error` is the server refusing `EVAL` itself: an ACL without `+eval` answers `NOPERM`, and a server without
+ * the command, such as one that renamed it away, answers `ERR unknown command`.
+ * NOTE: a `NOPERM` for a key or for a command inside the script is taken for one too. The write without `eval` then
+ * meets the same refusal and rejects with it, before any warning, so it never makes a write the ACL forbids.
+ */
+function isEvalRefused(error: unknown): boolean {
+  const message = toErrorMessage(error)
+  return message.startsWith('NOPERM') || /^ERR unknown command\b/i.test(message)
+}
 
 /** `[cursor, names]`, as ioredis answers `SCAN`. */
 function isScanReply(reply: unknown): reply is [string, string[]] {

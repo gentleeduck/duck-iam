@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IamEngine } from '../../../core'
 import { hasIamErrorCode } from '../../../core/errors'
 import type { AccessControl, IamAdapter } from '../../../core/types'
@@ -1407,6 +1407,15 @@ describe('deleteRole takes the inherits edges away before it sweeps the grants',
   })
 })
 
+/** A {@link FakeCluster} whose server refuses every `EVAL` with `refusal`, as one whose ACL has no `+eval` does. */
+function refusingEval(refusal = "NOPERM User iam has no permissions to run the 'eval' command"): FakeCluster {
+  const cluster = new FakeCluster()
+  cluster.eval = async () => {
+    throw new Error(refusal)
+  }
+  return cluster
+}
+
 // SECURITY: the inherits rewrite read every role row once and wrote each changed copy back. A `saveRole` landing in
 // between was undone, a permission it took away included, and a role deleted in between was stored again.
 describe("deleteRole's inherits rewrite writes a role back only over the row it read", () => {
@@ -1416,7 +1425,17 @@ describe("deleteRole's inherits rewrite writes a role back only over the row it 
   const clients = [
     ['a client without eval, which reads the row again before the write', () => new FakeIoredis(new AuthFakeRedis())],
     ['a client with eval, which compares and writes in one script', () => new FakeCluster()],
+    ['a client whose server refuses EVAL, which reads the row again before the write', () => refusingEval()],
   ] as const
+
+  // The client whose server refuses EVAL warns that the race stays open; the warning has its own tests below.
+  let warn: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    warn.mockRestore()
+  })
 
   /** Runs `during` once, right after the rewrite has read the roles hash. */
   function afterTheRolesAreRead(client: IamRedis.ILike, during: () => Promise<unknown>): void {
@@ -1589,6 +1608,98 @@ describe("deleteRole's inherits rewrite writes a role back only over the row it 
     expect(editor?.name).toBe('Editor v1 \uFFFD')
     expect(editor?.inherits ?? []).toEqual([])
     expect(errors).toEqual([])
+    expect(await heldAfterRecreate(adapter)).toEqual([])
+  })
+})
+
+// SECURITY: up to 6.0.0, deleteRole sent no EVAL outside the legacy migration, so a patch must not make it need `+eval`.
+// A server that refuses the rewrite's script gets the write a client without eval gets, and the race that leaves open
+// is named once.
+describe('a server that refuses EVAL still loses the inherits edges to a deleted role', () => {
+  const editor: AccessControl.IRole = { id: 'editor', inherits: ['admin'], name: 'Editor', permissions: [] }
+  const viewer: AccessControl.IRole = { id: 'viewer', inherits: ['admin'], name: 'Viewer', permissions: [] }
+
+  /** Every `console.warn` that `run` makes, as one string per call. */
+  async function warningsDuring(run: () => Promise<void>): Promise<string[]> {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await run()
+      return warn.mock.calls.map((args) => args.map(String).join(' '))
+    } finally {
+      warn.mockRestore()
+    }
+  }
+
+  it.each([
+    ['NOPERM', "NOPERM User iam has no permissions to run the 'eval' command", 'NOPERM User iam has no permissions'],
+    [
+      'an unknown command',
+      `ERR unknown command 'eval', with args beginning with: 'local held' '1' 'iam:roles' 'editor' '{"id":"editor"'`,
+      "ERR unknown command 'eval')",
+    ],
+  ])('%s: the edges go, deleteRole resolves, and the adapter warns once', async (_label, refusal, said) => {
+    const { adapter, errors } = setup(refusingEval(refusal))
+    const warnings = await warningsDuring(async () => {
+      for (let round = 0; round < 2; round++) {
+        await grantAll(adapter)
+        await adapter.saveRole(editor)
+        await adapter.saveRole(viewer)
+        await adapter.deleteRole('admin')
+        expect((await adapter.getRole('editor'))?.inherits ?? []).toEqual([])
+        expect((await adapter.getRole('viewer'))?.inherits ?? []).toEqual([])
+      }
+    })
+
+    expect(warnings).toEqual([expect.stringMatching(/^\[@gentleduck\/iam:redis\] the server refused EVAL \(/)])
+    // An unknown-command error repeats the arguments, the script and the row among them; the warning leaves them out.
+    expect(warnings[0]).toContain(said)
+    expect(warnings[0]).not.toContain('with args')
+    expect(warnings[0]).toContain('+eval')
+    expect(errors).toEqual([])
+    expect(await heldAfterRecreate(adapter)).toEqual([])
+  })
+
+  it('each adapter warns once of its own', async () => {
+    const client = refusingEval()
+    const warnings = await warningsDuring(async () => {
+      for (const { adapter } of [setup(client), setup(client)]) {
+        await grantAll(adapter)
+        await adapter.saveRole(editor)
+        await adapter.deleteRole('admin')
+      }
+    })
+    expect(warnings).toHaveLength(2)
+  })
+
+  it('a refusal the write without eval meets as well rejects deleteRole once the grants are swept, and warns nothing', async () => {
+    const cluster = refusingEval()
+    const { adapter } = setup(cluster)
+    await grantAll(adapter)
+    await adapter.saveRole(editor)
+    const hset = cluster.hset.bind(cluster)
+    cluster.hset = async () => {
+      throw new Error("NOPERM User iam has no permissions to run the 'hset' command")
+    }
+    const warnings = await warningsDuring(async () => {
+      await expect(adapter.deleteRole('admin')).rejects.toThrow(/'hset' command/)
+    })
+    cluster.hset = hset
+
+    expect(warnings).toEqual([])
+    expect((await adapter.getRole('editor'))?.inherits).toEqual(['admin'])
+    expect(await heldAfterRecreate(adapter)).toEqual([])
+  })
+
+  it('any other EVAL error still rejects deleteRole once the grants are swept, and warns nothing', async () => {
+    const { adapter } = setup(refusingEval('Connection is closed.'))
+    await grantAll(adapter)
+    await adapter.saveRole(editor)
+    const warnings = await warningsDuring(async () => {
+      await expect(adapter.deleteRole('admin')).rejects.toThrow('Connection is closed.')
+    })
+
+    expect(warnings).toEqual([])
+    expect((await adapter.getRole('editor'))?.inherits).toEqual(['admin'])
     expect(await heldAfterRecreate(adapter)).toEqual([])
   })
 })
