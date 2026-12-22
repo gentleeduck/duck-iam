@@ -783,20 +783,20 @@ Keeping tenant ids out of the invalidator's log lines is done in `src/invalidato
 | The handler that runs is the one the check was made about. | the path refusals; asserted per-integration over real HTTP |
 | An engine throw denies rather than falling through, and does not leak the message. | fixed 500 bodies + `onError` defaults |
 
-**What checking the extractors' answers costs.** Every adapter checks each extractor's answer with `isThenable` before it uses one (§3 to §6). An allowed check whose extractors answer synchronously settles in as many microtasks as in 6.0.0, on every gate. It allocates a few bytes more. The checks themselves allocate nothing: with V8's inlining turned off, every gate is within 16 bytes of 6.0.0, the slots the extra locals take in an async guard's frame. But once the answers are checked, V8 inlines a check differently, and removes fewer of the objects it makes. Bytes per allowed check over 6.0.0, on Node 25.8, the mean of three runs of 20,000 checks a round:
+**What checking the extractors' answers costs.** Every adapter checks each extractor's answer with `isThenable` before it uses one (§3 to §6). An allowed check whose extractors answer synchronously settles in as many microtasks as in 6.0.0, on every gate. With a real engine it allocates a few bytes more. Bytes per allowed check over 6.0.0, on Node 25.8, with each gate alone in its own process, the median of three runs, each the last of five rounds of 20,000 checks:
 
 | Gate | With a stub `engine.can` | With a real engine |
 | --- | --- | --- |
-| Express `iamAccessMiddleware` | +7 | +6 |
-| Express `iamGuard` | +16 | +11 |
-| Hono `iamAccessMiddleware` | none | none |
-| Hono `iamGuard`, Hono 4 and Hono 5 | +8, +7 | +22, +47 |
-| Next `withIamAccess` | +7 | +1 |
-| Next `createIamNextMiddleware` | +27 | +11 |
-| Nest guard, resource named | +72 | +10 |
-| Nest guard, resource inferred | +8 | none |
+| Express `iamAccessMiddleware` | +73 | +9 |
+| Express `iamGuard` | +72 | +9 |
+| Hono `iamAccessMiddleware`, Hono 4 and Hono 5 | none | none |
+| Hono `iamGuard`, Hono 4 and Hono 5 | none | none |
+| Next `withIamAccess` | +115 | +9 |
+| Next `createIamNextMiddleware` | +14 | +21 |
+| Nest guard, resource named | +72 | +8 |
+| Nest guard, resource inferred | +8 | +8 |
 
-The stub's `can` is small enough for V8 to inline, so 6.0.0's shorter guards shed objects that a real engine keeps, which the Nest guard with a named resource shows most. In the Express and Hono middleware the step that runs once a promise answer settles is a module-level function, `canOnceSettled` in `src/shared/hook-answer.ts`, and every guard keeps one local per answer, which won back most of what the checks first cost. Writing them other ways, in a helper, without the `try`, or with the `{}` for `attributes` made at the call, changed nothing. Only leaving an answer unchecked wins the rest back, and an unchecked promise is the unhandled rejection this release fixes.
+With a real engine every gate is within 21 bytes of 6.0.0. The stub's `can` is small enough for V8 to inline, and 6.0.0's shorter code then lets V8 remove objects that the checked code keeps, which Next's `withIamAccess` shows most. The checks themselves allocate little: with V8's inlining turned off, every gate is within 16 bytes of 6.0.0 with either engine, the slots the extra locals take in an async gate's frame. `isThenable` (`src/shared/hook-answer.ts`) reads `then` as a property. Read through `Reflect.get`, it cost Express's `iamGuard` 226 more bytes an allowed check, and Hono's `iamGuard` 216, with a real engine and the gate alone in its process; a run of every gate in one process did not show it. In the Express and Hono middleware the step that runs once a promise answer settles is a module-level function, `canOnceSettled` in `src/shared/hook-answer.ts`, and every guard keeps one local per answer: written inside the check callback, that step made V8 allocate a context on every check, the synchronous ones too. Only leaving an answer unchecked wins the rest back, and an unchecked promise is the unhandled rejection this release fixes.
 
 ---
 

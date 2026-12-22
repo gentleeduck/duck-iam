@@ -585,6 +585,11 @@ Map indirection. **Leave `byActionResource` exactly as it is.**
 **`Reflect.get` in `resolve()` is not the problem.** Reflect.get loop 26,284,000
 ops/s, plain bracket access loop 25,930,000 ops/s. Statistically identical. Keep
 `Reflect.get`, it is there for prototype safety and it costs nothing.
+That holds for this synchronous loop, not for every call site. The server gates'
+`isThenable`, which reads `then` on each extractor answer, cost Express's
+`iamGuard` 226 more bytes an allowed check through `Reflect.get`, with the gate
+alone in its process, so it reads `then` as a property
+(`docs/reference/server.md` §9).
 
 **The per-call dependency bag is free.** `_loaderDeps()` and `_cacheBag()` build a
 fresh 10-field object on every call and I assumed that was garbage per request.

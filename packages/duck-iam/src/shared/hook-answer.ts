@@ -22,10 +22,13 @@ export function iamHookOr<TArgs extends unknown[]>(
  * True for anything `await` treats as a promise, so a hook's answer is awaited only when it is one.
  * NOTE: a copy of the engine's, so the server integrations do not import the engine. Reading `then` can throw, so call
  * it inside a `try`. Generic, so `isThenable(x) ? await x : x` keeps the type of a callback typed as synchronous.
+ * PERF: read as a property. Read through `Reflect.get`, it cost Express's `iamGuard` and Hono's over 200 bytes an
+ * allowed check, measured with one gate alone in its process. Still one read, and a getter that throws still throws.
  */
 export function isThenable<T>(value: T): value is T & PromiseLike<Awaited<T>> {
   if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return false
-  return typeof Reflect.get(value, 'then') === 'function'
+  const then = (value as { then?: unknown }).then
+  return typeof then === 'function'
 }
 
 /**

@@ -2042,6 +2042,25 @@ describe('an Express extractor that is async in plain JavaScript is awaited', ()
     expect(onError.mock.calls[0]?.[0]?.message).toBe('no then')
   })
 
+  // A gate reads an answer's `then` to tell a promise from a value. It reads it once: a getter there runs once a check.
+  it.each(ASYNC_EXTRACTORS.filter(([, , , value]) => typeof value === 'object'))(
+    '%s that answers an object reads its then once, and hands the engine that object',
+    async (_name, gate, key, value, arg) => {
+      let reads = 0
+      const answer = Object.defineProperty({ ...(value as object) }, 'then', {
+        get() {
+          reads++
+          return undefined
+        },
+      })
+      const engine = makeEngine()
+      const can = vi.spyOn(engine, 'can')
+      await gate({ engine, [key]: () => answer })(VIEWER_READ as never, makeRes() as never, vi.fn())
+      expect(reads).toBe(1)
+      expect(arg(can.mock.calls[0] ?? [])).toEqual(value)
+    },
+  )
+
   it('control: a synchronous extractor still answers without waiting a turn', async () => {
     const engine = makeEngine()
     const can = vi.spyOn(engine, 'can')
