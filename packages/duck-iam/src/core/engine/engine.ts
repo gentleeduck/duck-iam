@@ -2,6 +2,7 @@ import { IamLRUCache } from '../../shared/cache'
 import { iamBuildPermissionKey } from '../../shared/keys'
 import { iamIsReservedRefusal } from '../../shared/reserved'
 import { iamAsActionLiteral, iamAsResourceLiteral, iamAsRoleLiteral } from '../../shared/tenant-literals'
+import { textListProblem } from '../../shared/text-list'
 import { clearRegexCache } from '../conditions/conditions.libs'
 import { hasIamErrorCode, throwIamError } from '../errors'
 import { toErrorMessage } from '../errors/normalize'
@@ -47,6 +48,8 @@ import {
 } from './engine.libs'
 import { disposeInvalidator, preloadEngine, runHealthCheck } from './engine.lifecycle'
 import {
+  cachedRoles,
+  closedSubject,
   expiryOf,
   type IIamLoaderDeps,
   loadAllPolicies,
@@ -769,6 +772,16 @@ export class IamEngine<
     try {
       if (!loaded) assertOwnRequest(req)
       if (req.subject.roles == null) req = withSubject(req, withRoles(req.subject, []))
+      // SECURITY: see closedSubject. One this engine loaded is closed already.
+      let unclosed: readonly AccessControl.IRole[] | undefined
+      if (!loaded) {
+        const deps = this._loaderDeps()
+        const allRoles = cachedRoles(deps) ?? (await this._loadRoles())
+        const closed = closedSubject(deps, req.subject, allRoles, req.scope != null)
+        if (closed !== req.subject) req = withSubject(req, closed)
+        // Roles that cannot be read are left for `beforeEvaluate` to repair, and closed once it has.
+        if (textListProblem('subject.roles', req.subject.roles) !== undefined) unclosed = allRoles
+      }
       // PERF: spares most subjects the call. Only an empty list is passed over: what is no list must be refused.
       if (req.scope != null && req.subject.scopedRoles?.length !== 0) {
         const enriched = enrichSubjectWithScopedRoles(req.subject, req.scope, this._scopeMode, this._scopeCombine)
@@ -776,6 +789,10 @@ export class IamEngine<
       }
 
       req = await this._prepare(req, loaded)
+      if (unclosed !== undefined) {
+        const closed = closedSubject(this._loaderDeps(), req.subject, unclosed, false)
+        if (closed !== req.subject) req = withSubject(req, closed)
+      }
       verdict = await this._evaluateOnce(req, this._onPolicyErrorAdapter(), signals)
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error))

@@ -61,7 +61,7 @@ In development the decision names the rule that decided it, and that rule is the
 
 The copy is made before `beforeEvaluate` runs, and for the other hooks only when one of them runs. So an `onError` that never fires costs a check nothing. A hook that runs on every check, such as `afterEvaluate`, adds about half a microsecond for a subject with a dozen attributes.
 
-Three ordering facts that matter. First, `ensureEnvNow` runs **after** `beforeEvaluate`, so a hook that pins `environment.now` for a test or a replay wins; the engine only injects a clock when nobody set one. Second, the request is checked after the hook too, so the hook may turn a list that a catch-all route gave into text. Do not leave the scope or the roles to it: the scoped roles are merged before the hook runs. Third, `afterEvaluate`, `onDeny` and `onMetrics` all run outside the evaluation `try` block, which is what makes the throw semantics below possible.
+Three ordering facts that matter. First, `ensureEnvNow` runs **after** `beforeEvaluate`, so a hook that pins `environment.now` for a test or a replay wins; the engine only injects a clock when nobody set one. Second, the request is checked after the hook too, so the hook may turn a list that a catch-all route gave into text. Do not leave the scope or the roles to it: the scoped roles are merged before the hook runs. In `authorize()`, the roles you pass get the roles they inherit added before the hook as well, as in `can()`, so the hook sees them. Roles it repairs get them added after it. Third, `afterEvaluate`, `onDeny` and `onMetrics` all run outside the evaluation `try` block, which is what makes the throw semantics below possible.
 
 A check the engine denies without evaluating it takes a shorter path:
 

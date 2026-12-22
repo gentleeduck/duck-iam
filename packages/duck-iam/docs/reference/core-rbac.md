@@ -89,6 +89,12 @@ assignment rows ──> resolveSubject ──> ISubject { roles, scopedRoles, at
 Only at request time does `enrichSubjectWithScopedRoles` merge the scoped half
 into `roles` for the scope being asked about. Full sequence in §4.
 
+A subject handed to `authorize()` is closed the same way before anything reads
+it (`closedSubject` in `engine.loaders.ts`): its `roles`, and with a scope each
+of its `scopedRoles`, retagged by the same rule. The roles given keep their
+places and the inherited ones are appended. Up to 6.0.0 it was not, so a
+`targets.roles` or `subject.roles` condition saw only the ids the caller listed.
+
 ### Inheritance
 
 `resolveEffectiveRoles(assignedRoles, allRoles)` (`src/core/rbac/rbac.ts`)

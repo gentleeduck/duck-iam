@@ -52,6 +52,15 @@ export function withRoles(subject: IamRequest.ISubject, roles: readonly string[]
   return isPlain(subject) ? { ...subject, roles } : copyWith(subject, { roles }, 'subject.')
 }
 
+/** `subject` with other `roles` and `scopedRoles`. */
+export function withHeldRoles(
+  subject: IamRequest.ISubject,
+  roles: readonly string[],
+  scopedRoles: readonly IamRequest.IScopedRole[],
+): IamRequest.ISubject {
+  return isPlain(subject) ? { ...subject, roles, scopedRoles } : copyWith(subject, { roles, scopedRoles }, 'subject.')
+}
+
 /**
  * A copy of a cached subject that a hook or a caller may write to: every list and plain object in it is new, at any
  * depth, since a condition can read at any depth. An object of a class is kept, as the engine reads it through.

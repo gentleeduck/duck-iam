@@ -114,8 +114,8 @@ export function projectToSubject(
 
 `IamRequest.ISubject` has exactly four fields: `id`, `roles`, `scopedRoles?`, `attributes`. Everything a policy condition needs to read must be inside `attributes`, reachable at the dot-path `subject.attributes.<key>`. A value is a string, a number, a boolean, `null`, a list of those, or a flat record of them, so map objects and dates to one of these, as `factors` does above.
 
-<Callout tone="warning" title="List the inherited roles too, if a policy asks for one">
-The roles you project bring every permission they inherit. But a policy that selects on a role, through its target or a condition on `subject.roles`, sees only the roles you listed. `can()` expands them for you; in a projection, do it with `resolveEffectiveRoles(membership.roles, allRoles)` from `@gentleduck/iam/core`, where `allRoles` is your role catalog.
+<Callout tone="info" title="The engine adds the roles yours inherit">
+Project only the roles a membership holds. `authorize()` adds every role they inherit, from the engine's own role catalog, before anything reads them, as `can()` does. A policy that selects on a role, through its target or a condition on `subject.roles`, sees the inherited ones too, and so does `beforeEvaluate`. An inherited role that declares a scope of its own is held only at that scope. Up to 6.0.0 such a policy saw only the roles you listed, so a deny on an inherited role was skipped.
 </Callout>
 
 ## Use it in a handler

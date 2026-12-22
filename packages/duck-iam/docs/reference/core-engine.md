@@ -225,8 +225,9 @@ policy id. In production it is `can` with a wider return type.
 
 `authorize` when you already hold a resolved `ISubject` — a request middleware
 that resolved the subject once for several checks, or a caller injecting a
-synthetic subject. It skips `resolveSubject` entirely; `can`/`check` are thin
-wrappers that resolve and then call it.
+synthetic subject. It loads no subject, but it closes the one it is given over
+`inherits` as `resolveSubject` does (`closedSubject`, below); `can`/`check` are
+thin wrappers that resolve and then call it.
 
 `permissions` for a UI gate: one subject, many `(action, resource)` pairs. It
 resolves the subject and makes sure the compiled table is built once, then
@@ -256,6 +257,21 @@ flowchart TD
     N --> L
     L --> M["_emitMetrics(req, allowed, t0, failOpen)"]
 ```
+
+Between `B` and `C`, a subject the caller built gets the roles it inherits
+(`closedSubject` in `engine.loaders.ts`), against the cached `loadRoles()`. Its
+`roles` are closed over `inherits`, and with a scope each of its `scopedRoles`
+too, by the rule of section 9.1. The roles given keep their places and the
+inherited ones are appended, so a condition that reads one by its place still
+finds it. A subject whose roles inherit nothing is passed on as it is, with no
+allocation. Up to 6.0.0 there was no closure here, so a deny whose
+`targets.roles` or `subject.roles` condition names an inherited role was
+skipped. Roles that are not a list of text are left for `beforeEvaluate` to
+repair, and what it returns is closed after `F`. A role a hook adds is taken as
+it is, as in `can()`. A role nothing defines is not reported here, since the ids
+come from the caller. The role list is read before `J`: when it is not cached
+and the adapter fails, a request with the reserved token is denied as an
+evaluation error, and `onError` gets the failure.
 
 The hooks of a check that the engine loaded the subject for get a copy of it
 (`detachedSubject`): every list and plain object in it is new, at any depth, an
@@ -1441,6 +1457,8 @@ scope the assignment never recorded. Only the roles reached *through*
 inheritance get retagged with their own `IRole.scope`, falling back to the row's
 scope when the inherited role declares none, or `'*'`, which means the same.
 `engine-cross-scope-inheritance.test.ts` pins all four corners of this.
+`closedSubject` applies the same rule (`inheritedScope`) to the scoped roles of a
+subject `authorize()` is given, appending the inherited ones after the list.
 
 ### 9.2 Load shedding
 
