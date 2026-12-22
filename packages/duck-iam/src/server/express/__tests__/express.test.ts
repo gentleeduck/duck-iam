@@ -1301,6 +1301,51 @@ class ExpressLikeResponse extends ServerResponse {
     )
   }
 
+  /**
+   * Sends a file as Express's `sendFile` does: {@link FILE_LOOKUP_MS} later, once the file is found, it reads
+   * `headersSent` itself rather than call `setHeader`. Once the headers went out, it hands its error to the callback,
+   * or without one to Express, whose error handler destroys the connection, so the next request on it fails. A path
+   * with `missing` in it names no file: Express's error handler answers that with a 404.
+   */
+  sendFile(path: string, options?: FileOptions | FileCallback, callback?: FileCallback): void {
+    this.transfer(path, typeof options === 'function' ? options : callback)
+  }
+
+  /** Sends a file as an attachment, as Express's `download` does: through `sendFile`, with the same callback. */
+  download(path: string, ...rest: unknown[]): void {
+    this.sendFile(
+      path,
+      {},
+      rest.find((arg): arg is FileCallback => typeof arg === 'function'),
+    )
+  }
+
+  /** Express 4's deprecated `sendfile`, which sends the file itself rather than through `sendFile`. */
+  sendfile(path: string, options?: FileOptions | FileCallback, callback?: FileCallback): void {
+    this.transfer(path, typeof options === 'function' ? options : callback)
+  }
+
+  private transfer(path: string, done: FileCallback | undefined): void {
+    setTimeout(() => {
+      const sent = this.headersSent
+      if (!sent && !path.includes('missing')) {
+        this.setHeader('content-type', 'text/html')
+        this.end(`<h1>${path}</h1>`)
+        done?.()
+        return
+      }
+      const err = new Error(sent ? "Can't set headers after they are sent." : 'Not Found')
+      if (done) return done(err)
+      if (!sent) {
+        this.statusCode = 404
+        this.end('Not Found')
+        return
+      }
+      this.refused.push(err)
+      this.destroy()
+    }, FILE_LOOKUP_MS)
+  }
+
   /** Runs an answer as a timer or a callback does: a throw from it reaches no one. */
   late(answer: () => void): void {
     try {
@@ -1319,6 +1364,35 @@ class ExpressLikeResponse extends ServerResponse {
 }
 
 type LateHook = (req: unknown, res: ExpressLikeResponse) => unknown
+
+/** The callback Express's file methods call once the file is sent, or with the error that stopped them. */
+type FileCallback = (err?: Error) => void
+
+/** The options of Express's file methods that these tests pass. */
+type FileOptions = { root?: string }
+
+/** How long {@link ExpressLikeResponse} takes to find a file, as a real lookup takes a moment after the call returns. */
+const FILE_LOOKUP_MS = 2
+
+/**
+ * Each way a hook can send a file through Express, the method it calls, and whether it passes a callback. The callback
+ * may come second, third or, for `download`, fourth, and Express takes the first function after the path.
+ */
+const FILE_ANSWERS: [string, string, boolean, (r: ExpressLikeResponse, done: FileCallback) => void][] = [
+  ['sendFile(path)', 'sendFile', false, (r) => r.sendFile('/views/403.html')],
+  ['sendFile(path, fn)', 'sendFile', true, (r, done) => r.sendFile('/views/403.html', done)],
+  ['sendFile(path, options, fn)', 'sendFile', true, (r, done) => r.sendFile('403.html', { root: '/views' }, done)],
+  ['download(path)', 'download', false, (r) => r.download('/files/report.pdf')],
+  ['download(path, fn)', 'download', true, (r, done) => r.download('/files/report.pdf', done)],
+  [
+    'download(path, filename, options, fn)',
+    'download',
+    true,
+    (r, done) => r.download('/files/report.pdf', 'report.pdf', {}, done),
+  ],
+  ['sendfile(path), Express 4', 'sendfile', false, (r) => r.sendfile('/views/403.html')],
+  ['sendfile(path, fn), Express 4', 'sendfile', true, (r, done) => r.sendfile('/views/403.html', done)],
+]
 
 /** Runs one refused request through a gate whose hook is `hook`, and checks the route never ran. */
 type Refuse = (hook: LateHook) => (res: ExpressLikeResponse) => Promise<void>
@@ -1430,6 +1504,99 @@ describe('an Express hook that answers late keeps its answer, and never stops th
       } finally {
         warned.mockRestore()
       }
+    })
+
+    // A late `sendFile` or `download` went around the dropped methods: Express reads `headersSent` itself and passed
+    // its error to the callback, or to its error handler, which destroyed the connection, so the next request on a
+    // kept-alive socket failed.
+    it.each(FILE_ANSWERS)(
+      'a %s after its time is up is dropped and logged, and its callback gets no error',
+      async (_call, method, withCallback, send) => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+        try {
+          const res = new ExpressLikeResponse()
+          const calledWith: unknown[][] = []
+          const done = refuse((_req, r) => {
+            setTimeout(() => r.late(() => send(r, (...args) => calledWith.push(args))), GRACE_MS + 500)
+          })(res)
+          await vi.advanceTimersByTimeAsync(GRACE_MS)
+          await done
+          await vi.advanceTimersByTimeAsync(500 + FILE_LOOKUP_MS)
+          const sent = await res.sent()
+          expect(res.refused).toEqual([])
+          expect(res.destroyed).toBe(false)
+          expect(sent).toEqual(fallback)
+          expect(calledWith).toEqual(withCallback ? [[]] : [])
+          expect(warned).toHaveBeenCalledOnce()
+          expect(String(warned.mock.calls[0]?.[0])).toContain(`dropped a late ${method}()`)
+        } finally {
+          warned.mockRestore()
+        }
+      },
+    )
+
+    it('the callback of a late sendFile that throws has its error logged, and nothing throws', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      try {
+        const res = new ExpressLikeResponse()
+        const cleanUp = () => {
+          throw new Error('temporary file already gone')
+        }
+        const done = refuse((_req, r) => {
+          setTimeout(() => r.late(() => r.sendFile('/tmp/report.pdf', cleanUp)), GRACE_MS + 500)
+        })(res)
+        await vi.advanceTimersByTimeAsync(GRACE_MS)
+        await done
+        await vi.advanceTimersByTimeAsync(500 + FILE_LOOKUP_MS)
+        expect(await res.sent()).toEqual(fallback)
+        expect(logged).toHaveBeenCalledOnce()
+        expect(String(logged.mock.calls[0]?.[0])).toContain('the callback of a late sendFile()')
+      } finally {
+        warned.mockRestore()
+        logged.mockRestore()
+      }
+    })
+
+    it('control: a hook that sends a file within its time keeps that answer', async () => {
+      const res = new ExpressLikeResponse()
+      const calledWith: unknown[][] = []
+      await refuse((_req, r) => {
+        setTimeout(() => r.late(() => r.sendFile('/views/403.html', (...args) => calledWith.push(args))), 5)
+      })(res)
+      expect(await res.sent()).toEqual({ body: '<h1>/views/403.html</h1>', status: 200 })
+      expect(res.refused).toEqual([])
+      expect(calledWith).toEqual([[]])
+    })
+
+    // A file is found only after the call that sends it returns. One the hook started just before its time was up was
+    // found once the default had gone out, and Express then destroyed the connection.
+    it('a file the hook starts to send just before its time is up keeps its answer', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const res = new ExpressLikeResponse()
+      const done = refuse((_req, r) => {
+        setTimeout(() => r.late(() => r.sendFile('/views/403.html')), GRACE_MS - 1)
+      })(res)
+      await vi.advanceTimersByTimeAsync(GRACE_MS + FILE_LOOKUP_MS)
+      await done
+      expect(res.refused).toEqual([])
+      expect(res.destroyed).toBe(false)
+      expect(await res.sent()).toEqual({ body: '<h1>/views/403.html</h1>', status: 200 })
+    })
+
+    it('a file under way whose callback answers nothing gets the default once its time is up again', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const res = new ExpressLikeResponse()
+      const done = refuse((_req, r) => {
+        setTimeout(() => r.late(() => r.sendFile('/views/missing.html', () => undefined)), GRACE_MS - 1)
+      })(res)
+      await vi.advanceTimersByTimeAsync(GRACE_MS)
+      expect(res.headersSent).toBe(false)
+      await vi.advanceTimersByTimeAsync(GRACE_MS)
+      await done
+      expect(await res.sent()).toEqual(fallback)
     })
 
     it('a client that leaves while the hook may still answer ends the wait, and nothing is sent', async () => {

@@ -15,9 +15,11 @@ One that fails halfway through its answer has the response cut off, so the clien
 request open until the client gave up. A hook may still answer after it returns, as `res.render` always does on
 Express 5 and as code that answers from a callback does, so the gate now gives it a second. If it has sent nothing by
 then, the gate sends 403, 401 or 500 for its outcome, as Hono and Next do. An answer that comes later than that is
-dropped and logged with `console.warn`, instead of throwing and stopping the process. If one of your hooks answers more
-than a second after it returns, as one that waits on a slow callback can, it now loses its answer to the default: make
-the hook `async` and await that work, since the gate waits for an async hook.
+dropped and logged with `console.warn`, instead of throwing and stopping the process. A late `res.sendFile` or
+`res.download` is dropped too, and a callback given to it is called without an error, since Express would refuse the
+file and close the connection. A file the hook started to send within the second gets one more second to be found. If
+one of your hooks answers more than a second after it returns, as one that waits on a slow callback can, it now loses
+its answer to the default: make the hook `async` and await that work, since the gate waits for an async hook.
 
 **An admin `authorize` must return `true` or an actor to let a caller in.** The admin routers of all four frameworks
 took any truthy answer as a yes. In development mode `engine.check()` answers a decision object, which is truthy even

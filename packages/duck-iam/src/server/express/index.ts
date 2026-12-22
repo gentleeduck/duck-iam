@@ -152,6 +152,13 @@ const LATE_ANSWER_MS = 1000
 const HEADER_METHODS = ['setHeader', 'appendHeader', 'setHeaders', 'removeHeader', 'writeHead'] as const
 const BODY_METHODS = ['write', 'end'] as const
 
+/**
+ * Express's methods that send a file. Each reads `headersSent` itself rather than call the methods above, and once it
+ * is true passes its error to the callback, or without one to Express's error handler, which destroys the connection:
+ * the next request on it fails. `sendfile` is Express 4's deprecated spelling, which does not go through `sendFile`.
+ */
+const FILE_METHODS = ['sendFile', 'download', 'sendfile'] as const
+
 /** Responses whose late answers are already dropped, so a second hook that fails does not wrap them again. */
 const guarded = new WeakSet<object>()
 
@@ -181,11 +188,12 @@ function logHookFailure(message: string, err: Error): void {
 }
 
 /**
- * Makes an answer that comes after the request was answered harmless: a call Node would refuse is dropped, and the
- * first one is logged. Every other call goes through as before.
+ * Makes an answer that comes after the request was answered harmless: a call Node or Express would refuse is dropped,
+ * and the first one is logged. Every other call goes through as before.
  * SECURITY: a hook can answer from a timer or a callback, outside anything the gate awaits. Once the gate or `onError`
  * has answered for it, Node refuses that answer with a throw nothing catches, or an `'error'` nothing listens for, and
- * either stops the process: one request could take the server down.
+ * either stops the process: one request could take the server down. Express refuses a file it is asked to send then,
+ * and closes the connection.
  */
 function dropLateAnswers(res: Res, hook: string): void {
   if (guarded.has(res)) return
@@ -202,6 +210,7 @@ function dropLateAnswers(res: Res, hook: string): void {
   }
   for (const method of HEADER_METHODS) dropOnceRefused(res, method, 'headers', drop)
   for (const method of BODY_METHODS) dropOnceRefused(res, method, 'end', drop)
+  for (const method of FILE_METHODS) dropFileOnceRefused(res, method, drop, hook)
 }
 
 /**
@@ -218,6 +227,35 @@ function dropOnceRefused(res: Res, method: string, after: 'headers' | 'end', dro
     // `write` answers whether to go on writing: yes, so a pipe drains into nothing rather than wait forever.
     return method === 'write' ? true : this
   })
+}
+
+/**
+ * Wraps one of the {@link FILE_METHODS} so it is dropped once the headers went out, as the methods above are. Its
+ * callback, if it has one, is then called on a later turn, as Express calls it, and with no error: one that passes its
+ * error on to `next`, as Express's own default does, would have Express destroy the connection after all.
+ */
+function dropFileOnceRefused(res: Res, method: string, drop: (method: string) => void, hook: string): void {
+  const original: unknown = Reflect.get(res, method)
+  if (typeof original !== 'function') return
+  Reflect.set(res, method, function dropped(this: unknown, ...args: unknown[]): unknown {
+    if (!headersSent(res)) return Reflect.apply(original, this, args)
+    drop(method)
+    // Express takes the first function after the path as the callback: `(path, fn)`, `(path, options, fn)`, and for
+    // `download` also `(path, filename, options, fn)`.
+    const last = method === 'download' ? 4 : 3
+    const callback = args.slice(1, last).find((arg): arg is () => unknown => typeof arg === 'function')
+    if (callback) queueMicrotask(() => callDropped(callback, method, hook))
+    return undefined
+  })
+}
+
+/** Calls the callback of a dropped file method. It runs outside anything that would catch a throw, so one is logged. */
+function callDropped(callback: () => unknown, method: string, hook: string): void {
+  try {
+    callback()
+  } catch (err) {
+    logHookFailure(`the callback of a late ${method}() after ${hook} threw`, toError(err))
+  }
 }
 
 /**
@@ -245,13 +283,35 @@ function lateAnswer(res: Res): Promise<void> {
   })
 }
 
+/** Responses a hook started to send a file on while the gate waited for its answer. */
+const sendingFile = new WeakSet<object>()
+
+/**
+ * Notes on `res` that one of the {@link FILE_METHODS} was called, and runs the call as it did. Its headers go out only
+ * once the file is found, after the call returns, so a file the hook started in time can be found after the time is up.
+ */
+function noteFileAnswers(res: Res): void {
+  for (const method of FILE_METHODS) {
+    const original: unknown = Reflect.get(res, method)
+    if (typeof original !== 'function') continue
+    Reflect.set(res, method, function noted(this: unknown, ...args: unknown[]): unknown {
+      sendingFile.add(res)
+      return Reflect.apply(original, this, args)
+    })
+  }
+}
+
 /**
  * Sends `fallback` for a hook that returned with nothing sent, once it has had {@link LATE_ANSWER_MS} to answer late,
- * as Hono and Next send theirs. An answer that comes later still is dropped. Nothing is sent once the client has left.
+ * as Hono and Next send theirs; a file it started to send in that time gets the time once more. An answer that comes
+ * later still is dropped. Nothing is sent once the client has left.
  */
 async function answerIfSilent(res: Res, fallback: (res: Res) => void, hook: string): Promise<void> {
   if (!awaitingAnswer(res)) return
+  noteFileAnswers(res)
   await lateAnswer(res)
+  // Sent the default while the file is looked up, Express would refuse the file and close the connection.
+  if (sendingFile.has(res) && awaitingAnswer(res)) await lateAnswer(res)
   if (!awaitingAnswer(res)) return
   dropLateAnswers(res, hook)
   fallback(res)
