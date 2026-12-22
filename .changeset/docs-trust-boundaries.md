@@ -7,9 +7,10 @@ server reference read the scope from an `x-org-id` or `x-tenant` header, while t
 alone. A member of one org could name that org and pass the check for a record of another org, unless the handler looked
 the row up inside the org itself. The samples now take the scope from the session. The docs say that a scope the request
 names, in a header, the path, the query or the body, is only a claim, and that the record must belong to the scope it is
-checked in. The code is unchanged. If you copied one of those samples, take the scope from your session, and check that
-each handler loads the record inside the org the check ran in, or that a policy denies when the record's org differs from
-`$scope`. `SECURITY.md` has a new section on this, "Scope sourcing".
+checked in. The `getScope` comments your editor shows say so as well, and no code changes. If you copied one of those
+samples, take the scope from your session, and check that each handler loads the record inside the org the check ran in,
+or that a policy denies when the record's org differs from `$scope`. `SECURITY.md` has a new section on this, "Scope
+sourcing".
 
 **One id per file holds only where the file system tells every spelling of a name apart.** The server overview promised
 one id per file however the path is written. That holds for slashes and dots only. macOS and Windows ignore case, and so

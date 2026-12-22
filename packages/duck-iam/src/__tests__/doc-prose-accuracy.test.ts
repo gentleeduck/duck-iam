@@ -300,6 +300,27 @@ describe('the docs say which request data is only a claim', () => {
     expect(overview).toContain('must belong to the scope it is checked in')
   })
 
+  // The option tables and the editor's hover text described `getScope` as reading the scope the request names, with no
+  // word that such a scope is only a claim.
+  it('every getScope row and comment that has the request name the scope calls it a claim', async () => {
+    const bad: string[] = []
+    for (const doc of await readerDocs()) {
+      for (const line of fenced(read(doc), false)) {
+        if (/^\|\s*`getScope`\s*\|/.test(line) && /\bnames\b/.test(line) && !/\bclaim\b/.test(line)) {
+          bad.push(`${doc}: ${line.slice(0, 100)}`)
+        }
+      }
+    }
+    for (const file of ['express', 'hono', 'next'].map((f) => `packages/duck-iam/src/server/${f}/index.ts`)) {
+      for (const m of read(file).matchAll(/\/\*\*((?:(?!\*\/)[\s\S])*)\*\/\s*getScope\?:/g)) {
+        const comment = m[1] ?? ''
+        if (/\bnames it\b/.test(comment) && !/\bclaim\b/.test(comment))
+          bad.push(`${file}: ${comment.trim().slice(0, 100)}`)
+      }
+    }
+    expect(bad).toEqual([])
+  })
+
   // With no org on the session the lookup ran as `{ orgId: undefined }`, which an ORM such as Prisma drops, so it found
   // a post of any org while the comment said a post of another org is not found.
   it('the overview sample looks nothing up when the session has no org', () => {
