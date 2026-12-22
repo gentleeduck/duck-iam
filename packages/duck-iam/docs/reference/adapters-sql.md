@@ -537,14 +537,17 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
   `utf8mb4_bin` is not enough: it ignores trailing spaces. On MySQL the adapter
   also keeps only rows whose ids are exactly the ones asked for (`_selectExact`,
   `_subjectAssignmentRows`, `isGrantAt`, all behind `_exactIds`), so a table not
-  yet migrated cannot hand one subject another's rows. Where the other spelling's
-  row cannot safely read as no row, `_selectExact(..., 'refuse')` throws
-  `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'`: the attribute read, whose
-  empty bag would pass a deny on `suspended`, the upsert, and `deletePolicy` and
-  `deleteRole`, which would remove the other spelling's row and leave the edges
-  that name it. Revokes are not checked, since they only take access away. The
-  exact read has no `LIMIT 1`, so a table of your own without the key still finds
-  the exact row among other spellings. The migration is on the Drizzle page, under
+  yet migrated cannot hand one subject another's rows. `_selectExact` takes what
+  to do with a row of another spelling. `'skip'` leaves it out, for `getRole`,
+  `getPolicy` and `_roleIsStored`. `'refuse-alone'` throws
+  `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'` when no exact row is
+  stored, for the attribute read, whose empty bag would pass a deny on
+  `suspended`. `'refuse'` throws whenever one is stored, for the upsert,
+  `deletePolicy` and `deleteRole`: their `WHERE` compares as the column does, so
+  it would reach that row too, and a delete would leave the edges that name it.
+  Revokes are not checked, since they only take access away. The exact read has
+  no `LIMIT 1`, so a table of your own without the key still finds the exact row
+  among other spellings. The migration is on the Drizzle page, under
   "Upgrading MySQL to exact ids". A number column of your own still matches:
   `iamIsExactId` compares it as its decimal text.
 - Only MySQL gets that check. On pg and sqlite the adapter takes rows as the

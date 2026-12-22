@@ -250,8 +250,8 @@ Before 6.0.1 these columns had the database default, `utf8mb4_0900_ai_ci`, which
 On MySQL the adapter also checks every row it reads, and keeps only the rows whose ids are exactly the ones it asked for. On a table not yet migrated, that stops another spelling from reading a subject's grants, or a role or policy. Where reading the other spelling's row as no row would be unsafe, the adapter refuses with `IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'` instead:
 
 - Reading attributes stored under another spelling of the subject. Read as no attributes, `ERIN` would pass a deny that tests the `suspended` of `erin`, so a check for `ERIN` is denied, and `onError` gets the refusal.
-- Saving a policy, a role or attributes under another spelling of a stored id, where 6.0.0 overwrote the stored row.
-- Deleting a policy or a role stored under another spelling. The delete would take the role of `admin` for `ADMIN`, and leave the `inherits` edges that name `admin`, so a role made again as `admin` would go to the holders of every role that inherits it.
+- Saving a policy, a role or attributes while another spelling of that id is stored, where 6.0.0 overwrote the stored row.
+- Deleting a policy or a role while another spelling of that id is stored. The delete would take the role of `admin` for `ADMIN`, and leave the `inherits` edges that name `admin`, so a role made again as `admin` would go to the holders of every role that inherits it.
 
 It does not cover everything there, so migrate as [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids) says. Until then:
 

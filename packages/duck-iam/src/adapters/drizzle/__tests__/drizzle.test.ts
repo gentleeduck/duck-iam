@@ -1235,6 +1235,31 @@ describe('IamDrizzleAdapter', () => {
         expect(await adapter.getSubjectAttributes('erin')).toEqual({ suspended: true })
       })
 
+      // SECURITY: the `WHERE` of an update or a delete compares as the column does, so it would reach the other row too.
+      it('writes and deletes nothing on a table of your own that holds the id and another spelling of it', async () => {
+        const { adapter, mock } = await setup()
+        mock.tables.attrs.push(
+          { data: { plan: 'free' }, subjectId: 'Erin' },
+          { data: { suspended: true }, subjectId: 'erin' },
+        )
+        await adapter.savePolicy({ algorithm: 'deny-overrides', id: 'p1', name: 'P', rules: [] })
+        mock.tables.policies.push({ ...mock.tables.policies[0], id: 'P1', name: 'Other' })
+        const before = structuredClone(mock.tables)
+        const outcomes = [
+          await outcomeOf(adapter.setSubjectAttributes('erin', { plan: 'pro' })),
+          await outcomeOf(adapter.savePolicy({ algorithm: 'allow-overrides', id: 'p1', name: 'P', rules: [] })),
+          await outcomeOf(adapter.deletePolicy('p1')),
+        ]
+        expect({ outcomes: outcomes.map(paramInvalid), tables: mock.tables }).toEqual({
+          outcomes: [
+            { name: 'subjectId', reason: 'collides' },
+            { name: 'id', reason: 'collides' },
+            { name: 'id', reason: 'collides' },
+          ],
+          tables: before,
+        })
+      })
+
       it('finds no role or policy under another spelling of its id', async () => {
         const { adapter } = await setup()
         await adapter.savePolicy({ algorithm: 'deny-overrides', id: 'p1', name: 'P', rules: [] })

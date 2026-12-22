@@ -196,20 +196,20 @@ export class IamPrismaAdapter<
     id: string,
     _opts?: IamAdapter.IReadOptions,
   ): Promise<AccessControl.IPolicy<TAction, TResource, TRole> | null> {
-    const row = await this._findExact(this._prisma.accessPolicy, id, 'absent')
+    const row = await this._findExact(this._prisma.accessPolicy, id, 'skip')
     return row ? this._readPolicy(row) : null
   }
 
   /**
    * The row `findUnique` answers for `id`, when it holds exactly that id.
    * SECURITY: a column that compares without case or accents, as the `utf8mb4_unicode_ci` ones Prisma makes on MySQL
-   * do, answers `ADMIN` with the row of `admin`. `'absent'` reads that row as none. `'refuse'` throws, for a write or a
+   * do, answers `ADMIN` with the row of `admin`. `'skip'` reads that row as none. `'refuse'` throws, for a write or a
    * delete, which would reach that row.
    */
   private async _findExact<TRow extends { readonly id: string }>(
     model: IamPrisma.IModelOps<TRow>,
     id: string,
-    otherSpelling: 'absent' | 'refuse',
+    otherSpelling: 'skip' | 'refuse',
   ): Promise<TRow | null> {
     const row = await model.findUnique({ where: { id } })
     if (!row) return null
@@ -294,7 +294,7 @@ export class IamPrismaAdapter<
     id: string,
     _opts?: IamAdapter.IReadOptions,
   ): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope> | null> {
-    const row = await this._findExact(this._prisma.accessRole, id, 'absent')
+    const row = await this._findExact(this._prisma.accessRole, id, 'skip')
     return row ? this._readRole(row) : null
   }
 
@@ -402,7 +402,7 @@ export class IamPrismaAdapter<
 
   /** Whether a role is stored under exactly `id`. */
   private async _roleIsStored(id: string): Promise<boolean> {
-    return (await this._findExact(this._prisma.accessRole, id, 'absent')) !== null
+    return (await this._findExact(this._prisma.accessRole, id, 'skip')) !== null
   }
 
   /** Removes the subject's assignment of `roleId`; with no `scope`, removes it in every scope. */

@@ -362,15 +362,18 @@ export class IamDrizzleAdapter<
   /**
    * The row whose `key` column, the table's primary key, holds `value`.
    * SECURITY: on MySQL it must hold exactly `value`. A table that still folds case and accents answers `ALICE` with the
-   * row of `alice`, so the rows are compared again. When only another spelling is stored, `'absent'` reads it as no
-   * row, and `'refuse'` throws: as no row, a bag would lose the attribute a deny tests, and a write or a delete would
-   * reach the other spelling's row.
+   * row of `alice`, so the rows are compared again. A row of another spelling, by `otherSpelling`:
+   * - `'skip'`: is left out, for a read where no row means no role or policy.
+   * - `'refuse-alone'`: throws when no exact row is stored, for the attribute read. As no row, the bag would lose the
+   *   attribute a deny tests.
+   * - `'refuse'`: throws whenever it is stored, for a write or a delete, whose `WHERE` compares as the column does and
+   *   would reach that row too.
    */
   private async _selectExact<T extends Readonly<Record<TKey, unknown>>, TKey extends 'id' | 'subjectId'>(
     table: IamDrizzle.DrizzleTable,
     key: TKey,
     value: string,
-    otherSpelling: 'absent' | 'refuse',
+    otherSpelling: 'skip' | 'refuse-alone' | 'refuse',
   ): Promise<T | undefined> {
     const query = this._db.select().from(table).where(this._eq(table[key], value))
     if (!this._exactIds) {
@@ -379,11 +382,16 @@ export class IamDrizzleAdapter<
     }
     // No `LIMIT 1`: a table of your own without the key can hold the other spelling too, and answer with it first.
     const rows: T[] = await query
+    let exact: T | undefined
+    let other = false
     for (const row of rows) {
-      if (iamIsExactId(row[key], value)) return row
+      if (exact === undefined && iamIsExactId(row[key], value)) exact = row
+      else if (!iamIsExactId(row[key], value)) other = true
     }
-    if (rows.length > 0 && otherSpelling === 'refuse') iamRefuseOtherSpelling(key)
-    return undefined
+    if (other && (otherSpelling === 'refuse' || (otherSpelling === 'refuse-alone' && exact === undefined))) {
+      iamRefuseOtherSpelling(key)
+    }
+    return exact
   }
 
   /**
@@ -601,7 +609,7 @@ export class IamDrizzleAdapter<
     id: string,
     _opts?: IamAdapter.IReadOptions,
   ): Promise<AccessControl.IPolicy<TAction, TResource, TRole> | null> {
-    const row = await this._selectExact<IamDrizzle.PolicyRow, 'id'>(this._t.policies, 'id', id, 'absent')
+    const row = await this._selectExact<IamDrizzle.PolicyRow, 'id'>(this._t.policies, 'id', id, 'skip')
     return row ? this._safeParsePolicy(row) : null
   }
 
@@ -641,7 +649,7 @@ export class IamDrizzleAdapter<
     id: string,
     _opts?: IamAdapter.IReadOptions,
   ): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope> | null> {
-    const row = await this._selectExact<IamDrizzle.RoleRow, 'id'>(this._t.roles, 'id', id, 'absent')
+    const row = await this._selectExact<IamDrizzle.RoleRow, 'id'>(this._t.roles, 'id', id, 'skip')
     return row ? this._safeParseRole(row) : null
   }
 
@@ -746,7 +754,7 @@ export class IamDrizzleAdapter<
 
   /** Whether a role is stored under exactly `id`. */
   private async _roleIsStored(id: string): Promise<boolean> {
-    return (await this._selectExact(this._t.roles, 'id', id, 'absent')) !== undefined
+    return (await this._selectExact(this._t.roles, 'id', id, 'skip')) !== undefined
   }
 
   /** Deletes every grant of `roleId`, in every scope and for every subject. */
@@ -970,12 +978,12 @@ export class IamDrizzleAdapter<
   ): Promise<
     { readonly ok: true; readonly attrs: IamPrimitives.Attributes } | { readonly ok: false; readonly error: Error }
   > {
-    // A bag stored only under another spelling throws, so a check fails closed and a write cannot land on it.
+    // A bag stored only under another spelling throws, so a check fails closed. The write refuses it on its own read.
     const row = await this._selectExact<IamDrizzle.AttrRow, 'subjectId'>(
       this._t.attrs,
       'subjectId',
       subjectId,
-      'refuse',
+      'refuse-alone',
     )
     if (!row) return { ok: true, attrs: {} }
     const data = row.data
