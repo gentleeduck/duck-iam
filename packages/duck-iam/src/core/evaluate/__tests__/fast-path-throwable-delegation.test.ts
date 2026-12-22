@@ -157,7 +157,8 @@ describe('a policy that can throw is decided by the interpreter, whatever the fa
       name: 'p',
       rules: [
         plainRule('r-ok', 'allow'),
-        { ...plainRule('r-empty', 'allow'), conditions: {} },
+        // `{}` is no conditions to the engine; the type asks for one of the three keys.
+        { ...plainRule('r-empty', 'allow'), conditions: {} as AccessControl.IConditionGroup },
         throwingRule('r-boom', 'deny'),
       ],
     }
