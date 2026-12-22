@@ -65,6 +65,6 @@ Results published to the OpenSSF Scorecard API.
 
 | Secret | Purpose |
 |---|---|
-| `NPM_TOKEN` | Publish releases (Changesets) |
+| `NPM_AUTH_TOKEN` | Publish releases (Changesets). Only the `Publish` step of `.github/workflows/publish.yml` reads it |
 | `TURBO_TOKEN` | Remote cache (optional) |
 | `TURBO_TEAM` | Remote cache team (optional) |
