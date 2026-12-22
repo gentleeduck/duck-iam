@@ -327,7 +327,9 @@ export function iamNestAccessGuard<
     // SECURITY: kept outside both try blocks, so `onUnauthorized`'s default 401 reaches Nest's exception filter
     // directly - matching every other adapter's "401 without a user, 403 on deny" - instead of being re-caught
     // below and folded into `onError`'s plain `false` (Nest's default 403 for a guard that returns false).
-    if (!iamIsSubjectId(userId)) throw onUnauthorized(request)
+    // SECURITY: awaited, as the builders below are: one that is async in plain JavaScript or through a cast threw its
+    // promise, which Nest answers with a 500, and a rejection went unhandled, which stops the process.
+    if (!iamIsSubjectId(userId)) throw await onUnauthorized(request)
 
     try {
       // `isAuthorizeMeta` proved these are strings, not members of the erased union, so they widen through the named
@@ -493,11 +495,11 @@ export function createIamAdminOperations<
    * A validation failure becomes a 400 carrying `issues`, which describe the caller's own document and are safe to
    * return; anything else goes through `onError`.
    */
-  const asThrowable = (err: unknown, req: NestRequest): Error => {
+  const asThrowable = async (err: unknown, req: NestRequest): Promise<Error> => {
     if (hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')) {
       return Object.assign(adminHttpError(`Invalid ${err.meta.kind}`, 400), { cause: err, issues: err.meta.issues })
     }
-    return onError(toError(err), req)
+    return await onError(toError(err), req)
   }
 
   /**
@@ -507,10 +509,13 @@ export function createIamAdminOperations<
   const gateWithActor = async (req: NestRequest): Promise<IamAdminActor | undefined> => {
     // SECURITY: CSRF runs before authorize, so a cookie-based authorize cannot be ridden by a cross-origin POST.
     const authz = await iamRunAdminAuthz(req, effectiveCsrfCheck, authorize)
-    if (authz.phase === 'forbidden') throw onForbidden(req)
-    if (authz.phase === 'unauthorized') throw onUnauthorized(req)
+    // SECURITY: each builder is awaited before its error is thrown. One that is async in plain JavaScript or through a
+    // cast threw its promise, which Nest answers with a 500, and a rejection went unhandled, which stops the process.
+    // One that fails throws its own error.
+    if (authz.phase === 'forbidden') throw await onForbidden(req)
+    if (authz.phase === 'unauthorized') throw await onUnauthorized(req)
     // A throwing `authorize` is a server fault, not the caller's: `onError` gives it a status, keeping it as `cause`.
-    if (authz.phase === 'error') throw onError(authz.error, req)
+    if (authz.phase === 'error') throw await onError(authz.error, req)
     return authz.actor
   }
 
@@ -543,7 +548,7 @@ export function createIamAdminOperations<
       )
     } catch (err) {
       // The wrapper has already audited the failure; `asThrowable` only decides what the framework sees.
-      throw asThrowable(err, req)
+      throw await asThrowable(err, req)
     }
   }
 
@@ -553,7 +558,7 @@ export function createIamAdminOperations<
     try {
       return await read()
     } catch (err) {
-      throw asThrowable(err, req)
+      throw await asThrowable(err, req)
     }
   }
 

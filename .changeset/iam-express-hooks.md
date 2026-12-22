@@ -38,6 +38,11 @@ booleans, it is now refused: return the user's id instead.
 engine its promise, so the check was denied or ran without the value, and a promise that rejected stopped the process.
 Each is now awaited when it answers a promise, and a rejection reaches `onError`.
 
+**Nest awaits an async error builder before it throws.** The guard's `onUnauthorized` and the admin operations'
+`onUnauthorized`, `onForbidden` and `onError` return the error to throw. One that is `async` in plain JavaScript or
+through a cast threw its promise, which Nest answers with a 500, and a promise that rejected stopped the process. The
+error it resolves to is now thrown, and a builder that fails throws its own error.
+
 **The Nest guard awaits an async `getUserId`.** It read the promise as no subject, so every request got a 401, and a
 promise that rejected went unhandled. It now reaches `onError`, as on the other frameworks.
 

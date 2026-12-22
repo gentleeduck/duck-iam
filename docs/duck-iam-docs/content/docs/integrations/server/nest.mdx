@@ -249,7 +249,7 @@ export function iamNestAccessGuard<
 | `getResourceId` | `(req: NestRequest) => string \| undefined` | `req.params?.id` | Which instance the check is about. On `/orgs/:id/posts/:postId` the default names the org, not the post. By default the list that a wildcard such as `files/*id` gives is joined with `/`. A path with an empty, `.` or `..` segment, or with a `\`, is refused. Read your own through `iamResourceIdOf` from `@gentleduck/iam/server/generic` to keep that refusal. What you return yourself has to be text, see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). |
 | `getScope` | `(req: NestRequest) => TScope \| undefined` | none | Used only when the decorator carries no `scope`. Without either, a scoped grant does not apply and a rule reading `scope` cannot fire. |
 | `getResourceAttributes` | `(req, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | Since 5.2.0. Computes `resource.attributes` before the check. |
-| `onUnauthorized` | `(req: NestRequest) => Error` | an `Error` with `status`/`statusCode` `401`, message `Unauthorized` | Builds the error thrown when `getUserId` names no subject. |
+| `onUnauthorized` | `(req: NestRequest) => Error` | an `Error` with `status`/`statusCode` `401`, message `Unauthorized` | Builds the error thrown when `getUserId` names no subject. An async one is awaited, and if it fails its own error is thrown. |
 | `onError` | `(err: Error, req: NestRequest) => boolean \| Promise<boolean>` | `() => false` | The decision when the check throws. Only `true` allows, which fails open; any other answer denies. |
 
 ```ts
@@ -468,6 +468,8 @@ Because Nest owns the response, these three hooks return an **error to throw** r
 | `onError` | `(err, req) => Error` with `status`/`statusCode` `500`, message `Internal server error`, the original as `cause` |
 
 The default errors have `status`, `statusCode` and a boolean `expose`, the shape of an `http-errors` error. Nest's base filter reads `statusCode` alone up to Nest 11 and all three from Nest 12; an error without them is answered with a 500. In your own hook, return an `HttpException`.
+
+A hook that is `async` in plain JavaScript or through a cast is awaited, and the error it resolves to is thrown. One that fails throws its own error instead, which Nest answers with a 500 unless it is an `HttpException`. Up to 6.0.0 the promise itself was thrown, which Nest answers with a 500 whatever it resolves to, and a promise that rejected went unhandled, which stops the process.
 
 `onError` covers the reads and the mutations alike. Its default keeps the original error out of the response, because a driver's message can carry a host name or a credential, and `includeErrorMessage` governs only the *audit* string. Returning the original from a custom `onError` is a deliberate choice.
 

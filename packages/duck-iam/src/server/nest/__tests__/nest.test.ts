@@ -741,3 +741,99 @@ describe('a Nest guard extractor that is async in plain JavaScript is awaited', 
     expect((can.mock.calls[0]?.[2] as { id?: string }).id).toBe('7')
   })
 })
+
+/** A builder that is async in plain JavaScript, or through a cast, and answers the error to throw a turn later. */
+const buildsLater = (status: number) => async () => {
+  await Promise.resolve()
+  return Object.assign(new Error('built'), { status, statusCode: status })
+}
+
+/** What `run` threw, and the rejections nobody handled meanwhile. */
+async function thrownBy(run: () => Promise<unknown>): Promise<{ thrown: unknown; unhandled: unknown[] }> {
+  let thrown: unknown
+  const unhandled = await unhandledDuring(async () => {
+    try {
+      await run()
+    } catch (err) {
+      thrown = err
+    }
+  })
+  return { thrown, unhandled }
+}
+
+/** The admin operations' error builders, and options under which a read reaches each. */
+const ADMIN_BUILDERS: [string, 'onError' | 'onForbidden' | 'onUnauthorized', object, number][] = [
+  ['onUnauthorized, for a refused caller', 'onUnauthorized', { authorize: () => false, csrfCheck: false }, 401],
+  ['onForbidden, for a failed CSRF check', 'onForbidden', { authorize: () => 'root', csrfCheck: () => false }, 403],
+  [
+    'onError, for an authorize that throws',
+    'onError',
+    {
+      authorize: () => {
+        throw new Error('idp down')
+      },
+      csrfCheck: false,
+    },
+    500,
+  ],
+]
+
+// SECURITY: the guard and the admin operations threw what an error builder returned without awaiting it. An async one,
+// from plain JavaScript or a cast, threw a promise, which Nest answers with a 500 whatever it resolves to, and a promise
+// that rejected went unhandled, which stops the process.
+describe('a Nest error builder that is async in plain JavaScript is awaited before it is thrown', () => {
+  it('the guard throws the error an async onUnauthorized resolves to', async () => {
+    const guard = iamNestAccessGuard(makeEngine(), { onUnauthorized: buildsLater(401) as never })
+    const { thrown, unhandled } = await thrownBy(() => guard(makeCtx({ handler: readsPost() })))
+    expect(unhandled).toEqual([])
+    expect(thrown).toMatchObject({ message: 'built', statusCode: 401 })
+  })
+
+  it("the guard throws an async onUnauthorized's own failure, and leaves nothing unhandled", async () => {
+    const guard = iamNestAccessGuard(makeEngine(), { onUnauthorized: rejecting as never })
+    const { thrown, unhandled } = await thrownBy(() => guard(makeCtx({ handler: readsPost() })))
+    expect(unhandled).toEqual([])
+    expect(thrown).toMatchObject({ message: 'lookup failed' })
+  })
+
+  it.each(ADMIN_BUILDERS)(
+    'the admin operations throw what an async %s resolves to',
+    async (_name, key, opts, status) => {
+      const ops = createIamAdminOperations(makeEngine(), { ...opts, [key]: buildsLater(status) } as never)
+      const { thrown, unhandled } = await thrownBy(() => ops.listPolicies({ headers: {}, method: 'GET' }))
+      expect(unhandled).toEqual([])
+      expect(thrown).toMatchObject({ message: 'built', statusCode: status })
+    },
+  )
+
+  it.each(ADMIN_BUILDERS)('the admin operations throw the failure of an async %s', async (_name, key, opts) => {
+    const ops = createIamAdminOperations(makeEngine(), { ...opts, [key]: rejecting } as never)
+    const { thrown, unhandled } = await thrownBy(() => ops.listPolicies({ headers: {}, method: 'GET' }))
+    expect(unhandled).toEqual([])
+    expect(thrown).toMatchObject({ message: 'lookup failed' })
+  })
+
+  it('the admin operations throw what an async onError resolves to for a store that fails', async () => {
+    const engine = makeEngine()
+    vi.spyOn(engine.admin, 'listPolicies').mockRejectedValue(new Error('store down'))
+    const ops = createIamAdminOperations(engine, {
+      authorize: () => 'root',
+      csrfCheck: false,
+      onError: buildsLater(503) as never,
+    })
+    const { thrown, unhandled } = await thrownBy(() => ops.listPolicies({ headers: {}, method: 'GET' }))
+    expect(unhandled).toEqual([])
+    expect(thrown).toMatchObject({ message: 'built', statusCode: 503 })
+  })
+
+  it('control: a synchronous builder is thrown as it is', async () => {
+    const built = Object.assign(new Error('mine'), { statusCode: 401 })
+    const ops = createIamAdminOperations(makeEngine(), {
+      authorize: () => false,
+      csrfCheck: false,
+      onUnauthorized: () => built,
+    })
+    const { thrown } = await thrownBy(() => ops.listPolicies({ headers: {}, method: 'GET' }))
+    expect(thrown).toBe(built)
+  })
+})
