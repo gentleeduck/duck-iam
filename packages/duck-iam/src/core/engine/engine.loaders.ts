@@ -209,6 +209,80 @@ function closureOf(
   }
 }
 
+/**
+ * The closure of each role over `inherits`, per role list, for {@link closedSubject}.
+ * PERF: `authorize()` closes the subject it is given on every call, where `can()` closes one per load. Only a role the
+ * list defines and that inherits another gets an entry, so the list bounds them, and a role whose closure throws gets
+ * none, so it throws every time. A list is known by its identity, as in {@link rolesById}.
+ */
+const closures = new WeakMap<readonly AccessControl.IRole[], Map<string, readonly string[]>>()
+
+/** {@link closureOf} of one role, the role first, kept per role list; see {@link closures}. Never hand it out. */
+function closureOfOne(
+  deps: Pick<IIamLoaderDeps<string, string, string, string>, 'refuseBrokenRows'>,
+  allRoles: readonly AccessControl.IRole[],
+  byId: ReadonlyMap<string, AccessControl.IRole>,
+  role: string,
+): readonly string[] {
+  let byRole = closures.get(allRoles)
+  if (byRole === undefined) {
+    byRole = new Map()
+    closures.set(allRoles, byRole)
+  }
+  let closure = byRole.get(role)
+  if (closure === undefined) {
+    closure = Object.freeze(closureOf(deps, allRoles, [role]))
+    // Checked here, not left to the callers, so no id a caller makes up gets an entry.
+    if (inheritsAny(byId, role)) byRole.set(role, closure)
+  }
+  return closure
+}
+
+/**
+ * `held` closed over `inherits`: the roles given in their places, then the ones they inherit, in the order
+ * {@link resolveEffectiveRoles} walks them. `held` itself when they inherit nothing, else a new list, as a hook may
+ * write to the one it is handed.
+ * PERF: made from the closure of each role, kept in {@link closures}, where closing them together would walk the whole
+ * graph on every call. A list is searched while it is short, as a session's is, and a set keeps a long one linear.
+ */
+function heldThenInherited(
+  deps: Pick<IIamLoaderDeps<string, string, string, string>, 'refuseBrokenRows'>,
+  allRoles: readonly AccessControl.IRole[],
+  byId: ReadonlyMap<string, AccessControl.IRole>,
+  held: readonly string[],
+): readonly string[] {
+  // One role comes first in its closure, so the closure is the list.
+  if (held.length === 1) {
+    const closure = closureOfOne(deps, allRoles, byId, held[0] as string)
+    return closure.length === 1 ? held : [...closure]
+  }
+  let roles: string[] | undefined
+  let seen = held.length > 32 ? new Set(held) : undefined
+  try {
+    for (let i = 0; i < held.length; i++) {
+      const role = held[i] as string
+      if (!inheritsAny(byId, role)) continue
+      const closure = closureOfOne(deps, allRoles, byId, role)
+      for (let j = 1; j < closure.length; j++) {
+        const inherited = closure[j] as string
+        if (seen === undefined ? (roles ?? held).includes(inherited) : seen.has(inherited)) continue
+        roles ??= [...held]
+        roles.push(inherited)
+        if (seen !== undefined) seen.add(inherited)
+        else if (roles.length > 32) seen = new Set(roles)
+      }
+    }
+  } catch (err) {
+    // SECURITY: the depth limit counts the shortest way to a role from any role held, as in `resolveSubject`, and one
+    // role's own way can be longer. Closed together, the roles are refused only where `can()` refuses them.
+    if (!hasIamErrorCode(err, 'IAM_INHERITANCE_TOO_DEEP')) throw err
+    const given = new Set(held)
+    const inherited = closureOf(deps, allRoles, [...held]).filter((role) => !given.has(role))
+    return inherited.length === 0 ? held : [...held, ...inherited]
+  }
+  return roles ?? held
+}
+
 /** The scope a role held through `inherits` is held at: its own, as `rolesToPolicy` gates it, else the assignment's. */
 function inheritedScope(
   byId: ReadonlyMap<string, AccessControl.IRole>,
@@ -261,9 +335,7 @@ export function closedSubject(
   // assignment by its place still finds it there.
   let roles = held
   if (textListProblem('subject.roles', held) === undefined && holdsAnHeir(byId, held)) {
-    const given = new Set(held)
-    const inherited = closureOf(deps, allRoles, [...held]).filter((role) => !given.has(role))
-    if (inherited.length > 0) roles = [...held, ...inherited]
+    roles = heldThenInherited(deps, allRoles, byId, held)
   }
   const assigned = subject.scopedRoles
   // What cannot be read is passed on as it is: `enrichSubjectWithScopedRoles` refuses it.
@@ -272,10 +344,11 @@ export function closedSubject(
   }
   const inherited: IamRequest.IScopedRole[] = []
   for (const sr of assigned) {
-    if (typeof sr?.role !== 'string' || !inheritsAny(byId, sr.role)) continue
-    // Read through the assignment, as a copy would lose the getters of a class.
+    if (typeof sr !== 'object' || sr === null) continue
+    // Read once, through the assignment, as a copy would lose the getters of a class.
     const { attributes, role: assignedRole, scope } = sr
-    for (const role of closureOf(deps, allRoles, [assignedRole])) {
+    if (typeof assignedRole !== 'string' || !inheritsAny(byId, assignedRole)) continue
+    for (const role of closureOfOne(deps, allRoles, byId, assignedRole)) {
       if (role === assignedRole) continue
       const at = inheritedScope(byId, role, scope)
       inherited.push(attributes === undefined ? { role, scope: at } : { attributes, role, scope: at })

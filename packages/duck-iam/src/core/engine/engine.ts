@@ -476,9 +476,17 @@ export class IamEngine<
 
   private _deps: IIamLoaderDeps<TAction, TResource, TRole, TScope> | undefined
 
-  /** @internal What the loaders need. PERF: built once, since every check loads its subject through it. */
+  /**
+   * @internal What the loaders need. PERF: built once, since every check loads its subject through it. The bag is built
+   * elsewhere, so this stays small: the optimizer inlines it into every check, and its closures would cost each call.
+   */
   private _loaderDeps(): IIamLoaderDeps<TAction, TResource, TRole, TScope> {
-    this._deps ??= {
+    return this._deps ?? this._buildLoaderDeps()
+  }
+
+  /** {@link _loaderDeps}, the first time. */
+  private _buildLoaderDeps(): IIamLoaderDeps<TAction, TResource, TRole, TScope> {
+    this._deps = {
       adapter: this._adapter,
       ...this._cachesForStats(),
       inFlight: this._inFlight,
@@ -746,17 +754,31 @@ export class IamEngine<
    * SECURITY: any evaluation error is reported to `onError` and denies.
    */
   authorize(request: IamRequest.IAccessRequest<TAction, TResource, TScope>): Promise<AccessControl.ModeResult<TMode>> {
-    return this._authorize(request, false)
+    // PERF: production answers with a `boolean`, so it gets the promise as it is. A closure here would cost every call.
+    return this._mode === 'production' ? this._authorize(request, false) : this._authorizeForCaller(request)
+  }
+
+  /** {@link authorize} in development, whose decision is copied for its caller; see {@link _callersOwn}. */
+  private async _authorizeForCaller(
+    request: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+  ): Promise<AccessControl.ModeResult<TMode>> {
+    return this._callersOwn(await this._authorize(request, false))
   }
 
   /**
-   * {@link authorize}. `loaded` when this engine loaded the subject, as its roles are known to be text then.
-   * `verdictOnly` when the caller reads the verdict alone, as `can()` does: it then gets a `boolean` in both modes.
+   * What `check()` and `authorize()` hand their caller: in development a decision of its own, as the one the engine holds
+   * names the rule the cached policies hold. SECURITY: see detachedDecision. The hooks were handed a copy of their own,
+   * so what they wrote is not returned. `can()` reads the verdict alone, so it copies nothing.
    */
+  private _callersOwn(result: AccessControl.ModeResult<TMode>): AccessControl.ModeResult<TMode> {
+    const answer: boolean | AccessControl.IDecision = result
+    return typeof answer === 'boolean' ? result : this._asResult(detachedDecision(answer))
+  }
+
+  /** {@link authorize}. `loaded` when this engine loaded the subject, as its roles are known to be text then. */
   private async _authorize(
     request: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     loaded: boolean,
-    verdictOnly = false,
   ): Promise<AccessControl.ModeResult<TMode>> {
     // SECURITY: a subject this engine loaded is the cached one, and a hook may write to it; see detachedSubject.
     // PERF: `beforeEvaluate` runs on every check, so its copy is made here. Another hook gets one only when it runs, so a
@@ -773,26 +795,20 @@ export class IamEngine<
       if (!loaded) assertOwnRequest(req)
       if (req.subject.roles == null) req = withSubject(req, withRoles(req.subject, []))
       // SECURITY: see closedSubject. One this engine loaded is closed already.
-      let unclosed: readonly AccessControl.IRole[] | undefined
-      if (!loaded) {
-        const deps = this._loaderDeps()
-        const allRoles = cachedRoles(deps) ?? (await this._loadRoles())
-        const closed = closedSubject(deps, req.subject, allRoles, req.scope != null)
-        if (closed !== req.subject) req = withSubject(req, closed)
-        // Roles that cannot be read are left for `beforeEvaluate` to repair, and closed once it has.
-        if (textListProblem('subject.roles', req.subject.roles) !== undefined) unclosed = allRoles
-      }
+      // PERF: the role list is awaited only when it is not cached. The rest is a method of its own, as every local here
+      // makes the frame of every check bigger, `can()`'s too.
+      if (!loaded) req = this._closedGiven(req, cachedRoles(this._loaderDeps()) ?? (await this._loadRoles()), true)
       // PERF: spares most subjects the call. Only an empty list is passed over: what is no list must be refused.
       if (req.scope != null && req.subject.scopedRoles?.length !== 0) {
         const enriched = enrichSubjectWithScopedRoles(req.subject, req.scope, this._scopeMode, this._scopeCombine)
         if (enriched !== req.subject) req = withSubject(req, enriched)
       }
 
-      req = await this._prepare(req, loaded)
-      if (unclosed !== undefined) {
-        const closed = closedSubject(this._loaderDeps(), req.subject, unclosed, false)
-        if (closed !== req.subject) req = withSubject(req, closed)
-      }
+      // Roles given that cannot be read are left for `beforeEvaluate` to repair, and closed once it has.
+      req =
+        loaded || textListProblem('subject.roles', req.subject.roles) === undefined
+          ? await this._prepare(req, loaded)
+          : await this._prepareRepaired(req)
       verdict = await this._evaluateOnce(req, this._onPolicyErrorAdapter(), signals)
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error))
@@ -810,10 +826,36 @@ export class IamEngine<
     // Outside the evaluation try, each hook wrapped, so a hook throw cannot rewrite the decision or skip the others.
     // Production has no `IDecision`, so one is built from the verdict.
     const { allowed, decision = null } = verdict
-    await this._fireTrailingHooks(req, decision, allowed, t0, signals.failOpen === true, true, late)
-    if (this._mode === 'production' || decision === null || verdictOnly) return this._asResult(allowed)
-    // SECURITY: see detachedDecision. The hooks were handed a copy of their own, so what they wrote is not returned.
-    return this._asResult(detachedDecision(decision))
+    // PERF: called only when it has a hook to fire. As a call the optimizer did not fold in, it costs a promise.
+    if (this._hooks.afterEvaluate || this._hooks.onDeny || this._hooks.onMetrics) {
+      await this._fireTrailingHooks(req, decision, allowed, t0, signals.failOpen === true, true, late)
+    }
+    // NOTE: the decision the engine holds; `check()` and `authorize()` copy it for their caller.
+    return this._asResult(this._mode === 'production' || decision === null ? allowed : decision)
+  }
+
+  /**
+   * `req` with the subject its caller built closed over `inherits`, against `allRoles`; see closedSubject. `scoped`
+   * before its scoped roles are merged, so that they are closed too.
+   */
+  private _closedGiven(
+    req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+    allRoles: readonly AccessControl.IRole[],
+    scoped: boolean,
+  ): IamRequest.IAccessRequest<TAction, TResource, TScope> {
+    const closed = closedSubject(this._loaderDeps(), req.subject, allRoles, scoped && req.scope != null)
+    return closed === req.subject ? req : withSubject(req, closed)
+  }
+
+  /**
+   * {@link _prepare} for a subject its caller built whose roles cannot be read. `beforeEvaluate` may repair them, and
+   * what it returns is closed over `inherits`, as roles that can be read are closed before it runs.
+   */
+  private async _prepareRepaired(
+    req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+  ): Promise<IamRequest.IAccessRequest<TAction, TResource, TScope>> {
+    const prepared = await this._prepare(req, false)
+    return this._closedGiven(prepared, cachedRoles(this._loaderDeps()) ?? (await this._loadRoles()), false)
   }
 
   /** A synthesized fail-closed decision for a non-evaluation deny: engine failure, not a policy vote. */
@@ -1043,24 +1085,23 @@ export class IamEngine<
     detach: boolean,
   ): Promise<void> {
     if (this._hooks.afterEvaluate || this._hooks.onDeny) {
-      const own = decisionForHooks ?? this._verdictOnlyDecision(allowed, t0)
+      let d = decisionForHooks ?? this._verdictOnlyDecision(allowed, t0)
       let copy: IamRequest.IAccessRequest<TAction, TResource, TScope> | undefined
-      // SECURITY: see detachedSubject and detachedDecision. Each is made inside the hook's call, so one that cannot be
-      // copied skips the hook. Production's decision is made for the hooks and names no rule, so it is not copied.
-      let d = this._mode === 'production' ? own : undefined
-      const forHook = () => (copy ??= detach ? withSubject(req, detachedSubject(req.subject)) : req)
-      await this._safeHookCall(() => {
-        if (this._hooks.afterEvaluate === undefined) return
-        d ??= detachedDecision(own)
-        return this._hooks.afterEvaluate(forHook(), d)
-      }, 'afterEvaluate')
+      // SECURITY: see detachedSubject and detachedDecision. Made inside the hook's call, so one that cannot be copied
+      // skips the hook, and the decision first, so no hook gets the one the engine holds. Production's decision is made
+      // for the hooks and names no rule, so it is not copied. PERF: no other variable, as the hooks' closures hold these.
+      const forHook = () => {
+        if (copy === undefined) {
+          if (this._mode !== 'production') d = detachedDecision(d)
+          copy = detach ? withSubject(req, detachedSubject(req.subject)) : req
+        }
+        return copy
+      }
+      // `forHook()` comes first, so `d` is read once it is copied.
+      await this._safeHookCall(() => this._hooks.afterEvaluate?.(forHook(), d), 'afterEvaluate')
       // The engine's verdict, as a hook may have written to the decision.
       if (!allowed) {
-        await this._safeHookCall(() => {
-          if (this._hooks.onDeny === undefined) return
-          d ??= detachedDecision(own)
-          return this._hooks.onDeny(forHook(), d)
-        }, 'onDeny')
+        await this._safeHookCall(() => this._hooks.onDeny?.(forHook(), d), 'onDeny')
       }
     }
     if (telemetry) this._emitMetrics(req, allowed, t0, failOpen)
@@ -1085,7 +1126,7 @@ export class IamEngine<
     }
     try {
       const subject = await this._resolveSubject(subjectId)
-      const result = await this._authorize({ subject, action, resource, environment, scope }, true, true)
+      const result = await this._authorize({ subject, action, resource, environment, scope }, true)
       return typeof result === 'boolean' ? result : result.allowed
     } catch (error) {
       // Subject resolution runs outside authorize()'s catch, so deny here too.
@@ -1124,7 +1165,7 @@ export class IamEngine<
     }
     try {
       const subject = await this._resolveSubject(subjectId)
-      return await this._authorize({ subject, action, resource, environment, scope }, true)
+      return this._callersOwn(await this._authorize({ subject, action, resource, environment, scope }, true))
     } catch (error) {
       const failure = await this._denyUnresolved(error, req, t0)
       if (this._mode === 'production') return this._asResult(false)

@@ -263,15 +263,29 @@ Between `B` and `C`, a subject the caller built gets the roles it inherits
 `roles` are closed over `inherits`, and with a scope each of its `scopedRoles`
 too, by the rule of section 9.1. The roles given keep their places and the
 inherited ones are appended, so a condition that reads one by its place still
-finds it. A subject whose roles inherit nothing is passed on as it is, with no
-allocation. Up to 6.0.0 there was no closure here, so a deny whose
-`targets.roles` or `subject.roles` condition names an inherited role was
-skipped. Roles that are not a list of text are left for `beforeEvaluate` to
-repair, and what it returns is closed after `F`. A role a hook adds is taken as
-it is, as in `can()`. A role nothing defines is not reported here, since the ids
-come from the caller. The role list is read before `J`: when it is not cached
-and the adapter fails, a request with the reserved token is denied as an
-evaluation error, and `onError` gets the failure.
+finds it. A subject whose roles inherit nothing is passed on as it is. Up to
+6.0.0 there was no closure here, so a deny whose `targets.roles` or
+`subject.roles` condition names an inherited role was skipped. Roles that are
+not a list of text are left for `beforeEvaluate` to repair, and what it returns
+is closed after `F`. A role a hook adds is taken as it is, as in `can()`. A role
+nothing defines is not reported here, since the ids come from the caller. The
+role list is read before `J`: when it is not cached and the adapter fails, a
+request with the reserved token is denied as an evaluation error, and `onError`
+gets the failure.
+
+What this costs a check is kept small, as `authorize()` runs it on every call
+where `can()` closes a subject once per load. The cached list is read without a
+promise (`cachedRoles`), which costs a clock read. What each role inherits is
+kept per role list (`closures`), so a subject that holds a role that inherits
+others costs a copy of its role list, not a walk of the graph. A list read after
+an admin write is another list, so a role is closed as written. The depth limit
+counts the shortest way to a role from any role held, so a subject holding
+several roles is closed in one walk when one role's own way is too long, as
+`resolveSubject` closes it. The closure is a method of its own (`_closedGiven`),
+as every variable of `_authorize` makes the frame of every check bigger, and
+`L` and `M` are skipped when none of `afterEvaluate`, `onDeny` and `onMetrics`
+is wired: called but not folded into the check by the optimizer, they cost a
+promise.
 
 The hooks of a check that the engine loaded the subject for get a copy of it
 (`detachedSubject`): every list and plain object in it is new, at any depth, an

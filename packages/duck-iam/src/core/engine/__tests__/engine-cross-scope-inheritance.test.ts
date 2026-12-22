@@ -382,4 +382,70 @@ describe('Engine.authorize() - roles held through inherits', () => {
       expect(seen).toEqual(['IAM_INHERITANCE_TOO_DEEP'])
     },
   )
+
+  // The depth limit counts the shortest way to a role from any role held, so a role far below one is near another.
+  it('a role far below one role held is in reach when another role held is near it, as in can()', async () => {
+    const chain: AccessControl.IRole[] = Array.from({ length: 41 }, (_, i) => ({
+      id: `r${i}`,
+      inherits: i === 40 ? [] : [`r${i + 1}`],
+      name: `R${i}`,
+      permissions: [{ action: 'read', resource: 'post' }],
+    }))
+    const seen: string[] = []
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ assignments: { carol: ['r0', 'r20'] }, roles: chain }),
+      hooks: { onError: (err) => void seen.push((err as { code?: string }).code ?? err.message) },
+    })
+    expect(await engine.can('carol', 'read', post)).toBe(true)
+    const both = { attributes: {}, id: 'carol', roles: ['r0', 'r20'] }
+    expect(await engine.authorize({ action: 'read', resource: post, subject: both })).toBe(true)
+    expect(seen).toEqual([])
+    // Control: from `r0` alone, `r33` is 33 levels up.
+    const one = { attributes: {}, id: 'carol', roles: ['r0'] }
+    expect(await engine.authorize({ action: 'read', resource: post, subject: one })).toBe(false)
+    expect(seen).toEqual(['IAM_INHERITANCE_TOO_DEEP'])
+  })
+
+  it('roles held together get each role they inherit once, after them, as can() holds them', async () => {
+    const catalog: AccessControl.IRole[] = [
+      ...roles,
+      { id: 'auditor', inherits: ['viewer', 'reader'], name: 'Auditor', permissions: [] },
+      { id: 'reader', name: 'Reader', permissions: [] },
+    ]
+    const seen: unknown[] = []
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ assignments: { alice: ['editor', 'auditor'] }, roles: catalog }),
+      hooks: {
+        beforeEvaluate: (req) => {
+          seen.push(req.subject.roles)
+          return req
+        },
+      },
+    })
+    const subject = { attributes: {}, id: 'alice', roles: ['editor', 'auditor'] }
+    await engine.authorize({ action: 'read', resource: post, subject })
+    await engine.authorize({ action: 'read', resource: post, subject })
+    expect(seen).toEqual([
+      ['editor', 'auditor', 'viewer', 'reader'],
+      ['editor', 'auditor', 'viewer', 'reader'],
+    ])
+    expect([...(await engine.getEffectiveRoles('alice'))].sort()).toEqual(['auditor', 'editor', 'reader', 'viewer'])
+    expect(subject.roles).toEqual(['editor', 'auditor'])
+  })
+
+  // `authorize()` keeps what each role inherits for the role list it read; a list read after a write is another one.
+  it('a role written through the admin is closed as written by the next authorize()', async () => {
+    const editorRole = roles[1] as AccessControl.IRole
+    const guest: AccessControl.IRole = { id: 'guest', name: 'Guest', permissions: [] }
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ policies: [suspendViewers], roles: [...roles, guest] }),
+    })
+    const request = { action: 'delete', resource: post, subject: editor }
+    expect(await engine.authorize(request)).toBe(false)
+    await engine.admin.saveRole({ ...editorRole, inherits: ['guest'] })
+    expect(await engine.authorize(request)).toBe(true)
+    // SECURITY: the other way round, a deny on a role it now inherits applies at once.
+    await engine.admin.saveRole({ ...editorRole, inherits: ['viewer'] })
+    expect(await engine.authorize(request)).toBe(false)
+  })
 })
