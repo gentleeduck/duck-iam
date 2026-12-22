@@ -303,6 +303,24 @@ describe('the docs say which request data is only a claim', () => {
     expect(reference).toMatch(/ignores? case/)
     expect(reference).toContain('realpathSync.native')
   })
+
+  // Middleware runs before next.config rewrites, so `/dashboard` served the `/admin` page and its server actions.
+  it('the Next page says a middleware rule sees the path before next.config rewrites', () => {
+    const section = sectionOf(
+      read('docs/duck-iam-docs/content/docs/integrations/server/next.mdx'),
+      '### Which path a rule sees',
+    )
+    expect(section).toMatch(/before the rewrites in `next\.config`/)
+    expect(section).toMatch(/server actions/)
+    expect(section).toContain('checkIamAccess')
+    expect(section).toContain('matcher')
+
+    const reference = read('packages/duck-iam/docs/reference/server.md')
+    const start = reference.indexOf('0. The paths a rule may see')
+    expect(start, 'step 0 of the middleware not found').toBeGreaterThan(-1)
+    const step = reference.slice(start, reference.indexOf('\n1. ', start))
+    expect(step).toMatch(/before the rewrites in `next\.config`/)
+  })
 })
 
 describe('the engine reference keeps up with the config type', () => {

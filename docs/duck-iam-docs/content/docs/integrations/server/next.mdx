@@ -378,6 +378,10 @@ const check = createIamNextMiddleware(engine, { basePath: '/app', getUserId, rul
 
 Without it a `/admin` rule does not match those requests, and they pass unchecked.
 
+<Callout tone="warning" title="A rule sees the path before the rewrites">
+Middleware runs before the rewrites in `next.config`, so a rule sees the path the browser asked for, not the page a rewrite serves for it. With the rewrite `{ source: '/dashboard', destination: '/admin' }`, a `/admin` rule does not cover the admin page at `/dashboard`, nor the server actions on that page, which post to `/dashboard` as well. A `NextResponse.rewrite()` of your own after the check is the same. So check in the page and in each of its server actions with [`checkIamAccess`](#checkiamaccess), or give each rewrite source a rule of its own and make sure the middleware's `matcher` covers it.
+</Callout>
+
 Order matters, because `rules.find()` stops at the first hit. A broad `'/api'` rule placed first shadows every narrower rule after it.
 
 A string `pattern` is a **prefix** test (`path.startsWith`), not a substring test. Under substring matching `/admin/public-report` would match a `/public` rule listed first and be authorized as `public`. The consequence of prefix matching is that a path merely *containing* a pattern mid-string (`/notes/admin-draft` against `/admin`) matches nothing, and no rule means `return null`: the request passes through with no authorization call at all. A rule list is opt-in.
