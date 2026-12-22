@@ -628,7 +628,8 @@ function safeStringify(v: unknown): string {
 
 /**
  * Calls an {@link IamAdminAudit.Hook} inline without awaiting it (a no-op without one); its errors never propagate.
- * SECURITY: `redactPath` runs first, and if it throws the hook is skipped, so an unredacted path never reaches it.
+ * SECURITY: `redactPath` runs first, and if it throws or rejects the hook is skipped, so an unredacted path never
+ * reaches it.
  */
 export function iamFireAdminMutation(
   hook: IamAdminAudit.Hook | undefined,
@@ -636,22 +637,45 @@ export function iamFireAdminMutation(
   opts?: Pick<IamAdminAudit.IOptions, 'redactPath' | 'onAuditHookError'>,
 ): void {
   if (!hook) return
+  const onAuditHookError = opts?.onAuditHookError
 
   // Redact path before the hook ever sees it.
   if (opts?.redactPath) {
     try {
-      event.path = opts.redactPath(event.path)
+      const redacted = opts.redactPath(event.path)
+      // SECURITY: one that is async in plain JavaScript or through a cast is awaited before the hook runs. The hook got
+      // its promise for the path, and a rejection went unhandled, which stops the process.
+      if (isThenable(redacted)) {
+        redacted.then(
+          (path) => {
+            event.path = path
+            callAuditHook(hook, event, onAuditHookError)
+          },
+          (err: unknown) => reportAuditHookError(err, event, onAuditHookError),
+        )
+        return
+      }
+      event.path = redacted
     } catch (err) {
       // Redactor itself blew up - treat as a hook error.
-      reportAuditHookError(err, event, opts.onAuditHookError)
+      reportAuditHookError(err, event, onAuditHookError)
       return
     }
   }
 
+  callAuditHook(hook, event, onAuditHookError)
+}
+
+/** Calls `hook` with `event` without awaiting it, sending what it throws or rejects with to the error sink. */
+function callAuditHook(
+  hook: IamAdminAudit.Hook,
+  event: IamAdminAudit.IEvent,
+  onAuditHookError: IamAdminAudit.IOptions['onAuditHookError'],
+): void {
   try {
-    Promise.resolve(hook(event)).catch((err) => reportAuditHookError(err, event, opts?.onAuditHookError))
+    Promise.resolve(hook(event)).catch((err) => reportAuditHookError(err, event, onAuditHookError))
   } catch (err) {
-    reportAuditHookError(err, event, opts?.onAuditHookError)
+    reportAuditHookError(err, event, onAuditHookError)
   }
 }
 

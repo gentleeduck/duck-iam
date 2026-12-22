@@ -522,7 +522,7 @@ This flowchart shows how a hook failure is routed so it can never reach the requ
     G -- "sink throws" --> H["console.error last resort"]
     F -- "no" --> I["console.error hook threw"]`} />
 
-The redactor runs before the hook (`redactPath rewrites event.path before the hook is called`). A throwing redactor is treated as a hook error and the hook is skipped. The hook's promise is never awaited by the request path.
+The redactor runs before the hook (`redactPath rewrites event.path before the hook is called`). A throwing redactor is treated as a hook error and the hook is skipped. A redactor typed as synchronous that is `async` in plain JavaScript or through a cast is awaited before the hook runs, off the request path, and one that rejects is treated as a throwing one. Up to 6.0.0 the hook got its promise for the path, and a rejection stopped the process. The hook's promise is never awaited by the request path.
 
 ### `iamErrorToAuditString`
 
