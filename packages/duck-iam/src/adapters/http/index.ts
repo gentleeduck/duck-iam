@@ -36,6 +36,40 @@ function isTransientError(err: unknown): boolean {
   return code === 'ECONNRESET' || code === 'ECONNREFUSED' || code === 'ETIMEDOUT' || code === 'ENOTFOUND'
 }
 
+/**
+ * Settles as `work` does, or rejects with `signal`'s reason once it aborts, whichever comes first. A value that comes
+ * after the abort goes to `discard`, so it can be released.
+ * SECURITY: the adapter's bounds hold without the help of `fetch`. Node's own fetch, asked for `redirect: 'error'`,
+ * loses the link from the signal to the request when a garbage collection runs while the body is read, and the abort
+ * then never reached the read, which went on past `timeoutMs` and `adapterTimeoutMs`.
+ */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined, discard?: (late: T) => void): Promise<T> {
+  if (signal === undefined) return work
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(signal.reason)
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+    work.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        if (signal.aborted) discard?.(value)
+        else resolve(value)
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      },
+    )
+  })
+}
+
+/** Releases the connection of a response nobody will read. */
+function discardResponse(res: Response): void {
+  void Promise.resolve()
+    .then(() => res.body?.cancel())
+    .catch(() => {})
+}
+
 /** Combines AbortSignals into one that aborts when any does (request timeout, engine timeout, caller signal). */
 function anySignal(signals: AbortSignal[]): AbortSignal | undefined {
   if (signals.length === 0) return undefined
@@ -270,6 +304,9 @@ interface IHttpInit {
  */
 type IAnswer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }
 
+/** Reads an answer within the attempt: it stops, with the signal's reason, once `signal` aborts. */
+type IReader<T> = (res: Response, signal: AbortSignal | undefined) => Promise<T>
+
 /**
  * Backs the access store with a remote HTTP API, adding per-request timeout, backoff retry, and a circuit breaker.
  *
@@ -487,7 +524,7 @@ export class IamHttpAdapter<
     path: string,
     init: IHttpInit | undefined,
     readOpts: IamAdapter.IReadOptions | undefined,
-    read: (res: Response) => Promise<T>,
+    read: IReader<T>,
   ): Promise<T> {
     const state = this._circuitState()
     if (state === 'open') {
@@ -534,13 +571,14 @@ export class IamHttpAdapter<
    * One attempt: the request and the read of its answer, both inside `timeoutMs`. A failure before the server answers
    * throws, and so does a body cut off by the timeout or the network; an answer that is an error is returned as one.
    * NOTE: the timer stays armed until `read` is done, so a server that sends its headers and then stalls is aborted at
-   * `timeoutMs` and retried, rather than held until the engine's `adapterTimeoutMs`.
+   * `timeoutMs` and retried, rather than held until the engine's `adapterTimeoutMs`. Each step is raced against the
+   * signal, so this holds when `fetch` does not end the request on an abort; see {@link untilAborted}.
    */
   private async _fetchOnce<T>(
     path: string,
     init: IHttpInit | undefined,
     readOpts: IamAdapter.IReadOptions | undefined,
-    read: (res: Response) => Promise<T>,
+    read: IReader<T>,
   ): Promise<IAnswer<T>> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -551,13 +589,14 @@ export class IamHttpAdapter<
     const signal = anySignal(controllers)
     try {
       // SECURITY: `redirect: 'error'` keeps requests on the validated base URL (SSRF).
-      const res = await this._fetch(`${this._baseUrl}${path}`, { ...init, headers, signal, redirect: 'error' })
+      const sent = this._fetch(`${this._baseUrl}${path}`, { ...init, headers, signal, redirect: 'error' })
+      const res = await untilAborted(sent, signal, discardResponse)
       if (res.status >= 500) {
-        const body = await readBodyCapped(res)
+        const body = await readBodyCapped(res, signal)
         throw makeTransient(fail('IAM_HTTP_RESPONSE_ERROR', { status: res.status, body }))
       }
       try {
-        return { ok: true, value: await read(res) }
+        return { ok: true, value: await read(res, signal) }
       } catch (err) {
         if (isTransientError(err)) throw err
         return { ok: false, error: err }
@@ -699,14 +738,17 @@ export class IamHttpAdapter<
   }
 }
 
-/** Reads up to 200 chars of the response body, for error messages. */
-async function readBodyCapped(res: Response): Promise<string> {
+/**
+ * Reads up to 200 chars of the response body, for error messages. Stops, keeping what it has, once `signal` aborts.
+ * NOTE: the reader is cancelled however the read ends, which closes the connection when an abort did not.
+ */
+async function readBodyCapped(res: Response, signal?: AbortSignal): Promise<string> {
   // SECURITY: stream with a 4 KB cap; `res.text()` would buffer a hostile multi-GB body first.
   const MAX_BYTES = 4096
   const reader = res.body?.getReader()
   if (!reader) {
     try {
-      const t = await res.text()
+      const t = await untilAborted(res.text(), signal)
       return t.length <= 200 ? t : `${t.slice(0, 200)}...(truncated)`
     } catch {
       return ''
@@ -717,7 +759,7 @@ async function readBodyCapped(res: Response): Promise<string> {
   let bytes = 0
   try {
     while (bytes < MAX_BYTES) {
-      const { value, done } = await reader.read()
+      const { value, done } = await untilAborted(reader.read(), signal)
       if (done) break
       bytes += value.byteLength
       acc += decoder.decode(value, { stream: true })
@@ -734,16 +776,17 @@ async function readBodyCapped(res: Response): Promise<string> {
 }
 
 /**
- * Reads a JSON body as `unknown` for callers to validate; an empty body is `undefined`, not a parse error.
+ * Reads a JSON body as `unknown` for callers to validate; an empty body is `undefined`, not a parse error. Throws the
+ * signal's reason once `signal` aborts.
  * SECURITY: refuses bodies past 4 MiB while streaming, so a hostile remote cannot OOM us before `JSON.parse`.
  */
-async function readJsonCapped(res: Response): Promise<unknown> {
+async function readJsonCapped(res: Response, signal?: AbortSignal): Promise<unknown> {
   const MAX_BYTES = 4 * 1024 * 1024
   // `204 No Content` and `205 Reset Content` are bodiless by definition.
   if (res.status === 204 || res.status === 205) return undefined
   const reader = res.body?.getReader()
   if (!reader) {
-    const raw = await res.text()
+    const raw = await untilAborted(res.text(), signal)
     return raw === '' ? undefined : JSON.parse(raw)
   }
   const decoder = new TextDecoder()
@@ -751,7 +794,7 @@ async function readJsonCapped(res: Response): Promise<unknown> {
   let bytes = 0
   try {
     while (bytes < MAX_BYTES) {
-      const { value, done } = await reader.read()
+      const { value, done } = await untilAborted(reader.read(), signal)
       if (done) break
       bytes += value.byteLength
       text += decoder.decode(value, { stream: true })
@@ -767,17 +810,17 @@ async function readJsonCapped(res: Response): Promise<unknown> {
 }
 
 /** A 2xx's body as JSON; any other status throws `IAM_HTTP_RESPONSE_ERROR` with the start of its body. */
-async function readAnswer(res: Response): Promise<unknown> {
+async function readAnswer(res: Response, signal: AbortSignal | undefined): Promise<unknown> {
   if (!res.ok) {
-    throwIamError('IAM_HTTP_RESPONSE_ERROR', { status: res.status, body: await readBodyCapped(res) })
+    throwIamError('IAM_HTTP_RESPONSE_ERROR', { status: res.status, body: await readBodyCapped(res, signal) })
   }
-  return readJsonCapped(res)
+  return readJsonCapped(res, signal)
 }
 
 /** {@link readAnswer} for a row looked up by id: a 404 means no row, and so does a bodiless success. */
-async function readAnswerOrNull(res: Response): Promise<unknown> {
+async function readAnswerOrNull(res: Response, signal: AbortSignal | undefined): Promise<unknown> {
   if (res.status === 404) return null
-  return (await readAnswer(res)) ?? null
+  return (await readAnswer(res, signal)) ?? null
 }
 
 function parseHttpSubjectAttributes(value: unknown, subjectId: string): IamPrimitives.Attributes {

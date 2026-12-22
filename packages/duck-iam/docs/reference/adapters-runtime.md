@@ -698,7 +698,12 @@ is allowed through, and concurrent callers reject with the same code and
 open timestamp.
 
 `IReadOptions.signal` is honoured here and nowhere else: it is combined with the
-timeout signal, so whichever aborts first wins.
+timeout signal, so whichever aborts first wins. `_fetchOnce` races the fetch and
+each read of the body against that signal (`untilAborted`) and cancels the body
+once it aborts, rather than relying on `fetch` to end the request: Node's own
+`fetch`, given `redirect: 'error'`, drops the signal of a request whose body is
+being read once a garbage collection runs, and the read then outlived both
+timeouts. A response that arrives after the abort has its body cancelled too.
 
 ---
 

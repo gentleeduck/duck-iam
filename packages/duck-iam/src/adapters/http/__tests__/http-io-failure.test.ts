@@ -161,9 +161,10 @@ describe('IamHttpAdapter I/O failure handling', () => {
         }),
     ) as unknown as typeof globalThis.fetch
 
+    // The adapter's own reason, as Node's fetch gives it, whatever error the fetch rejects with.
     it('aborts a hung request and surfaces the failure', async () => {
       const adapter = new IamHttpAdapter<A, R, Ro, S>({ ...BASE, fetch: hangingFetch, retries: 0, timeoutMs: 20 })
-      await expect(adapter.listPolicies()).rejects.toThrow(/aborted/)
+      await expect(adapter.listPolicies()).rejects.toThrow('timed out after 20ms')
     })
 
     it('a caller that gives up aborts the request before the timeout does', async () => {
@@ -297,6 +298,113 @@ describe('IamHttpAdapter I/O failure handling', () => {
         expect(err).toBeInstanceOf(Error)
       }
       expect(fetch).toHaveBeenCalledTimes(3)
+    })
+  })
+
+  // Node's own fetch, asked for `redirect: 'error'`, loses the link between the signal and the request when a garbage
+  // collection runs while the body is read. The abort then never reached the body, and the read went on past `timeoutMs`
+  // until the engine's `adapterTimeoutMs`, or for good when that is 0.
+  describe('timeoutMs holds without the help of fetch', () => {
+    /** A body that sends `[` and then nothing, and does not end when the signal aborts. */
+    function deafBody(): { body: ReadableStream<Uint8Array>; cancelled: () => boolean } {
+      let cancelled = false
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('['))
+        },
+        cancel() {
+          cancelled = true
+        },
+      })
+      return { body, cancelled: () => cancelled }
+    }
+
+    /** A fetch whose answers ignore the signal; each body is a {@link deafBody}. */
+    function deafBodyFetch(status = 200) {
+      const bodies: Array<ReturnType<typeof deafBody>> = []
+      const fetch = vi.fn(async () => {
+        const deaf = deafBody()
+        bodies.push(deaf)
+        return new Response(deaf.body, { status })
+      })
+      return { bodies, fetch: fetch as unknown as typeof globalThis.fetch }
+    }
+
+    /** Settles as `p` does, or rejects after `ms`, so a read that never ends fails with a reason, not the test timeout. */
+    function within<T>(p: Promise<T>, ms: number): Promise<T> {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const deadline = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`still reading after ${ms} ms`)), ms)
+      })
+      return Promise.race([p, deadline]).finally(() => clearTimeout(timer))
+    }
+
+    it('aborts the read of a body that ignores the signal at timeoutMs, and cancels the body', async () => {
+      const { bodies, fetch } = deafBodyFetch()
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({ ...BASE, fetch, retries: 0, timeoutMs: 20 })
+      await expect(within(adapter.listPolicies(), 2_000)).rejects.toThrow('timed out after 20ms')
+      // Cancelling the body is what closes the connection when the abort did not reach it.
+      expect(bodies.map((b) => b.cancelled())).toEqual([true])
+    })
+
+    it('bounds the capped read of an error body that ignores the signal, and does not retry the 4xx', async () => {
+      const { bodies, fetch } = deafBodyFetch(403)
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({ ...BASE, backoffMs: 1, fetch, retries: 2, timeoutMs: 20 })
+      const err = await within(adapter.listRoles(), 2_000).then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(hasIamErrorCode(err, 'IAM_HTTP_RESPONSE_ERROR') && err.meta.status).toBe(403)
+      expect(bodies).toHaveLength(1)
+    })
+
+    it('aborts a request whose fetch ignores the signal, and cancels the answer that comes late', async () => {
+      const late = deafBody()
+      let answer: (() => void) | undefined
+      const fetch = vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            answer = () => resolve(new Response(late.body, { status: 200 }))
+          }),
+      ) as unknown as typeof globalThis.fetch
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({ ...BASE, fetch, retries: 0, timeoutMs: 20 })
+      await expect(within(adapter.listPolicies(), 2_000)).rejects.toThrow('timed out after 20ms')
+      answer?.()
+      await vi.waitFor(() => expect(late.cancelled()).toBe(true))
+    })
+
+    it('denies at timeoutMs when the engine sets no timeout of its own', async () => {
+      const { fetch } = deafBodyFetch()
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({ ...BASE, fetch, retries: 0, timeoutMs: 20 })
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const engine = new IamEngine({ adapter, adapterTimeoutMs: 0, cacheTTL: 0 })
+        expect(await within(engine.can('user-1', 'read', { attributes: {}, type: 'post' }), 2_000)).toBe(false)
+      } finally {
+        warn.mockRestore()
+      }
+    })
+
+    it('frees the half-open slot when the probe gets a body that ignores the signal', async () => {
+      let calls = 0
+      const fetch = vi.fn(async () => {
+        calls++
+        if (calls === 1) throw Object.assign(new Error('down'), { code: 'ECONNREFUSED' })
+        if (calls === 2) return new Response(deafBody().body, { status: 200 })
+        return new Response('[]', { status: 200 })
+      }) as unknown as typeof globalThis.fetch
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        circuitBreakerCooldownMs: 0,
+        circuitBreakerThreshold: 1,
+        fetch,
+        retries: 0,
+        timeoutMs: 20,
+      })
+      await expect(adapter.listPolicies()).rejects.toThrow(/down/)
+      // Cooldown 0: the next call is the half-open probe.
+      await expect(within(adapter.listPolicies(), 2_000)).rejects.toThrow('timed out after 20ms')
+      expect(await within(adapter.listPolicies(), 2_000)).toEqual([])
     })
   })
 
