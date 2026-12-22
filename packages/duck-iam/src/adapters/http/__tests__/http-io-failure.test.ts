@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { IamEngine } from '../../../core/engine'
 import { hasIamErrorCode } from '../../../core/errors'
 import { type IamHttp, IamHttpAdapter } from '../index'
 
@@ -194,6 +195,108 @@ describe('IamHttpAdapter I/O failure handling', () => {
       const ctrl = new AbortController()
       await adapter.listPolicies({ signal: ctrl.signal })
       expect(sawSignal).toBe(ctrl.signal)
+    })
+  })
+
+  // `timeoutMs` used to stop at the headers: a server that sent them and then stalled held the read until the engine's
+  // `adapterTimeoutMs`, and the read was never retried.
+  describe('the body is part of the request timeoutMs bounds', () => {
+    /** Sends its headers and the first byte of the body, then nothing; the body errors on abort, as a real `fetch` does. */
+    function stalledBodyFetch(status = 200): { fetch: typeof globalThis.fetch; count: () => number } {
+      let calls = 0
+      const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+        calls++
+        const signal = init?.signal
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('['))
+            signal?.addEventListener('abort', () => controller.error(signal.reason))
+          },
+        })
+        return new Response(body, { status })
+      })
+      return { count: () => calls, fetch: fetch as unknown as typeof globalThis.fetch }
+    }
+
+    /** Settles as `p` does, or rejects after `ms`, so a read that never ends fails with a reason, not the test timeout. */
+    function within<T>(p: Promise<T>, ms: number): Promise<T> {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const deadline = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`still reading after ${ms} ms`)), ms)
+      })
+      return Promise.race([p, deadline]).finally(() => clearTimeout(timer))
+    }
+
+    it('aborts a body that stalls after the headers once timeoutMs runs out', async () => {
+      const { fetch } = stalledBodyFetch()
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({ ...BASE, fetch, retries: 0, timeoutMs: 20 })
+      await expect(within(adapter.listPolicies(), 2_000)).rejects.toThrow('timed out after 20ms')
+    })
+
+    it('retries a stalled body the way it retries a stalled request', async () => {
+      const { count, fetch } = stalledBodyFetch()
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({ ...BASE, backoffMs: 1, fetch, retries: 2, timeoutMs: 20 })
+      await expect(within(adapter.getSubjectRoles('user-1'), 2_000)).rejects.toThrow('timed out after 20ms')
+      expect(count()).toBe(3)
+    })
+
+    it('bounds the capped read of an error body too, and still does not retry the 4xx', async () => {
+      const { count, fetch } = stalledBodyFetch(403)
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({ ...BASE, backoffMs: 1, fetch, retries: 2, timeoutMs: 20 })
+      const err = await within(adapter.listRoles(), 2_000).then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(String(err)).toContain('IAM_HTTP_RESPONSE_ERROR')
+      expect(hasIamErrorCode(err, 'IAM_HTTP_RESPONSE_ERROR') && err.meta.status).toBe(403)
+      expect(count()).toBe(1)
+    })
+
+    it('denies the check at timeoutMs rather than at the engine timeout', async () => {
+      const { fetch } = stalledBodyFetch()
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({ ...BASE, fetch, retries: 0, timeoutMs: 20 })
+      const engine = new IamEngine({ adapter, adapterTimeoutMs: 60_000, cacheTTL: 0 })
+      expect(await within(engine.can('user-1', 'read', { attributes: {}, type: 'post' }), 2_000)).toBe(false)
+    })
+
+    it('counts a stalled body as a failure for the circuit breaker, as it counts a stalled request', async () => {
+      const { count, fetch } = stalledBodyFetch()
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        circuitBreakerCooldownMs: 60_000,
+        circuitBreakerThreshold: 1,
+        fetch,
+        retries: 0,
+        timeoutMs: 20,
+      })
+      await expect(within(adapter.listPolicies(), 2_000)).rejects.toThrow('timed out after 20ms')
+      expect(await rejectsWithCode(adapter.listPolicies(), 'IAM_HTTP_CIRCUIT_OPEN')).toBe(true)
+      expect(count()).toBe(1)
+    })
+
+    // Reading the body inside the attempt must not change what the breaker counts: the server answered.
+    it.each([
+      ['a 4xx', () => new Response('nope', { status: 403 })],
+      ['a body that is not JSON', () => new Response('not json', { status: 200 })],
+    ])('still counts %s as an answer, so the circuit stays closed', async (_name, answer) => {
+      const fetch = vi.fn(async () => answer()) as unknown as typeof globalThis.fetch
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        circuitBreakerCooldownMs: 60_000,
+        circuitBreakerThreshold: 1,
+        fetch,
+        retries: 2,
+        timeoutMs: 20,
+      })
+      for (let i = 0; i < 3; i++) {
+        const err = await adapter.listPolicies().then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+        expect(hasIamErrorCode(err, 'IAM_HTTP_CIRCUIT_OPEN')).toBe(false)
+        expect(err).toBeInstanceOf(Error)
+      }
+      expect(fetch).toHaveBeenCalledTimes(3)
     })
   })
 

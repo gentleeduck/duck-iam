@@ -68,7 +68,7 @@ export namespace IamHttp {
     /** Provides headers (e.g. auth tokens) merged into every request. */
     headers?: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>)
     /**
-     * Per-request timeout in ms, layered with the engine's `adapterTimeoutMs` (first to fire wins).
+     * Per-request timeout in ms, the body included, layered with the engine's `adapterTimeoutMs` (first to fire wins).
      * Defaults to `5_000`; `0` relies on the engine timeout alone.
      */
     timeoutMs?: number
@@ -265,6 +265,12 @@ interface IHttpInit {
 }
 
 /**
+ * One attempt the server answered: what the reader made of the answer, or the error the answer is, such as a 4xx or a
+ * body that is not JSON. The circuit breaker counts both as the server answering.
+ */
+type IAnswer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }
+
+/**
  * Backs the access store with a remote HTTP API, adding per-request timeout, backoff retry, and a circuit breaker.
  *
  * @template TAction - Constrains valid action strings.
@@ -426,11 +432,7 @@ export class IamHttpAdapter<
 
   /** Fetches with retry and returns the capped JSON body; a non-2xx response throws. */
   private async _request(path: string, init?: IHttpInit, readOpts?: IamAdapter.IReadOptions): Promise<unknown> {
-    const res = await this._fetchWithRetry(path, init, readOpts)
-    if (!res.ok) {
-      throwIamError('IAM_HTTP_RESPONSE_ERROR', { status: res.status, body: await readBodyCapped(res) })
-    }
-    return readJsonCapped(res)
+    return this._fetchWithRetry(path, init, readOpts, readAnswer)
   }
 
   /**
@@ -474,24 +476,19 @@ export class IamHttpAdapter<
 
   /** Like {@link IamHttpAdapter._request}, but a 404 returns `null`, per the "row or null" contract of `getPolicy`/`getRole`. */
   private async _requestOrNull(path: string, init?: IHttpInit, readOpts?: IamAdapter.IReadOptions): Promise<unknown> {
-    const res = await this._fetchWithRetry(path, init, readOpts)
-    if (res.status === 404) return null
-    if (!res.ok) {
-      throwIamError('IAM_HTTP_RESPONSE_ERROR', { status: res.status, body: await readBodyCapped(res) })
-    }
-    // A bodiless success means no row, the same answer as a 404.
-    return (await readJsonCapped(res)) ?? null
+    return this._fetchWithRetry(path, init, readOpts, readAnswerOrNull)
   }
 
   /**
-   * Fetches through the circuit breaker, retrying transient failures (5xx, network, timeout) with backoff.
-   * 4xx is a definitive answer and is returned without retry.
+   * Fetches through the circuit breaker and reads the answer with `read`, retrying transient failures (5xx, network,
+   * timeout) with backoff. An answer that is an error, such as a 4xx, is thrown without retry.
    */
-  private async _fetchWithRetry(
+  private async _fetchWithRetry<T>(
     path: string,
     init: IHttpInit | undefined,
-    readOpts?: IamAdapter.IReadOptions,
-  ): Promise<Response> {
+    readOpts: IamAdapter.IReadOptions | undefined,
+    read: (res: Response) => Promise<T>,
+  ): Promise<T> {
     const state = this._circuitState()
     if (state === 'open') {
       throwIamError('IAM_HTTP_CIRCUIT_OPEN', { state: 'open' })
@@ -506,10 +503,9 @@ export class IamHttpAdapter<
     let attempt = 0
     let lastError: unknown
     while (attempt <= this._retries) {
+      let answer: IAnswer<T>
       try {
-        const res = await this._fetchOnce(path, init, readOpts)
-        this._onCircuitSuccess()
-        return res
+        answer = await this._fetchOnce(path, init, readOpts, read)
       } catch (err) {
         lastError = err
         if (!isTransientError(err) || attempt === this._retries) {
@@ -521,7 +517,12 @@ export class IamHttpAdapter<
         const delay = exp + Math.floor(Math.random() * Math.min(this._backoffMs, 5000))
         await new Promise((r) => setTimeout(r, delay))
         attempt++
+        continue
       }
+      // The server answered, so the circuit closes even when the answer is an error.
+      this._onCircuitSuccess()
+      if (answer.ok) return answer.value
+      throw answer.error
     }
     this._onCircuitFailure()
     // Reachable only if the loop never ran, which `_number` prevents; still never throw an unassigned `lastError`.
@@ -529,11 +530,18 @@ export class IamHttpAdapter<
     throwIamError('IAM_HTTP_RETRY_EXHAUSTED', { path })
   }
 
-  private async _fetchOnce(
+  /**
+   * One attempt: the request and the read of its answer, both inside `timeoutMs`. A failure before the server answers
+   * throws, and so does a body cut off by the timeout or the network; an answer that is an error is returned as one.
+   * NOTE: the timer stays armed until `read` is done, so a server that sends its headers and then stalls is aborted at
+   * `timeoutMs` and retried, rather than held until the engine's `adapterTimeoutMs`.
+   */
+  private async _fetchOnce<T>(
     path: string,
     init: IHttpInit | undefined,
-    readOpts?: IamAdapter.IReadOptions,
-  ): Promise<Response> {
+    readOpts: IamAdapter.IReadOptions | undefined,
+    read: (res: Response) => Promise<T>,
+  ): Promise<IAnswer<T>> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       ...(typeof this._headers === 'function' ? await this._headers() : (this._headers ?? {})),
@@ -548,13 +556,18 @@ export class IamHttpAdapter<
         const body = await readBodyCapped(res)
         throw makeTransient(fail('IAM_HTTP_RESPONSE_ERROR', { status: res.status, body }))
       }
-      return res
+      try {
+        return { ok: true, value: await read(res) }
+      } catch (err) {
+        if (isTransientError(err)) throw err
+        return { ok: false, error: err }
+      }
     } finally {
       timeout.clear()
     }
   }
 
-  /** Per-request timeout signal; `clear` must run once the request settles so the timer cannot outlive it. */
+  /** Per-request timeout signal; `clear` must run once the request and the read of its body settle. */
   private _timeout(): { signal?: AbortSignal; clear: () => void } {
     if (this._timeoutMs <= 0) return { clear: () => {} }
     const ctrl = new AbortController()
@@ -751,6 +764,20 @@ async function readJsonCapped(res: Response): Promise<unknown> {
     void reader.cancel().catch(() => {})
   }
   return text === '' ? undefined : JSON.parse(text)
+}
+
+/** A 2xx's body as JSON; any other status throws `IAM_HTTP_RESPONSE_ERROR` with the start of its body. */
+async function readAnswer(res: Response): Promise<unknown> {
+  if (!res.ok) {
+    throwIamError('IAM_HTTP_RESPONSE_ERROR', { status: res.status, body: await readBodyCapped(res) })
+  }
+  return readJsonCapped(res)
+}
+
+/** {@link readAnswer} for a row looked up by id: a 404 means no row, and so does a bodiless success. */
+async function readAnswerOrNull(res: Response): Promise<unknown> {
+  if (res.status === 404) return null
+  return (await readAnswer(res)) ?? null
 }
 
 function parseHttpSubjectAttributes(value: unknown, subjectId: string): IamPrimitives.Attributes {

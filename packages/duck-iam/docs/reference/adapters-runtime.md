@@ -656,7 +656,12 @@ the three reaches `segment` by itself.
 ### 5.4 Retry and the circuit breaker
 
 Retries apply to *transient* failures only: `>= 500`, network errors, and a
-per-request timeout. 4xx is never retried. The sleep before
+per-request timeout. 4xx is never retried. The timeout covers the body: the
+timer stays armed until `_fetchOnce` has read it, the capped read of an error
+body included, so a body that stalls after the headers is aborted at
+`timeoutMs` and retried like a request that got no answer. A 4xx, or a body
+that arrives whole but is not JSON, is an answer: it is not retried, and the
+breaker counts it as a success. The sleep before
 retry N is `min(backoffMs * 2^N, 60_000)` plus jitter of up to
 `min(backoffMs, 5000)`, where N counts from **zero** (`index.ts`) — so the
 first retry waits `backoffMs` itself, 100 ms by default, not double it; the

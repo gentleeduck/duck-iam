@@ -46,7 +46,7 @@ const engine = new IamEngine({ adapter })
 | `allowPrivateHosts` | `boolean` | `false` | Permits a `baseUrl` whose hostname is an IP literal outside the public internet: private, loopback, link-local, CGNAT, multicast, reserved or documentation, or an IPv6 form carrying an IPv4. |
 | `headers` | `Record<string, string>` or `() => Record<string, string> \| Promise<…>` | `{}` | Static headers, or a function awaited before every request. This is how the adapter authenticates. |
 | `fetch` | `typeof globalThis.fetch` | `globalThis.fetch` | Custom fetch: a polyfill, or middleware for logging, tracing, or mTLS. |
-| `timeoutMs` | `number >= 0` | `5_000` | Per-request abort. `0` disables it and leaves only the engine's `adapterTimeoutMs`. |
+| `timeoutMs` | `number >= 0` | `5_000` | Per-request abort, the body included. `0` disables it and leaves only the engine's `adapterTimeoutMs`. |
 | `retries` | integer `>= 0` | `2` | Retries on a transient failure, so 3 attempts total. |
 | `backoffMs` | `number >= 0` | `100` | Base for exponential backoff: attempt N waits `backoffMs * 2^(N-1)` plus jitter. |
 | `circuitBreakerThreshold` | integer `>= 1` | `5` | Consecutive failures before the circuit opens. It cannot be disabled through configuration; set a high threshold instead. |
@@ -230,6 +230,7 @@ A non-2xx response throws `IAM_HTTP_RESPONSE_ERROR` (`meta: { status, body }`). 
 | 5xx | yes | Retried; the body is read once for the error message. |
 | 4xx | no | Thrown immediately as a definitive answer, and it **resets** the breaker's failure counter: the server answered. |
 | `AbortError` (including the adapter's own timeout) | yes | Retried. |
+| A body cut off by the timeout or the network, after the headers came | yes | Retried, like a request that got no answer. A body that arrives whole but is not JSON is an answer: it is thrown, not retried. |
 | `TypeError` (fetch's network-failure class) | yes | Retried. |
 | `ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `ENOTFOUND` | yes | Retried. |
 | Anything else | no | Thrown, and counted as a breaker failure. |
@@ -256,7 +257,7 @@ Breaker state is per adapter instance, not per process. It cannot be disabled by
 
 ### Timeouts
 
-Two timeouts stack. The adapter's own `timeoutMs` aborts the fetch with a transient error (so it is retried); the engine's `adapterTimeoutMs` aborts the whole adapter call (so it is not). Whichever fires first wins, and `IReadOptions.signal` from the engine is composed with the per-request timer, so when `adapterTimeoutMs` runs out the HTTP request is cancelled for real rather than left running. This is the only built-in adapter that honours the signal. An invalidation does not cancel a load that is already running. Set `timeoutMs: 0` to rely solely on the engine's.
+Two timeouts stack. The adapter's own `timeoutMs` aborts the fetch with a transient error (so it is retried); the engine's `adapterTimeoutMs` aborts the whole adapter call (so it is not). `timeoutMs` runs until the body is read, the capped read of an error body included, so a server that sends its headers and then stalls is aborted at `timeoutMs` and retried. It used to stop at the headers, and such a read then went on until `adapterTimeoutMs` with no retry. Whichever fires first wins, and `IReadOptions.signal` from the engine is composed with the per-request timer, so when `adapterTimeoutMs` runs out the HTTP request is cancelled for real rather than left running. This is the only built-in adapter that honours the signal. An invalidation does not cancel a load that is already running. Set `timeoutMs: 0` to rely solely on the engine's.
 
 ## Input and response guards
 

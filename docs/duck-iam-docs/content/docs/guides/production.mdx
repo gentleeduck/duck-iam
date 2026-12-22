@@ -279,7 +279,7 @@ import { IamHttpAdapter } from '@gentleduck/iam/adapters/http'
 new IamHttpAdapter({
   baseUrl: process.env.IAM_API!,
   allowedHosts: ['iam.internal.example.com'], // SEC - see below
-  timeoutMs: 2_000,           // per request, layered with the engine timeout
+  timeoutMs: 2_000,           // per request, body included, layered with the engine timeout
   retries: 2,                 // 3 total attempts; 4xx is never retried
   backoffMs: 100,             // waits 100, then 200, doubling, plus jitter
   circuitBreakerThreshold: 5, // open after 5 consecutive transient failures
