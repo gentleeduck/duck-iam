@@ -706,7 +706,7 @@ Hardening options, shared by all four adapters via `IamAdminAudit.IOptions`:
 | Option | Default | Effect |
 | --- | --- | --- |
 | `redactPath` | none | Rewrites `event.path` **before** the hook sees it. A throwing redactor is treated as a hook error and the hook is not called. |
-| `onAuditHookError` | `console.error` | Receives `(err, event)` for a sync throw or an async rejection from the hook. If the sink itself throws, one last-resort `console.error`, then stop. |
+| `onAuditHookError` | `console.error` | Receives `(err, event)` for a sync throw or an async rejection from the hook. If the sink itself throws or rejects, one last-resort `console.error`, then stop. Up to 6.0.0 an async sink's rejection went unhandled, which stops the process under Node's default rule. |
 | `includeErrorMessage` | `false` | Write `err.message` into `event.error` instead of the class name. |
 | `csrfCheck` | `iamDefaultCsrfCheck` | See §7.3. |
 

@@ -451,4 +451,28 @@ describe('iamFireAdminMutation', () => {
     ).not.toThrow()
     expect(spy.mock.calls[0]?.[0]).toContain('onAuditHookError sink threw')
   })
+
+  // SECURITY: an async sink, as one that writes the failure to a store does, rejected with nobody to handle it, and
+  // Node stops the process on that by default: one failing audit write took the server down.
+  it('last-resort-logs when an async onAuditHookError rejects, and leaves nothing unhandled', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const unhandled: unknown[] = []
+    const record = (reason: unknown) => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', record)
+    try {
+      iamFireAdminMutation(() => Promise.reject(new Error('audit store down')), event(), {
+        onAuditHookError: async () => {
+          throw new Error('sink store down too')
+        },
+      })
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      expect(unhandled).toEqual([])
+      expect(spy).toHaveBeenCalledOnce()
+      expect(spy.mock.calls[0]?.[0]).toContain('onAuditHookError sink threw')
+    } finally {
+      process.off('unhandledRejection', record)
+    }
+  })
 })

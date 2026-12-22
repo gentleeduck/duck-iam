@@ -2,6 +2,7 @@ import type { IamEngine } from '../../core'
 import { fail, type IamError, throwIamError } from '../../core/errors'
 import { toError, toErrorMessage } from '../../core/errors/normalize'
 import type { AccessControl, IamClient, IamPrimitives, IamRequest } from '../../core/types'
+import { isThenable } from '../../shared/hook-answer'
 import { IAM_RESERVED_REFUSAL } from '../../shared/reserved'
 import { resourceIdOf } from '../../shared/resource-id'
 
@@ -61,7 +62,7 @@ export namespace IamAdminAudit {
     redactPath?: (path: string) => string
     /**
      * Receives errors the hook throws, sync or async; defaults to `console.error`.
-     * Its own throws are logged to `console.error` and never propagate.
+     * Its own throws and rejections are logged to `console.error` and never propagate.
      */
     onAuditHookError?: (err: unknown, event: IEvent) => void
     /**
@@ -618,7 +619,7 @@ function safeConsoleError(prefix: string, err: unknown): void {
   }
 }
 
-/** Sends a hook failure to `onAuditHookError`, else `console.error`; a throwing sink falls back to `console.error`. */
+/** Sends a hook failure to `onAuditHookError`, else `console.error`; a sink that throws or rejects is logged too. */
 function reportAuditHookError(
   err: unknown,
   event: IamAdminAudit.IEvent,
@@ -626,7 +627,14 @@ function reportAuditHookError(
 ): void {
   if (sink) {
     try {
-      sink(err, event)
+      const answer: unknown = sink(err, event)
+      // SECURITY: an async sink's rejection is caught too. Left alone it is unhandled, and Node stops the process on
+      // that by default, so one failing audit write took the server down.
+      if (isThenable(answer)) {
+        answer.then(undefined, (sinkErr: unknown) =>
+          safeConsoleError('[@gentleduck/iam:generic] onAuditHookError sink threw:', sinkErr),
+        )
+      }
       return
     } catch (sinkErr) {
       // Sink itself threw - last-resort log, then stop.
