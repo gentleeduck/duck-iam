@@ -317,8 +317,27 @@ describe('iamAccessMiddleware under a mount point (hono)', () => {
     expect(await checked(app, '/orgs/v1.2/posts/1')).toBe('posts/1')
   })
 
-  // Hono's own docs mount middleware for one method this way: `app.post('/posts/*', basicAuth())`.
-  it('a pattern that ends in /* mounts at the part before it, whatever the method', async () => {
+  // INFO: Hono registers `app.all(path, ...)` exactly as it registers `app.use(path, ...)`: one route for every method.
+  it('app.all("/api/*") mounts at /api, as app.use("/api/*") does', async () => {
+    expect(await checked((mw) => new Hono().all('/api/*', mw).get('/api/admin/:id', ok), '/api/admin/1')).toBe(
+      'admin/1',
+    )
+  })
+
+  // SECURITY: a route of one method is route-level use, and Express's `app.get('/files/*splat', mw, h)` checks
+  // `files/<name>`. Read as a mount point, the next segment the caller sent was the type, so a deny on `files` never
+  // fired, where 6.0.0 enforced it.
+  it('a wildcard route of one method checks the path below the base path of its app, as an Express route does', async () => {
+    const files = (mw: MiddlewareHandler) => new Hono().get('/files/*', mw, ok)
+    expect(await checked(files, '/files/report.pdf')).toBe('files/report.pdf')
+    expect(await checked(files, '/files/2026/plan.txt')).toBe('files/2026')
+    const sub = (mw: MiddlewareHandler) => new Hono().route('/api', new Hono().get('/files/*', mw, ok))
+    expect(await checked(sub, '/api/files/report.pdf')).toBe('files/report.pdf')
+  })
+
+  // Hono's docs register middleware for one method as `app.post('/posts/*', basicAuth())`. It has the shape of the
+  // wildcard route above, so it is read the same way, which is how 6.0.0 read it.
+  it('middleware registered for one method checks the path below the base path of its app, as before', async () => {
     const engine = makeEngine()
     const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
     const app = new Hono()
@@ -326,7 +345,9 @@ describe('iamAccessMiddleware under a mount point (hono)', () => {
       .post('/api/admin/:id', ok)
     await app.request('/api/admin/1', { method: 'POST' })
     expect(can.mock.calls[0]?.[1]).toBe('create')
-    expect(can.mock.calls[0]?.[2]).toMatchObject({ id: '1', type: 'admin' })
+    expect(can.mock.calls[0]?.[2]).toMatchObject({ id: 'admin', type: 'api' })
+    const on = (mw: MiddlewareHandler) => new Hono().on(['GET'], '/api/*', mw).get('/api/admin/:id', ok)
+    expect(await checked(on, '/api/admin/1')).toBe('api/admin')
   })
 
   it('the mount point itself is the root, as `/api` is below app.use("/api") in Express', async () => {
@@ -363,7 +384,8 @@ describe('iamAccessMiddleware under a mount point (hono)', () => {
     expect(await checked(orgs, '/orgs/%252e%252e/posts/1')).toBe(`${IAM_UNKNOWN_RESOURCE}/undefined`)
   })
 
-  it('a deny on a type applies under the mount point', async () => {
+  /** An engine where `u` reads everything but the type `denied`. */
+  function engineDenying(denied: string) {
     const adapter = new IamMemoryAdapter({
       assignments: { u: ['reader'] },
       policies: [
@@ -376,21 +398,34 @@ describe('iamAccessMiddleware under a mount point (hono)', () => {
               actions: ['*'],
               conditions: { all: [] },
               effect: 'deny',
-              id: 'no-admin',
+              id: `no-${denied}`,
               priority: 10,
-              resources: ['admin'],
+              resources: [denied],
             },
           ],
         },
       ],
       roles: [{ id: 'reader', name: 'Reader', permissions: [{ action: 'read', resource: '*' }] }],
     })
-    const engine = new IamEngine({ adapter, cacheTTL: 0 })
+    return new IamEngine({ adapter, cacheTTL: 0 })
+  }
+
+  it('a deny on a type applies under the mount point', async () => {
     const app = new Hono()
-      .use('/api/*', iamAccessMiddleware(engine, { getUserId: () => 'u' }) as never)
+      .use('/api/*', iamAccessMiddleware(engineDenying('admin'), { getUserId: () => 'u' }) as never)
       .get('/api/:type/:id', ok)
     expect((await app.request('/api/admin/1')).status).toBe(403)
     expect((await app.request('/api/posts/1')).status).toBe(200)
+  })
+
+  it('a deny on a type applies to a wildcard route of one method, as in 6.0.0', async () => {
+    const app = new Hono().get(
+      '/files/*',
+      iamAccessMiddleware(engineDenying('files'), { getUserId: () => 'u' }) as never,
+      ok,
+    )
+    expect((await app.request('/files/report.pdf')).status).toBe(403)
+    expect((await app.request('/files/2026/plan.txt')).status).toBe(403)
   })
 
   // SECURITY: a context that carries Hono's `routeIndex` comes from a router, which may have mounted it. Without the

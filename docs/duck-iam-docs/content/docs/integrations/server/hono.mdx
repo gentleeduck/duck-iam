@@ -139,14 +139,17 @@ The default `getResource` reads the path below the point where the middleware is
 
 | Mounted with | Checked as |
 | --- | --- |
-| `app.use('/api/*', mw)` | type `admin`, id `1` |
+| `app.use('/api/*', mw)` or `app.all('/api/*', mw)` | type `admin`, id `1` |
 | `app.route('/api', sub)`, with `sub.use('*', mw)` | type `admin`, id `1` |
 | `new Hono().basePath('/api').use('*', mw)` | type `admin`, id `1` |
 | `app.use('*', mw)` or `app.use(mw)` | type `api`, id `admin` |
 | `app.get('/api/admin/:id', mw, handler)` | type `api`, id `admin` |
+| `app.get('/api/*', mw)`, a route of one method | type `api`, id `admin` |
 | `sub.get('/admin/:id', mw, handler)`, with `app.route('/api', sub)` | type `admin`, id `1` |
 
-A pattern that ends in `/*` mounts at the part before it, whatever the method, so `app.post('/api/*', mw)` reads below `/api` too. On a route of its own, the middleware reads the path below the base path of its app, the way an Express route reads the path below the mount point of its router. A `:param` in the mount point covers one segment, so under `app.use('/orgs/:orgId/*', mw)`, `/orgs/acme/posts/1` is checked as the type `posts` with the id `1`.
+Only `app.use` and `app.all` mount the middleware. Hono registers both for every method, and when their pattern ends in `/*`, the mount point is the part before it. A route registered for one method, with `app.get`, `app.post` or `app.on`, is a route of its own, even when its pattern ends in `/*`. On a route of its own, the middleware reads the path below the base path of its app, the way an Express route reads the path below the mount point of its router. So `app.get('/files/*', mw, handler)` checks `/files/report.pdf` as the type `files` with the id `report.pdf`, as Express's `app.get('/files/*splat', mw, handler)` does, and `app.post('/api/*', mw)` reads the whole path, as before 6.0.1. A `:param` in the mount point covers one segment, so under `app.use('/orgs/:orgId/*', mw)`, `/orgs/acme/posts/1` is checked as the type `posts` with the id `1`.
+
+Hono keeps nothing that tells `app.all` from `app.use`, so `app.all('/files/*', mw, handler)` mounts at `/files` and checks `/files/report.pdf` as the type `report.pdf`. To check such a route as `files`, register it for its methods, as `app.get('/files/*', mw, handler)`, or guard it with `iamGuard`.
 
 A mount point with a regular expression, an optional parameter or a wildcard, such as `/:tenant{[a-z]+}/*`, can cover more than one segment, so where it ends is unknown. Every request under it is checked as the refusal token `'unknown'` and denied: pass `getResource` there. A context built by hand, as in a unit test, has no mount point, and its whole path is read.
 
@@ -445,7 +448,7 @@ The namespace is type-only and costs nothing at runtime.
 ## Gotchas
 
 - `await next()` sits **outside** the check. A route-handler exception reaches your `app.onError`, not this middleware's.
-- The middleware reads the path below its mount point, not `c.req.path` whole. Mounted on every path, as `app.use('*', mw)`, it reads the whole path.
+- The middleware reads the path below its mount point, not `c.req.path` whole. Only `app.use` and `app.all` mount it. Mounted on every path, as `app.use('*', mw)`, it reads the whole path, and on a route of one method, as `app.get('/files/*', mw, handler)`, the path below the base path of its app.
 - Nothing in this module ever answers 404. Every refusal it produces is 400, 401, 403 or 500.
 - `c.get('userId')` is typed `unknown`; the default extractor narrows it to `string | undefined`. A non-string value in that slot is treated as absent, giving a 401.
 - `trustCloudflareHeaders` is off by default, so `environment.ip` is `undefined` until you turn it on. Only turn it on when Cloudflare is genuinely the sole ingress.

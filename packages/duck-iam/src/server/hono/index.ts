@@ -174,11 +174,15 @@ function defaultEnv(c: HonoContext, trustCloudflareHeaders = false): IamRequest.
   )
 }
 
-/** A route as Hono registers it: its pattern, and the base path of the app it was added to. */
+/** A route as Hono registers it: its method, its pattern, and the base path of the app it was added to. */
 interface IHonoRoute {
+  readonly method?: unknown
   readonly path: string
   readonly basePath?: unknown
 }
+
+/** The method Hono registers `app.use()` and `app.all()` under: every method. */
+const HONO_ALL_METHODS = 'ALL'
 
 /**
  * The symbol-keyed getters of a request's prototype chain, by prototype.
@@ -238,10 +242,14 @@ function runningRoute(req: object, routeIndex: number): IHonoRoute | undefined {
 const mountPoints = new WeakMap<IHonoRoute, readonly string[] | null>()
 
 /**
- * Where a route is mounted. A pattern that ends in `/*` mounts at the part before it, whatever the method:
- * `app.use('/api/*')`, `app.post('/api/*')`, and the `*` of `app.route('/api', sub)` or `basePath('/api')`, which Hono
- * registers as `/api/*`. A route of its own, such as `/api/admin/:id`, sits on the base path of its app, as an Express
+ * Where a route is mounted. A route for every method whose pattern ends in `/*` mounts at the part before it:
+ * `app.use('/api/*')`, and the `*` of `app.route('/api', sub)` or `basePath('/api')`, which Hono registers as `/api/*`.
+ * `app.all('/api/*')` registers the very same route, so it mounts there too. Any other route is a route of its own,
+ * such as `app.get('/api/admin/:id')` or `app.get('/files/*')`: it sits on the base path of its app, as an Express
  * route sits on the mount point of its router.
+ * SECURITY: a route of one method is route-level use, and Express's `app.get('/files/*splat', mw, h)` checks
+ * `files/<name>`. Read as a mount point, `app.get('/files/*', mw, h)` took the next segment the caller sent as the
+ * type, and a deny on `files` never fired.
  * SECURITY: a regular expression, an optional parameter or a wildcard can cover another number of segments than one,
  * so where such a mount point ends is unknown, and it gives `null`. So does a segment that is itself ambiguous, and a
  * route of its own whose base path Hono did not record.
@@ -249,7 +257,8 @@ const mountPoints = new WeakMap<IHonoRoute, readonly string[] | null>()
 function mountPointOf(route: IHonoRoute): readonly string[] | null {
   let segments = mountPoints.get(route)
   if (segments === undefined) {
-    const mount = route.path.endsWith('/*') ? route.path.slice(0, -2) : route.basePath
+    const mounted = route.method === HONO_ALL_METHODS && route.path.endsWith('/*')
+    const mount = mounted ? route.path.slice(0, -2) : route.basePath
     const parts = typeof mount === 'string' ? mount.split('/').filter((part) => part !== '') : undefined
     const unreadable =
       parts === undefined || parts.some((part) => /[*?{}]/.test(part) || (part[0] !== ':' && iamPathIsAmbiguous(part)))
@@ -317,8 +326,8 @@ function routedResource(c: HonoContext): ReturnType<typeof iamDefaultResource> {
  * Builds Hono middleware that runs `engine.can(...)` on every request: 401 without a user, 403 on deny.
  * The default `getResource` reads the path below the middleware's mount point: under `app.use('/api/*', ...)`,
  * `app.route('/api', ...)` or `basePath('/api')`, `/api/posts/42` is the type `posts` with the id `42`. On a route of
- * its own, such as `app.get('/api/posts/:id', mw, handler)`, it reads the path below the base path of the app, as an
- * Express route does.
+ * its own, which is every route registered for one method, such as `app.get('/api/posts/:id', mw, handler)` or
+ * `app.get('/files/*', mw, handler)`, it reads the path below the base path of the app, as an Express route does.
  *
  * SECURITY: a rule reading `resource.attributes.*` sees only what `getResource` puts there, and it is synchronous:
  * attributes an earlier middleware already attached work, loading the row here does not.

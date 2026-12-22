@@ -9,12 +9,14 @@ from the matched route, which starts with the global prefix, so under `app.setGl
 too, `v1` under URI versioning, and the module's path under `RouterModule`. A deny on `admin` never fired for
 `/api/admin/1`, where Express, mounted with `app.use('/api', ...)`, refused it.
 
-The Hono middleware now reads the path below the point where it is mounted, as Express reads `req.path`. On a route of
-its own, such as `app.get('/api/admin/:id', mw, handler)`, it reads the path below the base path of its app, as an
-Express route does. Mounted on every path with `app.use('*', ...)`, it reads the whole path, as before. A mount point
-with a regular expression, an optional parameter or a wildcard can cover more than one segment, so it is refused: pass
-`getResource` there. The Nest guard now reads the type from the paths of the controller and the handler, without the
-prefix, the version and the module path, on Express and on Fastify alike.
+The Hono middleware now reads the path below the point where `app.use()` or `app.all()` mounts it, as Express reads
+`req.path`. A route registered for one method is a route of its own, even when its pattern ends in `/*`:
+`app.get('/api/admin/:id', mw, handler)` and `app.get('/files/*', mw, handler)` read the path below the base path of
+their app, as an Express route does, and `app.post('/api/*', mw)` reads the whole path, as before. Mounted on every path
+with `app.use('*', ...)`, it reads the whole path, as before. A mount point with a regular expression, an optional
+parameter or a wildcard can cover more than one segment, so it is refused: pass `getResource` there. The Nest guard now
+reads the type from the paths of the controller and the handler, without the prefix, the version and the module path, on
+Express and on Fastify alike.
 
 If you wrote a policy for the prefix type, such as `api`, it stops matching on upgrade. Write it for the real type, such
 as `admin` or `posts`. To see what each request is checked as, log `req.resource` from the engine's `afterEvaluate`
