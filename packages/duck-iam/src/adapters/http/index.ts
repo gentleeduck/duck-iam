@@ -106,7 +106,10 @@ export namespace IamHttp {
      * Defaults to `5_000`; `0` relies on the engine timeout alone.
      */
     timeoutMs?: number
-    /** Retry attempts on transient failures (5xx, network errors, timeouts); 4xx is never retried. Defaults to `2`. */
+    /**
+     * Retry attempts on transient failures (5xx, network errors, timeouts); 4xx is never retried, and a write is not
+     * sent again once its status has come back. Defaults to `2`.
+     */
     retries?: number
     /** Base backoff in ms: retry N waits `backoffMs * 2^(N-1)` (capped at 60 s) plus jitter. Defaults to `100`. */
     backoffMs?: number
@@ -299,10 +302,14 @@ interface IHttpInit {
 }
 
 /**
- * One attempt the server answered: what the reader made of the answer, or the error the answer is, such as a 4xx or a
- * body that is not JSON. The circuit breaker counts both as the server answering.
+ * One attempt that got a status below 500: what the reader made of the answer (`value`), the error the answer is, such
+ * as a 4xx or a body that is not JSON (`error`), or the error that cut the body off after the status, the network or
+ * an abort (`cut`). The circuit breaker counts the first two as the server answering.
  */
-type IAnswer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }
+type IAnswer<T> =
+  | { readonly kind: 'value'; readonly value: T }
+  | { readonly kind: 'error'; readonly error: unknown }
+  | { readonly kind: 'cut'; readonly error: unknown }
 
 /** Reads an answer within the attempt: it stops, with the signal's reason, once `signal` aborts. */
 type IReader<T> = (res: Response, signal: AbortSignal | undefined) => Promise<T>
@@ -518,7 +525,8 @@ export class IamHttpAdapter<
 
   /**
    * Fetches through the circuit breaker and reads the answer with `read`, retrying transient failures (5xx, network,
-   * timeout) with backoff. An answer that is an error, such as a 4xx, is thrown without retry.
+   * timeout) with backoff. An answer that is an error, such as a 4xx, is thrown without retry. So is a write whose body
+   * is cut off after its status.
    */
   private async _fetchWithRetry<T>(
     path: string,
@@ -536,6 +544,9 @@ export class IamHttpAdapter<
       }
       this._cbHalfOpenInFlight = true
     }
+    // SECURITY: a write is sent again only while no status has come back. Once one has, the server has applied or
+    // refused it, and a second copy could land after a later write: a grant sent again after its revoke gives it back.
+    const isWrite = init?.method !== undefined
 
     let attempt = 0
     let lastError: unknown
@@ -549,16 +560,22 @@ export class IamHttpAdapter<
           this._onCircuitFailure()
           throw err
         }
-        // Cap the backoff so a large `_retries` cannot push the delay past setTimeout's 2^31 ms limit.
-        const exp = Math.min(this._backoffMs * 2 ** attempt, 60_000)
-        const delay = exp + Math.floor(Math.random() * Math.min(this._backoffMs, 5000))
-        await new Promise((r) => setTimeout(r, delay))
-        attempt++
+        await this._backoff(attempt++)
+        continue
+      }
+      // A read whose body was cut off after the status is retried like one that got no answer.
+      if (answer.kind === 'cut' && !isWrite) {
+        lastError = answer.error
+        if (attempt === this._retries) {
+          this._onCircuitFailure()
+          throw answer.error
+        }
+        await this._backoff(attempt++)
         continue
       }
       // The server answered, so the circuit closes even when the answer is an error.
       this._onCircuitSuccess()
-      if (answer.ok) return answer.value
+      if (answer.kind === 'value') return answer.value
       throw answer.error
     }
     this._onCircuitFailure()
@@ -567,9 +584,17 @@ export class IamHttpAdapter<
     throwIamError('IAM_HTTP_RETRY_EXHAUSTED', { path })
   }
 
+  /** Waits before retry `attempt + 1`, counting from zero. */
+  private async _backoff(attempt: number): Promise<void> {
+    // Cap the backoff so a large `_retries` cannot push the delay past setTimeout's 2^31 ms limit.
+    const exp = Math.min(this._backoffMs * 2 ** attempt, 60_000)
+    const delay = exp + Math.floor(Math.random() * Math.min(this._backoffMs, 5000))
+    await new Promise((r) => setTimeout(r, delay))
+  }
+
   /**
-   * One attempt: the request and the read of its answer, both inside `timeoutMs`. A failure before the server answers
-   * throws, and so does a body cut off by the timeout or the network; an answer that is an error is returned as one.
+   * One attempt: the request and the read of its answer, both inside `timeoutMs`. A failure before the server sends a
+   * status below 500 throws; anything after it is returned, a body cut off by the timeout or the network included.
    * NOTE: the timer stays armed until `read` is done, so a server that sends its headers and then stalls is aborted at
    * `timeoutMs` and retried, rather than held until the engine's `adapterTimeoutMs`. Each step is raced against the
    * signal, so this holds when `fetch` does not end the request on an abort; see {@link untilAborted}.
@@ -596,10 +621,9 @@ export class IamHttpAdapter<
         throw makeTransient(fail('IAM_HTTP_RESPONSE_ERROR', { status: res.status, body }))
       }
       try {
-        return { ok: true, value: await read(res, signal) }
+        return { kind: 'value', value: await read(res, signal) }
       } catch (err) {
-        if (isTransientError(err)) throw err
-        return { ok: false, error: err }
+        return { kind: isTransientError(err) ? 'cut' : 'error', error: err }
       }
     } finally {
       timeout.clear()

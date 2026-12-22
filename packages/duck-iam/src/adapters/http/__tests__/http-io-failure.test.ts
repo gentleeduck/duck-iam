@@ -408,6 +408,72 @@ describe('IamHttpAdapter I/O failure handling', () => {
     })
   })
 
+  // Reading the body inside the attempt made a body cut off after a 2xx look like a request that got no answer, so a
+  // write the server had applied was sent again after backoff. A grant sent again after another admin's revoke gave the
+  // role back.
+  describe('a write the server answered is never sent again', () => {
+    const policy = {
+      algorithm: 'deny-overrides' as const,
+      id: 'p1',
+      name: 'p1',
+      rules: [],
+    }
+    const role = { id: 'viewer' as const, name: 'Viewer', permissions: [] }
+    const WRITES: Array<[string, (adapter: IamHttpAdapter<A, R, Ro, S>) => Promise<unknown>]> = [
+      ['savePolicy', (a) => a.savePolicy(policy)],
+      ['deletePolicy', (a) => a.deletePolicy('p1')],
+      ['saveRole', (a) => a.saveRole(role)],
+      ['deleteRole', (a) => a.deleteRole('viewer')],
+      ['assignRole', (a) => a.assignRole('alice', 'viewer')],
+      ['revokeRole', (a) => a.revokeRole('alice', 'viewer')],
+      ['setSubjectAttributes', (a) => a.setSubjectAttributes('alice', { tier: 'free' })],
+    ]
+
+    /** Answers 200 and sends `[`, then cuts the body off as the network does, or leaves it open and deaf to aborts. */
+    function answeredFetch(end: 'cut' | 'stall') {
+      const fetch = vi.fn(async () => {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('['))
+            if (end === 'cut') setTimeout(() => controller.error(new TypeError('terminated')), 1)
+          },
+        })
+        return new Response(body, { status: 200 })
+      })
+      return fetch as unknown as typeof globalThis.fetch & { mock: { calls: unknown[] } }
+    }
+
+    describe.each(['cut', 'stall'] as const)('when the body is %s after a 200', (end) => {
+      it.each(WRITES)('%s is sent once, and the circuit stays closed', async (_name, write) => {
+        const fetch = answeredFetch(end)
+        const adapter = new IamHttpAdapter<A, R, Ro, S>({
+          ...BASE,
+          backoffMs: 1,
+          circuitBreakerCooldownMs: 60_000,
+          circuitBreakerThreshold: 1,
+          fetch,
+          retries: 2,
+          timeoutMs: 20,
+        })
+        await expect(write(adapter)).rejects.toThrow(end === 'cut' ? 'terminated' : 'timed out after 20ms')
+        expect(fetch).toHaveBeenCalledTimes(1)
+        // The server answered the write, so it is not counted as a failure.
+        const next = await adapter.listPolicies().then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+        expect(hasIamErrorCode(next, 'IAM_HTTP_CIRCUIT_OPEN')).toBe(false)
+      })
+    })
+
+    it('still retries a read whose body is cut off after a 200', async () => {
+      const fetch = answeredFetch('cut')
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({ ...BASE, backoffMs: 1, fetch, retries: 2, timeoutMs: 20 })
+      await expect(adapter.listPolicies()).rejects.toThrow('terminated')
+      expect(fetch).toHaveBeenCalledTimes(3)
+    })
+  })
+
   describe('circuit breaker half-open', () => {
     it('rejects a concurrent caller while the half-open probe is in flight', async () => {
       let release: (() => void) | undefined

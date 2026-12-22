@@ -672,7 +672,11 @@ timer stays armed until `_fetchOnce` has read it, the capped read of an error
 body included, so a body that stalls after the headers is aborted at
 `timeoutMs` and retried like a request that got no answer. A 4xx, or a body
 that arrives whole but is not JSON, is an answer: it is not retried, and the
-breaker counts it as a success. The sleep before
+breaker counts it as a success. A write (any request with a method) is not
+sent again once its status has come back, whatever happens to its body: the
+server has applied or refused it, and a second copy could land after a later
+write, such as a grant after its revoke. Its error is thrown, and the breaker
+counts the status as an answer. The sleep before
 retry N is `min(backoffMs * 2^N, 60_000)` plus jitter of up to
 `min(backoffMs, 5000)`, where N counts from **zero** (`index.ts`) — so the
 first retry waits `backoffMs` itself, 100 ms by default, not double it; the
