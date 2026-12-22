@@ -11,7 +11,7 @@ cd examples/blogduck
 ./run.sh
 ```
 
-This builds `@gentleduck/iam`, seeds the database, makes a session key for the run, starts the API on `127.0.0.1:3001` and the frontend on `:3003`. Open `http://localhost:3003`. Press `Ctrl+C` to stop everything and delete `packages/shared/data.db`.
+This builds `@gentleduck/iam`, seeds the database, makes a session key for the run, starts the API on `127.0.0.1:3001` and the frontend on `:3003`. Open `http://localhost:3003`. Press `Ctrl+C` to stop everything and delete `packages/shared/data.db`. With `BLOGDUCK_DB` set, `run.sh` seeds that file instead and deletes nothing.
 
 The same steps by hand, if you want the processes in separate terminals. Set `BLOGDUCK_SESSION_SECRET` to the same value in both, such as one key from `openssl rand -hex 32`:
 
@@ -29,13 +29,13 @@ These environment variables shift the defaults:
 - `API_HOST`, on the API: the address it listens on, default `127.0.0.1`. Set `0.0.0.0` only when other machines must reach it, as from another container. Anyone who can open the web app can sign in as any demo user, so they can then use the API as that user too.
 - `WEB_ORIGIN`, on the API: the one origin browsers may call it from, default `http://localhost:3003`. Change it when you open the web app at another address, such as `http://127.0.0.1:3003`.
 - `API_URL` / `NEXT_PUBLIC_API_URL`, on the web app: where the API is, both default `http://localhost:3001`.
-- `BLOGDUCK_DB`, on the API and the seed: another SQLite file than `packages/shared/data.db`.
+- `BLOGDUCK_DB`, on the API and the seed: another SQLite file than `packages/shared/data.db`. `run.sh` seeds it but never deletes it, since it is your file.
 
 The frontend port is fixed by `next dev --port 3003` in `packages/web/package.json`.
 
-The API has tests: `cd packages/api && bun test` seeds a database of its own, starts the API the way `bun src/main.ts` does and talks to it over HTTP. They need the built package too.
+The API has tests: `cd packages/api && bun test` seeds a database of its own, starts the API the way `bun src/main.ts` does and talks to it over HTTP. They need the built package too. CI does not run them, because `turbo run test` never reaches a package that is not a workspace (see below), so run them by hand after a change here.
 
-The BlogDuck packages are not workspaces of the repo, so nothing links `@blogduck/shared` into `node_modules`. The API finds it through `paths` in `packages/api/tsconfig.json`, which Bun reads.
+The BlogDuck packages are not workspaces of the repo, so nothing links `@blogduck/shared` into `node_modules`. The API finds it through `paths` in `packages/api/tsconfig.json`, which Bun reads. The web app takes one module from it, `@blogduck/shared/session`, and maps it the same way in `packages/web/tsconfig.json`, which Next reads.
 
 ## Project Structure
 
@@ -154,7 +154,7 @@ create(@Req() req: SessionRequest, @Body() body: unknown) {
 
 The handlers take only the title and the body from the request. The author is the session's user and the id is the database's, so a body naming either changes neither, and an edit keeps the author.
 
-Behind the scenes, `main.ts` runs `sessionMiddleware` before every route. It checks the session the request carries in `Authorization: Bearer`, its signature and its expiry, and sets `req.user` from it. The global `AccessGuard` is `iamNestAccessGuard` with its default `getUserId`, which reads `req.user.id`. It looks up that user's roles in the database, resolves inherited permissions, and evaluates the request. Without a valid session an `@Authorize` route answers 401. A user the rules do not allow gets 403. Nothing reads `x-user-id` or any other header the caller fills in. You write one guard, register it once, and every `@Authorize` decorator just works.
+Behind the scenes, `main.ts` runs `sessionMiddleware` before every route. It checks the session the request carries in `Authorization: Bearer`, its signature and its expiry, and sets `req.user` from it. The global `AccessGuard` is `iamNestAccessGuard` with its default `getUserId`, which reads `req.user.id`. It looks up that user's roles in the database, resolves inherited permissions, and evaluates the request. Without a valid session an `@Authorize` route answers 401. A user the rules do not allow gets 403. Only that session names the user: `x-user-id`, or any other header a caller writes, names no one. You write one guard, register it once, and every `@Authorize` decorator just works.
 
 Routes without `@Authorize` are public - the guard sees no metadata and lets them through. `GET /permissions` is one of them, and answers 401 itself when there is no session.
 
@@ -173,7 +173,7 @@ return (
 )
 ```
 
-The page reads the session from its cookie and sends it to the API. It hands it to the post list too, which sends it with its own calls.
+The page reads the session from its cookie and sends it to the API. It hands it to the post list too, which sends it with its own calls. So the token is in the page itself, where any script on the page can read it: the cookie's `HttpOnly` flag only keeps it out of `document.cookie`. A real app keeps the token on the server and lets the browser call the API through a route handler of the web app.
 
 Client components use `<Can>`, `<Cannot>`, and `useAccess()` to show or hide UI:
 
@@ -207,11 +207,12 @@ The rules live in one place: `@blogduck/shared` owns the role definitions, the A
 
 ```
                    +-------------------------------------+
-                   |           @blogduck/shared           |
+                   |           @blogduck/shared          |
                    |                                     |
                    |  access.ts   roles, engine, CHECKS  |
                    |  db.ts       drizzle schema + conn  |
                    |  seed.ts     create tables + data   |
+                   |  session.ts  signs + checks session |
                    +----------+----------+---------------+
                               |          |
                     +---------v--+  +----v-------------+
