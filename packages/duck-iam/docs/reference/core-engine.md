@@ -327,8 +327,8 @@ redacted it for a log changed every later check. An object of a class that the
 rule holds as a value, such as in its `metadata`, is kept, as no check reads it.
 What the engine reads is copied first, so an object that a condition and the
 `metadata` share is copied as a condition. `check()` and
-`authorize()` return a copy of their own, made inside the evaluation's `try`
-(`handedOut` in `_authorize`), and the hooks' copy is made from it. So what a
+`authorize()` return a copy of their own, made inside the evaluation's `try` in
+`_authorize`, and the hooks' copy is made from it. So what a
 hook wrote to its copy is not what the caller gets, and a rule that cannot be
 copied, such as one with a getter that throws, is an evaluation error like any
 other: `onError` gets it once, the check is an `'evaluation'` deny, neither
