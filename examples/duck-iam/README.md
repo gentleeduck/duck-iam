@@ -66,6 +66,9 @@ per backend:
 
 `drizzle-kit generate` runs once, from `shared/`, against `shared/src/schema.ts`; the resulting
 SQL in `shared/drizzle/` is the single migration history every framework's `db:migrate` applies.
+The schema re-exports duck-auth's and duck-iam's tables, so an upgrade that changes theirs needs a
+new migration too: `bun run db:generate` in `shared/` writes it, and a test there fails while the
+history lags behind the schema.
 
 ## Database
 
@@ -191,6 +194,8 @@ Each framework directory is backend-only (`src/`, no `backend/` subfolder) and o
 actually per-framework: routing, the adapter wiring, its own `pg.Pool`. Run any one with
 `cp .env.example .env && bun run db:setup && bun run dev` from inside its directory (only one
 framework needs to run `db:setup` — every process migrates and seeds the same shared database).
+Run `db:setup` again after pulling changes: `db:migrate` applies any new migration and `db:seed`
+reloads the roles and policies. Both can run again on a database they already set up.
 
 `bun run test` in `shared/` or `next/` runs that package's tests. They need no database.
 

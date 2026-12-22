@@ -50,7 +50,7 @@ project.
 ```sh
 cd examples/duck-iam/express   # or hono, nest, next
 cp .env.example .env
-bun run db:setup               # only needed once - migrates and seeds the shared database
+bun run db:setup               # migrates and seeds the shared database; run it again after pulling
 bun run dev
 ```
 
