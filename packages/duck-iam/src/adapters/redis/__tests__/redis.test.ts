@@ -299,14 +299,15 @@ class FakeCluster implements IamRedis.ILike {
    */
   async eval(script: string, numkeys: number, ...keysAndArgs: string[]): Promise<unknown> {
     this.evals.push(script)
-    // The inherits rewrite's compare-and-set: the field becomes ARGV[3] only while it holds ARGV[2], and the answer is
-    // what it held.
+    // The inherits rewrite's compare-and-set: the field becomes ARGV[3] only while it holds ARGV[2], and the answer
+    // is 1 when it did, else what it holds.
     if (numkeys === 1 && script.includes("redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])")) {
       const [key, field, expected, next] = keysAndArgs as [string, string, string, string]
       const { server, k } = this.at(key)
       const held = await server.hget(k, field)
-      if (held === expected) await server.hset(k, field, next)
-      return held
+      if (held !== expected) return held
+      await server.hset(k, field, next)
+      return 1
     }
     const call = /^\s*return redis\.call\('(\w+)', KEYS\[1\](, ARGV\[1\])?\)\s*$/.exec(script)
     if (call === null || numkeys !== 1) throw new Error(`this fake runs one-call scripts only: ${script}`)
@@ -1526,6 +1527,68 @@ describe("deleteRole's inherits rewrite writes a role back only over the row it 
     cluster.eval = run
     expect(version).toBeLessThan(10)
     expect(errors).toEqual([expect.stringMatching(/^roles:admin: the role was deleted but role "editor" may still/)])
+    expect(await heldAfterRecreate(adapter)).toEqual([])
+  })
+
+  /**
+   * Makes `client` answer the way ioredis reads bytes that are not UTF-8, written by another client: Redis keeps them,
+   * and each bad sequence reads back as U+FFFD. A lone surrogate in the fake's store stands for such bytes.
+   */
+  function readThroughUtf8(client: IamRedis.ILike): void {
+    const wire = (text: string): string => Buffer.from(text, 'utf8').toString('utf8')
+    const hget = client.hget.bind(client)
+    const hgetall = client.hgetall.bind(client)
+    const run = client.eval?.bind(client)
+    client.hget = async (key: string, field: string) => {
+      const value = await hget(key, field)
+      return value === null ? null : wire(value)
+    }
+    client.hgetall = async (key: string) =>
+      Object.fromEntries(Object.entries(await hgetall(key)).map(([field, value]) => [wire(field), wire(value)]))
+    if (run !== undefined) {
+      client.eval = async (script: string, numkeys: number, ...keysAndArgs: string[]) => {
+        const reply = await run(script, numkeys, ...keysAndArgs)
+        return typeof reply === 'string' ? wire(reply) : reply
+      }
+    }
+  }
+
+  const notUtf8 = JSON.stringify(v1).replace('Editor v1', 'Editor v1 \uD800')
+
+  // SECURITY: Lua compares the bytes Redis keeps, and the client what it decoded. Such a row never compares equal, so
+  // the script never writes it, and an answer of what the field held looks like a write: the row would keep its edge
+  // to the deleted role, and nothing would say so.
+  it('with eval, a row that does not read back as it is kept is not taken for written; it is reported, and the grants go', async () => {
+    const cluster = new FakeCluster()
+    const { adapter, errors } = setup(cluster)
+    await grantAll(adapter)
+    await cluster.hset('iam:roles', 'editor', notUtf8)
+    readThroughUtf8(cluster)
+
+    await expect(adapter.deleteRole('admin')).rejects.toThrow(/"editor" does not read back as it is stored/)
+
+    expect((await adapter.getRole('editor'))?.inherits).toEqual(['admin'])
+    expect(errors).toEqual([
+      expect.stringMatching(
+        /^roles:admin: the role was deleted but role "editor" may still inherit it: that row does not/,
+      ),
+    ])
+    expect(await heldAfterRecreate(adapter)).toEqual([])
+  })
+
+  it('without eval, such a row is written back as it reads, without the edge', async () => {
+    const client = new FakeIoredis(new AuthFakeRedis())
+    const { adapter, errors } = setup(client)
+    await grantAll(adapter)
+    await client.hset('iam:roles', 'editor', notUtf8)
+    readThroughUtf8(client)
+
+    await adapter.deleteRole('admin')
+
+    const editor = await adapter.getRole('editor')
+    expect(editor?.name).toBe('Editor v1 \uFFFD')
+    expect(editor?.inherits ?? []).toEqual([])
+    expect(errors).toEqual([])
     expect(await heldAfterRecreate(adapter)).toEqual([])
   })
 })

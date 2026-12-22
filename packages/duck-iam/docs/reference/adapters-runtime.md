@@ -811,14 +811,18 @@ the first such failure ended the sweep, and the reports with it.
 
 `_disinherit` writes a role back only over the row that was read, through
 `_setFieldIfHeld`. With `eval` that is `_SET_IF_HELD_LUA`, an `HGET`, a compare
-and an `HSET` in one script, which answers what the field held. Without `eval` it
-is `_latestField` just before the `HSET`, which leaves a `saveRole` that lands
-between those two commands lost. A row that changed since it was read is
-rewritten from what it holds now, `REWRITE_TRIES` (5) writes at most, and then
-the row is reported and the rewrite throws. A row that is gone stays gone. Up to
-6.0.0 the rewrite wrote the copies it read at the start back, so a `saveRole`
-that landed meanwhile was undone, a permission it took away included, and a role
-deleted meanwhile was stored again.
+and an `HSET` in one script, which answers `1` when it wrote and otherwise what
+the field holds. It does not answer what the field held, because a row that is
+not UTF-8, written by another client, never equals what was read in the script
+but reads back the same, so that answer would look like a write. `_disinherit`
+reports such a row and throws at once. Without `eval` it is `_latestField` just
+before the `HSET`, which leaves a `saveRole` that lands between those two
+commands lost. A row that changed since it was read is rewritten from what it
+holds now, `REWRITE_TRIES` (5) writes at most, and then the row is reported and
+the rewrite throws. A row that is gone stays gone. Up to 6.0.0 the rewrite wrote
+the copies it read at the start back, so a `saveRole` that landed meanwhile was
+undone, a permission it took away included, and a role deleted meanwhile was
+stored again.
 
 How it lists the keys depends on the client (`_assignmentListers`). The adapter
 tells ioredis from a wrapper by its `isCluster` and `options` members.

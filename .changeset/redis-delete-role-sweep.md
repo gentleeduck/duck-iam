@@ -55,7 +55,9 @@ meanwhile on a role that inherited the deleted one was undone, a permission it t
 meanwhile was stored again. Each role is now written back only over the row that was read. On a client with `eval`,
 ioredis included, that is one Lua script, so the Redis user needs `+eval` for `deleteRole` as well. If `deleteRole`
 rejects with `NOPERM`, grant it and call `deleteRole` again. Without `eval` the adapter reads the row again just before
-it writes, and a save that lands between those two commands is still lost.
+it writes, and a save that lands between those two commands is still lost. With `eval`, a role row that is not UTF-8,
+written by another client, cannot be compared with what was read, so `deleteRole` reports it and rejects: save that role
+again, then call `deleteRole` again.
 
 **A Redis sweep that could not finish is no longer logged as a malformed row.** With no `onPolicyError`, the reports of
 a `deleteRole` that may have left grants behind went to `console.warn` as

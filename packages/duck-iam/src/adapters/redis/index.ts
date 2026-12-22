@@ -471,35 +471,65 @@ export class IamRedisAdapter<
             `inherits edge to "${deletedId}"`,
         )
       }
-      const held = await this._setFieldIfHeld(this._rolesKey(), rowId, raw, JSON.stringify(stripped))
-      if (held === raw) return
-      raw = held
+      const outcome = await this._setFieldIfHeld(this._rolesKey(), rowId, raw, JSON.stringify(stripped))
+      if (outcome.written) return
+      // SECURITY: Lua compares the bytes Redis keeps, the client what it decoded. A row that is not UTF-8, written by
+      // another client, reads back the same while it never compares equal, so it is not written. Taken for a write,
+      // it would keep its edge to the deleted role, and nothing would say so.
+      if (outcome.held === raw) {
+        this._reportPolicyError(
+          new Error(
+            `the role was deleted but role "${rowId}" may still inherit it: that row does not read back as it is ` +
+              'stored, so it was not written. Save that role again, then call deleteRole again.',
+          ),
+          `roles:${deletedId}`,
+          'sweep',
+        )
+        throw new Error(
+          `IamRedisAdapter: role "${rowId}" does not read back as it is stored, so its inherits edge to ` +
+            `"${deletedId}" was not taken away`,
+        )
+      }
+      raw = outcome.held
     }
   }
 
   /**
-   * Sets `field` of hash `key` to `next` only while it holds `expected`. Answers what the field held: `expected` when
-   * the set ran, else its value now, or `null` once it is gone.
+   * Sets `field` of hash `key` to `next` only while it holds `expected`. Answers whether it did, and if not what the
+   * field holds now, `null` once it is gone.
    * SECURITY: with `eval`, one Lua script, so no write lands between the compare and the set. Without it, the field is
    * read again just before the set, and a write landing between those two commands is still overwritten.
    */
-  private async _setFieldIfHeld(key: string, field: string, expected: string, next: string): Promise<string | null> {
+  private async _setFieldIfHeld(
+    key: string,
+    field: string,
+    expected: string,
+    next: string,
+  ): Promise<{ readonly written: true } | { readonly written: false; readonly held: string | null }> {
     const evalFn = this._client.eval
     if (evalFn !== undefined) {
       const reply = await evalFn.call(this._client, IamRedisAdapter._SET_IF_HELD_LUA, 1, key, field, expected, next)
-      if (reply !== null && typeof reply !== 'string') throw unreadableReply('HGET')
-      return reply
+      if (reply === 1) return { written: true }
+      if (reply !== null && typeof reply !== 'string') throw unreadableReply('EVAL')
+      return { held: reply, written: false }
     }
     const held = await this._latestField(key, field)
-    if (held === expected) await this._client.hset(key, field, next)
-    return held
+    if (held !== expected) return { held, written: false }
+    await this._client.hset(key, field, next)
+    return { written: true }
   }
 
-  /** `HSET KEYS[1] ARGV[1] ARGV[3]` only while that field holds `ARGV[2]`; answers what it held, nil when absent. */
+  /**
+   * `HSET KEYS[1] ARGV[1] ARGV[3]` only while that field holds `ARGV[2]`; answers 1 when it set it, else what the field
+   * holds, nil when absent.
+   * NOTE: the answer says whether it wrote, not what the field held, because a field whose bytes are not UTF-8 never
+   * equals `ARGV[2]` yet reads back the same as it.
+   */
   private static readonly _SET_IF_HELD_LUA = `
     local held = redis.call('HGET', KEYS[1], ARGV[1])
     if held == ARGV[2] then
       redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
+      return 1
     end
     return held
   `
