@@ -441,8 +441,8 @@ Indeterminate.
 The same applies one level down: `iamEvalCondition` throws the coded `IamError`
 `IAM_CONDITION_USER_SOURCED_PATTERN` for a `$`-sourced `matches` pattern,
 `IAM_CONDITION_OPERATOR_UNKNOWN` for an operator that is not one of the nineteen,
-`IAM_CONDITION_OPERAND_TYPE` for an operand that is missing or of the wrong type, or a
-`$`-reference that resolved to nothing, `IAM_CONDITION_REGEX_INPUT_TOO_LARGE` for a value too long
+`IAM_CONDITION_OPERAND_TYPE` for an operand that is missing or of the wrong type, a number that
+is not finite or a list with a hole, or a `$`-reference that resolved to nothing, `IAM_CONDITION_REGEX_INPUT_TOO_LARGE` for a value too long
 to match, and `IAM_CONDITION_PATTERN_REFUSED` for a pattern that is too long, unsafe or not a valid
 regex.
 None of these are exported error classes - they are `IamError.Code` registry entries. Catch

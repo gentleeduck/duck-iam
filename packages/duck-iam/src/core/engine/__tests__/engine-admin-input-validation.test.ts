@@ -407,6 +407,40 @@ describe('an admin write checks the copy it hands the adapter', () => {
     expect(adapter.handed).toEqual([])
   })
 
+  // SECURITY: an adapter that writes JSON writes NaN, Infinity and a hole as `null`, which `eq` and `in` match on a
+  // subject that lacks the attribute. The admin write refuses each before the adapter, at the operand.
+  const onTeam = (value: unknown) => ({ all: [{ field: 'subject.attributes.team', operator: 'in', value }] })
+  const afterHole = (...items: unknown[]): unknown[] => {
+    const list: unknown[] = []
+    list.length = 1
+    list.push(...items)
+    return list
+  }
+  it.each<[string, (admin: Admin) => Promise<unknown>]>([
+    ['savePolicy', (admin) => admin.savePolicy(policy(onTeam([Number.NaN, 'eng'])))],
+    ['saveRole', (admin) => admin.saveRole(role(onTeam(afterHole('eng'))))],
+    [
+      'import',
+      (admin) =>
+        admin.import({
+          exportedAt: '',
+          policies: [],
+          roles: [role(onTeam([Number.POSITIVE_INFINITY, 'eng']))],
+          schemaVersion: 1,
+        }),
+    ],
+  ])('%s refuses an operand JSON would write as null, before the adapter', async (_name, write) => {
+    const adapter = new Keeps()
+    const err = await write(adminOf(adapter)).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')).toBe(true)
+    const { issues } = metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED')
+    expect(issues[0]).toMatch(/^OPERAND_TYPE_MISMATCH at "(rules|permissions)\[0\]\.conditions\.all\[0\]\.value"$/)
+    expect(adapter.handed).toEqual([])
+  })
+
   it('CONTROL: a plain row reaches the adapter as a copy equal to it', async () => {
     const adapter = new Keeps()
     const admin = adminOf(adapter)

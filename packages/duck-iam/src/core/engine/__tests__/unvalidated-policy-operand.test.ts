@@ -153,3 +153,69 @@ describe('a non-scalar operand cannot retire a deny rule', () => {
     expect(await engine.can('ok', 'read', { attributes: {}, type: 'post' })).toBe(true)
   })
 })
+
+/** "Readers at level 3 may read", with an operand JSON would write as `null`. */
+const LEVEL_THREE_ONLY = (operator: string, value: unknown) =>
+  ({
+    algorithm: 'deny-overrides',
+    id: 'p-level',
+    name: 'level 3 only',
+    rules: [
+      {
+        actions: ['read'],
+        conditions: { all: [{ field: 'subject.attributes.level', operator, value }] },
+        effect: 'allow',
+        id: 'r-level',
+        priority: 1,
+        resources: ['post'],
+      },
+    ],
+  }) as unknown as AccessControl.IPolicy<Action, Res, string>
+
+/** `items` after a hole, which JSON writes as `null`. */
+function afterHole(...items: unknown[]): unknown[] {
+  const list: unknown[] = []
+  list.length = 1
+  list.push(...items)
+  return list
+}
+
+function engineSeededWith(
+  policy: AccessControl.IPolicy<Action, Res, string>,
+  onPolicyError?: (e: Error, id: string) => void,
+): IamEngine<Action, Res, string, string> {
+  return new IamEngine<Action, Res, string, string>({
+    adapter: new IamMemoryAdapter<Action, Res, string, string>({
+      attributes: { none: {}, three: { level: 3 } },
+      policies: [policy],
+    }),
+    ...(onPolicyError ? { hooks: { onPolicyError } } : {}),
+  })
+}
+
+// SECURITY: every adapter but memory writes a row as JSON, which writes NaN, Infinity and a hole as `null`, and
+// `in [null]` matches a subject that lacks the attribute. A row that holds one in memory is refused when it is read, as
+// the write path refuses it, so no store answers it as JSON would read it back.
+describe('an operand JSON would write as null is refused when it is read', () => {
+  it.each<[string, string, unknown]>([
+    ['eq NaN', 'eq', Number.NaN],
+    ['in [Infinity, 3]', 'in', [Number.POSITIVE_INFINITY, 3]],
+    ['in [ , 3]', 'in', afterHole(3)],
+  ])('%s, seeded past the validator, lets no one in and is reported', async (_label, operator, value) => {
+    const onPolicyError = vi.fn()
+    const engine = engineSeededWith(LEVEL_THREE_ONLY(operator, value), onPolicyError)
+    expect(await engine.can('three', 'read', { attributes: {}, type: 'post' })).toBe(false)
+    expect(await engine.can('none', 'read', { attributes: {}, type: 'post' })).toBe(false)
+    const [err] = onPolicyError.mock.calls[0] ?? []
+    expect(err).toBeInstanceOf(IamError)
+    expect(metaOf(err as IamError<'IAM_CONDITION_OPERAND_TYPE'>, 'IAM_CONDITION_OPERAND_TYPE').field).toBe(
+      'subject.attributes.level',
+    )
+  })
+
+  it('control: the rule written with a list JSON keeps lets in exactly level 3', async () => {
+    const engine = engineSeededWith(LEVEL_THREE_ONLY('in', [3]))
+    expect(await engine.can('three', 'read', { attributes: {}, type: 'post' })).toBe(true)
+    expect(await engine.can('none', 'read', { attributes: {}, type: 'post' })).toBe(false)
+  })
+})

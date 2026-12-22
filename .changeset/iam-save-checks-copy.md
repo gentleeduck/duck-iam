@@ -23,8 +23,23 @@ that same copy. `engine.admin` hands your adapter the copy it checked, not your 
 mode, `import` refuses it before it deletes anything. A memory adapter seed is checked the same way, so a seed whose copy
 would lose a key throws from the constructor. The seed is still not validated otherwise.
 
+**A save refuses an operand that JSON would write as `null`.** This is a security weakness that 6.0.0 has too. The
+validators accepted `NaN`, `Infinity` and `-Infinity` as a condition's operand, alone or in a list, and passed over a
+hole in a list. Every adapter but memory writes a row as JSON, which writes each of them as `null`: the Redis and HTTP
+adapters, the Drizzle and Prisma JSON columns, and the file adapter once it reads its file again. `eq null` and
+`in [null]` match a subject that lacks the attribute, so an allow on `subject.attributes.team` with `eq NaN`,
+`in [Infinity, 'eng']` or a list with a hole before `'eng'` was stored as a rule that also let in every subject with no
+team. The memory adapter answered the rule as written, so the same row decided differently by store.
+
+Now the validators refuse such an operand with the issue `OPERAND_TYPE_MISMATCH` at its `value`, so every save and
+`import` refuses it and nothing is written. The evaluator refuses it too, with `IAM_CONDITION_OPERAND_TYPE`, so a row
+seeded into the memory adapter past the validator is Indeterminate when a check reads it, as an operand of the wrong
+type is. A `$`-reference that resolves to such a value is refused the same way. A literal `null` is kept as it is.
+
 **Check after you upgrade.** A save that passed before can now be refused, if the row held getters or inherited keys.
 Write such rows as plain objects; a class whose fields are its own is fine. Rows already stored by 6.0.0 were stored as
 copies, so the lost data is not in them. Look for a condition group that is `{}`, and for a grant or a policy that lost
 its `conditions` or `targets`. `engine.preload({ validator: true })`, `validatePolicy` and `validateRole` refuse a group
-that is `{}`. A missing `conditions` or `targets` is valid, so compare those rows with the code that wrote them.
+that is `{}`. A missing `conditions` or `targets` is valid, so compare those rows with the code that wrote them. A row a
+JSON adapter stored under 6.0.0 holds `null` where such an operand was, and `null` is a valid operand. Look for `eq null`,
+`neq null` and a `null` in an operand list, and compare them with the code that wrote them too.

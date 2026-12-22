@@ -49,20 +49,44 @@ export const OPERAND_TYPES: ReadonlyMap<string, 'array' | 'number' | 'scalar' | 
   ['after', 'temporal'],
 ])
 
-/** Whether `value` has the operand type `kind`. */
+/**
+ * Whether `value` is a scalar JSON writes as it is: a string, a boolean, `null` or a finite number.
+ * SECURITY: every adapter but memory writes a row as JSON, which writes `NaN`, `Infinity` and `-Infinity` as `null`.
+ * `eq null` and `in [null]` match a subject that lacks the attribute, so the store held a rule that let in more than
+ * the one checked.
+ */
+function isKeptScalar(value: unknown): boolean {
+  return typeof value === 'number' ? Number.isFinite(value) : iamIsScalar(value)
+}
+
+/**
+ * Whether `value` is a list of {@link isKeptScalar} items.
+ * SECURITY: read by index, so a hole is read as `undefined` and refused. JSON writes a hole as `null`, and `every`
+ * passes over one.
+ */
+function isKeptList(value: unknown): boolean {
+  if (!Array.isArray(value)) return false
+  for (let i = 0; i < value.length; i++) if (!isKeptScalar(value[i])) return false
+  return true
+}
+
+/**
+ * Whether `value` has the operand type `kind`, as JSON writes it, so that what is checked is what a store reads back.
+ * NOTE: the validators and the evaluator both ask this, so a row the write path refuses is refused on read too.
+ */
 export function operandHasType(kind: 'array' | 'number' | 'scalar' | 'string' | 'temporal', value: unknown): boolean {
   switch (kind) {
     case 'array':
       // SECURITY: elements too, since `includes` never matches an object element and the rule would retire.
-      return Array.isArray(value) && value.every(iamIsScalar)
+      return isKeptList(value)
     case 'number':
-      return typeof value === 'number'
+      return typeof value === 'number' && Number.isFinite(value)
     case 'scalar':
-      return iamIsScalar(value)
+      return isKeptScalar(value)
     case 'string':
       return typeof value === 'string'
     case 'temporal':
-      return typeof value === 'number' || typeof value === 'string'
+      return typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value))
   }
 }
 

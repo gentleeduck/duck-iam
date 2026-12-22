@@ -188,6 +188,13 @@ could never match anything. The table it checks against is
 `OPERAND_TYPES` in `core/conditions`, the same one `evalCondition` applies at read time;
 one table, so write-time and read-time verdicts cannot drift.
 
+The check reads an operand as JSON writes it. A number must be finite, alone or in a list,
+and a list is read by index, so a hole in it is a mismatch too. Every adapter but memory
+writes a row as JSON, which writes `NaN`, `Infinity`, `-Infinity` and a hole as `null`, and
+`eq null` and `in [null]` match a subject that lacks the attribute. 6.0.0 checked such an
+operand as written and saved it, so `in [Infinity, 'eng']` was stored as a rule that also let
+in everyone with no team. A literal `null` is kept as it is and still works.
+
 `UNKNOWN_FIELD` fires on the five places `POLICY_JSON_SCHEMA` sets
 `additionalProperties: false`: the policy, its `targets`, each rule, each leaf condition and
 each condition group. A key explicitly set to `undefined` is not reported, since
@@ -553,7 +560,7 @@ validator that emits it, its severity, and the message template.
 | `LIMIT_EXCEEDED` | `validatePolicy`, `validateRole` (conditions only) | error | `Policy has <n> rules; limit is 1000` / `Rule has <n> actions; limit is 100` / `Rule has <n> resources; limit is 100` / `Rule actionxresource cartesian is <n>; limit is 1000` / `Condition field is <n> chars; limit is 256` / `Condition value is <n> chars; limit is 1024` / `Condition value[<i>] is <n> chars; limit is 1024` / `Condition nesting exceeds MAX_CONDITION_DEPTH (10)` |
 | `MISSING_FIELD` | `validatePolicy`, `validateRole` | error | `Policy must have a non-empty string "id"` / `Policy must have a non-empty string "name"` / `Policy must have a "rules" array` / `Rule must have a non-empty string "id"` / `Rule must have a non-empty "actions" array` / `Rule must have a non-empty "resources" array` / ``Rule must have a "conditions" object (use `{ all: [] }` for an unconditional rule)`` / `Condition must have a non-empty string "field"` / `Role must have a non-empty string "id"` / `Role must have a "permissions" array` / `"permissions[<i>].<action\|resource>" must be a non-empty string` |
 | `MISSING_VALUE` | `validatePolicy`, `validateRole` | error | `Operator "<op>" requires a "value"` |
-| `OPERAND_TYPE_MISMATCH` | `validatePolicy`, `validateRole` | error | `Operator "<op>" expects a <scalar\|array\|number\|string> value` (`a number or ISO-8601 string` for `before` / `after`) |
+| `OPERAND_TYPE_MISMATCH` | `validatePolicy`, `validateRole` | error | `Operator "<op>" expects a <scalar\|array\|number\|string> value` (`a number or ISO-8601 string` for `before` / `after`). Also for a number that is not finite, alone or in a list, and for a list with a hole, which JSON writes as `null` |
 | `UNKNOWN_FIELD` | `validatePolicy`, `validateRole` (conditions only) | error | `Unknown field "<key>"; the policy schema forbids additional properties here` |
 | `UNREACHABLE_TARGET` | `validatePolicy`, `validateRoles` | error (warning in one case) | see below |
 | `UNRESOLVABLE_FIELD` | `validatePolicy`, `validateRole` | warning | `Condition field "<path>" does not resolve at evaluation time (expected a subject/resource/environment root or the shorthand action/scope, and no __proto__/constructor/prototype segment)` |

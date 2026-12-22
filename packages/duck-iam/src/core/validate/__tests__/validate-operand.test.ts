@@ -74,6 +74,57 @@ describe('condition operand type', () => {
   })
 })
 
+/** `items` after a hole, which JSON writes as `null`. */
+function afterHole(...items: unknown[]): unknown[] {
+  const list: unknown[] = []
+  list.length = 1
+  list.push(...items)
+  return list
+}
+
+// SECURITY: every adapter but memory writes a row as JSON, which writes NaN, Infinity and a hole as `null`. `eq null`
+// and `in [null]` match a subject that lacks the attribute, so the store held a rule that granted more than the one
+// checked. Each is refused where the operand is, read by index so that a hole is seen.
+describe('an operand that JSON would write as null', () => {
+  it.each<[string, unknown]>([
+    ['eq', Number.NaN],
+    ['neq', Number.NaN],
+    ['eq', Number.POSITIVE_INFINITY],
+    ['contains', Number.NEGATIVE_INFINITY],
+    ['gt', Number.NaN],
+    ['lte', Number.POSITIVE_INFINITY],
+    ['before', Number.POSITIVE_INFINITY],
+    ['in', [Number.NaN, 7]],
+    ['in', [Number.POSITIVE_INFINITY, 'eng']],
+    ['in', afterHole('eng')],
+    ['nin', afterHole('banned')],
+    ['subset_of', afterHole('a')],
+    ['superset_of', ['a', Number.NaN]],
+  ])('refuses "%s" with %o at the operand', (operator, value) => {
+    const { issues } = validatePolicy(policyWithCondition({ field: 'subject.attributes.team', operator, value }))
+    expect(issues).toContainEqual(
+      expect.objectContaining({ code: 'OPERAND_TYPE_MISMATCH', path: 'rules[0].conditions.all[0].value' }),
+    )
+  })
+
+  it('a hole at the end of a list is seen too', () => {
+    const list: unknown[] = ['eng']
+    list.length = 2
+    expect(codesFor({ field: 'subject.attributes.team', operator: 'in', value: list })).toContain(
+      'OPERAND_TYPE_MISMATCH',
+    )
+  })
+
+  // Control: JSON writes these as they are.
+  it('accepts null, zero, a fraction and the largest number, alone and in a list', () => {
+    for (const value of [null, 0, -0, 1.5, Number.MAX_VALUE, -Number.MAX_VALUE]) {
+      expect(codesFor({ field: 'subject.attributes.team', operator: 'eq', value })).toEqual([])
+      expect(codesFor({ field: 'subject.attributes.team', operator: 'in', value: [value, 'eng'] })).toEqual([])
+    }
+    expect(codesFor({ field: 'subject.attributes.age', operator: 'gt', value: -1e308 })).toEqual([])
+  })
+})
+
 describe('matches pattern compilability', () => {
   // An uncompilable pattern is refused at evaluation (Indeterminate), so catch it where the author sees it.
   it('rejects a pattern that will not compile', () => {

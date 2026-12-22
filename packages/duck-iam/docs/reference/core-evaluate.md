@@ -813,6 +813,12 @@ Notes per family:
   container (`operandHasType('array', v)`), because the membership check is
   `includes`. An array of objects matched nothing by reference and quietly
   retired the rule holding it.
+- **An operand is read as JSON writes it.** `operandHasType` wants a finite
+  number, alone or in a list, and reads a list by index, so a hole is refused.
+  JSON writes `NaN`, `Infinity`, `-Infinity` and a hole as `null`, and
+  `in [null]` matches an absent field, so a row a store had written as JSON
+  answered otherwise than the one checked. A `$`-reference is held to the same
+  rule once resolved.
 - **`subset_of`/`superset_of` use `includes` too**, so element comparison is
   SameValueZero — object elements compare by reference and effectively never
   match.

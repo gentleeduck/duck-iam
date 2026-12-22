@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { IamError, metaOf } from '../../core/errors'
+import { IamEngine } from '../../core/engine'
+import { hasIamErrorCode, IamError, metaOf } from '../../core/errors'
 import type { AccessControl, IamAdapter } from '../../core/types'
 import { validatePolicy } from '../../core/validate'
 import { iamAssertSavablePolicy, iamAssertSavableRole } from '../../shared/rows'
@@ -344,4 +345,74 @@ describe('every adapter checks the copy it stores, not the object it was given',
     await adapter.saveRole(roleWith(new Grant()))
     expect(await written()).toHaveLength(1)
   })
+})
+
+/** The issues of the `IAM_VALIDATION_FAILED` a save was refused with, or `[]` when it was not refused so. */
+async function refusedWith(save: Promise<void>): Promise<string[]> {
+  const err = await save.then(
+    () => undefined,
+    (e: unknown) => e,
+  )
+  return hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') ? [...err.meta.issues] : []
+}
+
+/** `items` after a hole, which JSON writes as `null`. */
+function afterHole(...items: unknown[]): unknown[] {
+  const list: unknown[] = []
+  list.length = 1
+  list.push(...items)
+  return list
+}
+
+/** "Team eng only", with an operand JSON writes as `null`. */
+const onTeam = (operator: string, value: unknown) => ({
+  all: [{ field: 'subject.attributes.team', operator, value }],
+})
+
+// SECURITY: every adapter but memory writes the row as JSON, and so does the file adapter, read again when it starts.
+// JSON writes NaN, Infinity and a hole as `null`, and `eq null` and `in [null]` match a subject that lacks the
+// attribute, so "team eng only" was stored as "team eng, and anyone with no team". 6.0.0 checked the operand as
+// written and saved it.
+const UNWRITABLE: readonly (readonly [string, string, () => unknown])[] = [
+  ['eq NaN', 'eq', () => Number.NaN],
+  ['in [ , "eng"]', 'in', () => afterHole('eng')],
+  ['in [Infinity, "eng"]', 'in', () => [Number.POSITIVE_INFINITY, 'eng']],
+]
+
+describe('every adapter refuses an operand JSON would write as null', () => {
+  for (const [label, operator, value] of UNWRITABLE) {
+    it.each(ADAPTERS)(`%s refuses ${label} at the operand, in a policy and in a role grant`, async (name) => {
+      const { adapter, written } = STORES[name]()
+      expect(await refusedWith(adapter.savePolicy(policyWith(onTeam(operator, value()))))).toContainEqual(
+        expect.stringContaining('OPERAND_TYPE_MISMATCH at "rules[0].conditions.all[0].value"'),
+      )
+      const grant = { action: 'edit', conditions: onTeam(operator, value()), resource: 'doc' }
+      expect(await refusedWith(adapter.saveRole(roleWith(grant)))).toContainEqual(
+        expect.stringContaining('OPERAND_TYPE_MISMATCH at "permissions[0].conditions.all[0].value"'),
+      )
+      expect(await written()).toEqual([])
+    })
+  }
+
+  it('a subject with no team is not let in by a rule saved through the file adapter and read again', async () => {
+    const fs = memFs()
+    const open = () => new IamFileAdapter({ fs, path: '/store/iam.json', rootDir: '/store' })
+    for (const [, operator, value] of UNWRITABLE) {
+      await open()
+        .savePolicy(policyWith(onTeam(operator, value())))
+        .catch(() => undefined)
+      const engine = new IamEngine({ adapter: open(), mode: 'production' })
+      expect(await engine.can('nobody', 'edit', { attributes: {}, id: 'd1', type: 'doc' })).toBe(false)
+    }
+  })
+
+  it.each(ADAPTERS)(
+    'CONTROL: %s stores null, zero and finite numbers in an operand, which JSON keeps',
+    async (name) => {
+      const { adapter, written } = STORES[name]()
+      await adapter.savePolicy(policyWith(onTeam('in', [null, 0, 1.5, 'eng'])))
+      await adapter.saveRole(roleWith({ action: 'edit', conditions: onTeam('eq', 0), resource: 'doc' }))
+      expect(await written()).toHaveLength(2)
+    },
+  )
 })

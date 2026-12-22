@@ -34,6 +34,15 @@ const EXPECTED_OPERAND: Readonly<Record<string, OperandKind>> = {
 
 /** The operand samples the matrix runs; `MISSING` stands for a key that is absent. */
 const MISSING = Symbol('missing')
+
+/** `items` after a hole, which JSON writes as `null`. */
+function afterHole(...items: unknown[]): unknown[] {
+  const list: unknown[] = []
+  list.length = 1
+  list.push(...items)
+  return list
+}
+
 const SAMPLES: readonly [string, unknown][] = [
   ['a string', 'x'],
   ['a number', 1],
@@ -47,11 +56,27 @@ const SAMPLES: readonly [string, unknown][] = [
   ['an object', { a: 1 }],
   ['a $-reference', '$subject.attributes.other'],
   ['nothing', MISSING],
+  // JSON writes each of these as `null`, and `eq null` and `in [null]` match a subject that lacks the attribute.
+  ['NaN', Number.NaN],
+  ['Infinity', Number.POSITIVE_INFINITY],
+  ['-Infinity', Number.NEGATIVE_INFINITY],
+  ['an array holding NaN', [Number.NaN, 'a']],
+  ['an array holding Infinity', [Number.POSITIVE_INFINITY, 'a']],
+  ['an array with a hole', afterHole('a')],
+  ['an array holding null', [null, 'a']],
 ]
 
-/** The model's own scalar test, kept separate from the product's. */
+/** The model's own scalar test, kept separate from the product's: a number must be finite, as JSON writes it. */
 function isScalarSample(value: unknown): boolean {
-  return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
+  if (typeof value === 'number') return Number.isFinite(value)
+  return value === null || typeof value === 'string' || typeof value === 'boolean'
+}
+
+/** Every item read by index, as JSON writes them, so a hole is read as `undefined`. */
+function isListSample(value: unknown): boolean {
+  if (!Array.isArray(value)) return false
+  for (let i = 0; i < value.length; i++) if (!isScalarSample(value[i])) return false
+  return true
 }
 
 function satisfies(kind: OperandKind, value: unknown): boolean {
@@ -64,15 +89,15 @@ function satisfies(kind: OperandKind, value: unknown): boolean {
     case 'any':
       return true
     case 'array':
-      return Array.isArray(value) && value.every(isScalarSample)
+      return isListSample(value)
     case 'number':
-      return typeof value === 'number'
+      return typeof value === 'number' && Number.isFinite(value)
     case 'scalar':
       return isScalarSample(value)
     case 'string':
       return typeof value === 'string'
     case 'temporal':
-      return typeof value === 'number' || typeof value === 'string'
+      return (typeof value === 'number' && Number.isFinite(value)) || typeof value === 'string'
   }
 }
 
@@ -153,11 +178,31 @@ describe('the verdicts a malformed operand would produce', () => {
     )
   })
 
+  // SECURITY: a row seeded past the validator, or written before it refused these, still holds the value JSON would
+  // write as `null`. It is refused when it is read too, so no store answers it as `null`.
+  it.each<[string, unknown]>([
+    ['eq', Number.NaN],
+    ['neq', Number.NaN],
+    ['eq', Number.POSITIVE_INFINITY],
+    ['gt', Number.NEGATIVE_INFINITY],
+    ['in', [Number.POSITIVE_INFINITY, 'gold']],
+    ['in', afterHole('gold')],
+    ['nin', afterHole('banned')],
+  ])('`%s` with %o throws rather than answering as JSON would read it back', (operator, value) => {
+    for (const field of ['subject.attributes.tier', 'subject.attributes.absent']) {
+      expect(() => evalCondition(req, { field, operator: operator as 'eq', value: value as never })).toThrow(
+        'IAM_CONDITION_OPERAND_TYPE',
+      )
+    }
+  })
+
   // Control: without this, the clauses above pass on an evaluator that throws on everything.
   it('control: well-formed operands answer correctly', () => {
     expect(evalCondition(req, { field: 'subject.attributes.tier', operator: 'nin', value: ['gold'] })).toBe(false)
     expect(evalCondition(req, { field: 'subject.attributes.tier', operator: 'nin', value: ['silver'] })).toBe(true)
     expect(evalCondition(req, { field: 'subject.attributes.groups', operator: 'contains', value: 'staff' })).toBe(true)
     expect(evalCondition(req, { field: 'subject.attributes.tier', operator: 'eq', value: 'gold' })).toBe(true)
+    expect(evalCondition(req, { field: 'subject.attributes.tier', operator: 'in', value: [null, 'gold'] })).toBe(true)
+    expect(evalCondition(req, { field: 'subject.attributes.absent', operator: 'in', value: [null, 'gold'] })).toBe(true)
   })
 })

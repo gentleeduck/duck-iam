@@ -140,6 +140,29 @@ describe('a policy that can throw is decided by the interpreter, whatever the fa
     expect(() => evaluatePolicyFast(policy, req, 'deny')).toThrow('IAM_CONDITION_GROUP_INVALID')
   })
 
+  // SECURITY: JSON writes each operand as `null`, so the evaluator refuses them as the validator does, and the index
+  // must send such a policy to the interpreter rather than answer it.
+  it.each<[string, string, unknown]>([
+    ['eq NaN', 'eq', Number.NaN],
+    ['in [Infinity, 3]', 'in', [Number.POSITIVE_INFINITY, 3]],
+    ['in [3, ]', 'in', holed(3)],
+  ])('a deny whose operand JSON would write as null is not skipped behind an allow: %s', (_name, operator, value) => {
+    const deny = {
+      ...plainRule('r-deny', 'deny'),
+      conditions: { all: [{ field: 'subject.attributes.level', operator, value }] },
+    } as AccessControl.IRule
+    const policy: AccessControl.IPolicy = {
+      algorithm: 'allow-overrides',
+      id: 'p',
+      name: 'p',
+      rules: [plainRule('r-ok', 'allow'), deny],
+    }
+    const req = request('curl/8.0')
+    expect(indexPolicy(policy).mayThrow).toBe(true)
+    expect(() => evaluatePolicy(policy, req, 'deny')).toThrow('IAM_CONDITION_OPERAND_TYPE')
+    expect(() => evaluatePolicyFast(policy, req, 'deny')).toThrow('IAM_CONDITION_OPERAND_TYPE')
+  })
+
   it('the same policies allow when nothing throws - the deny above is the throw, not the shape', () => {
     // Control: a fast path that always answered `false` would pass the assertions above and fail here.
     const req = request('curl/8.0')

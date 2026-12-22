@@ -485,7 +485,7 @@ Errors block. Warnings do not.
 | `INVALID_CONDITION` | error | condition | Not an object; no `all`/`any`/`none` key; **more than one** of them; the group key's value is not an array | Split a multi-key group into nested single-key groups. The evaluator refuses such a group too, and its policy then votes as one it cannot evaluate |
 | `INVALID_OPERATOR` | error | condition | `operator` is absent or outside the 19 | See §3.5 |
 | `MISSING_VALUE` | error | condition | An operator other than `exists`/`not_exists` has no `value`, or has `value: undefined` | Supply an operand. `JSON.stringify` drops `undefined`, so both spellings arrive at a store identically, and the evaluator throws `IAM_CONDITION_OPERAND_TYPE` on both |
-| `OPERAND_TYPE_MISMATCH` | error | condition | The operand's type does not match what the operator compares. See the matrix in §3.5 | Fix the operand type. `nin: 'gold'` should be `nin: ['gold']` |
+| `OPERAND_TYPE_MISMATCH` | error | condition | The operand's type does not match what the operator compares, or it holds a number that is not finite or a list with a hole, which JSON writes as `null`. See the matrix in §3.5 | Fix the operand type. `nin: 'gold'` should be `nin: ['gold']` |
 | `LIMIT_EXCEEDED` | error | policy, rule, condition | One of the caps in §3.4 | Split the policy/rule, shorten the field or value, or flatten the condition tree |
 | `UNKNOWN_FIELD` | error | policy, targets, rule, leaf condition, condition group | A key `POLICY_JSON_SCHEMA` forbids — it sets `additionalProperties: false` on each of those five. `checkKnownKeys` runs on those five and nowhere else, so a **role** or a **permission** carrying an extra key validates clean (§3.7) | Fix the spelling. A key explicitly set to `undefined` is **not** reported — `JSON.stringify` drops it |
 | `ERR_REGEX_CATASTROPHIC` | error | condition | A `matches` pattern that `detectCatastrophicRegex` screens out | Rewrite the pattern; see §3.6 |
@@ -562,12 +562,19 @@ Two exemptions, both deliberate:
   membership operators compare elements with `includes` / `iamIsScalar`, so an
   array of objects matched nothing by reference and quietly retired the rule
   holding it.
+- An operand is checked as JSON writes it. A number must be finite, alone or in
+  a list, and a list is read by index, so a hole is refused too. Every adapter
+  but memory writes a row as JSON, which writes `NaN`, `Infinity`, `-Infinity`
+  and a hole as `null`, and `eq null` and `in [null]` match a subject that lacks
+  the attribute. 6.0.0 checked such an operand as written and stored a rule that
+  let in more. `operandHasType` reads them so for the validator and the
+  evaluator alike, so a row seeded past the validator is refused on read too.
 
 The one place a type-satisfying operand is still refused is `matches` with a
 `$`-prefixed value — `ERR_REGEX_USER_SOURCED`, a semantic refusal rather than a
 type one.
 
-`operand-type-matrix.test.ts` runs all 19 operators against 10 operand samples
+`operand-type-matrix.test.ts` runs all 19 operators against 17 operand samples
 and asserts the validator's verdict equals an independently-written model, with
 `EXPECTED_OPERAND` spelled out rather than imported — a test that reads the
 table it checks cannot catch an edit to it.
