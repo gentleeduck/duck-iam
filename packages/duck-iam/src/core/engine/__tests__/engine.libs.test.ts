@@ -629,4 +629,38 @@ describe('detachedDecision', () => {
     copied.value.splice(0, 2, 'none')
     expect(values).toEqual(['archived', 'locked'])
   })
+
+  // SECURITY: an object of a class is kept only where the rule holds it as a value alone. Reached first through
+  // `metadata`, a leaf the conditions hold too was kept, and a write to the copy's `metadata.value` changed every later
+  // check. The same held for a plain group in `metadata` whose leaf is of a class.
+  it('copies an object a condition holds, also where the rule holds it as a value first', () => {
+    class Leaf {
+      constructor(fields: object) {
+        Object.assign(this, fields)
+      }
+    }
+    const base = { actions: ['read'], effect: 'deny', id: 'r1', priority: 0, resources: ['doc'] }
+    // `metadata` first, so it is reached before `conditions`.
+    const ruleWith = (metadata: unknown, conditions: unknown): AccessControl.IRule =>
+      Object.assign({ metadata }, base, { conditions }) as AccessControl.IRule
+    const leaf = new Leaf({ field: 'resource.attributes.status', operator: 'eq', value: 'locked' })
+    const direct = detachedDecision({ ...decided(undefined), rule: ruleWith(leaf, { all: [leaf] }) })
+      .rule as unknown as {
+      conditions: { all: { value: string }[] }
+      metadata: { value: string }
+    }
+    expect(Object.keys(direct)[0]).toBe('metadata')
+    // One object in the store, so one copy, and it is the condition's.
+    expect(direct.metadata).toBe(direct.conditions.all[0])
+    direct.metadata.value = 'x'
+    expect((leaf as unknown as { value: string }).value).toBe('locked')
+
+    const inGroup = new Leaf({ field: 'resource.attributes.status', operator: 'eq', value: 'locked' })
+    const group = { all: [inGroup] }
+    const viaGroup = detachedDecision({ ...decided(undefined), rule: ruleWith(group, group) }).rule as unknown as {
+      conditions: { all: { value: string }[] }
+    }
+    ;(viaGroup.conditions.all[0] as { value: string }).value = 'x'
+    expect((inGroup as unknown as { value: string }).value).toBe('locked')
+  })
 })

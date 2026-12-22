@@ -78,7 +78,7 @@ export function detachedSubject(subject: IamRequest.ISubject): IamRequest.ISubje
  */
 export function detachedDecision(decision: AccessControl.IDecision): AccessControl.IDecision {
   if (decision.rule === undefined) return { ...decision }
-  return { ...decision, rule: storedCopier()(decision.rule, 'rule') as AccessControl.IRule }
+  return { ...decision, rule: copiesOfStored([[decision.rule, 'rule']])[0] as AccessControl.IRule }
 }
 
 /**
@@ -87,11 +87,11 @@ export function detachedDecision(decision: AccessControl.IDecision): AccessContr
  * what the cached policies hold.
  */
 export function detachedTrace(trace: Explain.IResult): Explain.IResult {
-  const copyOf = storedCopier()
-  // The rules first, so that the trace's paths to them find these copies.
-  copyOf(trace.decision.rule, 'rule')
-  for (const policy of trace.policies) copyOf(policy.decidingRule, 'rule')
-  return copyOf(trace, 'value') as Explain.IResult
+  // The rules as rules, so that the trace's paths to them find these copies.
+  const roots: [value: unknown, held: Held][] = [[trace.decision.rule, 'rule']]
+  for (const policy of trace.policies) roots.push([policy.decidingRule, 'rule'])
+  roots.push([trace, 'value'])
+  return copiesOfStored(roots)[roots.length - 1] as Explain.IResult
 }
 
 /** What a stored object is to the engine: a rule, a condition (a group or a leaf), or a value it holds. */
@@ -122,22 +122,33 @@ function hasClassField(value: object, key: string): boolean {
   return false
 }
 
+/** Sets `key` of a copy. NOTE: as in copyPlain, an own `__proto__` key stays a key. */
+function put(to: Record<string, unknown>, key: string, item: unknown): void {
+  if (key === '__proto__' && Object.getPrototypeOf(to) !== null) {
+    Object.defineProperty(to, key, { configurable: true, enumerable: true, value: item, writable: true })
+  } else {
+    to[key] = item
+  }
+}
+
 /**
- * {@link copyPlain} of what the stored policies hold, at any depth: a rule's `metadata` nests as deep as its adapter
- * read it, and copied by calls it would run out of stack, so the check would fail. Each object is copied once, so one
- * that two paths share stays shared, and a cycle stays a cycle. One copier may copy several values that share objects.
+ * {@link copyPlain} of each of `roots`, what the stored policies hold, at any depth: a rule's `metadata` nests as deep
+ * as its adapter read it, and copied by calls it would run out of stack, so the check would fail. Each object is copied
+ * once, so one that two paths share stays shared, and a cycle stays a cycle, also across roots.
  * SECURITY: a rule, a group or a leaf made of a class, such as an ORM's model, is copied into a plain object too: its
  * own fields, and what the engine reads of it (see READ_OF), also when its class defines that as getters. Kept, it would
- * be the cached rule. An object of a class that the rule holds as a value, such as in its `metadata`, is kept, as the
- * engine does not read it to decide. What the engine reads is copied before the rest, so an object that a condition and
- * the `metadata` share is copied as a condition.
+ * be the cached rule. An object of a class is kept only where nothing but values hold it, such as the rule's `metadata`,
+ * as the engine does not read it to decide. So every rule and condition is copied before any value is: kept when it was
+ * first reached as a value, a leaf that a condition holds too was handed out, and a write to it changed later checks.
  * PERF: a map of what is copied, and lists of what is still to fill. Only development copies a rule.
  */
-function storedCopier(): (value: unknown, held: Held) => unknown {
+function copiesOfStored(roots: readonly (readonly [value: unknown, held: Held])[]): unknown[] {
   type Unfilled = [from: object, to: Record<string, unknown> | unknown[], held: Held]
   const copies = new Map<object, unknown>()
   const unfilledRead: Unfilled[] = []
   const unfilled: Unfilled[] = []
+  // The value fields of the rules and conditions, set once every rule and condition is copied.
+  const values: [to: Record<string, unknown>, key: string, item: unknown][] = []
   const copyOf = (item: unknown, held: Held): unknown => {
     if (item === null || typeof item !== 'object') return item
     const known = copies.get(item)
@@ -155,38 +166,53 @@ function storedCopier(): (value: unknown, held: Held) => unknown {
     ;(held === 'value' ? unfilled : unfilledRead).push([item, copy, held])
     return copy
   }
-  return (value, held) => {
-    const top = copyOf(value, held)
-    for (
-      let next = unfilledRead.pop() ?? unfilled.pop();
-      next !== undefined;
-      next = unfilledRead.pop() ?? unfilled.pop()
-    ) {
-      const [from, to, held] = next
-      if (Array.isArray(to)) {
-        const list = from as unknown[]
-        for (let i = 0; i < list.length; i++) to.push(copyOf(list[i], held))
-        continue
-      }
-      for (const key in from) {
-        if (!Object.hasOwn(from, key)) continue
-        const item = copyOf((from as Record<string, unknown>)[key], heldAt(held, key))
-        // NOTE: as in copyPlain, an own `__proto__` key stays a key.
-        if (key === '__proto__' && Object.getPrototypeOf(to) !== null) {
-          Object.defineProperty(to, key, { configurable: true, enumerable: true, value: item, writable: true })
-        } else {
-          to[key] = item
-        }
-      }
-      if (held === 'value' || isPlain(from)) continue
-      // A getter of the class, or a field it does not list, which `for...in` does not see. Read once, as the engine does.
-      for (const key of READ_OF[held]) {
-        if (Object.hasOwn(to, key) || !hasClassField(from, key)) continue
-        to[key] = copyOf((from as Record<string, unknown>)[key], heldAt(held, key))
-      }
+  // Read once, as the engine reads it. A value keeps its place among the fields, and is set later.
+  const fill = (to: Record<string, unknown>, key: string, item: unknown, held: Held): void => {
+    if (held !== 'value') {
+      put(to, key, copyOf(item, held))
+      return
     }
-    return top
+    put(to, key, undefined)
+    values.push([to, key, item])
   }
+
+  const copied = roots.map(([value, held]) => (held === 'value' ? undefined : copyOf(value, held)))
+  // Every rule and condition first, reached through what the engine reads alone.
+  for (let next = unfilledRead.pop(); next !== undefined; next = unfilledRead.pop()) {
+    const [from, to, held] = next
+    if (Array.isArray(to)) {
+      const list = from as unknown[]
+      for (let i = 0; i < list.length; i++) to.push(copyOf(list[i], held))
+      continue
+    }
+    for (const key in from) {
+      if (Object.hasOwn(from, key)) fill(to, key, (from as Record<string, unknown>)[key], heldAt(held, key))
+    }
+    if (held === 'value' || isPlain(from)) continue
+    // A getter of the class, or a field it does not list, which `for...in` does not see.
+    for (const key of READ_OF[held]) {
+      if (Object.hasOwn(to, key) || !hasClassField(from, key)) continue
+      fill(to, key, (from as Record<string, unknown>)[key], heldAt(held, key))
+    }
+  }
+  // Then the values, now that every object a condition holds has its copy.
+  for (let i = 0; i < roots.length; i++) {
+    const [value, held] = roots[i] as readonly [unknown, Held]
+    if (held === 'value') copied[i] = copyOf(value, held)
+  }
+  for (const [to, key, item] of values) put(to, key, copyOf(item, 'value'))
+  for (let next = unfilled.pop(); next !== undefined; next = unfilled.pop()) {
+    const [from, to] = next
+    if (Array.isArray(to)) {
+      const list = from as unknown[]
+      for (let i = 0; i < list.length; i++) to.push(copyOf(list[i], 'value'))
+      continue
+    }
+    for (const key in from) {
+      if (Object.hasOwn(from, key)) put(to, key, copyOf((from as Record<string, unknown>)[key], 'value'))
+    }
+  }
+  return copied
 }
 
 /**

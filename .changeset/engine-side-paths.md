@@ -40,13 +40,13 @@ them, changed every later verdict for every subject until the policies were load
 `decision.allowed` also changed what `check()` and `can()` returned. Now the caller gets a copy, and the hooks share one
 of their own. A rule, a group or a condition that your adapter made of a class, such as an ORM's model, is copied into a
 plain object too: its own fields, and those the engine reads of it, also through the getters of its class. Its methods
-are not on the copy, so a hook that called one must read the field instead. An object of a class in `metadata` is kept.
-The verdict, and whether `onDeny` fires, come from the engine's own result. So in both modes `onDeny` now fires on every
-deny, also when an `afterEvaluate` hook wrote `allowed`, where production used to skip it. Production returns what it
-returned before. The caller's copy is made as part of the evaluation. A rule that cannot be copied, such as one whose
-adapter reads a column in a getter that throws, makes `check()` and `authorize()` deny with `failure: 'evaluation'`, and
-`onError` gets the error. 6.0.0 made no copy, so such a rule decided as any other. `explain()` throws the error. `can()`
-copies nothing, so it answers from the verdict.
+are not on the copy, so a hook that called one must read the field instead. An object of a class in `metadata` is kept,
+unless a condition holds it too. The verdict, and whether `onDeny` fires, come from the engine's own result. So in both
+modes `onDeny` now fires on every deny, also when an `afterEvaluate` hook wrote `allowed`, where production used to skip
+it. Production returns what it returned before. The caller's copy is made as part of the evaluation. A rule that cannot
+be copied, such as one whose adapter reads a column in a getter that throws, makes `check()` and `authorize()` deny with
+`failure: 'evaluation'`, and `onError` gets the error. 6.0.0 made no copy, so such a rule decided as any other.
+`explain()` throws the error. `can()` copies nothing, so it answers from the verdict.
 
 **A role scoped to a value that starts with `$` covers what is below it at any length.** In `'hierarchical'` mode,
 `rolesToPolicy` tested what is below such a scope with a `matches` pattern, and a pattern is refused past 128
