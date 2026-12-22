@@ -527,7 +527,8 @@ describe('Engine.authorize() - roles held through inherits', () => {
 
   // `override` reads only the most specific level that holds a grant, and an inherited role is held at the scope it
   // declares. There it displaces the role that confers it, and a deny that targets that role with it. Up to 6.0.0
-  // `authorize()` held no inherited role, so it still denied there. See "Override shadowing" in the scoped roles guide.
+  // `authorize()` held no inherited role, so it still denied there. An allow that needs a role to be absent grants
+  // there too, as the level `override` drops takes the role with it. See "Override shadowing" in the scoped roles guide.
   it.each(['production', 'development'] as const)(
     'under override, a role inherited at a narrower scope displaces the one assigned there, as in can() (%s)',
     async (mode) => {
@@ -578,6 +579,49 @@ describe('Engine.authorize() - roles held through inherits', () => {
         'can@org-1': false,
         'can@org-1.team-a': true,
       })
+
+      // Members read, unless they are suspended. `suspended` is held at org-a and `member` at org-a.team-1.
+      const absent = async (scopeCombine: 'union' | 'override', conditions: AccessControl.IConditionGroup) => {
+        const membersRead: AccessControl.IPolicy = {
+          algorithm: 'deny-overrides',
+          id: 'members-read',
+          name: 'Members read unless suspended',
+          rules: [{ actions: ['read'], conditions, effect: 'allow', id: 'r', priority: 1, resources: ['post'] }],
+        }
+        const adapter = new IamMemoryAdapter({
+          policies: [membersRead],
+          roles: [
+            { id: 'member', name: 'Member', permissions: [] },
+            { id: 'suspended', name: 'Suspended', permissions: [] },
+          ],
+        })
+        await adapter.assignRole('bob', 'suspended', 'org-a')
+        await adapter.assignRole('bob', 'member', 'org-a.team-1')
+        const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({
+          adapter,
+          mode,
+          scopeCombine,
+          scopeMode: 'hierarchical',
+        })
+        const scopedRoles = [
+          { role: 'suspended', scope: 'org-a' },
+          { role: 'member', scope: 'org-a.team-1' },
+        ]
+        const subject = { attributes: {}, id: 'bob', roles: [], scopedRoles }
+        const scope = 'org-a.team-1'
+        return {
+          authorize: verdictOf(await engine.authorize({ action: 'read', resource: post, scope, subject })),
+          can: await engine.can('bob', 'read', post, undefined, scope),
+        }
+      }
+      const member = { field: 'subject.roles', operator: 'contains', value: 'member' } as const
+      const notSuspended = { field: 'subject.roles', operator: 'not_contains', value: 'suspended' } as const
+      const suspended = { field: 'subject.roles', operator: 'contains', value: 'suspended' } as const
+      for (const conditions of [{ all: [member, notSuspended] }, { all: [member, { none: [suspended] }] }]) {
+        expect(await absent('union', conditions)).toEqual({ authorize: false, can: false })
+        // At org-a.team-1 the subject holds `member` alone, so the allow finds no `suspended` to refuse.
+        expect(await absent('override', conditions)).toEqual({ authorize: true, can: true })
+      }
     },
   )
 })

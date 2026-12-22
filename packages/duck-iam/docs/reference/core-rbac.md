@@ -442,8 +442,10 @@ string prefix: `org-10` is not under `org-1`, and `org-a` is not under `org`.
 hierarchical `rolesToPolicy` condition get it by requiring `scope + '.'`.
 
 With roles alone, `override` never grants anything `union` would not (also
-pinned), but it can deny what `union` allows. With a deny that targets a role it
-can also grant what `union` denies, as the level it drops takes the deny with it.
+pinned), but it can deny what `union` allows. With a policy that reads the role
+list it can also grant what `union` denies, as the level it drops takes its
+roles with it: a deny that targets one of them no longer applies, and an allow
+that needs one of them to be absent, as with `not_contains`, no longer finds it.
 The shape that surprises people is inheritance-driven:
 
 > **Override shadowing.** `mgr` is assigned at `org-a` and inherits `team-tools`,
@@ -473,6 +475,15 @@ The shape that surprises people is inheritance-driven:
 > `engine-cross-scope-inheritance.test.ts`). Under `override`, write such a deny
 > against the action, the resource or attributes, which every level reads, or
 > stay on `union`.
+>
+> **An allow that needs a role to be absent.** `suspended` is assigned at
+> `org-a`, `member` at `org-a.team-1`, and a policy lets members read when
+> `subject.roles` does not contain `suspended`, by `not_contains` or a `none`
+> group. At `org-a.team-1` the subject holds both under `union`, and the read is
+> denied. Under `override` it holds only `member`, and the read is allowed, in
+> `can()` and `authorize()` alike (pinned in the same test). Under `override`,
+> keep a state such as a suspension off the role list, as an attribute that
+> every level reads, or stay on `union`.
 
 The engine's own scope walk is public, so callers doing scope-aware rank or reach
 calculations use the same relation rather than reimplementing it:
@@ -1067,10 +1078,12 @@ any of them is unsettled.
 2. **`scopeCombine: 'override'` reads the retagged scoped roles**, so an
    inherited role that declares a child scope shadows the parent assignment at
    that child — §3.2, "Override shadowing". A deny that targets the shadowed
-   role stops applying there with it. **Do:** stay on the default `union`
-   unless every declared scope in the catalog sits at or above the level you
-   assign at, and under `override` write a deny against the action, the
-   resource or attributes, not a role.
+   role stops applying there with it, and an allow that needs a role held at a
+   broader level to be absent no longer finds it there. **Do:** stay on the
+   default `union` unless every declared scope in the catalog sits at or above
+   the level you assign at, and under `override` write a deny against the
+   action, the resource or attributes, not a role, and keep a state such as a
+   suspension off the role list.
 3. **A role-level `scope: '*'` is honoured as global at runtime, but the field
    is typed `TScope`.** `IPermission.scope` is `TScope | '*'`
    (`src/core/types/access-control.ts`); `IRole.scope` is `TScope`.
