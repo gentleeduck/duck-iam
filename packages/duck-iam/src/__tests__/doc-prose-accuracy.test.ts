@@ -419,6 +419,27 @@ describe('the docs say which request data is only a claim', () => {
     const step = reference.slice(start, reference.indexOf('\n1. ', start))
     expect(step).toMatch(/before the rewrites in `next\.config`/)
   })
+
+  // The section opened with "the path your app routes on", which under a rewrite is the destination, not what a rule
+  // sees. A route handler that a rewrite reaches was as open as the page, and the remedy named pages and actions only.
+  it('the Next section says from its first line that a rule sees the path before rewrites, and covers route handlers', () => {
+    const section = sectionOf(
+      read('docs/duck-iam-docs/content/docs/integrations/server/next.mdx'),
+      '### Which path a rule sees',
+    )
+    expect(section).not.toContain('the path your app routes on')
+    expect(section.split('\n\n')[1]).toMatch(/before any rewrite/)
+    expect(section).toMatch(/route handler/)
+    expect(section).toContain('withIamAccess')
+
+    const reference = read('packages/duck-iam/docs/reference/server.md')
+    const start = reference.indexOf('0. The paths a rule may see')
+    expect(start, 'step 0 of the middleware not found').toBeGreaterThan(-1)
+    const step = reference.slice(start, reference.indexOf('\n1. ', start))
+    expect(step).not.toContain('the path Next routes on')
+    expect(step).toMatch(/route handler/)
+    expect(step).toContain('withIamAccess')
+  })
 })
 
 describe('the engine reference keeps up with the config type', () => {

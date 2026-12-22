@@ -22,7 +22,8 @@ request spelled it. A hard link is a second real path, so only the record id cov
 Windows or such a Linux mount with rules on the file's path, check which id your rules name.
 
 **A Next middleware rule does not see where a rewrite goes.** Middleware runs before the rewrites in `next.config`, so a
-`/admin` rule does not cover the admin page that a rewrite serves at `/dashboard`, nor the server actions on that page.
-The Next page and the server reference now say so. If your app rewrites a path to a guarded page, give each rewrite
-source a rule of its own inside the middleware's `matcher`, or check in the page and its server actions with
-`checkIamAccess`.
+`/admin` rule does not cover the admin page that a rewrite serves at `/dashboard`, nor the server actions on that page,
+nor a route handler that a rewrite reaches. The Next page and the server reference now say so. If your app rewrites a
+path to a guarded page or route handler, give each rewrite source a rule of its own inside the middleware's `matcher`,
+or check where the code runs: in the page and its server actions with `checkIamAccess`, and in a route handler with
+`withIamAccess`.
