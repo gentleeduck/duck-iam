@@ -102,7 +102,7 @@ check(
 ): Promise<AccessControl.ModeResult<TMode>>
 ```
 
-Identical to `can` except that it returns the mode-dependent result rather than unwrapping it. Use it when you want to log the deciding rule and policy alongside the verdict.
+Identical to `can` except that it returns the mode-dependent result rather than unwrapping it. Use it when you want to log the deciding rule and policy alongside the verdict. The decision is yours to change: its `rule` is a copy of the stored one, so redacting it for a log changes no later check.
 
 ```ts
 const decision = await engine.check('user-1', 'delete', {

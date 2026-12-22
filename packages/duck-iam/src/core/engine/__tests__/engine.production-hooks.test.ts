@@ -565,3 +565,180 @@ describe('a hook that writes to the request changes that check alone', () => {
     expect(await engine.can('u1', 'read', { attributes: {}, type: 'report' })).toBe(false)
   })
 })
+
+// SECURITY: a development decision names the rule that decided it, and that rule is the one the cached policies hold.
+// The table and the interpreter read it on every check until `cacheTTL` ends, so what a hook or a caller writes to a
+// decision must stay with that decision.
+describe('a write to a decision changes that decision alone', () => {
+  type Leaf = { field: string; operator: string; value: unknown }
+  type WritableRule = { conditions: { all?: Leaf[]; none?: Leaf[] }; effect: string }
+  const SECRET = { attributes: { secret: true }, id: 'd1', type: 'doc' }
+  const ARCHIVED = { attributes: { status: 'archived' }, id: 'p1', type: 'post' }
+  const LIVE = { attributes: { status: 'live' }, id: 'p2', type: 'post' }
+  const store = () =>
+    new IamMemoryAdapter<string, string, string, string>({
+      assignments: { alice: ['viewer', 'member'] },
+      policies: [
+        {
+          algorithm: 'deny-overrides',
+          id: 'no-secret',
+          name: 'No secret docs',
+          rules: [
+            {
+              actions: ['read'],
+              conditions: { all: [{ field: 'resource.attributes.secret', operator: 'eq', value: true }] },
+              effect: 'deny',
+              id: 'deny-secret',
+              priority: 0,
+              resources: ['doc'],
+            },
+          ],
+        },
+        {
+          algorithm: 'deny-overrides',
+          id: 'not-archived',
+          name: 'Archived posts are read-only',
+          rules: [
+            {
+              actions: ['update'],
+              conditions: {
+                none: [{ field: 'resource.attributes.status', operator: 'in', value: ['archived', 'locked'] }],
+              },
+              effect: 'allow',
+              id: 'update-unless-archived',
+              priority: 0,
+              resources: ['post'],
+            },
+          ],
+        },
+      ],
+      roles: [
+        { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'doc' }] },
+        { id: 'member', name: 'Member', permissions: [{ action: 'update', resource: 'post' }] },
+      ],
+    })
+  const engineIn = (mode: AccessControl.Mode, hooks: IamEngineTypes.IHooks = {}) =>
+    new IamEngine<string, string, string, string, AccessControl.Mode>({ adapter: store(), cacheTTL: 3600, hooks, mode })
+  const devEngine = (hooks: IamEngineTypes.IHooks = {}) =>
+    new IamEngine<string, string, string, string, 'development'>({
+      adapter: store(),
+      cacheTTL: 3600,
+      hooks,
+      mode: 'development',
+    })
+  // The types mark a decision read-only, so a hook in TypeScript needs a cast to write to it. In JavaScript it needs none.
+  const writable = (rule: AccessControl.IRule | undefined) => rule as unknown as WritableRule
+  const redact = (group: WritableRule['conditions']) => {
+    for (const leaf of [...(group.all ?? []), ...(group.none ?? [])]) {
+      leaf.value = Array.isArray(leaf.value) ? leaf.value.map(() => '[redacted]') : '[redacted]'
+    }
+  }
+  // A condition no request meets, so a deny that gains it no longer applies.
+  const NOBODY: Leaf = { field: 'subject.id', operator: 'eq', value: 'nobody' }
+
+  it.each<[string, (rule: WritableRule) => void]>([
+    ['its effect', (rule) => void (rule.effect = 'allow')],
+    ['its conditions', (rule) => void (rule.conditions = { all: [NOBODY] })],
+    ['the list of its conditions', (rule) => void (rule.conditions.all as Leaf[]).push(NOBODY)],
+    ['the value of a condition', (rule) => void (((rule.conditions.all as Leaf[])[0] as Leaf).value = false)],
+    ['the field of a condition', (rule) => void (((rule.conditions.all as Leaf[])[0] as Leaf).field = 'subject.id')],
+  ])(
+    'what a caller writes to %s, in the rule check() returned, is not read by the next check',
+    async (_what, write) => {
+      const engine = devEngine()
+      const first = await engine.check('alice', 'read', SECRET)
+      expect(first).toMatchObject({ allowed: false, rule: { effect: 'deny', id: 'deny-secret' } })
+      write(writable(first.rule))
+      expect(await engine.check('alice', 'read', SECRET)).toMatchObject({ allowed: false, rule: { effect: 'deny' } })
+      expect(await engine.can('alice', 'read', SECRET)).toBe(false)
+    },
+  )
+
+  it.each(['afterEvaluate', 'onDeny'] as const)(
+    'what %s writes to the rule is not read by the next check',
+    async (hook) => {
+      const engine = devEngine({
+        [hook]: (_req: unknown, d: AccessControl.IDecision) => void (writable(d.rule).effect = 'allow'),
+      })
+      expect(await engine.can('alice', 'read', SECRET)).toBe(false)
+      expect(await engine.can('alice', 'read', SECRET)).toBe(false)
+    },
+  )
+
+  it('what afterEvaluate writes to the rule in permissions() is not read by the next check', async () => {
+    const engine = devEngine({
+      afterEvaluate: (_req, d) => {
+        if (d.rule) writable(d.rule).conditions = { all: [] }
+      },
+    })
+    expect(await engine.permissions('alice', [{ action: 'update', resource: 'post' }])).toEqual({ 'update:post': true })
+    expect(await engine.can('alice', 'update', ARCHIVED)).toBe(false)
+  })
+
+  it('a hook that redacts the values of the conditions it logs leaves the policy as it was', async () => {
+    const logged: string[] = []
+    const engine = devEngine({
+      afterEvaluate: (_req, d) => {
+        if (d.rule) redact(writable(d.rule).conditions)
+        logged.push(JSON.stringify(d.rule?.conditions))
+      },
+    })
+    expect(await engine.can('alice', 'update', ARCHIVED)).toBe(false)
+    expect(await engine.can('alice', 'update', LIVE)).toBe(true)
+    expect(await engine.can('alice', 'update', ARCHIVED)).toBe(false)
+    expect(logged[1]).toContain('[redacted]')
+  })
+
+  it.each(['production', 'development'] as const)(
+    'a hook that writes allowed changes neither the verdict nor whether onDeny fires (%s)',
+    async (mode) => {
+      const onDeny = vi.fn()
+      const engine = engineIn(mode, {
+        afterEvaluate: (_req, d) => void ((d as { allowed: boolean }).allowed = true),
+        onDeny,
+      })
+      const verdictOf = (r: boolean | AccessControl.IDecision) => (typeof r === 'boolean' ? r : r.allowed)
+      const subject = { attributes: {}, id: 'alice', roles: ['viewer'] }
+      expect(verdictOf(await engine.check('alice', 'read', SECRET))).toBe(false)
+      expect(await engine.can('alice', 'read', SECRET)).toBe(false)
+      expect(verdictOf(await engine.authorize({ action: 'read', resource: SECRET, subject }))).toBe(false)
+      expect(onDeny).toHaveBeenCalledTimes(3)
+    },
+  )
+
+  it('afterEvaluate and onDeny share one copy, and check() returns another', async () => {
+    const seen: AccessControl.IDecision[] = []
+    const engine = devEngine({ afterEvaluate: (_req, d) => void seen.push(d), onDeny: (_req, d) => void seen.push(d) })
+    const returned = await engine.check('alice', 'read', SECRET)
+    expect(seen).toHaveLength(2)
+    expect(seen[0]).toBe(seen[1])
+    expect(seen[0]).not.toBe(returned)
+    expect(seen[0]?.rule).not.toBe(returned.rule)
+    expect(seen[0]).toEqual(returned)
+  })
+
+  it('what a caller writes to the rule of what explain() returns is not read by the next check', async () => {
+    const engine = devEngine()
+    writable((await engine.explain('alice', 'read', SECRET)).decision.rule).effect = 'allow'
+    expect(await engine.can('alice', 'read', SECRET)).toBe(false)
+  })
+
+  it("what a caller writes to a policy's deciding rule in what explain() returns is not read by the next check", async () => {
+    const engine = devEngine()
+    const traced = (await engine.explain('alice', 'read', SECRET)).policies.find((p) => p.policyId === 'no-secret')
+    expect(traced?.decidingRule?.id).toBe('deny-secret')
+    writable(traced?.decidingRule).effect = 'allow'
+    expect(await engine.can('alice', 'read', SECRET)).toBe(false)
+  })
+
+  it('what a caller writes to the list a condition expected, in what explain() returns, is not read by the next check', async () => {
+    const engine = devEngine()
+    const traced = (await engine.explain('alice', 'update', ARCHIVED)).policies.find(
+      (p) => p.policyId === 'not-archived',
+    )
+    const leaf = traced?.rules[0]?.conditions.children[0]
+    expect(leaf).toMatchObject({ expected: ['archived', 'locked'], type: 'condition' })
+    ;(leaf as { expected: string[] }).expected.splice(0, 2, 'none')
+    expect(await engine.can('alice', 'update', ARCHIVED)).toBe(false)
+  })
+})

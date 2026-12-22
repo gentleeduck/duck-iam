@@ -28,7 +28,9 @@ import {
   assertNonEmptyStringParam,
   assertReadableChecks,
   createAdmin,
+  detachedDecision,
   detachedSubject,
+  detachedTrace,
   enrichSubjectWithScopedRoles,
   ensureEnvNow,
   reportDeadConditionPaths,
@@ -744,10 +746,14 @@ export class IamEngine<
     return this._authorize(request, false)
   }
 
-  /** {@link authorize}. `loaded` when this engine loaded the subject, as its roles are known to be text then. */
+  /**
+   * {@link authorize}. `loaded` when this engine loaded the subject, as its roles are known to be text then.
+   * `verdictOnly` when the caller reads the verdict alone, as `can()` does: it then gets a `boolean` in both modes.
+   */
   private async _authorize(
     request: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     loaded: boolean,
+    verdictOnly = false,
   ): Promise<AccessControl.ModeResult<TMode>> {
     // SECURITY: a subject this engine loaded is the cached one, and a hook may write to it; see detachedSubject.
     // PERF: `beforeEvaluate` runs on every check, so its copy is made here. Another hook gets one only when it runs, so a
@@ -788,7 +794,9 @@ export class IamEngine<
     // Production has no `IDecision`, so one is built from the verdict.
     const { allowed, decision = null } = verdict
     await this._fireTrailingHooks(req, decision, allowed, t0, signals.failOpen === true, true, late)
-    return this._asResult(this._mode === 'production' || decision === null ? allowed : decision)
+    if (this._mode === 'production' || decision === null || verdictOnly) return this._asResult(allowed)
+    // SECURITY: see detachedDecision. The hooks were handed a copy of their own, so what they wrote is not returned.
+    return this._asResult(detachedDecision(decision))
   }
 
   /** A synthesized fail-closed decision for a non-evaluation deny: engine failure, not a policy vote. */
@@ -1018,13 +1026,24 @@ export class IamEngine<
     detach: boolean,
   ): Promise<void> {
     if (this._hooks.afterEvaluate || this._hooks.onDeny) {
-      const d = decisionForHooks ?? this._verdictOnlyDecision(allowed, t0)
+      const own = decisionForHooks ?? this._verdictOnlyDecision(allowed, t0)
       let copy: IamRequest.IAccessRequest<TAction, TResource, TScope> | undefined
-      // SECURITY: see detachedSubject. Made inside the hook's call, so a subject that cannot be copied skips the hook.
+      // SECURITY: see detachedSubject and detachedDecision. Each is made inside the hook's call, so one that cannot be
+      // copied skips the hook. Production's decision is made for the hooks and names no rule, so it is not copied.
+      let d = this._mode === 'production' ? own : undefined
       const forHook = () => (copy ??= detach ? withSubject(req, detachedSubject(req.subject)) : req)
-      await this._safeHookCall(() => this._hooks.afterEvaluate?.(forHook(), d), 'afterEvaluate')
-      if (!d.allowed) {
-        await this._safeHookCall(() => this._hooks.onDeny?.(forHook(), d), 'onDeny')
+      await this._safeHookCall(() => {
+        if (this._hooks.afterEvaluate === undefined) return
+        d ??= detachedDecision(own)
+        return this._hooks.afterEvaluate(forHook(), d)
+      }, 'afterEvaluate')
+      // The engine's verdict, as a hook may have written to the decision.
+      if (!allowed) {
+        await this._safeHookCall(() => {
+          if (this._hooks.onDeny === undefined) return
+          d ??= detachedDecision(own)
+          return this._hooks.onDeny(forHook(), d)
+        }, 'onDeny')
       }
     }
     if (telemetry) this._emitMetrics(req, allowed, t0, failOpen)
@@ -1049,7 +1068,7 @@ export class IamEngine<
     }
     try {
       const subject = await this._resolveSubject(subjectId)
-      const result = await this._authorize({ subject, action, resource, environment, scope }, true)
+      const result = await this._authorize({ subject, action, resource, environment, scope }, true, true)
       return typeof result === 'boolean' ? result : result.allowed
     } catch (error) {
       // Subject resolution runs outside authorize()'s catch, so deny here too.
@@ -1138,12 +1157,15 @@ export class IamEngine<
     // PERF: imported lazily so production bundles can split the explain chunk out.
     const { explainEvaluation } = await import('../explain')
 
-    return explainEvaluation(
-      allPolicies,
-      req,
-      this._defaultEffect,
-      { subjectId, originalRoles, scopedRolesApplied },
-      this._policyCombine,
+    // SECURITY: see detachedTrace.
+    return detachedTrace(
+      explainEvaluation(
+        allPolicies,
+        req,
+        this._defaultEffect,
+        { subjectId, originalRoles, scopedRolesApplied },
+        this._policyCombine,
+      ),
     )
   }
 

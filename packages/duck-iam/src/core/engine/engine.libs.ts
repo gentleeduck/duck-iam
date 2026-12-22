@@ -6,6 +6,7 @@ import { appliedRows, batchResult, loopFallback } from '../batch'
 import { matchesUnconditionally } from '../conditions/conditions'
 import { MAX_CONDITION_DEPTH } from '../conditions/conditions.libs'
 import { hasIamErrorCode, throwIamError, throwIamValidationFailed } from '../errors'
+import type { Explain } from '../explain/explain.types'
 import { BLOCKED_SEGMENTS, isPlain, matchesScope, readField } from '../resolve/resolve'
 import type { AccessControl, IamAdapter, IamClient, IamPrimitives, IamRequest } from '../types'
 import { isResolvablePath } from '../validate/validate.libs'
@@ -59,6 +60,25 @@ export function withRoles(subject: IamRequest.ISubject, roles: readonly string[]
  */
 export function detachedSubject(subject: IamRequest.ISubject): IamRequest.ISubject {
   return copyPlain(subject, [], []) as IamRequest.ISubject
+}
+
+/**
+ * A copy of a decision that a hook or a caller may write to, its rule copied as {@link detachedSubject} copies a subject.
+ * SECURITY: a development decision names the rule the cached policies hold, and the table and the interpreter read that
+ * rule on every check until `cacheTTL` ends. A condition a hook redacted for its log would apply to every later check.
+ */
+export function detachedDecision(decision: AccessControl.IDecision): AccessControl.IDecision {
+  if (decision.rule === undefined) return { ...decision }
+  return { ...decision, rule: copyPlain(decision.rule, [], []) as AccessControl.IRule }
+}
+
+/**
+ * A copy of an `explain()` trace that its caller may write to. SECURITY: see {@link detachedDecision}. Besides the rule
+ * that decided, the trace names the deciding rule of each policy and the list each condition expected, all of them
+ * what the cached policies hold.
+ */
+export function detachedTrace(trace: Explain.IResult): Explain.IResult {
+  return copyPlain(trace, [], []) as Explain.IResult
 }
 
 /**

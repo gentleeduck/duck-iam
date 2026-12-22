@@ -273,6 +273,19 @@ runs. A check that runs no hook copies nothing. The copy keeps the path it is on
 rather than a map of everything copied, which halved its cost: an object that
 two fields share is copied twice, and a cycle stays a cycle.
 
+A development decision names the rule that decided it, and that rule is the one
+the cached policies hold: the table and the interpreter read it on every check
+until `cacheTTL` ends. So `afterEvaluate` and `onDeny` share a copy of the
+decision as well (`detachedDecision`), its rule copied as deep as the subject,
+made when the first of them runs. `check()` and `authorize()` return a copy of
+their own, so what a hook wrote to its copy is not what the caller gets, and
+`can()` reads the engine's verdict and copies nothing. `onDeny` fires on that
+verdict too, not on `decision.allowed`, which a hook may have written to.
+`explain()` returns a copy of its whole trace (`detachedTrace`), as the deciding
+rule of each policy and the list each condition expected are the stored ones.
+Production's decision is made for the hooks and names no rule, so it is not
+copied.
+
 The request is checked *after* `beforeEvaluate`, so the hook may turn a list that
 a catch-all route gave into text, and what the hook returns is checked as well.
 The scoped roles are merged before the hook, so a scope or roles that are no text
