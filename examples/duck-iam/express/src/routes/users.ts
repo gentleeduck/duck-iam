@@ -67,16 +67,21 @@ export function usersRouter(engine: AppEngine, auth: AppAuth) {
     asHandler(iamGuard(engine, 'manageRoles', 'users', { getUserId, getScope })),
     async (req, res) => {
       const roleId = readString(req.body, 'roleId')
-      const scope = sessionOf(req)?.companyId
+      const session = sessionOf(req)
+      const scope = session?.companyId
       if (!isAppRole(roleId)) return res.status(400).json({ error: `roleId must be one of ${access.roles.join(', ')}` })
-      if (!scope) return res.status(400).json({ error: 'caller has no company scope' })
+      if (!session || !scope) return res.status(400).json({ error: 'caller has no company scope' })
       const [target] = await db
         .select({ id: users.id })
         .from(users)
         .where(and(eq(users.id, paramId(req)), eq(users.companyId, scope)))
         .limit(1)
       if (!target) return res.status(404).json({ error: 'not found' })
-      await setRole(engine, db, paramId(req), roleId, scope)
+      // The guard above only asked whether the caller manages roles at all. The role-ceiling
+      // policy, which setRole asks, refuses a role or a user ranked at or above the caller.
+      if (!(await setRole(engine, session.id, paramId(req), roleId, scope))) {
+        return res.status(403).json({ error: 'you can only grant or take away roles ranked below your own' })
+      }
       res.json({ ok: true, userId: paramId(req), roleId, scope })
     },
   )

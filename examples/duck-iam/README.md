@@ -25,11 +25,14 @@ per backend:
   `isOrderStatus` — `orders.status` is a plain `text` column with no Postgres CHECK behind it, so
   every framework's `PATCH /orders/:id` validates against this guard before writing.
 - `@examples/duck-iam-shared/iam` — the `createIam` schema, roles, the `deny-self-account-delete`
-  policy, `buildEngine(db)` (wraps a caller-supplied `NodePgDatabase` in an `IamDrizzleAdapter`,
-  `dialect: 'pg'` the default), and two helpers so every framework's `POST /users/:id/role`
-  handler shares one implementation: `isAppRole` and `setRole(engine, db, targetId, roleId,
-  scope)` (revokes every other role the target holds in that scope before assigning the new one —
-  `assignRole` alone is additive RBAC, but DuckMarket's model is one role per company).
+  and `role-ceiling` policies, `buildEngine(db)` (wraps a caller-supplied `NodePgDatabase` in an
+  `IamDrizzleAdapter`, `dialect: 'pg'` the default), and two helpers so every framework's
+  `POST /users/:id/role` handler shares one implementation: `isAppRole` and `setRole(engine,
+  actorId, targetId, roleId, scope)`. `setRole` asks the engine whether the actor may make the
+  change, and returns `false` without writing anything when the `role-ceiling` policy refuses it;
+  the handler then answers `403`. Otherwise it revokes every other role the target holds in that
+  scope before assigning the new one (`assignRole` alone is additive RBAC, but DuckMarket's model
+  is one role per company).
 - `@examples/duck-iam-shared/auth` — `buildAuth(db)`, wiring `@gentleduck/auth`'s
   `drizzlePgAdapter`, a `passwords()` provider, and a cookie transport over the same `db`; and
   `resolveIdentityId(auth, headers)`, the one place every framework's session middleware calls
@@ -97,6 +100,15 @@ part 4 "IAM"), scaled down to something a reader can hold in their head in one s
 - **Ownership condition:** a `deny-self-account-delete` policy — `deny` on `delete:users` when
   `isOwner('resource.attributes.id')` — under `algorithm('deny-overrides')`, the exact shape of
   iryss's own canonical example.
+- **Role ceiling:** a `role-ceiling` policy, also under `deny-overrides`. You may grant or take
+  away only roles ranked below your own, so a manager can move viewers and staff but cannot make
+  anyone a manager or an admin, cannot change an admin, and cannot change their own role. Nobody
+  outranks admin, so `POST /users/:id/role` makes no admins: the seeded `admin@acme.test` and
+  whoever signs up a new company are the only ones. `setRole` reads both users' roles fresh, since
+  another framework's server may have changed them within the engine's 30-second cache, and puts
+  the highest rank the change touches on the resource as `rank`. The route guards and
+  `GET /me/permissions` check without a `rank`, so they only say whether you may manage roles at
+  all. A database seeded before this policy existed needs `bun run db:seed` again to load it.
 - **Anonymous subject:** an unauthenticated request resolves to subject id `anonymous`, seeded
   with zero role assignments anywhere — fail-closed, never `null`.
 - **Derived permission batch:** `GET /me/permissions` calls `engine.permissions()` once per
@@ -172,5 +184,7 @@ Each framework directory is backend-only (`src/`, no `backend/` subfolder) and o
 actually per-framework: routing, the adapter wiring, its own `pg.Pool`. Run any one with
 `cp .env.example .env && bun run db:setup && bun run dev` from inside its directory (only one
 framework needs to run `db:setup` — every process migrates and seeds the same shared database).
+
+`bun run test` in `shared/` runs the shared package's tests. They need no database.
 
 See `TODO.md` for the build/verification checklist.

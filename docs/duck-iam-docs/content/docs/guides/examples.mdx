@@ -19,6 +19,9 @@ real database - not just in an isolated snippet.
 - **An ABAC ownership condition combined with RBAC** - `deny-self-account-delete`,
   `deny-overrides`, `isOwner('resource.attributes.id')`, so an admin can delete other users but
   never their own account - the same shape used as the canonical example throughout this site.
+- **A role ceiling** - a `role-ceiling` policy, also `deny-overrides`, so `POST /users/:id/role`
+  lets you grant or take away only roles ranked below your own. A manager cannot make themselves
+  admin or demote an admin, and nobody can change their own role.
 - **Scoped, multi-tenant roles** - every assignment is scoped to a `company`, resolved the same
   way on every framework.
 - **A derived client permission map** - `GET /me/permissions` calls `engine.permissions()` once

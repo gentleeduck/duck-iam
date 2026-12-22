@@ -10,6 +10,7 @@ import {
   ConflictException,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   HttpCode,
   Inject,
@@ -80,16 +81,21 @@ export class UsersController {
   @Authorize({ action: 'manageRoles', resource: 'users' })
   async assignRole(@Req() req: Request, @Param('id') targetId: string, @Body() body: unknown) {
     const roleId = readString(body, 'roleId')
-    const scope = sessionOf(req)?.companyId
+    const session = sessionOf(req)
+    const scope = session?.companyId
     if (!isAppRole(roleId)) throw new BadRequestException({ error: `roleId must be one of ${access.roles.join(', ')}` })
-    if (!scope) throw new BadRequestException({ error: 'caller has no company scope' })
+    if (!session || !scope) throw new BadRequestException({ error: 'caller has no company scope' })
     const [target] = await db
       .select({ id: users.id })
       .from(users)
       .where(and(eq(users.id, targetId), eq(users.companyId, scope)))
       .limit(1)
     if (!target) throw new NotFoundException({ error: 'not found' })
-    await setRole(this.engine, db, targetId, roleId, scope)
+    // The guard above only asked whether the caller manages roles at all. The role-ceiling
+    // policy, which setRole asks, refuses a role or a user ranked at or above the caller.
+    if (!(await setRole(this.engine, session.id, targetId, roleId, scope))) {
+      throw new ForbiddenException({ error: 'you can only grant or take away roles ranked below your own' })
+    }
     return { ok: true, userId: targetId, roleId, scope }
   }
 }

@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react'
 import { Can, useAccess } from '@/access'
 import { api, type Company, type Order, type Product, type UserRow } from './api'
 
+// Every role, as `access.roles` lists them. The server's role-ceiling policy refuses the ones at or
+// above your own rank, and that refusal shows up as a notice.
 const ROLE_OPTIONS = ['viewer', 'staff', 'manager', 'admin']
 // Duplicated from `shared/src/schema.ts`'s `ORDER_STATUSES` rather than imported — that module
 // pulls in `drizzle-orm/pg-core`, which must never reach a client bundle (same reasoning as
