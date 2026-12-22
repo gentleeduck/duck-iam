@@ -66,3 +66,10 @@ Indeterminate, so a policy with a deny rule denies and `onPolicyError` is called
 for one. A presence test (`exists`, `not_exists`) reads no value and is unchanged, and so is a field path.
 `validatePolicy` now warns about such a reference with `UNRESOLVABLE_VALUE`, and about a condition field with an empty
 segment with `UNRESOLVABLE_FIELD`. Look for a condition value that starts with `$` and ends with `.` or holds `..`.
+
+**An adapter method that throws before it returns a promise no longer leaves a rejection that nothing handles.** The
+engine started the `adapterTimeoutMs` timer before it called the adapter. When a method of an adapter of your own threw
+at once, such as one that checks its connection first, the check still failed closed, but the timer ran on, and when it
+ran out it rejected a promise that nothing held. Node ends the process on that by default, so an outage of the store
+could end the app a few seconds later. 6.0.0 did the same. The timer now starts once the call has returned, so a method
+that throws at once leaves none behind.

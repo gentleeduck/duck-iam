@@ -403,6 +403,9 @@ export class IamEngine<
       return fn({ signal: new AbortController().signal })
     }
     const ctrl = new AbortController()
+    // SECURITY: called before the timer is set. An adapter method that throws before it returns a promise left the
+    // timer running, and when it ran out it rejected a promise nobody held, which ends the process by default.
+    const call = fn({ signal: ctrl.signal })
     let timer: ReturnType<typeof setTimeout> | null = null
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
@@ -410,7 +413,7 @@ export class IamEngine<
         reject(new Error(`[@gentleduck/iam:engine] ${label} timed out after ${this._adapterTimeoutMs}ms`))
       }, this._adapterTimeoutMs)
     })
-    return Promise.race<T>([fn({ signal: ctrl.signal }), timeout]).finally(() => {
+    return Promise.race<T>([call, timeout]).finally(() => {
       if (timer) clearTimeout(timer)
     })
   }

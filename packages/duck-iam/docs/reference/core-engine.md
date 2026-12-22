@@ -721,6 +721,12 @@ writes which may not have happened is worse than one that misses a write whose
 fate the engine never learned. Invalidation is safe to perform speculatively;
 claiming a fact is not.
 
+The timer starts once the adapter's method has returned (`_withTimeout`), so a
+method that throws at once, such as one that checks its connection first, leaves
+no timer behind. One left running rejected a promise that nothing held when it
+ran out, and Node ends the process on that by default. This holds for the
+decision path's reads as well.
+
 Inside a transaction the admin is unbounded on purpose. `createAdmin` takes
 `withTimeout` as an option and `engine.withTransaction` does not pass it: aborting a
 statement mid-transaction leaves the transaction for the caller to roll back,

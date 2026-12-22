@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import type { AccessControl, IamAdapter, IamPrimitives } from '../../types'
 import { createAdmin, rowCapsOf } from '../engine.libs'
@@ -157,5 +157,23 @@ describe('adapterTimeoutMs bounds the admin facade, not only the decision path',
   it('the decision path was already bounded, and still is', async () => {
     const { engine } = await engineWith(['listPolicies'])
     expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(false)
+  })
+
+  // SECURITY: an adapter method that throws before it returns a promise left the timeout running, and when it ran out
+  // it rejected a promise nobody held. Node ends the process on an unhandled rejection by default.
+  it('an adapter call that throws at once leaves no timeout behind, on the decision path and in the admin', async () => {
+    vi.useFakeTimers()
+    try {
+      const adapter = new IamMemoryAdapter()
+      adapter.listPolicies = () => {
+        throw new Error('db is not connected')
+      }
+      const engine = new IamEngine({ adapter, adapterTimeoutMs: 40, mode: 'production' })
+      expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(false)
+      await expect(engine.admin.listPolicies()).rejects.toThrow('db is not connected')
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
