@@ -2,6 +2,7 @@ import type { IamEngine } from '../../core'
 import { fail, type IamError, throwIamError } from '../../core/errors'
 import { toError, toErrorMessage } from '../../core/errors/normalize'
 import type { AccessControl, IamClient, IamPrimitives, IamRequest } from '../../core/types'
+import { normalizePathname, pathIsAmbiguous, resourceOfPath } from '../../shared/request-path'
 import { IAM_RESERVED_REFUSAL } from '../../shared/reserved'
 import { resourceIdOf } from '../../shared/resource-id'
 
@@ -758,24 +759,7 @@ export function iamActionForMethod(method: string | undefined): string {
  * SECURITY: `new URL()` leaves `//admin` and `/%61dmin` intact, either of which would skip an `/admin` rule.
  */
 export function iamNormalizePathname(pathname: string): string {
-  let decoded = pathname
-  try {
-    decoded = decodeURIComponent(pathname)
-  } catch {
-    // Malformed percent-escape: keep the raw form so matching still runs.
-  }
-  const collapsed = decoded.replace(/\/{2,}/g, '/')
-  const out: string[] = []
-  for (const segment of collapsed.split('/')) {
-    if (segment === '' || segment === '.') continue
-    if (segment === '..') {
-      out.pop()
-      continue
-    }
-    out.push(segment)
-  }
-  const joined = `/${out.join('/')}`
-  return joined !== '/' && collapsed.endsWith('/') ? `${joined}/` : joined
+  return normalizePathname(pathname)
 }
 
 /**
@@ -797,25 +781,7 @@ export const IAM_UNKNOWN_RESOURCE: typeof IAM_RESERVED_REFUSAL = IAM_RESERVED_RE
  * SECURITY: traversals are refused, not resolved: `/admin/../public` is checked as `public` but routed to `/admin`.
  */
 export function iamPathIsAmbiguous(raw: string): boolean {
-  for (const segment of raw.split('/')) {
-    if (segment === '.' || segment === '..') return true
-    // INFO: a literal `\` too: the WHATWG URL parser turns it into `/` before resolving dot segments.
-    if (segment.includes('\\')) return true
-    if (!segment.includes('%')) continue
-    let decoded: string
-    try {
-      decoded = decodeURIComponent(segment)
-    } catch {
-      // A malformed escape is decoded by nobody here and by something
-      // downstream - which is the definition of ambiguous.
-      return true
-    }
-    if (decoded === '.' || decoded === '..') return true
-    // `%` again means double-encoded: a router that decodes twice sees a
-    // different path than a router that decodes once.
-    if (/[/\\%\0]/.test(decoded)) return true
-  }
-  return false
+  return pathIsAmbiguous(raw)
 }
 
 /**
@@ -827,15 +793,7 @@ export function iamDefaultResource(pathname: string | undefined): {
   id: string | undefined
   attributes: Record<string, never>
 } {
-  const raw = typeof pathname === 'string' ? pathname : '/'
-  if (iamPathIsAmbiguous(raw)) {
-    return { attributes: {}, id: undefined, type: IAM_UNKNOWN_RESOURCE }
-  }
-  const parts = iamNormalizePathname(raw).split('/').filter(Boolean)
-  if (parts.some((segment) => segment.includes('%'))) {
-    return { attributes: {}, id: undefined, type: IAM_UNKNOWN_RESOURCE }
-  }
-  return { attributes: {}, id: parts[1], type: parts[0] ?? 'root' }
+  return resourceOfPath(pathname, 0)
 }
 
 /**

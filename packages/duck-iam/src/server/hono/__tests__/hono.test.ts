@@ -442,6 +442,32 @@ describe('iamAccessMiddleware under a mount point (hono)', () => {
     expect(can.mock.calls[0]?.[2]?.type).toBe(IAM_UNKNOWN_RESOURCE)
   })
 
+  // INFO: no allocation per check. The path below the mount point is read from the whole path at a segment offset, not
+  // copied out of it, and a segment a `:param` covered is checked with the rest of the path.
+  it('reads the path below a mount point without copying it', async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+    const mw = iamAccessMiddleware(engine, { getUserId: () => 'u' })
+    const copies: number[] = []
+    const measured: MiddlewareHandler = async (c, next) => {
+      const slice = vi.spyOn(String.prototype, 'slice')
+      let receivers: unknown[] = []
+      try {
+        await mw(c as never, async () => undefined)
+        receivers = [...slice.mock.contexts]
+      } finally {
+        slice.mockRestore()
+      }
+      copies.push(receivers.filter((self) => String(self) === c.req.path).length)
+      await next()
+    }
+    const app = new Hono().use('/api/*', measured).use('/orgs/:orgId/*', measured).get('*', ok)
+    await app.request('/api/admin/1')
+    await app.request('/orgs/v1.2/posts/1')
+    expect(can.mock.calls.map((call) => `${call[2]?.type}/${call[2]?.id}`)).toEqual(['admin/1', 'posts/1'])
+    expect(copies).toEqual([0, 0])
+  })
+
   // INFO: as the Hono page says. A unit test that builds a Context this way goes through `app.request()` instead.
   it("refuses a Context built with Hono's own class outside app.request(), which has routeIndex but no route", async () => {
     const engine = makeEngine()

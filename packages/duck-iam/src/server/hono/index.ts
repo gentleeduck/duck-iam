@@ -3,6 +3,7 @@ import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { iamHookOr } from '../../shared/hook-answer'
+import { resourceOfPath } from '../../shared/request-path'
 import { resourceIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
@@ -269,44 +270,29 @@ function mountPointOf(route: IHonoRoute): readonly string[] | null {
 }
 
 /**
- * Whether `path.slice(from, to)`, one segment, could be read another way, as {@link iamPathIsAmbiguous} judges it.
- * Only a `.`, a `\` or a `%` can make it so, and a segment with none of them is passed without being copied.
+ * Whether `mount` lies over the start of `path`: each literal segment the same, and each `:param` segment over one
+ * non-empty segment. Nothing is copied.
+ * SECURITY: only the shape is checked here. The segments a parameter covered are checked for ambiguity with the rest
+ * of the path, by `resourceOfPath`, since a mount point does not make an ambiguous path safe.
  */
-function segmentIsAmbiguous(path: string, from: number, to: number): boolean {
-  for (let i = from; i < to; i++) {
-    const code = path.charCodeAt(i)
-    if (code === 46 || code === 92 || code === 37) return iamPathIsAmbiguous(path.slice(from, to))
-  }
-  return false
-}
-
-/**
- * `path` below `mount`, or `undefined` if `mount` does not lie over it. A `:param` segment of `mount` covers any one
- * segment.
- * SECURITY: the segments a parameter covered are checked as {@link iamDefaultResource} checks the rest, since a mount
- * point does not make an ambiguous path safe.
- */
-function pathBelow(path: string, mount: readonly string[]): string | undefined {
+function liesUnder(path: string, mount: readonly string[]): boolean {
   // `at` is the index of the `/` that starts the next segment of `path`.
   let at = 0
   for (let i = 0; i < mount.length; i++) {
     const segment = mount[i] as string
-    if (path.charCodeAt(at) !== 47) return undefined
+    if (path.charCodeAt(at) !== 47) return false
     const end = path.indexOf('/', at + 1)
     const stop = end === -1 ? path.length : end
-    if (stop === at + 1) return undefined
-    if (segment[0] === ':') {
-      if (segmentIsAmbiguous(path, at + 1, stop)) return undefined
-    } else if (stop - at - 1 !== segment.length || !path.startsWith(segment, at + 1)) {
-      return undefined
-    }
+    if (stop === at + 1) return false
+    if (segment[0] !== ':' && (stop - at - 1 !== segment.length || !path.startsWith(segment, at + 1))) return false
     at = stop
   }
-  return at === path.length ? '/' : path.slice(at)
+  return true
 }
 
 /**
- * {@link iamDefaultResource} of the path below the mount point of the running route, as Express reads `req.path`.
+ * {@link iamDefaultResource} of the path below the mount point of the running route, as Express reads `req.path`. It
+ * is read from the whole path, past the segments of the mount point, so no check copies the path.
  * SECURITY: `c.req.path` is the whole path. Read whole, `app.use('/api/*', ...)` checked every request as the type
  * `api`, with the real type as its id, so a deny on a type never fired. A context with no `routeIndex` did not come
  * from Hono's router, so nothing mounted it: its whole path is read. A routed one whose mount point cannot be read is
@@ -318,8 +304,8 @@ function routedResource(c: HonoContext): ReturnType<typeof iamDefaultResource> {
   if (typeof routeIndex !== 'number' || typeof path !== 'string') return iamDefaultResource(path)
   const route = runningRoute(c.req, routeIndex)
   const mount = route === undefined ? null : mountPointOf(route)
-  const below = mount === null ? undefined : pathBelow(path, mount)
-  return below === undefined ? { attributes: {}, id: undefined, type: IAM_UNKNOWN_RESOURCE } : iamDefaultResource(below)
+  if (mount === null || !liesUnder(path, mount)) return { attributes: {}, id: undefined, type: IAM_UNKNOWN_RESOURCE }
+  return resourceOfPath(path, mount.length)
 }
 
 /**
