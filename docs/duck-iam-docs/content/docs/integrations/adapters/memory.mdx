@@ -132,7 +132,7 @@ class IamMemoryAdapter<
 }
 ```
 
-The constructor is fully synchronous, and it **can throw**. The seed checks two things. As `assignRole` does, an assignment must name a role the store holds. As a save does, a policy or role must keep every key in its copy, so one written with getters, inherited keys or keys that are not enumerable throws `IAM_VALIDATION_FAILED`. Policies go through `iamNormalizePolicy`, like a saved one, but neither they nor roles are validated - see [Gotchas](#gotchas). Roles are seeded before assignments, so an init naming its own roles is fine - an init naming a role it does not also define throws.
+The constructor is fully synchronous, and it **can throw**. The seed checks two things. As `assignRole` does, an assignment must name a role the store holds. As a save does, a policy or role must keep every key in its copy, so one written with getters, inherited keys or keys that are not enumerable throws `IAM_VALIDATION_FAILED`, and so does one no copy can be made of, such as a `Proxy`. Policies go through `iamNormalizePolicy`, like a saved one, but neither they nor roles are validated - see [Gotchas](#gotchas). Roles are seeded before assignments, so an init naming its own roles is fine - an init naming a role it does not also define throws.
 
 ### `IamMemory.IInit`
 

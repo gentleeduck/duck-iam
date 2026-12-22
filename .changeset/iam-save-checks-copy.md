@@ -45,10 +45,11 @@ nothing is written: `engine.admin` refuses it before it calls the adapter. The m
 write too, so that it stores what the others store, and a memory adapter seed that no copy can be made of throws
 `IAM_VALIDATION_FAILED` from the constructor.
 
-**Check after you upgrade.** A save that passed before can now be refused, if the row held getters or inherited keys.
-Write such rows as plain objects; a class whose fields are its own is fine. Rows already stored by 6.0.0 were stored as
+**Check after you upgrade.** A save that passed before can now be refused, if the row held getters, inherited keys or
+keys that are not enumerable, an operand JSON would write as `null`, or a value that is not plain data, as above. Write
+such rows as plain objects; a class whose fields are its own is fine. Rows already stored by 6.0.0 were stored as
 copies, so the lost data is not in them. Look for a condition group that is `{}`, and for a grant or a policy that lost
 its `conditions` or `targets`. `engine.preload({ validator: true })`, `validatePolicy` and `validateRole` refuse a group
 that is `{}`. A missing `conditions` or `targets` is valid, so compare those rows with the code that wrote them. A row a
-JSON adapter stored under 6.0.0 holds `null` where such an operand was, and `null` is a valid operand. Look for `eq null`,
-`neq null` and a `null` in an operand list, and compare them with the code that wrote them too.
+JSON adapter stored under 6.0.0 holds `null` where such an operand was, and `null` is a valid operand. Look for
+`eq null`, `neq null` and a `null` in an operand list, and compare them with the code that wrote them too.
