@@ -31,14 +31,17 @@ denied. So did each check under `'first-applicable'`, which has no table. Only d
 written outside `engine.admin` get there. `explain()` now throws `IAM_TABLE_TOO_LARGE`, and `'first-applicable'`
 denies every check with it and reports it once, as the table build does.
 
-**In development, a write to a decision no longer changes later checks.** The `rule` on the decision that `check()`
-and `authorize()` return, and that `afterEvaluate` and `onDeny` get, was the cached policy's own rule, and so were the
-rules in an `explain()` trace. A hook or a caller that wrote to it, such as one that redacts condition values before
-logging them, changed every later verdict for every subject until the policies were loaded again. A hook that wrote
-`decision.allowed` also changed what `check()` and `can()` returned. Now the caller gets a copy, and the hooks share
-one of their own. The verdict, and whether `onDeny` fires, come from the engine's own result. So in both modes
-`onDeny` now fires on every deny, also when an `afterEvaluate` hook wrote `allowed`, where production used to skip it.
-Production returns what it returned before.
+**In development, a write to a decision no longer changes later checks.** The `rule` on the decision that `check()` and
+`authorize()` return, and that `afterEvaluate` and `onDeny` get, was the cached policy's own rule, and so were the rules
+in an `explain()` trace. A hook or a caller that wrote to it, such as one that redacts condition values before logging
+them, changed every later verdict for every subject until the policies were loaded again. A hook that wrote
+`decision.allowed` also changed what `check()` and `can()` returned. Now the caller gets a copy, and the hooks share one
+of their own. The verdict, and whether `onDeny` fires, come from the engine's own result. So in both modes `onDeny` now
+fires on every deny, also when an `afterEvaluate` hook wrote `allowed`, where production used to skip it. Production
+returns what it returned before. The caller's copy is made as part of the evaluation. A rule that cannot be copied, such
+as one whose adapter reads a column in a getter that throws, makes `check()` and `authorize()` deny with
+`failure: 'evaluation'`, and `onError` gets the error. 6.0.0 copied nothing, and allowed. `explain()` throws the error.
+`can()` copies nothing, so it answers from the verdict.
 
 **A role scoped to a value that starts with `$` covers what is below it at any length.** In `'hierarchical'` mode,
 `rolesToPolicy` tested what is below such a scope with a `matches` pattern, and a pattern is refused past 128

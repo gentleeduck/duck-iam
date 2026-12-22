@@ -61,7 +61,8 @@ const decision = await engine.authorize({
 
 <Callout tone="warning" title="authorize never rejects">
   Any throw inside the evaluation - a broken adapter, a throwing
-  `beforeEvaluate`, an over-cap policy load - is caught, routed to `onError`,
+  `beforeEvaluate`, an over-cap policy load, a development rule that cannot be
+  copied for you - is caught, routed to `onError`,
   and turned into a fail-closed result: `false` in production, a
   `reason: 'Evaluation error'` deny decision in development. `onError` is itself
   wrapped, so a buggy `onError` cannot escape and cannot flip the deny.
@@ -103,7 +104,7 @@ check(
 ): Promise<AccessControl.ModeResult<TMode>>
 ```
 
-Identical to `can` except that it returns the mode-dependent result rather than unwrapping it. Use it when you want to log the deciding rule and policy alongside the verdict. The decision is yours to change: its `rule` is a copy of the stored one, so redacting it for a log changes no later check.
+Identical to `can` except that it returns the mode-dependent result rather than unwrapping it. Use it when you want to log the deciding rule and policy alongside the verdict. The decision is yours to change: its `rule` is a copy of the stored one, so redacting it for a log changes no later check. A rule that cannot be copied, such as one whose adapter reads a column in a getter that throws, is an evaluation error: the check denies with `failure: 'evaluation'`, and `onError` gets the error.
 
 ```ts
 const decision = await engine.check('user-1', 'delete', {
@@ -249,6 +250,7 @@ The `this` parameter pins the method to a development-mode engine, so calling it
 | `subjectId` invalid | `IAM_ENGINE_PARAM_INVALID`, as in `permissions` |
 | the request cannot be read, as in step 4 of [`authorize`](#authorize) | `IAM_VALIDATION_FAILED`, `meta: { kind: 'request', issues }` |
 | a stored policy or role cannot be read | `IAM_POLICY_COMPILE_FAILED`, `meta: { policyId, detail }` |
+| a rule the trace names cannot be copied, as when a getter of it throws | the error it threw |
 
 Hook behaviour is deliberately narrow: `beforeEvaluate` **runs** because it changes the evaluation. `afterEvaluate`, `onDeny`, `onError` and `onMetrics` do not fire, and `onPolicyError` fires only for a broken row found while loading. Explain is read-only diagnostics.
 

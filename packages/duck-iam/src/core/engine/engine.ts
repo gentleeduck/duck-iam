@@ -755,30 +755,18 @@ export class IamEngine<
    */
   authorize(request: IamRequest.IAccessRequest<TAction, TResource, TScope>): Promise<AccessControl.ModeResult<TMode>> {
     // PERF: production answers with a `boolean`, so it gets the promise as it is. A closure here would cost every call.
-    return this._mode === 'production' ? this._authorize(request, false) : this._authorizeForCaller(request)
-  }
-
-  /** {@link authorize} in development, whose decision is copied for its caller; see {@link _callersOwn}. */
-  private async _authorizeForCaller(
-    request: IamRequest.IAccessRequest<TAction, TResource, TScope>,
-  ): Promise<AccessControl.ModeResult<TMode>> {
-    return this._callersOwn(await this._authorize(request, false))
+    return this._authorize(request, false, true)
   }
 
   /**
-   * What `check()` and `authorize()` hand their caller: in development a decision of its own, as the one the engine holds
-   * names the rule the cached policies hold. SECURITY: see detachedDecision. The hooks were handed a copy of their own,
-   * so what they wrote is not returned. `can()` reads the verdict alone, so it copies nothing.
+   * {@link authorize}. `loaded` when this engine loaded the subject, as its roles are known to be text then. `handedOut`
+   * when the caller gets the decision, as from `check()` and `authorize()`: in development it then gets a copy of its own.
+   * `can()` reads the verdict alone, so it copies nothing.
    */
-  private _callersOwn(result: AccessControl.ModeResult<TMode>): AccessControl.ModeResult<TMode> {
-    const answer: boolean | AccessControl.IDecision = result
-    return typeof answer === 'boolean' ? result : this._asResult(detachedDecision(answer))
-  }
-
-  /** {@link authorize}. `loaded` when this engine loaded the subject, as its roles are known to be text then. */
   private async _authorize(
     request: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     loaded: boolean,
+    handedOut: boolean,
   ): Promise<AccessControl.ModeResult<TMode>> {
     // SECURITY: a subject this engine loaded is the cached one, and a hook may write to it; see detachedSubject.
     // PERF: `beforeEvaluate` runs on every check, so its copy is made here. Another hook gets one only when it runs, so a
@@ -810,6 +798,12 @@ export class IamEngine<
           ? await this._prepare(req, loaded)
           : await this._prepareRepaired(req)
       verdict = await this._evaluateOnce(req, this._onPolicyErrorAdapter(), signals)
+      // SECURITY: see detachedDecision. A development decision names the rule the cached policies hold. Copied in this
+      // try, so a rule that cannot be copied, such as one with a getter that throws, is an evaluation error like any
+      // other. The hooks copy this copy for themselves, so what they write is not handed out.
+      if (handedOut && verdict.decision !== undefined) {
+        verdict = { allowed: verdict.allowed, decision: detachedDecision(verdict.decision) }
+      }
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error))
       // Wrapped, so a throwing `onError` cannot escape the fail-closed deny.
@@ -830,7 +824,7 @@ export class IamEngine<
     if (this._hooks.afterEvaluate || this._hooks.onDeny || this._hooks.onMetrics) {
       await this._fireTrailingHooks(req, decision, allowed, t0, signals.failOpen === true, true, late)
     }
-    // NOTE: the decision the engine holds; `check()` and `authorize()` copy it for their caller.
+    // NOTE: the caller's own copy when `handedOut`, else the decision the engine holds, which `can()` does not return.
     return this._asResult(this._mode === 'production' || decision === null ? allowed : decision)
   }
 
@@ -1126,7 +1120,7 @@ export class IamEngine<
     }
     try {
       const subject = await this._resolveSubject(subjectId)
-      const result = await this._authorize({ subject, action, resource, environment, scope }, true)
+      const result = await this._authorize({ subject, action, resource, environment, scope }, true, false)
       return typeof result === 'boolean' ? result : result.allowed
     } catch (error) {
       // Subject resolution runs outside authorize()'s catch, so deny here too.
@@ -1165,7 +1159,7 @@ export class IamEngine<
     }
     try {
       const subject = await this._resolveSubject(subjectId)
-      return this._callersOwn(await this._authorize({ subject, action, resource, environment, scope }, true))
+      return await this._authorize({ subject, action, resource, environment, scope }, true, true)
     } catch (error) {
       const failure = await this._denyUnresolved(error, req, t0)
       if (this._mode === 'production') return this._asResult(false)

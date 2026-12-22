@@ -57,7 +57,7 @@ call fills the same loader caches a check does, but never builds the compiled ta
 
 `explain()` also runs **no validator**. It reads whatever the loaders handed over.
 
-What it returns is a copy. The rules the trace names, and the values their conditions expect, come from the cached policies, so the engine copies them: a value you redact in the trace before you log it stays as it was in the policy, and no later check changes.
+What it returns is a copy. The rules the trace names, and the values their conditions expect, come from the cached policies, so the engine copies them: a value you redact in the trace before you log it stays as it was in the policy, and no later check changes. If a rule it names cannot be copied, as when a getter of it throws, `explain()` throws that error, where `check()` denies with `failure: 'evaluation'`.
 
 It does not use the [compiled table](/duck-iam/advanced/engine/compiled) either, but it refuses
 the same rows. If a stored role or policy is so broken that the table cannot be built, every

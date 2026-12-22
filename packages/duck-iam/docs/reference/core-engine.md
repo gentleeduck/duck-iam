@@ -314,9 +314,14 @@ rule is copied as the subject is, but by a loop rather than by calls
 (`copyStored`), as an adapter of your own may hand over `metadata` thousands of
 levels deep, where calls would run out of stack and fail the check. An object
 two fields of the rule share stays one object in the copy. `check()` and
-`authorize()` return a copy of
-their own, so what a hook wrote to its copy is not what the caller gets, and
-`can()` reads the engine's verdict and copies nothing. `onDeny` fires on that
+`authorize()` return a copy of their own, made inside the evaluation's `try`
+(`handedOut` in `_authorize`), and the hooks' copy is made from it. So what a
+hook wrote to its copy is not what the caller gets, and a rule that cannot be
+copied, such as one with a getter that throws, is an evaluation error like any
+other: `onError` gets it once, the check is an `'evaluation'` deny, neither
+`afterEvaluate` nor `onDeny` fires, and neither call rejects. `explain()` throws
+it, as it throws for a stored policy it cannot read. `can()` reads the engine's
+verdict and copies nothing. `onDeny` fires on that
 verdict too, not on `decision.allowed`, which a hook may have written to.
 `explain()` returns a copy of its whole trace (`detachedTrace`), as the deciding
 rule of each policy and the list each condition expected are the stored ones.

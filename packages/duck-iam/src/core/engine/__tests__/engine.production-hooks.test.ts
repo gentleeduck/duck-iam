@@ -807,4 +807,58 @@ describe('a write to a decision changes that decision alone', () => {
       expect(copy === metadata).toBe(false)
     }
   })
+
+  // An adapter of your own may read a column only when it is asked for. No evaluation reads `metadata`, but the copy
+  // the caller gets does, so a rule that cannot be copied fails as any other evaluation does.
+  it('a rule that cannot be copied denies check() and authorize() as an evaluation error, and neither rejects', async () => {
+    const corrupt = new Error('lazy metadata column is corrupt')
+    const rule = {
+      actions: ['read'],
+      conditions: { all: [] },
+      effect: 'allow',
+      id: 'allow-read',
+      priority: 1,
+      resources: ['doc'],
+    }
+    Object.defineProperty(rule, 'metadata', {
+      enumerable: true,
+      get: () => {
+        throw corrupt
+      },
+    })
+    const adapter = new IamMemoryAdapter<string, string, string, string>({})
+    const stored = [{ algorithm: 'deny-overrides', id: 'lazy', name: 'Lazy columns', rules: [rule] }]
+    adapter.listPolicies = async () => stored as unknown as AccessControl.IPolicy[]
+    const errors: unknown[] = []
+    const hooked: string[] = []
+    const engine = new IamEngine<string, string, string, string, 'development'>({
+      adapter,
+      hooks: {
+        afterEvaluate: (_req, d) => void hooked.push(`afterEvaluate:${d.allowed}`),
+        onDeny: () => void hooked.push('onDeny'),
+        onError: (err) => void errors.push(err),
+      },
+      mode: 'development',
+    })
+    const doc = { attributes: {}, id: 'd1', type: 'doc' }
+    const subject = { attributes: {}, id: 'u1', roles: [] }
+    const shapeOf = (d: AccessControl.IDecision) => ({ allowed: d.allowed, failure: d.failure, reason: d.reason })
+    const denied = { allowed: false, failure: 'evaluation', reason: 'Evaluation error' }
+    expect(shapeOf(await engine.check('u1', 'read', doc))).toEqual(denied)
+    expect(errors).toEqual([corrupt])
+    expect(shapeOf(await engine.authorize({ action: 'read', resource: doc, subject }))).toEqual(denied)
+    expect(errors).toEqual([corrupt, corrupt])
+    // As on every evaluation error, onError reports it, and neither hook fires.
+    expect(hooked).toEqual([])
+    // explain() throws, as it does for any stored policy it cannot read.
+    await expect(engine.explain('u1', 'read', doc)).rejects.toThrow(corrupt)
+    // can() hands out no rule, and production copies none, so both answer from the verdict.
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect(await engine.can('u1', 'read', doc)).toBe(true)
+    } finally {
+      quiet.mockRestore()
+    }
+    expect(await new IamEngine({ adapter, mode: 'production' }).can('u1', 'read', doc)).toBe(true)
+  })
 })
