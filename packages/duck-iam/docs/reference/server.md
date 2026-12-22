@@ -783,7 +783,7 @@ Keeping tenant ids out of the invalidator's log lines is done in `src/invalidato
 | The handler that runs is the one the check was made about. | the path refusals; asserted per-integration over real HTTP |
 | An engine throw denies rather than falling through, and does not leak the message. | fixed 500 bodies + `onError` defaults |
 
-**What checking the extractors' answers costs.** Every adapter checks each extractor's answer with `isThenable` before it uses one (§3 to §6). An allowed check whose extractors answer synchronously settles in as many microtasks as in 6.0.0, on every gate. It allocates a few bytes more. The checks themselves allocate nothing: with V8's inlining turned off, every gate is within 16 bytes of 6.0.0, the slots the extra locals take in an async guard's frame. But V8 inlines less of a check whose answers are checked, so it removes fewer of the objects the check makes. Bytes per allowed check over 6.0.0, on Node 25.8, the mean of three runs of 20,000 checks a round:
+**What checking the extractors' answers costs.** Every adapter checks each extractor's answer with `isThenable` before it uses one (§3 to §6). An allowed check whose extractors answer synchronously settles in as many microtasks as in 6.0.0, on every gate. It allocates a few bytes more. The checks themselves allocate nothing: with V8's inlining turned off, every gate is within 16 bytes of 6.0.0, the slots the extra locals take in an async guard's frame. But once the answers are checked, V8 inlines a check differently, and removes fewer of the objects it makes. Bytes per allowed check over 6.0.0, on Node 25.8, the mean of three runs of 20,000 checks a round:
 
 | Gate | With a stub `engine.can` | With a real engine |
 | --- | --- | --- |
