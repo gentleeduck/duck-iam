@@ -29,7 +29,9 @@ Rewriting them to one spelling would give one user the grants of the other. Chec
 soon as you upgrade, a spelling other than the stored one reads no grants, and every check for it is denied while its
 attributes are stored under the other spelling. After the migration those attributes stop applying, and a missing
 `suspended` can widen access. Then `drizzle-kit generate` writes the `ALTER TABLE` lines. Put `SET FOREIGN_KEY_CHECKS`
-around them and rebuild `uq_iam_assignments_subject_role_scope`, as that page shows.
+around them and rebuild `uq_iam_assignments_subject_role_scope`, as that page shows. Apply it, then check that every
+grant still has its role, as the last step on that page shows: with the checks off, MySQL does not check the foreign
+key again, so a grant that names its role in another spelling points at no role after the migration.
 
 **Prisma on MySQL had the same problem.** Prisma creates MySQL tables in `utf8mb4_unicode_ci`, which ignores trailing
 spaces as well, and Prisma cannot set a column's collation. The Prisma adapter now checks the ids of the rows it reads,
@@ -41,7 +43,8 @@ tables `schema.prisma` makes on Postgres and SQLite compare exactly, so nothing 
 that does not, such as `citext`, or a `uuid` column given an id in capitals, now gets those refusals. Use one that
 ignores case only if your app treats two spellings as one person: the lockout below can happen there too, and only a
 column that compares exactly ends it. The Prisma adapter page gives the SQL for a new migration, and the steps for
-tables that already hold rows: look for colliding ids before you upgrade.
+tables that already hold rows: look for colliding ids before you upgrade, and once the migration is applied, check that
+every grant still has its role.
 
 **Until the migration runs, someone else can lock a user out.** On a MySQL table not yet migrated, with either adapter,
 a subject that has no attributes of its own is denied every check while attributes are stored under an id that differs
