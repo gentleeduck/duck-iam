@@ -506,6 +506,8 @@ export const DELETE = withIamAccess(
 
 `opts.getUserId` is **required** and the constructor throws without it: identity is never derived from request headers, because a header is caller-controlled. The resource id comes from `ctx.params.id` (awaited when it is a promise). 401 for no user, 403 for a denial, `onError` (default 500) for a throw.
 
+`getScope`, `getResourceId` and `getEnvironment` are typed as synchronous, here and in `createIamNextMiddleware`, but one can be `async` in plain JavaScript or through a cast. Each answer is checked with `isThenable` and awaited at once when it is a promise, as on Express and Hono. Up to 6.0.0 the engine took the promise for the scope, the id or the environment, and a rejection went unhandled, which stops the process.
+
 **`handler(req, ctx)` sits outside the try**, as `await next()` does in hono (§4): `withIamAccess` invokes the route itself, with no framework layer in between, so anything the route throws would otherwise be reported as an evaluation failure. Both spellings are covered — `cross-adapter.test.ts` runs the same assertion against an `async` route and a plain one, because the bug this fixed was visible only in the plain one.
 
 ### 6.2 Server Components — `checkIamAccess` and `getIamPermissions`

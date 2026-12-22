@@ -6,7 +6,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamClient, IamPrimitives, IamRequest } from '../../core/types'
-import { iamHookOr } from '../../shared/hook-answer'
+import { iamHookOr, isThenable } from '../../shared/hook-answer'
 import { resourceIdOf } from '../../shared/resource-id'
 import { iamAsActionLiteral, iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
 import {
@@ -232,12 +232,19 @@ export function withIamAccess<
     // reaches `onError`.
     const result = await iamRunAccessCheck(req, getUserId, async (userId) => {
       const params = ctx.params instanceof Promise ? await ctx.params : ctx.params
-      const scope = staticScope ?? getScope?.(req, params)
-      const resourceId = getResourceId(req, params)
+      // SECURITY: an extractor typed as synchronous may still be async, in plain JavaScript or through a cast. The
+      // engine took its promise for the scope, id or environment, and a rejection went unhandled, which stops the
+      // process. Each answer is awaited when it is a promise, and at once, so a rejection reaches `onError`.
+      const scopeAnswer = staticScope ?? getScope?.(req, params)
+      const scope = isThenable(scopeAnswer) ? await scopeAnswer : scopeAnswer
+      const idAnswer = getResourceId(req, params)
+      const resourceId = isThenable(idAnswer) ? await idAnswer : idAnswer
       const attributes = getResourceAttributes
         ? await getResourceAttributes(req, { action, resource: resourceType, resourceId, scope })
         : {}
-      return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, getEnvironment(req), scope)
+      const environmentAnswer = getEnvironment(req)
+      const environment = isThenable(environmentAnswer) ? await environmentAnswer : environmentAnswer
+      return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, environment, scope)
     })
     if (result.phase === 'unauthorized') {
       return unauthorized()
@@ -444,10 +451,15 @@ export function createIamNextMiddleware<
         // widens through the named helper the other adapters use.
         const action: TAction = matchedRule.action ?? iamAsActionLiteral<TAction>(iamActionForMethod(req.method))
 
-        const scope = matchedRule.scope ?? getScope?.(req, { action, resource: matchedRule.resource })
+        // SECURITY: each extractor's answer is awaited when it is a promise, as in `withIamAccess`.
+        const scopeAnswer = matchedRule.scope ?? getScope?.(req, { action, resource: matchedRule.resource })
+        const scope = isThenable(scopeAnswer) ? await scopeAnswer : scopeAnswer
         const ruleCtx = { action, resource: matchedRule.resource, scope }
-        const resourceId = getResourceId?.(req, ruleCtx)
+        const idAnswer = getResourceId?.(req, ruleCtx)
+        const resourceId = isThenable(idAnswer) ? await idAnswer : idAnswer
         const attributes = getResourceAttributes ? await getResourceAttributes(req, { ...ruleCtx, resourceId }) : {}
+        const environmentAnswer = getEnvironment(req)
+        const environment = isThenable(environmentAnswer) ? await environmentAnswer : environmentAnswer
         const allowed = await engine.can(
           userId,
           action,
@@ -456,7 +468,7 @@ export function createIamNextMiddleware<
             id: resourceId,
             type: matchedRule.resource,
           },
-          getEnvironment(req),
+          environment,
           scope,
         )
         if (!allowed) return false

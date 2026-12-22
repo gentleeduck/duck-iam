@@ -601,3 +601,97 @@ describe('createIamAdminHandlers onAdminMutation', () => {
     expect(events[0]!.error).toBe('full-detailed-message')
   })
 })
+
+/** Runs `run` and reports the rejections nobody handled meanwhile: Node stops the process on one. */
+async function unhandledDuring(run: () => Promise<unknown>): Promise<unknown[]> {
+  const unhandled: unknown[] = []
+  const record = (reason: unknown) => {
+    unhandled.push(reason)
+  }
+  process.on('unhandledRejection', record)
+  try {
+    await run()
+    // Node reports an unhandled rejection once the microtasks have run; a timer comes after that.
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  } finally {
+    process.off('unhandledRejection', record)
+  }
+  return unhandled
+}
+
+/** An extractor that is async in plain JavaScript, or through a cast, and answers `value`. */
+const resolving = (value: unknown) => async () => {
+  await Promise.resolve()
+  return value
+}
+
+/** An extractor that is async and fails, as a lookup against a store that is down does. */
+const rejecting = async () => {
+  await Promise.resolve()
+  throw new Error('lookup failed')
+}
+
+type Gate = (engine: ReturnType<typeof makeEngine>, opts: Record<string, unknown>) => Promise<Response | null>
+
+/** A route handler `user-viewer` may reach, and a middleware rule they pass: viewers read posts. */
+const viaRoute: Gate = (engine, opts) =>
+  withIamAccess(engine, 'read', 'post', async () => Response.json({ ok: true }), {
+    getUserId: () => 'user-viewer',
+    ...opts,
+  })(makeRequest({ url: 'https://example.com/api/post/1' }), { params: { id: '1' } })
+const viaMiddleware: Gate = (engine, opts) =>
+  createIamNextMiddleware(engine, {
+    getUserId: () => 'user-viewer',
+    rules: [{ action: 'read', pattern: '/post', resource: 'post' }],
+    ...opts,
+  })(makeRequest({ url: 'https://x.com/post' }))
+
+/**
+ * The extractors each gate takes, the value an async one answers, and where that value lands among `engine.can`'s
+ * arguments: `(subject, action, resource, environment, scope)`.
+ */
+const ASYNC_EXTRACTORS: [string, Gate, string, unknown, (args: unknown[]) => unknown][] = [
+  ['withIamAccess getScope', viaRoute, 'getScope', 'org-1', (a) => a[4]],
+  ['withIamAccess getResourceId', viaRoute, 'getResourceId', '7', (a) => (a[2] as { id?: string }).id],
+  ['withIamAccess getEnvironment', viaRoute, 'getEnvironment', { ip: '10.0.0.1' }, (a) => a[3]],
+  ['createIamNextMiddleware getScope', viaMiddleware, 'getScope', 'org-1', (a) => a[4]],
+  ['createIamNextMiddleware getResourceId', viaMiddleware, 'getResourceId', '7', (a) => (a[2] as { id?: string }).id],
+  ['createIamNextMiddleware getEnvironment', viaMiddleware, 'getEnvironment', { ip: '10.0.0.1' }, (a) => a[3]],
+]
+
+// SECURITY: these extractors were read without being awaited. An async one, from plain JavaScript or a cast, handed the
+// engine a promise for a scope, an id or an environment, and a promise that rejected went unhandled, which stops the
+// process. Only `getUserId` and `getResourceAttributes` were awaited.
+describe('a Next extractor that is async in plain JavaScript is awaited', () => {
+  it.each(ASYNC_EXTRACTORS)('%s that resolves hands the engine its value', async (_name, gate, key, value, arg) => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    await gate(engine, { [key]: resolving(value) })
+    expect(can).toHaveBeenCalledOnce()
+    expect(arg(can.mock.calls[0] ?? [])).toEqual(value)
+  })
+
+  it.each(ASYNC_EXTRACTORS)('%s that rejects reaches onError', async (_name, gate, key) => {
+    const onError = vi.fn(() => Response.json({ error: 'down' }, { status: 503 }))
+    let res: Response | null = null
+    expect(
+      await unhandledDuring(async () => {
+        res = await gate(makeEngine(), { [key]: rejecting, onError })
+      }),
+    ).toEqual([])
+    expect(onError).toHaveBeenCalledOnce()
+    expect((onError.mock.calls[0] as unknown[] | undefined)?.[0]).toMatchObject({ message: 'lookup failed' })
+    expect((res as Response | null)?.status).toBe(503)
+  })
+
+  it.each([
+    ['withIamAccess', viaRoute, 200],
+    ['createIamNextMiddleware', viaMiddleware, null],
+  ] as const)(
+    'control: %s still lets an allowed request through with a synchronous extractor',
+    async (_name, gate, expected) => {
+      const res = await gate(makeEngine(), { getScope: () => 'org-1' })
+      expect(res === null ? null : res.status).toBe(expected)
+    },
+  )
+})

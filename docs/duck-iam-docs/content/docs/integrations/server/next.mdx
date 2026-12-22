@@ -400,7 +400,7 @@ Normalisation itself matters for a third reason: `//admin` and `/%61dmin` both s
 | no rule matches | middleware | `null`; the request continues, unauthorized |
 | `getUserId` returns a non-string, `''`, or a blank string | middleware, wrapper | `401`. Fixed in the wrapper; `onUnauthorized` in the middleware |
 | `engine.can()` returns `false` | middleware, wrapper | `403`. Fixed in the wrapper; `onDenied` in the middleware |
-| any extractor throws, `getUserId` included | middleware, wrapper | `onError`, default 500 |
+| any extractor throws or rejects, `getUserId` included | middleware, wrapper | `onError`, default 500. `getScope`, `getResourceId` and `getEnvironment` are typed as synchronous, but one that is `async` in plain JavaScript or through a cast is awaited too; up to 6.0.0 the engine took its promise for the value, and a rejection stopped the process |
 | `engine.can()` rejects | middleware, wrapper | `onError`, default 500 |
 | the wrapped handler throws | wrapper | not caught; Next.js reports it |
 
