@@ -1,6 +1,7 @@
 // Cache-fronted loaders, kept out of the engine class so single-flight, timeouts and row caps test in isolation.
 
 import type { IamLRUCache } from '../../shared/cache'
+import { assertWellFormedId } from '../../shared/well-formed'
 import { hasIamErrorCode, throwIamError } from '../errors'
 import { toErrorMessage } from '../errors/normalize'
 import { resolveEffectiveRoles, rolesToPolicy } from '../rbac'
@@ -198,6 +199,10 @@ export async function resolveSubject<
   if (cached) return cached
   const inFlight = deps.inFlight.subjects.get(subjectId)
   if (inFlight) return inFlight
+  // SECURITY: the store keeps the id as UTF-8, where `x\uD800`, `x\uDBFF` and `x\uFFFD` are one text, so each read
+  // the grants and attributes of the others. Refused before the adapter is asked, so the check denies and says why.
+  // PERF: only on a miss; such an id is never cached, so a cached check does not test it.
+  assertWellFormedId('subjectId', subjectId)
   if (deps.maxConcurrentSubjectLoads > 0 && deps.inFlight.subjects.size >= deps.maxConcurrentSubjectLoads) {
     throwIamError('IAM_ENGINE_SUBJECT_LOAD_SHED', {
       subjectId,

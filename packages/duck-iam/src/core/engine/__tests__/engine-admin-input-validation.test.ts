@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { hasIamErrorCode, type IamError, metaOf } from '../../errors'
 import type { AccessControl, IamPrimitives } from '../../types'
@@ -308,6 +308,215 @@ describe('engine.admin input validation', () => {
       const meta = await paramInvalid(write(engine.admin))
       expect(meta).toMatchObject({ name: 'actor', reason: 'empty', got: 'number' })
       expect(await state()).toEqual(before)
+    })
+  })
+
+  // SECURITY: Postgres, MySQL, SQLite and Redis keep text as UTF-8, where half of a surrogate pair becomes U+FFFD. A grant
+  // under such an id is kept under another one, and a policy saved under one replaces what is kept under the same text.
+  describe('text that is not well-formed', () => {
+    const LONE = 'x\uD800'
+    async function refusal(promise: Promise<unknown>) {
+      const err = await promise.then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')).toBe(true)
+      return metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED')
+    }
+    function spied() {
+      const { adapter, engine } = buildEngine()
+      const calls = [
+        vi.spyOn(adapter, 'assignRole'),
+        vi.spyOn(adapter, 'getSubjectAttributes'),
+        vi.spyOn(adapter, 'getSubjectRoles'),
+        vi.spyOn(adapter, 'setSubjectAttributes'),
+        vi.spyOn(adapter, 'updateAssignmentScope'),
+      ]
+      return { adapter, calls, engine }
+    }
+    type Admin = ReturnType<typeof buildEngine>['engine']['admin']
+
+    it.each<[string, string, (admin: Admin) => Promise<unknown>]>([
+      ['assignRole', 'subjectId', (admin) => admin.assignRole(LONE, 'editor')],
+      ['assignRole', 'roleId', (admin) => admin.assignRole('user-1', 'editor\uDBFF')],
+      ['assignRole', 'scope', (admin) => admin.assignRole('user-1', 'editor', 'org\uDC00')],
+      [
+        'assignRoles',
+        'subjectId',
+        (admin) =>
+          admin.assignRoles([
+            { roleId: 'editor', subjectId: 'user-1' },
+            { roleId: 'editor', subjectId: LONE },
+          ]),
+      ],
+      [
+        'updateAssignmentScope',
+        'subjectId',
+        (admin) => admin.updateAssignmentScope(LONE, 'editor', undefined, 'org-1'),
+      ],
+      ['updateAssignmentScope', 'toScope', (admin) => admin.updateAssignmentScope('user-1', 'editor', undefined, LONE)],
+      [
+        'moveRoleScopes',
+        'roleId',
+        (admin) => admin.moveRoleScopes([{ roleId: 'editor\uD800', subjectId: 'user-1', toScope: 'org-1' }]),
+      ],
+      ['setAttributes', 'subjectId', (admin) => admin.setAttributes(LONE, { tier: 'gold' })],
+      ['getAttributes', 'subjectId', (admin) => admin.getAttributes(LONE)],
+    ])('%s refuses such a %s, and does not ask the adapter', async (_method, name, call) => {
+      const { calls, engine } = spied()
+      const { issues, kind } = await refusal(call(engine.admin))
+      expect(kind).toBe('request')
+      expect(issues).toEqual([
+        expect.stringMatching(
+          new RegExp(
+            `^INVALID_TYPE at "${name}": "${name}" must be well-formed text: a store keeps text as UTF-8, where half of a surrogate pair becomes U\\+FFFD, so `,
+          ),
+        ),
+      ])
+      for (const adapterCall of calls) expect(adapterCall).not.toHaveBeenCalled()
+    })
+
+    const rule = {
+      actions: ['read'],
+      conditions: { all: [] },
+      effect: 'deny',
+      id: 'r',
+      priority: 1,
+      resources: ['post'],
+    }
+    const policy = { algorithm: 'deny-overrides', id: 'p', name: 'P', rules: [rule] }
+    const role = { id: 'r', name: 'R', permissions: [{ action: 'read', resource: 'post' }] }
+    const condition = { field: 'subject.id', operator: 'eq', value: 'user-1\uDBFF' }
+
+    it.each<[string, string, string, (admin: Admin) => Promise<unknown>]>([
+      ['savePolicy', 'policy', 'id', (admin) => admin.savePolicy({ ...policy, id: 'p\uD800' } as never)],
+      [
+        'savePolicy',
+        'policy',
+        'targets.roles[0]',
+        (admin) => admin.savePolicy({ ...policy, targets: { roles: ['editor\uD800'] } } as never),
+      ],
+      [
+        'savePolicy',
+        'policy',
+        'rules[0].conditions.all[0].value',
+        (admin) => admin.savePolicy({ ...policy, rules: [{ ...rule, conditions: { all: [condition] } }] } as never),
+      ],
+      ['saveRole', 'role', 'id', (admin) => admin.saveRole({ ...role, id: 'r\uDC00' } as never)],
+      ['saveRole', 'role', 'scope', (admin) => admin.saveRole({ ...role, scope: 'org\uD800' } as never)],
+      ['saveRole', 'role', 'inherits[0]', (admin) => admin.saveRole({ ...role, inherits: ['viewer\uDBFF'] } as never)],
+      [
+        'saveRole',
+        'role',
+        'permissions[0].scope',
+        (admin) =>
+          admin.saveRole({ ...role, permissions: [{ action: 'read', resource: 'post', scope: 'org\uDC00' }] } as never),
+      ],
+      [
+        'saveRole',
+        'role',
+        'permissions[0].conditions.all[0].value',
+        (admin) =>
+          admin.saveRole({
+            ...role,
+            permissions: [{ action: 'read', conditions: { all: [condition] }, resource: 'post' }],
+          } as never),
+      ],
+      [
+        'import',
+        'role',
+        'id',
+        (admin) =>
+          admin.import({
+            exportedAt: '',
+            policies: [policy],
+            roles: [{ ...role, id: 'r\uD800' }],
+            schemaVersion: 1,
+          } as never),
+      ],
+    ])('%s refuses a %s whose %s is such text, and stores nothing', async (_method, kind, path, write) => {
+      const { adapter, engine } = buildEngine()
+      const before = [await adapter.listPolicies(), await adapter.listRoles()]
+      const refused = await refusal(write(engine.admin))
+      expect(refused.kind).toBe(kind)
+      expect(refused.issues).toEqual([
+        `INVALID_TYPE at "${path}": "${path}" must be well-formed text: a store keeps text as UTF-8, where half of a ` +
+          'surrogate pair becomes U+FFFD',
+      ])
+      expect([await adapter.listPolicies(), await adapter.listRoles()]).toEqual(before)
+    })
+
+    // SECURITY: `import` writes row by row, so a row refused halfway would leave the rows before it, such as a wider
+    // allow without the deny that follows it. Every row is checked before the first write.
+    it.each(['merge', 'replace'] as const)(
+      'import in %s mode refuses a snapshot with such text in a middle row, and writes nothing',
+      async (mode) => {
+        const { adapter, engine } = buildEngine()
+        const before = [await adapter.listPolicies(), await adapter.listRoles()]
+        const save = vi.spyOn(adapter, 'savePolicy')
+        const allow = { ...policy, id: 'allow-all', rules: [{ ...rule, effect: 'allow', resources: ['*'] }] }
+        const middle = { ...policy, id: 'middle', targets: { roles: ['editor\uD800'] } }
+        const deny = { ...policy, id: 'deny-secret', rules: [{ ...rule, resources: ['secret'] }] }
+        const refused = await refusal(
+          engine.admin.import(
+            { exportedAt: '', policies: [allow, middle, deny], roles: [], schemaVersion: 1 } as never,
+            { mode },
+          ),
+        )
+        expect(refused.issues).toEqual([expect.stringMatching(/^INVALID_TYPE at "targets\.roles\[0\]": /)])
+        expect(save).not.toHaveBeenCalled()
+        expect([await adapter.listPolicies(), await adapter.listRoles()]).toEqual(before)
+      },
+    )
+
+    it('names, descriptions, metadata and rule ids with such text are saved, since no store compares them', async () => {
+      const { adapter, engine } = buildEngine()
+      const cut = 'Owned by the team \uD83D'
+      await engine.admin.saveRole({
+        ...role,
+        description: cut,
+        id: 'cut',
+        metadata: { 'k\uD800': 'v\uDBFF' },
+        name: 'Editor \uD83D',
+        permissions: [{ action: 'read\uDC00', resource: 'post\uDBFF' }],
+      } as never)
+      await engine.admin.savePolicy({
+        ...policy,
+        description: cut,
+        id: 'cut',
+        name: 'Cut \uD83D',
+        rules: [{ ...rule, description: cut, id: 'r\uD800', metadata: { note: cut } }],
+      } as never)
+      expect((await adapter.getRole('cut'))?.name).toBe('Editor \uD83D')
+      expect((await adapter.getPolicy('cut'))?.description).toBe(cut)
+    })
+
+    it('revokeRole, revokeRoles, deleteRole and deletePolicy still reach the adapter, so what such an id holds can go', async () => {
+      const { adapter, engine } = buildEngine()
+      const revoke = vi.spyOn(adapter, 'revokeRole')
+      const deleteRole = vi.spyOn(adapter, 'deleteRole')
+      const deletePolicy = vi.spyOn(adapter, 'deletePolicy')
+      await engine.admin.revokeRole(LONE, 'editor')
+      await engine.admin.revokeRole('user-1', 'editor\uD800', 'org\uDBFF')
+      await engine.admin.revokeRoles([{ roleId: 'editor', subjectId: LONE }])
+      await engine.admin.deleteRole('editor\uD800')
+      await engine.admin.deletePolicy('p\uD800')
+      expect(revoke.mock.calls.map((call) => call.slice(0, 3))).toEqual([
+        [LONE, 'editor', undefined],
+        ['user-1', 'editor\uD800', 'org\uDBFF'],
+        [LONE, 'editor', undefined],
+      ])
+      expect([deleteRole.mock.calls[0]?.[0], deletePolicy.mock.calls[0]?.[0]]).toEqual(['editor\uD800', 'p\uD800'])
+    })
+
+    it('a whole surrogate pair is well-formed text, and is taken', async () => {
+      const { adapter, engine } = buildEngine()
+      await engine.admin.saveRole({ ...role, id: 'r\uD83D\uDE00', name: 'Smile \uD83D\uDE00' } as never)
+      await engine.admin.assignRole('user-\uD83D\uDE00', 'r\uD83D\uDE00', 'org-\uD83D\uDE00')
+      await engine.admin.setAttributes('user-\uD83D\uDE00', { mood: '\uD83D\uDE00' })
+      expect(await adapter.getSubjectScopedRoles('user-\uD83D\uDE00')).toEqual([
+        { role: 'r\uD83D\uDE00', scope: 'org-\uD83D\uDE00' },
+      ])
     })
   })
 

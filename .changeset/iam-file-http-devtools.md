@@ -34,6 +34,28 @@ when the id is what is wrong, grant the new role to whoever held the old one, an
 `deleteRole` or `deletePolicy`. A 6.0.0 store can also hold grants made under such a subject id, which any id that
 encodes to the same bytes reads. Look for subject ids in your own user data that are not well-formed.
 
+**The engine refuses a subject id, role id or scope that is not well-formed text, which in 6.0.0 let one subject
+read another's grants on a SQL store.** This is a security fix for 6.0.0. node-postgres, mysql2, `node:sqlite` and
+better-sqlite3 write half of a UTF-16 surrogate pair on its own, such as `'\uD800'`, to a text column as U+FFFD, and
+look such text up the same way. So on the Drizzle and Prisma adapters, `x\uD800`, `x\uDBFF` and `x\uFFFD` were one
+subject: a check for `x\uD800` read the roles, scoped roles and attributes of `x\uFFFD`, and allowed what they allow.
+Saving the policy `p\uDBFF` replaced the policy `p\uD800`, so a deny could be lost. On SQLite, which keeps such text in
+its JSON columns, a deny that targets the role `r\uD800` reached none of its holders, because the role and its grants
+were kept as `r\uFFFD`. Postgres `jsonb` and MySQL `JSON` refuse such text, so there that policy failed at save. The
+engine now refuses such text for every adapter. A check for such a subject id denies with `IAM_VALIDATION_FAILED`,
+reported to `onError`, before the adapter is asked, and a cached check costs nothing more. `engine.admin` refuses such
+an id or scope on a grant and on `setAttributes`, and a policy or role with such text in its id, targets, scopes,
+`inherits` or conditions on `savePolicy`, `saveRole` and `import`. `import` checks every row before its first write.
+Names, descriptions and metadata are not checked, since nothing compares them. Revokes and deletes still take such ids.
+
+**A 6.0.0 store can hold rows written that way.** Grants and attributes written for such a subject id are kept under
+its U+FFFD form, which now reads them, and a revoke with the original id also takes a grant away from the U+FFFD form.
+Grants in such a scope are kept the same way, and a request in the original scope misses them, a ban included. Look for
+U+FFFD in the id and scope columns of your IAM tables: the Drizzle adapter page has a query for each database. A store
+that keeps such text as it was written, such as SQLite's JSON columns or the file adapter, can also hold a policy or
+role with it in a target, a scope, an `inherits` edge or a condition. Every check denies after the upgrade until such a
+row is saved again with well-formed text, and `onPolicyError` names it.
+
 **The file adapter keeps the store's file mode and group.** A write renames a temp file over the store, and the temp
 file got the process default mode and the process's group. Under the usual umask of 022, a store kept at `0600` became
 `0644` after the first admin write, so every local user could read its policies, roles and subject attributes, and a

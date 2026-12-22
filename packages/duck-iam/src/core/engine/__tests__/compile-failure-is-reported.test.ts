@@ -333,6 +333,14 @@ describe('a broken row is refused as well where no table is built', () => {
     { algorithm: 'deny-overrides', id: 'guard', name: 'Guard', rules, ...extra },
   ]
 
+  /** What the engine says of a stored row holding half of a surrogate pair, which a store keeps as U+FFFD. */
+  const notWellFormed = (where: string, text: string) =>
+    `${where} is ${JSON.stringify(text)}, which is not well-formed text: a store keeps text as UTF-8, where half of a ` +
+    'surrogate pair becomes U+FFFD, so it may not match what it names. ' +
+    (where === '`id`'
+      ? 'Save the row again under a well-formed id, and delete this one'
+      : 'Save the row again with well-formed text')
+
   const ROWS: [what: string, stored: { policies?: unknown[]; roles?: unknown[] }, policyId: string, detail: string][] =
     [
       [
@@ -393,7 +401,60 @@ describe('a broken row is refused as well where no table is built', () => {
         '__rbac__',
         'role "staff": two stored roles have this id',
       ],
+      [
+        'a policy whose targets name a role in text that is not well-formed, so its deny reached none of its holders',
+        { policies: policy([rule('deny')], { id: 'text', targets: { roles: ['banned\uD800'] } }) },
+        'text',
+        notWellFormed('`targets.roles[0]`', 'banned\uD800'),
+      ],
+      [
+        'a role whose id is not well-formed text, which its grants are kept without',
+        { roles: [...ROLES, { id: 'lone\uDBFF', name: 'Lone', permissions: [] }] },
+        '__rbac__',
+        `role "lone\\udbff": ${notWellFormed('`id`', 'lone\uDBFF')}`,
+      ],
+      [
+        'a condition that compares with text that is not well-formed',
+        {
+          policies: policy(
+            [rule('deny', { conditions: { all: [{ field: 'subject.id', operator: 'eq', value: 'u1\uDC00' }] } })],
+            { id: 'text' },
+          ),
+        },
+        'text',
+        notWellFormed('`rules[0].conditions.all[0].value`', 'u1\uDC00'),
+      ],
+      [
+        'a role that inherits a parent whose id is not well-formed text',
+        { roles: [{ ...ROLES[0], inherits: ['banned\uDBFF'] }, ROLES[1]] },
+        '__rbac__',
+        `role "staff": ${notWellFormed('`inherits[0]`', 'banned\uDBFF')}`,
+      ],
+      [
+        'a permission scoped to text that is not well-formed',
+        {
+          roles: [{ ...ROLES[0], permissions: [{ action: 'read', resource: 'post', scope: 'org\uD800' }] }, ROLES[1]],
+        },
+        '__rbac__',
+        `role "staff": ${notWellFormed('`permissions[0].scope`', 'org\uD800')}`,
+      ],
     ]
+
+  it('loads a row with such text only in its name, description, metadata or a rule id, which no store compares', async () => {
+    const cut = 'Owned by the team \uD83D'
+    const { engine, told } = build(
+      {
+        policies: policy([rule('allow', { description: cut, id: 'r\uD800', metadata: { note: cut } })], {
+          description: cut,
+          name: 'Guard \uD83D',
+        }),
+        roles: [{ ...ROLES[0], description: cut, metadata: { 'k\uD800': cut }, name: 'Staff \uD83D' }, ROLES[1]],
+      },
+      'and',
+    )
+    expect(await engine.can('u1', 'read', POST)).toBe(true)
+    expect(told).toEqual([])
+  })
 
   function build<TMode extends AccessControl.Mode = 'development'>(
     stored: { policies?: unknown[]; roles?: unknown[] },

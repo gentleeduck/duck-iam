@@ -1,5 +1,6 @@
 /** biome-ignore-all lint/style/noNonNullAssertion: hot-path index iteration is guarded by `i < arr.length`. */
 import { textListProblem } from '../../shared/text-list'
+import { illFormedComparedTextProblem } from '../../shared/well-formed'
 import { evalConditionGroup, matchesUnconditionally } from '../conditions/conditions'
 import {
   isOperator,
@@ -162,7 +163,31 @@ export function assertReadableRows(
 ): void {
   policies.forEach(assertStoredPolicy)
   roles.forEach(assertReadableRole)
+  refuseIllFormedText(policies, roles)
   refuseSharedIds(policies, roles)
+}
+
+/**
+ * Throws for the first stored policy or role that holds text that is not well-formed where a store compares it: an id,
+ * a target, a scope, an `inherits` edge or a condition ({@link illFormedComparedTextProblem}).
+ * SECURITY: a store keeps a text column, a key or a hash field as UTF-8, where half of a surrogate pair becomes U+FFFD,
+ * while a JSON column may keep it. A role saved as `r\uD800` was then held as `r\uFFFD`, and a deny that targets
+ * `r\uD800` reached none of its holders. Only whoever saves the row again can say which text was meant.
+ * PERF: once per load, not per check.
+ */
+function refuseIllFormedText(policies: readonly AccessControl.IPolicy[], roles: readonly AccessControl.IRole[]): void {
+  for (const policy of policies) {
+    const detail = illFormedComparedTextProblem('policy', policy)
+    if (detail === undefined) continue
+    throwIamError('IAM_POLICY_COMPILE_FAILED', {
+      detail,
+      policyId: typeof policy.id === 'string' ? policy.id : '<unnamed>',
+    })
+  }
+  for (const role of roles) {
+    const problem = illFormedComparedTextProblem('role', role)
+    if (problem !== undefined) refuseRole(`role ${JSON.stringify(role.id)}`, `: ${problem}`)
+  }
 }
 
 /**

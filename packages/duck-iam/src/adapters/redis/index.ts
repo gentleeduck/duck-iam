@@ -16,6 +16,7 @@ import {
 } from '../../shared/rows'
 import { iamAssertAssignableScope } from '../../shared/scope'
 import { iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
+import { illFormedTextIn, LONE_SURROGATE } from '../../shared/well-formed'
 
 /** Redis adapter integration types. Type-only namespace - zero bundle cost. */
 export namespace IamRedis {
@@ -69,9 +70,8 @@ function idIsNotField(id: string): string {
   return `its id ${JSON.stringify(id)} is not the field it is stored under`
 }
 
-/** Half of a UTF-16 surrogate pair without the other half. Under the `u` flag a whole pair is one code point. */
-const LONE_SURROGATE = /[\uD800-\uDFFF]/u
-const LONE_SURROGATES = /[\uD800-\uDFFF]/gu
+/** Every half of a surrogate pair without the other half, as {@link LONE_SURROGATE} finds one. */
+const LONE_SURROGATES = new RegExp(LONE_SURROGATE.source, 'gu')
 /** Where JSON text may hold a lone surrogate: one itself, or the `\u` escape of half a pair. */
 const MAY_HOLD_LONE_SURROGATE = /[\uD800-\uDFFF]|\\u[dD][89a-fA-F]/u
 
@@ -81,28 +81,6 @@ const MAY_HOLD_LONE_SURROGATE = /[\uD800-\uDFFF]|\\u[dD][89a-fA-F]/u
  */
 function asRedisKeepsIt(text: string): string {
   return text.replace(LONE_SURROGATES, '\uFFFD')
-}
-
-/**
- * The first text in `value`, a key or a string, that is not well-formed, with its path, such as `targets.roles[0]`.
- * NOTE: a stack, not recursion, so a deep row cannot overflow it; a regex, not `isWellFormed`, which Node 18 lacks.
- */
-function illFormedTextIn(value: unknown): { path: string; text: string } | undefined {
-  const stack: [unknown, string][] = [[value, '']]
-  for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
-    const [node, path] = next
-    if (typeof node === 'string') {
-      if (LONE_SURROGATE.test(node)) return { path, text: node }
-    } else if (Array.isArray(node)) {
-      for (let i = 0; i < node.length; i++) stack.push([node[i], `${path}[${i}]`])
-    } else if (typeof node === 'object' && node !== null) {
-      for (const [key, item] of Object.entries(node)) {
-        if (LONE_SURROGATE.test(key)) return { path: `${path}[${JSON.stringify(key)}]`, text: key }
-        stack.push([item, path === '' ? key : `${path}.${key}`])
-      }
-    }
-  }
-  return undefined
 }
 
 /**
@@ -122,8 +100,9 @@ function storedRowProblem(row: object, id: string, field: string, raw: string): 
   // PERF: the walk runs only for a row whose JSON may hold a lone surrogate, and once per load, not per check.
   const found = MAY_HOLD_LONE_SURROGATE.test(raw) ? illFormedTextIn(row) : undefined
   if (found === undefined) return undefined
+  const where = found.key ? `a key of ${found.path || 'the row'}` : found.path
   return (
-    `${found.path} is ${JSON.stringify(found.text)}, which is not well-formed text, and a field or a grant that ` +
+    `${where} is ${JSON.stringify(found.text)}, which is not well-formed text, and a field or a grant that ` +
     'names it is kept with U+FFFD in its place, so it matches nobody: save the row again with well-formed text'
   )
 }
@@ -155,11 +134,13 @@ function assertKeepableRow(kind: 'policy' | 'role', json: string): void {
   if (!MAY_HOLD_LONE_SURROGATE.test(json)) return
   const found = illFormedTextIn(JSON.parse(json))
   if (found === undefined) return
+  // The path never quotes a key, since the message goes back to whoever sent the row.
+  const where = found.path === '' ? 'the row' : `"${found.path}"`
   throwIamValidationFailed(kind, [
     {
       code: 'INVALID_TYPE',
       message:
-        `"${found.path}" must be well-formed text: Redis keeps an id in a field or a grant as UTF-8, ` +
+        `${found.key ? `a key of ${where}` : where} must be well-formed text: Redis keeps an id in a field or a grant as UTF-8, ` +
         'where a lone surrogate becomes U+FFFD',
       path: found.path,
       type: 'error',

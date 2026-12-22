@@ -1,6 +1,7 @@
 import { iamAssertAssignableScope } from '../../shared/scope'
 import { iamAsRoleLiteral } from '../../shared/tenant-literals'
 import { textListProblem } from '../../shared/text-list'
+import { assertWellFormedId, assertWellFormedRow } from '../../shared/well-formed'
 import type { Batch } from '../batch'
 import { appliedRows, batchResult, loopFallback } from '../batch'
 import { matchesUnconditionally } from '../conditions/conditions'
@@ -852,6 +853,19 @@ export function createAdmin<
     assertNonEmptyStringParam('roleId', roleId)
     assertOptionalNonEmptyStringParam('scope', scope)
     assertAssignableScope(scope, intent)
+    // SECURITY: the store keeps a grant as UTF-8, where half of a surrogate pair becomes U+FFFD, so it would be kept
+    // for another subject, role or scope. A lookup is not refused, so what 6.0.0 stored that way can still be revoked.
+    if (intent === 'grant') {
+      assertWellFormedId('subjectId', subjectId)
+      assertWellFormedId('roleId', roleId)
+      assertWellFormedId('scope', scope)
+    }
+  }
+  /** A move writes a grant at `toScope`, so it names well-formed text; `fromScope` is a lookup, as a revoke is. */
+  const assertWellFormedMove = (subjectId: string, roleId: string, toScope: string | undefined): void => {
+    assertWellFormedId('subjectId', subjectId)
+    assertWellFormedId('roleId', roleId)
+    assertWellFormedId('toScope', toScope)
   }
   const sink = engine.mutations
   /**
@@ -998,6 +1012,7 @@ export function createAdmin<
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       const { validatePolicy } = await _getValidate()
       assertValidOrThrow('policy', validatePolicy(policy))
+      assertWellFormedRow('policy', policy)
       const [policies, roles] = await storedRowsToCount()
       await assertStoreFits('policy', rowsAfterWrite(policies, [policy]), roles)
       await writeThenInvalidate(
@@ -1026,6 +1041,7 @@ export function createAdmin<
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       const { validateRole } = await _getValidate()
       assertValidOrThrow('role', validateRole(role))
+      assertWellFormedRow('role', role)
       const [policies, roles] = await storedRowsToCount()
       await assertStoreFits('role', policies, rowsAfterWrite(roles, [role]))
       await writeThenInvalidate(
@@ -1093,6 +1109,7 @@ export function createAdmin<
       // `'*'` may be moved off, never to.
       assertAssignableScope(fromScope, 'lookup')
       assertAssignableScope(toScope, 'grant')
+      assertWellFormedMove(subjectId, roleId, toScope)
       await moveOne(subjectId, roleId, fromScope, toScope, actor)
     },
     async assignRoles(rows: readonly IamEngineTypes.IAssignRow<TRole, TScope>[]) {
@@ -1130,6 +1147,7 @@ export function createAdmin<
         assertOptionalNonEmptyStringParam('actor', r.actor)
         assertAssignableScope(r.fromScope, 'lookup')
         assertAssignableScope(r.toScope, 'grant')
+        assertWellFormedMove(r.subjectId, r.roleId, r.toScope)
       }
       // No set-based move exists, so this per-row loop is the only path, not a fallback.
       return loopFallback(rows, (r) => moveOne(r.subjectId, r.roleId, r.fromScope, r.toScope, r.actor))
@@ -1139,6 +1157,7 @@ export function createAdmin<
     },
     async setAttributes(subjectId: string, attrs: IamPrimitives.Attributes, opts?: IamEngineTypes.IActorOptions) {
       assertNonEmptyStringParam('subjectId', subjectId)
+      assertWellFormedId('subjectId', subjectId)
       assertAttributesParam(attrs)
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       await writeThenInvalidate(
@@ -1150,6 +1169,8 @@ export function createAdmin<
     },
     async getAttributes(subjectId: string) {
       assertNonEmptyStringParam('subjectId', subjectId)
+      // SECURITY: the store would answer with the attributes it keeps for another subject, as the engine's own read would.
+      assertWellFormedId('subjectId', subjectId)
       return run((o) => adapter.getSubjectAttributes(subjectId, o), 'admin.getSubjectAttributes')
     },
     async export(): Promise<IamEngineTypes.ISnapshot<TAction, TResource, TRole, TScope>> {
@@ -1184,6 +1205,8 @@ export function createAdmin<
       const { validatePolicy, validateRole } = await _getValidate()
       for (const p of snapshot.policies) assertValidOrThrow('policy', validatePolicy(p))
       for (const r of snapshot.roles) assertValidOrThrow('role', validateRole(r))
+      for (const p of snapshot.policies) assertWellFormedRow('policy', p)
+      for (const r of snapshot.roles) assertWellFormedRow('role', r)
 
       const mode = options.mode ?? 'merge'
       // `replace` deletes the stored rows it does not bring, so it must read every one, and one it cannot read stops it.

@@ -651,6 +651,67 @@ that has no `id`.
 
 ---
 
+### 6.5 Text that is not well-formed
+
+node-postgres, mysql2, `node:sqlite` and better-sqlite3 each write half of a
+UTF-16 surrogate pair on its own, such as `'\uD800'`, to a text column as U+FFFD
+(bytes `EF BF BD`), and send a lookup by such text the same way. So `x\uD800`, `x\uDBFF` and `x\uFFFD` are one `subject_id`, one `role_id`
+or one `scope` to the database, and each reads what was written for the others.
+A JSON column is another matter: Postgres `jsonb` refuses the escape
+`JSON.stringify` writes (`22P02`), MySQL `JSON` refuses it
+(`ER_INVALID_JSON_TEXT`), and SQLite keeps it in its text.
+
+In 6.0.0 that let a check for `x\uD800` read the roles, scoped roles and
+attributes of `x\uFFFD`, and allow what they allow. Two policies whose ids
+differ only in such a half were one row, so saving the second replaced the first,
+deny or not. On SQLite, a policy that targets `r\uD800` kept that text in its
+JSON, while the role and its grants were kept as `r\uFFFD`, so the deny reached
+none of the role's holders. On Postgres and MySQL that policy failed at save.
+
+The adapters do not refuse such text themselves. The engine does, for every
+adapter, as the core-engine reference says: a check for such a subject id
+denies with `IAM_VALIDATION_FAILED` before the adapter is asked, `engine.admin`
+refuses it on a grant, on `setAttributes` and on a save, and a load refuses a
+stored row with such text where a store compares it, so every check denies
+until the row is saved again. Revokes and deletes still take such ids. The
+database looks them up as U+FFFD, so `revokeRole('x\uD800', ...)` also takes the
+grant away from `x\uFFFD`. Calling the adapter directly skips these checks.
+
+A 6.0.0 store can hold grants and attributes written under such a subject id,
+which the U+FFFD form of the id now reads, and grants in a scope written that
+way, which a request in the original scope misses. To find them, look for
+U+FFFD in the id and scope columns:
+
+```sql
+-- Postgres
+SELECT subject_id, role_id, scope FROM iam_assignments
+WHERE strpos(subject_id || role_id || coalesce(scope, ''), U&'\FFFD') > 0;
+SELECT subject_id FROM iam_subject_attrs WHERE strpos(subject_id, U&'\FFFD') > 0;
+SELECT id FROM iam_policies WHERE strpos(id, U&'\FFFD') > 0;
+SELECT id FROM iam_roles WHERE strpos(id || coalesce(scope, ''), U&'\FFFD') > 0;
+
+-- MySQL, on the bytes, so no collation can stand in for U+FFFD
+SELECT subject_id, role_id, scope FROM iam_assignments
+WHERE LOCATE(UNHEX('EFBFBD'), CAST(CONCAT(subject_id, role_id, COALESCE(scope, '')) AS BINARY)) > 0;
+
+-- SQLite
+SELECT subject_id, role_id, scope FROM iam_assignments
+WHERE instr(subject_id || role_id || coalesce(scope, ''), char(65533)) > 0;
+```
+
+Run the same test on `iam_subject_attrs`, `iam_policies` and `iam_roles` for the
+other two. A U+FFFD that your own ids hold on purpose is fine. One that came from
+half of a pair names a subject, role or scope that the request still sends the
+original way, so give its grants to a well-formed id and revoke the old ones. On
+SQLite, also look for the escape in the JSON columns, which a load now refuses
+when it is in a target, a scope, an `inherits` edge or a condition.
+`JSON.stringify` writes only half of a pair as an escape that starts `\ud`:
+
+```sql
+SELECT id FROM iam_policies WHERE targets LIKE '%\ud%' OR rules LIKE '%\ud%';
+SELECT id FROM iam_roles WHERE inherits LIKE '%\ud%' OR permissions LIKE '%\ud%';
+```
+
 ## 7. Writes
 
 ### 7.1 Guards that run before any SQL

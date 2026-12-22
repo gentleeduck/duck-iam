@@ -214,6 +214,18 @@ that is present and misspelled is refused at boot (§2.2).
 cosmetic: it bounds URL length on the HTTP adapter, key length on Redis, and
 JSON column size on SQL.
 
+It must also be well-formed text, with no half of a surrogate pair on its own.
+Postgres, MySQL, SQLite and Redis keep an id as UTF-8, where such a half becomes
+U+FFFD, so `x\uD800`, `x\uDBFF` and `x\uFFFD` are one subject to them, and each
+would read the roles and attributes kept for the others. `resolveSubject`
+(`engine.loaders.ts`) refuses such an id with `IAM_VALIDATION_FAILED` before it
+asks the adapter: `can`, `check` and `permissions` deny and report it to
+`onError`, and `explain` and `getEffectiveRoles` reject with it. The test runs
+only when the subject cache misses, after the in-flight lookup, since such an id
+is never cached, so a cached check costs nothing more. The helpers are in
+`src/shared/well-formed.ts`, and use a regex, since Node 18 has no
+`String.prototype.isWellFormed`.
+
 ### 3.1 Which one to call
 
 `can` when you want a boolean and nothing else. It is the only method whose
@@ -1147,6 +1159,19 @@ not read:
 those that cannot be read cost a role one permission (§5.1) and make a policy
 Indeterminate.
 
+The same pass refuses a row with text that is not well-formed where a store
+compares it: the `id`, `targets` and the `conditions` of each rule of a policy,
+and the `id`, `scope`, `inherits`, and the `scope` and `conditions` of each
+permission of a role (`illFormedComparedTextProblem` in
+`src/shared/well-formed.ts`). A store keeps a text column, a key or a hash field
+as UTF-8, where half of a surrogate pair becomes U+FFFD, while a JSON column can
+keep the half. On SQLite a policy that targets `r\uD800` kept it, while the role
+and its grants were kept as `r\uFFFD`, so the deny reached none of its holders.
+The detail names where the text is, as in `` `targets.roles[0]` is
+"r\ud800" ``, and says to save the row again. Names, descriptions, metadata,
+rule ids, and the actions and resources of rules and permissions are compared
+with nothing a store keeps, so a row with such text there still loads.
+
 The types already claim all of this, and that claim does not survive a row from an
 adapter, a database or a hand-written config. Few of these shapes throw by
 themselves. Most match nothing, or too much: a rule whose `actions` is `[null]` is a
@@ -1559,6 +1584,18 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   Interleaving meant an invalid row halfway through left the store half-applied —
   and in `replace` mode the deletions had already landed, so deny policies could
   be gone with nothing written back.
+- **Text that is not well-formed is refused where a store would keep it as other
+  text.** `assignRole`, `assignRoles`, `updateAssignmentScope` and
+  `moveRoleScopes` refuse such a subject id, role id or scope to grant, and
+  `setAttributes` and `getAttributes` such a subject id, with
+  `IAM_VALIDATION_FAILED` before the adapter is asked (`assertWellFormedId`).
+  `savePolicy`, `saveRole` and `import` refuse a row with such text where the load
+  would refuse it (`assertWellFormedRow`). `import` checks every row before its
+  first write, so such a row cannot stop it halfway, with an allow written and the
+  deny after it not. `revokeRole`, `revokeRoles`, `deleteRole` and `deletePolicy`
+  take such ids, so what 6.0.0 stored under them can still be removed. The store
+  looks the id up as U+FFFD, so such a revoke also takes the grant away from the
+  U+FFFD form of the id.
 - **The validator is lazily imported** (~7 KB gzipped) and memoised, so only the
   first admin write waits for it.
 - **`savePolicy`, `saveRole` and `import` refuse a write the engine would not load.**
