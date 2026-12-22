@@ -16,7 +16,7 @@ import { IamDrizzleAdapter } from '../index'
 import { iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs } from '../sqlite'
 
 /**
- * Mirrors the tables and unique indexes of `sqlite.schema.ts`, which leaves out its checks and plain indexes, and its
+ * Mirrors the tables and unique indexes of `sqlite.schema.ts`. It leaves out the checks, the plain indexes and the
  * foreign key, which `DDL_WITH_ROLE_KEY` adds. Kept literal so a drift in either is visible here.
  */
 const DDL = `
