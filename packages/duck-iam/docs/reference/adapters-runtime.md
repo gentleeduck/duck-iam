@@ -969,6 +969,13 @@ the id as the rows keep it. A 6.0.0 store with such a row denies every check
 after the upgrade until the row is saved again; the Redis page has a scan that
 finds them.
 
+A subject id is refused the same way where its keys are built: `_assignmentsKey`
+and `_attrsKey` throw `IAM_VALIDATION_FAILED` (`assertKeepableSubjectId`), so
+`x\uD800`, `x\uDBFF` and `x\uFFFD` cannot read each other's grants and
+attributes, and a check for such an id denies. `revokeRole` builds its key with
+`_assignmentsKeyToRemoveFrom`, in the form Redis keeps it, so it still takes
+such a grant away.
+
 ---
 
 ## 7. Writing your own adapter

@@ -791,6 +791,75 @@ describe('IamRedisAdapter', () => {
       await store.saveRole({ ...lone, id: 'r\uD83D\uDE00' as Ro })
       expect((await store.listRoles()).map((role) => role.id)).toEqual(['r\uD83D\uDE00'])
     })
+
+    // A subject id is part of the keys of its grants and attributes, which Redis keeps as UTF-8 too. So `x\uD800`,
+    // `x\uDBFF` and the well-formed `x\uFFFD` shared one key, and each read the roles and attributes of the others.
+    describe('a subject id', () => {
+      const admin = {
+        ...member,
+        id: 'admin' as Ro,
+        permissions: [{ action: 'read' as const, resource: 'post' as const }],
+      }
+
+      /** `x\uFFFD`, a well-formed id, holds `admin` and has attributes. */
+      async function storedForX(): Promise<Utf8FakeRedis> {
+        const client = await stored({ roles: [admin] }, ['member\0'])
+        await client.sadd('assignments:x\uFFFD', 'admin\0', 'admin\0org-1')
+        await client.set('attrs:x\uFFFD', JSON.stringify({ tier: 'gold' }))
+        return client
+      }
+
+      it('that is not well-formed does not read the roles or attributes kept for another', async () => {
+        const client = await storedForX()
+        const { adapter, engine, errors } = await engineOn(client)
+        for (const id of ['x\uD800', 'x\uDBFF']) {
+          for (const read of [
+            () => adapter.getSubjectRoles(id),
+            () => adapter.getSubjectScopedRoles(id),
+            () => adapter.getSubjectAttributes(id),
+          ]) {
+            const err = await read().then(
+              () => undefined,
+              (e: unknown) => e,
+            )
+            expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') && err.meta.issues).toEqual([
+              expect.stringMatching(/^INVALID_TYPE at "subjectId": "subjectId" must be well-formed text/),
+            ])
+          }
+          expect(await engine.can(id, 'read', POST)).toBe(false)
+        }
+        expect(errors).toEqual([
+          expect.objectContaining({ code: 'IAM_VALIDATION_FAILED' }),
+          expect.objectContaining({ code: 'IAM_VALIDATION_FAILED' }),
+        ])
+        // The id the key belongs to reads it as before.
+        expect(await adapter.getSubjectRoles('x\uFFFD')).toEqual(['admin'])
+        expect(await adapter.getSubjectAttributes('x\uFFFD')).toEqual({ tier: 'gold' })
+        expect(await engine.can('x\uFFFD', 'read', POST)).toBe(true)
+      })
+
+      it('that is not well-formed is refused by assignRole and setSubjectAttributes, and nothing is stored', async () => {
+        const client = await storedForX()
+        const { adapter } = await engineOn(client)
+        for (const write of [
+          () => adapter.assignRole('y\uD800', member.id),
+          () => adapter.setSubjectAttributes('y\uD800', { tier: 'gold' }),
+        ]) {
+          await expect(write()).rejects.toMatchObject({ code: 'IAM_VALIDATION_FAILED' })
+        }
+        expect([client.rawSet('assignments:y\uFFFD')?.size ?? 0, await client.get('attrs:y\uFFFD')]).toEqual([0, null])
+      })
+
+      // A grant 6.0.0 made under such an id must still be removable.
+      it('that is not well-formed still has its grants taken away by revokeRole', async () => {
+        const client = await storedForX()
+        const { adapter } = await engineOn(client)
+        await adapter.revokeRole('x\uD800', admin.id, 'org-1')
+        expect([...(client.rawSet('assignments:x\uFFFD') ?? [])]).toEqual(['admin\0'])
+        await adapter.revokeRole('x\uDBFF', admin.id)
+        expect(client.rawSet('assignments:x\uFFFD')?.size ?? 0).toBe(0)
+      })
+    })
   })
 
   describe('NUL byte guard on role/scope', () => {

@@ -129,6 +129,25 @@ function storedRowProblem(row: object, id: string, field: string, raw: string): 
 }
 
 /**
+ * Refuses a subject id Redis cannot keep apart from others. It is part of the keys of the subject's grants and
+ * attributes, which Redis keeps as UTF-8, so `x\uD800`, `x\uDBFF` and `x\uFFFD` would be one subject.
+ * SECURITY: each of them read the roles and attributes of the others, a wrong allow. A check for such an id denies.
+ */
+function assertKeepableSubjectId(subjectId: string): void {
+  if (!LONE_SURROGATE.test(subjectId)) return
+  throwIamValidationFailed('request', [
+    {
+      code: 'INVALID_TYPE',
+      message:
+        '"subjectId" must be well-formed text: Redis keeps it in a key as UTF-8, where a lone surrogate becomes ' +
+        'U+FFFD, so it would share the grants and attributes of another subject',
+      path: 'subjectId',
+      type: 'error',
+    },
+  ])
+}
+
+/**
  * Refuses a row whose `json` holds text that is not well-formed, which the read path would refuse.
  * NOTE: `JSON.stringify` writes a lone surrogate as an escape, so a row without one is passed by one regex test.
  */
@@ -262,11 +281,23 @@ export class IamRedisAdapter<
   private _rolesKey(): string {
     return `${this._prefix}roles`
   }
+  /** The key of the subject's grants; refuses an id that is not well-formed ({@link assertKeepableSubjectId}). */
   private _assignmentsKey(subjectId: string): string {
+    assertKeepableSubjectId(subjectId)
     return `${this._prefix}assignments:${subjectId}`
   }
+  /** The key of the subject's attributes. Refuses a subject id that is not well-formed. */
   private _attrsKey(subjectId: string): string {
+    assertKeepableSubjectId(subjectId)
     return `${this._prefix}attrs:${subjectId}`
+  }
+  /**
+   * {@link _assignmentsKey} for a removal, which takes a subject id that is not well-formed too, in the form Redis
+   * keeps it, so a grant 6.0.0 made under such an id can always be taken away.
+   * WARN: that key is shared by every id Redis keeps the same way, so the grant goes for each of them.
+   */
+  private _assignmentsKeyToRemoveFrom(subjectId: string): string {
+    return `${this._prefix}assignments:${asRedisKeepsIt(subjectId)}`
   }
 
   /**
@@ -578,7 +609,7 @@ export class IamRedisAdapter<
     if (LONE_SURROGATE.test(roleId)) {
       return this.revokeRole(subjectId, iamAsRoleLiteral<TRole>(asRedisKeepsIt(roleId)), scope)
     }
-    const key = this._assignmentsKey(subjectId)
+    const key = this._assignmentsKeyToRemoveFrom(subjectId)
     // Serialised so a racing migration cannot SADD the migrated member after this SREM.
     await this._runSerialised(key, async () => {
       if (scope !== undefined) {

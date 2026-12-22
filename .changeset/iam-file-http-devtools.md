@@ -21,14 +21,18 @@ grants came back with U+FFFD, so nobody held the role. A deny that named it, in 
 reached none of its holders, while their other roles still allowed. The adapter now refuses a policy or role row that
 holds such text, as it refuses a row kept under another field, so every check denies until the row is fixed.
 `saveRole` and `savePolicy` refuse such text with `IAM_VALIDATION_FAILED`, and `assignRole` refuses such a role or scope
-with `IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`. `revokeRole` and `deleteRole` still take such a grant away.
+with `IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`. `revokeRole` and `deleteRole` still take such a grant away. A subject id
+is part of the keys of its grants and attributes, so `x\uD800`, `x\uDBFF` and `x\uFFFD` were one subject in 6.0.0, and
+each read the roles and attributes of the others. The adapter now refuses such a subject id with `IAM_VALIDATION_FAILED`
+when it reads or writes them, so a check for it denies, and `revokeRole` still takes its grants away.
 
 **A 6.0.0 Redis store that holds such a row denies every check after the upgrade, until the row is saved again.** Before
 you upgrade, read each row of the `policies` and `roles` hashes with `HSCAN` and parse it. A row is affected when a key
 or a string in it holds a lone surrogate, which `JSON.parse` gives back from an escape between `\ud800` and `\udfff`.
 The Redis adapter page has a script that does this. Save such a row again with well-formed text, under a well-formed id
 when the id is what is wrong, grant the new role to whoever held the old one, and then delete the old row with
-`deleteRole` or `deletePolicy`.
+`deleteRole` or `deletePolicy`. A 6.0.0 store can also hold grants made under such a subject id, which any id that
+encodes to the same bytes reads. Look for subject ids in your own user data that are not well-formed.
 
 **The file adapter keeps the store's file mode and group.** A write renames a temp file over the store, and the temp
 file got the process default mode and the process's group. Under the usual umask of 022, a store kept at `0600` became
