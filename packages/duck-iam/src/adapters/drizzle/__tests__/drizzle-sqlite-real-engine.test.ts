@@ -15,7 +15,10 @@ import type { IamDrizzle } from '../index'
 import { IamDrizzleAdapter } from '../index'
 import { iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs } from '../sqlite'
 
-/** Mirrors `sqlite.schema.ts`. Kept literal so a drift in either is visible here. */
+/**
+ * Mirrors the tables and unique indexes of `sqlite.schema.ts`, which leaves out its checks and plain indexes, and its
+ * foreign key, which `DDL_WITH_ROLE_KEY` adds. Kept literal so a drift in either is visible here.
+ */
 const DDL = `
 create table iam_policies (
   id text primary key not null, name text not null, description text, version integer not null default 1,
@@ -34,7 +37,9 @@ create table iam_assignments (
   created_at integer not null default (unixepoch()*1000), updated_at integer not null default (unixepoch()*1000)
 );
 create unique index uq_iam_assignments_subject_role_scope
-  on iam_assignments (subject_id, role_id, coalesce(scope, ''));
+  on iam_assignments (subject_id, role_id, scope) where scope is not null;
+create unique index uq_iam_assignments_subject_role_global
+  on iam_assignments (subject_id, role_id) where scope is null;
 create table iam_subject_attrs (
   subject_id text primary key not null, data text not null, created_by text, updated_by text,
   created_at integer not null default (unixepoch()*1000), updated_at integer not null default (unixepoch()*1000)
@@ -725,6 +730,22 @@ const NOCASE_SCOPE_DDL = DDL.replace(
   'role_id text not null, scope text,',
   'role_id text not null, scope text collate nocase,',
 )
+/** The shipped key on `iam_assignments`: two partial unique indexes. */
+const GRANT_KEY = `create unique index uq_iam_assignments_subject_role_scope
+  on iam_assignments (subject_id, role_id, scope) where scope is not null;
+create unique index uq_iam_assignments_subject_role_global
+  on iam_assignments (subject_id, role_id) where scope is null;`
+/**
+ * A table of your own with that NOCASE scope and one key over `coalesce(scope, '')`, as the shipped schema had before
+ * 5.10.0. SQLite compares that expression as bytes, not as the column does.
+ */
+const NOCASE_SCOPE_COALESCE_KEY_DDL = NOCASE_SCOPE_DDL.replace(
+  GRANT_KEY,
+  `create unique index uq_iam_assignments_subject_role_scope
+  on iam_assignments (subject_id, role_id, coalesce(scope, ''));`,
+)
+/** A table of your own with that NOCASE scope and no key on the grant. */
+const NOCASE_SCOPE_KEYLESS_DDL = NOCASE_SCOPE_DDL.replace(GRANT_KEY, '')
 
 // SECURITY: a scope column that ignores case, such as `collate nocase`, `citext` or a MySQL table not yet migrated,
 // answers a move from `org-1` to `ORG-1` with the grant being moved at both scopes. Taken for a grant already held at
@@ -741,8 +762,19 @@ describe('a scope move on a scope column that ignores case, against a real SQLit
       (err: unknown) => (hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : classify(err)),
     )
 
-  it('the DDL differs from the shipped one', () => {
-    expect(NOCASE_SCOPE_DDL).not.toBe(DDL)
+  it('each DDL differs from the shipped one', () => {
+    const ddls = [NOCASE_SCOPE_DDL, NOCASE_SCOPE_COALESCE_KEY_DDL, NOCASE_SCOPE_KEYLESS_DDL]
+    expect(ddls.map((ddl) => ddl === DDL)).toEqual([false, false, false])
+    expect(new Set(ddls).size).toBe(3)
+  })
+
+  it('the shipped key takes the column NOCASE, so it holds the grant under one case of its scope', () => {
+    const { raw } = makeEngine([], undefined, { ddl: NOCASE_SCOPE_DDL })
+    raw.exec(`insert into iam_roles (id, name, permissions) values ('editor', 'Editor', '[]')`)
+    raw.exec(`insert into iam_assignments (id, subject_id, role_id, scope) values ('a1', 'erin', 'editor', 'org-1')`)
+    expect(() =>
+      raw.exec(`insert into iam_assignments (id, subject_id, role_id, scope) values ('a2', 'erin', 'editor', 'ORG-1')`),
+    ).toThrow(/UNIQUE constraint failed/)
   })
 
   // The mysql dialect stands for a MySQL table not yet migrated: it compares ids in JavaScript, the table does not.
@@ -764,10 +796,10 @@ describe('a scope move on a scope column that ignores case, against a real SQLit
     })
   }
 
-  // The unique index compares `coalesce(scope, '')`, which SQLite compares as bytes even on this column, so the table
-  // can hold the grant under both cases of its scope. Both rows are then the grant, at either scope.
-  it('on the sqlite dialect, with the grant under both cases, that move refuses and deletes neither row', async () => {
-    const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_SCOPE_DDL })
+  // That key compares `coalesce(scope, '')` as bytes, so this table of your own can hold the grant under both cases of
+  // its scope. Both rows are then the grant, at either scope.
+  it('on the sqlite dialect, with a key over coalesce(scope) holding both cases, that move refuses and deletes neither row', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_SCOPE_COALESCE_KEY_DDL })
     const adapter = adapterFor('sqlite', db)
     await adapter.saveRole(role('editor', 'Editor'))
     raw.exec(`
@@ -787,12 +819,8 @@ describe('a scope move on a scope column that ignores case, against a real SQLit
   })
 
   it('on the sqlite dialect, a table without the unique key keeps both rows of the grant through that move', async () => {
-    const keyless = NOCASE_SCOPE_DDL.replace(
-      "create unique index uq_iam_assignments_subject_role_scope\n  on iam_assignments (subject_id, role_id, coalesce(scope, ''));",
-      '',
-    )
-    expect(keyless).not.toContain('uq_iam_assignments_subject_role_scope')
-    const { db, raw } = makeEngine([], undefined, { ddl: keyless })
+    expect(NOCASE_SCOPE_KEYLESS_DDL).not.toContain('uq_iam_assignments_subject_role')
+    const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_SCOPE_KEYLESS_DDL })
     const adapter = adapterFor('sqlite', db)
     await adapter.saveRole(role('editor', 'Editor'))
     raw.exec(`

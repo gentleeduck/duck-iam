@@ -822,10 +822,12 @@ and, on the shipped tables, the row its `id` names (`isSameStoredGrant`). When
 the target holds the source row, the column takes the two scopes for one,
 nothing there is a conflict, and step 4 moves every row the column puts at the
 source. That target read has no `LIMIT 1` on any dialect, so it finds the source
-row among the rows of a table of your own without the key. On SQLite the key
-still compares `coalesce(scope, '')` as bytes on a `collate nocase` column, so
-such a table can hold the grant under both cases. A move between the two cases
-then fails on the key and writes nothing.
+row among the rows of a table of your own without the key. The shipped SQLite
+key indexes `scope` itself, so it takes the column's `collate nocase` and holds
+the grant under one case only. A SQLite table of your own with a key over
+`coalesce(scope, '')` instead, as before 5.10.0, can hold it under both cases,
+since SQLite compares that expression as bytes. A move between the two cases
+then fails on that key and writes nothing.
 
 On MySQL both selects read every row the `WHERE` matches, without `LIMIT 1`
 (`_grantAt`), and only a row of exactly this grant counts. A row of another
