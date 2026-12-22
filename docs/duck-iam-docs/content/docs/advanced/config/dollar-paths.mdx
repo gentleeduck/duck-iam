@@ -57,6 +57,8 @@ Nothing about a `$`-reference is resolved while you build a policy. The string i
 
 `resolveValue` is the whole mechanism: if the value is a string that starts with `$`, it calls `resolve(request, value.slice(1))`; otherwise it returns the value untouched. That means a literal value beginning with `$` cannot be expressed - it will always be treated as a reference.
 
+The one exception is a condition the package builds itself. For a role whose scope starts with `$`, `rolesToPolicy` compares that scope as text, as the role declared it. The test for the scope itself puts it in a list, whose items are never looked up, and the test for what is below it, in `'hierarchical'` mode, is marked in memory with `literalCondition`. No stored row or request can carry that mark, and a copy made through JSON loses it and reads the value as a reference again.
+
 ## What resolve() will and will not reach
 
 `$`-references go through the same resolver as field paths, which is deliberately narrow.

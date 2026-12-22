@@ -36,7 +36,7 @@ DocDuck now has roles and policies. This chapter is about the thing that runs th
     Engine->>Engine: hook onMetrics
     Engine-->>App: true or false`} />
 
-`can` and `check` both take this path. `authorize` joins it at the `beforeEvaluate` step because you already handed it a resolved subject. The two hook calls at the end run *outside* the evaluation try block, so a hook that throws cannot turn an allow into a deny.
+`can` and `check` both take this path. `authorize` loads no subject, as you hand it one, but it first adds the roles that subject's roles inherit, from the role list the engine keeps, and then joins the path at the `beforeEvaluate` step. The two hook calls at the end run *outside* the evaluation try block, so a hook that throws cannot turn an allow into a deny.
 
 ## Every engine method
 
@@ -85,7 +85,7 @@ const request: IamRequest.IAccessRequest = {
 const decision = await engine.authorize(request)
 ```
 
-`authorize` skips subject resolution entirely - no adapter call, no subject cache. It still normalises a non-array `subject.roles` to `[]` (a bare string would be read as a list of its letters), enriches scoped roles when `scope` is set, and defaults `environment.now`.
+`authorize` loads no subject and keeps none in the subject cache. It does read the role list, from its cache, or from the adapter when the cache has none, and adds to `subject.roles` every role they inherit, as `can()` does for the subject it loads. With `scope` set it does the same for `subject.scopedRoles`, and a role inherited that declares a scope of its own is held at that scope, as in `can()`. It treats a missing `subject.roles` as `[]` and denies one that is not a list of text, enriches scoped roles when `scope` is set, and defaults `environment.now`.
 
 ## Development and production mode
 
