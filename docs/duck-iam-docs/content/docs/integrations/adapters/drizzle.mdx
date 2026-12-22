@@ -290,11 +290,11 @@ Within a single statement, what is and is not atomic:
 | the same two on MySQL | `SELECT` then `UPDATE` or `INSERT` | **no**: two round trips |
 | `assignRole` | `SELECT`, a `DELETE` when the stored grant is not active, then one insert-or-skip | **no**, but idempotent |
 | `revokeRole` | one `DELETE` | yes |
-| `deletePolicy` | one `DELETE` | yes |
-| `deleteRole` | `DELETE` (the assignments go with it), `SELECT` of all roles, one `UPDATE` per role that inherited it | **no** |
-| `getSubjectAttributes` | one `SELECT … LIMIT 1` | n/a |
+| `deletePolicy` | one `DELETE`; on MySQL a `SELECT` of the id first | the `DELETE` is; the MySQL read only looks for another spelling |
+| `deleteRole` | on MySQL a `SELECT` of the id first; then a `DELETE` of its grants, the `DELETE` of the role, its grants again, a `SELECT` of all roles, and one `UPDATE` per role that inherited it | **no** |
+| `getSubjectAttributes` | one `SELECT … LIMIT 1`; on MySQL without `LIMIT 1` | n/a |
 | `setSubjectAttributes` | read, merge in JavaScript, upsert | **no**: read-modify-write |
-| `updateAssignmentScope` | `SELECT` source, `SELECT` target, then `DELETE`, `UPDATE`, or both | **no**: up to four statements |
+| `updateAssignmentScope` | `SELECT` source, `SELECT` target unless both scopes are the same, then `DELETE`, `UPDATE`, or both | **no**: up to four statements |
 
 <Callout tone="warning" title="`setSubjectAttributes` can lose a concurrent write">
   The merge happens in the adapter, not the database: the current bag is read, spread with the patch, and written back whole. Two concurrent merges to the same subject can leave only one of them. Wrap the call in `db.transaction` with row-level locking, or write the patch yourself with `jsonb ||` (Postgres) / `JSON_MERGE_PATCH` (MySQL), if that matters for your workload.
