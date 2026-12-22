@@ -20,3 +20,13 @@ kept for the whole process, per channel. With two invalidators on one channel, s
 a message used up the window, and the other's `onMessageDropped` heard nothing for 60 seconds. Each invalidator now keeps
 its own windows, one for inbound drops and one for publish failures, on the same schedule. Without the hook, such a
 process now logs one warning per invalidator instead of one per channel.
+
+**A captured envelope with its signature in another letter case is no longer applied again.** This is a weakness of
+6.0.0. The replay check remembered each signature as it arrived, and hex reads `A-F` as `a-f`, so a copy of a captured
+envelope with some letters of its `sig` upper-cased still verified and counted as new. Anyone who can publish on the
+channel could apply one envelope again many times inside the 30-second window, once per spelling, without the secret. It
+affected every app that sets `secret`. An envelope only clears caches, so the cost was load on the store, never a wrong
+allow. The check now remembers the signature as the node computes it, so every spelling of one signature is one entry,
+and the copies are dropped as `replayed envelope (this signature was already applied)`. Nodes on 6.0.0 and this release
+send lower-case hex and keep accepting each other's envelopes, so nothing changes in a rolling upgrade. If such drops
+come in volume, someone is repeating captured envelopes on your channel: tighten the Redis ACL.

@@ -106,6 +106,36 @@ describe('a signed envelope is applied at most once', () => {
     expect(n.events).toEqual([{ kind: 'subject', subjectId: 'u1' }])
   })
 
+  // Hex reads `A-F` as `a-f`, so a signature with some letters upper-cased still verifies. Each such spelling counted as
+  // a signature of its own, and a captured envelope could be applied again once per spelling, with no secret.
+  it('the same envelope with letters of its signature in upper case is still a replay', () => {
+    const t = uniqueTenant('acme')
+    const captured = publisher(t, SECRET)({ kind: 'subject', subjectId: 'u1' })
+    const envelope = JSON.parse(captured)
+    const sig: string = envelope.sig
+    const letters = [...sig].flatMap((ch, i) => (/[a-f]/.test(ch) ? [i] : []))
+    expect(letters.length).toBeGreaterThan(0)
+    const n = node(t)
+    n.deliver(captured)
+    for (let upper = 1; upper <= letters.length; upper++) {
+      const spelled = [...sig].map((ch, i) => (letters.slice(0, upper).includes(i) ? ch.toUpperCase() : ch)).join('')
+      n.deliver(JSON.stringify({ ...envelope, sig: spelled }))
+    }
+    expect(n.events).toEqual([{ kind: 'subject', subjectId: 'u1' }])
+    expect(n.drops).toEqual(['replayed envelope (this signature was already applied)'])
+  })
+
+  it('a signature sent in upper case first still verifies, as on 6.0.0, and the lower-case one is then a replay', () => {
+    const t = uniqueTenant('acme')
+    const captured = publisher(t, SECRET)({ kind: 'subject', subjectId: 'u1' })
+    const envelope = JSON.parse(captured)
+    const n = node(t)
+    n.deliver(JSON.stringify({ ...envelope, sig: String(envelope.sig).toUpperCase() }))
+    n.deliver(captured)
+    expect(n.events).toEqual([{ kind: 'subject', subjectId: 'u1' }])
+    expect(n.drops).toEqual(['replayed envelope (this signature was already applied)'])
+  })
+
   it('a replay is still refused after other envelopes have been applied in between', () => {
     const t = uniqueTenant('acme')
     const wire = publisher(t, SECRET)

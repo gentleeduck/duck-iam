@@ -98,7 +98,11 @@ const MAX_SEEN_SIGNATURES = 5_000
 
 /** Signatures already applied on this channel, so a verbatim envelope is not replayed inside the window. */
 interface ISeenEnvelopes {
-  /** `false` when this signature was already accepted; recording it otherwise. */
+  /**
+   * `false` when this signature was already accepted; recording it otherwise.
+   * SECURITY: pass the signature as this node computed it, never as received. Hex reads `A-F` as `a-f`, so one signature
+   * can arrive spelled many ways, and keyed by the received text each spelling was a new entry.
+   */
   accept(sig: string, now: number): boolean
 }
 
@@ -595,8 +599,10 @@ function parseIncoming<TRole extends string>(
     }
     // SECURITY: in-window verbatim replay. The signature covers the payload and its per-publish nonce, so the same one
     // twice is the same publish twice, and anyone with channel access could otherwise repeat it for the whole window.
+    // Keyed by `expected`, not `sig`: a captured `sig` with some letters upper-cased still verifies, and keyed by `sig`
+    // each such spelling was applied again.
     // WARN: a 6.0.0 node signs no nonce, so its two publishes of one event in one millisecond still look like one.
-    if (seenEnvelopes !== null && !seenEnvelopes.accept(sig, Date.now())) {
+    if (seenEnvelopes !== null && !seenEnvelopes.accept(expected, Date.now())) {
       warnDropOnce(channel, 'replayed envelope (this signature was already applied)')
       return null
     }

@@ -457,7 +457,11 @@ Notes on individual gates:
   is per node, not per fleet, holds at most 5 000 signatures, and exists only in
   signed mode - an unsigned channel has nothing authentic to dedupe
   (`envelope-replay.test.ts`,
-  `e2e-invalidation-failure-modes.e2e.test.ts`). Every publish signs a nonce of
+  `e2e-invalidation-failure-modes.e2e.test.ts`). It holds the signature this node
+  computed (`expected`), not the `sig` that arrived: `safeHexEqual` reads `A-F`
+  as `a-f`, so a copy with some letters of `sig` upper-cased still verifies. Up
+  to 6.0.0 the set held the received text, and each such spelling was applied
+  again, with no secret needed. Every publish signs a nonce of
   its own, so one event published twice in the same millisecond gives two
   signatures and peers apply both. Up to 6.0.0 it gave one envelope twice, and
   peers dropped the second as a replay. That was not the same wipe: a peer that
@@ -520,7 +524,7 @@ The full set of `reason` strings:
 | `envelope was signed for a different channel` | Cross-tenant relay refused |
 | `missing or invalid ts` | No finite timestamp to check the replay window against |
 | `replay window exceeded` | Older or newer than ±30 s — usually clock skew |
-| `replayed envelope (this signature was already applied)` | A verbatim second copy of an envelope this node already applied, or, from a node on 6.0.0 or older, the same event published twice in one millisecond |
+| `replayed envelope (this signature was already applied)` | A second copy of an envelope this node already applied, its `sig` in any letter case, or, from a node on 6.0.0 or older, the same event published twice in one millisecond |
 | `malformed inner payload (instanceId)` / `(event)` | Signed but shape-invalid |
 | `malformed legacy payload (instanceId)` / `(event)` | Unsigned and shape-invalid |
 | `publish failed (<message>)` | See below — this one is an *outbound* failure |
