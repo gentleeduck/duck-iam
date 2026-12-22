@@ -420,6 +420,24 @@ const CALLERS: [
   ],
 ]
 
+/**
+ * An `authorize` that asks a development engine's `check()`, which answers a decision object whether it allows or
+ * denies. `user-1` may read a post; `user-2` may not.
+ */
+function developmentCheck(subject: string): () => Promise<unknown> {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  try {
+    const adapter = new IamMemoryAdapter({
+      assignments: { 'user-1': ['editor'] },
+      roles: [{ id: 'editor', name: 'Editor', permissions: [{ action: 'read', resource: 'post' }] }],
+    })
+    const engine = new IamEngine({ adapter, cacheTTL: 0, mode: 'development' })
+    return () => engine.check(subject, 'read', { attributes: {}, type: 'post' })
+  } finally {
+    warn.mockRestore()
+  }
+}
+
 describe.each(CALLERS)('admin parity on the other routes: %s', (_name, request) => {
   const root = { authorize: () => 'root', csrfCheck: false }
   const boom = () => {
@@ -429,6 +447,9 @@ describe.each(CALLERS)('admin parity on the other routes: %s', (_name, request) 
     ['a failed CSRF check', { authorize: () => 'root', csrfCheck: () => false }, 403],
     ['a refused caller', { authorize: () => false, csrfCheck: false }, 401],
     ['an authorize that throws', { authorize: boom, csrfCheck: false }, 500],
+    // SECURITY: a decision is an object, so it used to authorize even when it denied.
+    ["a development engine's decision that denies", { authorize: developmentCheck('user-2'), csrfCheck: false }, 401],
+    ["a development engine's decision that allows", { authorize: developmentCheck('user-1'), csrfCheck: false }, 401],
   ] as const
 
   // A read hands out every policy and role, so it stands behind the same gate as a write.

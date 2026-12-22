@@ -429,7 +429,7 @@ Every operation runs the CSRF check and `authorize` first, and throws instead of
 | Condition | Thrown value |
 | --- | --- |
 | `csrfCheck` returns `false`, or throws | `Error` with `status` and `statusCode` `403`, message `Forbidden (CSRF check failed)` |
-| `authorize` returns falsy | `Error` with `status` and `statusCode` `401`, message `Unauthorized` |
+| `authorize` returns anything but `true` or an actor | `Error` with `status` and `statusCode` `401`, message `Unauthorized` |
 | `authorize` throws | `Error` with `status`/`statusCode` `500`, message `Internal server error`, the original attached as `cause` |
 
 Nest's own filter answers these with the status they carry, so you need nothing more. Write a filter only for a different body, and never print the message of an error that carries no status: that one is not from this package and may hold anything.
@@ -451,7 +451,7 @@ A gate failure happens **before** `iamWithAdminAudit`, so a rejected mutation fi
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `authorize` | `(req: NestRequest) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every operation, read and write. Return the actor itself, not `true`: `true` authorizes and records `actor: undefined` with a one-time `console.warn`. |
+| `authorize` | `(req: NestRequest) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every operation, read and write. Only `true` or an actor admits. Anything else is 401: a falsy return, and a truthy one that names no one, such as a number, an array, a blank string or an engine decision. A throw is 500. Return the actor itself, or `engine.can(...)`, never `engine.check(...)`, whose development-mode decision is an object. `true` authorizes and records `actor: undefined` with a one-time `console.warn`. |
 | `csrfCheck` | `((req) => boolean \| Promise<boolean>) \| false` | `iamDefaultCsrfCheck` | Runs on reads **and** writes here. `false` disables it. |
 | `onAdminMutation` | `IamAdminAudit.Hook` | none | Fire-and-forget, fires on success and failure, never on a read. |
 | `getMutationActor` | `(actor: IamAdminActor) => string \| undefined` | none | Names the caller for `engine.admin`, which the adapters store as `created_by` / `updated_by`. A string from `authorize` is used without it; an object names nobody until this picks the field. |

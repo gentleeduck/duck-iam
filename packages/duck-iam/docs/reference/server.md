@@ -617,10 +617,10 @@ flowchart TD
     CSRF -->|false, or threw| F403["403 Forbidden (CSRF check failed)<br/>authorize never runs<br/>no audit event"]
     CSRF -->|true, or csrfCheck:false| AUTHZ["await authorize(req)"]
     AUTHZ -->|threw| PERR["phase:error → onError → 500<br/>no audit event"]
-    AUTHZ -->|falsy| U401["phase:unauthorized → onUnauthorized → 401<br/>no audit event"]
-    AUTHZ -->|truthy| NAME{"iamIsNameableActor?"}
+    AUTHZ -->|answered| NAME{"iamIsNameableActor?"}
     NAME -->|yes| OKA["actor = the value"]
-    NAME -->|no| OKU["actor = undefined<br/>one-time console.warn"]
+    NAME -->|no, but true| OKU["actor = undefined<br/>one-time console.warn"]
+    NAME -->|no, anything else| U401["phase:unauthorized → onUnauthorized → 401<br/>no audit event"]
     OKA --> KIND{"read or mutation?"}
     OKU --> KIND
     KIND -->|GET| READ["handler; no audit event"]
@@ -637,7 +637,9 @@ flowchart TD
 
 On first admin-router construction with no `csrfCheck` supplied, one `console.info` fires per process saying what the default refuses. Passing any `csrfCheck` — including `false` — suppresses it.
 
-**The actor.** `authorize` may return an `IamAdminActor` (a non-blank string, or an object identifying someone), `true`, or a falsy value. All three shapes authorize as they always did; what changed is that only a *nameable* value is recorded as `event.actor`. `true`, `42`, `[]`, `'   '` and a symbol all authorize and record `actor: undefined`, plus a one-time `console.warn` telling the operator to return the actor itself. An audit trail that names `true` as the person who changed a policy cannot attribute the mutation to anybody, and attribution is the whole reason the event exists. `false`, `0`, `''`, `null`, `undefined` and `NaN` refuse.
+**The actor.** `authorize` may return an `IamAdminActor` (a non-blank string, or an object identifying someone), `true`, or `false`. An actor and `true` authorize, but only the actor is recorded as `event.actor`: `true` records `actor: undefined`, plus a one-time `console.warn` telling the operator to return the actor itself. An audit trail that names `true` as the person who changed a policy cannot attribute the mutation to anybody, and attribution is the whole reason the event exists.
+
+**Only `true` or an actor says yes.** Everything else refuses with 401: `false`, `0`, `''`, `null`, `undefined` and `NaN`, and, after 6.0.0, a truthy value that names no one, such as `42`, `[]`, `'   '`, a symbol, a function, or a decision. `iamIsNameableActor` refuses a decision, an object with a boolean `allowed`, because it is an object even when it denies. Up to 6.0.0 any truthy answer authorized, and a development-mode engine's `check()` answers an `IDecision`, so `authorize: (req) => engine.check(...)` let every caller in, a deny included (see [core-engine.md](./core-engine.md)). The first truthy refusal logs a one-time `console.warn` naming the shape and the fix: return `engine.can(...)`, which is a boolean in both modes, or the decision's `.allowed`. `src/server/__tests__/admin-cross-adapter.test.ts` puts a development engine's decision to all four routers.
 
 ### 7.4 Status codes
 
@@ -647,7 +649,7 @@ This is the table the whole section exists for. Express, hono and next write the
 | --- | --- | --- | --- | --- |
 | CSRF predicate returns `false` | **403** | `{error:'Forbidden (CSRF check failed)'}` | throws, `statusCode: 403` (`onForbidden`) | none |
 | CSRF predicate throws | **403** | same | same | none |
-| `authorize` returns falsy | **401** | `{error:'Unauthorized'}` (`onUnauthorized`) | throws, `statusCode: 401` (`onUnauthorized`) | none |
+| `authorize` returns anything but `true` or an actor | **401** | `{error:'Unauthorized'}` (`onUnauthorized`) | throws, `statusCode: 401` (`onUnauthorized`) | none |
 | `authorize` throws | **500** | `{error:'Internal server error'}` (`onError`) | throws, `statusCode: 500`, original as `cause` | none |
 | body is not valid JSON | **400** | `{error:'Invalid request', issues:['MALFORMED_JSON']}` — hono and next only | n/a (host parses) | fires, `success:false` |
 | body/param fails an edge validator | **400** | `{error:'Invalid request', issues:[...]}` | throws, `statusCode: 400`, `issues` attached | fires, `success:false` |
@@ -738,16 +740,17 @@ Rate limiting is out of scope. Compose it at the mount point: `express-rate-limi
 
 ## 8. Logging and reporting
 
-`src/server/` writes to the console in exactly four places, three in `server/generic` and one in `server/express`. None of them prints a request path, a tenant id, or a caller-supplied string of its own; the express one prints the error the app's own hook threw, as Hono and Next do with a hook that throws:
+`src/server/` writes to the console in exactly five places, four in `server/generic` and one in `server/express`. None of them prints a request path, a tenant id, or a caller-supplied string of its own; the express one prints the error the app's own hook threw, as Hono and Next do with a hook that throws:
 
 | Site | Level | Frequency |
 | --- | --- | --- |
 | `iamNoticeCsrfDefaultIfNeeded` | `console.info` | Once per process, only when no `csrfCheck` was passed. Says what the default CSRF check refuses. |
-| `noticeUnnameableActor` | `console.warn` | Once per process, when `authorize` first returns a truthy value that names nobody. Prints the *shape* (`a boolean`, `an array`, `a blank string`), never the value. |
+| `noticeUnnameableActor` | `console.warn` | Once per process, when `authorize` first returns `true`, which names nobody. Prints the *shape* (`a boolean`), never the value. |
+| `noticeRefusedAnswer` | `console.warn` | Once per process, when `authorize` first returns a truthy value that is neither `true` nor an actor, and is refused. Prints the shape (`a number`, `an array`, `a blank string`, `a decision`) and the fix, never the value. |
 | `reportAuditHookError` | `console.error` | Per hook failure, and only when no `onAuditHookError` is configured. Prints the tag plus `err.message`. |
 | `logHookFailure` (express) | `console.error` | Per failure of an `onError`, or of a hook that had already answered: the errors nothing is left to answer. Prints the tag and the error the app's hook threw. |
 
-Both notices are per-process latches (`_CSRF_DEFAULT_NOTICED`, `_ACTOR_NOTICED`) shared by all four adapters, since they all import the same module — mounting an express router and a hono router in one process still yields one notice each.
+The three notices are per-process latches (`_CSRF_DEFAULT_NOTICED`, `_ACTOR_NOTICED`, `_ANSWER_REFUSED_NOTICED`) shared by all four adapters, since they all import the same module — mounting an express router and a hono router in one process still yields one notice each.
 
 Keeping tenant ids out of the invalidator's log lines is done in `src/invalidators/redis`, not here; see [`operations.md`](./operations.md). The equivalent exposure in this area is `event.path`, and it is handled by handing the value to the operator's own hook rather than by logging it — with `redactPath` as the knob. If your audit sink lives outside your trust boundary, supply one.
 
@@ -778,6 +781,7 @@ Keeping tenant ids out of the invalidator's log lines is done in `src/invalidato
 - **Do not write a condition on `environment.ip` (or any custom environment key) without wiring `getEnvironment`.** It reads as a non-match, not an error. That is an allow on a rule you wrote to deny.
 - **Do not enable `trustProxy` / `trustCloudflareHeaders` unless something in front of the app overwrites those headers on every request.** Otherwise a client sets its own `environment.ip` and satisfies an IP-conditioned grant with one header.
 - **Do not return `true` from an admin `authorize` if you want an audit trail.** It authorizes and records nobody. Return the actor.
+- **Do not return `engine.check(...)` from an admin `authorize`.** In development mode it answers a decision object, which refuses every caller after 6.0.0 and let every caller in up to it. Return `engine.can(...)`, or the subject id when it allows.
 - **Do not treat `DELETE /subjects/:id/roles/:roleId` as scoped.** It revokes the role in every scope.
 - **Do not read identity from a header.** `withIamAccess` throws at construction without `getUserId`; hono's default reads only `c.set('userId')`; express reads `req.user.id`. All three are deliberate.
 - **Do not call `next()` from an express `onError`.** It is no longer offered, and the reason is that resuming a request whose decision could not be computed is a fail-open.

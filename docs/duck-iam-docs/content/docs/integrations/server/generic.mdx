@@ -399,7 +399,7 @@ Values of `IEvent` per endpoint:
 
 `ts` is `Date.now()`. GET handlers never fire the hook at all.
 
-`actor` is **not** simply whatever `authorize` returned. `authorize` may return an `IamAdminActor` (a non-blank string, or an object identifying someone), `true`, or a falsy value; all three shapes authorize as they always did, but only a *nameable* value is recorded. `true`, `42`, `[]`, `'   '` and a symbol authorize and record `actor: undefined`, plus a one-time `console.warn` naming the shape - never the value - and telling the operator to return the actor itself. An audit trail that names `true` as the person who changed a policy cannot attribute the mutation to anybody, which is the whole reason the event exists. `iamIsNameableActor` is exported if you want the same test.
+`actor` is **not** simply whatever `authorize` returned. `authorize` may return an `IamAdminActor` (a non-blank string, or an object identifying someone), `true`, or `false`. An actor and `true` authorize, but only the actor is recorded: `true` records `actor: undefined`, plus a one-time `console.warn` naming the shape - never the value - and telling the operator to return the actor itself. An audit trail that names `true` as the person who changed a policy cannot attribute the mutation to anybody, which is the whole reason the event exists. `iamIsNameableActor` is exported if you want the same test.
 
 The write itself is recorded separately. `engine.admin` takes an `actor` that is a **string**, which the adapters store as `created_by` / `updated_by`. A string answer from `authorize` is forwarded as it is; for an object, every admin option bag has `getMutationActor: (actor) => string | undefined` to pick the field, and without it the write names nobody. `iamAdminActorOptions(actor, getMutationActor)` is that rule, for a custom integration.
 
@@ -457,7 +457,7 @@ export type IamAdminActor = string | object
 export type IamAdminAuthzAnswer = IamAdminActor | boolean | null | undefined
 ```
 
-Order is fixed: CSRF first - `authorize` is never called when it fails, and no audit event fires - then `authorize`. Any falsy return (`false`, `0`, `''`, `null`, `undefined`, `NaN`) is `unauthorized`. A throw is wrapped into `{ phase: 'error' }` with a real `Error` even when a non-Error was thrown; a *CSRF predicate* that throws is `forbidden` instead, because a predicate that cannot answer has not said yes.
+Order is fixed: CSRF first - `authorize` is never called when it fails, and no audit event fires - then `authorize`. Only `true` or a value `iamIsNameableActor` accepts authorizes; anything else is `unauthorized`. That covers a falsy return and a truthy one that names no one: a number, an array, a blank string, a symbol, a function, and a decision, an object with a boolean `allowed`. Up to 6.0.0 any truthy return authorized, and a development-mode engine's `check()` answers a decision even when it denies, so `authorize: (req) => engine.check(...)` let every caller in. The first truthy refusal logs a one-time `console.warn` naming the shape and the fix: return `engine.can(...)`, which is a boolean in both modes, or the decision's `.allowed`. A throw is wrapped into `{ phase: 'error' }` with a real `Error` even when a non-Error was thrown; a *CSRF predicate* that throws is `forbidden` instead, because a predicate that cannot answer has not said yes.
 
 Express, Hono and Next write 403, 401 and 500 for the three phases. Nest throws instead, and the error has `status`, `statusCode` and a boolean `expose`, the shape of an `http-errors` error. Nest's base filter reads `statusCode` alone up to Nest 11 and all three from Nest 12; an error without them is answered with a 500.
 
@@ -559,7 +559,7 @@ An `IamError`, such as the one a refused document raises, is recorded as `'IamEr
 | `iamReadJsonBody(read)` | function | Parses a body, raising a `MALFORMED_JSON` validation error |
 | `iamRequireStringField`, `iamOptionalStringField`, `iamRequirePathParam` | functions | The shared admin edge validators |
 | `IAM_MAX_ADMIN_FIELD_LENGTH` | `1024` | The engine's own cap, applied at the edge so nothing the engine accepts is refused earlier |
-| `iamIsNameableActor(value)` | type guard | Whether an `authorize` return value can be recorded as `event.actor` |
+| `iamIsNameableActor(value)` | type guard | Whether an `authorize` return value can be recorded as `event.actor`: a non-blank string, or a non-array object that is not a decision |
 | `iamRunAccessCheck(req, getUserId, check)` | function | The gate of the Express, Hono and Next.js wrappers; discriminated result |
 | `createIamSubjectCan(engine, subjectId, environment?)` | function | Subject-bound `can(action, resource, resourceId?, scope?, attributes?)` |
 | `generateIamPermissionMap(engine, subjectId, checks, environment?)` | function | Wraps `engine.permissions()` |

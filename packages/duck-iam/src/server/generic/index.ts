@@ -321,13 +321,15 @@ export async function iamWithAdminAudit<T>(
 
 /**
  * A value that names who made an admin mutation: a non-empty string (subject id) or an identifying object.
- * NOTE: an array satisfies this type but names no one, so {@link iamIsNameableActor} refuses it at runtime.
+ * NOTE: an array, and a decision (an object with a boolean `allowed`), satisfy this type but name no one, so
+ * {@link iamIsNameableActor} refuses them at runtime.
  */
 export type IamAdminActor = string | object
 
 /**
- * What admin `authorize` may return: an {@link IamAdminActor}, `true` (allowed, no actor), or a falsy refusal.
- * NOTE: not `unknown`: a number is truthy but names no one, so it would authorize and lose the attribution.
+ * What admin `authorize` may return: an {@link IamAdminActor}, `true` (allowed, no actor), or `false` to refuse.
+ * Anything else refuses too, a decision included: in development mode `engine.check()` answers one even when it denies.
+ * NOTE: not `unknown`: a number names no one, and it used to authorize because it is truthy.
  */
 export type IamAdminAuthzAnswer = IamAdminActor | boolean | null | undefined
 
@@ -336,7 +338,7 @@ export interface IamIAdminAuthzForbidden {
   phase: 'forbidden'
 }
 
-/** The caller is not an admin: `authorize` returned false or a falsy actor. */
+/** The caller is not an admin: `authorize` returned something other than `true` or an actor, `false` included. */
 export interface IamIAdminAuthzUnauthorized {
   phase: 'unauthorized'
 }
@@ -383,14 +385,20 @@ export async function iamRunAdminAuthz<TReq>(
   let actor: IamAdminAuthzAnswer
   try {
     actor = await authorize(req)
+    // INFO: inside the try, since telling a decision from an actor reads `allowed`, which may be a getter that throws.
+    if (iamIsNameableActor(actor)) return { phase: 'ok', actor }
   } catch (err) {
     return { phase: 'error', error: toError(err) }
   }
-  if (!actor) return { phase: 'unauthorized' }
-  // Any truthy answer authorizes, but only a value that names someone is recorded as the actor.
-  if (iamIsNameableActor(actor)) return { phase: 'ok', actor }
-  noticeUnnameableActor(actor)
-  return { phase: 'ok', actor: undefined }
+  // `true` authorizes, but names no one, so it is not recorded as the actor.
+  if (actor === true) {
+    noticeUnnameableActor(actor)
+    return { phase: 'ok', actor: undefined }
+  }
+  // SECURITY: only `true` or an actor says yes. Any truthy answer used to, and a development engine's `check()`
+  // answers a decision object, which is truthy when it denies.
+  if (actor) noticeRefusedAnswer(actor)
+  return { phase: 'unauthorized' }
 }
 
 /** No subject id, or one `iamIsSubjectId` refuses. */
@@ -475,10 +483,33 @@ function noticeUnnameableActor(actor: unknown): void {
   )
 }
 
-/** Names the shape an un-nameable actor arrived in, for the notice above. */
+/** Per-process latch so the refused-answer notice fires at most once. */
+let _ANSWER_REFUSED_NOTICED = false
+
+/**
+ * Says once that `authorize` answered neither `true` nor an actor, which used to authorize, and what to return.
+ * NOTE: in every mode, as the other notices are: an authorizer outside the engine can answer an object too.
+ */
+function noticeRefusedAnswer(answer: unknown): void {
+  if (_ANSWER_REFUSED_NOTICED) return
+  _ANSWER_REFUSED_NOTICED = true
+  // A non-array object reaches here only when it has a boolean `allowed`, as a decision has.
+  const decision = typeof answer === 'object' && answer !== null && !Array.isArray(answer)
+  const fix = decision
+    ? "A development engine's `check()` and `authorize()` answer a decision even when they deny. Return " +
+      "`engine.can(...)`, which is a boolean in both modes, or the decision's `.allowed`."
+    : 'Return `true`, a subject id, an object that names the caller, or `false`.'
+  console.warn(
+    `[@gentleduck/iam:generic] admin router: \`authorize\` returned ${describeActor(answer)}, which is neither ` +
+      `\`true\` nor an actor, so the request was refused with 401. ${fix}`,
+  )
+}
+
+/** Names the shape an un-nameable answer arrived in, for the notices above. Never the value itself. */
 function describeActor(actor: unknown): string {
   if (Array.isArray(actor)) return 'an array'
   if (typeof actor === 'string') return 'a blank string'
+  if (typeof actor === 'object' && actor !== null) return 'a decision (an object with a boolean `allowed`)'
   return `a ${typeof actor}`
 }
 
@@ -500,12 +531,14 @@ export function iamAdminActorOptions(
 }
 
 /**
- * Whether a value can be recorded as an admin mutation's actor: a non-blank string or a non-array object.
- * The admin-path counterpart of {@link iamIsSubjectId}.
+ * Whether a value can be recorded as an admin mutation's actor: a non-blank string, or a non-array object that is not
+ * a decision. The admin-path counterpart of {@link iamIsSubjectId}.
+ * SECURITY: a decision, an object with a boolean `allowed`, names no one, and it is an object even when it denies.
  */
 export function iamIsNameableActor(value: unknown): value is IamAdminActor {
   if (typeof value === 'string') return value.trim().length > 0
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  return typeof Reflect.get(value, 'allowed') !== 'boolean'
 }
 
 /**

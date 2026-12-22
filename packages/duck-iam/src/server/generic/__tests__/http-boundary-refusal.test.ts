@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { definePolicy } from '../../../core/builder/policy'
 import { defineRole } from '../../../core/builder/role'
@@ -141,25 +141,30 @@ describe('the admin gate answers for both of its phases', () => {
   })
 })
 
-// A boolean `authorize` is the documented shape and still authorizes, but a value that names no one is not audited
-// as the actor.
+/** An `authorize` returning a value the type excludes, as an untyped JavaScript caller still can. */
+const returning =
+  (actor: unknown): (() => IamAdminAuthzAnswer) =>
+  () =>
+    actor as IamAdminAuthzAnswer
+
+/** The decision a development engine's `check()` answers, which is an object whether it allows or denies. */
+const decision = (allowed: boolean) => ({
+  allowed,
+  duration: 0,
+  effect: allowed ? 'allow' : 'deny',
+  reason: 'r',
+  timestamp: 0,
+})
+
+// `true` is the documented boolean shape and still authorizes, but it names no one, so it is not audited as the actor.
 describe('the admin gate records an actor only when it has one', () => {
-  /** An `authorize` returning a value the type excludes, as an untyped JavaScript caller still can. */
-  const returning =
-    (actor: unknown): (() => IamAdminAuthzAnswer) =>
-    () =>
-      actor as IamAdminAuthzAnswer
+  it('still authorizes when authorize returns true', async () => {
+    const result = await iamRunAdminAuthz({}, null, returning(true))
+    expect(result.phase).toBe('ok')
+  })
 
-  it.each([[true], [42], [[]], [Symbol.iterator], ['   ']])(
-    'still authorizes when authorize returns %s, because truthy means allowed',
-    async (actor) => {
-      const result = await iamRunAdminAuthz({}, null, returning(actor))
-      expect(result.phase).toBe('ok')
-    },
-  )
-
-  it.each([[true], [42], [[]], ['   ']])('does not record %s as the actor', async (actor) => {
-    const result = await iamRunAdminAuthz({}, null, returning(actor))
+  it('does not record true as the actor', async () => {
+    const result = await iamRunAdminAuthz({}, null, returning(true))
     expect(result.phase).toBe('ok')
     if (result.phase === 'ok') expect(result.actor).toBeUndefined()
   })
@@ -183,7 +188,58 @@ describe('the admin gate records an actor only when it has one', () => {
 
   it('classifies actors the same way it records them', () => {
     for (const nameable of ['admin-1', { id: 'a' }]) expect(iamIsNameableActor(nameable)).toBe(true)
-    for (const not of [true, 42, [], '', '  ', null, undefined]) expect(iamIsNameableActor(not)).toBe(false)
+    for (const not of [true, 42, [], '', '  ', null, undefined, decision(true), decision(false)]) {
+      expect(iamIsNameableActor(not)).toBe(false)
+    }
+  })
+})
+
+// SECURITY: any truthy answer used to authorize. A development engine's `check()` answers a decision object, which is
+// truthy when it denies, so `authorize: (req) => engine.check(...)` let every caller in. Only `true` or an actor says yes.
+describe('the admin gate refuses an answer that is neither true nor an actor', () => {
+  it.each([
+    ['a decision that denies', decision(false)],
+    ['a decision that allows', decision(true)],
+    ['a number', 42],
+    ['an array', []],
+    ['a symbol', Symbol.iterator],
+    ['a blank string', '   '],
+    ['a function', () => true],
+  ])('refuses %s', async (_label, answer) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      expect((await iamRunAdminAuthz({}, null, returning(answer))).phase).toBe('unauthorized')
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it.each([['development'], ['production']] as const)("refuses a %s engine's denying check()", async (mode) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const engine = new IamEngine({ adapter: new IamMemoryAdapter(), cacheTTL: 0, mode })
+      const authorize = () => engine.check('alice', 'manage', { attributes: {}, type: 'iam' }) as IamAdminAuthzAnswer
+      expect((await iamRunAdminAuthz({}, null, authorize)).phase).toBe('unauthorized')
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('warns once, and names the fix', async () => {
+    // A fresh module, so the once-per-process latch has not fired in an earlier test.
+    vi.resetModules()
+    const fresh = await import('../index')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      await fresh.iamRunAdminAuthz({}, null, returning(decision(false)))
+      await fresh.iamRunAdminAuthz({}, null, returning(42))
+      expect(warn).toHaveBeenCalledOnce()
+      const message = String(warn.mock.calls[0]?.[0])
+      expect(message).toContain('engine.can(')
+      expect(message).toContain('.allowed')
+    } finally {
+      warn.mockRestore()
+    }
   })
 })
 

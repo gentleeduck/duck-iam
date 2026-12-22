@@ -340,9 +340,9 @@ Mutations write `req.method` and `req.path ?? req.url ?? ''` into the audit even
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `authorize` | `(req) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every endpoint, read and write. A falsy return (`false`, `0`, `''`, `null`, `undefined`, `NaN`) is 401; a throw is 500. Return the actor itself, not `true`; see below. |
+| `authorize` | `(req) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every endpoint, read and write. Only `true` or an actor admits. Anything else is 401: a falsy return, and a truthy one that names no one, such as a number, an array, a blank string or an engine decision. A throw is 500. Return the actor itself, not `true`; see below. |
 | `csrfCheck` | `((req) => boolean \| Promise<boolean>) \| false` | `iamDefaultCsrfCheck` | Runs on **every** admin request, reads included. `false` disables the phase. |
-| `onUnauthorized` | `(req, res) => void` | `401 { error: 'Unauthorized' }` | Replaces the falsy-`authorize` response. One that answers nothing gets the default 401; one that throws or rejects hands its error to `onError`. |
+| `onUnauthorized` | `(req, res) => void` | `401 { error: 'Unauthorized' }` | Replaces the response to a refused `authorize`. One that answers nothing gets the default 401; one that throws or rejects hands its error to `onError`. |
 | `onError` | `(err, req, res) => void` | `500 { error: 'Internal server error' }` | Same three-argument shape as the gates, and the same rules: one that answers nothing gets the default 500, and so does one that fails, whose error is logged. |
 | `onAdminMutation` | `IamAdminAudit.Hook` | none | Fire-and-forget, fires on success and failure, never on GET. |
 | `getMutationActor` | `(actor: IamAdminActor) => string \| undefined` | none | Names the caller for `engine.admin`, which the adapters store as `created_by` / `updated_by`. A string from `authorize` is used without it; an object names nobody until this picks the field. |
@@ -365,7 +365,11 @@ All six routes (the two GETs included) run `iamDefaultCsrfCheck` **before** `aut
 </Callout>
 
 <Callout tone="warning" title="Return the actor, not true">
-`authorize` may return an actor (a non-blank string, or an object identifying someone), `true`, or a falsy value. All three authorize identically, but only a nameable value is recorded as `event.actor`. `true`, `42`, `[]` and `'   '` authorize and record `actor: undefined`, plus a one-time `console.warn`. An audit trail that names `true` as the person who changed a policy cannot attribute the mutation to anybody.
+`authorize` may return an actor (a non-blank string, or an object identifying someone), `true`, or `false`. The first two authorize, but only an actor is recorded as `event.actor`: `true` records `actor: undefined`, plus a one-time `console.warn`. An audit trail that names `true` as the person who changed a policy cannot attribute the mutation to anybody.
+</Callout>
+
+<Callout tone="warning" title="An engine decision is not a yes">
+Anything other than `true` or an actor is refused with 401, and the first such answer logs a one-time `console.warn` that names the fix. That covers `42`, `[]` and `'   '`, which authorized up to 6.0.0 because they are truthy, and an engine decision, an object with a boolean `allowed`. A development-mode engine's `check()` answers a decision even when it denies, so `authorize: (req) => engine.check(...)` let every caller in. Return `engine.can(...)`, which is a boolean in both modes, or the subject id when it allows, so the audit event names the caller.
 </Callout>
 
 ## API reference
