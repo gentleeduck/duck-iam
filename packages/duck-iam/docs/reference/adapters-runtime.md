@@ -943,17 +943,31 @@ its edge to the deleted role, rather than stopping the sweep after the role is
 already gone.
 
 Redis keeps keys, fields and set members as UTF-8, where a lone surrogate
-becomes U+FFFD, and the row's JSON keeps it as a `\u` escape. The check is
-`isFieldOf`: the id equals the field, or does once both have each lone
-surrogate replaced by U+FFFD (`asRedisKeepsIt`, the same as
-`Buffer.from(id, 'utf8').toString('utf8')`). So a row 6.0.0 saved under such an
-id reads again; before this, `listRoles` threw on it and every check denied. A
-copy under any other field is still refused. `saveRole` and `savePolicy` refuse
-such an id (`assertKeepableId`, a regex, since Node 18 has no `isWellFormed`)
-with `IAM_VALIDATION_FAILED`, `INVALID_TYPE` at `id`. A grant goes through the
-same round trip, so a 6.0.0 role with a lone surrogate is held by nobody: its
-holders read back a U+FFFD id that no role defines, and a deny that names the
-role does not reach them. The engine warns about that grant.
+becomes U+FFFD, and the row's JSON keeps it as a `\u` escape. So a grant of a
+role whose id has one reads back with U+FFFD: the role is held by nobody, and a
+deny that names it, in `targets.roles` or a condition, reaches none of its
+holders while their other roles still allow. 6.0.0 has that wrong allow. A row
+that names such a role needs no row for the role itself, so `_policyAt` and
+`_roleAt` refuse any row with text that is not well-formed, a key or a string
+(`storedRowProblem`), the same way as a row under another field: reported, then
+thrown as `IAM_UNREADABLE_POLICY` or `IAM_UNREADABLE_ROLE`. The `detail` names
+the text and what to do: an id that is not well-formed says to save the row
+again under a well-formed id and delete this one. The field must still be the id
+exactly. A regex finds a lone surrogate (Node 18 has no `isWellFormed`), and
+`illFormedTextIn` walks the row with a stack only when its JSON may hold one, a
+literal or a `\uD800` to `\uDFFF` escape, so a load costs one regex test per row
+and a check costs nothing.
+
+The writes refuse what the read would: `saveRole` and `savePolicy` with
+`IAM_VALIDATION_FAILED`, `INVALID_TYPE` at the path of the text
+(`assertKeepableRow`), and `assignRole` a role or scope with
+`IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`. A grant can still be taken away:
+`revokeRole` with such an id looks for the member as Redis keeps it
+(`asRedisKeepsIt`, the same as `Buffer.from(id, 'utf8').toString('utf8')`), and
+`deleteRole` sweeps the grants in that form, while it strips `inherits` edges by
+the id as the rows keep it. A 6.0.0 store with such a row denies every check
+after the upgrade until the row is saved again; the Redis page has a scan that
+finds them.
 
 ---
 

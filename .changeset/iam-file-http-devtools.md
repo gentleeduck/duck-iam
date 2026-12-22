@@ -14,6 +14,22 @@ body is cut off or stalls after the status. Reads are still retried. A write tha
 the state back before you send it again. To see whether this hit you, look in your server's logs for a grant answered
 with a 5xx and received again after a revoke of the same role, and check that subject's roles.
 
+**The Redis adapter refuses a row with text that is not well-formed, which in 6.0.0 could let a denied request
+through.** This is a security fix for 6.0.0. Redis keeps a hash field and a grant as UTF-8, where a lone surrogate (half
+of a UTF-16 pair) becomes U+FFFD, while the row's JSON keeps the surrogate. 6.0.0 saved a role id with one, and its
+grants came back with U+FFFD, so nobody held the role. A deny that named it, in `targets.roles` or in a condition,
+reached none of its holders, while their other roles still allowed. The adapter now refuses a policy or role row that
+holds such text, as it refuses a row kept under another field, so every check denies until the row is fixed.
+`saveRole` and `savePolicy` refuse such text with `IAM_VALIDATION_FAILED`, and `assignRole` refuses such a role or scope
+with `IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`. `revokeRole` and `deleteRole` still take such a grant away.
+
+**A 6.0.0 Redis store that holds such a row denies every check after the upgrade, until the row is saved again.** Before
+you upgrade, read each row of the `policies` and `roles` hashes with `HSCAN` and parse it. A row is affected when a key
+or a string in it holds a lone surrogate, which `JSON.parse` gives back from an escape between `\ud800` and `\udfff`.
+The Redis adapter page has a script that does this. Save such a row again with well-formed text, under a well-formed id
+when the id is what is wrong, grant the new role to whoever held the old one, and then delete the old row with
+`deleteRole` or `deletePolicy`.
+
 **The file adapter keeps the store's file mode and group.** A write renames a temp file over the store, and the temp
 file got the process default mode and the process's group. Under the usual umask of 022, a store kept at `0600` became
 `0644` after the first admin write, so every local user could read its policies, roles and subject attributes, and a
@@ -45,13 +61,6 @@ and `listPolicies`, `getPolicy`, `listRoles` and `getRole` throw `IAM_UNREADABLE
 block copied with `HSET` under a new field that kept the old id stood in for the original, and a copied policy went on
 deciding after `deletePolicy`. The adapter always writes a row under its own id, so only a hand edit can be affected.
 Before you upgrade, check that each field of the `policies` and `roles` hashes equals the `id` inside it.
-
-Redis keeps a field as UTF-8, where a lone surrogate (half of a UTF-16 pair) becomes U+FFFD, while the row keeps it. So a
-field that is the `id` with U+FFFD in place of each lone surrogate counts as that id, and a row 6.0.0 saved under such an
-id reads as before. `saveRole` and `savePolicy` now refuse an id with a lone surrogate, with `IAM_VALIDATION_FAILED`.
-Nobody holds a role 6.0.0 saved that way, since its grants come back with U+FFFD as well, and a deny that names it
-reaches nobody. Look for U+FFFD in the fields of the `roles` and `policies` hashes, and rename such a role, with the
-policies and grants that name it, to well-formed text.
 
 **The engine refuses two stored policies, or two stored roles, with one id.** It held one role per id, the last, so the
 same copied role got through any adapter that cannot see it, such as HTTP. The engine now treats the pair like a row it

@@ -170,7 +170,7 @@ team lead\x00us west -> { role: 'team lead', scope: 'us west' }
 Set semantics do the deduplication, which is what makes `assignRole` idempotent: adding the same `(role, scope)` twice is one `SADD` that returns 0 the second time.
 
 <Callout tone="warning" title="Role and scope must not contain a NUL byte">
-  `assignRole` throws `IAM_REDIS_ASSIGNMENT_ENCODING_INVALID` (`meta: { field: 'role' | 'scope' }`) when either string contains `0x00`, because it is the separator: a crafted role id could inject one and be decoded as a different `(role, scope)` pair; a privilege drift, not just a parse error. Role ids are validated against control characters at `saveRole` too, so the adapter refuses to store a role `assignRole` would then refuse to grant. Every other byte, spaces included, is safe.
+  `assignRole` throws `IAM_REDIS_ASSIGNMENT_ENCODING_INVALID` (`meta: { field: 'role' | 'scope' }`) when either string contains `0x00`, because it is the separator: a crafted role id could inject one and be decoded as a different `(role, scope)` pair; a privilege drift, not just a parse error. Role ids are validated against control characters at `saveRole` too, so the adapter refuses to store a role `assignRole` would then refuse to grant. It also throws this for a role or scope with a lone surrogate, which Redis would keep as U+FFFD, so the grant would land on another role or scope (see [Row validation](#row-validation)). Every other byte, spaces included, is safe.
 </Callout>
 
 ### `deleteRole` and the sweep
@@ -296,7 +296,30 @@ A bad **policy** row throws `IAM_UNREADABLE_POLICY` (`meta: { adapter: 'redis', 
 
 A row whose `id` is not the hash field it is kept under is refused the same way, with the field as `policyId` or `roleId` and a `detail` that names the id. Reads go by field and the engine by id, so a role block copied with `HSET` under a new field that kept the id it came from used to stand in for that role, and everyone who held it got the copy's permissions. A policy copied that way went on deciding after `deletePolicy` removed the original. `deleteRole` still reads such a row while it sweeps, so it can take the deleted role out of its `inherits`. The adapter always writes a row under its own id, so only a hand edit makes one.
 
-Redis keeps a hash field as UTF-8, where a lone surrogate (half of a UTF-16 pair, such as `'\uD800'`) becomes U+FFFD, while the row's JSON keeps the surrogate. So a row is also read when its field is its `id` with U+FFFD in place of each lone surrogate, which is how 6.0.0 saved such an id. `saveRole` and `savePolicy` now refuse an id with a lone surrogate, with `IAM_VALIDATION_FAILED`. A role saved that way by 6.0.0 still has a problem: its grants come back with U+FFFD too, so nobody holds it, and a deny that names it by id reaches nobody. Rename it, and the policies that name it, with well-formed text.
+Redis keeps a hash field and a set member as UTF-8, where a lone surrogate (half of a UTF-16 pair, such as `'\uD800'`) becomes U+FFFD, while a row's JSON keeps the surrogate as an escape. So a grant of such a role comes back with U+FFFD in its place: nobody holds the role, and a deny that names it, in `targets.roles` or in a condition, reaches none of its holders while their other roles still allow. A row with any text that is not well-formed, a key or a string, is therefore refused like a row under another field, with a `detail` that names the text and says what to do. `saveRole` and `savePolicy` refuse such a row with `IAM_VALIDATION_FAILED`, and `assignRole` refuses such a role or scope with `IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`. `revokeRole` and `deleteRole` with such an id still take its grants away, so a grant can always be removed.
+
+6.0.0 saved such rows, so a store that holds one denies every check after the upgrade, until the row is saved again. To find one, scan both hashes and parse each row; `JSON.parse` turns each `\ud800` escape back into the lone surrogate:
+
+```ts
+import Redis from 'ioredis'
+
+const redis = new Redis()
+const lone = /[\uD800-\uDFFF]/u
+for (const hash of ['policies', 'roles']) { // put your keyPrefix in front
+  for await (const page of redis.hscanStream(hash)) {
+    for (let i = 1; i < page.length; i += 2) {
+      let bad = false
+      const row = JSON.parse(page[i], (key, value) => {
+        if (lone.test(key) || (typeof value === 'string' && lone.test(value))) bad = true
+        return value
+      })
+      if (bad) console.log(hash, JSON.stringify(row.id))
+    }
+  }
+}
+```
+
+To fix one, save the row again with well-formed text, under a well-formed id when the id is what is wrong, grant the new role to whoever held the old one, and update the policies that name it. Then delete the old row with `deleteRole` or `deletePolicy`, passing its id as the script prints it. `deleteRole` takes the old role's grants away as well.
 
 A `__proto__` key inside a stored bag is refused rather than read past, and a row stored under the id `__proto__` is returned rather than dropped, verified against a real server, because that is where a client's own `out[field] = value` materialisation would invoke the inherited setter.
 
