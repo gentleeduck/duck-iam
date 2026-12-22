@@ -51,6 +51,8 @@ import type { Pg } from '@gentleduck/iam/adapters/drizzle/pg'
     bunx drizzle-kit migrate
     ```
 
+    On MySQL, use these two commands rather than `drizzle-kit push`. Push makes the tables in an empty database, but every push after that stops with `Expected string, received null`: drizzle-kit 0.31 cannot read back the expression in `uq_iam_assignments_subject_role_scope`. On 6.0.0 push fails the same way, and in an empty database it makes no tables at all.
+
     On MySQL before 6.0.1, drizzle-kit 0.31 wrote one line of this first migration wrong: it quoted the expression of `uq_iam_assignments_subject_role_scope` as column names. MySQL refuses that migration, and `drizzle-kit migrate` stops without a message and makes no tables. 6.0.1 declares the index so that drizzle-kit writes it right. On 6.0.0, fix that line in the generated file before you migrate, and nothing else:
 
     ```sql
@@ -472,7 +474,7 @@ A consumer table that declares a secondary unique index of its own is the case t
       ADD UNIQUE INDEX `uq_iam_assignments_subject_role_scope` (`subject_id`, `role_id`, (coalesce(`scope`, '')));
     ```
 
-    `drizzle-kit migrate` runs a migration on one connection, so the `SET` lines hold for the statements between them.
+    `drizzle-kit migrate` runs a migration on one connection, so the `SET` lines hold for the statements between them. Without them, `drizzle-kit migrate` stops at the `role_id` line, which MySQL refuses, and prints no error; it only exits with code 1. MySQL keeps what the two lines before it changed, so only `iam_assignments.id` and `subject_id` are then `utf8mb4_0900_bin`, 2 of the 8 columns, and the migration is not marked as applied. Add the lines and run `drizzle-kit migrate` again: it runs the whole migration again and finishes.
   </Step>
   <Step>
     **Apply it, then check that every grant still has its role.** This should return no rows:
@@ -497,7 +499,7 @@ A consumer table that declares a secondary unique index of its own is the case t
 - **An id or a scope longer than its column is refused before anything is written,** with `IAM_ENGINE_PARAM_INVALID` (`meta: { name, reason: 'too-long', length }`). On MySQL that is 191 characters, counted as MySQL counts them, so an emoji is one. The adapter reads the limit from the column type: a table of your own with `varchar(n)` gets the same check, and a `text` column, which Postgres and SQLite ship, has no limit. Before 6.0.1 MySQL kept the first 191 characters of a longer id, so the grant went to whoever holds that prefix. [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids) has the query that finds those grants.
 - **On MySQL a write is refused while another spelling of its id is stored,** with `IAM_ENGINE_PARAM_INVALID` (`meta: { name, reason: 'collides' }`), on a table that still ignores case and accents, or trailing spaces. That covers a save, a `deleteRole` and a `deletePolicy`. An `updateAssignmentScope` is refused while a grant of another spelling sits at either scope, and returns `false` when only another spelling holds the grant. Reading attributes stored only under another spelling is refused the same way, so every check for that subject is denied, even one that only tests roles, and someone else can cause that until the migration runs. See [MySQL compares ids byte for byte](#mysql-compares-ids-byte-for-byte).
 - **The shipped MySQL schema needs MySQL 8.0.17 or later,** for `utf8mb4_0900_bin`. MariaDB has no such collation.
-- **drizzle-kit 0.31 quotes a MySQL unique index over an expression with a comma as column names.** It splits the parts of the index at every comma. The shipped schema gives the `coalesce` of `uq_iam_assignments_subject_role_scope` in two pieces, split at its comma, so the first migration comes out right. Do the same in a unique index of your own. A migration that adds such an index to a table that already exists comes out wrong whichever way you declare it, so write that line by hand, as step 3 of [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids) does.
+- **drizzle-kit 0.31 quotes a MySQL unique index over an expression with a comma as column names.** It splits the parts of the index at every comma. The shipped schema gives the `coalesce` of `uq_iam_assignments_subject_role_scope` in two pieces, split at its comma, so the first migration comes out right. Do the same in a unique index of your own. A migration that adds such an index to a table that already exists comes out wrong whichever way you declare it, so write that line by hand, as step 3 of [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids) does. And `drizzle-kit push` cannot read such an index back from the database, so it stops with `Expected string, received null` once the table has it: use `generate` and `migrate`.
 
 ## See also
 

@@ -180,7 +180,10 @@ column names, and MySQL refused the first migration (ERROR 1064). drizzle-kit
 compares an index by its parts joined at commas, so a migration generated over a
 6.0.0 snapshot leaves the index alone. A migration that adds the index to a
 table that already exists still comes out wrong, so that line is written by
-hand, as the MySQL upgrade on the Drizzle page does. SQLite uses two partial
+hand, as the MySQL upgrade on the Drizzle page does. `drizzle-kit push` cannot
+read the index back: MySQL reports the expression part with no column name, and
+push stops with `Expected string, received null` once the table has the index,
+as on 6.0.0. So MySQL takes `generate` and `migrate`. SQLite uses two partial
 indexes (`sqlite.schema.ts`): `uq_iam_assignments_subject_role_scope` covers the rows with
 a scope, `uq_iam_assignments_subject_role_global` the rows without one. All three
 mean the same thing, and all three are load-bearing: the adapter's insert-or-skip
