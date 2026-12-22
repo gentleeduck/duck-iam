@@ -174,7 +174,7 @@ The id is the other half of the same request, and it is easier to get wrong beca
 | --- | --- | --- |
 | `iamGuard` (express) | `req.params.id` | `opts.getResourceId(req)` |
 | `iamGuard` (hono) | `c.req.param('id')` | `opts.getResourceId(c)` |
-| `iamNestAccessGuard` | `request.params.id` | `opts.getResourceId(request)` |
+| `iamNestAccessGuard` | `request.params.id`, else Fastify's `request.params['*']` | `opts.getResourceId(request)` |
 | `withIamAccess` | `ctx.params.id` | `opts.getResourceId(req, params)` |
 | `createIamNextMiddleware` | nothing — middleware runs before routing and has no params | `opts.getResourceId(req, { action, resource, scope })`, **no default** |
 | `iamAccessMiddleware` (express, hono) | `getResource` returns it | — |
@@ -187,6 +187,8 @@ On a nested route the default names the wrong row. `/orgs/:id/posts/:postId` gua
 In Next.js middleware there is no id at all unless you extract one. `createIamNextMiddleware` matches a path prefix and knows the rule's `resource`, not which instance the path names, so a rule reading `resource.id` silently cannot fire — the same fail-open shape as an attribute rule with no `getResourceAttributes`. It has no default because only the rule's own path shape says which segment is the id.
 
 A catch-all route, `/files/*id` in Express 5 or `[...id]` in Next, hands over the list of path segments it matched, whatever the types say. The default of `getResourceId` joins it with `/` (`resourceIdOf`, `src/shared/resource-id.ts`), so `resource.id` is the path the route matched, such as `2026/plan.txt`. Passed on as a list it would equal no text, and a deny on `resource.id` would never fire; the engine refuses a request like that ([`core-engine.md`](./core-engine.md) §5.1).
+
+On Fastify, Nest's `@Get('files/*')` hands over the path as the text `params['*']`, and no `id`, so before 6.0.1 the Nest guard checked such a route with no id at all, and a deny on `secret.txt` never fired. Its default now reads `params['*']` when the route names no `:id` (`wildcardOf`), through the same `resourceIdOf`. The bare `/files/` gives `''`, which names no file: it is no id, as Express gives no parameter there.
 
 The default refuses a path that names a file in more than one way: an empty, `.` or `..` segment, or a `\`. `path.join` opens `x/../secret` as `secret`, and `path.resolve` opens `/secret` from the root, while a deny on `secret` sees neither. That holds for a plain `:id` as well, because Express, Nest and Hono decode a `%2F` in it into a `/`. `resourceIdOf` throws `IAM_VALIDATION_FAILED` before the attribute loader runs, so the check goes to `onError`. `@gentleduck/iam/server/generic` exports it as `iamResourceIdOf`, for a `getResourceId` of the app's own, which the guards pass on as it is: without it, a parameter of another name skips the refusal.
 
@@ -457,7 +459,7 @@ flowchart TD
     K -.->|throws| ERR
 ```
 
-Guard defaults (`src/server/nest/index.ts`): `getUserId` is `req.user?.id ?? req.user?.sub ?? null`; `getEnvironment` is `iamExtractEnvironment(req)` (so `ip` is `undefined` even though express-backed Nest has `req.ip`); `getResourceId` is `resourceIdOf(req.params?.id)`; `onUnauthorized` builds an `Error` with `status`/`statusCode` 401; `onError` returns `false`. The guard allows on an `onError` answer of `true` alone, awaited (`allowsOnError`): Nest lets a request through on any truthy answer, and a hook that only logs often returns one, as winston's `logger.error()` returns the logger.
+Guard defaults (`src/server/nest/index.ts`): `getUserId` is `req.user?.id ?? req.user?.sub ?? null`; `getEnvironment` is `iamExtractEnvironment(req)` (so `ip` is `undefined` even though express-backed Nest has `req.ip`); `getResourceId` is `resourceIdOf(req.params?.id ?? wildcardOf(req.params))`, Fastify's `params['*']` when the route names no `:id` (§2.7); `onUnauthorized` builds an `Error` with `status`/`statusCode` 401; `onError` returns `false`. The guard allows on an `onError` answer of `true` alone, awaited (`allowsOnError`): Nest lets a request through on any truthy answer, and a hook that only logs often returns one, as winston's `logger.error()` returns the logger.
 
 A missing subject id throws what `onUnauthorized` returns, so a client sees 401 for "not logged in" and Nest's 403 for a denied check, as on the other adapters. `getResourceAttributes` receives the resolved `{ action, resource, resourceId, scope }` because the right attributes depend on which resource and scope the check runs against; values must be `AttributeValue`, so use `null` for "absent", never `undefined`.
 

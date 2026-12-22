@@ -280,7 +280,7 @@ export function iamNestAccessGuard<
   const {
     getUserId = (req: NestRequest) => (req.user?.id as string) ?? (req.user?.sub as string) ?? null,
     getEnvironment = (req: NestRequest) => iamExtractEnvironment(req),
-    getResourceId = (req: NestRequest) => resourceIdOf(req.params?.id),
+    getResourceId = (req: NestRequest) => resourceIdOf(req.params?.id ?? wildcardOf(req.params)),
     getResourceAttributes,
     getScope,
     onUnauthorized = () => adminHttpError('Unauthorized', 401),
@@ -354,6 +354,16 @@ export function iamNestAccessGuard<
       return allowsOnError(toError(err), request)
     }
   }
+}
+
+/**
+ * The path a Fastify wildcard route, such as `@Get('files/*')`, matched: `params['*']`. The guard reads it when the
+ * route names no `:id`, as it reads the list Express 5's `/files/*id` gives, and `/files/` itself names no file.
+ * SECURITY: read only as `params.id`, the check ran with no id, and a deny on `secret.txt` never fired.
+ */
+function wildcardOf(params: NestRequest['params']): string | undefined {
+  const path = params?.['*']
+  return path === '' ? undefined : path
 }
 
 /**

@@ -169,6 +169,80 @@ describe('iamNestAccessGuard', () => {
     can.mockRestore()
   })
 
+  // SECURITY: on Fastify, `@Get('files/*')` gives the path it matched as `params['*']`. Read only as `params.id`, the
+  // check ran with no id, and a deny on `secret.txt` never fired.
+  describe("Fastify's wildcard", () => {
+    function fileHandler() {
+      const handler = function files() {}
+      Object.defineProperty(handler, '__accessMeta', { value: { action: 'read', resource: 'post' } })
+      return handler
+    }
+
+    async function idFor(params: Record<string, string>): Promise<unknown> {
+      const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+      await iamNestAccessGuard(engine)(makeCtx({ handler: fileHandler(), params, user: { id: 'u' } }))
+      const call = can.mock.calls[0]
+      can.mockRestore()
+      return call === undefined ? 'not checked' : call[2]?.id
+    }
+
+    it('is the id when the route names no :id', async () => {
+      expect(await idFor({ '*': 'secret.txt' })).toBe('secret.txt')
+      expect(await idFor({ '*': '2026/plan.txt' })).toBe('2026/plan.txt')
+    })
+
+    it("gives way to the route's :id", async () => {
+      expect(await idFor({ '*': 'rest', id: '42' })).toBe('42')
+    })
+
+    it('names no id for the bare directory, as Express gives no parameter there', async () => {
+      expect(await idFor({ '*': '' })).toBeUndefined()
+    })
+
+    // As Express 5's `/files/*id` list is: a path with an empty, `.` or `..` segment names the file in another way.
+    it('is refused when it names the file in more than one way', async () => {
+      for (const path of ['x/../secret.txt', '/secret.txt', 'secret.txt/', 'a//b', 'a\\..\\b']) {
+        expect(await idFor({ '*': path })).toBe('not checked')
+      }
+    })
+
+    it('meets a deny on the file it names', async () => {
+      const adapter = new IamMemoryAdapter({
+        assignments: { u: ['reader'] },
+        policies: [
+          {
+            algorithm: 'deny-overrides',
+            id: 'files',
+            name: 'files',
+            rules: [
+              {
+                actions: ['read'],
+                conditions: { all: [{ field: 'resource.id', operator: 'eq', value: 'secret.txt' }] },
+                effect: 'deny',
+                id: 'no-secret',
+                priority: 10,
+                resources: ['post'],
+              },
+              {
+                actions: ['read'],
+                conditions: { all: [{ field: 'action', operator: 'eq', value: 'read' }] },
+                effect: 'allow',
+                id: 'read',
+                priority: 1,
+                resources: ['post'],
+              },
+            ],
+          },
+        ],
+        roles: [{ id: 'reader', name: 'Reader', permissions: [{ action: 'read', resource: 'post' }] }],
+      })
+      const guard = iamNestAccessGuard(new IamEngine({ adapter, cacheTTL: 0 }))
+      const ctx = (path: string) => makeCtx({ handler: fileHandler(), params: { '*': path }, user: { id: 'u' } })
+      expect(await guard(ctx('secret.txt'))).toBe(false)
+      expect(await guard(ctx('public.txt'))).toBe(true)
+    })
+  })
+
   it('infer:true derives action from method and resource from path', async () => {
     const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
     const guard = iamNestAccessGuard(engine)
