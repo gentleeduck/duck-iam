@@ -8,9 +8,8 @@ returns, so a hook that threw stopped the process under Node's default rule for 
 async hook that rejected did the same, as an audit write to a sink that is down does. Every hook is now awaited and
 caught. A failing `onDenied` or `onUnauthorized` hands its error to `onError`, so the request gets a 500 by default, as
 on Hono and Next, and the default `onError` logs the hook's error with `console.error` first. A failing `onError` gets
-the default 500, and its error goes to `console.error` too. A hook that fails
-after it has answered keeps its answer. One that fails halfway through its answer has the response cut off, so the
-client is not left waiting.
+the default 500, and its error goes to `console.error` too. A hook that fails after it has answered keeps its answer.
+One that fails halfway through its answer has the response cut off, so the client is not left waiting.
 
 **An Express hook that sends nothing gets the default answer.** A hook that only logs, or only sets a status, left the
 request open until the client gave up. A hook may still answer after it returns, as `res.render` always does on
@@ -33,10 +32,10 @@ both modes, or the subject id when it allows. If it returns a number such as a d
 `row.is_admin === 1`. If it returns your own user object and that object has one of those fields, or holds only
 booleans, it is now refused: return the user's id instead.
 
-**The Express, Hono, Next and Nest gates await an async extractor.** `getAction`, `getResource`, `getEnvironment`, `getScope` and
-`getResourceId` are typed as synchronous, but one that is `async` in plain JavaScript or through a cast handed the
-engine its promise, so the check was denied or ran without the value, and a promise that rejected stopped the process.
-Each is now awaited when it answers a promise, and a rejection reaches `onError`.
+**The Express, Hono, Next and Nest gates await an async extractor.** `getAction`, `getResource`, `getEnvironment`,
+`getScope` and `getResourceId` are typed as synchronous, but one that is `async` in plain JavaScript or through a cast
+handed the engine its promise, so the check was denied or ran without the value, and a promise that rejected stopped the
+process. Each is now awaited when it answers a promise, and a rejection reaches `onError`.
 
 **Nest awaits an async error builder before it throws.** The guard's `onUnauthorized` and the admin operations'
 `onUnauthorized`, `onForbidden` and `onError` return the error to throw. One that is `async` in plain JavaScript or
