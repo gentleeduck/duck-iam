@@ -534,6 +534,9 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
 - Every id and scope column uses `utf8mb4_0900_bin`, which needs MySQL 8.0.17.
   MySQL's default, `utf8mb4_0900_ai_ci`, ignores case and accents, so before
   6.0.1 `ALICE` read the grants of `alice` and saving `ADMIN` overwrote `admin`.
+  A database whose default is `utf8mb4_unicode_ci` or `utf8mb4_general_ci`
+  ignores trailing spaces too, so there `alice ` did the same, and a trailing
+  space is enough for the lockout below.
   `utf8mb4_bin` is not enough: it ignores trailing spaces. On MySQL the adapter
   also keeps only rows whose ids are exactly the ones asked for (`_selectExact`,
   `_subjectAssignmentRows`, `isGrantAt`, all behind `_exactIds`), so a table not
