@@ -23,7 +23,9 @@ dropped and logged with `console.warn`, instead of throwing and stopping the pro
 would refuse the file, or hand a view it cannot find to its error handler, and close the connection. A file the hook
 started to send, or a view it started to render, within the second gets one more second. If one of your hooks answers
 more than a second after it returns, as one that waits on a slow callback can, it now loses its answer to the default:
-make the hook `async` and await that work, since the gate waits for an async hook.
+make the hook `async` and await that work, since the gate waits for an async hook. A `stream.pipeline` to the response
+after the default went out throws `ERR_STREAM_UNABLE_TO_PIPE` inside the hook's own timer, where the gate cannot catch
+it, and that stops the process. A hook that streams must start within the second, or check `res.writableEnded` first.
 
 **An admin `authorize` must return `true` or an actor to let a caller in.** The admin routers of all four frameworks
 took any truthy answer as a yes. In development mode `engine.check()` answers a decision object, which is truthy even
