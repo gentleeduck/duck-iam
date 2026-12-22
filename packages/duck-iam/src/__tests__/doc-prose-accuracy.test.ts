@@ -440,6 +440,21 @@ describe('the docs say which request data is only a claim', () => {
     expect(step).toMatch(/route handler/)
     expect(step).toContain('withIamAccess')
   })
+
+  // Step 0 named the rewrites in next.config alone, though a NextResponse.rewrite() of the app's own after the check
+  // leaves the page it serves as open, and it did not point at the Next page's warning, which gives the examples.
+  it("step 0 of the reference says a rule sees the path before the app's own rewrite, and points at the warning", () => {
+    const page = read('docs/duck-iam-docs/content/docs/integrations/server/next.mdx')
+    expect(sectionOf(page, '### Which path a rule sees')).toContain('title="A rule sees the path before the rewrites"')
+
+    const reference = read('packages/duck-iam/docs/reference/server.md')
+    const start = reference.indexOf('0. The paths a rule may see')
+    expect(start, 'step 0 of the middleware not found').toBeGreaterThan(-1)
+    const step = reference.slice(start, reference.indexOf('\n1. ', start))
+    expect(step).toMatch(/before a `NextResponse\.rewrite\(\)` of the app's own/)
+    expect(step).toContain('"A rule sees the path before the rewrites"')
+    expect(step).toContain('(https://gentleduck.org/duck-iam/duck-iam/integrations/server/next#which-path-a-rule-sees)')
+  })
 })
 
 describe('the engine reference keeps up with the config type', () => {
