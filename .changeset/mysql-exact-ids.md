@@ -19,10 +19,12 @@ soon as you upgrade. Where the row of another spelling cannot safely read as no 
 `IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'`. Reading attributes stored only under another spelling of the
 subject throws, so every check for that subject is denied. Saving a role, a policy or attributes, and deleting a role
 or a policy, throw while another spelling of the id is stored.
-Half of a surrogate pair is not another spelling: a database that keeps text as UTF-8 keeps it as U+FFFD, so a delete
-or a scope move by either form reaches that row. Moving a grant to another scope throws while a grant of
-another spelling sits at either scope, and returns `false` when only another spelling holds the grant. Revokes still
-reach every spelling, and a grant that collides with another spelling is skipped, so migrate.
+On Prisma and Drizzle, half of a surrogate pair is not another spelling: the database keeps it as U+FFFD, so a delete
+or a scope move by either form reaches that row. Redis has no scope move of its own, and the engine's move compares
+the scope as Redis gives it back, so there a move from such a scope moves nothing: move from the U+FFFD form instead.
+Moving a grant to another scope throws while a grant of another spelling sits at either scope, and returns `false`
+when only another spelling holds the grant. Revokes still reach every spelling, and a grant that collides with another
+spelling is skipped, so migrate.
 
 **Migrate MySQL, and look for colliding ids before you upgrade.** Run the three queries under "Upgrading MySQL to exact
 ids" on the Drizzle adapter page. Rewrite the rows of one user or role stored under two spellings to the spelling your
