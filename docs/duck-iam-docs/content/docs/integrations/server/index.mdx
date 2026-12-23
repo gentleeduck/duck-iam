@@ -259,26 +259,46 @@ import { readdirSync, realpathSync } from 'node:fs'
 
 const ROOT = realpathSync.native(FILES_DIR)
 
+/** No file under ROOT has this name as the disk stores it. */
+class NoSuchFile extends Error {}
+
 /**
  * The file's own path under ROOT, each name as its directory lists it. `secret.txt` gives `/secret.txt`, and so does
  * `SECRET.txt` on macOS and Windows. On a Linux mount that folds case, `SECRET.txt` is refused.
  */
 const realFileIdOf = (req: Request) => {
-  const names = path.relative(ROOT, realpathSync.native(path.join(ROOT, fileIdOf(req)))).split(path.sep)
+  let real: string
+  try {
+    real = realpathSync.native(path.join(ROOT, fileIdOf(req)))
+  } catch {
+    throw new NoSuchFile()
+  }
+  const names = path.relative(ROOT, real).split(path.sep)
   let dir = ROOT
   for (const name of names) {
-    if (!readdirSync(dir).includes(name)) throw new Error('Not the name the disk stores')
+    if (!readdirSync(dir).includes(name)) throw new NoSuchFile()
     dir = path.join(dir, name)
   }
   return `/${names.join('/')}`
 }
 
-app.get('/files/*path', iamGuard(engine, 'read', 'file', { getResourceId: realFileIdOf }), (req, res) => {
-  res.sendFile(fileIdOf(req), { root: FILES_DIR })
-})
+app.get(
+  '/files/*path',
+  iamGuard(engine, 'read', 'file', {
+    getResourceId: realFileIdOf,
+    // A refused name answers 404. Any other error, such as the store being down, stays a 500.
+    onError: (err, _req, res) => {
+      if (err instanceof NoSuchFile) res.status(404).json({ error: 'not found' })
+      else res.status(500).json({ error: 'internal error' })
+    },
+  }),
+  (req, res) => {
+    res.sendFile(fileIdOf(req), { root: FILES_DIR })
+  },
+)
 ```
 
-Write the rules with the names as the disk stores them. A symbolic link gets the id of the file it points to, and one that leads out of `ROOT` is refused. A hard link is another real path, so where the tree can hold hard links, key the rules on the record id. A file that is not there has no real path, so `realpathSync.native` throws, and the guard answers through `onError`, as it does for a name the loop refuses. The loop reads each directory on the path for every request, so where the files have records, their id is the cheaper key as well.
+Write the rules with the names as the disk stores them. A symbolic link gets the id of the file it points to, and one that leads out of `ROOT` is refused. A hard link is another real path, so where the tree can hold hard links, key the rules on the record id. A file that is not there has no real path, so `realpathSync.native` throws. The sample turns that, and a name the loop refuses, into `NoSuchFile`, which reaches the guard's `onError`, and answers 404. Do not answer such a request by returning no id instead: the guard would then check the type alone, and a rule on the type could let a link out of `ROOT` through. The loop reads each directory on the path for every request, so where the files have records, their id is the cheaper key as well.
 
 ### Owner checks
 
