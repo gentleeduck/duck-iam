@@ -4,7 +4,7 @@ description: Implement IamAdapter.IAdapter method by method, verify it with the 
 section: Integrations
 ---
 
-An adapter is the only thing the engine needs from your storage: nineteen methods, thirteen of them required, that read and write policies, roles, assignments, and subject attributes. Everything else (caching, timeouts, inheritance, evaluation) lives in the engine, so a custom adapter for DynamoDB, MongoDB, Firestore, Supabase, or an in-house API is usually a few hundred lines.
+An adapter is the only thing the engine needs from your storage: twenty methods, thirteen of them required, that read and write policies, roles, assignments, and subject attributes. Everything else (caching, timeouts, inheritance, evaluation) lives in the engine, so a custom adapter for DynamoDB, MongoDB, Firestore, Supabase, or an in-house API is usually a few hundred lines.
 
 ## Install
 
@@ -80,6 +80,8 @@ export namespace IamAdapter {
       ISubjectStore<TRole, TScope> {
     /** Re-bind to a driver handle, typically a transaction. Absent means `engine.withTransaction` throws `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL`. */
     withClient?(client: unknown): IAdapter<TAction, TResource, TRole, TScope>
+    /** Throw for an id this adapter cannot write. `import` asks it of every id before its first write. */
+    assertWritableId?(kind: 'policy' | 'role', id: string): void
   }
 }
 ```
@@ -90,7 +92,7 @@ export namespace IamAdapter {
 
 | Method | Required | Returns | Contract | Errors |
 | --- | --- | --- | --- | --- |
-| `listPolicies(opts?)` | yes | every stored policy | Order is irrelevant; the engine sorts nothing and evaluates all. Also used by `engine.healthCheck()` as the liveness probe. | Throw on backend failure, and **throw on a malformed policy row** rather than skipping it (see [Row validation](#row-validation)). |
+| `listPolicies(opts?)` | yes | every stored policy, each id once | Order is irrelevant; the engine sorts nothing and evaluates all. Two rows with one id are refused like a malformed row, and every request is denied, since the engine cannot tell which was meant. Also used by `engine.healthCheck()` as the liveness probe. | Throw on backend failure, and **throw on a malformed policy row** rather than skipping it (see [Row validation](#row-validation)). |
 | `getPolicy(id, opts?)` | yes | policy or `null` | `null` on miss, never `undefined` and never a throw for a missing id. | Backend failure, or a stored row that does not parse. |
 | `savePolicy(policy, opts?)` | yes | `void` | Upsert keyed on `policy.id`; a second save with the same id replaces the first. | Backend failure, or a policy the read path would later refuse - validate before writing, because a direct adapter call bypasses the admin API's checks. |
 | `deletePolicy(id)` | yes | `void` | Idempotent; deleting an unknown id resolves. | Backend failure. |
@@ -107,6 +109,7 @@ export namespace IamAdapter {
 | `revokeRoleMany?(rows)` | optional | `number[]` or `null` | The same for revokes. A row with no `scope` revokes the role in every scope. | As above. |
 | `getSubjectGrantBoundary?(subjectId, opts?)` | optional | `number` or `null` | Earliest **future** `startsAt` / `expiresAt` across the subject's grants, epoch ms, so the engine caps its cache entry there instead of serving a lapsed grant for a full TTL. `null` when nothing is time-boxed. If it fails, by throwing or by rejecting, the engine warns, answers with the roles it just read and caches nothing for that subject. | Backend failure. |
 | `withClient?(client)` | optional | `IAdapter` | Re-make this adapter against an opaque driver handle, keeping every other config field. Return a **new** adapter; a `return this` still commits inside a rolled-back transaction. Absent means `engine.withTransaction` throws `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL`. | — |
+| `assertWritableId?(kind, id)` | optional | `void` | Throw, as your writes would, for a policy or role id your store cannot write, such as one with a `/` for a REST path. `engine.admin.import` asks it of every id it would save or delete before its first write, so such an id cannot stop the import halfway. Leave it out when your store writes any id the validator takes. | The error your writes throw for that id. |
 | `getSubjectAttributes(subjectId, opts?)` | yes | `Attributes` | `{}` for an unknown subject. Return a fresh object, the engine may hold on to it. | Backend failure, or a corrupt stored blob (built-ins throw rather than return `{}` so a bad row does not silently widen access). |
 | `setSubjectAttributes(subjectId, attrs, opts?)` | yes | `void` | **Merge**, do not replace: keys absent from `attrs` survive, keys present are overwritten. A `null` value clears that key from the policy's point of view. | Backend failure, or an `attrs` that is not an object. |
 
@@ -394,13 +397,14 @@ runAdapterCompliance('DynamoAdapter', () => new DynamoAdapter(makeLocalDoc(), 'i
     assignRoleMany: false,
     revokeRoleMany: false,
     withClient: false,
+    assertWritableId: false,
   },
 })
 
 runEngineCapabilityCompliance('DynamoAdapter', () => new DynamoAdapter(makeLocalDoc(), 'iam-test'))
 ```
 
-`supports` decides which clauses are *registered*, and it is declared rather than probed. Declaring `true` for a method you do not implement fails in that method's clauses; declaring `false` for one you do implement leaves it untested. No clause covers `getSubjectGrantBoundary` or `withClient`, so test those two yourself. The second suite wraps your adapter in an `IamEngine` and asserts `admin.updateAssignmentScope`, `moveRoleScopes`, `assignRoles` and `revokeRoles` - every clause runs on every adapter, because the engine falls back for the three optional writes.
+`supports` decides which clauses are *registered*, and it is declared rather than probed. Declaring `true` for a method you do not implement fails in that method's clauses; declaring `false` for one you do implement leaves it untested. No clause covers `getSubjectGrantBoundary`, `withClient` or `assertWritableId`, so test those two yourself. The second suite wraps your adapter in an `IamEngine` and asserts `admin.updateAssignmentScope`, `moveRoleScopes`, `assignRoles` and `revokeRoles` - every clause runs on every adapter, because the engine falls back for the three optional writes.
 
 The suite asserts the contracts above with a real sequence of calls:
 
@@ -415,7 +419,7 @@ The HTTP adapter's compliance test is worth reading if you are building a remote
 
 <Steps>
   <Step>
-    **Implement the thirteen required methods** and decide which of the six optional ones you want. `getSubjectScopedRoles` if you use scoped roles at all; `updateAssignmentScope` if your store can move a grant in one write, because without it, moving an unscoped grant also removes the subject's scoped grants of that role; `withClient` if your backend has a transaction handle worth joining, since without it `engine.withTransaction` throws `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL`.
+    **Implement the thirteen required methods** and decide which of the seven optional ones you want. `getSubjectScopedRoles` if you use scoped roles at all; `updateAssignmentScope` if your store can move a grant in one write, because without it, moving an unscoped grant also removes the subject's scoped grants of that role; `withClient` if your backend has a transaction handle worth joining, since without it `engine.withTransaction` throws `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL`.
   </Step>
   <Step>
     **Make writes idempotent.** `savePolicy` / `saveRole` upsert on `id`; `assignRole` tolerates duplicates; `deletePolicy` / `deleteRole` / `revokeRole` resolve on unknown ids.

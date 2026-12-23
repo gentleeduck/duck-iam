@@ -565,7 +565,9 @@ condition nobody wrote.
 
 The tab is labelled *Metrics*; the pane titles itself *Telemetry*. It re-reads
 `engine.stats.get()` — and `metrics.snapshot()` when an aggregator was passed —
-every `pollMs` (default 1000).
+every `pollMs` (default 1000). A blocked panel calls neither: the guard runs
+before the first read that fills the initial render, not only before the poll
+(`src/dt/lib/metrics-panel.ts`).
 
 It polls rather than subscribes on purpose: the engine's `onMetrics` hook fires
 per decision, and rendering from it would put the devtools on the hot path of

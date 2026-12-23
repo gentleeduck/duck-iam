@@ -380,6 +380,40 @@ class FakeCluster implements IamRedis.ILike {
   }
 }
 
+/** Text as Redis keeps it, in UTF-8: a lone surrogate comes back as U+FFFD. */
+const wire = (text: string): string => Buffer.from(text, 'utf8').toString('utf8')
+
+/** {@link AuthFakeRedis} that sends every key, field and value through UTF-8, as Redis and ioredis do. */
+class Utf8FakeRedis extends AuthFakeRedis {
+  async get(key: string): Promise<string | null> {
+    return super.get(wire(key))
+  }
+  async set(key: string, value: string): Promise<unknown> {
+    return super.set(wire(key), wire(value))
+  }
+  async hset(key: string, field: string, value: string): Promise<number> {
+    return super.hset(wire(key), wire(field), wire(value))
+  }
+  async hget(key: string, field: string): Promise<string | null> {
+    return super.hget(wire(key), wire(field))
+  }
+  async hdel(key: string, ...fields: string[]): Promise<number> {
+    return super.hdel(wire(key), ...fields.map(wire))
+  }
+  async hgetall(key: string): Promise<Record<string, string>> {
+    return super.hgetall(wire(key))
+  }
+  async sadd(key: string, ...members: string[]): Promise<number> {
+    return super.sadd(wire(key), ...members.map(wire))
+  }
+  async srem(key: string, ...members: string[]): Promise<number> {
+    return super.srem(wire(key), ...members.map(wire))
+  }
+  async smembers(key: string): Promise<string[]> {
+    return super.smembers(wire(key))
+  }
+}
+
 // IamAdapter compliance - fresh AuthFakeRedis per call.
 runAdapterCompliance('IamRedisAdapter', () => new IamRedisAdapter({ client: new AuthFakeRedis() }), {
   supports: OPTIONAL_SUPPORT.IamRedisAdapter,
@@ -746,10 +780,525 @@ describe('IamRedisAdapter', () => {
       await expect(adapter.getRole('empty')).rejects.toThrow('IAM_UNREADABLE_ROLE')
     })
 
+    // SECURITY: reads go by hash field and the engine by id. A role block copied under a new field that kept the id it
+    // was copied with stood in for that role, and its holders got the copy's permissions.
+    it('listRoles and getRole refuse a role kept under a field that is not its id', async () => {
+      const errors: Array<{ msg: string; rowId: string }> = []
+      const adapter = new IamRedisAdapter<A, R, Ro, S>({
+        client: redis,
+        onPolicyError: (err, ctx) => errors.push({ msg: err.message, rowId: ctx.rowId }),
+      })
+      const viewer = { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] }
+      await redis.hset('roles', 'viewer', JSON.stringify(viewer))
+      // The viewer block, made into an editor under a new field, with the id it was copied with.
+      const copy = { ...viewer, name: 'Editor', permissions: [{ action: 'write', resource: 'post' }] }
+      await redis.hset('roles', 'editor', JSON.stringify(copy))
+      const detail = 'its id "viewer" is not the field it is stored under'
+
+      await expect(adapter.listRoles()).rejects.toMatchObject({
+        code: 'IAM_UNREADABLE_ROLE',
+        meta: { adapter: 'redis', detail, roleId: 'editor' },
+      })
+      await expect(adapter.getRole('editor')).rejects.toThrow('IAM_UNREADABLE_ROLE')
+      expect(await adapter.getRole('viewer')).toEqual(viewer)
+      expect(errors).toEqual([
+        { msg: `Invalid role "editor": ${detail}`, rowId: 'editor' },
+        { msg: `Invalid role "editor": ${detail}`, rowId: 'editor' },
+      ])
+    })
+
+    it('listPolicies and getPolicy refuse a policy kept under a field that is not its id', async () => {
+      const errors: Array<{ msg: string; rowId: string }> = []
+      const adapter = new IamRedisAdapter<A, R, Ro, S>({
+        client: redis,
+        onPolicyError: (err, ctx) => errors.push({ msg: err.message, rowId: ctx.rowId }),
+      })
+      // A copy that kept the id of the policy it came from, which then goes on deciding once that one is deleted.
+      const copy = { algorithm: 'deny-overrides', id: 'guard', name: 'Copy', rules: [] }
+      await redis.hset('policies', 'audit', JSON.stringify(copy))
+      const detail = 'its id "guard" is not the field it is stored under'
+
+      await expect(adapter.listPolicies()).rejects.toMatchObject({
+        code: 'IAM_UNREADABLE_POLICY',
+        meta: { adapter: 'redis', detail, policyId: 'audit' },
+      })
+      await expect(adapter.getPolicy('audit')).rejects.toThrow('IAM_UNREADABLE_POLICY')
+      expect(errors.map(({ rowId }) => rowId)).toEqual(['audit', 'audit'])
+      expect(errors[0]?.msg).toBe(`Invalid policy "audit": ${detail}`)
+    })
+
+    // `deleteRole` removes the role first, so a sweep that stopped at such a row would leave orphan grants and edges.
+    it('deleteRole still strips its edge from a role kept under a field that is not its id', async () => {
+      await redis.hset('roles', 'viewer', JSON.stringify({ id: 'viewer', name: 'Viewer', permissions: [] }))
+      const copy = { id: 'editor', inherits: ['viewer'], name: 'Copy', permissions: [] }
+      await redis.hset('roles', 'copy', JSON.stringify(copy))
+      await adapter.deleteRole('viewer')
+      expect(JSON.parse((await redis.hget('roles', 'copy')) ?? '{}').inherits ?? []).toEqual([])
+    })
+
     it('getSubjectAttributes throws on a stored empty string rather than reading it as {}', async () => {
       const adapter = new IamRedisAdapter<A, R, Ro, S>({ client: redis })
       await redis.set('attrs:user-1', '')
       await expect(adapter.getSubjectAttributes('user-1')).rejects.toMatchObject({ code: 'IAM_ATTRIBUTES_CORRUPT' })
+    })
+  })
+
+  // Redis keeps a hash field and a set member as UTF-8, where a lone surrogate becomes U+FFFD, and a JSON value as it
+  // is, since `JSON.stringify` writes the surrogate as an escape. So a role row keeps the surrogate while its grants come
+  // back with U+FFFD, and a deny that names the role reaches none of its holders. 6.0.0 saved such text.
+  describe('text that is not well-formed', () => {
+    const POST = { attributes: {}, type: 'post' as const }
+    const member: AccessControl.IRole<A, R, Ro, S> = {
+      id: 'member' as Ro,
+      name: 'Member',
+      permissions: [{ action: 'read', resource: 'post' }],
+    }
+    const lone: AccessControl.IRole<A, R, Ro, S> = {
+      id: 'r\uD800' as Ro,
+      name: 'Lone',
+      permissions: [{ action: 'write', resource: 'post' }],
+    }
+    const lonePolicy: AccessControl.IPolicy<A, R, Ro> = {
+      algorithm: 'deny-overrides',
+      id: 'p\uD800',
+      name: 'Lone',
+      rules: [],
+      version: 1,
+    }
+    const denyRead: AccessControl.IRule<A, R> = {
+      actions: ['read'],
+      conditions: { all: [] },
+      effect: 'deny',
+      id: 'deny',
+      priority: 1,
+      resources: ['post'],
+    }
+    const denyFor = (extra: Partial<AccessControl.IPolicy<A, R, Ro>>): AccessControl.IPolicy<A, R, Ro> => ({
+      algorithm: 'deny-overrides',
+      id: 'no-lone',
+      name: 'No lone',
+      rules: [denyRead],
+      version: 1,
+      ...extra,
+    })
+
+    /** A store as 6.0.0 wrote it, through a client that keeps fields and members as UTF-8. `member` is always there. */
+    async function stored(
+      rows: { roles?: AccessControl.IRole<A, R, Ro, S>[]; policies?: AccessControl.IPolicy<A, R, Ro>[] },
+      grants: string[],
+    ): Promise<Utf8FakeRedis> {
+      const client = new Utf8FakeRedis()
+      for (const role of [member, ...(rows.roles ?? [])]) await client.hset('roles', role.id, JSON.stringify(role))
+      for (const policy of rows.policies ?? []) await client.hset('policies', policy.id, JSON.stringify(policy))
+      await client.sadd('assignments:alice', ...grants)
+      return client
+    }
+
+    async function engineOn(client: Utf8FakeRedis) {
+      const { IamEngine } = await import('../../../core/engine')
+      const errors: unknown[] = []
+      const reported: string[] = []
+      const adapter = new IamRedisAdapter<A, R, Ro, S>({ client, onPolicyError: (err) => reported.push(err.message) })
+      const engine = new IamEngine<A, R, Ro, S>({
+        adapter,
+        cacheTTL: 0,
+        hooks: {
+          onError: (err) => {
+            errors.push(err)
+          },
+        },
+        mode: 'production',
+      })
+      return { adapter, engine, errors, reported }
+    }
+
+    // The reviewer's case. alice holds the role through a grant 6.0.0 wrote, `member` allows the read, and a policy
+    // denies it for the role. The grant reads back as `r\uFFFD`, so the deny matched nobody and the read went through.
+    it('a deny on a role 6.0.0 saved that way reaches its holder: every check denies, and onError names the row', async () => {
+      const client = await stored({ policies: [denyFor({ targets: { roles: [lone.id] } })], roles: [lone] }, [
+        `${lone.id}\0`,
+        'member\0',
+      ])
+      expect([...(client.rawSet('assignments:alice') ?? [])]).toEqual(['r\uFFFD\0', 'member\0'])
+      const { engine, errors, reported } = await engineOn(client)
+      expect(await engine.can('alice', 'read', POST)).toBe(false)
+      expect(errors).toEqual([
+        expect.objectContaining({ code: 'IAM_UNREADABLE_ROLE', meta: expect.objectContaining({ roleId: 'r\uFFFD' }) }),
+      ])
+      expect(reported).toEqual([
+        expect.stringMatching(/its id "r\\ud800" is not well-formed text.*save the row again under a well-formed id/),
+      ])
+    })
+
+    it.each([
+      ['in its targets', denyFor({ targets: { roles: [lone.id] } }), 'targets.roles[0]'],
+      [
+        'in a condition',
+        denyFor({
+          rules: [
+            { ...denyRead, conditions: { all: [{ field: 'subject.roles', operator: 'contains', value: lone.id }] } },
+          ],
+        }),
+        'rules[0].conditions.all[0].value',
+      ],
+    ])('a policy that names such a role %s is refused, though no row holds the role', async (_where, policy, path) => {
+      const client = await stored({ policies: [policy] }, [`${lone.id}\0`, 'member\0'])
+      const { adapter, engine, errors } = await engineOn(client)
+      await expect(adapter.listPolicies()).rejects.toMatchObject({
+        code: 'IAM_UNREADABLE_POLICY',
+        meta: {
+          detail: expect.stringContaining(`${path} is "r\\ud800", which is not well-formed text`),
+          policyId: 'no-lone',
+        },
+      })
+      expect(await engine.can('alice', 'read', POST)).toBe(false)
+      expect(errors).toEqual([expect.objectContaining({ code: 'IAM_UNREADABLE_POLICY' })])
+    })
+
+    it.each([
+      ['role', 'IAM_UNREADABLE_ROLE', { roleId: 'r\uFFFD' }],
+      ['policy', 'IAM_UNREADABLE_POLICY', { policyId: 'p\uFFFD' }],
+    ] as const)(
+      'a %s 6.0.0 saved under such an id is refused, and the error says what to do',
+      async (kind, code, meta) => {
+        const client = await stored(kind === 'role' ? { roles: [lone] } : { policies: [lonePolicy] }, ['member\0'])
+        const { adapter, engine, reported } = await engineOn(client)
+        await expect(kind === 'role' ? adapter.listRoles() : adapter.listPolicies()).rejects.toMatchObject({
+          code,
+          meta,
+        })
+        expect(reported).toEqual([
+          expect.stringMatching(
+            /is not well-formed text.*save the row again under a well-formed id, and delete this one/,
+          ),
+        ])
+        expect(await engine.can('alice', 'read', POST)).toBe(false)
+      },
+    )
+
+    it('a row under a field its id does not make is still refused, surrogate or not', async () => {
+      const client = new Utf8FakeRedis()
+      // A copy of the lone-surrogate role under another field, and a row whose id makes another U+FFFD field.
+      await client.hset('roles', 'other', JSON.stringify(lone))
+      const roles = new IamRedisAdapter<A, R, Ro, S>({ client, onPolicyError: () => {} })
+      await expect(roles.listRoles()).rejects.toMatchObject({ code: 'IAM_UNREADABLE_ROLE', meta: { roleId: 'other' } })
+      const other = new Utf8FakeRedis()
+      await other.hset('policies', 'q\uFFFD', JSON.stringify(lonePolicy))
+      const policies = new IamRedisAdapter<A, R, Ro, S>({ client: other, onPolicyError: () => {} })
+      await expect(policies.listPolicies()).rejects.toMatchObject({
+        code: 'IAM_UNREADABLE_POLICY',
+        meta: { policyId: 'q\uFFFD' },
+      })
+    })
+
+    // A grant can always be taken away, even one that can no longer be made.
+    it('a revoke or a delete with such an id still takes its grants away', async () => {
+      const child = { ...member, id: 'child' as Ro, inherits: [lone.id] }
+      const client = await stored({ roles: [lone, child] }, [`${lone.id}\0`, `${lone.id}\0org-1`, 'member\0'])
+      await client.sadd('assignments:bob', `${lone.id}\0`)
+      const { adapter } = await engineOn(client)
+      await adapter.revokeRole('alice', lone.id, 'org-1')
+      expect([...(client.rawSet('assignments:alice') ?? [])].sort()).toEqual(['member\0', 'r\uFFFD\0'])
+      await adapter.revokeRole('alice', lone.id)
+      expect([...(client.rawSet('assignments:alice') ?? [])]).toEqual(['member\0'])
+      await adapter.deleteRole(lone.id)
+      expect(client.rawSet('assignments:bob')?.size ?? 0).toBe(0)
+      expect([...(client.rawHash('roles')?.keys() ?? [])].sort()).toEqual(['child', 'member'])
+      expect(JSON.parse(client.rawHash('roles')?.get('child') ?? '{}').inherits ?? []).toEqual([])
+    })
+
+    it('assignRole refuses such a role or scope, which would land on another, and stores nothing', async () => {
+      const client = new Utf8FakeRedis()
+      const adapter = new IamRedisAdapter<A, R, Ro, S>({ client })
+      // A well-formed role whose id is what Redis makes of the other.
+      await adapter.saveRole({ ...member, id: 'r\uFFFD' as Ro })
+      await adapter.saveRole(member)
+      await expect(adapter.assignRole('alice', lone.id)).rejects.toMatchObject({
+        code: 'IAM_REDIS_ASSIGNMENT_ENCODING_INVALID',
+        meta: { field: 'role' },
+      })
+      await expect(adapter.assignRole('alice', member.id, 'org\uDFFF' as S)).rejects.toMatchObject({
+        code: 'IAM_REDIS_ASSIGNMENT_ENCODING_INVALID',
+        meta: { field: 'scope' },
+      })
+      expect(client.rawSet('assignments:alice')?.size ?? 0).toBe(0)
+    })
+
+    it('saveRole and savePolicy refuse text that is not well-formed, and store nothing', async () => {
+      const client = new Utf8FakeRedis()
+      const store = new IamRedisAdapter<A, R, Ro, S>({ client })
+      for (const [save, path] of [
+        [() => store.saveRole({ ...lone, id: 'r\uD800' as Ro }), 'id'],
+        [() => store.saveRole({ ...lone, id: 'r\uDC00x' as Ro }), 'id'],
+        [() => store.savePolicy({ ...lonePolicy, id: 'p\uDBFF' }), 'id'],
+        [() => store.saveRole({ ...member, inherits: [lone.id] }), 'inherits[0]'],
+        [() => store.saveRole({ ...member, scope: 'org\uD800' as S }), 'scope'],
+        [
+          () =>
+            store.saveRole({ ...member, permissions: [{ action: 'read', resource: 'post', scope: 'org\uDBFF' as S }] }),
+          'permissions[0].scope',
+        ],
+        [() => store.savePolicy(denyFor({ targets: { roles: [lone.id] } })), 'targets.roles[0]'],
+      ] as const) {
+        const err = await save().then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+        expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') && err.meta.issues).toEqual([
+          expect.stringMatching(new RegExp(`^INVALID_TYPE at "${path.replace(/[[\]]/g, '\\$&')}": "`)),
+        ])
+      }
+      expect([client.rawHash('roles')?.size ?? 0, client.rawHash('policies')?.size ?? 0]).toEqual([0, 0])
+      // A surrogate pair is well-formed, and keeps its field.
+      await store.saveRole({ ...lone, id: 'r\uD83D\uDE00' as Ro })
+      expect((await store.listRoles()).map((role) => role.id)).toEqual(['r\uD83D\uDE00'])
+    })
+
+    // 6.0.0 wrote such text where nothing compares it, such as a name cut inside an emoji. Refusing it on a read gains
+    // nothing and makes every check deny, so such a row is read as it was. A write refuses it, as every adapter does.
+    const cut = 'Owned by the team \uD83D'
+    const cutRole: AccessControl.IRole<A, R, Ro, S> = {
+      ...member,
+      description: cut,
+      id: 'editor' as Ro,
+      metadata: { 'k\uD800': cut },
+      name: 'Editor \uD83D',
+      permissions: [{ action: 'read', resource: 'post' }],
+    }
+    const cutPolicy = denyFor({
+      description: cut,
+      id: 'cut',
+      name: 'Cut \uD83D',
+      rules: [{ ...denyRead, description: cut, id: 'r\uD800', metadata: { note: cut }, resources: ['comment' as R] }],
+    })
+
+    it('a row 6.0.0 saved with such text only in a name, a description or metadata is read, and its holder is allowed', async () => {
+      const client = await stored({ policies: [cutPolicy], roles: [cutRole] }, ['editor\0'])
+      const { adapter, engine, errors, reported } = await engineOn(client)
+      expect((await adapter.listRoles()).find((role) => role.id === 'editor')?.name).toBe('Editor \uD83D')
+      expect((await adapter.getPolicy('cut'))?.description).toBe(cut)
+      expect(await engine.can('alice', 'read', POST)).toBe(true)
+      expect([errors, reported]).toEqual([[], []])
+    })
+
+    // SECURITY: Redis keeps such text as JSON, which a SQL store refuses, so a snapshot taken from Redis stopped an import
+    // into one halfway. Every adapter refuses the row whole.
+    it('saveRole and savePolicy refuse such text where nothing compares it too, and write nothing', async () => {
+      const client = new Utf8FakeRedis()
+      const store = new IamRedisAdapter<A, R, Ro, S>({ client })
+      await expect(
+        store.saveRole({ ...member, permissions: [{ action: 'read\uDC00' as A, resource: 'post' }] }),
+      ).rejects.toMatchObject({ code: 'IAM_VALIDATION_FAILED' })
+      await expect(store.saveRole(cutRole)).rejects.toMatchObject({ code: 'IAM_VALIDATION_FAILED' })
+      await expect(store.savePolicy(cutPolicy)).rejects.toMatchObject({ code: 'IAM_VALIDATION_FAILED' })
+      expect([client.rawHash('roles')?.size ?? 0, client.rawHash('policies')?.size ?? 0]).toEqual([0, 0])
+    })
+
+    it.each([
+      ['its scope', { ...member, scope: 'org\uD800' as S }, 'scope'],
+      [
+        "a permission's scope",
+        { ...member, permissions: [{ action: 'read', resource: 'post', scope: 'org\uD800' as S }] },
+        'permissions[0].scope',
+      ],
+      [
+        "a permission's condition",
+        {
+          ...member,
+          permissions: [
+            {
+              action: 'read',
+              conditions: { all: [{ field: 'scope', operator: 'eq', value: 'org\uD800' }] },
+              resource: 'post',
+            },
+          ],
+        },
+        'permissions[0].conditions.all[0].value',
+      ],
+    ] as const)('a role 6.0.0 saved with such text in %s is refused, and says where', async (_where, role, path) => {
+      const client = new Utf8FakeRedis()
+      await client.hset('roles', role.id, JSON.stringify(role))
+      const store = new IamRedisAdapter<A, R, Ro, S>({ client, onPolicyError: () => {} })
+      await expect(store.listRoles()).rejects.toMatchObject({
+        code: 'IAM_UNREADABLE_ROLE',
+        meta: {
+          detail: expect.stringContaining(`${path} is "org\\ud800", which is not well-formed text`),
+          roleId: 'member',
+        },
+      })
+    })
+
+    // A field is kept as UTF-8, so `r\uD800` reaches the field of the well-formed `r\uFFFD`, which it does not name.
+    it('getRole and getPolicy with such an id answer null when they reach a well-formed row of the U+FFFD form', async () => {
+      const client = new Utf8FakeRedis()
+      const reported: string[] = []
+      const store = new IamRedisAdapter<A, R, Ro, S>({ client, onPolicyError: (err) => reported.push(err.message) })
+      await store.saveRole({ ...member, id: 'r\uFFFD' as Ro })
+      await store.savePolicy({ ...lonePolicy, id: 'p\uFFFD' })
+      expect(await store.getRole('r\uD800' as Ro)).toBeNull()
+      expect(await store.getPolicy('p\uDBFF')).toBeNull()
+      expect(reported).toEqual([])
+      expect([(await store.getRole('r\uFFFD' as Ro))?.id, (await store.getPolicy('p\uFFFD'))?.id]).toEqual([
+        'r\uFFFD',
+        'p\uFFFD',
+      ])
+    })
+
+    it('getRole with such an id still refuses the row 6.0.0 saved under it', async () => {
+      const client = await stored({ roles: [lone] }, [])
+      const { adapter } = await engineOn(client)
+      await expect(adapter.getRole(lone.id)).rejects.toMatchObject({ code: 'IAM_UNREADABLE_ROLE' })
+    })
+
+    // A UI shows the role as Redis keeps its field, `r\uFFFD`, while its children name it as their JSON keeps it.
+    it('deleteRole by the U+FFFD form takes the edge 6.0.0 wrote with the original id out of its children', async () => {
+      const child = { ...member, id: 'child' as Ro, inherits: [lone.id, 'r\uDBFF', 'member'] }
+      const client = await stored({ roles: [lone, child] }, [`${lone.id}\0`, 'member\0'])
+      const { adapter, engine } = await engineOn(client)
+      await expect(adapter.listRoles()).rejects.toMatchObject({ code: 'IAM_UNREADABLE_ROLE' })
+      await engine.admin.deleteRole('r\uFFFD' as Ro)
+      expect(JSON.parse(client.rawHash('roles')?.get('child') ?? '{}').inherits).toEqual(['member'])
+      expect((await adapter.listRoles()).map((role) => role.id).sort()).toEqual(['child', 'member'])
+      expect([...(client.rawSet('assignments:alice') ?? [])]).toEqual(['member\0'])
+      expect(await engine.can('alice', 'read', POST)).toBe(true)
+    })
+
+    // `import` checks each row before it writes any. Redis refused such text only inside `savePolicy` and `saveRole`,
+    // so a refused row stopped the import halfway: a wider allow written, and the deny after it not.
+    describe('import', () => {
+      const SECRET = { attributes: {}, type: 'secret' as R }
+      const allowAll = denyFor({
+        id: 'allow-all',
+        rules: [{ ...denyRead, effect: 'allow', id: 'all', resources: ['*'] }],
+      })
+      const denySecret = denyFor({ id: 'deny-secret', rules: [{ ...denyRead, resources: ['secret' as R] }] })
+      const snapshot = (policies: AccessControl.IPolicy<A, R, Ro>[], roles: AccessControl.IRole<A, R, Ro, S>[]) =>
+        ({ exportedAt: '', policies, roles, schemaVersion: 1 }) as const
+      const raw = (client: Utf8FakeRedis) => [
+        [...(client.rawHash('policies')?.entries() ?? [])],
+        [...(client.rawHash('roles')?.entries() ?? [])],
+      ]
+
+      it.each(['merge', 'replace'] as const)(
+        'in %s mode refuses a policy whose description is cut inside an emoji, and writes nothing',
+        async (mode) => {
+          const kept = denyFor({ id: 'kept', rules: [{ ...denyRead, resources: ['secret' as R] }] })
+          const client = await stored({ policies: [kept] }, ['member\0'])
+          const { engine } = await engineOn(client)
+          const before = raw(client)
+          const refused = await engine.admin
+            .import(snapshot([allowAll, { ...lonePolicy, description: cut, id: 'cut' }, denySecret], [member]), {
+              mode,
+            })
+            .then(
+              () => undefined,
+              (err: unknown) => err,
+            )
+          expect(refused).toMatchObject({ code: 'IAM_VALIDATION_FAILED' })
+          expect(raw(client)).toEqual(before)
+          expect(await engine.can('alice', 'read', SECRET)).toBe(false)
+        },
+      )
+
+      it.each([
+        ['merge', 'policy'],
+        ['replace', 'policy'],
+        ['merge', 'role'],
+        ['replace', 'role'],
+      ] as const)(
+        'in %s mode refuses a middle %s with such text where it is compared, and writes nothing',
+        async (mode, kind) => {
+          const kept = denyFor({ id: 'kept', rules: [{ ...denyRead, resources: ['secret' as R] }] })
+          const client = await stored({ policies: [kept] }, ['member\0'])
+          const { engine } = await engineOn(client)
+          const before = raw(client)
+          const middlePolicy = denyFor({ id: 'middle', targets: { roles: [lone.id] } })
+          const middleRole = { ...member, id: 'middle' as Ro, inherits: [lone.id] }
+          const refused = await engine.admin
+            .import(
+              kind === 'policy'
+                ? snapshot([allowAll, middlePolicy, denySecret], [member])
+                : snapshot([allowAll, denySecret], [member, middleRole, { ...member, id: 'last' as Ro }]),
+              { mode },
+            )
+            .then(
+              () => undefined,
+              (err: unknown) => err,
+            )
+          expect(hasIamErrorCode(refused, 'IAM_VALIDATION_FAILED')).toBe(true)
+          expect(raw(client)).toEqual(before)
+          expect(await engine.can('alice', 'read', SECRET)).toBe(false)
+        },
+      )
+    })
+
+    // A subject id is part of the keys of its grants and attributes, which Redis keeps as UTF-8 too. So `x\uD800`,
+    // `x\uDBFF` and the well-formed `x\uFFFD` shared one key, and each read the roles and attributes of the others.
+    describe('a subject id', () => {
+      const admin = {
+        ...member,
+        id: 'admin' as Ro,
+        permissions: [{ action: 'read' as const, resource: 'post' as const }],
+      }
+
+      /** `x\uFFFD`, a well-formed id, holds `admin` and has attributes. */
+      async function storedForX(): Promise<Utf8FakeRedis> {
+        const client = await stored({ roles: [admin] }, ['member\0'])
+        await client.sadd('assignments:x\uFFFD', 'admin\0', 'admin\0org-1')
+        await client.set('attrs:x\uFFFD', JSON.stringify({ tier: 'gold' }))
+        return client
+      }
+
+      it('that is not well-formed does not read the roles or attributes kept for another', async () => {
+        const client = await storedForX()
+        const { adapter, engine, errors } = await engineOn(client)
+        for (const id of ['x\uD800', 'x\uDBFF']) {
+          for (const read of [
+            () => adapter.getSubjectRoles(id),
+            () => adapter.getSubjectScopedRoles(id),
+            () => adapter.getSubjectAttributes(id),
+          ]) {
+            const err = await read().then(
+              () => undefined,
+              (e: unknown) => e,
+            )
+            expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') && err.meta.issues).toEqual([
+              expect.stringMatching(/^INVALID_TYPE at "subjectId": "subjectId" must be well-formed text/),
+            ])
+          }
+          expect(await engine.can(id, 'read', POST)).toBe(false)
+        }
+        expect(errors).toEqual([
+          expect.objectContaining({ code: 'IAM_VALIDATION_FAILED' }),
+          expect.objectContaining({ code: 'IAM_VALIDATION_FAILED' }),
+        ])
+        // The id the key belongs to reads it as before.
+        expect(await adapter.getSubjectRoles('x\uFFFD')).toEqual(['admin'])
+        expect(await adapter.getSubjectAttributes('x\uFFFD')).toEqual({ tier: 'gold' })
+        expect(await engine.can('x\uFFFD', 'read', POST)).toBe(true)
+      })
+
+      it('that is not well-formed is refused by assignRole and setSubjectAttributes, and nothing is stored', async () => {
+        const client = await storedForX()
+        const { adapter } = await engineOn(client)
+        for (const write of [
+          () => adapter.assignRole('y\uD800', member.id),
+          () => adapter.setSubjectAttributes('y\uD800', { tier: 'gold' }),
+        ]) {
+          await expect(write()).rejects.toMatchObject({ code: 'IAM_VALIDATION_FAILED' })
+        }
+        expect([client.rawSet('assignments:y\uFFFD')?.size ?? 0, await client.get('attrs:y\uFFFD')]).toEqual([0, null])
+      })
+
+      // A grant 6.0.0 made under such an id must still be removable.
+      it('that is not well-formed still has its grants taken away by revokeRole', async () => {
+        const client = await storedForX()
+        const { adapter } = await engineOn(client)
+        await adapter.revokeRole('x\uD800', admin.id, 'org-1')
+        expect([...(client.rawSet('assignments:x\uFFFD') ?? [])]).toEqual(['admin\0'])
+        await adapter.revokeRole('x\uDBFF', admin.id)
+        expect(client.rawSet('assignments:x\uFFFD')?.size ?? 0).toBe(0)
+      })
     })
   })
 

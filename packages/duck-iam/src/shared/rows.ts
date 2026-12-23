@@ -3,6 +3,7 @@ import type { AccessControl } from '../core/types'
 import type { IamValidate } from '../core/validate'
 import { validatePolicy, validateRole } from '../core/validate'
 import { iamCopyRow, iamLostInCopy, iamLostKeyIssue, iamUnwritableAsJson } from './row-copy'
+import { assertStorableRow } from './storable'
 
 export { iamCloneRow } from './row-copy'
 
@@ -21,11 +22,13 @@ function assertValid(kind: 'policy' | 'role', issues: readonly IamValidate.IIssu
  *   `IAM_VALIDATION_FAILED` does not carry it.
  * @param policy  - The policy as the caller passed it, or the copy that is stored; `unknown` because it checks untrusted
  *   input.
- * @throws When {@link validatePolicy} reports any error-level issue.
+ * @throws When {@link validatePolicy} reports any error-level issue, or the row holds a value a store would refuse or
+ *   keep as another ({@link assertStorableRow}).
  */
 export function iamAssertSavablePolicy(adapter: string, policy: unknown): void {
   void adapter
   assertValid('policy', validatePolicy(policy).issues)
+  assertStorableRow('policy', policy)
 }
 
 /**
@@ -35,11 +38,13 @@ export function iamAssertSavablePolicy(adapter: string, policy: unknown): void {
  *   `IAM_VALIDATION_FAILED` does not carry it.
  * @param role    - The role as the caller passed it, or the copy that is stored; `unknown` because it checks untrusted
  *   input.
- * @throws When {@link validateRole} reports any error-level issue.
+ * @throws When {@link validateRole} reports any error-level issue, or the row holds a value a store would refuse or
+ *   keep as another ({@link assertStorableRow}).
  */
 export function iamAssertSavableRole(adapter: string, role: unknown): void {
   void adapter
   assertValid('role', validateRole(role).issues)
+  assertStorableRow('role', role)
 }
 
 /**
@@ -158,7 +163,8 @@ export function iamUnreadableRole(adapter: string, id: string, detail: string): 
 }
 
 /**
- * The role rewritten without the `inherits` entry naming `deletedId`, or `null` when it never named it.
+ * The role rewritten without the `inherits` entries naming `deletedId`, or `null` when it never named it.
+ * `keptAs` gives an id as the store keeps it, so an edge and the deleted id are compared in that form.
  * SECURITY: an orphan edge re-attaches if the id is recreated, exactly as an orphan grant would.
  */
 export function iamRoleWithoutInherit<
@@ -169,10 +175,12 @@ export function iamRoleWithoutInherit<
 >(
   role: AccessControl.IRole<TAction, TResource, TRole, TScope>,
   deletedId: string,
+  keptAs: (id: string) => string = (id) => id,
 ): AccessControl.IRole<TAction, TResource, TRole, TScope> | null {
   const inherits = role.inherits
-  if (!Array.isArray(inherits) || !inherits.includes(deletedId)) return null
-  const kept = inherits.filter((parent) => parent !== deletedId)
+  const gone = keptAs(deletedId)
+  if (!Array.isArray(inherits) || !inherits.some((parent) => keptAs(parent) === gone)) return null
+  const kept = inherits.filter((parent) => keptAs(parent) !== gone)
   const { inherits: _dropped, ...rest } = role
   // An absent `inherits` is how every writer spells "inherits nothing"; an empty array is not the same row.
   return kept.length === 0 ? rest : { ...rest, inherits: kept }

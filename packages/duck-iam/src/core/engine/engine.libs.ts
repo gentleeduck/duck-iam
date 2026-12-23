@@ -1,7 +1,9 @@
 import { iamCopyRow, iamLostInCopy, iamLostKeyIssue, iamUnwritableAsJson } from '../../shared/row-copy'
 import { iamAssertAssignableScope } from '../../shared/scope'
+import { assertStorableRow } from '../../shared/storable'
 import { iamAsRoleLiteral } from '../../shared/tenant-literals'
 import { textListProblem } from '../../shared/text-list'
+import { assertWellFormedId, illFormedRequestText, isWellFormedText } from '../../shared/well-formed'
 import type { Batch } from '../batch'
 import { appliedRows, batchResult, loopFallback } from '../batch'
 import { matchesUnconditionally } from '../conditions/conditions'
@@ -377,12 +379,26 @@ export interface IRowCaps {
   readonly maxRoles: number
 }
 
-/** The rows of a list that was read, or none when the adapter could not read one of them. */
-function readableOrNone<TRow>(result: PromiseSettledResult<TRow[]>): readonly TRow[] {
+/** The rows of a list that was read, or `undefined` when the adapter could not read one of them. */
+function readableOrUnknown<TRow>(result: PromiseSettledResult<TRow[]>): readonly TRow[] | undefined {
   if (result.status === 'fulfilled') return result.value
   const reason: unknown = result.reason
-  if (hasIamErrorCode(reason, 'IAM_UNREADABLE_POLICY') || hasIamErrorCode(reason, 'IAM_UNREADABLE_ROLE')) return []
+  if (hasIamErrorCode(reason, 'IAM_UNREADABLE_POLICY') || hasIamErrorCode(reason, 'IAM_UNREADABLE_ROLE'))
+    return undefined
   throw reason
+}
+
+/** The rows of a list that was read, or none when the adapter could not read one of them. */
+function readableOrNone<TRow>(result: PromiseSettledResult<TRow[]>): readonly TRow[] {
+  return readableOrUnknown(result) ?? []
+}
+
+/**
+ * The rows with each id once: the last row of the id, at the place of its first, as writing the rows in order leaves
+ * a store that lists them in the order they were written.
+ */
+function lastOfEachId<TRow extends { readonly id: string }>(rows: readonly TRow[]): TRow[] {
+  return [...new Map(rows.map((row) => [row.id, row])).values()]
 }
 
 /** The rows a store holds once `written` are saved over `stored`: the last row of each id. */
@@ -924,6 +940,9 @@ export function enrichSubjectWithScopedRoles<TScope extends string = string>(
   // that went missing, and one in the request as well is no reason to grant what the role does.
   if (scope == null || scope === '') return subject
   refuseProblem(typeof scope === 'string' ? undefined : '`scope` is not a string')
+  // SECURITY: here, before `beforeEvaluate` runs. A hook that made `org\uD800` into `org\uFFFD` would pass the check
+  // after it, with none of the roles held in `org\uFFFD` merged, a ban among them.
+  if (!isWellFormedText(scope)) refuseProblem(illFormedRequestText('scope'))
   if (subject.scopedRoles == null || subject.scopedRoles.length === 0) return subject
   refuseProblem(scopedRolesProblem(subject.scopedRoles))
 
@@ -953,6 +972,124 @@ export function enrichSubjectWithScopedRoles<TScope extends string = string>(
 
   const mergedRoles = [...new Set([...subject.roles, ...extraRoles])]
   return withRoles(subject, mergedRoles)
+}
+
+/**
+ * What a policy can vote: nothing, only deny, only allow, or both.
+ * NOTE: an allow whose conditions can fail votes the default effect, deny, where its action and resource match. Under
+ * the default combine every applicable policy must allow, so such an allow takes access away too.
+ */
+type Votes = 'none' | 'deny' | 'allow' | 'both'
+function votesOf(policy: AccessControl.IPolicy): Votes {
+  let deny = false
+  let allow = false
+  for (const rule of policy.rules) {
+    if (rule.effect === 'deny') deny = true
+    else if (rule.effect === 'allow' && matchesUnconditionally(rule.conditions)) allow = true
+    else return 'both'
+  }
+  if (deny) return allow ? 'both' : 'deny'
+  return allow ? 'allow' : 'none'
+}
+
+/**
+ * The order of an import's writes. A write that can only take access away (saving a policy that only denies, deleting
+ * one that only allows, or saving a row as it is stored) goes first, so a store that fails among them allows no more
+ * than the old rows. A write that can only add access goes last, so a store that fails among them allows no more than
+ * the snapshot. A write that can do both goes between: a policy save that drops nothing the stored policy denied, the
+ * other policy saves, the roles, the stale roles' deletes, then the stale policies' deletes. A role grants its holders
+ * and, under the default combine, takes its permissions away from everyone else, so it can do both.
+ * SECURITY: every write that drops a deny comes after every write that brings one, except that two saves which each
+ * drop one keep the snapshot's order. When at most one write can do both, no failure leaves the store allowing what
+ * neither the old rows nor the snapshot allow; `import-validates-before-write.test.ts` checks it at random.
+ * SECURITY: the policy steps need the stored policies, and without them no order holds. An allow-only save over a row
+ * that only allowed can take access away and goes before the roles; over no row it only adds access and goes after
+ * them. So an import that cannot read the stored policies stops before any write.
+ */
+const IMPORT_STEP = {
+  narrows: 0,
+  bothDroppingNothing: 1,
+  both: 2,
+  roleSave: 3,
+  roleDelete: 4,
+  policyDeleteBoth: 5,
+  widens: 6,
+  staleDenyDelete: 7,
+} as const
+
+/**
+ * The {@link IMPORT_STEP} of a policy write that replaces what `removed` voted with what `added` votes.
+ * @param keeps - Whether the policy saved keeps all the stored one denied; see {@link keepsWhatItDenied}.
+ */
+function policyWriteStep(removed: Votes, added: Votes, kind: 'save' | 'delete', keeps = false): number {
+  const narrows = removed === 'allow' || added === 'deny' || removed === 'both' || added === 'both'
+  const widens = removed === 'deny' || added === 'allow' || removed === 'both' || added === 'both'
+  if (!widens) return IMPORT_STEP.narrows
+  if (!narrows) return kind === 'delete' ? IMPORT_STEP.staleDenyDelete : IMPORT_STEP.widens
+  if (kind === 'delete') return IMPORT_STEP.policyDeleteBoth
+  return keeps || removed === 'none' || removed === 'allow' ? IMPORT_STEP.bothDroppingNothing : IMPORT_STEP.both
+}
+
+/** `value` as JSON with each object's keys sorted, since a store can keep them in another order. */
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) =>
+    v !== null && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(
+          Object.keys(v)
+            .sort()
+            .map((k) => [k, (v as Record<string, unknown>)[k]]),
+        )
+      : v,
+  )
+}
+
+/** Whether two versions of a policy decide alike: the same algorithm, targets and rules, whatever their names say. */
+function votesAlike(a: AccessControl.IPolicy, b: AccessControl.IPolicy): boolean {
+  const decides = (p: AccessControl.IPolicy) => ({
+    algorithm: p.algorithm,
+    rules: p.rules.map((r) => [r.effect, r.actions, r.resources, r.conditions ?? null, r.priority]),
+    targets: p.targets ?? null,
+  })
+  return canonicalJson(decides(a)) === canonicalJson(decides(b))
+}
+
+/** A rule as JSON of what decides it, without its id or description. */
+function decidingRule(rule: AccessControl.IRule): string {
+  return canonicalJson([rule.effect, rule.actions, rule.resources, rule.conditions ?? null, rule.priority])
+}
+
+/**
+ * Whether `next` still denies all that `stored` denied: both `deny-overrides` with the same targets, every deny rule of
+ * `stored` in `next` as it was, and no allow in `stored` with a condition, since an allow added beside it can take its
+ * place where the condition fails. Under `deny-overrides` a deny that matches decides, whatever else the policy holds.
+ */
+function keepsWhatItDenied(stored: AccessControl.IPolicy, next: AccessControl.IPolicy): boolean {
+  if (stored.algorithm !== 'deny-overrides' || next.algorithm !== 'deny-overrides') return false
+  if (canonicalJson(stored.targets ?? null) !== canonicalJson(next.targets ?? null)) return false
+  const kept = new Set(next.rules.map(decidingRule))
+  return stored.rules.every((rule) =>
+    rule.effect === 'allow' ? matchesUnconditionally(rule.conditions) : kept.has(decidingRule(rule)),
+  )
+}
+
+/** Whether two versions of a role grant alike: the same permissions, parents and scope. */
+function grantsAlike(a: AccessControl.IRole, b: AccessControl.IRole): boolean {
+  const grants = (r: AccessControl.IRole) => [r.permissions, r.inherits ?? [], r.scope ?? null]
+  return canonicalJson(grants(a)) === canonicalJson(grants(b))
+}
+
+/**
+ * Asks the adapter whether it can write each id, before the first write of an import. An adapter that writes any id
+ * has no {@link IamAdapter.IAdapter.assertWritableId}.
+ */
+function assertWritableIds(
+  adapter: IamAdapter.IAdapter,
+  policies: readonly { readonly id: string }[],
+  roles: readonly { readonly id: string }[],
+): void {
+  if (adapter.assertWritableId === undefined) return
+  for (const p of policies) adapter.assertWritableId('policy', p.id)
+  for (const r of roles) adapter.assertWritableId('role', r.id)
 }
 
 /** An actor as an event spread, so an unattributed event has no `actor` key rather than `undefined`. */
@@ -1025,6 +1162,12 @@ export function createAdmin<
     mutations?: { emit(event: IamEngineTypes.IMutationEvent<TRole, TScope>): void | Promise<void> }
     /** The engine's `maxPolicies` and `maxRoles`, which a write must not take the store past. */
     rowCaps: IRowCaps
+    /**
+     * `true` when the engine's `policyCombine` is `'first-applicable'`, where the order of the policy list decides. An
+     * import then saves the policies in the snapshot's order, as an adapter that lists rows in the order they were
+     * written keeps it.
+     */
+    orderedPolicies?: boolean
   },
 ): IamEngineTypes.IAdmin<TAction, TResource, TRole, TScope> {
   /** Runs one adapter call under `adapterTimeoutMs`; unbounded when the caller wired no `withTimeout`. */
@@ -1044,6 +1187,17 @@ export function createAdmin<
   const storedRowsToCount = async () => {
     const [policies, roles] = await Promise.allSettled(listStored())
     return [readableOrNone(policies), readableOrNone(roles)] as const
+  }
+  /**
+   * The stored rows a merge plans against. Policies it cannot read stop it, with the adapter's error, which names the
+   * row; see {@link IMPORT_STEP}. Roles it cannot read come back `undefined`, and the merge goes on: every role save
+   * is planned as one that can both grant and take away, whatever was stored, and only a role saved as it was stored,
+   * which changes nothing, would go earlier.
+   */
+  const storedRowsToMerge = async () => {
+    const [policies, roles] = await Promise.allSettled(listStored())
+    if (policies.status === 'rejected') throw policies.reason
+    return [policies.value, readableOrUnknown(roles)] as const
   }
   /**
    * Refuses a write after which the engine would not load the store: more policies than `maxPolicies`, more roles than
@@ -1094,6 +1248,19 @@ export function createAdmin<
     assertNonEmptyStringParam('roleId', roleId)
     assertOptionalNonEmptyStringParam('scope', scope)
     assertAssignableScope(scope, intent)
+    // SECURITY: the store keeps a grant as UTF-8, where half of a surrogate pair becomes U+FFFD, so it would be kept
+    // for another subject, role or scope. A lookup is not refused, so what 6.0.0 stored that way can still be revoked.
+    if (intent === 'grant') {
+      assertWellFormedId('subjectId', subjectId)
+      assertWellFormedId('roleId', roleId)
+      assertWellFormedId('scope', scope)
+    }
+  }
+  /** A move writes a grant at `toScope`, so it names well-formed text; `fromScope` is a lookup, as a revoke is. */
+  const assertWellFormedMove = (subjectId: string, roleId: string, toScope: string | undefined): void => {
+    assertWellFormedId('subjectId', subjectId)
+    assertWellFormedId('roleId', roleId)
+    assertWellFormedId('toScope', toScope)
   }
   const sink = engine.mutations
   /**
@@ -1240,6 +1407,7 @@ export function createAdmin<
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       const { validatePolicy } = await _getValidate()
       const row = savableCopy('policy', policy, validatePolicy)
+      assertStorableRow('policy', row)
       const [policies, roles] = await storedRowsToCount()
       await assertStoreFits('policy', rowsAfterWrite(policies, [row]), roles)
       await writeThenInvalidate(
@@ -1268,6 +1436,7 @@ export function createAdmin<
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       const { validateRole } = await _getValidate()
       const row = savableCopy('role', role, validateRole)
+      assertStorableRow('role', row)
       const [policies, roles] = await storedRowsToCount()
       await assertStoreFits('role', policies, rowsAfterWrite(roles, [row]))
       await writeThenInvalidate(
@@ -1335,6 +1504,7 @@ export function createAdmin<
       // `'*'` may be moved off, never to.
       assertAssignableScope(fromScope, 'lookup')
       assertAssignableScope(toScope, 'grant')
+      assertWellFormedMove(subjectId, roleId, toScope)
       await moveOne(subjectId, roleId, fromScope, toScope, actor)
     },
     async assignRoles(rows: readonly IamEngineTypes.IAssignRow<TRole, TScope>[]) {
@@ -1372,6 +1542,7 @@ export function createAdmin<
         assertOptionalNonEmptyStringParam('actor', r.actor)
         assertAssignableScope(r.fromScope, 'lookup')
         assertAssignableScope(r.toScope, 'grant')
+        assertWellFormedMove(r.subjectId, r.roleId, r.toScope)
       }
       // No set-based move exists, so this per-row loop is the only path, not a fallback.
       return loopFallback(rows, (r) => moveOne(r.subjectId, r.roleId, r.fromScope, r.toScope, r.actor))
@@ -1381,6 +1552,7 @@ export function createAdmin<
     },
     async setAttributes(subjectId: string, attrs: IamPrimitives.Attributes, opts?: IamEngineTypes.IActorOptions) {
       assertNonEmptyStringParam('subjectId', subjectId)
+      assertWellFormedId('subjectId', subjectId)
       assertAttributesParam(attrs)
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       await writeThenInvalidate(
@@ -1392,6 +1564,8 @@ export function createAdmin<
     },
     async getAttributes(subjectId: string) {
       assertNonEmptyStringParam('subjectId', subjectId)
+      // SECURITY: the store would answer with the attributes it keeps for another subject, as the engine's own read would.
+      assertWellFormedId('subjectId', subjectId)
       return run((o) => adapter.getSubjectAttributes(subjectId, o), 'admin.getSubjectAttributes')
     },
     async export(): Promise<IamEngineTypes.ISnapshot<TAction, TResource, TRole, TScope>> {
@@ -1427,48 +1601,94 @@ export function createAdmin<
       const { validatePolicy, validateRole } = await _getValidate()
       const incomingPolicies = snapshot.policies.map((p) => savableCopy('policy', p, validatePolicy))
       const incomingRoles = snapshot.roles.map((r) => savableCopy('role', r, validateRole))
+      // SECURITY: and every value a store would refuse, which would stop the import at that row.
+      for (const p of incomingPolicies) assertStorableRow('policy', p)
+      for (const r of incomingRoles) assertStorableRow('role', r)
+      // SECURITY: and every id the adapter cannot write, such as `team/a` in a URL. In replace mode the import had
+      // deleted a deny by the time it reached such an id.
+      assertWritableIds(adapter, incomingPolicies, incomingRoles)
+      // SECURITY: 6.0.0 wrote the rows in the snapshot's order, so of two rows with one id the last one stayed. The
+      // writes below are reordered, so each id is written once, as its last row; a deny after an allow is not lost.
+      const policies = lastOfEachId(incomingPolicies)
+      const roles = lastOfEachId(incomingRoles)
 
       const mode = options.mode ?? 'merge'
       // `replace` deletes the stored rows it does not bring, so it must read every one, and one it cannot read stops it.
-      const [existingPolicies, existingRoles] = mode === 'replace' ? await storedRows() : await storedRowsToCount()
+      // `merge` must read the policies too, to order its writes; 6.0.0 merged on over a policy it could not read.
+      const [existingPolicies, rolesRead] = mode === 'replace' ? await storedRows() : await storedRowsToMerge()
+      const existingRoles = rolesRead ?? []
       // Before any write, so a refused import leaves the store as it was. In merge mode the stored rows stay.
       await assertStoreFits(
         'policy',
-        rowsAfterWrite(mode === 'replace' ? [] : existingPolicies, incomingPolicies),
-        rowsAfterWrite(mode === 'replace' ? [] : existingRoles, incomingRoles),
+        rowsAfterWrite(mode === 'replace' ? [] : existingPolicies, policies),
+        rowsAfterWrite(mode === 'replace' ? [] : existingRoles, roles),
       )
+      const incomingPolicyIds = new Set(policies.map((p) => p.id))
+      const incomingRoleIds = new Set(roles.map((r) => r.id))
+      const stalePolicies = mode === 'replace' ? existingPolicies.filter((p) => !incomingPolicyIds.has(p.id)) : []
+      const staleRoles = mode === 'replace' ? existingRoles.filter((r) => !incomingRoleIds.has(r.id)) : []
+      assertWritableIds(adapter, stalePolicies, staleRoles)
       let policiesDeleted = 0
       let rolesDeleted = 0
       // Emitted only after every write lands, so a failed import records no partial history.
       const imported: IamEngineTypes.IMutationEvent<TRole, TScope>[] = []
       const at = Date.now()
+      // SECURITY: a store can fail partway, on a lost connection or a timeout, and what landed before stays. So the
+      // writes go in the order of `IMPORT_STEP`: what can only take access away first, what can only add it last.
+      // Planned before the first write, so a plan that throws leaves the store as it was.
+      const storedPolicies = new Map(existingPolicies.map((p) => [p.id, p]))
+      const storedRoles = new Map(existingRoles.map((r) => [r.id, r]))
+      const steps: { readonly step: number; readonly write: () => Promise<void> }[] = []
+      for (const p of stalePolicies) {
+        steps.push({
+          step: policyWriteStep(votesOf(p), 'none', 'delete'),
+          write: async () => {
+            await run(() => adapter.deletePolicy(p.id), 'admin.deletePolicy')
+            policiesDeleted++
+            if (emit) imported.push({ type: 'policy.deleted', at, policyId: p.id, ...actorOf(opts) })
+          },
+        })
+      }
+      for (const p of policies) {
+        const stored = storedPolicies.get(p.id)
+        steps.push({
+          step: engine.orderedPolicies
+            ? IMPORT_STEP.both
+            : stored === undefined
+              ? policyWriteStep('none', votesOf(p), 'save')
+              : votesAlike(stored, p)
+                ? IMPORT_STEP.narrows
+                : policyWriteStep(votesOf(stored), votesOf(p), 'save', keepsWhatItDenied(stored, p)),
+          write: async () => {
+            await run(() => adapter.savePolicy(p, opts), 'admin.savePolicy')
+            if (emit) imported.push({ type: 'policy.saved', at, policyId: p.id, ...actorOf(opts) })
+          },
+        })
+      }
+      for (const r of roles) {
+        const stored = storedRoles.get(r.id)
+        steps.push({
+          step: stored !== undefined && grantsAlike(stored, r) ? IMPORT_STEP.narrows : IMPORT_STEP.roleSave,
+          write: async () => {
+            await run(() => adapter.saveRole(r, opts), 'admin.saveRole')
+            if (emit) imported.push({ type: 'role.saved', at, roleId: r.id, ...actorOf(opts) })
+          },
+        })
+      }
+      for (const r of staleRoles) {
+        steps.push({
+          step: IMPORT_STEP.roleDelete,
+          write: async () => {
+            await run(() => adapter.deleteRole(r.id), 'admin.deleteRole')
+            rolesDeleted++
+            if (emit) imported.push({ type: 'role.deleted', at, roleId: r.id, ...actorOf(opts) })
+          },
+        })
+      }
+      // Stable, so writes of one step keep the snapshot's order.
+      steps.sort((a, b) => a.step - b.step)
       try {
-        if (mode === 'replace') {
-          const incomingPolicyIds = new Set(incomingPolicies.map((p) => p.id))
-          const incomingRoleIds = new Set(incomingRoles.map((r) => r.id))
-          for (const p of existingPolicies) {
-            if (!incomingPolicyIds.has(p.id)) {
-              await run(() => adapter.deletePolicy(p.id), 'admin.deletePolicy')
-              policiesDeleted++
-              if (emit) imported.push({ type: 'policy.deleted', at, policyId: p.id, ...actorOf(opts) })
-            }
-          }
-          for (const r of existingRoles) {
-            if (!incomingRoleIds.has(r.id)) {
-              await run(() => adapter.deleteRole(r.id), 'admin.deleteRole')
-              rolesDeleted++
-              if (emit) imported.push({ type: 'role.deleted', at, roleId: r.id, ...actorOf(opts) })
-            }
-          }
-        }
-        for (const p of incomingPolicies) {
-          await run(() => adapter.savePolicy(p, opts), 'admin.savePolicy')
-          if (emit) imported.push({ type: 'policy.saved', at, policyId: p.id, ...actorOf(opts) })
-        }
-        for (const r of incomingRoles) {
-          await run(() => adapter.saveRole(r, opts), 'admin.saveRole')
-          if (emit) imported.push({ type: 'role.saved', at, roleId: r.id, ...actorOf(opts) })
-        }
+        for (const { write } of steps) await write()
       } finally {
         // Bulk write touched every cache; invalidate once instead of per-row.
         // SECURITY: in the `finally`, because rows that landed before a failure (or before a timeout that still
@@ -1479,9 +1699,9 @@ export function createAdmin<
       }
       if (emit) for (const event of imported) await emit(event)
       return {
-        policiesAdded: incomingPolicies.length,
+        policiesAdded: policies.length,
         policiesDeleted,
-        rolesAdded: incomingRoles.length,
+        rolesAdded: roles.length,
         rolesDeleted,
       }
     },

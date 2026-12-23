@@ -352,6 +352,12 @@ Subject attributes behave differently on purpose.
 
 The returned object is rebuilt key by key into a fresh `Record` rather than handed back as the Prisma-managed value, so the engine cannot hold a reference into Prisma's result. `setSubjectAttributes` is the one path that recovers from corruption: it warns and merges onto `{}`, so an operator can always overwrite a broken row instead of being locked out of fixing it. A query that fails is not corruption: the call rejects and nothing is written.
 
+## Text that is not well-formed
+
+A database keeps a text column as UTF-8, where half of a UTF-16 surrogate pair on its own, such as `'\uD800'`, becomes U+FFFD. On Postgres through node-postgres, as the test suite runs this adapter, `x\uD800`, `x\uDBFF` and `x\uFFFD` are one subject id, and `jsonb` refuses such text in a policy's rules or targets, so that write fails. In 6.0.0 a check for `x\uD800` read the roles and attributes of `x\uFFFD`, and saving a policy `p\uDBFF` replaced `p\uD800`.
+
+The engine now refuses such text for every adapter, before the adapter is asked: a check for such a subject id denies with `IAM_VALIDATION_FAILED`, and `engine.admin` refuses it on a grant and on `setAttributes`. A save, an import and the adapter's own `savePolicy` and `saveRole` refuse it anywhere in a row, keys included, with U+0000, which Postgres refuses, so an import cannot stop at a row `jsonb` refuses with its allows written and its denies not. Revokes and deletes still take such ids, and the database looks the id up as U+FFFD, so `revokeRole('x\uD800', ...)` also revokes that role from `x\uFFFD`, and `deleteRole('r\uD800')` deletes the role kept as `r\uFFFD` with the `inherits` edges that name it in either form. 6.0.0 left those edges, so a role saved again as `r\uFFFD` was inherited again. To find what 6.0.0 wrote that way, look for U+FFFD in the id and scope columns of your four tables, with the queries on the [Drizzle page](/duck-iam/integrations/adapters/drizzle#text-that-is-not-well-formed).
+
 ## Gotchas
 
 - **`IReadOptions.signal` is ignored.** The parameter is accepted for interface compatibility, but Prisma's delegates take no signal, so the engine's `adapterTimeoutMs` releases the request while the query keeps running. Set a database statement timeout as the real backstop.

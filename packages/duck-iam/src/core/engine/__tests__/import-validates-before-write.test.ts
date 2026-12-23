@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { IamHttpAdapter } from '../../../adapters/http'
 import { IamMemoryAdapter } from '../../../adapters/memory'
-import { hasIamErrorCode, type IamError, metaOf } from '../../errors'
+import { hasIamErrorCode, type IamError, metaOf, throwIamError } from '../../errors'
 import type { AccessControl } from '../../types'
 import { IamEngine } from '../engine'
 
@@ -118,5 +119,722 @@ describe('admin.import validates the whole snapshot before writing', () => {
       metaOf(err as IamError<'IAM_ENGINE_SNAPSHOT_FIELD_INVALID'>, 'IAM_ENGINE_SNAPSHOT_FIELD_INVALID').field,
     ).toBe(field)
     expect(await adapter.listPolicies()).toHaveLength(1)
+  })
+})
+
+// SECURITY: a store can fail partway through an import, on a lost connection or a timeout. Replace mode deleted first,
+// and both modes saved a snapshot's allows before its denies, so a failure between them left the store allowing what
+// neither the old rows nor the snapshot allow. The import now writes what can only take access away first, what can
+// only add it last, and the rest in between. Under the default combine every applicable policy must allow, so an
+// allow whose condition fails takes access away, and so does a role's permission, from whoever does not hold it.
+describe('admin.import that fails partway leaves no wider allow', () => {
+  type Row = AccessControl.IPolicy
+  const rule = (
+    effect: 'allow' | 'deny',
+    actions: string[],
+    resources: string[],
+    conditions: AccessControl.IConditionGroup = { all: [] },
+  ) => ({
+    actions,
+    conditions,
+    effect,
+    id: `${effect}-${actions.join('-')}-${resources.join('-')}`,
+    priority: 1,
+    resources,
+  })
+  /** Allows deleting a post to a subject whose level is 5 or more, and so, where it applies, denies everyone else. */
+  const gate = (id: string) =>
+    policy(id, [
+      rule('allow', ['delete'], ['post'], { all: [{ field: 'subject.attributes.level', operator: 'gte', value: 5 }] }),
+    ])
+  const policy = (id: string, rules: AccessControl.IRule[], roles?: string[]): Row => ({
+    algorithm: 'deny-overrides',
+    id,
+    name: id,
+    rules,
+    ...(roles === undefined ? {} : { targets: { roles } }),
+  })
+  const role = (id: string, permissions: [string, string][] = [], inherits?: string[]): AccessControl.IRole => ({
+    id,
+    name: id,
+    permissions: permissions.map(([action, resource]) => ({ action, resource })),
+    ...(inherits === undefined ? {} : { inherits }),
+  })
+
+  /** Fails the `failAt`-th write, as a store does when its connection drops. */
+  class FailsOnWrite extends IamMemoryAdapter {
+    failAt = Number.POSITIVE_INFINITY
+    writes = 0
+    /** Makes the next list of policies or roles throw, as a store with a row it cannot read does. */
+    unreadableNext: 'policies' | 'roles' | undefined
+    override async listPolicies(...args: Parameters<IamMemoryAdapter['listPolicies']>) {
+      if (this.unreadableNext === 'policies') {
+        this.unreadableNext = undefined
+        throwIamError('IAM_UNREADABLE_POLICY', { adapter: 'memory', detail: 'a row it cannot read', policyId: 'p' })
+      }
+      return super.listPolicies(...args)
+    }
+    override async listRoles(...args: Parameters<IamMemoryAdapter['listRoles']>) {
+      if (this.unreadableNext === 'roles') {
+        this.unreadableNext = undefined
+        throwIamError('IAM_UNREADABLE_ROLE', { adapter: 'memory', detail: 'a row it cannot read', roleId: 'r' })
+      }
+      return super.listRoles(...args)
+    }
+    private _write(): void {
+      this.writes++
+      if (this.writes === this.failAt) throw new Error('connection lost')
+    }
+    override async savePolicy(...args: Parameters<IamMemoryAdapter['savePolicy']>) {
+      this._write()
+      return super.savePolicy(...args)
+    }
+    override async saveRole(...args: Parameters<IamMemoryAdapter['saveRole']>) {
+      this._write()
+      return super.saveRole(...args)
+    }
+    override async deletePolicy(id: string) {
+      this._write()
+      return super.deletePolicy(id)
+    }
+    override async deleteRole(id: string) {
+      this._write()
+      return super.deleteRole(id)
+    }
+  }
+
+  const SUBJECTS = ['alice', 'bob', 'carol']
+  const ACTIONS = ['read', 'write', 'delete']
+  const RESOURCES = ['post', 'secret']
+  /** Every check of the grid the store allows, each on an engine of its own, so nothing is cached. */
+  async function allowed(adapter: FailsOnWrite): Promise<Set<string>> {
+    adapter.failAt = Number.POSITIVE_INFINITY
+    const engine = new IamEngine({ adapter, cacheTTL: 0, mode: 'production' })
+    const out = new Set<string>()
+    for (const subject of SUBJECTS) {
+      for (const action of ACTIONS) {
+        for (const type of RESOURCES) {
+          if (await engine.can(subject, action, { attributes: {}, type })) out.add(`${subject} ${action} ${type}`)
+        }
+      }
+    }
+    return out
+  }
+
+  interface IScenario {
+    readonly mode: 'merge' | 'replace'
+    readonly policies: Row[]
+    readonly roles: AccessControl.IRole[]
+    readonly assignments: Record<string, string[]>
+    readonly attributes?: Record<string, { level: number }>
+    readonly snapshot: { policies: Row[]; roles: AccessControl.IRole[] }
+    /** The list the import cannot read when it plans its writes. */
+    readonly unreadable?: 'policies' | 'roles'
+  }
+  const SCENARIOS: [name: string, scenario: IScenario][] = [
+    [
+      "merge: the snapshot's allow-all before its deny",
+      {
+        assignments: { alice: ['member'], bob: ['member'] },
+        mode: 'merge',
+        policies: [],
+        roles: [role('member', [['read', 'post']])],
+        snapshot: {
+          policies: [
+            policy('allow-all', [rule('allow', ['*'], ['*'])]),
+            policy('deny-delete', [rule('deny', ['delete'], ['*'])], ['member']),
+          ],
+          roles: [role('member', [['read', 'post']])],
+        },
+      },
+    ],
+    [
+      'replace: a deny kept under another id',
+      {
+        assignments: { bob: ['member'] },
+        mode: 'replace',
+        policies: [
+          policy('deny-delete-old', [rule('deny', ['delete'], ['*'])], ['member']),
+          policy('allow-all', [rule('allow', ['*'], ['*'])]),
+        ],
+        roles: [role('member')],
+        snapshot: {
+          policies: [
+            policy('allow-all', [rule('allow', ['*'], ['*'])]),
+            policy('deny-delete-new', [rule('deny', ['delete'], ['*'])], ['member']),
+          ],
+          roles: [role('member')],
+        },
+      },
+    ],
+    [
+      'replace: a stale deny stored before a stale allow',
+      {
+        assignments: { bob: ['member'] },
+        mode: 'replace',
+        policies: [
+          policy('deny-extra', [rule('deny', ['delete'], ['*'])], ['member']),
+          policy('allow-extra', [rule('allow', ['delete'], ['post'])]),
+          policy('base', [rule('allow', ['read'], ['post'])]),
+        ],
+        roles: [role('member')],
+        snapshot: { policies: [policy('base', [rule('allow', ['read'], ['post'])])], roles: [role('member')] },
+      },
+    ],
+    [
+      'replace: a stale role and the stale deny that bounds it',
+      {
+        assignments: { bob: ['temp'] },
+        mode: 'replace',
+        policies: [
+          policy('deny-temp', [rule('deny', ['delete'], ['secret'])], ['temp']),
+          policy('base', [rule('allow', ['read'], ['post'])]),
+        ],
+        roles: [role('temp', [['delete', '*']]), role('member')],
+        snapshot: { policies: [policy('base', [rule('allow', ['read'], ['post'])])], roles: [role('member')] },
+      },
+    ],
+    [
+      'replace: a stale allow that a role the import writes would reach',
+      {
+        assignments: { alice: ['member'] },
+        mode: 'replace',
+        policies: [policy('allow-extra', [rule('allow', ['delete'], ['post'])], ['editor'])],
+        roles: [role('member'), role('editor')],
+        snapshot: { policies: [], roles: [role('member', [], ['editor']), role('editor')] },
+      },
+    ],
+    [
+      'merge: an allow whose condition fails, after an allow-all',
+      {
+        assignments: { bob: ['member'] },
+        attributes: { alice: { level: 7 }, bob: { level: 1 } },
+        mode: 'merge',
+        policies: [],
+        roles: [role('member')],
+        snapshot: {
+          policies: [policy('allow-all', [rule('allow', ['*'], ['*'])]), gate('gate')],
+          roles: [role('member')],
+        },
+      },
+    ],
+    [
+      'replace: a stale allow whose condition fails, while the deny that replaces it is written',
+      {
+        assignments: { bob: ['member'] },
+        attributes: { bob: { level: 1 } },
+        mode: 'replace',
+        policies: [gate('gate'), policy('allow-all', [rule('allow', ['*'], ['*'])])],
+        roles: [role('member')],
+        snapshot: {
+          policies: [
+            policy('allow-all', [rule('allow', ['*'], ['*'])]),
+            policy('deny-delete', [rule('deny', ['delete'], ['*'])], ['member']),
+          ],
+          roles: [role('member')],
+        },
+      },
+    ],
+    [
+      'merge: an allow-all before the role whose permission bounds it for everyone else',
+      {
+        assignments: { bob: ['editor'] },
+        mode: 'merge',
+        policies: [],
+        roles: [role('editor')],
+        snapshot: {
+          policies: [policy('allow-all', [rule('allow', ['*'], ['*'])])],
+          roles: [role('editor', [['delete', 'post']])],
+        },
+      },
+    ],
+    [
+      'merge: a deny moved between two policies the snapshot rewrites, the one that keeps its denies listed last',
+      {
+        assignments: {},
+        mode: 'merge',
+        policies: [
+          policy('p', [rule('allow', ['*'], ['*']), rule('deny', ['delete'], ['secret'])]),
+          policy('q', [rule('allow', ['read'], ['post']), rule('deny', ['delete'], ['post'])]),
+        ],
+        roles: [],
+        snapshot: {
+          policies: [
+            policy('p', [rule('allow', ['*'], ['*'])]),
+            policy('q', [
+              rule('allow', ['read'], ['post']),
+              rule('deny', ['delete'], ['post']),
+              rule('deny', ['delete'], ['secret']),
+            ]),
+          ],
+          roles: [],
+        },
+      },
+    ],
+    [
+      'merge, with the stored roles unreadable: a role that gains a permission, and the deny that limits it',
+      {
+        assignments: { alice: ['member'], bob: ['member'] },
+        mode: 'merge',
+        policies: [],
+        roles: [role('member', [['read', 'post']])],
+        snapshot: {
+          policies: [policy('n', [rule('deny', ['delete'], ['secret'])])],
+          roles: [
+            role('member', [
+              ['read', 'post'],
+              ['delete', '*'],
+            ]),
+          ],
+        },
+        unreadable: 'roles',
+      },
+    ],
+    [
+      'replace: a deny moved out of a policy the snapshot keeps under its id',
+      {
+        assignments: { bob: ['member'] },
+        mode: 'replace',
+        policies: [policy('main', [rule('allow', ['*'], ['*']), rule('deny', ['delete'], ['*'])], ['member'])],
+        roles: [role('member')],
+        snapshot: {
+          policies: [
+            policy('main', [rule('allow', ['*'], ['*'])], ['member']),
+            policy('deny-delete', [rule('deny', ['delete'], ['*'])], ['member']),
+          ],
+          roles: [role('member')],
+        },
+      },
+    ],
+  ]
+
+  const seed = ({ assignments, attributes, policies, roles }: IScenario) =>
+    new FailsOnWrite({
+      assignments: structuredClone(assignments),
+      attributes: structuredClone(attributes ?? {}),
+      policies: structuredClone(policies),
+      roles: structuredClone(roles),
+    })
+  const run = (adapter: FailsOnWrite, { mode, snapshot, unreadable }: IScenario) => {
+    adapter.unreadableNext = unreadable
+    return new IamEngine({ adapter, cacheTTL: 0 }).admin.import(
+      { exportedAt: '', schemaVersion: 1, ...structuredClone(snapshot) } as never,
+      { mode },
+    )
+  }
+
+  /** Each check that a store the import stopped at some write allows, and neither the old rows nor the snapshot do. */
+  async function widerPrefixes(scenario: IScenario): Promise<string[]> {
+    const before = await allowed(seed(scenario))
+    const whole = seed(scenario)
+    await run(whole, scenario)
+    const after = await allowed(whole)
+    const total = whole.writes
+    const wider: string[] = []
+    for (let n = 1; n <= total; n++) {
+      const adapter = seed(scenario)
+      adapter.failAt = n
+      await expect(run(adapter, scenario)).rejects.toThrow('connection lost')
+      for (const check of await allowed(adapter)) {
+        if (!before.has(check) && !after.has(check)) wider.push(`write ${n} failed: ${check}`)
+      }
+    }
+    return wider
+  }
+
+  it.each(SCENARIOS)('%s: no prefix allows what neither side allows', async (_name, scenario) => {
+    expect(await widerPrefixes(scenario)).toEqual([])
+  })
+
+  // Every write can only take access away, can only add it, or both. Run first, the first kind leaves a store that
+  // allows no more than the old rows; run last, the second leaves one that allows no more than the snapshot. So the
+  // order holds whenever at most one write is of the third kind, whichever rows the snapshot and the store hold.
+  describe('over stores and snapshots drawn at random', () => {
+    type Votes = 'none' | 'deny' | 'allow' | 'both'
+    const TEMPLATES: [votes: Votes, make: (id: string) => Row][] = [
+      ['deny', (id) => policy(id, [rule('deny', ['delete'], ['*'])], ['member'])],
+      ['deny', (id) => policy(id, [rule('deny', ['*'], ['secret'])])],
+      ['allow', (id) => policy(id, [rule('allow', ['*'], ['*'])])],
+      ['allow', (id) => policy(id, [rule('allow', ['read'], ['post'])])],
+      ['both', (id) => gate(id)],
+      ['both', (id) => policy(id, [rule('allow', ['read', 'delete'], ['*']), rule('deny', ['delete'], ['secret'])])],
+    ]
+    /** Which way replacing `removed` with `added` can move what the store allows, from what each can vote. */
+    const shift = (removed: Votes, added: Votes) => {
+      const narrows = removed === 'allow' || added === 'deny' || removed === 'both' || added === 'both'
+      const widens = removed === 'deny' || added === 'allow' || removed === 'both' || added === 'both'
+      return narrows && widens ? 'both' : 'one way'
+    }
+    // mulberry32, so a failure names a seed that reproduces it.
+    const random = (seed: number) => () => {
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+    const IDS = ['p1', 'p2', 'p3', 'p4']
+    const votesAt = (template: number): Votes => (TEMPLATES[template] as (typeof TEMPLATES)[number])[0]
+    const makeAt = (template: number) => (TEMPLATES[template] as (typeof TEMPLATES)[number])[1]
+    const CASES = Array.from({ length: 240 }, (_, n) => n + 1)
+
+    it('no prefix allows what neither side allows, when at most one write goes both ways', async () => {
+      let checked = 0
+      const failures: string[] = []
+      for (const seedNo of CASES) {
+        const next = random(seedNo)
+        const pick = () => (next() < 0.35 ? undefined : Math.floor(next() * TEMPLATES.length))
+        const stored = IDS.map(pick)
+        const brought = IDS.map(pick)
+        const mode = next() < 0.5 ? 'merge' : 'replace'
+        let bothWays = 0
+        IDS.forEach((_id, i) => {
+          const was = stored[i]
+          const will = brought[i]
+          if (will !== undefined) {
+            if (was !== will)
+              bothWays += shift(was === undefined ? 'none' : votesAt(was), votesAt(will)) === 'both' ? 1 : 0
+          } else if (was !== undefined && mode === 'replace') {
+            bothWays += shift(votesAt(was), 'none') === 'both' ? 1 : 0
+          }
+        })
+        if (bothWays > 1) continue
+        checked++
+        const rows = (picked: (number | undefined)[]) =>
+          IDS.flatMap((id, i) => {
+            const template = picked[i]
+            return template === undefined ? [] : [makeAt(template)(id)]
+          })
+        const member = role('member', [['read', 'post']])
+        const wider = await widerPrefixes({
+          assignments: { alice: ['member'], bob: ['member'] },
+          attributes: { alice: { level: 7 }, bob: { level: 1 }, carol: { level: 9 } },
+          mode,
+          policies: rows(stored),
+          roles: [member],
+          snapshot: { policies: rows(brought), roles: [member] },
+        })
+        if (wider.length > 0) failures.push(`seed ${seedNo} (${mode}): ${wider.join('; ')}`)
+      }
+      expect(failures).toEqual([])
+      expect(checked).toBeGreaterThan(100)
+    }, 60_000)
+
+    // A merge goes on over stored roles it cannot read: it plans every role save as one that can both grant and take
+    // away, whatever was stored, and only a role saved as it was stored, which changes nothing, would go earlier.
+    it('with the stored roles unreadable, in merge mode, no prefix allows what neither side allows, when at most one write goes both ways', async () => {
+      let checked = 0
+      const failures: string[] = []
+      const ROLES = [
+        role('member', [['read', 'post']]),
+        role('member', [
+          ['read', 'post'],
+          ['delete', 'post'],
+        ]),
+        role('member', []),
+      ]
+      for (const seedNo of CASES) {
+        const next = random(10_000 + seedNo)
+        const pick = () => (next() < 0.35 ? undefined : Math.floor(next() * TEMPLATES.length))
+        const stored = IDS.map(pick)
+        const brought = IDS.map(pick)
+        const member = ROLES[Math.floor(next() * ROLES.length)] as AccessControl.IRole
+        // The snapshot lists its rows in an order of its own, since writes of one step keep it.
+        const order = IDS.map((_id, i) => [next(), i] as const)
+          .sort((a, b) => a[0] - b[0])
+          .map(([, i]) => i)
+        let bothWays = member === ROLES[0] ? 0 : 1
+        IDS.forEach((_id, i) => {
+          const was = stored[i]
+          const will = brought[i]
+          if (will !== undefined && was !== will)
+            bothWays += shift(was === undefined ? 'none' : votesAt(was), votesAt(will)) === 'both' ? 1 : 0
+        })
+        if (bothWays > 1) continue
+        checked++
+        const rows = (picked: (number | undefined)[], ids: number[]) =>
+          ids.flatMap((i) => {
+            const template = picked[i]
+            return template === undefined ? [] : [makeAt(template)(IDS[i] as string)]
+          })
+        const wider = await widerPrefixes({
+          assignments: { alice: ['member'], bob: ['member'] },
+          attributes: { alice: { level: 7 }, bob: { level: 1 }, carol: { level: 9 } },
+          mode: 'merge',
+          policies: rows(stored, [0, 1, 2, 3]),
+          roles: [ROLES[0] as AccessControl.IRole],
+          snapshot: { policies: rows(brought, order), roles: [member] },
+          unreadable: 'roles',
+        })
+        if (wider.length > 0) failures.push(`seed ${seedNo}: ${wider.join('; ')}`)
+      }
+      expect(failures).toEqual([])
+      expect(checked).toBeGreaterThan(80)
+    }, 60_000)
+  })
+
+  // 6.0.0 wrote the snapshot in its own order, so of two rows with one id the last one stayed. The plan reorders the
+  // writes, so each id is written once, as its last row: a deny listed after an allow of its id is not lost.
+  it.each(['merge', 'replace'] as const)('in %s mode, of two rows with one id the last one stays', async (mode) => {
+    const denyDelete = (id: string) => policy(id, [rule('deny', ['delete'], ['*'])])
+    const allowAll = (id: string) => policy(id, [rule('allow', ['*'], ['*'])])
+    const events: string[] = []
+    const adapter = new IamMemoryAdapter({
+      assignments: { bob: ['member'] },
+      policies: [denyDelete('p')],
+      roles: [role('member'), role('r', [['read', 'post']])],
+    })
+    const engine = new IamEngine({
+      adapter,
+      cacheTTL: 0,
+      hooks: {
+        onMutation: (e) => {
+          events.push(`${e.type} ${'policyId' in e ? e.policyId : 'roleId' in e ? e.roleId : ''}`)
+        },
+      },
+    })
+    const result = await engine.admin.import(
+      {
+        exportedAt: '',
+        policies: [allowAll('p'), denyDelete('p'), allowAll('q'), denyDelete('q')],
+        roles: [role('member'), role('r', [['delete', '*']]), role('r', [['read', 'post']])],
+        schemaVersion: 1,
+      } as never,
+      { mode },
+    )
+    expect((await adapter.getPolicy('p'))?.rules.map((r) => r.effect)).toEqual(['deny'])
+    expect((await adapter.getPolicy('q'))?.rules.map((r) => r.effect)).toEqual(['deny'])
+    expect((await adapter.getRole('r'))?.permissions).toEqual([{ action: 'read', resource: 'post' }])
+    expect(await engine.can('bob', 'delete', { attributes: {}, type: 'post' })).toBe(false)
+    // Counted and reported once per id; 6.0.0 counted every row.
+    expect(result).toEqual({ policiesAdded: 2, policiesDeleted: 0, rolesAdded: 2, rolesDeleted: 0 })
+    expect(
+      events.filter((e) => e.endsWith('.saved p') || e.endsWith('.saved q') || e.endsWith('.saved r')),
+    ).toHaveLength(3)
+  })
+
+  // Replace mode deletes what it lists, so a list it cannot read stops it before any write, as in 6.0.0. Both modes plan
+  // their policy writes from the stored policies, and without them no order keeps a failure partway from dropping a
+  // deny before what takes its place lands, so stored policies it cannot read stop a merge too. 6.0.0 merged on.
+  it.each([
+    ['replace', 'policies'],
+    ['replace', 'roles'],
+    ['merge', 'policies'],
+  ] as const)(
+    'in %s mode, stored %s it cannot read stop it before any write, with what the adapter could not read',
+    async (mode, which) => {
+      const adapter = new FailsOnWrite({
+        policies: [policy('p', [rule('deny', ['delete'], ['*'])])],
+        roles: [role('member')],
+      })
+      adapter.unreadableNext = which
+      const err = await new IamEngine({ adapter, cacheTTL: 0 }).admin
+        .import(
+          {
+            exportedAt: '',
+            policies: [policy('g', [rule('allow', ['*'], ['*'])])],
+            roles: [role('member')],
+            schemaVersion: 1,
+          } as never,
+          { mode },
+        )
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+      if (which === 'policies') {
+        expect(metaOf(err as IamError<'IAM_UNREADABLE_POLICY'>, 'IAM_UNREADABLE_POLICY')).toEqual({
+          adapter: 'memory',
+          detail: 'a row it cannot read',
+          policyId: 'p',
+        })
+      } else {
+        expect(metaOf(err as IamError<'IAM_UNREADABLE_ROLE'>, 'IAM_UNREADABLE_ROLE')).toEqual({
+          adapter: 'memory',
+          detail: 'a row it cannot read',
+          roleId: 'r',
+        })
+      }
+      expect(adapter.writes).toBe(0)
+    },
+  )
+
+  // The way out of that stop: a single write does not need the stored rows to be readable, so an admin repairs the row,
+  // or deletes it, and imports again. A row stays unreadable here until it is written over or deleted.
+  class BrokenRows extends IamMemoryAdapter {
+    readonly broken = new Set<string>()
+    override async listPolicies(...args: Parameters<IamMemoryAdapter['listPolicies']>) {
+      const rows = await super.listPolicies(...args)
+      const bad = rows.find((p) => this.broken.has(`policy ${p.id}`))
+      if (bad) throwIamError('IAM_UNREADABLE_POLICY', { adapter: 'memory', detail: 'broken', policyId: bad.id })
+      return rows
+    }
+    override async listRoles(...args: Parameters<IamMemoryAdapter['listRoles']>) {
+      const rows = await super.listRoles(...args)
+      const bad = rows.find((r) => this.broken.has(`role ${r.id}`))
+      if (bad) throwIamError('IAM_UNREADABLE_ROLE', { adapter: 'memory', detail: 'broken', roleId: bad.id })
+      return rows
+    }
+    override async savePolicy(...args: Parameters<IamMemoryAdapter['savePolicy']>) {
+      this.broken.delete(`policy ${args[0].id}`)
+      return super.savePolicy(...args)
+    }
+    override async deletePolicy(id: string) {
+      this.broken.delete(`policy ${id}`)
+      return super.deletePolicy(id)
+    }
+    override async saveRole(...args: Parameters<IamMemoryAdapter['saveRole']>) {
+      this.broken.delete(`role ${args[0].id}`)
+      return super.saveRole(...args)
+    }
+    override async deleteRole(id: string) {
+      this.broken.delete(`role ${id}`)
+      return super.deleteRole(id)
+    }
+  }
+  const brokenStore = () => {
+    const adapter = new BrokenRows({
+      policies: [policy('p', [rule('deny', ['delete'], ['*'])]), policy('g', [rule('allow', ['*'], ['*'])])],
+      roles: [role('member', [['read', 'post']])],
+    })
+    adapter.broken.add('policy p')
+    return { adapter, engine: new IamEngine({ adapter, cacheTTL: 0 }) }
+  }
+  const mergeIn = (engine: IamEngine, policies: Row[], roles: AccessControl.IRole[] = []) =>
+    engine.admin.import({ exportedAt: '', policies, roles, schemaVersion: 1 } as never, { mode: 'merge' })
+
+  it.each(['savePolicy', 'deletePolicy'] as const)(
+    'while a stored policy cannot be read, admin.%s still works, and the merge it stopped goes through after',
+    async (repair) => {
+      const { adapter, engine } = brokenStore()
+      const snapshot = [policy('q', [rule('deny', ['read'], ['secret'])])]
+      await expect(mergeIn(engine, snapshot)).rejects.toSatisfy((e: unknown) =>
+        hasIamErrorCode(e, 'IAM_UNREADABLE_POLICY'),
+      )
+      expect(await adapter.getPolicy('q')).toBeNull()
+      if (repair === 'savePolicy') await engine.admin.savePolicy(policy('p', [rule('deny', ['delete'], ['*'])]))
+      else await engine.admin.deletePolicy('p')
+      expect(await mergeIn(engine, snapshot)).toMatchObject({ policiesAdded: 1 })
+      expect(await adapter.getPolicy('q')).not.toBeNull()
+    },
+  )
+
+  it.each(['saveRole', 'deleteRole', 'import'] as const)(
+    'while a stored role cannot be read, admin.%s still works',
+    async (repair) => {
+      const adapter = new BrokenRows({ roles: [role('member', [['read', 'post']]), role('r')] })
+      adapter.broken.add('role r')
+      const engine = new IamEngine({ adapter, cacheTTL: 0 })
+      if (repair === 'saveRole') await engine.admin.saveRole(role('r', [['read', 'post']]))
+      else if (repair === 'deleteRole') await engine.admin.deleteRole('r')
+      else await mergeIn(engine, [], [role('r', [['read', 'post']])])
+      expect((await adapter.listRoles()).map((r) => r.id).sort()).toEqual(
+        repair === 'deleteRole' ? ['member'] : ['member', 'r'],
+      )
+    },
+  )
+
+  // Under `first-applicable` the order of the policy list decides, and the memory adapter lists rows in the order they
+  // were written. So there the import keeps the snapshot's order, and a check decides as the snapshot's order says.
+  it.each([
+    ['first-applicable', ['allow-all', 'deny-delete', 'gate'], true],
+    ['and', ['deny-delete', 'gate', 'allow-all'], false],
+  ] as const)('under %s, the policies are saved in the order %j', async (policyCombine, order, bobDeletes) => {
+    const adapter = new IamMemoryAdapter({ assignments: { bob: ['member'] }, roles: [role('member')] })
+    const engine = new IamEngine({ adapter, cacheTTL: 0, mode: 'development', policyCombine })
+    await engine.admin.import(
+      {
+        exportedAt: '',
+        policies: [
+          policy('allow-all', [rule('allow', ['*'], ['*'])]),
+          policy('deny-delete', [rule('deny', ['delete'], ['*'])]),
+          gate('gate'),
+        ],
+        roles: [role('member')],
+        schemaVersion: 1,
+      } as never,
+      { mode: 'merge' },
+    )
+    expect((await adapter.listPolicies()).map((p) => p.id)).toEqual(order)
+    expect(await engine.can('bob', 'delete', { attributes: {}, type: 'post' })).toBe(bobDeletes)
+  })
+
+  /** An HTTP adapter over a fake server holding `policies` and `roles`, which records every call. */
+  function overHttp(policies: Row[], roles: AccessControl.IRole[]) {
+    const calls: string[] = []
+    const stored = { policies: new Map<string, unknown>(), roles: new Map<string, unknown>() }
+    for (const p of policies) stored.policies.set(p.id, p)
+    for (const r of roles) stored.roles.set(r.id, r)
+    const reply = (body: unknown) =>
+      ({ json: async () => body, ok: true, status: 200, text: async () => JSON.stringify(body) }) as Response
+    const fetch = (async (input: string, init?: RequestInit) => {
+      const { pathname } = new URL(input)
+      const method = init?.method ?? 'GET'
+      calls.push(`${method} ${pathname}`)
+      const [kind, id] = pathname.split('/').filter(Boolean) as ['policies' | 'roles', string | undefined]
+      const rows = stored[kind]
+      if (method === 'GET') return reply([...rows.values()])
+      if (method === 'PUT') {
+        const row = JSON.parse(String(init?.body)) as { id: string }
+        rows.set(row.id, row)
+      }
+      if (method === 'DELETE' && id !== undefined) rows.delete(decodeURIComponent(id))
+      return reply({})
+    }) as typeof globalThis.fetch
+    const adapter = new IamHttpAdapter({ baseUrl: 'http://iam.test', fetch, retries: 0 })
+    const ids = () => JSON.stringify([...stored.policies.keys(), ...stored.roles.keys()])
+    return { adapter, calls, ids }
+  }
+  const refusal = (promise: Promise<unknown>) =>
+    promise.then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+
+  // The case the second review found: `team/a` passes the validator, and the HTTP adapter refuses it in the URL. In
+  // replace mode the import had deleted `deny-old` by then, and wrote nothing new.
+  it.each(['merge', 'replace'] as const)(
+    'in %s mode, an id the HTTP adapter refuses stops it before its first write',
+    async (mode) => {
+      const keep = policy('keep', [rule('allow', ['read'], ['post'])])
+      const http = overHttp([policy('deny-old', [rule('deny', ['delete'], ['*'])]), keep], [role('viewer')])
+      const before = http.ids()
+      const snapshot = {
+        exportedAt: '',
+        policies: [
+          policy('team/a', [rule('allow', ['*'], ['*'])]),
+          policy('deny-new', [rule('deny', ['delete'], ['*'])]),
+          keep,
+        ],
+        roles: [role('viewer')],
+        schemaVersion: 1,
+      }
+      const err = await refusal(
+        new IamEngine({ adapter: http.adapter, cacheTTL: 0 }).admin.import(snapshot as never, { mode }),
+      )
+      expect(hasIamErrorCode(err, 'IAM_HTTP_ID_INVALID')).toBe(true)
+      expect(http.ids()).toBe(before)
+      expect(http.calls.every((call) => call.startsWith('GET '))).toBe(true)
+    },
+  )
+
+  it('in replace mode, a stored id the HTTP adapter cannot delete stops it before its first write', async () => {
+    // Both only deny, so they are deleted last, after the snapshot's allow-all is written.
+    const http = overHttp(
+      [policy('deny-old', [rule('deny', ['delete'], ['*'])]), policy('a/b', [rule('deny', ['*'], ['secret'])])],
+      [role('viewer')],
+    )
+    const before = http.ids()
+    const snapshot = {
+      exportedAt: '',
+      policies: [policy('allow-all', [rule('allow', ['*'], ['*'])])],
+      roles: [role('viewer')],
+      schemaVersion: 1,
+    }
+    const err = await refusal(
+      new IamEngine({ adapter: http.adapter, cacheTTL: 0 }).admin.import(snapshot as never, { mode: 'replace' }),
+    )
+    expect(hasIamErrorCode(err, 'IAM_HTTP_ID_INVALID')).toBe(true)
+    expect(http.ids()).toBe(before)
+    expect(http.calls.every((call) => call.startsWith('GET '))).toBe(true)
   })
 })

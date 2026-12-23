@@ -432,3 +432,207 @@ describe('a deny on an attribute that arrives as another type', () => {
     expect(await engine.can('u1', 'read', asked(undefined))).toBe(true)
   })
 })
+
+// SECURITY: a store keeps text as UTF-8, where half of a surrogate pair becomes U+FFFD. A scope that comes from the client,
+// looked up in the app's own SQL, then names `org\uFFFD`, while the request names `org\uD800`: a ban held at the first
+// was skipped at the second, and the app read the request as one in the first.
+describe('a request field that holds text that is not well-formed', () => {
+  const HALVES = ['\uD800', '\uDBFF', '\uDFFF', 'a\uDC00b']
+  const notWellFormed = (field: string) => ({
+    issues: [expect.stringMatching(new RegExp(`^\`${field.replace(/[.[\]]/g, '\\$&')}\` is not well-formed text: `))],
+    kind: 'request',
+  })
+
+  // The two an app looks up in its own store. Each check costs a call, so the others are left alone.
+  const CHECKED = FIELDS.filter(([field]) => field === 'resource.id' || field === 'scope')
+  const CASES = ENGINES.flatMap(([mode, config]) =>
+    CHECKED.flatMap(([field, denies, request]) =>
+      HALVES.map(
+        (half) => [mode, field, JSON.stringify(half), { config, denies, request, value: `x${half}` }] as const,
+      ),
+    ),
+  )
+
+  it.each(CASES)('%s: `%s` holding %s denies and says so', async (_mode, field, _half, { config, request, value }) => {
+    const { engine, errors } = build(config, [])
+    expect(allowedOf(await engine.authorize(request(value) as IamRequest.IAccessRequest))).toBe(false)
+    expect(errors).toEqual([notWellFormed(field)])
+  })
+
+  it.each(ENGINES)('%s: a check in a scope held as U+FFFD cannot skip the ban kept there', async (_mode, config) => {
+    const BAN: AccessControl.IPolicy = { ...policyDenying({}), id: 'ban', targets: { roles: ['banned'] } }
+    const { adapter, engine, errors } = build(config, [BAN])
+    await adapter.saveRole({ id: 'banned', name: 'Banned', permissions: [] })
+    await adapter.assignRole('u1', 'banned', 'org\uFFFD')
+    const { resource } = REQUEST
+    expect(await engine.can('u1', 'read', resource, undefined, 'org\uFFFD')).toBe(false)
+    expect(errors).toEqual([])
+    for (const scope of ['org\uD800', 'org\uDBFF']) {
+      expect(await engine.can('u1', 'read', resource, undefined, scope)).toBe(false)
+      expect(allowedOf(await engine.check('u1', 'read', resource, undefined, scope))).toBe(false)
+    }
+    expect(errors).toEqual(Array.from({ length: 4 }, () => notWellFormed('scope')))
+    // Control: elsewhere the role grants what it grants.
+    expect(await engine.can('u1', 'read', resource, undefined, 'org-1')).toBe(true)
+  })
+
+  it.each(ENGINES)('%s: so is a check on such a resource id', async (_mode, config) => {
+    const { engine, errors } = build(config, [])
+    expect(await engine.can('u1', 'read', { attributes: {}, id: 'post\uD800', type: 'post' })).toBe(false)
+    expect(allowedOf(await engine.check('u1', 'read', { attributes: {}, id: 'post\uDBFF', type: 'post' }))).toBe(false)
+    expect(errors).toEqual([notWellFormed('resource.id'), notWellFormed('resource.id')])
+  })
+
+  it.each(ENGINES)('%s: permissions() denies such a check and answers the others', async (_mode, config) => {
+    const { engine, errors } = build(config, [])
+    const answers = await engine.permissions('u1', [
+      { action: 'read', resource: 'post', scope: 'org\uD800' },
+      { action: 'read', resource: 'post', scope: 'org-1' },
+    ])
+    expect(answers).toEqual({ '@org\uD800:read:post': false, '@org-1:read:post': true })
+    expect(errors).toEqual([notWellFormed('scope')])
+  })
+
+  it('explain() and getEffectiveRoles() reject, and the evaluators without an engine throw', async () => {
+    const { engine } = build({ mode: 'development' }, [])
+    const { resource } = REQUEST
+    expect(await engine.explain('u1', 'read', resource, undefined, 'org\uD800').catch(problemOf)).toEqual(
+      notWellFormed('scope'),
+    )
+    expect(await engine.getEffectiveRoles('u1', 'org\uD800').catch(problemOf)).toEqual(notWellFormed('scope'))
+    const request = { ...REQUEST, scope: 'org\uD800' }
+    const policy = policyDenying({})
+    for (const evaluate of [() => iamEvaluate([policy], request), () => iamEvaluatePolicyFast(policy, request)]) {
+      let error: unknown
+      try {
+        evaluate()
+      } catch (err) {
+        error = err
+      }
+      expect(problemOf(error)).toEqual(notWellFormed('scope'))
+    }
+  })
+
+  // SECURITY: the scoped roles are merged for the scope the request names, before `beforeEvaluate` runs. A hook that
+  // then turns `org\uD800` into `org\uFFFD` passed the check after it, while the ban held at `org\uFFFD` was never
+  // merged: a wrong allow.
+  describe('a scope a hook makes well-formed after the scoped roles were merged', () => {
+    const BAN: AccessControl.IPolicy = { ...policyDenying({}), id: 'ban', targets: { roles: ['banned'] } }
+    const asStored = (req: IamRequest.IAccessRequest) => ({
+      ...req,
+      scope: req.scope?.replace(/[\uD800-\uDFFF]/gu, '\uFFFD'),
+    })
+    const banned = async (config: object) => {
+      const built = build(config, [BAN], { beforeEvaluate: asStored })
+      await built.adapter.saveRole({ id: 'banned', name: 'Banned', permissions: [] })
+      await built.adapter.assignRole('u1', 'banned', 'org\uFFFD')
+      return built
+    }
+    const { resource } = REQUEST
+
+    it.each(ENGINES)('%s: can(), check() and permissions() deny', async (_mode, config) => {
+      for (const scopeMode of ['flat', 'hierarchical'] as const) {
+        const { engine, errors } = await banned({ ...config, scopeMode })
+        expect(await engine.can('u1', 'read', resource, undefined, 'org\uD800')).toBe(false)
+        expect(allowedOf(await engine.check('u1', 'read', resource, undefined, 'org\uD800'))).toBe(false)
+        const answers = await engine.permissions('u1', [{ action: 'read', resource: 'post', scope: 'org\uD800' }])
+        expect(answers).toEqual({ '@org\uD800:read:post': false })
+        expect(errors).toEqual(Array.from({ length: 3 }, () => notWellFormed('scope')))
+      }
+    })
+
+    it.each(ENGINES)('%s: authorize() denies a subject it was handed', async (_mode, config) => {
+      const { engine, errors } = await banned(config)
+      const subject = {
+        attributes: {},
+        id: 'u1',
+        roles: ['staff'],
+        scopedRoles: [{ role: 'banned', scope: 'org\uFFFD' }],
+      }
+      expect(allowedOf(await engine.authorize({ ...REQUEST, scope: 'org\uD800', subject }))).toBe(false)
+      expect(errors).toEqual([notWellFormed('scope')])
+    })
+
+    it('explain() rejects', async () => {
+      const { engine } = await banned({ mode: 'development' })
+      const problem = engine.explain('u1', 'read', resource, undefined, 'org\uD800').catch(problemOf)
+      expect(await problem).toEqual(notWellFormed('scope'))
+    })
+
+    it.each(ENGINES)('CONTROL: %s: the ban applies where the request names its scope', async (_mode, config) => {
+      const { engine, errors } = await banned(config)
+      expect(await engine.can('u1', 'read', resource, undefined, 'org\uFFFD')).toBe(false)
+      expect(await engine.can('u1', 'read', resource, undefined, 'org-1')).toBe(true)
+      expect(errors).toEqual([])
+    })
+  })
+
+  // A subject the caller built was never looked up by its id, so the engine checks its text as it checks the request's.
+  describe('a subject the caller built', () => {
+    const SUBJECTS = [
+      ['subject.id', { id: 'u\uD800' }],
+      ['subject.roles[1]', { roles: ['staff', 'banned\uDFFF'] }],
+      // In a scope the request does not name, so the role is not merged into `subject.roles`, which would name it there.
+      ['subject.scopedRoles[0].role', { scopedRoles: [{ role: 'banned\uDBFF', scope: 'org-2' }] }],
+      ['subject.scopedRoles[1].scope', { scopedRoles: [{ role: 'staff' }, { role: 'banned', scope: 'org\uDC00' }] }],
+    ] as const
+    const withSubject = (fields: object) =>
+      ({ ...REQUEST, subject: { ...REQUEST.subject, ...fields } }) as IamRequest.IAccessRequest
+
+    it.each(ENGINES)('%s: authorize() denies and says which field', async (_mode, config) => {
+      const { engine, errors } = build(config, [])
+      for (const [, fields] of SUBJECTS) {
+        expect(allowedOf(await engine.authorize(withSubject(fields)))).toBe(false)
+      }
+      expect(errors).toEqual(SUBJECTS.map(([field]) => notWellFormed(field)))
+    })
+
+    it('the evaluators that run without an engine throw', () => {
+      const policy = policyDenying({})
+      for (const [field, fields] of SUBJECTS) {
+        const request = withSubject(fields)
+        for (const evaluate of [
+          () => iamEvaluate([policy], request),
+          () => iamEvaluatePolicy(policy, request),
+          () => iamEvaluatePolicyFast(policy, request),
+          () =>
+            explainEvaluation([policy], request, 'deny', {
+              originalRoles: [],
+              scopedRolesApplied: [],
+              subjectId: 'u1',
+            }),
+        ]) {
+          let error: unknown
+          try {
+            evaluate()
+          } catch (err) {
+            error = err
+          }
+          expect(problemOf(error)).toEqual(notWellFormed(field))
+        }
+      }
+    })
+
+    it.each(ENGINES)('CONTROL: %s: a subject with a whole pair in each field is allowed', async (_mode, config) => {
+      const { engine, errors } = build(config, [])
+      const subject = {
+        attributes: {},
+        id: 'u\u{1F986}',
+        roles: ['staff', 'duck\u{1F986}'],
+        scopedRoles: [{ role: 'duck\u{1F986}', scope: 'org\u{1F986}' }],
+      }
+      expect(allowedOf(await engine.authorize({ ...REQUEST, subject }))).toBe(true)
+      expect(errors).toEqual([])
+    })
+  })
+
+  // Control: a whole pair is one character, like any other.
+  it.each(CHECKED)('CONTROL: the deny on `%s` applies to text with a whole pair', async (field, denies, request) => {
+    const text = `${TEXT[field]}\u{1F986}`
+    const named = JSON.parse(JSON.stringify(denies).replaceAll(JSON.stringify(TEXT[field]), JSON.stringify(text)))
+    const { engine, errors } = build({ mode: 'production' }, [policyDenying(named)])
+    expect(allowedOf(await engine.authorize(request(text) as IamRequest.IAccessRequest))).toBe(false)
+    expect(allowedOf(await engine.authorize(request('other') as IamRequest.IAccessRequest))).toBe(true)
+    expect(errors).toEqual([])
+  })
+})

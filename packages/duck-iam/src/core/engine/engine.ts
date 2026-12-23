@@ -1203,11 +1203,17 @@ export class IamEngine<
    * The subject's roles closed over `inherits`, plus scoped roles matching `scope`, as `can`/`check` see them.
    * Uses the subject cache; returns `[]` for an invalid `subjectId`.
    * @throws When the roles cannot be loaded, or `scope` is not text: what is missing from the list cannot be denied.
+   * Also when a stored policy or role cannot be read, or two share an id, as `explain()` does, since every check then
+   * denies. It reports that through `onPolicyError`.
    */
   async getEffectiveRoles(subjectId: string, scope?: TScope): Promise<readonly TRole[]> {
     if (typeof subjectId !== 'string' || subjectId.length === 0 || subjectId.length > 1024) return []
     const subject = await this._resolveSubject(subjectId)
     const enriched = enrichSubjectWithScopedRoles(subject, scope, this._scopeMode, this._scopeCombine)
+    // SECURITY: the subject's closure is read by id, the last of two roles with one id winning, and reads no permissions.
+    // Every check refuses such rows, so a list built from them names roles nobody holds. This loads what the checks load,
+    // with the same row checks, from the cache when they have run.
+    await this._loadForChecks()
     return enriched.roles.map((r) => iamAsRoleLiteral<TRole>(r))
   }
 
@@ -1401,6 +1407,7 @@ export class IamEngine<
     this._admin ??= createAdmin<TAction, TResource, TRole, TScope>(this._adapter, {
       cache: this.cache,
       rowCaps: { maxPolicies: this._maxPolicies, maxRoles: this._maxRoles },
+      orderedPolicies: this._policyCombine === 'first-applicable',
       withTimeout: (fn, label) => this._adminCall(fn, label),
       // PERF: omitted without `onMutation`, so no events are built.
       ...(this._hooks.onMutation !== undefined && {

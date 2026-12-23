@@ -164,6 +164,22 @@ describe('a compile failure fails closed and is reported', () => {
       'Policy "__rbac__": role "bad": `permissions` is not an array',
     ],
     ['role that is `null`', { roles: [...rolesOf(1), null] }, 'Policy "__rbac__": role at index 1 is not an object'],
+    // A copy kept under another key or field, or sent twice by a server, that kept the id of the row it came from.
+    [
+      'policy id used twice',
+      {
+        policies: [
+          { algorithm: 'deny-overrides', id: 'twice', name: 'One', rules: [] },
+          { algorithm: 'deny-overrides', id: 'twice', name: 'Two', rules: [] },
+        ],
+      },
+      'Policy "twice": two stored policies have this id',
+    ],
+    [
+      'role id used twice',
+      { roles: [...rolesOf(1), { id: 'role-0', name: 'Copy', permissions: [{ action: 'delete', resource: 'post' }] }] },
+      'Policy "__rbac__": role "role-0": two stored roles have this id',
+    ],
   ])('prints one line for a broken %s when no onPolicyError is set', async (_kind, stored, why) => {
     const error = spyError()
     try {
@@ -317,6 +333,14 @@ describe('a broken row is refused as well where no table is built', () => {
     { algorithm: 'deny-overrides', id: 'guard', name: 'Guard', rules, ...extra },
   ]
 
+  /** What the engine says of a stored row holding half of a surrogate pair, which a store keeps as U+FFFD. */
+  const notWellFormed = (where: string, text: string) =>
+    `${where} is ${JSON.stringify(text)}, which is not well-formed text: a store keeps text as UTF-8, where half of a ` +
+    'surrogate pair becomes U+FFFD, so it may not match what it names. ' +
+    (where === '`id`'
+      ? 'Save the row again under a well-formed id, and delete this one'
+      : 'Save the row again with well-formed text')
+
   const ROWS: [what: string, stored: { policies?: unknown[]; roles?: unknown[] }, policyId: string, detail: string][] =
     [
       [
@@ -354,15 +378,95 @@ describe('a broken row is refused as well where no table is built', () => {
         '__rbac__',
         'the id "__rbac__" is kept for the policy the engine builds from the roles',
       ],
+      [
+        'two policies with one id, so a copy of a policy deleted by its id went on deciding',
+        {
+          policies: [
+            ...policy([rule('allow')], { id: 'twice' }),
+            ...policy([rule('allow')], { id: 'twice', name: 'Copy' }),
+          ],
+        },
+        'twice',
+        'two stored policies have this id',
+      ],
+      [
+        'two roles with one id, so a copy under a new name stood in for the role its holders hold',
+        {
+          roles: [
+            ROLES[0],
+            { ...ROLES[0], name: 'Copy', permissions: [{ action: 'delete', resource: 'post' }] },
+            ROLES[1],
+          ],
+        },
+        '__rbac__',
+        'role "staff": two stored roles have this id',
+      ],
+      [
+        'a policy whose targets name a role in text that is not well-formed, so its deny reached none of its holders',
+        { policies: policy([rule('deny')], { id: 'text', targets: { roles: ['banned\uD800'] } }) },
+        'text',
+        notWellFormed('`targets.roles[0]`', 'banned\uD800'),
+      ],
+      [
+        'a role whose id is not well-formed text, which its grants are kept without',
+        { roles: [...ROLES, { id: 'lone\uDBFF', name: 'Lone', permissions: [] }] },
+        '__rbac__',
+        `role "lone\\udbff": ${notWellFormed('`id`', 'lone\uDBFF')}`,
+      ],
+      [
+        'a condition that compares with text that is not well-formed',
+        {
+          policies: policy(
+            [rule('deny', { conditions: { all: [{ field: 'subject.id', operator: 'eq', value: 'u1\uDC00' }] } })],
+            { id: 'text' },
+          ),
+        },
+        'text',
+        notWellFormed('`rules[0].conditions.all[0].value`', 'u1\uDC00'),
+      ],
+      [
+        'a role that inherits a parent whose id is not well-formed text',
+        { roles: [{ ...ROLES[0], inherits: ['banned\uDBFF'] }, ROLES[1]] },
+        '__rbac__',
+        `role "staff": ${notWellFormed('`inherits[0]`', 'banned\uDBFF')}`,
+      ],
+      [
+        'a permission scoped to text that is not well-formed',
+        {
+          roles: [{ ...ROLES[0], permissions: [{ action: 'read', resource: 'post', scope: 'org\uD800' }] }, ROLES[1]],
+        },
+        '__rbac__',
+        `role "staff": ${notWellFormed('`permissions[0].scope`', 'org\uD800')}`,
+      ],
     ]
 
-  function build(stored: { policies?: unknown[]; roles?: unknown[] }, policyCombine: AccessControl.PolicyCombine) {
+  it('loads a row with such text only in its name, description, metadata or a rule id, which no store compares', async () => {
+    const cut = 'Owned by the team \uD83D'
+    const { engine, told } = build(
+      {
+        policies: policy([rule('allow', { description: cut, id: 'r\uD800', metadata: { note: cut } })], {
+          description: cut,
+          name: 'Guard \uD83D',
+        }),
+        roles: [{ ...ROLES[0], description: cut, metadata: { 'k\uD800': cut }, name: 'Staff \uD83D' }, ROLES[1]],
+      },
+      'and',
+    )
+    expect(await engine.can('u1', 'read', POST)).toBe(true)
+    expect(told).toEqual([])
+  })
+
+  function build<TMode extends AccessControl.Mode = 'development'>(
+    stored: { policies?: unknown[]; roles?: unknown[] },
+    policyCombine: AccessControl.PolicyCombine,
+    mode: TMode = 'development' as TMode,
+  ) {
     const told: unknown[] = []
     const errors: unknown[] = []
     const adapter = new IamMemoryAdapter({ assignments: { u1: ['staff'] }, roles: ROLES })
     adapter.listPolicies = async () => (stored.policies ?? []) as AccessControl.IPolicy[]
     adapter.listRoles = async () => (stored.roles ?? ROLES) as AccessControl.IRole[]
-    const engine = new IamEngine({
+    const engine = new IamEngine<string, string, string, string, TMode>({
       adapter,
       hooks: {
         onError: (err) => {
@@ -372,7 +476,7 @@ describe('a broken row is refused as well where no table is built', () => {
           told.push([id, metaOf(err as IamError<'IAM_POLICY_COMPILE_FAILED'>, 'IAM_POLICY_COMPILE_FAILED').detail])
         },
       },
-      mode: 'development',
+      mode,
       policyCombine,
     })
     return { adapter, engine, errors, told }
@@ -395,6 +499,40 @@ describe('a broken row is refused as well where no table is built', () => {
       expect(told).toEqual([[policyId, detail]])
     },
   )
+
+  // Every engine a person can build: production refuses `first-applicable`, which the table cannot represent.
+  const ENGINES = [
+    ['and', 'development'],
+    ['first-applicable', 'development'],
+    ['and', 'production'],
+  ] as const
+
+  // Its docs say it is the list the checks evaluate against. It answered from rows they refuse, such as a copy of a
+  // role that kept the id and inherits another, and named roles that nobody holds.
+  it.each(ROWS.flatMap((row) => ENGINES.map(([combine, mode]) => [...row, combine, mode] as const)))(
+    'getEffectiveRoles() refuses and names %s',
+    async (_what, stored, policyId, detail, combine, mode) => {
+      const { engine, told } = build(stored, combine, mode)
+      await expect(engine.getEffectiveRoles('u1')).rejects.toThrow('IAM_POLICY_COMPILE_FAILED')
+      expect(told).toEqual([[policyId, detail]])
+      expect(await engine.can('u1', 'read', POST)).toBe(false)
+    },
+  )
+
+  it.each([
+    ['a copy of the role that kept its id and inherits another', 'role "staff": two stored roles have this id'],
+    ['permissions that are text', 'role "staff": `permissions` is not an array'],
+  ] as const)('getEffectiveRoles() does not list the roles of %s', async (what, detail) => {
+    const admin = { id: 'admin', name: 'Admin', permissions: [{ action: '*', resource: '*' }] }
+    const roles = what.startsWith('a copy')
+      ? [ROLES[0], admin, { ...ROLES[0], inherits: ['admin'], name: 'Copy', permissions: [] }]
+      : [{ ...ROLES[0], inherits: ['admin'], permissions: 'read:post' }, admin]
+    for (const [combine, mode] of ENGINES) {
+      const { engine, told } = build({ roles }, combine, mode)
+      await expect(engine.getEffectiveRoles('u1')).rejects.toThrow('IAM_POLICY_COMPILE_FAILED')
+      expect(told).toEqual([['__rbac__', detail]])
+    }
+  })
 
   it('admin.savePolicy and admin.import refuse that id, and nothing is stored', async () => {
     const adapter = new IamMemoryAdapter({ assignments: { u1: ['staff'] }, roles: ROLES })
@@ -451,9 +589,11 @@ describe('a broken row is refused as well where no table is built', () => {
         await expect(explain).rejects.toThrow('IAM_POLICY_COMPILE_FAILED')
         await expect(engine.getEffectiveRoles(id, scope)).rejects.toThrow('IAM_POLICY_COMPILE_FAILED')
         expect(seen.told).toEqual([told, told, told])
-        // Somebody else's roles are all there.
+        // Somebody else is refused too, as every check of theirs is.
         await adapter.assignRole('u3', 'banned')
-        expect(await engine.getEffectiveRoles('u3', scope)).toEqual(['banned'])
+        await expect(engine.getEffectiveRoles('u3', scope)).rejects.toThrow('IAM_POLICY_COMPILE_FAILED')
+        expect(await engine.can('u3', 'read', POST, undefined, scope)).toBe(false)
+        expect(seen.told).toEqual([told, told, told, told, told])
       }
     }
   })

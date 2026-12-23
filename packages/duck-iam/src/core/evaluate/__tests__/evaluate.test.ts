@@ -680,8 +680,10 @@ describe('cross-policy combine', () => {
   })
 
   it('"and": all allow -> allow', () => {
-    expect(evaluate([allowPolicy, allowPolicy], makeReq(), 'deny', 'and').allowed).toBe(true)
-    expect(tableVerdict([allowPolicy, allowPolicy], makeReq(), 'deny', 'and')).toBe(true)
+    // Two policies, so two ids: the table refuses two stored policies with one id.
+    const both = [allowPolicy, { ...allowPolicy, id: 'allow-2' }]
+    expect(evaluate(both, makeReq(), 'deny', 'and').allowed).toBe(true)
+    expect(tableVerdict(both, makeReq(), 'deny', 'and')).toBe(true)
   })
 
   it('"allow-overrides": any allow allows overall', () => {
@@ -690,8 +692,9 @@ describe('cross-policy combine', () => {
   })
 
   it('"allow-overrides": all deny -> deny', () => {
-    expect(evaluate([denyPolicy, denyPolicy], makeReq(), 'deny', 'allow-overrides').allowed).toBe(false)
-    expect(tableVerdict([denyPolicy, denyPolicy], makeReq(), 'deny', 'allow-overrides')).toBe(false)
+    const both = [denyPolicy, { ...denyPolicy, id: 'deny-2' }]
+    expect(evaluate(both, makeReq(), 'deny', 'allow-overrides').allowed).toBe(false)
+    expect(tableVerdict(both, makeReq(), 'deny', 'allow-overrides')).toBe(false)
   })
 
   it('"first-applicable": first decided policy wins', () => {

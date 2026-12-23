@@ -640,3 +640,66 @@ describe('the prisma mock rejects what Prisma rejects', () => {
     expect(await adapter.getSubjectScopedRoles?.('user-1')).toEqual([{ role: 'editor', scope: 'org-2' }])
   })
 })
+
+/**
+ * The role and grant tables of a database that keeps text as UTF-8, as Postgres does through Prisma: half of a surrogate
+ * pair becomes U+FFFD in an id. `inherits` is kept as given, as a MySQL or SQLite `Json` column keeps a `\u` escape.
+ */
+function utf8RoleStore() {
+  const kept = (text: string) => Buffer.from(text, 'utf8').toString('utf8')
+  const roles = new Map<string, RoleRow>()
+  const grants: AssignmentRow[] = []
+  const client = {
+    accessAssignment: {
+      deleteMany: vi.fn(async ({ where }: { where: { roleId: string } }) => {
+        const before = grants.length
+        for (let i = grants.length - 1; i >= 0; i--) if (grants[i]?.roleId === kept(where.roleId)) grants.splice(i, 1)
+        return { count: before - grants.length }
+      }),
+    },
+    accessRole: {
+      deleteMany: vi.fn(async ({ where }: { where: { id: string } }) => ({
+        count: roles.delete(kept(where.id)) ? 1 : 0,
+      })),
+      findMany: vi.fn(async () => [...roles.values()]),
+      upsert: vi.fn(async ({ where, create, update }: IamUpsertArgs) => {
+        const prev = roles.get(kept(where.id))
+        const next = { ...((prev ? { ...prev, ...update } : create) as unknown as RoleRow), id: kept(where.id) }
+        roles.set(next.id, next)
+        return next
+      }),
+    },
+  }
+  const seed = (id: string, inherits: string[] = []) =>
+    roles.set(kept(id), {
+      description: null,
+      id: kept(id),
+      inherits,
+      metadata: null,
+      name: id,
+      permissions: [],
+      scope: null,
+    })
+  const edges = () => Object.fromEntries([...roles.values()].map((r) => [r.id, r.inherits]))
+  return { adapter: new IamPrismaAdapter(client as never), edges, seed }
+}
+
+describe('IamPrismaAdapter deleteRole on a store that keeps text as UTF-8', () => {
+  // SECURITY: an edge left to a deleted role re-attaches to a role saved again under its id.
+  it('by r\\uD800 takes the edges to r\\uFFFD, the role the store deleted, and no other edge', async () => {
+    const { adapter, edges, seed } = utf8RoleStore()
+    seed('r\uFFFD')
+    seed('member', ['r\uFFFD'])
+    seed('other', ['r', 'r\uFFFD\uFFFD', 'rx'])
+    await adapter.deleteRole('r\uD800')
+    expect(edges()).toEqual({ member: [], other: ['r', 'r\uFFFD\uFFFD', 'rx'] })
+  })
+
+  it('by r\\uFFFD takes an edge 6.0.0 kept as r\\ud800, so the store reads again', async () => {
+    const { adapter, edges, seed } = utf8RoleStore()
+    seed('r\uD800')
+    seed('staff', ['r\uD800', 'r'])
+    await adapter.deleteRole('r\uFFFD')
+    expect(edges()).toEqual({ staff: ['r'] })
+  })
+})

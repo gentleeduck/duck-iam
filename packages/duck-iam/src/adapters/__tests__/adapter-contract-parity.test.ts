@@ -318,21 +318,22 @@ describe('read options are accepted by every adapter', () => {
   })
 
   // http is the one adapter that uses it: an aborted signal must reach `fetch`, not be replaced by its own timeout.
+  // The adapter also honours it itself, since Node's `fetch` can lose a signal, so the call ends even when this fetch
+  // answers anyway, and it is not tried again.
   it('forwards an aborted signal to fetch from the http adapter', async () => {
     let sawAborted: boolean | undefined
-    const adapter = new IamHttpAdapter({
-      baseUrl: 'https://iam.example',
-      fetch: vi.fn(async (_url: URL | RequestInfo, init?: RequestInit) => {
-        sawAborted = init?.signal?.aborted
-        return new Response('[]', { headers: { 'content-type': 'application/json' }, status: 200 })
-      }),
+    const fetch = vi.fn(async (_url: URL | RequestInfo, init?: RequestInit) => {
+      sawAborted = init?.signal?.aborted
+      return new Response('[]', { headers: { 'content-type': 'application/json' }, status: 200 })
     })
+    const adapter = new IamHttpAdapter({ baseUrl: 'https://iam.example', fetch })
 
     const ctrl = new AbortController()
     ctrl.abort()
-    await adapter.listPolicies({ signal: ctrl.signal })
+    await expect(adapter.listPolicies({ signal: ctrl.signal })).rejects.toThrow(/aborted/)
 
     expect(sawAborted).toBe(true)
+    expect(fetch).toHaveBeenCalledTimes(1)
   })
 })
 

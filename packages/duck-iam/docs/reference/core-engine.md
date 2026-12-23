@@ -214,6 +214,46 @@ that is present and misspelled is refused at boot (§2.2).
 cosmetic: it bounds URL length on the HTTP adapter, key length on Redis, and
 JSON column size on SQL.
 
+It must also be well-formed text, with no half of a surrogate pair on its own.
+Postgres, MySQL, SQLite and Redis keep an id as UTF-8, where such a half becomes
+U+FFFD, so `x\uD800`, `x\uDBFF` and `x\uFFFD` are one subject to them, and each
+would read the roles and attributes kept for the others. `resolveSubject`
+(`engine.loaders.ts`) refuses such an id with `IAM_VALIDATION_FAILED` before it
+asks the adapter: `can`, `check` and `permissions` deny and report it to
+`onError`, and `explain` and `getEffectiveRoles` reject with it. The test runs
+only when the subject cache misses, after the in-flight lookup, since such an id
+is never cached, so a cached check costs nothing more. The helpers are in
+`src/shared/well-formed.ts`. They use `String.prototype.isWellFormed` where the
+runtime has it, and a regex on Node 18, which lacks it.
+
+A request's `scope` and `resource.id` must be well-formed too, since an app
+often looks them up in its own store. Dave is banned in `org\uFFFD`: a check in
+`org\uFFFD` is denied, but in 6.0.0 a check in `org\uD800` was allowed, while
+the app's SQL read that scope as `org\uFFFD`. A ban granted in `org\uD800` was
+kept as `org\uFFFD` and missed the same way. `requestProblem`
+(`evaluate.libs.ts`) now refuses such a scope or resource id on every check, so
+`can`, `check`, `authorize` and each check of `permissions` deny with
+`IAM_VALIDATION_FAILED` and report it to `onError`. `explain`,
+`getEffectiveRoles` and the evaluators that run without an engine throw it.
+
+The scope is tested twice. `enrichSubjectWithScopedRoles` tests it before it
+merges the roles held in that scope, since that runs before `beforeEvaluate`: a
+hook that made `org\uD800` into `org\uFFFD` would pass the test after it, with
+none of the roles held in `org\uFFFD` merged, a ban among them.
+`requestProblem` tests it again after the hook, for a scope the hook returns.
+
+A subject the engine did not load, one handed to `authorize` or to an evaluator
+that runs without an engine, was never looked up by its id. Its `id`, each of
+its `roles`, and the `role` and `scope` of each of its `scopedRoles` must be
+well-formed too. A subject the engine loaded skips these tests, since its id
+was tested before the load.
+
+Each test is one `isWellFormed` call, about 8 ns, and allocates nothing. A
+cached `can()` with neither a scope nor a resource id costs the same as
+before; one with both, for a subject holding a role in that scope, costs about
+5% more. The action, the resource type and the attributes are not tested:
+testing the first two as well made a cached check about 6% slower.
+
 ### 3.1 Which one to call
 
 `can` when you want a boolean and nothing else. It is the only method whose
@@ -526,6 +566,17 @@ and when the subject holds, in any scope, a role whose `inherits` cannot be read
 (`assertWholeRoles`, `engine.loaders.ts`). A check does not need that last one. It
 asks the table, and the table cannot be built while such a role is stored.
 
+After the subject, it runs `_loadForChecks()`, the load every check runs: the
+table, whose build runs `assertReadableRows` (with `refuseSharedIds`), or under
+`first-applicable` `loadAllPolicies`, which runs the same checks. So it rejects
+with `IAM_POLICY_COMPILE_FAILED`, reported to `onPolicyError`, wherever every
+check denies on a stored row, as `explain()` does: a policy or role that cannot
+be read, or two with one id, whoever holds them. It used to answer from those
+rows: the subject's closure reads roles by id, the last of two with one id
+winning, and never reads `permissions`, so it named roles the checks refuse,
+such as an `admin` that a copy of `viewer` inherits. The load is from the cache
+when a check has run, so it costs a read of the built table.
+
 Unlike `can`/`check`/`explain`, `getEffectiveRoles` calls
 `enrichSubjectWithScopedRoles` unconditionally; the function itself returns the
 subject unchanged when `scope` is absent or `''`, or nothing matches.
@@ -648,6 +699,7 @@ configuration mistake throws.
 | The adapter returns more than `maxRoles` roles or `maxPolicies` policies | `false` for every request until the cap is raised | `onError` with `IAM_ENGINE_ROW_CAP_EXCEEDED` |
 | The subject holds a role that inherits another from more than 32 levels up | `false` for every request of that subject — a role list cut short would lose the denies on the role it misses | `onError` with `IAM_INHERITANCE_TOO_DEEP` |
 | The request holds something else than text in `action`, `resource.type`, `resource.id`, `scope` or `subject.id` — the list a catch-all route gives, a number, an object | `false` — it equals no text, so a deny that names the value would be skipped. An id or a scope that is left out, or `null`, is none | `onError` with `IAM_VALIDATION_FAILED` |
+| The request's `scope` or `resource.id` is not well-formed text: it holds half of a UTF-16 surrogate pair on its own. For a subject the engine did not load, also its `id`, a role, or the role or scope of a scoped role | `false` — a store keeps such text as U+FFFD, so a ban or a deny kept for the scope or the resource would be skipped | `onError` with `IAM_VALIDATION_FAILED` |
 | The subject's roles are not a list of text: in `subject.roles`, in `subject.scopedRoles` when the request names a scope, or in what the adapter's `getSubjectRoles` returned | `false` — a deny that targets the role would be skipped | `onError` with `IAM_VALIDATION_FAILED` |
 | `beforeEvaluate` returns such a request, or one without a `subject.roles` list | `false` — read as "no roles", it would skip every deny that targets a role | `onError` with `IAM_VALIDATION_FAILED` |
 
@@ -680,7 +732,7 @@ precisely because role permissions are allow-only — there is no deny to lose.
 | `setInvalidator(x)` | `x` is neither `null` nor an object with `publish` **and** `subscribe` methods (`IAM_ENGINE_INVALIDATOR_SHAPE_INVALID`) |
 | `explain()` | Engine is in production mode, `subjectId` is malformed, the request holds something else than text where text belongs (§5.1), the subject cannot be resolved, as for `getEffectiveRoles()` below (no catch on this path either), or the stored rows are ones the compiled table refuses: one it cannot read, or more than `IAM_MAX_TABLE_PAIRS` (§7.4) |
 | `permissions()` | `subjectId` malformed, `checks.length > 1024`, or a check whose `action`, `resource`, `resourceId` or `scope` is not text |
-| `getEffectiveRoles()` | `scope` is not text, the adapter read fails or does not answer with role ids, or the subject holds a role with a chain of more than 32 levels or with an `inherits` that cannot be read (no catch on this path) |
+| `getEffectiveRoles()` | `scope` is not text, the adapter read fails or does not answer with role ids, the subject holds a role with a chain of more than 32 levels or with an `inherits` that cannot be read, or a stored policy or role cannot be read or shares its id with another, as for `explain()` (no catch on this path) |
 | `withTransaction(client)` | The adapter has no `withClient` |
 | `engine.admin.*` | Input validation (see §9), validator rejection, adapter errors |
 | `preload()` | The policy or role load fails, the table cannot be built, or `{ validator: true }` finds an invalid stored policy or role |
@@ -1261,6 +1313,23 @@ not read:
 those that cannot be read cost a role one permission (§5.1) and make a policy
 Indeterminate.
 
+The same pass refuses a row with text that is not well-formed where a store
+compares it: the `id`, `targets` and the `conditions` of each rule of a policy,
+and the `id`, `scope`, `inherits`, and the `scope` and `conditions` of each
+permission of a role (`illFormedComparedTextProblem` in
+`src/shared/well-formed.ts`). A store keeps a text column, a key or a hash field
+as UTF-8, where half of a surrogate pair becomes U+FFFD, while a JSON column can
+keep the half. On SQLite a policy that targets `r\uD800` kept it, while the role
+and its grants were kept as `r\uFFFD`, so the deny reached none of its holders.
+The detail names where the text is, as in `` `targets.roles[0]` is
+"r\ud800" ``, and says to save the row again. Names, descriptions, metadata,
+rule ids, and the actions and resources of rules and permissions are compared
+with nothing a store keeps, so a row 6.0.0 stored with such text there still
+loads. A write refuses it anywhere in the row, as the admin section says.
+The pass runs once per load. Measured on 2,000 roles and 200 policies, in 20
+pairs of processes against the build before it, it adds about 1 ms to a preload
+of about 18 ms, and a check, cached or not, takes as long as it did.
+
 The types already claim all of this, and that claim does not survive a row from an
 adapter, a database or a hand-written config. Few of these shapes throw by
 themselves. Most match nothing, or too much: a rule whose `actions` is `[null]` is a
@@ -1273,6 +1342,16 @@ The detail says what is wrong and where, as in ``rule "no-drafts": `actions[1]` 
 not a string``. A role is reported under `__rbac__`, the id of the policy the
 interpreter turns roles into, and the detail names the role. A row without an `id` is
 named by its place in the list.
+
+Once every row reads, two policies with one id, or two roles with one id, are refused
+as well (`refuseSharedIds` in `evaluate.libs.ts`): `two stored policies have this
+id` under the policy's id, or `role "<id>": two stored roles have this id` under
+`__rbac__`. The engine holds one role per id, the last, so a role block copied under a
+new key or hash field that kept the id it came from stood in for the original for
+everyone who held it, and a copied policy went on deciding after the policy was
+deleted by its id. Only the store can say which of the two was meant. The file and
+Redis adapters refuse a row whose `id` is not its key or field; this catches what they
+cannot see, such as a server that sends a row twice, or a custom adapter.
 
 The compiler runs before the checks for rules that can never match (§8.1), so a row
 nobody can read is named as such and does not break one of those first.
@@ -1663,10 +1742,73 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   operator holding `'*'` rows written before the guard has to be able to delete
   them. `updateAssignmentScope` therefore checks `fromScope` as `'lookup'` and
   `toScope` as `'grant'`.
-- **`import` validates the whole snapshot before touching the adapter.**
-  Interleaving meant an invalid row halfway through left the store half-applied —
-  and in `replace` mode the deletions had already landed, so deny policies could
-  be gone with nothing written back.
+- **`import` checks the whole snapshot before its first write.** Every row goes
+  through the validator and `assertStorableRow`, every id through the adapter's
+  `assertWritableId` where it has one (the HTTP adapter's refuses an id it
+  cannot put in a URL), the stale ids too in `replace` mode, and the result
+  through `assertStoreFits`. A snapshot any of them refuses leaves the store as
+  it was. Interleaving meant an invalid row halfway through left the store
+  half-applied, and in `replace` mode the deletions had already landed, so deny
+  policies could be gone with nothing written back.
+- **`import` orders its writes so a store that fails partway never loses a deny
+  before its replacement is written.** A lost connection or a timeout still
+  leaves the rows before it. The writes are planned before the first one, by
+  `IMPORT_STEP` (`engine.libs.ts`): what can only take access away first (a
+  policy that only denies, the delete of a stale policy that only allows, a row
+  saved as it is stored, by `votesAlike` and `grantsAlike`), what can only add
+  it last (a policy that only allows, then the delete of a stale policy that
+  only denies), and in between the policies that can do both, those that keep
+  all the stored policy denied (`keepsWhatItDenied`) first, then the roles, the
+  stale roles' deletes and the stale policies that can do both. `votesOf` counts
+  an allow with a condition as both, since where its condition fails the
+  policy votes the default, deny, and under the default combine that denies the
+  request. A role is both: under that combine its permissions deny whoever does
+  not hold it. So every write that drops a deny comes after every write that
+  brings one, except between two rewritten policies that each drop one. When at
+  most one write can do both, no failure leaves the store allowing what neither
+  the old rows nor the snapshot allow. `import-validates-before-write.test.ts`
+  fails the n-th write for every n, over named cases and 240 drawn at random.
+  On SQL, an import inside `withTransaction` rolls back on any failure. A
+  snapshot id held twice is written once, as its last row (`lastOfEachId`), so
+  the reorder cannot put an allow-only version after a deny of the same id; the
+  counts and events count it once. The policy steps need the stored policies:
+  without them an allow-only save has no step that fits, since over a row that
+  only allowed it can take access away and over none it only adds. So a merge
+  stops at a policy list the adapter cannot read (`storedRowsToMerge`), with the
+  adapter's own error, as `replace` does; 6.0.0 merged on. A role list it cannot
+  read does not stop a merge: every role save is planned at `roleSave` whatever
+  was stored, and only an unchanged role, a no-op, would go earlier. Under
+  `policyCombine: 'first-applicable'` the engine passes `orderedPolicies`, and
+  every policy save goes in the snapshot's order at one step, since there the
+  order of the policy list decides and an adapter like memory lists rows in the
+  order they were written.
+- **Text that is not well-formed is refused where a store would keep it as other
+  text.** `assignRole`, `assignRoles`, `updateAssignmentScope` and
+  `moveRoleScopes` refuse such a subject id, role id or scope to grant, and
+  `setAttributes` and `getAttributes` such a subject id, with
+  `IAM_VALIDATION_FAILED` before the adapter is asked (`assertWellFormedId`).
+  `revokeRole`, `revokeRoles`, `deleteRole` and `deletePolicy`
+  take such ids, so what 6.0.0 stored under them can still be removed. The store
+  looks the id up as U+FFFD, so such a revoke also takes the grant away from the
+  U+FFFD form of the id. `invalidateSubject` and `invalidateRoles` drop the cached
+  checks of that form too and publish both forms, so no engine serves the grant
+  or the role the store took until `cacheTTL` ends.
+- **A write refuses a row that a store would refuse or keep as other values.**
+  `savePolicy`, `saveRole` and every row of `import` go through
+  `assertStorableRow` (`src/shared/storable.ts`), and every adapter's own save
+  does too, through `iamAssertSavablePolicy` and `iamAssertSavableRole`. It
+  refuses half of a surrogate pair on its own and U+0000 in any text or key of
+  the row: a text column keeps the first as U+FFFD, Postgres `jsonb` and MySQL
+  `JSON` refuse it, and Postgres refuses U+0000 in both. It refuses a `version`
+  that is not a whole number from 1 to 2147483647, a `name`, or a role's
+  `scope`, without a character other than white space, which the SQL schemas'
+  checks refuse, and `NaN` or `Infinity` anywhere, which JSON keeps as `null`: a
+  deny on `level lt Infinity` read back as `lt null` would never apply. Each
+  issue is `IAM_VALIDATION_FAILED` at the path, never quoting the text. A load
+  still reads such a row, and refuses only what a store compares, as the load
+  section says, so a row 6.0.0 stored that way stays readable. It does not know
+  a schema's column sizes: MySQL refuses an id or a name over 191 characters, a
+  description over 1,024, and JSON nested deeper than 100.
 - **The validator is lazily imported** (~7 KB gzipped) and memoised, so only the
   first admin write waits for it.
 - **`savePolicy`, `saveRole` and `import` refuse a write the engine would not load.**
@@ -1682,7 +1824,8 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   (`storedRowsToCount`, `readableOrNone`): the broken row already denies every
   check, and a write is how an admin repairs it. `import` in `replace` mode reads
   the store with `storedRows` instead, since it deletes what it lists, and stops
-  at such a row as it did before.
+  at such a row as it did before; in `merge` mode `storedRowsToMerge` stops at a
+  policy it cannot read and goes on over a role.
 
 ### `withTransaction(client)`
 

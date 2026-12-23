@@ -230,10 +230,14 @@ Every admin method validates before doing anything. Every guard throws a coded `
 | At most 256 own keys | `attrs` | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'too-many-keys', count }`) |
 | Nesting depth at most 16 | `attrs` | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'too-deep', depth }`) |
 | Schema validity | `policy`, `role` | `IAM_VALIDATION_FAILED` (`meta: { kind, issues }`) |
+| Well-formed text, with no half of a surrogate pair on its own | a `subjectId`, `roleId`, `scope` or `toScope` to grant, and the `subjectId` of `setAttributes` and `getAttributes` | `IAM_VALIDATION_FAILED` (`meta: { kind, issues }`), `INVALID_TYPE` at the path |
+| What every store keeps as it is: no half of a surrogate pair on its own and no U+0000 in any text or key, a `version` from 1 to 2147483647, a `name` and a role's `scope` with a character other than white space, and no `NaN` or `Infinity` | a saved or imported `policy` or `role`. Every adapter's own save checks it too | `IAM_VALIDATION_FAILED` (`meta: { kind, issues }`) at the path |
 
 The adapter can refuse a write too: `IAM_ROLE_NOT_FOUND` for granting a role nothing defines, and `IAM_ASSIGN_OPTIONS_UNSUPPORTED` as above. A call that takes longer than `adapterTimeoutMs` throws a plain `Error`, `admin.savePolicy timed out after 5000ms`. The write may still have landed by then, so the caches are dropped either way. It may also land later, after a check has cached the old answer again, so once the call settles, either way, the engine drops every cache again and tells the other engines through the invalidator. An adapter can also give up on a write itself before `adapterTimeoutMs` runs out, and then the engine has no answer to wait for. So a write that fails with no coded refusal, or that settles late with one, is followed by one more drop of every cache, published, twice `adapterTimeoutMs` later (10 seconds when it is `0`). A coded refusal such as `IAM_ROLE_NOT_FOUND` applied nothing and gets none. A read gets neither, as it changes nothing in the store.
 
-The 1024-character cap exists because these values become URL segments on the HTTP adapter, key components on Redis, and column values on SQL. The 256-key and depth-16 attribute caps bound what a hostile caller can push into a JSON column and what the dot-path resolver has to walk.
+A store that is handed such a row refuses it, or keeps other values: a text column keeps half of a surrogate pair as U+FFFD, Postgres `jsonb` and MySQL `JSON` refuse it, Postgres refuses U+0000, the SQL schemas refuse a blank name and a `version` outside an `integer`, and JSON keeps `Infinity` as `null`, so a deny on `level lt Infinity` would never apply. A read still takes a row 6.0.0 stored with such text where no store compares it. MySQL's column sizes are not checked: it refuses an id or a name over 191 characters, a description over 1,024, and JSON nested deeper than 100.
+
+The 1024-character cap exists because these values become URL segments on the HTTP adapter, key components on Redis, and column values on SQL. A database or Redis keeps such a value as UTF-8, where half of a surrogate pair becomes U+FFFD, so `x\uD800`, `x\uDBFF` and `x\uFFFD` would be one subject or one role, and each would get what was granted to the others. Revokes and deletes take such ids, so what 6.0.0 stored under them can be removed. The store looks the id up as U+FFFD, so such a revoke also reaches the grant of the U+FFFD form. The engine then drops the cached checks of both forms, and tells its peers both, so none of them keeps allowing what the store took until `cacheTTL` ends. The 256-key and depth-16 attribute caps bound what a hostile caller can push into a JSON column and what the dot-path resolver has to walk.
 
 <Callout tone="info" title="Error messages never echo the offending value">
   A rejected `subjectId` is reported by its `typeof` on `meta.got`, never by its content, so a
@@ -301,13 +305,34 @@ const result = await prodEngine.admin.import(JSON.parse(readFileSync('iam-snapsh
 | `mode` | Behaviour |
 | --- | --- |
 | `'merge'` (default) | Upserts every entry. Existing IDs are overwritten; IDs absent from the snapshot are left alone. `policiesDeleted` and `rolesDeleted` are `0`. |
-| `'replace'` | First deletes every existing policy and role whose ID is not in the snapshot, then upserts. Use for a full sync from a source of truth. |
+| `'replace'` | Upserts every entry, and deletes every stored policy and role whose ID is not in the snapshot, in the order below. Use for a full sync from a source of truth. |
 
-The **whole snapshot is validated before the adapter is touched**: `schemaVersion`, then that `policies` and `roles` are arrays, then every policy and every role through the validator, each copied and checked as `savePolicy` and `saveRole` do it, then the size of the compiled table the store would get. In `'merge'` mode that counts the stored rows the snapshot keeps; in `'replace'` mode, the snapshot alone. `'replace'` has to list every stored row it deletes, so a stored row the adapter cannot read stops it before any write; delete that row first, or use `'merge'`. Interleaving meant an invalid row halfway through left the store half-applied - and in `'replace'` mode the deletions had already landed, so deny policies could be gone with nothing written back in their place.
+The **whole snapshot is checked before the first write**: `schemaVersion`, then that `policies` and `roles` are arrays, then every policy and every role through the validator and the check of what every store keeps above, each copied and checked as `savePolicy` and `saveRole` do it, then every id through the adapter's `assertWritableId`, where it has one, then the size of the compiled table the store would get. The HTTP adapter has one: it refuses an id it cannot put in a URL, such as `team/a`, with `IAM_HTTP_ID_INVALID`. In `'merge'` mode the size counts the stored rows the snapshot keeps; in `'replace'` mode, the snapshot alone. Both modes order their writes from the stored policies, so a stored policy the adapter cannot read stops either before any write, with the adapter's `IAM_UNREADABLE_POLICY`, whose `meta.policyId` names the row. Repair it with `admin.savePolicy` or delete it with `admin.deletePolicy`, which still work while it is stored, then import again. 6.0.0 merged on over such a row. `'replace'` also has to list every stored role it deletes, so a role the adapter cannot read stops it too; `'merge'` goes on over one, since it plans every role save as one that can both grant and take away, whatever was stored. Its stale ids go through `assertWritableId` too. So a snapshot refused by any of these checks leaves the store as it was. In 6.0.0, a row a store refused, such as one with half of a surrogate pair in a rule description, failed at its own write, after the rows before it had landed.
+
+A store can still fail partway, on a lost connection or a timeout, and the rows written before stay. **A failed import can leave part of it applied, but never a deny removed before its replacement is written.** Every write that drops a deny comes after every write that brings one. The one exception is two policies the import rewrites that each drop a deny, when one brings what the other dropped. The writes go in this order:
+
+1. What can only take access away: saving a policy that only denies, deleting a stale policy that only allows, and saving a row as the store already holds it.
+2. Saving a policy that can both allow and deny: first those that keep all the stored policy denied, then the rest. An allow with a condition counts as both, since where it applies and its condition fails it denies: under the default combine, every applicable policy must allow.
+3. Saving the roles. A role counts as both too: it grants its holders, and it takes its permissions away from everyone else.
+4. Deleting the stale roles, then the stale policies that can both allow and deny.
+5. What can only add access: saving a policy that only allows, then deleting a stale policy that only denies.
+
+Under `policyCombine: 'first-applicable'` the order of the policy list decides, and most adapters list rows in the order they were written, so there the import saves every policy at step 2, in the snapshot's order.
+
+When at most one write falls in steps 2 to 4, a failure at any write leaves the store allowing nothing that neither the old rows nor the snapshot allow. With more, a failure between two of them can. In 6.0.0 `'replace'` deleted first and both modes wrote the snapshot in its own order, so a failure between `deny-old`'s delete and `deny-new`'s write let through what both deny. On a SQL store, run the import inside `withTransaction`, and any failure rolls all of it back:
+
+```ts
+const pending = await db.transaction(async (tx) => {
+  const perms = iam.withTransaction(tx)
+  await perms.admin.import(snapshot, { mode: 'replace' })
+  return perms.pending
+})
+await pending.flush()
+```
 
 `schemaVersion` must be exactly `1`. Anything else throws before a single write: the coded `IamError` `IAM_ENGINE_SNAPSHOT_VERSION_UNSUPPORTED` (`meta: { got }`, `got` formatted through the same 64-char-truncating, shape-only interpolation described above - e.g. `` got: "string 'v2'" ``). A `policies`/`roles` field that is not an array throws `IAM_ENGINE_SNAPSHOT_FIELD_INVALID` (`meta: { field }`) instead.
 
-The counts are snapshot sizes and delete counts, not diffs: `policiesAdded` is `snapshot.policies.length` regardless of how many were already identical.
+The counts are snapshot sizes and delete counts, not diffs: `policiesAdded` is the number of policy IDs in the snapshot, regardless of how many were already identical. A snapshot that holds one ID twice is written as its last row, once, and counted and reported once; 6.0.0 wrote every row in order, so the last one stayed too, but it counted and reported each row.
 
 `import` invalidates once at the end - `invalidatePolicies()` followed by `invalidateRoles()` with no role ID, which clears the whole subject cache - rather than paying per-row invalidation across a bulk write.
 
@@ -353,7 +378,7 @@ Admin is the right surface for admin UIs, internal scripts, and IdP or SCIM sync
 
 ## Gotchas
 
-- **`import` validates everything before it writes anything**, so a malformed snapshot cannot half-apply. It is still not transactional across the adapter: an *adapter* failure part-way through a `'replace'` leaves the deletions applied. Its mutation events are buffered and emitted only after every write lands, so an import that throws does not report a history of the rows that happened to go first.
+- **`import` checks everything before it writes anything**, so a malformed snapshot cannot half-apply. It is still not transactional across the adapter: a store that fails partway keeps the rows written before, though never without a deny whose replacement is not yet written. On SQL, run it inside `withTransaction`. Its mutation events are buffered and emitted only after every write lands, in the order of the writes, so an import that throws does not report a history of the rows that happened to go first.
 - **`revokeRole` without a scope removes every scope.** That is not a bug; passing `undefined` is not the same as passing an unscoped grant.
 - **`assignRole` is idempotent on every shipped adapter.** A repeat grant is a no-op, not an error.
 - **`setAttributes` merges, and the merge is not transactional.** Concurrent writers to the same subject can lose data.

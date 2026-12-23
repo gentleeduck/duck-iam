@@ -295,4 +295,101 @@ suite('E2E compiled table on real Postgres', () => {
       expect(v.development).toBe(false)
     })
   })
+
+  // SECURITY: Postgres keeps a text column as UTF-8, where half of a surrogate pair becomes U+FFFD. So in 6.0.0
+  // `x\uD800` read the grants and attributes of `x\uFFFD`, and a policy saved as `p\uDBFF` replaced the deny kept as
+  // `p\uFFFD`. A jsonb column refuses such text instead, so a policy that holds it failed its save.
+  describe('text that is not well-formed', () => {
+    const DOC = { attributes: {}, type: 'doc' }
+    const read = (effect: 'allow' | 'deny', resource: string) => ({
+      actions: ['read'],
+      conditions: { all: [] },
+      effect,
+      id: `${effect}-${resource}`,
+      priority: 1,
+      resources: [resource],
+    })
+    const policy = (id: string, rules: AccessControl.IRule[], targets?: AccessControl.IPolicy['targets']) => ({
+      algorithm: 'deny-overrides' as const,
+      id,
+      name: 'Reads',
+      rules,
+      ...(targets !== undefined && { targets }),
+      version: 1,
+    })
+    function engineWith(errors: unknown[] = []) {
+      return new IamEngine({
+        adapter: adapter(),
+        cacheTTL: 0,
+        hooks: {
+          onError: (err) => {
+            errors.push(err)
+          },
+        },
+        mode: 'production',
+      })
+    }
+    const hexOf = async (sql: string) => (await pool.query(sql)).rows.map((row) => Object.values(row)[0])
+    /** The codes along a rejection's chain; drizzle hangs the driver's error off `cause`. */
+    async function codesOf(run: () => Promise<unknown>): Promise<unknown[]> {
+      const codes: unknown[] = []
+      try {
+        await run()
+      } catch (err) {
+        for (let e: unknown = err; e instanceof Error; e = e.cause) codes.push((e as { code?: unknown }).code)
+      }
+      return codes
+    }
+
+    it('x\\uD800 and x\\uDBFF do not read the grants and attributes Postgres keeps for x\\uFFFD', async () => {
+      const errors: unknown[] = []
+      const engine = engineWith(errors)
+      await insertRole(pool, { id: 'admin', permissions: [{ action: 'read', resource: 'doc' }] })
+      await engine.admin.assignRole('x\uFFFD', 'admin')
+      await engine.admin.setAttributes('x\uFFFD', { tier: 'gold' })
+      expect(await hexOf(`SELECT encode(convert_to(subject_id, 'UTF8'), 'hex') FROM iam_assignments`)).toEqual([
+        '78efbfbd',
+      ])
+      expect(await adapter().getSubjectRoles('x\uD800')).toEqual(['admin'])
+      expect(await adapter().getSubjectAttributes('x\uDBFF')).toEqual({ tier: 'gold' })
+
+      expect([await engine.can('x\uD800', 'read', DOC), await engine.can('x\uDBFF', 'read', DOC)]).toEqual([
+        false,
+        false,
+      ])
+      expect(errors.map((err) => hasIamErrorCode(err, 'IAM_VALIDATION_FAILED'))).toEqual([true, true])
+      expect(await engine.can('x\uFFFD', 'read', DOC)).toBe(true)
+    })
+
+    it('jsonb refuses a policy that holds such text, and engine.admin refuses it before the store does', async () => {
+      const lone = policy('no-lone', [read('deny', 'doc')], { roles: ['r\uD800'] })
+      expect(await codesOf(() => adapter().savePolicy(lone))).toContain('22P02')
+      await expect(engineWith().admin.savePolicy(lone)).rejects.toThrow('IAM_VALIDATION_FAILED')
+      expect(await adapter().listPolicies()).toEqual([])
+    })
+
+    it('engine.admin refuses a policy saved as p\\uDBFF, which would replace the deny Postgres keeps as p\\uFFFD', async () => {
+      const engine = engineWith()
+      await insertRole(pool, { id: 'member', permissions: [{ action: 'read', resource: 'doc' }] })
+      await assign('bob', 'member')
+      // 6.0.0 kept this one as `p\uFFFD`, which is well-formed, so it still denies.
+      await adapter().savePolicy(policy('p\uD800', [read('deny', 'doc')], { roles: ['member'] }))
+      expect(await hexOf(`SELECT encode(convert_to(id, 'UTF8'), 'hex') FROM iam_policies`)).toEqual(['70efbfbd'])
+      expect(await engine.can('bob', 'read', DOC)).toBe(false)
+
+      await expect(engine.admin.savePolicy(policy('p\uDBFF', [read('allow', 'comment')]))).rejects.toThrow(
+        'IAM_VALIDATION_FAILED',
+      )
+      expect((await adapter().listPolicies()).map((p) => [p.id, p.rules[0]?.id])).toEqual([['p\uFFFD', 'deny-doc']])
+      expect(await engine.can('bob', 'read', DOC)).toBe(false)
+    })
+
+    it('revoke still takes away a grant 6.0.0 stored under such an id', async () => {
+      await insertRole(pool, { id: 'admin', permissions: [{ action: 'read', resource: 'doc' }] })
+      await adapter().assignRole('y\uD800', 'admin')
+      expect(await adapter().getSubjectRoles('y\uFFFD')).toEqual(['admin'])
+      await engineWith().admin.revokeRole('y\uD800', 'admin')
+      expect(await adapter().getSubjectRoles('y\uFFFD')).toEqual([])
+    })
+  })
 })

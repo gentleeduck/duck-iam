@@ -22,6 +22,7 @@ import {
 } from '../../shared/rows'
 import { iamAssertAssignableScope } from '../../shared/scope'
 import { iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
+import { asKeptAsUtf8 } from '../../shared/well-formed'
 import type { Mysql } from './mysql/mysql.types'
 import type { Pg } from './pg/pg.types'
 import type { Sqlite } from './sqlite/sqlite.types'
@@ -550,7 +551,8 @@ export class IamDrizzleAdapter<
     await this._dropGrantsOf(id)
     for (const row of await this._selectAll<IamDrizzle.RoleRow>(this._t.roles)) {
       const role = this._safeParseRole(row)
-      const stripped = iamRoleWithoutInherit(role, id)
+      // The store found the role by the form it keeps, so an edge in either form names it.
+      const stripped = iamRoleWithoutInherit(role, id, asKeptAsUtf8)
       if (stripped === null) continue
       await this._db
         .update(this._t.roles)

@@ -1,4 +1,4 @@
-import { hasIamErrorCode, throwIamError } from '../../core/errors'
+import { hasIamErrorCode, throwIamError, throwIamValidationFailed } from '../../core/errors'
 import { toError, toErrorMessage } from '../../core/errors/normalize'
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../../core/types'
 import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../../core/validate'
@@ -15,6 +15,7 @@ import {
 } from '../../shared/rows'
 import { iamAssertAssignableScope } from '../../shared/scope'
 import { iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
+import { asKeptAsUtf8, illFormedComparedTextIn, LONE_SURROGATE } from '../../shared/well-formed'
 
 /** Redis adapter integration types. Type-only namespace - zero bundle cost. */
 export namespace IamRedis {
@@ -70,6 +71,67 @@ export namespace IamRedis {
      */
     migrateLegacyAssignments?: boolean
   }
+}
+
+/** The issue of a valid policy or role row kept under a hash field that is not its id. */
+function idIsNotField(id: string): string {
+  return `its id ${JSON.stringify(id)} is not the field it is stored under`
+}
+
+/** Every half of a surrogate pair without the other half, as {@link LONE_SURROGATE} finds one. */
+/** Where JSON text may hold a lone surrogate: one itself, or the `\u` escape of half a pair. */
+const MAY_HOLD_LONE_SURROGATE = /[\uD800-\uDFFF]|\\u[dD][89a-fA-F]/u
+
+/**
+ * Why a valid row read from the hash field `field` cannot be used, or `undefined` when it can.
+ * SECURITY: Redis keeps a field and a grant as UTF-8, with U+FFFD for each lone surrogate, while the row keeps the
+ * surrogate. A role saved that way is held by nobody, and a deny that names it, in its targets or a condition, reaches
+ * none of its holders while their other roles still allow. So such a row is refused, as a copy under another field is.
+ * Only text compared with a field, a key or a member is checked ({@link illFormedComparedTextIn}): a name, a
+ * description or metadata that 6.0.0 saved with such text stays readable.
+ */
+function storedRowProblem(
+  kind: 'policy' | 'role',
+  row: object,
+  id: string,
+  field: string,
+  raw: string,
+): string | undefined {
+  if (LONE_SURROGATE.test(id)) {
+    return (
+      `its id ${JSON.stringify(id)} is not well-formed text, which Redis cannot keep in its field or its grants: ` +
+      'save the row again under a well-formed id, and delete this one'
+    )
+  }
+  if (id !== field) return idIsNotField(id)
+  // PERF: the walk runs only for a row whose JSON may hold a lone surrogate, and once per load, not per check.
+  const found = MAY_HOLD_LONE_SURROGATE.test(raw) ? illFormedComparedTextIn(kind, row) : undefined
+  if (found === undefined) return undefined
+  const where = found.key ? `a key of ${found.path || 'the row'}` : found.path
+  return (
+    `${where} is ${JSON.stringify(found.text)}, which is not well-formed text: Redis keeps an id, a scope or a grant ` +
+    'as UTF-8, where half of a surrogate pair becomes U+FFFD, so it may not match what it names. Save the row again ' +
+    'with well-formed text'
+  )
+}
+
+/**
+ * Refuses a subject id Redis cannot keep apart from others. It is part of the keys of the subject's grants and
+ * attributes, which Redis keeps as UTF-8, so `x\uD800`, `x\uDBFF` and `x\uFFFD` would be one subject.
+ * SECURITY: each of them read the roles and attributes of the others, a wrong allow. A check for such an id denies.
+ */
+function assertKeepableSubjectId(subjectId: string): void {
+  if (!LONE_SURROGATE.test(subjectId)) return
+  throwIamValidationFailed('request', [
+    {
+      code: 'INVALID_TYPE',
+      message:
+        '"subjectId" must be well-formed text: Redis keeps it in a key as UTF-8, where a lone surrogate becomes ' +
+        'U+FFFD, so it would share the grants and attributes of another subject',
+      path: 'subjectId',
+      type: 'error',
+    },
+  ])
 }
 
 /**
@@ -153,17 +215,58 @@ export class IamRedisAdapter<
     return role
   }
 
+  /**
+   * {@link _safeParsePolicy} for a row read by its hash field, which must be the policy's id, with no text in it
+   * that is not well-formed ({@link storedRowProblem}).
+   * SECURITY: `deletePolicy` removes the field and the engine goes by id, so a copy kept under another field with the
+   * id it was copied with went on deciding after that policy was deleted.
+   */
+  private _policyAt(field: string, raw: string): AccessControl.IPolicy<TAction, TResource, TRole> {
+    const policy = this._safeParsePolicy(raw, field)
+    const detail = storedRowProblem('policy', policy, policy.id, field, raw)
+    if (detail === undefined) return policy
+    this._reportPolicyError(new Error(`Invalid policy "${field}": ${detail}`), field)
+    throw iamUnreadablePolicy('redis', field, detail)
+  }
+
+  /**
+   * {@link _safeParseRole} for a row read by its hash field, which must be the role's id, with no text in it that
+   * is not well-formed ({@link storedRowProblem}).
+   * SECURITY: the engine holds one role per id, so a role block copied under a new field that kept the id it was copied
+   * with stood in for that role, and its holders got the copy's permissions.
+   * NOTE: `deleteRole`'s sweep reads with `_safeParseRole`, so it still strips an edge from such a row.
+   */
+  private _roleAt(field: string, raw: string): AccessControl.IRole<TAction, TResource, TRole, TScope> {
+    const role = this._safeParseRole(raw, field)
+    const detail = storedRowProblem('role', role, role.id, field, raw)
+    if (detail === undefined) return role
+    this._reportPolicyError(new Error(`Invalid role "${field}": ${detail}`), field)
+    throw iamUnreadableRole('redis', field, detail)
+  }
+
   private _policiesKey(): string {
     return `${this._prefix}policies`
   }
   private _rolesKey(): string {
     return `${this._prefix}roles`
   }
+  /** The key of the subject's grants; refuses an id that is not well-formed ({@link assertKeepableSubjectId}). */
   private _assignmentsKey(subjectId: string): string {
+    assertKeepableSubjectId(subjectId)
     return `${this._prefix}assignments:${subjectId}`
   }
+  /** The key of the subject's attributes. Refuses a subject id that is not well-formed. */
   private _attrsKey(subjectId: string): string {
+    assertKeepableSubjectId(subjectId)
     return `${this._prefix}attrs:${subjectId}`
+  }
+  /**
+   * {@link _assignmentsKey} for a removal, which takes a subject id that is not well-formed too, in the form Redis
+   * keeps it, so a grant 6.0.0 made under such an id can always be taken away.
+   * WARN: that key is shared by every id Redis keeps the same way, so the grant goes for each of them.
+   */
+  private _assignmentsKeyToRemoveFrom(subjectId: string): string {
+    return `${this._prefix}assignments:${asKeptAsUtf8(subjectId)}`
   }
 
   /**
@@ -365,7 +468,7 @@ export class IamRedisAdapter<
   async listPolicies(_opts?: IamAdapter.IReadOptions): Promise<AccessControl.IPolicy<TAction, TResource, TRole>[]> {
     const entries = await this._client.hgetall(this._policiesKey())
     const out: AccessControl.IPolicy<TAction, TResource, TRole>[] = []
-    for (const [rowId, raw] of Object.entries(entries)) out.push(this._safeParsePolicy(raw, rowId))
+    for (const [rowId, raw] of Object.entries(entries)) out.push(this._policyAt(rowId, raw))
     return out
   }
 
@@ -375,10 +478,13 @@ export class IamRedisAdapter<
     _opts?: IamAdapter.IReadOptions,
   ): Promise<AccessControl.IPolicy<TAction, TResource, TRole> | null> {
     const value = await this._client.hget(this._policiesKey(), id)
-    return value === null ? null : this._safeParsePolicy(value, id)
+    if (value === null) return null
+    // A field is kept as UTF-8, so such an id reaches the row of its U+FFFD form, which it does not name.
+    if (LONE_SURROGATE.test(id) && this._safeParsePolicy(value, id).id === asKeptAsUtf8(id)) return null
+    return this._policyAt(id, value)
   }
 
-  /** Stores or overwrites a policy under its id. */
+  /** Stores or overwrites a policy under its id. Refuses text that is not well-formed, which Redis cannot keep. */
   async savePolicy(p: AccessControl.IPolicy<TAction, TResource, TRole>): Promise<void> {
     const row = iamSavablePolicyCopy('redis', p)
     await this._client.hset(this._policiesKey(), row.id, JSON.stringify(row))
@@ -393,7 +499,7 @@ export class IamRedisAdapter<
   async listRoles(_opts?: IamAdapter.IReadOptions): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope>[]> {
     const entries = await this._client.hgetall(this._rolesKey())
     const out: AccessControl.IRole<TAction, TResource, TRole, TScope>[] = []
-    for (const [rowId, raw] of Object.entries(entries)) out.push(this._safeParseRole(raw, rowId))
+    for (const [rowId, raw] of Object.entries(entries)) out.push(this._roleAt(rowId, raw))
     return out
   }
 
@@ -403,10 +509,13 @@ export class IamRedisAdapter<
     _opts?: IamAdapter.IReadOptions,
   ): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope> | null> {
     const value = await this._client.hget(this._rolesKey(), id)
-    return value === null ? null : this._safeParseRole(value, id)
+    if (value === null) return null
+    // A field is kept as UTF-8, so such an id reaches the row of its U+FFFD form, which it does not name.
+    if (LONE_SURROGATE.test(id) && this._safeParseRole(value, id).id === asKeptAsUtf8(id)) return null
+    return this._roleAt(id, value)
   }
 
-  /** Stores or overwrites a role under its id. */
+  /** Stores or overwrites a role under its id. Refuses text that is not well-formed, which Redis cannot keep. */
   async saveRole(r: AccessControl.IRole<TAction, TResource, TRole, TScope>): Promise<void> {
     const row = iamSavableRoleCopy('redis', r)
     await this._client.hset(this._rolesKey(), row.id, JSON.stringify(row))
@@ -428,13 +537,16 @@ export class IamRedisAdapter<
     } catch (error) {
       rewrite = { error }
     }
-    await this._revokeEverywhere(id)
+    // A grant reads back as Redis keeps it, with U+FFFD for each lone surrogate, so it is looked for in that form.
+    await this._revokeEverywhere(asKeptAsUtf8(id))
     if (rewrite !== undefined) throw rewrite.error
   }
 
   /**
    * Rewrites every role that inherits `deletedId` without that edge. A row it cannot read or write does not stop the
    * others; the first error is thrown once they are done.
+   * NOTE: an edge names a role as its JSON keeps it and the field as Redis keeps it, so `r\uD800` in `inherits` is
+   * the role `r\uFFFD` a UI shows. Both are compared as Redis keeps them, so a delete by either form takes the edge.
    */
   private async _disinheritEverywhere(deletedId: string): Promise<void> {
     let failure: { error: unknown } | undefined
@@ -457,7 +569,7 @@ export class IamRedisAdapter<
   private async _disinherit(rowId: string, read: string, deletedId: string): Promise<void> {
     let raw: string | null = read
     for (let tries = 0; raw !== null; tries++) {
-      const stripped = iamRoleWithoutInherit(this._safeParseRole(raw, rowId), deletedId)
+      const stripped = iamRoleWithoutInherit(this._safeParseRole(raw, rowId), deletedId, asKeptAsUtf8)
       if (stripped === null) return
       if (tries === REWRITE_TRIES) {
         this._reportPolicyError(
@@ -762,6 +874,12 @@ export class IamRedisAdapter<
   async assignRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IAssignOptions): Promise<void> {
     iamAssertAssignableScope('redis', scope)
     iamAssertNoAssignOptions('redis', opts)
+    // SECURITY: Redis keeps a member as UTF-8, with U+FFFD for each lone surrogate, so the grant would land on another
+    // role or scope than the one named, such as a stored `r\uFFFD` for `r\uD800`. `revokeRole` still takes one away.
+    if (LONE_SURROGATE.test(roleId)) throwIamError('IAM_REDIS_ASSIGNMENT_ENCODING_INVALID', { field: 'role' })
+    if (scope != null && LONE_SURROGATE.test(scope)) {
+      throwIamError('IAM_REDIS_ASSIGNMENT_ENCODING_INVALID', { field: 'scope' })
+    }
     // Encode first, so an id this encoding cannot carry is refused for that reason, not as a missing role.
     const member = this._encodeAssignment(roleId, scope)
     iamAssertRoleExists('redis', await this._roleStored(roleId))
@@ -791,7 +909,12 @@ export class IamRedisAdapter<
   /** Revokes a role grant; without `scope`, removes the role in every scope and globally. */
   async revokeRole(subjectId: string, roleId: TRole, scope?: TScope): Promise<void> {
     iamAssertAssignableScope('redis', scope, 'lookup')
-    const key = this._assignmentsKey(subjectId)
+    // A grant of an id that is not well-formed reads back with U+FFFD in its place, so it is looked for in that form.
+    // SECURITY: such a grant can always be taken away, though it can no longer be made.
+    if (LONE_SURROGATE.test(roleId)) {
+      return this.revokeRole(subjectId, iamAsRoleLiteral<TRole>(asKeptAsUtf8(roleId)), scope)
+    }
+    const key = this._assignmentsKeyToRemoveFrom(subjectId)
     // Serialised so a racing migration cannot SADD the migrated member after this SREM.
     await this._runSerialised(key, async () => {
       if (scope !== undefined) {

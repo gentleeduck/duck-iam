@@ -351,7 +351,7 @@ Order of consultation:
 2. If the cell has a row in `allow` and a held role's bit is set in it, allow. This is the common case, and nothing else runs.
 3. Otherwise go through the held roles' grants in `rbacDynamic[idx]`, skipping one whose declared `scope` does not cover `req.scope` under `table.scopeMode`. One without conditions allows at once. Conditions are the slow part, so they are asked only when no held grant allows without any, and the first that passes allows.
 4. Otherwise do the same with the held roles' grants in `rbacWildcard`, under every pair of patterns the request matches.
-5. Otherwise: if **any** role grants this pair, held by this subject or not, the miss is a real "not this subject's roles", so the vote is undecided. If no role grants it at all, there is no vote. A grant no role id can reach, because a later role with the same id replaced its role, does not count as one.
+5. Otherwise: if **any** role grants this pair, held by this subject or not, the miss is a real "not this subject's roles", so the vote is undecided. If no role grants it at all, there is no vote. Two stored roles with one id never get this far: the table refuses them, as it refuses a row it cannot read.
 
 Step 5 is the distinction between "no" and "nobody is talking about this", and it is the same distinction the interpreter draws with NotApplicable.
 
@@ -416,6 +416,7 @@ Concurrent cold callers share one build. When an invalidation lands in the middl
 - a policy's id is not `__rbac__`, which `explain()` and `first-applicable` read as the policy built from the roles;
 - `targets` is an object, or left out, and what it names is a list of text;
 - a role is an object with a text `id`, a list of `permissions`, and a list of text in `inherits` when it has one;
+- no two policies share an id, and no two roles do, since the engine holds one of each per id: a copy that kept the id of a deleted policy would go on deciding, and a copied role would stand in for the one its holders hold;
 - every permission has an `action` and a `resource`, both text.
 
 The types claim all of that, which is exactly the claim that does not survive a row arriving from a database. Refusing the row is the safe answer, because a broken row does not stay quiet in a safe way: a deny whose `actions` is `[null]` would never apply to anything, and nobody would hear about it. A role is reported under the id `__rbac__`. `meta.detail` says what is wrong and names the role, the rule, or the row's place in the list.

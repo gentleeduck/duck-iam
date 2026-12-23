@@ -7,6 +7,7 @@ import { iamRowErrorReporter } from '../../shared/row-error-reporter'
 import { iamSavablePolicyCopy, iamSavableRoleCopy, iamUnreadablePolicy, iamUnreadableRole } from '../../shared/rows'
 import { iamAssertAssignableScope } from '../../shared/scope'
 import { iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
+import { isWellFormedText } from '../../shared/well-formed'
 
 /** Brand symbol marking an error as retry-eligible. Internal to this adapter. */
 const TRANSIENT = Symbol('duck-iam.http.transient')
@@ -18,8 +19,8 @@ function makeTransient<T extends Error>(err: T): T {
 }
 
 /**
- * True if the error should be retried: tagged {@link TRANSIENT}, a fetch `AbortError`/`TypeError`,
- * or a Node socket code (`ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `ENOTFOUND`).
+ * True if a read should be retried after the error: tagged {@link TRANSIENT}, a fetch `AbortError`/`TypeError`,
+ * or a Node socket code (`ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `ENOTFOUND`). A write also needs {@link neverSent}.
  */
 function isTransientError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false
@@ -28,6 +29,68 @@ function isTransientError(err: unknown): boolean {
   if (name === 'AbortError' || name === 'TypeError') return true
   const code = Reflect.get(err, 'code')
   return code === 'ECONNRESET' || code === 'ECONNREFUSED' || code === 'ETIMEDOUT' || code === 'ENOTFOUND'
+}
+
+/** Errors thrown before the request was handed to `fetch`. A set, so an error object of the caller's is not written to. */
+const NOT_SENT = new WeakSet<object>()
+
+/** Marks `err` as thrown before the request went out, such as by `headers`. Returns it. */
+function notSent(err: unknown): unknown {
+  if (typeof err === 'object' && err !== null) NOT_SENT.add(err)
+  return err
+}
+
+/** Socket codes that come before a request can reach the server: a refused connection, a name that does not resolve. */
+const BEFORE_THE_SERVER: ReadonlySet<unknown> = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'])
+
+/**
+ * True if the request cannot have reached the server: it failed before it went out, or the error, or the `cause` that
+ * Node's own fetch wraps it in, is a refused connection or a name that does not resolve.
+ * SECURITY: only such a write is sent again. A connection cut after the request went out, or a timeout, can come after
+ * the server applied it.
+ */
+function neverSent(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  if (NOT_SENT.has(err)) return true
+  const cause: unknown = Reflect.get(err, 'cause')
+  return (
+    BEFORE_THE_SERVER.has(Reflect.get(err, 'code')) ||
+    (!!cause && typeof cause === 'object' && BEFORE_THE_SERVER.has(Reflect.get(cause, 'code')))
+  )
+}
+
+/**
+ * Settles as `work` does, or rejects with `signal`'s reason once it aborts, whichever comes first. A value that comes
+ * after the abort goes to `discard`, so it can be released.
+ * SECURITY: the adapter's bounds hold without the help of `fetch`. Node's own fetch, asked for `redirect: 'error'`,
+ * loses the link from the signal to the request when a garbage collection runs while the body is read, and the abort
+ * then never reached the read, which went on past `timeoutMs` and `adapterTimeoutMs`.
+ */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined, discard?: (late: T) => void): Promise<T> {
+  if (signal === undefined) return work
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(signal.reason)
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+    work.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        if (signal.aborted) discard?.(value)
+        else resolve(value)
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      },
+    )
+  })
+}
+
+/** Releases the connection of a response nobody will read. */
+function discardResponse(res: Response): void {
+  void Promise.resolve()
+    .then(() => res.body?.cancel())
+    .catch(() => {})
 }
 
 /** Combines AbortSignals into one that aborts when any does (request timeout, engine timeout, caller signal). */
@@ -62,11 +125,16 @@ export namespace IamHttp {
     /** Provides headers (e.g. auth tokens) merged into every request. */
     headers?: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>)
     /**
-     * Per-request timeout in ms, layered with the engine's `adapterTimeoutMs` (first to fire wins).
+     * Per-request timeout in ms, the body included, layered with the engine's `adapterTimeoutMs` (first to fire wins).
      * Defaults to `5_000`; `0` relies on the engine timeout alone.
      */
     timeoutMs?: number
-    /** Retry attempts on transient failures (5xx, network errors, timeouts); 4xx is never retried. Defaults to `2`. */
+    /**
+     * Retry attempts on transient failures (5xx, network errors, timeouts); 4xx is never retried. Defaults to `2`.
+     * SECURITY: a write is sent again only when it cannot have reached the server: a refused connection, or a name that
+     * does not resolve. Once any status has come back, a 5xx included, or after a cut connection or a timeout, it is
+     * not, since a second copy could land after a later write.
+     */
     retries?: number
     /** Base backoff in ms: retry N waits `backoffMs * 2^(N-1)` (capped at 60 s) plus jitter. Defaults to `100`. */
     backoffMs?: number
@@ -233,6 +301,16 @@ function segment(value: string, field: string): string {
   if (value.length > MAX_ID_LENGTH) {
     throwIamError('IAM_HTTP_ID_INVALID', { field, reason: 'too-long', length: value.length })
   }
+  return inUrl(value, field)
+}
+
+/**
+ * `value` percent-encoded for a URL.
+ * NOTE: half of a surrogate pair has no UTF-8 form, so `encodeURIComponent` would throw a bare `URIError`. Sending
+ * U+FFFD in its place would name another id, so it is refused with the adapter's code, before any request.
+ */
+function inUrl(value: string, field: string): string {
+  if (!isWellFormedText(value)) throwIamError('IAM_HTTP_ID_INVALID', { field, reason: 'not-well-formed' })
   return encodeURIComponent(value)
 }
 
@@ -257,6 +335,19 @@ interface IHttpInit {
   readonly method?: string
   readonly body?: string
 }
+
+/**
+ * One attempt that got a status below 500: what the reader made of the answer (`value`), the error the answer is, such
+ * as a 4xx or a body that is not JSON (`error`), or the error that cut the body off after the status, the network or
+ * an abort (`cut`). The circuit breaker counts the first two as the server answering.
+ */
+type IAnswer<T> =
+  | { readonly kind: 'value'; readonly value: T }
+  | { readonly kind: 'error'; readonly error: unknown }
+  | { readonly kind: 'cut'; readonly error: unknown }
+
+/** Reads an answer within the attempt: it stops, with the signal's reason, once `signal` aborts. */
+type IReader<T> = (res: Response, signal: AbortSignal | undefined) => Promise<T>
 
 /**
  * Backs the access store with a remote HTTP API, adding per-request timeout, backoff retry, and a circuit breaker.
@@ -420,11 +511,7 @@ export class IamHttpAdapter<
 
   /** Fetches with retry and returns the capped JSON body; a non-2xx response throws. */
   private async _request(path: string, init?: IHttpInit, readOpts?: IamAdapter.IReadOptions): Promise<unknown> {
-    const res = await this._fetchWithRetry(path, init, readOpts)
-    if (!res.ok) {
-      throwIamError('IAM_HTTP_RESPONSE_ERROR', { status: res.status, body: await readBodyCapped(res) })
-    }
-    return readJsonCapped(res)
+    return this._fetchWithRetry(path, init, readOpts, readAnswer)
   }
 
   /**
@@ -468,24 +555,20 @@ export class IamHttpAdapter<
 
   /** Like {@link IamHttpAdapter._request}, but a 404 returns `null`, per the "row or null" contract of `getPolicy`/`getRole`. */
   private async _requestOrNull(path: string, init?: IHttpInit, readOpts?: IamAdapter.IReadOptions): Promise<unknown> {
-    const res = await this._fetchWithRetry(path, init, readOpts)
-    if (res.status === 404) return null
-    if (!res.ok) {
-      throwIamError('IAM_HTTP_RESPONSE_ERROR', { status: res.status, body: await readBodyCapped(res) })
-    }
-    // A bodiless success means no row, the same answer as a 404.
-    return (await readJsonCapped(res)) ?? null
+    return this._fetchWithRetry(path, init, readOpts, readAnswerOrNull)
   }
 
   /**
-   * Fetches through the circuit breaker, retrying transient failures (5xx, network, timeout) with backoff.
-   * 4xx is a definitive answer and is returned without retry.
+   * Fetches through the circuit breaker and reads the answer with `read`, retrying transient failures (5xx, network,
+   * timeout) with backoff, and a write only when it cannot have reached the server. An answer that is an error, such as
+   * a 4xx, is thrown without retry.
    */
-  private async _fetchWithRetry(
+  private async _fetchWithRetry<T>(
     path: string,
     init: IHttpInit | undefined,
-    readOpts?: IamAdapter.IReadOptions,
-  ): Promise<Response> {
+    readOpts: IamAdapter.IReadOptions | undefined,
+    read: IReader<T>,
+  ): Promise<T> {
     const state = this._circuitState()
     if (state === 'open') {
       throwIamError('IAM_HTTP_CIRCUIT_OPEN', { state: 'open' })
@@ -496,26 +579,47 @@ export class IamHttpAdapter<
       }
       this._cbHalfOpenInFlight = true
     }
+    // SECURITY: a write is sent again only when it cannot have reached the server (`neverSent`). After any status, a 5xx
+    // from a gateway included, or a connection cut or timed out once the request went out, the server may have applied
+    // it, and a second copy could land after a later write: a grant sent again after its revoke gives it back.
+    const isWrite = init?.method !== undefined
+
+    // The caller's own signal ended the call, such as the engine's `adapterTimeoutMs`: trying again cannot help, since
+    // the signal stays aborted.
+    const callerGaveUp = (): boolean => readOpts?.signal?.aborted === true
 
     let attempt = 0
     let lastError: unknown
     while (attempt <= this._retries) {
+      let answer: IAnswer<T>
       try {
-        const res = await this._fetchOnce(path, init, readOpts)
-        this._onCircuitSuccess()
-        return res
+        answer = await this._fetchOnce(path, init, readOpts, read)
       } catch (err) {
+        // No status below 500 came back in time, so this counts against the server, whoever gave up.
         lastError = err
-        if (!isTransientError(err) || attempt === this._retries) {
+        const again = isTransientError(err) && (!isWrite || neverSent(err))
+        if (!again || attempt === this._retries || callerGaveUp()) {
           this._onCircuitFailure()
           throw err
         }
-        // Cap the backoff so a large `_retries` cannot push the delay past setTimeout's 2^31 ms limit.
-        const exp = Math.min(this._backoffMs * 2 ** attempt, 60_000)
-        const delay = exp + Math.floor(Math.random() * Math.min(this._backoffMs, 5000))
-        await new Promise((r) => setTimeout(r, delay))
-        attempt++
+        await this._backoff(attempt++)
+        continue
       }
+      // A read whose body was cut off after the status is retried like one that got no answer. When the caller gave
+      // up, the status counts as the server's answer, as it did before the body was part of the attempt.
+      if (answer.kind === 'cut' && !isWrite && !callerGaveUp()) {
+        lastError = answer.error
+        if (attempt === this._retries) {
+          this._onCircuitFailure()
+          throw answer.error
+        }
+        await this._backoff(attempt++)
+        continue
+      }
+      // The server answered, so the circuit closes even when the answer is an error.
+      this._onCircuitSuccess()
+      if (answer.kind === 'value') return answer.value
+      throw answer.error
     }
     this._onCircuitFailure()
     // Reachable only if the loop never ran, which `_number` prevents; still never throw an unassigned `lastError`.
@@ -523,32 +627,58 @@ export class IamHttpAdapter<
     throwIamError('IAM_HTTP_RETRY_EXHAUSTED', { path })
   }
 
-  private async _fetchOnce(
+  /** Waits before retry `attempt + 1`, counting from zero. */
+  private async _backoff(attempt: number): Promise<void> {
+    // Cap the backoff so a large `_retries` cannot push the delay past setTimeout's 2^31 ms limit.
+    const exp = Math.min(this._backoffMs * 2 ** attempt, 60_000)
+    const delay = exp + Math.floor(Math.random() * Math.min(this._backoffMs, 5000))
+    await new Promise((r) => setTimeout(r, delay))
+  }
+
+  /**
+   * One attempt: the request and the read of its answer, both inside `timeoutMs`. A failure before the server sends a
+   * status below 500 throws; anything after it is returned, a body cut off by the timeout or the network included.
+   * NOTE: the timer stays armed until `read` is done, so a server that sends its headers and then stalls is aborted at
+   * `timeoutMs` and retried, rather than held until the engine's `adapterTimeoutMs`. Each step is raced against the
+   * signal, so this holds when `fetch` does not end the request on an abort; see {@link untilAborted}.
+   */
+  private async _fetchOnce<T>(
     path: string,
     init: IHttpInit | undefined,
-    readOpts?: IamAdapter.IReadOptions,
-  ): Promise<Response> {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      ...(typeof this._headers === 'function' ? await this._headers() : (this._headers ?? {})),
+    readOpts: IamAdapter.IReadOptions | undefined,
+    read: IReader<T>,
+  ): Promise<IAnswer<T>> {
+    let own: Record<string, string>
+    try {
+      own = typeof this._headers === 'function' ? await this._headers() : (this._headers ?? {})
+    } catch (err) {
+      // Nothing has gone out yet, so even a write may be tried again.
+      throw notSent(err)
     }
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', ...own }
     const timeout = this._timeout()
     const controllers = [readOpts?.signal, timeout.signal].filter((s): s is AbortSignal => !!s)
     const signal = anySignal(controllers)
     try {
       // SECURITY: `redirect: 'error'` keeps requests on the validated base URL (SSRF).
-      const res = await this._fetch(`${this._baseUrl}${path}`, { ...init, headers, signal, redirect: 'error' })
+      const sent = this._fetch(`${this._baseUrl}${path}`, { ...init, headers, signal, redirect: 'error' })
+      const res = await untilAborted(sent, signal, discardResponse)
       if (res.status >= 500) {
-        const body = await readBodyCapped(res)
+        const body = await readBodyCapped(res, signal)
         throw makeTransient(fail('IAM_HTTP_RESPONSE_ERROR', { status: res.status, body }))
       }
-      return res
+      try {
+        return { kind: 'value', value: await read(res, signal) }
+      } catch (err) {
+        // A 4xx whose error body the timeout cut short is still a 4xx: the capped read keeps what it got.
+        return { kind: isTransientError(err) ? 'cut' : 'error', error: err }
+      }
     } finally {
       timeout.clear()
     }
   }
 
-  /** Per-request timeout signal; `clear` must run once the request settles so the timer cannot outlive it. */
+  /** Per-request timeout signal; `clear` must run once the request and the read of its body settle. */
   private _timeout(): { signal?: AbortSignal; clear: () => void } {
     if (this._timeoutMs <= 0) return { clear: () => {} }
     const ctrl = new AbortController()
@@ -581,6 +711,13 @@ export class IamHttpAdapter<
       method: 'PUT',
       body: JSON.stringify(row),
     })
+  }
+  /**
+   * Throws `IAM_HTTP_ID_INVALID` for an id this adapter cannot put in a URL, as its writes would. `import` asks it of
+   * every id before its first write.
+   */
+  assertWritableId(kind: 'policy' | 'role', id: string): void {
+    assertReadableId(id, kind === 'policy' ? 'policy id' : 'role id')
   }
   /** Removes a policy by ID via DELETE. */
   async deletePolicy(id: string): Promise<void> {
@@ -647,6 +784,8 @@ export class IamHttpAdapter<
     // The id travels in the body here and in the path on revoke, so only `segment` used to see it: an id
     // holding `/` assigned cleanly and then failed every `revokeRole`. Reads and writes share the invariant.
     assertReadableId(roleId, 'role id')
+    // The scope travels in the query on revoke, so it meets the same rule here.
+    if (scope !== undefined) inUrl(scope, 'scope')
     await this._request(`/subjects/${segment(subjectId, 'subject id')}/roles`, {
       method: 'POST',
       body: JSON.stringify({ roleId, scope }),
@@ -655,7 +794,7 @@ export class IamHttpAdapter<
   /** Removes a role assignment from a subject; `scope`, when given, is sent as a query param. */
   async revokeRole(subjectId: string, roleId: TRole, scope?: TScope): Promise<void> {
     iamAssertAssignableScope('http', scope, 'lookup')
-    const params = scope !== undefined ? `?scope=${encodeURIComponent(scope)}` : ''
+    const params = scope !== undefined ? `?scope=${inUrl(scope, 'scope')}` : ''
     await this._request(`/subjects/${segment(subjectId, 'subject id')}/roles/${segment(roleId, 'role id')}${params}`, {
       method: 'DELETE',
     })
@@ -680,14 +819,17 @@ export class IamHttpAdapter<
   }
 }
 
-/** Reads up to 200 chars of the response body, for error messages. */
-async function readBodyCapped(res: Response): Promise<string> {
+/**
+ * Reads up to 200 chars of the response body, for error messages. Stops, keeping what it has, once `signal` aborts.
+ * NOTE: the reader is cancelled however the read ends, which closes the connection when an abort did not.
+ */
+async function readBodyCapped(res: Response, signal?: AbortSignal): Promise<string> {
   // SECURITY: stream with a 4 KB cap; `res.text()` would buffer a hostile multi-GB body first.
   const MAX_BYTES = 4096
   const reader = res.body?.getReader()
   if (!reader) {
     try {
-      const t = await res.text()
+      const t = await untilAborted(res.text(), signal)
       return t.length <= 200 ? t : `${t.slice(0, 200)}...(truncated)`
     } catch {
       return ''
@@ -698,7 +840,7 @@ async function readBodyCapped(res: Response): Promise<string> {
   let bytes = 0
   try {
     while (bytes < MAX_BYTES) {
-      const { value, done } = await reader.read()
+      const { value, done } = await untilAborted(reader.read(), signal)
       if (done) break
       bytes += value.byteLength
       acc += decoder.decode(value, { stream: true })
@@ -715,16 +857,17 @@ async function readBodyCapped(res: Response): Promise<string> {
 }
 
 /**
- * Reads a JSON body as `unknown` for callers to validate; an empty body is `undefined`, not a parse error.
+ * Reads a JSON body as `unknown` for callers to validate; an empty body is `undefined`, not a parse error. Throws the
+ * signal's reason once `signal` aborts.
  * SECURITY: refuses bodies past 4 MiB while streaming, so a hostile remote cannot OOM us before `JSON.parse`.
  */
-async function readJsonCapped(res: Response): Promise<unknown> {
+async function readJsonCapped(res: Response, signal?: AbortSignal): Promise<unknown> {
   const MAX_BYTES = 4 * 1024 * 1024
   // `204 No Content` and `205 Reset Content` are bodiless by definition.
   if (res.status === 204 || res.status === 205) return undefined
   const reader = res.body?.getReader()
   if (!reader) {
-    const raw = await res.text()
+    const raw = await untilAborted(res.text(), signal)
     return raw === '' ? undefined : JSON.parse(raw)
   }
   const decoder = new TextDecoder()
@@ -732,7 +875,7 @@ async function readJsonCapped(res: Response): Promise<unknown> {
   let bytes = 0
   try {
     while (bytes < MAX_BYTES) {
-      const { value, done } = await reader.read()
+      const { value, done } = await untilAborted(reader.read(), signal)
       if (done) break
       bytes += value.byteLength
       text += decoder.decode(value, { stream: true })
@@ -745,6 +888,20 @@ async function readJsonCapped(res: Response): Promise<unknown> {
     void reader.cancel().catch(() => {})
   }
   return text === '' ? undefined : JSON.parse(text)
+}
+
+/** A 2xx's body as JSON; any other status throws `IAM_HTTP_RESPONSE_ERROR` with the start of its body. */
+async function readAnswer(res: Response, signal: AbortSignal | undefined): Promise<unknown> {
+  if (!res.ok) {
+    throwIamError('IAM_HTTP_RESPONSE_ERROR', { status: res.status, body: await readBodyCapped(res, signal) })
+  }
+  return readJsonCapped(res, signal)
+}
+
+/** {@link readAnswer} for a row looked up by id: a 404 means no row, and so does a bodiless success. */
+async function readAnswerOrNull(res: Response, signal: AbortSignal | undefined): Promise<unknown> {
+  if (res.status === 404) return null
+  return (await readAnswer(res, signal)) ?? null
 }
 
 function parseHttpSubjectAttributes(value: unknown, subjectId: string): IamPrimitives.Attributes {

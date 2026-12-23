@@ -122,15 +122,13 @@ describe('engine.admin emits a mutation event per write', () => {
         { actor: 'admin-1' },
       )
 
-      const deleted = mode === 'replace' ? ['policy.deleted old', 'role.deleted admin'] : []
       const name = (e: IamEngineTypes.IMutationEvent): string =>
         'policyId' in e ? e.policyId : 'roleId' in e ? e.roleId : ''
-      expect(events.map((e) => `${e.type} ${name(e)}`)).toEqual([
-        ...deleted,
-        'policy.saved kept',
-        'policy.saved new',
-        'role.saved editor',
-      ])
+      // In the order of the writes: `old` holds no deny, so it goes first, and a role is deleted after the saves.
+      const saved = ['policy.saved kept', 'policy.saved new', 'role.saved editor']
+      expect(events.map((e) => `${e.type} ${name(e)}`)).toEqual(
+        mode === 'replace' ? ['policy.deleted old', ...saved, 'role.deleted admin'] : saved,
+      )
       expect(events.every((e) => e.actor === 'admin-1')).toBe(true)
       expect(result).toEqual({
         policiesAdded: 2,

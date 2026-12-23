@@ -51,4 +51,15 @@ describe.each(VERSIONS)('the Metrics panel, $name', ({ Panel, reset }) => {
     expect(container.innerHTML).toBe('')
     expect(vi.getTimerCount()).toBe(0)
   })
+
+  // The first render used to fill the counters from the engine and the aggregator before the panel checked the guard.
+  it('reads nothing from the engine or the aggregator while it is blocked, not even to fill the first render', () => {
+    const metrics = iamCreateMetricsAggregator()
+    const engine = new IamEngine({ adapter: new IamMemoryAdapter(), mode: 'production' })
+    const reads = [vi.spyOn(engine.stats, 'get'), vi.spyOn(metrics, 'snapshot')]
+    const { container } = render(<Panel engine={engine} metrics={metrics} pollMs={50} />)
+    act(() => void vi.advanceTimersByTime(200))
+    expect(container.innerHTML).toBe('')
+    for (const read of reads) expect(read).not.toHaveBeenCalled()
+  })
 })

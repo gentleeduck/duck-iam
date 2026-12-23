@@ -7,7 +7,7 @@ import { and, eq, gt, inArray, isNull, or } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/sqlite-proxy'
 import { describe, expect, it, vi } from 'vitest'
 import { IamEngine } from '../../../core/engine'
-import { hasIamErrorCode } from '../../../core/errors'
+import { hasIamErrorCode, type IamError, metaOf } from '../../../core/errors'
 import type { AccessControl } from '../../../core/types'
 import { runAdapterCompliance } from '../../__compliance__/compliance'
 import { OPTIONAL_SUPPORT } from '../../__compliance__/optional-support'
@@ -446,13 +446,19 @@ describe('an admin write repairs a row the adapter cannot read, against a real S
     expect(await engine.can('u1', 'read', post)).toBe(true)
   })
 
-  it('saves a policy, and imports in merge mode, while a row is broken', async () => {
+  // An import plans its policy writes from the stored policies, so one it cannot read stops it in merge mode too. A
+  // broken role does not: every role save is planned as one that can grant and take away, whatever was stored.
+  it('saves a policy while a row is broken, and imports in merge mode once no policy is', async () => {
     const { engine, raw } = broken()
     await engine.admin.savePolicy({ algorithm: 'deny-overrides', id: 'p1', name: 'P1', rules: [] })
-    await engine.admin.import(
-      { exportedAt: new Date(0).toISOString(), policies: [], roles: [editor], schemaVersion: 1 as const },
-      { mode: 'merge' },
+    const snapshot = { exportedAt: new Date(0).toISOString(), policies: [], roles: [editor], schemaVersion: 1 as const }
+    await expect(engine.admin.import(snapshot, { mode: 'merge' })).rejects.toSatisfy(
+      (err: unknown) => hasIamErrorCode(err, 'IAM_UNREADABLE_POLICY') && err.meta.policyId === '__rbac__',
     )
+    expect(raw.prepare("select permissions from iam_roles where id = 'editor'").get()?.permissions).toBe('[{"action":')
+
+    await engine.admin.deletePolicy('__rbac__')
+    await engine.admin.import(snapshot, { mode: 'merge' })
     expect(raw.prepare("select permissions from iam_roles where id = 'editor'").get()?.permissions).toBe(
       JSON.stringify(editor.permissions),
     )
@@ -563,6 +569,213 @@ describe.each([
     expect(grantsOf('temp')).toEqual([])
     await adapter.saveRole(role('temp', 'Temp again'))
     expect(await adapter.getSubjectRoles('mallory')).toEqual([])
+  })
+})
+
+// SECURITY: SQLite keeps a text column as UTF-8, where half of a surrogate pair becomes U+FFFD, and keeps a JSON column
+// as text, with the `\u` escape `JSON.stringify` writes. So in 6.0.0 `x\uD800` read the grants and attributes of
+// `x\uFFFD`, a deny on a role saved as `r\uD800` reached none of its holders, and a policy saved as `p\uDBFF` replaced
+// the deny kept as `p\uFFFD`.
+describe('text that is not well-formed, against a real SQLite engine', () => {
+  const post = { attributes: {}, type: 'post' }
+  const admin = { id: 'admin', name: 'Admin', permissions: [{ action: 'delete', resource: 'post' }] }
+  const member = { id: 'member', name: 'Member', permissions: [{ action: 'read', resource: 'post' }] }
+  const read = (effect: 'allow' | 'deny', resource: string) => ({
+    actions: ['read'],
+    conditions: { all: [] },
+    effect,
+    id: `${effect}-${resource}`,
+    priority: 1,
+    resources: [resource],
+  })
+  const policy = (id: string, rules: AccessControl.IRule[], targets?: AccessControl.IPolicy['targets']) => ({
+    algorithm: 'deny-overrides' as const,
+    id,
+    name: 'Reads',
+    rules,
+    ...(targets !== undefined && { targets }),
+    version: 1,
+  })
+
+  function store(cacheTTL = 0) {
+    const { db, raw } = makeEngine([])
+    const errors: unknown[] = []
+    const told: [string, string][] = []
+    const adapter = adapterFor('sqlite', db)
+    const engine = new IamEngine({
+      adapter,
+      cacheTTL,
+      hooks: {
+        onError: (err) => {
+          errors.push(err)
+        },
+        onPolicyError: (err, policyId) => {
+          told.push([
+            policyId,
+            metaOf(err as IamError<'IAM_POLICY_COMPILE_FAILED'>, 'IAM_POLICY_COMPILE_FAILED').detail,
+          ])
+        },
+      },
+      mode: 'production',
+    })
+    /** The first column of each row `sql` selects. */
+    const column = (sql: string) =>
+      raw
+        .prepare(sql)
+        .all()
+        .map((row) => Object.values(row as object)[0])
+    /**
+     * A role written as 6.0.0 wrote it: the driver keeps the id as UTF-8, and the JSON keeps each escape. The adapter's
+     * own save now refuses such a row.
+     */
+    const seedRole = (row: AccessControl.IRole<string, string, string, string>) =>
+      raw
+        .prepare('insert into iam_roles (id, name, permissions, inherits) values (?, ?, ?, ?)')
+        .run(row.id, row.name, JSON.stringify(row.permissions), JSON.stringify(row.inherits ?? []))
+    /** A policy written as 6.0.0 wrote it, likewise. */
+    const seedPolicy = (row: AccessControl.IPolicy<string, string, string>) =>
+      raw
+        .prepare('insert into iam_policies (id, name, algorithm, rules, targets) values (?, ?, ?, ?, ?)')
+        .run(
+          row.id,
+          row.name,
+          row.algorithm,
+          JSON.stringify(row.rules),
+          row.targets === undefined ? null : JSON.stringify(row.targets),
+        )
+    /** Each role's id and edges, by id. */
+    const edges = async () => Object.fromEntries((await adapter.listRoles()).map((r) => [r.id, r.inherits ?? []]))
+    return { adapter, column, edges, engine, errors, seedPolicy, seedRole, told }
+  }
+
+  it('x\\uD800 and x\\uDBFF do not read the grants and attributes SQLite keeps for x\\uFFFD', async () => {
+    const { adapter, column, engine, errors } = store()
+    await engine.admin.saveRole(admin)
+    await engine.admin.assignRole('x\uFFFD', 'admin')
+    await engine.admin.setAttributes('x\uFFFD', { tier: 'gold' })
+    // What the store does with such an id, which is why the engine must not ask it.
+    expect(column('select hex(subject_id) from iam_assignments')).toEqual(['78EFBFBD'])
+    expect(await adapter.getSubjectRoles('x\uD800')).toEqual(['admin'])
+    expect(await adapter.getSubjectAttributes('x\uDBFF')).toEqual({ tier: 'gold' })
+
+    expect([await engine.can('x\uD800', 'delete', post), await engine.can('x\uDBFF', 'delete', post)]).toEqual([
+      false,
+      false,
+    ])
+    expect(errors.map((err) => hasIamErrorCode(err, 'IAM_VALIDATION_FAILED'))).toEqual([true, true])
+    expect(await engine.can('x\uFFFD', 'delete', post)).toBe(true)
+  })
+
+  it('a deny on a role 6.0.0 saved as r\\uD800 reaches its holder: every check denies, and the row is named', async () => {
+    const { adapter, column, engine, seedPolicy, seedRole, told } = store()
+    // As 6.0.0 wrote it through the adapter: the role and its grant as `r\uFFFD`, the target as an escape.
+    await adapter.saveRole(member)
+    seedRole({ id: 'r\uD800', name: 'Lone', permissions: [{ action: 'write', resource: 'post' }] })
+    seedPolicy(policy('no-lone', [read('deny', 'post')], { roles: ['r\uD800'] }))
+    await adapter.assignRole('alice', 'member')
+    await adapter.assignRole('alice', 'r\uD800')
+    expect(column("select hex(id) from iam_roles where id <> 'member'")).toEqual(['72EFBFBD'])
+    expect(column('select targets from iam_policies')).toEqual(['{"roles":["r\\ud800"]}'])
+    expect(await adapter.getSubjectRoles('alice')).toEqual(['member', 'r\uFFFD'])
+
+    expect(await engine.can('alice', 'read', post)).toBe(false)
+    expect(told).toEqual([
+      ['no-lone', expect.stringMatching(/^`targets\.roles\[0\]` is "r\\ud800", which is not well-formed text: /)],
+    ])
+    expect(await engine.can('alice', 'write', post)).toBe(false)
+  })
+
+  it('engine.admin refuses a policy saved as p\\uDBFF, which would replace the deny SQLite keeps as p\\uFFFD', async () => {
+    const { adapter, engine, seedPolicy } = store()
+    await adapter.saveRole(member)
+    await adapter.assignRole('bob', 'member')
+    // 6.0.0 kept this one as `p\uFFFD`, which is well-formed, so it still denies.
+    seedPolicy(policy('p\uD800', [read('deny', 'post')], { roles: ['member'] }))
+    expect(await engine.can('bob', 'read', post)).toBe(false)
+
+    await expect(engine.admin.savePolicy(policy('p\uDBFF', [read('allow', 'comment')]))).rejects.toThrow(
+      'IAM_VALIDATION_FAILED',
+    )
+    expect((await adapter.listPolicies()).map((p) => [p.id, p.rules[0]?.id])).toEqual([['p\uFFFD', 'deny-post']])
+    expect(await engine.can('bob', 'read', post)).toBe(false)
+  })
+
+  it('revoke and delete still take away what 6.0.0 stored under such an id', async () => {
+    const { adapter, column, engine, seedRole } = store()
+    await adapter.saveRole(admin)
+    seedRole({ id: 'r\uDBFF', name: 'Lone', permissions: [] })
+    await adapter.assignRole('y\uD800', 'admin')
+    await adapter.assignRole('y\uD800', 'r\uDBFF', 'org-1')
+    expect(column('select hex(subject_id) from iam_assignments')).toEqual(['79EFBFBD', '79EFBFBD'])
+
+    await engine.admin.revokeRole('y\uD800', 'admin')
+    expect(await adapter.getSubjectRoles('y\uFFFD')).toEqual([])
+    await engine.admin.deleteRole('r\uDBFF')
+    expect((await adapter.listRoles()).map((r) => r.id)).toEqual(['admin'])
+    expect(column('select count(*) from iam_assignments')).toEqual([0])
+  })
+
+  // SECURITY: the store takes the grant of x\uFFFD on a revoke by x\uD800, so the cached check for x\uFFFD must go too.
+  it('revokeRole by x\\uD800 ends the cached check of x\\uFFFD, whose grant SQLite took', async () => {
+    const { adapter, column, engine } = store(60_000)
+    await adapter.saveRole(admin)
+    await adapter.assignRole('x\uFFFD', 'admin')
+    expect(await engine.can('x\uFFFD', 'delete', post)).toBe(true)
+
+    await engine.admin.revokeRole('x\uD800', 'admin')
+    expect(column('select count(*) from iam_assignments')).toEqual([0])
+    expect(await engine.can('x\uFFFD', 'delete', post)).toBe(false)
+  })
+
+  it('deleteRole by r\\uD800 ends the cached checks of the holders of r\\uFFFD, the role SQLite deleted', async () => {
+    const { adapter, engine } = store(60_000)
+    await adapter.saveRole({ id: 'r\uFFFD', name: 'Lone', permissions: [] })
+    await adapter.assignRole('alice', 'r\uFFFD')
+    const allow = { ...read('allow', 'post'), actions: ['delete'] }
+    await adapter.savePolicy(policy('allow-lone', [allow], { roles: ['r\uFFFD'] }))
+    expect(await engine.can('alice', 'delete', post)).toBe(true)
+
+    await engine.admin.deleteRole('r\uD800')
+    expect(await adapter.listRoles()).toEqual([])
+    expect(await engine.can('alice', 'delete', post)).toBe(false)
+  })
+
+  // SECURITY: an edge left to a deleted role re-attaches to a role saved again under its id.
+  it('deleteRole by r\uD800 takes the edges to r\uFFFD, the role SQLite deleted, and no other edge', async () => {
+    const { adapter, edges, engine } = store()
+    await adapter.saveRole({ id: 'r\uFFFD', name: 'Parent', permissions: [{ action: 'read', resource: 'post' }] })
+    await adapter.saveRole({ id: 'member', inherits: ['r\uFFFD'], name: 'Member', permissions: [] })
+    await adapter.saveRole({ id: 'other', inherits: ['r', 'r\uFFFD\uFFFD', 'rx'], name: 'Other', permissions: [] })
+    for (const id of ['r', 'rx', 'r\uFFFD\uFFFD']) await adapter.saveRole({ id, name: id, permissions: [] })
+    await adapter.assignRole('bob', 'member')
+
+    await engine.admin.deleteRole('r\uD800')
+    expect(await edges()).toEqual({
+      member: [],
+      other: ['r', 'r\uFFFD\uFFFD', 'rx'],
+      r: [],
+      rx: [],
+      'r\uFFFD\uFFFD': [],
+    })
+    await engine.admin.saveRole({ id: 'r\uFFFD', name: 'Again', permissions: [{ action: 'delete', resource: 'post' }] })
+    expect(await engine.can('bob', 'delete', post)).toBe(false)
+  })
+
+  it('deleteRole by r\uFFFD takes an edge 6.0.0 kept as r\ud800 in its JSON, so the store reads again', async () => {
+    const { column, edges, engine, seedRole } = store()
+    seedRole(member)
+    seedRole({ id: 'r\uD800', name: 'Lone', permissions: [] })
+    seedRole({ id: 'staff', inherits: ['r\uD800', 'r'], name: 'Staff', permissions: [] })
+    seedRole({ id: 'r', name: 'R', permissions: [] })
+    seedRole({ id: 'reader', name: 'Reader', permissions: [{ action: 'read', resource: 'post' }] })
+    await engine.admin.assignRole('carol', 'reader')
+    expect(column("select inherits from iam_roles where id = 'staff'")).toEqual(['["r\\ud800","r"]'])
+    // The edge is refused on read, so every check denies until it goes.
+    expect(await engine.can('carol', 'read', post)).toBe(false)
+
+    await engine.admin.deleteRole('r\uFFFD')
+    expect((await edges()).staff).toEqual(['r'])
+    expect(await engine.can('carol', 'read', post)).toBe(true)
   })
 })
 

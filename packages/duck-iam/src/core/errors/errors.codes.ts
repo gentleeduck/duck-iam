@@ -95,7 +95,7 @@ export const IAM_ERRORS = {
   IAM_FILE_ASSIGNMENTS_CORRUPT: detail<{ subjectId: string }>(500),
   IAM_HTTP_ID_INVALID: detail<{
     field: string
-    reason: 'empty' | 'separator' | 'dot-segment' | 'too-long'
+    reason: 'empty' | 'separator' | 'dot-segment' | 'too-long' | 'not-well-formed'
     value?: string
     length?: number
   }>(400),

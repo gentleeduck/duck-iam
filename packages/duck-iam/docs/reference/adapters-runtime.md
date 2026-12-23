@@ -18,7 +18,7 @@ Redis adapter and shares no code with it.
 ## 1. The contract
 
 `IamAdapter.IAdapter` (`src/core/types/adapter.ts`) is three interfaces
-merged, plus one optional method:
+merged, plus two optional methods:
 
 ```ts
 export interface IAdapter<TAction, TResource, TRole, TScope>
@@ -26,6 +26,7 @@ export interface IAdapter<TAction, TResource, TRole, TScope>
     IRoleStore<TAction, TResource, TRole, TScope>,
     ISubjectStore<TRole, TScope> {
   withClient?(client: unknown): IAdapter<TAction, TResource, TRole, TScope>
+  assertWritableId?(kind: 'policy' | 'role', id: string): void
 }
 ```
 
@@ -57,6 +58,7 @@ compatibility and name the parameter `_opts` to say so.
 | `getSubjectAttributes` | `(subjectId, opts?) => Promise<Attributes>` | yes | `{}` when nothing is recorded — but a *corrupt* row throws, it does not answer `{}`. |
 | `setSubjectAttributes` | `(subjectId, attrs, opts?: IActorOptions) => Promise<void>` | yes | Shallow **merge**, per key. Keys absent from `attrs` survive. |
 | `withClient` | `(client: unknown) => IAdapter` | optional | Re-binds to a driver handle, typically a transaction. Absent means `IamEngine.withTransaction` throws rather than silently writing outside the caller's transaction. |
+| `assertWritableId` | `(kind: 'policy' \| 'role', id: string) => void` | optional | Throws, as the writes would, for an id the adapter cannot write. `engine.admin.import` asks it of every id it would save or delete before its first write (`assertWritableIds`), so such an id cannot stop an import halfway. Only `IamHttpAdapter` has one: it refuses what `segment` refuses. |
 
 Indices rather than rows from `assignRoleMany` so two rows asking for the same
 write stay distinguishable; `core/batch`'s `creditWrites` credits a write to the
@@ -76,8 +78,9 @@ matrix. It is *declared*, not derived from the instances:
 | `assignRoleMany` | — | — | — | — | yes | — |
 | `revokeRoleMany` | — | — | — | — | yes | — |
 | `withClient` | — | — | — | — | yes | yes |
+| `assertWritableId` | — | — | yes | — | — | — |
 
-Three of the six exist on drizzle alone, because only its schema carries
+Three of the seven exist on drizzle alone, because only its schema carries
 `starts_at` / `expires_at` and only it has batch writes.
 
 `updateAssignmentScope`, `assignRoleMany` and `revokeRoleMany` are optimisations
@@ -377,8 +380,10 @@ const adapter = new IamFileAdapter({
 | `onPolicyError` | no | `(err, { adapter: 'file', rowId }) => void`. Called for every malformed row. Without it the row is named through `console.warn`. |
 
 `IamFile.IFS` (`src/adapters/file/index.ts`) needs `readFile`, `writeFile`
-and `mkdir`; `realpath` and `rename` are optional and each disables a protection
-when absent. `mkdir` is always called **without options**, so only the immediate
+and `mkdir`; `realpath`, `rename`, `stat`, `chmod` and `chown` are optional and
+each disables a protection when absent. `stat` and `chmod` work as a pair: with
+both, a write keeps the store's file mode, and its group when `stat` reports
+`gid`. `chown` lets it keep a group the temp file did not get. `mkdir` is always called **without options**, so only the immediate
 parent is created — a typo in `path` cannot silently build a deep tree, and a
 missing grandparent throws `IAM_FILE_MKDIR_FAILED` (`{ path, code }`).
 
@@ -411,6 +416,7 @@ read error cannot pin the adapter in permanent failure until restart.
 | `policies`, `roles`, `assignments` or `attributes` field is not an object | Throws `IAM_FILE_STORE_FIELD_INVALID` (`{ field, got }`). Treating a corrupt `policies` field as `{}` would report zero policies, which reads as "no denies exist"; a corrupt `assignments` or `attributes` would take away what those denies look at. |
 | One malformed policy row | Reported, then throws `IAM_UNREADABLE_POLICY`. |
 | One malformed role row | Reported, then throws `IAM_UNREADABLE_ROLE`. No part of the catalog loads. |
+| A valid policy or role row whose `id` is not its key | Reported and thrown the same way, with the key as the id in the error. Reads go by key and the engine keeps one role per `id`, so a role copied under a new key that kept the old `id` stood in for the original. |
 | One malformed assignment **entry** | Reported with its index, and the whole row moves into `corruptAssignments`, keyed by subject. Serving the entries that did parse is what turns a `targets.roles` deny into an allow. |
 | One malformed attributes row | Moved into `corruptAttributes`, keyed by subject. |
 
@@ -470,6 +476,27 @@ load as zero policies — that is, as if every deny had been deleted. Without
 `rename` the adapter writes in place, which a crash can truncate; this is
 documented on `IamFile.IFS.rename` and is the reason to pass the real
 `node:fs/promises`.
+
+The rename gives the store the temp file's mode, owner and group, so with
+`stat` and `chmod` available `_writeState` reads the store's first
+(`_storeOwnership`: `0600` and no owner when there is no store yet). It creates
+the temp file with the owner's bits alone (`mode & 0o700`), so no group or
+other user can read it before its group is right, as long as the driver's
+`writeFile` honours `mode`. `_takeOwnership` then compares the temp file's
+`uid` and `gid` with the store's. When they differ it tries `chown` to the
+store's owner and group, which only root may do, then to the process's own
+user with the store's group, which a member of that group may do. The mode set
+with `chmod` before the rename is the store's, or the store's without its group
+bits (`& ~0o070`) when the group could not be kept or `stat` reports no `gid`.
+The temp file's group is the process's, or the folder's on macOS and BSD and
+under a setgid folder, so keeping the group bits there made a store at `0640`
+readable by another group. Without the pair the temp file gets the driver's
+default, which was `0644` under umask `022` for a store kept at `0600`. An
+error from `stat` other than `ENOENT`, or from `chmod`, fails the write; a
+refused `chown` does not, it narrows the mode. ACLs and extended attributes
+are not copied. Without `rename`, a write in place keeps an existing store's
+mode, owner and group, and a new store is created `0600` when the driver has
+the pair.
 
 A **failed** flush discards `_cache` (`_flushNow`,
 `src/adapters/file/index.ts`). Before that, a rejected write left its
@@ -574,7 +601,8 @@ field — the wide `HeadersInit` type had three shapes and the merge handled one
 of them by spreading, so a `Headers` instance carrying `Authorization` spread to
 `{}` and the write went out unauthenticated with nothing to see.
 
-**Response handling.** A `>= 500` is thrown as *transient* (retryable); any
+**Response handling.** A `>= 500` is thrown as *transient* (a read retries it,
+a write does not; §5.4); any
 other non-2xx throws `IAM_HTTP_RESPONSE_ERROR` (`{ status, body }`) after reading
 at most 4 KB of the body and cutting `body` to 200 characters
 (`readBodyCapped`, `src/adapters/http/index.ts`). Success bodies are read
@@ -651,12 +679,38 @@ rule denying on `attributes.suspended === true` evaluated as though the
 attribute were absent, so a guard meant to bound a URL was quietly retiring deny
 rules. `assertReadableId` extends the same checks to `savePolicy`/`saveRole`,
 which PUT to a collection URL, and to the role id in `assignRole`'s body. None of
-the three reaches `segment` by itself.
+the three reaches `segment` by itself. An id, or a scope in `assignRole`'s body
+or `revokeRole`'s query, that holds half of a surrogate pair is refused too, with
+`reason: 'not-well-formed'`: such text has no UTF-8 form, so `encodeURIComponent`
+threw a bare `URIError` on it, in 6.0.0 as well. This holds for revokes and
+deletes. The SQL and Redis adapters look such an id up as its U+FFFD form; this
+adapter does not send that form, since it names another id.
 
 ### 5.4 Retry and the circuit breaker
 
 Retries apply to *transient* failures only: `>= 500`, network errors, and a
-per-request timeout. 4xx is never retried. The sleep before
+per-request timeout. 4xx is never retried. The timeout covers the body: the
+timer stays armed until `_fetchOnce` has read it, the capped read of an error
+body included, so a body that stalls after the headers is aborted at
+`timeoutMs` and retried like a request that got no answer. A 4xx, or a body
+that arrives whole but is not JSON, is an answer: it is not retried, and the
+breaker counts it as a success. A write (any request with a method) is sent
+again only when it cannot have reached the server (`neverSent`): it failed
+before the request went out, as a `headers()` that throws does, or the error, or
+the `cause` that Node's fetch wraps it in, is `ECONNREFUSED`, `ENOTFOUND` or
+`EAI_AGAIN`. Once any status has come back, a 5xx included, and after
+`ECONNRESET`, `ETIMEDOUT`, `UND_ERR_SOCKET`, an abort or a `TypeError` with no
+such cause, the server may have applied it: a gateway answers 502 or 504 after
+the origin applied the write, and a second copy could land after a later write,
+such as a grant after its revoke. 6.0.0 sent a write that got a 5xx again, so a
+revoke sent during the backoff was undone. The error is thrown as it was once
+the retries ran out. One case still sends a write twice, in 6.0.0 as now. A
+custom `fetch` that retries by itself can have its first try applied and its
+second refused, and `neverSent` then reads the `ECONNREFUSED` as a request that
+never left, so such a `fetch` must not retry writes. A write the timeout aborted
+is not sent again, but it may still land on the server later, so a read made
+right after the timeout can miss it. The breaker counts a 5xx as a failure and a status below
+500 as an answer, whatever then happens to the body. The sleep before
 retry N is `min(backoffMs * 2^N, 60_000)` plus jitter of up to
 `min(backoffMs, 5000)`, where N counts from **zero** (`index.ts`) — so the
 first retry waits `backoffMs` itself, 100 ms by default, not double it; the
@@ -675,14 +729,26 @@ stateDiagram-v2
 ```
 
 A request counts as failed once, after its retries, whatever made it fail: a
-`headers()` that throws counts too. While the circuit is open every call rejects
+`headers()` that throws counts too, and so does a read whose body was cut off
+after the status on its last attempt. An answer counts as a success: a 2xx or
+4xx, the error a body turns out to be, and the status below 500 of a write. When the
+caller's own signal (`readOpts.signal`, the engine's `adapterTimeoutMs`) has
+aborted, `_fetchWithRetry` stops without a retry, since every later attempt
+would fail on the same signal. It then counts a failure if no status had come
+back and a success if one had, which is how calls the caller gave up on were
+counted before the body was part of the attempt. While the circuit is open every call rejects
 with `IAM_HTTP_CIRCUIT_OPEN` (`{ state: 'open' }`). In half-open, exactly one probe
 is allowed through, and concurrent callers reject with the same code and
 `{ state: 'half-open-busy' }`. A success resets the failure count and clears the
 open timestamp.
 
 `IReadOptions.signal` is honoured here and nowhere else: it is combined with the
-timeout signal, so whichever aborts first wins.
+timeout signal, so whichever aborts first wins. `_fetchOnce` races the fetch and
+each read of the body against that signal (`untilAborted`) and cancels the body
+once it aborts, rather than relying on `fetch` to end the request: Node's own
+`fetch`, given `redirect: 'error'`, drops the signal of a request whose body is
+being read once a garbage collection runs, and the read then outlived both
+timeouts. A response that arrives after the abort has its body cancelled too.
 
 ---
 
@@ -988,6 +1054,69 @@ A `__proto__` key inside a stored bag is refused rather than read past, and
 `__proto__` rather than dropping it — verified against a real server, because
 that is where a client's own `out[field] = value` materialisation would invoke
 the inherited setter.
+
+`listPolicies`, `getPolicy`, `listRoles` and `getRole` read a row by its hash
+field, and refuse one whose `id` is another (`_policyAt`, `_roleAt`): reported
+through `onPolicyError`, then thrown as `IAM_UNREADABLE_POLICY` or
+`IAM_UNREADABLE_ROLE` with the field as the id. The engine holds one role per
+id, so a role copied with `HSET` under a new field that kept the old id stood in
+for the original, and a copied policy outlived `deletePolicy`. The `deleteRole`
+sweep reads with `_safeParseRole` alone, so a row refused this way still loses
+its edge to the deleted role, rather than stopping the sweep after the role is
+already gone.
+
+Redis keeps keys, fields and set members as UTF-8, where a lone surrogate
+becomes U+FFFD, and the row's JSON keeps it as a `\u` escape. So a grant of a
+role whose id has one reads back with U+FFFD: the role is held by nobody, and a
+deny that names it, in `targets.roles` or a condition, reaches none of its
+holders while their other roles still allow. 6.0.0 has that wrong allow. A row
+that names such a role needs no row for the role itself, so `_policyAt` and
+`_roleAt` refuse a row with such text where Redis compares it
+(`storedRowProblem`), the same way as a row under another field: reported, then
+thrown as `IAM_UNREADABLE_POLICY` or `IAM_UNREADABLE_ROLE`. What is compared is
+the id, `targets` and the `conditions` of each rule of a policy, and the id,
+`scope`, `inherits`, and the `scope` and `conditions` of each permission of a
+role: `illFormedComparedTextIn` in `src/shared/well-formed.ts`, the set the
+engine checks on a load too. A name, a description or metadata is compared
+with nothing, so a 6.0.0 row with such text only there, a name cut inside an
+emoji say, stays readable. The `detail` names the text and
+what to do: an id that is not well-formed says to save the row again under a
+well-formed id and delete this one. The field must still be the id exactly. A
+regex finds a lone surrogate in the raw JSON, and the walk runs
+only when the row's JSON may hold one, a literal or a `\uD800` to `\uDFFF`
+escape, so a load costs one regex test per row and a check costs nothing.
+
+The writes refuse more than the read: `saveRole` and `savePolicy` refuse such
+text anywhere in the row, keys included, with `IAM_VALIDATION_FAILED`,
+`INVALID_TYPE` at the path of the text, as every adapter does through
+`iamAssertSavablePolicy` and `iamAssertSavableRole` (`assertStorableRow`). A
+snapshot taken from Redis could hold such text in a description, which a SQL
+store refuses. `assignRole` refuses such a role or scope with
+`IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`. The engine's `import` checks every row
+the same way before it writes any. A grant can still be taken
+away: `revokeRole` with such an id looks for the member as Redis keeps it
+(`asRedisKeepsIt`, the same as `Buffer.from(id, 'utf8').toString('utf8')`), and
+`deleteRole` sweeps the grants in that form. It strips an `inherits` edge when
+the edge and the deleted id are the same as Redis keeps them, so a delete by
+`r\uFFFD`, the form a UI shows, takes out an edge written `r\uD800`.
+`getRole` and `getPolicy` with such an id answer `null` when the field it
+reaches holds the well-formed row of its U+FFFD form, which the id does not
+name, rather than blame that row. A 6.0.0 store with such a row denies every check
+after the upgrade until the row is saved again; the Redis page has a scan that
+finds them.
+
+A subject id is refused the same way where its keys are built: `_assignmentsKey`
+and `_attrsKey` throw `IAM_VALIDATION_FAILED` (`assertKeepableSubjectId`), and
+the engine refuses it before it asks the adapter. So for data written after the
+upgrade, `x\uD800`, `x\uDBFF` and `x\uFFFD` cannot read each other's grants
+and attributes, and a check for such an id denies. For data 6.0.0 wrote,
+`x\uFFFD` still reads what was written for `x\uD800`, since it went to the same
+key. `revokeRole` builds its key with `_assignmentsKeyToRemoveFrom`, in the form
+Redis keeps it, so it still takes such a grant away, and
+`revokeRole('x\uD800', ...)` also changes what `x\uFFFD` holds. Scopes are kept
+the same way: a ban 6.0.0 granted in `org\uD800` is kept as `org\uFFFD`, and
+misses a request in `org\uD800` on both versions. The Redis page shows how to
+list grants whose subject, role or scope holds U+FFFD.
 
 ### 6.5 Reading from replicas
 

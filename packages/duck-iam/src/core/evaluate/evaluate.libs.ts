@@ -1,5 +1,6 @@
 /** biome-ignore-all lint/style/noNonNullAssertion: hot-path index iteration is guarded by `i < arr.length`. */
 import { textListProblem } from '../../shared/text-list'
+import { illFormedComparedTextProblem, illFormedRequestText, isWellFormedText } from '../../shared/well-formed'
 import { evalConditionGroup, matchesUnconditionally } from '../conditions/conditions'
 import {
   groupKeyOf,
@@ -60,7 +61,40 @@ function requestProblem(
   if (resource.id != null && typeof resource.id !== 'string') return '`resource.id` is not a string'
   if (scope != null && typeof scope !== 'string') return '`scope` is not a string'
   if (subject.id != null && typeof subject.id !== 'string') return '`subject.id` is not a string'
-  return loaded || subject.roles == null ? undefined : textListProblem('subject.roles', subject.roles)
+  // SECURITY: a store keeps `org\uD800` as `org\uFFFD`. A scope or a resource id from the client that the app looks
+  // up in its own SQL names the second, while a ban or a deny held there misses the first, so such text is refused.
+  // PERF: one call each, about 8 ns, so only these two, which an app looks up in its store.
+  if (resource.id != null && !isWellFormedText(resource.id)) return illFormedRequestText('resource.id')
+  if (scope != null && !isWellFormedText(scope)) return illFormedRequestText('scope')
+  // PERF: the engine checked the id of a subject it loaded before the load, and kept the fast path for its roles.
+  if (loaded) return undefined
+  if (subject.id != null && !isWellFormedText(subject.id)) return illFormedRequestText('subject.id')
+  if (subject.roles != null) {
+    const problem = textListProblem('subject.roles', subject.roles)
+    if (problem !== undefined) return problem
+    const roles = subject.roles as readonly string[]
+    for (let i = 0; i < roles.length; i++) {
+      if (!isWellFormedText(roles[i] as string)) return illFormedRequestText(`subject.roles[${i}]`)
+    }
+  }
+  return illFormedScopedRole(subject.scopedRoles)
+}
+
+/**
+ * The first role or scope of a subject's scoped roles that is text that is not well-formed. What is no text is left to
+ * the merge, which refuses it when the request names a scope.
+ */
+function illFormedScopedRole(scopedRoles: unknown): string | undefined {
+  if (!Array.isArray(scopedRoles)) return undefined
+  for (let i = 0; i < scopedRoles.length; i++) {
+    const { role, scope } = (scopedRoles[i] ?? {}) as { role?: unknown; scope?: unknown }
+    if (typeof role === 'string' && !isWellFormedText(role))
+      return illFormedRequestText(`subject.scopedRoles[${i}].role`)
+    if (typeof scope === 'string' && !isWellFormedText(scope)) {
+      return illFormedRequestText(`subject.scopedRoles[${i}].scope`)
+    }
+  }
+  return undefined
 }
 
 /**
@@ -164,6 +198,51 @@ export function assertReadableRows(
 ): void {
   policies.forEach(assertStoredPolicy)
   roles.forEach(assertReadableRole)
+  refuseIllFormedText(policies, roles)
+  refuseSharedIds(policies, roles)
+}
+
+/**
+ * Throws for the first stored policy or role that holds text that is not well-formed where a store compares it: an id,
+ * a target, a scope, an `inherits` edge or a condition ({@link illFormedComparedTextProblem}).
+ * SECURITY: a store keeps a text column, a key or a hash field as UTF-8, where half of a surrogate pair becomes U+FFFD,
+ * while a JSON column may keep it. A role saved as `r\uD800` was then held as `r\uFFFD`, and a deny that targets
+ * `r\uD800` reached none of its holders. Only whoever saves the row again can say which text was meant.
+ * PERF: once per load, not per check.
+ */
+function refuseIllFormedText(policies: readonly AccessControl.IPolicy[], roles: readonly AccessControl.IRole[]): void {
+  for (const policy of policies) {
+    const detail = illFormedComparedTextProblem('policy', policy)
+    if (detail === undefined) continue
+    throwIamError('IAM_POLICY_COMPILE_FAILED', {
+      detail,
+      policyId: typeof policy.id === 'string' ? policy.id : '<unnamed>',
+    })
+  }
+  for (const role of roles) {
+    const problem = illFormedComparedTextProblem('role', role)
+    if (problem !== undefined) refuseRole(`role ${JSON.stringify(role.id)}`, `: ${problem}`)
+  }
+}
+
+/**
+ * Throws for the second of two stored policies, or of two stored roles, with one id.
+ * SECURITY: the engine holds one role per id, the last. A role block copied under a new key or hash field that kept
+ * the id of the row it came from stood in for that role, and its holders got the copy's permissions; a copy of a
+ * policy went on deciding after the policy was deleted by its id. Only the store can say which row was meant.
+ */
+function refuseSharedIds(policies: readonly AccessControl.IPolicy[], roles: readonly AccessControl.IRole[]): void {
+  const policyIds = new Set<string>()
+  for (const { id } of policies) {
+    if (policyIds.has(id))
+      throwIamError('IAM_POLICY_COMPILE_FAILED', { detail: 'two stored policies have this id', policyId: id })
+    policyIds.add(id)
+  }
+  const roleIds = new Set<string>()
+  for (const { id } of roles) {
+    if (roleIds.has(id)) refuseRole(`role ${JSON.stringify(id)}`, ': two stored roles have this id')
+    roleIds.add(id)
+  }
 }
 
 /**

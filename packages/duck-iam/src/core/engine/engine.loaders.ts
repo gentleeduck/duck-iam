@@ -2,6 +2,7 @@
 
 import type { IamLRUCache } from '../../shared/cache'
 import { textListProblem } from '../../shared/text-list'
+import { assertWellFormedId } from '../../shared/well-formed'
 import { hasIamErrorCode, throwIamError } from '../errors'
 import { toErrorMessage } from '../errors/normalize'
 import { resolveEffectiveRoles, rolesToPolicy } from '../rbac'
@@ -159,7 +160,11 @@ export async function loadPolicies<
 /** The roles of each loaded list by id, so that loading a subject does not walk the whole catalog. */
 const roleMaps = new WeakMap<readonly AccessControl.IRole[], ReadonlyMap<string, AccessControl.IRole>>()
 
-/** `roles` by id, the last of two with one id winning. WARN: built once per list, so never edit a list it was given. */
+/**
+ * `roles` by id. Of two with one id the map keeps the last, but nothing answers from it: the row checks refuse the pair
+ * (`refuseSharedIds`) before a check, `explain()` or `getEffectiveRoles()` answers.
+ * WARN: built once per list, so never edit a list it was given.
+ */
 function rolesById(roles: readonly AccessControl.IRole[]): ReadonlyMap<string, AccessControl.IRole> {
   const known = roleMaps.get(roles)
   if (known) return known
@@ -386,6 +391,10 @@ export async function resolveSubject<
   if (cached) return cached
   const inFlight = deps.inFlight.subjects.get(subjectId)
   if (inFlight) return inFlight
+  // SECURITY: the store keeps the id as UTF-8, where `x\uD800`, `x\uDBFF` and `x\uFFFD` are one text, so each read
+  // the grants and attributes of the others. Refused before the adapter is asked, so the check denies and says why.
+  // PERF: only on a miss; such an id is never cached, so a cached check does not test it.
+  assertWellFormedId('subjectId', subjectId)
   if (deps.maxConcurrentSubjectLoads > 0 && deps.inFlight.subjects.size >= deps.maxConcurrentSubjectLoads) {
     throwIamError('IAM_ENGINE_SUBJECT_LOAD_SHED', {
       subjectId,
