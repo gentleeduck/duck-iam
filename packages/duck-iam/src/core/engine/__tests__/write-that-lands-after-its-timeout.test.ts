@@ -386,14 +386,15 @@ describe('a write the store applies after the adapter gave up on it', () => {
       name: 'a gateway answers 503 at once',
       settledAt: 1,
     },
-    // The engine times out first. The adapter goes on, gives up at 153 ms, and the store applies the revoke after that.
+    // The engine times out first. The adapter gives up when its one attempt times out, at 50 ms: a write that timed out
+    // is not sent again, whatever `retries` says. The store applies the revoke after that, inside the grace clear.
     {
-      applyMs: 200,
+      applyMs: 100,
       answer: 'when-applied',
-      checkAt: [41, 170],
+      checkAt: [41, 70],
       http: { backoffMs: 1, retries: 2, timeoutMs: 50 },
       name: 'it gives up after the engine did',
-      settledAt: 153,
+      settledAt: 50,
     },
     {
       applyMs: 60,
