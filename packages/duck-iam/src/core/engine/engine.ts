@@ -168,6 +168,16 @@ function failureOf(err: Error): 'evaluation' | 'resolution' {
 }
 
 /**
+ * Runs `late` once `call` settles, either way, if `raced` lost to the timeout, which alone aborts `signal`.
+ * PERF: a function of its own, so the closures of `_withTimeout` hold nothing more for the loaders' calls.
+ */
+function whenSettledLate(raced: Promise<unknown>, call: unknown, signal: AbortSignal, late: () => void): void {
+  raced.then(undefined, () => {
+    if (signal.aborted) Promise.resolve(call).then(late, late)
+  })
+}
+
+/**
  * Evaluates access requests against RBAC roles and ABAC policies loaded and cached from its adapter.
  * Decisions combine across policies per `policyCombine` (default `'and'`; see {@link AccessControl.PolicyCombine}).
  *
@@ -395,10 +405,15 @@ export class IamEngine<
   }
 
   /**
-   * Runs an adapter call under `adapterTimeoutMs`, aborting its signal and throwing on expiry.
+   * Runs an adapter call under `adapterTimeoutMs`, aborting its signal and throwing on expiry. `late` runs when a call
+   * that timed out settles after all, fulfilled or rejected.
    * SECURITY: the timeout error reaches the entry point's catch, which denies.
    */
-  private _withTimeout<T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, label: string): Promise<T> {
+  private _withTimeout<T>(
+    fn: (opts: { signal: AbortSignal }) => Promise<T>,
+    label: string,
+    late?: () => void,
+  ): Promise<T> {
     if (this._adapterTimeoutMs <= 0) {
       return fn({ signal: new AbortController().signal })
     }
@@ -413,9 +428,11 @@ export class IamEngine<
         reject(new Error(`[@gentleduck/iam:engine] ${label} timed out after ${this._adapterTimeoutMs}ms`))
       }, this._adapterTimeoutMs)
     })
-    return Promise.race<T>([call, timeout]).finally(() => {
+    const raced = Promise.race<T>([call, timeout]).finally(() => {
       if (timer) clearTimeout(timer)
     })
+    if (late !== undefined) whenSettledLate(raced, call, ctrl.signal, late)
+    return raced
   }
 
   /** @internal Build the cache-bag the helper modules use to mutate state. */
@@ -1343,7 +1360,11 @@ export class IamEngine<
     this._admin ??= createAdmin<TAction, TResource, TRole, TScope>(this._adapter, {
       cache: this.cache,
       rowCaps: { maxPolicies: this._maxPolicies, maxRoles: this._maxRoles },
-      withTimeout: (fn, label) => this._withTimeout(fn, label),
+      // SECURITY: a write that timed out may still land. The engine invalidated and published at the timeout, so a
+      // check run since cached the old answer again, here and on every engine that heard it: for a revoke, the grant.
+      // So once such a call settles, either way, every cache is cleared and that is published again. The admin's reads
+      // get it too, as `run` does not tell them apart; a late read only costs one more clear.
+      withTimeout: (fn, label) => this._withTimeout(fn, label, () => this._invalidateAll({})),
       // PERF: omitted without `onMutation`, so no events are built.
       ...(this._hooks.onMutation !== undefined && {
         mutations: {

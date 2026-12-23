@@ -73,3 +73,10 @@ at once, such as one that checks its connection first, the check still failed cl
 ran out it rejected a promise that nothing held. Node ends the process on that by default, so an outage of the store
 could end the app a few seconds later. 6.0.0 did the same. The timer now starts once the call has returned, so a method
 that throws at once leaves none behind.
+
+**An admin write that lands after `adapterTimeoutMs` no longer leaves the old answer cached.** The engine clears its
+caches and publishes when the call times out, but the write can still land later. A check run in between cached the old
+rows again, on this engine and on every engine that heard the event, so a revoke that landed late kept its grant until
+`cacheTTL` ended. 6.0.0 did the same. When an admin call that timed out settles after all, fulfilled or rejected, the
+engine now clears every cache again and publishes `{ kind: 'all' }`. So each admin call that times out, as in an outage
+of the store, also drops every cache on every engine once it settles.

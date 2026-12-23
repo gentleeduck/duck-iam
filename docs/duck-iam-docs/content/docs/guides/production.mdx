@@ -269,7 +269,7 @@ deliberately if policy/rule attribution is required.
 
 ## Adapter timeout and HTTP adapter tuning
 
-`adapterTimeoutMs` (default `5_000`) caps every adapter call. On timeout the engine aborts through an `AbortController` and rejects with `[@gentleduck/iam:engine] <label> timed out after <n>ms`. For a check that goes to `onError` and denies; an admin write rejects with it. Set it conservatively - a long timeout under load multiplies into queue depth. Adapters that honour `IReadOptions.signal` hard-cancel; the rest just stop being waited on.
+`adapterTimeoutMs` (default `5_000`) caps every adapter call. On timeout the engine aborts through an `AbortController` and rejects with `[@gentleduck/iam:engine] <label> timed out after <n>ms`. For a check that goes to `onError` and denies; an admin write rejects with it, and as the write may still land, the engine drops every cache at the timeout and again once the call settles. Set it conservatively - a long timeout under load multiplies into queue depth. Adapters that honour `IReadOptions.signal` hard-cancel; the rest just stop being waited on.
 
 For `IamHttpAdapter`:
 

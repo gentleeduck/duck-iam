@@ -715,6 +715,17 @@ write that did land is a revocation that never took effect. The batch paths
 already worked this way — `settlePartialBatch` invalidates every requested row
 after a batch throws part-way — and the single-row methods now do too.
 
+That alone leaves a gap. A check that runs after the timeout and before the
+write lands reads the old rows and caches them again, here and on every engine
+that heard the invalidation, so a revoke that lands late was kept until the TTL.
+So when an admin call that timed out settles after all, fulfilled or rejected,
+the engine clears every cache again and publishes `{ kind: 'all' }` (the `late`
+argument of `_withTimeout`). The admin passes it for every call, its reads too,
+as `run` does not tell them apart. The loaders and `healthCheck` pass none, as a
+read that lands late changes nothing in the store. `whenSettledLate` attaches it
+outside `_withTimeout`, so the closures of a loader's call hold no more than
+they did.
+
 The mutation event is deliberately **not** symmetric with this. `onMutation`
 still fires only after a write resolves, because an audit seam that records
 writes which may not have happened is worse than one that misses a write whose

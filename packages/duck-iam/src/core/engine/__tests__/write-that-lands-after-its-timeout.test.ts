@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import type { AccessControl, IamAdapter } from '../../types'
 import { IamEngine } from '../engine'
+import type { IamEngineTypes } from '../engine.types'
 
 // `adapterTimeoutMs` bounds how long the caller waits, not how long the store takes. A write that lands after the
 // race has already rejected used to skip its own invalidation, so the revoked grant answered from cache until the
@@ -243,4 +244,76 @@ describe('a write that lands after its own timeout', () => {
     expect(await engine.can('u1', 'delete', POST, undefined, 'org-1')).toBe(false)
     expect(await engine.can('u1', 'delete', POST, undefined, 'org-2')).toBe(true)
   })
+})
+
+/** An invalidation bus in memory: every engine on it hears what any of them publishes. */
+function bus(): { invalidator: () => IamEngineTypes.IInvalidator; published: IamEngineTypes.IInvalidateEvent[] } {
+  const handlers: ((event: IamEngineTypes.IInvalidateEvent) => void)[] = []
+  const published: IamEngineTypes.IInvalidateEvent[] = []
+  return {
+    invalidator: () => ({
+      publish: (event) => {
+        published.push(event)
+        for (const handler of handlers) handler(event)
+      },
+      subscribe: (handler) => {
+        handlers.push(handler)
+        return () => {}
+      },
+    }),
+    published,
+  }
+}
+
+// SECURITY: the engine clears its caches and publishes when the call times out. A check run before the write lands
+// then caches the old answer again, on this engine and on every engine that heard the event, until the TTL ends: for
+// a revoke, the grant is kept. So a call that timed out clears them and publishes again once it settles.
+describe('a write that lands after its timeout, past a check that cached the old answer', () => {
+  it.each(['resolves', 'rejects'] as const)(
+    'drops a revoked grant here and on an engine that listens, once the revoke lands and %s',
+    async (outcome) => {
+      const store = new IamMemoryAdapter({ assignments: { u1: ['writer'] }, policies: [], roles: ROLES })
+      let land = (): void => {}
+      const gate = new Promise<void>((resolve) => {
+        land = resolve
+      })
+      // The store applies the revoke only when the test lets it, well after the caller stopped waiting.
+      const slow = new Proxy(store, {
+        get(target, prop, receiver) {
+          const value = Reflect.get(target, prop, receiver)
+          if (prop !== 'revokeRole' || typeof value !== 'function') return value
+          return async (...args: unknown[]) => {
+            await gate
+            await Reflect.apply(value, store, args)
+            if (outcome === 'rejects') throw new Error('connection reset after the write')
+          }
+        },
+      })
+      const { invalidator, published } = bus()
+      const local = new IamEngine({
+        adapter: slow,
+        adapterTimeoutMs: TIMEOUT,
+        cacheTTL: 60_000,
+        invalidator: invalidator(),
+        mode: 'production',
+      })
+      const peer = new IamEngine({ adapter: store, cacheTTL: 60_000, invalidator: invalidator(), mode: 'production' })
+      expect(await peer.can('u1', 'delete', POST)).toBe(true)
+
+      await expect(local.admin.revokeRole('u1', 'writer')).rejects.toThrow('timed out')
+      // Before it lands, both engines read the grant again, and cache it.
+      expect(await local.can('u1', 'delete', POST)).toBe(true)
+      expect(await peer.can('u1', 'delete', POST)).toBe(true)
+      const publishedAtTimeout = published.length
+
+      land()
+      await sleep(LATE)
+      expect(await store.getSubjectRoles('u1')).toEqual([])
+      expect({ local: await local.can('u1', 'delete', POST), peer: await peer.can('u1', 'delete', POST) }).toEqual({
+        local: false,
+        peer: false,
+      })
+      expect(published.length).toBeGreaterThan(publishedAtTimeout)
+    },
+  )
 })
