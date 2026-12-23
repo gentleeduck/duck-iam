@@ -1786,9 +1786,14 @@ describe('a server that refuses EVAL still loses the inherits edges to a deleted
     expect(warnings).toHaveLength(2)
   })
 
-  it('a refusal the write without eval meets as well rejects deleteRole once the grants are swept, and warns nothing', async () => {
+  /** The report of a role whose row the rewrite could not write, for `editor`, which inherited `admin`. */
+  const couldNotWrite = (because: string): string =>
+    `roles:admin: the role was deleted but role "editor" may still inherit it: its row could not be written (${because}). ` +
+    'Call deleteRole again once that is fixed.'
+
+  it('a refusal the write without eval meets as well rejects deleteRole once the grants are swept; it is reported, and warns nothing', async () => {
     const cluster = refusingEval()
-    const { adapter } = setup(cluster)
+    const { adapter, errors } = setup(cluster)
     await grantAll(adapter)
     await adapter.saveRole(editor)
     const hset = cluster.hset.bind(cluster)
@@ -1802,21 +1807,34 @@ describe('a server that refuses EVAL still loses the inherits edges to a deleted
 
     expect(warnings).toEqual([])
     expect((await adapter.getRole('editor'))?.inherits).toEqual(['admin'])
+    expect(errors).toEqual([couldNotWrite("NOPERM User iam has no permissions to run the 'hset' command")])
     expect(await heldAfterRecreate(adapter)).toEqual([])
   })
 
-  it('any other EVAL error still rejects deleteRole once the grants are swept, and warns nothing', async () => {
-    const { adapter } = setup(refusingEval('Connection is closed.'))
-    await grantAll(adapter)
-    await adapter.saveRole(editor)
-    const warnings = await warningsDuring(async () => {
-      await expect(adapter.deleteRole('admin')).rejects.toThrow('Connection is closed.')
-    })
+  // Valkey 9 answers a command inside the script that the ACL forbids, such as HSET for a user with -hset, with this
+  // error and not with NOPERM. It is not a refused EVAL, so it is not written without the script either.
+  const forbiddenInScript =
+    "ERR ACL failure in script: User nohset has no permissions to run the 'hset' command script: on @user_script:4."
 
-    expect(warnings).toEqual([])
-    expect((await adapter.getRole('editor'))?.inherits).toEqual(['admin'])
-    expect(await heldAfterRecreate(adapter)).toEqual([])
-  })
+  it.each([
+    ['any other EVAL error', 'Connection is closed.'],
+    ['a command the script may not run, as Valkey 9 answers it', forbiddenInScript],
+  ])(
+    '%s still rejects deleteRole once the grants are swept; it is reported, and warns nothing',
+    async (_label, error) => {
+      const { adapter, errors } = setup(refusingEval(error))
+      await grantAll(adapter)
+      await adapter.saveRole(editor)
+      const warnings = await warningsDuring(async () => {
+        await expect(adapter.deleteRole('admin')).rejects.toThrow(error)
+      })
+
+      expect(warnings).toEqual([])
+      expect((await adapter.getRole('editor'))?.inherits).toEqual(['admin'])
+      expect(errors).toEqual([couldNotWrite(error)])
+      expect(await heldAfterRecreate(adapter)).toEqual([])
+    },
+  )
 })
 
 // Without `onPolicyError`, these reports said `malformed row "roles:<id>"`, though no row is malformed, so whoever looks

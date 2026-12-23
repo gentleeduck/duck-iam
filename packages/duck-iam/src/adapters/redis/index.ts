@@ -475,7 +475,21 @@ export class IamRedisAdapter<
         )
       }
       const next = JSON.stringify(stripped)
-      const outcome = await this._setFieldIfHeld(this._rolesKey(), rowId, raw, next)
+      let outcome: SetOutcome
+      try {
+        outcome = await this._setFieldIfHeld(this._rolesKey(), rowId, raw, next)
+      } catch (error) {
+        // A write that fails leaves the edge as the other failed rewrites do, so it is reported as they are.
+        this._reportPolicyError(
+          new Error(
+            `the role was deleted but role "${rowId}" may still inherit it: its row could not be written ` +
+              `(${serverWords(error)}). Call deleteRole again once that is fixed.`,
+          ),
+          `roles:${deletedId}`,
+          'sweep',
+        )
+        throw error
+      }
       if (outcome.written) {
         if (outcome.created) await this._removeStoredAgain(rowId, next, deletedId)
         return
@@ -1002,8 +1016,11 @@ function serverWords(error: unknown): string {
 /**
  * Whether `error` is the server refusing `EVAL` itself: an ACL without `+eval` answers `NOPERM`, and a server without
  * the command, such as one that renamed it away, answers `ERR unknown command`.
- * NOTE: a `NOPERM` for a key or for a command inside the script is taken for one too. The write without `eval` then
- * meets the same refusal and rejects with it, before any warning, so it never makes a write the ACL forbids.
+ * NOTE: Valkey 9 answers `EVAL` on a key the user may not write the same way, `NOPERM No permissions to access a key`,
+ * so that is taken for one too. The write without `eval` then meets the same refusal and throws with it, before any
+ * warning, so it never makes a write the ACL forbids. A command inside the script that the ACL forbids, such as `HSET`
+ * for a user with `-hset`, is not taken for one: Valkey 9 answers it with `ERR ACL failure in script`, and that rewrite
+ * throws and is reported, as any other error of the script is.
  */
 function isEvalRefused(error: unknown): boolean {
   const message = toErrorMessage(error)

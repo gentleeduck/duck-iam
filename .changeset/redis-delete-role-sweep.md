@@ -62,7 +62,9 @@ wrapper of your own must answer `hset` as Redis does, 1 only when it created the
 `deleteRole` reject, so it needs no new permission for this: the adapter warns once through `console.warn`,
 `[@gentleduck/iam:redis] the server refused EVAL (...)`, and goes on. Grant `+eval` to close those races. With `eval`, a
 role row that is not UTF-8, written by another client, cannot be compared with what was read, so `deleteRole` reports it
-and rejects: save that role again, then call `deleteRole` again.
+and rejects: save that role again, then call `deleteRole` again. A write that fails for another reason, such as Valkey's
+`ERR ACL failure in script` for a user who may not run `HSET`, is reported through `onPolicyError`, and `deleteRole`
+rejects once the grants are swept: fix the cause and call it again.
 
 **A Redis sweep that could not finish is no longer logged as a malformed row.** With no `onPolicyError`, the reports of
 a `deleteRole` that may have left grants behind went to `console.warn` as

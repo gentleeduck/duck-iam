@@ -796,8 +796,8 @@ id meanwhile goes to every holder the sweep has not reached yet, and with the
 edges still in place it also went to everyone holding a role that inherited the
 old one. The sweep runs whatever the rewrite did: up to 6.0.0 the rewrite threw
 at the first role row it could not read, and that throw kept every grant of a
-role that was already gone. When both fail, the sweep's error is thrown, since it
-is the one about grants that may remain. Drizzle and Prisma remove the grants
+role that was already gone. When both fail, the sweep's error is thrown, since
+it is the one about grants that may remain. Drizzle and Prisma remove the grants
 first, but there each removal is one statement, not a walk over the keyspace.
 
 Neither step stops at the first thing it cannot do. `_disinheritEverywhere`
@@ -826,13 +826,17 @@ way, which leaves a `saveRole` that lands between that read and the `HDEL`
 removed with it. Up to 6.0.0 `deleteRole` sent no `EVAL` here, so a refusal does
 not make it reject: once that write has run, `_warnEvalRefused` warns once per
 adapter, and the script is tried again on each later write, so granting `+eval`
-closes these races. Any other error of the script is thrown. A row that changed
-since it was read is rewritten from what it holds now, `REWRITE_TRIES` (5)
-writes at most, and then the row is reported and the rewrite throws. A row that
-is gone when it is read again stays gone. Up to 6.0.0 the rewrite wrote the
-copies it read at the start back, so a `saveRole` that landed meanwhile was
-undone, a permission it took away included, and a role deleted meanwhile was
-stored again.
+closes these races. Any other error of the script is thrown,
+`ERR ACL failure in script` among them, which is how Valkey 9 answers a command
+inside it that the ACL forbids. A `NOPERM` for a key is taken for a refusal, and
+the write without `eval` then throws with the same `NOPERM`. `_disinherit`
+reports every write it could not make before it throws, as it reports its other
+failures. A row that changed since it was read is rewritten from what it holds
+now, `REWRITE_TRIES` (5) writes at most, and then the row is reported and the
+rewrite throws. A row that is gone when it is read again stays gone. Up to 6.0.0
+the rewrite wrote the copies it read at the start back, so a `saveRole` that
+landed meanwhile was undone, a permission it took away included, and a role
+deleted meanwhile was stored again.
 
 How it lists the keys depends on the client (`_assignmentListers`). The adapter
 tells ioredis from a wrapper by its `isCluster` and `options` members.
