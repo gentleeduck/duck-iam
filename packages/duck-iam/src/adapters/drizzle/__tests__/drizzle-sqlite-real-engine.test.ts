@@ -446,13 +446,19 @@ describe('an admin write repairs a row the adapter cannot read, against a real S
     expect(await engine.can('u1', 'read', post)).toBe(true)
   })
 
-  it('saves a policy, and imports in merge mode, while a row is broken', async () => {
+  // An import plans its policy writes from the stored policies, so one it cannot read stops it in merge mode too. A
+  // broken role does not: every role save is planned as one that can grant and take away, whatever was stored.
+  it('saves a policy while a row is broken, and imports in merge mode once no policy is', async () => {
     const { engine, raw } = broken()
     await engine.admin.savePolicy({ algorithm: 'deny-overrides', id: 'p1', name: 'P1', rules: [] })
-    await engine.admin.import(
-      { exportedAt: new Date(0).toISOString(), policies: [], roles: [editor], schemaVersion: 1 as const },
-      { mode: 'merge' },
+    const snapshot = { exportedAt: new Date(0).toISOString(), policies: [], roles: [editor], schemaVersion: 1 as const }
+    await expect(engine.admin.import(snapshot, { mode: 'merge' })).rejects.toSatisfy(
+      (err: unknown) => hasIamErrorCode(err, 'IAM_UNREADABLE_POLICY') && err.meta.policyId === '__rbac__',
     )
+    expect(raw.prepare("select permissions from iam_roles where id = 'editor'").get()?.permissions).toBe('[{"action":')
+
+    await engine.admin.deletePolicy('__rbac__')
+    await engine.admin.import(snapshot, { mode: 'merge' })
     expect(raw.prepare("select permissions from iam_roles where id = 'editor'").get()?.permissions).toBe(
       JSON.stringify(editor.permissions),
     )

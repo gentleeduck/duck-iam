@@ -94,10 +94,12 @@ then, and wrote nothing. The import's mutation events follow the new order of it
 `policyCombine: 'first-applicable'`, where the order of the policy list decides, the policies are still saved in the
 snapshot's order. A snapshot that holds one id twice is written as its last row, once, as the last one stayed in 6.0.0
 too. `policiesAdded`, `rolesAdded` and the mutation events now count such an id once, where 6.0.0 counted every row.
-In merge mode, when the adapter cannot read the stored policies, the import goes on as in 6.0.0. It then writes every
-policy that brings a deny before any that brings none, but it cannot see which save drops a stored deny, so a failure
-partway can still leave one out until the save that brings it back. Fix the unreadable row first, or import inside
-`withTransaction`.
+An import in merge mode now stops before any write when the adapter cannot read a stored policy, as replace mode
+already did. The order of its writes depends on what each save replaces, so without the stored policies a failure
+partway could drop a deny before what takes its place landed. 6.0.0 went on and counted such a list as empty. The
+error is the adapter's `IAM_UNREADABLE_POLICY`, whose `meta.policyId` names the row. Repair it with
+`admin.savePolicy` or delete it with `admin.deletePolicy`, which still work while it is stored, and import again. A
+role the adapter cannot read still does not stop a merge.
 
 **A 6.0.0 store can hold rows written that way.** Grants and attributes written for such a subject id are kept under
 its U+FFFD form, which now reads them, and a revoke with the original id also takes a grant away from the U+FFFD form.

@@ -328,37 +328,22 @@ describe('admin.import that fails partway leaves no wider allow', () => {
       },
     ],
     [
-      'merge, with the stored policies unreadable: an allow-only rewrite of a stored deny, listed before the deny that takes its place',
+      'merge, with the stored roles unreadable: a role that gains a permission, and the deny that limits it',
       {
-        assignments: {},
+        assignments: { alice: ['member'], bob: ['member'] },
         mode: 'merge',
-        policies: [policy('allow-all', [rule('deny', ['delete'], ['*'])])],
-        roles: [],
+        policies: [],
+        roles: [role('member', [['read', 'post']])],
         snapshot: {
-          policies: [
-            policy('allow-all', [rule('allow', ['*'], ['*'])]),
-            policy('deny-delete', [rule('deny', ['delete'], ['*'])]),
+          policies: [policy('n', [rule('deny', ['delete'], ['secret'])])],
+          roles: [
+            role('member', [
+              ['read', 'post'],
+              ['delete', '*'],
+            ]),
           ],
-          roles: [],
         },
-        unreadable: 'policies',
-      },
-    ],
-    [
-      'merge, with the stored policies unreadable: a policy that allows and denies, listed before the deny that limits it',
-      {
-        assignments: {},
-        mode: 'merge',
-        policies: [policy('other', [rule('allow', ['read'], ['post'])])],
-        roles: [],
-        snapshot: {
-          policies: [
-            policy('b', [rule('allow', ['read', 'delete'], ['*']), rule('deny', ['delete'], ['secret'])]),
-            policy('n', [rule('deny', ['delete'], ['*'])]),
-          ],
-          roles: [],
-        },
-        unreadable: 'policies',
+        unreadable: 'roles',
       },
     ],
     [
@@ -490,79 +475,57 @@ describe('admin.import that fails partway leaves no wider allow', () => {
       expect(checked).toBeGreaterThan(100)
     }, 60_000)
 
-    // With the stored policies unreadable the plan cannot see what a save drops, so it plans each save as if its id were
-    // not stored. That is the plan it would make had it read them when the stored versions of the ids it saves deny
-    // nothing, and then the claim above holds.
-    it('with the stored policies unreadable, no prefix allows what neither side allows, when the stored versions of the saved ids deny nothing and at most one write goes both ways', async () => {
+    // A merge goes on over stored roles it cannot read: it plans every role save as one that can both grant and take
+    // away, whatever was stored, and only a role saved as it was stored, which changes nothing, would go earlier.
+    it('with the stored roles unreadable, in merge mode, no prefix allows what neither side allows, when at most one write goes both ways', async () => {
       let checked = 0
       const failures: string[] = []
+      const ROLES = [
+        role('member', [['read', 'post']]),
+        role('member', [
+          ['read', 'post'],
+          ['delete', 'post'],
+        ]),
+        role('member', []),
+      ]
       for (const seedNo of CASES) {
         const next = random(10_000 + seedNo)
         const pick = () => (next() < 0.35 ? undefined : Math.floor(next() * TEMPLATES.length))
         const stored = IDS.map(pick)
         const brought = IDS.map(pick)
+        const member = ROLES[Math.floor(next() * ROLES.length)] as AccessControl.IRole
         // The snapshot lists its rows in an order of its own, since writes of one step keep it.
         const order = IDS.map((_id, i) => [next(), i] as const)
           .sort((a, b) => a[0] - b[0])
           .map(([, i]) => i)
-        let bothWays = 0
-        let storedDenies = false
+        let bothWays = member === ROLES[0] ? 0 : 1
         IDS.forEach((_id, i) => {
           const was = stored[i]
           const will = brought[i]
-          if (will === undefined) return
-          if (was !== undefined && votesAt(was) !== 'allow') storedDenies = true
-          if (was !== will)
+          if (will !== undefined && was !== will)
             bothWays += shift(was === undefined ? 'none' : votesAt(was), votesAt(will)) === 'both' ? 1 : 0
         })
+        if (bothWays > 1) continue
+        checked++
         const rows = (picked: (number | undefined)[], ids: number[]) =>
           ids.flatMap((i) => {
             const template = picked[i]
             return template === undefined ? [] : [makeAt(template)(IDS[i] as string)]
           })
-        const member = role('member', [['read', 'post']])
         const wider = await widerPrefixes({
           assignments: { alice: ['member'], bob: ['member'] },
           attributes: { alice: { level: 7 }, bob: { level: 1 }, carol: { level: 9 } },
           mode: 'merge',
           policies: rows(stored, [0, 1, 2, 3]),
-          roles: [member],
+          roles: [ROLES[0] as AccessControl.IRole],
           snapshot: { policies: rows(brought, order), roles: [member] },
-          unreadable: 'policies',
+          unreadable: 'roles',
         })
-        if (bothWays > 1 || storedDenies) continue
-        checked++
         if (wider.length > 0) failures.push(`seed ${seedNo}: ${wider.join('; ')}`)
       }
       expect(failures).toEqual([])
-      expect(checked).toBeGreaterThan(40)
+      expect(checked).toBeGreaterThan(80)
     }, 60_000)
-  })
-
-  // NOTE: what no order closes. With the stored policies unreadable, the plan cannot tell which save drops a stored
-  // deny, so one that does can go before the save that brings the deny back. Each order of p and q fails one of these
-  // two stores: the plan writes p first, which only denies, and the first store shows it; q first would fail the other.
-  it('with the stored policies unreadable, a save that drops a stored deny can still go before the one that brings it back', async () => {
-    const allowAll = policy('g', [rule('allow', ['*'], ['*'])])
-    const unknown = (stored: Row): IScenario => ({
-      assignments: {},
-      mode: 'merge',
-      policies: [stored, allowAll],
-      roles: [],
-      snapshot: {
-        policies: [
-          policy('q', [rule('allow', ['read'], ['*']), rule('deny', ['delete'], ['*'])]),
-          policy('p', [rule('deny', ['read'], ['secret'])]),
-        ],
-        roles: [],
-      },
-      unreadable: 'policies',
-    })
-    // p landed and q did not: delete is allowed, though the stored p and the snapshot's q both deny it.
-    expect(await widerPrefixes(unknown(policy('p', [rule('deny', ['delete'], ['*'])])))).toEqual(
-      SUBJECTS.flatMap((subject) => RESOURCES.map((type) => `write 2 failed: ${subject} delete ${type}`)),
-    )
-    expect(await widerPrefixes(unknown(policy('q', [rule('deny', ['read'], ['secret'])])))).toEqual([])
   })
 
   // 6.0.0 wrote the snapshot in its own order, so of two rows with one id the last one stayed. The plan reorders the
@@ -605,10 +568,16 @@ describe('admin.import that fails partway leaves no wider allow', () => {
     ).toHaveLength(3)
   })
 
-  // Replace mode deletes what it lists, so a list it cannot read stops it before any write, as in 6.0.0.
-  it.each(['policies', 'roles'] as const)(
-    'in replace mode, stored %s it cannot read stop it before any write',
-    async (which) => {
+  // Replace mode deletes what it lists, so a list it cannot read stops it before any write, as in 6.0.0. Both modes plan
+  // their policy writes from the stored policies, and without them no order keeps a failure partway from dropping a
+  // deny before what takes its place lands, so stored policies it cannot read stop a merge too. 6.0.0 merged on.
+  it.each([
+    ['replace', 'policies'],
+    ['replace', 'roles'],
+    ['merge', 'policies'],
+  ] as const)(
+    'in %s mode, stored %s it cannot read stop it before any write, with what the adapter could not read',
+    async (mode, which) => {
       const adapter = new FailsOnWrite({
         policies: [policy('p', [rule('deny', ['delete'], ['*'])])],
         roles: [role('member')],
@@ -622,14 +591,101 @@ describe('admin.import that fails partway leaves no wider allow', () => {
             roles: [role('member')],
             schemaVersion: 1,
           } as never,
-          { mode: 'replace' },
+          { mode },
         )
         .then(
           () => undefined,
           (e: unknown) => e,
         )
-      expect(hasIamErrorCode(err, which === 'policies' ? 'IAM_UNREADABLE_POLICY' : 'IAM_UNREADABLE_ROLE')).toBe(true)
+      if (which === 'policies') {
+        expect(metaOf(err as IamError<'IAM_UNREADABLE_POLICY'>, 'IAM_UNREADABLE_POLICY')).toEqual({
+          adapter: 'memory',
+          detail: 'a row it cannot read',
+          policyId: 'p',
+        })
+      } else {
+        expect(metaOf(err as IamError<'IAM_UNREADABLE_ROLE'>, 'IAM_UNREADABLE_ROLE')).toEqual({
+          adapter: 'memory',
+          detail: 'a row it cannot read',
+          roleId: 'r',
+        })
+      }
       expect(adapter.writes).toBe(0)
+    },
+  )
+
+  // The way out of that stop: a single write does not need the stored rows to be readable, so an admin repairs the row,
+  // or deletes it, and imports again. A row stays unreadable here until it is written over or deleted.
+  class BrokenRows extends IamMemoryAdapter {
+    readonly broken = new Set<string>()
+    override async listPolicies(...args: Parameters<IamMemoryAdapter['listPolicies']>) {
+      const rows = await super.listPolicies(...args)
+      const bad = rows.find((p) => this.broken.has(`policy ${p.id}`))
+      if (bad) throwIamError('IAM_UNREADABLE_POLICY', { adapter: 'memory', detail: 'broken', policyId: bad.id })
+      return rows
+    }
+    override async listRoles(...args: Parameters<IamMemoryAdapter['listRoles']>) {
+      const rows = await super.listRoles(...args)
+      const bad = rows.find((r) => this.broken.has(`role ${r.id}`))
+      if (bad) throwIamError('IAM_UNREADABLE_ROLE', { adapter: 'memory', detail: 'broken', roleId: bad.id })
+      return rows
+    }
+    override async savePolicy(...args: Parameters<IamMemoryAdapter['savePolicy']>) {
+      this.broken.delete(`policy ${args[0].id}`)
+      return super.savePolicy(...args)
+    }
+    override async deletePolicy(id: string) {
+      this.broken.delete(`policy ${id}`)
+      return super.deletePolicy(id)
+    }
+    override async saveRole(...args: Parameters<IamMemoryAdapter['saveRole']>) {
+      this.broken.delete(`role ${args[0].id}`)
+      return super.saveRole(...args)
+    }
+    override async deleteRole(id: string) {
+      this.broken.delete(`role ${id}`)
+      return super.deleteRole(id)
+    }
+  }
+  const brokenStore = () => {
+    const adapter = new BrokenRows({
+      policies: [policy('p', [rule('deny', ['delete'], ['*'])]), policy('g', [rule('allow', ['*'], ['*'])])],
+      roles: [role('member', [['read', 'post']])],
+    })
+    adapter.broken.add('policy p')
+    return { adapter, engine: new IamEngine({ adapter, cacheTTL: 0 }) }
+  }
+  const mergeIn = (engine: IamEngine, policies: Row[], roles: AccessControl.IRole[] = []) =>
+    engine.admin.import({ exportedAt: '', policies, roles, schemaVersion: 1 } as never, { mode: 'merge' })
+
+  it.each(['savePolicy', 'deletePolicy'] as const)(
+    'while a stored policy cannot be read, admin.%s still works, and the merge it stopped goes through after',
+    async (repair) => {
+      const { adapter, engine } = brokenStore()
+      const snapshot = [policy('q', [rule('deny', ['read'], ['secret'])])]
+      await expect(mergeIn(engine, snapshot)).rejects.toSatisfy((e: unknown) =>
+        hasIamErrorCode(e, 'IAM_UNREADABLE_POLICY'),
+      )
+      expect(await adapter.getPolicy('q')).toBeNull()
+      if (repair === 'savePolicy') await engine.admin.savePolicy(policy('p', [rule('deny', ['delete'], ['*'])]))
+      else await engine.admin.deletePolicy('p')
+      expect(await mergeIn(engine, snapshot)).toMatchObject({ policiesAdded: 1 })
+      expect(await adapter.getPolicy('q')).not.toBeNull()
+    },
+  )
+
+  it.each(['saveRole', 'deleteRole', 'import'] as const)(
+    'while a stored role cannot be read, admin.%s still works',
+    async (repair) => {
+      const adapter = new BrokenRows({ roles: [role('member', [['read', 'post']]), role('r')] })
+      adapter.broken.add('role r')
+      const engine = new IamEngine({ adapter, cacheTTL: 0 })
+      if (repair === 'saveRole') await engine.admin.saveRole(role('r', [['read', 'post']]))
+      else if (repair === 'deleteRole') await engine.admin.deleteRole('r')
+      else await mergeIn(engine, [], [role('r', [['read', 'post']])])
+      expect((await adapter.listRoles()).map((r) => r.id).sort()).toEqual(
+        repair === 'deleteRole' ? ['member'] : ['member', 'r'],
+      )
     },
   )
 

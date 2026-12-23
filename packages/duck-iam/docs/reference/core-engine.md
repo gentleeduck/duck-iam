@@ -1642,15 +1642,13 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   On SQL, an import inside `withTransaction` rolls back on any failure. A
   snapshot id held twice is written once, as its last row (`lastOfEachId`), so
   the reorder cannot put an allow-only version after a deny of the same id; the
-  counts and events count it once. In `merge` mode a list the adapter cannot
-  read (`storedRowsToPlan`, `readableOrUnknown`) gives no stored versions, and
-  `unknownSaveStep` plans each save as if its id were not stored, with a save
-  that brings no deny last: every deny the snapshot brings lands before any save
-  that brings none. That holds the claim only when the stored versions of the
-  saved ids deny nothing; a save that drops a stored deny can still go before the
-  save that brings it back, and no order avoids that blind (pinned in
-  `import-validates-before-write.test.ts`). `replace` stops at such a list, as
-  6.0.0 did. Under
+  counts and events count it once. The policy steps need the stored policies:
+  without them an allow-only save has no step that fits, since over a row that
+  only allowed it can take access away and over none it only adds. So a merge
+  stops at a policy list the adapter cannot read (`storedRowsToMerge`), with the
+  adapter's own error, as `replace` does; 6.0.0 merged on. A role list it cannot
+  read does not stop a merge: every role save is planned at `roleSave` whatever
+  was stored, and only an unchanged role, a no-op, would go earlier. Under
   `policyCombine: 'first-applicable'` the engine passes `orderedPolicies`, and
   every policy save goes in the snapshot's order at one step, since there the
   order of the policy list decides and an adapter like memory lists rows in the
@@ -1697,7 +1695,8 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   (`storedRowsToCount`, `readableOrNone`): the broken row already denies every
   check, and a write is how an admin repairs it. `import` in `replace` mode reads
   the store with `storedRows` instead, since it deletes what it lists, and stops
-  at such a row as it did before.
+  at such a row as it did before; in `merge` mode `storedRowsToMerge` stops at a
+  policy it cannot read and goes on over a role.
 
 ### `withTransaction(client)`
 
