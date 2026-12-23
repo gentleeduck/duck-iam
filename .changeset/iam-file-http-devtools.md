@@ -124,6 +124,13 @@ tries again against the aborted signal. The circuit breaker counts that call as 
 back, and as an answer when one had, so checks the engine gives up on while a slow body arrives do not open the
 circuit.
 
+**The HTTP adapter refuses an id or a scope that is not well-formed text with its own code.** Half of a surrogate
+pair, such as `'x\uD800'`, has no UTF-8 form for a URL, so every call that puts such an id in its path, and
+`revokeRole` with such a scope, threw a bare `URIError`, as in 6.0.0. They now throw `IAM_HTTP_ID_INVALID` with
+`reason: 'not-well-formed'` and send nothing, and `assignRole` refuses such a scope the same way. Revokes and deletes
+are refused too: the SQL and Redis adapters look such an id up as its U+FFFD form, and this adapter does not send that
+form, since it names another id. Revoke or delete by the id your server holds.
+
 **A blocked `IamMetricsPanel` reads nothing.** Without a development signal it rendered nothing, but it still called
 `engine.stats.get()` and `metrics.snapshot()` once to fill its first render. It now checks first, as the other panels
 do.

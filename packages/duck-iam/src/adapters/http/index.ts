@@ -13,6 +13,7 @@ import {
 } from '../../shared/rows'
 import { iamAssertAssignableScope } from '../../shared/scope'
 import { iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
+import { isWellFormedText } from '../../shared/well-formed'
 
 /** Brand symbol marking an error as retry-eligible. Internal to this adapter. */
 const TRANSIENT = Symbol('duck-iam.http.transient')
@@ -306,6 +307,16 @@ function segment(value: string, field: string): string {
   if (value.length > MAX_ID_LENGTH) {
     throwIamError('IAM_HTTP_ID_INVALID', { field, reason: 'too-long', length: value.length })
   }
+  return inUrl(value, field)
+}
+
+/**
+ * `value` percent-encoded for a URL.
+ * NOTE: half of a surrogate pair has no UTF-8 form, so `encodeURIComponent` would throw a bare `URIError`. Sending
+ * U+FFFD in its place would name another id, so it is refused with the adapter's code, before any request.
+ */
+function inUrl(value: string, field: string): string {
+  if (!isWellFormedText(value)) throwIamError('IAM_HTTP_ID_INVALID', { field, reason: 'not-well-formed' })
   return encodeURIComponent(value)
 }
 
@@ -772,6 +783,8 @@ export class IamHttpAdapter<
     // The id travels in the body here and in the path on revoke, so only `segment` used to see it: an id
     // holding `/` assigned cleanly and then failed every `revokeRole`. Reads and writes share the invariant.
     assertReadableId(roleId, 'role id')
+    // The scope travels in the query on revoke, so it meets the same rule here.
+    if (scope !== undefined) inUrl(scope, 'scope')
     await this._request(`/subjects/${segment(subjectId, 'subject id')}/roles`, {
       method: 'POST',
       body: JSON.stringify({ roleId, scope }),
@@ -780,7 +793,7 @@ export class IamHttpAdapter<
   /** Removes a role assignment from a subject; `scope`, when given, is sent as a query param. */
   async revokeRole(subjectId: string, roleId: TRole, scope?: TScope): Promise<void> {
     iamAssertAssignableScope('http', scope, 'lookup')
-    const params = scope !== undefined ? `?scope=${encodeURIComponent(scope)}` : ''
+    const params = scope !== undefined ? `?scope=${inUrl(scope, 'scope')}` : ''
     await this._request(`/subjects/${segment(subjectId, 'subject id')}/roles/${segment(roleId, 'role id')}${params}`, {
       method: 'DELETE',
     })

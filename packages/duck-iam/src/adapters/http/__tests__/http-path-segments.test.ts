@@ -4,13 +4,18 @@ import { IamHttpAdapter } from '../index'
 
 async function rejectsWithIdInvalid(
   p: Promise<unknown>,
-  reason: 'empty' | 'separator' | 'dot-segment' | 'too-long',
+  reason: 'empty' | 'separator' | 'dot-segment' | 'too-long' | 'not-well-formed',
+  field?: string,
 ): Promise<boolean> {
   const err = await p.then(
     () => undefined,
     (e: unknown) => e,
   )
-  return hasIamErrorCode(err, 'IAM_HTTP_ID_INVALID') && err.meta.reason === reason
+  return (
+    hasIamErrorCode(err, 'IAM_HTTP_ID_INVALID') &&
+    err.meta.reason === reason &&
+    (field === undefined || err.meta.field === field)
+  )
 }
 
 function adapterWithSpy(body = '[]') {
@@ -101,5 +106,39 @@ describe('http adapter refuses separators in an id', () => {
     const { adapter, fetchSpy } = adapterWithSpy('null')
     await adapter.getPolicy(`a ${String.fromCharCode(0)}b\nc`)
     expect(calledUrl(fetchSpy)).toBe('https://api.test/access/policies/a%20%00b%0Ac')
+  })
+})
+
+// SECURITY: half of a surrogate pair cannot be written as UTF-8, so `encodeURIComponent` throws a URIError on it. Such an
+// id or scope is refused with the adapter's own code before any request, on reads, grants, revokes and deletes alike.
+describe('http adapter refuses text that is not well-formed in a URL', () => {
+  it.each<[string, string, (adapter: IamHttpAdapter) => Promise<unknown>]>([
+    ['getPolicy', 'policy id', (a) => a.getPolicy('p\uD800')],
+    ['deletePolicy', 'policy id', (a) => a.deletePolicy('p\uDBFF')],
+    ['getRole', 'role id', (a) => a.getRole('r\uDFFF')],
+    ['deleteRole', 'role id', (a) => a.deleteRole('r\uD800')],
+    ['getSubjectRoles', 'subject id', (a) => a.getSubjectRoles('x\uD800')],
+    ['getSubjectScopedRoles', 'subject id', (a) => a.getSubjectScopedRoles('x\uD800')],
+    ['getSubjectAttributes', 'subject id', (a) => a.getSubjectAttributes('x\uD800')],
+    ['setSubjectAttributes', 'subject id', (a) => a.setSubjectAttributes('x\uD800', { tier: 'gold' })],
+    ['assignRole by subject', 'subject id', (a) => a.assignRole('x\uD800', 'editor')],
+    ['assignRole by role', 'role id', (a) => a.assignRole('u1', 'r\uD800')],
+    ['assignRole in a scope', 'scope', (a) => a.assignRole('u1', 'editor', 'org\uD800')],
+    ['revokeRole by subject', 'subject id', (a) => a.revokeRole('x\uD800', 'editor')],
+    ['revokeRole by role', 'role id', (a) => a.revokeRole('u1', 'r\uDBFF')],
+    ['revokeRole in a scope', 'scope', (a) => a.revokeRole('u1', 'editor', 'org\uD800')],
+  ])('%s throws IAM_HTTP_ID_INVALID, not a URIError, and sends nothing', async (_name, field, call) => {
+    const { adapter, fetchSpy } = adapterWithSpy()
+    expect(await rejectsWithIdInvalid(call(adapter), 'not-well-formed', field)).toBe(true)
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  // Control: a whole pair is one character, written as its four UTF-8 bytes.
+  it('still encodes a whole surrogate pair', async () => {
+    const { adapter, fetchSpy } = adapterWithSpy()
+    await adapter.revokeRole('u\u{1F986}', 'editor', 'org\u{1F986}')
+    expect(calledUrl(fetchSpy)).toBe(
+      'https://api.test/access/subjects/u%F0%9F%A6%86/roles/editor?scope=org%F0%9F%A6%86',
+    )
   })
 })

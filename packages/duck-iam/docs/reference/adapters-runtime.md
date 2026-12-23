@@ -676,7 +676,12 @@ rule denying on `attributes.suspended === true` evaluated as though the
 attribute were absent, so a guard meant to bound a URL was quietly retiring deny
 rules. `assertReadableId` extends the same checks to `savePolicy`/`saveRole`,
 which PUT to a collection URL, and to the role id in `assignRole`'s body. None of
-the three reaches `segment` by itself.
+the three reaches `segment` by itself. An id, or a scope in `assignRole`'s body
+or `revokeRole`'s query, that holds half of a surrogate pair is refused too, with
+`reason: 'not-well-formed'`: such text has no UTF-8 form, so `encodeURIComponent`
+threw a bare `URIError` on it, in 6.0.0 as well. This holds for revokes and
+deletes. The SQL and Redis adapters look such an id up as its U+FFFD form; this
+adapter does not send that form, since it names another id.
 
 ### 5.4 Retry and the circuit breaker
 
