@@ -60,6 +60,7 @@ import {
   mergePolicies,
   rbacPolicyOf,
   resolveSubject,
+  rolesMergedInto,
 } from './engine.loaders'
 import {
   type IStatsSnapshot,
@@ -68,13 +69,37 @@ import {
 } from './engine.stats'
 import type { IamEngineTypes } from './engine.types'
 
-/** The compiled table, and what it was built from. */
-interface IBuiltTable {
-  readonly table: CompiledTable
-  /** The same roles and policies for development's interpreter: newer ones could rightly disagree with `table`. */
+/** The rows one check evaluates, as they were read: a table, or the interpreter's policies under `'first-applicable'`. */
+interface ICheckRows {
+  /** `null` under `'first-applicable'`, which has no table. */
+  readonly table: CompiledTable | null
+  /**
+   * What the interpreter reads, made from the same rows, as newer ones could rightly disagree with `table`. Empty in
+   * production next to a table, as it never runs there.
+   */
   readonly policies: AccessControl.IPolicy[]
+  /** The role list the rest was made from. */
+  readonly roles: readonly AccessControl.IRole[]
+  /** How many times the engine had dropped its table when these were read. A drop since means newer rows. */
+  readonly drops: number
+}
+
+/** The compiled table, and what it was built from. */
+interface IBuiltTable extends ICheckRows {
+  readonly table: CompiledTable
   /** Epoch ms at which the first of the two cached lists lapses, and all of this with it. */
   readonly expiresAt: number
+}
+
+/**
+ * What one check hands from step to step. The evaluation sets `failOpen`. `rows` are what an `authorize()` read to close
+ * the subject it was given, when its role list was not cached. The check evaluates those rows, so it reads the role
+ * list once, as 6.0.0 did.
+ * PERF: carried here, as an argument or a local more makes the frame of every check bigger, `can()`'s too.
+ */
+interface ICheckSignals {
+  failOpen?: boolean
+  rows?: ICheckRows
 }
 
 /**
@@ -251,6 +276,8 @@ export class IamEngine<
   private _scopeCombine: 'union' | 'override'
   /** The verdict source in both modes. Built on first use; rebuilt after a policy/role invalidation or `cacheTTL`. */
   private _compiledTable: IBuiltTable | null = null
+  /** How many times the table was dropped; see {@link ICheckRows.drops}. */
+  private _tableDrops = 0
   private _hooks: IamEngineTypes.IHooks<TAction, TResource, TScope>
   private _maxPolicies: number
   private _maxRoles: number
@@ -649,6 +676,34 @@ export class IamEngine<
   private _dropCompiledTable(): void {
     this._compiledTable = null
     this._compiledTableBuild = null
+    this._tableDrops++
+  }
+
+  /**
+   * Reads the rows a check evaluates, keeps them in `signals.rows` for {@link _evaluateOnce}, and returns their roles.
+   * For an `authorize()` whose role list is not cached, so the list it closes the subject over is the one it evaluates.
+   */
+  private async _readRows(signals: ICheckSignals): Promise<readonly AccessControl.IRole[]> {
+    const drops = this._tableDrops
+    const built = await this._getCompiledTable()
+    if (built !== null) {
+      signals.rows = built
+      return built.roles
+    }
+    // `'first-applicable'` has no table. Its interpreter reads the merged policies, made from these roles.
+    const policies = await this._loadAllPolicies()
+    const roles = rolesMergedInto(policies) ?? (await this._loadRoles())
+    signals.rows = { drops, policies, roles, table: null }
+    return roles
+  }
+
+  /**
+   * `rows` while the table has not been dropped since they were read, else `undefined`.
+   * SECURITY: a drop, as on an invalidation while `beforeEvaluate` ran, means the rows may have changed since. The check
+   * then reads them again, as 6.0.0 read them after the hook, so a revoke published by then applies to it.
+   */
+  private _rowsStill(rows: ICheckRows | undefined): ICheckRows | undefined {
+    return rows !== undefined && rows.drops === this._tableDrops ? rows : undefined
   }
 
   /**
@@ -673,17 +728,18 @@ export class IamEngine<
   private async _evaluateOnce(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     onPolicyError: ((err: Error, policy: AccessControl.IPolicy) => void) | undefined,
-    signals: { failOpen?: boolean },
+    signals: ICheckSignals,
   ): Promise<{ allowed: boolean; decision?: AccessControl.IDecision }> {
     if (iamIsReservedRefusal(req.action) || iamIsReservedRefusal(req.resource?.type)) {
       const reason = 'Denied: the request names the reserved refusal token, which no policy can grant'
       return { allowed: false, decision: this._syntheticDenyDecision('input', reason) }
     }
 
-    const built = await this._getCompiledTable()
+    // The rows an uncached `authorize()` read before its hooks ran, else the current ones.
+    const built = this._rowsStill(signals.rows) ?? (await this._getCompiledTable())
 
-    if (built === null) {
-      const decision = this._interpret(await this._loadAllPolicies(), req, onPolicyError, signals)
+    if (built === null || built.table === null) {
+      const decision = this._interpret(built?.policies ?? (await this._loadAllPolicies()), req, onPolicyError, signals)
       return { allowed: decision.allowed, decision }
     }
 
@@ -780,15 +836,19 @@ export class IamEngine<
         this._compiledTableBuild = build
       },
       async () => {
+        // Before the reads, so that a drop while they run marks what they read as old.
+        const drops = this._tableDrops
         const [roles, policies] = await Promise.all([this._loadRoles(), loadPolicies(this._loaderDeps())])
         const { compileTable } = await import('./compiled/compiled.compile')
         const table = this._readOrReport(() => compileTable(roles, policies, this._policyCombine, this._scopeMode))
         // After the compiler, which refuses a row nobody can read and names it.
         this._reportPolicyTargetProblems(policies, roles)
         return {
+          drops,
           expiresAt: expiryOf(roles, policies),
           // PERF: production never runs the interpreter.
           policies: this._mode === 'production' ? [] : mergePolicies(rbacPolicyOf(roles, this._scopeMode), policies),
+          roles,
           table,
         }
       },
@@ -838,16 +898,17 @@ export class IamEngine<
     // Also for `afterEvaluate`/`onDeny`, whose production decision needs a real `duration`.
     const t0 = this._observerT0()
 
-    const signals: { failOpen?: boolean } = {}
+    const signals: ICheckSignals = {}
     let verdict: { allowed: boolean; decision?: AccessControl.IDecision }
     try {
       if (caller === 'authorize') assertOwnRequest(req)
       if (req.subject.roles == null) req = withSubject(req, withRoles(req.subject, []))
       // SECURITY: see closedSubject. One this engine loaded is closed already.
-      // PERF: the role list is awaited only when it is not cached. The rest is a method of its own, as every local here
-      // makes the frame of every check bigger, `can()`'s too.
+      // PERF: the role list is awaited only when it is not cached, and then read with the rows the check evaluates, so
+      // it is read once. The rest is a method of its own, as every local here makes the frame of every check bigger,
+      // `can()`'s too.
       if (caller === 'authorize') {
-        req = this._closedGiven(req, cachedRoles(this._loaderDeps()) ?? (await this._loadRoles()), true)
+        req = this._closedGiven(req, cachedRoles(this._loaderDeps()) ?? (await this._readRows(signals)), true)
       }
       // PERF: spares most subjects the call. Only an empty list is passed over: what is no list must be refused.
       if (req.scope != null && req.subject.scopedRoles?.length !== 0) {
@@ -859,7 +920,7 @@ export class IamEngine<
       req =
         caller !== 'authorize' || textListProblem('subject.roles', req.subject.roles) === undefined
           ? await this._prepare(req, caller !== 'authorize')
-          : await this._prepareRepaired(req)
+          : await this._prepareRepaired(req, signals)
       verdict = await this._evaluateOnce(req, this._onPolicyErrorAdapter(), signals)
       // SECURITY: see detachedDecision. A development decision names the rule the cached policies hold. Copied in this
       // try, so a rule that cannot be copied, such as one with a getter that throws, is an evaluation error like any
@@ -910,9 +971,13 @@ export class IamEngine<
    */
   private async _prepareRepaired(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+    signals: ICheckSignals,
   ): Promise<IamRequest.IAccessRequest<TAction, TResource, TScope>> {
     const prepared = await this._prepare(req, false)
-    return this._closedGiven(prepared, cachedRoles(this._loaderDeps()) ?? (await this._loadRoles()), false)
+    // The rows the check read before the hook, while they are still the ones it evaluates.
+    const roles =
+      this._rowsStill(signals.rows)?.roles ?? cachedRoles(this._loaderDeps()) ?? (await this._readRows(signals))
+    return this._closedGiven(prepared, roles, false)
   }
 
   /** A synthesized fail-closed decision for a non-evaluation deny: engine failure, not a policy vote. */

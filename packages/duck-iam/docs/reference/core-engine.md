@@ -259,7 +259,7 @@ flowchart TD
 ```
 
 Between `B` and `C`, a subject the caller built gets the roles it inherits
-(`closedSubject` in `engine.loaders.ts`), against the cached `loadRoles()`. Its
+(`closedSubject` in `engine.loaders.ts`), against the cached role list. Its
 `roles` are closed over `inherits`, and with a scope each of its `scopedRoles`
 too, by the rule of section 9.1. So an inherited role that declares a scope of
 its own is held at that scope, also when no scoped role given is there, and its
@@ -271,10 +271,16 @@ finds it. A subject whose roles inherit nothing is passed on as it is. Up to
 `subject.roles` condition names an inherited role was skipped. Roles that are
 not a list of text are left for `beforeEvaluate` to repair, and what it returns
 is closed after `F`. A role a hook adds is taken as it is, as in `can()`. A role
-nothing defines is not reported here, since the ids come from the caller. The
-role list is read before `J`: when it is not cached and the adapter fails, a
-request with the reserved token is denied as an evaluation error, and `onError`
-gets the failure.
+nothing defines is not reported here, since the ids come from the caller. When
+no role list is cached, the list is read with the rest of the rows the check
+evaluates (`_readRows`): the table is built, or under `'first-applicable'` the
+merged policies are loaded, and the subject is closed over the roles they were
+made from. The check then evaluates those rows, so it reads the list once, as
+6.0.0 did. When the table was dropped since, as by an invalidation while
+`beforeEvaluate` ran, it reads them again, so a revoke published by then applies
+to it. The rows are read before `J`: when the role list is not cached and the
+adapter fails, or the table cannot be built, a request with the reserved token
+is denied as an evaluation error, and `onError` gets the failure.
 
 What this costs a check is kept small, as `authorize()` runs it on every call
 where `can()` closes a subject once per load. The cached list is read without a
@@ -291,7 +297,8 @@ write is another list, so a role is closed as written. The depth limit counts
 the shortest way to a role from any role held, so a subject holding several
 roles is closed in one walk when one role's own way is too long, as
 `resolveSubject` closes it. The closure is a method of its own (`_closedGiven`),
-as every variable of `_authorize` makes the frame of every check bigger, and `L`
+and the rows it read travel in `signals`, as every variable of `_authorize` and
+every argument of `_evaluateOnce` makes the frame of every check bigger, and `L`
 and `M` are skipped when none of `afterEvaluate`, `onDeny` and `onMetrics` is
 wired: called but not folded into the check by the optimizer, they cost a
 promise.

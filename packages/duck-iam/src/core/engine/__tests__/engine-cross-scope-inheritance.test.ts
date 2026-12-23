@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import type { AccessControl } from '../../types'
 import { IamEngine } from '../engine'
@@ -469,6 +469,78 @@ describe('Engine.authorize() - roles held through inherits', () => {
     expect([...(await engine.getEffectiveRoles('alice'))].sort()).toEqual(['auditor', 'editor', 'reader', 'viewer'])
     expect(subject.roles).toEqual(['editor', 'auditor'])
   })
+
+  // 6.0.0 read the role list once for an uncached authorize(), to build the table. Closing the subject read it once
+  // more, before the table read it again, so a check at `cacheTTL: 0` cost half as much again.
+  it.each([
+    ['production', 'and'],
+    ['development', 'and'],
+    ['development', 'first-applicable'],
+  ] as const)(
+    'an uncached authorize() reads the role list once and closes the subject over it (%s, %s)',
+    async (mode, policyCombine) => {
+      const adapter = new IamMemoryAdapter({ assignments: { alice: ['editor'] }, policies: [suspendViewers], roles })
+      await adapter.assignRole('alice', 'editor', 'org-1')
+      const listRoles = vi.spyOn(adapter, 'listRoles')
+      const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({
+        adapter,
+        cacheTTL: 0,
+        hooks: {
+          // Roles that cannot be read are repaired here, and closed after it, over the same list.
+          beforeEvaluate: (req) => {
+            const text: unknown = req.subject.roles
+            return Array.isArray(text) ? req : { ...req, subject: { ...req.subject, roles: String(text).split(',') } }
+          },
+        },
+        mode,
+        policyCombine,
+      })
+      const unreadable = { ...editor, roles: 'editor' as unknown as string[] }
+      for (const [request, scope] of [
+        [{ action: 'delete', resource: post, subject: editor }, undefined],
+        [{ action: 'delete', resource: post, scope: 'org-1', subject: projected }, 'org-1'],
+        [{ action: 'delete', resource: post, subject: unreadable }, undefined],
+      ] as const) {
+        listRoles.mockClear()
+        const authorized = verdictOf(await engine.authorize(request))
+        expect(listRoles, JSON.stringify(request.subject)).toHaveBeenCalledTimes(1)
+        // The inherited role is held as can() holds it: a deny on `viewer` applies where the table has it decide.
+        expect(authorized).toBe(await engine.can('alice', 'delete', post, undefined, scope))
+        if (policyCombine === 'and') expect(authorized).toBe(false)
+      }
+    },
+  )
+
+  // SECURITY: the rows read before beforeEvaluate are evaluated only while nothing invalidated them, as 6.0.0 read
+  // them after the hook.
+  it.each([
+    ['production', 'and'],
+    ['development', 'and'],
+    ['development', 'first-applicable'],
+  ] as const)(
+    'a revoke written while beforeEvaluate runs applies to that check (%s, %s)',
+    async (mode, policyCombine) => {
+      const editorRole = roles[1] as AccessControl.IRole
+      let write: (() => Promise<unknown>) | undefined
+      const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({
+        adapter: new IamMemoryAdapter({ roles }),
+        cacheTTL: 0,
+        hooks: {
+          beforeEvaluate: async (req) => {
+            await write?.()
+            return req
+          },
+        },
+        mode,
+        policyCombine,
+      })
+      const request = { action: 'delete', resource: post, subject: editor }
+      expect(verdictOf(await engine.authorize(request))).toBe(true)
+      // Through the admin, which drops the table, as an invalidation from another engine does.
+      write = () => engine.admin.saveRole({ ...editorRole, permissions: [] })
+      expect(verdictOf(await engine.authorize(request))).toBe(false)
+    },
+  )
 
   // `authorize()` keeps what each role inherits for the role list it read; a list read after a write is another one.
   it('a role written through the admin is closed as written by the next authorize()', async () => {
