@@ -271,7 +271,7 @@ deliberately if policy/rule attribution is required.
 
 ## Adapter timeout and HTTP adapter tuning
 
-`adapterTimeoutMs` (default `5_000`) caps every adapter call. On timeout the engine aborts through an `AbortController` and rejects with `[@gentleduck/iam:engine] <label> timed out after <n>ms`. For a check that goes to `onError` and denies; an admin write rejects with it, and as the write may still land, the engine drops every cache at the timeout and again once the call settles. A write that fails with no coded refusal is followed by one more drop, twice `adapterTimeoutMs` later, for the write an adapter gave up on itself. Keep the whole budget of an adapter with a timeout of its own above `adapterTimeoutMs`: for `IamHttpAdapter` that is `timeoutMs` times `retries + 1`, plus the backoff. Then the engine's timeout fires first, and its drop follows the write's own answer. With `retries: 0` and the default `timeoutMs`, the adapter ties the default `adapterTimeoutMs` and gives up first. After an admin write times out, read the row again once the call has settled, retry a revoke, and call `engine.cache.invalidate()` after a timeout of the adapter's own: see [after a write times out](/duck-iam/advanced/engine/admin#after-a-write-times-out). A grant that timed out can land after a newer revoke and win in the store, and the caches follow the store. Set it conservatively - a long timeout under load multiplies into queue depth. Adapters that honour `IReadOptions.signal` hard-cancel; the rest just stop being waited on.
+`adapterTimeoutMs` (default `5_000`) caps every adapter call. On timeout the engine aborts through an `AbortController` and rejects with `[@gentleduck/iam:engine] <label> timed out after <n>ms`. For a check that goes to `onError` and denies; an admin write rejects with it, and as the write may still land, the engine drops every cache at the timeout and again once the call settles. A write that fails with no coded refusal is followed by one more drop, twice `adapterTimeoutMs` later, for the write an adapter gave up on itself. Keep an adapter's own timeout for a write above `adapterTimeoutMs`. `IamHttpAdapter` sends a write once and does not send it again after a timeout, whatever `retries` says, so for it that is `timeoutMs` alone. Then the engine's timeout fires first, and its drop follows the write's own answer. With the default `timeoutMs`, the adapter ties the default `adapterTimeoutMs` on a write and gives up first. After an admin write times out, read the row again once the call has settled, retry a revoke, and call `engine.cache.invalidate()` after a timeout of the adapter's own: see [after a write times out](/duck-iam/advanced/engine/admin#after-a-write-times-out). A grant that timed out can land after a newer revoke and win in the store, and the caches follow the store. Set it conservatively - a long timeout under load multiplies into queue depth. Adapters that honour `IReadOptions.signal` hard-cancel; the rest just stop being waited on.
 
 For `IamHttpAdapter`:
 
@@ -282,12 +282,14 @@ new IamHttpAdapter({
   baseUrl: process.env.IAM_API!,
   allowedHosts: ['iam.internal.example.com'], // SEC - see below
   timeoutMs: 2_000,           // per request, body included, layered with the engine timeout
-  retries: 2,                 // 3 total attempts; 4xx is never retried
+  retries: 2,                 // 3 attempts for a read; 4xx is never retried
   backoffMs: 100,             // waits 100, then 200, doubling, plus jitter
   circuitBreakerThreshold: 5, // open after 5 consecutive transient failures
   circuitBreakerCooldownMs: 30_000,
 })
 ```
+
+These numbers favour checks: a read that times out at 2 seconds is tried again inside the engine's default 5. A write then gives up at 2 seconds, before the engine does, so the engine's last cache drop for it comes twice `adapterTimeoutMs` later. To have the engine give up first on a write, set `timeoutMs` above `adapterTimeoutMs`. A read then gets no second try after a timeout, only after a 5xx or a network error.
 
 The circuit breaker is **closed** while traffic flows, **open** for `circuitBreakerCooldownMs` after the threshold is hit (rejecting immediately with `IAM_HTTP_CIRCUIT_OPEN`, `meta.state: 'open'`), then **half-open**, where one serialized probe is allowed - success closes it, failure re-opens it. A request during the probe is refused with the same code and `meta.state: 'half-open-busy'`.
 
