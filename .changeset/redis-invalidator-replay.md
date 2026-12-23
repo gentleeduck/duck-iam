@@ -40,4 +40,6 @@ envelope from a node whose clock ran 10 seconds ahead still passed the window fo
 sent in the last 10 of them was applied again, without the secret. The further ahead the clock, up to the 30 seconds the
 window allows, the longer that gap. A node now keeps each signature until its envelope can no longer pass the window: 30
 seconds after its `ts` or after it arrived, whichever is later. As above, the cost was load on the store, never a wrong
-allow.
+allow. Kept longer, the signatures of envelopes from a clock running ahead fill the cap of 5,000 a little sooner. Past
+the cap the oldest signature goes, as in 6.0.0, and a copy of it still inside its window is applied again: one more
+cache clear. Refusing new envelopes instead would leave caches stale.

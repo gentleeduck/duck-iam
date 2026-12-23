@@ -463,7 +463,11 @@ Notes on individual gates:
   keeps each signature until its envelope can no longer pass the window,
   `max(arrival, ts) + 30 s`. Up to 6.0.0 it kept each 30 s from arrival, so a
   copy of an envelope from a node whose clock ran ahead was applied again late
-  in its window. It holds the signature this node computed (`expected`), not the
+  in its window. Kept longer, the signatures from a clock running ahead fill the
+  cap a little sooner. At the cap the oldest signature, by arrival, is pushed
+  out, and a copy of it still inside its window is applied again, one more cache
+  clear and never a wrong allow: refusing new envelopes instead would leave
+  caches stale. It holds the signature this node computed (`expected`), not the
   `sig` that arrived: `safeHexEqual` reads `A-F` as `a-f`, so a copy with some
   letters of `sig` upper-cased still verifies. Up to 6.0.0 the set held the
   received text, and with the low-byte spellings above, a captured envelope

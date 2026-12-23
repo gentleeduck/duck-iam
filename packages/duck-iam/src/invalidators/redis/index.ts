@@ -113,7 +113,9 @@ interface ISeenEnvelopes {
  * envelope from a node whose clock ran ahead was still inside its window when its entry went, and a copy sent then was
  * applied again. `now` must be the time the window was checked at, so the two cannot disagree by a tick.
  * NOTE: entries go in by arrival but expire by `ts`, so the prune stops at the first one still kept, and an expired one
- * behind it stays until then. Its envelope cannot reach `accept` meanwhile: the window already drops it.
+ * behind it stays until then. Its envelope cannot reach `accept` meanwhile: the window already drops it. An entry from
+ * a clock running ahead stays longer than 30s from arrival, so such a clock fills `MAX_SEEN_SIGNATURES` a little
+ * sooner.
  */
 function createSeenEnvelopes(): ISeenEnvelopes {
   const seen = new Map<string, number>()
@@ -125,7 +127,9 @@ function createSeenEnvelopes(): ISeenEnvelopes {
       }
       if (seen.has(sig)) return false
       seen.set(sig, Math.max(now, ts) + REPLAY_WINDOW_MS)
-      // Oldest first, by arrival; the prune above usually gets there first.
+      // Oldest first, by arrival; the prune above usually gets there first. A copy of the one pushed out that is still
+      // inside its window is then applied again: one more cache clear, never an allow. Refusing the new envelope
+      // instead would leave a cache stale.
       while (seen.size > MAX_SEEN_SIGNATURES) {
         const oldest = seen.keys().next()
         if (oldest.done) break
@@ -295,7 +299,9 @@ function safeHexEqual(a: string, b: string): boolean {
 
 /**
  * Cross-instance cache invalidation over Redis pub/sub. Delivery is at-least-once; invalidation is idempotent.
- * SECURITY: set `secret` in production; signed envelopes are held to a 30s replay window and applied at most once.
+ * SECURITY: set `secret` in production; signed envelopes are held to a 30s replay window, and each is applied once
+ * while this node remembers its signature, at most 5,000 at a time. Past that the oldest goes, and a copy of it still
+ * inside its window is applied again, which only clears the caches once more.
  *
  * @template TRole - Role identifier union the engine is parameterised over.
  * @param config - Supplies the client and optional channel; see {@link IamRedisInvalidator.IConfig}.
