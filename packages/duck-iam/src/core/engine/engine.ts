@@ -1269,7 +1269,9 @@ export class IamEngine<
    * Uses the subject cache; returns `[]` for an invalid `subjectId`.
    * @throws When the roles cannot be loaded, or `scope` is not text: what is missing from the list cannot be denied.
    * Also when a stored policy or role cannot be read, or two share an id, as `explain()` does, since every check then
-   * denies. It reports that through `onPolicyError`.
+   * denies. It reports that through `onPolicyError`. It also rejects where the checks' load stops at a cap, which
+   * 6.0.0 did not run here: `IAM_TABLE_TOO_LARGE` past `IAM_MAX_TABLE_PAIRS`, `IAM_ENGINE_ROW_CAP_EXCEEDED` past
+   * `maxPolicies`.
    */
   async getEffectiveRoles(subjectId: string, scope?: TScope): Promise<readonly TRole[]> {
     if (typeof subjectId !== 'string' || subjectId.length === 0 || subjectId.length > 1024) return []

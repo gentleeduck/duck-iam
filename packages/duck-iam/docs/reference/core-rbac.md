@@ -680,9 +680,10 @@ returns a bare boolean, and the distinction reaches only the hooks: `onError`, a
 
 `getEffectiveRoles` does **not** catch. It returns `[]` for an invalid
 `subjectId`, but a subject that cannot be resolved rejects. So does a store that
-every check refuses, such as two roles with one id or a role whose `permissions`
-is not a list, whoever holds them: it runs the checks' own load after the
-subject. Wrap it if you call it on a request path.
+every check refuses, such as two roles with one id, a role whose `permissions`
+is not a list, or rows past `IAM_MAX_TABLE_PAIRS` or `maxPolicies`, whoever
+holds them: it runs the checks' own load after the subject. Wrap it if you call
+it on a request path.
 
 ### Enrichment at request time
 

@@ -582,7 +582,10 @@ be read, or two with one id, whoever holds them. It used to answer from those
 rows: the subject's closure reads roles by id, the last of two with one id
 winning, and never reads `permissions`, so it named roles the checks refuse,
 such as an `admin` that a copy of `viewer` inherits. The load is from the cache
-when a check has run, so it costs a read of the built table.
+when a check has run, so it costs a read of the built table. The load also stops
+at its caps, where every check denies too: `IAM_TABLE_TOO_LARGE` past
+`IAM_MAX_TABLE_PAIRS`, and `IAM_ENGINE_ROW_CAP_EXCEEDED` past `maxPolicies`.
+6.0.0 read no policies here, so it returned the roles in both cases.
 
 Unlike `can`/`check`/`explain`, `getEffectiveRoles` calls
 `enrichSubjectWithScopedRoles` unconditionally; the function itself returns the
@@ -739,7 +742,7 @@ precisely because role permissions are allow-only — there is no deny to lose.
 | `setInvalidator(x)` | `x` is neither `null` nor an object with `publish` **and** `subscribe` methods (`IAM_ENGINE_INVALIDATOR_SHAPE_INVALID`) |
 | `explain()` | Engine is in production mode, `subjectId` is malformed, the request holds something else than text where text belongs (§5.1), the subject cannot be resolved, as for `getEffectiveRoles()` below (no catch on this path either), or the stored rows are ones the compiled table refuses: one it cannot read, or more than `IAM_MAX_TABLE_PAIRS` (§7.4) |
 | `permissions()` | `subjectId` malformed, `checks.length > 1024`, or a check whose `action`, `resource`, `resourceId` or `scope` is not text |
-| `getEffectiveRoles()` | `scope` is not text, the adapter read fails or does not answer with role ids, the subject holds a role with a chain of more than 32 levels or with an `inherits` that cannot be read, or a stored policy or role cannot be read or shares its id with another, as for `explain()` (no catch on this path) |
+| `getEffectiveRoles()` | `scope` is not text, the adapter read fails or does not answer with role ids, the subject holds a role with a chain of more than 32 levels or with an `inherits` that cannot be read, or a stored policy or role cannot be read or shares its id with another, as for `explain()`, or the checks' load passes `IAM_MAX_TABLE_PAIRS` (`IAM_TABLE_TOO_LARGE`) or `maxPolicies` (`IAM_ENGINE_ROW_CAP_EXCEEDED`) (no catch on this path) |
 | `withTransaction(client)` | The adapter has no `withClient` |
 | `engine.admin.*` | Input validation (see §9), validator rejection, adapter errors |
 | `preload()` | The policy or role load fails, the table cannot be built, or `{ validator: true }` finds an invalid stored policy or role |
@@ -1758,9 +1761,10 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   it was. Interleaving meant an invalid row halfway through left the store
   half-applied, and in `replace` mode the deletions had already landed, so deny
   policies could be gone with nothing written back.
-- **`import` orders its writes so a store that fails partway never loses a deny
-  before its replacement is written.** A lost connection or a timeout still
-  leaves the rows before it. The writes are planned before the first one, by
+- **`import` orders its writes so a store that fails partway allows no more
+  than the old rows or the snapshot, when at most one write can do both.** A
+  lost connection or a timeout still leaves the rows before it. The writes are
+  planned before the first one, by
   `IMPORT_STEP` (`engine.libs.ts`): what can only take access away first (a
   policy that only denies, the delete of a stale policy that only allows, a row
   saved as it is stored, by `votesAlike` and `grantsAlike`), what can only add
@@ -1771,12 +1775,23 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   an allow with a condition as both, since where its condition fails the
   policy votes the default, deny, and under the default combine that denies the
   request. A role is both: under that combine its permissions deny whoever does
-  not hold it. So every write that drops a deny comes after every write that
-  brings one, except between two rewritten policies that each drop one. When at
-  most one write can do both, no failure leaves the store allowing what neither
-  the old rows nor the snapshot allow. `import-validates-before-write.test.ts`
-  fails the n-th write for every n, over named cases and 240 drawn at random.
-  On SQL, an import inside `withTransaction` rolls back on any failure. A
+  not hold it. When at most one write can do both, no failure leaves the store
+  allowing what neither the old rows nor the snapshot allow: a failure up to
+  that write leaves the old rows narrowed, one after it the snapshot not yet
+  widened. `import-validates-before-write.test.ts` fails the n-th write for
+  every n, over named cases and 240 drawn at random. With two or more, a failure
+  between them can, as in 6.0.0. A role save or delete can carry the
+  replacement of a deny a policy rewrite drops: moving a policy's deny on
+  reading `secret` into a permission of `reader` saves the policy at `both` and
+  the role at `roleSave`, and a failure between them lets whoever lacks `reader`
+  read it. So can a permission moved from one role to another, or two rewritten
+  policies that each drop a deny the other brings. Inside `withTransaction` any
+  failure rolls the import back on a driver whose transaction awaits its
+  callback: Drizzle's node-postgres, postgres-js and mysql2 sessions do.
+  better-sqlite3 and `bun:sqlite` run the callback synchronously, so the import
+  runs outside the transaction: better-sqlite3 throws `Transaction function
+  cannot return a promise` and rolls back at once, and `bun:sqlite` commits at
+  once. A
   snapshot id held twice is written once, as its last row (`lastOfEachId`), so
   the reorder cannot put an allow-only version after a deny of the same id; the
   counts and events count it once. The policy steps need the stored policies:

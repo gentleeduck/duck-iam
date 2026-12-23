@@ -80,16 +80,24 @@ compares it. This check does not know MySQL's column sizes. On Drizzle, a save, 
 `reason: 'too-long'` before they write. A name over 191 characters, a description over 1,024, JSON nested deeper than
 100, and on Prisma any value longer than its column are refused by MySQL at the write, in strict mode, its default.
 
-**An import that fails partway no longer leaves a deny deleted before its replacement is written.** This is a security
-fix for 6.0.0, where `replace` deleted the stale rows first and both modes wrote the snapshot in its own order. A store
-that failed partway, on a lost connection or a timeout, kept what was written before: with `deny-old` deleted and
-`deny-new` not yet written, a user both deny was allowed. The import now plans its writes before the first one. What
-can only take access away goes first, such as a policy that only denies. What can only add it goes last, such as a
-policy that only allows, and after it the delete of a stale policy that only denies. An allow with a condition can take
-access away too, since where its condition fails it denies, and so can a role, whose permissions deny whoever does not
-hold it, so these go in between. A failed import can still leave part of it applied, but every write that drops a deny
-comes after every write that brings one, except between two rewritten policies that each drop one. On SQL, run the
-import inside `withTransaction`, and any failure rolls all of it back. The import also asks the adapter about every id
+**An import that fails partway no longer allows what both the old rows and the snapshot deny, when at most one of its
+writes can both add access and take it away.** This is a security fix for 6.0.0, where `replace` deleted the stale rows
+first and both modes wrote the snapshot in its own order. A store that failed partway, on a lost connection or a
+timeout, kept what was written before: with `deny-old` deleted and `deny-new` not yet written, a user both deny was
+allowed. The import now plans its writes before the first one. What can only take access away goes first, such as a
+policy that only denies. What can only add it goes last, such as a policy that only allows, and after it the delete of a
+stale policy that only denies. An allow with a condition can take access away too, since where its condition fails it
+denies, and so can a role, whose permissions deny whoever does not hold it, so these go in between. When at most one
+write goes in between, a failure leaves a store that allows no more than the old rows or the snapshot. A role save that
+changes the role's permissions, parents or scope is such a write. With two or more, a failure between them can still let
+through what both sides deny, as in 6.0.0. A merge that moves a policy's deny on reading `secret` into a permission of
+the role `reader` saves the policy first, so a failure at the role save lets users without `reader` read the secret.
+Moving a permission from one role to another is the same: between the two role saves no role holds it, so a policy that
+allows it to everyone lets everyone do it. If an import fails, run it again until it succeeds, or run it in a
+transaction. On Drizzle with node-postgres, postgres-js or mysql2, an import through `engine.withTransaction(tx)` inside
+`db.transaction(async (tx) => ...)` is rolled back on any failure. better-sqlite3 and `bun:sqlite` run transactions
+synchronously and cannot hold it: better-sqlite3 throws `Transaction function cannot return a promise`, and on both the
+import goes on outside the transaction. The import also asks the adapter about every id
 before its first write, through the new optional `IAdapter.assertWritableId`. The HTTP adapter's refuses an id it
 cannot put in a URL, such as `team/a`, with `IAM_HTTP_ID_INVALID`. In 6.0.0 a `replace` import had deleted `deny-old` by
 then, and wrote nothing. The import's mutation events follow the new order of its writes. Under
