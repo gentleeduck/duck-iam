@@ -111,4 +111,6 @@ most `adapterTimeoutMs` before, so a store still working on it may take three ti
 refusal, such as `IAM_ROLE_NOT_FOUND` or a 4xx answer, applied nothing and gets no such clear, but an HTTP 5xx answer
 does, as a gateway that gave up may still see its store apply the write. Keep the whole budget of an adapter with a
 timeout of its own above `adapterTimeoutMs`: for `IamHttpAdapter` that is `timeoutMs` times `retries + 1`, plus the
-backoff. Then the engine's timeout fires first, and its clear follows the write's own answer.
+backoff. Then the engine's timeout fires first, and its clear follows the write's own answer. The admin docs now say
+what to do after a write times out, and that a grant that timed out can land after a newer revoke and win in the store,
+which the caches then follow.
