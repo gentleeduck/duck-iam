@@ -1643,9 +1643,14 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   snapshot id held twice is written once, as its last row (`lastOfEachId`), so
   the reorder cannot put an allow-only version after a deny of the same id; the
   counts and events count it once. In `merge` mode a list the adapter cannot
-  read (`storedRowsToPlan`, `readableOrUnknown`) is planned against as unknown:
-  every policy save is taken to drop a deny and an allow, and goes at step 2 in
-  the snapshot's order. `replace` stops at such a list, as 6.0.0 did. Under
+  read (`storedRowsToPlan`, `readableOrUnknown`) gives no stored versions, and
+  `unknownSaveStep` plans each save as if its id were not stored, with a save
+  that brings no deny last: every deny the snapshot brings lands before any save
+  that brings none. That holds the claim only when the stored versions of the
+  saved ids deny nothing; a save that drops a stored deny can still go before the
+  save that brings it back, and no order avoids that blind (pinned in
+  `import-validates-before-write.test.ts`). `replace` stops at such a list, as
+  6.0.0 did. Under
   `policyCombine: 'first-applicable'` the engine passes `orderedPolicies`, and
   every policy save goes in the snapshot's order at one step, since there the
   order of the policy list decides and an adapter like memory lists rows in the

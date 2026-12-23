@@ -94,8 +94,10 @@ then, and wrote nothing. The import's mutation events follow the new order of it
 `policyCombine: 'first-applicable'`, where the order of the policy list decides, the policies are still saved in the
 snapshot's order. A snapshot that holds one id twice is written as its last row, once, as the last one stayed in 6.0.0
 too. `policiesAdded`, `rolesAdded` and the mutation events now count such an id once, where 6.0.0 counted every row.
-In merge mode, when the adapter cannot read the stored policies, the import goes on as in 6.0.0, and writes every policy
-as one that may drop a deny, in the snapshot's order.
+In merge mode, when the adapter cannot read the stored policies, the import goes on as in 6.0.0. It then writes every
+policy that brings a deny before any that brings none, but it cannot see which save drops a stored deny, so a failure
+partway can still leave one out until the save that brings it back. Fix the unreadable row first, or import inside
+`withTransaction`.
 
 **A 6.0.0 store can hold rows written that way.** Grants and attributes written for such a subject id are kept under
 its U+FFFD form, which now reads them, and a revoke with the original id also takes a grant away from the U+FFFD form.

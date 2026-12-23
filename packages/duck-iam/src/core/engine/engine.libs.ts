@@ -759,7 +759,9 @@ function votesOf(policy: AccessControl.IPolicy): Votes {
  * and, under the default combine, takes its permissions away from everyone else, so it can do both.
  * SECURITY: every write that drops a deny comes after every write that brings one, except that two saves which each
  * drop one keep the snapshot's order. When at most one write can do both, no failure leaves the store allowing what
- * neither the old rows nor the snapshot allow; `import-validates-before-write.test.ts` checks it at random.
+ * neither the old rows nor the snapshot allow; `import-validates-before-write.test.ts` checks it at random. A merge
+ * whose stored policies it cannot read plans each save with {@link unknownSaveStep}, and the claim then holds only
+ * when the stored versions of the ids it saves deny nothing.
  */
 const IMPORT_STEP = {
   narrows: 0,
@@ -783,6 +785,21 @@ function policyWriteStep(removed: Votes, added: Votes, kind: 'save' | 'delete', 
   if (!narrows) return kind === 'delete' ? IMPORT_STEP.staleDenyDelete : IMPORT_STEP.widens
   if (kind === 'delete') return IMPORT_STEP.policyDeleteBoth
   return keeps || removed === 'none' || removed === 'allow' ? IMPORT_STEP.bothDroppingNothing : IMPORT_STEP.both
+}
+
+/**
+ * The {@link IMPORT_STEP} of a policy save whose stored version the import could not read: planned as if the id were
+ * not stored, except that a save that brings no deny goes with the ones that only add access. So every save that
+ * brings a deny goes before every save that brings none, and one that only denies before one that also allows, whose
+ * allow it may limit. When the stored versions of the ids saved deny nothing, that is the plan the stored rows give.
+ * SECURITY: otherwise it can fall short. A save that drops a stored deny can go before the save that brings that deny
+ * back, and no order avoids it without reading the rows. Say the store holds an allow-all and a p that denies delete,
+ * and the snapshot's p denies only reading a secret while its q allows reading and denies delete. p goes first, and a
+ * failure after it leaves delete allowed. Had the stored q denied reading the secret instead of p denying delete,
+ * writing q first would leave that allowed.
+ */
+function unknownSaveStep(added: Votes): number {
+  return added === 'none' ? IMPORT_STEP.widens : policyWriteStep('none', added, 'save')
 }
 
 /** `value` as JSON with each object's keys sorted, since a store can keep them in another order. */
@@ -1362,7 +1379,7 @@ export function createAdmin<
 
       const mode = options.mode ?? 'merge'
       // `replace` deletes the stored rows it does not bring, so it must read every one, and one it cannot read stops it.
-      // `merge` goes on, as in 6.0.0, and plans against such a list as unknown.
+      // `merge` goes on, as in 6.0.0, and plans against such a list with `unknownSaveStep`.
       const [policiesRead, rolesRead] = mode === 'replace' ? await storedRows() : await storedRowsToPlan()
       const existingPolicies = policiesRead ?? []
       const existingRoles = rolesRead ?? []
@@ -1401,11 +1418,10 @@ export function createAdmin<
       for (const p of policies) {
         const stored = storedPolicies.get(p.id)
         steps.push({
-          // SECURITY: a list it could not read may hold a version of any id, which may have denied and allowed.
           step: engine.orderedPolicies
             ? IMPORT_STEP.both
             : policiesRead === undefined
-              ? policyWriteStep('both', votesOf(p), 'save')
+              ? unknownSaveStep(votesOf(p))
               : stored === undefined
                 ? policyWriteStep('none', votesOf(p), 'save')
                 : votesAlike(stored, p)

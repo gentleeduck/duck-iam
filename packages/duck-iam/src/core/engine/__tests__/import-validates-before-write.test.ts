@@ -328,16 +328,33 @@ describe('admin.import that fails partway leaves no wider allow', () => {
       },
     ],
     [
-      'merge, with the stored policies unreadable: a rewrite that drops a stored deny, after the policy that takes it',
+      'merge, with the stored policies unreadable: an allow-only rewrite of a stored deny, listed before the deny that takes its place',
       {
         assignments: {},
         mode: 'merge',
-        policies: [policy('p', [rule('deny', ['delete'], ['*'])]), policy('g', [rule('allow', ['*'], ['*'])])],
+        policies: [policy('allow-all', [rule('deny', ['delete'], ['*'])])],
         roles: [],
         snapshot: {
           policies: [
-            policy('q', [rule('allow', ['read'], ['*']), rule('deny', ['delete'], ['*'])]),
-            policy('p', [rule('deny', ['read'], ['secret'])]),
+            policy('allow-all', [rule('allow', ['*'], ['*'])]),
+            policy('deny-delete', [rule('deny', ['delete'], ['*'])]),
+          ],
+          roles: [],
+        },
+        unreadable: 'policies',
+      },
+    ],
+    [
+      'merge, with the stored policies unreadable: a policy that allows and denies, listed before the deny that limits it',
+      {
+        assignments: {},
+        mode: 'merge',
+        policies: [policy('other', [rule('allow', ['read'], ['post'])])],
+        roles: [],
+        snapshot: {
+          policies: [
+            policy('b', [rule('allow', ['read', 'delete'], ['*']), rule('deny', ['delete'], ['secret'])]),
+            policy('n', [rule('deny', ['delete'], ['*'])]),
           ],
           roles: [],
         },
@@ -472,6 +489,80 @@ describe('admin.import that fails partway leaves no wider allow', () => {
       expect(failures).toEqual([])
       expect(checked).toBeGreaterThan(100)
     }, 60_000)
+
+    // With the stored policies unreadable the plan cannot see what a save drops, so it plans each save as if its id were
+    // not stored. That is the plan it would make had it read them when the stored versions of the ids it saves deny
+    // nothing, and then the claim above holds.
+    it('with the stored policies unreadable, no prefix allows what neither side allows, when the stored versions of the saved ids deny nothing and at most one write goes both ways', async () => {
+      let checked = 0
+      const failures: string[] = []
+      for (const seedNo of CASES) {
+        const next = random(10_000 + seedNo)
+        const pick = () => (next() < 0.35 ? undefined : Math.floor(next() * TEMPLATES.length))
+        const stored = IDS.map(pick)
+        const brought = IDS.map(pick)
+        // The snapshot lists its rows in an order of its own, since writes of one step keep it.
+        const order = IDS.map((_id, i) => [next(), i] as const)
+          .sort((a, b) => a[0] - b[0])
+          .map(([, i]) => i)
+        let bothWays = 0
+        let storedDenies = false
+        IDS.forEach((_id, i) => {
+          const was = stored[i]
+          const will = brought[i]
+          if (will === undefined) return
+          if (was !== undefined && votesAt(was) !== 'allow') storedDenies = true
+          if (was !== will)
+            bothWays += shift(was === undefined ? 'none' : votesAt(was), votesAt(will)) === 'both' ? 1 : 0
+        })
+        const rows = (picked: (number | undefined)[], ids: number[]) =>
+          ids.flatMap((i) => {
+            const template = picked[i]
+            return template === undefined ? [] : [makeAt(template)(IDS[i] as string)]
+          })
+        const member = role('member', [['read', 'post']])
+        const wider = await widerPrefixes({
+          assignments: { alice: ['member'], bob: ['member'] },
+          attributes: { alice: { level: 7 }, bob: { level: 1 }, carol: { level: 9 } },
+          mode: 'merge',
+          policies: rows(stored, [0, 1, 2, 3]),
+          roles: [member],
+          snapshot: { policies: rows(brought, order), roles: [member] },
+          unreadable: 'policies',
+        })
+        if (bothWays > 1 || storedDenies) continue
+        checked++
+        if (wider.length > 0) failures.push(`seed ${seedNo}: ${wider.join('; ')}`)
+      }
+      expect(failures).toEqual([])
+      expect(checked).toBeGreaterThan(40)
+    }, 60_000)
+  })
+
+  // NOTE: what no order closes. With the stored policies unreadable, the plan cannot tell which save drops a stored
+  // deny, so one that does can go before the save that brings the deny back. Each order of p and q fails one of these
+  // two stores: the plan writes p first, which only denies, and the first store shows it; q first would fail the other.
+  it('with the stored policies unreadable, a save that drops a stored deny can still go before the one that brings it back', async () => {
+    const allowAll = policy('g', [rule('allow', ['*'], ['*'])])
+    const unknown = (stored: Row): IScenario => ({
+      assignments: {},
+      mode: 'merge',
+      policies: [stored, allowAll],
+      roles: [],
+      snapshot: {
+        policies: [
+          policy('q', [rule('allow', ['read'], ['*']), rule('deny', ['delete'], ['*'])]),
+          policy('p', [rule('deny', ['read'], ['secret'])]),
+        ],
+        roles: [],
+      },
+      unreadable: 'policies',
+    })
+    // p landed and q did not: delete is allowed, though the stored p and the snapshot's q both deny it.
+    expect(await widerPrefixes(unknown(policy('p', [rule('deny', ['delete'], ['*'])])))).toEqual(
+      SUBJECTS.flatMap((subject) => RESOURCES.map((type) => `write 2 failed: ${subject} delete ${type}`)),
+    )
+    expect(await widerPrefixes(unknown(policy('q', [rule('deny', ['read'], ['secret'])])))).toEqual([])
   })
 
   // 6.0.0 wrote the snapshot in its own order, so of two rows with one id the last one stayed. The plan reorders the
