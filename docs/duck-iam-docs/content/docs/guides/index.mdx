@@ -24,7 +24,7 @@ Steps 1 to 4 are the vertical slice: a subject with a role, a grant, and a decis
 
 <PackageManagerTabs bun="bun add @gentleduck/iam" npm="npm i @gentleduck/iam" pnpm="pnpm add @gentleduck/iam" yarn="yarn add @gentleduck/iam" />
 
-The package has two small runtime dependencies: `@gentleduck/error` behind every error it throws, and `uuid`, which only the Drizzle schema helpers load. Every adapter, server middleware, and client library lives behind a subpath export, so you only bundle what you import.
+The package has one small runtime dependency, `@gentleduck/error`, which `IamError` is built on. Every adapter, server middleware, and client library lives behind a subpath export, so you only bundle what you import.
 
 ## Step 2: declare your access config
 

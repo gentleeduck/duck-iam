@@ -13,8 +13,8 @@ import {
   timestamp,
   unique,
 } from 'drizzle-orm/pg-core'
-import { v7 as uuidv7 } from 'uuid'
 import type { AccessControl, IamPrimitives } from '../../../core/types'
+import { iamUuidV7 as uuidv7 } from '../uuid-v7'
 
 /**
  * PostgreSQL schema for the drizzle adapter; run `drizzle-kit generate` against it to emit migrations.

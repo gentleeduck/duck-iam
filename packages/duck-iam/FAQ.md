@@ -226,9 +226,8 @@ under 3 KB on its own and needs no engine.
 
 ### What does it depend on?
 
-Two small packages. `@gentleduck/error` is behind every error the package throws.
-`uuid` is imported solely by the Drizzle schema helpers
-(`src/adapters/drizzle/{pg,mysql,sqlite}/*.schema.ts`). If you do not use Drizzle, it never loads.
+One small package, `@gentleduck/error`, which `IamError` is built on. The Drizzle schema
+helpers make their UUIDv7 assignment ids themselves, so the package needs no `uuid`.
 `react`, `drizzle-orm`, `lucide-react` and the two `@gentleduck/*` packages are
 declared as optional peer dependencies. `vue` is not declared at all -
 `createIamVueAccess(vue)` takes the Vue module you hand it, so the package never

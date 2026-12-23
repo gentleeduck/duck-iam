@@ -308,8 +308,7 @@
     "clean": "rimraf dist .cache .turbo node_modules"
   },
   "dependencies": {
-    "@gentleduck/error": "^1.0.0",
-    "uuid": "^14.0.2"
+    "@gentleduck/error": "^1.0.0"
   },
   "peerDependencies": {
     "@gentleduck/libs": ">=0.2.0",
