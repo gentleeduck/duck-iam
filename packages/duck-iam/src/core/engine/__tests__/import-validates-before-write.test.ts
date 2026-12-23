@@ -362,6 +362,50 @@ describe('admin.import that fails partway leaves no wider allow', () => {
         },
       },
     ],
+    [
+      // The two versions of `main` differ only in a condition, so a plan that reads them as alike writes the new one
+      // first, as a row saved as it is stored.
+      'merge: a conditional deny loosened, listed before the deny that takes its place',
+      {
+        assignments: {},
+        attributes: { alice: { level: 7 }, bob: { level: 1 } },
+        mode: 'merge',
+        policies: [
+          policy('main', [
+            rule('allow', ['*'], ['*']),
+            rule('deny', ['delete'], ['*'], { all: [{ field: 'subject.attributes.level', operator: 'lt', value: 5 }] }),
+          ]),
+        ],
+        roles: [],
+        snapshot: {
+          policies: [
+            policy('main', [
+              rule('allow', ['*'], ['*']),
+              rule('deny', ['delete'], ['*'], {
+                all: [{ field: 'subject.attributes.level', operator: 'lt', value: 1 }],
+              }),
+            ]),
+            policy('deny-secret', [rule('deny', ['delete'], ['secret'])]),
+          ],
+          roles: [],
+        },
+      },
+    ],
+    [
+      // The two versions of `member` differ only in `inherits`, so a plan that reads them as alike writes the new one
+      // first, ahead of the policy save that limits what `editor` grants.
+      'merge: a role that gains a parent, and the policy save that limits what the parent grants',
+      {
+        assignments: { bob: ['member'], carol: ['editor'] },
+        mode: 'merge',
+        policies: [policy('p', [rule('allow', ['read'], ['post'])])],
+        roles: [role('member', [['read', 'post']]), role('editor', [['delete', '*']])],
+        snapshot: {
+          policies: [policy('p', [rule('allow', ['read'], ['post']), rule('deny', ['delete'], ['secret'])])],
+          roles: [role('member', [['read', 'post']], ['editor'])],
+        },
+      },
+    ],
   ]
 
   const seed = ({ assignments, attributes, policies, roles }: IScenario) =>
