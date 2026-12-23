@@ -169,10 +169,12 @@ Constraints on every dialect:
   `deleteRole` reports it, with `rowId: "roles:<id>"`, and rejects. Drizzle
   reports a row read again unchanged after a write that missed it at once,
   since that row cannot be compared. Up to 6.0.0
-  Prisma upserted each role whole as read, so a permission or an inherit taken
-  away meanwhile came back, and a role another admin had deleted meanwhile was
-  stored again. Drizzle set `inherits` over whatever the row held, so an inherit
-  taken away meanwhile came back.
+  Prisma upserted each role whole as read, so every field a save meanwhile had
+  changed went back, a permission's scope or conditions included, and a role
+  another admin had deleted meanwhile was stored again. Drizzle set `inherits`
+  over whatever the row held, so an inherit taken away meanwhile came back. On
+  both, any error stopped the rewrite, and the roles after that row kept their
+  edge.
 - `uq_iam_assignments_subject_role_scope` — see the NULL note below. SQLite has a
   second one, `uq_iam_assignments_subject_role_global`.
 - `idx_iam_assignments_subject`, `idx_iam_assignments_role`,

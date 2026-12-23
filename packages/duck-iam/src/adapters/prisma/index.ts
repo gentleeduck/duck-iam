@@ -427,13 +427,14 @@ export class IamPrismaAdapter<
 
   /**
    * Takes the edge to `deletedId` out of the `inherits` of role row `read`, only while the row still holds what was read.
-   * SECURITY: the rows are read once for the whole rewrite. Up to 6.0.0 each was upserted whole as read, which undid a
-   * `saveRole` made since, a permission or an inherit it took away included, and created again a role deleted since.
+   * SECURITY: the rows are read once for the whole rewrite. Up to 6.0.0 each was upserted whole as read, which undid
+   * every field a `saveRole` made since had changed, a permission's scope or conditions included, and created again a
+   * role deleted since.
    * Now `updateMany`, which creates no row, writes `inherits` alone, where it still holds what was read. A row that
    * changed is written from what it holds now, {@link REWRITE_TRIES} times at most.
    * NOTE: SQLite compares a `Json` column as the text it holds, so a row another writer spelled otherwise never equals
-   * what was read from it. Such a row is compared by its `updatedAt` instead, which a second write within the same
-   * millisecond leaves as it was.
+   * what was read from it. Such a row is compared by its `updatedAt` instead, so a write made meanwhile that leaves
+   * `updatedAt` as it was is undone: a second save within the same millisecond, or a write in SQL that does not set it.
    */
   private async _disinherit(model: RolesWithUpdateMany, read: IamPrisma.IRoleRow, deletedId: string): Promise<void> {
     let row: IamPrisma.IRoleRow | null = read
