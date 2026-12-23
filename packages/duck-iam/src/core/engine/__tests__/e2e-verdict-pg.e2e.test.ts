@@ -298,7 +298,8 @@ suite('E2E compiled table on real Postgres', () => {
 
   // SECURITY: Postgres keeps a text column as UTF-8, where half of a surrogate pair becomes U+FFFD. So in 6.0.0
   // `x\uD800` read the grants and attributes of `x\uFFFD`, and a policy saved as `p\uDBFF` replaced the deny kept as
-  // `p\uFFFD`. A jsonb column refuses such text instead, so a policy that holds it failed its save.
+  // `p\uFFFD`. A jsonb column refuses such text instead, so a policy that holds it failed its save, after the rows
+  // before it had landed. Every adapter's save now refuses such text first, so the rows 6.0.0 wrote are inserted raw.
   describe('text that is not well-formed', () => {
     const DOC = { attributes: {}, type: 'doc' }
     const read = (effect: 'allow' | 'deny', resource: string) => ({
@@ -330,6 +331,12 @@ suite('E2E compiled table on real Postgres', () => {
       })
     }
     const hexOf = async (sql: string) => (await pool.query(sql)).rows.map((row) => Object.values(row)[0])
+    /** Inserts a policy as 6.0.0's adapter sent it: node-postgres writes half of a pair in a text column as U+FFFD. */
+    const insertAs600 = (p: ReturnType<typeof policy>) =>
+      pool.query(
+        'INSERT INTO iam_policies (id, name, algorithm, version, rules, targets) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb)',
+        [p.id, p.name, p.algorithm, p.version, JSON.stringify(p.rules), p.targets ? JSON.stringify(p.targets) : null],
+      )
     /** The codes along a rejection's chain; drizzle hangs the driver's error off `cause`. */
     async function codesOf(run: () => Promise<unknown>): Promise<unknown[]> {
       const codes: unknown[] = []
@@ -361,9 +368,10 @@ suite('E2E compiled table on real Postgres', () => {
       expect(await engine.can('x\uFFFD', 'read', DOC)).toBe(true)
     })
 
-    it('jsonb refuses a policy that holds such text, and engine.admin refuses it before the store does', async () => {
+    it('jsonb refuses a policy that holds such text, and the adapter and engine.admin refuse it before the store does', async () => {
       const lone = policy('no-lone', [read('deny', 'doc')], { roles: ['r\uD800'] })
-      expect(await codesOf(() => adapter().savePolicy(lone))).toContain('22P02')
+      expect(await codesOf(() => insertAs600(lone))).toContain('22P02')
+      expect(await codesOf(() => adapter().savePolicy(lone))).toEqual(['IAM_VALIDATION_FAILED'])
       await expect(engineWith().admin.savePolicy(lone)).rejects.toThrow('IAM_VALIDATION_FAILED')
       expect(await adapter().listPolicies()).toEqual([])
     })
@@ -372,8 +380,10 @@ suite('E2E compiled table on real Postgres', () => {
       const engine = engineWith()
       await insertRole(pool, { id: 'member', permissions: [{ action: 'read', resource: 'doc' }] })
       await assign('bob', 'member')
-      // 6.0.0 kept this one as `p\uFFFD`, which is well-formed, so it still denies.
-      await adapter().savePolicy(policy('p\uD800', [read('deny', 'doc')], { roles: ['member'] }))
+      // 6.0.0 kept this one as `p\uFFFD`, which is well-formed, so it still denies. The adapter now refuses to write it.
+      const legacy = policy('p\uD800', [read('deny', 'doc')], { roles: ['member'] })
+      expect(await codesOf(() => adapter().savePolicy(legacy))).toEqual(['IAM_VALIDATION_FAILED'])
+      await insertAs600(legacy)
       expect(await hexOf(`SELECT encode(convert_to(id, 'UTF8'), 'hex') FROM iam_policies`)).toEqual(['70efbfbd'])
       expect(await engine.can('bob', 'read', DOC)).toBe(false)
 
