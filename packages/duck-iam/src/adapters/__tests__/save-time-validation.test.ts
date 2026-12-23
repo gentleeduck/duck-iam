@@ -271,7 +271,9 @@ const STORES: Record<(typeof ADAPTERS)[number], () => Store> = {
     const upsert = async ({ create }: { create: unknown }) => {
       sent.push(JSON.stringify(create))
     }
-    const prisma = { accessPolicy: { upsert }, accessRole: { upsert } }
+    // Nothing is stored, so the lookup for another spelling of the id before each upsert finds no row.
+    const findUnique = async () => null
+    const prisma = { accessPolicy: { findUnique, upsert }, accessRole: { findUnique, upsert } }
     return { adapter: new IamPrismaAdapter(prisma as never), written: async () => sent }
   },
   drizzle: () => {

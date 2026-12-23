@@ -946,6 +946,24 @@ function utf8RoleStore() {
         count: roles.delete(kept(where.id)) ? 1 : 0,
       })),
       findMany: vi.fn(async () => [...roles.values()]),
+      // As the database does: the id is compared in the form it keeps.
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) => roles.get(kept(where.id)) ?? null),
+      // Every key of `where` must hold: the id in the form kept, `{ equals }` as JSON, any other as it is.
+      updateMany: vi.fn(async ({ data, where }: { data: Partial<RoleRow>; where: Record<string, unknown> }) => {
+        const row = roles.get(kept(String(where.id)))
+        if (row === undefined) return { count: 0 }
+        for (const [key, wanted] of Object.entries(where)) {
+          if (key === 'id') continue
+          const held: unknown = Reflect.get(row, key)
+          const equals =
+            wanted !== null && typeof wanted === 'object' && 'equals' in wanted
+              ? JSON.stringify(held) === JSON.stringify(wanted.equals)
+              : JSON.stringify(held) === JSON.stringify(wanted)
+          if (!equals) return { count: 0 }
+        }
+        roles.set(row.id, { ...row, ...data })
+        return { count: 1 }
+      }),
       upsert: vi.fn(async ({ where, create, update }: IamUpsertArgs) => {
         const prev = roles.get(kept(where.id))
         const next = { ...((prev ? { ...prev, ...update } : create) as unknown as RoleRow), id: kept(where.id) }
