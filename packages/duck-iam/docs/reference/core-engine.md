@@ -1613,10 +1613,37 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   operator holding `'*'` rows written before the guard has to be able to delete
   them. `updateAssignmentScope` therefore checks `fromScope` as `'lookup'` and
   `toScope` as `'grant'`.
-- **`import` validates the whole snapshot before touching the adapter.**
-  Interleaving meant an invalid row halfway through left the store half-applied —
-  and in `replace` mode the deletions had already landed, so deny policies could
-  be gone with nothing written back.
+- **`import` checks the whole snapshot before its first write.** Every row goes
+  through the validator and `assertStorableRow`, every id through the adapter's
+  `assertWritableId` where it has one (the HTTP adapter's refuses an id it
+  cannot put in a URL), the stale ids too in `replace` mode, and the result
+  through `assertStoreFits`. A snapshot any of them refuses leaves the store as
+  it was. Interleaving meant an invalid row halfway through left the store
+  half-applied, and in `replace` mode the deletions had already landed, so deny
+  policies could be gone with nothing written back.
+- **`import` orders its writes so a store that fails partway never loses a deny
+  before its replacement is written.** A lost connection or a timeout still
+  leaves the rows before it. The writes are planned before the first one, by
+  `IMPORT_STEP` (`engine.libs.ts`): what can only take access away first (a
+  policy that only denies, the delete of a stale policy that only allows, a row
+  saved as it is stored, by `votesAlike` and `grantsAlike`), what can only add
+  it last (a policy that only allows, then the delete of a stale policy that
+  only denies), and in between the policies that can do both, those that keep
+  all the stored policy denied (`keepsWhatItDenied`) first, then the roles, the
+  stale roles' deletes and the stale policies that can do both. `votesOf` counts
+  an allow with a condition as both, since where its condition fails the
+  policy votes the default, deny, and under the default combine that denies the
+  request. A role is both: under that combine its permissions deny whoever does
+  not hold it. So every write that drops a deny comes after every write that
+  brings one, except between two rewritten policies that each drop one. When at
+  most one write can do both, no failure leaves the store allowing what neither
+  the old rows nor the snapshot allow. `import-validates-before-write.test.ts`
+  fails the n-th write for every n, over named cases and 240 drawn at random.
+  On SQL, an import inside `withTransaction` rolls back on any failure. Under
+  `policyCombine: 'first-applicable'` the engine passes `orderedPolicies`, and
+  every policy save goes in the snapshot's order at one step, since there the
+  order of the policy list decides and an adapter like memory lists rows in the
+  order they were written.
 - **Text that is not well-formed is refused where a store would keep it as other
   text.** `assignRole`, `assignRoles`, `updateAssignmentScope` and
   `moveRoleScopes` refuse such a subject id, role id or scope to grant, and

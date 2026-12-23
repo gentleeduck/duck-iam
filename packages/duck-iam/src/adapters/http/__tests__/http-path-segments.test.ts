@@ -142,3 +142,36 @@ describe('http adapter refuses text that is not well-formed in a URL', () => {
     )
   })
 })
+
+// `engine.admin.import` asks `assertWritableId` of every id before its first write, so it must refuse what the writes
+// refuse, with the same code and reason, and send nothing.
+describe('http adapter assertWritableId refuses what its writes refuse', () => {
+  it.each<[string, 'policy' | 'role', string, 'empty' | 'separator' | 'dot-segment' | 'too-long' | 'not-well-formed']>([
+    ['a separator', 'policy', 'team/a', 'separator'],
+    ['a backslash', 'role', 'team\\a', 'separator'],
+    ['a dot-segment', 'policy', '..', 'dot-segment'],
+    ['an empty id', 'role', '', 'empty'],
+    ['an overlong id', 'policy', 'p'.repeat(1025), 'too-long'],
+    ['half of a surrogate pair', 'role', 'r\uD800', 'not-well-formed'],
+  ])('%s', async (_name, kind, id, reason) => {
+    const { adapter, fetchSpy } = adapterWithSpy()
+    const field = kind === 'policy' ? 'policy id' : 'role id'
+    expect(
+      await rejectsWithIdInvalid(
+        Promise.resolve().then(() => adapter.assertWritableId(kind, id)),
+        reason,
+        field,
+      ),
+    ).toBe(true)
+    const write = kind === 'policy' ? adapter.deletePolicy(id) : adapter.deleteRole(id)
+    expect(await rejectsWithIdInvalid(write, reason, field)).toBe(true)
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  // Control: an id the writes take passes, a dot and a whole pair included.
+  it.each(['org.post.read', 'team-a', 'u\u{1F986}'])('takes %s', (id) => {
+    const { adapter } = adapterWithSpy()
+    expect(() => adapter.assertWritableId('policy', id)).not.toThrow()
+    expect(() => adapter.assertWritableId('role', id)).not.toThrow()
+  })
+})

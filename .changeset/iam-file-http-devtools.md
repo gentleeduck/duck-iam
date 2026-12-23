@@ -78,6 +78,22 @@ JSON keeps as `null`, so a deny on `level lt Infinity` read back as `lt null` wo
 compares it. MySQL's column sizes are not checked: it refuses an id or a name over 191 characters, a description over
 1,024, and JSON nested deeper than 100.
 
+**An import that fails partway no longer leaves a deny deleted before its replacement is written.** This is a security
+fix for 6.0.0, where `replace` deleted the stale rows first and both modes wrote the snapshot in its own order. A store
+that failed partway, on a lost connection or a timeout, kept what was written before: with `deny-old` deleted and
+`deny-new` not yet written, a user both deny was allowed. The import now plans its writes before the first one. What
+can only take access away goes first, such as a policy that only denies. What can only add it goes last, such as a
+policy that only allows, and after it the delete of a stale policy that only denies. An allow with a condition can take
+access away too, since where its condition fails it denies, and so can a role, whose permissions deny whoever does not
+hold it, so these go in between. A failed import can still leave part of it applied, but every write that drops a deny
+comes after every write that brings one, except between two rewritten policies that each drop one. On SQL, run the
+import inside `withTransaction`, and any failure rolls all of it back. The import also asks the adapter about every id
+before its first write, through the new optional `IAdapter.assertWritableId`. The HTTP adapter's refuses an id it
+cannot put in a URL, such as `team/a`, with `IAM_HTTP_ID_INVALID`. In 6.0.0 a `replace` import had deleted `deny-old` by
+then, and wrote nothing. The import's mutation events follow the new order of its writes. Under
+`policyCombine: 'first-applicable'`, where the order of the policy list decides, the policies are still saved in the
+snapshot's order.
+
 **A 6.0.0 store can hold rows written that way.** Grants and attributes written for such a subject id are kept under
 its U+FFFD form, which now reads them, and a revoke with the original id also takes a grant away from the U+FFFD form.
 Grants in such a scope are kept the same way. A request in the original scope missed them, a ban included, and is now

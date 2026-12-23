@@ -191,5 +191,11 @@ export namespace IamAdapter {
      * When omitted, `IamEngine.withTransaction` throws rather than leave writes outside the caller's transaction.
      */
     withClient?(client: unknown): IAdapter<TAction, TResource, TRole, TScope>
+    /**
+     * Throws, as `savePolicy`, `saveRole`, `deletePolicy` or `deleteRole` would, for an id this adapter cannot write.
+     * `engine.admin.import` asks it of every id it would write or delete, before its first write, so such an id cannot
+     * stop the import halfway. An adapter that can write any id the validator takes omits it.
+     */
+    assertWritableId?(kind: 'policy' | 'role', id: string): void
   }
 }

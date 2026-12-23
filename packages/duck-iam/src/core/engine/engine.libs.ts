@@ -718,6 +718,121 @@ export function enrichSubjectWithScopedRoles<TScope extends string = string>(
   return withRoles(subject, mergedRoles)
 }
 
+/**
+ * What a policy can vote: nothing, only deny, only allow, or both.
+ * NOTE: an allow whose conditions can fail votes the default effect, deny, where its action and resource match. Under
+ * the default combine every applicable policy must allow, so such an allow takes access away too.
+ */
+type Votes = 'none' | 'deny' | 'allow' | 'both'
+function votesOf(policy: AccessControl.IPolicy): Votes {
+  let deny = false
+  let allow = false
+  for (const rule of policy.rules) {
+    if (rule.effect === 'deny') deny = true
+    else if (rule.effect === 'allow' && matchesUnconditionally(rule.conditions)) allow = true
+    else return 'both'
+  }
+  if (deny) return allow ? 'both' : 'deny'
+  return allow ? 'allow' : 'none'
+}
+
+/**
+ * The order of an import's writes. A write that can only take access away (saving a policy that only denies, deleting
+ * one that only allows, or saving a row as it is stored) goes first, so a store that fails among them allows no more
+ * than the old rows. A write that can only add access goes last, so a store that fails among them allows no more than
+ * the snapshot. A write that can do both goes between: a policy save that drops nothing the stored policy denied, the
+ * other policy saves, the roles, the stale roles' deletes, then the stale policies' deletes. A role grants its holders
+ * and, under the default combine, takes its permissions away from everyone else, so it can do both.
+ * SECURITY: every write that drops a deny comes after every write that brings one, except that two saves which each
+ * drop one keep the snapshot's order. When at most one write can do both, no failure leaves the store allowing what
+ * neither the old rows nor the snapshot allow; `import-validates-before-write.test.ts` checks it at random.
+ */
+const IMPORT_STEP = {
+  narrows: 0,
+  bothDroppingNothing: 1,
+  both: 2,
+  roleSave: 3,
+  roleDelete: 4,
+  policyDeleteBoth: 5,
+  widens: 6,
+  staleDenyDelete: 7,
+} as const
+
+/**
+ * The {@link IMPORT_STEP} of a policy write that replaces what `removed` voted with what `added` votes.
+ * @param keeps - Whether the policy saved keeps all the stored one denied; see {@link keepsWhatItDenied}.
+ */
+function policyWriteStep(removed: Votes, added: Votes, kind: 'save' | 'delete', keeps = false): number {
+  const narrows = removed === 'allow' || added === 'deny' || removed === 'both' || added === 'both'
+  const widens = removed === 'deny' || added === 'allow' || removed === 'both' || added === 'both'
+  if (!widens) return IMPORT_STEP.narrows
+  if (!narrows) return kind === 'delete' ? IMPORT_STEP.staleDenyDelete : IMPORT_STEP.widens
+  if (kind === 'delete') return IMPORT_STEP.policyDeleteBoth
+  return keeps || removed === 'none' || removed === 'allow' ? IMPORT_STEP.bothDroppingNothing : IMPORT_STEP.both
+}
+
+/** `value` as JSON with each object's keys sorted, since a store can keep them in another order. */
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) =>
+    v !== null && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(
+          Object.keys(v)
+            .sort()
+            .map((k) => [k, (v as Record<string, unknown>)[k]]),
+        )
+      : v,
+  )
+}
+
+/** Whether two versions of a policy decide alike: the same algorithm, targets and rules, whatever their names say. */
+function votesAlike(a: AccessControl.IPolicy, b: AccessControl.IPolicy): boolean {
+  const decides = (p: AccessControl.IPolicy) => ({
+    algorithm: p.algorithm,
+    rules: p.rules.map((r) => [r.effect, r.actions, r.resources, r.conditions ?? null, r.priority]),
+    targets: p.targets ?? null,
+  })
+  return canonicalJson(decides(a)) === canonicalJson(decides(b))
+}
+
+/** A rule as JSON of what decides it, without its id or description. */
+function decidingRule(rule: AccessControl.IRule): string {
+  return canonicalJson([rule.effect, rule.actions, rule.resources, rule.conditions ?? null, rule.priority])
+}
+
+/**
+ * Whether `next` still denies all that `stored` denied: both `deny-overrides` with the same targets, every deny rule of
+ * `stored` in `next` as it was, and no allow in `stored` with a condition, since an allow added beside it can take its
+ * place where the condition fails. Under `deny-overrides` a deny that matches decides, whatever else the policy holds.
+ */
+function keepsWhatItDenied(stored: AccessControl.IPolicy, next: AccessControl.IPolicy): boolean {
+  if (stored.algorithm !== 'deny-overrides' || next.algorithm !== 'deny-overrides') return false
+  if (canonicalJson(stored.targets ?? null) !== canonicalJson(next.targets ?? null)) return false
+  const kept = new Set(next.rules.map(decidingRule))
+  return stored.rules.every((rule) =>
+    rule.effect === 'allow' ? matchesUnconditionally(rule.conditions) : kept.has(decidingRule(rule)),
+  )
+}
+
+/** Whether two versions of a role grant alike: the same permissions, parents and scope. */
+function grantsAlike(a: AccessControl.IRole, b: AccessControl.IRole): boolean {
+  const grants = (r: AccessControl.IRole) => [r.permissions, r.inherits ?? [], r.scope ?? null]
+  return canonicalJson(grants(a)) === canonicalJson(grants(b))
+}
+
+/**
+ * Asks the adapter whether it can write each id, before the first write of an import. An adapter that writes any id
+ * has no {@link IamAdapter.IAdapter.assertWritableId}.
+ */
+function assertWritableIds(
+  adapter: IamAdapter.IAdapter,
+  policies: readonly { readonly id: string }[],
+  roles: readonly { readonly id: string }[],
+): void {
+  if (adapter.assertWritableId === undefined) return
+  for (const p of policies) adapter.assertWritableId('policy', p.id)
+  for (const r of roles) adapter.assertWritableId('role', r.id)
+}
+
 /** An actor as an event spread, so an unattributed event has no `actor` key rather than `undefined`. */
 function actorOf(opts?: { readonly actor?: string }): { actor?: string } {
   return opts?.actor === undefined ? {} : { actor: opts.actor }
@@ -788,6 +903,12 @@ export function createAdmin<
     mutations?: { emit(event: IamEngineTypes.IMutationEvent<TRole, TScope>): void | Promise<void> }
     /** The engine's `maxPolicies` and `maxRoles`, which a write must not take the store past. */
     rowCaps: IRowCaps
+    /**
+     * `true` when the engine's `policyCombine` is `'first-applicable'`, where the order of the policy list decides. An
+     * import then saves the policies in the snapshot's order, as an adapter that lists rows in the order they were
+     * written keeps it.
+     */
+    orderedPolicies?: boolean
   },
 ): IamEngineTypes.IAdmin<TAction, TResource, TRole, TScope> {
   /** Runs one adapter call under `adapterTimeoutMs`; unbounded when the caller wired no `withTimeout`. */
@@ -1212,6 +1333,9 @@ export function createAdmin<
       // SECURITY: and every value a store would refuse, which would stop the import at that row.
       for (const p of snapshot.policies) assertStorableRow('policy', p)
       for (const r of snapshot.roles) assertStorableRow('role', r)
+      // SECURITY: and every id the adapter cannot write, such as `team/a` in a URL. In replace mode the import had
+      // deleted a deny by the time it reached such an id.
+      assertWritableIds(adapter, snapshot.policies, snapshot.roles)
 
       const mode = options.mode ?? 'merge'
       // `replace` deletes the stored rows it does not bring, so it must read every one, and one it cannot read stops it.
@@ -1222,38 +1346,72 @@ export function createAdmin<
         rowsAfterWrite(mode === 'replace' ? [] : existingPolicies, snapshot.policies),
         rowsAfterWrite(mode === 'replace' ? [] : existingRoles, snapshot.roles),
       )
+      const incomingPolicyIds = new Set(snapshot.policies.map((p) => p.id))
+      const incomingRoleIds = new Set(snapshot.roles.map((r) => r.id))
+      const stalePolicies = mode === 'replace' ? existingPolicies.filter((p) => !incomingPolicyIds.has(p.id)) : []
+      const staleRoles = mode === 'replace' ? existingRoles.filter((r) => !incomingRoleIds.has(r.id)) : []
+      assertWritableIds(adapter, stalePolicies, staleRoles)
       let policiesDeleted = 0
       let rolesDeleted = 0
       // Emitted only after every write lands, so a failed import records no partial history.
       const imported: IamEngineTypes.IMutationEvent<TRole, TScope>[] = []
       const at = Date.now()
+      // SECURITY: a store can fail partway, on a lost connection or a timeout, and what landed before stays. So the
+      // writes go in the order of `IMPORT_STEP`: what can only take access away first, what can only add it last.
+      // Planned before the first write, so a plan that throws leaves the store as it was.
+      const storedPolicies = new Map(existingPolicies.map((p) => [p.id, p]))
+      const storedRoles = new Map(existingRoles.map((r) => [r.id, r]))
+      const steps: { readonly step: number; readonly write: () => Promise<void> }[] = []
+      for (const p of stalePolicies) {
+        steps.push({
+          step: policyWriteStep(votesOf(p), 'none', 'delete'),
+          write: async () => {
+            await run(() => adapter.deletePolicy(p.id), 'admin.deletePolicy')
+            policiesDeleted++
+            if (emit) imported.push({ type: 'policy.deleted', at, policyId: p.id, ...actorOf(opts) })
+          },
+        })
+      }
+      for (const p of snapshot.policies) {
+        const stored = storedPolicies.get(p.id)
+        steps.push({
+          step: engine.orderedPolicies
+            ? IMPORT_STEP.both
+            : stored === undefined
+              ? policyWriteStep('none', votesOf(p), 'save')
+              : votesAlike(stored, p)
+                ? IMPORT_STEP.narrows
+                : policyWriteStep(votesOf(stored), votesOf(p), 'save', keepsWhatItDenied(stored, p)),
+          write: async () => {
+            await run(() => adapter.savePolicy(p, opts), 'admin.savePolicy')
+            if (emit) imported.push({ type: 'policy.saved', at, policyId: p.id, ...actorOf(opts) })
+          },
+        })
+      }
+      for (const r of snapshot.roles) {
+        const stored = storedRoles.get(r.id)
+        steps.push({
+          step: stored !== undefined && grantsAlike(stored, r) ? IMPORT_STEP.narrows : IMPORT_STEP.roleSave,
+          write: async () => {
+            await run(() => adapter.saveRole(r, opts), 'admin.saveRole')
+            if (emit) imported.push({ type: 'role.saved', at, roleId: r.id, ...actorOf(opts) })
+          },
+        })
+      }
+      for (const r of staleRoles) {
+        steps.push({
+          step: IMPORT_STEP.roleDelete,
+          write: async () => {
+            await run(() => adapter.deleteRole(r.id), 'admin.deleteRole')
+            rolesDeleted++
+            if (emit) imported.push({ type: 'role.deleted', at, roleId: r.id, ...actorOf(opts) })
+          },
+        })
+      }
+      // Stable, so writes of one step keep the snapshot's order.
+      steps.sort((a, b) => a.step - b.step)
       try {
-        if (mode === 'replace') {
-          const incomingPolicyIds = new Set(snapshot.policies.map((p) => p.id))
-          const incomingRoleIds = new Set(snapshot.roles.map((r) => r.id))
-          for (const p of existingPolicies) {
-            if (!incomingPolicyIds.has(p.id)) {
-              await run(() => adapter.deletePolicy(p.id), 'admin.deletePolicy')
-              policiesDeleted++
-              if (emit) imported.push({ type: 'policy.deleted', at, policyId: p.id, ...actorOf(opts) })
-            }
-          }
-          for (const r of existingRoles) {
-            if (!incomingRoleIds.has(r.id)) {
-              await run(() => adapter.deleteRole(r.id), 'admin.deleteRole')
-              rolesDeleted++
-              if (emit) imported.push({ type: 'role.deleted', at, roleId: r.id, ...actorOf(opts) })
-            }
-          }
-        }
-        for (const p of snapshot.policies) {
-          await run(() => adapter.savePolicy(p, opts), 'admin.savePolicy')
-          if (emit) imported.push({ type: 'policy.saved', at, policyId: p.id, ...actorOf(opts) })
-        }
-        for (const r of snapshot.roles) {
-          await run(() => adapter.saveRole(r, opts), 'admin.saveRole')
-          if (emit) imported.push({ type: 'role.saved', at, roleId: r.id, ...actorOf(opts) })
-        }
+        for (const { write } of steps) await write()
       } finally {
         // Bulk write touched every cache; invalidate once instead of per-row.
         // SECURITY: in the `finally`, because rows that landed before a failure (or before a timeout that still

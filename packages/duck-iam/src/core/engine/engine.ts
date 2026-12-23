@@ -1255,6 +1255,7 @@ export class IamEngine<
     this._admin ??= createAdmin<TAction, TResource, TRole, TScope>(this._adapter, {
       cache: this.cache,
       rowCaps: { maxPolicies: this._maxPolicies, maxRoles: this._maxRoles },
+      orderedPolicies: this._policyCombine === 'first-applicable',
       withTimeout: (fn, label) => this._withTimeout(fn, label),
       // PERF: omitted without `onMutation`, so no events are built.
       ...(this._hooks.onMutation !== undefined && {

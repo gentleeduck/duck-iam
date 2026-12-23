@@ -718,6 +718,13 @@ export class IamHttpAdapter<
       body: JSON.stringify(iamNormalizePolicy(p)),
     })
   }
+  /**
+   * Throws `IAM_HTTP_ID_INVALID` for an id this adapter cannot put in a URL, as its writes would. `import` asks it of
+   * every id before its first write.
+   */
+  assertWritableId(kind: 'policy' | 'role', id: string): void {
+    assertReadableId(id, kind === 'policy' ? 'policy id' : 'role id')
+  }
   /** Removes a policy by ID via DELETE. */
   async deletePolicy(id: string): Promise<void> {
     await this._request(`/policies/${segment(id, 'policy id')}`, { method: 'DELETE' })

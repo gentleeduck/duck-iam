@@ -115,6 +115,7 @@ export function buildBoundEngine<
       },
     },
     mutations,
+    orderedPolicies: config.policyCombine === 'first-applicable',
     rowCaps: rowCapsOf(config),
   })
   // `local.admin` would write through the transaction but invalidate and emit outside `pending`.

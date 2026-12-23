@@ -18,7 +18,7 @@ Redis adapter and shares no code with it.
 ## 1. The contract
 
 `IamAdapter.IAdapter` (`src/core/types/adapter.ts`) is three interfaces
-merged, plus one optional method:
+merged, plus two optional methods:
 
 ```ts
 export interface IAdapter<TAction, TResource, TRole, TScope>
@@ -26,6 +26,7 @@ export interface IAdapter<TAction, TResource, TRole, TScope>
     IRoleStore<TAction, TResource, TRole, TScope>,
     ISubjectStore<TRole, TScope> {
   withClient?(client: unknown): IAdapter<TAction, TResource, TRole, TScope>
+  assertWritableId?(kind: 'policy' | 'role', id: string): void
 }
 ```
 
@@ -57,6 +58,7 @@ compatibility and name the parameter `_opts` to say so.
 | `getSubjectAttributes` | `(subjectId, opts?) => Promise<Attributes>` | yes | `{}` when nothing is recorded — but a *corrupt* row throws, it does not answer `{}`. |
 | `setSubjectAttributes` | `(subjectId, attrs, opts?: IActorOptions) => Promise<void>` | yes | Shallow **merge**, per key. Keys absent from `attrs` survive. |
 | `withClient` | `(client: unknown) => IAdapter` | optional | Re-binds to a driver handle, typically a transaction. Absent means `IamEngine.withTransaction` throws rather than silently writing outside the caller's transaction. |
+| `assertWritableId` | `(kind: 'policy' \| 'role', id: string) => void` | optional | Throws, as the writes would, for an id the adapter cannot write. `engine.admin.import` asks it of every id it would save or delete before its first write (`assertWritableIds`), so such an id cannot stop an import halfway. Only `IamHttpAdapter` has one: it refuses what `segment` refuses. |
 
 Indices rather than rows from `assignRoleMany` so two rows asking for the same
 write stay distinguishable; `core/batch`'s `creditWrites` credits a write to the
@@ -76,8 +78,9 @@ matrix. It is *declared*, not derived from the instances:
 | `assignRoleMany` | — | — | — | — | yes | — |
 | `revokeRoleMany` | — | — | — | — | yes | — |
 | `withClient` | — | — | — | — | yes | yes |
+| `assertWritableId` | — | — | yes | — | — | — |
 
-Three of the six exist on drizzle alone, because only its schema carries
+Three of the seven exist on drizzle alone, because only its schema carries
 `starts_at` / `expires_at` and only it has batch writes.
 
 `updateAssignmentScope`, `assignRoleMany` and `revokeRoleMany` are optimisations

@@ -9,6 +9,7 @@ export const OPTIONAL_METHODS = [
   'assignRoleMany',
   'revokeRoleMany',
   'withClient',
+  'assertWritableId',
 ] as const
 
 export type OptionalMethod = (typeof OPTIONAL_METHODS)[number]
@@ -23,6 +24,7 @@ export type OptionalSupport = Readonly<Record<OptionalMethod, boolean>>
 export const OPTIONAL_SUPPORT = {
   // Only drizzle stores a validity window, so only it answers a grant boundary; it alone has batch writes too.
   IamDrizzleAdapter: {
+    assertWritableId: false,
     assignRoleMany: true,
     getSubjectGrantBoundary: true,
     getSubjectScopedRoles: true,
@@ -31,6 +33,7 @@ export const OPTIONAL_SUPPORT = {
     withClient: true,
   },
   IamFileAdapter: {
+    assertWritableId: false,
     assignRoleMany: false,
     getSubjectGrantBoundary: false,
     getSubjectScopedRoles: true,
@@ -38,8 +41,10 @@ export const OPTIONAL_SUPPORT = {
     updateAssignmentScope: true,
     withClient: false,
   },
-  // http and redis have no `updateAssignmentScope`; the engine falls back to revoke-then-assign.
+  // http and redis have no `updateAssignmentScope`; the engine falls back to revoke-then-assign. Only http refuses ids
+  // the validator takes, which `import` asks `assertWritableId` about before its first write.
   IamHttpAdapter: {
+    assertWritableId: true,
     assignRoleMany: false,
     getSubjectGrantBoundary: false,
     getSubjectScopedRoles: true,
@@ -48,6 +53,7 @@ export const OPTIONAL_SUPPORT = {
     withClient: false,
   },
   IamMemoryAdapter: {
+    assertWritableId: false,
     assignRoleMany: false,
     getSubjectGrantBoundary: false,
     getSubjectScopedRoles: true,
@@ -56,6 +62,7 @@ export const OPTIONAL_SUPPORT = {
     withClient: false,
   },
   IamPrismaAdapter: {
+    assertWritableId: false,
     assignRoleMany: false,
     getSubjectGrantBoundary: false,
     getSubjectScopedRoles: true,
@@ -64,6 +71,7 @@ export const OPTIONAL_SUPPORT = {
     withClient: true,
   },
   IamRedisAdapter: {
+    assertWritableId: false,
     assignRoleMany: false,
     getSubjectGrantBoundary: false,
     getSubjectScopedRoles: true,
