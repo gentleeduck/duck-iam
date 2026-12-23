@@ -188,6 +188,8 @@ Hono records the method, the pattern and the base path of each route, one route 
 
 **A guard in front of a proxy.** `app.use('/api/*', mw)` followed only by routes for every method on the same pattern, such as `app.all('/api/*', proxy)`, Hono 4's `app.mount('/api', other)` or Hono 5's `app.all('/api/*', mount(other))`, reads as a route of its own, as 6.0.0 read it. `/api/admin/1` is checked as the type `api` with the id `admin`, and a deny on `admin` does not apply there. Only the routes that matched the request count. With `app.get('/api/admin/:id', handler)` and `app.all('/api/*', fallback)` after the guard, `GET /api/admin/1` is checked as `admin`, but `DELETE /api/admin/1`, which only the fallback matches, is checked as `api`.
 
+A second middleware in the guard's own call is such a route too. Under `app.use('/api/*', mw, logger)`, a single-page app's catch-all `app.get('/api/*', spa)` does not lie below `/api`, so the logger's route decides, and `/api/admin/1` is checked as the type `api` with the id `admin`. Without the logger, the catch-all leaves `/api` a mount point, and `/api/admin/1` is checked as `admin`.
+
 Mount the guard on a sub-app or under a base path instead. Its mount point is then the base path of its app, so it reads below `/api` whatever follows it:
 
 ```ts
