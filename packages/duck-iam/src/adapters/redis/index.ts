@@ -5,7 +5,7 @@ import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../.
 import { iamAssertNoAssignOptions } from '../../shared/assign-options'
 import { iamAssertRoleExists } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
-import { iamRowErrorReporter } from '../../shared/row-error-reporter'
+import { type IamRowReportKind, iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
   iamRoleWithoutInherit,
   iamSavablePolicyCopy,
@@ -26,6 +26,7 @@ export namespace IamRedis {
     get(key: string): Promise<string | null>
     set(key: string, value: string): Promise<unknown>
     del(...keys: string[]): Promise<number>
+    /** Answers how many fields it created, 0 for an update, as Redis does: `deleteRole` without `eval` relies on it. */
     hset(key: string, field: string, value: string): Promise<number>
     hget(key: string, field: string): Promise<string | null>
     hdel(key: string, ...fields: string[]): Promise<number>
@@ -35,11 +36,19 @@ export namespace IamRedis {
     sadd(key: string, ...members: string[]): Promise<number>
     srem(key: string, ...members: string[]): Promise<number>
     smembers(key: string): Promise<string[]>
-    /** Optional Lua EVAL (ioredis positional shape), used to migrate legacy assignments atomically across processes. */
+    /**
+     * Optional Lua EVAL (ioredis positional shape), used to migrate legacy assignments atomically across processes,
+     * and by `deleteRole` to write a role that inherits the deleted one back only while it holds what was read.
+     * On an ioredis `Cluster` whose `scaleReads` is not `'master'`, the reads a write depends on go through it too, so
+     * that the master answers them and not a replica.
+     */
     eval?(script: string, numkeys: number, ...keysAndArgs: string[]): Promise<unknown>
     /**
-     * Optional `KEYS`, used only by `deleteRole`; without it the role's grants stay and `onPolicyError` says so.
-     * NOTE: `KEYS`, not `SCAN`, because ioredis and node-redis share its signature but not `SCAN`'s.
+     * Optional `KEYS`, used only by `deleteRole` on a client that is not ioredis; without it the role's grants stay and
+     * `onPolicyError` says so. It must answer every key the pattern matches, on every node, named as the other methods
+     * take them, so a wrapper that adds a key prefix of its own adds it to the pattern and takes it off the names.
+     * NOTE: an ioredis `Redis` or `Cluster` is swept with `SCAN` on each master instead. `SCAN` is not part of this
+     * interface because node-redis spells it differently.
      */
     keys?(pattern: string): Promise<string[]>
   }
@@ -84,13 +93,15 @@ export class IamRedisAdapter<
 {
   private _client: TClient
   private _prefix: string
-  private _reportPolicyError: (err: Error, rowId: string) => void
+  private _reportPolicyError: (err: Error, rowId: string, kind?: IamRowReportKind) => void
   /**
    * Per-assignments-key promise chain, so a migration cannot re-add a member a concurrent revoke just removed.
    * NOTE: in-process only; across processes only the Lua `eval` migration is atomic.
    */
   private _assignmentWriteLocks = new Map<string, Promise<unknown>>()
   private _migrateLegacyAssignments: boolean
+  /** Whether this adapter has said that the server refuses `EVAL`; it says so once. */
+  private _evalRefusedWarned = false
 
   constructor(config: IamRedis.IConfig<TClient>) {
     this._client = config.client
@@ -221,6 +232,72 @@ export class IamRedisAdapter<
   }
 
   /**
+   * One-call Lua scripts for the reads a write depends on. ioredis never sends `EVAL` to a replica, whatever
+   * `scaleReads` says, so each is answered by the master of its key, which has every write.
+   */
+  private static readonly _LATEST = {
+    field: `return redis.call('HGET', KEYS[1], ARGV[1])`,
+    hash: `return redis.call('HGETALL', KEYS[1])`,
+    members: `return redis.call('SMEMBERS', KEYS[1])`,
+    value: `return redis.call('GET', KEYS[1])`,
+  } as const
+
+  /**
+   * Runs one of the {@link IamRedisAdapter._LATEST} scripts on the master of `key`.
+   * SECURITY: a client that reads from replicas and has no `eval` is refused. Reading a replica instead could build the
+   * write on a state that is gone.
+   */
+  private async _onMaster(script: string, key: string, ...args: string[]): Promise<unknown> {
+    const evalFn = this._client.eval
+    if (evalFn === undefined) {
+      throw new Error(
+        'IamRedisAdapter: this Cluster client reads from replicas (its scaleReads is not "master") and has no eval, ' +
+          'so a read that a write depends on cannot be sent to the master.',
+      )
+    }
+    return evalFn.call(this._client, script, 1, key, ...args)
+  }
+
+  /**
+   * The reads below come before a write that depends on them, so they must see every write before them.
+   * SECURITY: an ioredis `Cluster` whose `scaleReads` is not `'master'` sends a read-only command to a replica, and a
+   * replica that is behind answers with the state before the latest writes. Read there, the `deleteRole` sweep missed
+   * the newest grants, `assignRole` found a role deleted a moment ago, `revokeRole` without a scope left the newest
+   * grant, and the inherits rewrite and the attribute merge wrote an older version back. On such a client these reads
+   * go to the master instead.
+   */
+  private async _latestMembers(key: string): Promise<string[]> {
+    if (!readsFromReplicas(this._client)) return this._client.smembers(key)
+    const reply = await this._onMaster(IamRedisAdapter._LATEST.members, key)
+    if (!isStringList(reply)) throw unreadableReply('SMEMBERS')
+    return reply
+  }
+
+  private async _latestField(key: string, field: string): Promise<string | null> {
+    if (!readsFromReplicas(this._client)) return this._client.hget(key, field)
+    const reply = await this._onMaster(IamRedisAdapter._LATEST.field, key, field)
+    if (reply !== null && typeof reply !== 'string') throw unreadableReply('HGET')
+    return reply
+  }
+
+  /** `HGETALL` as `[field, value]` pairs, which Lua answers as one flat list. */
+  private async _latestHashEntries(key: string): Promise<Array<[string, string]>> {
+    if (!readsFromReplicas(this._client)) return Object.entries(await this._client.hgetall(key))
+    const flat = await this._onMaster(IamRedisAdapter._LATEST.hash, key)
+    if (!isStringList(flat) || flat.length % 2 !== 0) throw unreadableReply('HGETALL')
+    const entries: Array<[string, string]> = []
+    for (let i = 0; i < flat.length; i += 2) entries.push([flat[i] as string, flat[i + 1] as string])
+    return entries
+  }
+
+  private async _latestValue(key: string): Promise<string | null> {
+    if (!readsFromReplicas(this._client)) return this._client.get(key)
+    const reply = await this._onMaster(IamRedisAdapter._LATEST.value, key)
+    if (reply !== null && typeof reply !== 'string') throw unreadableReply('GET')
+    return reply
+  }
+
+  /**
    * Re-encodes the subject's legacy members in the NUL form. Idempotent and best-effort.
    * NOTE: failures are reported, not thrown, so a migration never blocks authorization; the next read retries.
    */
@@ -336,32 +413,219 @@ export class IamRedisAdapter<
   }
 
   /**
-   * Removes a role, every grant naming it (a `KEYS` sweep) and every `inherits` edge pointing at it.
+   * Removes a role, every grant naming it (a sweep of every assignment set) and every `inherits` edge pointing at it.
    * SECURITY: a kept orphan grant or edge would be held again by its old subjects if the id is recreated.
    */
   async deleteRole(id: string): Promise<void> {
     await this._client.hdel(this._rolesKey(), id)
-    await this._disinheritEverywhere(id)
+    // SECURITY: the edges go first, and the grants go whatever the rewrite did. With the edges left in place while the
+    // sweep walked the keyspace, a role saved again under the id meanwhile went to everyone holding a role that
+    // inherited the old one. A rewrite that throws must not stop the sweep: up to 6.0.0 it did, and every grant of the
+    // deleted role went back to its holders with the id. When both fail, the sweep's error is thrown.
+    let rewrite: { error: unknown } | undefined
+    try {
+      await this._disinheritEverywhere(id)
+    } catch (error) {
+      rewrite = { error }
+    }
     await this._revokeEverywhere(id)
+    if (rewrite !== undefined) throw rewrite.error
   }
 
-  /** Rewrites every readable role that inherits `deletedId` without that edge. */
+  /**
+   * Rewrites every role that inherits `deletedId` without that edge. A row it cannot read or write does not stop the
+   * others; the first error is thrown once they are done.
+   */
   private async _disinheritEverywhere(deletedId: string): Promise<void> {
-    const entries = await this._client.hgetall(this._rolesKey())
-    for (const [rowId, raw] of Object.entries(entries)) {
-      const role = this._safeParseRole(raw, rowId)
-      const stripped = iamRoleWithoutInherit(role, deletedId)
-      if (stripped !== null) await this._client.hset(this._rolesKey(), rowId, JSON.stringify(stripped))
+    let failure: { error: unknown } | undefined
+    for (const [rowId, raw] of await this._latestHashEntries(this._rolesKey())) {
+      try {
+        await this._disinherit(rowId, raw, deletedId)
+      } catch (error) {
+        failure ??= { error }
+      }
+    }
+    if (failure !== undefined) throw failure.error
+  }
+
+  /**
+   * Writes role `rowId` back without its edge to `deletedId`, over the row as it was read and nothing newer.
+   * SECURITY: the rows are read once for the whole rewrite. Writing a copy back over a `saveRole` made since undid it,
+   * a permission it took away included, and over a role deleted since stored it again. A row that changed is rewritten
+   * from what it holds now, a bounded number of times.
+   */
+  private async _disinherit(rowId: string, read: string, deletedId: string): Promise<void> {
+    let raw: string | null = read
+    for (let tries = 0; raw !== null; tries++) {
+      const stripped = iamRoleWithoutInherit(this._safeParseRole(raw, rowId), deletedId)
+      if (stripped === null) return
+      if (tries === REWRITE_TRIES) {
+        this._reportPolicyError(
+          new Error(
+            `the role was deleted but role "${rowId}" may still inherit it: that row changed before each of ` +
+              `${REWRITE_TRIES} writes. Call deleteRole again.`,
+          ),
+          `roles:${deletedId}`,
+          'sweep',
+        )
+        throw new Error(
+          `IamRedisAdapter: role "${rowId}" changed before each of ${REWRITE_TRIES} writes that would take away its ` +
+            `inherits edge to "${deletedId}"`,
+        )
+      }
+      const next = JSON.stringify(stripped)
+      let outcome: SetOutcome
+      try {
+        outcome = await this._setFieldIfHeld(this._rolesKey(), rowId, raw, next)
+      } catch (error) {
+        // A write that fails leaves the edge as the other failed rewrites do, so it is reported as they are.
+        this._reportPolicyError(
+          new Error(
+            `the role was deleted but role "${rowId}" may still inherit it: its row could not be written ` +
+              `(${serverWords(error)}). Call deleteRole again once that is fixed.`,
+          ),
+          `roles:${deletedId}`,
+          'sweep',
+        )
+        throw error
+      }
+      if (outcome.written) {
+        if (outcome.created) await this._removeStoredAgain(rowId, next, deletedId)
+        return
+      }
+      // SECURITY: Lua compares the bytes Redis keeps, the client what it decoded. A row that is not UTF-8, written by
+      // another client, reads back the same while it never compares equal, so it is not written. Taken for a write,
+      // it would keep its edge to the deleted role, and nothing would say so.
+      if (outcome.held === raw) {
+        this._reportPolicyError(
+          new Error(
+            `the role was deleted but role "${rowId}" may still inherit it: that row does not read back as it is ` +
+              'stored, so it was not written. Save that role again, then call deleteRole again.',
+          ),
+          `roles:${deletedId}`,
+          'sweep',
+        )
+        throw new Error(
+          `IamRedisAdapter: role "${rowId}" does not read back as it is stored, so its inherits edge to ` +
+            `"${deletedId}" was not taken away`,
+        )
+      }
+      raw = outcome.held
     }
   }
 
   /**
-   * Drops every assignment naming `roleId`, scoped and global, for every subject.
-   * NOTE: each key is serialised because the read, filter and `SREM` are separate commands.
+   * Sets `field` of hash `key` to `next` only while it holds `expected`. Answers whether it did, and if not what the
+   * field holds now, `null` once it is gone.
+   * SECURITY: with `eval`, one Lua script, so no write lands between the compare and the set. Without it, or when the
+   * server refuses the script, the field is read again just before the set, and a write landing between those two
+   * commands is still overwritten.
+   */
+  private async _setFieldIfHeld(key: string, field: string, expected: string, next: string): Promise<SetOutcome> {
+    const evalFn = this._client.eval
+    if (evalFn === undefined) return this._setFieldIfReadAgain(key, field, expected, next)
+    let reply: unknown
+    try {
+      reply = await evalFn.call(this._client, IamRedisAdapter._SET_IF_HELD_LUA, 1, key, field, expected, next)
+    } catch (error) {
+      // Up to 6.0.0 deleteRole sent no EVAL here, so a patch must not make it need `+eval`: a server that refuses the
+      // script gets the write a client without `eval` gets. It is tried again each time, so granting `+eval` is enough.
+      if (!isEvalRefused(error)) throw error
+      const outcome = await this._setFieldIfReadAgain(key, field, expected, next)
+      this._warnEvalRefused(error)
+      return outcome
+    }
+    // The script writes only over a field that holds what was read, so it never creates one.
+    if (reply === 1) return { created: false, written: true }
+    if (reply !== null && typeof reply !== 'string') throw unreadableReply('EVAL')
+    return { held: reply, written: false }
+  }
+
+  /**
+   * {@link _setFieldIfHeld} without `eval`: the field is read again just before the `HSET`, which leaves a race. A
+   * field deleted between the two is created by the `HSET`, which answers 1 then, so the outcome says so.
+   */
+  private async _setFieldIfReadAgain(key: string, field: string, expected: string, next: string): Promise<SetOutcome> {
+    const held = await this._latestField(key, field)
+    if (held !== expected) return { held, written: false }
+    const created = (await this._client.hset(key, field, next)) === 1
+    return { created, written: true }
+  }
+
+  /**
+   * Role `rowId` was deleted between the read again and the `HSET` of {@link _setFieldIfReadAgain}, so that write
+   * stored it again, its permissions included. It is removed again while it holds what was written, and reported
+   * either way.
+   * NOTE: without `eval` the check and the `HDEL` are two commands, so a `saveRole` of that role that lands between
+   * them is removed with it.
+   */
+  private async _removeStoredAgain(rowId: string, written: string, deletedId: string): Promise<void> {
+    const key = this._rolesKey()
+    const happened = `role "${rowId}" was deleted while its edge to this role was taken away, and that write`
+    let kept: boolean
+    try {
+      const held = await this._latestField(key, rowId)
+      kept = held !== null && held !== written
+      if (held === written) await this._client.hdel(key, rowId)
+    } catch (error) {
+      this._reportPolicyError(
+        new Error(
+          `${happened} stored it again. It could not be removed again (${serverWords(error)}): delete it again.`,
+        ),
+        `roles:${deletedId}`,
+        'sweep',
+      )
+      throw error
+    }
+    this._reportPolicyError(
+      new Error(
+        kept
+          ? `${happened} stored it again. It has changed since, so it was kept: delete it again unless that ` +
+              'was a save meant to stand.'
+          : `${happened} stored it again for a moment: it was removed again.`,
+      ),
+      `roles:${deletedId}`,
+      'sweep',
+    )
+  }
+
+  private _warnEvalRefused(error: unknown): void {
+    if (this._evalRefusedWarned) return
+    this._evalRefusedWarned = true
+    console.warn(
+      `[@gentleduck/iam:redis] the server refused EVAL (${serverWords(error)}), so deleteRole writes each role ` +
+        'that inherits the deleted one back by reading it again just before the HSET. A saveRole of that role that ' +
+        'lands between those two commands is lost, and a deleteRole of it there stores it again for a moment, until ' +
+        'the adapter removes it again and reports it. Grant the Redis user +eval to close those races.',
+    )
+  }
+
+  /**
+   * `HSET KEYS[1] ARGV[1] ARGV[3]` only while that field holds `ARGV[2]`; answers 1 when it set it, else what the field
+   * holds, nil when absent.
+   * NOTE: the answer says whether it wrote, not what the field held, because a field whose bytes are not UTF-8 never
+   * equals `ARGV[2]` yet reads back the same as it.
+   */
+  private static readonly _SET_IF_HELD_LUA = `
+    local held = redis.call('HGET', KEYS[1], ARGV[1])
+    if held == ARGV[2] then
+      redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
+      return 1
+    end
+    return held
+  `
+
+  /**
+   * Drops every assignment naming `roleId`, scoped and global, for every subject, on every node.
+   * NOTE: each key is serialised because the read, filter and `SREM` are separate commands. A node that cannot be
+   * listed, a listing that stops part way and a set that cannot be read or written stop nothing else: the call rejects
+   * with the first error once the rest is swept. Doubts and the sets left are reported after the sweep, so a throwing
+   * `onPolicyError` cannot cut it short, and before that error, so it cannot skip them.
    */
   private async _revokeEverywhere(roleId: string): Promise<void> {
-    const list = this._client.keys
-    if (list === undefined) {
+    const doubts: string[] = []
+    const listers = this._assignmentListers(doubts)
+    if (listers === null) {
       this._reportPolicyError(
         new Error(
           'the role was deleted but its grants were not: this client exposes no `keys`, ' +
@@ -369,17 +633,93 @@ export class IamRedisAdapter<
             'client (ioredis, node-redis v4+) that implements it.',
         ),
         `roles:${roleId}`,
+        'sweep',
       )
       return
     }
-    const keys = await list.call(this._client, `${globLiteral(this._prefix)}assignments:*`)
-    for (const key of keys) {
-      await this._runSerialised(key, async () => {
-        const stale = (await this._client.smembers(key)).filter((m) => this._decodeAssignment(m).role === roleId)
-        if (stale.length === 0) return
-        await this._client.srem(key, ...stale)
-      })
+    let failure: { error: unknown } | undefined
+    const left: string[] = []
+    let leftBecause = ''
+    try {
+      for (const list of listers) {
+        let listing: IListing
+        try {
+          listing = await list()
+        } catch (error) {
+          listing = { failure: { error }, names: [] }
+        }
+        if (listing.failure !== undefined) {
+          failure ??= listing.failure
+          doubts.push(`the assignment sets could not all be listed (${toErrorMessage(listing.failure.error)})`)
+        }
+        // SECURITY: one set it cannot read or write, such as another app's string key under the same prefix, must not
+        // stop the sweep. Up to 6.0.0 it did, and every set after it kept its grants of the deleted role.
+        for (const key of listing.names) {
+          try {
+            await this._runSerialised(key, async () => {
+              const stale = (await this._latestMembers(key)).filter((m) => this._decodeAssignment(m).role === roleId)
+              if (stale.length === 0) return
+              await this._client.srem(key, ...stale)
+            })
+          } catch (error) {
+            failure ??= { error }
+            if (left.length === 0) leftBecause = toErrorMessage(error)
+            left.push(key)
+          }
+        }
+      }
+    } finally {
+      if (left.length > 0) doubts.push(unsweptSets(left, leftBecause))
+      for (const doubt of doubts) {
+        this._reportPolicyError(
+          new Error(
+            `the role was deleted but some of its grants may not have been: ${doubt}. ` +
+              'Revoke them explicitly, or call deleteRole again once that is fixed.',
+          ),
+          `roles:${roleId}`,
+          'sweep',
+        )
+      }
     }
+    if (failure !== undefined) throw failure.error
+  }
+
+  /**
+   * One lister per node that holds assignment sets, each answering the names the client's own commands take.
+   * Returns `null` for a client with no way to list keys at all, and adds to `doubts` whatever leaves the sweep unsure
+   * that it saw every node and every key.
+   * SECURITY: a set no lister reaches keeps its grants of the deleted role, and they come back with the id.
+   */
+  private _assignmentListers(doubts: string[]): Array<() => Promise<IListing>> | null {
+    const ioredis = asIoredis(this._client)
+    if (ioredis === null) {
+      // A wrapper's `keys` names keys as its other methods take them, so the adapter's prefix is the whole pattern.
+      const list = this._client.keys
+      if (list === undefined) return null
+      return [async () => ({ names: await list.call(this._client, `${globLiteral(this._prefix)}assignments:*`) })]
+    }
+    const clientPrefix = ioredis.options.keyPrefix ?? ''
+    if (typeof clientPrefix !== 'string') {
+      doubts.push('the client has a keyPrefix that is not a string, so the sweep cannot name the keys it would list')
+      return []
+    }
+    // INFO: ioredis puts its own `keyPrefix` in front of every key a command takes, and not in front of a `SCAN` or
+    // `KEYS` pattern. So the pattern carries it, and each name found loses it, since `SMEMBERS` and `SREM` add it again.
+    const pattern = `${globLiteral(clientPrefix + this._prefix)}assignments:*`
+    const unprefixed = (listing: IListing): IListing => ({
+      ...listing,
+      names: Array.from(listing.names, (n) => n.slice(clientPrefix.length)),
+    })
+    if (ioredis.isCluster) {
+      // `Cluster` sends a command without a key to one master, so each master is scanned through its own client.
+      return clusterMasters(ioredis, doubts).map(
+        (master) => async () => unprefixed(await scanAll(master, pattern, doubts)),
+      )
+    }
+    if (canScan(ioredis)) return [async () => unprefixed(await scanAll(ioredis, pattern, doubts))]
+    const list = this._client.keys
+    if (list === undefined) return null
+    return [async () => unprefixed({ names: await list.call(this._client, pattern) })]
   }
 
   /** Raw assignment members for a subject, migrating any legacy-encoded ones first. */
@@ -440,9 +780,12 @@ export class IamRedisAdapter<
     iamAssertRoleExists('redis', kept)
   }
 
-  /** Whether a role is stored under `roleId`. `hget`, not `hexists`, so the client interface needs no other method. */
+  /**
+   * Whether a role is stored under `roleId`, as last written. `hget`, not `hexists`, so the client interface needs no
+   * other method.
+   */
   private async _roleStored(roleId: string): Promise<boolean> {
-    return (await this._client.hget(this._rolesKey(), roleId)) !== null
+    return (await this._latestField(this._rolesKey(), roleId)) !== null
   }
 
   /** Revokes a role grant; without `scope`, removes the role in every scope and globally. */
@@ -458,7 +801,7 @@ export class IamRedisAdapter<
         await this._client.srem(key, migrated, legacy)
         return
       }
-      const members = await this._client.smembers(key)
+      const members = await this._latestMembers(key)
       const targets = members.filter((m) => this._decodeAssignment(m).role === roleId)
       if (targets.length > 0) {
         await this._client.srem(key, ...targets)
@@ -468,7 +811,11 @@ export class IamRedisAdapter<
 
   /** Reads the subject's attributes, or `{}` when none are stored; throws on a corrupt blob. */
   async getSubjectAttributes(subjectId: string, _opts?: IamAdapter.IReadOptions): Promise<IamPrimitives.Attributes> {
-    const value = await this._client.get(this._attrsKey(subjectId))
+    return this._parseAttributes(subjectId, await this._client.get(this._attrsKey(subjectId)))
+  }
+
+  /** The attributes a stored blob holds, or `{}` for none; reports and throws on a corrupt blob. */
+  private _parseAttributes(subjectId: string, value: string | null): IamPrimitives.Attributes {
     if (value === null) return {}
     let parsed: unknown
     try {
@@ -497,7 +844,7 @@ export class IamRedisAdapter<
     // `instanceof`, so a duplicated package copy of IamError still matches.
     let existing: IamPrimitives.Attributes
     try {
-      existing = await this.getSubjectAttributes(subjectId)
+      existing = this._parseAttributes(subjectId, await this._latestValue(this._attrsKey(subjectId)))
     } catch (err) {
       if (!hasIamErrorCode(err, 'IAM_ATTRIBUTES_CORRUPT')) throw err
       this._reportPolicyError(err, subjectId)
@@ -514,6 +861,174 @@ export class IamRedisAdapter<
  */
 function globLiteral(text: string): string {
   return text.replace(/[\\*?[\]]/g, (ch) => `\\${ch}`)
+}
+
+/**
+ * What the sweep reads of an ioredis `Redis` or `Cluster`. A wrapper has neither `isCluster` nor `options`, which is how
+ * the two are told apart.
+ */
+interface IIoredisShape {
+  readonly isCluster: boolean
+  readonly options: {
+    readonly keyPrefix?: unknown
+    readonly host?: unknown
+    readonly port?: unknown
+    /** On a `Cluster`, where read-only commands go: `'master'` (the default), `'slave'`, `'all'`, or a function. */
+    readonly scaleReads?: unknown
+  }
+  /** On a `Cluster`, each of the 16384 slots as `[master, ...replicas]`, each one `host:port`. */
+  readonly slots?: unknown
+  nodes?(role: 'master'): unknown
+  scan?(cursor: string, matchToken: 'MATCH', pattern: string, countToken: 'COUNT', count: number): Promise<unknown>
+}
+
+type IScannable = IIoredisShape & Required<Pick<IIoredisShape, 'scan'>>
+
+/** How many keys one `SCAN` call looks at. A hint, so each call stays short and the server serves others between. */
+const SCAN_COUNT = 1000
+const CLUSTER_SLOTS = 16384
+
+/** `client` as ioredis, or `null` when it is anything else, a wrapper included. */
+function asIoredis(client: unknown): IIoredisShape | null {
+  if (typeof client !== 'object' || client === null) return null
+  const { isCluster, options } = client as { isCluster?: unknown; options?: unknown }
+  if (typeof isCluster !== 'boolean' || typeof options !== 'object' || options === null) return null
+  return client as IIoredisShape
+}
+
+function canScan(node: IIoredisShape): node is IScannable {
+  return typeof node.scan === 'function'
+}
+
+/**
+ * Whether `client` is an ioredis `Cluster` that sends read-only commands to replicas, which may be behind their
+ * masters. ioredis reads from masters when `scaleReads` is `'master'` or not set.
+ */
+function readsFromReplicas(client: unknown): boolean {
+  const ioredis = asIoredis(client)
+  if (ioredis === null || !ioredis.isCluster) return false
+  const { scaleReads } = ioredis.options
+  return scaleReads !== undefined && scaleReads !== 'master'
+}
+
+function isStringList(reply: unknown): reply is string[] {
+  return Array.isArray(reply) && reply.every((item) => typeof item === 'string')
+}
+
+/** A read from the master that answered in a shape no Redis answers with, so the write that needed it does not run. */
+function unreadableReply(command: string): Error {
+  return new Error(`IamRedisAdapter: ${command} on the master answered in a shape this adapter does not read`)
+}
+
+/**
+ * The masters of an ioredis `Cluster` that can be scanned, each through its own client.
+ * SECURITY: a master missing from the list holds sets nobody sweeps. That is the state after its connection ended, so a
+ * slot the client's own map gives to a master outside the list is a doubt.
+ */
+function clusterMasters(cluster: IIoredisShape, doubts: string[]): IScannable[] {
+  const listed: unknown = typeof cluster.nodes === 'function' ? cluster.nodes('master') : undefined
+  if (!Array.isArray(listed)) {
+    doubts.push('the cluster client does not list its masters')
+    return []
+  }
+  const masters: IScannable[] = []
+  const owners = new Set<string>()
+  for (const node of listed) {
+    const master = asIoredis(node)
+    if (master === null || !canScan(master)) continue
+    masters.push(master)
+    owners.add(`${String(master.options.host)}:${String(master.options.port)}`)
+  }
+  if (!coversEverySlot(cluster.slots, owners)) doubts.push('some slots belong to no master the cluster client can scan')
+  return masters
+}
+
+/** Whether the master that `slots` names for every slot is one of `owners`. */
+function coversEverySlot(slots: unknown, owners: ReadonlySet<string>): boolean {
+  if (!Array.isArray(slots)) return false
+  for (let slot = 0; slot < CLUSTER_SLOTS; slot++) {
+    const entry: unknown = slots[slot]
+    const master: unknown = Array.isArray(entry) ? entry[0] : undefined
+    if (typeof master !== 'string' || !owners.has(master)) return false
+  }
+  return true
+}
+
+/**
+ * Every key on `node` that `pattern` matches, through `SCAN`, which unlike `KEYS` does not hold the server for the whole
+ * keyspace. A key there for the whole walk is answered at least once; the set drops the repeats.
+ * SECURITY: a `SCAN` that fails part way still answers the keys its earlier pages found. Thrown away with the error, as
+ * up to 6.0.0, they kept their grants of the deleted role.
+ */
+async function scanAll(node: IScannable, pattern: string, doubts: string[]): Promise<IListing> {
+  const found = new Set<string>()
+  let cursor = '0'
+  try {
+    do {
+      const reply = await node.scan(cursor, 'MATCH', pattern, 'COUNT', SCAN_COUNT)
+      if (!isScanReply(reply)) {
+        doubts.push('SCAN answered in a shape this adapter does not read')
+        return { names: found }
+      }
+      cursor = reply[0]
+      for (const name of reply[1]) found.add(name)
+    } while (cursor !== '0')
+  } catch (error) {
+    return { failure: { error }, names: found }
+  }
+  return { names: found }
+}
+
+/** What one lister found: the names it answered and, when it could not finish, why. */
+interface IListing {
+  readonly names: Iterable<string>
+  readonly failure?: { readonly error: unknown }
+}
+
+/** How many of the sets it could not sweep a report names; the count covers the rest. */
+const UNSWEPT_NAMED = 10
+
+/** The doubt for the sets the sweep could not read or write, named up to {@link UNSWEPT_NAMED}, with the first error. */
+function unsweptSets(left: readonly string[], firstError: string): string {
+  const named = left.slice(0, UNSWEPT_NAMED).join(', ')
+  const rest = left.length > UNSWEPT_NAMED ? ` and ${left.length - UNSWEPT_NAMED} more` : ''
+  const sets = left.length === 1 ? 'an assignment set' : `${left.length} assignment sets`
+  return `${sets} could not be swept (${firstError}): ${named}${rest}`
+}
+
+/** How many times the inherits rewrite writes one role row back before it gives up on a row that keeps changing. */
+const REWRITE_TRIES = 5
+
+/**
+ * What a compare-and-set did: wrote, and whether that created the field, or found the field holding something else,
+ * `null` once it is gone.
+ */
+type SetOutcome =
+  | { readonly written: true; readonly created: boolean }
+  | { readonly written: false; readonly held: string | null }
+
+/** The server's words, without the arguments an unknown-command error repeats, which hold the script and the row. */
+function serverWords(error: unknown): string {
+  return toErrorMessage(error).split(', with args beginning with')[0] as string
+}
+
+/**
+ * Whether `error` is the server refusing `EVAL` itself: an ACL without `+eval` answers `NOPERM`, and a server without
+ * the command, such as one that renamed it away, answers `ERR unknown command`.
+ * NOTE: Valkey 9 answers `EVAL` on a key the user may not write the same way, `NOPERM No permissions to access a key`,
+ * so that is taken for one too. The write without `eval` then meets the same refusal and throws with it, before any
+ * warning, so it never makes a write the ACL forbids. A command inside the script that the ACL forbids, such as `HSET`
+ * for a user with `-hset`, is not taken for one: Valkey 9 answers it with `ERR ACL failure in script`, and that rewrite
+ * throws and is reported, as any other error of the script is.
+ */
+function isEvalRefused(error: unknown): boolean {
+  const message = toErrorMessage(error)
+  return message.startsWith('NOPERM') || /^ERR unknown command\b/i.test(message)
+}
+
+/** `[cursor, names]`, as ioredis answers `SCAN`. */
+function isScanReply(reply: unknown): reply is [string, string[]] {
+  return Array.isArray(reply) && typeof reply[0] === 'string' && isStringList(reply[1])
 }
 
 /** Factory around {@link IamRedisAdapter}, for callers who prefer functions to `new`. */

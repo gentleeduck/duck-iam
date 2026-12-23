@@ -1,13 +1,17 @@
 /**
  * E2E: `IamRedisAdapter` on a real `valkey/valkey:9-alpine` and ioredis, covering what the in-repo fake cannot: how a real
- * client materialises `HGETALL`, and two connections writing at once. Starts and removes its own container.
+ * client materialises `HGETALL`, two connections writing at once, ioredis's own `keyPrefix`, and a Cluster of three
+ * masters with a replica each, read from its masters and from replicas that are behind. Starts and removes its own
+ * containers.
  */
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { connect } from 'node:net'
 import { promisify } from 'node:util'
-import Redis from 'ioredis'
+import Redis, { Cluster, type ClusterOptions, type NatMap } from 'ioredis'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { IamEngine } from '../../core/engine'
+import type { AccessControl } from '../../core/types'
 import { dockerIsUp as sharedDockerIsUp } from '../../test/e2e-env'
 import { runAdapterCompliance } from '../__compliance__/compliance'
 import { OPTIONAL_SUPPORT } from '../__compliance__/optional-support'
@@ -62,36 +66,166 @@ async function startRedis(): Promise<number> {
       return false
     }
   })
-  const published = await docker(['port', CONTAINER, '6379'])
+  const port = await publishedPort(CONTAINER, 6379)
+  await waitFor(`127.0.0.1:${port}`, () => accepts(port))
+  return port
+}
+
+/** The host port docker gave `containerPort` of `container`. */
+async function publishedPort(container: string, containerPort: number): Promise<number> {
+  const published = await docker(['port', container, String(containerPort)])
   const port = Number(published.split('\n')[0]?.split(':').pop())
   if (!Number.isInteger(port) || port <= 0) throw new Error(`no published port: ${published}`)
-  await waitFor(`127.0.0.1:${port}`, async () => {
-    return await new Promise<boolean>((resolve) => {
-      const socket = connect({ host: '127.0.0.1', port })
-      const done = (ok: boolean) => {
-        socket.destroy()
-        resolve(ok)
-      }
-      socket.once('connect', () => done(true))
-      socket.once('error', () => done(false))
-      socket.setTimeout(1_000, () => done(false))
-    })
-  })
   return port
+}
+
+/** Whether 127.0.0.1:`port` takes a connection; docker's forwarding comes up after the server inside does. */
+async function accepts(port: number): Promise<boolean> {
+  return await new Promise<boolean>((resolve) => {
+    const socket = connect({ host: '127.0.0.1', port })
+    const done = (ok: boolean) => {
+      socket.destroy()
+      resolve(ok)
+    }
+    socket.once('connect', () => done(true))
+    socket.once('error', () => done(false))
+    socket.setTimeout(1_000, () => done(false))
+  })
+}
+
+const CLUSTER_CONTAINER = `duck-iam-adapterconf-redis-cluster-${randomBytes(4).toString('hex')}`
+/**
+ * The ports of the six nodes in the container: three masters and a replica of each. Each is published on a free port,
+ * and `natMap` points ioredis there.
+ */
+const CLUSTER_PORTS = [7000, 7001, 7002, 7003, 7004, 7005]
+
+/** Runs `valkey-cli` in the cluster's container. */
+function clusterCli(...args: string[]): Promise<string> {
+  return docker(['exec', CLUSTER_CONTAINER, 'valkey-cli', ...args], 30_000)
+}
+
+/** The container ports of the nodes that are replicas. */
+async function clusterReplicaPorts(): Promise<number[]> {
+  const replicas: number[] = []
+  for (const port of CLUSTER_PORTS) {
+    if ((await clusterCli('-p', String(port), 'ROLE')).split('\n')[0] === 'slave') replicas.push(port)
+  }
+  return replicas
+}
+
+/** Waits until every replica's link to its master is `up` or `down`. */
+async function replicaLinks(state: 'up' | 'down', replicas: number[]): Promise<void> {
+  for (const port of replicas) {
+    await waitFor(`replica ${port} with its master link ${state}`, async () =>
+      (await clusterCli('-p', String(port), 'INFO', 'replication')).includes(`master_link_status:${state}`),
+    )
+  }
+}
+
+/**
+ * Cuts every replica off its master with a wrong `masterauth`. A replica keeps answering reads from what it had, so it
+ * stays behind every write until the returned function lets it catch up.
+ */
+async function holdReplicasBehind(): Promise<() => Promise<void>> {
+  const replicas = await clusterReplicaPorts()
+  for (const port of replicas) {
+    await clusterCli('-p', String(port), 'CONFIG', 'SET', 'masterauth', 'wrong-on-purpose')
+    await clusterCli('-p', String(port), 'CLIENT', 'KILL', 'TYPE', 'master')
+  }
+  await replicaLinks('down', replicas)
+  return async () => {
+    for (const port of replicas) await clusterCli('-p', String(port), 'CONFIG', 'SET', 'masterauth', '')
+    await replicaLinks('up', replicas)
+  }
+}
+
+/** Starts a Cluster of three masters with a replica each, in one container, and answers the `natMap` that reaches them. */
+async function startCluster(): Promise<NatMap> {
+  const servers = CLUSTER_PORTS.map(
+    (port) =>
+      `valkey-server --port ${port} --cluster-enabled yes --cluster-config-file nodes-${port}.conf ` +
+      `--cluster-announce-ip 127.0.0.1 --save '' --appendonly no --protected-mode no --daemonize yes`,
+  )
+  await docker([
+    'run',
+    '-d',
+    '--name',
+    CLUSTER_CONTAINER,
+    '--label',
+    'duck-iam-e2e-owned',
+    ...CLUSTER_PORTS.flatMap((port) => ['-p', `127.0.0.1::${port}`]),
+    'valkey/valkey:9-alpine',
+    'sh',
+    '-c',
+    `${servers.join(' && ')} && exec tail -f /dev/null`,
+  ])
+  for (const port of CLUSTER_PORTS) {
+    await waitFor(`${CLUSTER_CONTAINER}:${port} answering PING`, async () =>
+      (await clusterCli('-p', String(port), 'PING').catch(() => '')).includes('PONG'),
+    )
+  }
+  const nodes = CLUSTER_PORTS.map((port) => `127.0.0.1:${port}`)
+  await clusterCli('--cluster', 'create', ...nodes, '--cluster-replicas', '1', '--cluster-yes')
+  for (const port of CLUSTER_PORTS) {
+    await waitFor(`${CLUSTER_CONTAINER}:${port} reporting cluster_state:ok`, async () =>
+      (await clusterCli('-p', String(port), 'CLUSTER', 'INFO').catch(() => '')).includes('cluster_state:ok'),
+    )
+  }
+  const replicas = await clusterReplicaPorts()
+  if (replicas.length !== 3) throw new Error(`expected three replicas, found ${replicas.length}`)
+  await replicaLinks('up', replicas)
+  // A node lists a replica in `CLUSTER SLOTS` once it has heard that the replica synced, some seconds after its link is
+  // up. A client that asks before then knows no replica, and sends to a master every read meant for one.
+  for (const port of CLUSTER_PORTS) {
+    await waitFor(`${CLUSTER_CONTAINER}:${port} listing every node in CLUSTER SLOTS`, async () => {
+      const listed = (await clusterCli('-p', String(port), 'CLUSTER', 'SLOTS').catch(() => '')).split('\n')
+      return CLUSTER_PORTS.every((node) => listed.includes(String(node)))
+    })
+  }
+  const natMap: NatMap = {}
+  for (const port of CLUSTER_PORTS) {
+    const hostPort = await publishedPort(CLUSTER_CONTAINER, port)
+    await waitFor(`127.0.0.1:${hostPort}`, () => accepts(hostPort))
+    natMap[`127.0.0.1:${port}`] = { host: '127.0.0.1', port: hostPort }
+  }
+  return natMap
 }
 
 const DOCKER_UP = await dockerIsUp()
 let bootError: string | undefined
 let PORT: number | undefined
+let clusterBootError: string | undefined
+let CLUSTER_NAT: NatMap | undefined
 if (DOCKER_UP) {
   try {
     PORT = await startRedis()
   } catch (err) {
     bootError = err instanceof Error ? err.message : String(err)
   }
+  try {
+    CLUSTER_NAT = await startCluster()
+  } catch (err) {
+    clusterBootError = err instanceof Error ? err.message : String(err)
+  }
 }
 
-const clients: Redis[] = []
+const clients: Array<Redis | Cluster> = []
+
+/** A real ioredis connection with its own options, `keyPrefix` among them, passed to the adapter as it is. */
+function ioredisClient(port: number, options: { keyPrefix?: string } = {}): Redis {
+  const redis = new Redis(port, '127.0.0.1', { ...options, lazyConnect: false, maxRetriesPerRequest: 2 })
+  clients.push(redis)
+  return redis
+}
+
+/** A real ioredis `Cluster` over the six nodes, reached through `natMap`. */
+function clusterClient(options: ClusterOptions = {}): Cluster {
+  const natMap = CLUSTER_NAT as Record<string, { host: string; port: number }>
+  const cluster = new Cluster(Object.values(natMap), { ...options, natMap })
+  clients.push(cluster)
+  return cluster
+}
 
 /**
  * A real ioredis connection, exposed through the adapter's minimal `ILike` surface.
@@ -124,6 +258,7 @@ function realClient(port: number): IamRedis.ILike & { raw: Redis } {
 afterAll(async () => {
   await Promise.all(clients.map((c) => c.quit().catch(() => undefined)))
   if (DOCKER_UP) await docker(['rm', '-f', '-v', CONTAINER]).catch(() => '')
+  if (DOCKER_UP) await docker(['rm', '-f', '-v', CLUSTER_CONTAINER]).catch(() => '')
 })
 
 describe('E2E harness reachability (redis)', () => {
@@ -141,6 +276,15 @@ describe('E2E harness reachability (redis)', () => {
     expect(bootError, 'docker is up but the redis container failed to start').toBeUndefined()
     expect(PORT, 'docker is up but no redis was provisioned - the suite would have skipped').toBeDefined()
   })
+
+  it('starts a Redis Cluster whenever docker is available', () => {
+    if (!process.env.CI && !DOCKER_UP) {
+      expect(CLUSTER_NAT, 'docker is down, so no cluster is expected').toBeUndefined()
+      return
+    }
+    expect(clusterBootError, 'the cluster container failed to start').toBeUndefined()
+    expect(CLUSTER_NAT, 'no cluster was provisioned - its suites would have skipped').toBeDefined()
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -155,6 +299,32 @@ if (PORT !== undefined) {
       // A fresh key prefix per call gives an empty adapter and proves it never reaches outside its namespace.
       n += 1
       return new IamRedisAdapter<string, string, string, string>({ client: shared, keyPrefix: `c${n}:` })
+    },
+    { supports: OPTIONAL_SUPPORT.IamRedisAdapter },
+  )
+}
+
+// The same matrix through ioredis as an app passes it: a client with its own keyPrefix, and a Cluster with one.
+if (PORT !== undefined) {
+  const own = ioredisClient(PORT, { keyPrefix: 'own:' })
+  let n = 0
+  runAdapterCompliance(
+    'IamRedisAdapter @ real Redis, through ioredis with its own keyPrefix',
+    async () => {
+      n += 1
+      return new IamRedisAdapter<string, string, string, string>({ client: own, keyPrefix: `o${n}:` })
+    },
+    { supports: OPTIONAL_SUPPORT.IamRedisAdapter },
+  )
+}
+if (CLUSTER_NAT !== undefined) {
+  const cluster = clusterClient({ keyPrefix: 'own:' })
+  let n = 0
+  runAdapterCompliance(
+    'IamRedisAdapter @ real Redis Cluster, through ioredis with its own keyPrefix',
+    async () => {
+      n += 1
+      return new IamRedisAdapter<string, string, string, string>({ client: cluster, keyPrefix: `k${n}:` })
     },
     { supports: OPTIONAL_SUPPORT.IamRedisAdapter },
   )
@@ -447,4 +617,148 @@ suite('IamRedisAdapter against a real server', () => {
       expect(await script(adapter)).toEqual(await script(mem))
     })
   })
+})
+
+// ---------------------------------------------------------------------------
+// deleteRole through ioredis itself.
+// SECURITY: behind ioredis's own keyPrefix the sweep listed no set, and on a Cluster one master's. Every grant it missed
+// came back with the role id.
+// ---------------------------------------------------------------------------
+
+const SWEPT: AccessControl.IRole = { id: 'admin', name: 'Admin', permissions: [{ action: 'delete', resource: 'post' }] }
+/** Twelve holders spread their sets over every master. The first holds the role in a scope. */
+const HOLDERS = Array.from({ length: 12 }, (_, i) => `user-${i}`)
+
+/** An engine over `client`, in a namespace of its own, that grants `SWEPT` to every holder and then deletes it. */
+function sweepRun(client: IamRedis.ILike) {
+  const namespace = `sweep-${randomBytes(4).toString('hex')}:`
+  const reported: string[] = []
+  const adapter = new IamRedisAdapter<string, string, string, string>({
+    client,
+    keyPrefix: namespace,
+    onPolicyError: (err, ctx) => reported.push(`${ctx.rowId}: ${err.message}`),
+  })
+  const engine = new IamEngine<string, string, string, string>({ adapter, cacheTTL: 0 })
+  return {
+    namespace,
+    async grant(): Promise<void> {
+      await engine.admin.saveRole(SWEPT)
+      for (const [i, u] of HOLDERS.entries()) await engine.admin.assignRole(u, 'admin', i === 0 ? 'org-1' : undefined)
+    },
+    /** Deletes the role and saves one under its id again: who may delete a post, who holds a grant, what was reported. */
+    async deleteAndRecreate(): Promise<{ allowed: string[]; held: string[]; reported: string[] }> {
+      await engine.admin.deleteRole('admin')
+      await engine.admin.saveRole({ ...SWEPT, name: 'Admin (another team)' })
+      const post = { attributes: {}, id: 'p1', type: 'post' }
+      const allowed: string[] = []
+      const held: string[] = []
+      for (const u of HOLDERS) {
+        if (await engine.can(u, 'delete', post)) allowed.push(u)
+        const scoped = await adapter.getSubjectScopedRoles(u)
+        if ((await adapter.getSubjectRoles(u)).includes('admin') || scoped.some((g) => g.role === 'admin')) held.push(u)
+      }
+      return { allowed, held, reported }
+    },
+  }
+}
+
+suite('deleteRole through ioredis itself, with and without its own keyPrefix', () => {
+  it.each([
+    ['without a keyPrefix', {}],
+    ['with keyPrefix "app:"', { keyPrefix: 'app:' }],
+  ])('%s: no former holder keeps the role, and nothing is reported', async (_label, options) => {
+    const run = sweepRun(ioredisClient(PORT as number, options))
+    await run.grant()
+    expect(await run.deleteAndRecreate()).toEqual({ allowed: [], held: [], reported: [] })
+  })
+})
+
+const clusterSuite = CLUSTER_NAT !== undefined ? describe : describe.skip
+
+clusterSuite('deleteRole on a Redis Cluster through ioredis', () => {
+  it.each([
+    ['without a keyPrefix', {}, ''],
+    ['with keyPrefix as a cluster option', { keyPrefix: 'app:' }, 'app:'],
+    ['with keyPrefix in redisOptions', { redisOptions: { keyPrefix: 'app:' } }, 'app:'],
+  ] as const)('%s: every master is swept, and nothing is reported', async (_label, options, clientPrefix) => {
+    const cluster = clusterClient(options)
+    const run = sweepRun(cluster)
+    await run.grant()
+    // Control: the sets sit on more than one master, so a sweep of one is not enough.
+    const pattern = `${clientPrefix}${run.namespace}assignments:*`
+    const perMaster = await Promise.all(cluster.nodes('master').map((node) => node.keys(pattern)))
+    expect(perMaster.filter((keys) => keys.length > 0).length).toBeGreaterThan(1)
+    expect(perMaster.flat()).toHaveLength(HOLDERS.length)
+
+    expect(await run.deleteAndRecreate()).toEqual({ allowed: [], held: [], reported: [] })
+  })
+})
+
+// SECURITY: with `scaleReads` other than 'master', ioredis sends a read-only command to a replica. Read from a replica
+// that was behind, the deleteRole sweep missed the newest grants, assignRole accepted a role deleted a moment ago,
+// revokeRole without a scope left the newest grant, and the inherits rewrite and the attribute merge wrote an older
+// version back.
+clusterSuite("a Redis Cluster read through its replicas (scaleReads 'slave') while they are behind", () => {
+  it('deleteRole, assignRole, revokeRole and setSubjectAttributes read what they depend on from the masters', async () => {
+    const namespace = `lag-${randomBytes(4).toString('hex')}:`
+    const reported: string[] = []
+    const reading = clusterClient({ keyPrefix: 'app:', scaleReads: 'slave' })
+    const adapter = new IamRedisAdapter<string, string, string, string>({
+      client: reading,
+      keyPrefix: namespace,
+      onPolicyError: (err, ctx) => reported.push(`${ctx.rowId}: ${err.message}`),
+    })
+    /** The same store, read from the masters. */
+    const masters = new IamRedisAdapter<string, string, string, string>({
+      client: clusterClient({ keyPrefix: 'app:' }),
+      keyPrefix: namespace,
+    })
+    const refund = { action: 'refund', resource: 'invoice' }
+    await adapter.saveRole(SWEPT)
+    await adapter.saveRole({ id: 'editor', inherits: ['admin'], name: 'Editor v1', permissions: [refund] })
+    await adapter.saveRole({ id: 'viewer', name: 'Viewer', permissions: [] })
+    // Control: the client knows a replica of each master, so its reads go to replicas.
+    expect(reading.nodes('slave')).toHaveLength(3)
+    await waitFor('the replicas to hold the roles', async () => (await adapter.listRoles()).length === 3)
+
+    const letCatchUp = await holdReplicasBehind()
+    let mallory = 'not asked'
+    try {
+      for (const u of HOLDERS) await adapter.assignRole(u, 'admin')
+      // Control: a read through this client comes from a replica that has not seen the grants.
+      expect(await adapter.getSubjectRoles(HOLDERS[1] as string)).toEqual([])
+      // v2 takes the refund permission away.
+      await adapter.saveRole({ id: 'editor', inherits: ['admin'], name: 'Editor v2', permissions: [] })
+      await adapter.deleteRole('admin')
+      mallory = await adapter.assignRole('mallory', 'admin').then(
+        () => 'granted',
+        (err: Error) => err.message,
+      )
+      await adapter.assignRole('carol', 'viewer', 'org-1')
+      await adapter.revokeRole('carol', 'viewer')
+      await adapter.setSubjectAttributes('dave', { suspended: true })
+      await adapter.setSubjectAttributes('dave', { plan: 'pro' })
+    } finally {
+      await letCatchUp()
+    }
+
+    const holding: string[] = []
+    for (const u of [...HOLDERS, 'mallory']) if ((await masters.getSubjectRoles(u)).length > 0) holding.push(u)
+    const editor = await masters.getRole('editor')
+    expect({
+      carol: await masters.getSubjectScopedRoles('carol'),
+      dave: await masters.getSubjectAttributes('dave'),
+      editor: { name: editor?.name, permissions: editor?.permissions },
+      holding,
+      mallory,
+      reported,
+    }).toEqual({
+      carol: [],
+      dave: { plan: 'pro', suspended: true },
+      editor: { name: 'Editor v2', permissions: [] },
+      holding: [],
+      mallory: expect.stringContaining('IAM_ROLE_NOT_FOUND'),
+      reported: [],
+    })
+  }, 90_000)
 })

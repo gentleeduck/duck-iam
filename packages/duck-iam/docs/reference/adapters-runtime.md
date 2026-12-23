@@ -708,8 +708,9 @@ const adapter = new IamRedisAdapter({
 `keyPrefix`, `onPolicyError`, `migrateLegacyAssignments`. `IamRedis.ILike`
 is the minimal client surface — `get set del hset hget hdel hkeys hvals
 hgetall sadd srem smembers`, plus optional `eval` and optional `keys`, so the
-package takes no hard dependency on a client. ioredis satisfies it. node-redis v4+
-needs a small wrapper, because it spells the commands `hSet`, `hGetAll`, `sAdd`.
+package takes no hard dependency on a client. ioredis satisfies it, its `Cluster`
+too. node-redis v4+ needs a small wrapper, because it spells the commands `hSet`,
+`hGetAll`, `sAdd`.
 
 ### 6.1 Key layout
 
@@ -742,7 +743,9 @@ than storing a role that `assignRole` would then refuse to grant.
 **Prefix rules.** The prefix is free text and appears literally in every key.
 The one place it meets a *pattern* is the `deleteRole` sweep, and there it is
 escaped: `globLiteral` backslash-escapes `\ * ? [ ]`, the metacharacters
-Redis's `KEYS` matcher understands.
+Redis's `SCAN` and `KEYS` matchers understand. On ioredis the client's own
+`keyPrefix` goes in front of it in that pattern, escaped the same way, because
+ioredis adds it to every key a command takes but not to a pattern.
 
 ```ts
 function globLiteral(text: string): string {
@@ -766,20 +769,101 @@ literal.
 ```ts
 async deleteRole(id: string): Promise<void> {
   await this._client.hdel(this._rolesKey(), id)
-  await this._disinheritEverywhere(id)
+  let rewrite: { error: unknown } | undefined
+  try {
+    await this._disinheritEverywhere(id)
+  } catch (error) {
+    rewrite = { error }
+  }
   await this._revokeEverywhere(id)
+  if (rewrite !== undefined) throw rewrite.error
 }
 ```
 
 `_disinheritEverywhere` rewrites every role that inherits the deleted one, also
-when the client has no `keys`. `_revokeEverywhere` runs `KEYS ${globLiteral(prefix)}assignments:*` and,
-for each key, reads the members, filters those whose decoded role matches, and
-`SREM`s them — each key's rewrite going through `_runSerialised` so a concurrent
-`assignRole` on that subject cannot land between the read and the removal. It is
-a whole-keyspace sweep, which is acceptable because deleting a role is an
-admin-rate operation and never on a request path. A reverse index was rejected
-as the alternative: it would cascade only for grants written after the index
-existed and silently miss every older one.
+when the client has no `keys`. `_revokeEverywhere` then lists every key matching
+`${globLiteral(prefix)}assignments:*` and, for each key, reads the members,
+filters those whose decoded role matches, and `SREM`s them — each key's rewrite
+going through `_runSerialised` so a concurrent `assignRole` on that subject
+cannot land between the read and the removal. It is a whole-keyspace sweep,
+which is acceptable because deleting a role is an admin-rate operation and never
+on a request path. A reverse index was rejected as the alternative: it would
+cascade only for grants written after the index existed and silently miss every
+older one.
+
+The edges go first because the sweep takes a while. A role saved again under the
+id meanwhile goes to every holder the sweep has not reached yet, and with the
+edges still in place it also went to everyone holding a role that inherited the
+old one. The sweep runs whatever the rewrite did: up to 6.0.0 the rewrite threw
+at the first role row it could not read, and that throw kept every grant of a
+role that was already gone. When both fail, the sweep's error is thrown, since
+it is the one about grants that may remain. Drizzle and Prisma remove the grants
+first, but there each removal is one statement, not a walk over the keyspace.
+
+Neither step stops at the first thing it cannot do. `_disinheritEverywhere`
+reports a role row it cannot read, rewrites the others, and throws the first
+error at the end. `_revokeEverywhere` goes on past a node whose listing fails, a
+`SCAN` that fails part way (`scanAll` answers the keys its earlier pages found,
+with the error), and a set it cannot read or write, such as another app's string
+key that answers `WRONGTYPE`. It reports every doubt, and up to ten of the sets
+it could not sweep, in a `finally`, and then throws the first error. Up to 6.0.0
+the first such failure ended the sweep, and the reports with it.
+
+`_disinherit` writes a role back only over the row that was read, through
+`_setFieldIfHeld`. With `eval` that is `_SET_IF_HELD_LUA`, an `HGET`, a compare
+and an `HSET` in one script, which answers `1` when it wrote and otherwise what
+the field holds. It does not answer what the field held, because a row that is
+not UTF-8, written by another client, never equals what was read in the script
+but reads back the same, so that answer would look like a write. `_disinherit`
+reports such a row and throws at once. Without `eval`, or when the server
+refuses the script (`isEvalRefused`: `NOPERM`, or `ERR unknown command`), it is
+`_setFieldIfReadAgain`, `_latestField` just before the `HSET`, which leaves a
+`saveRole` that lands between those two commands lost. A `deleteRole` of that
+role that lands there is undone by the `HSET`, which creates the field again and
+answers 1, so the outcome says `created`. `_removeStoredAgain` then reads the
+row again, `HDEL`s it while it holds what was written, and reports it either
+way, which leaves a `saveRole` that lands between that read and the `HDEL`
+removed with it. Up to 6.0.0 `deleteRole` sent no `EVAL` here, so a refusal does
+not make it reject: once that write has run, `_warnEvalRefused` warns once per
+adapter, and the script is tried again on each later write, so granting `+eval`
+closes these races. Any other error of the script is thrown,
+`ERR ACL failure in script` among them, which is how Valkey 9 answers a command
+inside it that the ACL forbids. A `NOPERM` for a key is taken for a refusal, and
+the write without `eval` then throws with the same `NOPERM`. `_disinherit`
+reports every write it could not make before it throws, as it reports its other
+failures. A row that changed since it was read is rewritten from what it holds
+now, `REWRITE_TRIES` (5) writes at most, and then the row is reported and the
+rewrite throws. A row that is gone when it is read again stays gone. Up to 6.0.0
+the rewrite wrote the copies it read at the start back, so a `saveRole` that
+landed meanwhile was undone, a permission it took away included, and a role
+deleted meanwhile was stored again.
+
+How it lists the keys depends on the client (`_assignmentListers`). The adapter
+tells ioredis from a wrapper by its `isCluster` and `options` members.
+
+- ioredis `Redis`: `SCAN` with `MATCH` and `COUNT 1000`, following the cursor
+  back to `0`, so the server serves other clients during the walk. The client's
+  own `keyPrefix` goes in the pattern and comes off each name found, because
+  ioredis adds it to every key a command takes but not to a pattern.
+- ioredis `Cluster`: the same `SCAN` on every master in `cluster.nodes('master')`,
+  through that master's own client, because a command without a key goes to one
+  master. `clusterMasters` first checks that the client's `slots` map gives every
+  slot to one of those masters.
+- Anything else: the client's `keys`, with the pattern above as it is. A
+  wrapper's `keys` must answer every matching key on every node, named as its
+  other methods take them.
+
+Before 6.0.1 the sweep sent `KEYS` through the client. Behind an ioredis
+`keyPrefix` it found no set at all, and on a `Cluster` only one master's, and
+the grants it missed came back with the role id.
+
+So on ioredis the Redis user needs `+scan` now. Without it `deleteRole` rejects
+with `NOPERM` after the role is gone: grant it and call `deleteRole` again. The
+`inherits` rewrite sends `_SET_IF_HELD_LUA` on every client that has `eval`, and
+`+eval` closes its race; a server that refuses the script gets the write without
+`eval`, and `deleteRole` does not reject for that. The Redis adapter page shows
+how to find the former holders of a role that was deleted on 6.0.0 and saved
+again since.
 
 The sweep cannot see a grant that is not there yet. `assignRole` checks the role,
 then `SADD`s, and a `deleteRole` from another process can run its `HDEL` and its
@@ -804,8 +888,8 @@ asked for. Each statement commits on its own, so this holds across connections.
 Inside a transaction of the caller's, the role delete is not seen until it
 commits, and without the key a grant can then outlive the role.
 
-`keys` is optional on `ILike`. When the client does not expose it the role is
-deleted and the grants are **not**, and the adapter says so through
+`keys` is optional on `ILike`. When a client that is not ioredis does not expose
+it, the role is deleted and the grants are **not**, and the adapter says so through
 `onPolicyError` with `rowId: 'roles:<id>'` rather than leaving orphans
 unmentioned:
 
@@ -815,8 +899,34 @@ sets cannot be enumerated. Revoke them explicitly, or pass a client (ioredis, no
 that implements it.
 ```
 
-`SCAN` is not used because its cursor and options differ between ioredis and
-node-redis, while `keys(pattern)` is spelled identically on both.
+`SCAN` is not part of `ILike`, because its cursor and options differ between
+ioredis and node-redis, while `keys(pattern)` is spelled identically on both. The
+adapter calls `scan` only on a client it knows as ioredis.
+
+When the sweep cannot be sure it saw every set, it reports through
+`onPolicyError` with `rowId: 'roles:<id>'` too. It does so after sweeping what it
+can reach, so a throwing handler cannot cut the sweep short:
+
+```
+the role was deleted but some of its grants may not have been: <cause>. Revoke them
+explicitly, or call deleteRole again once that is fixed.
+```
+
+The causes are: ioredis's own `keyPrefix` is not a string, and nothing is swept;
+a `Cluster` client does not list its masters, and nothing is swept; some slot
+belongs to no master the client can scan, which is the state after a master's
+connection ended; `SCAN` answers in a shape the adapter does not read; listing
+the sets fails or stops part way; a set cannot be read or written. A master
+whose `SCAN` rejects does not stop the others, and `deleteRole` rejects with its
+error once they are swept. node-redis's cluster client is not supported: the
+adapter cannot see the masters behind its wrapper.
+
+With no `onPolicyError`, both reports go to `console.warn` as
+`[@gentleduck/iam:redis] unfinished sweep "roles:<id>": <message>`. They pass
+the `'sweep'` kind to `iamRowErrorReporter` (`src/shared/row-error-reporter.ts`),
+which changes only that line: the hook gets the same `(err, { adapter, rowId })`
+as for a bad row, and every other report still reads `malformed row "<id>"`.
+6.0.0 logged the report for a client without `keys` as a malformed row.
 
 ### 6.3 Serialisation and the legacy migration
 
@@ -878,6 +988,49 @@ A `__proto__` key inside a stored bag is refused rather than read past, and
 `__proto__` rather than dropping it — verified against a real server, because
 that is where a client's own `out[field] = value` materialisation would invoke
 the inherited setter.
+
+### 6.5 Reading from replicas
+
+An ioredis `Cluster` sends a read-only command where its `scaleReads` option
+says: to the master by default, to a replica with `'slave'`, to any node with
+`'all'`, or to the node a function picks. A replica can be behind its master.
+`readsFromReplicas` is true for an ioredis `Cluster` whose `scaleReads` is set
+and is not `'master'`.
+
+On such a client the reads a write depends on go through `_latestMembers`,
+`_latestField`, `_latestHashEntries` and `_latestValue`, which send a one-line
+Lua script from `_LATEST` through `eval`. ioredis never sends `EVAL` to a
+replica, because the command is not read-only. It follows `MOVED` for it, and
+adds its `keyPrefix` to the script's key as it does for any other command.
+
+| Call | What it reads on the master |
+| --- | --- |
+| `assignRole` | the role, before and after the `SADD` (`_roleStored`) |
+| `revokeRole` without a scope | the subject's set |
+| `deleteRole` | the roles hash for the `inherits` rewrite, and each set the sweep rewrites |
+| `setSubjectAttributes` | the bag the patch merges onto |
+
+On 6.0.0 these reads followed `scaleReads`. Read on a replica that was behind,
+the sweep missed the newest grants with no report, `assignRole` accepted a role
+deleted a moment before and the grant stayed, the `inherits` rewrite saved an
+older version of a role, the attribute merge dropped the patch before it, and
+`revokeRole` left a grant given just before it.
+
+A client that reads from replicas and has no `eval` is refused with a plain
+`Error`, and so is a script reply in a shape no Redis answers with. A Redis user
+without `+eval` gets `NOPERM` from the same calls. `assignRole`, `revokeRole` and
+`setSubjectAttributes` have written nothing by then. `deleteRole` has removed the
+role, as with any failure after its `HDEL`, and completes when it is called
+again. With `scaleReads` at `'master'` or unset nothing changes: the adapter
+sends the plain commands, and no `EVAL`.
+
+The reads behind a check still follow `scaleReads`, and so do the engine's admin
+reads: the row counts before `savePolicy` and `saveRole`, `holdsGrant` before the
+`updateAssignmentScope` fallback, and the rows `import` replaces. On a replica
+that is behind, a check can find a grant revoked a moment ago, and the engine
+caches that answer until `cacheTTL`. The `updateAssignmentScope` fallback can
+find such a grant too, and give it again in the new scope. The adapter cannot
+tell those reads from a check's, so keep `scaleReads` at `'master'`.
 
 ---
 
