@@ -618,14 +618,28 @@ describe('text that is not well-formed, against a real SQLite engine', () => {
         .prepare(sql)
         .all()
         .map((row) => Object.values(row as object)[0])
-    /** A role written as 6.0.0 wrote it: the driver keeps the id as UTF-8, and the JSON keeps each escape. */
+    /**
+     * A role written as 6.0.0 wrote it: the driver keeps the id as UTF-8, and the JSON keeps each escape. The adapter's
+     * own save now refuses such a row.
+     */
     const seedRole = (row: AccessControl.IRole<string, string, string, string>) =>
       raw
         .prepare('insert into iam_roles (id, name, permissions, inherits) values (?, ?, ?, ?)')
         .run(row.id, row.name, JSON.stringify(row.permissions), JSON.stringify(row.inherits ?? []))
+    /** A policy written as 6.0.0 wrote it, likewise. */
+    const seedPolicy = (row: AccessControl.IPolicy<string, string, string>) =>
+      raw
+        .prepare('insert into iam_policies (id, name, algorithm, rules, targets) values (?, ?, ?, ?, ?)')
+        .run(
+          row.id,
+          row.name,
+          row.algorithm,
+          JSON.stringify(row.rules),
+          row.targets === undefined ? null : JSON.stringify(row.targets),
+        )
     /** Each role's id and edges, by id. */
     const edges = async () => Object.fromEntries((await adapter.listRoles()).map((r) => [r.id, r.inherits ?? []]))
-    return { adapter, column, edges, engine, errors, seedRole, told }
+    return { adapter, column, edges, engine, errors, seedPolicy, seedRole, told }
   }
 
   it('x\\uD800 and x\\uDBFF do not read the grants and attributes SQLite keeps for x\\uFFFD', async () => {
@@ -647,11 +661,11 @@ describe('text that is not well-formed, against a real SQLite engine', () => {
   })
 
   it('a deny on a role 6.0.0 saved as r\\uD800 reaches its holder: every check denies, and the row is named', async () => {
-    const { adapter, column, engine, told } = store()
-    // As 6.0.0 wrote it, through the adapter: the role and its grant as `r\uFFFD`, the target as an escape.
+    const { adapter, column, engine, seedPolicy, seedRole, told } = store()
+    // As 6.0.0 wrote it through the adapter: the role and its grant as `r\uFFFD`, the target as an escape.
     await adapter.saveRole(member)
-    await adapter.saveRole({ id: 'r\uD800', name: 'Lone', permissions: [{ action: 'write', resource: 'post' }] })
-    await adapter.savePolicy(policy('no-lone', [read('deny', 'post')], { roles: ['r\uD800'] }))
+    seedRole({ id: 'r\uD800', name: 'Lone', permissions: [{ action: 'write', resource: 'post' }] })
+    seedPolicy(policy('no-lone', [read('deny', 'post')], { roles: ['r\uD800'] }))
     await adapter.assignRole('alice', 'member')
     await adapter.assignRole('alice', 'r\uD800')
     expect(column("select hex(id) from iam_roles where id <> 'member'")).toEqual(['72EFBFBD'])
@@ -666,11 +680,11 @@ describe('text that is not well-formed, against a real SQLite engine', () => {
   })
 
   it('engine.admin refuses a policy saved as p\\uDBFF, which would replace the deny SQLite keeps as p\\uFFFD', async () => {
-    const { adapter, engine } = store()
+    const { adapter, engine, seedPolicy } = store()
     await adapter.saveRole(member)
     await adapter.assignRole('bob', 'member')
     // 6.0.0 kept this one as `p\uFFFD`, which is well-formed, so it still denies.
-    await adapter.savePolicy(policy('p\uD800', [read('deny', 'post')], { roles: ['member'] }))
+    seedPolicy(policy('p\uD800', [read('deny', 'post')], { roles: ['member'] }))
     expect(await engine.can('bob', 'read', post)).toBe(false)
 
     await expect(engine.admin.savePolicy(policy('p\uDBFF', [read('allow', 'comment')]))).rejects.toThrow(
@@ -681,9 +695,9 @@ describe('text that is not well-formed, against a real SQLite engine', () => {
   })
 
   it('revoke and delete still take away what 6.0.0 stored under such an id', async () => {
-    const { adapter, column, engine } = store()
+    const { adapter, column, engine, seedRole } = store()
     await adapter.saveRole(admin)
-    await adapter.saveRole({ id: 'r\uDBFF', name: 'Lone', permissions: [] })
+    seedRole({ id: 'r\uDBFF', name: 'Lone', permissions: [] })
     await adapter.assignRole('y\uD800', 'admin')
     await adapter.assignRole('y\uD800', 'r\uDBFF', 'org-1')
     expect(column('select hex(subject_id) from iam_assignments')).toEqual(['79EFBFBD', '79EFBFBD'])

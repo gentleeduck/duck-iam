@@ -24,7 +24,7 @@ grants came back with U+FFFD, so nobody held the role. A deny that named it, in 
 reached none of its holders, while their other roles still allowed. The adapter now refuses a policy or role row that
 holds such text where Redis compares it, in its id, targets, scopes, `inherits` or conditions, as it refuses a row kept
 under another field, so every check denies until the row is fixed. A name, a description or metadata with such text is
-read as it is. `saveRole` and `savePolicy` refuse the same text with `IAM_VALIDATION_FAILED`, and `assignRole` refuses
+read as it is. `saveRole` and `savePolicy` refuse such text anywhere in a row with `IAM_VALIDATION_FAILED`, and `assignRole` refuses
 such a role or scope with `IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`. `revokeRole` and `deleteRole` still take such a
 grant away, and `deleteRole` by the U+FFFD form of an id also takes the edge out of the roles that inherit it.
 `getRole` and `getPolicy` with such an id answer `null` when Redis gives back the well-formed row of its U+FFFD form. A subject id
@@ -56,15 +56,27 @@ reported to `onError`, before the adapter is asked, and a cached check costs not
 resource id holds such text denies the same way, as does a subject handed to `authorize` with such text in its id,
 roles or scoped roles. In 6.0.0 Dave, banned in `org\uFFFD`, was denied there and allowed in `org\uD800`, which the
 app's own SQL read as `org\uFFFD`. The scope is refused before the roles held in it are merged, so a `beforeEvaluate`
-that turns such a scope into its U+FFFD form cannot skip them. `engine.admin` refuses such
-an id or scope on a grant and on `setAttributes`, and a policy or role with such text in its id, targets, scopes,
-`inherits` or conditions on `savePolicy`, `saveRole` and `import`. `import` checks every row before its first write.
-Names, descriptions and metadata are not checked, since nothing compares them. Revokes and deletes still take such ids.
+that turns such a scope into its U+FFFD form cannot skip them. `engine.admin` refuses such an id or scope on a grant
+and on `setAttributes`, and a policy or role with such text anywhere in it, as a later paragraph says. Revokes and
+deletes still take such ids.
 On the Drizzle and Prisma adapters, `deleteRole('r\uD800')` deletes the role kept as `r\uFFFD`, and now also the
 `inherits` edges that name it in either form. 6.0.0 left those edges, so a role saved again as `r\uFFFD` was inherited
 again by the roles that had inherited the deleted one. Such a revoke or delete now also ends the cached checks of the
 U+FFFD form, on this engine and on every peer the invalidator reaches. In 6.0.0 the store took the grant or the role of
 that form, and the checks cached for it went on allowing until `cacheTTL` ended.
+
+**A save or an import refuses a row a store would refuse, which in 6.0.0 could leave an import with its allows written
+and its denies not.** This is a security fix for 6.0.0. `import` writes row after row. On Postgres and MySQL a row with
+half of a surrogate pair in a description, a rule id or metadata, which `jsonb` and `JSON` refuse, failed at its write,
+after the rows before it had landed: in merge and in replace mode, a snapshot's allow-all was written, its deny was not,
+and a user it denies was allowed. Prisma on Postgres uses the same `jsonb` columns. `savePolicy`, `saveRole` and every
+row of `import` now refuse such text anywhere in the row, keys included, and U+0000, which Postgres refuses in text and
+`jsonb`, before the first write. They also refuse a `version` that is not a whole number from 1 to 2147483647, a name or
+a role's scope with no character other than white space, which the SQL schemas refuse, and `NaN` or `Infinity`, which
+JSON keeps as `null`, so a deny on `level lt Infinity` read back as `lt null` would never apply. Every adapter's own
+`savePolicy` and `saveRole` refuse the same rows. A read still takes a row 6.0.0 stored with such text where no store
+compares it. MySQL's column sizes are not checked: it refuses an id or a name over 191 characters, a description over
+1,024, and JSON nested deeper than 100.
 
 **A 6.0.0 store can hold rows written that way.** Grants and attributes written for such a subject id are kept under
 its U+FFFD form, which now reads them, and a revoke with the original id also takes a grant away from the U+FFFD form.

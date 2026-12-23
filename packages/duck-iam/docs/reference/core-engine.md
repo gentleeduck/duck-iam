@@ -1199,7 +1199,8 @@ and its grants were kept as `r\uFFFD`, so the deny reached none of its holders.
 The detail names where the text is, as in `` `targets.roles[0]` is
 "r\ud800" ``, and says to save the row again. Names, descriptions, metadata,
 rule ids, and the actions and resources of rules and permissions are compared
-with nothing a store keeps, so a row with such text there still loads.
+with nothing a store keeps, so a row 6.0.0 stored with such text there still
+loads. A write refuses it anywhere in the row, as the admin section says.
 The pass runs once per load. Measured on 2,000 roles and 200 policies, in 20
 pairs of processes against the build before it, it adds about 1 ms to a preload
 of about 18 ms, and a check, cached or not, takes as long as it did.
@@ -1621,15 +1622,28 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   `moveRoleScopes` refuse such a subject id, role id or scope to grant, and
   `setAttributes` and `getAttributes` such a subject id, with
   `IAM_VALIDATION_FAILED` before the adapter is asked (`assertWellFormedId`).
-  `savePolicy`, `saveRole` and `import` refuse a row with such text where the load
-  would refuse it (`assertWellFormedRow`). `import` checks every row before its
-  first write, so such a row cannot stop it halfway, with an allow written and the
-  deny after it not. `revokeRole`, `revokeRoles`, `deleteRole` and `deletePolicy`
+  `revokeRole`, `revokeRoles`, `deleteRole` and `deletePolicy`
   take such ids, so what 6.0.0 stored under them can still be removed. The store
   looks the id up as U+FFFD, so such a revoke also takes the grant away from the
   U+FFFD form of the id. `invalidateSubject` and `invalidateRoles` drop the cached
   checks of that form too and publish both forms, so no engine serves the grant
   or the role the store took until `cacheTTL` ends.
+- **A write refuses a row that a store would refuse or keep as other values.**
+  `savePolicy`, `saveRole` and every row of `import` go through
+  `assertStorableRow` (`src/shared/storable.ts`), and every adapter's own save
+  does too, through `iamAssertSavablePolicy` and `iamAssertSavableRole`. It
+  refuses half of a surrogate pair on its own and U+0000 in any text or key of
+  the row: a text column keeps the first as U+FFFD, Postgres `jsonb` and MySQL
+  `JSON` refuse it, and Postgres refuses U+0000 in both. It refuses a `version`
+  that is not a whole number from 1 to 2147483647, a `name`, or a role's
+  `scope`, without a character other than white space, which the SQL schemas'
+  checks refuse, and `NaN` or `Infinity` anywhere, which JSON keeps as `null`: a
+  deny on `level lt Infinity` read back as `lt null` would never apply. Each
+  issue is `IAM_VALIDATION_FAILED` at the path, never quoting the text. A load
+  still reads such a row, and refuses only what a store compares, as the load
+  section says, so a row 6.0.0 stored that way stays readable. It does not know
+  a schema's column sizes: MySQL refuses an id or a name over 191 characters, a
+  description over 1,024, and JSON nested deeper than 100.
 - **The validator is lazily imported** (~7 KB gzipped) and memoised, so only the
   first admin write waits for it.
 - **`savePolicy`, `saveRole` and `import` refuse a write the engine would not load.**

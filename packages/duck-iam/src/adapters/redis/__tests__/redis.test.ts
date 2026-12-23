@@ -798,8 +798,8 @@ describe('IamRedisAdapter', () => {
       expect((await store.listRoles()).map((role) => role.id)).toEqual(['r\uD83D\uDE00'])
     })
 
-    // 6.0.0 wrote such text where nothing compares it, such as a name cut inside an emoji. Refusing it gained nothing
-    // and made every check deny, so such a row is read as it was.
+    // 6.0.0 wrote such text where nothing compares it, such as a name cut inside an emoji. Refusing it on a read gains
+    // nothing and makes every check deny, so such a row is read as it was. A write refuses it, as every adapter does.
     const cut = 'Owned by the team \uD83D'
     const cutRole: AccessControl.IRole<A, R, Ro, S> = {
       ...member,
@@ -825,13 +825,17 @@ describe('IamRedisAdapter', () => {
       expect([errors, reported]).toEqual([[], []])
     })
 
-    it('saveRole and savePolicy take such text where nothing compares it', async () => {
+    // SECURITY: Redis keeps such text as JSON, which a SQL store refuses, so a snapshot taken from Redis stopped an import
+    // into one halfway. Every adapter refuses the row whole.
+    it('saveRole and savePolicy refuse such text where nothing compares it too, and write nothing', async () => {
       const client = new Utf8FakeRedis()
       const store = new IamRedisAdapter<A, R, Ro, S>({ client })
-      await store.saveRole({ ...cutRole, permissions: [{ action: 'read\uDC00' as A, resource: 'post' }] })
-      await store.savePolicy(cutPolicy)
-      expect((await store.getRole('editor' as Ro))?.permissions).toEqual([{ action: 'read\uDC00', resource: 'post' }])
-      expect((await store.getPolicy('cut'))?.rules[0]?.id).toBe('r\uD800')
+      await expect(
+        store.saveRole({ ...member, permissions: [{ action: 'read\uDC00' as A, resource: 'post' }] }),
+      ).rejects.toMatchObject({ code: 'IAM_VALIDATION_FAILED' })
+      await expect(store.saveRole(cutRole)).rejects.toMatchObject({ code: 'IAM_VALIDATION_FAILED' })
+      await expect(store.savePolicy(cutPolicy)).rejects.toMatchObject({ code: 'IAM_VALIDATION_FAILED' })
+      expect([client.rawHash('roles')?.size ?? 0, client.rawHash('policies')?.size ?? 0]).toEqual([0, 0])
     })
 
     it.each([
@@ -920,22 +924,22 @@ describe('IamRedisAdapter', () => {
       ]
 
       it.each(['merge', 'replace'] as const)(
-        'in %s mode takes a policy whose description is cut inside an emoji, with the rows around it',
+        'in %s mode refuses a policy whose description is cut inside an emoji, and writes nothing',
         async (mode) => {
-          const client = await stored({}, ['member\0'])
-          const { adapter, engine } = await engineOn(client)
-          expect(await engine.can('alice', 'read', SECRET)).toBe(false)
-          await engine.admin.import(
-            snapshot([allowAll, { ...lonePolicy, description: cut, id: 'cut' }, denySecret], [member]),
-            {
+          const kept = denyFor({ id: 'kept', rules: [{ ...denyRead, resources: ['secret' as R] }] })
+          const client = await stored({ policies: [kept] }, ['member\0'])
+          const { engine } = await engineOn(client)
+          const before = raw(client)
+          const refused = await engine.admin
+            .import(snapshot([allowAll, { ...lonePolicy, description: cut, id: 'cut' }, denySecret], [member]), {
               mode,
-            },
-          )
-          expect((await adapter.listPolicies()).map((policy) => policy.id).sort()).toEqual([
-            'allow-all',
-            'cut',
-            'deny-secret',
-          ])
+            })
+            .then(
+              () => undefined,
+              (err: unknown) => err,
+            )
+          expect(refused).toMatchObject({ code: 'IAM_VALIDATION_FAILED' })
+          expect(raw(client)).toEqual(before)
           expect(await engine.can('alice', 'read', SECRET)).toBe(false)
         },
       )

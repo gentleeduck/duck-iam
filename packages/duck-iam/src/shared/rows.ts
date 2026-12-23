@@ -2,6 +2,7 @@ import { fail, type IamError, throwIamValidationFailed } from '../core/errors'
 import type { AccessControl } from '../core/types'
 import type { IamValidate } from '../core/validate'
 import { validatePolicy, validateRole } from '../core/validate'
+import { assertStorableRow } from './storable'
 
 /**
  * Throws on any error-level issue, so every adapter refuses a malformed row at write time.
@@ -17,11 +18,13 @@ function assertValid(kind: 'policy' | 'role', issues: readonly IamValidate.IIssu
  * @param adapter - Adapter name, kept for parity with this package's other adapter-boundary guards;
  *   `IAM_VALIDATION_FAILED` does not carry it.
  * @param policy  - The policy as the caller passed it; `unknown` because it checks untrusted input.
- * @throws When {@link validatePolicy} reports any error-level issue.
+ * @throws When {@link validatePolicy} reports any error-level issue, or the row holds a value a store would refuse or
+ *   keep as another ({@link assertStorableRow}).
  */
 export function iamAssertSavablePolicy(adapter: string, policy: unknown): void {
   void adapter
   assertValid('policy', validatePolicy(policy).issues)
+  assertStorableRow('policy', policy)
 }
 
 /**
@@ -30,11 +33,13 @@ export function iamAssertSavablePolicy(adapter: string, policy: unknown): void {
  * @param adapter - Adapter name, kept for parity with this package's other adapter-boundary guards;
  *   `IAM_VALIDATION_FAILED` does not carry it.
  * @param role    - The role as the caller passed it; `unknown` because it checks untrusted input.
- * @throws When {@link validateRole} reports any error-level issue.
+ * @throws When {@link validateRole} reports any error-level issue, or the row holds a value a store would refuse or
+ *   keep as another ({@link assertStorableRow}).
  */
 export function iamAssertSavableRole(adapter: string, role: unknown): void {
   void adapter
   assertValid('role', validateRole(role).issues)
+  assertStorableRow('role', role)
 }
 
 /** A row the caller can no longer reach: a store that keeps their object serves later edits to it. */

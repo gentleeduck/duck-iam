@@ -177,25 +177,6 @@ function whereOf(found: IIllFormedText, quote: string): string {
 }
 
 /**
- * Throws `IAM_VALIDATION_FAILED` for a policy or role to be saved that holds text that is not well-formed, where a
- * store compares it ({@link illFormedComparedTextIn}).
- * SECURITY: the store would keep the row under another id, or keep an id the row names as other text than its grants
- * hold. The message names where the text is, never the text, since it goes back to whoever sent the row.
- */
-export function assertWellFormedRow(kind: 'policy' | 'role', row: unknown): void {
-  const found = illFormedComparedTextIn(kind, row)
-  if (found === undefined) return
-  throwIamValidationFailed(kind, [
-    {
-      code: 'INVALID_TYPE',
-      message: `${whereOf(found, '"')} must be well-formed text: ${KEPT_AS_UTF8}`,
-      path: found.path,
-      type: 'error',
-    },
-  ])
-}
-
-/**
  * What is wrong with a stored policy or role that holds text that is not well-formed, where a store compares it, or
  * `undefined` when it holds none. Worded to follow the name of the row.
  */

@@ -671,9 +671,19 @@ none of the role's holders. On Postgres and MySQL that policy failed at save.
 The adapters do not refuse such text themselves. The engine does, for every
 adapter, as the core-engine reference says: a check for such a subject id
 denies with `IAM_VALIDATION_FAILED` before the adapter is asked, `engine.admin`
-refuses it on a grant, on `setAttributes` and on a save, and a load refuses a
-stored row with such text where a store compares it, so every check denies
-until the row is saved again. Revokes and deletes still take such ids. The
+refuses it on a grant and on `setAttributes`, and a load refuses a stored row
+with such text where a store compares it, so every check denies until the row
+is saved again. A write refuses a row with such text anywhere in it, keys
+included, and with U+0000: the engine's `savePolicy`, `saveRole` and `import`,
+and each adapter's own `savePolicy` and `saveRole`, through
+`iamAssertSavablePolicy` and `iamAssertSavableRole` (`assertStorableRow`, in
+`src/shared/storable.ts`). A description with such text, refused by `jsonb` or
+`JSON` at the write, stopped a 6.0.0 import at that row, with the allows before
+it written and the denies after it not. The same check refuses a `version`
+outside an `integer` column or below 1, a blank `name` or role `scope`, which the
+schemas' checks refuse, and `NaN` or `Infinity`, which JSON keeps as `null`.
+MySQL's column sizes are not checked: an id or a name over 191 characters, a
+description over 1,024, or JSON nested deeper than 100 still fails at the write. Revokes and deletes still take such ids. The
 database looks them up as U+FFFD, so `revokeRole('x\uD800', ...)` also takes the
 grant away from `x\uFFFD`. `deleteRole('r\uD800')` deletes the role kept as
 `r\uFFFD`, and the `inherits` edges that name it in either form go with it, as

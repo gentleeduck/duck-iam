@@ -441,7 +441,7 @@ describe('engine.admin input validation', () => {
       expect(refused.kind).toBe(kind)
       expect(refused.issues).toEqual([
         `INVALID_TYPE at "${path}": "${path}" must be well-formed text: a store keeps text as UTF-8, where half of a ` +
-          'surrogate pair becomes U+FFFD',
+          'surrogate pair becomes U+FFFD or is refused',
       ])
       expect([await adapter.listPolicies(), await adapter.listRoles()]).toEqual(before)
     })
@@ -469,26 +469,74 @@ describe('engine.admin input validation', () => {
       },
     )
 
-    it('names, descriptions, metadata and rule ids with such text are saved, since no store compares them', async () => {
+    // SECURITY: Postgres `jsonb` and MySQL `JSON` refuse such text, so a description among the rules of a policy failed
+    // at the write. `import` writes row by row, so it stopped there, with the allows before it written and the denies
+    // after it not. A text column keeps it as U+FFFD, so a name came back as other text. Every row is refused whole.
+    it.each<[string, string, (admin: Admin) => Promise<unknown>]>([
+      ['saveRole', 'name', (admin) => admin.saveRole({ ...role, name: 'Editor \uD83D' } as never)],
+      ['saveRole', 'description', (admin) => admin.saveRole({ ...role, description: 'Cut \uD83D' } as never)],
+      ['saveRole', 'metadata.note', (admin) => admin.saveRole({ ...role, metadata: { note: 'v\uDBFF' } } as never)],
+      ['saveRole', 'a key of "metadata"', (admin) => admin.saveRole({ ...role, metadata: { 'k\uD800': 1 } } as never)],
+      [
+        'saveRole',
+        'permissions[0].action',
+        (admin) => admin.saveRole({ ...role, permissions: [{ action: 'read\uDC00', resource: 'post' }] } as never),
+      ],
+      ['savePolicy', 'name', (admin) => admin.savePolicy({ ...policy, name: 'Cut \uD83D' } as never)],
+      ['savePolicy', 'description', (admin) => admin.savePolicy({ ...policy, description: 'Cut \uD83D' } as never)],
+      [
+        'savePolicy',
+        'rules[0].id',
+        (admin) => admin.savePolicy({ ...policy, rules: [{ ...rule, id: 'r\uD800' }] } as never),
+      ],
+      [
+        'savePolicy',
+        'rules[0].description',
+        (admin) => admin.savePolicy({ ...policy, rules: [{ ...rule, description: 'Cut \uD83D' }] } as never),
+      ],
+      [
+        'savePolicy',
+        'rules[0].metadata.note',
+        (admin) => admin.savePolicy({ ...policy, rules: [{ ...rule, metadata: { note: '\uDFFF' } }] } as never),
+      ],
+    ])('%s refuses such text in %s too, which no store keeps as it is', async (_method, where, write) => {
       const { adapter, engine } = buildEngine()
-      const cut = 'Owned by the team \uD83D'
-      await engine.admin.saveRole({
-        ...role,
-        description: cut,
-        id: 'cut',
-        metadata: { 'k\uD800': 'v\uDBFF' },
-        name: 'Editor \uD83D',
-        permissions: [{ action: 'read\uDC00', resource: 'post\uDBFF' }],
-      } as never)
-      await engine.admin.savePolicy({
-        ...policy,
-        description: cut,
-        id: 'cut',
-        name: 'Cut \uD83D',
-        rules: [{ ...rule, description: cut, id: 'r\uD800', metadata: { note: cut } }],
-      } as never)
-      expect((await adapter.getRole('cut'))?.name).toBe('Editor \uD83D')
-      expect((await adapter.getPolicy('cut'))?.description).toBe(cut)
+      const before = [await adapter.listPolicies(), await adapter.listRoles()]
+      const refused = await refusal(write(engine.admin))
+      const at = where.startsWith('a key') ? where.slice('a key of "'.length, -1) : where
+      expect(refused.issues).toEqual([
+        `INVALID_TYPE at "${at}": ${where.startsWith('a key') ? where : `"${where}"`} must be well-formed text: a ` +
+          'store keeps text as UTF-8, where half of a surrogate pair becomes U+FFFD or is refused',
+      ])
+      expect([await adapter.listPolicies(), await adapter.listRoles()]).toEqual(before)
+    })
+
+    // SECURITY: Postgres refuses U+0000 in text and in `jsonb`, so such a row failed at the write, in the middle of an
+    // import.
+    it.each<[string, string, (admin: Admin) => Promise<unknown>]>([
+      ['savePolicy', 'name', (admin) => admin.savePolicy({ ...policy, name: 'a\u0000b' } as never)],
+      [
+        'savePolicy',
+        'rules[0].description',
+        (admin) => admin.savePolicy({ ...policy, rules: [{ ...rule, description: 'a\u0000b' }] } as never),
+      ],
+      [
+        'savePolicy',
+        'a key of "rules[0].metadata"',
+        (admin) => admin.savePolicy({ ...policy, rules: [{ ...rule, metadata: { 'a\u0000b': 1 } }] } as never),
+      ],
+      ['saveRole', 'scope', (admin) => admin.saveRole({ ...role, scope: 'org\u0000' } as never)],
+      ['saveRole', 'metadata.note', (admin) => admin.saveRole({ ...role, metadata: { note: '\u0000' } } as never)],
+    ])('%s refuses U+0000 in %s', async (_method, where, write) => {
+      const { adapter, engine } = buildEngine()
+      const before = [await adapter.listPolicies(), await adapter.listRoles()]
+      const refused = await refusal(write(engine.admin))
+      const at = where.startsWith('a key') ? where.slice('a key of "'.length, -1) : where
+      expect(refused.issues).toEqual([
+        `INVALID_TYPE at "${at}": ${where.startsWith('a key') ? where : `"${where}"`} must not hold U+0000, which ` +
+          'Postgres refuses in text and in JSON',
+      ])
+      expect([await adapter.listPolicies(), await adapter.listRoles()]).toEqual(before)
     })
 
     it('revokeRole, revokeRoles, deleteRole and deletePolicy still reach the adapter, so what such an id holds can go', async () => {
@@ -517,6 +565,132 @@ describe('engine.admin input validation', () => {
       expect(await adapter.getSubjectScopedRoles('user-\uD83D\uDE00')).toEqual([
         { role: 'r\uD83D\uDE00', scope: 'org-\uD83D\uDE00' },
       ])
+    })
+  })
+
+  // SECURITY: `import` writes row by row. A row the SQL schemas refuse stopped it halfway, with the allows before it
+  // written and the denies after it not. A value a store keeps as another can turn a deny into one that never applies.
+  // Each is refused before the first write, and only on a write: a row 6.0.0 stored that way is still read.
+  describe('a value a store refuses or keeps as another', () => {
+    const rule = {
+      actions: ['read'],
+      conditions: { all: [] },
+      effect: 'deny',
+      id: 'r',
+      priority: 1,
+      resources: ['post'],
+    }
+    const policy = { algorithm: 'deny-overrides', id: 'p', name: 'P', rules: [rule] }
+    const role = { id: 'r', name: 'R', permissions: [{ action: 'read', resource: 'post' }] }
+    const level = (value: unknown) => ({ all: [{ field: 'subject.attributes.level', operator: 'lt', value }] })
+    const VERSION = 'must be a whole number from 1 to 2147483647, which the SQL stores keep in an integer column'
+    const NAME = 'must be text with a character other than white space, which the SQL stores refuse'
+    const SCOPE = 'must hold a character other than white space, which the SQL stores refuse'
+    const FINITE = 'must be a finite number: a store keeps a row as JSON, where NaN and Infinity become null'
+    const CASES: [what: string, kind: 'policy' | 'role', issue: string, row: object][] = [
+      ['a version of 0', 'policy', `INVALID_TYPE at "version": "version" ${VERSION}`, { ...policy, version: 0 }],
+      ['a version of 1.5', 'policy', `INVALID_TYPE at "version": "version" ${VERSION}`, { ...policy, version: 1.5 }],
+      [
+        'a version of 2^31',
+        'policy',
+        `INVALID_TYPE at "version": "version" ${VERSION}`,
+        { ...policy, version: 2 ** 31 },
+      ],
+      [
+        'a version of NaN',
+        'policy',
+        `INVALID_TYPE at "version": "version" ${VERSION}`,
+        { ...policy, version: Number.NaN },
+      ],
+      ['a name of white space', 'policy', `MISSING_FIELD at "name": "name" ${NAME}`, { ...policy, name: ' \t' }],
+      ['a name of U+0085', 'policy', `MISSING_FIELD at "name": "name" ${NAME}`, { ...policy, name: '\u0085' }],
+      ['a name of U+00A0', 'policy', `MISSING_FIELD at "name": "name" ${NAME}`, { ...policy, name: '\u00a0' }],
+      ['a name of white space', 'role', `MISSING_FIELD at "name": "name" ${NAME}`, { ...role, name: ' ' }],
+      ['an empty name', 'role', `MISSING_FIELD at "name": "name" ${NAME}`, { ...role, name: '' }],
+      ['no name', 'role', `MISSING_FIELD at "name": "name" ${NAME}`, { ...role, name: undefined }],
+      ['a name that is a number', 'role', `MISSING_FIELD at "name": "name" ${NAME}`, { ...role, name: 5 }],
+      ['a scope of white space', 'role', `INVALID_TYPE at "scope": "scope" ${SCOPE}`, { ...role, scope: ' ' }],
+      [
+        'a condition value of Infinity',
+        'policy',
+        `INVALID_TYPE at "rules[0].conditions.all[0].value": "rules[0].conditions.all[0].value" ${FINITE}`,
+        { ...policy, rules: [{ ...rule, conditions: level(Number.POSITIVE_INFINITY) }] },
+      ],
+      [
+        'a condition value of NaN',
+        'policy',
+        `INVALID_TYPE at "rules[0].conditions.all[0].value": "rules[0].conditions.all[0].value" ${FINITE}`,
+        { ...policy, rules: [{ ...rule, conditions: level(Number.NaN) }] },
+      ],
+      [
+        'rule metadata of -Infinity',
+        'policy',
+        `INVALID_TYPE at "rules[0].metadata.n": "rules[0].metadata.n" ${FINITE}`,
+        { ...policy, rules: [{ ...rule, metadata: { n: Number.NEGATIVE_INFINITY } }] },
+      ],
+      [
+        'a permission condition value of NaN',
+        'role',
+        `INVALID_TYPE at "permissions[0].conditions.all[0].value": "permissions[0].conditions.all[0].value" ${FINITE}`,
+        { ...role, permissions: [{ action: 'read', conditions: level(Number.NaN), resource: 'post' }] },
+      ],
+    ]
+
+    it.each(CASES)('a save refuses %s in a %s, and stores nothing', async (_what, kind, issue, row) => {
+      const { adapter, engine } = buildEngine()
+      const before = [await adapter.listPolicies(), await adapter.listRoles()]
+      const save = kind === 'policy' ? engine.admin.savePolicy(row as never) : engine.admin.saveRole(row as never)
+      const err = await save.then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED')).toEqual({
+        issues: [issue],
+        kind,
+      })
+      expect([await adapter.listPolicies(), await adapter.listRoles()]).toEqual(before)
+    })
+
+    it.each(['merge', 'replace'] as const)('import in %s mode refuses each before its first write', async (mode) => {
+      for (const [, kind, issue, row] of CASES) {
+        const { adapter, engine } = buildEngine()
+        await adapter.savePolicy({ ...policy, id: 'deny-old' } as never)
+        const before = [await adapter.listPolicies(), await adapter.listRoles()]
+        const writes = [
+          vi.spyOn(adapter, 'savePolicy'),
+          vi.spyOn(adapter, 'saveRole'),
+          vi.spyOn(adapter, 'deletePolicy'),
+          vi.spyOn(adapter, 'deleteRole'),
+        ]
+        const allow = { ...policy, id: 'allow-all', rules: [{ ...rule, effect: 'allow', resources: ['*'] }] }
+        const snapshot = {
+          exportedAt: '',
+          policies: kind === 'policy' ? [allow, row] : [allow],
+          roles: kind === 'role' ? [role, { ...row, id: 'r2' }] : [role],
+          schemaVersion: 1,
+        }
+        const err = await engine.admin.import(snapshot as never, { mode }).then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+        expect(metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED')).toEqual({
+          issues: [issue],
+          kind,
+        })
+        for (const write of writes) expect(write).not.toHaveBeenCalled()
+        expect([await adapter.listPolicies(), await adapter.listRoles()]).toEqual(before)
+      }
+    })
+
+    it('CONTROL: a version of 1 or 2147483647, a one-letter name, -0 and a whole surrogate pair are taken', async () => {
+      const { adapter, engine } = buildEngine()
+      await engine.admin.savePolicy({ ...policy, version: 1 } as never)
+      await engine.admin.savePolicy({ ...policy, id: 'p2', name: 'x', version: 2147483647 } as never)
+      await engine.admin.saveRole({ ...role, name: ' x ', scope: 'org\u{1F986}' } as never)
+      const zero = { ...rule, conditions: level(-0), metadata: { n: 1e308 } }
+      await engine.admin.savePolicy({ ...policy, id: 'p3', rules: [zero] } as never)
+      expect((await adapter.listPolicies()).map((p) => p.id)).toEqual(['p', 'p2', 'p3'])
+      expect((await adapter.getRole('r'))?.scope).toBe('org\u{1F986}')
     })
   })
 

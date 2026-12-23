@@ -1,12 +1,8 @@
 import { iamAssertAssignableScope } from '../../shared/scope'
+import { assertStorableRow } from '../../shared/storable'
 import { iamAsRoleLiteral } from '../../shared/tenant-literals'
 import { textListProblem } from '../../shared/text-list'
-import {
-  assertWellFormedId,
-  assertWellFormedRow,
-  illFormedRequestText,
-  isWellFormedText,
-} from '../../shared/well-formed'
+import { assertWellFormedId, illFormedRequestText, isWellFormedText } from '../../shared/well-formed'
 import type { Batch } from '../batch'
 import { appliedRows, batchResult, loopFallback } from '../batch'
 import { matchesUnconditionally } from '../conditions/conditions'
@@ -1020,7 +1016,7 @@ export function createAdmin<
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       const { validatePolicy } = await _getValidate()
       assertValidOrThrow('policy', validatePolicy(policy))
-      assertWellFormedRow('policy', policy)
+      assertStorableRow('policy', policy)
       const [policies, roles] = await storedRowsToCount()
       await assertStoreFits('policy', rowsAfterWrite(policies, [policy]), roles)
       await writeThenInvalidate(
@@ -1049,7 +1045,7 @@ export function createAdmin<
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       const { validateRole } = await _getValidate()
       assertValidOrThrow('role', validateRole(role))
-      assertWellFormedRow('role', role)
+      assertStorableRow('role', role)
       const [policies, roles] = await storedRowsToCount()
       await assertStoreFits('role', policies, rowsAfterWrite(roles, [role]))
       await writeThenInvalidate(
@@ -1213,8 +1209,9 @@ export function createAdmin<
       const { validatePolicy, validateRole } = await _getValidate()
       for (const p of snapshot.policies) assertValidOrThrow('policy', validatePolicy(p))
       for (const r of snapshot.roles) assertValidOrThrow('role', validateRole(r))
-      for (const p of snapshot.policies) assertWellFormedRow('policy', p)
-      for (const r of snapshot.roles) assertWellFormedRow('role', r)
+      // SECURITY: and every value a store would refuse, which would stop the import at that row.
+      for (const p of snapshot.policies) assertStorableRow('policy', p)
+      for (const r of snapshot.roles) assertStorableRow('role', r)
 
       const mode = options.mode ?? 'merge'
       // `replace` deletes the stored rows it does not bring, so it must read every one, and one it cannot read stops it.

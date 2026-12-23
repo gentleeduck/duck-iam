@@ -964,21 +964,23 @@ thrown as `IAM_UNREADABLE_POLICY` or `IAM_UNREADABLE_ROLE`. What is compared is
 the id, `targets` and the `conditions` of each rule of a policy, and the id,
 `scope`, `inherits`, and the `scope` and `conditions` of each permission of a
 role: `illFormedComparedTextIn` in `src/shared/well-formed.ts`, the set the
-engine checks on a load, a save and an import too. A name, a description or
-metadata is compared with nothing, so a 6.0.0 row with such text only there, a
-name cut inside an emoji say, stays readable. The `detail` names the text and
+engine checks on a load too. A name, a description or metadata is compared
+with nothing, so a 6.0.0 row with such text only there, a name cut inside an
+emoji say, stays readable. The `detail` names the text and
 what to do: an id that is not well-formed says to save the row again under a
 well-formed id and delete this one. The field must still be the id exactly. A
-regex finds a lone surrogate (Node 18 has no `isWellFormed`), and the walk runs
+regex finds a lone surrogate in the raw JSON, and the walk runs
 only when the row's JSON may hold one, a literal or a `\uD800` to `\uDFFF`
 escape, so a load costs one regex test per row and a check costs nothing.
 
-The writes refuse what the read would: `saveRole` and `savePolicy` with
-`IAM_VALIDATION_FAILED`, `INVALID_TYPE` at the path of the text
-(`assertKeepableRow`), and `assignRole` a role or scope with
-`IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`. The engine's `import` checks the same
-set on every row before it writes any, so a refused row cannot stop it halfway
-with an allow written and the deny after it not. A grant can still be taken
+The writes refuse more than the read: `saveRole` and `savePolicy` refuse such
+text anywhere in the row, keys included, with `IAM_VALIDATION_FAILED`,
+`INVALID_TYPE` at the path of the text, as every adapter does through
+`iamAssertSavablePolicy` and `iamAssertSavableRole` (`assertStorableRow`). A
+snapshot taken from Redis could hold such text in a description, which a SQL
+store refuses. `assignRole` refuses such a role or scope with
+`IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`. The engine's `import` checks every row
+the same way before it writes any. A grant can still be taken
 away: `revokeRole` with such an id looks for the member as Redis keeps it
 (`asRedisKeepsIt`, the same as `Buffer.from(id, 'utf8').toString('utf8')`), and
 `deleteRole` sweeps the grants in that form. It strips an `inherits` edge when

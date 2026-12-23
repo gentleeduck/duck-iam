@@ -64,6 +64,50 @@ describe('every adapter refuses to save a row its reads would drop', () => {
   })
 })
 
+// SECURITY: a row Postgres or MySQL refuses failed in the middle of an import, after the allows before it were written
+// and before the denies after it. A row a store keeps as other values could lose a deny. Every adapter refuses both at
+// the write, and only there: its reads still take a row 6.0.0 stored that way.
+describe('every adapter refuses a row a store would refuse or keep as another', () => {
+  const rule = { actions: ['read'], conditions: { all: [] }, effect: 'deny', id: 'r', priority: 1, resources: ['post'] }
+  const policy = { algorithm: 'deny-overrides', id: 'p1', name: 'P', rules: [rule] }
+  const role = { id: 'r1', name: 'R', permissions: [{ action: 'read', resource: 'post' }] }
+  const ROWS: [what: string, kind: 'policy' | 'role', row: object][] = [
+    ['half of a surrogate pair in a description', 'policy', { ...policy, description: 'Cut \uD83D' }],
+    ['half of a surrogate pair in a rule id', 'policy', { ...policy, rules: [{ ...rule, id: 'r\uDC00' }] }],
+    ['half of a surrogate pair in a metadata key', 'role', { ...role, metadata: { 'k\uD800': 1 } }],
+    ['U+0000 in a name', 'role', { ...role, name: 'a\u0000b' }],
+    ['U+0000 in rule metadata', 'policy', { ...policy, rules: [{ ...rule, metadata: { note: '\u0000' } }] }],
+    ['a version of 0', 'policy', { ...policy, version: 0 }],
+    ['a name of white space', 'policy', { ...policy, name: '\u0085 ' }],
+    ['no name', 'role', { ...role, name: undefined }],
+    ['a scope of white space', 'role', { ...role, scope: '\t' }],
+    [
+      'a condition value of Infinity',
+      'policy',
+      {
+        ...policy,
+        rules: [
+          { ...rule, conditions: { all: [{ field: 'subject.id', operator: 'lt', value: Number.POSITIVE_INFINITY }] } },
+        ],
+      },
+    ],
+  ]
+  const CASES = ADAPTERS.flatMap((adapter) => ROWS.map(([what, kind, row]) => [adapter, what, kind, row] as const))
+
+  it.each(CASES)('%s refuses %s', (adapter, _what, kind, row) => {
+    const save = () => (kind === 'policy' ? iamAssertSavablePolicy(adapter, row) : iamAssertSavableRole(adapter, row))
+    expect(save).toThrow('IAM_VALIDATION_FAILED')
+  })
+
+  it.each(ADAPTERS)('CONTROL: %s takes a whole surrogate pair, -0 and a large number', (adapter) => {
+    const metadata = { 'k\u{1F986}': 'v\u{1F986}', n: 1e308, z: -0 }
+    expect(() =>
+      iamAssertSavablePolicy(adapter, { ...policy, description: 'Duck \u{1F986}', version: 3 }),
+    ).not.toThrow()
+    expect(() => iamAssertSavableRole(adapter, { ...role, metadata, name: ' R ', scope: 'org-1' })).not.toThrow()
+  })
+})
+
 describe('the memory adapter refuses the write instead of storing it', () => {
   /**
    * An empty `actions` list is an error-level `MISSING_FIELD`, and stays typed so no cast is needed.

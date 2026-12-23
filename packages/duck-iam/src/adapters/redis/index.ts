@@ -127,29 +127,6 @@ function assertKeepableSubjectId(subjectId: string): void {
 }
 
 /**
- * Refuses a row whose `json` holds text that is not well-formed where the read path would refuse it, the set the
- * engine's own save and import check ({@link illFormedComparedTextIn}).
- * NOTE: `JSON.stringify` writes a lone surrogate as an escape, so a row without one is passed by one regex test.
- */
-function assertKeepableRow(kind: 'policy' | 'role', json: string): void {
-  if (!MAY_HOLD_LONE_SURROGATE.test(json)) return
-  const found = illFormedComparedTextIn(kind, JSON.parse(json))
-  if (found === undefined) return
-  // The path never quotes a key, since the message goes back to whoever sent the row.
-  const where = found.path === '' ? 'the row' : `"${found.path}"`
-  throwIamValidationFailed(kind, [
-    {
-      code: 'INVALID_TYPE',
-      message:
-        `${found.key ? `a key of ${where}` : where} must be well-formed text: Redis keeps an id in a field or a grant as UTF-8, ` +
-        'where a lone surrogate becomes U+FFFD',
-      path: found.path,
-      type: 'error',
-    },
-  ])
-}
-
-/**
  * Redis-backed adapter using hashes and sets.
  * INFO: keys are `${p}policies` (hash), `${p}roles` (hash), `${p}assignments:${id}` (set of `roleId\x00scope`)
  * and `${p}attrs:${id}` (JSON string), where `p` is `keyPrefix`.
@@ -434,9 +411,7 @@ export class IamRedisAdapter<
   /** Stores or overwrites a policy under its id. Refuses text that is not well-formed, which Redis cannot keep. */
   async savePolicy(p: AccessControl.IPolicy<TAction, TResource, TRole>): Promise<void> {
     iamAssertSavablePolicy('redis', p)
-    const json = JSON.stringify(iamNormalizePolicy(p))
-    assertKeepableRow('policy', json)
-    await this._client.hset(this._policiesKey(), p.id, json)
+    await this._client.hset(this._policiesKey(), p.id, JSON.stringify(iamNormalizePolicy(p)))
   }
 
   /** Removes a policy by id. */
@@ -467,9 +442,7 @@ export class IamRedisAdapter<
   /** Stores or overwrites a role under its id. Refuses text that is not well-formed, which Redis cannot keep. */
   async saveRole(r: AccessControl.IRole<TAction, TResource, TRole, TScope>): Promise<void> {
     iamAssertSavableRole('redis', r)
-    const json = JSON.stringify(r)
-    assertKeepableRow('role', json)
-    await this._client.hset(this._rolesKey(), r.id, json)
+    await this._client.hset(this._rolesKey(), r.id, JSON.stringify(r))
   }
 
   /**

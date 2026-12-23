@@ -1,0 +1,126 @@
+import { throwIamValidationFailed } from '../core/errors'
+import { isWellFormedText } from './well-formed'
+
+/**
+ * Whether no store keeps `text` as it is. Half of a surrogate pair on its own becomes U+FFFD in a text column and in
+ * Redis, and Postgres `jsonb` and MySQL `JSON` refuse it. Postgres refuses U+0000 in text and in `jsonb`.
+ */
+function isUnkeepable(text: string): boolean {
+  return text.includes('\u0000') || !isWellFormedText(text)
+}
+
+/**
+ * A name or a scope the SQL schemas refuse as blank. Their checks read white space as Postgres `[[:space:]]` and
+ * MySQL's ICU `[[:space:]]` do, which between them take JavaScript's `\s` and U+0085.
+ */
+const BLANK = /^[\s\u0085]*$/u
+
+/** The largest `version` a Postgres or MySQL `integer` column keeps. */
+const MAX_VERSION = 2_147_483_647
+
+/** What a store cannot keep, and where it is. For a key, `path` is the object that holds it. */
+interface IUnkeepable {
+  readonly path: string
+  readonly key: boolean
+  readonly what: 'half of a surrogate pair' | 'U+0000' | 'a number JSON has not'
+}
+
+/**
+ * Throws `IAM_VALIDATION_FAILED` for a policy or role that a store would refuse, or keep as other values. Asked on a
+ * write and never on a read, so a row 6.0.0 stored that way is still read.
+ * SECURITY: `import` writes row by row. A row the store refused stopped it there, with the allows before it written and
+ * the denies after it not, and a store that keeps another value, such as `null` for `Infinity` in a condition, can make
+ * a deny that applied one that never does.
+ * NOTE: it does not know the column sizes of a schema. MySQL refuses an id or a name over 191 characters, a description
+ * over 1,024, and JSON nested deeper than 100.
+ */
+export function assertStorableRow(kind: 'policy' | 'role', row: unknown): void {
+  if (typeof row !== 'object' || row === null) return
+  const problem = fieldProblem(kind, row as Record<string, unknown>) ?? textProblem(row)
+  if (problem === undefined) return
+  throwIamValidationFailed(kind, [{ type: 'error', ...problem }])
+}
+
+type IProblem = { readonly code: 'INVALID_TYPE' | 'MISSING_FIELD'; readonly message: string; readonly path: string }
+
+/** The fields a SQL schema keeps in a column of their own, with a type or a check of its own. */
+function fieldProblem(kind: 'policy' | 'role', row: Record<string, unknown>): IProblem | undefined {
+  if (kind === 'policy' && row.version !== undefined) {
+    const { version } = row
+    if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version > MAX_VERSION) {
+      return {
+        code: 'INVALID_TYPE',
+        message: `"version" must be a whole number from 1 to ${MAX_VERSION}, which the SQL stores keep in an integer column`,
+        path: 'version',
+      }
+    }
+  }
+  if (typeof row.name !== 'string' || BLANK.test(row.name)) {
+    return {
+      code: 'MISSING_FIELD',
+      message: '"name" must be text with a character other than white space, which the SQL stores refuse',
+      path: 'name',
+    }
+  }
+  if (kind === 'role' && typeof row.scope === 'string' && BLANK.test(row.scope)) {
+    return {
+      code: 'INVALID_TYPE',
+      message: '"scope" must hold a character other than white space, which the SQL stores refuse',
+      path: 'scope',
+    }
+  }
+  return undefined
+}
+
+/** The first text, key or number anywhere in `row` that a store cannot keep. */
+function textProblem(row: object): IProblem | undefined {
+  const found = firstUnkeepable(row)
+  if (found === undefined) return undefined
+  const where = found.path === '' ? 'the row' : `"${found.path}"`
+  const named = found.key ? `a key of ${where}` : where
+  const why =
+    found.what === 'half of a surrogate pair'
+      ? 'must be well-formed text: a store keeps text as UTF-8, where half of a surrogate pair becomes U+FFFD or is refused'
+      : found.what === 'U+0000'
+        ? 'must not hold U+0000, which Postgres refuses in text and in JSON'
+        : 'must be a finite number: a store keeps a row as JSON, where NaN and Infinity become null'
+  // The message names where it is, never the text, since it goes back to whoever sent the row.
+  return { code: 'INVALID_TYPE', message: `${named} ${why}`, path: found.path }
+}
+
+/**
+ * A walk over every value and key of `value`.
+ * NOTE: a stack, not recursion, so a deep row cannot overflow it; each object is entered once, so a cycle ends.
+ */
+function firstUnkeepable(value: object): IUnkeepable | undefined {
+  const seen = new Set<object>()
+  const stack: [unknown, string][] = [[value, '']]
+  while (stack.length > 0) {
+    const [node, path] = stack.pop() as [unknown, string]
+    if (typeof node === 'string') {
+      if (isUnkeepable(node)) return { key: false, path, what: whatIn(node) }
+      continue
+    }
+    if (typeof node === 'number') {
+      if (!Number.isFinite(node)) return { key: false, path, what: 'a number JSON has not' }
+      continue
+    }
+    if (typeof node !== 'object' || node === null || seen.has(node)) continue
+    seen.add(node)
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i--) stack.push([node[i], `${path}[${i}]`])
+      continue
+    }
+    const keys = Object.keys(node)
+    for (const key of keys) if (isUnkeepable(key)) return { key: true, path, what: whatIn(key) }
+    for (let i = keys.length - 1; i >= 0; i--) {
+      const key = keys[i] as string
+      stack.push([(node as Record<string, unknown>)[key], path === '' ? key : `${path}.${key}`])
+    }
+  }
+  return undefined
+}
+
+function whatIn(text: string): IUnkeepable['what'] {
+  return isWellFormedText(text) ? 'U+0000' : 'half of a surrogate pair'
+}
