@@ -118,7 +118,7 @@ The engine also refuses result sets over `maxPolicies` / `maxRoles` (both defaul
 
 ### Role store
 
-Identical semantics to the policy store, with one addition: `deleteRole` must take the grants with it, and the role's id out of every other role's `inherits`. Keeping the orphan is not the harmless option - a role later recreated under the same id goes back to everyone who once held it, directly or through a role that inherited it, with nobody granting anything.
+Identical semantics to the policy store, with one addition: `deleteRole` must take the grants with it, and the role's id out of every other role's `inherits`. Keeping the orphan is not the harmless option - a role later recreated under the same id goes back to everyone who once held it, directly or through a role that inherited it, with nobody granting anything. When you take the id out, write `inherits` alone, and only where the row still holds the value you read, then read the row again and retry when it does not. Writing back the whole role as you read it undoes a `saveRole` made meanwhile, and an upsert of it stores again a role another admin deleted meanwhile.
 
 ### Subject store
 

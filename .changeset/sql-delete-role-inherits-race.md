@@ -1,0 +1,46 @@
+---
+'@gentleduck/iam': patch
+---
+
+**A role saved while `deleteRole` runs on Prisma is no longer written back as it was before.** This is a weakness of
+6.0.0. `deleteRole` read every role once, then upserted each role that inherited the deleted one whole, as it had read
+it. A `saveRole` that landed meanwhile on such a role was undone, a permission or an inherit it took away included, so
+the role's holders got them back. A role another admin deleted meanwhile was stored again, with its permissions. The
+adapter now writes `inherits` alone, with `accessRole.updateMany`, and only where the row still holds the `inherits` it
+read. `updateMany` creates no row, so a role deleted meanwhile stays deleted. A row that changed is read again and
+written from what it holds now, five times at most. Then `deleteRole` warns through `console.warn`, as
+`[@gentleduck/iam:prisma] unfinished sweep "roles:<id>": <message>`, and rejects. The role and its grants are gone by
+then, so call `deleteRole` again to take away the edges that are left.
+
+**How Prisma compares `inherits` depends on the database.** Postgres compares the shipped `String[]` column as arrays,
+in order. MySQL compares a `Json` column as a set, so a save meanwhile that only reorders the parents, or names one
+twice, is written over, with the same parents. SQLite compares a `Json` column as the text it holds, so a row another
+writer stored with other spacing never equals what was read from it. There the adapter compares the row's `updatedAt`
+instead, which misses a second save within the same millisecond. A SQLite table without `updatedAt` cannot be compared
+that way: `deleteRole` warns and rejects. Save that role again through the adapter, then call `deleteRole` again.
+
+**A Prisma client of your own needs `accessRole.updateMany`.** `IamPrisma.ILike` gains it as an optional method, so a
+client of your own without it still type-checks. Every Prisma client has it. Without it `deleteRole` cannot take the
+deleted role out of the roles that inherit it, so it warns for each of them and rejects, where 6.0.0 upserted them.
+Add `updateMany` to such a client, then call `deleteRole` again.
+
+**An inherit taken away while `deleteRole` runs on Drizzle no longer comes back.** This is a weakness of 6.0.0.
+`deleteRole` read every role once, then set the `inherits` of each role that inherited the deleted one over whatever
+the row held by then. An inherit that a `saveRole` took away meanwhile came back, and with it the permissions of that
+parent for the role's holders. The `UPDATE` now holds only where `inherits` is still the value that was read. Postgres
+and MySQL compare it as JSON, exact and in order, and SQLite compares the text. The row is read again after each
+write, and a row that changed is written from what it holds now, five times at most. Then `deleteRole` reports it
+through `onPolicyError`, with `rowId: "roles:<id>"`, and rejects, so call it again. A permission saved meanwhile was
+already kept on 6.0.0, and a role deleted meanwhile already stayed deleted, since Drizzle wrote `inherits` alone.
+
+**A role row that cannot be read no longer stops the rewrite on Prisma and Drizzle.** This is a weakness of 6.0.0. The
+rewrite stopped at the first role row it could not read and rejected with `IAM_UNREADABLE_ROLE`. The roles after that
+row kept their edge to the deleted id, so a role saved again under the id reached their holders. The rewrite now
+reports that row, goes on with the other roles, and rejects with `IAM_UNREADABLE_ROLE` once they are written. Fix or
+delete that row, then call `deleteRole` again, since the row may inherit the deleted role too.
+
+**Check after the upgrade.** If admins could change roles at the same time on 6.0.0, check the roles that inherited a
+role deleted then. On Prisma and Drizzle, look for an inherit an admin took away that is back. On Prisma, also look for
+a permission taken away that is back, and for a role deleted at the same time that is back, and delete it again. If a
+`deleteRole` rejected with `IAM_UNREADABLE_ROLE` on either adapter, fix or delete the row it named, then call
+`deleteRole` again: it takes away the edges that 6.0.0 left on the roles after that row.

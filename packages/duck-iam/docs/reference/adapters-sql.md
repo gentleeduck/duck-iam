@@ -159,7 +159,18 @@ Constraints on every dialect:
   place a role id is written down — `iam_roles.inherits` is a JSON array, not a
   referencing column — so `deleteRole` sweeps those edges itself
   (`iamRoleWithoutInherit`), on every adapter but http, which leaves it to the
-  server.
+  server. Drizzle and Prisma read every role once, then write `inherits` alone,
+  and only where the row still holds the value they read: Drizzle compares it as
+  JSON on Postgres and MySQL and as text on SQLite, and Prisma with
+  `updateMany` and `inherits: { equals }`, or the row's `updatedAt` on SQLite,
+  where that compares the text. A `saveRole` made meanwhile keeps what it
+  saved, and a role deleted meanwhile stays deleted. A row that changed is read
+  again and written from what it holds now, five times at most; then
+  `deleteRole` reports it, with `rowId: "roles:<id>"`, and rejects. Up to 6.0.0
+  Prisma upserted each role whole as read, so a permission or an inherit taken
+  away meanwhile came back, and a role another admin had deleted meanwhile was
+  stored again. Drizzle set `inherits` over whatever the row held, so an inherit
+  taken away meanwhile came back.
 - `uq_iam_assignments_subject_role_scope` — see the NULL note below. SQLite has a
   second one, `uq_iam_assignments_subject_role_global`.
 - `idx_iam_assignments_subject`, `idx_iam_assignments_role`,
