@@ -121,8 +121,9 @@ U+FFFD in the id and scope columns of your IAM tables: the Drizzle adapter page 
 that keeps such text as it was written, such as SQLite's JSON columns or the file adapter, can also hold a policy or
 role with it in a target, a scope, an `inherits` edge or a condition. Every check denies after the upgrade until such a
 row is saved again with well-formed text, and `onPolicyError` names it. The engine reads every stored policy and role
-for such text when it builds its table, so the first check after a policy or role changes takes longer: about 20
-microseconds more for 100 roles with conditions, and about 0.2 ms more for 1,000.
+for such text when it builds its table, so the first check of an engine, and the first after a policy or role changes,
+takes longer: about 25 microseconds more for 100 roles with conditions, 95 against 71 in `bun run bench role-count`, and
+about a quarter of a millisecond more for 1,000.
 
 **The file adapter keeps the store's file mode and group.** A write renames a temp file over the store, and the temp
 file got the process default mode and the process's group. Under the usual umask of 022, a store kept at `0600` became
