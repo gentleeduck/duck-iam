@@ -513,6 +513,119 @@ describe('a request field that holds text that is not well-formed', () => {
     }
   })
 
+  // SECURITY: the scoped roles are merged for the scope the request names, before `beforeEvaluate` runs. A hook that
+  // then turns `org\uD800` into `org\uFFFD` passed the check after it, while the ban held at `org\uFFFD` was never
+  // merged: a wrong allow.
+  describe('a scope a hook makes well-formed after the scoped roles were merged', () => {
+    const BAN: AccessControl.IPolicy = { ...policyDenying({}), id: 'ban', targets: { roles: ['banned'] } }
+    const asStored = (req: IamRequest.IAccessRequest) => ({
+      ...req,
+      scope: req.scope?.replace(/[\uD800-\uDFFF]/gu, '\uFFFD'),
+    })
+    const banned = async (config: object) => {
+      const built = build(config, [BAN], { beforeEvaluate: asStored })
+      await built.adapter.saveRole({ id: 'banned', name: 'Banned', permissions: [] })
+      await built.adapter.assignRole('u1', 'banned', 'org\uFFFD')
+      return built
+    }
+    const { resource } = REQUEST
+
+    it.each(ENGINES)('%s: can(), check() and permissions() deny', async (_mode, config) => {
+      for (const scopeMode of ['flat', 'hierarchical'] as const) {
+        const { engine, errors } = await banned({ ...config, scopeMode })
+        expect(await engine.can('u1', 'read', resource, undefined, 'org\uD800')).toBe(false)
+        expect(allowedOf(await engine.check('u1', 'read', resource, undefined, 'org\uD800'))).toBe(false)
+        const answers = await engine.permissions('u1', [{ action: 'read', resource: 'post', scope: 'org\uD800' }])
+        expect(answers).toEqual({ '@org\uD800:read:post': false })
+        expect(errors).toEqual(Array.from({ length: 3 }, () => notWellFormed('scope')))
+      }
+    })
+
+    it.each(ENGINES)('%s: authorize() denies a subject it was handed', async (_mode, config) => {
+      const { engine, errors } = await banned(config)
+      const subject = {
+        attributes: {},
+        id: 'u1',
+        roles: ['staff'],
+        scopedRoles: [{ role: 'banned', scope: 'org\uFFFD' }],
+      }
+      expect(allowedOf(await engine.authorize({ ...REQUEST, scope: 'org\uD800', subject }))).toBe(false)
+      expect(errors).toEqual([notWellFormed('scope')])
+    })
+
+    it('explain() rejects', async () => {
+      const { engine } = await banned({ mode: 'development' })
+      const problem = engine.explain('u1', 'read', resource, undefined, 'org\uD800').catch(problemOf)
+      expect(await problem).toEqual(notWellFormed('scope'))
+    })
+
+    it.each(ENGINES)('CONTROL: %s: the ban applies where the request names its scope', async (_mode, config) => {
+      const { engine, errors } = await banned(config)
+      expect(await engine.can('u1', 'read', resource, undefined, 'org\uFFFD')).toBe(false)
+      expect(await engine.can('u1', 'read', resource, undefined, 'org-1')).toBe(true)
+      expect(errors).toEqual([])
+    })
+  })
+
+  // A subject the caller built was never looked up by its id, so the engine checks its text as it checks the request's.
+  describe('a subject the caller built', () => {
+    const SUBJECTS = [
+      ['subject.id', { id: 'u\uD800' }],
+      ['subject.roles[1]', { roles: ['staff', 'banned\uDFFF'] }],
+      // In a scope the request does not name, so the role is not merged into `subject.roles`, which would name it there.
+      ['subject.scopedRoles[0].role', { scopedRoles: [{ role: 'banned\uDBFF', scope: 'org-2' }] }],
+      ['subject.scopedRoles[1].scope', { scopedRoles: [{ role: 'staff' }, { role: 'banned', scope: 'org\uDC00' }] }],
+    ] as const
+    const withSubject = (fields: object) =>
+      ({ ...REQUEST, subject: { ...REQUEST.subject, ...fields } }) as IamRequest.IAccessRequest
+
+    it.each(ENGINES)('%s: authorize() denies and says which field', async (_mode, config) => {
+      const { engine, errors } = build(config, [])
+      for (const [, fields] of SUBJECTS) {
+        expect(allowedOf(await engine.authorize(withSubject(fields)))).toBe(false)
+      }
+      expect(errors).toEqual(SUBJECTS.map(([field]) => notWellFormed(field)))
+    })
+
+    it('the evaluators that run without an engine throw', () => {
+      const policy = policyDenying({})
+      for (const [field, fields] of SUBJECTS) {
+        const request = withSubject(fields)
+        for (const evaluate of [
+          () => iamEvaluate([policy], request),
+          () => iamEvaluatePolicy(policy, request),
+          () => iamEvaluatePolicyFast(policy, request),
+          () =>
+            explainEvaluation([policy], request, 'deny', {
+              originalRoles: [],
+              scopedRolesApplied: [],
+              subjectId: 'u1',
+            }),
+        ]) {
+          let error: unknown
+          try {
+            evaluate()
+          } catch (err) {
+            error = err
+          }
+          expect(problemOf(error)).toEqual(notWellFormed(field))
+        }
+      }
+    })
+
+    it.each(ENGINES)('CONTROL: %s: a subject with a whole pair in each field is allowed', async (_mode, config) => {
+      const { engine, errors } = build(config, [])
+      const subject = {
+        attributes: {},
+        id: 'u\u{1F986}',
+        roles: ['staff', 'duck\u{1F986}'],
+        scopedRoles: [{ role: 'duck\u{1F986}', scope: 'org\u{1F986}' }],
+      }
+      expect(allowedOf(await engine.authorize({ ...REQUEST, subject }))).toBe(true)
+      expect(errors).toEqual([])
+    })
+  })
+
   // Control: a whole pair is one character, like any other.
   it.each(CHECKED)('CONTROL: the deny on `%s` applies to text with a whole pair', async (field, denies, request) => {
     const text = `${TEXT[field]}\u{1F986}`

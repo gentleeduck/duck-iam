@@ -234,11 +234,25 @@ kept as `org\uFFFD` and missed the same way. `requestProblem`
 (`evaluate.libs.ts`) now refuses such a scope or resource id on every check, so
 `can`, `check`, `authorize` and each check of `permissions` deny with
 `IAM_VALIDATION_FAILED` and report it to `onError`. `explain`,
-`getEffectiveRoles` and the evaluators that run without an engine throw it. The
-test is one `isWellFormed` call per field the request holds, about 8 ns, and
-allocates nothing. The action, the resource type, a subject handed to
-`authorize` and the attributes are not tested: checking the first two as well
-made a cached check about 6% slower.
+`getEffectiveRoles` and the evaluators that run without an engine throw it.
+
+The scope is tested twice. `enrichSubjectWithScopedRoles` tests it before it
+merges the roles held in that scope, since that runs before `beforeEvaluate`: a
+hook that made `org\uD800` into `org\uFFFD` would pass the test after it, with
+none of the roles held in `org\uFFFD` merged, a ban among them.
+`requestProblem` tests it again after the hook, for a scope the hook returns.
+
+A subject the engine did not load, one handed to `authorize` or to an evaluator
+that runs without an engine, was never looked up by its id. Its `id`, each of
+its `roles`, and the `role` and `scope` of each of its `scopedRoles` must be
+well-formed too. A subject the engine loaded skips these tests, since its id
+was tested before the load.
+
+Each test is one `isWellFormed` call, about 8 ns, and allocates nothing. A
+cached `can()` with neither a scope nor a resource id costs the same as
+before; one with both, for a subject holding a role in that scope, costs about
+5% more. The action, the resource type and the attributes are not tested:
+testing the first two as well made a cached check about 6% slower.
 
 ### 3.1 Which one to call
 
@@ -604,7 +618,7 @@ configuration mistake throws.
 | The adapter returns more than `maxRoles` roles or `maxPolicies` policies | `false` for every request until the cap is raised | `onError` with `IAM_ENGINE_ROW_CAP_EXCEEDED` |
 | The subject holds a role that inherits another from more than 32 levels up | `false` for every request of that subject — a role list cut short would lose the denies on the role it misses | `onError` with `IAM_INHERITANCE_TOO_DEEP` |
 | The request holds something else than text in `action`, `resource.type`, `resource.id`, `scope` or `subject.id` — the list a catch-all route gives, a number, an object | `false` — it equals no text, so a deny that names the value would be skipped. An id or a scope that is left out, or `null`, is none | `onError` with `IAM_VALIDATION_FAILED` |
-| The request's `scope` or `resource.id` is not well-formed text: it holds half of a UTF-16 surrogate pair on its own | `false` — a store keeps such text as U+FFFD, so a ban or a deny kept for the scope or the resource would be skipped | `onError` with `IAM_VALIDATION_FAILED` |
+| The request's `scope` or `resource.id` is not well-formed text: it holds half of a UTF-16 surrogate pair on its own. For a subject the engine did not load, also its `id`, a role, or the role or scope of a scoped role | `false` — a store keeps such text as U+FFFD, so a ban or a deny kept for the scope or the resource would be skipped | `onError` with `IAM_VALIDATION_FAILED` |
 | The subject's roles are not a list of text: in `subject.roles`, in `subject.scopedRoles` when the request names a scope, or in what the adapter's `getSubjectRoles` returned | `false` — a deny that targets the role would be skipped | `onError` with `IAM_VALIDATION_FAILED` |
 | `beforeEvaluate` returns such a request, or one without a `subject.roles` list | `false` — read as "no roles", it would skip every deny that targets a role | `onError` with `IAM_VALIDATION_FAILED` |
 

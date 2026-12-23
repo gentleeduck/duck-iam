@@ -61,11 +61,38 @@ function requestProblem(
   if (subject.id != null && typeof subject.id !== 'string') return '`subject.id` is not a string'
   // SECURITY: a store keeps `org\uD800` as `org\uFFFD`. A scope or a resource id from the client that the app looks
   // up in its own SQL names the second, while a ban or a deny held there misses the first, so such text is refused.
-  // PERF: one call each, about 8 ns, so only these two, which an app looks up in its store. The engine checks a subject
-  // id before it loads one.
+  // PERF: one call each, about 8 ns, so only these two, which an app looks up in its store.
   if (resource.id != null && !isWellFormedText(resource.id)) return illFormedRequestText('resource.id')
   if (scope != null && !isWellFormedText(scope)) return illFormedRequestText('scope')
-  return loaded || subject.roles == null ? undefined : textListProblem('subject.roles', subject.roles)
+  // PERF: the engine checked the id of a subject it loaded before the load, and kept the fast path for its roles.
+  if (loaded) return undefined
+  if (subject.id != null && !isWellFormedText(subject.id)) return illFormedRequestText('subject.id')
+  if (subject.roles != null) {
+    const problem = textListProblem('subject.roles', subject.roles)
+    if (problem !== undefined) return problem
+    const roles = subject.roles as readonly string[]
+    for (let i = 0; i < roles.length; i++) {
+      if (!isWellFormedText(roles[i] as string)) return illFormedRequestText(`subject.roles[${i}]`)
+    }
+  }
+  return illFormedScopedRole(subject.scopedRoles)
+}
+
+/**
+ * The first role or scope of a subject's scoped roles that is text that is not well-formed. What is no text is left to
+ * the merge, which refuses it when the request names a scope.
+ */
+function illFormedScopedRole(scopedRoles: unknown): string | undefined {
+  if (!Array.isArray(scopedRoles)) return undefined
+  for (let i = 0; i < scopedRoles.length; i++) {
+    const { role, scope } = (scopedRoles[i] ?? {}) as { role?: unknown; scope?: unknown }
+    if (typeof role === 'string' && !isWellFormedText(role))
+      return illFormedRequestText(`subject.scopedRoles[${i}].role`)
+    if (typeof scope === 'string' && !isWellFormedText(scope)) {
+      return illFormedRequestText(`subject.scopedRoles[${i}].scope`)
+    }
+  }
+  return undefined
 }
 
 /**

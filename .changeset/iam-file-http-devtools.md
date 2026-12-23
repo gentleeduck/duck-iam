@@ -53,8 +53,10 @@ its JSON columns, a deny that targets the role `r\uD800` reached none of its hol
 were kept as `r\uFFFD`. Postgres `jsonb` and MySQL `JSON` refuse such text, so there that policy failed at save. The
 engine now refuses such text for every adapter. A check for such a subject id denies with `IAM_VALIDATION_FAILED`,
 reported to `onError`, before the adapter is asked, and a cached check costs nothing more. A check whose scope or
-resource id holds such text denies the same way. In 6.0.0 Dave, banned in `org\uFFFD`, was denied there and allowed
-in `org\uD800`, which the app's own SQL read as `org\uFFFD`. `engine.admin` refuses such
+resource id holds such text denies the same way, as does a subject handed to `authorize` with such text in its id,
+roles or scoped roles. In 6.0.0 Dave, banned in `org\uFFFD`, was denied there and allowed in `org\uD800`, which the
+app's own SQL read as `org\uFFFD`. The scope is refused before the roles held in it are merged, so a `beforeEvaluate`
+that turns such a scope into its U+FFFD form cannot skip them. `engine.admin` refuses such
 an id or scope on a grant and on `setAttributes`, and a policy or role with such text in its id, targets, scopes,
 `inherits` or conditions on `savePolicy`, `saveRole` and `import`. `import` checks every row before its first write.
 Names, descriptions and metadata are not checked, since nothing compares them. Revokes and deletes still take such ids.

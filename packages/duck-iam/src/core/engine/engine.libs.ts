@@ -1,7 +1,12 @@
 import { iamAssertAssignableScope } from '../../shared/scope'
 import { iamAsRoleLiteral } from '../../shared/tenant-literals'
 import { textListProblem } from '../../shared/text-list'
-import { assertWellFormedId, assertWellFormedRow } from '../../shared/well-formed'
+import {
+  assertWellFormedId,
+  assertWellFormedRow,
+  illFormedRequestText,
+  isWellFormedText,
+} from '../../shared/well-formed'
 import type { Batch } from '../batch'
 import { appliedRows, batchResult, loopFallback } from '../batch'
 import { matchesUnconditionally } from '../conditions/conditions'
@@ -683,6 +688,9 @@ export function enrichSubjectWithScopedRoles<TScope extends string = string>(
   // that went missing, and one in the request as well is no reason to grant what the role does.
   if (scope == null || scope === '') return subject
   refuseProblem(typeof scope === 'string' ? undefined : '`scope` is not a string')
+  // SECURITY: here, before `beforeEvaluate` runs. A hook that made `org\uD800` into `org\uFFFD` would pass the check
+  // after it, with none of the roles held in `org\uFFFD` merged, a ban among them.
+  if (!isWellFormedText(scope)) refuseProblem(illFormedRequestText('scope'))
   if (subject.scopedRoles == null || subject.scopedRoles.length === 0) return subject
   refuseProblem(scopedRolesProblem(subject.scopedRoles))
 

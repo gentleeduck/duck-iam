@@ -88,7 +88,7 @@ Before 5.5.0, `resolveSubject` closed only the unscoped assignments over `inheri
 
 ## Step 2 - scoped-role enrichment
 
-First, `authorize()` refuses a request it cannot read: one whose `action`, `resource.type`, `resource.id`, `scope` or `subject.id` is not text, or whose `subject.roles` is not a list of text. No rule could match such a value, so a deny that names it would be skipped. A `scope` or a `resource.id` that holds half of a UTF-16 surrogate pair on its own is refused too, since a store keeps it as U+FFFD and a ban kept there would be skipped. The check is denied, and `onError` gets `IAM_VALIDATION_FAILED`. An id or a scope you leave out is fine.
+First, `authorize()` refuses a request it cannot read: one whose `action`, `resource.type`, `resource.id`, `scope` or `subject.id` is not text, or whose `subject.roles` is not a list of text. No rule could match such a value, so a deny that names it would be skipped. A `scope` or a `resource.id` that holds half of a UTF-16 surrogate pair on its own is refused too, since a store keeps it as U+FFFD and a ban kept there would be skipped, and so is such text in the `id`, `roles` or `scopedRoles` of a subject you hand over. The check is denied, and `onError` gets `IAM_VALIDATION_FAILED`. An id or a scope you leave out is fine.
 
 Then, when the request carries a `scope` and the subject has scoped roles, `enrichSubjectWithScopedRoles()` merges the matching grants into `subject.roles`. It returns the original object unchanged when nothing matches, so the common case allocates nothing.
 
