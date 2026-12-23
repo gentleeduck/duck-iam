@@ -103,6 +103,12 @@ export namespace IamDrizzle {
 /** How many times the inherits rewrite writes one role row back before it gives up on a row that keeps changing. */
 const REWRITE_TRIES = 5
 
+/** A role row as the inherits rewrite reads it: with the text its `inherits` column held, from the same statement. */
+interface IRoleRead {
+  row: IamDrizzle.RoleRow
+  text: unknown
+}
+
 /**
  * Optional `ops` this process has already warned about.
  * NOTE: module-level because `withClient` re-creates the adapter per transaction; per-instance would warn on each one.
@@ -720,9 +726,9 @@ export class IamDrizzleAdapter<
    */
   private async _disinheritEverywhere(deletedId: string): Promise<void> {
     let failure: { error: unknown } | undefined
-    for (const row of await this._selectAll<IamDrizzle.RoleRow>(this._t.roles)) {
+    for (const read of await this._readRolesForRewrite()) {
       try {
-        await this._disinherit(row, deletedId)
+        await this._disinherit(read, deletedId)
       } catch (error) {
         failure ??= { error }
       }
@@ -731,16 +737,19 @@ export class IamDrizzleAdapter<
   }
 
   /**
-   * Takes the edge to `deletedId` out of the `inherits` of role row `read`, only while the row still holds what was read.
+   * Takes the edge to `deletedId` out of the `inherits` of the role row in `read`, only while the row still holds what
+   * was read.
    * SECURITY: the rows are read once for the whole rewrite. Up to 6.0.0 `inherits` was set over whatever the row held by
-   * then, so an inherit a `saveRole` took away meanwhile came back. The row is read again after each write, and one that
-   * still inherits `deletedId` is written from what it holds now, {@link REWRITE_TRIES} times at most. An `UPDATE`
-   * creates no row, so a role deleted meanwhile stays deleted.
+   * then, so an inherit a `saveRole` took away meanwhile came back. The `UPDATE` now holds only while the column holds
+   * the text read with the row, and the row is read again after each write. One that still inherits `deletedId` is
+   * written from what it holds now, {@link REWRITE_TRIES} times at most. An `UPDATE` creates no row, so a role deleted
+   * meanwhile stays deleted.
    */
-  private async _disinherit(read: IamDrizzle.RoleRow, deletedId: string): Promise<void> {
+  private async _disinherit(read: IRoleRead, deletedId: string): Promise<void> {
     const roles = this._t.roles
-    let row: IamDrizzle.RoleRow | undefined = read
-    for (let tries = 0; row !== undefined; tries++) {
+    let current: IRoleRead | undefined = read
+    for (let tries = 0; current !== undefined; tries++) {
+      const { row, text }: IRoleRead = current
       const stripped = iamRoleWithoutInherit(this._safeParseRole(row), deletedId)
       if (stripped === null) return
       if (tries === REWRITE_TRIES) {
@@ -759,25 +768,51 @@ export class IamDrizzleAdapter<
       await this._db
         .update(roles)
         .set({ inherits: encodeJson(stripped.inherits ?? [], this._json) })
-        .where(this._and(this._eq(roles.id, row.id), this._inheritsStillHold(row.inherits)))
-      row = await this._selectExact<IamDrizzle.RoleRow, 'id'>(roles, 'id', row.id, 'skip')
+        .where(this._and(this._eq(roles.id, row.id), this._inheritsTextIs(text)))
+      current = (await this._readRolesForRewrite(row.id))[0]
     }
   }
 
   /**
-   * A condition that holds while a role row's `inherits` is still `read`, the value read from it.
-   * NOTE: per dialect, since a JSON column does not compare with a parameter alike on each. Postgres has no `=` for
-   * `json`, and MySQL reads a string parameter as a JSON string, so a plain `=` would never hold there. Both compare
-   * the values as JSON, which for a list of ids is exact and in order. SQLite compares the text the column holds with
-   * the text read from it, through the column's own encoding.
+   * Every role row, or the row of `id`, each with the text its `inherits` column holds, read in the same statement.
+   * SECURITY: on MySQL the row of `id` must hold exactly `id`, as `_selectExact` keeps it with `'skip'`. A table that
+   * still folds case answers `STAFF` too.
+   * NOTE: the text has a name of its own, so a driver that keys a row by column name keeps the column too.
    */
-  private _inheritsStillHold(read: unknown): SQL | undefined {
+  private async _readRolesForRewrite(id?: string): Promise<IRoleRead[]> {
+    const roles = this._t.roles
+    const query = this._db.select({ row: roles, text: this._inheritsText().as('iam_inherits_text') }).from(roles)
+    if (id === undefined) return await query
+    const rows: IRoleRead[] = await query.where(this._eq(roles.id, id))
+    return rows.filter((read) => !this._exactIds || iamIsExactId(read.row.id, id)).slice(0, 1)
+  }
+
+  /**
+   * The text the roles' `inherits` column holds, as SQL. The rewrite reads it with each row and writes the row back only
+   * while the column still holds it.
+   * NOTE: text, so the compare holds for every form the reader takes: a JSON array in a `jsonb` or `json` column, a
+   * JSON string holding one, which `'string'` mode stores in such a column, and a text column of your own. A compare of
+   * the JSON values never holds for a JSON string, nor one through drizzle's `json` mode on SQLite for a list stored
+   * with other spacing, and such a row would keep its edge.
+   */
+  private _inheritsText(): SQL {
     const column: SQLWrapper = this._t.roles.inherits
-    if (this._dialect === 'sqlite') return this._eq(column, read)
-    const text = typeof read === 'string' ? read : JSON.stringify(read)
-    if (this._dialect === 'mysql') return sql`cast(${column} as json) = cast(${text} as json)`
-    // `to_jsonb` reads `jsonb`, `json` and a `text[]` of your own alike; a `text` column holds the JSON as text.
-    return this._json === 'string' ? sql`${column}::jsonb = ${text}::jsonb` : sql`to_jsonb(${column}) = ${text}::jsonb`
+    if (this._dialect === 'pg') return sql`${column}::text`
+    if (this._dialect === 'mysql') return sql`cast(${column} as char character set utf8mb4)`
+    return sql`${column}`
+  }
+
+  /**
+   * A condition that holds while the roles' `inherits` column still holds `text`, exactly.
+   * NOTE: exact whatever the column's own collation: Postgres compares under `"C"` and SQLite under `binary`. MySQL
+   * compares the bytes, since its default collation ignores case and accents, and `utf8mb4_bin` trailing spaces.
+   */
+  private _inheritsTextIs(text: unknown): SQL {
+    const held = this._inheritsText()
+    if (text === null || text === undefined) return sql`${held} is null`
+    if (this._dialect === 'pg') return sql`${held} collate "C" = ${text}`
+    if (this._dialect === 'mysql') return sql`cast(${held} as binary) = cast(${text} as binary)`
+    return sql`${held} = ${text} collate binary`
   }
 
   /** Deduplicated IDs of the subject's active *unscoped* roles; scoped ones come from `getSubjectScopedRoles`. */

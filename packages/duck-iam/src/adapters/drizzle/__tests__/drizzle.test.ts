@@ -61,15 +61,43 @@ function isNullCond(c: unknown): c is { type: 'isNull'; args: [{ name: string }]
 /** `eq` as the column's collation reads it: exact unless a mock says otherwise. */
 type Same = (stored: unknown, asked: unknown) => boolean
 
+/** Whether drizzle SQL `c` names the `inherits` column, itself, in SQL it holds or under an alias `.as()` gave it. */
+function namesInherits(c: unknown): boolean {
+  if (typeof c !== 'object' || c === null) return false
+  if (Reflect.get(c, 'name') === 'inherits' || namesInherits(Reflect.get(c, 'sql'))) return true
+  const chunks: unknown = Reflect.get(c, 'queryChunks')
+  return Array.isArray(chunks) && chunks.some(namesInherits)
+}
+
+/** The text a mock role row's `inherits` column holds: the string stored, or the JSON of the value stored. */
+function inheritsTextOf(row: Row): string | null {
+  if (row.inherits === undefined || row.inherits === null) return null
+  return typeof row.inherits === 'string' ? row.inherits : JSON.stringify(row.inherits)
+}
+
 /**
- * The JSON text the adapter compares a role row's `inherits` with, in its rewrite: `to_jsonb(col) = $1::jsonb` and
- * `col::jsonb = $1::jsonb` on Postgres, `cast(col as json) = cast(? as json)` on MySQL. `undefined` for anything else.
+ * The text the adapter's rewrite compares a role row's `inherits` column with, as in `col::text collate "C" = $1` or
+ * `cast(cast(col as char ...) as binary) = cast(? as binary)`. `undefined` for any other condition.
  */
-function inheritsComparedWith(c: unknown): string | undefined {
-  if (typeof c !== 'object' || c === null || !('queryChunks' in c) || !Array.isArray(c.queryChunks)) return undefined
-  const chunks: unknown[] = c.queryChunks
-  const names = chunks.some((k) => typeof k === 'object' && k !== null && Reflect.get(k, 'name') === 'inherits')
-  return names ? chunks.find((k): k is string => typeof k === 'string') : undefined
+function inheritsTextComparedWith(c: unknown): string | undefined {
+  if (!namesInherits(c)) return undefined
+  const chunks: unknown = Reflect.get(c as object, 'queryChunks')
+  return Array.isArray(chunks) ? chunks.find((k): k is string => typeof k === 'string') : undefined
+}
+
+/**
+ * A row as `select(fields)` answers it: the whole row for a bare `select()`. Else each field, `ref`, the table read,
+ * as the whole row, and the rewrite's `inherits` text as the text the row holds.
+ */
+function selected(row: Row, fields: Record<string, unknown> | undefined, ref: unknown): Row {
+  if (fields === undefined) return row
+  const picked: Row = {}
+  for (const [key, field] of Object.entries(fields)) {
+    if (field === ref) picked[key] = row
+    else if (namesInherits(field)) picked[key] = inheritsTextOf(row)
+    else throw new Error(`the mock selects no field like ${key}`)
+  }
+  return picked
 }
 
 function rowMatches(row: Row, cond: unknown, same: Same = (stored, asked) => stored === asked): boolean {
@@ -87,12 +115,8 @@ function rowMatches(row: Row, cond: unknown, same: Same = (stored, asked) => sto
     const [col, val] = cond.args
     return same(row[col.name], val)
   }
-  const compared = inheritsComparedWith(cond)
-  if (compared !== undefined) {
-    // As `jsonb` and MySQL's JSON compare: the values, whether the row holds them as JSON or as its text.
-    const held = typeof row.inherits === 'string' ? JSON.parse(row.inherits) : row.inherits
-    return JSON.stringify(held) === JSON.stringify(JSON.parse(compared))
-  }
+  const compared = inheritsTextComparedWith(cond)
+  if (compared !== undefined) return inheritsTextOf(row) === compared
   return false
 }
 
@@ -127,13 +151,13 @@ function makeDrizzleMock(): {
     throw new Error('unknown table ref')
   }
 
-  const buildSelect = (table: Row[]) => {
+  const buildSelect = (table: Row[], fields?: Record<string, unknown>, ref?: unknown) => {
     let where: unknown = null
     let lim: number | null = null
     const result = (): Row[] => {
       let rows = table.filter((r) => rowMatches(r, where))
       if (lim != null) rows = rows.slice(0, lim)
-      return rows
+      return rows.map((r) => selected(r, fields, ref))
     }
     const chain = {
       where(c: unknown) {
@@ -159,11 +183,11 @@ function makeDrizzleMock(): {
 
   const config: TestConfig = {
     db: {
-      select: vi.fn(() => ({
+      select: vi.fn((fields?: Record<string, unknown>) => ({
         from: (tableRef: unknown) =>
-          buildSelect(tableForRef(tableRef)) as unknown as ReturnType<TestConfig['db']['select']>['from'] extends (
-            ...a: any
-          ) => infer X
+          buildSelect(tableForRef(tableRef), fields, tableRef) as unknown as ReturnType<
+            TestConfig['db']['select']
+          >['from'] extends (...a: any) => infer X
             ? X
             : never,
       })) as unknown as TestConfig['db']['select'],
@@ -396,12 +420,12 @@ function makeMysqlMock({ collation = 'exact' }: { collation?: 'exact' | 'folding
   }
 
   // Awaitable bare (list reads), after `.where()` (scoped reads) and after `.where().limit()` (the upsert probe).
-  const buildSelect = (table: Row[]) => {
+  const buildSelect = (table: Row[], fields?: Record<string, unknown>, ref?: unknown) => {
     let where: unknown = null
     let lim: number | null = null
     const result = (): Row[] => {
       const rows = table.filter((r) => matches(r, where))
-      return lim === null ? rows : rows.slice(0, lim)
+      return (lim === null ? rows : rows.slice(0, lim)).map((r) => selected(r, fields, ref))
     }
     const chain = {
       limit(n: number) {
@@ -457,8 +481,8 @@ function makeMysqlMock({ collation = 'exact' }: { collation?: 'exact' | 'folding
           }),
         }
       }) as unknown as MysqlTestConfig['db']['insert'],
-      select: vi.fn(() => ({
-        from: (tableRef: unknown) => buildSelect(tableForRef(tableRef)),
+      select: vi.fn((fields?: Record<string, unknown>) => ({
+        from: (tableRef: unknown) => buildSelect(tableForRef(tableRef), fields, tableRef),
       })) as unknown as MysqlTestConfig['db']['select'],
       update: vi.fn((tableRef: unknown) => {
         const table = tableForRef(tableRef)

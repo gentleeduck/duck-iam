@@ -160,11 +160,11 @@ Constraints on every dialect:
   referencing column — so `deleteRole` sweeps those edges itself
   (`iamRoleWithoutInherit`), on every adapter but http, which leaves it to the
   server. Drizzle and Prisma read every role once, then write `inherits` alone,
-  and only where the row still holds the value they read: Drizzle compares it as
-  JSON on Postgres and MySQL and as text on SQLite, and Prisma with
-  `updateMany` and `inherits: { equals }`, or the row's `updatedAt` on SQLite,
-  where that compares the text. A `saveRole` made meanwhile keeps what it
-  saved, and a role deleted meanwhile stays deleted. A row that changed is read
+  and only where the row still holds the value they read: Drizzle compares the
+  text the column holds, read with the row, so a JSON string holding the list
+  matches too, and Prisma uses `updateMany` and `inherits: { equals }`, or the
+  row's `updatedAt` on SQLite, where that compares the text. A `saveRole` made
+  meanwhile keeps what it saved, and a role deleted meanwhile stays deleted. A row that changed is read
   again and written from what it holds now, five times at most; then
   `deleteRole` reports it, with `rowId: "roles:<id>"`, and rejects. Up to 6.0.0
   Prisma upserted each role whole as read, so a permission or an inherit taken

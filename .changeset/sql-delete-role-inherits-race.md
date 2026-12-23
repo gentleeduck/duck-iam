@@ -27,11 +27,13 @@ Add `updateMany` to such a client, then call `deleteRole` again.
 **An inherit taken away while `deleteRole` runs on Drizzle no longer comes back.** This is a weakness of 6.0.0.
 `deleteRole` read every role once, then set the `inherits` of each role that inherited the deleted one over whatever
 the row held by then. An inherit that a `saveRole` took away meanwhile came back, and with it the permissions of that
-parent for the role's holders. The `UPDATE` now holds only where `inherits` is still the value that was read. Postgres
-and MySQL compare it as JSON, exact and in order, and SQLite compares the text. The row is read again after each
-write, and a row that changed is written from what it holds now, five times at most. Then `deleteRole` reports it
-through `onPolicyError`, with `rowId: "roles:<id>"`, and rejects, so call it again. A permission saved meanwhile was
-already kept on 6.0.0, and a role deleted meanwhile already stayed deleted, since Drizzle wrote `inherits` alone.
+parent for the role's holders. The rewrite now reads the text each `inherits` column holds with the row, and the
+`UPDATE` holds only where the column still holds that text, exactly. That covers every form the adapter reads: a JSON
+array, a JSON string holding the list, which `json: 'string'` stores in a `jsonb` or `json` column, and a text column
+of your own. The row is read again after each write, and a row that changed is written from what it holds now, five
+times at most. Then `deleteRole` reports it through `onPolicyError`, with `rowId: "roles:<id>"`, and rejects, so call
+it again. A permission saved meanwhile was already kept on 6.0.0, and a role deleted meanwhile already stayed deleted,
+since Drizzle wrote `inherits` alone.
 
 **A role row that cannot be read no longer stops the rewrite on Prisma and Drizzle.** This is a weakness of 6.0.0. The
 rewrite stopped at the first role row it could not read and rejected with `IAM_UNREADABLE_ROLE`. The roles after that

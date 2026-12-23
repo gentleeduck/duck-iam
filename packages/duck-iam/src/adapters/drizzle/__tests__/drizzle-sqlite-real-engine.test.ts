@@ -4,6 +4,7 @@
 // WARN: `node:sqlite` loads without a flag on Node 22.13+; a CI pin to 22.5-22.12 needs `--experimental-sqlite`.
 import { DatabaseSync } from 'node:sqlite'
 import { and, eq, gt, inArray, isNull, or } from 'drizzle-orm'
+import { sqliteTable, text } from 'drizzle-orm/sqlite-core'
 import { drizzle } from 'drizzle-orm/sqlite-proxy'
 import { describe, expect, it, vi } from 'vitest'
 import { IamEngine } from '../../../core/engine'
@@ -696,6 +697,116 @@ describe('deleteRole takes an inherits edge away without undoing a write made me
     expect({ refused, staff: (await adapter.getRole('staff'))?.inherits ?? [] }).toEqual({
       refused: true,
       staff: ['viewer'],
+    })
+  })
+})
+
+/** `iam_roles` with its JSON columns in drizzle's `json` mode, as a table of your own may declare them for `'native'`. */
+const JSON_MODE_ROLES = sqliteTable('iam_roles', {
+  createdBy: text('created_by'),
+  description: text('description'),
+  id: text('id').primaryKey(),
+  inherits: text('inherits', { mode: 'json' }).notNull(),
+  metadata: text('metadata', { mode: 'json' }),
+  name: text('name').notNull(),
+  permissions: text('permissions', { mode: 'json' }).notNull(),
+  scope: text('scope'),
+  updatedBy: text('updated_by'),
+})
+
+// SECURITY: the rewrite writes a role row back only while the row still holds what was read from it. The reader takes
+// `inherits` in more than one form, so the compare must take each of them too. A row it never matched kept its edge,
+// and gave a role saved again under the deleted id to that role's holders.
+describe.each([
+  { form: 'a text column, in string mode', json: 'string', roles: iamRoles, stored: undefined },
+  {
+    form: "a column in drizzle's json mode, in native mode",
+    json: 'native',
+    roles: JSON_MODE_ROLES,
+    stored: undefined,
+  },
+  {
+    form: 'that column, as another writer spaced the list',
+    json: 'native',
+    roles: JSON_MODE_ROLES,
+    stored: `'["editor", "viewer"]'`,
+  },
+  {
+    form: 'that column, as a JSON string holding the list',
+    json: 'native',
+    roles: JSON_MODE_ROLES,
+    stored: `json_quote('["editor", "viewer"]')`,
+  },
+  {
+    form: 'that column, in string mode, which stores a JSON string',
+    json: 'string',
+    roles: JSON_MODE_ROLES,
+    stored: undefined,
+  },
+] as const)('deleteRole against a real SQLite engine, with inherits in $form', ({ json, roles, stored }) => {
+  const staff = { ...role('staff', 'Staff'), inherits: ['editor', 'viewer'] }
+
+  /** viewer, editor, and staff, which inherits both, stored as the form says. */
+  async function seeded() {
+    let onRead: (() => Promise<unknown>) | undefined
+    const { db, raw } = makeEngine([], {
+      after: async (sql) => {
+        if (onRead === undefined || !/^\s*select [^;]* from "iam_roles"\s*$/i.test(sql)) return
+        const write = onRead
+        onRead = undefined
+        await write()
+      },
+    })
+    const adapter = new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'sqlite'>({
+      db: db as IamDrizzle.AnyDrizzleDb,
+      dialect: 'sqlite',
+      json,
+      ops: OPS as unknown as IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'sqlite'>['ops'],
+      tables: { ...TABLES, roles } as unknown as IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'sqlite'>['tables'],
+    })
+    for (const r of [role('viewer', 'Viewer'), role('editor', 'Editor'), staff]) await adapter.saveRole(r)
+    if (stored !== undefined) raw.exec(`update iam_roles set inherits = ${stored} where id = 'staff'`)
+    return {
+      adapter,
+      /** Runs `write` once the rewrite has read the roles, before it writes any of them back. */
+      onceTheRolesAreRead: (write: () => Promise<unknown>) => {
+        onRead = write
+      },
+    }
+  }
+
+  const outcomeOf = (run: Promise<unknown>) =>
+    run.then(
+      () => 'resolved',
+      (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    )
+
+  it('takes the edge away, and deleteRole resolves', async () => {
+    const { adapter } = await seeded()
+    const outcome = await outcomeOf(adapter.deleteRole('editor'))
+    expect({ outcome, staff: (await adapter.getRole('staff'))?.inherits ?? [] }).toEqual({
+      outcome: 'resolved',
+      staff: ['viewer'],
+    })
+  })
+
+  it('keeps an inherit a saveRole took away meanwhile', async () => {
+    const { adapter, onceTheRolesAreRead } = await seeded()
+    onceTheRolesAreRead(() => adapter.saveRole({ ...staff, inherits: ['editor'] }))
+    const outcome = await outcomeOf(adapter.deleteRole('editor'))
+    expect({ outcome, staff: (await adapter.getRole('staff'))?.inherits ?? [] }).toEqual({
+      outcome: 'resolved',
+      staff: [],
+    })
+  })
+
+  it('does not store again a role another admin deleted meanwhile', async () => {
+    const { adapter, onceTheRolesAreRead } = await seeded()
+    onceTheRolesAreRead(() => adapter.deleteRole('staff'))
+    const outcome = await outcomeOf(adapter.deleteRole('editor'))
+    expect({ outcome, roles: (await adapter.listRoles()).map((r) => r.id) }).toEqual({
+      outcome: 'resolved',
+      roles: ['viewer'],
     })
   })
 })
