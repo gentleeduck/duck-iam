@@ -21,8 +21,8 @@ that way: `deleteRole` warns and rejects. Save that role again through the adapt
 
 **A Prisma client of your own needs `accessRole.updateMany`.** `IamPrisma.ILike` gains it as an optional method, so a
 client of your own without it still type-checks. Every Prisma client has it. Without it `deleteRole` cannot take the
-deleted role out of the roles that inherit it, so it warns for each of them and rejects, where 6.0.0 upserted them.
-Add `updateMany` to such a client, then call `deleteRole` again.
+deleted role out of the roles that inherit it, so it rejects before it deletes the role or its grants, where 6.0.0
+upserted those roles. Add `updateMany` to such a client.
 
 **An inherit taken away while `deleteRole` runs on Drizzle no longer comes back.** This is a weakness of 6.0.0.
 `deleteRole` read every role once, then set the `inherits` of each role that inherited the deleted one over whatever

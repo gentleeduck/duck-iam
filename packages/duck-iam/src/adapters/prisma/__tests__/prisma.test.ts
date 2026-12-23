@@ -794,24 +794,29 @@ describe('deleteRole takes an inherits edge away without undoing a write made me
     })
   })
 
-  it('reports and rejects on a client whose accessRole has no updateMany, and stores nothing over the roles', async () => {
+  // Deleted first, the role and its grants would be gone while staff kept its edge to the id.
+  it('refuses on a client whose accessRole has no updateMany, before it deletes the role or its grants', async () => {
     const mock = makePrismaMock()
     const { updateMany: _, ...accessRole } = mock.accessRole
     const adapter = new IamPrismaAdapter({ ...mock, accessRole })
     for (const role of [viewer, editor, staff]) await adapter.saveRole(role)
+    await adapter.assignRole('alice', 'editor')
     const run = await warnedWhile(() => adapter.deleteRole('editor'))
-    expect({ ...run, roles: (await adapter.listRoles()).map((r) => [r.id, r.inherits ?? []]) }).toEqual({
+    expect({
+      ...run,
+      grants: await adapter.getSubjectRoles('alice'),
+      roles: (await adapter.listRoles()).map((r) => [r.id, r.inherits ?? []]),
+    }).toEqual({
+      grants: ['editor'],
       outcome:
-        'IamPrismaAdapter: role "staff" still inherits "editor": this client has no accessRole.updateMany to take that ' +
-        'edge away',
+        'IamPrismaAdapter: this client has no accessRole.updateMany, which deleteRole needs to take "editor" out of ' +
+        'the roles that inherit it. Nothing was deleted.',
       roles: [
         ['viewer', []],
+        ['editor', []],
         ['staff', ['editor', 'viewer']],
       ],
-      warned: [
-        '[@gentleduck/iam:prisma] unfinished sweep "roles:editor": the role was deleted but role "staff" still ' +
-          'inherits it: this client has no accessRole.updateMany. Pass a client that has it, then call deleteRole again.',
-      ],
+      warned: [],
     })
   })
 

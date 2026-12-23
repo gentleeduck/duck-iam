@@ -76,8 +76,8 @@ export namespace IamPrisma {
   export interface ILike {
     accessPolicy: IModelOps<IPolicyRow>
     /**
-     * NOTE: `updateMany` is optional, so a client of your own without it still fits. `deleteRole` takes an `inherits`
-     * edge away with it, and without it rejects when a role inherits the deleted one. Every Prisma client has it.
+     * NOTE: `updateMany` is optional, so a client of your own without it still fits. `deleteRole` takes the `inherits`
+     * edges away with it, and without it rejects before it deletes anything. Every Prisma client has it.
      */
     accessRole: IModelOps<IRoleRow> & {
       updateMany?(args: { where: Record<string, unknown>; data: Record<string, unknown> }): Promise<{ count: number }>
@@ -170,6 +170,14 @@ function isSameStoredGrant(a: IamPrisma.IAssignmentRow, b: IamPrisma.IAssignment
 
 /** How many times the inherits rewrite writes one role row back before it gives up on a row that keeps changing. */
 const REWRITE_TRIES = 5
+
+/** The role model of a client that has the `updateMany` the inherits rewrite writes with. */
+type RolesWithUpdateMany = Required<IamPrisma.ILike['accessRole']>
+
+/** Whether the client's role model has `updateMany`, which {@link IamPrisma.ILike} leaves optional. */
+function hasUpdateMany(roles: IamPrisma.ILike['accessRole']): roles is RolesWithUpdateMany {
+  return typeof roles.updateMany === 'function'
+}
 
 /** The `updatedAt` Prisma sets on each write of a row, or `undefined` for a model without one. */
 function updatedAtOf(row: IamPrisma.IRoleRow): Date | undefined {
@@ -383,24 +391,33 @@ export class IamPrismaAdapter<
    * stored meanwhile can outlive it. Delete roles outside one there.
    * SECURITY: a role stored under another spelling is refused. The deletes would take it and its grants, and the sweep
    * below, which compares ids exactly, would leave the edges that name it.
+   * SECURITY: a client without `accessRole.updateMany` is refused before anything is deleted. The sweep cannot write
+   * without it, so the role and its grants would be gone while the roles that inherit it kept the edge.
    */
   async deleteRole(id: string): Promise<void> {
-    await this._findExact(this._prisma.accessRole, id, 'refuse')
+    const roles = this._prisma.accessRole
+    if (!hasUpdateMany(roles)) {
+      throw new Error(
+        `IamPrismaAdapter: this client has no accessRole.updateMany, which deleteRole needs to take "${id}" out of the ` +
+          'roles that inherit it. Nothing was deleted.',
+      )
+    }
+    await this._findExact(roles, id, 'refuse')
     await this._prisma.accessAssignment.deleteMany({ where: { roleId: id } })
-    await this._prisma.accessRole.deleteMany({ where: { id } })
+    await roles.deleteMany({ where: { id } })
     await this._prisma.accessAssignment.deleteMany({ where: { roleId: id } })
-    await this._disinheritEverywhere(id)
+    await this._disinheritEverywhere(roles, id)
   }
 
   /**
    * Writes every role that inherits `deletedId` back without that edge. A row it cannot read or write does not stop the
    * others; the first error is thrown once they are done.
    */
-  private async _disinheritEverywhere(deletedId: string): Promise<void> {
+  private async _disinheritEverywhere(roles: RolesWithUpdateMany, deletedId: string): Promise<void> {
     let failure: { error: unknown } | undefined
-    for (const row of await this._prisma.accessRole.findMany()) {
+    for (const row of await roles.findMany()) {
       try {
-        await this._disinherit(row, deletedId)
+        await this._disinherit(roles, row, deletedId)
       } catch (error) {
         failure ??= { error }
       }
@@ -418,22 +435,12 @@ export class IamPrismaAdapter<
    * what was read from it. Such a row is compared by its `updatedAt` instead, which a second write within the same
    * millisecond leaves as it was.
    */
-  private async _disinherit(read: IamPrisma.IRoleRow, deletedId: string): Promise<void> {
-    const model = this._prisma.accessRole
+  private async _disinherit(model: RolesWithUpdateMany, read: IamPrisma.IRoleRow, deletedId: string): Promise<void> {
     let row: IamPrisma.IRoleRow | null = read
     let byUpdatedAt = false
     for (let tries = 0; row !== null; tries++) {
       const stripped = iamRoleWithoutInherit(this._readRole(row), deletedId)
       if (stripped === null) return
-      if (model.updateMany === undefined) {
-        throw unfinishedRewrite(
-          row.id,
-          deletedId,
-          'still inherits it: this client has no accessRole.updateMany. Pass a client that has it, then call ' +
-            'deleteRole again.',
-          `still inherits "${deletedId}": this client has no accessRole.updateMany to take that edge away`,
-        )
-      }
       if (tries === REWRITE_TRIES) {
         throw unfinishedRewrite(
           row.id,

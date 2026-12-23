@@ -238,7 +238,7 @@ export namespace IamPrisma {
 }
 ```
 
-`accessRole.updateMany` is optional, so a client of your own without it still fits. `deleteRole` takes the deleted role out of the roles that inherit it with it, and without it rejects whenever a role does. Every Prisma client has it.
+`accessRole.updateMany` is optional, so a client of your own without it still fits. `deleteRole` takes the deleted role out of the roles that inherit it with it, so without it `deleteRole` rejects before it deletes anything. Every Prisma client has it.
 
 Row shapes are exported alongside it: `IamPrisma.IPolicyRow`, `IRoleRow`, `IAssignmentRow`, `IAttrRow`. Note that `IAssignmentRow` is only `{ subjectId, roleId, scope }`: the adapter never reads `id` or `createdAt`.
 
@@ -356,7 +356,7 @@ Otherwise every call is independent:
 
 Postgres compares the shipped `String[]` as arrays, in order. MySQL compares a `Json` column as a set, so a save meanwhile that only reorders the parents, or names one twice, is written over, with the same parents. SQLite compares a `Json` column as the text it holds. A row whose `inherits` another writer stored with other spacing or escapes never equals what was read from it, so there the adapter compares the row's `updatedAt` instead, which a second write within the same millisecond leaves as it was. A table without `updatedAt` cannot be compared that way. `deleteRole` then reports the row and rejects: save that role again, which stores the text as Prisma writes it, then call `deleteRole` again.
 
-A role row the adapter cannot read is reported, the other roles are still written, and `deleteRole` rejects with `IAM_UNREADABLE_ROLE` once they are. Fix or delete that row, then call `deleteRole` again, since the row may inherit the deleted role too. A client without `accessRole.updateMany` cannot take the edges away: `deleteRole` reports each role that inherits the deleted one and rejects. Pass a client that has it, then call `deleteRole` again.
+A role row the adapter cannot read is reported, the other roles are still written, and `deleteRole` rejects with `IAM_UNREADABLE_ROLE` once they are. Fix or delete that row, then call `deleteRole` again, since the row may inherit the deleted role too. A client without `accessRole.updateMany` cannot take the edges away, so `deleteRole` rejects before it deletes the role or its grants. Pass a client that has it.
 
 Up to 6.0.0 `deleteRole` upserted each of those roles whole, as it had read them. A `saveRole` that landed meanwhile was undone, a permission or an inherit it took away included, and a role another admin deleted meanwhile was stored again. A row it could not read stopped the rewrite, so the roles after it kept their edge.
 
