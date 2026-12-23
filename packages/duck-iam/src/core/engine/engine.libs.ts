@@ -757,9 +757,10 @@ function votesOf(policy: AccessControl.IPolicy): Votes {
  * the snapshot. A write that can do both goes between: a policy save that drops nothing the stored policy denied, the
  * other policy saves, the roles, the stale roles' deletes, then the stale policies' deletes. A role grants its holders
  * and, under the default combine, takes its permissions away from everyone else, so it can do both.
- * SECURITY: every write that drops a deny comes after every write that brings one, except that two saves which each
- * drop one keep the snapshot's order. When at most one write can do both, no failure leaves the store allowing what
- * neither the old rows nor the snapshot allow; `import-validates-before-write.test.ts` checks it at random.
+ * SECURITY: when at most one write can do both, no failure leaves the store allowing what neither the old rows nor the
+ * snapshot allow; `import-validates-before-write.test.ts` checks it at random. With two or more, a failure between them
+ * can, as in 6.0.0: a role save or delete can carry the replacement of a deny that a policy save before it drops, a
+ * permission can move from one role to another, and two policy saves can each drop a deny the other brings.
  * SECURITY: the policy steps need the stored policies, and without them no order holds. An allow-only save over a row
  * that only allowed can take access away and goes before the roles; over no row it only adds access and goes after
  * them. So an import that cannot read the stored policies stops before any write.
