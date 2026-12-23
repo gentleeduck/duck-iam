@@ -303,7 +303,15 @@ subject is cached for `cacheTTL`, so a role a hook pushed onto the cached one
 would be held on every later check of that person. `onError` gets the copy as
 well, also when `beforeEvaluate` threw, and so does each check of
 `permissions()`. `explain()` copies the subject whether or not a hook is wired,
-since its trace hands the attributes to the caller.
+since its trace hands the attributes to the caller. A subject that cannot be
+copied, such as one with an attribute whose getter throws, fails the copy, and
+`onError` gets one that holds the id and the roles alone (`reportableSubject`),
+read so that nothing in them can throw again. Before, the copy for `onError`
+threw inside the hook's wrapper, so `onError` was never called and the console
+blamed it, and `permissions()` rejected with the getter's error; 6.0.0 did the
+same. `beforeEvaluate`'s copy is what gets evaluated, so when it fails the check
+denies, and in `can()` and `check()` `onError` gets the id alone, as for a
+subject that could not be loaded.
 
 The copy is made up front only for `beforeEvaluate`, since what it returns is
 what gets evaluated. `afterEvaluate` and `onDeny` share one copy, made when one

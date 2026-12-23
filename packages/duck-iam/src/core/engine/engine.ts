@@ -35,6 +35,7 @@ import {
   detachedTrace,
   enrichSubjectWithScopedRoles,
   ensureEnvNow,
+  reportableSubject,
   reportDeadConditionPaths,
   reportDeadPolicyTargets,
   reportUnmatchableRules,
@@ -869,7 +870,7 @@ export class IamEngine<
       const err = error instanceof Error ? error : new Error(String(error))
       // Wrapped, so a throwing `onError` cannot escape the fail-closed deny.
       await this._safeHookCall(
-        () => this._hooks.onError?.(err, late ? withSubject(req, detachedSubject(req.subject)) : req),
+        () => this._hooks.onError?.(err, late ? withSubject(req, reportableSubject(req.subject)) : req),
         'onError',
       )
       this._emitMetrics(req, false, t0, false)
@@ -1154,7 +1155,7 @@ export class IamEngine<
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error))
         await this._safeHookCall(
-          () => this._hooks.onError?.(err, detach ? withSubject(req, detachedSubject(req.subject)) : req),
+          () => this._hooks.onError?.(err, detach ? withSubject(req, reportableSubject(req.subject)) : req),
           'onError',
         )
         if (telemetry) this._emitMetrics(req, allowed, t0, failOpen)
@@ -1376,7 +1377,7 @@ export class IamEngine<
         verdict = await this._evaluateOnce(req, onPolicyError, signals)
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error))
-        const errReq = this._checkRequest(detach ? detachedSubject(subject) : subject, c, environment)
+        const errReq = this._checkRequest(detach ? reportableSubject(subject) : subject, c, environment)
         await this._safeHookCall(() => this._hooks.onError?.(err, errReq), 'onError')
         await this._emitUnevaluatedDeny(errReq, 'evaluation', t0, telemetry)
         map[key] = false

@@ -50,6 +50,14 @@ be copied, such as one whose adapter reads a column in a getter that throws, mak
 does the same. There such a rule fails only the hooks' copy: neither hook fires, and `onError` gets the error once per
 check.
 
+**A subject the hooks cannot copy is reported to `onError`.** A subject whose adapter reads an attribute in a getter
+that throws cannot be copied for the hooks. The copy that `onError` was to get then threw inside the hook's wrapper, so
+`onError` was never called and the console blamed it, and `permissions()` rejected with the getter's error. 6.0.0 did
+the same. Now `onError` gets the error with a subject that holds the id and the roles alone, for that check's other
+errors too, and `permissions()` resolves. A check that was evaluated keeps its verdict, and neither `afterEvaluate` nor
+`onDeny` fires for it. With `beforeEvaluate` wired the check is denied, as before, since the hook's copy is what gets
+evaluated.
+
 **A role scoped to a value that starts with `$` covers what is below it at any length.** In `'hierarchical'` mode,
 `rolesToPolicy` tested what is below such a scope with a `matches` pattern, and a pattern is refused past 128
 characters, as is an input past 2,048. The table compares the text and allowed. So in development such a check was

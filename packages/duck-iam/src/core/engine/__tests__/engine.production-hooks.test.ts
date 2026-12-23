@@ -974,3 +974,86 @@ describe('a write to a decision changes that decision alone', () => {
     expect(await dev.can('erin', 'read', locked)).toBe(false)
   })
 })
+
+// SECURITY: the hooks get a copy of the cached subject. One that cannot be copied, such as one whose attribute has a
+// getter that throws, was reported to no one: the copy for `onError` threw again inside the hook's wrapper, and the
+// console blamed `onError`. It gets the id and the roles alone instead, and a batch no longer rejects over it.
+describe('a subject the hooks cannot copy', () => {
+  const column = new Error('getter of a column')
+  const roles = [{ id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'doc' }] }]
+  const doc = { attributes: {}, id: 'd1', type: 'doc' }
+  const reported = { attributes: {}, id: 'u1', roles: ['viewer'] }
+  function uncopyable(): IamMemoryAdapter<string, string, string, string> {
+    const adapter = new IamMemoryAdapter<string, string, string, string>({ assignments: { u1: ['viewer'] }, roles })
+    adapter.getSubjectAttributes = async () =>
+      Object.defineProperty({}, 'tier', {
+        enumerable: true,
+        get: () => {
+          throw column
+        },
+      })
+    return adapter
+  }
+  async function blamed(run: () => Promise<unknown>): Promise<{ blamed: string[]; result: unknown }> {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const result = await run()
+      return { blamed: quiet.mock.calls.map((call) => String(call[0])), result }
+    } finally {
+      quiet.mockRestore()
+    }
+  }
+
+  it.each(['production', 'development'] as const)('%s: onError hears of the copy that failed', async (mode) => {
+    const seen: unknown[] = []
+    const engine = new IamEngine<string, string, string, string, typeof mode>({
+      adapter: uncopyable(),
+      hooks: {
+        afterEvaluate: () => void seen.push('afterEvaluate'),
+        onError: (err, req) => void seen.push([err, req.subject]),
+      },
+      mode,
+    })
+    // The verdict stands, as the check itself was evaluated, and afterEvaluate is skipped, as for a rule.
+    expect(await blamed(() => engine.can('u1', 'read', doc))).toEqual({ blamed: [], result: true })
+    expect(seen).toEqual([[column, reported]])
+  })
+
+  it('onError hears of an evaluation error with the id and the roles', async () => {
+    const down = new Error('policies store down')
+    const adapter = uncopyable()
+    adapter.listPolicies = async () => {
+      throw down
+    }
+    const seen: unknown[] = []
+    const engine = new IamEngine<string, string, string, string>({
+      adapter,
+      hooks: { onError: (err, req) => void seen.push([err, req.subject]) },
+      mode: 'production',
+    })
+    expect(await blamed(() => engine.can('u1', 'read', doc))).toEqual({ blamed: [], result: false })
+    expect(seen).toEqual([[down, reported]])
+  })
+
+  it('permissions() denies each check whose copy failed, and resolves', async () => {
+    const seen: unknown[] = []
+    const engine = new IamEngine<string, string, string, string>({
+      adapter: uncopyable(),
+      hooks: {
+        beforeEvaluate: (req) => req,
+        onError: (err, req) => void seen.push([err, req.subject]),
+      },
+      mode: 'production',
+    })
+    const checks = [
+      { action: 'read', resource: 'doc' },
+      { action: 'delete', resource: 'doc' },
+    ]
+    const map = await blamed(() => engine.permissions('u1', checks).then(Object.values, (err: unknown) => err))
+    expect(map).toEqual({ blamed: [], result: [false, false] })
+    expect(seen).toEqual([
+      [column, reported],
+      [column, reported],
+    ])
+  })
+})

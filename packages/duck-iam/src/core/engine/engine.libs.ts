@@ -87,6 +87,26 @@ export function detachedSubject(subject: IamRequest.ISubject): IamRequest.ISubje
 }
 
 /**
+ * A {@link detachedSubject} for `onError`'s report of a failure. One that cannot be copied, such as one whose attribute
+ * has a getter that throws, is reported by its id and its roles alone, read so that nothing in them can throw again.
+ * NOTE: it never throws, so the report reaches `onError`, and the hook's wrapper does not blame the hook for a throw of
+ * the engine's own.
+ */
+export function reportableSubject(subject: IamRequest.ISubject): IamRequest.ISubject {
+  try {
+    return detachedSubject(subject)
+  } catch {
+    let id = ''
+    let roles: string[] = []
+    try {
+      id = String(subject.id)
+      roles = Array.from(subject.roles, String)
+    } catch {}
+    return { attributes: {}, id, roles }
+  }
+}
+
+/**
  * A copy of a decision that a hook or a caller may write to, its rule copied as {@link detachedSubject} copies a subject.
  * SECURITY: a development decision names the rule the cached policies hold, and the table and the interpreter read that
  * rule on every check until `cacheTTL` ends. A condition a hook redacted for its log would apply to every later check.
