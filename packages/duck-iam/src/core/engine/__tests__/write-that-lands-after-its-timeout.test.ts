@@ -355,10 +355,11 @@ function slowStore(applyMs: number, answer: 'when-applied' | 'never' | 503 | 404
 }
 
 // SECURITY: an adapter that gives up on a write itself rejects before the engine's timer runs out, so the engine never
-// sees a timeout and clears nothing when the write lands: the HTTP adapter with `retries: 0` and its default
-// `timeoutMs` of 5,000 ties the default `adapterTimeoutMs` and wins, and so does any whose whole budget is shorter. The
-// store may still apply the write, and the grant it revokes stays cached on every engine until `cacheTTL` ends. So a
-// write that fails with no coded refusal is followed by one more clear, twice `adapterTimeoutMs` later.
+// sees a timeout and clears nothing when the write lands: the HTTP adapter's default `timeoutMs` of 5,000 ties the
+// default `adapterTimeoutMs` and wins, and so does any shorter `timeoutMs`. It does not send a write again after a
+// timeout, whatever `retries` says, so a write's budget is its `timeoutMs`. The store may still apply the write, and the
+// grant it revokes stays cached on every engine until `cacheTTL` ends. So a write that fails with no coded refusal is
+// followed by one more clear, twice `adapterTimeoutMs` later.
 describe('a write the store applies after the adapter gave up on it', () => {
   const T = 40
   const CASES = [
@@ -370,12 +371,14 @@ describe('a write the store applies after the adapter gave up on it', () => {
       name: 'its own timeout is adapterTimeoutMs, and it wins the tie',
       settledAt: 41,
     },
+    // The adapter gives up when its one attempt times out, at 10 ms: `retries: 1` does not send the write again. The
+    // check at 25 caches the grant again, and the clear twice adapterTimeoutMs after the failure, at 90 ms, drops it.
     {
       applyMs: 60,
       answer: 'when-applied',
       checkAt: [25],
       http: { backoffMs: 1, retries: 1, timeoutMs: 10 },
-      name: 'its whole budget is shorter than adapterTimeoutMs',
+      name: 'its timeoutMs is shorter than adapterTimeoutMs, whatever retries says',
       settledAt: 25,
     },
     {
