@@ -18,6 +18,21 @@ import type { IamEngineTypes } from './engine.types'
 const NEVER_ABORTED: AbortSignal = new AbortController().signal
 
 /**
+ * `fn` called with `signal`, and a throw before it returns a promise given back as a rejection, as an async method
+ * gives one back.
+ * SECURITY: such a throw left the `Promise.all` it was a part of unbuilt, so the calls already started beside it were
+ * held by nothing. One that then rejected, or ran out its timeout, was a rejection nobody handled, which ends the
+ * process by default.
+ */
+export function callAdapter<T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, signal: AbortSignal): Promise<T> {
+  try {
+    return fn({ signal })
+  } catch (error) {
+    return Promise.reject(error)
+  }
+}
+
+/**
  * A copy of `value`, an instance of a class, with other `fields`.
  * SECURITY: `...` would leave out what the class defines, and a deny that names such a field would miss it. Each is read
  * from `value` itself, as {@link readField} does and only when it is asked for.
@@ -942,7 +957,7 @@ export function createAdmin<
 ): IamEngineTypes.IAdmin<TAction, TResource, TRole, TScope> {
   /** Runs one adapter call under `adapterTimeoutMs`; unbounded when the caller wired no `withTimeout`. */
   const run = <T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, label: string): Promise<T> =>
-    engine.withTimeout ? engine.withTimeout(fn, label) : fn({ signal: NEVER_ABORTED })
+    engine.withTimeout ? engine.withTimeout(fn, label) : callAdapter(fn, NEVER_ABORTED)
   const listStored = () =>
     [
       run((o) => adapter.listPolicies(o), 'admin.listPolicies'),

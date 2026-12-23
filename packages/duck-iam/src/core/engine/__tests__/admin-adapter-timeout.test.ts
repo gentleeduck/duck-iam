@@ -177,3 +177,102 @@ describe('adapterTimeoutMs bounds the admin facade, not only the decision path',
     }
   })
 })
+
+// SECURITY: a method that throws before it returns a promise threw out of the `Promise.all` it was a part of, so the
+// calls already started beside it were held by nothing. One that then rejected, or ran out its timeout, was a rejection
+// nobody handled, which ends the process by default.
+describe('an adapter method that throws at once, beside calls that do not', () => {
+  const READER: AccessControl.IRole = {
+    description: '',
+    id: 'reader',
+    inherits: [],
+    name: 'reader',
+    permissions: [{ action: 'read', resource: 'post' }],
+  }
+  const POST = { attributes: {}, id: 'p1', type: 'post' }
+  const failNow = (): never => {
+    throw new Error('store not connected')
+  }
+
+  /** The rejections nothing handled while `run` ran, and for `settleMs` after. */
+  async function unhandledDuring(run: () => Promise<unknown>, settleMs: number): Promise<string[]> {
+    const seen: string[] = []
+    const record = (reason: unknown): void => {
+      seen.push(String(reason instanceof Error ? reason.message : reason))
+    }
+    process.on('unhandledRejection', record)
+    try {
+      await run()
+      await new Promise((resolve) => setTimeout(resolve, settleMs))
+    } finally {
+      process.off('unhandledRejection', record)
+    }
+    return seen
+  }
+
+  it.each(['rejects', 'hangs'] as const)(
+    'a read beside one that throws at once leaves nothing behind when it %s',
+    async (how) => {
+      const adapter = new IamMemoryAdapter({ assignments: { u1: ['reader'] }, roles: [READER] })
+      adapter.getSubjectRoles = () =>
+        how === 'rejects' ? Promise.reject(new Error('connection refused')) : new Promise<string[]>(() => {})
+      adapter.getSubjectAttributes = failNow
+      const engine = new IamEngine({ adapter, adapterTimeoutMs: 15, mode: 'production' })
+      let verdict: boolean | undefined
+      const unhandled = await unhandledDuring(async () => {
+        verdict = await engine.can('u1', 'read', POST)
+      }, 45)
+      expect({ unhandled, verdict }).toEqual({ unhandled: [], verdict: false })
+    },
+  )
+
+  it('an admin with no timeout, as in a transaction, leaves nothing behind a list beside one that throws', async () => {
+    const adapter = new IamMemoryAdapter()
+    adapter.listPolicies = () =>
+      new Promise((_, reject) => setTimeout(() => reject(new Error('connection refused')), 5))
+    adapter.listRoles = failNow
+    const admin = createAdmin(adapter, {
+      cache: { invalidatePolicies: () => {}, invalidateRoles: () => {}, invalidateSubject: () => {} },
+      rowCaps: rowCapsOf({}),
+    })
+    let thrown: unknown
+    const unhandled = await unhandledDuring(async () => {
+      thrown = await admin.savePolicy(POLICY).then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+    }, 30)
+    expect({ rejected: thrown instanceof Error, unhandled }).toEqual({ rejected: true, unhandled: [] })
+  })
+
+  // A grant boundary only says how long the subject may be cached. One that cannot be read leaves the subject uncached,
+  // so the check answers with the roles the same load read and the next check reads them again. It grants nothing.
+  it.each(['throws at once', 'rejects'] as const)(
+    'a grant boundary that %s goes on with the roles just read, and caches nothing',
+    async (how) => {
+      class Bounded extends IamMemoryAdapter {
+        getSubjectGrantBoundary(): Promise<number | null> {
+          return how === 'rejects' ? Promise.reject(new Error('boundary down')) : failNow()
+        }
+      }
+      const adapter = new Bounded({ assignments: { u1: ['reader'] }, roles: [READER] })
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const engine = new IamEngine({ adapter, adapterTimeoutMs: 15, cacheTTL: 60, mode: 'production' })
+        const granted = await engine.can('u1', 'read', POST)
+        const ungranted = await engine.can('u2', 'read', POST)
+        await adapter.revokeRole('u1', 'reader')
+        const revoked = await engine.can('u1', 'read', POST)
+        const warned = warn.mock.calls.filter(([m]) => String(m).includes('getSubjectGrantBoundary failed')).length
+        expect({ granted, revoked, ungranted, warned }).toEqual({
+          granted: true,
+          revoked: false,
+          ungranted: false,
+          warned: 3,
+        })
+      } finally {
+        warn.mockRestore()
+      }
+    },
+  )
+})

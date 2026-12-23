@@ -732,11 +732,16 @@ writes which may not have happened is worse than one that misses a write whose
 fate the engine never learned. Invalidation is safe to perform speculatively;
 claiming a fact is not.
 
-The timer starts once the adapter's method has returned (`_withTimeout`), so a
-method that throws at once, such as one that checks its connection first, leaves
-no timer behind. One left running rejected a promise that nothing held when it
-ran out, and Node ends the process on that by default. This holds for the
-decision path's reads as well.
+The timer starts once the adapter's method has returned (`_withTimeout`), and a
+method that throws before it returns a promise gives back a rejection instead
+(`callAdapter`). So a method that throws at once, such as one that checks its
+connection first, leaves no timer behind, and the reads started beside it in one
+`Promise.all` are still held. Before, each left a promise that nothing held when
+it failed, and Node ends the process on that by default. This holds for the
+decision path's reads, the admin, and an admin in a transaction, whose `run`
+calls `callAdapter` too. A `getSubjectGrantBoundary` that throws at once now
+goes on as one that rejects: the check answers with the roles the same load
+read, and the subject is not cached.
 
 Inside a transaction the admin is unbounded on purpose. `createAdmin` takes
 `withTimeout` as an option and `engine.withTransaction` does not pass it: aborting a
@@ -1777,9 +1782,11 @@ and the latency spike that follows.
   commit `8a2f5146` the same opt-in also gates the public `iamEvaluatePolicy` /
   `iamEvaluatePolicyFast` exports, which used to absorb a throwing rule into a
   permit on their own regardless.
-- **An adapter that implements `getSubjectGrantBoundary` and lets it throw
-  disables subject caching for that subject** — correct, but it will show up as
-  adapter load, not as a wrong answer. Watch for the `console.warn`.
+- **An adapter that implements `getSubjectGrantBoundary` and lets it throw, at
+  once or by rejecting, disables subject caching for that subject** — correct,
+  but it will show up as adapter load, not as a wrong answer. The check answers
+  with the roles the same load read, so it grants nothing the store does not.
+  Watch for the `console.warn`.
 - **`cache.invalidateSubject` does not rebuild the compiled table.** It does not
   need to; but if you were relying on a subject invalidation to pick up a
   *policy* change, it will not.

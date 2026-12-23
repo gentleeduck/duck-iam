@@ -71,8 +71,11 @@ segment with `UNRESOLVABLE_FIELD`. Look for a condition value that starts with `
 engine started the `adapterTimeoutMs` timer before it called the adapter. When a method of an adapter of your own threw
 at once, such as one that checks its connection first, the check still failed closed, but the timer ran on, and when it
 ran out it rejected a promise that nothing held. Node ends the process on that by default, so an outage of the store
-could end the app a few seconds later. 6.0.0 did the same. The timer now starts once the call has returned, so a method
-that throws at once leaves none behind.
+could end the app a few seconds later. 6.0.0 did the same. The timer now starts once the call has returned, and a method
+that throws at once gives back a rejection, so it leaves no timer behind. The reads started beside it in the same load
+are held now too: one that then failed was a rejection nothing handled as well, and ended the process. A
+`getSubjectGrantBoundary` that throws at once now goes on as one that rejects: the check answers with the roles the load
+read, and the subject is not cached.
 
 **An admin write that lands after `adapterTimeoutMs` no longer leaves the old answer cached.** The engine clears its
 caches and publishes when the call times out, but the write can still land later. A check run in between cached the old

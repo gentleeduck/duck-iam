@@ -28,6 +28,7 @@ import {
 import {
   assertNonEmptyStringParam,
   assertReadableChecks,
+  callAdapter,
   createAdmin,
   detachedDecision,
   detachedSubject,
@@ -405,8 +406,8 @@ export class IamEngine<
   }
 
   /**
-   * Runs an adapter call under `adapterTimeoutMs`, aborting its signal and throwing on expiry. `late` runs when a call
-   * that timed out settles after all, fulfilled or rejected.
+   * Runs an adapter call under `adapterTimeoutMs`, aborting its signal and rejecting on expiry. A throw before the call
+   * returns a promise rejects too. `late` runs when a call that timed out settles after all, fulfilled or rejected.
    * SECURITY: the timeout error reaches the entry point's catch, which denies.
    */
   private _withTimeout<T>(
@@ -415,12 +416,13 @@ export class IamEngine<
     late?: () => void,
   ): Promise<T> {
     if (this._adapterTimeoutMs <= 0) {
-      return fn({ signal: new AbortController().signal })
+      return callAdapter(fn, new AbortController().signal)
     }
     const ctrl = new AbortController()
-    // SECURITY: called before the timer is set. An adapter method that throws before it returns a promise left the
-    // timer running, and when it ran out it rejected a promise nobody held, which ends the process by default.
-    const call = fn({ signal: ctrl.signal })
+    // SECURITY: called before the timer is set, and a throw comes back as a rejection. An adapter method that throws
+    // before it returns a promise left the timer running, and when it ran out it rejected a promise nobody held, which
+    // ends the process by default. See callAdapter for the calls beside it.
+    const call = callAdapter(fn, ctrl.signal)
     let timer: ReturnType<typeof setTimeout> | null = null
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
