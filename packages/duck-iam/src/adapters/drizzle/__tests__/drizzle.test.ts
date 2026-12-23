@@ -1,5 +1,7 @@
 import { and, eq, isNull, or, type SQL } from 'drizzle-orm'
 import { drizzle as mysqlProxy } from 'drizzle-orm/mysql-proxy'
+import { drizzle as pgProxy } from 'drizzle-orm/pg-proxy'
+import { drizzle as sqliteProxy } from 'drizzle-orm/sqlite-proxy'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IamConfig } from '../../../core/config'
 import { hasIamErrorCode } from '../../../core/errors'
@@ -9,6 +11,8 @@ import { runEngineCapabilityCompliance } from '../../__compliance__/engine-capab
 import { OPTIONAL_SUPPORT } from '../../__compliance__/optional-support'
 import { createIamDrizzleAdapter, type IamDrizzle, IamDrizzleAdapter, iamDrizzleAdapter } from '../index'
 import { iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs } from '../mysql'
+import * as pgTables from '../pg'
+import * as sqliteTables from '../sqlite'
 import { fakeSql } from './fake-sql'
 
 type TestConfig = IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg'>
@@ -1508,6 +1512,115 @@ describe('IamDrizzleAdapter', () => {
         })
       })
     })
+  })
+
+  // SECURITY: the rewrite's `UPDATE` holds only while `inherits` holds the text read with the row, exactly. A plain `=`
+  // compares under the column's collation, and MySQL's default one takes `Viewer` for `viewer`, so a change of case made
+  // meanwhile would be written over. The mock above compares text as JavaScript does, so only the SQL shows this.
+  describe('deleteRole compares inherits exactly, in the SQL each dialect sends', () => {
+    type Sent = { method: string; params: unknown[]; sql: string }
+    /** The row of staff holding `inherits`, then that text again, as the rewrite selects them. */
+    const staffRow = (inherits: string) => [
+      'staff',
+      'Staff',
+      null,
+      '[]',
+      inherits,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      inherits,
+    ]
+
+    /** The rows a database answers: staff for the rewrite's read, staff without the edge once it is written. */
+    function answer({ sql }: Sent): unknown[][] {
+      if (!sql.includes('iam_inherits_text')) return []
+      return [staffRow(sql.includes(' where ') ? '["viewer"]' : '["editor","viewer"]')]
+    }
+
+    const dbFor: Record<'mysql' | 'pg' | 'sqlite', (log: Sent[]) => IamDrizzle.AnyDrizzleDb> = {
+      mysql: (log) =>
+        mysqlProxy(async (sql, params, method) => {
+          const sent = { method, params, sql }
+          log.push(sent)
+          return method === 'execute' ? { rows: [{ affectedRows: 1, insertId: 0 }] } : { rows: answer(sent) }
+        }),
+      pg: (log) =>
+        pgProxy(async (sql, params, method) => {
+          const sent = { method, params, sql }
+          log.push(sent)
+          return { rows: method === 'all' ? answer(sent) : [] }
+        }),
+      sqlite: (log) =>
+        sqliteProxy(async (sql, params, method) => {
+          const sent = { method, params, sql }
+          log.push(sent)
+          return { rows: method === 'all' ? answer(sent) : [] }
+        }),
+    }
+    const tablesFor = {
+      mysql: { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles },
+      pg: {
+        assignments: pgTables.iamAssignments,
+        attrs: pgTables.iamSubjectAttrs,
+        policies: pgTables.iamPolicies,
+        roles: pgTables.iamRoles,
+      },
+      sqlite: {
+        assignments: sqliteTables.iamAssignments,
+        attrs: sqliteTables.iamSubjectAttrs,
+        policies: sqliteTables.iamPolicies,
+        roles: sqliteTables.iamRoles,
+      },
+    }
+
+    it.each([
+      {
+        dialect: 'pg',
+        read: '"inherits"::text as "iam_inherits_text"',
+        update:
+          'update "iam_roles" set "inherits" = $1, "updated_at" = $2 where ("iam_roles"."id" = $3 and ' +
+          '"iam_roles"."inherits"::text collate "C" = $4)',
+      },
+      {
+        dialect: 'mysql',
+        read: 'cast(`inherits` as char character set utf8mb4) as `iam_inherits_text`',
+        update:
+          'update `iam_roles` set `inherits` = ?, `updated_at` = ? where (`iam_roles`.`id` = ? and ' +
+          'cast(cast(`iam_roles`.`inherits` as char character set utf8mb4) as binary) = cast(? as binary))',
+      },
+      {
+        dialect: 'sqlite',
+        read: '"inherits" as "iam_inherits_text"',
+        update:
+          'update "iam_roles" set "inherits" = ?, "updated_at" = ? where ("iam_roles"."id" = ? and ' +
+          '"iam_roles"."inherits" = ? collate binary)',
+      },
+    ] as const)(
+      'on $dialect, the UPDATE holds while the column holds that text byte for byte',
+      async ({ dialect, read, update }) => {
+        const log: Sent[] = []
+        const adapter = new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, typeof dialect>({
+          db: dbFor[dialect](log),
+          dialect,
+          json: dialect === 'sqlite' ? 'string' : 'native',
+          ops: { and, eq, isNull, or },
+          tables: tablesFor[dialect],
+        })
+        await adapter.deleteRole('editor')
+        const writes = log.filter((s) => s.sql.startsWith('update'))
+        expect({
+          read: log.some((s) => s.sql.startsWith('select') && s.sql.includes(read)),
+          writes: writes.map((s) => ({ params: [s.params[0], s.params[2], s.params[3]], sql: s.sql })),
+        }).toEqual({
+          read: true,
+          writes: [{ params: ['["viewer"]', 'staff', '["editor","viewer"]'], sql: update }],
+        })
+      },
+    )
   })
 
   describe('factories', () => {
