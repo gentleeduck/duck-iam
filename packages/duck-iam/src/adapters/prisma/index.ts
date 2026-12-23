@@ -4,7 +4,7 @@ import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../.
 import { iamAssertNoAssignOptions } from '../../shared/assign-options'
 import { iamAssertRoleExists, iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
-import { iamIsExactId, iamRefuseOtherSpelling } from '../../shared/exact-id'
+import { iamIsExactId, iamIsSameStoredId, iamRefuseOtherSpelling } from '../../shared/exact-id'
 import {
   iamOmitNullishField,
   iamRoleWithoutInherit,
@@ -278,7 +278,9 @@ export class IamPrismaAdapter<
    * The row `findUnique` answers for `id`, when it holds exactly that id.
    * SECURITY: a column that compares without case or accents, as the `utf8mb4_unicode_ci` ones Prisma makes on MySQL
    * do, answers `ADMIN` with the row of `admin`. `'skip'` reads that row as none. `'refuse'` throws, for a write or a
-   * delete, which would reach that row.
+   * delete, which would reach that row. Half of a surrogate pair is not another spelling: the store keeps it as U+FFFD,
+   * so for `'refuse'` the row kept as `r\uFFFD` is the row of `r\uD800` ({@link iamIsSameStoredId}). A read by such an
+   * id still names no row.
    */
   private async _findExact<TRow extends { readonly id: string }>(
     model: IamPrisma.IModelOps<TRow>,
@@ -288,7 +290,10 @@ export class IamPrismaAdapter<
     const row = await model.findUnique({ where: { id } })
     if (!row) return null
     if (iamIsExactId(row.id, id)) return row
-    if (otherSpelling === 'refuse') iamRefuseOtherSpelling('id')
+    if (otherSpelling === 'refuse') {
+      if (iamIsSameStoredId(row.id, id)) return row
+      iamRefuseOtherSpelling('id')
+    }
     return null
   }
 

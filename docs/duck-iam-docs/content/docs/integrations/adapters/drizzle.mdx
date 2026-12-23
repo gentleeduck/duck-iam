@@ -266,7 +266,7 @@ On MySQL the adapter also checks every row it reads, and keeps only the rows who
 
 - Reading attributes stored only under another spelling of the subject. Read as no attributes, `ERIN` would pass a deny that tests the `suspended` of `erin`, so every check for `ERIN` is denied, and `onError` gets the refusal.
 - Saving a policy, a role or attributes while another spelling of that id is stored, where 6.0.0 overwrote the stored row.
-- Deleting a policy or a role while another spelling of that id is stored. The delete would take the role of `admin` for `ADMIN`, and leave the `inherits` edges that name `admin`, so a role made again as `admin` would go to the holders of every role that inherits it.
+- Deleting a policy or a role while another spelling of that id is stored. The delete would take the role of `admin` for `ADMIN`, and leave the `inherits` edges that name `admin`, so a role made again as `admin` would go to the holders of every role that inherits it. Half of a surrogate pair is not another spelling: MySQL keeps it as U+FFFD, so a delete by either form takes that row.
 - Moving a grant to another scope while a grant of another spelling sits at either scope, see [Moving an assignment between scopes](#moving-an-assignment-between-scopes).
 
 It does not cover everything there, so migrate as [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids) says. Until then:

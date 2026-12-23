@@ -1362,3 +1362,91 @@ for (const foreignKeys of [true, false]) {
     { supports: OPTIONAL_SUPPORT.IamDrizzleAdapter },
   )
 }
+
+// SECURITY: SQLite keeps text as UTF-8, as MySQL does, so half of a surrogate pair is kept as U+FFFD and a `WHERE` by
+// `r\uD800` reaches the row kept as `r\uFFFD`: the same row, not another spelling. The mysql dialect compares ids again
+// in JavaScript, for a MySQL table not yet migrated, and a delete by the form 6.0.0 saved must still take that row. A
+// read by half of a pair still names no row, and another case is still another spelling.
+describe('on the mysql dialect, an id with half of a surrogate pair, against a real SQLite engine', () => {
+  const NOCASE_IDS_DDL = DDL.replace(
+    'create table iam_policies (\n  id text primary key not null,',
+    'create table iam_policies (\n  id text primary key not null collate nocase,',
+  ).replace(
+    'create table iam_roles (\n  id text primary key not null,',
+    'create table iam_roles (\n  id text primary key not null collate nocase,',
+  )
+  const ids = (raw: DatabaseSync, table: 'iam_policies' | 'iam_roles') =>
+    raw
+      .prepare(`select id from ${table} order by id`)
+      .all()
+      .map((row) => (row as { id: string }).id)
+  const refusal = (call: Promise<unknown>) =>
+    call.then(
+      () => 'resolved',
+      (err: unknown) => (hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : String(err)),
+    )
+
+  /**
+   * The real SQLite of {@link makeEngine}, standing for MySQL. The one statement of the mysql dialect SQLite cannot run,
+   * the role rewrite's cast of `inherits` to `utf8mb4` text, reads the column itself, which SQLite holds as text.
+   */
+  function mysqlOnSqlite(ddl: string) {
+    const raw = new DatabaseSync(':memory:', { enableForeignKeyConstraints: true })
+    raw.exec(ddl)
+    const db = drizzle(async (sql, params, method) => {
+      const stmt = raw.prepare(sql.replaceAll('cast("inherits" as char character set utf8mb4)', '"inherits"'))
+      if (method === 'run') {
+        stmt.run(...(params as never[]))
+        return { rows: [] }
+      }
+      const rows = stmt.all(...(params as never[])).map((r) => Object.values(r as object))
+      return { rows: method === 'get' ? (rows[0] ?? []) : rows }
+    })
+    return { db, raw }
+  }
+
+  async function stored(ddl = DDL) {
+    const { db, raw } = mysqlOnSqlite(ddl)
+    const adapter = adapterFor('mysql', db)
+    for (const id of ['r\uFFFD', 'r']) await adapter.saveRole({ id, name: 'R', permissions: [] })
+    for (const id of ['p\uFFFD', 'p']) {
+      await adapter.savePolicy({ algorithm: 'deny-overrides', id, name: 'P', rules: [], version: 1 })
+    }
+    return { adapter, raw }
+  }
+
+  it('the DDL above makes the ids ignore case', () => {
+    expect(NOCASE_IDS_DDL.match(/primary key not null collate nocase/g)?.length).toBe(2)
+  })
+
+  it('deleteRole and deletePolicy by r\\uD800 and p\\uD800 take the rows kept as r\\uFFFD and p\\uFFFD, and no other', async () => {
+    const { adapter, raw } = await stored()
+    await adapter.deleteRole('r\uD800')
+    await adapter.deletePolicy('p\uD800')
+    expect({ policies: ids(raw, 'iam_policies'), roles: ids(raw, 'iam_roles') }).toEqual({
+      policies: ['p'],
+      roles: ['r'],
+    })
+  })
+
+  it('R\\uD800 and P\\uD800 are still other spellings of r\\uFFFD and p\\uFFFD where ids ignore case', async () => {
+    const { adapter, raw } = await stored(NOCASE_IDS_DDL)
+    expect({
+      policy: await refusal(adapter.deletePolicy('P\uD800')),
+      role: await refusal(adapter.deleteRole('R\uD800')),
+      stored: { policies: ids(raw, 'iam_policies'), roles: ids(raw, 'iam_roles') },
+    }).toEqual({
+      policy: { name: 'id', reason: 'collides' },
+      role: { name: 'id', reason: 'collides' },
+      stored: { policies: ['p', 'p\uFFFD'], roles: ['r', 'r\uFFFD'] },
+    })
+  })
+
+  it('getRole and getPolicy by r\\uD800 and p\\uD800 answer null, while r\\uFFFD and p\\uFFFD read the rows', async () => {
+    const { adapter } = await stored()
+    expect({
+      halfPair: [await adapter.getRole('r\uD800'), await adapter.getPolicy('p\uD800')],
+      kept: [(await adapter.getRole('r\uFFFD'))?.id, (await adapter.getPolicy('p\uFFFD'))?.id],
+    }).toEqual({ halfPair: [null, null], kept: ['r\uFFFD', 'p\uFFFD'] })
+  })
+})

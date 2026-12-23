@@ -11,7 +11,7 @@ import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../.
 import { iamAssertValidAssignWindow } from '../../shared/assign-options'
 import { iamAssertRoleExists, iamIsForeignKeyViolation, iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
-import { iamIsExactId, iamRefuseOtherSpelling } from '../../shared/exact-id'
+import { iamIsExactId, iamIsSameStoredId, iamRefuseOtherSpelling } from '../../shared/exact-id'
 import { type IamRowReportKind, iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
   iamOmitNullishField,
@@ -406,7 +406,9 @@ export class IamDrizzleAdapter<
    * - `'refuse-alone'`: throws when no exact row is stored, for the attribute read. As no row, the bag would lose the
    *   attribute a deny tests.
    * - `'refuse'`: throws whenever it is stored, for a write or a delete, whose `WHERE` compares as the column does and
-   *   would reach that row too.
+   *   would reach that row too. Half of a surrogate pair is not another spelling: MySQL keeps it as U+FFFD, so here the
+   *   row kept as `r\uFFFD` is the row of `r\uD800` ({@link iamIsSameStoredId}). A read by such an id still names no
+   *   row.
    */
   private async _selectExact<T extends Readonly<Record<TKey, unknown>>, TKey extends 'id' | 'subjectId'>(
     table: IamDrizzle.DrizzleTable,
@@ -423,9 +425,10 @@ export class IamDrizzleAdapter<
     const rows: T[] = await query
     let exact: T | undefined
     let other = false
+    const isTheRow = otherSpelling === 'refuse' ? iamIsSameStoredId : iamIsExactId
     for (const row of rows) {
-      if (exact === undefined && iamIsExactId(row[key], value)) exact = row
-      else if (!iamIsExactId(row[key], value)) other = true
+      if (exact === undefined && isTheRow(row[key], value)) exact = row
+      else if (!isTheRow(row[key], value)) other = true
     }
     if (other && (otherSpelling === 'refuse' || (otherSpelling === 'refuse-alone' && exact === undefined))) {
       iamRefuseOtherSpelling(key)

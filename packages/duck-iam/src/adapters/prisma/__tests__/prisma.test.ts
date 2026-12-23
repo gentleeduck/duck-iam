@@ -926,11 +926,15 @@ describe('the prisma mock rejects what Prisma rejects', () => {
 })
 
 /**
- * The role and grant tables of a database that keeps text as UTF-8, as Postgres does through Prisma: half of a surrogate
- * pair becomes U+FFFD in an id. `inherits` is kept as given, as a MySQL or SQLite `Json` column keeps a `\u` escape.
+ * The policy, role and grant tables of a database that keeps text as UTF-8, as Postgres does through Prisma: half of a
+ * surrogate pair becomes U+FFFD in an id. `inherits` is kept as given, as a MySQL or SQLite `Json` column keeps a `\u`
+ * escape. With `fold`, the ids also compare without case, as the `utf8mb4_unicode_ci` tables Prisma makes on MySQL do.
  */
-function utf8RoleStore() {
+function utf8RoleStore({ fold = false }: { fold?: boolean } = {}) {
   const kept = (text: string) => Buffer.from(text, 'utf8').toString('utf8')
+  /** The form the id column compares. */
+  const key = (text: string) => (fold ? kept(text).toLowerCase() : kept(text))
+  const policies = new Map<string, PolicyRow>()
   const roles = new Map<string, RoleRow>()
   const grants: AssignmentRow[] = []
   const client = {
@@ -941,16 +945,23 @@ function utf8RoleStore() {
         return { count: before - grants.length }
       }),
     },
+    accessPolicy: {
+      deleteMany: vi.fn(async ({ where }: { where: { id: string } }) => ({
+        count: policies.delete(key(where.id)) ? 1 : 0,
+      })),
+      findMany: vi.fn(async () => [...policies.values()]),
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) => policies.get(key(where.id)) ?? null),
+    },
     accessRole: {
       deleteMany: vi.fn(async ({ where }: { where: { id: string } }) => ({
-        count: roles.delete(kept(where.id)) ? 1 : 0,
+        count: roles.delete(key(where.id)) ? 1 : 0,
       })),
       findMany: vi.fn(async () => [...roles.values()]),
       // As the database does: the id is compared in the form it keeps.
-      findUnique: vi.fn(async ({ where }: { where: { id: string } }) => roles.get(kept(where.id)) ?? null),
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) => roles.get(key(where.id)) ?? null),
       // Every key of `where` must hold: the id in the form kept, `{ equals }` as JSON, any other as it is.
       updateMany: vi.fn(async ({ data, where }: { data: Partial<RoleRow>; where: Record<string, unknown> }) => {
-        const row = roles.get(kept(String(where.id)))
+        const row = roles.get(key(String(where.id)))
         if (row === undefined) return { count: 0 }
         for (const [key, wanted] of Object.entries(where)) {
           if (key === 'id') continue
@@ -961,19 +972,19 @@ function utf8RoleStore() {
               : JSON.stringify(held) === JSON.stringify(wanted)
           if (!equals) return { count: 0 }
         }
-        roles.set(row.id, { ...row, ...data })
+        roles.set(key(row.id), { ...row, ...data })
         return { count: 1 }
       }),
       upsert: vi.fn(async ({ where, create, update }: IamUpsertArgs) => {
-        const prev = roles.get(kept(where.id))
+        const prev = roles.get(key(where.id))
         const next = { ...((prev ? { ...prev, ...update } : create) as unknown as RoleRow), id: kept(where.id) }
-        roles.set(next.id, next)
+        roles.set(key(next.id), next)
         return next
       }),
     },
   }
   const seed = (id: string, inherits: string[] = []) =>
-    roles.set(kept(id), {
+    roles.set(key(id), {
       description: null,
       id: kept(id),
       inherits,
@@ -982,8 +993,19 @@ function utf8RoleStore() {
       permissions: [],
       scope: null,
     })
+  const seedPolicy = (id: string) =>
+    policies.set(key(id), {
+      algorithm: 'deny-overrides',
+      description: null,
+      id: kept(id),
+      name: id,
+      rules: [],
+      targets: null,
+      version: 1,
+    })
   const edges = () => Object.fromEntries([...roles.values()].map((r) => [r.id, r.inherits]))
-  return { adapter: new IamPrismaAdapter(client as never), edges, seed }
+  const ids = () => ({ policies: [...policies.values()].map((p) => p.id), roles: [...roles.values()].map((r) => r.id) })
+  return { adapter: new IamPrismaAdapter(client as never), edges, ids, seed, seedPolicy }
 }
 
 describe('IamPrismaAdapter deleteRole on a store that keeps text as UTF-8', () => {
@@ -1003,6 +1025,50 @@ describe('IamPrismaAdapter deleteRole on a store that keeps text as UTF-8', () =
     seed('staff', ['r\uD800', 'r'])
     await adapter.deleteRole('r\uFFFD')
     expect(edges()).toEqual({ staff: ['r'] })
+  })
+})
+
+// SECURITY: a store that keeps text as UTF-8 cannot hold `p\uD800` and `p\uFFFD` apart, and its `WHERE` for the one
+// reaches the row of the other: the same row, not another spelling. A delete by the form 6.0.0 saved takes it. A read
+// by half of a pair still names no row, and another case is still another spelling.
+describe('IamPrismaAdapter by an id with half of a surrogate pair, on a store that keeps text as UTF-8', () => {
+  const refusal = (call: Promise<unknown>) =>
+    call.then(
+      () => 'resolved',
+      (err: unknown) => (hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : String(err)),
+    )
+
+  it('deletePolicy by p\\uD800 takes the policy kept as p\\uFFFD, and no other', async () => {
+    const { adapter, ids, seedPolicy } = utf8RoleStore()
+    seedPolicy('p\uFFFD')
+    seedPolicy('p')
+    await adapter.deletePolicy('p\uD800')
+    expect(ids().policies).toEqual(['p'])
+  })
+
+  it('R\\uD800 and P\\uD800 are still other spellings of r\\uFFFD and p\\uFFFD where ids ignore case', async () => {
+    const { adapter, ids, seed, seedPolicy } = utf8RoleStore({ fold: true })
+    seed('r\uFFFD')
+    seedPolicy('p\uFFFD')
+    expect({
+      policy: await refusal(adapter.deletePolicy('P\uD800')),
+      role: await refusal(adapter.deleteRole('R\uD800')),
+      stored: ids(),
+    }).toEqual({
+      policy: { name: 'id', reason: 'collides' },
+      role: { name: 'id', reason: 'collides' },
+      stored: { policies: ['p\uFFFD'], roles: ['r\uFFFD'] },
+    })
+  })
+
+  it('getRole and getPolicy by r\\uD800 and p\\uD800 answer null, while r\\uFFFD and p\\uFFFD read the rows', async () => {
+    const { adapter, seed, seedPolicy } = utf8RoleStore()
+    seed('r\uFFFD')
+    seedPolicy('p\uFFFD')
+    expect({
+      halfPair: [await adapter.getRole('r\uD800'), await adapter.getPolicy('p\uD800')],
+      kept: [(await adapter.getRole('r\uFFFD'))?.id, (await adapter.getPolicy('p\uFFFD'))?.id],
+    }).toEqual({ halfPair: [null, null], kept: ['r\uFFFD', 'p\uFFFD'] })
   })
 })
 

@@ -573,6 +573,9 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
   `suspended`. `'refuse'` throws whenever one is stored, for the upsert,
   `deletePolicy` and `deleteRole`: their `WHERE` compares as the column does, so
   it would reach that row too, and a delete would leave the edges that name it.
+  Half of a surrogate pair is not another spelling: MySQL keeps it as U+FFFD, so
+  for `'refuse'` the row kept as `r\uFFFD` is the row of `r\uD800`
+  (`iamIsSameStoredId`), as it is for Prisma's `_findExact`.
   `updateAssignmentScope` reads both scopes the same way (`_grantAt`, §7.5) and
   refuses a grant of another spelling at either one. Revokes are not checked,
   since they only take access away. The exact read has no `LIMIT 1`, so a table
