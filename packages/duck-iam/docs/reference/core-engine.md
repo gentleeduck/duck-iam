@@ -316,11 +316,16 @@ no role list is cached, the list is read with the rest of the rows the check
 evaluates (`_readRows`): the table is built, or under `'first-applicable'` the
 merged policies are loaded, and the subject is closed over the roles they were
 made from. The check then evaluates those rows, so it reads the list once, as
-6.0.0 did. When the table was dropped since, as by an invalidation while
-`beforeEvaluate` ran, it reads them again, so a revoke published by then applies
-to it. The rows are read before `J`: when the role list is not cached and the
-adapter fails, or the table cannot be built, a request with the reserved token
-is denied as an evaluation error, and `onError` gets the failure.
+6.0.0 did. With `beforeEvaluate` wired, only the list is read before `E`
+(`_rolesToClose`), and the rows the check evaluates are read at `N`, after the
+hook, as 6.0.0 read them. A hook can take any time, so a write that landed while
+it ran applies to the check, published or not, and so does a `cacheTTL` that
+lapsed. At `cacheTTL: 0` the list is then read twice, and the table built once.
+When the table was dropped between the read and the evaluation, as by an
+invalidation, the check reads the rows again. The role list is read before `J`:
+when it is not cached and the adapter fails, a request with the reserved token
+is denied as an evaluation error, and `onError` gets the failure. With no hook
+wired that is so too when the table cannot be built.
 
 What this costs a check is kept small, as `authorize()` runs it on every call
 where `can()` closes a subject once per load. The cached list is read without a

@@ -471,7 +471,8 @@ describe('Engine.authorize() - roles held through inherits', () => {
   })
 
   // 6.0.0 read the role list once for an uncached authorize(), to build the table. Closing the subject read it once
-  // more, before the table read it again, so a check at `cacheTTL: 0` cost half as much again.
+  // more, before the table read it again, so a check at `cacheTTL: 0` cost half as much again. With beforeEvaluate
+  // wired it still reads the rows again after the hook, as 6.0.0 read them there; see the cases below.
   it.each([
     ['production', 'and'],
     ['development', 'and'],
@@ -485,21 +486,12 @@ describe('Engine.authorize() - roles held through inherits', () => {
       const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({
         adapter,
         cacheTTL: 0,
-        hooks: {
-          // Roles that cannot be read are repaired here, and closed after it, over the same list.
-          beforeEvaluate: (req) => {
-            const text: unknown = req.subject.roles
-            return Array.isArray(text) ? req : { ...req, subject: { ...req.subject, roles: String(text).split(',') } }
-          },
-        },
         mode,
         policyCombine,
       })
-      const unreadable = { ...editor, roles: 'editor' as unknown as string[] }
       for (const [request, scope] of [
         [{ action: 'delete', resource: post, subject: editor }, undefined],
         [{ action: 'delete', resource: post, scope: 'org-1', subject: projected }, 'org-1'],
-        [{ action: 'delete', resource: post, subject: unreadable }, undefined],
       ] as const) {
         listRoles.mockClear()
         const authorized = verdictOf(await engine.authorize(request))
@@ -512,33 +504,176 @@ describe('Engine.authorize() - roles held through inherits', () => {
   )
 
   // SECURITY: the rows read before beforeEvaluate are evaluated only while nothing invalidated them, as 6.0.0 read
-  // them after the hook.
+  // them after the hook. At `cacheTTL: 0` they have lapsed by then anyway; with a longer one only the drop tells.
   it.each([
     ['production', 'and'],
     ['development', 'and'],
     ['development', 'first-applicable'],
   ] as const)(
-    'a revoke written while beforeEvaluate runs applies to that check (%s, %s)',
+    'a revoke published while beforeEvaluate runs applies to that check (%s, %s)',
     async (mode, policyCombine) => {
       const editorRole = roles[1] as AccessControl.IRole
-      let write: (() => Promise<unknown>) | undefined
-      const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({
-        adapter: new IamMemoryAdapter({ roles }),
-        cacheTTL: 0,
-        hooks: {
-          beforeEvaluate: async (req) => {
-            await write?.()
-            return req
+      for (const cacheTTL of [0, 60]) {
+        const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({
+          adapter: new IamMemoryAdapter({ roles }),
+          cacheTTL,
+          hooks: {
+            // Through the admin, which drops the table, as an invalidation from another engine does.
+            beforeEvaluate: async (req) => {
+              await engine.admin.saveRole({ ...editorRole, permissions: [] })
+              return req
+            },
           },
-        },
+          mode,
+          policyCombine,
+        })
+        // The first check, so nothing is cached and the rows are read before the hook.
+        expect(
+          verdictOf(await engine.authorize({ action: 'delete', resource: post, subject: editor })),
+          `${cacheTTL}`,
+        ).toBe(false)
+      }
+    },
+  )
+
+  // SECURITY: with no hook, the rows read to close the subject are the ones the check evaluates, while nothing dropped
+  // the table since. Little runs in between: here the subject's own role list, which publishes a revoke when read.
+  it.each([
+    ['production', 'and'],
+    ['development', 'and'],
+    ['development', 'first-applicable'],
+  ] as const)(
+    'a revoke published between the read and the evaluation applies to the check (%s, %s)',
+    async (mode, policyCombine) => {
+      const editorRole = roles[1] as AccessControl.IRole
+      const adapter = new IamMemoryAdapter({ roles })
+      const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({
+        adapter,
+        cacheTTL: 0,
         mode,
         policyCombine,
       })
-      const request = { action: 'delete', resource: post, subject: editor }
-      expect(verdictOf(await engine.authorize(request))).toBe(true)
-      // Through the admin, which drops the table, as an invalidation from another engine does.
-      write = () => engine.admin.saveRole({ ...editorRole, permissions: [] })
-      expect(verdictOf(await engine.authorize(request))).toBe(false)
+      const stored = adapter.listRoles.bind(adapter)
+      let read = false
+      vi.spyOn(adapter, 'listRoles').mockImplementation((options) => {
+        read = true
+        return stored(options)
+      })
+      let published = false
+      const given = new Proxy(['editor'], {
+        get(target, key, receiver) {
+          if (read && !published) {
+            published = true
+            // The memory adapter writes before it awaits anything.
+            void adapter.saveRole({ ...editorRole, permissions: [] })
+            engine.cache.invalidateRoles()
+          }
+          return Reflect.get(target, key, receiver)
+        },
+      })
+      const answer = await engine.authorize({ action: 'delete', resource: post, subject: { ...editor, roles: given } })
+      expect(published).toBe(true)
+      expect(verdictOf(answer)).toBe(false)
+    },
+  )
+
+  // SECURITY: a hook can take any time, and 6.0.0 read the rows after it. So the rows read before it to close the
+  // subject are evaluated only while they are still cached: a write that lands while the hook runs applies, published
+  // or not.
+  it.each([
+    ['production', 'and'],
+    ['development', 'and'],
+    ['development', 'first-applicable'],
+  ] as const)(
+    'with beforeEvaluate wired, an uncached authorize() reads the rows again after it, and sees a write made while it ran (%s, %s)',
+    async (mode, policyCombine) => {
+      const editorRole = roles[1] as AccessControl.IRole
+      const suspendEditors = { ...suspendViewers, id: 'suspend-editors', targets: { roles: ['editor'] } }
+      // Each write, and whether the check must then deny under this combine.
+      const changes: [string, (adapter: IamMemoryAdapter, unreadable: () => void) => unknown, boolean][] = [
+        ['a role loses its permission', (adapter) => adapter.saveRole({ ...editorRole, permissions: [] }), true],
+        ['a deny policy is added', (adapter) => adapter.savePolicy(suspendEditors), policyCombine === 'and'],
+        // The memory adapter refuses such a row, and a store of another kind may hold one.
+        ['a role row that cannot be read', (_adapter, unreadable) => unreadable(), true],
+      ]
+      for (const [name, change, denies] of changes) {
+        const adapter = new IamMemoryAdapter({ roles })
+        const stored = adapter.listRoles.bind(adapter)
+        let broken = false
+        const listRoles = vi
+          .spyOn(adapter, 'listRoles')
+          .mockImplementation(async (options) =>
+            broken
+              ? [roles[0] as AccessControl.IRole, { ...editorRole, inherits: 'viewer' as never }]
+              : stored(options),
+          )
+        let write: (() => unknown) | undefined
+        const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({
+          adapter,
+          cacheTTL: 0,
+          hooks: {
+            beforeEvaluate: async (req) => {
+              await write?.()
+              return req
+            },
+          },
+          mode,
+          policyCombine,
+        })
+        const request = { action: 'delete', resource: post, subject: editor }
+        expect(verdictOf(await engine.authorize(request)), name).toBe(true)
+        // Straight to the store, as another process writes when no invalidator is attached: nothing is dropped.
+        write = () =>
+          change(adapter, () => {
+            broken = true
+          })
+        listRoles.mockClear()
+        const during = verdictOf(await engine.authorize(request))
+        const reads = listRoles.mock.calls.length
+        write = undefined
+        // As the next check, which reads the rows only after the write.
+        expect(during, name).toBe(verdictOf(await engine.authorize(request)))
+        if (denies) expect(during, name).toBe(false)
+        // Once before the hook, to close the subject, and once after it.
+        expect(reads, name).toBe(2)
+      }
+    },
+  )
+
+  it.each([
+    ['production', 'and'],
+    ['development', 'and'],
+    ['development', 'first-applicable'],
+  ] as const)(
+    'rows read before beforeEvaluate that lapse while it runs are read again after it (%s, %s)',
+    async (mode, policyCombine) => {
+      vi.useFakeTimers()
+      try {
+        const editorRole = roles[1] as AccessControl.IRole
+        const adapter = new IamMemoryAdapter({ roles })
+        const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+        const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({
+          adapter,
+          // 40 ms, and the hook takes 80.
+          cacheTTL: 0.04,
+          hooks: {
+            beforeEvaluate: async (req) => {
+              await sleep(10)
+              // Straight to the store, with no invalidation, so only the lapse makes the check read it again.
+              await adapter.saveRole({ ...editorRole, permissions: [] })
+              await sleep(70)
+              return req
+            },
+          },
+          mode,
+          policyCombine,
+        })
+        const pending = engine.authorize({ action: 'delete', resource: post, subject: editor })
+        await vi.advanceTimersByTimeAsync(80)
+        expect(verdictOf(await pending)).toBe(false)
+      } finally {
+        vi.useRealTimers()
+      }
     },
   )
 
