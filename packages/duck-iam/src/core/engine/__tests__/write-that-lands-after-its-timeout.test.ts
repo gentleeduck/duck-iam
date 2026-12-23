@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IamHttpAdapter } from '../../../adapters/http'
 import { IamMemoryAdapter } from '../../../adapters/memory'
+import { throwIamError } from '../../errors'
 import type { AccessControl, IamAdapter } from '../../types'
 import { IamEngine } from '../engine'
 import type { IamEngineTypes } from '../engine.types'
@@ -493,4 +494,82 @@ describe('a write the store applies after the adapter gave up on it', () => {
       vi.useRealTimers()
     }
   })
+
+  // The shipped HTTP adapter never ends a write with its code for retries used up, but an adapter of the app's own may,
+  // and that code says nothing of whether the write went out.
+  it('clears once more after a write that gave up with its retries used up, as the store may still apply it', async () => {
+    vi.useFakeTimers()
+    try {
+      const adapter = revokeFailsWith(() => coded('IAM_HTTP_RETRY_EXHAUSTED'), 60)
+      const { invalidator } = bus()
+      const local = new IamEngine({
+        adapter,
+        adapterTimeoutMs: T,
+        cacheTTL: 60_000,
+        invalidator: invalidator(),
+        mode: 'production',
+      })
+      const peer = new IamEngine({ adapter, cacheTTL: 60_000, invalidator: invalidator(), mode: 'production' })
+      const both = async () => ({
+        local: await local.can('u1', 'delete', POST),
+        peer: await peer.can('u1', 'delete', POST),
+      })
+      expect(await both()).toEqual({ local: true, peer: true })
+      await expect(local.admin.revokeRole('u1', 'writer')).rejects.toThrow('IAM_HTTP_RETRY_EXHAUSTED')
+      // Before the store applies the revoke, at 60 ms, both read the grant again and cache it.
+      await vi.advanceTimersByTimeAsync(25)
+      expect(await both()).toEqual({ local: true, peer: true })
+      await vi.advanceTimersByTimeAsync(2 * T + 1 - 25)
+      expect(await both()).toEqual({ local: false, peer: false })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // The 404 above is an HTTP answer, which the engine reads first. Any other coded error is a refusal too.
+  it('schedules nothing more for a coded refusal that is not an HTTP answer', async () => {
+    vi.useFakeTimers()
+    try {
+      const adapter = revokeFailsWith(() => coded('IAM_ENGINE_PARAM_INVALID'), null)
+      const { invalidator, published } = bus()
+      const engine = new IamEngine({ adapter, adapterTimeoutMs: T, invalidator: invalidator(), mode: 'production' })
+      await expect(engine.admin.revokeRole('u1', 'writer')).rejects.toThrow('IAM_ENGINE_PARAM_INVALID')
+      const atRefusal = published.length
+      await vi.advanceTimersByTimeAsync(4 * T)
+      expect({ after: published.length, timers: vi.getTimerCount() }).toEqual({ after: atRefusal, timers: 0 })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
+
+/** The coded error an adapter throws, as the HTTP and SQL adapters make it. */
+function coded(code: 'IAM_HTTP_RETRY_EXHAUSTED' | 'IAM_ENGINE_PARAM_INVALID'): unknown {
+  try {
+    if (code === 'IAM_HTTP_RETRY_EXHAUSTED') throwIamError(code, { path: '/subjects/u1/roles/writer' })
+    throwIamError(code, { name: 'roleId', reason: 'empty' })
+  } catch (error) {
+    return error
+  }
+}
+
+/**
+ * A store where `u1` holds `writer`, and whose `revokeRole` rejects at once with `error()`. It applies the revoke
+ * `applyMs` later all the same, or never when that is `null`.
+ */
+function revokeFailsWith(
+  error: () => unknown,
+  applyMs: number | null,
+): IamAdapter.IAdapter<string, string, string, string> {
+  const inner = new IamMemoryAdapter({ assignments: { u1: ['writer'] }, roles: ROLES })
+  return new Proxy(inner, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver)
+      if (prop !== 'revokeRole' || typeof value !== 'function') return value
+      return async (...args: unknown[]) => {
+        if (applyMs !== null) setTimeout(() => void Reflect.apply(value, inner, args), applyMs)
+        throw error()
+      }
+    },
+  })
+}
