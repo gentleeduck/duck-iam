@@ -105,9 +105,10 @@ engine now clears every cache again and publishes `{ kind: 'all' }`. So each adm
 of the store, also drops every cache on every engine once it settles. An admin read gets no such clear.
 
 **An admin write that the adapter gave up on itself no longer leaves the old answer cached either.** An adapter with a
-timeout of its own can reject before `adapterTimeoutMs` runs out. The HTTP adapter with `retries: 0` and its default
-`timeoutMs` of 5,000 ties the default `adapterTimeoutMs` and wins, and so does any adapter whose whole budget is
-shorter. The engine then saw a plain failure and had nothing to wait for, and when the server applied the write
+timeout of its own can reject before `adapterTimeoutMs` runs out. On a write, the HTTP adapter's default `timeoutMs` of
+5,000 ties the default `adapterTimeoutMs`, whatever `retries` says, and wins when its first try goes out and `headers`
+is not a function. Any shorter `timeoutMs` wins. The engine then saw a plain failure and had nothing to wait for, and
+when the server applied the write
 afterwards, a revoked grant stayed cached on every engine until `cacheTTL` ended. 6.0.0 did the same. Now a write that
 fails with no coded refusal, or that settles late with one, is followed by one more clear of every cache, published,
 twice `adapterTimeoutMs` later, or 10 seconds when it is `0`. So in an outage of the store, each admin write that fails
@@ -115,8 +116,9 @@ also drops every cache on every engine once more, and the checks after that read
 up first, the write went out at most `adapterTimeoutMs` before, so a store still working on it may take three times what
 you allow one call. A coded refusal, such as `IAM_ROLE_NOT_FOUND` or a 4xx answer, applied nothing and gets no such
 clear, but an HTTP 5xx answer does, as a gateway that gave up may still see its store apply the write. Keep an
-adapter's own timeout for a write above `adapterTimeoutMs`. `IamHttpAdapter` sends a write once and does not send it
-again after a timeout, whatever `retries` says, so for it that is `timeoutMs` alone. Then the engine's timeout fires
-first, and its clear follows the write's own answer.
+adapter's own timeout for a write above `adapterTimeoutMs`. `IamHttpAdapter` sends a write again only when it cannot
+have reached the server, after a refused connection or a name that does not resolve, and never after a timeout or an
+answer, so for it that is `timeoutMs`, whatever `retries` says. Then the engine's timeout fires first, and its clear
+follows the write's own answer.
 The admin docs now say what to do after a write times out, and that a grant that timed out can land after a newer revoke
 and win in the store, which the caches then follow.

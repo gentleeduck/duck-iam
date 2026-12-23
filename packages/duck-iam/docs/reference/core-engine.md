@@ -803,9 +803,15 @@ argument of `_withTimeout`, which `_adminCall` passes). An admin read,
 loader's call hold no more than they did.
 
 That still leaves the write the adapter gives up on itself. Its own timeout can
-reject before the engine's runs out: the HTTP adapter with `retries: 0` and its
-default `timeoutMs` of 5,000 ties the default `adapterTimeoutMs`, and its timer
-is set first, so it wins. So does any adapter whose whole budget is shorter. The
+reject before the engine's runs out. On a write, the HTTP adapter's default
+`timeoutMs` of 5,000 ties the default `adapterTimeoutMs`, whatever `retries`
+says. When its first try goes out and `headers` is not a function, its timer is
+set first, so it wins; a `headers` function is awaited before the timer is set,
+and then the engine's fires first. Any shorter `timeoutMs` wins. The adapter
+sends a write again only when it cannot have reached the server (`neverSent`: a
+refused connection, a name that does not resolve), and never after a timeout or
+an answer, so it gives up on a write `timeoutMs` after the try that may have
+reached the server. The
 engine then sees a plain failure, waits for nothing, and the server may still
 apply the write. So a write that fails with no coded refusal, or that settles
 late with one, is followed by one more clear, published, `lateWriteGraceMs`

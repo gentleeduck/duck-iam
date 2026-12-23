@@ -356,10 +356,11 @@ function slowStore(applyMs: number, answer: 'when-applied' | 'never' | 503 | 404
 
 // SECURITY: an adapter that gives up on a write itself rejects before the engine's timer runs out, so the engine never
 // sees a timeout and clears nothing when the write lands: the HTTP adapter's default `timeoutMs` of 5,000 ties the
-// default `adapterTimeoutMs` and wins, and so does any shorter `timeoutMs`. It does not send a write again after a
-// timeout, whatever `retries` says, so a write's budget is its `timeoutMs`. The store may still apply the write, and the
-// grant it revokes stays cached on every engine until `cacheTTL` ends. So a write that fails with no coded refusal is
-// followed by one more clear, twice `adapterTimeoutMs` later.
+// default `adapterTimeoutMs` and wins when `headers` is not a function, and any shorter `timeoutMs` wins. It sends a
+// write again only when it cannot have reached the server, such as on a refused connection, and never after a timeout,
+// whatever `retries` says. The store may still apply the write, and the grant it revokes stays cached on every engine
+// until `cacheTTL` ends. So a write that fails with no coded refusal is followed by one more clear, twice
+// `adapterTimeoutMs` later.
 describe('a write the store applies after the adapter gave up on it', () => {
   const T = 40
   const CASES = [
