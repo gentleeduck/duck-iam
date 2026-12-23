@@ -273,8 +273,10 @@ holds at the moment it is called, whatever `deps` says — on an account switch,
 `refetch()` fetches the new subject
 (`src/client/react/__tests__/react-shared-and-stale-closures.test.ts`).
 
-`error` is normalised at the rejection site: `err instanceof Error ? err : new Error(String(err))`
-(`src/client/react/index.ts`). A rejected fetch chain can carry a string or
+`error` is normalised at the rejection site: `err instanceof Error ? err : new Error(String(err))`,
+or an `Error` that reads `a value that cannot be turned into text` when that throws, as `String()`
+does for an object with no prototype (`toError` in `src/core/errors/normalize.ts`, called from
+`src/client/react/index.ts`). A rejected fetch chain can carry a string or
 a `Response`, and the state is declared `Error | null`, so a bare `Promise.reject('gateway said no')`
 becomes `new Error('gateway said no')` rather than making the declaration false
 (`src/client/react/__tests__/react-use-permissions-stale.test.ts`).

@@ -166,8 +166,9 @@ const SURFACES: { name: string; run: (opts: Opts) => Promise<Run> }[] = [
         path: '/admin/subjects/u1/roles',
         route: { path: '/admin/subjects/:id/roles' },
       }
-      await ops.assignRole(req as never, 'u1', { roleId: 'reader' })
-      await ops.savePolicy(req as never, POLICY)
+      // Nest throws what the other routers answer with a 500; the arrays above record each outcome.
+      await ops.assignRole(req as never, 'u1', { roleId: 'reader' }).catch(() => undefined)
+      await ops.savePolicy(req as never, POLICY).catch(() => undefined)
       return { adapter: adapter.seen, audit, engine: engineActors }
     },
   },
@@ -229,5 +230,47 @@ describe('the actor an admin router authenticated', () => {
     const out = await run({ authorize: () => 'alice', getMutationActor: () => '   ' })
     expect(out.adapter).toEqual([null, null])
     expect(out.audit).toEqual(['alice', 'alice'])
+  })
+
+  // SECURITY: `getMutationActor` was read without being awaited. An async one, from plain JavaScript or a cast, named no
+  // one, so every write was recorded as nobody's, and a promise that rejected went unhandled, which stops the process.
+  it.each(SURFACES)('$name awaits a getMutationActor that answers a promise', async ({ run }) => {
+    const claims = { sub: 'alice' }
+    const getMutationActor = async (actor: IamAdminActor) => subOf(actor)
+    const out = await run({ authorize: () => claims, getMutationActor: getMutationActor as never })
+    expect(out.adapter).toEqual(['alice', 'alice'])
+    expect(out.engine).toEqual(['alice', 'alice'])
+    expect(out.audit).toEqual([claims, claims])
+  })
+
+  it.each(SURFACES)('$name refuses the write when getMutationActor rejects, as when it throws', async ({ run }) => {
+    const claims = { sub: 'alice' }
+    const rejecting = async () => {
+      await Promise.resolve()
+      throw new Error('directory down')
+    }
+    const unhandled: unknown[] = []
+    const record = (reason: unknown) => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', record)
+    try {
+      const out = await run({ authorize: () => claims, getMutationActor: rejecting as never })
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      expect(unhandled).toEqual([])
+      expect(out.adapter).toEqual([])
+      expect(out.audit).toEqual([claims, claims])
+    } finally {
+      process.off('unhandledRejection', record)
+    }
+  })
+
+  // Control: a `getMutationActor` that throws already refused the write, which the rejecting one now matches.
+  it.each(SURFACES)('$name refuses the write when getMutationActor throws', async ({ run }) => {
+    const throwing = () => {
+      throw new Error('directory down')
+    }
+    const out = await run({ authorize: () => ({ sub: 'alice' }), getMutationActor: throwing })
+    expect(out.adapter).toEqual([])
   })
 })

@@ -271,7 +271,8 @@ In TypeScript the gates need a cast where they are mounted: `iamGuard(engine, 'd
 
 Three express-specific decisions:
 
-- **`getUserId` is called inside the check.** It is the extractor most likely to do I/O — JWT verification, a session lookup, an IdP call — and an Express 4 middleware that returns a rejected promise writes nothing to the socket. The client hung until it timed out. All five integrations now call it inside their check; only express could actually stop responding.
+- **`getUserId` is called inside the check.** It is the extractor most likely to do I/O — JWT verification, a session lookup, an IdP call — and an Express 4 middleware that returns a rejected promise writes nothing to the socket. The client hung until it timed out. All five integrations now call it inside their check; only express could actually stop responding. Nest's guard called it without awaiting up to 6.0.0, so an async one was read as no subject and its rejection went unhandled; it awaits it now.
+- **The other Express extractors are awaited when they answer a promise.** `getAction`, `getResource`, `getEnvironment` and `getScope` (`iamAccessMiddleware`), and `getScope`, `getResourceId` and `getEnvironment` (`iamGuard`) are typed as synchronous, but one can be `async` in plain JavaScript or through a cast. Up to 6.0.0 the engine took its promise for the value, so the check was denied or ran without it, and a rejection went unhandled, which stops the process. Each answer is now checked with `isThenable` and awaited only when it is a promise, inside the check's `try`, so a synchronous answer does not wait a turn. What the checks cost per allowed check is in §9. In `iamAccessMiddleware`, which reads all four before awaiting any, an extractor that throws, or an answer whose `then` cannot be read, first marks every promise among the four as handled (`ignoreRejection`), and the error reported to `onError` is the one thrown.
 - **`next()` sits outside the check**, as `await next()` does in hono (§4) and
   `handler(req, ctx)` does in next (§6). Express 4 invokes the next middleware
   synchronously, so a route that threw synchronously came back out of `next()`,
@@ -282,6 +283,9 @@ Three express-specific decisions:
   `proceed-runs-outside-the-guard.test.ts` runs the same assertion against all
   three adapters.
 - **`onError` is not handed `next`.** It used to be, and the obvious handler to write with it — `(err, req, res, next) => next()` — resumes the request with no decision made, i.e. fails open on the exact path where the decision could not be computed. `iamGuard`'s default was also `next(err)`, which with no app error handler and `NODE_ENV !== 'production'` makes finalhandler write `err.stack` into the response body. Both now answer a fixed 500. `src/server/__tests__/cross-adapter.test.ts` asserts `onError.mock.calls[0].length === 3`.
+- **Every hook is awaited and caught.** `onDenied`, `onError` and the admin router's `onUnauthorized` and `onError` go through `hookFailure` (`src/server/express/index.ts`). Up to 6.0.0 they were called without either: Express 4 ignores the promise a middleware returns, so a hook that threw stopped the process under Node's default rule for an unhandled rejection, and on Express 5 an `async` hook that rejected did the same, since nothing awaited it. A failing `onDenied` or `onUnauthorized` now hands its error to `onError`, as the gate's own errors go there, and a failing `onError` gets the default 500, its error logged. When `onError` is the default (`defaultOnError`), the hook's error is logged first, as `iamHookOr` logs a hook that throws on Hono and Next; otherwise a broken hook is a 500 nobody can explain. An `onError` the app passes gets the error instead, and nothing is logged. The gate's own errors are not logged on the default either. A hook that fails after it answered keeps its answer. One that fails halfway through it, with the headers sent and the response not ended, has the response destroyed (`answeredBeforeFailing`): ending it would pass the half-written body off as a complete answer, and leaving it would keep the client waiting. The error never goes to `next(err)`, for the stack trace finalhandler would print. What a hook or an extractor throws becomes an `Error` through `toError` (`src/core/errors/normalize.ts`), which never throws: a value `String()` cannot turn into text, such as an object with no prototype, or one `instanceof` cannot read, such as a Proxy whose `getPrototypeOf` throws, becomes an `Error` that reads `a value that cannot be turned into text`. Up to 6.0.0 the conversion threw again inside the gate's catch, and on Express 4 that stopped the process. The Hono, Next and Nest gates and `iamRunAccessCheck` convert with it too, so their `onError` gets that `Error` rather than being skipped. `hookFailure` hands the error on boxed, as `{ error }`, because an async function's answer is resolved as a promise is: an `Error` that is also a thenable, returned as it is, was adopted, so one whose `then` threw rejected the gate, one whose `then` never called back left the request open, and one whose `then` resolved to `undefined` read as a hook that had answered nothing. Each now gets the default 500 at once.
+- **A hook that answers nothing gets the default answer, a second later.** A hook may answer after it returns: Express 5's `res.render` always calls back on a later tick, and code that answers from a callback does so later still. Until it answers, it cannot be told from one that only logs. So `answerIfSilent` waits up to `LATE_ANSWER_MS` (1000) for the response's `'finish'` or `'close'`, then sends 403, 401 or 500 for the hook's outcome if nothing has gone out and the client is still there, as `iamHookOr` does on Hono and Next. Up to 6.0.0 such a hook left the request open. Answering at once instead would make a late answer throw `ERR_HTTP_HEADERS_SENT` outside any promise chain, which stops the process. A response that does not report `headersSent` is never answered for. A file is found, and a view rendered, only after the call returns, so one a hook started near the end of the second could come after the default went out, and Express would then refuse the file, or hand a view it cannot find to its error handler, and close the connection. `answerThrough` and `answerError` therefore note a call to `sendFile`, `download`, `sendfile` or `render` from the moment they run the hook (`noteDeferredAnswers`), so one the hook makes before it returns counts too, and `answerIfSilent` gives it one more `LATE_ANSWER_MS` before it sends the default. Only refused requests go through them, so an allowed check pays nothing for it. A file or a view that takes longer than that still loses its answer to the default: Express aborts the file, whose callback gets `Request aborted`, and hands a view it cannot find to its error handler, which closes the connection.
+- **A late answer cannot stop the process.** Whenever the gate or `onError` answers for a hook, `dropLateAnswers` wraps that response's `setHeader`, `appendHeader`, `setHeaders`, `removeHeader` and `writeHead` (which Node makes throw once the headers are sent), `write` and `end` (which emit an `'error'` nothing listens for once the response has ended), and Express's `sendFile`, `download`, Express 4's deprecated `sendfile`, and `render` (`DEFERRED_METHODS`). The three file methods read `headersSent` themselves, and `render` hands on a view it cannot find. Either error goes to the callback, or without one to Express's error handler, which destroys the socket once the headers are out, so the next request on a kept-alive connection fails. A call Node or Express would refuse is dropped and logged once with `console.warn`; every other call goes through unchanged, so a hook that answers in time is untouched. The callback of a dropped file method or `render` is called on a microtask with no error, and for `render` no HTML, since one that passed an error on to `next` would reach that handler after all. One that throws, or answers a promise that rejects, is logged with `console.error`: nothing else awaits it, and either would stop the process. An error a hook's own timer throws is out of reach. One such is `stream.pipeline(source, res, callback)` called after the gate answered: the response is finished, so it throws `ERR_STREAM_UNABLE_TO_PIPE` at once, and the `stream/promises` form rejects with it. Up to 6.0.0 no default was sent, so a late stream still went out. Starting the stream in time is not enough either: `awaitingAnswer` reads `headersSent`, which a stream sets with its first chunk, so one whose first chunk comes after `LATE_ANSWER_MS` gets the default, and its pipeline ends with `ERR_STREAM_PREMATURE_CLOSE`. The `stream/promises` form rejects with it, and nothing catches that rejection unless the hook awaits or catches the promise. A hook that streams must send its headers within `LATE_ANSWER_MS`, as `res.flushHeaders()` before the pipe does, or await the pipeline in an `async` hook, which the gate waits for, and must check `res.writableEnded` before a stream it starts later, as the Express integration page says.
 
 ---
 
@@ -335,6 +339,8 @@ Hono is the only adapter with a built-in IP opt-in, `trustCloudflareHeaders`. Of
 **`await next()` sits outside the try, deliberately.** Hono awaited the downstream handler inside its own try, so a business-logic error thrown by the route came back out of `await next()`, was caught here, and was reported through the middleware's `onError` — documented as "handles thrown errors during evaluation". That pre-empted the app's own `app.onError` and turned every route failure into an authorization-shaped 500. Both `iamAccessMiddleware` and `iamGuard` now let a route error past. An evaluation error still reaches `onError`.
 
 This was first written up as hono being "the only one of the five", which was wrong, and wrong in a way worth recording: the sweep behind that claim looked for an *awaited* downstream call inside the try. `withIamAccess` spelled its call `return handler(req, ctx)`, with no `await`, so it did not match — and an unawaited `return` inside a try still routes a *synchronous* throw to the catch, while letting a rejection past. Same route error, two different outcomes, decided by whether the route handler was declared `async`. See §6.1.
+
+**The other extractors are awaited when they answer a promise, as on Express.** `getAction`, `getResource`, `getEnvironment` and `getScope` (`iamAccessMiddleware`), and `getScope`, `getResourceId` and `getEnvironment` (`iamGuard`) are typed as synchronous, but one can be `async` in plain JavaScript or through a cast. Up to 6.0.0 the engine took its promise for the value and a rejection went unhandled. The code is the Express gates' own: `isThenable` before each `await`, and `ignoreRejection` on all four when an extractor throws or a `then` cannot be read.
 
 ---
 
@@ -468,6 +474,10 @@ flowchart TD
     K -.->|throws| ERR
 ```
 
+`getScope`, `getResourceId` and `getEnvironment` are typed as synchronous too, but each answer is checked with `isThenable` and awaited at once when it is a promise, inside the check's `try`, as on the other adapters. Up to 6.0.0 the engine took the promise for the value, and a rejection went unhandled.
+
+The error builders are awaited before they are thrown: `throw await onUnauthorized(request)` in the guard, and `onForbidden`, `onUnauthorized`, `onError` and `asThrowable` in `createIamAdminOperations`. Up to 6.0.0 one that was `async` in plain JavaScript or through a cast threw its promise, which Nest's filter answers with a 500 whatever it resolves to, and a promise that rejected went unhandled. A builder that fails now throws its own error.
+
 Guard defaults (`src/server/nest/index.ts`): `getUserId` is `req.user?.id ?? req.user?.sub ?? null`; `getEnvironment` is `iamExtractEnvironment(req)` (so `ip` is `undefined` even though express-backed Nest has `req.ip`); `getResourceId` is `resourceIdOf(req.params?.id ?? wildcardOf(req))`, the path a wildcard route matched when the route names no `:id` (§2.7); `onUnauthorized` builds an `Error` with `status`/`statusCode` 401; `onError` returns `false`. The guard allows on an `onError` answer of `true` alone, awaited (`allowsOnError`): Nest lets a request through on any truthy answer, and a hook that only logs often returns one, as winston's `logger.error()` returns the logger.
 
 A missing subject id throws what `onUnauthorized` returns, so a client sees 401 for "not logged in" and Nest's 403 for a denied check, as on the other adapters. `getResourceAttributes` receives the resolved `{ action, resource, resourceId, scope }` because the right attributes depend on which resource and scope the check runs against; values must be `AttributeValue`, so use `null` for "absent", never `undefined`.
@@ -522,6 +532,8 @@ export const DELETE = withIamAccess(
 ```
 
 `opts.getUserId` is **required** and the constructor throws without it: identity is never derived from request headers, because a header is caller-controlled. The resource id comes from `ctx.params.id` (awaited when it is a promise). 401 for no user, 403 for a denial, `onError` (default 500) for a throw.
+
+`getScope`, `getResourceId` and `getEnvironment` are typed as synchronous, here and in `createIamNextMiddleware`, but one can be `async` in plain JavaScript or through a cast. Each answer is checked with `isThenable` and awaited at once when it is a promise, as on Express and Hono. Up to 6.0.0 the engine took the promise for the scope, the id or the environment, and a rejection went unhandled, which stops the process.
 
 **`handler(req, ctx)` sits outside the try**, as `await next()` does in hono (§4): `withIamAccess` invokes the route itself, with no framework layer in between, so anything the route throws would otherwise be reported as an evaluation failure. Both spellings are covered — `cross-adapter.test.ts` runs the same assertion against an `async` route and a plain one, because the bug this fixed was visible only in the plain one.
 
@@ -638,10 +650,10 @@ flowchart TD
     CSRF -->|false, or threw| F403["403 Forbidden (CSRF check failed)<br/>authorize never runs<br/>no audit event"]
     CSRF -->|true, or csrfCheck:false| AUTHZ["await authorize(req)"]
     AUTHZ -->|threw| PERR["phase:error → onError → 500<br/>no audit event"]
-    AUTHZ -->|falsy| U401["phase:unauthorized → onUnauthorized → 401<br/>no audit event"]
-    AUTHZ -->|truthy| NAME{"iamIsNameableActor?"}
+    AUTHZ -->|answered| NAME{"iamIsNameableActor?"}
     NAME -->|yes| OKA["actor = the value"]
-    NAME -->|no| OKU["actor = undefined<br/>one-time console.warn"]
+    NAME -->|no, but true| OKU["actor = undefined<br/>one-time console.warn"]
+    NAME -->|no, anything else| U401["phase:unauthorized → onUnauthorized → 401<br/>no audit event"]
     OKA --> KIND{"read or mutation?"}
     OKU --> KIND
     KIND -->|GET| READ["handler; no audit event"]
@@ -658,7 +670,9 @@ flowchart TD
 
 On first admin-router construction with no `csrfCheck` supplied, one `console.info` fires per process saying what the default refuses. Passing any `csrfCheck` — including `false` — suppresses it.
 
-**The actor.** `authorize` may return an `IamAdminActor` (a non-blank string, or an object identifying someone), `true`, or a falsy value. All three shapes authorize as they always did; what changed is that only a *nameable* value is recorded as `event.actor`. `true`, `42`, `[]`, `'   '` and a symbol all authorize and record `actor: undefined`, plus a one-time `console.warn` telling the operator to return the actor itself. An audit trail that names `true` as the person who changed a policy cannot attribute the mutation to anybody, and attribution is the whole reason the event exists. `false`, `0`, `''`, `null`, `undefined` and `NaN` refuse.
+**The actor.** `authorize` may return an `IamAdminActor` (a non-blank string, or an object identifying someone), `true`, or `false`. An actor and `true` authorize, but only the actor is recorded as `event.actor`: `true` records `actor: undefined`, plus a one-time `console.warn` telling the operator to return the actor itself. An audit trail that names `true` as the person who changed a policy cannot attribute the mutation to anybody, and attribution is the whole reason the event exists.
+
+**Only `true` or an actor says yes.** Everything else refuses with 401: `false`, `0`, `''`, `null`, `undefined` and `NaN`, and, after 6.0.0, a truthy value that names no one, such as `42`, `'   '`, a symbol, a function, or an object that answers rather than names someone. `iamIsNameableActor` (`answerShape` in `src/server/generic/index.ts`) refuses an array; an `Error`, by `instanceof` or by its `Object.prototype.toString` tag, so one from another realm too, which covers a returned Nest `UnauthorizedException`; a boxed primitive (`new Boolean(false)` and the like, by tag); an object with an `allowed`, `ok`, `success` or `decision` field that is not `undefined`, read through the prototype, which covers a decision, a fetch `Response` whatever its status, a `{ ok: false }` result and an `explain()` result; and a plain object, one whose prototype is a realm's `Object.prototype` or `null`, that has no own keys or only boolean values, which covers a `permissions()` map. Each of these is an object even when it denies, so each authorized up to 6.0.0. A class instance is judged by the fields alone, so one that keeps its id behind a getter still names. The cost is that an app's own user object with one of those fields, or one holding only booleans, is refused too; it must return the id. Up to 6.0.0 any truthy answer authorized, and a development-mode engine's `check()` answers an `IDecision`, so `authorize: (req) => engine.check(...)` let every caller in, a deny included (see [core-engine.md](./core-engine.md)). The first truthy refusal logs a one-time `console.warn` naming the shape and the fix: return `engine.can(...)`, which is a boolean in both modes, or the decision's `.allowed`. `src/server/__tests__/admin-cross-adapter.test.ts` puts a development engine's decision to all four routers.
 
 ### 7.4 Status codes
 
@@ -668,7 +682,7 @@ This is the table the whole section exists for. Express, hono and next write the
 | --- | --- | --- | --- | --- |
 | CSRF predicate returns `false` | **403** | `{error:'Forbidden (CSRF check failed)'}` | throws, `statusCode: 403` (`onForbidden`) | none |
 | CSRF predicate throws | **403** | same | same | none |
-| `authorize` returns falsy | **401** | `{error:'Unauthorized'}` (`onUnauthorized`) | throws, `statusCode: 401` (`onUnauthorized`) | none |
+| `authorize` returns anything but `true` or an actor | **401** | `{error:'Unauthorized'}` (`onUnauthorized`) | throws, `statusCode: 401` (`onUnauthorized`) | none |
 | `authorize` throws | **500** | `{error:'Internal server error'}` (`onError`) | throws, `statusCode: 500`, original as `cause` | none |
 | body is not valid JSON | **400** | `{error:'Invalid request', issues:['MALFORMED_JSON']}` — hono and next only | n/a (host parses) | fires, `success:false` |
 | body/param fails an edge validator | **400** | `{error:'Invalid request', issues:[...]}` | throws, `statusCode: 400`, `issues` attached | fires, `success:false` |
@@ -724,8 +738,8 @@ Hardening options, shared by all four adapters via `IamAdminAudit.IOptions`:
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `redactPath` | none | Rewrites `event.path` **before** the hook sees it. A throwing redactor is treated as a hook error and the hook is not called. |
-| `onAuditHookError` | `console.error` | Receives `(err, event)` for a sync throw or an async rejection from the hook. If the sink itself throws, one last-resort `console.error`, then stop. |
+| `redactPath` | none | Rewrites `event.path` **before** the hook sees it. A throwing redactor is treated as a hook error and the hook is not called. One that answers a promise, as an `async` one does in plain JavaScript or through a cast, is awaited before the hook runs, and a rejection counts as a throw; up to 6.0.0 the hook got the promise for the path, and a rejection went unhandled. |
+| `onAuditHookError` | `console.error` | Receives `(err, event)` for a sync throw or an async rejection from the hook. If the sink itself throws or rejects, one last-resort `console.error`, then stop. Up to 6.0.0 an async sink's rejection went unhandled, which stops the process under Node's default rule. |
 | `includeErrorMessage` | `false` | Write `err.message` into `event.error` instead of the class name. |
 | `csrfCheck` | `iamDefaultCsrfCheck` | See §7.3. |
 
@@ -751,7 +765,7 @@ The routers bridge the two:
 | `{ sub: 'alice' }` + `getMutationActor: (a) => a.sub` | the object | `'alice'` |
 | `true` | `undefined` | nothing |
 
-`getMutationActor` exists because the engine's actor is a string and picking a field out of a claims object would be a guess. A value it returns that names no one — a blank string, a non-string — is discarded rather than written (`iamAdminActorOptions`, `src/server/generic/index.ts`). All four routers are pinned together by `src/server/__tests__/admin-actor-parity.test.ts`, and every engine-side write, `admin.import` included, by `src/core/engine/__tests__/admin-actor-provenance.test.ts`.
+`getMutationActor` exists because the engine's actor is a string and picking a field out of a claims object would be a guess. A value it returns that names no one — a blank string, a non-string — is discarded rather than written (`iamAdminActorOptions`, `src/server/generic/index.ts`). The routers go through `iamSettledAdminActorOptions` (`src/server/generic/admin-actor.ts`, not exported), which awaits an answer that is a promise first: up to 6.0.0 an `async` `getMutationActor`, from plain JavaScript or a cast, named no one, so every write was recorded as nobody's, and a rejection went unhandled. It runs inside the audited handler, so one that throws or rejects refuses the write, audited with `success: false`. All four routers are pinned together by `src/server/__tests__/admin-actor-parity.test.ts`, and every engine-side write, `admin.import` included, by `src/core/engine/__tests__/admin-actor-provenance.test.ts`.
 
 Rate limiting is out of scope. Compose it at the mount point: `express-rate-limit` before the router, a hono middleware before the sub-app, `@nestjs/throttler` on the controller, or a `middleware.ts` check on `/api/admin/`.
 
@@ -759,15 +773,18 @@ Rate limiting is out of scope. Compose it at the mount point: `express-rate-limi
 
 ## 8. Logging and reporting
 
-`src/server/` writes to the console in exactly three places, all in `server/generic`, and none of them prints a request path, a tenant id, or a caller-supplied string:
+`src/server/` writes to the console in exactly six places, four in `server/generic` and two in `server/express`. None of them prints a request path, a tenant id, or a caller-supplied string of its own; one express site prints the error the app's own hook threw, as Hono and Next do with a hook that throws:
 
 | Site | Level | Frequency |
 | --- | --- | --- |
 | `iamNoticeCsrfDefaultIfNeeded` | `console.info` | Once per process, only when no `csrfCheck` was passed. Says what the default CSRF check refuses. |
-| `noticeUnnameableActor` | `console.warn` | Once per process, when `authorize` first returns a truthy value that names nobody. Prints the *shape* (`a boolean`, `an array`, `a blank string`), never the value. |
+| `noticeUnnameableActor` | `console.warn` | Once per process, when `authorize` first returns `true`, which names nobody. Prints the *shape* (`a boolean`), never the value. |
+| `noticeRefusedAnswer` | `console.warn` | Once per process, when `authorize` first returns a truthy value that is neither `true` nor an actor, and is refused. Prints the shape (`a number`, `a blank string`, `an Error`, `an object with an \`ok\` field, such as a fetch Response`, and so on) and the fix, never the value. |
 | `reportAuditHookError` | `console.error` | Per hook failure, and only when no `onAuditHookError` is configured. Prints the tag plus `err.message`. |
+| `logHookFailure` (express) | `console.error` | Per failure of an `onError`, of a hook that had already answered, or of an `onDenied` or `onUnauthorized` whose error goes to the default `onError`, and per throw or rejection of a dropped file method's or `render`'s callback: the errors no hook of the app's is left to handle. Prints the tag, the hook's option name and the error the app's hook threw. |
+| `dropLateAnswers` (express) | `console.warn` | Once per response, when a hook answers after the gate answered for it. Prints the tag, the method dropped and the hook's option name. |
 
-Both notices are per-process latches (`_CSRF_DEFAULT_NOTICED`, `_ACTOR_NOTICED`) shared by all four adapters, since they all import the same module — mounting an express router and a hono router in one process still yields one notice each.
+The three notices are per-process latches (`_CSRF_DEFAULT_NOTICED`, `_ACTOR_NOTICED`, `_ANSWER_REFUSED_NOTICED`) shared by all four adapters, since they all import the same module — mounting an express router and a hono router in one process still yields one notice each.
 
 Keeping tenant ids out of the invalidator's log lines is done in `src/invalidators/redis`, not here; see [`operations.md`](./operations.md). The equivalent exposure in this area is `event.path`, and it is handled by handing the value to the operator's own hook rather than by logging it — with `redactPath` as the knob. If your audit sink lives outside your trust boundary, supply one.
 
@@ -783,11 +800,26 @@ Keeping tenant ids out of the invalidator's log lines is done in `src/invalidato
 | Next middleware refuses exactly what the others call `unknown`. | the ambiguity + residue checks in `createIamNextMiddleware` |
 | All five pass a defined `environment` object to `engine.can`. | every adapter's `getEnvironment` default |
 | None of the five populates `environment.ip` without an opt-in. | `iamExtractEnvironment` |
-| A throwing `getUserId` reaches the adapter's own `onError`, never the framework boundary. | `iamRunAccessCheck`, and the guard's own `try` in nest |
+| A throwing or rejecting `getUserId` reaches the adapter's own `onError`, never the framework boundary. | `iamRunAccessCheck`, and the guard's own `try` in nest |
 | A throwing *route* reaches the framework, never the adapter's `onError`. | `next()` in express and hono and `handler()` in next, all outside the check |
 | No blank or non-string subject id reaches the engine. | `iamIsSubjectId` at all seven entry points |
 | The handler that runs is the one the check was made about. | the path refusals; asserted per-integration over real HTTP |
 | An engine throw denies rather than falling through, and does not leak the message. | fixed 500 bodies + `onError` defaults |
+
+**What checking the extractors' answers costs.** Every adapter checks each extractor's answer with `isThenable` before it uses one (§3 to §6). An allowed check whose extractors answer synchronously settles in as many microtasks as in 6.0.0, on every gate. With a real engine it allocates a few bytes more. Bytes per allowed check over 6.0.0, on Node 25.8, with each gate alone in its own process, the median of three runs, each the last of five rounds of 20,000 checks:
+
+| Gate | With a stub `engine.can` | With a real engine |
+| --- | --- | --- |
+| Express `iamAccessMiddleware` | +73 | +9 |
+| Express `iamGuard` | +72 | +9 |
+| Hono `iamAccessMiddleware`, Hono 4 and Hono 5 | none | none |
+| Hono `iamGuard`, Hono 4 and Hono 5 | none | none |
+| Next `withIamAccess` | +115 | +9 |
+| Next `createIamNextMiddleware` | +14 | +21 |
+| Nest guard, resource named | +72 | +8 |
+| Nest guard, resource inferred | +8 | +8 |
+
+With a real engine every gate is within 21 bytes of 6.0.0. The stub's `can` is small enough for V8 to inline, and 6.0.0's shorter code then lets V8 remove objects that the checked code keeps, which Next's `withIamAccess` shows most. The checks themselves allocate little: with V8's inlining turned off, every gate is within 16 bytes of 6.0.0 with either engine, the slots the extra locals take in an async gate's frame. `isThenable` (`src/shared/hook-answer.ts`) reads `then` as a property. Read through `Reflect.get`, it cost Express's `iamGuard` 226 more bytes an allowed check, and Hono's `iamGuard` 216, with a real engine and the gate alone in its process; a run of every gate in one process did not show it. In the Express and Hono middleware the step that runs once a promise answer settles is a module-level function, `canOnceSettled` in `src/shared/hook-answer.ts`, and every guard keeps one local per answer: written inside the check callback, that step made V8 allocate a context on every check, the synchronous ones too. Only leaving an answer unchecked wins the rest back, and an unchecked promise is the unhandled rejection this release fixes.
 
 ---
 
@@ -798,6 +830,7 @@ Keeping tenant ids out of the invalidator's log lines is done in `src/invalidato
 - **Do not write a condition on `environment.ip` (or any custom environment key) without wiring `getEnvironment`.** It reads as a non-match, not an error. That is an allow on a rule you wrote to deny.
 - **Do not enable `trustProxy` / `trustCloudflareHeaders` unless something in front of the app overwrites those headers on every request.** Otherwise a client sets its own `environment.ip` and satisfies an IP-conditioned grant with one header.
 - **Do not return `true` from an admin `authorize` if you want an audit trail.** It authorizes and records nobody. Return the actor.
+- **Do not return `engine.check(...)` from an admin `authorize`.** In development mode it answers a decision object, which refuses every caller after 6.0.0 and let every caller in up to it. Return `engine.can(...)`, or the subject id when it allows.
 - **Do not treat `DELETE /subjects/:id/roles/:roleId` as scoped.** It revokes the role in every scope.
 - **Do not read identity from a header.** `withIamAccess` throws at construction without `getUserId`; hono's default reads only `c.set('userId')`; express reads `req.user.id`. All three are deliberate.
 - **Do not call `next()` from an express `onError`.** It is no longer offered, and the reason is that resuming a request whose decision could not be computed is a fail-open.

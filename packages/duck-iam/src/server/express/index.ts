@@ -2,6 +2,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, type IamError, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
+import { canOnceSettled, ignoreRejection, isThenable } from '../../shared/hook-answer'
 import { resourceIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
@@ -18,7 +19,6 @@ import {
   type IamIAdminAuthzOk,
   type IamResourceAttributesContext,
   iamActionForMethod,
-  iamAdminActorOptions,
   iamAuditIdOf,
   iamDefaultResource,
   iamExtractEnvironment,
@@ -30,6 +30,7 @@ import {
   iamRunAdminAuthz,
   iamWithAdminAudit,
 } from '../generic'
+import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 
 /** Minimal Express request shape. */
 export interface Req {
@@ -63,10 +64,17 @@ export interface ExpressRouterLike {
 
 /** Express server integration types. Type-only namespace - zero bundle cost. */
 export namespace IamExpress {
-  /** A hook that answers a blocked request itself, without producing a value the caller inspects. */
+  /**
+   * A hook that answers a blocked request itself, without producing a value the caller inspects. It may be async: it is
+   * awaited, and one that throws or rejects hands its error to `onError`. One that has sent nothing a second after it
+   * returns gets the default answer, and an answer it sends later still is dropped.
+   * NOTE: `void`, not `void | Promise<void>`, which takes an `async` hook as well but refuses one that returns what its
+   * logger returned.
+   */
   export type OnRequestHandler = (req: Req, res: Res) => void
   /**
-   * A hook that answers a request derailed by a thrown error.
+   * A hook that answers a request derailed by a thrown error. It may be async: one that throws or rejects is answered
+   * with the default 500, and its error is logged. One that answers nothing gets the 500 a second after it returns.
    * SECURITY: `next` is not passed: calling it would resume the request with no decision made (fail open).
    */
   export type OnErrorHandler = (err: Error, req: Req, res: Res) => void
@@ -94,16 +102,17 @@ export namespace IamExpress {
     getEnvironment?: (req: Req) => IamRequest.IEnvironment
     /** Determines the scope used for the access check. */
     getScope?: (req: Req) => TScope | undefined
-    /** Handles a denied request (defaults to 403 JSON). */
+    /** Handles a denied request (defaults to 403 JSON). One that throws or rejects hands its error to `onError`. */
     onDenied?: OnRequestHandler
-    /** Handles thrown errors during evaluation (defaults to 500 JSON). */
+    /** Handles thrown errors during evaluation, and an `onDenied` that fails (defaults to 500 JSON). */
     onError?: OnErrorHandler
   }
 
   /**
-   * Required admin gate: a falsy answer or a throw blocks the request, a truthy one lets it proceed.
+   * Required admin gate. `true` or an actor (a subject id, or an object that names the caller) lets the request
+   * proceed; anything else refuses it with 401, a decision, a `Response` or an `Error` included, and a throw is a 500.
    * Prefer returning the actor over `true`, so the audit event and the write itself record who acted; a string
-   * answer also reaches `engine.admin`. See {@link IamAdminAuthzAnswer} and `getMutationActor`.
+   * answer also reaches `engine.admin`. See {@link IamAdminAuthzAnswer}, `iamIsNameableActor` and `getMutationActor`.
    */
   export type IAdminAuthorize = (req: Req) => IamAdminAuthzAnswer | Promise<IamAdminAuthzAnswer>
 
@@ -111,9 +120,9 @@ export namespace IamExpress {
   export interface IAdminRouterOptions extends IamAdminAudit.IOptions {
     /** Required. Runs before every admin handler (read or write). */
     authorize: IAdminAuthorize
-    /** Overrides the 401 unauthorized response. */
+    /** Overrides the 401 unauthorized response. One that throws or rejects hands its error to `onError`. */
     onUnauthorized?: OnRequestHandler
-    /** Overrides the 500 internal error response. */
+    /** Overrides the 500 internal error response; it also answers an `onUnauthorized` that fails. */
     onError?: OnErrorHandler
     /** Audit hook fired after every mutation, on success or failure; see {@link IamAdminAudit}. */
     onAdminMutation?: IamAdminAudit.Hook
@@ -125,30 +134,308 @@ export namespace IamExpress {
   }
 }
 
+const forbidden = (res: Res): void => res.status(403).json({ error: 'Forbidden' })
+const unauthorized = (res: Res): void => res.status(401).json({ error: 'Unauthorized' })
+const internalError = (res: Res): void => res.status(500).json({ error: 'Internal server error' })
+
 /**
- * Answers the three failure phases from {@link iamRunAccessCheck} and reports whether one fired, so the caller
- * knows to stop instead of falling through to `next()`. Shared by {@link iamAccessMiddleware} and {@link iamGuard}.
+ * How long a hook that returned with nothing sent is given to answer late, before the gate sends the default answer.
+ * NOTE: a hook may answer after it returns, as `res.render` always does on Express 5 and as code that answers from a
+ * callback does. Until it answers or this time is up, it cannot be told from a hook that only logs.
  */
-function respondToAccessResult(
-  result: IamAccessCheckResult,
+const LATE_ANSWER_MS = 1000
+
+/**
+ * The response methods Node refuses once an answer has gone out. The first five throw once the headers are sent; the
+ * last two emit an `'error'` that nothing listens for once the response has ended. Either stops the process.
+ */
+const HEADER_METHODS = ['setHeader', 'appendHeader', 'setHeaders', 'removeHeader', 'writeHead'] as const
+const BODY_METHODS = ['write', 'end'] as const
+
+/**
+ * Express's methods that answer after they return, once the file they send or the view they render is found. Each can
+ * fail on its own once the headers went out: a file method reads `headersSent` itself rather than call the methods
+ * above, and `render` hands on a view it cannot find. The error goes to the callback, or without one to Express's error
+ * handler, which destroys the connection: the next request on it fails. `sendfile` is Express 4's deprecated spelling,
+ * which does not go through `sendFile`.
+ */
+const DEFERRED_METHODS = ['sendFile', 'download', 'sendfile', 'render'] as const
+
+/** Responses whose late answers are already dropped, so a second hook that fails does not wrap them again. */
+const guarded = new WeakSet<object>()
+
+/** Whether the answer has started to go out. Read, not typed: `Res` is a minimal shape, and Node's response reports it. */
+function headersSent(res: Res): boolean {
+  return Reflect.get(res, 'headersSent') === true
+}
+
+/** Whether nothing has gone out and the client is still there. A response that does not report it is never answered. */
+function awaitingAnswer(res: Res): boolean {
+  return Reflect.get(res, 'headersSent') === false && Reflect.get(res, 'destroyed') !== true
+}
+
+/** Logs what a hook did that nothing is left to answer. `console` can throw too, on a closed stdout. */
+function logHook(level: 'error' | 'warn', message: string, err?: Error): void {
+  try {
+    if (level === 'warn') console.warn(`[@gentleduck/iam:express] ${message}`)
+    else console.error(`[@gentleduck/iam:express] ${message}`, err)
+  } catch {
+    // Nothing is left to report to.
+  }
+}
+
+/** Logs the failure of a hook that has nothing left to answer. */
+function logHookFailure(message: string, err: Error): void {
+  logHook('error', message, err)
+}
+
+/**
+ * Makes an answer that comes after the request was answered harmless: a call Node or Express would refuse is dropped,
+ * and the first one is logged. Every other call goes through as before.
+ * SECURITY: a hook can answer from a timer or a callback, outside anything the gate awaits. Once the gate or `onError`
+ * has answered for it, Node refuses that answer with a throw nothing catches, or an `'error'` nothing listens for, and
+ * either stops the process: one request could take the server down. Express refuses a file it is asked to send then,
+ * and a view it cannot find, and closes the connection.
+ */
+function dropLateAnswers(res: Res, hook: string): void {
+  if (guarded.has(res)) return
+  guarded.add(res)
+  let logged = false
+  const drop = (method: string): void => {
+    if (logged) return
+    logged = true
+    logHook(
+      'warn',
+      `dropped a late ${method}() after ${hook}: the request had already been answered. A hook must answer before ` +
+        `it returns or within ${LATE_ANSWER_MS} ms.`,
+    )
+  }
+  for (const method of HEADER_METHODS) dropOnceRefused(res, method, 'headers', drop)
+  for (const method of BODY_METHODS) dropOnceRefused(res, method, 'end', drop)
+  for (const method of DEFERRED_METHODS) dropDeferredOnceSent(res, method, drop, hook)
+}
+
+/**
+ * Wraps `res[method]` so it is dropped once Node would refuse it: after the headers went out, or after the end. Before
+ * that it runs as it did.
+ */
+function dropOnceRefused(res: Res, method: string, after: 'headers' | 'end', drop: (method: string) => void): void {
+  const original: unknown = Reflect.get(res, method)
+  if (typeof original !== 'function') return
+  Reflect.set(res, method, function dropped(this: unknown, ...args: unknown[]): unknown {
+    const refused = after === 'headers' ? headersSent(res) : Reflect.get(res, 'writableEnded') === true
+    if (!refused) return Reflect.apply(original, this, args)
+    drop(method)
+    // `write` answers whether to go on writing: yes, so a pipe drains into nothing rather than wait forever.
+    return method === 'write' ? true : this
+  })
+}
+
+/**
+ * Wraps one of the {@link DEFERRED_METHODS} so it is dropped once the headers went out, as the methods above are. Its
+ * callback, if it has one, is then called on a later turn, as Express calls it, and with no error: one that passes its
+ * error on to `next`, as Express's own default does, would have Express destroy the connection after all.
+ */
+function dropDeferredOnceSent(res: Res, method: string, drop: (method: string) => void, hook: string): void {
+  const original: unknown = Reflect.get(res, method)
+  if (typeof original !== 'function') return
+  Reflect.set(res, method, function dropped(this: unknown, ...args: unknown[]): unknown {
+    if (!headersSent(res)) return Reflect.apply(original, this, args)
+    drop(method)
+    // Express takes the first function after the path or the view as the callback: `(path, fn)`, `(path, options, fn)`,
+    // for `download` also `(path, filename, options, fn)`, and for `render` `(view, fn)` and `(view, locals, fn)`.
+    const last = method === 'download' ? 4 : 3
+    const callback = args.slice(1, last).find((arg): arg is () => unknown => typeof arg === 'function')
+    if (callback) queueMicrotask(() => callDropped(callback, method, hook))
+    return undefined
+  })
+}
+
+/**
+ * Calls the callback of a dropped file method or `render`, as {@link hookFailure} runs a hook: what it throws, and
+ * what the promise it answers rejects with, is logged.
+ * SECURITY: it runs outside anything that would catch it, and nothing else awaits its answer, so either would stop the
+ * process.
+ */
+function callDropped(callback: () => unknown, method: string, hook: string): void {
+  const report = (err: unknown): void =>
+    logHookFailure(`the callback of a late ${method}() after ${hook} threw`, toError(err))
+  try {
+    const answer = callback()
+    if (isThenable(answer)) answer.then(undefined, report)
+  } catch (err) {
+    report(err)
+  }
+}
+
+/**
+ * Resolves once `res` finishes or closes, or after {@link LATE_ANSWER_MS}, whichever comes first. A response that does
+ * not emit those events is given the whole time.
+ */
+function lateAnswer(res: Res): Promise<void> {
+  return new Promise((resolve) => {
+    const once: unknown = Reflect.get(res, 'once')
+    const off: unknown = Reflect.get(res, 'removeListener')
+    const listen = typeof once === 'function' && typeof off === 'function'
+    const done = (): void => {
+      clearTimeout(timer)
+      if (listen) {
+        Reflect.apply(off, res, ['finish', done])
+        Reflect.apply(off, res, ['close', done])
+      }
+      resolve()
+    }
+    const timer = setTimeout(done, LATE_ANSWER_MS)
+    if (listen) {
+      Reflect.apply(once, res, ['finish', done])
+      Reflect.apply(once, res, ['close', done])
+    }
+  })
+}
+
+/** Responses a hook started to send a file on, or to render a view on, before the gate answered for it. */
+const answeringLater = new WeakSet<object>()
+
+/** Responses whose {@link DEFERRED_METHODS} are noted already, so a second hook on one does not wrap them again. */
+const noting = new WeakSet<object>()
+
+/**
+ * Notes on `res` that one of the {@link DEFERRED_METHODS} was called, and runs the call as it did. Its headers go out
+ * only once the file or the view is found, after the call returns, so one the hook started in time can be found after
+ * the time is up. Installed before the hook runs, so a call it makes before it returns is noted too.
+ */
+function noteDeferredAnswers(res: Res): void {
+  if (noting.has(res)) return
+  noting.add(res)
+  for (const method of DEFERRED_METHODS) {
+    const original: unknown = Reflect.get(res, method)
+    if (typeof original !== 'function') continue
+    Reflect.set(res, method, function noted(this: unknown, ...args: unknown[]): unknown {
+      answeringLater.add(res)
+      return Reflect.apply(original, this, args)
+    })
+  }
+}
+
+/**
+ * Sends `fallback` for a hook that returned with nothing sent, once it has had {@link LATE_ANSWER_MS} to answer late,
+ * as Hono and Next send theirs; a file it started to send, or a view to render, before it returned or in that time
+ * gets the time once more. An answer that comes later still is dropped. Nothing is sent once the client has left.
+ * NOTE: its callers run {@link noteDeferredAnswers} before the hook.
+ */
+async function answerIfSilent(res: Res, fallback: (res: Res) => void, hook: string): Promise<void> {
+  if (!awaitingAnswer(res)) return
+  await lateAnswer(res)
+  // Sent the default while the file or the view is looked up, Express would refuse the file, or hand on a missing view,
+  // and close the connection.
+  if (answeringLater.has(res) && awaitingAnswer(res)) await lateAnswer(res)
+  if (!awaitingAnswer(res)) return
+  dropLateAnswers(res, hook)
+  fallback(res)
+}
+
+/**
+ * Runs a hook that answers through `res`, awaiting it when it is async, and returns what it threw or rejected with,
+ * boxed as `{ error }`.
+ * SECURITY: never throws or rejects. Express 4 ignores the promise a middleware returns, so a hook that threw there
+ * stopped the process under Node's default rule for an unhandled rejection. Express 5 catches that promise, but not
+ * the rejection of a hook nobody awaited.
+ * SECURITY: boxed, since an async function's answer is resolved as a promise is. An `Error` that is also a thenable,
+ * returned as it is, was adopted: a `then` that throws rejected the gate, one that never calls back left the request
+ * open, and one that resolves to `undefined` read as a hook that had answered nothing.
+ */
+async function hookFailure(hook: () => unknown): Promise<{ error: Error } | undefined> {
+  try {
+    const answer = hook()
+    if (isThenable(answer)) await answer
+    return undefined
+  } catch (err) {
+    return { error: toError(err) }
+  }
+}
+
+/**
+ * After a hook failed once its answer had started to go out: an answer it left unfinished is cut off, so the client is
+ * not left waiting on it, and the error is logged either way.
+ * NOTE: destroyed, not ended: ending would pass the half-written body off as a complete answer.
+ */
+function answeredBeforeFailing(res: Res, hook: string, err: Error): void {
+  if (Reflect.get(res, 'writableEnded') !== false) {
+    logHookFailure(`${hook} hook threw after it answered`, err)
+    return
+  }
+  logHookFailure(`${hook} hook threw halfway through its answer - the response was cut off`, err)
+  try {
+    const destroy: unknown = Reflect.get(res, 'destroy')
+    if (typeof destroy === 'function') Reflect.apply(destroy, res, [])
+  } catch {
+    // The connection is gone already.
+  }
+}
+
+/**
+ * Answers `err` through `onError`. One that answers nothing gets the default 500 once its time is up; one that fails
+ * gets it at once, and its error is logged.
+ */
+async function answerError(err: Error, req: Req, res: Res, onError: IamExpress.OnErrorHandler): Promise<void> {
+  noteDeferredAnswers(res)
+  const failed = await hookFailure(() => onError(err, req, res))
+  if (failed === undefined) return answerIfSilent(res, internalError, 'onError')
+  // The failed hook may still answer from a timer it set, after the 500 below.
+  dropLateAnswers(res, 'onError')
+  if (headersSent(res)) return answeredBeforeFailing(res, 'onError', failed.error)
+  logHookFailure('onError hook threw - answered with the default 500', failed.error)
+  internalError(res)
+}
+
+/**
+ * The default `onError` of the gates and the admin router. A hook's error that reaches it is logged first, as Hono and
+ * Next log a hook that throws: otherwise a broken hook is a 500 nobody can explain. The gate's own errors are not.
+ */
+function defaultOnError(_err: Error, _req: Req, res: Res): void {
+  internalError(res)
+}
+
+/**
+ * Answers a refused request through `hook`, or with `fallback` once a hook that answers nothing has had its time, as
+ * Hono and Next do. One that throws or rejects hands its error to `onError`, where the gate's own errors go, unless its
+ * answer had started to go out: then there is no other answer to send, and the error is logged.
+ */
+async function answerThrough(
+  name: string,
+  hook: () => unknown,
+  fallback: (res: Res) => void,
+  req: Req,
+  res: Res,
+  onError: IamExpress.OnErrorHandler,
+): Promise<void> {
+  // Before the hook runs: a file it starts to send, or a view it starts to render, before it returns gets the extra
+  // time as well. Only refused requests get here, so an allowed check pays nothing for it.
+  noteDeferredAnswers(res)
+  const failed = await hookFailure(hook)
+  if (failed === undefined) return answerIfSilent(res, fallback, name)
+  // The failed hook may still answer from a timer it set, after `onError` has answered.
+  dropLateAnswers(res, name)
+  if (headersSent(res)) return answeredBeforeFailing(res, name, failed.error)
+  if (onError === defaultOnError) logHookFailure(`${name} hook threw - answered with the default 500`, failed.error)
+  await answerError(failed.error, req, res, onError)
+}
+
+/**
+ * Answers the three refusal phases from {@link iamRunAccessCheck}. Shared by {@link iamAccessMiddleware} and
+ * {@link iamGuard}.
+ */
+async function respondToRefusal(
+  result: Exclude<IamAccessCheckResult, { phase: 'ok' }>,
   req: Req,
   res: Res,
   onDenied: IamExpress.OnRequestHandler,
   onError: IamExpress.OnErrorHandler,
-): boolean {
-  if (result.phase === 'unauthorized') {
-    res.status(401).json({ error: 'Unauthorized' })
-    return true
-  }
-  if (result.phase === 'denied') {
-    onDenied(req, res)
-    return true
-  }
-  if (result.phase === 'error') {
-    onError(result.error, req, res)
-    return true
-  }
-  return false
+): Promise<void> {
+  if (result.phase === 'unauthorized') return unauthorized(res)
+  if (result.phase === 'denied')
+    return answerThrough('onDenied', () => onDenied(req, res), forbidden, req, res, onError)
+  return answerError(result.error, req, res, onError)
 }
 
 /**
@@ -200,17 +487,40 @@ export function iamAccessMiddleware<
     getAction = (req) => iamAsActionLiteral<TAction>(iamActionForMethod(req.method)),
     getEnvironment = iamExtractEnvironment,
     getScope,
-    onDenied = (_, res) => res.status(403).json({ error: 'Forbidden' }),
-    onError = (_err, _, res) => res.status(500).json({ error: 'Internal server error' }),
+    onDenied = (_, res) => forbidden(res),
+    onError = defaultOnError,
   } = opts
 
   return async (req, res, next) => {
     // INFO: `getUserId` runs inside the shared check because it may do I/O, and Express 4 answers nothing for a
     // rejected middleware promise, leaving the client to time out.
-    const result = await iamRunAccessCheck(req, getUserId, (userId) =>
-      engine.can(userId, getAction(req), getResource(req), getEnvironment(req), getScope?.(req)),
-    )
-    if (respondToAccessResult(result, req, res, onDenied, onError)) return
+    const result = await iamRunAccessCheck(req, getUserId, (userId) => {
+      // SECURITY: an extractor typed as synchronous may still be async, in plain JavaScript or through a cast. The
+      // engine took its promise for the action, resource, environment or scope, and a rejection went unhandled, which
+      // stops the process. Such an answer is awaited inside the check's try; a synchronous one is not, so the usual
+      // path does not wait a turn.
+      let action: TAction | undefined
+      let resource: IamRequest.IResource<TResource> | undefined
+      let environment: IamRequest.IEnvironment | undefined
+      let scope: TScope | undefined
+      try {
+        action = getAction(req)
+        resource = getResource(req)
+        environment = getEnvironment(req)
+        scope = getScope?.(req)
+        if (isThenable(action) || isThenable(resource) || isThenable(environment) || isThenable(scope)) {
+          return canOnceSettled(engine, userId, action, resource, environment, scope)
+        }
+        return engine.can(userId, action, resource, environment, scope)
+      } catch (err) {
+        ignoreRejection(action)
+        ignoreRejection(resource)
+        ignoreRejection(environment)
+        ignoreRejection(scope)
+        throw err
+      }
+    })
+    if (result.phase !== 'ok') return respondToRefusal(result, req, res, onDenied, onError)
     // NOTE: outside the check, as in the hono and next guards, so a route's own error reaches Express's error
     // middleware rather than being answered here as an authorization failure.
     next()
@@ -273,10 +583,10 @@ export function iamGuard<
   const {
     getUserId = (req) => req.user?.id ?? null,
     getEnvironment = iamExtractEnvironment,
-    onDenied = (_, res) => res.status(403).json({ error: 'Forbidden' }),
+    onDenied = (_, res) => forbidden(res),
     // SECURITY: a fixed 500 body, not `next(err)`: without an app error handler, express's finalhandler writes
     // `err.stack` into the response outside production.
-    onError = (_err, _, res) => res.status(500).json({ error: 'Internal server error' }),
+    onError = defaultOnError,
     getResourceAttributes,
     getResourceId = (req: Req) => resourceIdOf(req.params?.id),
     getScope,
@@ -285,14 +595,21 @@ export function iamGuard<
 
   return async (req, res, next) => {
     const result = await iamRunAccessCheck(req, getUserId, async (userId) => {
-      const scope = staticScope ?? getScope?.(req)
-      const resourceId = getResourceId(req)
+      // SECURITY: each extractor's answer is awaited when it is a promise, as in `iamAccessMiddleware`, and at once, so a
+      // rejection reaches `onError` and none is left unhandled.
+      // NOTE: one local per answer, awaited in place: each local is a slot of the frame this async callback keeps.
+      let scope = staticScope ?? getScope?.(req)
+      if (isThenable(scope)) scope = await scope
+      let resourceId = getResourceId(req)
+      if (isThenable(resourceId)) resourceId = await resourceId
       const attributes = getResourceAttributes
         ? await getResourceAttributes(req, { action, resource: resourceType, resourceId, scope })
         : {}
-      return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, getEnvironment(req), scope)
+      let environment = getEnvironment(req)
+      if (isThenable(environment)) environment = await environment
+      return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, environment, scope)
     })
-    if (respondToAccessResult(result, req, res, onDenied, onError)) return
+    if (result.phase !== 'ok') return respondToRefusal(result, req, res, onDenied, onError)
     // NOTE: outside the check, for the same reason as the middleware above.
     next()
   }
@@ -339,8 +656,8 @@ export function iamAdminRouter<
   }
   const { authorize, onAdminMutation, getMutationActor, redactPath, onAuditHookError, includeErrorMessage, csrfCheck } =
     opts
-  const onUnauthorized = opts.onUnauthorized ?? ((_, res) => res.status(401).json({ error: 'Unauthorized' }))
-  const onError = opts.onError ?? ((_, __, res) => res.status(500).json({ error: 'Internal server error' }))
+  const onUnauthorized = opts.onUnauthorized ?? ((_, res) => unauthorized(res))
+  const onError = opts.onError ?? defaultOnError
   const onForbidden = (res: Res) => res.status(403).json({ error: 'Forbidden (CSRF check failed)' })
   const onBadRequest = (res: Res, err: Error & { meta: IamError.Meta<'IAM_VALIDATION_FAILED'> }) =>
     res.status(400).json({ error: `Invalid ${err.meta.kind}`, issues: err.meta.issues })
@@ -357,11 +674,11 @@ export function iamAdminRouter<
       return undefined
     }
     if (authz.phase === 'unauthorized') {
-      onUnauthorized(req, res)
+      await answerThrough('onUnauthorized', () => onUnauthorized(req, res), unauthorized, req, res, onError)
       return undefined
     }
     if (authz.phase === 'error') {
-      onError(authz.error, req, res)
+      await answerError(authz.error, req, res, onError)
       return undefined
     }
     return authz
@@ -374,7 +691,7 @@ export function iamAdminRouter<
     try {
       await handler(req, res)
     } catch (err) {
-      onError(toError(err), req, res)
+      await answerError(toError(err), req, res, onError)
     }
   }
 
@@ -403,12 +720,12 @@ export function iamAdminRouter<
             onAuditHookError,
             includeErrorMessage,
           },
-          () => handler(req, res, iamAdminActorOptions(authz.actor, getMutationActor)),
+          async () => handler(req, res, await iamSettledAdminActorOptions(authz.actor, getMutationActor)),
         )
       } catch (err) {
         // A rejected body is the caller's mistake: answer 400, since a 500 invites retrying what can never succeed.
         if (hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')) return onBadRequest(res, err)
-        onError(toError(err), req, res)
+        await answerError(toError(err), req, res, onError)
       }
     }
 

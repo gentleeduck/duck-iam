@@ -311,7 +311,7 @@ Notes on its exact behaviour:
 - **Supersession is a monotonic run id, not a boolean.** `refetch` makes overlapping loads reachable with no effect teardown between them, so a `cancelled` flag cannot express the case where two loads are in flight and the *earlier* one resolves last. The id is captured per call and compared on settle; a separate `unmounted` flag, set by the effect cleanup, covers teardown. Neither covers the other.
 - **`deps` decides when a reload happens by itself, not what is fetched.** `refetch` always runs the `fetchFn` of the latest render. With `deps` left at `[]`, an inline fetcher does not reload when its state changes, but a `refetch()` call loads the current state. List whatever the fetcher closes over.
 - **It does not abort** the in-flight request; it only ignores the late result. For real cancellation, thread an `AbortController` through your own `fetchFn` and key it on `deps`.
-- **`error` is normalised** to `err instanceof Error ? err : new Error(String(err))`. A rejected fetch chain can carry a string or a `Response`, and the state is declared `Error | null`.
+- **`error` is normalised** to `err instanceof Error ? err : new Error(String(err))`, or to an `Error` that reads `a value that cannot be turned into text` when that throws, as `String()` does for an object with no prototype. A rejected fetch chain can carry a string or a `Response`, and the state is declared `Error | null`.
 
 ### What renders while permissions are unknown
 

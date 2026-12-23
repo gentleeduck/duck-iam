@@ -267,12 +267,12 @@ export function iamNestAccessGuard<
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `getUserId` | `(req: NestRequest) => string \| null` | `req.user?.id ?? req.user?.sub ?? null` | Subject id. Synchronous only. |
+| `getUserId` | `(req: NestRequest) => string \| null` | `req.user?.id ?? req.user?.sub ?? null` | Subject id. Typed synchronous, but an async one is awaited, and its rejection reaches `onError`. |
 | `getEnvironment` | `(req: NestRequest) => IamRequest.IEnvironment` | `iamExtractEnvironment(req)` | `{ ip, userAgent, timestamp }`. |
 | `getResourceId` | `(req: NestRequest) => string \| undefined` | `req.params?.id`, else the path a wildcard route matched | Which instance the check is about. On `/orgs/:id/posts/:postId` the default names the org, not the post. By default the list that a wildcard such as `files/*id` gives is joined with `/`. When the route names no `:id`, the default reads the path a wildcard route such as `@Get('files/*')` matched: on Fastify the text `params['*']`, and on Express the list `params.path`, since Nest renames that wildcard `{*path}` there, joined with `/`. `/files/` itself names no file. A wildcard of another name, such as `files/*rest`, is not read: name it `id`. A path with an empty, `.` or `..` segment, or with a `\`, is refused. Read your own through `iamResourceIdOf` from `@gentleduck/iam/server/generic` to keep that refusal. What you return yourself has to be text, see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). |
 | `getScope` | `(req: NestRequest) => TScope \| undefined` | none | Used only when the decorator carries no `scope`. Without either, a scoped grant does not apply and a rule reading `scope` cannot fire. |
 | `getResourceAttributes` | `(req, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | Since 5.2.0. Computes `resource.attributes` before the check. |
-| `onUnauthorized` | `(req: NestRequest) => Error` | an `Error` with `status`/`statusCode` `401`, message `Unauthorized` | Builds the error thrown when `getUserId` names no subject. |
+| `onUnauthorized` | `(req: NestRequest) => Error` | an `Error` with `status`/`statusCode` `401`, message `Unauthorized` | Builds the error thrown when `getUserId` names no subject. An async one is awaited, and if it fails its own error is thrown. |
 | `onError` | `(err: Error, req: NestRequest) => boolean \| Promise<boolean>` | `() => false` | The decision when the check throws. Only `true` allows, which fails open; any other answer denies. |
 
 ```ts
@@ -368,7 +368,7 @@ A condition on `environment.ip` without that opt-in reads as a **non-match**, no
 | handler metadata is present but unreadable | `onError(err, req)`, default `false` | `403 Forbidden` from Nest, plus the `onError` report |
 | `engine.can()` returns `false` | returns `false` | `403 Forbidden` from Nest |
 | `getEnvironment`, `getResourceAttributes`, or `engine.can()` throws | `onError(err, req)`, default `false` | `403 Forbidden` from Nest |
-| `getUserId` throws | inside the guard's `try` | `onError(err, req)`, default `false` |
+| `getUserId` throws or rejects | inside the guard's `try` | `onError(err, req)`, default `false` |
 
 So a client can tell "not logged in" from "not allowed", as on the other adapters. The error `onUnauthorized` returns goes to Nest's exception filter. Return an `UnauthorizedException`, or any `HttpException`: from Nest 12 the base filter answers every other `Error` with a 500 unless it has `status`, `statusCode` and a boolean `expose`, which the default error has.
 
@@ -452,7 +452,7 @@ Every operation runs the CSRF check and `authorize` first, and throws instead of
 | Condition | Thrown value |
 | --- | --- |
 | `csrfCheck` returns `false`, or throws | `Error` with `status` and `statusCode` `403`, message `Forbidden (CSRF check failed)` |
-| `authorize` returns falsy | `Error` with `status` and `statusCode` `401`, message `Unauthorized` |
+| `authorize` returns anything but `true` or an actor | `Error` with `status` and `statusCode` `401`, message `Unauthorized` |
 | `authorize` throws | `Error` with `status`/`statusCode` `500`, message `Internal server error`, the original attached as `cause` |
 
 Nest's own filter answers these with the status they carry, so you need nothing more. Write a filter only for a different body, and never print the message of an error that carries no status: that one is not from this package and may hold anything.
@@ -474,10 +474,10 @@ A gate failure happens **before** `iamWithAdminAudit`, so a rejected mutation fi
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `authorize` | `(req: NestRequest) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every operation, read and write. Return the actor itself, not `true`: `true` authorizes and records `actor: undefined` with a one-time `console.warn`. |
+| `authorize` | `(req: NestRequest) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every operation, read and write. Only `true` or an actor admits. Anything else is 401: a falsy return, and a truthy one that names no one, such as a number, a blank string, an engine decision, or an `Error` such as a returned `new UnauthorizedException()`: return `false` instead, which throws `onUnauthorized`'s 401. A throw is 500. The [generic helpers page](/duck-iam/integrations/server/generic#iamrunadminauthz) lists the exact rule; a user object of yours with an `allowed`, `ok`, `success` or `decision` field is refused too. Return the actor itself, or `engine.can(...)`, never `engine.check(...)`, whose development-mode decision is an object. `true` authorizes and records `actor: undefined` with a one-time `console.warn`. |
 | `csrfCheck` | `((req) => boolean \| Promise<boolean>) \| false` | `iamDefaultCsrfCheck` | Runs on reads **and** writes here. `false` disables it. |
 | `onAdminMutation` | `IamAdminAudit.Hook` | none | Fire-and-forget, fires on success and failure, never on a read. |
-| `getMutationActor` | `(actor: IamAdminActor) => string \| undefined` | none | Names the caller for `engine.admin`, which the adapters store as `created_by` / `updated_by`. A string from `authorize` is used without it; an object names nobody until this picks the field. |
+| `getMutationActor` | `(actor: IamAdminActor) => string \| undefined` | none | Names the caller for `engine.admin`, which the adapters store as `created_by` / `updated_by`. A string from `authorize` is used without it; an object names nobody until this picks the field. An async one is awaited, and one that throws or rejects refuses the write. |
 | `redactPath` | `(path: string) => string` | identity | Rewrites `event.path` before the hook. |
 | `onAuditHookError` | `(err, event) => void` | `console.error` | Sink for a throwing hook. |
 | `includeErrorMessage` | `boolean` | `false` | `event.error` becomes `err.message` instead of the class name. |
@@ -491,6 +491,8 @@ Because Nest owns the response, these three hooks return an **error to throw** r
 | `onError` | `(err, req) => Error` with `status`/`statusCode` `500`, message `Internal server error`, the original as `cause` |
 
 The default errors have `status`, `statusCode` and a boolean `expose`, the shape of an `http-errors` error. Nest's base filter reads `statusCode` alone up to Nest 11 and all three from Nest 12; an error without them is answered with a 500. In your own hook, return an `HttpException`.
+
+A hook that is `async` in plain JavaScript or through a cast is awaited, and the error it resolves to is thrown. One that fails throws its own error instead, which Nest answers with a 500 unless it is an `HttpException`. Up to 6.0.0 the promise itself was thrown, which Nest answers with a 500 whatever it resolves to, and a promise that rejected went unhandled, which stops the process.
 
 `onError` covers the reads and the mutations alike. Its default keeps the original error out of the response, because a driver's message can carry a host name or a credential, and `includeErrorMessage` governs only the *audit* string. Returning the original from a custom `onError` is a deliberate choice.
 
@@ -547,7 +549,7 @@ The namespace is type-only and costs nothing at runtime.
 - A `@IamAuthorize` carrying a bad value (`null`, a string, `{scope: 7}`) denies through `onError` rather than allowing. Only a genuinely absent decorator allows.
 - `__accessMeta` is read with `in`, which walks the prototype chain, so an inherited decorator decides an overriding handler's request.
 - Nothing in this module ever answers 404. Every refusal it produces is 400, 401, 403 or 500.
-- `getUserId` here is synchronous, unlike the Next.js wrapper. Resolve the session in an earlier guard or middleware and put the id on `req.user`, `req.session`, or `req.identity`.
+- `getUserId` here is typed synchronous, unlike the Next.js wrapper's. An async one is awaited; up to 6.0.0 the guard read the promise it returned as no subject, so every request got a 401, and a rejection went unhandled. `getScope`, `getResourceId` and `getEnvironment` are awaited the same way when they answer a promise; up to 6.0.0 the engine took the promise for the value, and a rejection stopped the process. Resolving the session in an earlier guard or middleware, and putting the id on `req.user`, `req.session`, or `req.identity`, keeps the type honest.
 - `reflect-metadata` is optional but recommended: load it once at the application entry point so the metadata is visible to Nest's own tooling as well as to this guard.
 - Admin operations throw instead of returning. Nest's base filter answers with the status the error carries; a filter of your own has to read `err.statusCode` itself.
 

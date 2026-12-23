@@ -2,6 +2,7 @@ import type { IamEngine } from '../../core'
 import { fail, type IamError, throwIamError } from '../../core/errors'
 import { toError, toErrorMessage } from '../../core/errors/normalize'
 import type { AccessControl, IamClient, IamPrimitives, IamRequest } from '../../core/types'
+import { isThenable } from '../../shared/hook-answer'
 import { normalizePathname, pathIsAmbiguous, resourceOfPath } from '../../shared/request-path'
 import { IAM_RESERVED_REFUSAL } from '../../shared/reserved'
 import { resourceIdOf } from '../../shared/resource-id'
@@ -62,7 +63,7 @@ export namespace IamAdminAudit {
     redactPath?: (path: string) => string
     /**
      * Receives errors the hook throws, sync or async; defaults to `console.error`.
-     * Its own throws are logged to `console.error` and never propagate.
+     * Its own throws and rejections are logged to `console.error` and never propagate.
      */
     onAuditHookError?: (err: unknown, event: IEvent) => void
     /**
@@ -322,13 +323,16 @@ export async function iamWithAdminAudit<T>(
 
 /**
  * A value that names who made an admin mutation: a non-empty string (subject id) or an identifying object.
- * NOTE: an array satisfies this type but names no one, so {@link iamIsNameableActor} refuses it at runtime.
+ * NOTE: some objects satisfy this type but are answers that name no one, as a decision, a fetch `Response` and an
+ * `Error` are, so {@link iamIsNameableActor} refuses them at runtime.
  */
 export type IamAdminActor = string | object
 
 /**
- * What admin `authorize` may return: an {@link IamAdminActor}, `true` (allowed, no actor), or a falsy refusal.
- * NOTE: not `unknown`: a number is truthy but names no one, so it would authorize and lose the attribution.
+ * What admin `authorize` may return: an {@link IamAdminActor}, `true` (allowed, no actor), or `false` to refuse.
+ * Anything else refuses too, as every object {@link iamIsNameableActor} refuses does: in development mode
+ * `engine.check()` answers a decision even when it denies.
+ * NOTE: not `unknown`: a number names no one, and it used to authorize because it is truthy.
  */
 export type IamAdminAuthzAnswer = IamAdminActor | boolean | null | undefined
 
@@ -337,7 +341,7 @@ export interface IamIAdminAuthzForbidden {
   phase: 'forbidden'
 }
 
-/** The caller is not an admin: `authorize` returned false or a falsy actor. */
+/** The caller is not an admin: `authorize` returned something other than `true` or an actor, `false` included. */
 export interface IamIAdminAuthzUnauthorized {
   phase: 'unauthorized'
 }
@@ -382,16 +386,24 @@ export async function iamRunAdminAuthz<TReq>(
     if (!passed) return { phase: 'forbidden' }
   }
   let actor: IamAdminAuthzAnswer
+  let shape: string
   try {
     actor = await authorize(req)
+    // INFO: inside the try, since telling an answer from an actor reads its fields, which may be getters that throw.
+    if (iamIsNameableActor(actor)) return { phase: 'ok', actor }
+    shape = describeAnswer(actor)
   } catch (err) {
     return { phase: 'error', error: toError(err) }
   }
-  if (!actor) return { phase: 'unauthorized' }
-  // Any truthy answer authorizes, but only a value that names someone is recorded as the actor.
-  if (iamIsNameableActor(actor)) return { phase: 'ok', actor }
-  noticeUnnameableActor(actor)
-  return { phase: 'ok', actor: undefined }
+  // `true` authorizes, but names no one, so it is not recorded as the actor.
+  if (actor === true) {
+    noticeUnnameableActor(shape)
+    return { phase: 'ok', actor: undefined }
+  }
+  // SECURITY: only `true` or an actor says yes. Any truthy answer used to, and a development engine's `check()`
+  // answers a decision object, which is truthy when it denies.
+  if (actor) noticeRefusedAnswer(shape)
+  return { phase: 'unauthorized' }
 }
 
 /** No subject id, or one `iamIsSubjectId` refuses. */
@@ -465,22 +477,84 @@ export async function iamRunAccessCheck<TReq>(
 /** Per-process latch so the un-nameable-actor notice fires at most once. */
 let _ACTOR_NOTICED = false
 
-function noticeUnnameableActor(actor: unknown): void {
+function noticeUnnameableActor(shape: string): void {
   if (_ACTOR_NOTICED) return
   _ACTOR_NOTICED = true
   console.warn(
-    `[@gentleduck/iam:generic] admin router: \`authorize\` returned ${describeActor(actor)}, which names ` +
+    `[@gentleduck/iam:generic] admin router: \`authorize\` returned ${shape}, which names ` +
       'no one, so admin audit events for this router will record no actor. Return the actor itself ' +
       '(a subject id, or an object identifying them) instead of whether they are allowed, ' +
       'to make admin mutations attributable.',
   )
 }
 
-/** Names the shape an un-nameable actor arrived in, for the notice above. */
-function describeActor(actor: unknown): string {
-  if (Array.isArray(actor)) return 'an array'
-  if (typeof actor === 'string') return 'a blank string'
-  return `a ${typeof actor}`
+/** Per-process latch so the refused-answer notice fires at most once. */
+let _ANSWER_REFUSED_NOTICED = false
+
+/**
+ * Says once that `authorize` answered neither `true` nor an actor, which used to authorize, and what to return.
+ * NOTE: in every mode, as the other notices are: an authorizer outside the engine can answer an object too.
+ */
+function noticeRefusedAnswer(shape: string): void {
+  if (_ANSWER_REFUSED_NOTICED) return
+  _ANSWER_REFUSED_NOTICED = true
+  console.warn(
+    `[@gentleduck/iam:generic] admin router: \`authorize\` returned ${shape}, which is neither \`true\` nor an ` +
+      'actor, so the request was refused with 401. Return `true`, a subject id or an object that names the caller ' +
+      "to let them in, and `false` to refuse. An engine's `permissions()` answers a map, and in development mode its " +
+      '`check()`, `authorize()` and `explain()` answer an object even when they deny: return `engine.can(...)`, ' +
+      "which is a boolean in both modes, or a decision's `.allowed`.",
+  )
+}
+
+/** Names the shape an answer that names no one arrived in, for the notices above. Never the value itself. */
+function describeAnswer(answer: unknown): string {
+  if (typeof answer === 'string') return 'a blank string'
+  if (typeof answer === 'object' && answer !== null) return answerShape(answer) ?? 'an object'
+  return `a ${typeof answer}`
+}
+
+/** `Object.prototype.toString` tags of the boxed primitives, as `new Boolean(false)` is. */
+const BOXED_TAGS: ReadonlySet<string> = new Set([
+  '[object Boolean]',
+  '[object Number]',
+  '[object String]',
+  '[object Symbol]',
+  '[object BigInt]',
+])
+
+/** Fields that mark an answer to "may they?" or "did it work?", and the shape the notices call such an answer. */
+const ANSWER_FIELDS: readonly (readonly [field: string, shape: string])[] = [
+  ['allowed', 'an object with an `allowed` field, such as a decision'],
+  ['ok', 'an object with an `ok` field, such as a fetch Response'],
+  ['success', 'an object with a `success` field'],
+  ['decision', 'an object with a `decision` field, such as an explain() result'],
+]
+
+/**
+ * The shape of an object that answers rather than names someone, or `undefined` when it may name the caller.
+ * SECURITY: each shape here is truthy, and says whether, or that something failed, without naming anyone, so each
+ * used to authorize, the denying ones included. A field is read through the prototype, as a `Response`'s `ok` is.
+ * NOTE: only a plain object is judged by its values, so a class instance that keeps its id behind a getter still names.
+ */
+function answerShape(value: object): string | undefined {
+  if (Array.isArray(value)) return 'an array'
+  // The tag as well as `instanceof`, for an `Error` or a boxed value from another realm.
+  const tag = Object.prototype.toString.call(value)
+  if (value instanceof Error || tag === '[object Error]') return 'an Error'
+  if (BOXED_TAGS.has(tag)) return 'a boxed primitive'
+  for (const [field, shape] of ANSWER_FIELDS) {
+    if (Reflect.get(value, field) !== undefined) return shape
+  }
+  const proto: unknown = Object.getPrototypeOf(value)
+  // A plain object's prototype is `Object.prototype`, of this realm or another, whose own prototype is `null`.
+  if (proto !== null && Object.getPrototypeOf(proto) !== null) return undefined
+  const keys = Reflect.ownKeys(value)
+  if (keys.length === 0) return 'an empty object'
+  for (const key of keys) {
+    if (typeof Reflect.get(value, key) !== 'boolean') return undefined
+  }
+  return 'an object of booleans, such as a permissions() map'
 }
 
 /**
@@ -501,12 +575,17 @@ export function iamAdminActorOptions(
 }
 
 /**
- * Whether a value can be recorded as an admin mutation's actor: a non-blank string or a non-array object.
- * The admin-path counterpart of {@link iamIsSubjectId}.
+ * Whether a value can be recorded as an admin mutation's actor: a non-blank string, or an object that may name the
+ * caller. The admin-path counterpart of {@link iamIsSubjectId}.
+ * SECURITY: an object that answers rather than names someone is refused, even when it allows: an array, an `Error`, a
+ * boxed primitive such as `new Boolean(false)`, an object with an `allowed`, `ok`, `success` or `decision` field (a
+ * decision, a fetch `Response`, a result object, an `explain()` result), and a plain object that is empty or holds
+ * only booleans (a `permissions()` map). An app's user object with one of those fields is refused too: return its id.
  */
 export function iamIsNameableActor(value: unknown): value is IamAdminActor {
   if (typeof value === 'string') return value.trim().length > 0
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+  if (typeof value !== 'object' || value === null) return false
+  return answerShape(value) === undefined
 }
 
 /**
@@ -550,7 +629,8 @@ function safeStringify(v: unknown): string {
 
 /**
  * Calls an {@link IamAdminAudit.Hook} inline without awaiting it (a no-op without one); its errors never propagate.
- * SECURITY: `redactPath` runs first, and if it throws the hook is skipped, so an unredacted path never reaches it.
+ * SECURITY: `redactPath` runs first, and if it throws or rejects the hook is skipped, so an unredacted path never
+ * reaches it.
  */
 export function iamFireAdminMutation(
   hook: IamAdminAudit.Hook | undefined,
@@ -558,22 +638,45 @@ export function iamFireAdminMutation(
   opts?: Pick<IamAdminAudit.IOptions, 'redactPath' | 'onAuditHookError'>,
 ): void {
   if (!hook) return
+  const onAuditHookError = opts?.onAuditHookError
 
   // Redact path before the hook ever sees it.
   if (opts?.redactPath) {
     try {
-      event.path = opts.redactPath(event.path)
+      const redacted = opts.redactPath(event.path)
+      // SECURITY: one that is async in plain JavaScript or through a cast is awaited before the hook runs. The hook got
+      // its promise for the path, and a rejection went unhandled, which stops the process.
+      if (isThenable(redacted)) {
+        redacted.then(
+          (path) => {
+            event.path = path
+            callAuditHook(hook, event, onAuditHookError)
+          },
+          (err: unknown) => reportAuditHookError(err, event, onAuditHookError),
+        )
+        return
+      }
+      event.path = redacted
     } catch (err) {
       // Redactor itself blew up - treat as a hook error.
-      reportAuditHookError(err, event, opts.onAuditHookError)
+      reportAuditHookError(err, event, onAuditHookError)
       return
     }
   }
 
+  callAuditHook(hook, event, onAuditHookError)
+}
+
+/** Calls `hook` with `event` without awaiting it, sending what it throws or rejects with to the error sink. */
+function callAuditHook(
+  hook: IamAdminAudit.Hook,
+  event: IamAdminAudit.IEvent,
+  onAuditHookError: IamAdminAudit.IOptions['onAuditHookError'],
+): void {
   try {
-    Promise.resolve(hook(event)).catch((err) => reportAuditHookError(err, event, opts?.onAuditHookError))
+    Promise.resolve(hook(event)).catch((err) => reportAuditHookError(err, event, onAuditHookError))
   } catch (err) {
-    reportAuditHookError(err, event, opts?.onAuditHookError)
+    reportAuditHookError(err, event, onAuditHookError)
   }
 }
 
@@ -586,7 +689,7 @@ function safeConsoleError(prefix: string, err: unknown): void {
   }
 }
 
-/** Sends a hook failure to `onAuditHookError`, else `console.error`; a throwing sink falls back to `console.error`. */
+/** Sends a hook failure to `onAuditHookError`, else `console.error`; a sink that throws or rejects is logged too. */
 function reportAuditHookError(
   err: unknown,
   event: IamAdminAudit.IEvent,
@@ -594,7 +697,14 @@ function reportAuditHookError(
 ): void {
   if (sink) {
     try {
-      sink(err, event)
+      const answer: unknown = sink(err, event)
+      // SECURITY: an async sink's rejection is caught too. Left alone it is unhandled, and Node stops the process on
+      // that by default, so one failing audit write took the server down.
+      if (isThenable(answer)) {
+        answer.then(undefined, (sinkErr: unknown) =>
+          safeConsoleError('[@gentleduck/iam:generic] onAuditHookError sink threw:', sinkErr),
+        )
+      }
       return
     } catch (sinkErr) {
       // Sink itself threw - last-resort log, then stop.

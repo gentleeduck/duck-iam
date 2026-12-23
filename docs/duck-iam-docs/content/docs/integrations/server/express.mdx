@@ -109,6 +109,8 @@ This sequence diagram traces `DELETE /posts/42` through the Express stack with `
 
 Every extractor runs **inside** the `try`, `getUserId` included, so a throwing or rejecting one reaches `onError` rather than the framework boundary. That placement is Express-specific in its consequences: `getUserId` is the extractor most likely to do I/O - JWT verification, a session lookup, an IdP call - and an Express 4 middleware that returns a rejected promise writes nothing to the socket, so the client hung until it timed out.
 
+The other extractors are typed as synchronous, but one that is `async` in plain JavaScript or through a cast is awaited too, and its rejection reaches `onError`. Up to 6.0.0 only `getUserId` was: the engine took the promise itself for the action, resource, environment or scope, so the check was denied or ran without the value, and a promise that rejected stopped the process.
+
 The one call outside it is your route. `next()` runs after the check is over, so an error the route throws reaches Express's own error middleware. It is never answered by `onError` as if the authorization had failed.
 
 ## `iamAccessMiddleware`
@@ -135,7 +137,11 @@ export function iamAccessMiddleware<
 | `getEnvironment` | `(req) => IamRequest.IEnvironment` | `iamExtractEnvironment` | `{ ip, userAgent, timestamp }`, with `ip` left `undefined`. |
 | `getScope` | `(req) => TScope \| undefined` | none: `scope` stays `undefined` | Multi-tenant scope. |
 | `onDenied` | `(req, res) => void` | `res.status(403).json({ error: 'Forbidden' })` | Runs when `engine.can()` returns `false`. |
-| `onError` | `(err, req, res) => void` | `res.status(500).json({ error: 'Internal server error' })` | Runs when any extractor or `engine.can()` throws. **Three arguments: `next` is not passed.** |
+| `onError` | `(err, req, res) => void` | `res.status(500).json({ error: 'Internal server error' })` | Runs when any extractor or `engine.can()` throws, and when `onDenied` fails. **Three arguments: `next` is not passed.** |
+
+A hook may be async, and it is awaited. One that throws or rejects, as an audit write to a sink that is down does, hands its error to `onError`, where the gate's own errors go, so the request gets a 500 by default. With the default `onError`, the hook's error is logged with `console.error` first, as Hono and Next log a hook that throws; an `onError` you pass gets the error instead, and nothing is logged. When `onError` fails too, the request gets the default 500 and the error is logged with `console.error`. A hook that fails after it has answered keeps its answer, and its error is logged. One that fails halfway through its answer, after it sent the headers but before the end, has the response cut off, so the client sees the connection close instead of waiting on an answer nobody will finish. Up to 6.0.0 a hook that rejected stopped the process, and on Express 4 so did one that threw.
+
+A hook may answer after it returns, as `res.render` always does on Express 5 and as code that answers from a callback does. So a hook that returns with nothing sent gets a second to answer. If it has still sent nothing by then, as a hook that only logs or only sets a status does, the gate sends the default answer for its outcome, as Hono and Next do: 403 after `onDenied`, 500 after `onError`. Up to 6.0.0 such a hook left the request open until the client gave up. An answer that comes later still, after the gate has answered, is dropped and logged with `console.warn`. Node would refuse it with a throw nothing catches, which stops the process. A late `res.sendFile`, `res.download` or `res.render` is dropped the same way, and a callback you gave it is called without an error, and for `res.render` without HTML: Express would refuse the file, or hand a view it cannot find to its error handler, and close the connection, so the next request on it would fail. A file the hook starts to send, or a view it starts to render, within the second, before it returns or after, gets one more second before the default goes out. One that takes longer than that loses its answer to the default, and a view Express cannot find then has Express close the connection. A stream gets no such second, and starting it in time is not enough: it keeps its answer only if its headers go out within the second, which they do with its first chunk. One whose first chunk comes later gets the default, and its `stream.pipeline` ends with `ERR_STREAM_PREMATURE_CLOSE`. So a hook that streams must send its headers within the second, for example with `res.flushHeaders()` before it pipes, or be `async` and await the pipeline, since the gate waits for an async hook. The `stream/promises` form rejects with that error, so await it or catch it: left alone, it is an unhandled rejection, which stops the process under Node's default rule. Once the gate has answered, `stream.pipeline(source, res, callback)` throws `ERR_STREAM_UNABLE_TO_PIPE` at once, inside your own timer or callback, where the gate cannot catch it, and that stops the process; the `stream/promises` form rejects with it. Up to 6.0.0 the gate sent no default, so a late stream still went out. A hook that may start a stream after the second must check `res.writableEnded` first and leave the response alone when it is `true`. Nothing is sent once the client has gone.
 
 The 401 response is fixed at `{ error: 'Unauthorized' }` and has no option. The default `getResource` leaves `resource.attributes` at `{}`, because the middleware never loads the record. Your own `getResource` may fill it, but it is synchronous: attributes an earlier middleware already attached to the request work, loading the row here does not.
 
@@ -279,6 +285,8 @@ Under `trustProxy` the chain is `req.ip`, then the leftmost `x-forwarded-for` ho
 | `engine.can()` returns `false` | after the call | `onDenied`, default `403 { error: 'Forbidden' }` |
 | any extractor throws or rejects, `getUserId` included | inside the check | `onError`, default `500 { error: 'Internal server error' }` |
 | `engine.can()` rejects | inside the check | `onError` |
+| `onDenied` throws or rejects | around the hook | `onError`, default 500 |
+| `onError` throws or rejects | around the hook | the default 500; the error is logged |
 | the route handler throws | not caught here: `next()` runs outside the check | your app's own error middleware |
 
 A blank subject id is refused **here**, not by the engine. `engine.can` guards `length === 0`, not `trim()`, so `'   '` is a perfectly good cache key to it and any assignment stored under that key would grant its permissions. `iamIsSubjectId` is the only layer that closes that, and it answers 401 rather than a plain 403.
@@ -334,12 +342,12 @@ Mutations write `req.method` and `req.path ?? req.url ?? ''` into the audit even
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `authorize` | `(req) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every endpoint, read and write. A falsy return (`false`, `0`, `''`, `null`, `undefined`, `NaN`) is 401; a throw is 500. Return the actor itself, not `true`; see below. |
+| `authorize` | `(req) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every endpoint, read and write. Only `true` or an actor admits. Anything else is 401: a falsy return, and a truthy one that names no one, such as a number, a blank string, an engine decision, an `Error` or an object with an `ok` field. A throw is 500. Return the actor itself, not `true`; see below. |
 | `csrfCheck` | `((req) => boolean \| Promise<boolean>) \| false` | `iamDefaultCsrfCheck` | Runs on **every** admin request, reads included. `false` disables the phase. |
-| `onUnauthorized` | `(req, res) => void` | `401 { error: 'Unauthorized' }` | Replaces the falsy-`authorize` response. |
-| `onError` | `(err, req, res) => void` | `500 { error: 'Internal server error' }` | Same three-argument shape as the gates. |
+| `onUnauthorized` | `(req, res) => void` | `401 { error: 'Unauthorized' }` | Replaces the response to a refused `authorize`. One that has sent nothing a second after it returns gets the default 401; one that throws or rejects hands its error to `onError`. |
+| `onError` | `(err, req, res) => void` | `500 { error: 'Internal server error' }` | Same three-argument shape as the gates, and the same rules: one that has sent nothing a second after it returns gets the default 500, and so does one that fails, whose error is logged. |
 | `onAdminMutation` | `IamAdminAudit.Hook` | none | Fire-and-forget, fires on success and failure, never on GET. |
-| `getMutationActor` | `(actor: IamAdminActor) => string \| undefined` | none | Names the caller for `engine.admin`, which the adapters store as `created_by` / `updated_by`. A string from `authorize` is used without it; an object names nobody until this picks the field. |
+| `getMutationActor` | `(actor: IamAdminActor) => string \| undefined` | none | Names the caller for `engine.admin`, which the adapters store as `created_by` / `updated_by`. A string from `authorize` is used without it; an object names nobody until this picks the field. An async one is awaited, and one that throws or rejects refuses the write. |
 | `redactPath` | `(path: string) => string` | identity | Rewrites `event.path` before the hook. |
 | `onAuditHookError` | `(err, event) => void` | `console.error` | Sink for a throwing hook. |
 | `includeErrorMessage` | `boolean` | `false` | `event.error` becomes `err.message` instead of the class name. |
@@ -359,7 +367,11 @@ All six routes (the two GETs included) run `iamDefaultCsrfCheck` **before** `aut
 </Callout>
 
 <Callout tone="warning" title="Return the actor, not true">
-`authorize` may return an actor (a non-blank string, or an object identifying someone), `true`, or a falsy value. All three authorize identically, but only a nameable value is recorded as `event.actor`. `true`, `42`, `[]` and `'   '` authorize and record `actor: undefined`, plus a one-time `console.warn`. An audit trail that names `true` as the person who changed a policy cannot attribute the mutation to anybody.
+`authorize` may return an actor (a non-blank string, or an object identifying someone), `true`, or `false`. The first two authorize, but only an actor is recorded as `event.actor`: `true` records `actor: undefined`, plus a one-time `console.warn`. An audit trail that names `true` as the person who changed a policy cannot attribute the mutation to anybody.
+</Callout>
+
+<Callout tone="warning" title="An engine decision is not a yes">
+Anything other than `true` or an actor is refused with 401, and the first such answer logs a one-time `console.warn` that names the shape and the fix. That covers `42`, `[]` and `'   '`, which authorized up to 6.0.0 because they are truthy, and every object that answers rather than names someone: an engine decision, an `explain()` result, a `permissions()` map, an `Error`, `new Boolean(false)`, and any object with an `allowed`, `ok`, `success` or `decision` field. The [generic helpers page](/duck-iam/integrations/server/generic#iamrunadminauthz) lists the exact rule. A development-mode engine's `check()` answers a decision even when it denies, so `authorize: (req) => engine.check(...)` let every caller in. Return `engine.can(...)`, which is a boolean in both modes, or the subject id when it allows, so the audit event names the caller. A user object of your own with one of those fields is refused too: return its id.
 </Callout>
 
 ## API reference
@@ -389,6 +401,8 @@ The namespace is type-only and costs nothing at runtime.
 ## Gotchas
 
 - Neither gate's `onError` receives `next`. Resuming a request whose decision could not be computed is a fail-open, so the option to do it was removed.
+- A hook that answers more than a second after it returns loses its answer: the gate has sent the default by then, and the late answer is dropped and logged. Up to 6.0.0 it got through. Answer before the hook returns, or `await` the slow work inside an `async` hook, since the gate waits for that.
+- A hook's own timer or callback can still stop the process by throwing: the gate cannot catch an error thrown outside the hook's call. What it guards is a late answer.
 - Nothing in this module ever answers 404. Every refusal it produces is 400, 401, 403 or 500; a 404 on an admin path comes from your own routing table.
 - The guard reads `req.params.id` unless told otherwise. On `/orgs/:id/posts/:postId` that is the org's id, not the post's: pass `getResourceId`.
 - Path-derived resource types are plural when your URLs are plural: `/posts/42` checks `posts`, not `post`. Name resources after URL segments or supply `getResource`.

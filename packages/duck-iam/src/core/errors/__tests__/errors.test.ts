@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { asIamError, hasIamErrorCode, IamError, metaOf, rethrowIamError, throwIamError } from '../errors'
 import { IAM_ERRORS } from '../errors.codes'
+import { toError, toErrorMessage, toErrorText } from '../normalize'
 
 const body = (err: IamError) => err.toJSON()
 
@@ -120,5 +121,59 @@ describe('throwIamError, asIamError, rethrowIamError', () => {
         expect((err as IamError).code).toBe('IAM_ROLE_NOT_FOUND')
       }
     }
+  })
+})
+
+// `String()` throws for an object with no prototype, and `instanceof` for a Proxy whose `getPrototypeOf` throws. These
+// helpers run inside a catch, so one that threw there threw again from it: on Express 4 that stopped the process.
+describe('toError, toErrorMessage and toErrorText never throw', () => {
+  const NO_TEXT = 'a value that cannot be turned into text'
+  const trap = (name: string) => () => {
+    throw new Error(`${name} trap`)
+  }
+  const noPrototype = (): unknown => Object.create(null)
+  const unreadablePrototype = (): unknown => new Proxy({}, { getPrototypeOf: trap('getPrototypeOf') })
+  const unreadable = (): unknown => new Proxy({}, { get: trap('get'), getPrototypeOf: trap('getPrototypeOf') })
+  const throwingToString = (): unknown => ({ toString: trap('toString') })
+
+  it.each([
+    ['an object with no prototype', noPrototype],
+    ['a Proxy whose getPrototypeOf throws', unreadablePrototype],
+    ['a Proxy whose every read throws', unreadable],
+    ['an object whose toString throws', throwingToString],
+  ])('toError and toErrorMessage give a fixed text for %s', (_name, value) => {
+    const error = toError(value())
+    expect(error).toBeInstanceOf(Error)
+    expect(error.message).toBe(NO_TEXT)
+    expect(toErrorMessage(value())).toBe(NO_TEXT)
+  })
+
+  it.each([
+    ['a Proxy whose every read throws', unreadable],
+    [
+      'an object with no prototype whose toJSON throws',
+      () => Object.assign(Object.create(null), { toJSON: trap('toJSON') }),
+    ],
+  ])('toErrorText gives a fixed text for %s', (_name, value) => {
+    expect(toErrorText(value())).toBe(NO_TEXT)
+  })
+
+  it('toErrorMessage gives a fixed text for an Error whose message getter throws, and toError keeps that Error', () => {
+    const error = Object.defineProperty(new Error('hidden'), 'message', { get: trap('message') })
+    expect(toErrorMessage(error)).toBe(NO_TEXT)
+    expect(toError(error)).toBe(error)
+  })
+
+  it('control: a value that has text keeps it', () => {
+    const error = new Error('boom')
+    expect(toError(error)).toBe(error)
+    expect(toError('no session').message).toBe('no session')
+    expect(toError(Symbol('s')).message).toBe('Symbol(s)')
+    expect(toErrorMessage(error)).toBe('boom')
+    expect(toErrorMessage(42)).toBe('42')
+    expect(toErrorText('eq')).toBe('eq')
+    expect(toErrorText(['eq'])).toBe('["eq"]')
+    expect(toErrorText(Object.create(null))).toBe('{}')
+    expect(toErrorText(10n)).toBe('10')
   })
 })

@@ -403,6 +403,89 @@ describe('iamNestAccessGuard', () => {
     })
     expect(await guard(makeCtx({ user, handler }))).toBe(false)
   })
+
+  // An async `getUserId`, from plain JavaScript or a cast, was read as the promise it returned: no subject, so a 401 for
+  // every request, and a rejection nobody handled, which stops the process under Node's default rule.
+  describe('an async getUserId', () => {
+    const decorated = () => {
+      const handler = function h() {}
+      Object.defineProperty(handler, '__accessMeta', { value: { action: 'delete', resource: 'post' } })
+      return handler
+    }
+
+    it('is awaited, so the subject it resolves to is checked', async () => {
+      const guard = iamNestAccessGuard(engine, { getUserId: (async () => 'user-editor') as never })
+      expect(await guard(makeCtx({ handler: decorated() }))).toBe(true)
+    })
+
+    it('that rejects reaches onError, and leaves nothing unhandled', async () => {
+      const unhandled: unknown[] = []
+      const record = (reason: unknown) => {
+        unhandled.push(reason)
+      }
+      process.on('unhandledRejection', record)
+      try {
+        const onError = vi.fn(() => false)
+        const getUserId = async () => {
+          await Promise.resolve()
+          throw new Error('session store down')
+        }
+        const guard = iamNestAccessGuard(engine, { getUserId: getUserId as never, onError })
+        expect(await guard(makeCtx({ handler: decorated() }))).toBe(false)
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        expect(onError).toHaveBeenCalledOnce()
+        expect(unhandled).toEqual([])
+      } finally {
+        process.off('unhandledRejection', record)
+      }
+    })
+  })
+
+  // `toError` threw for a value with no text, inside the guard's catch, so the guard rejected and `onError` never ran.
+  describe('a thrown value that has no text', () => {
+    const decorated = () => {
+      const handler = function h() {}
+      Object.defineProperty(handler, '__accessMeta', { value: { action: 'delete', resource: 'post' } })
+      return handler
+    }
+    const VALUES: [string, () => unknown][] = [
+      ['an object with no prototype', () => Object.create(null)],
+      [
+        'a Proxy whose getPrototypeOf throws',
+        () =>
+          new Proxy(
+            {},
+            {
+              getPrototypeOf() {
+                throw new Error('no prototype to read')
+              },
+            },
+          ),
+      ],
+    ]
+    const seenBy = (seen: unknown[]) => (err: Error) => {
+      seen.push(err instanceof Error ? err.message : err)
+      return false
+    }
+
+    it.each(VALUES)('from getUserId, %s, reaches onError as an Error, and denies', async (_name, value) => {
+      const seen: unknown[] = []
+      const getUserId = () => {
+        throw value()
+      }
+      const guard = iamNestAccessGuard(engine, { getUserId, onError: seenBy(seen) })
+      expect(await guard(makeCtx({ handler: decorated() }))).toBe(false)
+      expect(seen).toEqual(['a value that cannot be turned into text'])
+    })
+
+    it.each(VALUES)('from the check, %s, reaches onError as an Error, and denies', async (_name, value) => {
+      const seen: unknown[] = []
+      vi.spyOn(engine, 'can').mockRejectedValue(value())
+      const guard = iamNestAccessGuard(engine, { onError: seenBy(seen) })
+      expect(await guard(makeCtx({ user: { id: 'u' }, handler: decorated() }))).toBe(false)
+      expect(seen).toEqual(['a value that cannot be turned into text'])
+    })
+  })
 })
 
 describe('createIamEngineProvider', () => {
@@ -746,5 +829,180 @@ describe('createIamAdminOperations onAdminMutation', () => {
       expect.anything(),
       undefined,
     )
+  })
+})
+
+/** Runs `run` and reports the rejections nobody handled meanwhile: Node stops the process on one. */
+async function unhandledDuring(run: () => Promise<unknown>): Promise<unknown[]> {
+  const unhandled: unknown[] = []
+  const record = (reason: unknown) => {
+    unhandled.push(reason)
+  }
+  process.on('unhandledRejection', record)
+  try {
+    await run()
+    // Node reports an unhandled rejection once the microtasks have run; a timer comes after that.
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  } finally {
+    process.off('unhandledRejection', record)
+  }
+  return unhandled
+}
+
+/** A callback that is async in plain JavaScript, or through a cast, and answers `value`. */
+const resolving = (value: unknown) => async () => {
+  await Promise.resolve()
+  return value
+}
+
+/** A callback that is async and fails, as a lookup against a store that is down does. */
+const rejecting = async () => {
+  await Promise.resolve()
+  throw new Error('lookup failed')
+}
+
+/** A handler that reads a post, which viewers may do. */
+function readsPost() {
+  const handler = function h() {}
+  Object.defineProperty(handler, '__accessMeta', { value: { action: 'read', resource: 'post' } })
+  return handler
+}
+
+/** Each guard extractor, the value an async one answers, and where it lands among `engine.can`'s arguments. */
+const ASYNC_EXTRACTORS: [string, unknown, (args: unknown[]) => unknown][] = [
+  ['getScope', 'org-1', (a) => a[4]],
+  ['getResourceId', '7', (a) => (a[2] as { id?: string }).id],
+  ['getEnvironment', { ip: '10.0.0.1' }, (a) => a[3]],
+]
+
+// SECURITY: the guard read these extractors without awaiting them. An async one, from plain JavaScript or a cast, handed
+// the engine a promise for a scope, an id or an environment, and a promise that rejected went unhandled, which stops the
+// process.
+describe('a Nest guard extractor that is async in plain JavaScript is awaited', () => {
+  const viewer = () => makeCtx({ handler: readsPost(), params: { id: '1' }, user: { id: 'user-viewer' } })
+
+  it.each(ASYNC_EXTRACTORS)('%s that resolves hands the engine its value', async (key, value, arg) => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    await iamNestAccessGuard(engine, { [key]: resolving(value) })(viewer())
+    expect(can).toHaveBeenCalledOnce()
+    expect(arg(can.mock.calls[0] ?? [])).toEqual(value)
+  })
+
+  it.each(ASYNC_EXTRACTORS)('%s that rejects reaches onError', async (key) => {
+    const onError = vi.fn(() => false)
+    let answer: boolean | undefined
+    const guard = iamNestAccessGuard(makeEngine(), { [key]: rejecting, onError })
+    expect(
+      await unhandledDuring(async () => {
+        answer = await guard(viewer())
+      }),
+    ).toEqual([])
+    expect(answer).toBe(false)
+    expect(onError).toHaveBeenCalledOnce()
+    expect((onError.mock.calls[0] as unknown[] | undefined)?.[0]).toMatchObject({ message: 'lookup failed' })
+  })
+
+  it('control: a synchronous extractor still lets an allowed request through', async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    expect(await iamNestAccessGuard(engine, { getResourceId: () => '7' })(viewer())).toBe(true)
+    expect((can.mock.calls[0]?.[2] as { id?: string }).id).toBe('7')
+  })
+})
+
+/** A builder that is async in plain JavaScript, or through a cast, and answers the error to throw a turn later. */
+const buildsLater = (status: number) => async () => {
+  await Promise.resolve()
+  return Object.assign(new Error('built'), { status, statusCode: status })
+}
+
+/** What `run` threw, and the rejections nobody handled meanwhile. */
+async function thrownBy(run: () => Promise<unknown>): Promise<{ thrown: unknown; unhandled: unknown[] }> {
+  let thrown: unknown
+  const unhandled = await unhandledDuring(async () => {
+    try {
+      await run()
+    } catch (err) {
+      thrown = err
+    }
+  })
+  return { thrown, unhandled }
+}
+
+/** The admin operations' error builders, and options under which a read reaches each. */
+const ADMIN_BUILDERS: [string, 'onError' | 'onForbidden' | 'onUnauthorized', object, number][] = [
+  ['onUnauthorized, for a refused caller', 'onUnauthorized', { authorize: () => false, csrfCheck: false }, 401],
+  ['onForbidden, for a failed CSRF check', 'onForbidden', { authorize: () => 'root', csrfCheck: () => false }, 403],
+  [
+    'onError, for an authorize that throws',
+    'onError',
+    {
+      authorize: () => {
+        throw new Error('idp down')
+      },
+      csrfCheck: false,
+    },
+    500,
+  ],
+]
+
+// SECURITY: the guard and the admin operations threw what an error builder returned without awaiting it. An async one,
+// from plain JavaScript or a cast, threw a promise, which Nest answers with a 500 whatever it resolves to, and a promise
+// that rejected went unhandled, which stops the process.
+describe('a Nest error builder that is async in plain JavaScript is awaited before it is thrown', () => {
+  it('the guard throws the error an async onUnauthorized resolves to', async () => {
+    const guard = iamNestAccessGuard(makeEngine(), { onUnauthorized: buildsLater(401) as never })
+    const { thrown, unhandled } = await thrownBy(() => guard(makeCtx({ handler: readsPost() })))
+    expect(unhandled).toEqual([])
+    expect(thrown).toMatchObject({ message: 'built', statusCode: 401 })
+  })
+
+  it("the guard throws an async onUnauthorized's own failure, and leaves nothing unhandled", async () => {
+    const guard = iamNestAccessGuard(makeEngine(), { onUnauthorized: rejecting as never })
+    const { thrown, unhandled } = await thrownBy(() => guard(makeCtx({ handler: readsPost() })))
+    expect(unhandled).toEqual([])
+    expect(thrown).toMatchObject({ message: 'lookup failed' })
+  })
+
+  it.each(ADMIN_BUILDERS)(
+    'the admin operations throw what an async %s resolves to',
+    async (_name, key, opts, status) => {
+      const ops = createIamAdminOperations(makeEngine(), { ...opts, [key]: buildsLater(status) } as never)
+      const { thrown, unhandled } = await thrownBy(() => ops.listPolicies({ headers: {}, method: 'GET' }))
+      expect(unhandled).toEqual([])
+      expect(thrown).toMatchObject({ message: 'built', statusCode: status })
+    },
+  )
+
+  it.each(ADMIN_BUILDERS)('the admin operations throw the failure of an async %s', async (_name, key, opts) => {
+    const ops = createIamAdminOperations(makeEngine(), { ...opts, [key]: rejecting } as never)
+    const { thrown, unhandled } = await thrownBy(() => ops.listPolicies({ headers: {}, method: 'GET' }))
+    expect(unhandled).toEqual([])
+    expect(thrown).toMatchObject({ message: 'lookup failed' })
+  })
+
+  it('the admin operations throw what an async onError resolves to for a store that fails', async () => {
+    const engine = makeEngine()
+    vi.spyOn(engine.admin, 'listPolicies').mockRejectedValue(new Error('store down'))
+    const ops = createIamAdminOperations(engine, {
+      authorize: () => 'root',
+      csrfCheck: false,
+      onError: buildsLater(503) as never,
+    })
+    const { thrown, unhandled } = await thrownBy(() => ops.listPolicies({ headers: {}, method: 'GET' }))
+    expect(unhandled).toEqual([])
+    expect(thrown).toMatchObject({ message: 'built', statusCode: 503 })
+  })
+
+  it('control: a synchronous builder is thrown as it is', async () => {
+    const built = Object.assign(new Error('mine'), { statusCode: 401 })
+    const ops = createIamAdminOperations(makeEngine(), {
+      authorize: () => false,
+      csrfCheck: false,
+      onUnauthorized: () => built,
+    })
+    const { thrown } = await thrownBy(() => ops.listPolicies({ headers: {}, method: 'GET' }))
+    expect(thrown).toBe(built)
   })
 })

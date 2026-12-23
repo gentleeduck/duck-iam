@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { runInNewContext } from 'node:vm'
+import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { definePolicy } from '../../../core/builder/policy'
 import { defineRole } from '../../../core/builder/role'
@@ -141,25 +142,30 @@ describe('the admin gate answers for both of its phases', () => {
   })
 })
 
-// A boolean `authorize` is the documented shape and still authorizes, but a value that names no one is not audited
-// as the actor.
+/** An `authorize` returning a value the type excludes, as an untyped JavaScript caller still can. */
+const returning =
+  (actor: unknown): (() => IamAdminAuthzAnswer) =>
+  () =>
+    actor as IamAdminAuthzAnswer
+
+/** The decision a development engine's `check()` answers, which is an object whether it allows or denies. */
+const decision = (allowed: boolean) => ({
+  allowed,
+  duration: 0,
+  effect: allowed ? 'allow' : 'deny',
+  reason: 'r',
+  timestamp: 0,
+})
+
+// `true` is the documented boolean shape and still authorizes, but it names no one, so it is not audited as the actor.
 describe('the admin gate records an actor only when it has one', () => {
-  /** An `authorize` returning a value the type excludes, as an untyped JavaScript caller still can. */
-  const returning =
-    (actor: unknown): (() => IamAdminAuthzAnswer) =>
-    () =>
-      actor as IamAdminAuthzAnswer
+  it('still authorizes when authorize returns true', async () => {
+    const result = await iamRunAdminAuthz({}, null, returning(true))
+    expect(result.phase).toBe('ok')
+  })
 
-  it.each([[true], [42], [[]], [Symbol.iterator], ['   ']])(
-    'still authorizes when authorize returns %s, because truthy means allowed',
-    async (actor) => {
-      const result = await iamRunAdminAuthz({}, null, returning(actor))
-      expect(result.phase).toBe('ok')
-    },
-  )
-
-  it.each([[true], [42], [[]], ['   ']])('does not record %s as the actor', async (actor) => {
-    const result = await iamRunAdminAuthz({}, null, returning(actor))
+  it('does not record true as the actor', async () => {
+    const result = await iamRunAdminAuthz({}, null, returning(true))
     expect(result.phase).toBe('ok')
     if (result.phase === 'ok') expect(result.actor).toBeUndefined()
   })
@@ -183,7 +189,173 @@ describe('the admin gate records an actor only when it has one', () => {
 
   it('classifies actors the same way it records them', () => {
     for (const nameable of ['admin-1', { id: 'a' }]) expect(iamIsNameableActor(nameable)).toBe(true)
-    for (const not of [true, 42, [], '', '  ', null, undefined]) expect(iamIsNameableActor(not)).toBe(false)
+    for (const not of [true, 42, [], '', '  ', null, undefined, decision(true), decision(false)]) {
+      expect(iamIsNameableActor(not)).toBe(false)
+    }
+    for (const [, answer] of ANSWERS_THAT_NAME_NO_ONE) expect(iamIsNameableActor(answer)).toBe(false)
+  })
+
+  // Control: the refusals below must not lock out an actor of a shape an app may already return.
+  it.each([
+    [
+      'a class instance',
+      new (class User {
+        constructor(readonly id: string) {}
+      })('admin-1'),
+    ],
+    [
+      'a class instance that keeps its id behind a getter',
+      new (class User {
+        readonly #id = 'admin-1'
+        get id(): string {
+          return this.#id
+        }
+      })(),
+    ],
+    ['an object with a numeric id', { id: 42 }],
+    ['an object with a boolean flag beside its id', { active: true, id: 'admin-1' }],
+    ['an object with no prototype', Object.assign(Object.create(null), { id: 'admin-1' })],
+    ['an actor from another realm', runInNewContext("({ id: 'admin-1' })")],
+  ])('still admits %s', async (_label, actor) => {
+    const result = await iamRunAdminAuthz({}, null, returning(actor))
+    expect(result.phase).toBe('ok')
+    if (result.phase === 'ok') expect(result.actor).toBe(actor)
+  })
+})
+
+/** A Nest `HttpException` extends `Error`, as this stand-in does. */
+class UnauthorizedException extends Error {}
+
+/**
+ * Objects an `authorize` answers with that say whether, or that fail, and name no one. Each is truthy, so each used to
+ * let the caller in, the denying ones included.
+ */
+const ANSWERS_THAT_NAME_NO_ONE: [string, unknown][] = [
+  ['an Error', new Error('not admin')],
+  ["an Error subclass, as Nest's UnauthorizedException is", new UnauthorizedException('Unauthorized')],
+  ['an Error from another realm', runInNewContext("new Error('not admin')")],
+  ['a fetch Response that refuses, as a Hono or Next authorize may answer', Response.json({}, { status: 403 })],
+  ['a fetch Response that allows', new Response('ok')],
+  ['a result object that failed', { ok: false }],
+  ['a result object that succeeded', { success: true }],
+  ['an object whose allowed is a string', { allowed: 'false' }],
+  [
+    'an explain() result',
+    { decision: decision(false), policies: [], request: {}, subject: { id: 'alice' }, summary: '' },
+  ],
+  ['a permissions() map that denies', { 'manage:iam': false, 'read:post': false }],
+  ['a permissions() map that allows', { 'manage:iam': true }],
+  ['an empty object', {}],
+  ['an object of booleans with no prototype', Object.assign(Object.create(null), { admin: false })],
+  ['a boxed false', new Boolean(false)],
+  ['a boxed number', new Number(1)],
+  ['a boxed string', new String('admin-1')],
+  ['a boxed false from another realm', runInNewContext('new Boolean(false)')],
+]
+
+// SECURITY: any truthy answer used to authorize. A development engine's `check()` answers a decision object, which is
+// truthy when it denies, so `authorize: (req) => engine.check(...)` let every caller in. Only `true` or an actor says yes.
+describe('the admin gate refuses an answer that is neither true nor an actor', () => {
+  it.each([
+    ['a decision that denies', decision(false)],
+    ['a decision that allows', decision(true)],
+    ['a number', 42],
+    ['an array', []],
+    ['a symbol', Symbol.iterator],
+    ['a blank string', '   '],
+    ['a function', () => true],
+    ...ANSWERS_THAT_NAME_NO_ONE,
+  ])('refuses %s', async (_label, answer) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      expect((await iamRunAdminAuthz({}, null, returning(answer))).phase).toBe('unauthorized')
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it.each([['development'], ['production']] as const)("refuses a %s engine's denying check()", async (mode) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const engine = new IamEngine({ adapter: new IamMemoryAdapter(), cacheTTL: 0, mode })
+      const authorize = () => engine.check('alice', 'manage', { attributes: {}, type: 'iam' }) as IamAdminAuthzAnswer
+      expect((await iamRunAdminAuthz({}, null, authorize)).phase).toBe('unauthorized')
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it("refuses a development engine's explain(), whether it allows or denies", async () => {
+    const adapter = new IamMemoryAdapter({
+      assignments: { 'user-1': ['editor'] },
+      roles: [{ id: 'editor', name: 'Editor', permissions: [{ action: 'read', resource: 'post' }] }],
+    })
+    const engine = new IamEngine({ adapter, cacheTTL: 0, mode: 'development' })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      for (const subject of ['user-1', 'user-2']) {
+        const authorize = () => engine.explain(subject, 'read', { attributes: {}, type: 'post' }) as IamAdminAuthzAnswer
+        expect((await iamRunAdminAuthz({}, null, authorize)).phase).toBe('unauthorized')
+      }
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it.each([['development'], ['production']] as const)("refuses a %s engine's permissions() map", async (mode) => {
+    const adapter = new IamMemoryAdapter({
+      assignments: { 'user-1': ['editor'] },
+      roles: [{ id: 'editor', name: 'Editor', permissions: [{ action: 'read', resource: 'post' }] }],
+    })
+    const engine = new IamEngine({ adapter, cacheTTL: 0, mode })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      for (const subject of ['user-1', 'user-2']) {
+        const checks = [{ action: 'read', resource: 'post' }] as const
+        const authorize = () => engine.permissions(subject, checks) as IamAdminAuthzAnswer
+        expect((await iamRunAdminAuthz({}, null, authorize)).phase).toBe('unauthorized')
+      }
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it.each([
+    ['an object with an `allowed` field, such as a decision', decision(false)],
+    ['an object with an `ok` field, such as a fetch Response', Response.json({}, { status: 403 })],
+    ['an object with a `success` field', { success: false }],
+    ['an object with a `decision` field, such as an explain() result', { decision: decision(false) }],
+    ['an object of booleans, such as a permissions() map', { 'read:post': false }],
+    ['an empty object', {}],
+    ['an Error', new UnauthorizedException('Unauthorized')],
+    ['a boxed primitive', new Boolean(false)],
+  ])('names the shape it refused: %s', async (shape, answer) => {
+    vi.resetModules()
+    const fresh = await import('../index')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      await fresh.iamRunAdminAuthz({}, null, returning(answer))
+      expect(String(warn.mock.calls[0]?.[0])).toContain(`returned ${shape}, which`)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('warns once, and names the fix', async () => {
+    // A fresh module, so the once-per-process latch has not fired in an earlier test.
+    vi.resetModules()
+    const fresh = await import('../index')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      await fresh.iamRunAdminAuthz({}, null, returning(decision(false)))
+      await fresh.iamRunAdminAuthz({}, null, returning(42))
+      expect(warn).toHaveBeenCalledOnce()
+      const message = String(warn.mock.calls[0]?.[0])
+      expect(message).toContain('engine.can(')
+      expect(message).toContain('.allowed')
+    } finally {
+      warn.mockRestore()
+    }
   })
 })
 

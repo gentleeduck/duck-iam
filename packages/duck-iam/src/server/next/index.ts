@@ -6,7 +6,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamClient, IamPrimitives, IamRequest } from '../../core/types'
-import { iamHookOr } from '../../shared/hook-answer'
+import { iamHookOr, isThenable } from '../../shared/hook-answer'
 import { resourceIdOf } from '../../shared/resource-id'
 import { iamAsActionLiteral, iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
 import {
@@ -16,7 +16,6 @@ import {
   type IamAdminAuthzAnswer,
   type IamResourceAttributesContext,
   iamActionForMethod,
-  iamAdminActorOptions,
   iamAuditIdOf,
   iamExtractEnvironment,
   iamNormalizePathname,
@@ -30,6 +29,7 @@ import {
   iamRunAdminAuthz,
   iamWithAdminAudit,
 } from '../generic'
+import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 
 /** Next.js route handler context with params. */
 export type RouteContext = { params: Promise<Record<string, string>> | Record<string, string> }
@@ -141,9 +141,10 @@ export namespace IamNext {
   }
 
   /**
-   * Required admin gate: a falsy answer or a throw blocks the request, a truthy one lets it proceed.
+   * Required admin gate. `true` or an actor (a subject id, or an object that names the caller) lets the request
+   * proceed; anything else refuses it with 401, a decision, a `Response` or an `Error` included, and a throw is a 500.
    * Prefer returning the actor over `true`, so the audit event and the write itself record who acted; a string
-   * answer also reaches `engine.admin`. See {@link IamAdminAuthzAnswer} and `getMutationActor`.
+   * answer also reaches `engine.admin`. See {@link IamAdminAuthzAnswer}, `iamIsNameableActor` and `getMutationActor`.
    */
   export type IAdminAuthorize = (req: Request) => IamAdminAuthzAnswer | Promise<IamAdminAuthzAnswer>
 
@@ -231,12 +232,20 @@ export function withIamAccess<
     // reaches `onError`.
     const result = await iamRunAccessCheck(req, getUserId, async (userId) => {
       const params = ctx.params instanceof Promise ? await ctx.params : ctx.params
-      const scope = staticScope ?? getScope?.(req, params)
-      const resourceId = getResourceId(req, params)
+      // SECURITY: an extractor typed as synchronous may still be async, in plain JavaScript or through a cast. The
+      // engine took its promise for the scope, id or environment, and a rejection went unhandled, which stops the
+      // process. Each answer is awaited when it is a promise, and at once, so a rejection reaches `onError`.
+      // NOTE: one local per answer, awaited in place: each local is a slot of the frame this async callback keeps.
+      let scope = staticScope ?? getScope?.(req, params)
+      if (isThenable(scope)) scope = await scope
+      let resourceId = getResourceId(req, params)
+      if (isThenable(resourceId)) resourceId = await resourceId
       const attributes = getResourceAttributes
         ? await getResourceAttributes(req, { action, resource: resourceType, resourceId, scope })
         : {}
-      return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, getEnvironment(req), scope)
+      let environment = getEnvironment(req)
+      if (isThenable(environment)) environment = await environment
+      return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, environment, scope)
     })
     if (result.phase === 'unauthorized') {
       return unauthorized()
@@ -443,10 +452,15 @@ export function createIamNextMiddleware<
         // widens through the named helper the other adapters use.
         const action: TAction = matchedRule.action ?? iamAsActionLiteral<TAction>(iamActionForMethod(req.method))
 
-        const scope = matchedRule.scope ?? getScope?.(req, { action, resource: matchedRule.resource })
+        // SECURITY: each extractor's answer is awaited when it is a promise, as in `withIamAccess`, with one local each.
+        let scope = matchedRule.scope ?? getScope?.(req, { action, resource: matchedRule.resource })
+        if (isThenable(scope)) scope = await scope
         const ruleCtx = { action, resource: matchedRule.resource, scope }
-        const resourceId = getResourceId?.(req, ruleCtx)
+        let resourceId = getResourceId?.(req, ruleCtx)
+        if (isThenable(resourceId)) resourceId = await resourceId
         const attributes = getResourceAttributes ? await getResourceAttributes(req, { ...ruleCtx, resourceId }) : {}
+        let environment = getEnvironment(req)
+        if (isThenable(environment)) environment = await environment
         const allowed = await engine.can(
           userId,
           action,
@@ -455,7 +469,7 @@ export function createIamNextMiddleware<
             id: resourceId,
             type: matchedRule.resource,
           },
-          getEnvironment(req),
+          environment,
           scope,
         )
         if (!allowed) return false
@@ -590,14 +604,14 @@ export function createIamAdminHandlers<
         includeErrorMessage,
       }
       try {
-        return await iamWithAdminAudit(auditCtx, () =>
+        return await iamWithAdminAudit(auditCtx, async () =>
           fn(
             req,
             { params: resolvedParams as P },
             (id) => {
               auditCtx.targetId = id
             },
-            iamAdminActorOptions(authz.actor, getMutationActor),
+            await iamSettledAdminActorOptions(authz.actor, getMutationActor),
           ),
         )
       } catch (err) {

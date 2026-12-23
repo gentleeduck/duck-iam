@@ -2,6 +2,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
+import { isThenable } from '../../shared/hook-answer'
 import { resourceIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
@@ -16,7 +17,6 @@ import {
   type IamAdminAuthzAnswer,
   type IamResourceAttributesContext,
   iamActionForMethod,
-  iamAdminActorOptions,
   iamAuditIdOf,
   iamDefaultResource,
   iamExtractEnvironment,
@@ -29,6 +29,7 @@ import {
   iamRunAdminAuthz,
   iamWithAdminAudit,
 } from '../generic'
+import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 
 // Reflect.defineMetadata/getMetadata come from reflect-metadata (used by NestJS)
 declare namespace Reflect {
@@ -143,9 +144,11 @@ export namespace IamNest {
   }
 
   /**
-   * Required admin gate: a falsy answer or a throw blocks the operation, a truthy one lets it proceed.
+   * Required admin gate. `true` or an actor (a subject id, or an object that names the caller) lets the operation
+   * proceed; anything else refuses it through `onUnauthorized` (401), a decision or a returned `UnauthorizedException`
+   * included, and a throw goes to `onError` (500).
    * Prefer returning the actor over `true`, so the audit event and the write itself record who acted; a string
-   * answer also reaches `engine.admin`. See {@link IamAdminAuthzAnswer} and `getMutationActor`.
+   * answer also reaches `engine.admin`. See {@link IamAdminAuthzAnswer}, `iamIsNameableActor` and `getMutationActor`.
    */
   export type IAdminAuthorize = (request: NestRequest) => IamAdminAuthzAnswer | Promise<IamAdminAuthzAnswer>
 
@@ -313,17 +316,22 @@ export function iamNestAccessGuard<
       )
     }
 
-    let userId: string | null
+    let userId: unknown
     try {
       // Inside its own try, like every other extractor, so a throwing `getUserId` reaches `onError`.
+      // SECURITY: awaited when it is async, as the other adapters await theirs. A promise names no subject, so every
+      // request got a 401, and its rejection went unhandled, which stops the process under Node's default rule.
       userId = getUserId(request)
+      if (isThenable(userId)) userId = await userId
     } catch (err) {
       return allowsOnError(toError(err), request)
     }
     // SECURITY: kept outside both try blocks, so `onUnauthorized`'s default 401 reaches Nest's exception filter
     // directly - matching every other adapter's "401 without a user, 403 on deny" - instead of being re-caught
     // below and folded into `onError`'s plain `false` (Nest's default 403 for a guard that returns false).
-    if (!iamIsSubjectId(userId)) throw onUnauthorized(request)
+    // SECURITY: awaited, as the builders below are: one that is async in plain JavaScript or through a cast threw its
+    // promise, which Nest answers with a 500, and a rejection went unhandled, which stops the process.
+    if (!iamIsSubjectId(userId)) throw await onUnauthorized(request)
 
     try {
       // `isAuthorizeMeta` proved these are strings, not members of the erased union, so they widen through the named
@@ -336,20 +344,21 @@ export function iamNestAccessGuard<
       const resource = iamAsResourceLiteral<TResource>(
         meta.infer ? inferResource(request, context, handler) : (meta.resource ?? 'unknown'),
       )
-      const scope =
-        (meta.scope === undefined ? undefined : iamAsScopeLiteral<TScope>(meta.scope)) ?? getScope?.(request)
+      // SECURITY: an extractor typed as synchronous may still be async, in plain JavaScript or through a cast. The
+      // engine took its promise for the scope, id or environment, and a rejection went unhandled, which stops the
+      // process. Each answer is awaited when it is a promise, and at once, so a rejection reaches `onError`.
+      // NOTE: one local per answer, awaited in place: each local is a slot of the frame this async guard keeps.
+      let scope = (meta.scope === undefined ? undefined : iamAsScopeLiteral<TScope>(meta.scope)) ?? getScope?.(request)
+      if (isThenable(scope)) scope = await scope
 
-      const resourceId = getResourceId(request)
+      let resourceId = getResourceId(request)
+      if (isThenable(resourceId)) resourceId = await resourceId
       const attributes = getResourceAttributes
         ? await getResourceAttributes(request, { action, resource, resourceId, scope })
         : {}
-      return await engine.can(
-        userId,
-        action,
-        { type: resource, id: resourceId, attributes },
-        getEnvironment(request),
-        scope,
-      )
+      let environment = getEnvironment(request)
+      if (isThenable(environment)) environment = await environment
+      return await engine.can(userId, action, { type: resource, id: resourceId, attributes }, environment, scope)
     } catch (err) {
       return allowsOnError(toError(err), request)
     }
@@ -623,11 +632,11 @@ export function createIamAdminOperations<
    * A validation failure becomes a 400 carrying `issues`, which describe the caller's own document and are safe to
    * return; anything else goes through `onError`.
    */
-  const asThrowable = (err: unknown, req: NestRequest): Error => {
+  const asThrowable = async (err: unknown, req: NestRequest): Promise<Error> => {
     if (hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')) {
       return Object.assign(adminHttpError(`Invalid ${err.meta.kind}`, 400), { cause: err, issues: err.meta.issues })
     }
-    return onError(toError(err), req)
+    return await onError(toError(err), req)
   }
 
   /**
@@ -637,10 +646,13 @@ export function createIamAdminOperations<
   const gateWithActor = async (req: NestRequest): Promise<IamAdminActor | undefined> => {
     // SECURITY: CSRF runs before authorize, so a cookie-based authorize cannot be ridden by a cross-origin POST.
     const authz = await iamRunAdminAuthz(req, effectiveCsrfCheck, authorize)
-    if (authz.phase === 'forbidden') throw onForbidden(req)
-    if (authz.phase === 'unauthorized') throw onUnauthorized(req)
+    // SECURITY: each builder is awaited before its error is thrown. One that is async in plain JavaScript or through a
+    // cast threw its promise, which Nest answers with a 500, and a rejection went unhandled, which stops the process.
+    // One that fails throws its own error.
+    if (authz.phase === 'forbidden') throw await onForbidden(req)
+    if (authz.phase === 'unauthorized') throw await onUnauthorized(req)
     // A throwing `authorize` is a server fault, not the caller's: `onError` gives it a status, keeping it as `cause`.
-    if (authz.phase === 'error') throw onError(authz.error, req)
+    if (authz.phase === 'error') throw await onError(authz.error, req)
     return authz.actor
   }
 
@@ -669,11 +681,11 @@ export function createIamAdminOperations<
           onAuditHookError,
           includeErrorMessage,
         },
-        () => handler(iamAdminActorOptions(actor, getMutationActor)),
+        async () => handler(await iamSettledAdminActorOptions(actor, getMutationActor)),
       )
     } catch (err) {
       // The wrapper has already audited the failure; `asThrowable` only decides what the framework sees.
-      throw asThrowable(err, req)
+      throw await asThrowable(err, req)
     }
   }
 
@@ -683,7 +695,7 @@ export function createIamAdminOperations<
     try {
       return await read()
     } catch (err) {
-      throw asThrowable(err, req)
+      throw await asThrowable(err, req)
     }
   }
 

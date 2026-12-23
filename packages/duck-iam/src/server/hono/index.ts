@@ -2,7 +2,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
-import { iamHookOr } from '../../shared/hook-answer'
+import { canOnceSettled, iamHookOr, ignoreRejection, isThenable } from '../../shared/hook-answer'
 import { resourceOfPath } from '../../shared/request-path'
 import { resourceIdOf } from '../../shared/resource-id'
 import {
@@ -19,7 +19,6 @@ import {
   type IamAdminAuthzAnswer,
   type IamResourceAttributesContext,
   iamActionForMethod,
-  iamAdminActorOptions,
   iamAuditIdOf,
   iamDefaultResource,
   iamExtractEnvironment,
@@ -33,6 +32,7 @@ import {
   iamRunAdminAuthz,
   iamWithAdminAudit,
 } from '../generic'
+import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 
 /** Minimal Hono context shape. */
 export interface HonoContext {
@@ -102,9 +102,10 @@ export namespace IamHono {
   }
 
   /**
-   * Required admin gate: a falsy answer or a throw blocks the request, a truthy one lets it proceed.
+   * Required admin gate. `true` or an actor (a subject id, or an object that names the caller) lets the request
+   * proceed; anything else refuses it with 401, a decision, a `Response` or an `Error` included, and a throw is a 500.
    * Prefer returning the actor over `true`, so the audit event and the write itself record who acted; a string
-   * answer also reaches `engine.admin`. See {@link IamAdminAuthzAnswer} and `getMutationActor`.
+   * answer also reaches `engine.admin`. See {@link IamAdminAuthzAnswer}, `iamIsNameableActor` and `getMutationActor`.
    */
   export type IAdminAuthorize = (c: HonoContext) => IamAdminAuthzAnswer | Promise<IamAdminAuthzAnswer>
 
@@ -469,9 +470,32 @@ export function iamAccessMiddleware<
   return async (c, next) => {
     // INFO: `getUserId` runs inside the shared check, like every other extractor, so a throwing `getUserId`
     // reaches `onError`.
-    const result = await iamRunAccessCheck(c, getUserId, (userId) =>
-      engine.can(userId, getAction(c), getResource(c), getEnvironment(c), getScope?.(c)),
-    )
+    const result = await iamRunAccessCheck(c, getUserId, (userId) => {
+      // SECURITY: an extractor typed as synchronous may still be async, in plain JavaScript or through a cast. The
+      // engine took its promise for the action, resource, environment or scope, and a rejection went unhandled, which
+      // stops the process. Such an answer is awaited inside the check's try; a synchronous one is not, so the usual
+      // path does not wait a turn.
+      let action: TAction | undefined
+      let resource: IamRequest.IResource<TResource> | undefined
+      let environment: IamRequest.IEnvironment | undefined
+      let scope: TScope | undefined
+      try {
+        action = getAction(c)
+        resource = getResource(c)
+        environment = getEnvironment(c)
+        scope = getScope?.(c)
+        if (isThenable(action) || isThenable(resource) || isThenable(environment) || isThenable(scope)) {
+          return canOnceSettled(engine, userId, action, resource, environment, scope)
+        }
+        return engine.can(userId, action, resource, environment, scope)
+      } catch (err) {
+        ignoreRejection(action)
+        ignoreRejection(resource)
+        ignoreRejection(environment)
+        ignoreRejection(scope)
+        throw err
+      }
+    })
     const response = await respondToAccessResult(result, c, onDenied, onError)
     if (response !== undefined) return response
     // NOTE: outside the check, so a route's own error reaches the app's `app.onError`, not this `onError`.
@@ -589,15 +613,13 @@ export function iamBindAdminRouter<
         includeErrorMessage,
       }
       try {
-        return await iamWithAdminAudit(auditCtx, () =>
-          Promise.resolve(
-            handler(
-              c,
-              (id) => {
-                auditCtx.targetId = id
-              },
-              iamAdminActorOptions(authz.actor, getMutationActor),
-            ),
+        return await iamWithAdminAudit(auditCtx, async () =>
+          handler(
+            c,
+            (id) => {
+              auditCtx.targetId = id
+            },
+            await iamSettledAdminActorOptions(authz.actor, getMutationActor),
           ),
         )
       } catch (err) {
@@ -747,12 +769,19 @@ export function iamGuard<
 
   return async (c, next) => {
     const result = await iamRunAccessCheck(c, getUserId, async (userId) => {
-      const scope = staticScope ?? getScope?.(c)
-      const resourceId = getResourceId(c)
+      // SECURITY: each extractor's answer is awaited when it is a promise, as in `iamAccessMiddleware`, and at once, so a
+      // rejection reaches `onError` and none is left unhandled.
+      // NOTE: one local per answer, awaited in place: each local is a slot of the frame this async callback keeps.
+      let scope = staticScope ?? getScope?.(c)
+      if (isThenable(scope)) scope = await scope
+      let resourceId = getResourceId(c)
+      if (isThenable(resourceId)) resourceId = await resourceId
       const attributes = getResourceAttributes
         ? await getResourceAttributes(c, { action, resource: resourceType, resourceId, scope })
         : {}
-      return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, getEnvironment(c), scope)
+      let environment = getEnvironment(c)
+      if (isThenable(environment)) environment = await environment
+      return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, environment, scope)
     })
     const response = await respondToAccessResult(result, c, onDenied, onError)
     if (response !== undefined) return response

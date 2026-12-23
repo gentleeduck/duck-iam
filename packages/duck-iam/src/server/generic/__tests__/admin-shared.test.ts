@@ -434,6 +434,57 @@ describe('iamFireAdminMutation', () => {
     expect(sink.mock.calls[0]?.[0]).toBe(boom)
   })
 
+  // SECURITY: an async `redactPath`, from plain JavaScript or a cast, was not awaited. The hook got its promise for the
+  // path, and a promise that rejected went unhandled, which stops the process.
+  describe('an async redactPath', () => {
+    /** Runs `run`, waits out the microtasks, and reports the rejections nobody handled meanwhile. */
+    async function unhandledDuring(run: () => void): Promise<unknown[]> {
+      const unhandled: unknown[] = []
+      const record = (reason: unknown) => {
+        unhandled.push(reason)
+      }
+      process.on('unhandledRejection', record)
+      try {
+        run()
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      } finally {
+        process.off('unhandledRejection', record)
+      }
+      return unhandled
+    }
+
+    it('is awaited, and the hook sees the path it resolves to', async () => {
+      const hook = vi.fn()
+      const redactPath = async (p: string) => p.replace(/\/[^/]+$/, '/:id')
+      expect(
+        await unhandledDuring(() => iamFireAdminMutation(hook, event(), { redactPath: redactPath as never })),
+      ).toEqual([])
+      expect(hook).toHaveBeenCalledOnce()
+      expect(hook.mock.calls[0]?.[0]).toMatchObject({ path: '/admin/policies/:id' })
+    })
+
+    it('that rejects is a hook error, never calls the hook, and leaves nothing unhandled', async () => {
+      const hook = vi.fn()
+      const sink = vi.fn()
+      const boom = new Error('redactor store down')
+      const run = () =>
+        iamFireAdminMutation(hook, event(), {
+          onAuditHookError: sink,
+          redactPath: (async () => Promise.reject(boom)) as never,
+        })
+      expect(await unhandledDuring(run)).toEqual([])
+      expect(hook).not.toHaveBeenCalled()
+      expect(sink).toHaveBeenCalledOnce()
+      expect(sink.mock.calls[0]?.[0]).toBe(boom)
+    })
+
+    it('control: a synchronous one still redacts before the hook runs, in the same turn', () => {
+      const hook = vi.fn()
+      iamFireAdminMutation(hook, event(), { redactPath: (p) => p.replace(/\/[^/]+$/, '/:id') })
+      expect(hook.mock.calls[0]?.[0]).toMatchObject({ path: '/admin/policies/:id' })
+    })
+  })
+
   it('last-resort-logs when onAuditHookError itself throws', () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
     expect(() =>
@@ -450,5 +501,29 @@ describe('iamFireAdminMutation', () => {
       ),
     ).not.toThrow()
     expect(spy.mock.calls[0]?.[0]).toContain('onAuditHookError sink threw')
+  })
+
+  // SECURITY: an async sink, as one that writes the failure to a store does, rejected with nobody to handle it, and
+  // Node stops the process on that by default: one failing audit write took the server down.
+  it('last-resort-logs when an async onAuditHookError rejects, and leaves nothing unhandled', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const unhandled: unknown[] = []
+    const record = (reason: unknown) => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', record)
+    try {
+      iamFireAdminMutation(() => Promise.reject(new Error('audit store down')), event(), {
+        onAuditHookError: async () => {
+          throw new Error('sink store down too')
+        },
+      })
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      expect(unhandled).toEqual([])
+      expect(spy).toHaveBeenCalledOnce()
+      expect(spy.mock.calls[0]?.[0]).toContain('onAuditHookError sink threw')
+    } finally {
+      process.off('unhandledRejection', record)
+    }
   })
 })
