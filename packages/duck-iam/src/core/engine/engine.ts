@@ -207,10 +207,11 @@ function refusedWrite(error: unknown): boolean {
 /**
  * How long after a write fails with no coded refusal the engine clears every cache once more: twice `adapterTimeoutMs`,
  * or twice its default of 5,000 when it is 0.
- * The write went out at most `adapterTimeoutMs` before it failed, as the engine waits no longer, and an adapter with a
- * shorter budget of its own gives up sooner. Twice that again lets a store that is still working on it take three times
- * what the operator allows one call. A longer window keeps the answer of a write that did land in that time stale for
- * longer, and past `cacheTTL` a clear changes nothing, as the entries have lapsed by then.
+ * When the adapter gives up first, the write went out at most `adapterTimeoutMs` before, as the engine would have timed
+ * out otherwise. Twice that again lets a store that is still working on it take three times what the operator allows
+ * one call. A longer window keeps the answer of a write that did land in that time stale for longer, and past
+ * `cacheTTL` a clear changes nothing, as the entries have lapsed by then. A failure after the engine's timeout gets the
+ * same window from when it comes.
  */
 function lateWriteGraceMs(adapterTimeoutMs: number): number {
   return 2 * (adapterTimeoutMs > 0 ? adapterTimeoutMs : 5_000)
