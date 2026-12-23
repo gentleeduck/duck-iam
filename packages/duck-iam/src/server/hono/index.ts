@@ -3,6 +3,7 @@ import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { iamHookOr } from '../../shared/hook-answer'
+import { resourceOfPath } from '../../shared/request-path'
 import { resourceIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
@@ -11,6 +12,7 @@ import {
   iamResourceAtCallerType,
 } from '../../shared/tenant-literals'
 import {
+  IAM_UNKNOWN_RESOURCE,
   type IamAccessCheckResult,
   type IamAdminActor,
   type IamAdminAudit,
@@ -22,6 +24,7 @@ import {
   iamDefaultResource,
   iamExtractEnvironment,
   iamOptionalStringField,
+  iamPathIsAmbiguous,
   iamReadJsonBody,
   iamRequirePathParam,
   iamRequireStringField,
@@ -172,8 +175,258 @@ function defaultEnv(c: HonoContext, trustCloudflareHeaders = false): IamRequest.
   )
 }
 
+/** A route as Hono registers it: its method, its pattern, and the base path of the app it was added to. */
+interface IHonoRoute {
+  readonly method?: unknown
+  readonly path: string
+  readonly basePath?: unknown
+}
+
+/** The method Hono registers `app.use()` and `app.all()` under: every method. */
+const HONO_ALL_METHODS = 'ALL'
+
+/**
+ * The symbol-keyed getters of a request's prototype chain, by prototype.
+ * INFO: Hono keeps the routes that matched behind one of them (`GET_MATCH_RESULT`, which `hono/route` reads), and from
+ * Hono 5 nothing else gives them. This module imports nothing from hono, so it takes the getter from the request's own
+ * prototypes, which works for whichever copy of hono the app loads.
+ */
+const symbolGetters = new WeakMap<object, readonly symbol[]>()
+
+function symbolGettersOf(proto: object): readonly symbol[] {
+  let keys = symbolGetters.get(proto)
+  if (keys === undefined) {
+    const found: symbol[] = []
+    for (let at: object | null = proto; at !== null && at !== Object.prototype; at = Object.getPrototypeOf(at)) {
+      for (const key of Object.getOwnPropertySymbols(at)) {
+        if (typeof Object.getOwnPropertyDescriptor(at, key)?.get === 'function') found.push(key)
+      }
+    }
+    keys = found
+    symbolGetters.set(proto, keys)
+  }
+  return keys
+}
+
+function isHonoRoute(value: unknown): value is IHonoRoute {
+  return typeof value === 'object' && value !== null && typeof Reflect.get(value, 'path') === 'string'
+}
+
+/** Reads `key` of `target`, or `undefined` where the read throws, as a getter reached through a proxy does. */
+function readOrUndefined(target: object, key: PropertyKey): unknown {
+  try {
+    return Reflect.get(target, key)
+  } catch {
+    return undefined
+  }
+}
+
+/** The symbol-keyed getters of a prototype-less request: none. */
+const NO_GETTERS: readonly symbol[] = []
+
+/**
+ * The route of entry `i` of what matched, read in place. Each entry of a match result is `[[handler, route], params]`,
+ * as `matchedRoutes` in `hono/route` reads it, and each entry of Hono 4's `c.req.matchedRoutes` is the route itself.
+ */
+function routeAt(matched: readonly unknown[], i: number, nested: boolean): IHonoRoute | undefined {
+  const entry: unknown = matched[i]
+  const route: unknown = !nested ? entry : Array.isArray(entry) && Array.isArray(entry[0]) ? entry[0][1] : undefined
+  return isHonoRoute(route) ? route : undefined
+}
+
+/** The entries of the match result whose entry `routeIndex` is the route that is running, as Hono matched them. */
+function matchResultOf(req: object, routeIndex: number): readonly unknown[] | undefined {
+  const proto: unknown = Object.getPrototypeOf(req)
+  const keys = typeof proto === 'object' && proto !== null ? symbolGettersOf(proto) : NO_GETTERS
+  for (let i = 0; i < keys.length; i++) {
+    const match = readOrUndefined(req, keys[i] as symbol)
+    const matched: unknown = Array.isArray(match) ? match[0] : undefined
+    if (Array.isArray(matched) && routeAt(matched, routeIndex, true) !== undefined) return matched
+  }
+  return undefined
+}
+
+/** How a route reads the path, worked out once per route. Each list is the segments to read past, or `null`. */
+interface IRouteReading {
+  /** The segments of its pattern, past a `*` that ends it, which can match no segment at all. */
+  readonly reach: readonly string[]
+  /** Read as a route of its own: the base path of its app, or none where Hono recorded no base path. */
+  readonly own: readonly string[] | null
+  /** Read as a mount point: the part of its pattern before `/*`, for a route for every method; else `own`. */
+  readonly mount: readonly string[] | null
+  /** Whether it may be either, as a `/*` route for every method is, and the two read different segments. */
+  readonly undecided: boolean
+}
+
+const readings = new WeakMap<IHonoRoute, IRouteReading>()
+
+function segmentsOf(path: string): string[] {
+  return path.split('/').filter((part) => part !== '')
+}
+
+/**
+ * `segments`, or `null` where they cannot be laid over a path.
+ * SECURITY: a regular expression, an optional parameter or a wildcard can cover another number of segments than one,
+ * so where the segments end is unknown. So is a segment that is itself ambiguous.
+ */
+function layable(segments: readonly string[]): readonly string[] | null {
+  const unreadable = segments.some((part) => /[*?{}]/.test(part) || (part[0] !== ':' && iamPathIsAmbiguous(part)))
+  return unreadable ? null : segments
+}
+
+function sameSegments(a: readonly string[] | null, b: readonly string[] | null): boolean {
+  if (a === null || b === null) return a === b
+  return a.length === b.length && a.every((part, i) => part === b[i])
+}
+
+/**
+ * What a route reads. A route for every method whose pattern ends in `/*` may be a mount point, at the part before it:
+ * `app.use('/api/*')`, and the `*` of `app.route('/api', sub)` or `basePath('/api')`, which Hono registers as
+ * `/api/*`. Any other route is a route of its own, such as `app.get('/api/admin/:id')` or `app.get('/files/*')`: it
+ * sits on the base path of its app, as an Express route sits on the mount point of its router.
+ * SECURITY: a route of one method is route-level use, and Express's `app.get('/files/*splat', mw, h)` checks
+ * `files/<name>`. Read as a mount point, `app.get('/files/*', mw, h)` took the next segment the caller sent as the
+ * type, and a deny on `files` never fired.
+ * SECURITY: hono is not a peer dependency, and a Hono 4 that records no base path on its routes hands over the method
+ * and the pattern alone. A route of its own there reads the whole path, as 6.0.0 did: refused, every such route was
+ * 403 after the upgrade. A mount point needs no base path. A base path that is there but is not text is refused.
+ */
+function readingOf(route: IHonoRoute): IRouteReading {
+  let reading = readings.get(route)
+  if (reading === undefined) {
+    const parts = segmentsOf(route.path)
+    const reach = parts[parts.length - 1] === '*' ? parts.slice(0, -1) : parts
+    const basePath = route.basePath
+    const own = basePath === undefined ? [] : typeof basePath === 'string' ? layable(segmentsOf(basePath)) : null
+    const mounts = route.method === HONO_ALL_METHODS && route.path.endsWith('/*')
+    const mount = mounts ? layable(reach) : own
+    reading = { mount, own, reach, undecided: mounts && !sameSegments(own, mount) }
+    readings.set(route, reading)
+  }
+  return reading
+}
+
+/**
+ * Whether a pattern that reaches `reach` lies strictly below a mount point at `mount`: more segments, with its first
+ * ones the mount point's, where a `:param` segment matches any `:param` segment.
+ * WARN: a literal segment does not match a `:param` segment, either way round, so such a route does not make the
+ * running one a mount point. After `app.use('/orgs/:orgId/*', mw, logger)`, `app.get('/orgs/acme/posts')` leaves the
+ * logger's route to decide, and `/orgs/acme/posts` is the type `orgs`. Taken as below, `app.get('/:type/:id')` after
+ * `app.all('/files/*', mw, h)` would make `/files/report.pdf` the type `report.pdf`, where 6.0.0 read `files`.
+ */
+function reachesBelow(reach: readonly string[], mount: readonly string[]): boolean {
+  if (reach.length <= mount.length) return false
+  for (let i = 0; i < mount.length; i++) {
+    const part = reach[i] as string
+    const under = mount[i] as string
+    if (part !== under && (part[0] !== ':' || under[0] !== ':')) return false
+  }
+  return true
+}
+
+/**
+ * The segments of the path the running route, entry `routeIndex` of `matched`, reads past, or `null` where the request
+ * is refused. A `/*` route for every method is a mount point or a route of its own, and Hono registers both the same
+ * way, one route per handler, so the routes that matched after it decide. Nothing is copied.
+ * SECURITY: a route below the mount point matched too, as `app.get('/api/admin/:id')` after `app.use('/api/*', mw)`,
+ * with or without other middleware on `/api/*`: it is a mount point. Read whole, `/api/admin/1` was the type `api`,
+ * with the real type as its id, and a deny on `admin` never fired.
+ * WARN: `app.all('/files/*', mw, h)` registers what `app.use('/files/*', mw, logger)` registers, so a route below it,
+ * as `app.get('/files/:name')` after it, makes it a mount point too, even where `h` answers and that route never runs:
+ * on the requests both match, the path below `/files` is read, where 6.0.0 read `files`. A route of one method, as
+ * `app.get('/files/*', mw, h)`, or `getResource` is the way out there.
+ * SECURITY: a route for every method on the very same pattern and base path follows it, and none below: it is a route
+ * of its own, and that route is its handler's, as in `app.all('/files/*', mw, h)`. Read as a mount point, the file
+ * name the caller sent was the type, and a deny on `files` that 6.0.0 enforced never fired.
+ * WARN: `app.use('/api/*', mw)` followed only by `app.all('/api/*', proxy)` has that very shape, and Hono keeps nothing
+ * that tells the two apart, so it reads as 6.0.0 read it: `/api/admin/1` is the type `api`. Which routes follow is read
+ * per request, so with a fallback on `/api/*` that holds on every request no route below `/api` matches. A sub-app or
+ * a base path, whose mount point is the base path of its app and so reads no route after it, is the way out there, or
+ * `getResource`.
+ * SECURITY: a route that matched after it but cannot be read could be either, so the request is refused.
+ */
+function startOf(
+  matched: readonly unknown[],
+  routeIndex: number,
+  nested: boolean,
+  route: IHonoRoute,
+): readonly string[] | null {
+  const reading = readingOf(route)
+  if (!reading.undecided) return reading.own
+  let twin = false
+  for (let i = routeIndex + 1; i < matched.length; i++) {
+    const later = routeAt(matched, i, nested)
+    if (later === undefined) return null
+    if (reachesBelow(readingOf(later).reach, reading.reach)) return reading.mount
+    twin ||=
+      later !== route &&
+      later.method === HONO_ALL_METHODS &&
+      later.path === route.path &&
+      later.basePath === route.basePath
+  }
+  return twin ? reading.own : reading.mount
+}
+
+/**
+ * Whether `mount` lies over the start of `path`: each literal segment the same, and each `:param` segment over one
+ * non-empty segment. Nothing is copied.
+ * SECURITY: only the shape is checked here. The segments a parameter covered are checked for ambiguity with the rest
+ * of the path, by `resourceOfPath`, since a mount point does not make an ambiguous path safe.
+ */
+function liesUnder(path: string, mount: readonly string[]): boolean {
+  // `at` is the index of the `/` that starts the next segment of `path`.
+  let at = 0
+  for (let i = 0; i < mount.length; i++) {
+    const segment = mount[i] as string
+    if (path.charCodeAt(at) !== 47) return false
+    const end = path.indexOf('/', at + 1)
+    const stop = end === -1 ? path.length : end
+    if (stop === at + 1) return false
+    if (segment[0] !== ':' && (stop - at - 1 !== segment.length || !path.startsWith(segment, at + 1))) return false
+    at = stop
+  }
+  return true
+}
+
+/**
+ * {@link iamDefaultResource} of the path below the mount point of the running route, as Express reads `req.path`. It
+ * is read from the whole path, past the segments of the mount point, so no check copies the path.
+ * SECURITY: `c.req.path` is the whole path. Read whole, `app.use('/api/*', ...)` checked every request as the type
+ * `api`, with the real type as its id, so a deny on a type never fired. A context with no `routeIndex` did not come
+ * from Hono's router, so nothing mounted it: its whole path is read. A routed one whose mount point cannot be read is
+ * refused.
+ * INFO: what matched is read in place. A Hono 4 without the match-result getter has only `c.req.matchedRoutes`, which
+ * copies the routes on every read.
+ */
+function routedResource(c: HonoContext): ReturnType<typeof iamDefaultResource> {
+  const req = c.req
+  const path = req.path
+  const routeIndex: unknown = Reflect.get(req, 'routeIndex')
+  if (typeof routeIndex !== 'number' || typeof path !== 'string') return iamDefaultResource(path)
+  const result = matchResultOf(req, routeIndex)
+  const found: unknown = result ?? readOrUndefined(req, 'matchedRoutes')
+  const matched: readonly unknown[] | undefined = Array.isArray(found) ? found : undefined
+  const nested = result !== undefined
+  const route = matched === undefined ? undefined : routeAt(matched, routeIndex, nested)
+  const start = matched === undefined || route === undefined ? null : startOf(matched, routeIndex, nested, route)
+  if (start === null || !liesUnder(path, start)) return { attributes: {}, id: undefined, type: IAM_UNKNOWN_RESOURCE }
+  return resourceOfPath(path, start.length)
+}
+
 /**
  * Builds Hono middleware that runs `engine.can(...)` on every request: 401 without a user, 403 on deny.
+ * The default `getResource` reads the path below the middleware's mount point: under `app.use('/api/*', ...)`,
+ * `app.route('/api', ...)` or `basePath('/api')`, `/api/posts/42` is the type `posts` with the id `42`. On a route of
+ * its own, such as `app.get('/api/posts/:id', mw, handler)` or `app.get('/files/*', mw, handler)`, it reads the path
+ * below the base path of the app, as an Express route does, and so does `app.all('/files/*', mw, handler)` on a request
+ * no later route below `/files` matches.
+ *
+ * WARN: Hono registers `app.use('/api/*', mw)` followed by `app.all('/api/*', proxy)` as it registers
+ * `app.all('/api/*', mw, proxy)`. On a request no route below `/api` matches, `/api/posts/42` is then the type `api`,
+ * and a deny on `posts` does not apply. In front of a proxy, mount it with
+ * `app.route('/api', new Hono().use('*', mw))` or `app.basePath('/api').use('*', mw)`, which read below `/api`
+ * whatever follows on a Hono that records the base path of each route. The Hono integration page lists each shape
+ * Hono registers alike, under "Shapes Hono registers alike".
  *
  * SECURITY: a rule reading `resource.attributes.*` sees only what `getResource` puts there, and it is synchronous:
  * attributes an earlier middleware already attached work, loading the row here does not.
@@ -204,7 +457,7 @@ export function iamAccessMiddleware<
   const {
     // Read only from upstream-set `c.get('userId')`; never trust client headers.
     getUserId = (c) => (c.get('userId') as string | undefined) ?? null,
-    getResource = (c) => iamResourceAtCallerType<TResource>(iamDefaultResource(c.req.path)),
+    getResource = (c) => iamResourceAtCallerType<TResource>(routedResource(c)),
     getAction = (c) => iamAsActionLiteral<TAction>(iamActionForMethod(c.req.method)),
     trustCloudflareHeaders = false,
     getEnvironment = (c: HonoContext) => defaultEnv(c, trustCloudflareHeaders),

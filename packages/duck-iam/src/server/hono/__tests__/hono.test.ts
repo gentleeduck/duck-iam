@@ -1,8 +1,12 @@
+import { Context, Hono, type MiddlewareHandler } from 'hono'
+import { Hono as QuickHono } from 'hono/quick'
+import { Hono as TinyHono } from 'hono/tiny'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamEngine } from '../../../core/engine'
 import { hasIamErrorCode } from '../../../core/errors'
 import type { AccessControl } from '../../../core/types'
+import { IAM_UNKNOWN_RESOURCE } from '../../generic'
 import { iamAccessMiddleware, iamBindAdminRouter, iamGuard } from '../index'
 
 type Action = 'read' | 'create' | 'update' | 'delete'
@@ -270,6 +274,451 @@ describe('iamAccessMiddleware (hono)', () => {
     )
     expect(can.mock.calls[0]?.[4]).toBe('org-1')
     can.mockRestore()
+  })
+})
+
+// SECURITY: `c.req.path` is the whole path, mount point included. Read whole, `app.use('/api/*', ...)` checked every
+// request as the type `api`, with the real type as its id, so a deny on `admin` never fired. These run a real Hono app.
+describe('iamAccessMiddleware under a mount point (hono)', () => {
+  const ok = (c: Context) => c.text('ok')
+  const pass: MiddlewareHandler = async (_c, next) => {
+    await next()
+  }
+
+  /** The `type/id` the middleware asks the engine about for `method path`, in the app `build` makes around it. */
+  async function checked(build: (mw: MiddlewareHandler) => Hono, path: string, method = 'GET'): Promise<string> {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+    // `as never` only bridges hono's context generics to the structural `HonoContext`.
+    await build(iamAccessMiddleware(engine, { getUserId: () => 'u' }) as never).request(path, { method })
+    const resource = can.mock.calls[0]?.[2]
+    return `${resource?.type}/${resource?.id}`
+  }
+
+  it('app.use("/api/*") checks the path below /api, as Express does below app.use("/api")', async () => {
+    expect(await checked((mw) => new Hono().use('/api/*', mw).get('/api/admin/:id', ok), '/api/admin/1')).toBe(
+      'admin/1',
+    )
+  })
+
+  it('app.route("/api", sub) with the middleware inside sub checks the path below /api', async () => {
+    const app = (mw: MiddlewareHandler) => new Hono().route('/api', new Hono().use('*', mw).get('/admin/:id', ok))
+    expect(await checked(app, '/api/admin/1')).toBe('admin/1')
+  })
+
+  it('basePath("/api") checks the path below /api', async () => {
+    const app = (mw: MiddlewareHandler) => new Hono().basePath('/api').use('*', mw).get('/admin/:id', ok)
+    expect(await checked(app, '/api/admin/1')).toBe('admin/1')
+  })
+
+  it('a base path inside a routed app adds to the mount point', async () => {
+    const sub = (mw: MiddlewareHandler) => new Hono().basePath('/v1').use('*', mw).get('/admin/:id', ok)
+    expect(await checked((mw) => new Hono().route('/api', sub(mw)), '/api/v1/admin/1')).toBe('admin/1')
+  })
+
+  it('a parameter in the mount point covers one segment', async () => {
+    const app = (mw: MiddlewareHandler) => new Hono().use('/orgs/:orgId/*', mw).get('/orgs/:orgId/posts/:id', ok)
+    expect(await checked(app, '/orgs/acme/posts/1')).toBe('posts/1')
+    expect(await checked(app, '/orgs/v1.2/posts/1')).toBe('posts/1')
+  })
+
+  // INFO: Hono registers `app.all(path, ...)` exactly as it registers `app.use(path, ...)`: one route for every method.
+  it('app.all("/api/*") mounts at /api, as app.use("/api/*") does', async () => {
+    expect(await checked((mw) => new Hono().all('/api/*', mw).get('/api/admin/:id', ok), '/api/admin/1')).toBe(
+      'admin/1',
+    )
+  })
+
+  // SECURITY: Hono registers one route per handler, so `app.all('/files/*', guard, h)` is two routes for every method
+  // on `/files/*`, the shape of `app.use('/files/*', guard)`. Read as a mount point, the file name the caller sent was
+  // the type, and a deny on `files` that 6.0.0 enforced never fired. The handler's own route follows the guard's.
+  it('a wildcard route for every method with its handler checks the path below the base path of its app, as 6.0.0 did', async () => {
+    const all = (mw: MiddlewareHandler) => new Hono().all('/files/*', mw, ok)
+    expect(await checked(all, '/files/report.pdf')).toBe('files/report.pdf')
+    expect(await checked(all, '/files/2026/plan.txt')).toBe('files/2026')
+    expect(await checked((mw) => new Hono().on('ALL', '/files/*', mw, ok), '/files/report.pdf')).toBe(
+      'files/report.pdf',
+    )
+    expect(await checked((mw) => new Hono().all('/files/*', mw, pass, ok), '/files/report.pdf')).toBe(
+      'files/report.pdf',
+    )
+    const sub = (mw: MiddlewareHandler) => new Hono().route('/api', new Hono().all('/files/*', mw, ok))
+    expect(await checked(sub, '/api/files/report.pdf')).toBe('files/report.pdf')
+  })
+
+  // SECURITY: a route below the mount point that matched too shows the middleware is mounted there, however many
+  // handlers share its pattern, so the path below it is read and a deny on `admin` fires.
+  it('middleware mounted for every method beside other middleware checks the path below its mount point', async () => {
+    const together = (mw: MiddlewareHandler) => new Hono().use('/api/*', mw, pass).get('/api/admin/:id', ok)
+    expect(await checked(together, '/api/admin/1')).toBe('admin/1')
+    const first = (mw: MiddlewareHandler) => new Hono().use('/api/*', mw).use('/api/*', pass).get('/api/admin/:id', ok)
+    expect(await checked(first, '/api/admin/1')).toBe('admin/1')
+    const second = (mw: MiddlewareHandler) => new Hono().use('/api/*', pass).use('/api/*', mw).get('/api/admin/:id', ok)
+    expect(await checked(second, '/api/admin/1')).toBe('admin/1')
+    const orgs = (mw: MiddlewareHandler) =>
+      new Hono().use('/orgs/:orgId/*', mw, pass).get('/orgs/:id/posts/:postId', ok)
+    expect(await checked(orgs, '/orgs/acme/posts/1')).toBe('posts/1')
+  })
+
+  // WARN: the limit. Followed only by a route for every method on its own pattern, middleware mounted with `app.use()`
+  // has the very shape of `app.all(path, guard, h)`, and Hono keeps nothing that tells the two apart. It reads as a
+  // route of its own, as 6.0.0 read it; `getResource` is the way out.
+  it('middleware followed only by a route for every method on its pattern reads as 6.0.0 did', async () => {
+    expect(await checked((mw) => new Hono().use('/api/*', mw).all('/api/*', ok), '/api/admin/1')).toBe('api/admin')
+  })
+
+  // INFO: the way out of the limit. On a sub-app or under a base path, the mount point is the base path of its app, so
+  // the two readings are one and no route after it is read: it reads below its mount point whatever follows it.
+  it('mounted on a sub-app or under a base path, it reads below its mount point in front of a proxy too', async () => {
+    const routed = (mw: MiddlewareHandler) => new Hono().route('/api', new Hono().use('*', mw)).all('/api/*', ok)
+    expect(await checked(routed, '/api/admin/1')).toBe('admin/1')
+    const based = (mw: MiddlewareHandler) => {
+      const app = new Hono()
+      app.basePath('/api').use('*', mw)
+      return app.all('/api/*', ok)
+    }
+    expect(await checked(based, '/api/admin/1')).toBe('admin/1')
+    const orgs = (mw: MiddlewareHandler) =>
+      new Hono().route('/orgs/:orgId', new Hono().use('*', mw, pass)).get('/orgs/acme/posts', ok)
+    expect(await checked(orgs, '/orgs/acme/posts')).toBe('posts/undefined')
+  })
+
+  // SECURITY: a twin is a route for every method on the very same pattern and base path. Taken for one, a later
+  // `sub.all('*')` under `app.route('/api', sub)`, which is `/api/*` on the base path `/api`, a route of one method, or
+  // middleware on another pattern would make `app.use('/api/*', mw)` read `/api/admin/1` as `api`, and a deny on
+  // `admin` would not fire.
+  it('a later route on another base path, for one method, or on another pattern is not a twin', async () => {
+    const routed = (mw: MiddlewareHandler) => new Hono().use('/api/*', mw).route('/api', new Hono().all('*', ok))
+    expect(await checked(routed, '/api/admin/1')).toBe('admin/1')
+    expect(await checked((mw) => new Hono().use('/api/*', mw).get('/api/*', ok), '/api/admin/1')).toBe('admin/1')
+    expect(await checked((mw) => new Hono().use('/api/*', mw).use(pass), '/api/admin/1')).toBe('admin/1')
+  })
+
+  // WARN: the routes that matched the request decide, so the reading can change with the method. A route below the
+  // mount point for another method did not match, and a fallback for every method then reads as the limit above.
+  it('decides by the routes that matched the request', async () => {
+    const get = (mw: MiddlewareHandler) => new Hono().use('/api/*', mw).get('/api/admin/:id', ok)
+    expect(await checked(get, '/api/admin/1', 'POST')).toBe('admin/1')
+    const fallback = (mw: MiddlewareHandler) => new Hono().use('/api/*', mw).get('/api/admin/:id', ok).all('/api/*', ok)
+    expect(await checked(fallback, '/api/admin/1')).toBe('admin/1')
+    expect(await checked(fallback, '/api/admin/1', 'DELETE')).toBe('api/admin')
+  })
+
+  // WARN: a `:param` segment matches any `:param` segment, and a literal one only itself, so neither lies below the
+  // other, and such a later route leaves the reading to the rest. After `app.use('/orgs/:orgId/*', mw, logger)` that is
+  // the limit the Hono page names, with a sub-app as the way out.
+  it('a literal segment and a parameter do not lie below each other', async () => {
+    const orgs = (mw: MiddlewareHandler) => new Hono().use('/orgs/:orgId/*', mw, pass).get('/orgs/acme/posts', ok)
+    expect(await checked(orgs, '/orgs/acme/posts')).toBe('orgs/acme')
+    const files = (mw: MiddlewareHandler) => new Hono().all('/files/*', mw, ok).get('/:type/:id', ok)
+    expect(await checked(files, '/files/report.pdf')).toBe('files/report.pdf')
+  })
+
+  // WARN: the other way round. `app.all(path, guard, h)` registers what `app.use(path, guard, logger)` registers, so a
+  // route below it that matched the same request makes it a mount point too, even one that never runs. Those requests
+  // read below the pattern, where 6.0.0 read `files`; the docs name the shape, and a route of one method or
+  // `getResource` is the way out.
+  it('a wildcard route for every method with its handler reads below its pattern where a route below it matched too', async () => {
+    const app = (mw: MiddlewareHandler) => new Hono().all('/files/*', mw, ok).get('/files/:name/meta', ok)
+    expect(await checked(app, '/files/report.pdf/meta')).toBe('report.pdf/meta')
+    expect(await checked(app, '/files/report.pdf')).toBe('files/report.pdf')
+    // The handler answers first, so the later route never runs here, but it matched.
+    const named = (mw: MiddlewareHandler) => new Hono().all('/files/*', mw, ok).get('/files/:name', ok)
+    expect(await checked(named, '/files/report.pdf')).toBe('report.pdf/undefined')
+    expect(await checked(named, '/files/report.pdf', 'POST')).toBe('files/report.pdf')
+  })
+
+  // SECURITY: a route of one method is route-level use, and Express's `app.get('/files/*splat', mw, h)` checks
+  // `files/<name>`. Read as a mount point, the next segment the caller sent was the type, so a deny on `files` never
+  // fired, where 6.0.0 enforced it.
+  it('a wildcard route of one method checks the path below the base path of its app, as an Express route does', async () => {
+    const files = (mw: MiddlewareHandler) => new Hono().get('/files/*', mw, ok)
+    expect(await checked(files, '/files/report.pdf')).toBe('files/report.pdf')
+    expect(await checked(files, '/files/2026/plan.txt')).toBe('files/2026')
+    const sub = (mw: MiddlewareHandler) => new Hono().route('/api', new Hono().get('/files/*', mw, ok))
+    expect(await checked(sub, '/api/files/report.pdf')).toBe('files/report.pdf')
+  })
+
+  // Hono's docs register middleware for one method as `app.post('/posts/*', basicAuth())`. It has the shape of the
+  // wildcard route above, so it is read the same way, which is how 6.0.0 read it.
+  it('middleware registered for one method checks the path below the base path of its app, as before', async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+    const app = new Hono()
+      .post('/api/*', iamAccessMiddleware(engine, { getUserId: () => 'u' }) as never)
+      .post('/api/admin/:id', ok)
+    await app.request('/api/admin/1', { method: 'POST' })
+    expect(can.mock.calls[0]?.[1]).toBe('create')
+    expect(can.mock.calls[0]?.[2]).toMatchObject({ id: 'admin', type: 'api' })
+    const on = (mw: MiddlewareHandler) => new Hono().on(['GET'], '/api/*', mw).get('/api/admin/:id', ok)
+    expect(await checked(on, '/api/admin/1')).toBe('api/admin')
+  })
+
+  it('the mount point itself is the root, as `/api` is below app.use("/api") in Express', async () => {
+    expect(await checked((mw) => new Hono().use('/api/*', mw).get('/api', ok), '/api')).toBe('root/undefined')
+  })
+
+  it('a middleware the app wraps in its own function keeps the mount point', async () => {
+    const app = (mw: MiddlewareHandler) => new Hono().use('/api/*', (c, next) => mw(c, next)).get('/api/admin/:id', ok)
+    expect(await checked(app, '/api/admin/1')).toBe('admin/1')
+  })
+
+  it('mounted on every path, it checks the whole path, as before', async () => {
+    expect(await checked((mw) => new Hono().use('*', mw).get('/api/admin/:id', ok), '/api/admin/1')).toBe('api/admin')
+    expect(await checked((mw) => new Hono().use(mw).get('/api/admin/:id', ok), '/api/admin/1')).toBe('api/admin')
+  })
+
+  // INFO: an Express route checks the path below the mount point of its router; on the app, the whole path.
+  it('on one route, it checks the path below the base path of its app, as an Express route does', async () => {
+    expect(await checked((mw) => new Hono().get('/api/admin/:id', mw, ok), '/api/admin/1')).toBe('api/admin')
+    const sub = (mw: MiddlewareHandler) => new Hono().get('/admin/:id', mw, ok)
+    expect(await checked((mw) => new Hono().route('/api', sub(mw)), '/api/admin/1')).toBe('admin/1')
+  })
+
+  // SECURITY: a regular expression can match more than one segment, so where the mount point ends is unknown.
+  it('refuses a mount point it cannot lay over the path', async () => {
+    const app = (mw: MiddlewareHandler) => new Hono().use('/:tenant{[a-z]+}/*', mw).get('*', ok)
+    expect(await checked(app, '/acme/posts/1')).toBe(`${IAM_UNKNOWN_RESOURCE}/undefined`)
+  })
+
+  it('still refuses an ambiguous path, in the mount point as well', async () => {
+    const api = (mw: MiddlewareHandler) => new Hono().use('/api/*', mw).get('*', ok)
+    expect(await checked(api, '/api/%252e%252e/admin/1')).toBe(`${IAM_UNKNOWN_RESOURCE}/undefined`)
+    const orgs = (mw: MiddlewareHandler) => new Hono().use('/orgs/:orgId/*', mw).get('*', ok)
+    expect(await checked(orgs, '/orgs/%252e%252e/posts/1')).toBe(`${IAM_UNKNOWN_RESOURCE}/undefined`)
+  })
+
+  /** An engine where `u` reads everything but the type `denied`. */
+  function engineDenying(denied: string) {
+    const adapter = new IamMemoryAdapter({
+      assignments: { u: ['reader'] },
+      policies: [
+        {
+          algorithm: 'deny-overrides',
+          id: 'p',
+          name: 'p',
+          rules: [
+            {
+              actions: ['*'],
+              conditions: { all: [] },
+              effect: 'deny',
+              id: `no-${denied}`,
+              priority: 10,
+              resources: [denied],
+            },
+          ],
+        },
+      ],
+      roles: [{ id: 'reader', name: 'Reader', permissions: [{ action: 'read', resource: '*' }] }],
+    })
+    return new IamEngine({ adapter, cacheTTL: 0 })
+  }
+
+  it('a deny on a type applies under the mount point', async () => {
+    const app = new Hono()
+      .use('/api/*', iamAccessMiddleware(engineDenying('admin'), { getUserId: () => 'u' }) as never)
+      .get('/api/:type/:id', ok)
+    expect((await app.request('/api/admin/1')).status).toBe(403)
+    expect((await app.request('/api/posts/1')).status).toBe(200)
+  })
+
+  it('a deny on a type applies to a wildcard route of one method, as in 6.0.0', async () => {
+    const app = new Hono().get(
+      '/files/*',
+      iamAccessMiddleware(engineDenying('files'), { getUserId: () => 'u' }) as never,
+      ok,
+    )
+    expect((await app.request('/files/report.pdf')).status).toBe(403)
+    expect((await app.request('/files/2026/plan.txt')).status).toBe(403)
+  })
+
+  it('a deny on a type applies to a wildcard route for every method with its handler, as in 6.0.0', async () => {
+    const app = new Hono().all(
+      '/files/*',
+      iamAccessMiddleware(engineDenying('files'), { getUserId: () => 'u' }) as never,
+      ok,
+    )
+    expect((await app.request('/files/report.pdf')).status).toBe(403)
+    expect((await app.request('/files/report.pdf', { method: 'POST' })).status).toBe(403)
+  })
+
+  // SECURITY: a context that carries Hono's `routeIndex` comes from a router, which may have mounted it. Without the
+  // route that is running, the mount point is unknown, so the request is refused rather than read as a whole path.
+  it('refuses a Hono request whose running route it cannot read', async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+    const { ctx } = makeContext({ method: 'GET', path: '/post/1' })
+    const routed = { ...ctx, req: { ...ctx.req, routeIndex: 0 } }
+    await iamAccessMiddleware(engine, { getUserId: () => 'u' })(
+      routed,
+      vi.fn(async () => undefined),
+    )
+    expect(can.mock.calls[0]?.[2]?.type).toBe(IAM_UNKNOWN_RESOURCE)
+  })
+
+  /**
+   * The `type/id` checked for `path` where Hono hands over `routes` as a Hono 4 with no match-result getter does, as
+   * `c.req.matchedRoutes`, with the middleware's own route first.
+   */
+  async function checkedAmong(path: string, routes: readonly object[], method = 'GET'): Promise<string> {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+    const { ctx } = makeContext({ method, path })
+    const handler = () => undefined
+    // A route handed over twice stays one record, as it would from Hono.
+    const records = new Map(routes.map((route) => [route, { handler, ...route }]))
+    const req = { ...ctx.req, matchedRoutes: routes.map((route) => records.get(route)), routeIndex: 0 }
+    await iamAccessMiddleware(engine, { getUserId: () => 'u' })(
+      { ...ctx, req },
+      vi.fn(async () => undefined),
+    )
+    const resource = can.mock.calls[0]?.[2]
+    return `${resource?.type}/${resource?.id}`
+  }
+
+  // INFO: hono is not a peer dependency, so any release can be in use, and a Hono 4 before the base path was recorded
+  // on each route hands over only `method` and `path`. Refused, every route of its own was 403 after the upgrade.
+  it('reads the whole path of a route of its own where Hono records no base path, as 6.0.0 did', async () => {
+    const files = [
+      { method: 'GET', path: '/files/*' },
+      { method: 'GET', path: '/files/*' },
+    ]
+    expect(await checkedAmong('/files/report.pdf', files)).toBe('files/report.pdf')
+    const posts = [
+      { method: 'POST', path: '/posts/*' },
+      { method: 'POST', path: '/posts/:id' },
+    ]
+    expect(await checkedAmong('/posts/1', posts, 'POST')).toBe('posts/1')
+    const admin = [
+      { method: 'GET', path: '/api/admin/:id' },
+      { method: 'GET', path: '/api/admin/:id' },
+    ]
+    expect(await checkedAmong('/api/admin/1', admin)).toBe('api/admin')
+    const all = [
+      { method: 'ALL', path: '/files/*' },
+      { method: 'ALL', path: '/files/*' },
+    ]
+    expect(await checkedAmong('/files/report.pdf', all)).toBe('files/report.pdf')
+  })
+
+  it('takes the mount point from the pattern where Hono records no base path', async () => {
+    const api = [
+      { method: 'ALL', path: '/api/*' },
+      { method: 'GET', path: '/api/admin/:id' },
+    ]
+    expect(await checkedAmong('/api/admin/1', api)).toBe('admin/1')
+  })
+
+  it('refuses a base path that is there but is not text', async () => {
+    const refused = `${IAM_UNKNOWN_RESOURCE}/undefined`
+    expect(await checkedAmong('/files/report.pdf', [{ basePath: 1, method: 'GET', path: '/files/*' }])).toBe(refused)
+    const all = [
+      { basePath: null, method: 'ALL', path: '/files/*' },
+      { basePath: null, method: 'ALL', path: '/files/*' },
+    ]
+    expect(await checkedAmong('/files/report.pdf', all)).toBe(refused)
+  })
+
+  // SECURITY: what matched after the middleware decides how it reads the path, so one it cannot read is refused.
+  it('refuses where a route that matched after it cannot be read', async () => {
+    const routes = [{ basePath: '/', method: 'ALL', path: '/api/*' }, { method: 'GET' }]
+    expect(await checkedAmong('/api/admin/1', routes)).toBe(`${IAM_UNKNOWN_RESOURCE}/undefined`)
+  })
+
+  // INFO: where its mount point is the base path of its app, as on a sub-app, the two readings are one, so no route
+  // after it is read, and one it cannot read does not get the request refused.
+  it('reads no route after it where its mount point is the base path of its app', async () => {
+    const routes = [{ basePath: '/api', method: 'ALL', path: '/api/*' }, { method: 'GET' }]
+    expect(await checkedAmong('/api/admin/1', routes)).toBe('admin/1')
+  })
+
+  // SECURITY: a route is not its own twin. No Hono installed here hands one over twice, but taken for its own twin,
+  // `app.use('/api/*', mw)` alone would read `/api/admin/1` as `api`.
+  it('a route that matched twice is not its own twin', async () => {
+    const use = { basePath: '/', method: 'ALL', path: '/api/*' }
+    expect(await checkedAmong('/api/admin/1', [use, use])).toBe('admin/1')
+  })
+
+  // INFO: what depends only on a route is worked out once per route, so a later check splits no pattern.
+  it('works out what a route reads once, not on every check', async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+    const app = new Hono()
+      .use('/api/*', iamAccessMiddleware(engine, { getUserId: () => 'u' }) as never, pass)
+      .get('/api/admin/:id', ok)
+    await app.request('/api/admin/1')
+    const split = vi.spyOn(String.prototype, 'split')
+    let receivers: string[] = []
+    try {
+      await app.request('/api/admin/2')
+      receivers = split.mock.contexts.map(String)
+    } finally {
+      split.mockRestore()
+    }
+    expect(can.mock.calls.map((call) => `${call[2]?.type}/${call[2]?.id}`)).toEqual(['admin/1', 'admin/2'])
+    expect(receivers).not.toContain('/api/*')
+    expect(receivers).not.toContain('/api/admin/:id')
+  })
+
+  // INFO: no allocation per check. The path below the mount point is read from the whole path at a segment offset, not
+  // copied out of it, and a segment a `:param` covered is checked with the rest of the path.
+  it('reads the path below a mount point without copying it', async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+    const mw = iamAccessMiddleware(engine, { getUserId: () => 'u' })
+    const copies: number[] = []
+    const measured: MiddlewareHandler = async (c, next) => {
+      const slice = vi.spyOn(String.prototype, 'slice')
+      let receivers: unknown[] = []
+      try {
+        await mw(c as never, async () => undefined)
+        receivers = [...slice.mock.contexts]
+      } finally {
+        slice.mockRestore()
+      }
+      copies.push(receivers.filter((self) => String(self) === c.req.path).length)
+      await next()
+    }
+    const app = new Hono().use('/api/*', measured).use('/orgs/:orgId/*', measured).get('*', ok)
+    await app.request('/api/admin/1')
+    await app.request('/orgs/v1.2/posts/1')
+    expect(can.mock.calls.map((call) => `${call[2]?.type}/${call[2]?.id}`)).toEqual(['admin/1', 'posts/1'])
+    expect(copies).toEqual([0, 0])
+  })
+
+  // INFO: `hono/tiny` matches with the PatternRouter and `hono/quick` with the LinearRouter. Each hands over what
+  // matched in the shape the default router does, so each shape reads the same.
+  it.each<[string, typeof Hono]>([
+    ['hono/tiny', TinyHono],
+    ['hono/quick', QuickHono],
+  ])('reads each shape the same with %s', async (_preset, Preset) => {
+    expect(await checked((mw) => new Preset().use('/api/*', mw).get('/api/admin/:id', ok), '/api/admin/1')).toBe(
+      'admin/1',
+    )
+    const together = (mw: MiddlewareHandler) => new Preset().use('/api/*', mw, pass).get('/api/admin/:id', ok)
+    expect(await checked(together, '/api/admin/1')).toBe('admin/1')
+    const orgs = (mw: MiddlewareHandler) => new Preset().use('/orgs/:orgId/*', mw).get('/orgs/:orgId/posts/:id', ok)
+    expect(await checked(orgs, '/orgs/acme/posts/1')).toBe('posts/1')
+    expect(await checked((mw) => new Preset().all('/files/*', mw, ok), '/files/report.pdf')).toBe('files/report.pdf')
+    expect(await checked((mw) => new Preset().get('/files/*', mw, ok), '/files/report.pdf')).toBe('files/report.pdf')
+    const sub = (mw: MiddlewareHandler) => new Preset().route('/api', new Preset().all('/files/*', mw, ok))
+    expect(await checked(sub, '/api/files/report.pdf')).toBe('files/report.pdf')
+    expect(await checked((mw) => new Preset().use('/api/*', mw).all('/api/*', ok), '/api/admin/1')).toBe('api/admin')
+    const routed = (mw: MiddlewareHandler) => new Preset().route('/api', new Preset().use('*', mw)).all('/api/*', ok)
+    expect(await checked(routed, '/api/admin/1')).toBe('admin/1')
+  })
+
+  // INFO: as the Hono page says. A unit test that builds a Context this way goes through `app.request()` instead.
+  it("refuses a Context built with Hono's own class outside app.request(), which has routeIndex but no route", async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+    const c = new Context(new Request('http://x/posts/1'))
+    expect(c.req.routeIndex).toBe(0)
+    await iamAccessMiddleware(engine, { getUserId: () => 'u' })(
+      c as never,
+      vi.fn(async () => undefined),
+    )
+    expect(can.mock.calls[0]?.[2]?.type).toBe(IAM_UNKNOWN_RESOURCE)
   })
 })
 

@@ -347,7 +347,7 @@ iamBindAdminRouter(admin, engine, { authorize: (c) => platformAdminId(c) })
 app.route('/api/iam-admin', admin)
 ```
 
-`iamAccessMiddleware` takes the same options as on Express. Name the parameter in the path you mount it on: `/teams/:team/*` gives `getScope` a team, `/teams/*` does not.
+`iamAccessMiddleware` takes the same options as on Express. Name the parameter in the path you mount it on: `/teams/:team/*` gives `getScope` a team, `/teams/*` does not. Its default `getResource` reads the path below that mount point, as Express's `req.path` is, so `/teams/t1/documents/doc-1` is checked as `documents`. On a route of its own, such as `app.get('/files/*', mw, handler)`, or `app.all('/files/*', mw, handler)` on a request no later route below `/files` matches, it reads below the base path of the app, so `/files/report.pdf` is checked as `files`. `app.use('/teams/:team/*', mw)` followed only by `app.all('/teams/:team/*', proxy)` looks the same to the middleware as `app.all('/teams/:team/*', mw, proxy)`, so it reads as a route of its own too, and is checked as `teams`. Mount it on a sub-app there, as `app.route('/teams/:team', new Hono().use('*', mw))`, which reads below `/teams/:team` whatever follows it, or pass a `getResource` of your own. In it, `c.req.path` is the whole path. The [Hono page](/duck-iam/integrations/server/hono#shapes-hono-registers-alike) lists the shapes Hono registers alike.
 
 `iamBindAdminRouter(router, engine, opts)` wires the same six routes onto a router you already own and returns it for chaining.
 
@@ -406,7 +406,7 @@ export class AccessGuard implements CanActivate {
 remove(@Param('id') id: string) { /* ... */ }
 ```
 
-A handler with **no** `@IamAuthorize` decorator is allowed through untouched - the guard only enforces what you annotate. `@IamAuthorize({ infer: true })` derives the action from the HTTP method and the resource from the first non-parameter route segment, so `/teams/:team/documents/:id` is checked as `teams`. Name the resource yourself on nested routes. `getResourceAttributes` receives the resolved `{ action, resource, resourceId, scope }` so you can load the right row; return `null` for an absent value, never `undefined`.
+A handler with **no** `@IamAuthorize` decorator is allowed through untouched - the guard only enforces what you annotate. `@IamAuthorize({ infer: true })` derives the action from the HTTP method and the resource from the first non-parameter segment of the route's own path, the controller's and the handler's, so `/teams/:team/documents/:id` is checked as `teams`. A global prefix, a URI version or a `RouterModule` path in front of it does not count. Name the resource yourself on nested routes. `getResourceAttributes` receives the resolved `{ action, resource, resourceId, scope }` so you can load the right row; return `null` for an absent value, never `undefined`.
 
 `createIamEngineProvider(factory)` gives you a `{ provide, useFactory }` descriptor bound to the exported token `IAM_ACCESS_ENGINE_TOKEN`, and `createIamAdminOperations(engine, { authorize })` returns the admin methods for your own controller.
 

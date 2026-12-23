@@ -89,6 +89,12 @@ export async function iamRunAccessCheck<TReq>(
 ```ts
 // A Fastify hook: the same gate in a framework without a wrapper.
 app.addHook('preHandler', async (request, reply) => {
+  // The raw path without its query. `new URL()` would resolve a `..` before the helper can refuse it.
+  const path = request.url.split('?', 1)[0]
+  // The path below the prefix of the plugin that holds the route. The prefix may hold a parameter, as
+  // `/orgs/:orgId` does, so its segments are counted, not compared.
+  const depth = request.server.prefix.split('/').filter(Boolean).length
+  const below = `/${path.split('/').filter(Boolean).slice(depth).join('/')}`
   const result = await iamRunAccessCheck(
     request,
     (r) => r.user?.id ?? null,
@@ -96,8 +102,8 @@ app.addHook('preHandler', async (request, reply) => {
       engine.can(
         userId,
         iamActionForMethod(request.method),
-        // The raw path without its query. `new URL()` would resolve a `..` before the helper can refuse it.
-        iamDefaultResource(request.url.split('?', 1)[0]),
+        // An ambiguous path is refused as a whole: a `..` in the prefix is no safer than one below it.
+        iamDefaultResource(iamPathIsAmbiguous(path) ? path : below),
         iamExtractEnvironment(request),
       ),
   )
@@ -106,6 +112,8 @@ app.addHook('preHandler', async (request, reply) => {
   if (result.phase === 'error') return reply.code(500).send({ error: 'Internal server error' })
 })
 ```
+
+A hook at the root sees the whole path, prefix included. Read whole, every route of `app.register(routes, { prefix: '/api' })` would be checked as the type `api`, and a deny on `admin` would never fire for `/api/admin/1`. Below the prefix it is `admin`, as Express reads it below `app.use('/api', ...)`.
 
 Call your route after the check, never inside it. An error the route throws is not a failed authorization, and answering it as one hides it from the framework's own error handling.
 
@@ -306,6 +314,8 @@ Three steps, in order:
 | `/posts/hello%20world` | `posts` | `hello world` |
 
 `id` is the **second** path segment, not the last: `/orgs/o1/members/m2` derives `{ type: 'orgs', id: 'o1' }`.
+
+Pass it the path below the point where your gate is mounted, as Express's `req.path` is. Under a prefix, the whole path is checked as the prefix: `/api/admin/1` is the type `api`. The [Fastify hook](#gate-a-request) above shows one way to cut it.
 
 Step 1 refuses rather than resolves, and that is the whole design. A traversal has no safe resolution at this layer because the routers disagree with each other - Express served `/admin` for `/admin/../public` while a resolving helper had authorized `public`, and Nest read `admin` from a raw path that Hono and Next served as `/public`. Authorized as one resource, served as another.
 

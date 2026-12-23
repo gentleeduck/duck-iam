@@ -1,8 +1,10 @@
+import { Controller, Get, type INestApplication, Module, VersioningType } from '@nestjs/common'
+import { APP_GUARD, NestFactory, RouterModule } from '@nestjs/core'
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamEngine } from '../../../core/engine/engine'
 import { IAM_UNKNOWN_RESOURCE, iamDefaultResource } from '../../generic'
-import { iamNestAccessGuard } from '../index'
+import { IamAuthorize, iamNestAccessGuard } from '../index'
 
 // Nest's `inferResource` must name the same resource as the shared `iamDefaultResource` (express, hono, next),
 // or a policy written for one framework does not apply in another.
@@ -72,6 +74,9 @@ describe('route template', () => {
     ['/*', IAM_UNKNOWN_RESOURCE],
     ['*', IAM_UNKNOWN_RESOURCE],
     ['/:id', 'root'],
+    // SECURITY: router syntax matches other text than itself, so it names no type.
+    ['/posts{/:slug}/:id', IAM_UNKNOWN_RESOURCE],
+    ['/v:version/admin', IAM_UNKNOWN_RESOURCE],
   ])('%s -> %s', async (routePath, expected) => {
     expect(await inferredResource({ path: '/whatever/1', routePath })).toBe(expected)
   })
@@ -158,5 +163,204 @@ describe('a Fastify request', () => {
     ['/posts/../../etc/passwd?x=1', '/posts/:id'],
   ])('%s matched as %s still names no resource', async (url, routeUrl) => {
     expect(await inferredFastifyResource({ routeUrl, url })).toBe(IAM_UNKNOWN_RESOURCE)
+  })
+})
+
+// SECURITY: a global prefix, a URI version and a RouterModule path all sit in front of the route's own path, so the
+// template's first segment was `api`, `v1` or the module's path. Every route was checked as that type, with the real
+// type nowhere, and a deny on `admin` never fired. The type now comes from the controller's and the handler's own
+// paths.
+describe('under a global prefix, a version or a module path (a real Nest app)', () => {
+  /** Applies method decorators as TypeScript does, last listed first. */
+  function decorate(target: { prototype: object }, key: string, ...decorators: MethodDecorator[]): void {
+    let descriptor = Object.getOwnPropertyDescriptor(target.prototype, key) as PropertyDescriptor
+    for (const decorator of [...decorators].reverse()) {
+      descriptor = (decorator(target.prototype, key, descriptor) as PropertyDescriptor | undefined) ?? descriptor
+    }
+    Object.defineProperty(target.prototype, key, descriptor)
+  }
+
+  function controller(paths?: string | string[], handlerPaths?: string | string[]) {
+    class Routes {
+      show() {
+        return 'ok'
+      }
+    }
+    decorate(Routes, 'show', Get(handlerPaths as string), IamAuthorize())
+    Controller(paths as string)(Routes)
+    return Routes
+  }
+
+  /** The `type/id` the guard asks the engine about for each of `paths`, in an app with `controllers`. */
+  async function checked(
+    opts: { controllers?: object[]; imports?: object[]; setup?: (app: INestApplication) => void },
+    ...paths: string[]
+  ): Promise<string[]> {
+    const engine = new IamEngine({ adapter: new IamMemoryAdapter({ roles: [] }), cacheTTL: 0 })
+    const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+    const guard = iamNestAccessGuard(engine, { getUserId: () => 'u1' })
+    class AppModule {}
+    Module({
+      controllers: opts.controllers as never,
+      imports: opts.imports as never,
+      providers: [{ provide: APP_GUARD, useValue: { canActivate: guard } }],
+    })(AppModule)
+    const app = await NestFactory.create(AppModule, { logger: false })
+    opts.setup?.(app)
+    await app.listen(0, '127.0.0.1')
+    const out: string[] = []
+    try {
+      const base = await app.getUrl()
+      for (const path of paths) {
+        can.mockClear()
+        const status = (await fetch(`${base.replace('[::1]', '127.0.0.1')}${path}`)).status
+        const resource = can.mock.calls[0]?.[2]
+        out.push(`${status} ${resource?.type}/${resource?.id}`)
+      }
+    } finally {
+      await app.close()
+    }
+    return out
+  }
+
+  it('app.setGlobalPrefix("api") checks the route, not the prefix', async () => {
+    const admin = controller('admin', ':id')
+    expect(await checked({ controllers: [admin], setup: (app) => app.setGlobalPrefix('api') }, '/api/admin/1')).toEqual(
+      ['200 admin/1'],
+    )
+  })
+
+  it('URI versioning checks the route, not the version', async () => {
+    const admin = controller('admin', ':id')
+    const setup = (app: INestApplication) => app.enableVersioning({ defaultVersion: '1', type: VersioningType.URI })
+    expect(await checked({ controllers: [admin], setup }, '/v1/admin/1')).toEqual(['200 admin/1'])
+  })
+
+  it('a RouterModule path checks the route, not the module path', async () => {
+    class UsersModule {}
+    Module({ controllers: [controller('users', ':id')] })(UsersModule)
+    const imports = [UsersModule, RouterModule.register([{ module: UsersModule, path: 'mod' }])]
+    expect(await checked({ imports }, '/mod/users/5')).toEqual(['200 users/5'])
+  })
+
+  it('a route at the root of its controller and of the app is the root, under a prefix too', async () => {
+    const home = controller(undefined, undefined)
+    expect(await checked({ controllers: [home], setup: (app) => app.setGlobalPrefix('api') }, '/api')).toEqual([
+      '200 root/undefined',
+    ])
+  })
+
+  // INFO: Nest registers every pair of a controller path and a handler path, so the route that matched decides.
+  it('a controller and a handler with several paths check the pair that matched', async () => {
+    const posts = controller(['posts', 'articles'], [':id', 'by/:id'])
+    const setup = (app: INestApplication) => app.setGlobalPrefix('api')
+    expect(await checked({ controllers: [posts], setup }, '/api/posts/3', '/api/articles/by/3')).toEqual([
+      '200 posts/3',
+      '200 articles/3',
+    ])
+  })
+
+  it('control: with no prefix, the route was already its own type', async () => {
+    expect(await checked({ controllers: [controller('admin', ':id')] }, '/admin/1')).toEqual(['200 admin/1'])
+  })
+
+  // SECURITY: read as text, `posts{/:slug}` was the type `posts{`, which a deny on `posts` does not cover, while
+  // Express's own middleware checks `/posts/1` as `posts`.
+  it('a route path written in router syntax names no type', async () => {
+    const posts = controller('posts{/:slug}', ':id')
+    expect(await checked({ controllers: [posts] }, '/posts/1', '/posts/s/1')).toEqual([
+      `200 ${IAM_UNKNOWN_RESOURCE}/1`,
+      `200 ${IAM_UNKNOWN_RESOURCE}/1`,
+    ])
+  })
+
+  // SECURITY: on Express, Nest renames `@Get('*')` to `{*path}`, and the guard read no id from it, so a deny on one
+  // file never fired there, while Fastify's `params['*']` was read.
+  it('a wildcard route checks the file it matched, as on Fastify', async () => {
+    const files = controller('files', '*')
+    const setup = (app: INestApplication) => app.setGlobalPrefix('api')
+    const paths = ['/api/files/secret.txt', '/api/files/2026/plan.txt', '/api/files/']
+    expect(await checked({ controllers: [files], setup }, ...paths)).toEqual([
+      '200 files/secret.txt',
+      '200 files/2026/plan.txt',
+      '200 files/undefined',
+    ])
+  })
+})
+
+/** A context as Nest builds it: the controller class from `getClass`, decorated as `paths` and `handlerPaths` say. */
+function makeDecoratedCtx(opts: { paths: unknown; handlerPaths: unknown; routePath?: string; path?: string }) {
+  class Routes {}
+  const handler = function show() {}
+  IamAuthorize()({}, 'show', { configurable: true, value: handler, writable: true })
+  Reflect.defineMetadata('path', opts.paths, Routes)
+  Reflect.defineMetadata('path', opts.handlerPaths, handler)
+  return {
+    getClass: () => Routes,
+    getHandler: () => handler,
+    switchToHttp: () => ({
+      getRequest: () => ({
+        headers: {},
+        method: 'GET',
+        params: {},
+        path: opts.path ?? '/api/whatever/1',
+        route: opts.routePath === undefined ? undefined : { path: opts.routePath },
+        user: { id: 'u1' },
+      }),
+    }),
+  }
+}
+
+async function inferredDecoratedResource(opts: Parameters<typeof makeDecoratedCtx>[0]): Promise<unknown> {
+  const engine = new IamEngine({ adapter: new IamMemoryAdapter({ roles: [] }), cacheTTL: 0 })
+  const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+  await iamNestAccessGuard(engine)(makeDecoratedCtx(opts))
+  return can.mock.calls[0]?.[2]?.type
+}
+
+describe("the route's own paths", () => {
+  it.each([
+    ['admin', ':id', 'admin'],
+    ['/admin/', '/:id', 'admin'],
+    [':tenant', 'posts/:id', 'posts'],
+    ['/', '/', 'root'],
+    ['files', '*', 'files'],
+    ['/', '*', IAM_UNKNOWN_RESOURCE],
+    ['%61dmin', ':id', IAM_UNKNOWN_RESOURCE],
+    ['posts{/:slug}', ':id', IAM_UNKNOWN_RESOURCE],
+    [':tenant', 'files{.:ext}', IAM_UNKNOWN_RESOURCE],
+    ['v:version', 'admin/:id', IAM_UNKNOWN_RESOURCE],
+    ['posts(.*)', ':id', IAM_UNKNOWN_RESOURCE],
+    ['posts', 'ab?cd', 'posts'],
+  ])('@Controller(%j) @Get(%j) is %s, whatever the prefix', async (paths, handlerPaths, expected) => {
+    expect(await inferredDecoratedResource({ handlerPaths, paths, routePath: '/api/v1/x/y' })).toBe(expected)
+  })
+
+  it('several paths of one type need no template', async () => {
+    expect(await inferredDecoratedResource({ handlerPaths: [':id', 'by/:id'], paths: 'posts' })).toBe('posts')
+  })
+
+  // SECURITY: with no template, or one that none of the pairs ends, nothing says which pair matched.
+  it('several paths of different types, and no template to tell them apart, are refused', async () => {
+    const paths = ['posts', 'admin']
+    expect(await inferredDecoratedResource({ handlerPaths: ':id', paths })).toBe(IAM_UNKNOWN_RESOURCE)
+    expect(await inferredDecoratedResource({ handlerPaths: ':id', paths, routePath: '/api/other/:id' })).toBe(
+      IAM_UNKNOWN_RESOURCE,
+    )
+    expect(await inferredDecoratedResource({ handlerPaths: ':id', paths, routePath: '/api/admin/:id' })).toBe('admin')
+  })
+
+  it.each([
+    ['a number', 42],
+    ['an empty list', []],
+    ['a list with a number', ['posts', 7]],
+  ])('refuses a path that is %s', async (_name, paths) => {
+    expect(await inferredDecoratedResource({ handlerPaths: ':id', paths })).toBe(IAM_UNKNOWN_RESOURCE)
+  })
+
+  it('still refuses an ambiguous path first', async () => {
+    expect(await inferredDecoratedResource({ handlerPaths: '*', path: '/api/files/../admin', paths: 'files' })).toBe(
+      IAM_UNKNOWN_RESOURCE,
+    )
   })
 })
