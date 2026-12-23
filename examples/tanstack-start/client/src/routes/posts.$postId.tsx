@@ -23,7 +23,7 @@ function PostDetailPage() {
 	const [draftComment, setDraftComment] = React.useState("");
 
 	const explain = useExplain(
-		post && me
+		post
 			? {
 					action: "publish",
 					resource: {
@@ -36,7 +36,6 @@ function PostDetailPage() {
 							tagCount: post.tags.length,
 						},
 					},
-					scope: me.workspaceId,
 				}
 			: null,
 	);
@@ -169,7 +168,11 @@ function PostDetailPage() {
 								resource={{
 									type: "comment",
 									id: c.id,
-									attributes: { ownerId: c.ownerId, postId: c.postId },
+									attributes: {
+										ownerId: c.ownerId,
+										postId: c.postId,
+										workspaceId: post.workspaceId,
+									},
 								}}
 							>
 								<button

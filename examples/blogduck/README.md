@@ -11,18 +11,31 @@ cd examples/blogduck
 ./run.sh
 ```
 
-This builds `@gentleduck/iam`, seeds the database, starts the API on `:3001` and the frontend on `:3003`. Press `Ctrl+C` to stop everything and delete `packages/shared/data.db`.
+This builds `@gentleduck/iam`, seeds the database, makes a session key for the run, starts the API on `127.0.0.1:3001` and the frontend on `:3003`. Open `http://localhost:3003`. Press `Ctrl+C` to stop everything and delete `packages/shared/data.db`. With `BLOGDUCK_DB` set, `run.sh` seeds that file instead and deletes nothing.
 
-The same four steps by hand, if you want the processes in separate terminals:
+The same steps by hand, if you want the processes in separate terminals. Set `BLOGDUCK_SESSION_SECRET` to the same value in both, such as one key from `openssl rand -hex 32`:
 
 ```bash
 (cd ../../packages/duck-iam && bun run build)   # the API imports the built package
 bun run setup                                   # seeds packages/shared/data.db
-bun run dev:api                                 # :3001
-bun run dev:web                                 # :3003
+bun run dev:api                                 # 127.0.0.1:3001, needs BLOGDUCK_SESSION_SECRET
+bun run dev:web                                 # :3003, needs the same BLOGDUCK_SESSION_SECRET
 ```
 
-Three environment variables shift the defaults: `PORT` on the API (default `3001`), and `API_URL` / `NEXT_PUBLIC_API_URL` on the web app, which both default to `http://localhost:3001`. The frontend port is fixed by `next dev --port 3003` in `packages/web/package.json`.
+These environment variables shift the defaults:
+
+- `BLOGDUCK_SESSION_SECRET`, on the API and the web app: the key sessions are signed and checked with, at least 32 characters. There is no default: the API does not start without it, and the web app's page fails.
+- `PORT`, on the API: default `3001`.
+- `API_HOST`, on the API: the address it listens on, default `127.0.0.1`. Set `0.0.0.0` only when other machines must reach it, as from another container. Anyone who can open the web app can sign in as any demo user, so they can then use the API as that user too.
+- `WEB_ORIGIN`, on the API: the one origin browsers may call it from, default `http://localhost:3003`. Change it when you open the web app at another address, such as `http://127.0.0.1:3003`.
+- `API_URL` / `NEXT_PUBLIC_API_URL`, on the web app: where the API is, both default `http://localhost:3001`.
+- `BLOGDUCK_DB`, on the API and the seed: another SQLite file than `packages/shared/data.db`. `run.sh` seeds it but never deletes it, since it is your file.
+
+The frontend port is fixed by `next dev --port 3003` in `packages/web/package.json`.
+
+The API has tests: `cd packages/api && bun test` seeds a database of its own, starts the API the way `bun src/main.ts` does and talks to it over HTTP. They need the built package too. CI does not run them, because `turbo run test` never reaches a package that is not a workspace (see below), so run them by hand after a change here.
+
+The BlogDuck packages are not workspaces of the repo, so nothing links `@blogduck/shared` into `node_modules`. The API finds it through `paths` in `packages/api/tsconfig.json`, which Bun reads. The web app takes one module from it, `@blogduck/shared/session`, and maps it the same way in `packages/web/tsconfig.json`, which Next reads.
 
 ## Project Structure
 
@@ -35,24 +48,28 @@ blogduck/
 |   |       |-- access.ts           # Roles, engine, permission checks
 |   |       |-- db.ts               # Drizzle schema (SQLite)
 |   |       |-- seed.ts             # Create tables + seed data
+|   |       |-- session.ts          # Signs and checks the session
 |   |       +-- index.ts            # Re-exports
 |   |-- api/                        # NestJS backend
+|   |   |-- test/                   # Starts the API and checks it over HTTP
 |   |   +-- src/
 |   |       |-- main.ts             # Entry point
 |   |       |-- app.module.ts       # Root module with global guard
 |   |       |-- access/
 |   |       |   |-- access.guard.ts # Wraps iamNestAccessGuard
 |   |       |   |-- access.module.ts# Provides engine globally
-|   |       |   +-- authorize.ts    # Typed @Authorize decorator
+|   |       |   |-- authorize.ts    # Typed @Authorize decorator
+|   |       |   +-- session.middleware.ts  # Sets req.user from the session
 |   |       |-- posts/              # CRUD controller + service
 |   |       +-- permissions/        # Serves permission map to frontend
 |   +-- web/                        # Next.js frontend
 |       +-- src/
 |           |-- app/page.tsx        # Server component: fetches data + permissions
-|           |-- app/api/switch-user/route.ts  # Sets the `user-id` cookie
+|           |-- app/api/switch-user/route.ts  # Signs a session for the picked user
 |           |-- lib/
 |           |   |-- access-client.tsx# Creates AccessProvider, Can, Cannot, useAccess
-|           |   +-- api.ts          # Fetch helper
+|           |   |-- api.ts          # Fetch helper, sends the session
+|           |   +-- users.ts        # The three demo users
 |           +-- components/
 |               |-- post-list.tsx   # Posts with permission-gated UI
 |               +-- user-switcher.tsx# Switch between Alice/Bob/Charlie
@@ -113,7 +130,7 @@ const iamSubjectAttrs = sqliteTable('access_subject_attrs', { ... })
 const adapter = new IamDrizzleAdapter({
   db,
   tables: { policies: iamPolicies, roles: iamRoles, assignments: iamAssignments, attrs: iamSubjectAttrs },
-  ops: { eq, and },
+  ops: { and, eq, isNull, or },
 })
 ```
 
@@ -126,15 +143,20 @@ The NestJS integration gives you `@Authorize` - a typed decorator that checks pe
 ```ts
 @Post()
 @Authorize({ action: 'create', resource: 'post' })
-create(@Req() req: Request, @Body() body: { title: string; body: string }) {
-  // Only reached if the user has 'create' permission on 'post'
-  return this.posts.create(userId, body)
+create(@Req() req: SessionRequest, @Body() body: unknown) {
+  // Only reached if the session's user has 'create' permission on 'post'
+  if (req.user === undefined) throw new UnauthorizedException()
+  const { title, body: text } = writableFields(body)
+  if (title === undefined || text === undefined) throw new BadRequestException('A post needs a title and a body.')
+  return this.posts.create(req.user.id, { body: text, title })
 }
 ```
 
-Behind the scenes, a global `AccessGuard` extracts the user ID from the `x-user-id` header, looks up their roles in the database, resolves inherited permissions, and evaluates the request. You write one guard, register it once, and every `@Authorize` decorator just works.
+The handlers take only the title and the body from the request. The author is the session's user and the id is the database's, so a body naming either changes neither, and an edit keeps the author.
 
-Routes without `@Authorize` are public - the guard sees no metadata and lets them through.
+Behind the scenes, `main.ts` runs `sessionMiddleware` before every route. It checks the session the request carries in `Authorization: Bearer`, its signature and its expiry, and sets `req.user` from it. The global `AccessGuard` is `iamNestAccessGuard` with its default `getUserId`, which reads `req.user.id`. It looks up that user's roles in the database, resolves inherited permissions, and evaluates the request. Without a valid session an `@Authorize` route answers 401. A user the rules do not allow gets 403. Only that session names the user: `x-user-id`, or any other header a caller writes, names no one. You write one guard, register it once, and every `@Authorize` decorator just works.
+
+Routes without `@Authorize` are public - the guard sees no metadata and lets them through. `GET /permissions` is one of them, and answers 401 itself when there is no session.
 
 ### 4. Gate UI elements on the frontend
 
@@ -142,14 +164,16 @@ The server component fetches a **permission map** - a flat `{ "create:post": tru
 
 ```tsx
 // Server component (page.tsx)
-const permissions = await apiFetch('/permissions', userId)
+const permissions = await apiFetch('/permissions', session)
 
 return (
   <AccessProvider permissions={permissions}>
-    <PostList posts={posts} userId={userId} />
+    <PostList posts={posts} session={session} />
   </AccessProvider>
 )
 ```
+
+The page reads the session from its cookie and sends it to the API. It hands it to the post list too, which sends it with its own calls. So the token is in the page itself, where any script on the page can read it: the cookie's `HttpOnly` flag only keeps it out of `document.cookie`. A real app keeps the token on the server and lets the browser call the API through a route handler of the web app.
 
 Client components use `<Can>`, `<Cannot>`, and `useAccess()` to show or hide UI:
 
@@ -171,7 +195,11 @@ if (can('delete', 'post')) { ... }
 
 ### 5. Permissions are enforced on both sides
 
-This is the key architectural point. The frontend gates are cosmetic - they hide buttons and forms. The real enforcement happens on the API. If someone bypasses the UI and sends a `DELETE /posts/1` request, the guard blocks it.
+This is the key architectural point. The frontend gates are cosmetic - they hide buttons and forms. The real enforcement happens on the API. Someone who bypasses the UI and sends `DELETE /posts/1` gets 401 without a valid session, and 403 with the session of a user who may not delete posts. Adding `x-user-id: charlie` changes nothing.
+
+The API takes the user from the session alone, and only the web app and the API hold `BLOGDUCK_SESSION_SECRET`, the key it is signed with. Signing in is the part that is a demo: the switcher signs you in as whichever seeded user you pick, with no password. A real app checks a password or a provider in `app/api/switch-user/route.ts`, and the API stays as it is.
+
+The API listens on `127.0.0.1` unless `API_HOST` says otherwise, and its CORS answers the web app's origin alone (`WEB_ORIGIN`). A page on another site can neither send the session header nor read an answer.
 
 The rules live in one place: `@blogduck/shared` owns the role definitions, the API is the only thing that evaluates them, and the frontend receives the result as a map. There is no second copy of the rules to drift.
 
@@ -179,11 +207,12 @@ The rules live in one place: `@blogduck/shared` owns the role definitions, the A
 
 ```
                    +-------------------------------------+
-                   |           @blogduck/shared           |
+                   |           @blogduck/shared          |
                    |                                     |
                    |  access.ts   roles, engine, CHECKS  |
                    |  db.ts       drizzle schema + conn  |
                    |  seed.ts     create tables + data   |
+                   |  session.ts  signs + checks session |
                    +----------+----------+---------------+
                               |          |
                     +---------v--+  +----v-------------+
@@ -202,11 +231,11 @@ The rules live in one place: `@blogduck/shared` owns the role definitions, the A
                     +-------------+  +-------------------+
 ```
 
-1. **Page load**: the Next.js server component calls `GET /permissions` with the user's ID, gets back a permission map
+1. **Page load**: the Next.js server component reads the session cookie, calls `GET /permissions` with the session, gets back a permission map
 2. **Render**: `AccessProvider` makes the map available to all client components. `<Can>` and `<Cannot>` conditionally render based on permissions
-3. **User action**: when a user clicks "Create Post", the frontend sends `POST /posts` with the `x-user-id` header
-4. **Guard**: `AccessGuard` intercepts the request, calls `engine.can(userId, 'create', { type: 'post' })`, and either allows or rejects it
-5. **Response**: if allowed, the controller runs and returns the new post. If denied, NestJS returns 403
+3. **User action**: when a user clicks "Create Post", the frontend sends `POST /posts` with the session in `Authorization`
+4. **Guard**: `sessionMiddleware` checks the session and sets `req.user`. `AccessGuard` then calls `engine.can(req.user.id, 'create', { type: 'post' })` and either allows or rejects it
+5. **Response**: if allowed, the controller runs and returns the new post. Without a valid session NestJS returns 401, and if denied 403
 
 ## What `@gentleduck/iam` Gives You
 
@@ -217,7 +246,7 @@ The `as const` config propagates literal types through everything that imports `
 - `@Authorize({ action: 'publish', resource: 'post' })` - compile error, `'publish'` is not a valid action
 - `engine.can(userId, 'deletee', { type: 'post' })` - compile error, typo caught
 
-The client factories are generic but default to `string`, and `packages/web` does not depend on `@blogduck/shared`, so `<Can>` here accepts any string. Pass the unions to get the same protection in the UI:
+The client factories are generic but default to `string`, and `packages/web` takes only the session helper from `@blogduck/shared`, not its types, so `<Can>` here accepts any string. Pass the unions to get the same protection in the UI:
 
 ```tsx
 export const { AccessProvider, useAccess, Can, Cannot } =
@@ -271,7 +300,7 @@ Each integration is a thin layer:
 > the decorator, not a factory that returns one. See `src/access/authorize.ts`
 > for the one-line alias that keeps the `@Authorize({ ... })` call sites intact.
 
-None of these are magic. `iamNestAccessGuard` is one function (`src/server/nest/index.ts:309-381`) that validates the decorator metadata, resolves the action and resource, and calls `engine.can`. `createIamAccessControl` is a React context with a `can()` function. You can read the source and understand exactly what happens.
+None of these are magic. `iamNestAccessGuard` is one function (`src/server/nest/index.ts`) that validates the decorator metadata, resolves the action and resource, and calls `engine.can`. `createIamAccessControl` is a React context with a `can()` function. You can read the source and understand exactly what happens.
 
 ### Caching built in
 
@@ -296,4 +325,4 @@ engine.cache.invalidateSubject('alice')
 | Bob | editor | x | x | x | | | |
 | Charlie | admin | x | x | x | x | x | x |
 
-Switch between users in the frontend to see the UI change. Alice sees a read-only list. Bob sees a create form. Charlie sees create + delete buttons on every post.
+Switch between users in the frontend to see the UI change. Signed out, or as Alice, you see a read-only list. Bob sees a create form. Charlie sees create + delete buttons on every post.

@@ -69,7 +69,11 @@ function UsersPage() {
 			{selected && (
 				<Authorize
 					action="update"
-					resource={{ type: "user", id: selected.id }}
+					resource={{
+						type: "user",
+						id: selected.id,
+						attributes: { workspaceId: selected.workspaceId },
+					}}
 					fallback={
 						<p className="text-xs italic">no permission to manage roles</p>
 					}

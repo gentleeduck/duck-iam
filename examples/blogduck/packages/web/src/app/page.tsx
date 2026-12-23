@@ -1,3 +1,4 @@
+import { SESSION_COOKIE, sessionSecret, verifySession } from '@blogduck/shared/session'
 import type { IamClient } from '@gentleduck/iam'
 import { cookies } from 'next/headers'
 import { PostList } from '@/components/post-list'
@@ -14,14 +15,17 @@ interface Post {
 
 export default async function Home() {
   const cookieStore = await cookies()
-  const userId = cookieStore.get('user-id')?.value ?? 'alice'
+  const cookie = cookieStore.get(SESSION_COOKIE)?.value
+  // Only to name the user on the page. The API checks the session again on every call.
+  const userId = verifySession(cookie, sessionSecret())
+  const session = userId === null ? undefined : cookie
 
   let posts: Post[] = []
   let permissions: IamClient.PermissionMap = {}
 
   try {
-    posts = await apiFetch('/posts', userId)
-    permissions = await apiFetch('/permissions', userId)
+    posts = await apiFetch('/posts', session)
+    if (session !== undefined) permissions = await apiFetch('/permissions', session)
   } catch {
     // API not running
   }
@@ -37,7 +41,7 @@ export default async function Home() {
 
       <hr style={{ margin: '20px 0' }} />
 
-      <PostList posts={posts} userId={userId} />
+      <PostList posts={posts} session={session} />
     </AccessProvider>
   )
 }

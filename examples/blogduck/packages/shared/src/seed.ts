@@ -1,8 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { allRoles } from './access'
-import { db, iamAssignments, iamRoles, posts, users } from './db'
+import { db, dbPath, iamAssignments, iamRoles, posts, users } from './db'
 
-const dbPath = new URL('../data.db', import.meta.url).pathname
 const sqlite = new Database(dbPath)
 
 sqlite.exec(`

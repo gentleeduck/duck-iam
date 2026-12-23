@@ -9,7 +9,7 @@
     "dev": "vite dev --port 3000",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "echo \"tanstack-start example: no tests yet (vitest/vite version mismatch in workspace)\"",
+    "test": "vitest run",
     "format": "biome format",
     "lint": "biome lint",
     "check": "biome check"

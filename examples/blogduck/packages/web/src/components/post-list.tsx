@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { Can, Cannot, useAccess } from '@/lib/access-client'
-import { CLIENT_API_URL } from '@/lib/api'
+import { CLIENT_API_URL, sessionHeaders } from '@/lib/api'
 
 interface Post {
   id: number
@@ -11,7 +11,7 @@ interface Post {
   authorId: string
 }
 
-export function PostList({ posts: initial, userId }: { posts: Post[]; userId: string }) {
+export function PostList({ posts: initial, session }: { posts: Post[]; session: string | undefined }) {
   const { can } = useAccess()
   const [posts, setPosts] = useState(initial)
   const [title, setTitle] = useState('')
@@ -21,7 +21,7 @@ export function PostList({ posts: initial, userId }: { posts: Post[]; userId: st
     e.preventDefault()
     const res = await fetch(`${CLIENT_API_URL}/posts`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-user-id': userId },
+      headers: { 'Content-Type': 'application/json', ...sessionHeaders(session) },
       body: JSON.stringify({ title, body }),
     })
     if (res.ok) {
@@ -35,7 +35,7 @@ export function PostList({ posts: initial, userId }: { posts: Post[]; userId: st
   async function deletePost(id: number) {
     const res = await fetch(`${CLIENT_API_URL}/posts/${id}`, {
       method: 'DELETE',
-      headers: { 'x-user-id': userId },
+      headers: sessionHeaders(session),
     })
     if (res.ok) {
       setPosts(posts.filter((p) => p.id !== id))
@@ -116,7 +116,7 @@ export function PostList({ posts: initial, userId }: { posts: Post[]; userId: st
 
       <Cannot action="create" resource="post">
         <p style={{ marginTop: 24, padding: 16, background: '#f5f5f5', borderRadius: 8, color: '#999' }}>
-          You don&apos;t have permission to create posts. (You&apos;re a viewer.)
+          You don&apos;t have permission to create posts.
         </p>
       </Cannot>
 
