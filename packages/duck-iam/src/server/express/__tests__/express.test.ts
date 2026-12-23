@@ -1534,7 +1534,7 @@ class ExpressLikeResponse extends ServerResponse {
           this.setHeader('content-type', 'text/html')
           this.end(`<h1>${view}</h1>`)
         }),
-      FILE_LOOKUP_MS,
+      lookupTime(view),
     )
   }
 
@@ -1580,7 +1580,7 @@ class ExpressLikeResponse extends ServerResponse {
       }
       this.refused.push(err)
       this.destroy()
-    }, FILE_LOOKUP_MS)
+    }, lookupTime(path))
   }
 
   /** Runs an answer as a timer or a callback does: a throw from it reaches no one. */
@@ -1616,6 +1616,9 @@ type FileOptions = { root?: string }
 
 /** How long {@link ExpressLikeResponse} takes to find a file, as a real lookup takes a moment after the call returns. */
 const FILE_LOOKUP_MS = 2
+
+/** How long the mock takes to find a file or a view: {@link FILE_LOOKUP_MS}, or `<ms>` for a name with `slow<ms>` in it. */
+const lookupTime = (name: string): number => Number(/slow(\d+)/.exec(name)?.[1] ?? FILE_LOOKUP_MS)
 
 /**
  * Each way a hook can answer through Express after the call returns, by sending a file or rendering a view, the method
@@ -1694,6 +1697,26 @@ const LATE_GATES: [string, Refuse, { body: string; status: number }][] = [
 describe('an Express hook that answers late keeps its answer, and never stops the process', () => {
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  // `onError` runs through `answerError`, which noted no call the hook made before it returned either.
+  it('a view onError starts to render before it returns, found after its first second, keeps its answer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const res = new ExpressLikeResponse()
+    const gate = iamGuard(makeEngine(), 'delete', 'post', {
+      getUserId: () => {
+        throw new Error('session store down')
+      },
+      onError: ((_err: Error, _req: unknown, r: ExpressLikeResponse) => {
+        r.render('slow1500')
+      }) as never,
+    })
+    const done = gate(DENIED_POST as never, res as never, vi.fn())
+    await untilChecked(done)
+    await vi.advanceTimersByTimeAsync(1500)
+    await done
+    expect(res.refused).toEqual([])
+    expect(await res.sent()).toEqual({ body: '<h1>slow1500</h1>', status: 200 })
   })
 
   describe.each(LATE_GATES)('%s', (_name, refuse, fallback) => {
@@ -1883,6 +1906,42 @@ describe('an Express hook that answers late keeps its answer, and never stops th
       expect(await res.sent()).toEqual({ body: '<h1>/views/403.html</h1>', status: 200 })
       expect(res.refused).toEqual([])
       expect(calledWith).toEqual([[]])
+    })
+
+    // A file is found, and a view rendered, only after the call returns. Only a call made after the hook returned was
+    // noted, so one the hook made before it returned got no extra second: the default went out first, and Express then
+    // refused the file, or handed a view it could not find to its error handler, which destroyed the connection.
+    it.each([
+      [
+        'a file the hook starts to send before it returns, found after its first second, keeps its answer',
+        (r: ExpressLikeResponse) => r.sendFile('/views/slow1500.html'),
+        200,
+        '<h1>/views/slow1500.html</h1>',
+      ],
+      [
+        'a view the hook starts to render before it returns, found after its first second, keeps its answer',
+        (r: ExpressLikeResponse) => r.render('slow1500'),
+        200,
+        '<h1>slow1500</h1>',
+      ],
+      [
+        "a missing view the hook starts to render before it returns gets Express's 500 after its first second, as in 6.0.0",
+        (r: ExpressLikeResponse) => r.render('slow1500-missing'),
+        500,
+        'Internal Server Error',
+      ],
+    ])('%s', async (_title, answer, status, body) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const res = new ExpressLikeResponse()
+      const done = refuse((_req, r) => {
+        answer(r)
+      })(res)
+      await untilChecked(done)
+      await vi.advanceTimersByTimeAsync(1500)
+      await done
+      expect(res.refused).toEqual([])
+      expect(res.destroyed).toBe(false)
+      expect(await res.sent()).toEqual({ body, status })
     })
 
     // A file is found only after the call that sends it returns. One the hook started just before its time was up was

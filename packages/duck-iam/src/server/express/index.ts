@@ -293,15 +293,20 @@ function lateAnswer(res: Res): Promise<void> {
   })
 }
 
-/** Responses a hook started to send a file on, or to render a view on, while the gate waited for its answer. */
+/** Responses a hook started to send a file on, or to render a view on, before the gate answered for it. */
 const answeringLater = new WeakSet<object>()
+
+/** Responses whose {@link DEFERRED_METHODS} are noted already, so a second hook on one does not wrap them again. */
+const noting = new WeakSet<object>()
 
 /**
  * Notes on `res` that one of the {@link DEFERRED_METHODS} was called, and runs the call as it did. Its headers go out
  * only once the file or the view is found, after the call returns, so one the hook started in time can be found after
- * the time is up.
+ * the time is up. Installed before the hook runs, so a call it makes before it returns is noted too.
  */
 function noteDeferredAnswers(res: Res): void {
+  if (noting.has(res)) return
+  noting.add(res)
   for (const method of DEFERRED_METHODS) {
     const original: unknown = Reflect.get(res, method)
     if (typeof original !== 'function') continue
@@ -314,12 +319,12 @@ function noteDeferredAnswers(res: Res): void {
 
 /**
  * Sends `fallback` for a hook that returned with nothing sent, once it has had {@link LATE_ANSWER_MS} to answer late,
- * as Hono and Next send theirs; a file it started to send, or a view to render, in that time gets the time once more.
- * An answer that comes later still is dropped. Nothing is sent once the client has left.
+ * as Hono and Next send theirs; a file it started to send, or a view to render, before it returned or in that time
+ * gets the time once more. An answer that comes later still is dropped. Nothing is sent once the client has left.
+ * NOTE: its callers run {@link noteDeferredAnswers} before the hook.
  */
 async function answerIfSilent(res: Res, fallback: (res: Res) => void, hook: string): Promise<void> {
   if (!awaitingAnswer(res)) return
-  noteDeferredAnswers(res)
   await lateAnswer(res)
   // Sent the default while the file or the view is looked up, Express would refuse the file, or hand on a missing view,
   // and close the connection.
@@ -373,6 +378,7 @@ function answeredBeforeFailing(res: Res, hook: string, err: Error): void {
  * gets it at once, and its error is logged.
  */
 async function answerError(err: Error, req: Req, res: Res, onError: IamExpress.OnErrorHandler): Promise<void> {
+  noteDeferredAnswers(res)
   const failed = await hookFailure(() => onError(err, req, res))
   if (failed === undefined) return answerIfSilent(res, internalError, 'onError')
   // The failed hook may still answer from a timer it set, after the 500 below.
@@ -403,6 +409,9 @@ async function answerThrough(
   res: Res,
   onError: IamExpress.OnErrorHandler,
 ): Promise<void> {
+  // Before the hook runs: a file it starts to send, or a view it starts to render, before it returns gets the extra
+  // time as well. Only refused requests get here, so an allowed check pays nothing for it.
+  noteDeferredAnswers(res)
   const failed = await hookFailure(hook)
   if (failed === undefined) return answerIfSilent(res, fallback, name)
   // The failed hook may still answer from a timer it set, after `onError` has answered.
