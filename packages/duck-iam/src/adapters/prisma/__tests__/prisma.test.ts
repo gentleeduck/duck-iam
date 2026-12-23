@@ -81,8 +81,17 @@ function foldId(value: string): string {
  * checks none on a create, and a schema can leave out `onDelete: Cascade`. `folds: true` is a database whose id columns
  * compare without case, accents or trailing spaces: it answers `ALICE` with the row of `alice`, and holds one of them.
  * `uniqueKey: false` is a table without `@@unique([subjectId, roleId, scope])`, as a schema of your own can be.
+ * `jsonAsText: true` is SQLite, where `inherits` is a `Json` column that Prisma compares as the text it holds, so a row
+ * whose text is spelled otherwise than Prisma writes it never equals what was read from it. `updatedAt: true` gives each
+ * role row the `updatedAt` Prisma sets on every write, as the shipped schema has it.
  */
-function makePrismaMock({ foreignKeys = true, folds = false, uniqueKey = true } = {}) {
+function makePrismaMock({
+  foreignKeys = true,
+  folds = false,
+  jsonAsText = false,
+  uniqueKey = true,
+  updatedAt = false,
+} = {}) {
   const policies = new Map<string, PolicyRow>()
   const roles = new Map<string, RoleRow>()
   const assignments: AssignmentRow[] = []
@@ -90,6 +99,34 @@ function makePrismaMock({ foreignKeys = true, folds = false, uniqueKey = true } 
   const keyOf = (id: string): string => (folds ? foldId(id) : id)
   const same: Same = (stored, asked) =>
     typeof stored === 'string' && typeof asked === 'string' ? keyOf(stored) === keyOf(asked) : stored === asked
+  /** With `jsonAsText`, the text each role's `inherits` is stored as. */
+  const inheritsText = new Map<string, string>()
+  let writes = 0
+  /** Stores a role row as a write does: with `jsonAsText` its text, with `updatedAt` a later one than the last write's. */
+  const storeRole = (key: string, row: RoleRow): RoleRow => {
+    const next = updatedAt ? { ...row, updatedAt: new Date(Date.UTC(2026, 0, 1) + ++writes) } : row
+    if (jsonAsText) inheritsText.set(key, JSON.stringify(row.inherits ?? []))
+    roles.set(key, next)
+    return next
+  }
+  /** Whether a role row passes `where`. An `id`, `inherits: { equals }` and an `updatedAt` are what the adapter sends. */
+  const roleMatches = (key: string, row: RoleRow, where: Record<string, unknown>): boolean => {
+    for (const [field, asked] of Object.entries(where)) {
+      if (field === 'id') {
+        if (!same(row.id, asked)) return false
+      } else if (field === 'updatedAt') {
+        const at: unknown = Reflect.get(row, 'updatedAt')
+        if (!(asked instanceof Date) || !(at instanceof Date) || at.getTime() !== asked.getTime()) return false
+      } else if (field === 'inherits' && typeof asked === 'object' && asked !== null && 'equals' in asked) {
+        // `String[]` on Postgres compares the arrays, in order; SQLite compares the text.
+        const held = jsonAsText ? inheritsText.get(key) : JSON.stringify(row.inherits)
+        if (held !== JSON.stringify(asked.equals)) return false
+      } else {
+        throw new Error(`the mock reads no where on ${field}`)
+      }
+    }
+    return true
+  }
 
   return {
     accessPolicy: {
@@ -113,9 +150,17 @@ function makePrismaMock({ foreignKeys = true, folds = false, uniqueKey = true } 
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) => roles.get(keyOf(where.id)) ?? null),
       upsert: vi.fn(async ({ where, create, update }: IamUpsertArgs) => {
         const prev = roles.get(keyOf(where.id))
-        const next = (prev ? { ...prev, ...update } : create) as unknown as RoleRow
-        roles.set(keyOf(where.id), next)
-        return next
+        return storeRole(keyOf(where.id), (prev ? { ...prev, ...update } : create) as unknown as RoleRow)
+      }),
+      // Like Prisma's: it changes the rows `where` matches, and creates none.
+      updateMany: vi.fn(async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+        let count = 0
+        for (const [key, row] of [...roles]) {
+          if (!roleMatches(key, row, where)) continue
+          storeRole(key, { ...row, ...data } as RoleRow)
+          count++
+        }
+        return { count }
       }),
       // See `accessPolicy.deleteMany`.
       deleteMany: vi.fn(async ({ where }: { where: { id: string } }) => {
@@ -203,6 +248,10 @@ function makePrismaMock({ foreignKeys = true, folds = false, uniqueKey = true } 
           return attrs.get(keyOf(where.subjectId))!
         },
       ),
+    },
+    /** With `jsonAsText`, stores the `inherits` of role `id` as `text`, as another writer may have spelled it. */
+    spellInherits(id: string, text: string): void {
+      inheritsText.set(keyOf(id), text)
     },
   }
 }
@@ -623,6 +672,208 @@ describe.each([
     if (!foreignKeys)
       await mock.accessAssignment.create({ data: { roleId: 'temp', scope: null, subjectId: 'mallory' } })
     expect(await outcome(adapter.assignRole('mallory', 'temp' as Ro))).toBe('refused')
+  })
+})
+
+// SECURITY: deleteRole reads every role once, then writes back each one that inherited the deleted role. Up to 6.0.0
+// it upserted the whole row it had read, so a saveRole made meanwhile was undone, a permission it took away included,
+// and a role another admin deleted meanwhile was created again. Either is a wrong allow.
+describe('deleteRole takes an inherits edge away without undoing a write made meanwhile', () => {
+  const viewer: AccessControl.IRole = {
+    id: 'viewer',
+    name: 'Viewer',
+    permissions: [{ action: 'read', resource: 'post' }],
+  }
+  const editor: AccessControl.IRole = {
+    id: 'editor',
+    name: 'Editor',
+    permissions: [{ action: 'write', resource: 'post' }],
+  }
+  const staff: AccessControl.IRole = {
+    id: 'staff',
+    inherits: ['editor', 'viewer'],
+    name: 'Staff',
+    permissions: [
+      { action: 'read', resource: 'comment' },
+      { action: 'write', resource: 'comment' },
+    ],
+  }
+  type Mock = ReturnType<typeof makePrismaMock>
+  type UpdateManyArgs = { where: Record<string, unknown>; data: Record<string, unknown> }
+
+  async function seeded(options: Parameters<typeof makePrismaMock>[0] = {}) {
+    const mock = makePrismaMock(options)
+    const adapter = new IamPrismaAdapter(mock)
+    for (const role of [viewer, editor, staff]) await adapter.saveRole(role)
+    return { adapter, mock }
+  }
+
+  /** Runs `write` once the rewrite has read the roles, before it writes any of them back. */
+  function onceTheRolesAreRead(mock: Mock, write: () => Promise<unknown>): void {
+    const read = mock.accessRole.findMany.getMockImplementation()
+    if (read === undefined) throw new Error('the mock has no findMany to hold')
+    mock.accessRole.findMany.mockImplementationOnce(async () => {
+      // A copy, as a database answers: a write made afterwards does not change it.
+      const rows = structuredClone(await read())
+      await write()
+      return rows
+    })
+  }
+
+  /** Runs `write` just before each write of role `id` that `updateMany` is asked for. */
+  function beforeEachWriteOf(mock: Mock, id: string, write: () => Promise<unknown>): void {
+    const update = mock.accessRole.updateMany.getMockImplementation()
+    if (update === undefined) throw new Error('the mock has no updateMany to hold')
+    mock.accessRole.updateMany.mockImplementation(async (args: UpdateManyArgs) => {
+      if (args.where.id === id) await write()
+      return update(args)
+    })
+  }
+
+  /** How `run` ended, its error's message or `'resolved'`, and each `console.warn` line it made. */
+  async function warnedWhile(run: () => Promise<unknown>): Promise<{ outcome: string; warned: string[] }> {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const outcome = await run().then(
+        () => 'resolved',
+        (err: unknown) => (err instanceof Error ? err.message : String(err)),
+      )
+      return { outcome, warned: warn.mock.calls.map((args) => args.join(' ')) }
+    } finally {
+      warn.mockRestore()
+    }
+  }
+
+  const inheritsOf = async (adapter: IamPrismaAdapter, id: string) => (await adapter.getRole(id))?.inherits ?? []
+
+  it('keeps a permission a saveRole took away meanwhile', async () => {
+    const { adapter, mock } = await seeded()
+    const fewer = { ...staff, permissions: [{ action: 'read', resource: 'comment' }] }
+    onceTheRolesAreRead(mock, () => adapter.saveRole(fewer))
+    await adapter.deleteRole('editor')
+    expect(await adapter.getRole('staff')).toEqual({ ...fewer, inherits: ['viewer'] })
+  })
+
+  // SECURITY: written back, the inherit the admin took away grants the parent's permissions again.
+  it('keeps an inherit a saveRole took away meanwhile', async () => {
+    const { adapter, mock } = await seeded()
+    onceTheRolesAreRead(mock, () => adapter.saveRole({ ...staff, inherits: ['editor'] }))
+    await adapter.deleteRole('editor')
+    expect(await inheritsOf(adapter, 'staff')).toEqual([])
+  })
+
+  it('does not store again a role another admin deleted meanwhile', async () => {
+    const { adapter, mock } = await seeded()
+    onceTheRolesAreRead(mock, () => adapter.deleteRole('staff'))
+    await adapter.deleteRole('editor')
+    expect((await adapter.listRoles()).map((r) => r.id)).toEqual(['viewer'])
+  })
+
+  it('reports a role that changed before each of five writes and rejects, once the others have lost the edge', async () => {
+    const { adapter, mock } = await seeded()
+    await adapter.saveRole({ id: 'lead', inherits: ['editor'], name: 'Lead', permissions: [] })
+    let saves = 0
+    // Another admin saves staff just before each write, each time with its parents in the other order.
+    beforeEachWriteOf(mock, 'staff', () =>
+      adapter.saveRole({ ...staff, inherits: ++saves % 2 === 1 ? ['viewer', 'editor'] : ['editor', 'viewer'] }),
+    )
+    const run = await warnedWhile(() => adapter.deleteRole('editor'))
+    expect({
+      ...run,
+      lead: await inheritsOf(adapter, 'lead'),
+      writesOfStaff: mock.accessRole.updateMany.mock.calls.filter(([args]) => args.where.id === 'staff').length,
+    }).toEqual({
+      lead: [],
+      outcome:
+        'IamPrismaAdapter: role "staff" changed before each of 5 writes that would take away its inherits edge to "editor"',
+      warned: [
+        '[@gentleduck/iam:prisma] unfinished sweep "roles:editor": the role was deleted but role "staff" may still ' +
+          'inherit it: that row changed before each of 5 writes. Call deleteRole again.',
+      ],
+      writesOfStaff: 5,
+    })
+  })
+
+  it('reports and rejects on a client whose accessRole has no updateMany, and stores nothing over the roles', async () => {
+    const mock = makePrismaMock()
+    const { updateMany: _, ...accessRole } = mock.accessRole
+    const adapter = new IamPrismaAdapter({ ...mock, accessRole })
+    for (const role of [viewer, editor, staff]) await adapter.saveRole(role)
+    const run = await warnedWhile(() => adapter.deleteRole('editor'))
+    expect({ ...run, roles: (await adapter.listRoles()).map((r) => [r.id, r.inherits ?? []]) }).toEqual({
+      outcome:
+        'IamPrismaAdapter: role "staff" still inherits "editor": this client has no accessRole.updateMany to take that ' +
+        'edge away',
+      roles: [
+        ['viewer', []],
+        ['staff', ['editor', 'viewer']],
+      ],
+      warned: [
+        '[@gentleduck/iam:prisma] unfinished sweep "roles:editor": the role was deleted but role "staff" still ' +
+          'inherits it: this client has no accessRole.updateMany. Pass a client that has it, then call deleteRole again.',
+      ],
+    })
+  })
+
+  // SECURITY: a role that keeps the edge gives its holders a role saved again under the deleted id.
+  it('goes on past a role row it cannot read, and rejects with IAM_UNREADABLE_ROLE once the others lost the edge', async () => {
+    const mock = makePrismaMock()
+    const adapter = new IamPrismaAdapter(mock)
+    for (const role of [viewer, editor]) await adapter.saveRole(role)
+    // Read before staff. Its `permissions` is a string, so the adapter cannot read the row.
+    const broken = { id: 'broken', inherits: ['editor'], name: 'Broken', permissions: 'not-an-array' }
+    await mock.accessRole.upsert({ create: broken, update: broken, where: { id: 'broken' } })
+    await adapter.saveRole(staff)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const refused = await adapter.deleteRole('editor').then(
+      () => false,
+      (err: unknown) => hasIamErrorCode(err, 'IAM_UNREADABLE_ROLE'),
+    )
+    warn.mockRestore()
+    expect({ refused, staff: await inheritsOf(adapter, 'staff') }).toEqual({ refused: true, staff: ['viewer'] })
+  })
+
+  // On SQLite Prisma compares a `Json` column as the text it holds, so a row another writer spelled otherwise never
+  // equals what was read from it. There the rewrite compares the `updatedAt` Prisma sets on each write instead.
+  describe('on SQLite, where Prisma compares a JSON column as text', () => {
+    it('takes the edge away from a row whose text is spelled otherwise', async () => {
+      const { adapter, mock } = await seeded({ jsonAsText: true, updatedAt: true })
+      mock.spellInherits('staff', '["editor", "viewer"]')
+      await adapter.deleteRole('editor')
+      expect(await inheritsOf(adapter, 'staff')).toEqual(['viewer'])
+    })
+
+    it('and keeps an inherit a saveRole took away just before the write that compares updatedAt', async () => {
+      const { adapter, mock } = await seeded({ jsonAsText: true, updatedAt: true })
+      mock.spellInherits('staff', '["editor", "viewer"]')
+      let writes = 0
+      beforeEachWriteOf(mock, 'staff', async () => {
+        if (++writes === 2) await adapter.saveRole({ ...staff, inherits: ['editor'] })
+      })
+      await adapter.deleteRole('editor')
+      expect(await inheritsOf(adapter, 'staff')).toEqual([])
+    })
+
+    it('reports a row without updatedAt and rejects, and saving that role again lets deleteRole finish', async () => {
+      const { adapter, mock } = await seeded({ jsonAsText: true })
+      mock.spellInherits('staff', '["editor", "viewer"]')
+      const run = await warnedWhile(() => adapter.deleteRole('editor'))
+      const kept = await inheritsOf(adapter, 'staff')
+      await adapter.saveRole(staff)
+      await adapter.deleteRole('editor')
+      expect({ ...run, kept, now: await inheritsOf(adapter, 'staff') }).toEqual({
+        kept: ['editor', 'viewer'],
+        now: ['viewer'],
+        outcome:
+          'IamPrismaAdapter: role "staff" could not be compared with what was read from it, so its inherits edge to ' +
+          '"editor" was not taken away',
+        warned: [
+          '[@gentleduck/iam:prisma] unfinished sweep "roles:editor": the role was deleted but role "staff" may still ' +
+            'inherit it: that row does not compare equal to what was read from it, and has no updatedAt to compare ' +
+            'instead. Save that role again, then call deleteRole again.',
+        ],
+      })
+    })
   })
 })
 

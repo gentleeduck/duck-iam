@@ -238,6 +238,28 @@ function sqlPrisma(pool: Pool, notIncludesNull: boolean): IamPrisma.ILike {
 
   const policies = store<IamPrisma.IPolicyRow, { id: string }>('access_policy', 'id', POLICY_FIELDS)
   const roles = store<IamPrisma.IRoleRow, { id: string }>('access_role', 'id', ROLE_FIELDS)
+  /**
+   * `accessRole.updateMany`, which `deleteRole` takes an `inherits` edge away with. `{ equals }` compares the JSON the
+   * column holds, as Prisma's filter on a `Json` field does here.
+   */
+  const updateRoles = async (args: { data: Record<string, unknown>; where: Record<string, unknown> }) => {
+    const values: unknown[] = []
+    const json = (v: unknown): unknown => (v !== null && typeof v === 'object' ? JSON.stringify(v) : v)
+    const sets = Object.entries(args.data).map(([f, v]) => {
+      values.push(json(v))
+      return `${column(f)} = $${values.length}`
+    })
+    const clauses = Object.entries(args.where).map(([f, v]) => {
+      if (v !== null && typeof v === 'object' && 'equals' in v) {
+        values.push(JSON.stringify(v.equals))
+        return `${column(f)} = $${values.length}::jsonb`
+      }
+      values.push(v)
+      return `${column(f)} = $${values.length}`
+    })
+    const res = await pool.query(`UPDATE access_role SET ${sets.join(', ')} WHERE ${clauses.join(' AND ')}`, values)
+    return { count: res.rowCount ?? 0 }
+  }
   const attrs = store<IamPrisma.IAttrRow, { subjectId: string }>('access_subject_attr', 'subjectId', [
     'subjectId',
     'data',
@@ -297,7 +319,7 @@ function sqlPrisma(pool: Pool, notIncludesNull: boolean): IamPrisma.ILike {
       },
     },
     accessPolicy: policies,
-    accessRole: roles,
+    accessRole: { ...roles, updateMany: updateRoles },
     accessSubjectAttr: {
       findUnique: attrs.findUnique,
       upsert: attrs.upsert,

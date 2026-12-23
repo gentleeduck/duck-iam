@@ -75,7 +75,13 @@ export namespace IamPrisma {
   /** Structural Prisma client shape, so `@prisma/client` is not a dependency; your client needs these models. */
   export interface ILike {
     accessPolicy: IModelOps<IPolicyRow>
-    accessRole: IModelOps<IRoleRow>
+    /**
+     * NOTE: `updateMany` is optional, so a client of your own without it still fits. `deleteRole` takes an `inherits`
+     * edge away with it, and without it rejects when a role inherits the deleted one. Every Prisma client has it.
+     */
+    accessRole: IModelOps<IRoleRow> & {
+      updateMany?(args: { where: Record<string, unknown>; data: Record<string, unknown> }): Promise<{ count: number }>
+    }
     accessAssignment: {
       findMany(args: {
         where: { subjectId: string; roleId?: string; scope?: string | null }
@@ -160,6 +166,35 @@ function grantsOf(
  */
 function isSameStoredGrant(a: IamPrisma.IAssignmentRow, b: IamPrisma.IAssignmentRow): boolean {
   return a.subjectId === b.subjectId && a.roleId === b.roleId && (a.scope ?? null) === (b.scope ?? null)
+}
+
+/** How many times the inherits rewrite writes one role row back before it gives up on a row that keeps changing. */
+const REWRITE_TRIES = 5
+
+/** The `updatedAt` Prisma sets on each write of a row, or `undefined` for a model without one. */
+function updatedAtOf(row: IamPrisma.IRoleRow): Date | undefined {
+  const at: unknown = Reflect.get(row, 'updatedAt')
+  return at instanceof Date ? at : undefined
+}
+
+/**
+ * Whether role row `now` still holds the `inherits` of `read`, and with `byUpdatedAt` its `updatedAt` too.
+ * INFO: the rows hold the JSON Prisma decoded, a string array once `_readRole` has passed `read`.
+ */
+function isSameStoredInherits(now: IamPrisma.IRoleRow, read: IamPrisma.IRoleRow, byUpdatedAt: boolean): boolean {
+  if (JSON.stringify(now.inherits) !== JSON.stringify(read.inherits)) return false
+  return !byUpdatedAt || updatedAtOf(now)?.getTime() === updatedAtOf(read)?.getTime()
+}
+
+/**
+ * Warns that role `rowId` may still inherit the deleted `deletedId`, and returns the error `deleteRole` rejects with.
+ * NOTE: `console.warn`, as for an unreadable row, because this adapter takes no options object.
+ */
+function unfinishedRewrite(rowId: string, deletedId: string, warning: string, error: string): Error {
+  console.warn(
+    `[@gentleduck/iam:prisma] unfinished sweep "roles:${deletedId}": the role was deleted but role "${rowId}" ${warning}`,
+  )
+  return new Error(`IamPrismaAdapter: role "${rowId}" ${error}`)
 }
 
 /**
@@ -354,12 +389,82 @@ export class IamPrismaAdapter<
     await this._prisma.accessAssignment.deleteMany({ where: { roleId: id } })
     await this._prisma.accessRole.deleteMany({ where: { id } })
     await this._prisma.accessAssignment.deleteMany({ where: { roleId: id } })
+    await this._disinheritEverywhere(id)
+  }
+
+  /**
+   * Writes every role that inherits `deletedId` back without that edge. A row it cannot read or write does not stop the
+   * others; the first error is thrown once they are done.
+   */
+  private async _disinheritEverywhere(deletedId: string): Promise<void> {
+    let failure: { error: unknown } | undefined
     for (const row of await this._prisma.accessRole.findMany()) {
-      const role = this._readRole(row)
-      const stripped = iamRoleWithoutInherit(role, id)
-      if (stripped === null) continue
-      const data = fromRole(stripped)
-      await this._prisma.accessRole.upsert({ create: data, update: data, where: { id: stripped.id } })
+      try {
+        await this._disinherit(row, deletedId)
+      } catch (error) {
+        failure ??= { error }
+      }
+    }
+    if (failure !== undefined) throw failure.error
+  }
+
+  /**
+   * Takes the edge to `deletedId` out of the `inherits` of role row `read`, only while the row still holds what was read.
+   * SECURITY: the rows are read once for the whole rewrite. Up to 6.0.0 each was upserted whole as read, which undid a
+   * `saveRole` made since, a permission or an inherit it took away included, and created again a role deleted since.
+   * Now `updateMany`, which creates no row, writes `inherits` alone, where it still holds what was read. A row that
+   * changed is written from what it holds now, {@link REWRITE_TRIES} times at most.
+   * NOTE: SQLite compares a `Json` column as the text it holds, so a row another writer spelled otherwise never equals
+   * what was read from it. Such a row is compared by its `updatedAt` instead, which a second write within the same
+   * millisecond leaves as it was.
+   */
+  private async _disinherit(read: IamPrisma.IRoleRow, deletedId: string): Promise<void> {
+    const model = this._prisma.accessRole
+    let row: IamPrisma.IRoleRow | null = read
+    let byUpdatedAt = false
+    for (let tries = 0; row !== null; tries++) {
+      const stripped = iamRoleWithoutInherit(this._readRole(row), deletedId)
+      if (stripped === null) return
+      if (model.updateMany === undefined) {
+        throw unfinishedRewrite(
+          row.id,
+          deletedId,
+          'still inherits it: this client has no accessRole.updateMany. Pass a client that has it, then call ' +
+            'deleteRole again.',
+          `still inherits "${deletedId}": this client has no accessRole.updateMany to take that edge away`,
+        )
+      }
+      if (tries === REWRITE_TRIES) {
+        throw unfinishedRewrite(
+          row.id,
+          deletedId,
+          `may still inherit it: that row changed before each of ${REWRITE_TRIES} writes. Call deleteRole again.`,
+          `changed before each of ${REWRITE_TRIES} writes that would take away its inherits edge to "${deletedId}"`,
+        )
+      }
+      const held = byUpdatedAt ? { updatedAt: updatedAtOf(row) } : { inherits: { equals: row.inherits } }
+      const { count } = await model.updateMany({
+        data: { inherits: stripped.inherits ?? [] },
+        where: { id: row.id, ...held },
+      })
+      if (count > 0) return
+      const now: IamPrisma.IRoleRow | null = await this._findExact(model, row.id, 'skip')
+      if (now !== null && isSameStoredInherits(now, row, byUpdatedAt)) {
+        if (byUpdatedAt || updatedAtOf(now) === undefined) {
+          const instead = byUpdatedAt
+            ? ', by its inherits or its updatedAt'
+            : ', and has no updatedAt to compare instead'
+          throw unfinishedRewrite(
+            row.id,
+            deletedId,
+            `may still inherit it: that row does not compare equal to what was read from it${instead}. Save that ` +
+              'role again, then call deleteRole again.',
+            `could not be compared with what was read from it, so its inherits edge to "${deletedId}" was not taken away`,
+          )
+        }
+        byUpdatedAt = true
+      }
+      row = now
     }
   }
 

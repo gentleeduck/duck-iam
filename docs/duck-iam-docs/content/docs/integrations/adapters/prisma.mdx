@@ -221,7 +221,8 @@ export namespace IamPrisma {
       deleteMany(args: { where: { id: string } }): Promise<{ count: number }>
     }
     accessRole: {
-      /* findMany, findUnique, upsert, deleteMany over IRoleRow */
+      /* findMany, findUnique, upsert, deleteMany over IRoleRow, and: */
+      updateMany?(args: { where: Record<string, unknown>; data: Record<string, unknown> }): Promise<{ count: number }>
     }
     accessAssignment: {
       findMany(args: { where: { subjectId: string; roleId?: string; scope?: string | null }; take?: number }): Promise<IAssignmentRow[]>
@@ -236,6 +237,8 @@ export namespace IamPrisma {
   }
 }
 ```
+
+`accessRole.updateMany` is optional, so a client of your own without it still fits. `deleteRole` takes the deleted role out of the roles that inherit it with it, and without it rejects whenever a role does. Every Prisma client has it.
 
 Row shapes are exported alongside it: `IamPrisma.IPolicyRow`, `IRoleRow`, `IAssignmentRow`, `IAttrRow`. Note that `IAssignmentRow` is only `{ subjectId, roleId, scope }`: the adapter never reads `id` or `createdAt`.
 
@@ -317,7 +320,7 @@ The unique index over `subjectId`, `roleId` and `scope` is what `updateAssignmen
 | `getSubjectAttributes(id)` | `accessSubjectAttr.findUnique({ where: { subjectId } })`, refused when it answers another spelling |
 | `setSubjectAttributes(id, attrs)` | read, merge in JavaScript, `accessSubjectAttr.upsert` |
 
-`deleteRole(id)` reads the role first and refuses one stored under another spelling. Then it is `accessRole.deleteMany({ where: { id } })`, and the relation's `onDelete: Cascade` removes that role's assignments with it. It then reads every role and saves again each one that inherited the deleted id, without that id. Both deletes use `deleteMany` rather than `delete` because Prisma's `delete` raises `P2025` when nothing matches, so deleting a row that is already gone threw here and no-opped on the other five adapters.
+`deleteRole(id)` reads the role first and refuses one stored under another spelling. Then it is `accessRole.deleteMany({ where: { id } })`, and the relation's `onDelete: Cascade` removes that role's assignments with it. It then reads every role, and writes the `inherits` of each one that inherited the deleted id without that id, with `accessRole.updateMany`, only where the row still holds what was read. See [`deleteRole` and a write made meanwhile](#deleterole-and-a-write-made-meanwhile). Both deletes use `deleteMany` rather than `delete` because Prisma's `delete` raises `P2025` when nothing matches, so deleting a row that is already gone threw here and no-opped on the other five adapters.
 
 ## Transactions and consistency
 
@@ -331,7 +334,7 @@ Otherwise every call is independent:
 | `assignRole` | `findMany`, then `create` when absent | idempotent; atomicity comes from the unique index, not the read |
 | `revokeRole` | one `deleteMany` | yes |
 | `deletePolicy` | `findUnique`, then one `deleteMany` | the `deleteMany` is; the read only looks for another spelling |
-| `deleteRole` | `findUnique`, `deleteMany`, `findMany`, then one `upsert` per role that inherited it | **no**: only the role and its grants go together |
+| `deleteRole` | `findUnique`, `deleteMany`, `findMany`, then per role that inherited it one `updateMany`, and a `findUnique` when that row changed | **no**: only the role and its grants go together |
 | `setSubjectAttributes` | `findUnique`, merge in JS, `upsert` | **no**: read-modify-write |
 | `updateAssignmentScope` | `findMany` for each scope, `deleteMany`, `updateMany` | **no**: four statements |
 
@@ -346,6 +349,16 @@ Otherwise every call is independent:
 <Callout tone="warning" title="`setSubjectAttributes` can lose a concurrent write">
   The merge is `{ ...existing, ...attrs }` computed in the adapter between a read and an upsert. Two concurrent patches to the same subject can leave only one. Wrap the call in an interactive transaction with `SELECT … FOR UPDATE` semantics, or write the patch with a raw `jsonb ||`, if that matters for your workload.
 </Callout>
+
+### `deleteRole` and a write made meanwhile
+
+`deleteRole` reads every role once, then takes the deleted id out of each role that inherits it. It writes `inherits` alone, with `updateMany`, and only where the row still holds the `inherits` it read. `updateMany` creates no row, so a role another admin deleted meanwhile stays deleted, and a `saveRole` made meanwhile keeps what it saved. When the row has changed, the adapter reads it again and writes from what it holds now, five times at most. A row that changed before each of those writes is reported with `console.warn`, as `[@gentleduck/iam:prisma] unfinished sweep "roles:<id>": <message>`, and `deleteRole` rejects once the other roles are written. The role and its grants are gone by then. Call `deleteRole` again: it takes away the edges that are left.
+
+Postgres compares the shipped `String[]` as arrays, in order. MySQL compares a `Json` column as a set, so a save meanwhile that only reorders the parents, or names one twice, is written over, with the same parents. SQLite compares a `Json` column as the text it holds. A row whose `inherits` another writer stored with other spacing or escapes never equals what was read from it, so there the adapter compares the row's `updatedAt` instead, which a second write within the same millisecond leaves as it was. A table without `updatedAt` cannot be compared that way. `deleteRole` then reports the row and rejects: save that role again, which stores the text as Prisma writes it, then call `deleteRole` again.
+
+A role row the adapter cannot read is reported, the other roles are still written, and `deleteRole` rejects with `IAM_UNREADABLE_ROLE` once they are. Fix or delete that row, then call `deleteRole` again, since the row may inherit the deleted role too. A client without `accessRole.updateMany` cannot take the edges away: `deleteRole` reports each role that inherits the deleted one and rejects. Pass a client that has it, then call `deleteRole` again.
+
+Up to 6.0.0 `deleteRole` upserted each of those roles whole, as it had read them. A `saveRole` that landed meanwhile was undone, a permission or an inherit it took away included, and a role another admin deleted meanwhile was stored again. A row it could not read stopped the rewrite, so the roles after it kept their edge.
 
 ## Scope
 
