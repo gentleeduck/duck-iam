@@ -591,14 +591,14 @@ describe('text that is not well-formed, against a real SQLite engine', () => {
     version: 1,
   })
 
-  function store() {
+  function store(cacheTTL = 0) {
     const { db, raw } = makeEngine([])
     const errors: unknown[] = []
     const told: [string, string][] = []
     const adapter = adapterFor('sqlite', db)
     const engine = new IamEngine({
       adapter,
-      cacheTTL: 0,
+      cacheTTL,
       hooks: {
         onError: (err) => {
           errors.push(err)
@@ -693,6 +693,31 @@ describe('text that is not well-formed, against a real SQLite engine', () => {
     await engine.admin.deleteRole('r\uDBFF')
     expect((await adapter.listRoles()).map((r) => r.id)).toEqual(['admin'])
     expect(column('select count(*) from iam_assignments')).toEqual([0])
+  })
+
+  // SECURITY: the store takes the grant of x\uFFFD on a revoke by x\uD800, so the cached check for x\uFFFD must go too.
+  it('revokeRole by x\\uD800 ends the cached check of x\\uFFFD, whose grant SQLite took', async () => {
+    const { adapter, column, engine } = store(60_000)
+    await adapter.saveRole(admin)
+    await adapter.assignRole('x\uFFFD', 'admin')
+    expect(await engine.can('x\uFFFD', 'delete', post)).toBe(true)
+
+    await engine.admin.revokeRole('x\uD800', 'admin')
+    expect(column('select count(*) from iam_assignments')).toEqual([0])
+    expect(await engine.can('x\uFFFD', 'delete', post)).toBe(false)
+  })
+
+  it('deleteRole by r\\uD800 ends the cached checks of the holders of r\\uFFFD, the role SQLite deleted', async () => {
+    const { adapter, engine } = store(60_000)
+    await adapter.saveRole({ id: 'r\uFFFD', name: 'Lone', permissions: [] })
+    await adapter.assignRole('alice', 'r\uFFFD')
+    const allow = { ...read('allow', 'post'), actions: ['delete'] }
+    await adapter.savePolicy(policy('allow-lone', [allow], { roles: ['r\uFFFD'] }))
+    expect(await engine.can('alice', 'delete', post)).toBe(true)
+
+    await engine.admin.deleteRole('r\uD800')
+    expect(await adapter.listRoles()).toEqual([])
+    expect(await engine.can('alice', 'delete', post)).toBe(false)
   })
 
   // SECURITY: an edge left to a deleted role re-attaches to a role saved again under its id.

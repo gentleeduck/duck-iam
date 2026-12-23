@@ -1598,7 +1598,9 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   deny after it not. `revokeRole`, `revokeRoles`, `deleteRole` and `deletePolicy`
   take such ids, so what 6.0.0 stored under them can still be removed. The store
   looks the id up as U+FFFD, so such a revoke also takes the grant away from the
-  U+FFFD form of the id.
+  U+FFFD form of the id. `invalidateSubject` and `invalidateRoles` drop the cached
+  checks of that form too and publish both forms, so no engine serves the grant
+  or the role the store took until `cacheTTL` ends.
 - **The validator is lazily imported** (~7 KB gzipped) and memoised, so only the
   first admin write waits for it.
 - **`savePolicy`, `saveRole` and `import` refuse a write the engine would not load.**

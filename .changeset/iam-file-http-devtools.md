@@ -58,7 +58,9 @@ an id or scope on a grant and on `setAttributes`, and a policy or role with such
 Names, descriptions and metadata are not checked, since nothing compares them. Revokes and deletes still take such ids.
 On the Drizzle and Prisma adapters, `deleteRole('r\uD800')` deletes the role kept as `r\uFFFD`, and now also the
 `inherits` edges that name it in either form. 6.0.0 left those edges, so a role saved again as `r\uFFFD` was inherited
-again by the roles that had inherited the deleted one.
+again by the roles that had inherited the deleted one. Such a revoke or delete now also ends the cached checks of the
+U+FFFD form, on this engine and on every peer the invalidator reaches. In 6.0.0 the store took the grant or the role of
+that form, and the checks cached for it went on allowing until `cacheTTL` ended.
 
 **A 6.0.0 store can hold rows written that way.** Grants and attributes written for such a subject id are kept under
 its U+FFFD form, which now reads them, and a revoke with the original id also takes a grant away from the U+FFFD form.

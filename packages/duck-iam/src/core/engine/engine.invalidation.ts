@@ -1,5 +1,7 @@
 // Cache and in-flight invalidation, kept out of the engine class. Each function takes its caches explicitly.
 
+import { iamAsRoleLiteral } from '../../shared/tenant-literals'
+import { asKeptAsUtf8, LONE_SURROGATE } from '../../shared/well-formed'
 import { toErrorMessage } from '../errors/normalize'
 import { addToBucket } from '../evaluate/evaluate.libs'
 import type { AccessControl, IamRequest } from '../types'
@@ -84,6 +86,8 @@ export function invalidateAll<TRole extends string>(bag: IEngineCacheBag<TRole>,
 /**
  * Drops one subject's resolved roles.
  * NOTE: an unusable `subjectId` is ignored, not thrown: it may come from a peer, and an eviction stays quiet.
+ * SECURITY: a store that keeps text as UTF-8 reads and writes an id with half of a surrogate pair as its U+FFFD form,
+ * so a revoke by such an id took the grant of that form. Its cached check goes too, here and at every peer.
  */
 export function invalidateSubject<TRole extends string>(
   bag: IEngineCacheBag<TRole>,
@@ -91,6 +95,15 @@ export function invalidateSubject<TRole extends string>(
   opts: { broadcast?: boolean },
 ): void {
   if (typeof subjectId !== 'string' || subjectId.length === 0 || subjectId.length > 1024) return
+  dropSubject(bag, subjectId, opts)
+  if (LONE_SURROGATE.test(subjectId)) dropSubject(bag, asKeptAsUtf8(subjectId), opts)
+}
+
+function dropSubject<TRole extends string>(
+  bag: IEngineCacheBag<TRole>,
+  subjectId: string,
+  opts: { broadcast?: boolean },
+): void {
   bag.subjectCache.delete(subjectId)
   bag.inFlight.subjects.delete(subjectId)
   if (opts.broadcast !== false && bag.invalidator) {
@@ -138,6 +151,8 @@ function rolesReaching(roles: readonly AccessControl.IRole[], roleId: string): S
 /**
  * Drops the role caches, the RBAC projection and the merged view wholesale, since inheritance can reach anyone.
  * `roleIdInput` only narrows the subject sweep; an unusable id sweeps every subject (see {@link invalidateSubject}).
+ * SECURITY: an id with half of a surrogate pair also sweeps the holders of its U+FFFD form, which a store that keeps
+ * text as UTF-8 deleted or changed in its place, and goes to the peers in both forms.
  */
 export function invalidateRoles<TRole extends string>(
   bag: IEngineCacheBag<TRole>,
@@ -165,6 +180,7 @@ export function invalidateRoles<TRole extends string>(
     bag.subjectCache.clear()
   } else {
     const affected = rolesReaching(graph, roleId)
+    if (LONE_SURROGATE.test(roleId)) for (const id of rolesReaching(graph, asKeptAsUtf8(roleId))) affected.add(id)
     for (const [subjectId, subject] of bag.subjectCache.entries()) {
       const inRoles = subject.roles.some((role) => affected.has(role))
       const inScoped = subject.scopedRoles?.some((sr) => affected.has(sr.role)) ?? false
@@ -173,6 +189,9 @@ export function invalidateRoles<TRole extends string>(
   }
   if (opts.broadcast !== false && bag.invalidator) {
     publishQuietly(bag, { kind: 'roles', roleId })
+    if (roleId !== undefined && LONE_SURROGATE.test(roleId)) {
+      publishQuietly(bag, { kind: 'roles', roleId: iamAsRoleLiteral<TRole>(asKeptAsUtf8(roleId)) })
+    }
   }
 }
 

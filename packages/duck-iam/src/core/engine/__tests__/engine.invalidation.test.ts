@@ -138,6 +138,51 @@ describe('invalidateSubject', () => {
   })
 })
 
+// SECURITY: a store that keeps text as UTF-8 reads and writes `x\uD800` as `x\uFFFD`, so a revoke by the first form
+// takes the grant of the second, and the cached check for the second has to go with it, here and at every peer.
+describe('an id with half of a surrogate pair', () => {
+  it('invalidateSubject drops the U+FFFD form too, and tells the peers both', () => {
+    const { bag, publish } = makeFullBag()
+    bag.subjectCache.set('x\uFFFD', subject('x\uFFFD', ['admin']))
+    bag.inFlight.subjects.set('x\uFFFD', Promise.resolve(subject('x\uFFFD')))
+    invalidateSubject(bag, 'x\uD800', {})
+    expect(left(bag).cached.subjects).toEqual(['a', 'b'])
+    expect(left(bag).loading.subjects).toEqual(['a', 'b'])
+    expect(publish.mock.calls).toEqual([
+      [{ kind: 'subject', subjectId: 'x\uD800' }],
+      [{ kind: 'subject', subjectId: 'x\uFFFD' }],
+    ])
+  })
+
+  it('invalidateRoles drops the holders of the U+FFFD form too, and tells the peers both', () => {
+    const { bag, publish } = makeFullBag()
+    bag.roleCache.set('all', [role('admin'), role('viewer'), role('r\uFFFD'), role('staff', ['r\uFFFD'])])
+    bag.subjectCache.set('c', subject('c', ['r\uFFFD']))
+    bag.subjectCache.set('d', subject('d', ['staff']))
+    invalidateRoles(bag, 'r\uDBFF' as Role, {})
+    expect(left(bag).cached.subjects).toEqual(['a', 'b'])
+    expect(publish.mock.calls).toEqual([[{ kind: 'roles', roleId: 'r\uDBFF' }], [{ kind: 'roles', roleId: 'r\uFFFD' }]])
+  })
+
+  it('an event from a peer drops both forms and is not sent on', () => {
+    const { bag, publish } = makeFullBag()
+    bag.subjectCache.set('x\uFFFD', subject('x\uFFFD'))
+    bag.roleCache.set('all', [role('r\uFFFD')])
+    bag.subjectCache.set('c', subject('c', ['r\uFFFD']))
+    invalidateSubject(bag, 'x\uD800', { broadcast: false })
+    invalidateRoles(bag, 'r\uD800' as Role, { broadcast: false })
+    expect(left(bag).cached.subjects).toEqual(['a', 'b'])
+    expect(publish).not.toHaveBeenCalled()
+  })
+
+  // Control: a whole pair is one character, which every store keeps as it is.
+  it('a whole pair names one subject, so one event goes out', () => {
+    const { bag, publish } = makeFullBag()
+    invalidateSubject(bag, 'x\u{1F986}', {})
+    expect(publish.mock.calls).toEqual([[{ kind: 'subject', subjectId: 'x\u{1F986}' }]])
+  })
+})
+
 describe('invalidatePolicies', () => {
   it('clears policyCache + mergedPolicyCache + their in-flight slots but leaves roles and subjects', () => {
     const { bag, publish } = makeFullBag()
