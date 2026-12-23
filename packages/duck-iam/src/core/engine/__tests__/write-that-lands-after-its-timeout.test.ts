@@ -403,6 +403,28 @@ describe('a write the store applies after the adapter gave up on it', () => {
       name: 'it never answers',
       settledAt: T,
     },
+    // The adapter gives up first, at 30 ms. The store applies the revoke at 90: more than adapterTimeoutMs after that,
+    // and within three times adapterTimeoutMs of when the write went out, as the docs allow it. The check at 80 caches
+    // the grant again, so the clear twice adapterTimeoutMs after the failure, at 110 ms, is the one that drops it.
+    {
+      applyMs: 90,
+      answer: 'when-applied',
+      checkAt: [25, 80],
+      http: { retries: 0, timeoutMs: 30 },
+      name: 'it gives up first, and the store applies the write more than adapterTimeoutMs after that',
+      settledAt: 30,
+    },
+    // The engine times out first, at 40 ms, and clears again at 120. The adapter goes on until its own timeout, at 150,
+    // and the store applies the revoke at 200. The check at 170 reads the grant, which the store still holds, and caches
+    // it. A failure that settles late gets a clear of its own twice adapterTimeoutMs later, at 230 ms, which drops it.
+    {
+      applyMs: 200,
+      answer: 'when-applied',
+      checkAt: [41, 170],
+      http: { retries: 0, timeoutMs: 150 },
+      name: 'its own timeout is longer than adapterTimeoutMs, and it gives up before the store applies',
+      settledAt: 150,
+    },
   ] as const
 
   it.each(CASES)('drops the grant on both engines once the store applies it: $name', async (c) => {
