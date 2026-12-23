@@ -54,6 +54,17 @@ import type { Pg } from '@gentleduck/iam/adapters/drizzle/pg'
     bunx drizzle-kit generate
     bunx drizzle-kit migrate
     ```
+
+    On MySQL, use these two commands rather than `drizzle-kit push`. Push makes the tables in an empty database, but every push after that stops with `Expected string, received null`: drizzle-kit 0.31 cannot read back the expression in `uq_iam_assignments_subject_role_scope`. On 6.0.0 push fails the same way, and in an empty database it makes no tables at all.
+
+    On MySQL before 6.0.1, drizzle-kit 0.31 wrote one line of this first migration wrong: it quoted the expression of `uq_iam_assignments_subject_role_scope` as column names. MySQL refuses that migration, and `drizzle-kit migrate` stops without a message and makes no tables. 6.0.1 declares the index so that drizzle-kit writes it right. On 6.0.0, fix that line in the generated file before you migrate, and nothing else:
+
+    ```sql
+    -- drizzle-kit wrote:
+    CONSTRAINT `uq_iam_assignments_subject_role_scope` UNIQUE(`subject_id`,`role_id`,`(coalesce(`scope``,` ''))`),
+    -- make it:
+    CONSTRAINT `uq_iam_assignments_subject_role_scope` UNIQUE(`subject_id`,`role_id`,(coalesce(`scope`, ''))),
+    ```
   </Step>
   <Step>
     **Construct the adapter** with the `db`, the four tables, and the operators. `or` is optional and only slower without it. Without `isNull` scope moves do nothing, so pass it. The adapter warns about either at construction.
@@ -210,7 +221,7 @@ All three define the same four tables with the same names and the same column na
 | Import | `@gentleduck/iam/adapters/drizzle/pg` | `…/drizzle/mysql` | `…/drizzle/sqlite` |
 | `json` mode | `'native'` | `'native'` | **`'string'` required** |
 | Payload columns | `jsonb` | `json` | `text` |
-| Id / name columns | `text` | `varchar(191)` | `text` |
+| Id / name columns | `text` | `varchar(191)`; ids and scopes in `utf8mb4_0900_bin`, MySQL 8.0.17+ | `text` |
 | `description` | `text` | `varchar(1024)` | `text` |
 | Timestamps | `timestamptz`, `defaultNow()` | `datetime(3)` defaulting to `CURRENT_TIMESTAMP(3)` | `integer` epoch-ms, defaulting to `unixepoch() * 1000` |
 | `algorithm` | `pgEnum` named `iam_combine_algorithm`, exported as `combineAlgorithm` | `mysqlEnum` | `text` plus `ch_iam_policies_algorithm_valid` CHECK |
@@ -245,6 +256,31 @@ So the pg schema declares a custom column type that keeps `±Infinity` as number
 
 `dialect` and `json` are independent knobs. `dialect` picks the write API (conflict handling); `json` picks the encoding. MySQL uses `dialect: 'mysql'` with `json: 'native'`; SQLite uses `dialect: 'sqlite'` with `json: 'string'`.
 
+### MySQL compares ids byte for byte
+
+Every MySQL column that holds an id or a scope uses the collation `utf8mb4_0900_bin`. So `alice`, `ALICE`, `Alíce` and `alice ` (with a trailing space) are four different subjects, as they are on Postgres and SQLite. That collation needs MySQL 8.0.17 or later.
+
+Before 6.0.1 these columns had the database default, `utf8mb4_0900_ai_ci` on MySQL 8, which ignores case and accents. A database whose default is `utf8mb4_unicode_ci` or `utf8mb4_general_ci`, as many made before MySQL 8 are, ignores trailing spaces as well. `ALICE` read the grants and attributes of `alice`, `revokeRole('DAVE', ...)` removed the grant of `dave`, and saving a role as `ADMIN` overwrote `admin`. The schema does not use `utf8mb4_bin` instead, because that one ignores trailing spaces and would still take `alice ` for `alice`.
+
+On MySQL the adapter also checks every row it reads, and keeps only the rows whose ids are exactly the ones it asked for. On a table not yet migrated, that stops another spelling from reading a subject's grants, or a role or policy. Where reading the other spelling's row as no row would be unsafe, the adapter refuses with `IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'` instead:
+
+- Reading attributes stored only under another spelling of the subject. Read as no attributes, `ERIN` would pass a deny that tests the `suspended` of `erin`, so every check for `ERIN` is denied, and `onError` gets the refusal.
+- Saving a policy, a role or attributes while another spelling of that id is stored, where 6.0.0 overwrote the stored row.
+- Deleting a policy or a role while another spelling of that id is stored. The delete would take the role of `admin` for `ADMIN`, and leave the `inherits` edges that name `admin`, so a role made again as `admin` would go to the holders of every role that inherits it.
+- Moving a grant to another scope while a grant of another spelling sits at either scope, see [Moving an assignment between scopes](#moving-an-assignment-between-scopes).
+
+It does not cover everything there, so migrate as [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids) says. Until then:
+
+- `revokeRole` and `revokeRoleMany` still remove the grants of every spelling. They only take access away.
+- A grant to `ALICE` while `alice` holds the same role in the same scope is skipped as a duplicate.
+- A subject whose attributes are stored only under another spelling is denied every check, as above, even a check that only tests roles. Its own `setSubjectAttributes` is refused too.
+
+<Callout tone="warning" title="Until the migration runs, someone else can lock a user out">
+  In an app that lets people choose their ids, one user can get another denied every check. Sign up as `ALICE`, or as `alice ` with a trailing space on a table that ignores trailing spaces, and once the app stores attributes for that id, `alice` is denied every check if she has no attributes stored, and the app cannot store hers. 6.0.0 read the attributes of `ALICE` as hers, which is what 6.0.1 fixes, and reading none could let her past a deny that tests one, so the adapter refuses. The migration ends it. If people choose their ids in your app, run it before you upgrade or in the same deploy, and right after it set the attributes of both users again, since 6.0.0 kept one bag for the two: see step 1 of [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids). Deleting the attributes of `ALICE` is not a safe way around it: the app may store them again, and until it does, a deny that tests them no longer applies to `ALICE`.
+</Callout>
+
+Postgres and SQLite ship `text` columns, which compare exactly, and there the adapter takes each row as the database answers it. A table of your own with a case-insensitive type, such as Postgres `citext` or SQLite `COLLATE NOCASE`, makes `alice` and `ALICE` one subject, for reads, writes and deletes alike, as it did in 6.0.0. Use one only if your app treats them as one person. An integer or `uuid` column works the same way: the database decides which id a row belongs to.
+
 ## Transactions and consistency
 
 The adapter opens **no transactions of its own**. Most methods are one or two statements on the `db` handle you passed. To join a transaction you own, use `withClient` through the engine:
@@ -269,11 +305,11 @@ Within a single statement, what is and is not atomic:
 | the same two on MySQL | `SELECT` then `UPDATE` or `INSERT` | **no**: two round trips |
 | `assignRole` | `SELECT`, a `DELETE` when the stored grant is not active, then one insert-or-skip | **no**, but idempotent |
 | `revokeRole` | one `DELETE` | yes |
-| `deletePolicy` | one `DELETE` | yes |
-| `deleteRole` | `DELETE` (the assignments go with it), `SELECT` of all roles, one `UPDATE` per role that inherited it | **no** |
-| `getSubjectAttributes` | one `SELECT … LIMIT 1` | n/a |
+| `deletePolicy` | one `DELETE`; on MySQL a `SELECT` of the id first | the `DELETE` is; the MySQL read only looks for another spelling |
+| `deleteRole` | on MySQL a `SELECT` of the id first; then a `DELETE` of its grants, the `DELETE` of the role, its grants again, a `SELECT` of all roles, and per role that inherited it an `UPDATE` of `inherits` where it still holds what was read, then a `SELECT` of that row | **no** |
+| `getSubjectAttributes` | one `SELECT … LIMIT 1`; on MySQL without `LIMIT 1` | n/a |
 | `setSubjectAttributes` | read, merge in JavaScript, upsert | **no**: read-modify-write |
-| `updateAssignmentScope` | `SELECT` source, `SELECT` target, then `DELETE`, `UPDATE`, or both | **no**: up to four statements |
+| `updateAssignmentScope` | `SELECT` source, `SELECT` target unless both scopes are the same, then `DELETE`, `UPDATE`, or both | **no**: up to four statements |
 
 <Callout tone="warning" title="`setSubjectAttributes` can lose a concurrent write">
   The merge happens in the adapter, not the database: the current bag is read, spread with the patch, and written back whole. Two concurrent merges to the same subject can leave only one of them. Wrap the call in `db.transaction` with row-level locking, or write the patch yourself with `jsonb ||` (Postgres) / `JSON_MERGE_PATCH` (MySQL), if that matters for your workload.
@@ -295,9 +331,9 @@ On the shipped schemas that collision cannot arise: `iam_policies` and `iam_role
     F -- "no" --> H["INSERT"]
     H --> I["secondary unique collision: driver throws"]`} />
 
-So on MySQL the adapter checks for the row by `id` first and issues a plain `UPDATE` or `INSERT`. A genuine secondary-unique collision then surfaces as a thrown duplicate-entry error from the `INSERT`, matching the fail-closed behaviour of the other two dialects instead of corrupting a neighbouring row. The cost is the extra `SELECT` and the loss of atomicity noted in the table above: two concurrent `saveRole` calls for the same new id can both see nothing and both insert. The primary key rejects the loser, loudly, which is the right failure, but it is a failure a pg or sqlite deployment does not see.
+So on MySQL the adapter checks for the row by `id` first and issues a plain `UPDATE` or `INSERT`. That `SELECT` reads every row the id matches, without `LIMIT 1`, and only a row holding exactly that id counts as existing. When the table holds another spelling of the id, the save is refused with `IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'`, see [MySQL compares ids byte for byte](#mysql-compares-ids-byte-for-byte). A genuine secondary-unique collision then surfaces as a thrown duplicate-entry error from the `INSERT`, matching the fail-closed behaviour of the other two dialects instead of corrupting a neighbouring row. The cost is the extra `SELECT` and the loss of atomicity noted in the table above: two concurrent `saveRole` calls for the same new id can both see nothing and both insert. The primary key rejects the loser, loudly, which is the right failure, but it is a failure a pg or sqlite deployment does not see.
 
-`assignRole` takes the same shape at a smaller scale: `insert().values().onConflictDoNothing()` on pg and sqlite, `insert().ignore().values()` on MySQL, because MySQL's insert-ignore is a builder-order modifier rather than a trailing call. Either way a repeated `(subject, role, scope)` is a no-op, which is the idempotency the compliance suite requires. A row whose time window is not open, because it has ended or has not started, does not count as a repeat: it is deleted first, so the new grant takes its place.
+`assignRole` takes the same shape at a smaller scale: `insert().values().onConflictDoNothing()` on pg and sqlite, and on MySQL `insert().values().onDuplicateKeyUpdate()` with a `set` that writes `id` and `updated_at` back as they are. Either way a repeated `(subject, role, scope)` is a no-op, which is the idempotency the compliance suite requires, and every other error throws. Before 6.0.1 MySQL used `INSERT IGNORE`, which turns errors into warnings. It stored the first 191 characters of a longer id, and skipped a grant that a CHECK or the foreign key refused. A row whose time window is not open, because it has ended or has not started, does not count as a repeat: it is deleted first, so the new grant takes its place.
 
 ## Scope
 
@@ -323,7 +359,11 @@ rows.filter((r) => r.scope != null && isActive(r, now)).map((r) => ({ role: r.ro
 
 `updateAssignmentScope(subjectId, roleId, fromScope, toScope, actor?)` (since 5.5.0) moves a grant in place, preserving the row's `id` and `created_at` instead of destroying and recreating it. It returns `false` in two cases: `ops.isNull` was not configured, or nothing matched `fromScope`. The engine reads `false` as "no such grant" and writes nothing.
 
-When the target scope already has its own active row, the source row is deleted rather than updated, because an `UPDATE` would violate `uq_iam_assignments_subject_role_scope`. If that row's time window is not open, it is the one deleted, and the source row moves into its place. The method returns `true` either way: the caller asked for "this subject holds this role at `toScope`", and afterwards they do. `actor`, when given, lands in `updated_by`.
+When the target scope already has its own active row, the source row is deleted rather than updated, because an `UPDATE` would violate `uq_iam_assignments_subject_role_scope`. If that row's time window is not open, it is the one deleted, and the source row moves into its place. The method returns `true` either way: the caller asked for "this subject holds this role at `toScope`", and afterwards they do. `actor`, when given, lands in `updated_by`. A move to the scope the grant already has changes nothing but `updated_by`, and returns `true`. Before 6.0.1 the adapter took the grant for the row already at the target and deleted it, on every dialect.
+
+The same goes for a move to a scope that your scope column takes for the grant's own, one that differs from it only in case, accents or trailing spaces as the column compares. That is `ORG-1` for `org-1` on a `citext` or `COLLATE NOCASE` column of your own, and on a MySQL table not yet migrated also `orgé` for `orge`, or `org-1 ` with a trailing space where its collation pads: the row stays, and takes the scope as you wrote it. The adapter tells the row at the target from the source row by the grant the row stores, not by the two scopes you pass. Before 6.0.1 such a move deleted the grant too. The shipped SQLite key indexes `scope` itself, so on a `COLLATE NOCASE` column it holds the grant under one case only. A SQLite table of your own with a key over `coalesce(scope, '')` instead, as the shipped schema had before 5.10.0, can hold it under both cases, since SQLite compares that expression as bytes. A move between the two cases then fails on that key and writes nothing.
+
+On a MySQL table not yet migrated to exact ids, the move throws `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'` before it writes anything when a grant of another spelling sits at either scope. That is `ALICE` holding the role at `toScope` while the grant of `alice` moves, for example, or both spellings at `fromScope` in a table of your own without `uq_iam_assignments_subject_role_scope`. Its `DELETE` and `UPDATE` compare as the columns do, so they would move or delete that grant too. The grant being moved does not count, though the table finds it at both scopes of a move from `org-1` to `ORG-1`, or from `orge` to `orgé`. With only another spelling's grant at `fromScope`, it returns `false`.
 
 ### Temporal grants and per-grant attributes
 
@@ -397,6 +437,8 @@ The tables are regular Drizzle tables, so `drizzle-kit generate` against your ba
 
 | Version | Change | What to do |
 | --- | --- | --- |
+| 6.0.1 | MySQL: the eight id and scope columns move to `utf8mb4_0900_bin` | Look for ids that collide first, then regenerate and add three lines to the migration: see [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids). |
+| 6.0.1 | MySQL: `uq_iam_assignments_subject_role_scope` is declared so that `drizzle-kit generate` writes a first migration MySQL takes | Nothing. The index is the same, and a migration generated over a 6.0.0 snapshot leaves it alone. |
 | 5.10.0 | SQLite's one unique index over `coalesce(scope, '')` becomes two partial ones | Regenerate. |
 | 5.8.1 | Postgres drops the unique indexes on policy and role `name`; MySQL and SQLite gain the CHECKs that a scope is not blank; MySQL gains the `inherits` default and `idx_iam_assignments_subject_scope` | Regenerate. An existing Postgres database keeps `uq_iam_policies_name` and `uq_iam_roles_name_scope` until you drop them. |
 | 5.6.0 | `iam_assignments` gains `starts_at`, `expires_at`, `attributes` on all three dialects | Regenerate. Existing rows get NULLs and behave exactly as before. |
@@ -418,15 +460,83 @@ attrs:       subjectId data createdBy updatedBy createdAt updatedAt
 
 A consumer table that declares a secondary unique index of its own is the case the MySQL upsert branch protects; the shipped schemas have none.
 
+### Upgrading MySQL to exact ids
+
+6.0.1 moves the eight MySQL id and scope columns to `utf8mb4_0900_bin`. Under the old collation, ids that differ only in case or accents answered to one another, and so did trailing spaces where that collation ignores them, as `utf8mb4_unicode_ci` does. The adapter compares ids exactly as soon as you upgrade, and after the migration the database does too, so look first, before you upgrade. If people choose their ids in your app, apply the migration before the upgrade or in the same deploy: until it runs, someone else can lock a user out, as [MySQL compares ids byte for byte](#mysql-compares-ids-byte-for-byte) says.
+
+<Steps>
+  <Step>
+    **Look for ids that already collide.** Run these on the database you are about to migrate:
+
+    ```sql
+    -- A subject whose grants are stored under more than one spelling.
+    SELECT subject_id, COUNT(DISTINCT CAST(subject_id AS BINARY)) AS spellings
+      FROM iam_assignments GROUP BY subject_id HAVING spellings > 1;
+
+    -- A grant whose role id is spelled differently from the stored role.
+    SELECT a.subject_id, a.role_id, r.id AS stored_role
+      FROM iam_assignments a JOIN iam_roles r ON r.id = a.role_id
+      WHERE CAST(a.role_id AS BINARY) <> CAST(r.id AS BINARY);
+
+    -- Attributes stored under another spelling of a subject that holds grants.
+    SELECT DISTINCT a.subject_id, s.subject_id AS attributes_stored_as
+      FROM iam_assignments a JOIN iam_subject_attrs s ON s.subject_id = a.subject_id
+      WHERE CAST(a.subject_id AS BINARY) <> CAST(s.subject_id AS BINARY);
+    ```
+
+    Each row they return is one user or role stored under two spellings, or two users whose ids differ only in case or accents. Rewrite the rows of one user or role to the spelling your app passes, or delete them. Leave the rows of two users until the migration, as the next paragraph says. Rewriting the grants of `ALICE` to `alice` would give `alice` the roles of another person. Check the spelling your app passes as well, before you upgrade. If it sends `Alice` and the rows say `alice`, that subject has no grants as soon as 6.0.1 runs, and every check for it is denied while its attributes are stored as `alice`. After the migration it has no attributes either. Missing attributes can widen access, because a deny that tests `subject.attributes.suspended` stops matching. A grant from the second query that you leave alone points at a role that no longer exists, since MySQL does not check the foreign key again.
+
+    The rows of two users whose ids differ only in case or accents, or in trailing spaces on a table that ignores them, as can happen when people choose their ids, need more care. The table cannot hold them apart until the migration, so leave them until then, but do not take them as each user's own. 6.0.0 read and wrote the two ids as one subject. The attributes stored under one spelling may hold what your app set for the other user, a `suspended` among them, and a grant stored under one spelling may be one your app made or moved for the other. After the migration each id reads only what is stored under exactly that id. If an admin suspended `alice` while the bag was stored as `ALICE`, then after the migration `alice` is no longer suspended, and `ALICE` is. So right after the migration, set the attributes of both users again from your app's own records, deny attributes such as `suspended` first, and check their grants against those records too. The third query finds only subjects that hold grants, so look for such pairs in your own list of users as well.
+  </Step>
+  <Step>
+    **Look for grants that 6.0.0 cut short.** `assignRole` stored the first 191 characters of a longer subject id or scope, so the grant went to whoever holds that shorter id:
+
+    ```sql
+    SELECT id, subject_id, role_id, scope FROM iam_assignments
+      WHERE CHAR_LENGTH(subject_id) = 191 OR CHAR_LENGTH(scope) = 191;
+    ```
+
+    Review every row, and revoke the ones your app did not mean. Revoke with the id as stored: the longer one matches nothing, and 6.0.1 refuses to grant it. MySQL runs in strict mode by default. Without it, every write could cut an id, and in either mode MySQL cuts trailing spaces past 191 characters, so run the same check on `iam_subject_attrs.subject_id`, `iam_roles.id` and `iam_policies.id` too.
+  </Step>
+  <Step>
+    **Generate the migration and add three lines.** `drizzle-kit generate` writes one `ALTER TABLE ... MODIFY COLUMN` per column. Put `SET FOREIGN_KEY_CHECKS = 0` before them and `SET FOREIGN_KEY_CHECKS = 1` after them. `fk_iam_assignments_role` needs `role_id` and `iam_roles.id` on the same collation, and MySQL refuses to change one side while it checks the key (error 3780). Then rebuild `uq_iam_assignments_subject_role_scope`, which keeps the old collation inside its `coalesce` until it is made again:
+
+    ```sql
+    SET FOREIGN_KEY_CHECKS = 0;--> statement-breakpoint
+    ALTER TABLE `iam_assignments` MODIFY COLUMN `id` varchar(191) character set utf8mb4 collate utf8mb4_0900_bin NOT NULL;--> statement-breakpoint
+    -- ... the other seven ALTER TABLE lines drizzle-kit wrote, each ending in --> statement-breakpoint ...
+    SET FOREIGN_KEY_CHECKS = 1;--> statement-breakpoint
+    ALTER TABLE `iam_assignments` DROP INDEX `uq_iam_assignments_subject_role_scope`,
+      ADD UNIQUE INDEX `uq_iam_assignments_subject_role_scope` (`subject_id`, `role_id`, (coalesce(`scope`, '')));
+    ```
+
+    `drizzle-kit migrate` runs a migration on one connection, so the `SET` lines hold for the statements between them. Without them, `drizzle-kit migrate` stops at the `role_id` line, which MySQL refuses, and prints no error; it only exits with code 1. MySQL keeps what the two lines before it changed, so only `iam_assignments.id` and `subject_id` are then `utf8mb4_0900_bin`, 2 of the 8 columns, and the migration is not marked as applied. Add the lines and run `drizzle-kit migrate` again: it runs the whole migration again and finishes.
+  </Step>
+  <Step>
+    **Apply it, then check that every grant still has its role.** This should return no rows:
+
+    ```sql
+    SELECT a.subject_id, a.role_id FROM iam_assignments a
+      LEFT JOIN iam_roles r ON r.id = a.role_id WHERE r.id IS NULL;
+    ```
+
+    Then set the attributes of the two users from step 1 again, deny attributes first, as that step says.
+  </Step>
+</Steps>
+
 ## Gotchas
 
 - **`assignRole` is idempotent, `savePolicy` is an upsert, `revokeRole` is a no-op on an unknown grant.** All three tolerate repetition. `admin.import({ mode: 'merge' })` relies on the upserts.
 - **The engine, not the adapter, applies `adapterTimeoutMs`.** `IReadOptions.signal` is accepted for interface compatibility and ignored (Drizzle's builders take no signal) so a slow query keeps running in the background after the engine has already timed out and failed closed. Keep these queries fast, and set statement timeouts at the database.
 - **`listPolicies` and `listRoles` select the whole table.** The engine refuses result sets over `maxPolicies` / `maxRoles` (both default `10_000`). Raise the caps rather than paginating inside the adapter.
 - **A deleted role takes its assignments with it.** The adapter deletes them itself rather than leave them to the FK cascade, because SQLite checks a foreign key only on a connection that runs `PRAGMA foreign_keys = ON`, and `bun:sqlite` and the `sqlite3` shell do not. For the same reason `assignRole` and `assignRoleMany` look the role up before they write, and again after: a role deleted in between is refused with `IAM_ROLE_NOT_FOUND`, and its grants go. `deleteRole` deletes the grants before the role and again after it, so a grant made while it runs goes too. Inside a transaction of your own, other connections still see the role until it commits, so without the foreign key, delete roles outside one. Deleting a *policy* affects nothing else.
+- **`deleteRole` writes back only what it read.** It reads every role once, with the text each `inherits` column holds, then takes the deleted id out of each role that inherits it with an `UPDATE` of `inherits` alone, only where the column still holds that text, exactly. So it matches every form the adapter reads: a JSON array in a `jsonb` or `json` column, a JSON string holding the list, which `json: 'string'` stores in such a column, and a text column of your own. An `UPDATE` creates no row, so a role another admin deleted meanwhile stays deleted, and a `saveRole` made meanwhile keeps what it saved. The adapter reads the row again after each write and, while it still inherits the deleted id, writes from what it holds now, five times at most. Then `deleteRole` reports the row through `onPolicyError` with `rowId: "roles:<id>"`, and rejects once the other roles are written: call it again. A row read again unchanged after a write that missed it cannot be compared, as with a SQLite text holding a byte that is not UTF-8, which the driver reads with U+FFFD in its place. That row is reported at once: save that role again, then call `deleteRole` again. A role row it cannot read is reported, the others are still written, and `deleteRole` rejects with `IAM_UNREADABLE_ROLE`. Fix or delete that row, then call `deleteRole` again. Up to 6.0.0 the `UPDATE` set `inherits` over whatever the row held by then, so an inherit an admin took away meanwhile came back, and with it the permissions of that parent. Any error stopped the rewrite, a row it could not read included, so the roles after that row kept their edge. To find edges left that way, fix or delete any role row the adapter cannot read, since `listRoles` throws on one, then run `validateRoles(await adapter.listRoles())` from `@gentleduck/iam/core/validate` and look for `DANGLING_INHERIT`. Call `deleteRole` with the missing id to take them away. If a role has been created under that id since, the edges no longer dangle and `deleteRole` would delete the new role: look at each role that inherits that id instead, and save the ones that should not inherit the new role without it.
 - **`assignRoleMany` and `revokeRoleMany` return `null` on MySQL,** which has no `RETURNING`. That is not "nothing was written": the grants land, and `null` says the driver cannot name which of them were new, so the engine leaves `changed` off the outcome rather than guessing.
 - **Batch guards run over the whole batch before the first write.** One bad row refuses the batch entirely; a partially-applied revocation is the worse of the two outcomes.
-- **A MySQL identifier over 191 characters is a write error** and fine on the other two. On MySQL below 8.0.16 every `ch_*` CHECK is parsed and ignored, so a blank `subject_id` (the one of the three with no adapter-side guard) is stored.
+- **An id or a scope longer than its column is refused before anything is written,** with `IAM_ENGINE_PARAM_INVALID` (`meta: { name, reason: 'too-long', length }`). On MySQL that is 191 characters, counted as MySQL counts them, so an emoji is one. The adapter reads the limit from the column type: a table of your own with `varchar(n)` gets the same check, and a `text` column, which Postgres and SQLite ship, has no limit. Before 6.0.1 MySQL kept the first 191 characters of a longer id, so the grant went to whoever holds that prefix. [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids) has the query that finds those grants.
+- **On MySQL a write is refused while another spelling of its id is stored,** with `IAM_ENGINE_PARAM_INVALID` (`meta: { name, reason: 'collides' }`), on a table that still ignores case and accents, or trailing spaces. That covers a save, a `deleteRole` and a `deletePolicy`. An `updateAssignmentScope` is refused while a grant of another spelling sits at either scope, and returns `false` when only another spelling holds the grant. Reading attributes stored only under another spelling is refused the same way, so every check for that subject is denied, even one that only tests roles, and someone else can cause that until the migration runs. See [MySQL compares ids byte for byte](#mysql-compares-ids-byte-for-byte).
+- **The shipped MySQL schema needs MySQL 8.0.17 or later,** for `utf8mb4_0900_bin`. MariaDB has no such collation.
+- **drizzle-kit 0.31 quotes a MySQL unique index over an expression with a comma as column names.** It splits the parts of the index at every comma. The shipped schema gives the `coalesce` of `uq_iam_assignments_subject_role_scope` in two pieces, split at its comma, so the first migration comes out right. Do the same in a unique index of your own. A migration that adds such an index to a table that already exists comes out wrong whichever way you declare it, so write that line by hand, as step 3 of [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids) does. And `drizzle-kit push` cannot read such an index back from the database, so it stops with `Expected string, received null` once the table has it: use `generate` and `migrate`.
 
 ## See also
 

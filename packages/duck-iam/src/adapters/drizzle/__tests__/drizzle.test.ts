@@ -1,11 +1,18 @@
-import type { SQL } from 'drizzle-orm'
+import { and, eq, isNull, or, type SQL } from 'drizzle-orm'
+import { drizzle as mysqlProxy } from 'drizzle-orm/mysql-proxy'
+import { drizzle as pgProxy } from 'drizzle-orm/pg-proxy'
+import { drizzle as sqliteProxy } from 'drizzle-orm/sqlite-proxy'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IamConfig } from '../../../core/config'
+import { hasIamErrorCode } from '../../../core/errors'
 import type { AccessControl, IamAdapter } from '../../../core/types'
 import { runAdapterCompliance } from '../../__compliance__/compliance'
 import { runEngineCapabilityCompliance } from '../../__compliance__/engine-capability'
 import { OPTIONAL_SUPPORT } from '../../__compliance__/optional-support'
 import { createIamDrizzleAdapter, type IamDrizzle, IamDrizzleAdapter, iamDrizzleAdapter } from '../index'
+import { iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs } from '../mysql'
+import * as pgTables from '../pg'
+import * as sqliteTables from '../sqlite'
 import { fakeSql } from './fake-sql'
 
 type TestConfig = IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg'>
@@ -19,6 +26,19 @@ type S = 'org-1' | 'org-2'
 
 interface Row {
   [key: string]: unknown
+}
+
+/** What a write threw, or `'resolved'`. */
+function outcomeOf(write: Promise<unknown>): Promise<unknown> {
+  return write.then(
+    () => 'resolved',
+    (err: unknown) => err,
+  )
+}
+
+/** The meta of an `IAM_ENGINE_PARAM_INVALID`, or whatever else the write ended with. */
+function paramInvalid(outcome: unknown): unknown {
+  return hasIamErrorCode(outcome, 'IAM_ENGINE_PARAM_INVALID') ? outcome.meta : outcome
 }
 
 interface WhereCondition {
@@ -42,12 +62,54 @@ function isNullCond(c: unknown): c is { type: 'isNull'; args: [{ name: string }]
   return typeof c === 'object' && c !== null && (c as { type?: string }).type === 'isNull'
 }
 
-function rowMatches(row: Row, cond: unknown): boolean {
+/** `eq` as the column's collation reads it: exact unless a mock says otherwise. */
+type Same = (stored: unknown, asked: unknown) => boolean
+
+/** Whether drizzle SQL `c` names the `inherits` column, itself, in SQL it holds or under an alias `.as()` gave it. */
+function namesInherits(c: unknown): boolean {
+  if (typeof c !== 'object' || c === null) return false
+  if (Reflect.get(c, 'name') === 'inherits' || namesInherits(Reflect.get(c, 'sql'))) return true
+  const chunks: unknown = Reflect.get(c, 'queryChunks')
+  return Array.isArray(chunks) && chunks.some(namesInherits)
+}
+
+/** The text a mock role row's `inherits` column holds: the string stored, or the JSON of the value stored. */
+function inheritsTextOf(row: Row): string | null {
+  if (row.inherits === undefined || row.inherits === null) return null
+  return typeof row.inherits === 'string' ? row.inherits : JSON.stringify(row.inherits)
+}
+
+/**
+ * The text the adapter's rewrite compares a role row's `inherits` column with, as in `col::text collate "C" = $1` or
+ * `cast(cast(col as char ...) as binary) = cast(? as binary)`. `undefined` for any other condition.
+ */
+function inheritsTextComparedWith(c: unknown): string | undefined {
+  if (!namesInherits(c)) return undefined
+  const chunks: unknown = Reflect.get(c as object, 'queryChunks')
+  return Array.isArray(chunks) ? chunks.find((k): k is string => typeof k === 'string') : undefined
+}
+
+/**
+ * A row as `select(fields)` answers it: the whole row for a bare `select()`. Else each field, `ref`, the table read,
+ * as the whole row, and the rewrite's `inherits` text as the text the row holds.
+ */
+function selected(row: Row, fields: Record<string, unknown> | undefined, ref: unknown): Row {
+  if (fields === undefined) return row
+  const picked: Row = {}
+  for (const [key, field] of Object.entries(fields)) {
+    if (field === ref) picked[key] = row
+    else if (namesInherits(field)) picked[key] = inheritsTextOf(row)
+    else throw new Error(`the mock selects no field like ${key}`)
+  }
+  return picked
+}
+
+function rowMatches(row: Row, cond: unknown, same: Same = (stored, asked) => stored === asked): boolean {
   if (!cond) return true
-  if (isAnd(cond)) return cond.args.every((sub) => rowMatches(row, sub))
+  if (isAnd(cond)) return cond.args.every((sub) => rowMatches(row, sub, same))
   // `and()`/`or()` drop undefined conditions in drizzle, and an `or` over
   // nothing matches nothing - the opposite of an `and` over nothing.
-  if (isOr(cond)) return cond.args.filter((sub) => sub !== undefined).some((sub) => rowMatches(row, sub))
+  if (isOr(cond)) return cond.args.filter((sub) => sub !== undefined).some((sub) => rowMatches(row, sub, same))
   if (isNullCond(cond)) {
     const [col] = cond.args
     // `IS NULL` matches a stored null only; treating a missing key as NULL would let a malformed row match unscoped.
@@ -55,8 +117,10 @@ function rowMatches(row: Row, cond: unknown): boolean {
   }
   if (isEq(cond)) {
     const [col, val] = cond.args
-    return row[col.name] === val
+    return same(row[col.name], val)
   }
+  const compared = inheritsTextComparedWith(cond)
+  if (compared !== undefined) return inheritsTextOf(row) === compared
   return false
 }
 
@@ -73,7 +137,7 @@ function makeDrizzleMock(): {
 
   const tableRefs = {
     policies: { id: { name: 'id' } },
-    roles: { id: { name: 'id' } },
+    roles: { id: { name: 'id' }, inherits: { name: 'inherits' } },
     assignments: {
       id: { name: 'id' },
       subjectId: { name: 'subjectId' },
@@ -91,13 +155,13 @@ function makeDrizzleMock(): {
     throw new Error('unknown table ref')
   }
 
-  const buildSelect = (table: Row[]) => {
+  const buildSelect = (table: Row[], fields?: Record<string, unknown>, ref?: unknown) => {
     let where: unknown = null
     let lim: number | null = null
     const result = (): Row[] => {
       let rows = table.filter((r) => rowMatches(r, where))
       if (lim != null) rows = rows.slice(0, lim)
-      return rows
+      return rows.map((r) => selected(r, fields, ref))
     }
     const chain = {
       where(c: unknown) {
@@ -123,11 +187,11 @@ function makeDrizzleMock(): {
 
   const config: TestConfig = {
     db: {
-      select: vi.fn(() => ({
+      select: vi.fn((fields?: Record<string, unknown>) => ({
         from: (tableRef: unknown) =>
-          buildSelect(tableForRef(tableRef)) as unknown as ReturnType<TestConfig['db']['select']>['from'] extends (
-            ...a: any
-          ) => infer X
+          buildSelect(tableForRef(tableRef), fields, tableRef) as unknown as ReturnType<
+            TestConfig['db']['select']
+          >['from'] extends (...a: any) => infer X
             ? X
             : never,
       })) as unknown as TestConfig['db']['select'],
@@ -223,25 +287,60 @@ function makeDrizzleMock(): {
   return { config, tables }
 }
 
+/** The characters MySQL's `varchar(191)` holds, counted by code point as MySQL counts them. */
+const MYSQL_ID_CHARS = 191
+
+/** A column the shipped MySQL schema declares `varchar(191)`: every id, scope and actor. */
+function varchar191(name: string): { name: string; getSQLType: () => string } {
+  return { getSQLType: () => 'varchar(191)', name }
+}
+
+/** Case and accents folded away, as MySQL 8's default `utf8mb4_0900_ai_ci` compares; it does not pad. */
+function foldCaseAndAccents(value: string): string {
+  return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+}
+
+/** Whether a `set` value is `sql\`${column}\``, which sets the column to itself. */
+function isColumnItself(value: unknown, column: unknown): boolean {
+  if (typeof value !== 'object' || value === null || !('queryChunks' in value)) return false
+  return Array.isArray(value.queryChunks) && value.queryChunks.includes(column)
+}
+
 /**
  * MySQL deployment shape at the same fidelity as {@link makeDrizzleMock}, so it backs the full compliance matrix.
  * NOTE: no `onConflictDoUpdate`/`onConflictDoNothing`/`returning()`, as on MySQL; a regression to them fails loudly.
+ * Writes go as in MySQL 8's default strict mode: a value too long for its column, a duplicate key, a refused CHECK or a
+ * refused foreign key throws, where `INSERT IGNORE` cuts the value or skips the row with a warning. Trailing spaces
+ * past the limit are cut in either mode. `collation: 'folding'` compares ids as the 6.0.0 schema did.
  */
-function makeMysqlMock(): {
+function makeMysqlMock({ collation = 'exact' }: { collation?: 'exact' | 'folding' } = {}): {
   config: MysqlTestConfig
   tables: { policies: Row[]; roles: Row[]; assignments: Row[]; attrs: Row[] }
 } {
   const tables = { assignments: [] as Row[], attrs: [] as Row[], policies: [] as Row[], roles: [] as Row[] }
   const tableRefs = {
     assignments: {
-      id: { name: 'id' },
-      roleId: { name: 'roleId' },
-      scope: { name: 'scope' },
-      subjectId: { name: 'subjectId' },
+      createdBy: varchar191('createdBy'),
+      id: varchar191('id'),
+      roleId: varchar191('roleId'),
+      scope: varchar191('scope'),
+      subjectId: varchar191('subjectId'),
+      updatedBy: varchar191('updatedBy'),
     },
-    attrs: { id: { name: 'id' }, subjectId: { name: 'subjectId' } },
-    policies: { id: { name: 'id' } },
-    roles: { id: { name: 'id' } },
+    attrs: {
+      createdBy: varchar191('createdBy'),
+      id: { name: 'id' },
+      subjectId: varchar191('subjectId'),
+      updatedBy: varchar191('updatedBy'),
+    },
+    policies: { createdBy: varchar191('createdBy'), id: varchar191('id'), updatedBy: varchar191('updatedBy') },
+    roles: {
+      createdBy: varchar191('createdBy'),
+      id: varchar191('id'),
+      inherits: { name: 'inherits' },
+      scope: varchar191('scope'),
+      updatedBy: varchar191('updatedBy'),
+    },
   }
   const tableForRef = (ref: unknown): Row[] => {
     for (const [key, val] of Object.entries(tableRefs)) {
@@ -249,14 +348,88 @@ function makeMysqlMock(): {
     }
     throw new Error('unknown table ref')
   }
+  const refsOf = (table: Row[]): Record<string, unknown> => {
+    for (const [key, rows] of Object.entries(tables)) {
+      if (rows === table) return tableRefs[key as keyof typeof tableRefs]
+    }
+    throw new Error('unknown table')
+  }
+
+  const folds = collation === 'folding'
+  const keyOf = (value: unknown): string =>
+    folds && typeof value === 'string' ? foldCaseAndAccents(value) : String(value ?? '')
+  const same: Same = (stored, asked) =>
+    folds && typeof stored === 'string' && typeof asked === 'string' ? keyOf(stored) === keyOf(asked) : stored === asked
+  const matches = (row: Row, cond: unknown): boolean => rowMatches(row, cond, same)
+  // The unique key: `id` where the row has one, else the assignment triple, as `uq_iam_assignments_subject_role_scope`.
+  const identity = (row: Row): string =>
+    'id' in row ? keyOf(row.id) : `${keyOf(row.subjectId)} ${keyOf(row.roleId)} ${keyOf(row.scope ?? '')}`
+
+  /** The values as MySQL would store them, or `null` for a row `INSERT IGNORE` skips. Throws as strict mode does. */
+  const admit = (table: Row[], values: Row, ignore: boolean): Row | null => {
+    const stored: Row = { ...values }
+    for (const [key, value] of Object.entries(values)) {
+      const ref = refsOf(table)[key]
+      if (typeof value !== 'string' || typeof ref !== 'object' || ref === null || !('getSQLType' in ref)) continue
+      const chars = [...value]
+      if (chars.length <= MYSQL_ID_CHARS) continue
+      // Spaces past the limit are cut with a note in every mode; anything else only under IGNORE.
+      if (!ignore && chars.slice(MYSQL_ID_CHARS).some((c) => c !== ' ')) {
+        throw new Error(`Data too long for column '${key}' at row 1`)
+      }
+      stored[key] = chars.slice(0, MYSQL_ID_CHARS).join('')
+    }
+    const subjectBlank = 'subjectId' in values && !/\S/.test(String(stored.subjectId))
+    if (subjectBlank && (table === tables.assignments || table === tables.attrs)) {
+      if (ignore) return null
+      const name = table === tables.assignments ? 'iam_assignments' : 'iam_subject_attrs'
+      throw new Error(`Check constraint 'ch_${name}_subject_not_blank' is violated.`)
+    }
+    // `fk_iam_assignments_role`, as in the pg mock; it compares under the column's collation.
+    if (table === tables.assignments && 'roleId' in values && !tables.roles.some((r) => same(r.id, stored.roleId))) {
+      if (ignore) return null
+      throw new Error(
+        'Cannot add or update a child row: a foreign key constraint fails (CONSTRAINT `fk_iam_assignments_role`)',
+      )
+    }
+    return stored
+  }
+
+  /** Runs `write` when the statement is awaited, as drizzle's builders do, so its error rejects the await. */
+  const deferred = (write: () => void) => ({
+    then: (onFulfilled?: (v: undefined) => unknown, onRejected?: (e: unknown) => unknown) =>
+      new Promise<undefined>((resolve) => {
+        write()
+        resolve(undefined)
+      }).then(onFulfilled, onRejected),
+  })
+
+  /** One multi-row insert. `onDuplicate` is the `set` of `ON DUPLICATE KEY UPDATE`, `'ignore'` is `INSERT IGNORE`. */
+  const insertRows = (table: Row[], data: Row | Row[], onDuplicate: 'throw' | 'ignore' | Row): void => {
+    for (const values of Array.isArray(data) ? data : [data]) {
+      const stored = admit(table, values, onDuplicate === 'ignore')
+      if (stored === null) continue
+      const held = table.find((r) => identity(r) === identity(stored))
+      if (held === undefined) {
+        table.push(stored)
+        continue
+      }
+      if (onDuplicate === 'ignore') continue
+      if (onDuplicate === 'throw') throw new Error(`Duplicate entry '${identity(stored)}' for key 'PRIMARY'`)
+      // A `set` value that is the row's own column, as `sql` wraps it, leaves it unchanged: `id = iam_assignments.id`.
+      for (const [key, value] of Object.entries(onDuplicate)) {
+        if (!isColumnItself(value, refsOf(table)[key])) held[key] = value
+      }
+    }
+  }
 
   // Awaitable bare (list reads), after `.where()` (scoped reads) and after `.where().limit()` (the upsert probe).
-  const buildSelect = (table: Row[]) => {
+  const buildSelect = (table: Row[], fields?: Record<string, unknown>, ref?: unknown) => {
     let where: unknown = null
     let lim: number | null = null
     const result = (): Row[] => {
-      const rows = table.filter((r) => rowMatches(r, where))
-      return lim === null ? rows : rows.slice(0, lim)
+      const rows = table.filter((r) => matches(r, where))
+      return (lim === null ? rows : rows.slice(0, lim)).map((r) => selected(r, fields, ref))
     }
     const chain = {
       limit(n: number) {
@@ -282,14 +455,14 @@ function makeMysqlMock(): {
         return {
           // No `returning()`: MySQL has none.
           where: (cond: unknown) => {
-            const gone = new Set<string>()
+            const gone: Row[] = []
             for (let i = table.length - 1; i >= 0; i--) {
-              if (rowMatches(table[i]!, cond)) gone.add(String(table.splice(i, 1)[0]?.id))
+              if (matches(table[i]!, cond)) gone.push(...table.splice(i, 1))
             }
             // `fk_iam_assignments_role` is `ON DELETE CASCADE` here too.
             if (cascades) {
               for (let i = tables.assignments.length - 1; i >= 0; i--) {
-                if (gone.has(String(tables.assignments[i]?.roleId))) tables.assignments.splice(i, 1)
+                if (gone.some((r) => same(r.id, tables.assignments[i]?.roleId))) tables.assignments.splice(i, 1)
               }
             }
             return Promise.resolve(undefined)
@@ -298,53 +471,35 @@ function makeMysqlMock(): {
       }) as unknown as MysqlTestConfig['db']['delete'],
       insert: vi.fn((tableRef: unknown) => {
         const table = tableForRef(tableRef)
-        const identity = (row: Row): string =>
-          'id' in row ? String(row.id) : `${String(row.subjectId)} ${String(row.roleId)} ${String(row.scope ?? '')}`
-        const push = (data: Record<string, unknown> | Record<string, unknown>[], skipHeld: boolean): void => {
-          const held = new Set(table.map(identity))
-          for (const row of Array.isArray(data) ? data : [data]) {
-            // `fk_iam_assignments_role`, as in the pg mock.
-            if (table === tables.assignments && !tables.roles.some((r) => r.id === row.roleId)) {
-              throw new Error(
-                `insert or update on table "iam_assignments" violates foreign key constraint "fk_iam_assignments_role"`,
-              )
-            }
-            if (skipHeld && held.has(identity(row))) continue
-            held.add(identity(row))
-            table.push({ ...row })
-          }
-        }
         return {
-          // `.ignore().values(...)`: MySQL's insert-or-skip. A bare promise with no `returning()`.
+          // `.ignore().values(...)`: MySQL's `INSERT IGNORE`. A bare promise with no `returning()`.
           ignore() {
             return {
-              values(data: Record<string, unknown> | Record<string, unknown>[]) {
-                push(data, true)
-                return Promise.resolve(undefined)
-              },
+              values: (data: Row | Row[]) => deferred(() => insertRows(table, data, 'ignore')),
             }
           },
-          // Plain `.values(...)` - the insert half of the select-then-branch upsert.
-          values(data: Record<string, unknown> | Record<string, unknown>[]) {
-            push(data, false)
-            return Promise.resolve(undefined)
-          },
+          // Plain `.values(...)`, the insert half of the select-then-branch upsert, and `.onDuplicateKeyUpdate()`.
+          values: (data: Row | Row[]) => ({
+            ...deferred(() => insertRows(table, data, 'throw')),
+            onDuplicateKeyUpdate: ({ set }: { set: Row }) => deferred(() => insertRows(table, data, set)),
+          }),
         }
       }) as unknown as MysqlTestConfig['db']['insert'],
-      select: vi.fn(() => ({
-        from: (tableRef: unknown) => buildSelect(tableForRef(tableRef)),
+      select: vi.fn((fields?: Record<string, unknown>) => ({
+        from: (tableRef: unknown) => buildSelect(tableForRef(tableRef), fields, tableRef),
       })) as unknown as MysqlTestConfig['db']['select'],
       update: vi.fn((tableRef: unknown) => {
         const table = tableForRef(tableRef)
         return {
           set: (set: Record<string, unknown>) => ({
-            where: (cond: unknown) => {
-              // Every matching row: a first-match-only update would leave `updateAssignmentScope` half done.
-              for (let i = 0; i < table.length; i++) {
-                if (rowMatches(table[i]!, cond)) table[i] = { ...table[i], ...set }
-              }
-              return Promise.resolve(undefined)
-            },
+            where: (cond: unknown) =>
+              deferred(() => {
+                const stored = admit(table, set, false) ?? set
+                // Every matching row: a first-match-only update would leave `updateAssignmentScope` half done.
+                for (let i = 0; i < table.length; i++) {
+                  if (matches(table[i]!, cond)) table[i] = { ...table[i], ...stored }
+                }
+              }),
           }),
         }
       }) as unknown as MysqlTestConfig['db']['update'],
@@ -371,7 +526,8 @@ runAdapterCompliance('IamDrizzleAdapter', () => new IamDrizzleAdapter(makeDrizzl
 // exercises the in-place and set-based paths rather than the fallbacks.
 runEngineCapabilityCompliance('IamDrizzleAdapter', () => new IamDrizzleAdapter(makeDrizzleMock().config))
 
-// The same matrix on the MySQL chain: select-then-branch upserts and `.ignore()` inserts are a second implementation.
+// The same matrix on the MySQL chain: select-then-branch upserts and `ON DUPLICATE KEY UPDATE` grant inserts are a
+// second implementation.
 runAdapterCompliance(
   'IamDrizzleAdapter (mysql)',
   () => new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>(makeMysqlMock().config),
@@ -913,13 +1069,29 @@ describe('IamDrizzleAdapter', () => {
       expect(mock.tables.roles[0]?.name).toBe('editor-v2')
     })
 
-    it('assignRole inserts via ignore(), not onConflictDoNothing', async () => {
+    it('assignRole inserts one row, and leaves it as it is when the grant is made again', async () => {
       const mock = makeMysqlMock()
       const adapter = new IamDrizzleAdapter<A, R, Ro, S, IamDrizzle.AnyDrizzleDb, 'mysql'>(mock.config)
       // `fk_iam_assignments_role` is enforced, so the role must exist first.
       await adapter.saveRole({ id: 'editor' as Ro, name: 'editor', permissions: [] })
-      await adapter.assignRole('u1', 'editor' as Ro)
-      expect(mock.tables.assignments).toHaveLength(1)
+      await adapter.assignRole('u1', 'editor' as Ro, undefined, { actor: 'admin-1' })
+      await adapter.assignRole('u1', 'editor' as Ro, undefined, { actor: 'admin-2' })
+      expect(mock.tables.assignments).toEqual([expect.objectContaining({ createdBy: 'admin-1', subjectId: 'u1' })])
+    })
+
+    it('a grant the database refuses throws, where INSERT IGNORE skipped it', async () => {
+      // A subject id of spaces passes the adapter, and `ch_iam_assignments_subject_not_blank` refuses it.
+      const mock = makeMysqlMock()
+      const adapter = new IamDrizzleAdapter<A, R, Ro, S, IamDrizzle.AnyDrizzleDb, 'mysql'>(mock.config)
+      await adapter.saveRole({ id: 'editor' as Ro, name: 'editor', permissions: [] })
+      const outcomes = [
+        await outcomeOf(adapter.assignRole('   ', 'editor' as Ro)),
+        await outcomeOf(adapter.assignRoleMany([{ roleId: 'editor' as Ro, subjectId: '   ' }])),
+      ]
+      expect(outcomes.map(String)).toEqual([
+        "Error: Check constraint 'ch_iam_assignments_subject_not_blank' is violated.",
+        "Error: Check constraint 'ch_iam_assignments_subject_not_blank' is violated.",
+      ])
     })
 
     it('assignRoleMany writes every row and answers null, having no RETURNING to read', async () => {
@@ -962,6 +1134,493 @@ describe('IamDrizzleAdapter', () => {
       await adapter.setSubjectAttributes('u1', { tier: 'gold' })
       expect(mock.tables.attrs).toHaveLength(1)
     })
+
+    // SECURITY: `INSERT IGNORE` stored the first 191 characters of a longer id, so the grant went to whoever holds
+    // that prefix; trailing spaces are cut in strict mode as well.
+    describe('an id or a scope longer than its column', () => {
+      const longId = `${'a'.repeat(191)}-victim`
+      const setup = async () => {
+        const mock = makeMysqlMock()
+        const adapter = new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>(
+          mock.config,
+        )
+        await adapter.saveRole({ id: 'editor', name: 'editor', permissions: [] })
+        return { adapter, mock }
+      }
+
+      it('assignRole refuses the subject id instead of granting its first 191 characters', async () => {
+        const { adapter, mock } = await setup()
+        const outcome = await outcomeOf(adapter.assignRole(longId, 'editor'))
+        expect(mock.tables.assignments.map((r) => r.subjectId)).toEqual([])
+        expect(paramInvalid(outcome)).toEqual({ length: 198, name: 'subjectId', reason: 'too-long' })
+      })
+
+      it('assignRole refuses the scope instead of granting the scope it starts with', async () => {
+        const { adapter, mock } = await setup()
+        const longScope = `${'org-acme.'.repeat(21)}team-x`
+        const outcome = await outcomeOf(adapter.assignRole('bob', 'editor', longScope))
+        expect(mock.tables.assignments.map((r) => r.scope)).toEqual([])
+        expect(paramInvalid(outcome)).toEqual({ length: 195, name: 'scope', reason: 'too-long' })
+      })
+
+      it('refuses an id that only trailing spaces make too long, which strict mode cuts too', async () => {
+        const { adapter, mock } = await setup()
+        const outcome = await outcomeOf(adapter.assignRole(`${'b'.repeat(191)} `, 'editor'))
+        expect(mock.tables.assignments.map((r) => r.subjectId)).toEqual([])
+        expect(paramInvalid(outcome)).toEqual({ length: 192, name: 'subjectId', reason: 'too-long' })
+      })
+
+      it('assignRoleMany refuses the whole batch before it writes a row', async () => {
+        const { adapter, mock } = await setup()
+        const outcome = await outcomeOf(
+          adapter.assignRoleMany([
+            { roleId: 'editor', subjectId: 'u1' },
+            { roleId: 'editor', subjectId: longId },
+          ]),
+        )
+        expect(mock.tables.assignments).toEqual([])
+        expect(paramInvalid(outcome)).toEqual({ length: 198, name: 'subjectId', reason: 'too-long' })
+      })
+
+      type MysqlAdapter = IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>
+      const writes: [string, string, (a: MysqlAdapter) => Promise<unknown>][] = [
+        ['savePolicy id', 'id', (a) => a.savePolicy({ algorithm: 'deny-overrides', id: longId, name: 'P', rules: [] })],
+        ['saveRole id', 'id', (a) => a.saveRole({ id: longId, name: 'R', permissions: [] })],
+        ['saveRole scope', 'scope', (a) => a.saveRole({ id: 'scoped', name: 'R', permissions: [], scope: longId })],
+        ['setSubjectAttributes subjectId', 'subjectId', (a) => a.setSubjectAttributes(longId, { tier: 'gold' })],
+        ['updateAssignmentScope toScope', 'toScope', (a) => a.updateAssignmentScope('held', 'editor', 'org-1', longId)],
+        ['assignRole actor', 'actor', (a) => a.assignRole('u1', 'editor', undefined, { actor: longId })],
+        [
+          'savePolicy actor',
+          'actor',
+          (a) => a.savePolicy({ algorithm: 'deny-overrides', id: 'p1', name: 'P', rules: [] }, { actor: longId }),
+        ],
+        [
+          'setSubjectAttributes actor',
+          'actor',
+          (a) => a.setSubjectAttributes('u1', { tier: 'gold' }, { actor: longId }),
+        ],
+        [
+          'updateAssignmentScope actor',
+          'actor',
+          (a) => a.updateAssignmentScope('held', 'editor', 'org-1', 'org-2', longId),
+        ],
+      ]
+
+      it.each(writes)('%s is refused before anything is written', async (_label, name, write) => {
+        const { adapter, mock } = await setup()
+        await adapter.assignRole('held', 'editor', 'org-1')
+        const before = structuredClone(mock.tables)
+        const outcome = await outcomeOf(write(adapter))
+        expect(mock.tables).toEqual(before)
+        expect(paramInvalid(outcome)).toEqual({ length: 198, name, reason: 'too-long' })
+      })
+
+      it('counts characters by code point, as MySQL does', async () => {
+        const { adapter, mock } = await setup()
+        // One emoji is two UTF-16 units and one character of the column.
+        await adapter.assignRole('\u{1F600}'.repeat(191), 'editor')
+        const outcome = await outcomeOf(adapter.assignRole('\u{1F600}'.repeat(192), 'editor'))
+        expect(mock.tables.assignments.map((r) => [...String(r.subjectId)].length)).toEqual([191])
+        expect(paramInvalid(outcome)).toEqual({ length: 384, name: 'subjectId', reason: 'too-long' })
+      })
+    })
+
+    // SECURITY: a table created by 6.0.0 keeps the default collation until it is migrated, and folds case and accents,
+    // so the database answers `ALICE` with the rows of `alice`. The adapter keeps only the rows of the id it asked for.
+    describe('on a table that still folds case and accents', () => {
+      const setup = async () => {
+        const mock = makeMysqlMock({ collation: 'folding' })
+        const adapter = new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>(
+          mock.config,
+        )
+        await adapter.saveRole({ id: 'editor', name: 'Editor', permissions: [] })
+        return { adapter, mock }
+      }
+
+      it('reads no grant of another spelling of the subject', async () => {
+        const { adapter } = await setup()
+        await adapter.assignRole('alice', 'editor')
+        await adapter.assignRole('alice', 'editor', 'org-1', { expiresAt: new Date(Date.now() + 60_000) })
+        const read = async (subjectId: string) => ({
+          boundary: (await adapter.getSubjectGrantBoundary(subjectId)) !== null,
+          roles: await adapter.getSubjectRoles(subjectId),
+          scoped: (await adapter.getSubjectScopedRoles(subjectId)).map((r) => r.scope),
+        })
+        expect({
+          alice: await read('alice'),
+          ALICE: await read('ALICE'),
+          'Al\u00edce': await read('Al\u00edce'),
+        }).toEqual({
+          alice: { boundary: true, roles: ['editor'], scoped: ['org-1'] },
+          ALICE: { boundary: false, roles: [], scoped: [] },
+          'Al\u00edce': { boundary: false, roles: [], scoped: [] },
+        })
+      })
+
+      // SECURITY: read as no bag, the other spelling would pass every deny that tests the bag, such as `suspended`.
+      it('refuses to read attributes stored under another spelling of the subject', async () => {
+        const { adapter } = await setup()
+        await adapter.setSubjectAttributes('erin', { suspended: true })
+        expect({
+          ERIN: paramInvalid(await outcomeOf(adapter.getSubjectAttributes('ERIN'))),
+          erin: await adapter.getSubjectAttributes('erin'),
+        }).toEqual({
+          ERIN: { name: 'subjectId', reason: 'collides' },
+          erin: { suspended: true },
+        })
+      })
+
+      it('reads the exact row on a table of your own that holds other spellings too', async () => {
+        const { adapter, mock } = await setup()
+        // A table without the primary key can hold both spellings, and the other one may come first.
+        mock.tables.attrs.push(
+          { data: { plan: 'free' }, subjectId: 'Erin' },
+          { data: { suspended: true }, subjectId: 'erin' },
+        )
+        expect(await adapter.getSubjectAttributes('erin')).toEqual({ suspended: true })
+      })
+
+      // SECURITY: the `WHERE` of an update or a delete compares as the column does, so it would reach the other row too.
+      it('writes and deletes nothing on a table of your own that holds the id and another spelling of it', async () => {
+        const { adapter, mock } = await setup()
+        mock.tables.attrs.push(
+          { data: { plan: 'free' }, subjectId: 'Erin' },
+          { data: { suspended: true }, subjectId: 'erin' },
+        )
+        await adapter.savePolicy({ algorithm: 'deny-overrides', id: 'p1', name: 'P', rules: [] })
+        mock.tables.policies.push({ ...mock.tables.policies[0], id: 'P1', name: 'Other' })
+        await adapter.assignRole('bob', 'editor')
+        mock.tables.roles.push({ ...mock.tables.roles[0], id: 'EDITOR', name: 'Other' })
+        const before = structuredClone(mock.tables)
+        const outcomes = [
+          await outcomeOf(adapter.setSubjectAttributes('erin', { plan: 'pro' })),
+          await outcomeOf(adapter.savePolicy({ algorithm: 'allow-overrides', id: 'p1', name: 'P', rules: [] })),
+          await outcomeOf(adapter.deletePolicy('p1')),
+          await outcomeOf(adapter.saveRole({ id: 'editor', name: 'Editor 2', permissions: [] })),
+          await outcomeOf(adapter.deleteRole('editor')),
+        ]
+        expect({ outcomes: outcomes.map(paramInvalid), tables: mock.tables }).toEqual({
+          outcomes: [
+            { name: 'subjectId', reason: 'collides' },
+            { name: 'id', reason: 'collides' },
+            { name: 'id', reason: 'collides' },
+            { name: 'id', reason: 'collides' },
+            { name: 'id', reason: 'collides' },
+          ],
+          tables: before,
+        })
+      })
+
+      it('finds no role or policy under another spelling of its id', async () => {
+        const { adapter } = await setup()
+        await adapter.savePolicy({ algorithm: 'deny-overrides', id: 'p1', name: 'P', rules: [] })
+        expect({ policy: await adapter.getPolicy('P1'), role: await adapter.getRole('EDITOR') }).toEqual({
+          policy: null,
+          role: null,
+        })
+      })
+
+      it('refuses to grant a role that is stored under another spelling', async () => {
+        const { adapter, mock } = await setup()
+        await expect(adapter.assignRole('bob', 'EDITOR')).rejects.toThrow('IAM_ROLE_NOT_FOUND')
+        expect(mock.tables.assignments).toEqual([])
+      })
+
+      it('does not save over a role, a policy or attributes stored under another spelling', async () => {
+        const { adapter, mock } = await setup()
+        await adapter.savePolicy({ algorithm: 'deny-overrides', id: 'p1', name: 'P', rules: [] })
+        await adapter.setSubjectAttributes('erin', { suspended: true })
+        const before = structuredClone(mock.tables)
+        // Refused before the write, rather than left to the key, which a table of your own may not have.
+        const outcomes = [
+          await outcomeOf(adapter.saveRole({ id: 'EDITOR', name: 'Taken over', permissions: [] })),
+          await outcomeOf(
+            adapter.savePolicy({ algorithm: 'allow-overrides', id: 'P1', name: 'Taken over', rules: [] }),
+          ),
+          await outcomeOf(adapter.setSubjectAttributes('ERIN', { suspended: false })),
+        ]
+        expect(mock.tables).toEqual(before)
+        expect(outcomes.map(paramInvalid)).toEqual([
+          { name: 'id', reason: 'collides' },
+          { name: 'id', reason: 'collides' },
+          { name: 'subjectId', reason: 'collides' },
+        ])
+      })
+
+      // SECURITY: the delete would take the role of another spelling, and leave the `inherits` edges that name it, so a
+      // role created again under that id would go to every holder of a role that inherits it.
+      it('does not delete a role or a policy stored under another spelling', async () => {
+        const { adapter, mock } = await setup()
+        await adapter.saveRole({ id: 'staff', inherits: ['editor'], name: 'Staff', permissions: [] })
+        await adapter.assignRole('vic', 'staff')
+        await adapter.assignRole('bob', 'editor')
+        await adapter.savePolicy({ algorithm: 'deny-overrides', id: 'p1', name: 'P', rules: [] })
+        const before = structuredClone(mock.tables)
+        const outcomes = [await outcomeOf(adapter.deleteRole('EDITOR')), await outcomeOf(adapter.deletePolicy('P1'))]
+        expect({ outcomes: outcomes.map(paramInvalid), tables: mock.tables }).toEqual({
+          outcomes: [
+            { name: 'id', reason: 'collides' },
+            { name: 'id', reason: 'collides' },
+          ],
+          tables: before,
+        })
+      })
+
+      it('CONTROL: deletes a role and a policy stored under the id itself, and the edges that name it', async () => {
+        const { adapter, mock } = await setup()
+        await adapter.saveRole({ id: 'staff', inherits: ['editor'], name: 'Staff', permissions: [] })
+        await adapter.savePolicy({ algorithm: 'deny-overrides', id: 'p1', name: 'P', rules: [] })
+        await adapter.deleteRole('editor')
+        await adapter.deletePolicy('p1')
+        await adapter.deletePolicy('never-stored')
+        expect({
+          inherits: (await adapter.listRoles()).map((r) => [r.id, r.inherits ?? []]),
+          policies: mock.tables.policies,
+        }).toEqual({ inherits: [['staff', []]], policies: [] })
+      })
+
+      it('moves no grant of another spelling to another scope', async () => {
+        const { adapter, mock } = await setup()
+        await adapter.assignRole('alice', 'editor', 'org-1')
+        const moved = [
+          await adapter.updateAssignmentScope('ALICE', 'editor', 'org-1', 'org-2'),
+          await adapter.updateAssignmentScope('alice', 'editor', 'ORG-1', 'org-2'),
+        ]
+        expect({ moved, rows: mock.tables.assignments.map((r) => [r.subjectId, r.scope]) }).toEqual({
+          moved: [false, false],
+          rows: [['alice', 'org-1']],
+        })
+      })
+
+      // SECURITY: the `DELETE` and the `UPDATE` of a move compare as the columns do, so they would reach a grant of
+      // another spelling at either scope too. A table of your own without the unique key can hold both at one scope.
+      describe('a move while a grant of another spelling is stored', () => {
+        const grant = (id: string, subjectId: string, scope: string, fields: Row = {}): Row => ({
+          id,
+          roleId: 'editor',
+          scope,
+          subjectId,
+          ...fields,
+        })
+        const elapsed = { expiresAt: new Date(Date.now() - 60_000) }
+        const cases: [string, Row[], string][] = [
+          [
+            'another subject at the source, stored after',
+            [grant('g1', 'alice', 'org-1'), grant('g2', 'ALICE', 'org-1')],
+            'subjectId',
+          ],
+          [
+            'another subject at the source, stored first',
+            [grant('g1', 'ALICE', 'org-1'), grant('g2', 'alice', 'org-1')],
+            'subjectId',
+          ],
+          [
+            'another role at the source',
+            [grant('g1', 'alice', 'org-1'), grant('g2', 'alice', 'org-1', { roleId: 'EDITOR' })],
+            'roleId',
+          ],
+          ['another scope at the source', [grant('g1', 'alice', 'org-1'), grant('g2', 'alice', 'ORG-1')], 'fromScope'],
+          [
+            'another subject at the target',
+            [grant('g1', 'alice', 'org-1'), grant('g2', 'ALICE', 'org-2')],
+            'subjectId',
+          ],
+          [
+            'another subject next to an elapsed grant at the target',
+            [grant('g1', 'alice', 'org-1'), grant('g2', 'alice', 'org-2', elapsed), grant('g3', 'ALICE', 'org-2')],
+            'subjectId',
+          ],
+        ]
+
+        it.each(cases)('%s refuses it and writes nothing', async (_label, rows, name) => {
+          const { adapter, mock } = await setup()
+          mock.tables.assignments.push(...rows)
+          const before = structuredClone(mock.tables)
+          const outcome = await outcomeOf(adapter.updateAssignmentScope('alice', 'editor', 'org-1', 'org-2'))
+          expect({ outcome: paramInvalid(outcome), tables: mock.tables }).toEqual({
+            outcome: { name, reason: 'collides' },
+            tables: before,
+          })
+        })
+
+        it('CONTROL: moves the grant when the other rows are of other subjects and roles', async () => {
+          const { adapter, mock } = await setup()
+          mock.tables.assignments.push(
+            grant('g1', 'alice', 'org-1'),
+            grant('g2', 'bob', 'org-1'),
+            grant('g3', 'alice', 'org-1', { roleId: 'viewer' }),
+          )
+          const moved = await adapter.updateAssignmentScope('alice', 'editor', 'org-1', 'org-2')
+          expect({ moved, rows: mock.tables.assignments.map((r) => [r.subjectId, r.roleId, r.scope]) }).toEqual({
+            moved: true,
+            rows: [
+              ['alice', 'editor', 'org-2'],
+              ['bob', 'editor', 'org-1'],
+              ['alice', 'viewer', 'org-1'],
+            ],
+          })
+        })
+      })
+    })
+
+    // The shipped MySQL tables through drizzle's own MySQL dialect, so the SQL is what a real database receives.
+    describe('on the shipped MySQL tables, through drizzle', () => {
+      const STORED_ROLE = [
+        'editor',
+        'Editor',
+        null,
+        '[]',
+        '[]',
+        null,
+        null,
+        null,
+        null,
+        '2026-01-01 00:00:00.000',
+        '2026-01-01 00:00:00.000',
+      ]
+      const adapterOver = (log: string[]) =>
+        new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>({
+          db: mysqlProxy(async (sql, params, method) => {
+            log.push(sql)
+            if (method === 'execute') return { rows: [{ affectedRows: 1, insertId: 0 }] }
+            // `editor` is the one stored role; every other read finds nothing.
+            return { rows: sql.includes('from `iam_roles`') && params.includes('editor') ? [STORED_ROLE] : [] }
+          }),
+          dialect: 'mysql',
+          ops: { and, eq, isNull, or },
+          tables: { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles },
+        })
+
+      it('writes a grant with an ON DUPLICATE KEY UPDATE that changes nothing, not INSERT IGNORE', async () => {
+        const log: string[] = []
+        await adapterOver(log).assignRole('alice', 'editor')
+        const inserts = log.filter((s) => s.startsWith('insert'))
+        expect(inserts).toHaveLength(1)
+        // `updated_at` too: drizzle adds every `$onUpdate` column to the `set` unless it is named.
+        expect(inserts[0]).toMatch(
+          /^insert into `iam_assignments` .* on duplicate key update `id` = `iam_assignments`\.`id`, `updated_at` = `iam_assignments`\.`updated_at`$/,
+        )
+      })
+
+      it('refuses a subject id one character longer than the column before it sends a statement', async () => {
+        const log: string[] = []
+        const outcome = await outcomeOf(adapterOver(log).assignRole('a'.repeat(192), 'editor'))
+        expect({ log, refused: paramInvalid(outcome) }).toEqual({
+          log: [],
+          refused: { length: 192, name: 'subjectId', reason: 'too-long' },
+        })
+      })
+    })
+  })
+
+  // SECURITY: the rewrite's `UPDATE` holds only while `inherits` holds the text read with the row, exactly. A plain `=`
+  // compares under the column's collation, and MySQL's default one takes `Viewer` for `viewer`, so a change of case made
+  // meanwhile would be written over. The mock above compares text as JavaScript does, so only the SQL shows this.
+  describe('deleteRole compares inherits exactly, in the SQL each dialect sends', () => {
+    type Sent = { method: string; params: unknown[]; sql: string }
+    /** The row of staff holding `inherits`, then that text again, as the rewrite selects them. */
+    const staffRow = (inherits: string) => [
+      'staff',
+      'Staff',
+      null,
+      '[]',
+      inherits,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      inherits,
+    ]
+
+    /** The rows a database answers: staff for the rewrite's read, staff without the edge once it is written. */
+    function answer({ sql }: Sent): unknown[][] {
+      if (!sql.includes('iam_inherits_text')) return []
+      return [staffRow(sql.includes(' where ') ? '["viewer"]' : '["editor","viewer"]')]
+    }
+
+    const dbFor: Record<'mysql' | 'pg' | 'sqlite', (log: Sent[]) => IamDrizzle.AnyDrizzleDb> = {
+      mysql: (log) =>
+        mysqlProxy(async (sql, params, method) => {
+          const sent = { method, params, sql }
+          log.push(sent)
+          return method === 'execute' ? { rows: [{ affectedRows: 1, insertId: 0 }] } : { rows: answer(sent) }
+        }),
+      pg: (log) =>
+        pgProxy(async (sql, params, method) => {
+          const sent = { method, params, sql }
+          log.push(sent)
+          return { rows: method === 'all' ? answer(sent) : [] }
+        }),
+      sqlite: (log) =>
+        sqliteProxy(async (sql, params, method) => {
+          const sent = { method, params, sql }
+          log.push(sent)
+          return { rows: method === 'all' ? answer(sent) : [] }
+        }),
+    }
+    const tablesFor = {
+      mysql: { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles },
+      pg: {
+        assignments: pgTables.iamAssignments,
+        attrs: pgTables.iamSubjectAttrs,
+        policies: pgTables.iamPolicies,
+        roles: pgTables.iamRoles,
+      },
+      sqlite: {
+        assignments: sqliteTables.iamAssignments,
+        attrs: sqliteTables.iamSubjectAttrs,
+        policies: sqliteTables.iamPolicies,
+        roles: sqliteTables.iamRoles,
+      },
+    }
+
+    it.each([
+      {
+        dialect: 'pg',
+        read: '"inherits"::text as "iam_inherits_text"',
+        update:
+          'update "iam_roles" set "inherits" = $1, "updated_at" = $2 where ("iam_roles"."id" = $3 and ' +
+          '"iam_roles"."inherits"::text collate "C" = $4)',
+      },
+      {
+        dialect: 'mysql',
+        read: 'cast(`inherits` as char character set utf8mb4) as `iam_inherits_text`',
+        update:
+          'update `iam_roles` set `inherits` = ?, `updated_at` = ? where (`iam_roles`.`id` = ? and ' +
+          'cast(cast(`iam_roles`.`inherits` as char character set utf8mb4) as binary) = cast(? as binary))',
+      },
+      {
+        dialect: 'sqlite',
+        read: '"inherits" as "iam_inherits_text"',
+        update:
+          'update "iam_roles" set "inherits" = ?, "updated_at" = ? where ("iam_roles"."id" = ? and ' +
+          '"iam_roles"."inherits" = ? collate binary)',
+      },
+    ] as const)(
+      'on $dialect, the UPDATE holds while the column holds that text byte for byte',
+      async ({ dialect, read, update }) => {
+        const log: Sent[] = []
+        const adapter = new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, typeof dialect>({
+          db: dbFor[dialect](log),
+          dialect,
+          json: dialect === 'sqlite' ? 'string' : 'native',
+          ops: { and, eq, isNull, or },
+          tables: tablesFor[dialect],
+        })
+        await adapter.deleteRole('editor')
+        const writes = log.filter((s) => s.sql.startsWith('update'))
+        expect({
+          read: log.some((s) => s.sql.startsWith('select') && s.sql.includes(read)),
+          writes: writes.map((s) => ({ params: [s.params[0], s.params[2], s.params[3]], sql: s.sql })),
+        }).toEqual({
+          read: true,
+          writes: [{ params: ['["viewer"]', 'staff', '["editor","viewer"]'], sql: update }],
+        })
+      },
+    )
   })
 
   describe('factories', () => {

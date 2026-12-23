@@ -141,6 +141,24 @@ describe('IamDrizzleAdapter.updateAssignmentScope', () => {
     expect(mock.assignments).toEqual([{ id: 'a1', subjectId: 'sub-1', roleId: 'editor', scope: 'org-2' }])
   })
 
+  // The source row is also the row at the target, and dropping it as a conflict would take the grant away.
+  it('keeps the row, its id and its window when the grant moves to the scope it already has', async () => {
+    const startsAt = new Date(Date.now() + HOUR)
+    mock.assignments.push({ id: 'a2', subjectId: 'sub-1', roleId: 'editor', scope: null, startsAt })
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+    const moved = [
+      await adapter.updateAssignmentScope('sub-1', 'editor', 'org-1', 'org-1', 'admin-1'),
+      await adapter.updateAssignmentScope('sub-1', 'editor', undefined, undefined),
+    ]
+    expect({ moved, rows: mock.assignments }).toEqual({
+      moved: [true, true],
+      rows: [
+        { id: 'a1', subjectId: 'sub-1', roleId: 'editor', scope: 'org-1', updatedBy: 'admin-1' },
+        { id: 'a2', subjectId: 'sub-1', roleId: 'editor', scope: null, startsAt },
+      ],
+    })
+  })
+
   it('returns false when no assignment matches the source scope', async () => {
     const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
     const moved = await adapter.updateAssignmentScope('sub-1', 'editor', 'org-2', 'org-1')

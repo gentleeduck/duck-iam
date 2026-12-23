@@ -53,6 +53,10 @@ assignments: id subjectId roleId scope startsAt expiresAt attributes createdBy u
 attrs:       subjectId data createdBy updatedBy createdAt updatedAt
 ```
 
+On MySQL every column that holds an id or a scope is also declared
+`collate utf8mb4_0900_bin`, so ids compare byte for byte as they do on the other
+two. See §5.5.
+
 `schema-parity.test.ts` (`src/adapters/drizzle/__tests__/schema-parity.test.ts`)
 holds the three dialect modules to one shape: same columns, same
 NOT-NULL-without-default set, same named indexes, same CHECKs, same foreign
@@ -155,7 +159,22 @@ Constraints on every dialect:
   place a role id is written down — `iam_roles.inherits` is a JSON array, not a
   referencing column — so `deleteRole` sweeps those edges itself
   (`iamRoleWithoutInherit`), on every adapter but http, which leaves it to the
-  server.
+  server. Drizzle and Prisma read every role once, then write `inherits` alone,
+  and only where the row still holds the value they read: Drizzle compares the
+  text the column holds, read with the row, so a JSON string holding the list
+  matches too, and Prisma uses `updateMany` and `inherits: { equals }`, or the
+  row's `updatedAt` on SQLite, where that compares the text. A `saveRole` made
+  meanwhile keeps what it saved, and a role deleted meanwhile stays deleted. A row that changed is read
+  again and written from what it holds now, five times at most; then
+  `deleteRole` reports it, with `rowId: "roles:<id>"`, and rejects. Drizzle
+  reports a row read again unchanged after a write that missed it at once,
+  since that row cannot be compared. Up to 6.0.0
+  Prisma upserted each role whole as read, so every field a save meanwhile had
+  changed went back, a permission's scope or conditions included, and a role
+  another admin had deleted meanwhile was stored again. Drizzle set `inherits`
+  over whatever the row held, so an inherit taken away meanwhile came back. On
+  both, any error stopped the rewrite, and the roles after that row kept their
+  edge.
 - `uq_iam_assignments_subject_role_scope` — see the NULL note below. SQLite has a
   second one, `uq_iam_assignments_subject_role_global`.
 - `idx_iam_assignments_subject`, `idx_iam_assignments_role`,
@@ -169,8 +188,18 @@ differently.** SQL unique indexes treat NULLs as distinct, so a plain
 `UNIQUE (subject_id, role_id, scope)` does not stop two identical *unscoped*
 grants. Postgres uses `NULLS NOT DISTINCT` (`.nullsNotDistinct()`,
 `pg.schema.ts`). MySQL has no such clause and indexes the coalesced value,
-`(coalesce(scope, ''))` (`mysql.schema.ts`). SQLite uses two partial indexes
-(`sqlite.schema.ts`): `uq_iam_assignments_subject_role_scope` covers the rows with
+`(coalesce(scope, ''))` (`mysql.schema.ts`). The schema gives that expression in
+two pieces, split at its comma: drizzle-kit 0.31 splits the parts of a MySQL
+unique index at every comma, so the one piece 6.0.0 gave came out quoted as two
+column names, and MySQL refused the first migration (ERROR 1064). drizzle-kit
+compares an index by its parts joined at commas, so a migration generated over a
+6.0.0 snapshot leaves the index alone. A migration that adds the index to a
+table that already exists still comes out wrong, so that line is written by
+hand, as the MySQL upgrade on the Drizzle page does. `drizzle-kit push` cannot
+read the index back: MySQL reports the expression part with no column name, and
+push stops with `Expected string, received null` once the table has the index,
+as on 6.0.0. So MySQL takes `generate` and `migrate`. SQLite uses two partial
+indexes (`sqlite.schema.ts`): `uq_iam_assignments_subject_role_scope` covers the rows with
 a scope, `uq_iam_assignments_subject_role_global` the rows without one. All three
 mean the same thing, and all three are load-bearing: the adapter's insert-or-skip
 depends on the database catching the duplicate, not on a read that raced.
@@ -425,7 +454,7 @@ one was dark outside the Docker e2e tier.
 | --- | --- | --- | --- | --- |
 | JSON columns | `jsonb` | `json` | `TEXT` | `json: 'native'` for pg/mysql, `json: 'string'` for sqlite. Read path accepts both shapes on all three. |
 | Upsert | `onConflictDoUpdate({ target })` | select-then-branch | `onConflictDoUpdate({ target })` | `_upsert`, `index.ts` |
-| Insert-or-skip | `.values().onConflictDoNothing()` | `.ignore().values()` | `.values().onConflictDoNothing()` | `_insertOrSkip`, `index.ts` |
+| Insert-or-skip | `.values().onConflictDoNothing()` | `.values().onDuplicateKeyUpdate()`, setting each column to itself | `.values().onConflictDoNothing()` | `_insertOrSkip`, `index.ts` |
 | `RETURNING` | yes | **no** | yes | `assignRoleMany` / `revokeRoleMany` return `null` on MySQL |
 | Unique over NULL scope | `NULLS NOT DISTINCT` | `(coalesce(scope,''))` index | two partial indexes | schema, not adapter |
 | Partial indexes | yes | **no** | yes | MySQL indexes are unfiltered |
@@ -434,7 +463,8 @@ one was dark outside the Docker e2e tier.
 | CHECK constraints | enforced | 8.0.16+ only | enforced | below 8.0.16 MySQL parses and ignores them |
 | Timestamp precision | `timestamptz` (µs) | `datetime(3)` (ms) | `integer` epoch ms | see §5.4 |
 | `infinity` timestamps | yes | no | no | custom column type, pg only |
-| Identifier length | unbounded `text` | `varchar(191)` | unbounded `text` | see §5.5 |
+| Identifier length | unbounded `text` | `varchar(191)` | unbounded `text` | a longer value is refused before the write, see §5.5 |
+| Id comparison | as the column compares | `utf8mb4_0900_bin`, MySQL 8.0.17+ | as the column compares | on MySQL reads keep only the exact id, see §5.5 |
 
 ### 5.2 Why MySQL upserts by hand
 
@@ -447,7 +477,9 @@ throws, because the conflict is not on the column it was told to expect. So on
 MySQL the adapter probes by `target` first and issues a plain `UPDATE` or a
 plain `INSERT` (`index.ts`), and a genuine secondary-index collision
 surfaces as a thrown duplicate-entry error, matching the fail-closed behaviour
-of the other two.
+of the other two. The probe is `_selectExact(..., 'refuse')`: while another
+spelling of the id is stored, the save throws `reason: 'collides'` instead of
+saving over that row or storing one next to it (§5.5).
 
 On the shipped schemas that collision cannot arise: `iam_policies` and
 `iam_roles` carry a primary key and no other unique index (§2.1). What the
@@ -515,12 +547,65 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
 
 ### 5.5 What a MySQL deployment must do differently
 
-- Every identifier column is `varchar(191)` — a subject id, role id, policy id
-  or scope longer than 191 characters is a write error on MySQL and fine on the
-  other two. 191 is the usual `utf8mb4` index-length ceiling; widen it only if
+- Every identifier column is `varchar(191)`. The adapter refuses a subject id,
+  role id, policy id, scope or actor longer than its column before it writes,
+  with `IAM_ENGINE_PARAM_INVALID` and `reason: 'too-long'` (`_assertFits`,
+  `index.ts`). It counts code points, as MySQL does, and reads the limit from the
+  column's SQL type, so `text` columns, which pg and sqlite ship, have none.
+  Before 6.0.1 the grant insert was `INSERT IGNORE`, which kept the first 191
+  characters instead, and MySQL cuts trailing spaces past the limit even in
+  strict mode. 191 is the usual `utf8mb4` index-length ceiling; widen it only if
   your index limits allow.
+- Every id and scope column uses `utf8mb4_0900_bin`, which needs MySQL 8.0.17.
+  MySQL's default, `utf8mb4_0900_ai_ci`, ignores case and accents, so before
+  6.0.1 `ALICE` read the grants of `alice` and saving `ADMIN` overwrote `admin`.
+  A database whose default is `utf8mb4_unicode_ci` or `utf8mb4_general_ci`
+  ignores trailing spaces too, so there `alice ` did the same, and a trailing
+  space is enough for the lockout below.
+  `utf8mb4_bin` is not enough: it ignores trailing spaces. On MySQL the adapter
+  also keeps only rows whose ids are exactly the ones asked for (`_selectExact`,
+  `_subjectAssignmentRows`, `isGrantAt`, all behind `_exactIds`), so a table not
+  yet migrated cannot hand one subject another's rows. `_selectExact` takes what
+  to do with a row of another spelling. `'skip'` leaves it out, for `getRole`,
+  `getPolicy` and `_roleIsStored`. `'refuse-alone'` throws
+  `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'` when no exact row is
+  stored, for the attribute read, whose empty bag would pass a deny on
+  `suspended`. `'refuse'` throws whenever one is stored, for the upsert,
+  `deletePolicy` and `deleteRole`: their `WHERE` compares as the column does, so
+  it would reach that row too, and a delete would leave the edges that name it.
+  `updateAssignmentScope` reads both scopes the same way (`_grantAt`, §7.5) and
+  refuses a grant of another spelling at either one. Revokes are not checked,
+  since they only take access away. The exact read has no `LIMIT 1`, so a table
+  of your own without the key still finds the exact row among other spellings.
+  The migration is on the Drizzle page, under "Upgrading MySQL to exact ids". A
+  number column of your own still matches: `iamIsExactId` compares it as its
+  decimal text.
+- Only MySQL gets that check. On pg and sqlite the adapter takes rows as the
+  database answers them: the shipped `text` columns compare exactly, and a
+  `citext`, `collate nocase` or integer column of your own decides which id a row
+  belongs to, for reads and writes alike. Comparing again in JavaScript there
+  would make a read miss the row that `onConflictDoUpdate` then overwrites, so a
+  write under another case would replace a bag holding `suspended: true`.
+- On MySQL, until the migration runs, the `'refuse-alone'` read can lock a
+  subject out. Every check reads the subject's attributes, so a subject with no
+  bag of its own is denied every check, RBAC-only ones too, while a bag is stored
+  under another spelling of its id, and its own `setSubjectAttributes` is refused
+  by the same read. Where people choose their ids, another user can cause that by
+  having a bag stored under such an id. Reading that bag as the subject's is the
+  bug 6.0.1 fixes, and reading none could skip a deny, so the refusal stays, and
+  the migration is what ends it: run it before the upgrade or in the same deploy.
+  Deleting the other bag is no safe way around it: the app may store it again,
+  and until then a deny that tests it no longer applies to the other subject.
+- After the migration a bag belongs only to the id it is stored under. 6.0.0
+  wrote the attributes of two subjects whose ids differ only in case or accents
+  to one bag, so it may hold a `suspended` the app set for the other subject,
+  and after the migration that flag no longer applies to that subject. The app
+  sets both bags again from its own records right after the migration, deny
+  attributes first, as step 1 of "Upgrading MySQL to exact ids" on the Drizzle
+  page says.
 - `description` is `varchar(1024)`, where pg and sqlite are unbounded text.
-- On MySQL below 8.0.16, every `ch_*` CHECK is parsed and ignored, so the
+- The shipped schema needs 8.0.17, so its CHECKs are enforced. On a table of
+  your own on MySQL below 8.0.16, every `ch_*` CHECK is parsed and ignored, so the
   database stores what it would otherwise reject. On `iam_assignments` the adapter
   still refuses an empty scope (`iamAssertAssignableScope`; a scope of only spaces
   passes) and `startsAt >= expiresAt` (`iamAssertValidAssignWindow`). A blank
@@ -810,13 +895,45 @@ Drizzle (`index.ts`):
 
 1. `if (!this._isNull) return false` — the unscoped case needs `IS NULL`.
 2. Select the source row. Absent → `false`.
-3. Select the target row. Present and active → delete the *source* and return
-   `true`; the target scope is already granted, so collapsing onto it is the
-   answer. Present with a window that is not open → delete that row and go on.
+3. Unless both scopes are the same, select the target row. Present and active →
+   delete the *source* and return `true`; the target scope is already granted,
+   so collapsing onto it is the answer. Present with a window that is not open →
+   delete that row and go on.
 4. Otherwise `UPDATE ... SET scope = ?`, plus `updated_by` when an actor is named.
 
-Prisma (`prisma/index.ts`) has no time windows, so it deletes the *target*
-row when there is one and then moves the source row onto that scope, with
+At the same scope, step 3 would find the source row itself as the target, so it
+is skipped. Before 6.0.1 it was not, and a move to the scope the grant already
+had deleted the grant, on every dialect.
+
+A scope column that ignores case finds the source row at the target of a move
+from `org-1` to `ORG-1` as well: `citext`, `collate nocase` and a MySQL table
+not yet migrated all do. That MySQL table also takes `orgé` for `orge`, and
+`org-1 ` with a trailing space for `org-1` where its collation pads, as
+`utf8mb4_unicode_ci` and `utf8mb4_general_ci` do. Before 6.0.1 step 3 took it
+for a grant already held there, and the move deleted the grant. So step 3 now
+tells the rows there from the source row by the grant each one stores: its
+subject, role and scope as the row holds them. That is the key
+`uq_iam_assignments_subject_role_scope` holds and, on the shipped tables, the
+row its `id` names (`isSameStoredGrant`). When the target holds the source row,
+the column takes the two scopes for one, nothing there is a conflict, and step 4
+moves every row the column puts at the source. That target read has no `LIMIT 1`
+on any dialect, so it finds the source row among the rows of a table of your own
+without the key. The shipped SQLite key indexes `scope` itself, so it takes the
+column's `collate nocase` and holds the grant under one case only. A SQLite
+table of your own with a key over `coalesce(scope, '')` instead, as before
+5.10.0, can hold it under both cases, since SQLite compares that expression as
+bytes. A move between the two cases then fails on that key and writes nothing.
+
+On MySQL both selects read every row the `WHERE` matches, without `LIMIT 1`
+(`_grantAt`), and only a row of exactly this grant counts. A row of another
+spelling at either scope throws `IAM_ENGINE_PARAM_INVALID` with
+`reason: 'collides'` before anything is written, since the `DELETE` and the
+`UPDATE` compare as the columns do and would move or delete that grant too. The
+source row found at the target does not count. With only another spelling's
+grant at the source, the answer is `false`.
+
+Prisma (`prisma/index.ts`) has no time windows, so it deletes the *target* row
+when there is one and then moves the source row onto that scope, with
 `findMany`/`deleteMany`/`updateMany`. That delete carries a hard-won correction.
 It used to guard the source row with `NOT: { scope: fromScope }`, and on a
 nullable column that is three-valued logic: moving `org-1` to global asked for
@@ -825,7 +942,11 @@ exactly the rows the first half selected. The global row was never deleted, the
 update left two of them, and which reading Prisma emitted for `NOT` had varied
 across client versions. The clause is gone; the two scopes are compared in
 JavaScript, where `null` compares the way it reads. The e2e suite runs both
-readings of `NOT` so it stays that way.
+readings of `NOT` so it stays that way. The delete is also skipped when the rows
+at the target include a source row, by the grant each one stores, as for
+Drizzle: a column that ignores case, accents or trailing spaces finds the source
+row there for a move from `org-1` to `ORG-1`, `orge` to `orgé` or `org-1` to
+`org-1 `, and before 6.0.1 the delete took it and the move returned `false`.
 
 ### 7.6 Provenance
 
@@ -904,7 +1025,19 @@ DROP INDEX "iam_assignments_subject_id_role_id_scope_key";
 CREATE UNIQUE INDEX "iam_assignments_subject_id_role_id_scope_key"
   ON "iam_assignments" ("subject_id", "role_id", "scope") NULLS NOT DISTINCT;
 
--- MySQL 8.0.13+, with no `@@unique` in the model
+-- MySQL 8.0.17+, with no `@@unique` in the model: ids and scopes compared byte for byte, then the index
+SET FOREIGN_KEY_CHECKS = 0;
+ALTER TABLE `iam_policies` MODIFY `id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL;
+ALTER TABLE `iam_roles`
+  MODIFY `id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  MODIFY `scope` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL;
+ALTER TABLE `iam_assignments`
+  MODIFY `id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  MODIFY `subject_id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  MODIFY `role_id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  MODIFY `scope` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL;
+ALTER TABLE `iam_subject_attrs` MODIFY `subject_id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL;
+SET FOREIGN_KEY_CHECKS = 1;
 CREATE UNIQUE INDEX `iam_assignments_subject_id_role_id_scope_key`
   ON `iam_assignments` (`subject_id`, `role_id`, (coalesce(`scope`, '')));
 
@@ -918,6 +1051,30 @@ On Postgres, Prisma sees no difference between this index and its own, so
 expression. With `@@unique` in the model, every later `prisma migrate dev` tries
 to create the plain index again, under a name that is taken. The adapter never
 addresses a row by that key, so it does not miss it.
+
+On MySQL the same migration sets the id and scope columns to
+`utf8mb4_0900_bin` before it creates that index. Prisma creates MySQL tables in
+`utf8mb4_unicode_ci`, which ignores case, accents and trailing spaces, so the
+database answers `ALICE` and `alice ` with the rows of `alice`, and Prisma cannot
+set a column's collation in the schema. The Prisma page has the SQL, and the
+steps for a database that already holds rows.
+
+The adapter has no dialect to branch on, so it compares ids on every database
+(`_findExact`, `grantsOf`, `iamIsExactId`). A grant row is this grant only when
+its subject, role and scope are all exactly the ones asked for
+(`grantSpelledOtherIn`), as `isGrantAt` checks for Drizzle on MySQL. A row of
+another spelling is skipped
+by the grant reads and read as none by `getRole`, `getPolicy` and
+`_roleIsStored`. The attribute read, the two upserts, `deletePolicy`,
+`deleteRole` and `updateAssignmentScope` refuse it with
+`IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'`, for the reasons §5.5 gives
+for Drizzle, so on MySQL tables not yet migrated a bag stored under another
+spelling locks a subject out here too, as §5.5 says. `revokeRole` stays one
+`deleteMany`, which reaches every spelling. The shipped columns on Postgres and
+SQLite compare exactly, so there the check never fires; a `citext` column of
+your own would make it. On such a column a bag stored under another spelling
+locks a subject out as well, and no migration of the library ends that: only a
+column that compares exactly does.
 
 This is not hygiene. `assignRole` is a read-then-write — the composite key
 includes a nullable column, so `upsert` cannot address the row — and a read
@@ -963,6 +1120,7 @@ without changing its constructor.
 | Deletes | `DELETE ... WHERE id = ?` | `deleteMany`, never `delete` |
 | Unknown role on assign | FK, translated from the driver error | FK, translated from `P2003` |
 | JSON encoding | `json: 'native' \| 'string'` | Prisma's own `Json` handling; never a string |
+| Ids compared again in JavaScript | on MySQL only | on every database |
 
 The support matrix is declared once in
 `src/adapters/__compliance__/optional-support.ts` and checked against the real

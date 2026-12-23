@@ -4,6 +4,7 @@
 // WARN: `node:sqlite` loads without a flag on Node 22.13+; a CI pin to 22.5-22.12 needs `--experimental-sqlite`.
 import { DatabaseSync } from 'node:sqlite'
 import { and, eq, gt, inArray, isNull, or } from 'drizzle-orm'
+import { sqliteTable, text } from 'drizzle-orm/sqlite-core'
 import { drizzle } from 'drizzle-orm/sqlite-proxy'
 import { describe, expect, it, vi } from 'vitest'
 import { IamEngine } from '../../../core/engine'
@@ -15,7 +16,10 @@ import type { IamDrizzle } from '../index'
 import { IamDrizzleAdapter } from '../index'
 import { iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs } from '../sqlite'
 
-/** Mirrors `sqlite.schema.ts`. Kept literal so a drift in either is visible here. */
+/**
+ * Mirrors the tables and unique indexes of `sqlite.schema.ts`. It leaves out the checks, the plain indexes and the
+ * foreign key, which `DDL_WITH_ROLE_KEY` adds. Kept literal so a drift in either is visible here.
+ */
 const DDL = `
 create table iam_policies (
   id text primary key not null, name text not null, description text, version integer not null default 1,
@@ -34,7 +38,9 @@ create table iam_assignments (
   created_at integer not null default (unixepoch()*1000), updated_at integer not null default (unixepoch()*1000)
 );
 create unique index uq_iam_assignments_subject_role_scope
-  on iam_assignments (subject_id, role_id, coalesce(scope, ''));
+  on iam_assignments (subject_id, role_id, scope) where scope is not null;
+create unique index uq_iam_assignments_subject_role_global
+  on iam_assignments (subject_id, role_id) where scope is null;
 create table iam_subject_attrs (
   subject_id text primary key not null, data text not null, created_by text, updated_by text,
   created_at integer not null default (unixepoch()*1000), updated_at integer not null default (unixepoch()*1000)
@@ -43,9 +49,9 @@ create table iam_subject_attrs (
 
 interface IGates {
   /** Awaited before the statement executes. */
-  before?: (sql: string) => Promise<void> | void
+  before?: (sql: string, params: readonly unknown[]) => Promise<void> | void
   /** Awaited after it executes, before its rows are handed back to drizzle. */
-  after?: (sql: string) => Promise<void> | void
+  after?: (sql: string, params: readonly unknown[]) => Promise<void> | void
 }
 
 /**
@@ -57,15 +63,15 @@ function makeEngine(log: string[], gates?: IGates, { ddl = DDL, foreignKeys = tr
   raw.exec(ddl)
   const db = drizzle(async (sql, params, method) => {
     log.push(sql)
-    await gates?.before?.(sql)
+    await gates?.before?.(sql, params)
     const stmt = raw.prepare(sql)
     if (method === 'run') {
       stmt.run(...(params as never[]))
-      await gates?.after?.(sql)
+      await gates?.after?.(sql, params)
       return { rows: [] }
     }
     const rows = stmt.all(...(params as never[])).map((r) => Object.values(r as object))
-    await gates?.after?.(sql)
+    await gates?.after?.(sql, params)
     return { rows: method === 'get' ? (rows[0] ?? []) : rows }
   })
   return { db, raw }
@@ -776,6 +782,573 @@ describe('text that is not well-formed, against a real SQLite engine', () => {
     await engine.admin.deleteRole('r\uFFFD')
     expect((await edges()).staff).toEqual(['r'])
     expect(await engine.can('carol', 'read', post)).toBe(true)
+  })
+})
+
+// SECURITY: deleteRole reads every role once, then writes each one that inherited the deleted role back without that
+// edge. Up to 6.0.0 that write set `inherits` over whatever the row held by then, so an inherit an admin took away
+// meanwhile came back, and with it the permissions of that parent.
+describe('deleteRole takes an inherits edge away without undoing a write made meanwhile, against a real SQLite engine', () => {
+  const staff: AccessControl.IRole<string, string, string> = {
+    description: '',
+    id: 'staff',
+    inherits: ['editor', 'viewer'],
+    name: 'Staff',
+    permissions: [
+      { action: 'read', resource: 'comment' },
+      { action: 'write', resource: 'comment' },
+    ],
+  }
+  /** The rewrite's read: every role, with no `where`. */
+  const isRewriteRead = (sql: string) => /^\s*select [^;]* from "iam_roles"\s*$/i.test(sql)
+  const isRewrite = (sql: string) => /^\s*update "iam_roles" set [^;]*"inherits" = /i.test(sql)
+
+  /** viewer, editor, and staff, which inherits both. The gates run another admin's write inside the rewrite. */
+  async function seeded(onPolicyError?: (err: Error) => void) {
+    let onRead: (() => Promise<unknown>) | undefined
+    let onWrite: ((params: readonly unknown[]) => void) | undefined
+    const { db, raw } = makeEngine([], {
+      after: async (sql) => {
+        if (onRead === undefined || !isRewriteRead(sql)) return
+        const write = onRead
+        onRead = undefined
+        await write()
+      },
+      before: (sql, params) => {
+        if (isRewrite(sql)) onWrite?.(params)
+      },
+    })
+    const adapter = adapterFor('sqlite', db, onPolicyError)
+    for (const r of [role('viewer', 'Viewer'), role('editor', 'Editor'), staff]) await adapter.saveRole(r)
+    return {
+      adapter,
+      /** Runs `write` on the same database just before each write of the rewrite. */
+      beforeEachRewrite: (write: (params: readonly unknown[]) => void) => {
+        onWrite = write
+      },
+      /** Runs `write` once the rewrite has read the roles, before it writes any of them back. */
+      onceTheRolesAreRead: (write: () => Promise<unknown>) => {
+        onRead = write
+      },
+      raw,
+    }
+  }
+
+  // SECURITY: written back, the inherit the admin took away grants the parent's permissions again.
+  it('keeps an inherit a saveRole took away meanwhile', async () => {
+    const { adapter, onceTheRolesAreRead } = await seeded()
+    onceTheRolesAreRead(() => adapter.saveRole({ ...staff, inherits: ['editor'] }))
+    await adapter.deleteRole('editor')
+    expect((await adapter.getRole('staff'))?.inherits ?? []).toEqual([])
+  })
+
+  it('CONTROL: keeps a permission a saveRole took away meanwhile', async () => {
+    const { adapter, onceTheRolesAreRead } = await seeded()
+    const fewer = { ...staff, permissions: [{ action: 'read', resource: 'comment' }] }
+    onceTheRolesAreRead(() => adapter.saveRole(fewer))
+    await adapter.deleteRole('editor')
+    expect(await adapter.getRole('staff')).toEqual({ ...fewer, inherits: ['viewer'] })
+  })
+
+  it('CONTROL: does not store again a role another admin deleted meanwhile', async () => {
+    const { adapter, onceTheRolesAreRead } = await seeded()
+    onceTheRolesAreRead(() => adapter.deleteRole('staff'))
+    await adapter.deleteRole('editor')
+    expect((await adapter.listRoles()).map((r) => r.id)).toEqual(['viewer'])
+  })
+
+  it('reports a role that changed before each of five writes and rejects, once the others have lost the edge', async () => {
+    const onPolicyError = vi.fn()
+    const { adapter, beforeEachRewrite, raw } = await seeded(onPolicyError)
+    await adapter.saveRole({ ...role('lead', 'Lead'), inherits: ['editor'] })
+    let writesOfStaff = 0
+    // Another admin stores staff's parents just before each write of it, each time in the other order.
+    beforeEachRewrite((params) => {
+      if (!params.includes('staff')) return
+      const parents = ++writesOfStaff % 2 === 1 ? '["viewer","editor"]' : '["editor","viewer"]'
+      raw.prepare("update iam_roles set inherits = ? where id = 'staff'").run(parents)
+    })
+    const outcome = await adapter.deleteRole('editor').then(
+      () => 'resolved',
+      (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    )
+    expect({
+      lead: (await adapter.getRole('lead'))?.inherits ?? [],
+      outcome,
+      reports: onPolicyError.mock.calls.map(([err, ctx]: unknown[]) => [(err as Error).message, ctx]),
+      writesOfStaff,
+    }).toEqual({
+      lead: [],
+      outcome:
+        'IamDrizzleAdapter: role "staff" changed before each of 5 writes that would take away its inherits edge to ' +
+        '"editor"',
+      reports: [
+        [
+          'the role was deleted but role "staff" may still inherit it: that row changed before each of 5 writes. ' +
+            'Call deleteRole again.',
+          { adapter: 'drizzle', rowId: 'roles:editor' },
+        ],
+      ],
+      writesOfStaff: 5,
+    })
+  })
+
+  // The driver reads a byte that is not UTF-8 as U+FFFD, so the text the `UPDATE` compares never equals the stored one.
+  // The row has not changed, so trying again cannot help.
+  it('reports a row it cannot compare after one write, and says to save that role again', async () => {
+    const onPolicyError = vi.fn()
+    const { adapter, beforeEachRewrite, raw } = await seeded(onPolicyError)
+    // ["editor","view\xFFer"]
+    const held = '5B22656469746F72222C2276696577FF6572225D'
+    raw.exec(`update iam_roles set inherits = cast(X'${held}' as text) where id = 'staff'`)
+    let writesOfStaff = 0
+    beforeEachRewrite((params) => {
+      if (params.includes('staff')) writesOfStaff++
+    })
+    const outcome = await adapter.deleteRole('editor').then(
+      () => 'resolved',
+      (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    )
+    const stored = raw.prepare("select hex(inherits) as hex from iam_roles where id = 'staff'").get()
+    expect({
+      outcome,
+      reports: onPolicyError.mock.calls.map(([err, ctx]: unknown[]) => [(err as Error).message, ctx]),
+      stored: stored?.hex,
+      writesOfStaff,
+    }).toEqual({
+      outcome:
+        'IamDrizzleAdapter: role "staff" could not be compared with what was read from it, so its inherits edge to ' +
+        '"editor" was not taken away',
+      reports: [
+        [
+          'the role was deleted but role "staff" may still inherit it: that row does not compare equal to what was ' +
+            'read from it. Save that role again, then call deleteRole again.',
+          { adapter: 'drizzle', rowId: 'roles:editor' },
+        ],
+      ],
+      stored: held,
+      writesOfStaff: 1,
+    })
+    // What the report says to do: saved again, the row holds UTF-8 text, and the edge goes.
+    const read = await adapter.getRole('staff')
+    if (read === null) throw new Error('staff is gone')
+    await adapter.saveRole(read)
+    await adapter.deleteRole('editor')
+    expect((await adapter.getRole('staff'))?.inherits).toEqual(['view\uFFFDer'])
+  })
+
+  // SECURITY: a role that keeps the edge gives its holders a role saved again under the deleted id.
+  it('goes on past a role row it cannot read, and rejects with IAM_UNREADABLE_ROLE once the others lost the edge', async () => {
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db, () => {})
+    for (const r of [role('viewer', 'Viewer'), role('editor', 'Editor')]) await adapter.saveRole(r)
+    // Read before staff. Its `permissions` is not JSON, so the adapter cannot read the row.
+    raw
+      .prepare("insert into iam_roles (id, name, permissions, inherits) values (?, 'Broken', '[{\"action\":', ?)")
+      .run('broken', '["editor"]')
+    await adapter.saveRole(staff)
+    const refused = await adapter.deleteRole('editor').then(
+      () => false,
+      (err: unknown) => hasIamErrorCode(err, 'IAM_UNREADABLE_ROLE'),
+    )
+    expect({ refused, staff: (await adapter.getRole('staff'))?.inherits ?? [] }).toEqual({
+      refused: true,
+      staff: ['viewer'],
+    })
+  })
+})
+
+/** `iam_roles` with its JSON columns in drizzle's `json` mode, as a table of your own may declare them for `'native'`. */
+const JSON_MODE_ROLES = sqliteTable('iam_roles', {
+  createdBy: text('created_by'),
+  description: text('description'),
+  id: text('id').primaryKey(),
+  inherits: text('inherits', { mode: 'json' }).notNull(),
+  metadata: text('metadata', { mode: 'json' }),
+  name: text('name').notNull(),
+  permissions: text('permissions', { mode: 'json' }).notNull(),
+  scope: text('scope'),
+  updatedBy: text('updated_by'),
+})
+
+// SECURITY: the rewrite writes a role row back only while the row still holds what was read from it. The reader takes
+// `inherits` in more than one form, so the compare must take each of them too. A row it never matched kept its edge,
+// and gave a role saved again under the deleted id to that role's holders.
+describe.each([
+  { form: 'a text column, in string mode', json: 'string', roles: iamRoles, stored: undefined },
+  {
+    form: "a column in drizzle's json mode, in native mode",
+    json: 'native',
+    roles: JSON_MODE_ROLES,
+    stored: undefined,
+  },
+  {
+    form: 'that column, as another writer spaced the list',
+    json: 'native',
+    roles: JSON_MODE_ROLES,
+    stored: `'["editor", "viewer"]'`,
+  },
+  {
+    form: 'that column, as a JSON string holding the list',
+    json: 'native',
+    roles: JSON_MODE_ROLES,
+    stored: `json_quote('["editor", "viewer"]')`,
+  },
+  {
+    form: 'that column, in string mode, which stores a JSON string',
+    json: 'string',
+    roles: JSON_MODE_ROLES,
+    stored: undefined,
+  },
+] as const)('deleteRole against a real SQLite engine, with inherits in $form', ({ json, roles, stored }) => {
+  const staff = { ...role('staff', 'Staff'), inherits: ['editor', 'viewer'] }
+
+  /** viewer, editor, and staff, which inherits both, stored as the form says. */
+  async function seeded() {
+    let onRead: (() => Promise<unknown>) | undefined
+    const { db, raw } = makeEngine([], {
+      after: async (sql) => {
+        if (onRead === undefined || !/^\s*select [^;]* from "iam_roles"\s*$/i.test(sql)) return
+        const write = onRead
+        onRead = undefined
+        await write()
+      },
+    })
+    const adapter = new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'sqlite'>({
+      db: db as IamDrizzle.AnyDrizzleDb,
+      dialect: 'sqlite',
+      json,
+      ops: OPS as unknown as IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'sqlite'>['ops'],
+      tables: { ...TABLES, roles } as unknown as IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'sqlite'>['tables'],
+    })
+    for (const r of [role('viewer', 'Viewer'), role('editor', 'Editor'), staff]) await adapter.saveRole(r)
+    if (stored !== undefined) raw.exec(`update iam_roles set inherits = ${stored} where id = 'staff'`)
+    return {
+      adapter,
+      /** Runs `write` once the rewrite has read the roles, before it writes any of them back. */
+      onceTheRolesAreRead: (write: () => Promise<unknown>) => {
+        onRead = write
+      },
+    }
+  }
+
+  const outcomeOf = (run: Promise<unknown>) =>
+    run.then(
+      () => 'resolved',
+      (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    )
+
+  it('takes the edge away, and deleteRole resolves', async () => {
+    const { adapter } = await seeded()
+    const outcome = await outcomeOf(adapter.deleteRole('editor'))
+    expect({ outcome, staff: (await adapter.getRole('staff'))?.inherits ?? [] }).toEqual({
+      outcome: 'resolved',
+      staff: ['viewer'],
+    })
+  })
+
+  it('keeps an inherit a saveRole took away meanwhile', async () => {
+    const { adapter, onceTheRolesAreRead } = await seeded()
+    onceTheRolesAreRead(() => adapter.saveRole({ ...staff, inherits: ['editor'] }))
+    const outcome = await outcomeOf(adapter.deleteRole('editor'))
+    expect({ outcome, staff: (await adapter.getRole('staff'))?.inherits ?? [] }).toEqual({
+      outcome: 'resolved',
+      staff: [],
+    })
+  })
+
+  it('does not store again a role another admin deleted meanwhile', async () => {
+    const { adapter, onceTheRolesAreRead } = await seeded()
+    onceTheRolesAreRead(() => adapter.deleteRole('staff'))
+    const outcome = await outcomeOf(adapter.deleteRole('editor'))
+    expect({ outcome, roles: (await adapter.listRoles()).map((r) => r.id) }).toEqual({
+      outcome: 'resolved',
+      roles: ['viewer'],
+    })
+  })
+})
+
+/** The DDL above with the subject columns a table of your own may declare instead of exact text. */
+const NOCASE_SUBJECTS_DDL = DDL.replace(
+  'subject_id text not null, role_id',
+  'subject_id text not null collate nocase, role_id',
+).replace('subject_id text primary key not null, data', 'subject_id text primary key not null collate nocase, data')
+const INTEGER_SUBJECTS_DDL = DDL.replace(
+  'subject_id text not null, role_id',
+  'subject_id integer not null, role_id',
+).replace('subject_id text primary key not null, data', 'subject_id integer primary key not null, data')
+
+// SECURITY: Postgres and SQLite compare ids as the column does. The shipped `text` compares exactly, while a table of
+// your own may fold case (`collate nocase`, `citext`) or hold numbers. Reads and writes must then answer alike, or a
+// write under another spelling saves over a bag the read did not find, and the deny that tests the bag lapses.
+describe('a table of your own whose subject ids are not exact text, against a real SQLite engine', () => {
+  const post = { attributes: {}, type: 'post' }
+  const editor: AccessControl.IRole<string, string, string> = {
+    id: 'editor',
+    name: 'Editor',
+    permissions: [{ action: 'delete', resource: 'post' }],
+  }
+  /** Allows everything, except to a subject whose attributes say it is suspended. */
+  const noSuspended: AccessControl.IPolicy<string, string, string> = {
+    algorithm: 'deny-overrides',
+    id: 'no-suspended',
+    name: 'No suspended',
+    rules: [
+      {
+        actions: ['*'],
+        conditions: { all: [{ field: 'subject.attributes.suspended', operator: 'eq', value: true }] },
+        effect: 'deny',
+        id: 'deny-suspended',
+        priority: 0,
+        resources: ['*'],
+      },
+      { actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'allow-rest', priority: 0, resources: ['*'] },
+    ],
+  }
+  const bags = (raw: DatabaseSync) =>
+    raw
+      .prepare('select subject_id, data from iam_subject_attrs')
+      .all()
+      .map((row) => ({ data: JSON.parse(String(row.data)), subject_id: row.subject_id }))
+
+  it('the DDL of each table differs from the shipped one', () => {
+    expect([NOCASE_SUBJECTS_DDL, INTEGER_SUBJECTS_DDL].map((ddl) => ddl === DDL)).toEqual([false, false])
+  })
+
+  it('with collate nocase, attributes set under another case merge into the bag, and its deny holds', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_SUBJECTS_DDL })
+    const adapter = adapterFor('sqlite', db)
+    const engine = new IamEngine({ adapter, cacheTTL: 0 })
+    await engine.admin.saveRole(editor)
+    await engine.admin.savePolicy(noSuspended)
+    await engine.admin.assignRole('erin@example.com', 'editor')
+    await engine.admin.setAttributes('erin@example.com', { suspended: true })
+
+    await engine.admin.setAttributes('Erin@example.com', { plan: 'pro' })
+
+    expect({
+      bags: bags(raw),
+      erinMayDelete: await engine.can('erin@example.com', 'delete', post),
+      // The column folds case, so the other spelling is the same subject for reads as for writes.
+      otherCase: {
+        attrs: await adapter.getSubjectAttributes('Erin@example.com'),
+        roles: await adapter.getSubjectRoles('Erin@example.com'),
+      },
+    }).toEqual({
+      bags: [{ data: { plan: 'pro', suspended: true }, subject_id: 'erin@example.com' }],
+      erinMayDelete: false,
+      otherCase: { attrs: { plan: 'pro', suspended: true }, roles: ['editor'] },
+    })
+  })
+
+  it('with an integer subject id, the grants and the bag of the id are read, and a later write merges', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: INTEGER_SUBJECTS_DDL })
+    const adapter = adapterFor('sqlite', db)
+    const engine = new IamEngine({ adapter, cacheTTL: 0 })
+    await engine.admin.saveRole(editor)
+    await engine.admin.savePolicy(noSuspended)
+    await engine.admin.assignRole('42', 'editor')
+    await engine.admin.setAttributes('42', { suspended: true })
+
+    await engine.admin.setAttributes('42', { plan: 'pro' })
+
+    expect({
+      attrs: await adapter.getSubjectAttributes('42'),
+      bags: bags(raw),
+      mayDelete: await engine.can('42', 'delete', post),
+      roles: await adapter.getSubjectRoles('42'),
+    }).toEqual({
+      attrs: { plan: 'pro', suspended: true },
+      bags: [{ data: { plan: 'pro', suspended: true }, subject_id: 42 }],
+      mayDelete: false,
+      roles: ['editor'],
+    })
+  })
+
+  // SECURITY: the mysql branch compares ids in JavaScript, as a MySQL table not yet migrated needs. A bag stored under
+  // another case is then neither read as no bag, which would lift the deny, nor saved over.
+  it('on the mysql dialect, a subject whose bag is stored under another case is refused, and so is its write', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_SUBJECTS_DDL })
+    const adapter = adapterFor('mysql', db)
+    await adapter.saveRole(editor)
+    await adapter.savePolicy(noSuspended)
+    await adapter.setSubjectAttributes('erin@example.com', { suspended: true })
+    raw
+      .prepare('insert into iam_assignments (id, subject_id, role_id) values (?, ?, ?)')
+      .run('a1', 'Erin@example.com', 'editor')
+    const engine = new IamEngine({ adapter, cacheTTL: 0 })
+    const refusal = (call: Promise<unknown>) =>
+      call.then(
+        () => 'resolved',
+        (err: unknown) => (hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : classify(err)),
+      )
+
+    expect({
+      mayDelete: await engine.can('Erin@example.com', 'delete', post),
+      read: await refusal(adapter.getSubjectAttributes('Erin@example.com')),
+      write: await refusal(engine.admin.setAttributes('Erin@example.com', { plan: 'pro' })),
+      bags: bags(raw),
+    }).toEqual({
+      mayDelete: false,
+      read: { name: 'subjectId', reason: 'collides' },
+      write: { name: 'subjectId', reason: 'collides' },
+      bags: [{ data: { suspended: true }, subject_id: 'erin@example.com' }],
+    })
+  })
+
+  // The mysql branch compares ids in JavaScript, which must still find an id its column holds as a number.
+  it('on the mysql dialect, an integer subject id reads its rows, and a write merges into its bag', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: INTEGER_SUBJECTS_DDL })
+    raw.exec(`
+      insert into iam_roles (id, name, permissions) values ('editor', 'Editor', '[]');
+      insert into iam_assignments (id, subject_id, role_id) values ('a1', 42, 'editor');
+      insert into iam_subject_attrs (subject_id, data) values (42, '{"suspended":true}');
+    `)
+    const adapter = adapterFor('mysql', db)
+
+    const write = await adapter.setSubjectAttributes('42', { plan: 'pro' }).then(() => 'resolved', classify)
+
+    expect({
+      attrs: await adapter.getSubjectAttributes('42'),
+      bags: bags(raw),
+      roles: await adapter.getSubjectRoles('42'),
+      write,
+    }).toEqual({
+      attrs: { plan: 'pro', suspended: true },
+      bags: [{ data: { plan: 'pro', suspended: true }, subject_id: 42 }],
+      roles: ['editor'],
+      write: 'resolved',
+    })
+  })
+})
+
+/** The DDL above with a grant scope that a table of your own may declare to ignore case. */
+const NOCASE_SCOPE_DDL = DDL.replace(
+  'role_id text not null, scope text,',
+  'role_id text not null, scope text collate nocase,',
+)
+/** The shipped key on `iam_assignments`: two partial unique indexes. */
+const GRANT_KEY = `create unique index uq_iam_assignments_subject_role_scope
+  on iam_assignments (subject_id, role_id, scope) where scope is not null;
+create unique index uq_iam_assignments_subject_role_global
+  on iam_assignments (subject_id, role_id) where scope is null;`
+/**
+ * A table of your own with that NOCASE scope and one key over `coalesce(scope, '')`, as the shipped schema had before
+ * 5.10.0. SQLite compares that expression as bytes, not as the column does.
+ */
+const NOCASE_SCOPE_COALESCE_KEY_DDL = NOCASE_SCOPE_DDL.replace(
+  GRANT_KEY,
+  `create unique index uq_iam_assignments_subject_role_scope
+  on iam_assignments (subject_id, role_id, coalesce(scope, ''));`,
+)
+/** A table of your own with that NOCASE scope and no key on the grant. */
+const NOCASE_SCOPE_KEYLESS_DDL = NOCASE_SCOPE_DDL.replace(GRANT_KEY, '')
+
+// SECURITY: a scope column that ignores case, such as `collate nocase`, `citext` or a MySQL table not yet migrated,
+// answers a move from `org-1` to `ORG-1` with the grant being moved at both scopes. Taken for a grant already held at
+// the target, it was dropped as one, and the move took the role away.
+describe('a scope move on a scope column that ignores case, against a real SQLite engine', () => {
+  const grants = (raw: DatabaseSync) =>
+    raw
+      .prepare('select subject_id, role_id, scope, updated_by from iam_assignments order by rowid')
+      .all()
+      .map((row) => ({ role: row.role_id, scope: row.scope, subject: row.subject_id, updatedBy: row.updated_by }))
+  const outcome = (call: Promise<boolean>) =>
+    call.then(
+      (moved) => moved,
+      (err: unknown) => (hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : classify(err)),
+    )
+
+  it('each DDL differs from the shipped one', () => {
+    const ddls = [NOCASE_SCOPE_DDL, NOCASE_SCOPE_COALESCE_KEY_DDL, NOCASE_SCOPE_KEYLESS_DDL]
+    expect(ddls.map((ddl) => ddl === DDL)).toEqual([false, false, false])
+    expect(new Set(ddls).size).toBe(3)
+  })
+
+  it('the shipped key takes the column NOCASE, so it holds the grant under one case of its scope', () => {
+    const { raw } = makeEngine([], undefined, { ddl: NOCASE_SCOPE_DDL })
+    raw.exec(`insert into iam_roles (id, name, permissions) values ('editor', 'Editor', '[]')`)
+    raw.exec(`insert into iam_assignments (id, subject_id, role_id, scope) values ('a1', 'erin', 'editor', 'org-1')`)
+    expect(() =>
+      raw.exec(`insert into iam_assignments (id, subject_id, role_id, scope) values ('a2', 'erin', 'editor', 'ORG-1')`),
+    ).toThrow(/UNIQUE constraint failed/)
+  })
+
+  // The mysql dialect stands for a MySQL table not yet migrated: it compares ids in JavaScript, the table does not.
+  // The grant goes in as SQL, since SQLite has no `ON DUPLICATE KEY UPDATE` for the mysql grant insert.
+  for (const dialect of ['sqlite', 'mysql'] as const) {
+    it(`on the ${dialect} dialect, a move to another case of the scope keeps the grant, under the new case`, async () => {
+      const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_SCOPE_DDL })
+      const adapter = adapterFor(dialect, db)
+      await adapter.saveRole(role('editor', 'Editor'))
+      raw.exec(`insert into iam_assignments (id, subject_id, role_id, scope) values ('a1', 'erin', 'editor', 'org-1')`)
+
+      const moved = await outcome(adapter.updateAssignmentScope('erin', 'editor', 'org-1', 'ORG-1', 'admin-1'))
+
+      expect({ grants: grants(raw), moved, scoped: await adapter.getSubjectScopedRoles('erin') }).toEqual({
+        grants: [{ role: 'editor', scope: 'ORG-1', subject: 'erin', updatedBy: 'admin-1' }],
+        moved: true,
+        scoped: [{ role: 'editor', scope: 'ORG-1' }],
+      })
+    })
+  }
+
+  // That key compares `coalesce(scope, '')` as bytes, so this table of your own can hold the grant under both cases of
+  // its scope. Both rows are then the grant, at either scope.
+  it('on the sqlite dialect, with a key over coalesce(scope) holding both cases, that move refuses and deletes neither row', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_SCOPE_COALESCE_KEY_DDL })
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+    raw.exec(`
+      insert into iam_assignments (id, subject_id, role_id, scope) values ('a1', 'erin', 'editor', 'org-1');
+      insert into iam_assignments (id, subject_id, role_id, scope) values ('a2', 'erin', 'editor', 'ORG-1');
+    `)
+
+    const moved = await outcome(adapter.updateAssignmentScope('erin', 'editor', 'org-1', 'ORG-1'))
+
+    expect({ grants: grants(raw), moved }).toEqual({
+      grants: [
+        { role: 'editor', scope: 'org-1', subject: 'erin', updatedBy: null },
+        { role: 'editor', scope: 'ORG-1', subject: 'erin', updatedBy: null },
+      ],
+      moved: 'threw: duplicate key',
+    })
+  })
+
+  it('on the sqlite dialect, a table without the unique key keeps both rows of the grant through that move', async () => {
+    expect(NOCASE_SCOPE_KEYLESS_DDL).not.toContain('uq_iam_assignments_subject_role')
+    const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_SCOPE_KEYLESS_DDL })
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+    raw.exec(`
+      insert into iam_assignments (id, subject_id, role_id, scope) values ('a1', 'erin', 'editor', 'org-1');
+      insert into iam_assignments (id, subject_id, role_id, scope) values ('a2', 'erin', 'editor', 'ORG-1');
+    `)
+
+    const moved = await outcome(adapter.updateAssignmentScope('erin', 'editor', 'org-1', 'ORG-1'))
+
+    expect({ grants: grants(raw), moved }).toEqual({
+      grants: [
+        { role: 'editor', scope: 'ORG-1', subject: 'erin', updatedBy: null },
+        { role: 'editor', scope: 'ORG-1', subject: 'erin', updatedBy: null },
+      ],
+      moved: true,
+    })
+  })
+
+  it('CONTROL: a move onto a grant held under another case of the target scope drops the source row', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_SCOPE_DDL })
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+    await adapter.assignRole('erin', 'editor', 'org-1')
+    await adapter.assignRole('erin', 'editor', 'ORG-2')
+
+    const moved = await outcome(adapter.updateAssignmentScope('erin', 'editor', 'org-1', 'org-2'))
+
+    expect({ grants: grants(raw), moved }).toEqual({
+      grants: [{ role: 'editor', scope: 'ORG-2', subject: 'erin', updatedBy: null }],
+      moved: true,
+    })
   })
 })
 

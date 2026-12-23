@@ -175,6 +175,20 @@ export function runEngineCapabilityCompliance(
         expect(await scopedRows(adapter, 'user-1')).toEqual([{ role: 'editor', scope: 'org-2' }])
       })
 
+      it('moving a grant to the scope it already has keeps it', async () => {
+        const { adapter, engine } = await harness(factory)
+        await adapter.assignRole('user-1', 'editor', 'org-1')
+        await adapter.assignRole('user-1', 'viewer')
+
+        await engine.admin.updateAssignmentScope('user-1', 'editor', 'org-1', 'org-1')
+        await engine.admin.updateAssignmentScope('user-1', 'viewer', undefined, undefined)
+
+        expect(await holdings(adapter, 'user-1')).toEqual({
+          global: ['viewer'],
+          scoped: [{ role: 'editor', scope: 'org-1' }],
+        })
+      })
+
       it('moveRoleScopes applies every row and reports one outcome each', async () => {
         const { adapter, engine } = await harness(factory)
         await adapter.assignRole('user-1', 'editor', 'org-1')

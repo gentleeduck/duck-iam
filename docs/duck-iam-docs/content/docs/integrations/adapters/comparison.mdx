@@ -14,7 +14,7 @@ All six built-in adapters pass the same compliance suite, so they agree on every
 | Peer dependency | none | none, you pass `fs` | none, you pass the client | `drizzle-orm` | none, you pass the client | none, uses `fetch` |
 | Survives restart | no | yes | yes | yes | with AOF/RDB | yes |
 | Safe with many writers | n/a | **no** | yes | yes | yes | depends on the service |
-| Idempotent `assignRole` | yes, in-memory check | yes, in-memory check | yes, read-then-write, `P2002` is success | yes, `onConflictDoNothing`, or `INSERT IGNORE` on MySQL | yes, `SADD` set semantics | depends on the service |
+| Idempotent `assignRole` | yes, in-memory check | yes, in-memory check | yes, read-then-write, `P2002` is success | yes, `onConflictDoNothing`, or an `ON DUPLICATE KEY UPDATE` that changes nothing on MySQL | yes, `SADD` set semantics | depends on the service |
 | `onPolicyError` hook | no | yes | no, `console.warn` | yes | yes | yes |
 | Row validation on read | no | yes | yes | yes | yes | yes |
 | Temporal grants (`IAssignOptions`) | refused | refused | refused | **yes**, `starts_at` / `expires_at` | refused | refused |
@@ -208,7 +208,7 @@ Engine, builder, server middleware, and client code are unchanged - only the con
     <AccordionTrigger>How are duplicate role assignments handled?</AccordionTrigger>
     <AccordionContent className="text-muted-foreground">
       A repeat grant is a no-op on all six. Memory and file check in memory, Redis relies on set semantics, Drizzle uses
-      <code className="rounded bg-muted px-2 py-1">onConflictDoNothing</code> (or <code>INSERT IGNORE</code> on MySQL), and Prisma reads first and treats the
+      <code className="rounded bg-muted px-2 py-1">onConflictDoNothing</code> (on MySQL an <code>ON DUPLICATE KEY UPDATE</code> that changes nothing), and Prisma reads first and treats the
       <code className="rounded bg-muted px-2 py-1">P2002</code> a racing writer causes as success. Prisma needs its unique
       index replaced by hand for that to hold under concurrency - see the
       <a href="/duck-iam/integrations/adapters/prisma">Prisma adapter</a> page.

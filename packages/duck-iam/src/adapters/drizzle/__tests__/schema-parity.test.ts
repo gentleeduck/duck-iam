@@ -1,5 +1,6 @@
 // Diffs the three hand-written drizzle schemas, which describe one logical schema.
 // Legitimate dialect differences are named in `DIALECT_ONLY`; anything else is drift.
+// Also runs drizzle-kit's generator over the MySQL schema, since users migrate with what it writes.
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type MySqlTable, getTableConfig as mysqlConfig } from 'drizzle-orm/mysql-core'
@@ -140,6 +141,83 @@ describe('the dialect-only allow-list stays honest', () => {
     for (const [name, dialect] of Object.entries(DIALECT_ONLY)) {
       expect(byDialect.get(dialect)?.has(name), `${name} claimed for ${dialect}`).toBe(true)
     }
+  })
+})
+
+// SECURITY: MySQL 8's default collation, `utf8mb4_0900_ai_ci`, folds case and accents, so `ALICE` read the grants and
+// attributes of `alice`, and a role saved as `ADMIN` overwrote `admin`. Postgres and SQLite compare `text` exactly.
+describe('the MySQL schema compares every id and scope byte for byte', () => {
+  const isIdOrScope = (name: string): boolean => name === 'id' || name.endsWith('_id') || name === 'scope'
+  const columns = TABLES.flatMap((t) =>
+    mysqlConfig(t.mysql)
+      .columns.filter((c) => isIdOrScope(c.name))
+      .map((c) => ({ column: `${t.name}.${c.name}`, type: c.getSQLType() })),
+  )
+
+  it('finds the eight id and scope columns', () => {
+    expect(columns.map((c) => c.column)).toEqual([
+      'iam_policies.id',
+      'iam_roles.id',
+      'iam_roles.scope',
+      'iam_assignments.id',
+      'iam_assignments.subject_id',
+      'iam_assignments.role_id',
+      'iam_assignments.scope',
+      'iam_subject_attrs.subject_id',
+    ])
+  })
+
+  it('declares each one with a binary collation that does not pad', () => {
+    // `utf8mb4_0900_bin`, not `utf8mb4_bin`: that one pads, so it takes `alice ` for `alice`.
+    const loose = columns.filter((c) => c.type !== 'varchar(191) character set utf8mb4 collate utf8mb4_0900_bin')
+    expect(loose).toEqual([])
+  })
+})
+
+/** drizzle-kit's own generator, which `drizzle-kit generate` runs. It needs no database. */
+async function drizzleKit(): Promise<typeof import('drizzle-kit/api')> {
+  try {
+    return await import('drizzle-kit/api')
+  } catch (err) {
+    // The examples bring drizzle-kit into the workspace; this package does not declare it.
+    throw new Error('drizzle-kit is not installed: add it to the devDependencies of @gentleduck/iam', { cause: err })
+  }
+}
+
+// drizzle-kit 0.31 writes a MySQL unique index as a constraint and splits its parts at every comma, so the one piece
+// `(coalesce(scope, ''))` came out quoted as two column names. MySQL refused the first migration with ERROR 1064, and
+// `drizzle-kit migrate` made no tables and printed nothing.
+describe('drizzle-kit writes a first MySQL migration that MySQL takes', () => {
+  const UQ = 'uq_iam_assignments_subject_role_scope'
+
+  it('writes the unique index over the scope as one expression', async () => {
+    const kit = await drizzleKit()
+    const statements = await kit.generateMySQLMigration(
+      await kit.generateMySQLDrizzleJson({}),
+      await kit.generateMySQLDrizzleJson(mysql),
+    )
+    const lines = statements.flatMap((s) => s.split('\n').map((l) => l.trim()))
+    expect(lines.filter((l) => l.includes(UQ))).toEqual([
+      `CONSTRAINT \`${UQ}\` UNIQUE(\`subject_id\`,\`role_id\`,(coalesce(\`scope\`, ''))),`,
+    ])
+    // A quoted name with `(` in it is an expression written as a name.
+    const names = statements.flatMap((s) => [...s.matchAll(/`(?:[^`]|``)*`/g)].map((m) => m[0]))
+    expect(names.filter((n) => n.includes('('))).toEqual([])
+  })
+
+  it('leaves that index alone in a migration generated over a 6.0.0 snapshot', async () => {
+    const kit = await drizzleKit()
+    const current = await kit.generateMySQLDrizzleJson(mysql)
+    // 6.0.0 declared the expression in one piece, and its snapshot holds it so.
+    const v600 = structuredClone(current)
+    const index = v600.tables.iam_assignments?.indexes[UQ]
+    if (index === undefined) throw new Error(`no ${UQ} in the snapshot`)
+    index.columns = ['subject_id', 'role_id', "(coalesce(`scope`, ''))"]
+    v600.internal = {
+      indexes: { [UQ]: { columns: { "(coalesce(`scope`, ''))": { isExpression: true } } } },
+      tables: {},
+    }
+    expect(await kit.generateMySQLMigration(v600, current)).toEqual([])
   })
 })
 

@@ -4,6 +4,7 @@ import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../.
 import { iamAssertNoAssignOptions } from '../../shared/assign-options'
 import { iamAssertRoleExists, iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
+import { iamIsExactId, iamRefuseOtherSpelling } from '../../shared/exact-id'
 import {
   iamOmitNullishField,
   iamRoleWithoutInherit,
@@ -74,7 +75,13 @@ export namespace IamPrisma {
   /** Structural Prisma client shape, so `@prisma/client` is not a dependency; your client needs these models. */
   export interface ILike {
     accessPolicy: IModelOps<IPolicyRow>
-    accessRole: IModelOps<IRoleRow>
+    /**
+     * NOTE: `updateMany` is optional, so a client of your own without it still fits. `deleteRole` takes the `inherits`
+     * edges away with it, and without it rejects before it deletes anything. Every Prisma client has it.
+     */
+    accessRole: IModelOps<IRoleRow> & {
+      updateMany?(args: { where: Record<string, unknown>; data: Record<string, unknown> }): Promise<{ count: number }>
+    }
     accessAssignment: {
       findMany(args: {
         where: { subjectId: string; roleId?: string; scope?: string | null }
@@ -111,6 +118,91 @@ function isUniqueConstraintViolation(err: unknown): boolean {
 function isForeignKeyViolation(err: unknown): boolean {
   if (err === null || typeof err !== 'object') return false
   return Reflect.get(err, 'code') === 'P2003'
+}
+
+/**
+ * The parameter whose id an assignment row spells otherwise than `(subjectId, roleId, scope)`, or `undefined` for a
+ * row of exactly that grant.
+ * SECURITY: see {@link IamPrismaAdapter._findExact} for why a row of another spelling can come back. A column that
+ * folds answers `editor` with a grant of `EDITOR`, and `org-1` with one at `ORG-1`, as it does for the subject.
+ */
+function grantSpelledOtherIn(
+  row: IamPrisma.IAssignmentRow,
+  subjectId: string,
+  roleId: string,
+  scope: string | null,
+  scopeName: string,
+): string | undefined {
+  if (!iamIsExactId(row.subjectId, subjectId)) return 'subjectId'
+  if (!iamIsExactId(row.roleId, roleId)) return 'roleId'
+  return (row.scope ?? null) === scope ? undefined : scopeName
+}
+
+/**
+ * Whether one of the rows is exactly the grant `(subjectId, roleId, scope)`, and the parameter that another row spells
+ * otherwise, if one does. See {@link grantSpelledOtherIn}.
+ */
+function grantsOf(
+  rows: readonly IamPrisma.IAssignmentRow[],
+  subjectId: string,
+  roleId: string,
+  scope: string | null,
+  scopeName: string,
+): { readonly exact: boolean; readonly other: string | undefined } {
+  let exact = false
+  let other: string | undefined
+  for (const row of rows) {
+    const spelled = grantSpelledOtherIn(row, subjectId, roleId, scope, scopeName)
+    if (spelled === undefined) exact = true
+    else other ??= spelled
+  }
+  return { exact, other }
+}
+
+/**
+ * Whether two assignment rows hold one grant as stored: the same subject, role and scope, as the rows hold them.
+ * INFO: that is the grant's key, `@@unique([subjectId, roleId, scope])`, and in a table without it a copy of the grant
+ * is the same grant.
+ */
+function isSameStoredGrant(a: IamPrisma.IAssignmentRow, b: IamPrisma.IAssignmentRow): boolean {
+  return a.subjectId === b.subjectId && a.roleId === b.roleId && (a.scope ?? null) === (b.scope ?? null)
+}
+
+/** How many times the inherits rewrite writes one role row back before it gives up on a row that keeps changing. */
+const REWRITE_TRIES = 5
+
+/** The role model of a client that has the `updateMany` the inherits rewrite writes with. */
+type RolesWithUpdateMany = Required<IamPrisma.ILike['accessRole']>
+
+/** Whether the client's role model has `updateMany`, which {@link IamPrisma.ILike} leaves optional. */
+function hasUpdateMany(roles: IamPrisma.ILike['accessRole']): roles is RolesWithUpdateMany {
+  return typeof roles.updateMany === 'function'
+}
+
+/** The `updatedAt` Prisma sets on each write of a row, or `undefined` for a model without one. */
+function updatedAtOf(row: IamPrisma.IRoleRow): Date | undefined {
+  const at: unknown = Reflect.get(row, 'updatedAt')
+  return at instanceof Date ? at : undefined
+}
+
+/**
+ * Whether role row `now` still holds the `inherits` of `read`, and with `byUpdatedAt` its `updatedAt` too.
+ * INFO: the rows hold the JSON Prisma decoded, a string array once `_readRole` has passed `read`.
+ */
+function isSameStoredInherits(now: IamPrisma.IRoleRow, read: IamPrisma.IRoleRow, byUpdatedAt: boolean): boolean {
+  if (JSON.stringify(now.inherits) !== JSON.stringify(read.inherits)) return false
+  return !byUpdatedAt || updatedAtOf(now)?.getTime() === updatedAtOf(read)?.getTime()
+}
+
+/**
+ * Warns that role `rowId` may still inherit the deleted `deletedId`, and returns the error `deleteRole` rejects with.
+ * NOTE: `console.warn`, as for an unreadable row, because this adapter takes no options object.
+ */
+function unfinishedRewrite(rowId: string, deletedId: string, warning: string, error: string): Error {
+  console.warn(
+    `[@gentleduck/iam:prisma] unfinished sweep "roles:${deletedId}": the role was deleted but role "${rowId}" ${warning}`,
+  )
+  return new Error(`IamPrismaAdapter: role "${rowId}" ${error}`)
 }
 
 /**
@@ -178,8 +270,26 @@ export class IamPrismaAdapter<
     id: string,
     _opts?: IamAdapter.IReadOptions,
   ): Promise<AccessControl.IPolicy<TAction, TResource, TRole> | null> {
-    const row = await this._prisma.accessPolicy.findUnique({ where: { id } })
+    const row = await this._findExact(this._prisma.accessPolicy, id, 'skip')
     return row ? this._readPolicy(row) : null
+  }
+
+  /**
+   * The row `findUnique` answers for `id`, when it holds exactly that id.
+   * SECURITY: a column that compares without case or accents, as the `utf8mb4_unicode_ci` ones Prisma makes on MySQL
+   * do, answers `ADMIN` with the row of `admin`. `'skip'` reads that row as none. `'refuse'` throws, for a write or a
+   * delete, which would reach that row.
+   */
+  private async _findExact<TRow extends { readonly id: string }>(
+    model: IamPrisma.IModelOps<TRow>,
+    id: string,
+    otherSpelling: 'skip' | 'refuse',
+  ): Promise<TRow | null> {
+    const row = await model.findUnique({ where: { id } })
+    if (!row) return null
+    if (iamIsExactId(row.id, id)) return row
+    if (otherSpelling === 'refuse') iamRefuseOtherSpelling('id')
+    return null
   }
 
   /**
@@ -201,13 +311,15 @@ export class IamPrismaAdapter<
    * Upserts `data` by `id` through `model`, attaching provenance on create vs update.
    * Shared by {@link savePolicy} and {@link saveRole}; `setAttributes` keeps its own call; its create/update
    * payloads are not the same object (create also carries `subjectId`, which `where` already pins on update).
+   * SECURITY: a row stored under another spelling of `id` is refused, since `upsert` would save over it.
    */
   private async _upsertRow(
-    model: IamPrisma.IModelOps<unknown>,
+    model: IamPrisma.IModelOps<{ readonly id: string }>,
     id: string,
     data: Record<string, unknown>,
     actor: string | undefined,
   ): Promise<void> {
+    await this._findExact(model, id, 'refuse')
     const who = provenance(actor)
     await model.upsert({ where: { id }, create: { ...data, ...who.create }, update: { ...data, ...who.update } })
   }
@@ -221,8 +333,13 @@ export class IamPrismaAdapter<
     await this._upsertRow(this._prisma.accessPolicy, row.id, fromPolicy(row), opts?.actor)
   }
 
-  /** Removes a policy by ID; a missing row is a no-op. */
+  /**
+   * Removes a policy by ID; a missing row is a no-op.
+   * SECURITY: a policy stored under another spelling is refused, since the delete would remove it, and it may be the
+   * deny. See {@link IamPrismaAdapter._findExact}.
+   */
   async deletePolicy(id: string): Promise<void> {
+    await this._findExact(this._prisma.accessPolicy, id, 'refuse')
     await this._prisma.accessPolicy.deleteMany({ where: { id } })
   }
 
@@ -251,7 +368,7 @@ export class IamPrismaAdapter<
     id: string,
     _opts?: IamAdapter.IReadOptions,
   ): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope> | null> {
-    const row = await this._prisma.accessRole.findUnique({ where: { id } })
+    const row = await this._findExact(this._prisma.accessRole, id, 'skip')
     return row ? this._readRole(row) : null
   }
 
@@ -272,30 +389,110 @@ export class IamPrismaAdapter<
    * stored meanwhile goes as well. One stored later finds the role gone: see `assignRole`.
    * WARN: inside a transaction of yours, another connection sees the role until it commits, so without the key a grant
    * stored meanwhile can outlive it. Delete roles outside one there.
+   * SECURITY: a role stored under another spelling is refused. The deletes would take it and its grants, and the sweep
+   * below, which compares ids exactly, would leave the edges that name it.
+   * SECURITY: a client without `accessRole.updateMany` is refused before anything is deleted. The sweep cannot write
+   * without it, so the role and its grants would be gone while the roles that inherit it kept the edge.
    */
   async deleteRole(id: string): Promise<void> {
+    const roles = this._prisma.accessRole
+    if (!hasUpdateMany(roles)) {
+      throw new Error(
+        `IamPrismaAdapter: this client has no accessRole.updateMany, which deleteRole needs to take "${id}" out of the ` +
+          'roles that inherit it. Nothing was deleted.',
+      )
+    }
+    await this._findExact(roles, id, 'refuse')
     await this._prisma.accessAssignment.deleteMany({ where: { roleId: id } })
-    await this._prisma.accessRole.deleteMany({ where: { id } })
+    await roles.deleteMany({ where: { id } })
     await this._prisma.accessAssignment.deleteMany({ where: { roleId: id } })
-    for (const row of await this._prisma.accessRole.findMany()) {
-      const role = this._readRole(row)
+    await this._disinheritEverywhere(roles, id)
+  }
+
+  /**
+   * Writes every role that inherits `deletedId` back without that edge. A row it cannot read or write does not stop the
+   * others; the first error is thrown once they are done.
+   */
+  private async _disinheritEverywhere(roles: RolesWithUpdateMany, deletedId: string): Promise<void> {
+    let failure: { error: unknown } | undefined
+    for (const row of await roles.findMany()) {
+      try {
+        await this._disinherit(roles, row, deletedId)
+      } catch (error) {
+        failure ??= { error }
+      }
+    }
+    if (failure !== undefined) throw failure.error
+  }
+
+  /**
+   * Takes the edge to `deletedId` out of the `inherits` of role row `read`, only while the row still holds what was read.
+   * SECURITY: the rows are read once for the whole rewrite. Up to 6.0.0 each was upserted whole as read, which undid
+   * every field a `saveRole` made since had changed, a permission's scope or conditions included, and created again a
+   * role deleted since.
+   * Now `updateMany`, which creates no row, writes `inherits` alone, where it still holds what was read. A row that
+   * changed is written from what it holds now, {@link REWRITE_TRIES} times at most.
+   * NOTE: SQLite compares a `Json` column as the text it holds, so a row another writer spelled otherwise never equals
+   * what was read from it. Such a row is compared by its `updatedAt` instead, so a write made meanwhile that leaves
+   * `updatedAt` as it was is undone: a second save within the same millisecond, or a write in SQL that does not set it.
+   */
+  private async _disinherit(model: RolesWithUpdateMany, read: IamPrisma.IRoleRow, deletedId: string): Promise<void> {
+    let row: IamPrisma.IRoleRow | null = read
+    let byUpdatedAt = false
+    for (let tries = 0; row !== null; tries++) {
       // The store found the role by the form it keeps, so an edge in either form names it.
-      const stripped = iamRoleWithoutInherit(role, id, asKeptAsUtf8)
-      if (stripped === null) continue
-      const data = fromRole(stripped)
-      await this._prisma.accessRole.upsert({ create: data, update: data, where: { id: stripped.id } })
+      const stripped = iamRoleWithoutInherit(this._readRole(row), deletedId, asKeptAsUtf8)
+      if (stripped === null) return
+      if (tries === REWRITE_TRIES) {
+        throw unfinishedRewrite(
+          row.id,
+          deletedId,
+          `may still inherit it: that row changed before each of ${REWRITE_TRIES} writes. Call deleteRole again.`,
+          `changed before each of ${REWRITE_TRIES} writes that would take away its inherits edge to "${deletedId}"`,
+        )
+      }
+      const held = byUpdatedAt ? { updatedAt: updatedAtOf(row) } : { inherits: { equals: row.inherits } }
+      const { count } = await model.updateMany({
+        data: { inherits: stripped.inherits ?? [] },
+        where: { id: row.id, ...held },
+      })
+      if (count > 0) return
+      const now: IamPrisma.IRoleRow | null = await this._findExact(model, row.id, 'skip')
+      if (now !== null && isSameStoredInherits(now, row, byUpdatedAt)) {
+        if (byUpdatedAt || updatedAtOf(now) === undefined) {
+          const instead = byUpdatedAt
+            ? ', by its inherits or its updatedAt'
+            : ', and has no updatedAt to compare instead'
+          throw unfinishedRewrite(
+            row.id,
+            deletedId,
+            `may still inherit it: that row does not compare equal to what was read from it${instead}. Save that ` +
+              'role again, then call deleteRole again.',
+            `could not be compared with what was read from it, so its inherits edge to "${deletedId}" was not taken away`,
+          )
+        }
+        byUpdatedAt = true
+      }
+      row = now
     }
   }
 
-  /** Deduplicated IDs of the subject's *unscoped* roles; scoped ones come from `getSubjectScopedRoles`. */
+  /**
+   * Deduplicated IDs of the subject's *unscoped* roles; scoped ones come from `getSubjectScopedRoles`.
+   * SECURITY: rows of another spelling are skipped. See {@link IamPrismaAdapter._findExact}.
+   */
   async getSubjectRoles(subjectId: string, _opts?: IamAdapter.IReadOptions): Promise<TRole[]> {
     const rows = await this._prisma.accessAssignment.findMany({
       where: { subjectId, scope: null },
     })
-    return [...new Set(rows.map((r) => iamAsRoleLiteral<TRole>(r.roleId)))]
+    const roles = new Set<TRole>()
+    for (const r of rows) {
+      if (iamIsExactId(r.subjectId, subjectId)) roles.add(iamAsRoleLiteral<TRole>(r.roleId))
+    }
+    return [...roles]
   }
 
-  /** The subject's scoped assignments as `(role, scope)` pairs; unscoped rows are excluded. */
+  /** The subject's scoped assignments as `(role, scope)` pairs; unscoped rows and other spellings are excluded. */
   async getSubjectScopedRoles(
     subjectId: string,
     _opts?: IamAdapter.IReadOptions,
@@ -306,7 +503,7 @@ export class IamPrismaAdapter<
     // Narrow per row, not with a `filter` predicate the mapper cannot see, so a `null` never passes as a scope.
     const out: IamRequest.IScopedRole<TRole, TScope>[] = []
     for (const r of rows) {
-      if (r.scope === null || r.scope === undefined) continue
+      if (r.scope === null || r.scope === undefined || !iamIsExactId(r.subjectId, subjectId)) continue
       out.push({ role: iamAsRoleLiteral<TRole>(r.roleId), scope: iamAsScopeLiteral<TScope>(r.scope) })
     }
     return out
@@ -328,7 +525,8 @@ export class IamPrismaAdapter<
       take: 1,
       where: { roleId, scope: scope ?? null, subjectId },
     })
-    if (existing.length > 0) return
+    // A grant of another spelling is not this one. Where the key folds, the create collides with it and is skipped.
+    if (grantsOf(existing, subjectId, roleId, scope ?? null, 'scope').exact) return
     try {
       await this._prisma.accessAssignment.create({
         data: { roleId, scope: scope ?? null, subjectId, ...provenance(opts?.actor).create },
@@ -347,9 +545,9 @@ export class IamPrismaAdapter<
     throw iamUnknownRoleError('prisma')
   }
 
-  /** Whether a role is stored under `id`. */
+  /** Whether a role is stored under exactly `id`. */
   private async _roleIsStored(id: string): Promise<boolean> {
-    return (await this._prisma.accessRole.findUnique({ where: { id } })) !== null
+    return (await this._findExact(this._prisma.accessRole, id, 'skip')) !== null
   }
 
   /** Removes the subject's assignment of `roleId`; with no `scope`, removes it in every scope. */
@@ -362,7 +560,10 @@ export class IamPrismaAdapter<
 
   /**
    * Moves an assignment to another scope in place, keeping its row (`id`, `createdAt`).
-   * @returns `false` when no `(subjectId, roleId, fromScope)` row exists.
+   * SECURITY: only a grant of exactly this subject, role and scope moves. A grant of another spelling of any of them at
+   * either scope is refused, since the delete and the update below would reach it. See
+   * {@link IamPrismaAdapter._findExact}.
+   * @returns `false` when no row of exactly `(subjectId, roleId, fromScope)` exists.
    */
   async updateAssignmentScope(
     subjectId: string,
@@ -373,17 +574,33 @@ export class IamPrismaAdapter<
   ): Promise<boolean> {
     iamAssertAssignableScope('prisma', fromScope, 'lookup')
     iamAssertAssignableScope('prisma', toScope)
-    // Confirm the source row exists first, or a stale `fromScope` would delete the grant being moved onto.
-    const existing = await this._prisma.accessAssignment.findMany({
-      where: { subjectId, roleId, scope: fromScope ?? null },
-      take: 1,
-    })
-    if (existing.length === 0) return false
-    // Drop any existing target row so the update does not violate the unique index.
-    // NOTE: scopes compare in JS; `NOT: { scope: from }` evaluates to `NULL` for a global target in SQL.
     const from = fromScope ?? null
     const to = toScope ?? null
-    if (from !== to) {
+    // Confirm the source row exists first, or a stale `fromScope` would delete the grant being moved onto.
+    const sourceRows = await this._prisma.accessAssignment.findMany({ where: { subjectId, roleId, scope: from } })
+    const sources = grantsOf(sourceRows, subjectId, roleId, from, 'fromScope')
+    if (!sources.exact) return false
+    if (sources.other !== undefined) iamRefuseOtherSpelling(sources.other)
+    // Drop any existing target row so the update does not violate the unique index.
+    // NOTE: scopes compare in JS; `NOT: { scope: from }` evaluates to `NULL` for a global target in SQL.
+    const targetRows =
+      from === to
+        ? sourceRows
+        : await this._prisma.accessAssignment.findMany({ where: { subjectId, roleId, scope: to } })
+    // SECURITY: a column that ignores case, as `citext` or the MySQL tables Prisma makes do, answers a move from `org-1`
+    // to `ORG-1` with the source row at the target too. The delete would remove the grant being moved, and the update
+    // below would then find nothing. So the target rows are told from the source rows by the grant each one stores.
+    // When the target holds a source row, the column takes the two scopes for one, and nothing there is in the way.
+    const isSource = (row: IamPrisma.IAssignmentRow): boolean => sourceRows.some((s) => isSameStoredGrant(s, row))
+    const targets = grantsOf(
+      targetRows.filter((row) => !isSource(row)),
+      subjectId,
+      roleId,
+      to,
+      'toScope',
+    )
+    if (targets.other !== undefined) iamRefuseOtherSpelling(targets.other)
+    if (!targetRows.some(isSource)) {
       await this._prisma.accessAssignment.deleteMany({
         where: { subjectId, roleId, scope: to },
       })
@@ -407,7 +624,13 @@ export class IamPrismaAdapter<
     return stored.attrs
   }
 
-  /** Reads and narrows the stored bag: a failed query rejects, a corrupt row resolves `{ ok: false }`. */
+  /**
+   * Reads and narrows the stored bag: a failed query rejects, a corrupt row resolves `{ ok: false }`.
+   * SECURITY: a bag stored under another spelling throws. Read as none, it would no longer meet the deny that tests it,
+   * and a write would land on it. See {@link IamPrismaAdapter._findExact}.
+   * WARN: until the columns compare exactly, that denies this subject every check, RBAC-only ones too, and refuses its
+   * own writes, and another user can cause it by storing a bag under such a spelling.
+   */
   private async _readStoredAttributes(
     subjectId: string,
   ): Promise<
@@ -417,6 +640,7 @@ export class IamPrismaAdapter<
       where: { subjectId },
     })
     if (!row) return { ok: true, attrs: {} }
+    if (!iamIsExactId(row.subjectId, subjectId)) iamRefuseOtherSpelling('subjectId')
     const data = row.data
     // `iamNarrowAttributes` builds a fresh object, so the Prisma-managed one is never shared.
     const attrs = iamNarrowAttributes(data)

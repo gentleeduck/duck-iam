@@ -239,7 +239,7 @@ export namespace IamEngineTypes {
     readonly scope?: TScope
     /**
      * Whether this write created the grant; `false` if already held. See {@link Batch.Change}.
-     * INFO: absent when unknown, e.g. MySQL insert-ignore has no `RETURNING` and the per-row loop returns void.
+     * INFO: absent when unknown, e.g. MySQL has no `RETURNING` and the per-row loop returns void.
      */
     readonly changed?: boolean
   }
