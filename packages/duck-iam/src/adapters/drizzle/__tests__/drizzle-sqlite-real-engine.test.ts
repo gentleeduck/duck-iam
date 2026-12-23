@@ -804,7 +804,7 @@ describe('deleteRole takes an inherits edge away without undoing a write made me
   const isRewrite = (sql: string) => /^\s*update "iam_roles" set [^;]*"inherits" = /i.test(sql)
 
   /** viewer, editor, and staff, which inherits both. The gates run another admin's write inside the rewrite. */
-  async function seeded(onPolicyError?: (err: Error) => void) {
+  async function seeded() {
     let onRead: (() => Promise<unknown>) | undefined
     let onWrite: ((params: readonly unknown[]) => void) | undefined
     const { db, raw } = makeEngine([], {
@@ -818,7 +818,7 @@ describe('deleteRole takes an inherits edge away without undoing a write made me
         if (isRewrite(sql)) onWrite?.(params)
       },
     })
-    const adapter = adapterFor('sqlite', db, onPolicyError)
+    const adapter = adapterFor('sqlite', db)
     for (const r of [role('viewer', 'Viewer'), role('editor', 'Editor'), staff]) await adapter.saveRole(r)
     return {
       adapter,
@@ -831,6 +831,23 @@ describe('deleteRole takes an inherits edge away without undoing a write made me
         onRead = write
       },
       raw,
+    }
+  }
+
+  /**
+   * How `run` settled, and what it warned. With no `onPolicyError` the report is a warning, whose label tells an
+   * unfinished sweep from a malformed row, the one thing `onPolicyError` is not told.
+   */
+  async function warnedWhile(run: () => Promise<unknown>): Promise<{ outcome: string; warned: string[] }> {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const outcome = await run().then(
+        () => 'resolved',
+        (err: unknown) => (err instanceof Error ? err.message : String(err)),
+      )
+      return { outcome, warned: warn.mock.calls.map((args) => args.join(' ')) }
+    } finally {
+      warn.mockRestore()
     }
   }
 
@@ -858,8 +875,7 @@ describe('deleteRole takes an inherits edge away without undoing a write made me
   })
 
   it('reports a role that changed before each of five writes and rejects, once the others have lost the edge', async () => {
-    const onPolicyError = vi.fn()
-    const { adapter, beforeEachRewrite, raw } = await seeded(onPolicyError)
+    const { adapter, beforeEachRewrite, raw } = await seeded()
     await adapter.saveRole({ ...role('lead', 'Lead'), inherits: ['editor'] })
     let writesOfStaff = 0
     // Another admin stores staff's parents just before each write of it, each time in the other order.
@@ -868,26 +884,19 @@ describe('deleteRole takes an inherits edge away without undoing a write made me
       const parents = ++writesOfStaff % 2 === 1 ? '["viewer","editor"]' : '["editor","viewer"]'
       raw.prepare("update iam_roles set inherits = ? where id = 'staff'").run(parents)
     })
-    const outcome = await adapter.deleteRole('editor').then(
-      () => 'resolved',
-      (err: unknown) => (err instanceof Error ? err.message : String(err)),
-    )
+    const run = await warnedWhile(() => adapter.deleteRole('editor'))
     expect({
+      ...run,
       lead: (await adapter.getRole('lead'))?.inherits ?? [],
-      outcome,
-      reports: onPolicyError.mock.calls.map(([err, ctx]: unknown[]) => [(err as Error).message, ctx]),
       writesOfStaff,
     }).toEqual({
       lead: [],
       outcome:
         'IamDrizzleAdapter: role "staff" changed before each of 5 writes that would take away its inherits edge to ' +
         '"editor"',
-      reports: [
-        [
-          'the role was deleted but role "staff" may still inherit it: that row changed before each of 5 writes. ' +
-            'Call deleteRole again.',
-          { adapter: 'drizzle', rowId: 'roles:editor' },
-        ],
+      warned: [
+        '[@gentleduck/iam:drizzle] unfinished sweep "roles:editor": the role was deleted but role "staff" may still ' +
+          'inherit it: that row changed before each of 5 writes. Call deleteRole again.',
       ],
       writesOfStaff: 5,
     })
@@ -896,8 +905,7 @@ describe('deleteRole takes an inherits edge away without undoing a write made me
   // The driver reads a byte that is not UTF-8 as U+FFFD, so the text the `UPDATE` compares never equals the stored one.
   // The row has not changed, so trying again cannot help.
   it('reports a row it cannot compare after one write, and says to save that role again', async () => {
-    const onPolicyError = vi.fn()
-    const { adapter, beforeEachRewrite, raw } = await seeded(onPolicyError)
+    const { adapter, beforeEachRewrite, raw } = await seeded()
     // ["editor","view\xFFer"]
     const held = '5B22656469746F72222C2276696577FF6572225D'
     raw.exec(`update iam_roles set inherits = cast(X'${held}' as text) where id = 'staff'`)
@@ -905,26 +913,16 @@ describe('deleteRole takes an inherits edge away without undoing a write made me
     beforeEachRewrite((params) => {
       if (params.includes('staff')) writesOfStaff++
     })
-    const outcome = await adapter.deleteRole('editor').then(
-      () => 'resolved',
-      (err: unknown) => (err instanceof Error ? err.message : String(err)),
-    )
+    const run = await warnedWhile(() => adapter.deleteRole('editor'))
     const stored = raw.prepare("select hex(inherits) as hex from iam_roles where id = 'staff'").get()
-    expect({
-      outcome,
-      reports: onPolicyError.mock.calls.map(([err, ctx]: unknown[]) => [(err as Error).message, ctx]),
-      stored: stored?.hex,
-      writesOfStaff,
-    }).toEqual({
+    expect({ ...run, stored: stored?.hex, writesOfStaff }).toEqual({
       outcome:
         'IamDrizzleAdapter: role "staff" could not be compared with what was read from it, so its inherits edge to ' +
         '"editor" was not taken away',
-      reports: [
-        [
-          'the role was deleted but role "staff" may still inherit it: that row does not compare equal to what was ' +
-            'read from it. Save that role again, then call deleteRole again.',
-          { adapter: 'drizzle', rowId: 'roles:editor' },
-        ],
+      warned: [
+        '[@gentleduck/iam:drizzle] unfinished sweep "roles:editor": the role was deleted but role "staff" may still ' +
+          'inherit it: that row does not compare equal to what was read from it. Save that role again, then call ' +
+          'deleteRole again.',
       ],
       stored: held,
       writesOfStaff: 1,
