@@ -298,6 +298,8 @@ describe('the Hono docs name the shapes Hono registers alike wherever they state
   it('the Hono page names the later routes that widen each shape', () => {
     expect(limits).toContain("app.get('/files/:name', ")
     expect(limits).toContain('DELETE /api/admin/1')
+    expect(limits).toContain("app.use('/api/*', mw, logger)")
+    expect(limits).toContain("app.get('/api/*', spa)")
     expect(limits).toContain("app.get('/orgs/acme/posts', ")
   })
 
