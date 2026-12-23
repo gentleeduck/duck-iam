@@ -91,14 +91,14 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/prisma/__tests__/prisma-unreadable-role.test.ts` | 6 | prisma names a role row it cannot read |
 | `adapters/prisma/__tests__/prisma-update-assignment-scope.test.ts` | 12 | IamPrismaAdapter.updateAssignmentScope |
 | `adapters/prisma/__tests__/prisma-with-client.test.ts` | 4 | IamPrismaAdapter.withClient rebinds writes onto the given client |
-| `adapters/prisma/__tests__/prisma.test.ts` | 298 | IamPrismaAdapter |
+| `adapters/prisma/__tests__/prisma.test.ts` | 299 | IamPrismaAdapter |
 | `adapters/redis/__tests__/redis-attributes-merge.test.ts` | 6 | redis setSubjectAttributes distinguishes corruption from a failed read |
 | `adapters/redis/__tests__/redis-input-shape.test.ts` | 5 | IamRedisAdapter direct-call input shape |
 | `adapters/redis/__tests__/redis-io-failure.test.ts` | 8 | IamRedisAdapter connection failure |
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 10 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
 | `adapters/redis/__tests__/redis.test.ts` | 231 | IamRedisAdapter |
-| **Subtotal** | **2750** | |
+| **Subtotal** | **2751** | |
 
 ---
 
@@ -183,7 +183,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine-check-invalid-subject.test.ts` | 13 | engine.check() with an invalid subjectId |
 | `core/engine/__tests__/engine-compiled-table-ttl.test.ts` | 17 | how often the table is built |
 | `core/engine/__tests__/engine-config-guards.test.ts` | 14 | single-field config guards throw IAM_ENGINE_INVALID_CONFIG |
-| `core/engine/__tests__/engine-cross-scope-inheritance.test.ts` | 32 | Engine.can() - cross-scope role inheritance |
+| `core/engine/__tests__/engine-cross-scope-inheritance.test.ts` | 47 | Engine.can() - cross-scope role inheritance |
 | `core/engine/__tests__/engine-eval-error-fails-closed.test.ts` | 10 |  |
 | `core/engine/__tests__/engine-hook-timeout.test.ts` | 17 | a hook whose promise never settles does not hold the call open |
 | `core/engine/__tests__/engine-import-error-cap.test.ts` | 9 | engine.admin.import schemaVersion error interpolation cap |
@@ -206,7 +206,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine.test.ts` | 100 | Engine.can() - basic RBAC |
 | `core/engine/__tests__/failopen-metric-parity.test.ts` | 11 | failOpen metric: development and production agree |
 | `core/engine/__tests__/grant-expiry-vs-cache.test.ts` | 13 | a grant that expires stops granting, whatever the cache thinks |
-| `core/engine/__tests__/import-validates-before-write.test.ts` | 38 | admin.import validates the whole snapshot before writing |
+| `core/engine/__tests__/import-validates-before-write.test.ts` | 40 | admin.import validates the whole snapshot before writing |
 | `core/engine/__tests__/inbound-invalidation-that-cannot-be-applied.test.ts` | 7 | an inbound invalidation the engine cannot apply |
 | `core/engine/__tests__/invalidate-roles-inflight.test.ts` | 9 | an invalidation drops in-flight subject loads |
 | `core/engine/__tests__/invalidator-attached-in-one-direction.test.ts` | 8 | an invalidator attached in one direction only |
@@ -242,7 +242,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/unified-verdict-path.test.ts` | 12 | development keeps the rich decision while the table supplies the verdict |
 | `core/engine/__tests__/unvalidated-policy-operand.test.ts` | 16 | a policy that never passed the validator still cannot over-grant |
 | `core/engine/__tests__/verdict-differential.test.ts` | 4 | E2E verdict parity: compiled table vs interpreter over generated catalogs |
-| `core/engine/__tests__/write-that-lands-after-its-timeout.test.ts` | 20 | a write that lands after its own timeout |
+| `core/engine/__tests__/write-that-lands-after-its-timeout.test.ts` | 22 | a write that lands after its own timeout |
 | `core/errors/__tests__/errors.codes.test.ts` | 4 | IAM_ERRORS |
 | `core/errors/__tests__/errors.kit-wiring.test.ts` | 1 | IamError is both the class and a code-parameterized type |
 | `core/errors/__tests__/errors.test.ts` | 23 | IamError construction |
@@ -320,7 +320,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 85 | validateRoles() |
-| **Subtotal** | **4726** | |
+| **Subtotal** | **4745** | |
 
 ---
 
@@ -471,9 +471,9 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Area | Files | Tests |
 |---|---|---|
 | Core / compiled engine | 13 | 282 |
-| Adapters | 58 | 2750 |
+| Adapters | 58 | 2751 |
 | Clients | 12 | 149 |
-| Core | 194 | 4726 |
+| Core | 194 | 4745 |
 | Devtools | 16 | 329 |
 | Invalidators | 14 | 183 |
 | Observability | 3 | 24 |
@@ -481,4 +481,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 148 |
 | Package surface | 13 | 174 |
 | Other | 1 | 4 |
-| **Total** | **363** | **10316** |
+| **Total** | **363** | **10336** |
