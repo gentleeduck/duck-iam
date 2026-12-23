@@ -11,10 +11,10 @@ write is now sent once. It goes out again only when it cannot have reached the s
 that does not resolve. After any status, a 5xx included, and after a cut connection or a timeout, it rejects with the
 error it gave once the retries ran out, `IAM_HTTP_RESPONSE_ERROR` with the status for a 5xx. The same holds when the
 body is cut off or stalls after the status. Reads are still retried. A write that rejects may have been applied, so read
-the state back before you send it again. Two cases still send a write twice, as 6.0.0 did: a custom `fetch` that
+the state back before you send it again. One case still sends a write twice, as 6.0.0 did: a custom `fetch` that
 retries by itself, whose first try is applied and whose second is refused, which the adapter reads as a request that
-never left, so such a `fetch` must not retry writes; and a write that timed out, which can still land on the server
-later, so a read right after the timeout can miss it. To see whether this hit you, look in your server's logs for a grant answered
+never left, so such a `fetch` must not retry writes. A write that timed out is sent once, but it can still land on the
+server later, so a read right after the timeout can miss it. To see whether this hit you, look in your server's logs for a grant answered
 with a 5xx and received again after a revoke of the same role, and check that subject's roles.
 
 **The Redis adapter refuses a row with text that is not well-formed, which in 6.0.0 could let a denied request
