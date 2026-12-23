@@ -3,7 +3,7 @@ title: "Interface: IRoleRevokedEvent"
 description: "A role was revoked from a subject. NOTE: the row is hard-deleted, so this event is the only record of the revocation."
 ---
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:251](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L251)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:256](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L256)
 
 A role was revoked from a subject.
 NOTE: the row is hard-deleted, so this event is the only record of the revocation.
@@ -28,7 +28,7 @@ NOTE: the row is hard-deleted, so this event is the only record of the revocatio
 
 > `readonly` `optional` **actor?**: `string`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:206](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L206)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:211](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L211)
 
 Who made the change, when the caller supplied it.
 
@@ -42,7 +42,7 @@ Who made the change, when the caller supplied it.
 
 > `readonly` **at**: `number`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:204](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L204)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:209](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L209)
 
 `Date.now()` at the moment the write completed.
 
@@ -56,7 +56,7 @@ Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:204](https://gith
 
 > `readonly` `optional` **changed?**: `boolean`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:258](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L258)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:263](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L263)
 
 See [IRoleAssignedEvent.changed](IRoleAssignedEvent#changed).
 
@@ -66,7 +66,7 @@ See [IRoleAssignedEvent.changed](IRoleAssignedEvent#changed).
 
 > `readonly` **roleId**: `TRole`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:255](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L255)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:260](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L260)
 
 ***
 
@@ -74,7 +74,7 @@ Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:255](https://gith
 
 > `readonly` `optional` **scope?**: `TScope`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:256](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L256)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:261](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L261)
 
 ***
 
@@ -82,7 +82,7 @@ Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:256](https://gith
 
 > `readonly` **subjectId**: `string`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:254](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L254)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:259](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L259)
 
 ***
 
@@ -90,5 +90,5 @@ Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:254](https://gith
 
 > `readonly` **type**: `"role.revoked"`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:253](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L253)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:258](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L258)
 

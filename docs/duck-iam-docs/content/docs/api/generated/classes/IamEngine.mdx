@@ -3,7 +3,7 @@ title: "Class: IamEngine"
 description: "Evaluates access requests against RBAC roles and ABAC policies loaded and cached from its adapter. Decisions combine across policies per policyCombine (default 'and'; see AccessControl.PolicyCombine)."
 ---
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:239](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L239)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:264](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L264)
 
 Evaluates access requests against RBAC roles and ABAC policies loaded and cached from its adapter.
 Decisions combine across policies per `policyCombine` (default `'and'`; see [AccessControl.PolicyCombine](../duck-iam/namespaces/AccessControl/type-aliases/PolicyCombine)).
@@ -56,7 +56,7 @@ Union of valid scope strings.
 
 > **new IamEngine**\<`TAction` *extends* `string` = `string`, `TResource` *extends* `string` = `string`, `TRole` *extends* `string` = `string`, `TScope` *extends* `string` = `string`, `TMode` *extends* [`Mode`](../duck-iam/namespaces/AccessControl/type-aliases/Mode) = `"production"`\>(`config`: [`IConfig`](../duck-iam/namespaces/IamEngineTypes/interfaces/IConfig)\<`TAction`, `TResource`, `TRole`, `TScope`, `TMode`\>): `IamEngine`\<`TAction`, `TResource`, `TRole`, `TScope`, `TMode`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:326](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L326)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:353](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L353)
 
 Throws on an invalid config, such as an unknown `policyCombine` or `defaultEffect: 'allow'` without opt-in.
 
@@ -76,7 +76,7 @@ Throws on an invalid config, such as an unknown `policyCombine` or `defaultEffec
 
 > `readonly` **cache**: \{ `invalidate`: (`opts`: \{ `broadcast?`: `boolean`; \}) => `void`; `invalidatePolicies`: (`opts`: \{ `broadcast?`: `boolean`; \}) => `void`; `invalidateRoles`: (`roleId?`: `TRole`, `opts`: \{ `broadcast?`: `boolean`; \}) => `void`; `invalidateSubject`: (`subjectId`: `string`, `opts`: \{ `broadcast?`: `boolean`; \}) => `void`; \}
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:290](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L290)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:317](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L317)
 
 Cache invalidation, for writes made outside `engine.admin`.
 Pass `{ broadcast: false }` when applying an event received from another instance.
@@ -171,7 +171,7 @@ Clear one subject's cached resolved roles + attributes.
 
 > `readonly` **stats**: \{ `get`: () => \{ `mergedPolicies`: \{ `hits`: `number`; `misses`: `number`; `size`: `number`; \}; `policies`: \{ `hits`: `number`; `misses`: `number`; `size`: `number`; \}; `rbacPolicy`: \{ `hits`: `number`; `misses`: `number`; `size`: `number`; \}; `roles`: \{ `hits`: `number`; `misses`: `number`; `size`: `number`; \}; `subjects`: \{ `hits`: `number`; `misses`: `number`; `size`: `number`; \}; \}; `reset`: () => `void`; \}
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:307](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L307)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:334](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L334)
 
 Per-cache hit, miss and size counters.
 
@@ -290,7 +290,7 @@ Zero the counters returned by `stats.get`.
 
 > **get** **admin**(): [`IAdmin`](../duck-iam/namespaces/IamEngineTypes/interfaces/IAdmin)\<`TAction`, `TResource`, `TRole`, `TScope`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:1406](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1406)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:1484](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1484)
 
 Lazily-built admin interface for CRUD operations on policies, roles, subjects.
 
@@ -304,7 +304,7 @@ Lazily-built admin interface for CRUD operations on policies, roles, subjects.
 
 > **authorize**(`request`: [`IAccessRequest`](../duck-iam/namespaces/IamRequest/interfaces/IAccessRequest)\<`TAction`, `TResource`, `TScope`\>): `Promise`\<[`ModeResult`](../duck-iam/namespaces/AccessControl/type-aliases/ModeResult)\<`TMode`\>\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:817](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L817)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:889](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L889)
 
 Checks a complete [IamRequest.IAccessRequest](../duck-iam/namespaces/IamRequest/interfaces/IAccessRequest): a `boolean` in production, an `IDecision` in development.
 SECURITY: any evaluation error is reported to `onError` and denies.
@@ -325,7 +325,7 @@ SECURITY: any evaluation error is reported to `onError` and denies.
 
 > **can**(`subjectId`: `string`, `action`: `TAction`, `resource`: [`IResource`](../duck-iam/namespaces/IamRequest/interfaces/IResource)\<`TResource`\>, `environment?`: [`IEnvironment`](../duck-iam/namespaces/IamRequest/interfaces/IEnvironment), `scope?`: `TScope`): `Promise`\<`boolean`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:1178](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1178)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:1254](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1254)
 
 Whether the subject may perform `action` on `resource`, as a `boolean` in every mode.
 SECURITY: an invalid `subjectId` or a failed subject load returns `false`, never a rejection.
@@ -362,7 +362,7 @@ SECURITY: an invalid `subjectId` or a failed subject load returns `false`, never
 
 > **check**(`subjectId`: `string`, `action`: `TAction`, `resource`: [`IResource`](../duck-iam/namespaces/IamRequest/interfaces/IResource)\<`TResource`\>, `environment?`: [`IEnvironment`](../duck-iam/namespaces/IamRequest/interfaces/IEnvironment), `scope?`: `TScope`): `Promise`\<[`ModeResult`](../duck-iam/namespaces/AccessControl/type-aliases/ModeResult)\<`TMode`\>\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:1221](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1221)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:1299](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1299)
 
 [IamEngine.can](#can), returning an [AccessControl.IDecision](../duck-iam/namespaces/AccessControl/interfaces/IDecision) in development mode and a `boolean` in production.
 
@@ -398,7 +398,7 @@ Defined in: [packages/duck-iam/src/core/engine/engine.ts:1221](https://github.co
 
 > **dispose**(): `void`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:533](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L533)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:560](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L560)
 
 Release the invalidator subscription and detach the invalidator. Call when discarding the engine.
 Detaches both directions: an engine that still publishes but can no longer receive is the worse half.
@@ -413,7 +413,7 @@ Detaches both directions: an engine that still publishes but can no longer recei
 
 > **explain**(`this`: `IamEngine`\<`TAction`, `TResource`, `TRole`, `TScope`, `"development"`\>, `subjectId`: `string`, `action`: `TAction`, `resource`: [`IResource`](../duck-iam/namespaces/IamRequest/interfaces/IResource)\<`TResource`\>, `environment?`: [`IEnvironment`](../duck-iam/namespaces/IamRequest/interfaces/IEnvironment), `scope?`: `TScope`): `Promise`\<[`IResult`](../duck-iam/namespaces/Explain/interfaces/IResult)\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:1253](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1253)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:1331](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1331)
 
 A development-mode trace of why a check was allowed or denied: matched policies, fired rules, condition values.
 Runs `beforeEvaluate`. No other hook fires, except `onPolicyError` when loading finds a broken row.
@@ -459,7 +459,7 @@ be denied because the request, or a stored policy or role, cannot be read.
 
 > **getEffectiveRoles**(`subjectId`: `string`, `scope?`: `TScope`): `Promise`\<readonly `TRole`[]\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:1209](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1209)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:1287](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1287)
 
 The subject's roles closed over `inherits`, plus scoped roles matching `scope`, as `can`/`check` see them.
 Uses the subject cache; returns `[]` for an invalid `subjectId`.
@@ -482,7 +482,9 @@ Uses the subject cache; returns `[]` for an invalid `subjectId`.
 
 When the roles cannot be loaded, or `scope` is not text: what is missing from the list cannot be denied.
 Also when a stored policy or role cannot be read, or two share an id, as `explain()` does, since every check then
-denies. It reports that through `onPolicyError`.
+denies. It reports that through `onPolicyError`. It also rejects where the checks' load stops at a cap, which
+6.0.0 did not run here: `IAM_TABLE_TOO_LARGE` past `IAM_MAX_TABLE_PAIRS`, `IAM_ENGINE_ROW_CAP_EXCEEDED` past
+`maxPolicies`.
 
 ***
 
@@ -490,7 +492,7 @@ denies. It reports that through `onPolicyError`.
 
 > **healthCheck**(): `Promise`\<[`IHealth`](../duck-iam/namespaces/IamEngineTypes/interfaces/IHealth)\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:1545](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1545)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:1623](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1623)
 
 Health probe for `/healthz`: one timed `listPolicies` plus a table build; `ok: false` when either fails.
 `invalidator` reports a degradation without failing it, and is absent when healthy.
@@ -505,7 +507,7 @@ Health probe for `/healthz`: one timed `listPolicies` plus a table build; `ok: f
 
 > **permissions**(`subjectId`: `string`, `checks`: readonly [`IPermissionCheck`](../duck-iam/namespaces/IamClient/interfaces/IPermissionCheck)\<`TAction`, `TResource`, `TScope`\>[], `environment?`: [`IEnvironment`](../duck-iam/namespaces/IamRequest/interfaces/IEnvironment), `opts?`: \{ `telemetry?`: `boolean`; \}): `Promise`\<[`ModePermissionMap`](../duck-iam/namespaces/AccessControl/type-aliases/ModePermissionMap)\<`TMode`, `TAction`, `TResource`, `TScope`\>\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:1307](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1307)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:1385](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1385)
 
 Evaluates many checks for one subject, loading its data once; each check gets the same hooks as `authorize()`.
 Keyed by `[@scope:]action:resource[:resourceId]` (see `iamBuildPermissionKey`); a load failure denies them all.
@@ -545,7 +547,7 @@ caller bug, not a deny.
 
 > **preload**(`opts?`: \{ `validator?`: `boolean`; \}): `Promise`\<`void`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:1531](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1531)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:1609](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1609)
 
 Warms policies and the compiled permission table (read in both modes) at startup; call once.
 A policy or role the table cannot compile throws here, at boot.
@@ -570,7 +572,7 @@ first boot where any is invalid — the only check on rows seeded into a memory 
 
 > **setInvalidator**(`invalidator`: [`IInvalidator`](../duck-iam/namespaces/IamEngineTypes/interfaces/IInvalidator)\<`TRole`\> \| `null`): `void`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:505](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L505)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:532](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L532)
 
 Attaches, replaces or detaches the invalidator after construction, for a client built after the engine.
 The previous one is unsubscribed first. Transaction views flush through whatever is attached at flush time.
@@ -597,7 +599,7 @@ When `invalidator` is neither `null` nor an object with `publish` and `subscribe
 
 > **withTransaction**(`client`: `unknown`): [`IamEngine`](../duck-iam/namespaces/Bound/interfaces/IamEngine)\<`TAction`, `TResource`, `TRole`, `TScope`, `TMode`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.ts:1473](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1473)
+Defined in: [packages/duck-iam/src/core/engine/engine.ts:1551](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.ts#L1551)
 
 A view whose adapter runs on the transaction handle `client` and whose invalidations buffer into `pending`.
 Its caches are its own and start empty, so it reads what the transaction has written. Each `perms.admin` write
