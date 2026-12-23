@@ -65,6 +65,22 @@ of the file, HTTP, Redis, Drizzle or Prisma adapters reads a row back.
 and `parseRoleRow` are the read-path form: they return the typed row or `null` instead of a
 result object.
 
+A save checks the row as it will be stored. `engine.admin` and every built-in adapter copy the
+row, refuse it when the copy lost a key the row shows, validate the copy, and store or send that
+same copy. A copy holds only an object's own enumerable data, and so does `JSON.stringify`. A
+getter of a class, a key inherited through `Object.create` and a key that is not enumerable are
+left out, so a row that holds one is refused with `IAM_VALIDATION_FAILED` and the issue
+`INVALID_TYPE` at that key. Write rows as plain objects; a class whose fields are its own is fine.
+Up to 6.0.0 the save checked the row as given, so a condition written with getters passed and was
+stored as `{}`, which reads as no condition.
+
+A row no copy can be made of, such as a `Proxy` or one holding a function or a symbol, is refused
+the same way, with `INVALID_TYPE` at that value; 6.0.0 threw the runtime's own `DataCloneError`.
+So is a value JSON cannot write, such as a `bigint` in `metadata` or an object that holds itself.
+Five of the six adapters write rows as JSON, and 6.0.0 threw a bare `TypeError` there; the memory
+adapter refuses the same rows, so that it stores what the others store. `engine.admin` refuses
+both before the adapter is called, so `import` in `replace` mode deletes nothing.
+
 A `null` is **refused, not skipped**: the adapter reports the row and then throws
 `IAM_UNREADABLE_POLICY` or `IAM_UNREADABLE_ROLE`, so one bad row denies every request until it
 is repaired. A lost policy may have been the rule saying no. A lost role can switch one off: a
@@ -88,7 +104,9 @@ and `validateRole` find every such row, and `engine.preload({ validator: true })
 the whole store at boot and throws `IAM_ENGINE_PRELOAD_VALIDATION_FAILED` if any row fails. Inside a condition,
 `evalCondition` re-applies the operand-type table and throws the coded `IamError`
 `IAM_CONDITION_OPERAND_TYPE`, a bad `matches` pattern throws `IAM_CONDITION_PATTERN_REFUSED`,
-and an over-deep group throws `IAM_CONDITION_GROUP_INVALID`. Each makes the policy
+and an over-deep group throws `IAM_CONDITION_GROUP_INVALID`, as does a group with two keys or
+a stray key beside its one, and a leaf that also carries a group: the shapes the validator
+refuses. Each makes the policy
 Indeterminate: it denies if it holds a deny rule, else it votes `defaultEffect`. The validator
 makes that path rare; it is not the only line.
 </Callout>
@@ -176,6 +194,13 @@ too, not just the container: `nin: 'gold'` is a mismatch, and so is `in: [{ id: 
 could never match anything. The table it checks against is
 `OPERAND_TYPES` in `core/conditions`, the same one `evalCondition` applies at read time;
 one table, so write-time and read-time verdicts cannot drift.
+
+The check reads an operand as JSON writes it. A number must be finite, alone or in a list,
+and a list is read by index, so a hole in it is a mismatch too. Every adapter but memory
+writes a row as JSON, which writes `NaN`, `Infinity`, `-Infinity` and a hole as `null`, and
+`eq null` and `in [null]` match a subject that lacks the attribute. 6.0.0 checked such an
+operand as written and saved it, so `in [Infinity, 'eng']` was stored as a rule that also let
+in everyone with no team. A literal `null` is kept as it is and still works.
 
 `UNKNOWN_FIELD` fires on the five places `POLICY_JSON_SCHEMA` sets
 `additionalProperties: false`: the policy, its `targets`, each rule, each leaf condition and
@@ -542,7 +567,7 @@ validator that emits it, its severity, and the message template.
 | `LIMIT_EXCEEDED` | `validatePolicy`, `validateRole` (conditions only) | error | `Policy has <n> rules; limit is 1000` / `Rule has <n> actions; limit is 100` / `Rule has <n> resources; limit is 100` / `Rule actionxresource cartesian is <n>; limit is 1000` / `Condition field is <n> chars; limit is 256` / `Condition value is <n> chars; limit is 1024` / `Condition value[<i>] is <n> chars; limit is 1024` / `Condition nesting exceeds MAX_CONDITION_DEPTH (10)` |
 | `MISSING_FIELD` | `validatePolicy`, `validateRole` | error | `Policy must have a non-empty string "id"` / `Policy must have a non-empty string "name"` / `Policy must have a "rules" array` / `Rule must have a non-empty string "id"` / `Rule must have a non-empty "actions" array` / `Rule must have a non-empty "resources" array` / ``Rule must have a "conditions" object (use `{ all: [] }` for an unconditional rule)`` / `Condition must have a non-empty string "field"` / `Role must have a non-empty string "id"` / `Role must have a "permissions" array` / `"permissions[<i>].<action\|resource>" must be a non-empty string` |
 | `MISSING_VALUE` | `validatePolicy`, `validateRole` | error | `Operator "<op>" requires a "value"` |
-| `OPERAND_TYPE_MISMATCH` | `validatePolicy`, `validateRole` | error | `Operator "<op>" expects a <scalar\|array\|number\|string> value` (`a number or ISO-8601 string` for `before` / `after`) |
+| `OPERAND_TYPE_MISMATCH` | `validatePolicy`, `validateRole` | error | `Operator "<op>" expects a <scalar\|array\|number\|string> value` (`a number or ISO-8601 string` for `before` / `after`). Also for a number that is not finite, alone or in a list, and for a list with a hole, which JSON writes as `null` |
 | `UNKNOWN_FIELD` | `validatePolicy`, `validateRole` (conditions only) | error | `Unknown field "<key>"; the policy schema forbids additional properties here` |
 | `UNREACHABLE_TARGET` | `validatePolicy`, `validateRoles` | error (warning in one case) | see below |
 | `UNRESOLVABLE_FIELD` | `validatePolicy`, `validateRole` | warning | `Condition field "<path>" does not resolve at evaluation time (expected a subject/resource/environment root or the shorthand action/scope, and no __proto__/constructor/prototype segment)` |

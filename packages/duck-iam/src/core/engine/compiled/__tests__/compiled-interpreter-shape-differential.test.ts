@@ -82,7 +82,11 @@ const SHAPES: Record<string, Partial<AccessControl.IRule>> = {
   action_shorthand: C({ all: [{ field: 'action', operator: 'eq', value: 'delete' }] }),
   all_empty: C({ all: [] }),
   any_empty: C({ any: [] }),
-  both_all_and_any: C({ all: [], any: [{ field: 'subject.id', operator: 'eq', value: 'zzz' }] }),
+  // A shape the types refuse, as the engine does; it reaches the engine through a row the validator never saw.
+  both_all_and_any: C({
+    all: [],
+    any: [{ field: 'subject.id', operator: 'eq', value: 'zzz' }],
+  } as unknown as AccessControl.IConditionGroup),
   condition_depth_exceeded: C(deepGroup(20)),
   condition_depth_ok: C(deepGroup(6)),
   contains_on_scalar_field: C({ all: [{ field: 'subject.id', operator: 'contains', value: 'u1' }] }),

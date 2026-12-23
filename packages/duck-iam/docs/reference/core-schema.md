@@ -99,11 +99,15 @@ stop, but given anonymous arms it inlines the tree into itself until the stack
 goes — `nestia sdk` died with SIGSEGV and no message.
 
 Exactly one key must be present. `{ all: [...], any: [...] }` is refused
-(`INVALID_CONDITION`), because `evalConditionGroup` reads one key and ignores
-the rest: the author's second restriction is simply gone. The test at
-`src/core/validate/__tests__/validate-unknown-keys.test.ts` measures it —
-`{ all: [], any: [<a condition that fails>] }` evaluates to `true`, while the
-`any` alone evaluates to `false`.
+(`INVALID_CONDITION`), and since 6.0.1 `evalConditionGroup` refuses it too,
+with `IAM_CONDITION_GROUP_INVALID` (`reason: 'several-keys'`). Up to 6.0.0 the
+evaluator read one key and ignored the rest, so the author's second restriction
+was simply gone. The same goes for a group with another key beside its one
+(`UNKNOWN_FIELD` here, `reason: 'unknown-keys'` there) and a leaf that also
+carries a group key (`UNKNOWN_FIELD`, `reason: 'leaf-and-group'`). The test at
+`src/core/validate/__tests__/validate-unknown-keys.test.ts` holds the validator
+and the evaluator to the same answer for each of these shapes. The type refuses
+two keys as well: each arm declares the other two keys as `?: never`.
 
 Nesting is capped at `MAX_CONDITION_DEPTH` = 10 (`conditions.libs.ts`).
 Deeper than that is `LIMIT_EXCEEDED`, and the comparison in the validator is
@@ -478,10 +482,10 @@ Errors block. Warnings do not.
 | `INVALID_ALGORITHM` | error | policy | `algorithm` is not one of the four | Use `deny-overrides`, `allow-overrides`, `first-match` or `highest-priority` |
 | `INVALID_EFFECT` | error | rule | `effect` is not `allow` or `deny` | — |
 | `INVALID_RULE` | error | rule | The rule is not a plain object (`null`, a string, an array) | — |
-| `INVALID_CONDITION` | error | condition | Not an object; no `all`/`any`/`none` key; **more than one** of them; the group key's value is not an array | Split a multi-key group into nested single-key groups. The evaluator honours only one key, so the others are silently dropped |
+| `INVALID_CONDITION` | error | condition | Not an object; no `all`/`any`/`none` key; **more than one** of them; the group key's value is not an array | Split a multi-key group into nested single-key groups. The evaluator refuses such a group too, and its policy then votes as one it cannot evaluate |
 | `INVALID_OPERATOR` | error | condition | `operator` is absent or outside the 19 | See §3.5 |
 | `MISSING_VALUE` | error | condition | An operator other than `exists`/`not_exists` has no `value`, or has `value: undefined` | Supply an operand. `JSON.stringify` drops `undefined`, so both spellings arrive at a store identically, and the evaluator throws `IAM_CONDITION_OPERAND_TYPE` on both |
-| `OPERAND_TYPE_MISMATCH` | error | condition | The operand's type does not match what the operator compares. See the matrix in §3.5 | Fix the operand type. `nin: 'gold'` should be `nin: ['gold']` |
+| `OPERAND_TYPE_MISMATCH` | error | condition | The operand's type does not match what the operator compares, or it holds a number that is not finite or a list with a hole, which JSON writes as `null`. See the matrix in §3.5 | Fix the operand type. `nin: 'gold'` should be `nin: ['gold']` |
 | `LIMIT_EXCEEDED` | error | policy, rule, condition | One of the caps in §3.4 | Split the policy/rule, shorten the field or value, or flatten the condition tree |
 | `UNKNOWN_FIELD` | error | policy, targets, rule, leaf condition, condition group | A key `POLICY_JSON_SCHEMA` forbids — it sets `additionalProperties: false` on each of those five. `checkKnownKeys` runs on those five and nowhere else, so a **role** or a **permission** carrying an extra key validates clean (§3.7) | Fix the spelling. A key explicitly set to `undefined` is **not** reported — `JSON.stringify` drops it |
 | `ERR_REGEX_CATASTROPHIC` | error | condition | A `matches` pattern that `detectCatastrophicRegex` screens out | Rewrite the pattern; see §3.6 |
@@ -558,12 +562,19 @@ Two exemptions, both deliberate:
   membership operators compare elements with `includes` / `iamIsScalar`, so an
   array of objects matched nothing by reference and quietly retired the rule
   holding it.
+- An operand is checked as JSON writes it. A number must be finite, alone or in
+  a list, and a list is read by index, so a hole is refused too. Every adapter
+  but memory writes a row as JSON, which writes `NaN`, `Infinity`, `-Infinity`
+  and a hole as `null`, and `eq null` and `in [null]` match a subject that lacks
+  the attribute. 6.0.0 checked such an operand as written and stored a rule that
+  let in more. `operandHasType` reads them so for the validator and the
+  evaluator alike, so a row seeded past the validator is refused on read too.
 
 The one place a type-satisfying operand is still refused is `matches` with a
 `$`-prefixed value — `ERR_REGEX_USER_SOURCED`, a semantic refusal rather than a
 type one.
 
-`operand-type-matrix.test.ts` runs all 19 operators against 10 operand samples
+`operand-type-matrix.test.ts` runs all 19 operators against 17 operand samples
 and asserts the validator's verdict equals an independently-written model, with
 `EXPECTED_OPERAND` spelled out rather than imported — a test that reads the
 table it checks cannot catch an edit to it.
@@ -664,10 +675,10 @@ flowchart TD
 | `PolicyBuilder.build()` (`builder/policy.ts`) | `validatePolicy` | throws `IAM_VALIDATION_FAILED` with `{ kind: 'policy', issues }`. Each issue reads `CODE at "path": message`. The id is not among them — read it off the object you passed |
 | `RoleBuilder.build()` (`builder/role.ts`) | `validateRole` | throws the same with `kind: 'role'` |
 | `RuleBuilder.build()` (`builder/rule.ts`) | `validateRuleShape` only — the rule in isolation, so no policy-level or target check | throws the same with `kind: 'rule'`; a rule that was never configured throws `IAM_BUILDER_RULE_UNCONFIGURED` |
-| `engine.admin.savePolicy()` (`engine.libs.ts`) | `validatePolicy` | throws `IamError` with code `IAM_VALIDATION_FAILED`, `kind: 'policy'`, `issues: string[]`, `status` |
-| `engine.admin.saveRole()` (`engine.libs.ts`) | `validateRole` | throws `IamError` with code `IAM_VALIDATION_FAILED`, `kind: 'role'` |
-| `engine.admin.import()` (`engine.libs.ts`) | `validatePolicy` on **every** policy and `validateRole` on every role, **before touching the adapter** | throws before any write. Interleaving used to leave the store half-applied — in `replace` mode the deletions had already landed, so deny policies could be gone with nothing written back |
-| `adapter.savePolicy()` / `adapter.saveRole()`, all six adapters | `iamAssertSavablePolicy` / `iamAssertSavableRole` (`shared/rows.ts`) | throws the same `IAM_VALIDATION_FAILED` |
+| `engine.admin.savePolicy()` (`engine.libs.ts`) | `validatePolicy` on the row, then on its copy (`savableCopy`), which is what the adapter is handed | throws `IamError` with code `IAM_VALIDATION_FAILED`, `kind: 'policy'`, `issues: string[]`, `status`. A copy that lost a key the row shows, such as a getter of a class, is refused with `INVALID_TYPE` at that key (`iamLostInCopy`, `shared/row-copy.ts`), and so is a row no copy can be made of, such as a `Proxy`, at that value (`iamCopyRow`), and a copy JSON cannot write, such as one with a `bigint` in `metadata` (`iamUnwritableAsJson`) |
+| `engine.admin.saveRole()` (`engine.libs.ts`) | `validateRole`, the same way | throws `IamError` with code `IAM_VALIDATION_FAILED`, `kind: 'role'` |
+| `engine.admin.import()` (`engine.libs.ts`) | the same on **every** policy and role, **before touching the adapter**, and the copies are what it writes | throws before any write. Interleaving used to leave the store half-applied — in `replace` mode the deletions had already landed, so deny policies could be gone with nothing written back |
+| `adapter.savePolicy()` / `adapter.saveRole()`, all six adapters | `iamSavablePolicyCopy` / `iamSavableRoleCopy` (`shared/rows.ts`): the row, then the copy they store or send | throws the same `IAM_VALIDATION_FAILED`. Up to 6.0.0 they checked the row and stored the copy, so a condition written with getters was stored as `{}`, which reads as no condition. They also refuse a copy JSON cannot write, such as one with a `bigint` in `metadata`, with `INVALID_TYPE` at that value (`iamUnwritableAsJson`). Five of the six write JSON, and memory refuses the same rows |
 | `engine.preload({ validator: true })` | `validatePolicy` on every stored policy and `validateRole` on every stored role | throws `IAM_ENGINE_PRELOAD_VALIDATION_FAILED` with `{ count, problems }` |
 | `createIam(...).validateRoles(roles)` | `validateRoles` **plus** the declared-vocabulary pass | returns `IResult` |
 | `createIam(...).validatePolicy(policy)` | `validatePolicy` **plus** the declared-vocabulary pass | returns `IResult` |

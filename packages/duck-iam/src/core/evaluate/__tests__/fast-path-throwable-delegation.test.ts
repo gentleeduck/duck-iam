@@ -115,6 +115,54 @@ describe('a policy that can throw is decided by the interpreter, whatever the fa
     expect(() => evaluatePolicyFast(policy, req, 'deny'), 'the fast path skipped the deny').toThrow()
   })
 
+  /** `items` with a hole after them; `some`, which the index read the list with, passes over a hole. */
+  const holed = (...items: unknown[]): unknown[] => {
+    const list = [...items]
+    list.length += 1
+    return list
+  }
+  it.each<[string, unknown]>([
+    ['null in a list', { all: [CONDITION, null] }],
+    ['a string in a list', { any: ['x'] }],
+    ['a hole in a list', { all: holed(CONDITION) }],
+    ['a hole in none', { none: holed() }],
+  ])('a deny with an item that is not an object is not skipped behind an allow: %s', (_name, conditions) => {
+    const deny = { ...plainRule('r-deny', 'deny'), conditions } as AccessControl.IRule
+    const policy: AccessControl.IPolicy = {
+      algorithm: 'allow-overrides',
+      id: 'p',
+      name: 'p',
+      rules: [plainRule('r-ok', 'allow'), deny],
+    }
+    const req = request('curl/8.0')
+    expect(indexPolicy(policy).mayThrow).toBe(true)
+    expect(() => evaluatePolicy(policy, req, 'deny')).toThrow('IAM_CONDITION_GROUP_INVALID')
+    expect(() => evaluatePolicyFast(policy, req, 'deny')).toThrow('IAM_CONDITION_GROUP_INVALID')
+  })
+
+  // SECURITY: JSON writes each operand as `null`, so the evaluator refuses them as the validator does, and the index
+  // must send such a policy to the interpreter rather than answer it.
+  it.each<[string, string, unknown]>([
+    ['eq NaN', 'eq', Number.NaN],
+    ['in [Infinity, 3]', 'in', [Number.POSITIVE_INFINITY, 3]],
+    ['in [3, ]', 'in', holed(3)],
+  ])('a deny whose operand JSON would write as null is not skipped behind an allow: %s', (_name, operator, value) => {
+    const deny = {
+      ...plainRule('r-deny', 'deny'),
+      conditions: { all: [{ field: 'subject.attributes.level', operator, value }] },
+    } as AccessControl.IRule
+    const policy: AccessControl.IPolicy = {
+      algorithm: 'allow-overrides',
+      id: 'p',
+      name: 'p',
+      rules: [plainRule('r-ok', 'allow'), deny],
+    }
+    const req = request('curl/8.0')
+    expect(indexPolicy(policy).mayThrow).toBe(true)
+    expect(() => evaluatePolicy(policy, req, 'deny')).toThrow('IAM_CONDITION_OPERAND_TYPE')
+    expect(() => evaluatePolicyFast(policy, req, 'deny')).toThrow('IAM_CONDITION_OPERAND_TYPE')
+  })
+
   it('the same policies allow when nothing throws - the deny above is the throw, not the shape', () => {
     // Control: a fast path that always answered `false` would pass the assertions above and fail here.
     const req = request('curl/8.0')
@@ -122,6 +170,29 @@ describe('a policy that can throw is decided by the interpreter, whatever the fa
       expect(evaluatePolicy(policy, req, 'deny').allowed, `${policy.id} interpreter`).toBe(true)
       expect(evaluatePolicyFast(policy, req, 'deny'), `${policy.id} fast path`).toBe(true)
     }
+  })
+
+  // PERF: the index walks the conditions only of a rule that has some, since one without cannot throw from them.
+  it('a rule with conditions after unconditional ones still sends the policy to the interpreter', () => {
+    const policy: AccessControl.IPolicy = {
+      algorithm: 'allow-overrides',
+      id: 'p-late',
+      name: 'p',
+      rules: [
+        plainRule('r-ok', 'allow'),
+        // `{}` is no conditions to the engine; the type asks for one of the three keys.
+        { ...plainRule('r-empty', 'allow'), conditions: {} as AccessControl.IConditionGroup },
+        throwingRule('r-boom', 'deny'),
+      ],
+    }
+    expect(indexPolicy(policy).mayThrow).toBe(true)
+    expect(() => evaluatePolicyFast(policy, request(OVERSIZED), 'deny')).toThrow()
+  })
+
+  it('a rule with no conditions and an effect it cannot read still sends the policy to the interpreter', () => {
+    const odd = { ...plainRule('r-odd', 'allow'), effect: 'maybe' } as unknown as AccessControl.IRule
+    const policy: AccessControl.IPolicy = { algorithm: 'deny-overrides', id: 'p-odd', name: 'p', rules: [odd] }
+    expect(indexPolicy(policy).mayThrow).toBe(true)
   })
 
   it('a policy with no throwable condition still takes the fast path', () => {

@@ -412,8 +412,8 @@ function iamEvalConditionGroup(
 ```
 
 The real evaluation entry points, as opposed to the raw `iamEvaluateOperator`.
-`iamEvalCondition` refuses a user-sourced `matches` pattern, resolves both sides, applies
-the operand-type table, then dispatches. `iamEvalConditionGroup` walks `all` / `any` /
+`iamEvalCondition` refuses a leaf that also carries a group key and a user-sourced `matches`
+pattern, resolves both sides, applies the operand-type table, then dispatches. `iamEvalConditionGroup` walks `all` / `any` /
 `none`.
 
 | Group | Result |
@@ -424,10 +424,15 @@ the operand-type table, then dispatches. `iamEvalConditionGroup` walks `all` / `
 | `{}` (literally no keys) | `true`: no conditions means unconditional |
 | `depth >= IAM_MAX_CONDITION_DEPTH` | **throws** `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'depth', detail }`) |
 | none of the three keys but others (a typo'd `all`, a hand-edited row), or not an object | **throws** `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'unknown-keys', detail }`) |
+| more than one of `all`, `any` and `none`, such as `{ all: [...], none: [...] }` | **throws** `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'several-keys', detail }`) |
+| one of the three keys and another key beside it, such as `{ all: [...], nnone: [...] }` | **throws** `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'unknown-keys', detail }`) |
+| an item with `field` that also carries `all`, `any` or `none` | **throws** `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'leaf-and-group', detail }`) |
+| an item in a list that is `null`, `undefined`, a hole or a primitive, such as `{ all: [null] }` | **throws** `IAM_CONDITION_GROUP_INVALID` (`meta: { reason: 'unknown-keys', detail }`) |
 | `all`, `any` or `none` holding something other than an array | **throws** `IAM_CONDITION_ITEMS_NOT_ARRAY` (`meta: { key }`) |
 
 <Callout tone="warning" title="These refuse rather than answering false">
-All three failure paths throw. Reading an uninterpretable group as "no conditions" turns a
+Every failure path throws. A group is refused in the shapes the validator refuses, so a key the
+evaluator does not read can never hold a restriction that is passed over. Reading an uninterpretable group as "no conditions" turns a
 conditional allow into an unconditional one; answering `false` retires a deny just as
 silently, and that one was measured through `engine.can`. Neither verdict is honest about a
 group nobody can interpret, so the group refuses and the engine fails closed on
@@ -436,8 +441,8 @@ Indeterminate.
 The same applies one level down: `iamEvalCondition` throws the coded `IamError`
 `IAM_CONDITION_USER_SOURCED_PATTERN` for a `$`-sourced `matches` pattern,
 `IAM_CONDITION_OPERATOR_UNKNOWN` for an operator that is not one of the nineteen,
-`IAM_CONDITION_OPERAND_TYPE` for an operand that is missing or of the wrong type, or a
-`$`-reference that resolved to nothing, `IAM_CONDITION_REGEX_INPUT_TOO_LARGE` for a value too long
+`IAM_CONDITION_OPERAND_TYPE` for an operand that is missing or of the wrong type, a number that
+is not finite or a list with a hole, or a `$`-reference that resolved to nothing, `IAM_CONDITION_REGEX_INPUT_TOO_LARGE` for a value too long
 to match, and `IAM_CONDITION_PATTERN_REFUSED` for a pattern that is too long, unsafe or not a valid
 regex.
 None of these are exported error classes - they are `IamError.Code` registry entries. Catch
@@ -462,7 +467,8 @@ function iamMatchesUnconditionally(group: AccessControl.IConditionGroup | undefi
 
 `true` when `iamEvalConditionGroup` returns `true` for this group whatever the request holds: `{}`,
 an empty `all` or an empty `none`. A rule without a `conditions` key is not one of them, so
-`undefined` is `false`.
+`undefined` is `false`. Neither is a group the evaluator refuses, such as `{ all: [], none: [...] }`,
+so a fast path never answers it from a precomputed cell.
 
 ### `iamDetectCatastrophicRegex`, `iamGetCachedRegex`, `iamClearRegexCache`, and the regex constants
 
@@ -485,8 +491,19 @@ than a compiled regex) for any pattern `iamDetectCatastrophicRegex` rejects and 
 pattern that does not compile, so a pattern the validator refuses is refused here as well,
 however it reached the store. Eviction is least-recently-used, bounded at
 `IAM_REGEX_CACHE_MAX`, so pattern churn from one tenant cannot grow memory without bound.
-Pass a per-engine cache to keep tenants from evicting each other, or call
-`iamClearRegexCache()` to flush the process-wide one.
+A new pattern goes through `new RegExp` first, which only checks its syntax, so one that
+does not compile is refused in microseconds without the screen. The screen still judges a
+pattern before it first runs, and that run is what compiles it. A refused pattern is
+remembered beside the cache, so asking again returns `null` without running the screen.
+Each cache remembers the first `IAM_REGEX_CACHE_MAX` refused patterns it meets and then
+takes no more, so a later one is judged again each time it is asked for. Evicting the
+oldest instead would let a policy holding one refused pattern more than that push out each
+one just before it comes round again, and every check would run the screen on all of them.
+The cache map itself still holds only compiled patterns. A pattern longer than
+`IAM_MAX_REGEX_LENGTH` is not remembered, since it is refused before anything reads it.
+Pass a per-engine cache to keep tenants from evicting each other, each with its own
+refusals, or call `iamClearRegexCache()` to flush the process-wide one and its refusals.
+Clearing a map of your own does not forget its refusals; pass a new map for that.
 
 The cache map itself is not exported: seating a permissive `RegExp` under a pattern a deny
 rule relies on is a one-line bypass.
@@ -692,9 +709,16 @@ See [custom adapters](/duck-iam/integrations/adapters/custom) for the full inter
 - **`IamLRUCache.clear()` keeps stats; `resetStats()` keeps entries.** They are deliberately
   independent.
 - **Engine-supplied policies are deep-frozen.** The synthetic RBAC policy the engine caches
-  is recursively `Object.freeze`d: the policy, its `rules` array, each rule, each rule's
-  `actions` and `resources` arrays, and the whole condition tree. Every development-mode check
-  and `explain` read the same reference, so mutating it would corrupt every later request. In strict mode the write throws; build your own copy instead.
+  is `Object.freeze`d: the policy, its `rules` array, each rule, each rule's `actions` and
+  `resources` arrays, and the condition tree down to the depth the evaluator reads
+  (`IAM_MAX_CONDITION_DEPTH`), that is each group, its list and each condition. A condition's
+  `value` list, the operand of `in`, `nin`, `subset_of` or `superset_of`, is not frozen, as it
+  was not in 6.0.0. A stored role nested deeper than that fails its own grant
+  and nothing else, as it does in production; up to 6.0.0 freezing it overflowed the stack, and
+  every check in development mode denied. Every development-mode check
+  and `explain` read the same reference, so mutating it would corrupt every later request. In
+  strict mode a write to a frozen part throws, and a write to a `value` list goes through
+  unnoticed; build your own copy instead.
 
 ## See also
 

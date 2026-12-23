@@ -1,5 +1,5 @@
 import { evalConditionGroup, resolveConditionValue } from '../conditions/conditions'
-import { evalCondition, isCondition } from '../conditions/conditions.libs'
+import { evalCondition, isCondition, refuseConditionItem } from '../conditions/conditions.libs'
 import { toErrorMessage, toErrorText } from '../errors/normalize'
 import {
   combiners,
@@ -26,13 +26,16 @@ function traceLeaf(req: IamRequest.IAccessRequest, cond: AccessControl.IConditio
   return { type: 'condition', field: cond.field, operator: cond.operator, expected, actual, result }
 }
 
-/** A group's items, and the key the engine reads them under. `{}` is no conditions, the same as an empty `all`. */
+/**
+ * A group's items, and the key the engine reads them under. `{}` is no conditions, the same as an empty `all`.
+ * NOTE: called once `evalConditionGroup` has read the group, so it holds one of the keys, with a list, or none.
+ */
 function itemsOf(
   group: AccessControl.IConditionGroup,
 ): [Explain.IGroupTrace['logic'], ReadonlyArray<AccessControl.ICondition | AccessControl.IConditionGroup>] {
-  if ('all' in group) return ['all', group.all]
-  if ('any' in group) return ['any', group.any]
-  if ('none' in group) return ['none', group.none]
+  if (group.all !== undefined) return ['all', group.all]
+  if (group.any !== undefined) return ['any', group.any]
+  if (group.none !== undefined) return ['none', group.none]
   return ['all', []]
 }
 
@@ -49,13 +52,18 @@ function traceGroup(
 ): Explain.IGroupTrace {
   const result = evalConditionGroup(req, group, depth)
   const [logic, items] = itemsOf(group)
-  const children = items.flatMap((item): Explain.Trace[] => {
+  const children: Explain.Trace[] = []
+  // By index, as `evalConditionGroup` reads the list, so a hole is refused here as it is there.
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
     try {
-      return [isCondition(item) ? traceLeaf(req, item) : traceGroup(req, item, depth + 1)]
+      // SECURITY: refused as `evalConditionGroup` refuses it; `isCondition` throws a bare `TypeError` on a non-object.
+      if (item === null || typeof item !== 'object') refuseConditionItem(item)
+      children.push(isCondition(item) ? traceLeaf(req, item) : traceGroup(req, item, depth + 1))
     } catch {
-      return []
+      // Left out: see the NOTE above.
     }
-  })
+  }
   return { type: 'group', logic, result, children }
 }
 

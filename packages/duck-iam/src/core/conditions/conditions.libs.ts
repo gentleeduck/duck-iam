@@ -49,20 +49,44 @@ export const OPERAND_TYPES: ReadonlyMap<string, 'array' | 'number' | 'scalar' | 
   ['after', 'temporal'],
 ])
 
-/** Whether `value` has the operand type `kind`. */
+/**
+ * Whether `value` is a scalar JSON writes as it is: a string, a boolean, `null` or a finite number.
+ * SECURITY: every adapter but memory writes a row as JSON, which writes `NaN`, `Infinity` and `-Infinity` as `null`.
+ * `eq null` and `in [null]` match a subject that lacks the attribute, so the store held a rule that let in more than
+ * the one checked.
+ */
+function isKeptScalar(value: unknown): boolean {
+  return typeof value === 'number' ? Number.isFinite(value) : iamIsScalar(value)
+}
+
+/**
+ * Whether `value` is a list of {@link isKeptScalar} items.
+ * SECURITY: read by index, so a hole is read as `undefined` and refused. JSON writes a hole as `null`, and `every`
+ * passes over one.
+ */
+function isKeptList(value: unknown): boolean {
+  if (!Array.isArray(value)) return false
+  for (let i = 0; i < value.length; i++) if (!isKeptScalar(value[i])) return false
+  return true
+}
+
+/**
+ * Whether `value` has the operand type `kind`, as JSON writes it, so that what is checked is what a store reads back.
+ * NOTE: the validators and the evaluator both ask this, so a row the write path refuses is refused on read too.
+ */
 export function operandHasType(kind: 'array' | 'number' | 'scalar' | 'string' | 'temporal', value: unknown): boolean {
   switch (kind) {
     case 'array':
       // SECURITY: elements too, since `includes` never matches an object element and the rule would retire.
-      return Array.isArray(value) && value.every(iamIsScalar)
+      return isKeptList(value)
     case 'number':
-      return typeof value === 'number'
+      return typeof value === 'number' && Number.isFinite(value)
     case 'scalar':
-      return iamIsScalar(value)
+      return isKeptScalar(value)
     case 'string':
       return typeof value === 'string'
     case 'temporal':
-      return typeof value === 'number' || typeof value === 'string'
+      return typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value))
   }
 }
 
@@ -75,9 +99,30 @@ export const REGEX_CACHE_MAX = 256
  */
 export const regexCache = new Map<string, RegExp>()
 
-/** Clears the process-wide regex cache; per-instance caches passed to {@link getCachedRegex} are untouched. */
+/**
+ * The patterns {@link getCachedRegex} refused, kept beside each regex cache: the first {@link REGEX_CACHE_MAX} met. A
+ * refusal is final, since the guard judges the pattern alone and an invalid pattern never compiles.
+ * SECURITY: a full set keeps what it holds and takes no more. Pushing out the one met longest ago, as the cache of
+ * compiled patterns does, would let a policy with one refused pattern more than the set holds, met in turn on every
+ * check, push out each just before it comes round again, so that every check ran the guard on every one. One set per
+ * cache, so one tenant's refusals cannot crowd out another's; it goes when its cache does.
+ */
+const refusedPatterns = new WeakMap<Map<string, RegExp>, Set<string>>()
+
+/** The refusals kept beside `cache`. */
+function refusedFor(cache: Map<string, RegExp>): Set<string> {
+  let refused = refusedPatterns.get(cache)
+  if (refused === undefined) {
+    refused = new Set()
+    refusedPatterns.set(cache, refused)
+  }
+  return refused
+}
+
+/** Clears the process-wide regex cache and its refusals; per-instance caches passed to {@link getCachedRegex} are untouched. */
 export function clearRegexCache(): void {
   regexCache.clear()
+  refusedPatterns.get(regexCache)?.clear()
 }
 
 /** Max unbounded quantifiers (`+`, `*`, `{n,}`) in one `matches` pattern before it is refused. */
@@ -99,7 +144,7 @@ export const MAX_BOUNDED_QUANTIFIER = 1_000
 export const MAX_REGEX_STEPS = 500_000_000
 
 /**
- * Static ReDoS screen for a policy-supplied `matches` pattern, run before it is ever compiled.
+ * Static ReDoS screen for a policy-supplied `matches` pattern, run before the pattern first runs, which compiles it.
  * SECURITY: errs toward refusing; a refused pattern fails closed, a missed one stalls the process.
  * @returns `{ safe: true }`, or `{ safe: false, reason }` naming the most specific shape found.
  */
@@ -272,7 +317,9 @@ function findTooManySteps(branches: Branches, charsOf: CharsOf): string | null {
 
 /**
  * Compiled regex for `pattern`, or `null` when it is invalid or refused by {@link detectCatastrophicRegex}.
- * PERF: a hit is re-inserted, so Map order is recency order and eviction is LRU.
+ * PERF: a hit is re-inserted, so Map order is recency order and eviction is LRU. A refusal is kept beside the cache, so
+ * a refused pattern costs the guard once: the slowest take it tens of milliseconds. Past {@link REGEX_CACHE_MAX}
+ * refusals, a new one is judged each time it is met.
  * @param pattern - Regex source.
  * @param cache - Per-Engine cache that isolates tenants; defaults to the process-wide `regexCache`.
  */
@@ -284,9 +331,22 @@ export function getCachedRegex(pattern: string, cache: Map<string, RegExp> = reg
     cache.set(pattern, cached)
     return cached
   }
-  if (!detectCatastrophicRegex(pattern).safe) return null
+  // The guard refuses these before it reads them, so they are neither read here nor kept.
+  if (typeof pattern !== 'string' || pattern.length > MAX_REGEX_LENGTH) return null
+  const refused = refusedFor(cache)
+  if (refused.has(pattern)) return null
+  let re: RegExp
   try {
-    const re = new RegExp(pattern)
+    // PERF: before the guard, because V8 and JavaScriptCore only check the syntax here, in microseconds, and compile a
+    // pattern when it first runs. The slowest patterns the guard is known to refuse do not compile.
+    re = new RegExp(pattern)
+  } catch (err) {
+    // A pattern that does not compile never will. Anything else, such as a full stack, may pass, so it is not kept.
+    return err instanceof SyntaxError ? refuse(refused, pattern) : null
+  }
+  // SECURITY: the guard judges the pattern before its first run, the run that compiles it.
+  if (!detectCatastrophicRegex(pattern).safe) return refuse(refused, pattern)
+  try {
     // PERF: V8 runs a pattern in its interpreter, up to 8 times slower, until the pattern has run once, on a value of
     // under 1,000 characters. After this run the first check runs code compiled for it, as the guard counts.
     re.test('')
@@ -299,6 +359,12 @@ export function getCachedRegex(pattern: string, cache: Map<string, RegExp> = reg
   } catch {
     return null
   }
+}
+
+/** Keeps `pattern` among the refusals while they are fewer than {@link REGEX_CACHE_MAX}; see {@link refusedPatterns}. */
+function refuse(refused: Set<string>, pattern: string): null {
+  if (refused.size < REGEX_CACHE_MAX) refused.add(pattern)
+  return null
 }
 
 /**
@@ -516,6 +582,92 @@ export function isCondition(
   return 'field' in item
 }
 
+/** The keys a condition group is read by. */
+type GroupKey = 'all' | 'any' | 'none'
+
+const GROUP_KEYS: readonly GroupKey[] = ['all', 'any', 'none']
+
+/** Whether `node` holds `key` the way `checkKnownKeys` counts one: as its own, enumerable, and not `undefined`. */
+function holdsOwn(node: object, key: string): boolean {
+  return Object.prototype.propertyIsEnumerable.call(node, key) && Reflect.get(node, key) !== undefined
+}
+
+/**
+ * The one key a condition group is read by, `''` when it has none of the three, or `null` when the validators refuse its
+ * keys: more than one of `all`, `any` and `none`, or another key beside its one. Counts as `validateConditionGroup`
+ * does: a group key with `in`, and any other key only when {@link holdsOwn} holds it.
+ * SECURITY: read by its first key, a group passes over the others, and any restriction written in them.
+ * PERF: allocates nothing, since it runs for every group of every check.
+ */
+export function groupKeyOf(group: object): GroupKey | '' | null {
+  const all = 'all' in group
+  const any = 'any' in group
+  const none = 'none' in group
+  if ((all && (any || none)) || (any && none)) return null
+  const key = all ? 'all' : any ? 'any' : none ? 'none' : ''
+  // As the validator, which looks for other keys only on an object that is not an array.
+  if (key === '' || Array.isArray(group)) return key
+  for (const name in group) {
+    if (name !== key && holdsOwn(group, name)) return null
+  }
+  return key
+}
+
+/**
+ * Throws `IAM_CONDITION_GROUP_INVALID` for a list item that is neither a condition nor a group: `null`, `undefined`, a
+ * hole or a primitive. Check `item === null || typeof item !== 'object'` before calling, as {@link isCondition} cannot.
+ * SECURITY: `isCondition` reads an item with `in`, which throws a bare `TypeError` on one, and `every` and `some` pass
+ * over a hole, so `{ none: [ , ] }` read as true. Indeterminate, with the code a non-object group gets.
+ */
+export function refuseConditionItem(item: unknown): never {
+  throwIamError('IAM_CONDITION_GROUP_INVALID', {
+    reason: 'unknown-keys',
+    detail: `condition item is not an object (saw ${item === null ? 'null' : typeof item})`,
+  })
+}
+
+/** Throws `IAM_CONDITION_GROUP_INVALID` for a group {@link groupKeyOf} refuses, naming the keys it found. */
+export function refuseGroupKeys(group: object): never {
+  const present = GROUP_KEYS.filter((key) => key in group)
+  if (present.length > 1) {
+    throwIamError('IAM_CONDITION_GROUP_INVALID', {
+      reason: 'several-keys',
+      detail: `condition group has ${present.join(' and ')}; exactly one of "all", "any" or "none" is read`,
+    })
+  }
+  const others = Object.keys(group).filter((name) => name !== present[0] && holdsOwn(group, name))
+  throwIamError('IAM_CONDITION_GROUP_INVALID', {
+    reason: 'unknown-keys',
+    detail: `condition group has ${present[0]} and also ${others.join(', ')}, which nothing reads`,
+  })
+}
+
+/**
+ * Whether a leaf also carries `all`, `any` or `none`, seen as `validateConditionItem` sees one: through
+ * {@link holdsOwn}. {@link evalCondition} refuses such a leaf.
+ * SECURITY: a leaf is read as a leaf, so the group it carries would be passed over, and a restriction with it.
+ */
+export function leafHasGroupKey(cond: object): boolean {
+  // NOTE: a caller of the exported `evalCondition` can hand it anything. A primitive is no leaf, and `in` would throw a
+  // bare `TypeError` on it before the coded refusals below could name it.
+  if (typeof cond !== 'object' || cond === null) return false
+  // PERF: `in` first. It is cheap, false for nearly every leaf, and true wherever `holdsOwn` is.
+  return (
+    ('all' in cond && holdsOwn(cond, 'all')) ||
+    ('any' in cond && holdsOwn(cond, 'any')) ||
+    ('none' in cond && holdsOwn(cond, 'none'))
+  )
+}
+
+/** Throws `IAM_CONDITION_GROUP_INVALID` for a leaf {@link leafHasGroupKey} refuses, naming the keys it carries. */
+function refuseLeafWithGroup(cond: AccessControl.ICondition): never {
+  const keys = GROUP_KEYS.filter((key) => holdsOwn(cond, key))
+  throwIamError('IAM_CONDITION_GROUP_INVALID', {
+    reason: 'leaf-and-group',
+    detail: `condition on ${toErrorText(cond.field)} also has ${keys.join(' and ')}; an item is a condition or a group, not both`,
+  })
+}
+
 /** Resolves a `$`-prefixed reference (e.g. `$subject.id`) against the request; other values pass through unchanged. */
 export function resolveValue(
   req: IamRequest.IAccessRequest,
@@ -545,7 +697,9 @@ export function evalCondition(
   cond: AccessControl.ICondition,
   caches?: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> },
 ): boolean {
-  // SECURITY: first, since every check below goes by the operator's name. Unknown is Indeterminate; `false` would
+  // SECURITY: the shape before what it holds. The validators refuse a leaf that carries a group too.
+  if (leafHasGroupKey(cond)) refuseLeafWithGroup(cond)
+  // SECURITY: next, since every check below goes by the operator's name. Unknown is Indeterminate; `false` would
   // retire a deny rule.
   if (!isOperator(cond.operator)) {
     throwIamError('IAM_CONDITION_OPERATOR_UNKNOWN', { operator: toErrorText(cond.operator), field: cond.field })

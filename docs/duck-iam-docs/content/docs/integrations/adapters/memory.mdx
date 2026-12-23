@@ -132,7 +132,7 @@ class IamMemoryAdapter<
 }
 ```
 
-The constructor is fully synchronous, and it **can throw**. The seed checks one thing, as `assignRole` does: an assignment must name a role the store holds. Policies go through `iamNormalizePolicy`, like a saved one, but neither they nor roles are validated - see [Gotchas](#gotchas). Roles are seeded before assignments, so an init naming its own roles is fine - an init naming a role it does not also define throws.
+The constructor is fully synchronous, and it **can throw**. The seed checks two things. As `assignRole` does, an assignment must name a role the store holds. As a save does, a policy or role must keep every key in its copy, so one written with getters, inherited keys or keys that are not enumerable throws `IAM_VALIDATION_FAILED`, and so does one no copy can be made of, such as a `Proxy`. Policies go through `iamNormalizePolicy`, like a saved one, but neither they nor roles are validated - see [Gotchas](#gotchas). Roles are seeded before assignments, so an init naming its own roles is fine - an init naming a role it does not also define throws.
 
 ### `IamMemory.IInit`
 
@@ -183,7 +183,7 @@ The adapter implements the thirteen required methods plus two of the six optiona
 | Grant scopes | `scope: ''` is refused on assign and on revoke; `scope: '*'` is refused on a grant and accepted on a lookup. A scoped grant matches literally, so a row stored at `'*'` would answer only a request whose own scope is the string `"*"`. |
 | Unstored roles | `assignRole` refuses a role the store does not hold, with the same message every adapter uses. |
 | Attribute reads are copies | `getSubjectAttributes` returns a fresh object. It used to hand back the live internal bag, so a caller who read attributes and then edited what they were given rewrote the store - no write call, no validation, and nothing to invalidate a cache from. Arrays and flat records inside the bag are copied too. |
-| Role and policy objects are copies | `saveRole(r)` and `savePolicy(p)` store a clone, and reads return clones. Editing `r` afterwards, or a row you were given, changes nothing in the store. |
+| Role and policy objects are copies | `saveRole(r)` and `savePolicy(p)` store a clone, and reads return clones. Editing `r` afterwards, or a row you were given, changes nothing in the store. The clone is what is validated, and a row whose clone would lose a key, such as a condition written with getters, is refused. So is a row no clone can be made of, such as a `Proxy`, and one JSON cannot write, such as one with a `bigint` in `metadata`: the other adapters write JSON, and this one stores what they store. |
 
 ### Seeding scoped roles
 
@@ -248,7 +248,7 @@ For production, move to [Prisma](/duck-iam/integrations/adapters/prisma), [Drizz
 
 - **Seeded assignments are unscoped.** A test that seeds `{ alice: ['admin'] }` and then asserts a scoped decision is testing a global grant.
 - **A dangling role id throws.** Seeding `{ u1: ['ghost'] }` with no `ghost` role, or calling `assignRole('u1', 'ghost')`, is refused. It used to produce a live grant that `resolveEffectiveRoles` kept and a hand-written ABAC rule testing `subject.roles contains 'ghost'` fired on - measured, an ALLOW.
-- **Seeded policies and roles are not validated.** One with a broken shape, such as a rule without `actions`, goes in as it is. The engine then cannot build its table, so it denies every check and names the row. `defineRole`, `definePolicy` and `preload({ validator: true })` catch it earlier.
+- **Seeded policies and roles are not validated.** One with a broken shape, such as a rule without `actions`, goes in as it is. The engine then cannot build its table, so it denies every check and names the row. `defineRole`, `definePolicy` and `preload({ validator: true })` catch it earlier. A seed is copied as a save is, and one whose copy would lose a key, such as a condition written with getters, is refused with `IAM_VALIDATION_FAILED`: its copy would read as no condition. A list is looked at up to its first hole, since a check refuses the hole before it reads what follows, so a sparse list a million long is seeded as fast as a short one. A seed no copy can be made of, such as a `Proxy`, is refused with `IAM_VALIDATION_FAILED` too.
 - **`revokeRole` without a scope is broader than it looks.** It clears the global grant *and* every scoped one.
 
 ## See also

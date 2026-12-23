@@ -431,9 +431,13 @@ A rule's `conditions` is an `AccessControl.IConditionGroup`: exactly one of
 export function evalConditionGroup(req, group, depth = 0, caches?): boolean {
   if (depth >= MAX_CONDITION_DEPTH) throwIamError('IAM_CONDITION_GROUP_INVALID', { reason: 'depth', ... })
   if (group === null || typeof group !== 'object') throwIamError('IAM_CONDITION_GROUP_INVALID', { reason: 'unknown-keys', ... })
-  if ('all' in group)  return assertItems(group.all,  'all' ).every((i) => evalItem(req, i, depth + 1, caches))
-  if ('any' in group)  return assertItems(group.any,  'any' ).some ((i) => evalItem(req, i, depth + 1, caches))
-  if ('none' in group) return !assertItems(group.none,'none').some ((i) => evalItem(req, i, depth + 1, caches))
+  const key = groupKeyOf(group) // 'all' | 'any' | 'none', '' for none of them, null for keys the validator refuses
+  if (key === null) refuseGroupKeys(group) // reason 'several-keys' or 'unknown-keys'
+  // Each list is read by index, and stops at the item that settles the group. evalItem refuses an item that is
+  // not an object (null, undefined, a hole, a primitive) with reason 'unknown-keys' before it asks isCondition.
+  if (key === 'all')  { for (const i of assertItems(group.all, 'all'))   if (!evalItem(req, i, depth + 1, caches)) return false; return true }
+  if (key === 'any')  { for (const i of assertItems(group.any, 'any'))   if (evalItem(req, i, depth + 1, caches))  return true;  return false }
+  if (key === 'none') { for (const i of assertItems(group.none, 'none')) if (evalItem(req, i, depth + 1, caches))  return false; return true }
   if (Object.keys(group).length === 0) return true
   throwIamError('IAM_CONDITION_GROUP_INVALID', { reason: 'unknown-keys', ... })
 }
@@ -441,11 +445,21 @@ export function evalConditionGroup(req, group, depth = 0, caches?): boolean {
 
 Behaviours that follow from that shape:
 
-- **Key precedence is `all` > `any` > `none`, and extra keys are ignored.**
-  `{ all: [], any: [<something false>] }` evaluates `all` and returns `true`.
-  The validator reports a multi-key group; the evaluator does not.
-- **`{}` is unconditionally true.** So is `{ all: [] }` (`.every` on empty) and
-  `{ none: [] }`. `{ any: [] }` is unconditionally **false** — `.some` on empty.
+- **A group has one key and nothing else, as the validator says.**
+  `groupKeyOf` (`conditions.libs.ts`) counts keys the way
+  `validateConditionGroup` does: a group key with `in`, and any other key only
+  when it is the group's own, enumerable and not `undefined`. A group with two
+  of `all`, `any` and `none` throws `reason: 'several-keys'`, and a group with
+  another key beside its one throws `reason: 'unknown-keys'`, both naming the
+  keys. Up to 6.0.0 the evaluator read the first key and ignored the rest, so
+  `{ all: [], any: [<something false>] }` returned `true` and a restriction
+  written in the second key never ran. `groupKeyOf` allocates nothing; the
+  message is built only on the way to the throw.
+- **A leaf that also carries `all`, `any` or `none`** throws
+  `reason: 'leaf-and-group'` from `evalCondition`, before the operator is
+  read. Read as a leaf, the group it carried would be passed over.
+- **`{}` is unconditionally true.** So is `{ all: [] }` and `{ none: [] }`.
+  `{ any: [] }` is unconditionally **false**: no item is true.
 - **`MAX_CONDITION_DEPTH` is 10** (`conditions.libs.ts`) and the comparison
   is `>=`, so a tree exactly 10 groups deep evaluates and 11 throws. Role
   permissions start at depth `IAM_RBAC_CONDITION_DEPTH = 1`, not 0, because
@@ -460,6 +474,14 @@ Behaviours that follow from that shape:
   non-object test runs before the key tests because `'all' in undefined` raises
   a bare `TypeError`, which is Indeterminate to a caller but unreportable — the
   arm written to describe a non-object could never be reached.
+- **An item in a list that is not an object**, such as `{ all: [null] }`,
+  throws `IAM_CONDITION_GROUP_INVALID` with `reason: 'unknown-keys'` from
+  `evalItem` (`refuseConditionItem`), for the same reason: `isCondition` reads
+  an item with `in`. A hole is read as `undefined` and refused too. Up to 6.0.0
+  the lists were read with `every` and `some`, which pass over a hole, so
+  `{ none: [ , ] }` was true for every request. `conditionsMayThrow` reads a
+  list by index for the same reason, so such a rule is handed to the
+  interpreter.
 
 ### `matchesUnconditionally`
 
@@ -467,10 +489,14 @@ Behaviours that follow from that shape:
 // conditions.ts
 export function matchesUnconditionally(group: AccessControl.IConditionGroup | undefined): boolean {
   if (group === null || typeof group !== 'object') return false
-  if ('all' in group) return Array.isArray(group.all) && group.all.length === 0
+  // A group with `any`, or with a list that has items, is not unconditional whatever else it holds.
   if ('any' in group) return false
-  if ('none' in group) return Array.isArray(group.none) && group.none.length === 0
-  return Object.keys(group).length === 0
+  const items: unknown = 'all' in group ? group.all : 'none' in group ? group.none : undefined
+  if (items !== undefined && !(Array.isArray(items) && items.length === 0)) return false
+  const key = groupKeyOf(group)
+  if (key === 'all') return Array.isArray(group.all) && group.all.length === 0
+  if (key === 'none') return Array.isArray(group.none) && group.none.length === 0
+  return key === '' && Object.keys(group).length === 0
 }
 ```
 
@@ -482,7 +508,22 @@ one-directional: `true` promises `evalConditionGroup` would also answer `true`;
 false, which is not the same as unconditional — skipping the evaluator for it
 would turn a rule that never fires into one that always does. Two fast paths
 used to classify this themselves, both read `{ typo: 1 }` as "no conditions",
-and every divergence ran prod-allows / dev-denies.
+and every divergence ran prod-allows / dev-denies. It reads the keys through
+`groupKeyOf` for the same reason: up to 6.0.0 it read `{ all: [], none: [x] }`
+by its `all` alone, so the compiled table made a constant allow cell, or a
+plain role grant, of a group the evaluator should have refused.
+
+Reading every key has a price when a policy is indexed, and it is not won back.
+For a group with `any`, or with a list that has items, the answer comes before
+the keys are read, but an empty list or `{}` still needs them all, to refuse a
+second key. On the evaluate bench's policy of 100 rules, each with `{ all: [] }`,
+`iamIndexPolicy` the first time it sees the policy took 63 microseconds against
+59 for 6.0.0, best of five; the median of the five paired runs was 16 percent
+slower. A check costs about what it did in 6.0.0: 9.6 against 9.3 microseconds for the
+role-count bench's 32 conditional grants, best of five, 5 percent faster by the
+median of the paired runs, and it allocates 5.0 KB a check against 8.6 KB, since
+the lists are no longer read with a callback. The machine was busy for all of
+these runs, so read them as a range, not a figure.
 
 ---
 
@@ -571,8 +612,9 @@ Both `resolve` and the `matches` operator take an optional per-Engine cache
 (`{ regex?: Map<string, RegExp>; path?: Map<string, string[] | null> }`) threaded
 through every evaluator entry point. Omitting it falls back to the module-global
 `pathCache` / `regexCache`. Multi-tenant deployments should pass per-Engine maps
-so one tenant cannot evict another's compiled patterns. `iamClearRegexCache()`
-flushes the process-wide pool only.
+so one tenant cannot evict another's compiled patterns, or crowd out its
+refusals. `iamClearRegexCache()` flushes the process-wide pool and its refusals
+only.
 
 ---
 
@@ -592,7 +634,7 @@ never by string-matching `err.name`.
 | Code | Thrown when |
 |---|---|
 | `IAM_CONDITION_OPERAND_TYPE` | operand absent, wrongly typed, or a `$`-reference that resolved to nothing |
-| `IAM_CONDITION_GROUP_INVALID` | group nested past `MAX_CONDITION_DEPTH`, not an object, or carrying no recognised key |
+| `IAM_CONDITION_GROUP_INVALID` | group nested past `MAX_CONDITION_DEPTH`, not an object, carrying no recognised key, carrying more than one, or carrying another key beside its one; a leaf that also carries a group key; or an item in a list that is not an object, a hole included |
 | `IAM_CONDITION_ITEMS_NOT_ARRAY` | `all` / `any` / `none`'s value is not an array |
 | `IAM_CONDITION_OPERATOR_UNKNOWN` | the operator is not one of `ops`' own keys — an unknown name, a typo, or anything that is not text, such as the list `['eq']` |
 | `IAM_CONDITION_REGEX_INPUT_TOO_LARGE` | `matches` field exceeds `MAX_REGEX_INPUT_LENGTH` (2048 UTF-16 code units) |
@@ -680,7 +722,8 @@ It deliberately over-approximates. It flags:
 | `value` absent on a non-valueless operator | `ICondition.value` is optional in the type, so this is a *type-valid* policy |
 | `value` is a `$`-string | its resolved type is unknowable at index time |
 | `value` fails `operandHasType` | decidable outright for a literal |
-| a non-object node: `null`, a primitive, a function | `evalConditionGroup` refuses it, and `conditions` is a required field |
+| a non-object node: `null`, a primitive, a function, or a hole in a list | `evalConditionGroup` refuses it, and `conditions` is a required field |
+| a group with two of `all`, `any` and `none`, another key beside its one, or a leaf that carries one | `groupKeyOf` and `evalCondition` refuse it |
 | non-array `all`/`any`/`none` body | `assertItems` throws |
 | a node with keys but none recognised | `evalConditionGroup` refuses it |
 | one condition, or a list of them, where a rule's group belongs | the same: at the top neither has an `all`, `any` or `none` |
@@ -692,7 +735,9 @@ That last row and the one about `field` were added in 6.0.0, for the same reason
 
 The cost is one interpreter pass for any policy that trips a row above — in
 practice one that uses `matches` or compares with a `$`-reference. `mayThrow` is
-computed once per rules array and cached with the index.
+computed once per rules array and cached with the index. A rule whose conditions
+`matchesUnconditionally` accepts is not walked: the fast path never evaluates
+them, and none of `{}`, an empty `all` or an empty `none` can throw.
 
 ---
 
@@ -768,6 +813,12 @@ Notes per family:
   container (`operandHasType('array', v)`), because the membership check is
   `includes`. An array of objects matched nothing by reference and quietly
   retired the rule holding it.
+- **An operand is read as JSON writes it.** `operandHasType` wants a finite
+  number, alone or in a list, and reads a list by index, so a hole is refused.
+  JSON writes `NaN`, `Infinity`, `-Infinity` and a hole as `null`, and
+  `in [null]` matches an absent field, so a row a store had written as JSON
+  answered otherwise than the one checked. A `$`-reference is held to the same
+  rule once resolved.
 - **`subset_of`/`superset_of` use `includes` too**, so element comparison is
   SameValueZero — object elements compare by reference and effectively never
   match.
@@ -1021,7 +1072,25 @@ classes, so the literal `*` in `^([a-z0-9*-])+$` read as a quantifier.
 
 `getCachedRegex` (`conditions.libs.ts`) is an LRU of 256, re-inserting on
 hit so eviction drops the least *recently used* rather than the oldest inserted.
-A refused pattern never reaches `new RegExp` and is never cached.
+A new pattern goes through `new RegExp` before the detector. V8 and
+JavaScriptCore only check the syntax there, in microseconds, and compile a
+pattern when it first runs, so the detector still judges every pattern before
+it runs. The three slowest patterns the detector is known to refuse, at tens
+of milliseconds each, do not compile, and are now refused without it. A
+refused pattern, whether the detector refused it or `new RegExp` threw a
+`SyntaxError`, is kept beside the cache (`refusedPatterns`, a `WeakMap` from
+each cache to its own set), so it costs the detector once. Up to 6.0.0 it ran
+again on every check.
+
+The set keeps the first 256 refusals a cache meets and then takes no more. It
+does not evict the oldest, as the cache of compiled patterns does: a policy with
+257 refused patterns, met in turn on every check, would then push out each one
+just before it came round again, and every check would run the detector on all
+of them, as 6.0.0 did. A refusal is final, so keeping an old one is never wrong;
+it only takes a place. Past 256, a new refusal is judged each time it is met. The
+cache map still holds only compiled patterns. A pattern longer than
+`MAX_REGEX_LENGTH` is neither read nor kept, and neither is a refusal for any
+other error, which may not recur.
 
 ---
 

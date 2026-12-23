@@ -77,7 +77,7 @@ describe('the author group is passed through whole, whatever its key', () => {
 
   it.each(shapes)('keeps %o intact', (conditions) => {
     const rule = rolesToPolicy([roleWith(conditions)]).rules[0]
-    const top = rule && 'all' in rule.conditions ? rule.conditions.all : []
+    const top = rule?.conditions.all ?? []
     expect(top).toHaveLength(2)
     expect(top[1]).toEqual(conditions)
   })

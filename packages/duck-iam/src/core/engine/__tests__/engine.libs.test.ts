@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { MAX_CONDITION_DEPTH } from '../../conditions/conditions.libs'
 import type { AccessControl, IamRequest } from '../../types'
 import {
   deepFreezePolicy,
@@ -103,9 +104,9 @@ function branch(group: AccessControl.IConditionGroup | undefined, key: 'all' | '
   if (group === undefined || !(key in group)) {
     throw new Error(`expected a "${key}" condition group, got ${JSON.stringify(group)}`)
   }
-  if (key === 'all' && 'all' in group) return group.all
-  if (key === 'any' && 'any' in group) return group.any
-  if (key === 'none' && 'none' in group) return group.none
+  if (key === 'all' && group.all !== undefined) return group.all
+  if (key === 'any' && group.any !== undefined) return group.any
+  if (key === 'none' && group.none !== undefined) return group.none
   throw new Error(`unreachable: "${key}" branch missing after the guard`)
 }
 
@@ -180,6 +181,44 @@ describe('deepFreezePolicy', () => {
     expect(Object.isFrozen(nested)).toBe(true)
     expect(Object.isFrozen(none)).toBe(true)
     expect(Object.isFrozen(none[0])).toBe(true)
+  })
+
+  // A stored row can nest far deeper than anything reads it: the evaluator refuses it at `MAX_CONDITION_DEPTH`.
+  it('freezes a row nested far past the depth bound without overflowing the stack', () => {
+    type Chain = { all: unknown[] }
+    let conditions: Chain = { all: [{ field: 'subject.id', operator: 'eq', value: 'a' }] }
+    for (let i = 0; i < 100_000; i++) conditions = { all: [conditions] }
+    const rule = { ...policy().rules[0], conditions } as unknown as AccessControl.IRule
+    expect(() => deepFreezePolicy(policy({ rules: [rule] }))).not.toThrow()
+    // Every group the evaluator reads before it refuses the rule is frozen.
+    let node = conditions
+    for (let depth = 0; depth < MAX_CONDITION_DEPTH; depth++) {
+      expect([depth, Object.isFrozen(node), Object.isFrozen(node.all)]).toEqual([depth, true, true])
+      node = node.all[0] as Chain
+    }
+  })
+
+  it('freezes a row that holds itself', () => {
+    const conditions: { all: unknown[] } = { all: [] }
+    conditions.all.push(conditions)
+    const rule = { ...policy().rules[0], conditions } as unknown as AccessControl.IRule
+    expect(() => deepFreezePolicy(policy({ rules: [rule] }))).not.toThrow()
+    expect([Object.isFrozen(conditions), Object.isFrozen(conditions.all)]).toEqual([true, true])
+  })
+
+  // A row built in code can share a group between parents. It is walked once, not once for every path to it.
+  it('walks a group shared by many parents once', () => {
+    let shared: object = { field: 'subject.id', operator: 'eq', value: 'a' }
+    for (let i = 0; i < 8; i++) shared = { any: [shared, shared, shared, shared] }
+    const rule = { ...policy().rules[0], conditions: shared } as unknown as AccessControl.IRule
+    const freeze = vi.spyOn(Object, 'freeze')
+    try {
+      deepFreezePolicy(policy({ rules: [rule] }))
+      expect(freeze.mock.calls.length).toBeLessThan(100)
+    } finally {
+      freeze.mockRestore()
+    }
+    expect(Object.isFrozen(shared)).toBe(true)
   })
 
   it('returns the same object reference it was given', () => {

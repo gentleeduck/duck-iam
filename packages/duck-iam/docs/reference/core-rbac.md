@@ -231,7 +231,11 @@ Four details in the condition construction that each fixed a silent bug:
    a stored row can hold a bare `{ field, operator, value }`, and the interpreter
    reads that as it reads any item of a group. `conditionsOf` (`rbac.libs.ts`)
    gives the table the same reading. As a group it would be judged by its other
-   keys, so a stray `all: []` beside it granted without asking.
+   keys, so a stray `all: []` beside it granted without asking. A condition that
+   also carries `all`, `any` or `none` is neither: both engines refuse it with
+   `IAM_CONDITION_GROUP_INVALID` and `reason: 'leaf-and-group'`, as `validateRole`
+   refuses it. That permission grants nothing, in either mode, and the role's
+   other permissions still do. `role-rows-read-alike.test.ts` checks both.
 
 ---
 
@@ -585,7 +589,13 @@ directly assigned ids alone.
 - The generated `__rbac__` policy in `rbacPolicyCache`, for `explain()` and
   `'first-applicable'`, so not in production. It is deep-frozen before caching so a
   caller mutating a rule in place cannot silently rewrite the authorization model
-  for everyone.
+  for everyone. `deepFreezePolicy` walks each condition tree with a list of its
+  own rather than by recursion, down to `MAX_CONDITION_DEPTH`, and walks an
+  object shared by many parents once. A stored role nested deeper fails its own
+  grant and nothing else. Up to 6.0.0 the freeze recursed without a bound, so a
+  role about 2,500 groups deep overflowed the stack and every check in
+  development mode denied. A condition's `value` list is not frozen, as it was
+  not in 6.0.0, so a write into one is not caught.
 
 Two mechanisms guard the subject cache:
 

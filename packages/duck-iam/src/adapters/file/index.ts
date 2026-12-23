@@ -15,11 +15,10 @@ import { iamAssertRoleExists } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamCopyAttributes, iamNarrowAttributes } from '../../shared/attributes'
 import { iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
-  iamAssertSavablePolicy,
-  iamAssertSavableRole,
   iamCloneRow,
-  iamNormalizePolicy,
   iamRoleWithoutInherit,
+  iamSavablePolicyCopy,
+  iamSavableRoleCopy,
   iamUnreadablePolicy,
   iamUnreadableRole,
 } from '../../shared/rows'
@@ -463,9 +462,9 @@ export class IamFileAdapter<
 
   /** Stores or overwrites a policy and flushes to disk. */
   async savePolicy(p: AccessControl.IPolicy<TAction, TResource, TRole>): Promise<void> {
-    iamAssertSavablePolicy('file', p)
+    const row = iamSavablePolicyCopy('file', p)
     const s = await this._loadState()
-    s.policies[p.id] = iamNormalizePolicy(p)
+    s.policies[row.id] = row
     await this._flush()
   }
 
@@ -493,9 +492,9 @@ export class IamFileAdapter<
 
   /** Stores or overwrites a role and flushes to disk. */
   async saveRole(r: AccessControl.IRole<TAction, TResource, TRole, TScope>): Promise<void> {
-    iamAssertSavableRole('file', r)
+    const row = iamSavableRoleCopy('file', r)
     const s = await this._loadState()
-    s.roles[r.id] = iamCloneRow(r)
+    s.roles[row.id] = row
     await this._flush()
   }
 

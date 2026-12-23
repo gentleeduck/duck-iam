@@ -119,6 +119,28 @@ describe('a traced condition group agrees with the group the engine decided on',
     }
   })
 
+  // SECURITY: refused by code on both paths. `isCondition` threw a bare TypeError on these, and `every` and `some`
+  // passed over a hole.
+  it.each(['null', '"x"', '7', 'true'])('%s in place of an item is refused by name', (item) => {
+    for (const key of ['all', 'any', 'none']) {
+      const group = malformedGroup(`{"${key}":[${item}]}`)
+      expect(decidedGroupResult(group)).toBe('refused')
+      expect(tracedGroup(group).conditionError).toBe('IAM_CONDITION_GROUP_INVALID')
+    }
+  })
+
+  it('undefined and a hole in place of an item are refused by name', () => {
+    const hole: unknown[] = []
+    hole.length = 1
+    for (const items of [[undefined], hole]) {
+      for (const key of ['all', 'any', 'none']) {
+        const group = { [key]: items } as unknown as AccessControl.IConditionGroup
+        expect(decidedGroupResult(group)).toBe('refused')
+        expect(tracedGroup(group).conditionError).toBe('IAM_CONDITION_GROUP_INVALID')
+      }
+    }
+  })
+
   it('the empty object specifically is true on both paths, not false', () => {
     // Pinned as an absolute: two paths agreeing on the wrong answer would satisfy the parity check above.
     const empty = malformedGroup('{}')

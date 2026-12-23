@@ -6,7 +6,10 @@ export { detail, fault }
  *  Phase 1 only: the ~150 ad-hoc adapter/server/client sites are not in this registry yet. */
 export const IAM_ERRORS = {
   IAM_CONDITION_REGEX_INPUT_TOO_LARGE: detail<{ field: string; length: number }>(400),
-  IAM_CONDITION_GROUP_INVALID: detail<{ reason: 'depth' | 'unknown-keys'; detail: string }>(400),
+  IAM_CONDITION_GROUP_INVALID: detail<{
+    reason: 'depth' | 'unknown-keys' | 'several-keys' | 'leaf-and-group'
+    detail: string
+  }>(400),
   IAM_CONDITION_OPERAND_TYPE: detail<{ field: string; operator: string; detail: string }>(400),
   IAM_CONDITION_PATTERN_REFUSED: detail<{ field: string; reason: 'too-long' | 'uncompilable'; detail: string }>(400),
   IAM_CONDITION_USER_SOURCED_PATTERN: detail<{ field: string; value: string }>(400),

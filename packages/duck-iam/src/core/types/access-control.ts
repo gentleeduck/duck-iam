@@ -69,20 +69,34 @@ export namespace AccessControl {
   /** Every child must hold. */
   export interface IConditionAll {
     readonly all: ReadonlyArray<ICondition | IConditionGroup>
+    /** Never with `all`; see {@link IConditionGroup}. */
+    readonly any?: never
+    /** Never with `all`; see {@link IConditionGroup}. */
+    readonly none?: never
   }
 
   /** At least one child must hold. */
   export interface IConditionAny {
     readonly any: ReadonlyArray<ICondition | IConditionGroup>
+    /** Never with `any`; see {@link IConditionGroup}. */
+    readonly all?: never
+    /** Never with `any`; see {@link IConditionGroup}. */
+    readonly none?: never
   }
 
   /** No child may hold. */
   export interface IConditionNone {
     readonly none: ReadonlyArray<ICondition | IConditionGroup>
+    /** Never with `none`; see {@link IConditionGroup}. */
+    readonly all?: never
+    /** Never with `none`; see {@link IConditionGroup}. */
+    readonly any?: never
   }
 
   /**
    * Recursive condition tree with exactly one key: `all` (AND), `any` (OR), or `none` (NOT / NOR).
+   * The engine refuses a group with two of them, so each arm rules out the other two. To read a group's items, test
+   * the key's value (`group.all !== undefined`): `'all' in group` keeps all three arms.
    * NOTE: keep the arms named; with anonymous arms, schema generators such as typia inline the tree until they crash.
    */
   export type IConditionGroup = IConditionAll | IConditionAny | IConditionNone

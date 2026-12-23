@@ -33,9 +33,9 @@ function scopeConditionOf(policy: AccessControl.IPolicy, ruleDescription: RegExp
   const rule = policy.rules.find((r) => r.description !== undefined && ruleDescription.test(r.description))
   if (rule === undefined) throw new Error(`no rule matching ${ruleDescription}`)
   const group = rule.conditions
-  if (!('all' in group)) throw new Error('expected an `all` group')
+  if (group.all === undefined) throw new Error('expected an `all` group')
   const first = group.all[0]
-  const base = first !== undefined && !('field' in first) && 'all' in first ? first.all : group.all
+  const base = first !== undefined && !('field' in first) && first.all !== undefined ? first.all : group.all
   for (const item of base) {
     if ('field' in item && item.field === 'scope') return typeof item.value === 'string' ? item.value : undefined
   }

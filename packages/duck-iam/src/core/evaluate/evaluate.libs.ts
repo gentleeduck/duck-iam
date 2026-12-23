@@ -2,7 +2,9 @@
 import { textListProblem } from '../../shared/text-list'
 import { evalConditionGroup, matchesUnconditionally } from '../conditions/conditions'
 import {
+  groupKeyOf,
   isOperator,
+  leafHasGroupKey,
   MAX_CONDITION_DEPTH,
   OPERAND_TYPES,
   operandHasType,
@@ -399,6 +401,7 @@ function needsConditionEval(c: AccessControl.IConditionGroup | undefined): boole
 
 /** Whether evaluating one condition can throw: see {@link conditionsMayThrow}. */
 function conditionMayThrow(condition: object): boolean {
+  if (leafHasGroupKey(condition)) return true
   const field = Reflect.get(condition, 'field')
   const operator = Reflect.get(condition, 'operator')
   if (typeof field !== 'string' || !isOperator(operator)) return true
@@ -420,14 +423,18 @@ function conditionMayThrow(condition: object): boolean {
  */
 function conditionsMayThrow(group: unknown, depth = 0): boolean {
   if (depth >= MAX_CONDITION_DEPTH || group === null || typeof group !== 'object') return true
-  const key = (['all', 'any', 'none'] as const).find((name) => name in group)
-  if (key === undefined) return Object.keys(group).length !== 0
+  const key = groupKeyOf(group)
+  if (key === null) return true
+  if (key === '') return Object.keys(group).length !== 0
   const items: unknown = Reflect.get(group, key)
   if (!Array.isArray(items)) return true
-  return items.some((item: unknown) => {
+  // By index, as `evalConditionGroup` reads the list: a hole is `undefined`, which throws there.
+  for (let i = 0; i < items.length; i++) {
+    const item: unknown = items[i]
     const isLeaf = item !== null && typeof item === 'object' && 'field' in item
-    return isLeaf ? conditionMayThrow(item) : conditionsMayThrow(item, depth + 1)
-  })
+    if (isLeaf ? conditionMayThrow(item) : conditionsMayThrow(item, depth + 1)) return true
+  }
+  return false
 }
 
 /**
@@ -465,9 +472,13 @@ export function indexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRule
 
   let mayThrow = false
   for (const [order, rule] of policy.rules.entries()) {
+    const c = rule.conditions
+    const hasConditions = needsConditionEval(c)
     // An unrecognised effect throws in the interpreter, so the fast path must delegate rather than scan past it.
     // NOTE: a non-finite priority needs no flag here; `evaluatePolicyFast` refuses one before it builds the index.
-    if (!mayThrow && (conditionsMayThrow(rule.conditions) || !isRuleEffect(rule.effect))) {
+    // PERF: a rule with no conditions to evaluate cannot throw from them, and the fast path never evaluates them, so
+    // only a rule that has some is walked by `conditionsMayThrow`. Each walk reads the keys of every group.
+    if (!mayThrow && ((hasConditions && conditionsMayThrow(c)) || !isRuleEffect(rule.effect))) {
       mayThrow = true
     }
     const actions = new Set<string>(rule.actions)
@@ -486,8 +497,6 @@ export function indexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRule
         break
       }
     }
-    const c = rule.conditions
-    const hasConditions = needsConditionEval(c)
     const entry: Evaluate.IIndexedRule = {
       rule,
       actions,

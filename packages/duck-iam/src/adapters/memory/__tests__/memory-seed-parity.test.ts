@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { IamEngine } from '../../../core/engine/engine'
+import { iamLostInCopy } from '../../../shared/row-copy'
 import { IamMemoryAdapter } from '../index'
 
 // Pins that the memory adapter's seed and write paths agree about what the store can hold,
@@ -115,6 +116,120 @@ describe('the memory adapter seed agrees with the equivalent write', () => {
       const adapter = new IamMemoryAdapter({ attributes: { u1: { dept: 'eng' } } })
       await adapter.setSubjectAttributes('u1', { level: 3 })
       expect(await adapter.getSubjectAttributes('u1')).toEqual({ dept: 'eng', level: 3 })
+    })
+  })
+
+  // SECURITY: the seed is copied as a save is, and a copy holds only own enumerable data. A condition written as a
+  // class came out as `{}`, which reads as no condition, and this store never reads a row back through the validator.
+  describe('a seeded row whose copy would lose a key', () => {
+    class OwnerOnly {
+      get field(): string {
+        return 'resource.attributes.ownerId'
+      }
+      get operator(): string {
+        return 'eq'
+      }
+      get value(): string {
+        return '$subject.id'
+      }
+    }
+    const rule = (conditions: unknown) => ({
+      actions: ['edit'],
+      conditions,
+      effect: 'allow',
+      id: 'r',
+      priority: 1,
+      resources: ['doc'],
+    })
+    const seededPolicy = (conditions: unknown) =>
+      ({ algorithm: 'deny-overrides', id: 'p', name: 'p', rules: [rule(conditions)] }) as never
+    const seededRole = (conditions: unknown) =>
+      ({ id: 'editor', name: 'Editor', permissions: [{ action: 'edit', conditions, resource: 'doc' }] }) as never
+
+    it('is refused for a policy, the way savePolicy refuses it', () => {
+      expect(() => new IamMemoryAdapter({ policies: [seededPolicy({ all: [new OwnerOnly()] })] })).toThrow(
+        'IAM_VALIDATION_FAILED',
+      )
+    })
+
+    it('is refused for a role, the way saveRole refuses it', () => {
+      expect(() => new IamMemoryAdapter({ roles: [seededRole({ all: [new OwnerOnly()] })] })).toThrow(
+        'IAM_VALIDATION_FAILED',
+      )
+    })
+
+    it("would otherwise have let anyone edit anyone else's doc", async () => {
+      let adapter: IamMemoryAdapter | undefined
+      try {
+        adapter = new IamMemoryAdapter({ policies: [seededPolicy({ all: [new OwnerOnly()] })] })
+      } catch {
+        /* expected */
+      }
+      if (adapter === undefined) return
+      const engine = new IamEngine({ adapter, mode: 'production' })
+      const othersDoc = { attributes: { ownerId: 'u2' }, id: 'd1', type: 'doc' } as const
+      expect(await engine.can('u1', 'edit', othersDoc)).toBe(false)
+    })
+
+    /** `first`, then holes up to `length`: what `list.length = n` leaves. */
+    const sparse = (first: unknown, length: number): unknown[] => {
+      const list = [first]
+      list.length = length
+      return list
+    }
+    const isU1 = { field: 'subject.id', operator: 'eq', value: 'u1' }
+
+    // PERF: the walk read every index of a list and built an entry and a path for each, so this seed took a second and
+    // 240 MB, and one ten times as long ran out of memory. A list with a hole is refused when it is read, and nothing
+    // after the hole is read first, so the walk stops there; and it builds a path only for the key it reports.
+    it('walks a list a million long that holds one item in under 50 ms', () => {
+      const policy = seededPolicy({ all: sparse(isU1, 1_000_000) })
+      const copy = structuredClone(policy)
+      const started = performance.now()
+      expect(iamLostInCopy(policy, copy)).toBeNull()
+      expect(performance.now() - started).toBeLessThan(50)
+    })
+
+    it('takes such a seed, and refuses every check that reaches the hole', async () => {
+      const adapter = new IamMemoryAdapter({ policies: [seededPolicy({ all: sparse(isU1, 1_000_000) })] })
+      const engine = new IamEngine({ adapter, mode: 'production' })
+      expect(await engine.can('u1', 'edit', { attributes: {}, id: 'd1', type: 'doc' })).toBe(false)
+    })
+
+    // What comes after a hole is never read, so the walk need not look: the check refuses at the hole first.
+    it('a key lost after a hole lets no one in either', async () => {
+      const list = sparse(isU1, 2)
+      list.push(new OwnerOnly())
+      const adapter = new IamMemoryAdapter({ policies: [seededPolicy({ all: list })] })
+      const engine = new IamEngine({ adapter, mode: 'production' })
+      const othersDoc = { attributes: { ownerId: 'u2' }, id: 'd1', type: 'doc' } as const
+      expect(await engine.can('u1', 'edit', othersDoc)).toBe(false)
+      expect(await engine.can('u2', 'edit', othersDoc)).toBe(false)
+    })
+
+    it('still names a key lost before the first hole', () => {
+      const list: unknown[] = [isU1, new OwnerOnly()]
+      list.length = 1_000_000
+      expect(() => new IamMemoryAdapter({ policies: [seededPolicy({ all: list })] })).toThrow('IAM_VALIDATION_FAILED')
+      expect(iamLostInCopy(seededPolicy({ all: list }), structuredClone(seededPolicy({ all: list })))).toBe(
+        'rules[0].conditions.all[1].field',
+      )
+    })
+
+    // 6.0.0 threw the runtime's own DataCloneError, with no code and no path.
+    it('is refused with its code when no copy can be made of it', () => {
+      expect(() => new IamMemoryAdapter({ policies: [new Proxy(seededPolicy({ all: [isU1] }), {})] })).toThrow(
+        'IAM_VALIDATION_FAILED',
+      )
+      expect(() => new IamMemoryAdapter({ roles: [seededRole({ all: [new Proxy(isU1, {})] })] })).toThrow(
+        'IAM_VALIDATION_FAILED',
+      )
+    })
+
+    it('CONTROL: a seed that is still malformed but loses nothing goes in as it is', async () => {
+      const broken = { algorithm: 'deny-overrides', id: 'p', name: 'p', rules: [{ id: 'r' }] } as never
+      const adapter = new IamMemoryAdapter({ policies: [broken] })
+      expect((await adapter.listPolicies()).map((p) => p.id)).toEqual(['p'])
     })
   })
 })

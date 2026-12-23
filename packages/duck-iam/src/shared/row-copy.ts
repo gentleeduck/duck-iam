@@ -1,0 +1,233 @@
+import type { IamValidate } from '../core/validate/validate.types'
+
+/** A row the caller can no longer reach: a store that keeps their object serves later edits to it. */
+export function iamCloneRow<T>(row: T): T {
+  return structuredClone(row)
+}
+
+/**
+ * {@link iamCloneRow} for a row a save or a seed stores: when no copy can be made of it, `refuse` is handed the issue,
+ * at the first value that cannot be copied.
+ * NOTE: `structuredClone` throws its own `DataCloneError` for a function, a symbol, a `Proxy` and the like, with no
+ * code and no path. Any other error, such as one a getter of the row throws, is the caller's and is thrown as it is.
+ */
+export function iamCopyRow<T>(row: T, refuse: (issue: IamValidate.IIssue) => never): T {
+  try {
+    return structuredClone(row)
+  } catch (error) {
+    if (!isDataCloneError(error)) throw error
+    return refuse({
+      type: 'error',
+      code: 'INVALID_TYPE',
+      message:
+        'is a value no copy can be made of, such as a function, a symbol or a Proxy; write the row as plain data',
+      path: failingAt(row, cannotCopy, false),
+    })
+  }
+}
+
+/**
+ * The issue for the first value in `copy` that JSON cannot write, such as a `bigint` or an object that holds itself, or
+ * `null` when JSON writes all of it. `JSON.stringify` throws its own `TypeError` for either, with no code and no path.
+ */
+export function iamUnwritableAsJson(copy: unknown): IamValidate.IIssue | null {
+  try {
+    JSON.stringify(copy)
+    return null
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error
+    return {
+      type: 'error',
+      code: 'INVALID_TYPE',
+      message:
+        'is a value JSON cannot write, such as a bigint or an object that holds itself; a stored row must be JSON data',
+      path: failingAt(copy, cannotWriteAsJson, true),
+    }
+  }
+}
+
+/** Whether `error` is what `structuredClone` throws for a value it cannot copy. */
+function isDataCloneError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && Reflect.get(error, 'name') === 'DataCloneError'
+}
+
+/** Whether `structuredClone` refuses `value`. */
+function cannotCopy(value: unknown): boolean {
+  try {
+    structuredClone(value)
+    return false
+  } catch (error) {
+    return isDataCloneError(error)
+  }
+}
+
+/** Whether `JSON.stringify` refuses `value`. */
+function cannotWriteAsJson(value: unknown): boolean {
+  try {
+    JSON.stringify(value)
+    return false
+  } catch (error) {
+    return error instanceof TypeError
+  }
+}
+
+/** A key of a list that is one of its indices. */
+const INDEX = /^(?:0|[1-9]\d*)$/
+
+/**
+ * The path to the value in `row` that `refuses` refuses while it accepts everything that value holds, found from the
+ * top. With `loops` set, a key that leads back to a value above it is the one reported.
+ * PERF: runs only once `row` was refused, so a save that copies pays nothing. Each step down asks `refuses` of what one
+ * value holds, for at most {@link MAX_WALK_DEPTH} steps.
+ */
+function failingAt(row: unknown, refuses: (value: unknown) => boolean, loops: boolean): string {
+  const at: Array<string | number> = []
+  const above = new Set<unknown>()
+  let value = row
+  try {
+    while (typeof value === 'object' && value !== null && at.length < MAX_WALK_DEPTH) {
+      above.add(value)
+      const next = refusedIn(value, above, refuses, loops)
+      if (next === undefined) break
+      at.push(next.step)
+      if (next.loop) break
+      value = next.value
+    }
+  } catch {
+    // A `Proxy` whose trap throws: the value reached so far is the one to name.
+  }
+  return pathOf(at)
+}
+
+/** The first key of `value` whose value `refuses` refuses, or that leads back to a value `above` when `loops` is set. */
+function refusedIn(
+  value: object,
+  above: ReadonlySet<unknown>,
+  refuses: (value: unknown) => boolean,
+  loops: boolean,
+): { readonly step: string | number; readonly value: unknown; readonly loop: boolean } | undefined {
+  const list = Array.isArray(value)
+  for (const key of Object.keys(value)) {
+    const held: unknown = Reflect.get(value, key)
+    const step = list && INDEX.test(key) ? Number(key) : key
+    // A copy keeps a value that holds itself, so only JSON refuses one.
+    if (above.has(held)) {
+      if (loops) return { step, value: held, loop: true }
+      continue
+    }
+    if (refuses(held)) return { step, value: held, loop: false }
+  }
+  return undefined
+}
+
+/**
+ * The keys the validators and the engine read on a row and on what it holds: a policy, its `targets`, a rule, a role,
+ * a permission, a condition group and a condition.
+ */
+const READ_KEYS: readonly string[] = [
+  'id',
+  'name',
+  'description',
+  'version',
+  'algorithm',
+  'rules',
+  'targets',
+  'actions',
+  'resources',
+  'roles',
+  'effect',
+  'priority',
+  'conditions',
+  'metadata',
+  'permissions',
+  'inherits',
+  'scope',
+  'action',
+  'resource',
+  'all',
+  'any',
+  'none',
+  'field',
+  'operator',
+  'value',
+]
+
+/** Keys whose value the validators check whole, so the walk does not look inside it. */
+const OPAQUE_KEYS: ReadonlySet<string> = new Set(['metadata', 'value'])
+
+/** Deeper than any row the validators accept, a condition group nested to the limit included. */
+const MAX_WALK_DEPTH = 64
+
+/**
+ * The path of the first key that `row` shows and `copy` does not hold, or `null` when the copy holds them all.
+ * SECURITY: a copy holds only an object's own enumerable data. The validators and the engine also read a getter of a
+ * class, an inherited key and a key that is not enumerable, so a row written with one passed the check and was stored
+ * without it: a condition group came out as `{}`, which reads as no condition, and a grant's `conditions` or a policy's
+ * `targets` went missing. Each grants more than the row as written.
+ * NOTE: presence only. The copy is validated after this, so a getter that answers one way to the check and another to
+ * the copy cannot store what the check refuses. A list is walked up to its first hole: the validators and the engine
+ * read a list by index and refuse a hole, and read nothing after it first.
+ * PERF: one read of each key above on each object of the row, and a path only for the key it reports. Runs on a save,
+ * never on a check.
+ */
+export function iamLostInCopy(row: unknown, copy: unknown): string | null {
+  const at: Array<string | number> = []
+  return lostIn(row, copy, at) ? pathOf(at) : null
+}
+
+/**
+ * Whether `copy` lost a key `row` shows, leaving in `at` the keys that lead to it.
+ * NOTE: recursion, at most {@link MAX_WALK_DEPTH} deep, so that what is pending is one key a level and not every item of
+ * every list met.
+ */
+function lostIn(row: unknown, copy: unknown, at: Array<string | number>): boolean {
+  if (typeof row !== 'object' || row === null) return false
+  if (at.length > MAX_WALK_DEPTH || typeof copy !== 'object' || copy === null) return true
+  if (Array.isArray(row)) {
+    for (let i = 0; i < row.length; i++) {
+      const value: unknown = row[i]
+      // The first hole: whatever follows it is read only after the hole is, and the hole is refused.
+      if (value === undefined) return false
+      at.push(i)
+      if (lostAt(value, Reflect.get(copy, i), at)) return true
+      at.pop()
+    }
+    return false
+  }
+  for (const key of READ_KEYS) {
+    const value: unknown = Reflect.get(row, key)
+    if (value === undefined) continue
+    at.push(key)
+    const kept: unknown = Reflect.get(copy, key)
+    if (OPAQUE_KEYS.has(key) ? kept === undefined : lostAt(value, kept, at)) return true
+    at.pop()
+  }
+  return false
+}
+
+/** Whether `kept`, the copy of `value`, is missing or lost a key `value` shows. */
+function lostAt(value: unknown, kept: unknown, at: Array<string | number>): boolean {
+  return kept === undefined || lostIn(value, kept, at)
+}
+
+/** `rules[0].conditions.all[1]` for the keys `['rules', 0, 'conditions', 'all', 1]`. */
+function pathOf(at: readonly (string | number)[]): string {
+  let path = ''
+  for (const step of at) {
+    if (typeof step === 'number') path = `${path}[${step}]`
+    else path = path === '' ? step : `${path}.${step}`
+  }
+  return path
+}
+
+/** The issue a save reports for the key {@link iamLostInCopy} found. */
+export function iamLostKeyIssue(path: string): IamValidate.IIssue {
+  return {
+    type: 'error',
+    code: 'INVALID_TYPE',
+    message:
+      'is a getter, an inherited key or a key that is not enumerable, which the stored copy leaves out; write the row ' +
+      'as plain objects',
+    path,
+  }
+}
