@@ -330,18 +330,22 @@ async function answerIfSilent(res: Res, fallback: (res: Res) => void, hook: stri
 }
 
 /**
- * Runs a hook that answers through `res`, awaiting it when it is async, and returns what it threw or rejected with.
+ * Runs a hook that answers through `res`, awaiting it when it is async, and returns what it threw or rejected with,
+ * boxed as `{ error }`.
  * SECURITY: never throws or rejects. Express 4 ignores the promise a middleware returns, so a hook that threw there
  * stopped the process under Node's default rule for an unhandled rejection. Express 5 catches that promise, but not
  * the rejection of a hook nobody awaited.
+ * SECURITY: boxed, since an async function's answer is resolved as a promise is. An `Error` that is also a thenable,
+ * returned as it is, was adopted: a `then` that throws rejected the gate, one that never calls back left the request
+ * open, and one that resolves to `undefined` read as a hook that had answered nothing.
  */
-async function hookFailure(hook: () => unknown): Promise<Error | undefined> {
+async function hookFailure(hook: () => unknown): Promise<{ error: Error } | undefined> {
   try {
     const answer = hook()
     if (isThenable(answer)) await answer
     return undefined
   } catch (err) {
-    return toError(err)
+    return { error: toError(err) }
   }
 }
 
@@ -373,8 +377,8 @@ async function answerError(err: Error, req: Req, res: Res, onError: IamExpress.O
   if (failed === undefined) return answerIfSilent(res, internalError, 'onError')
   // The failed hook may still answer from a timer it set, after the 500 below.
   dropLateAnswers(res, 'onError')
-  if (headersSent(res)) return answeredBeforeFailing(res, 'onError', failed)
-  logHookFailure('onError hook threw - answered with the default 500', failed)
+  if (headersSent(res)) return answeredBeforeFailing(res, 'onError', failed.error)
+  logHookFailure('onError hook threw - answered with the default 500', failed.error)
   internalError(res)
 }
 
@@ -403,9 +407,9 @@ async function answerThrough(
   if (failed === undefined) return answerIfSilent(res, fallback, name)
   // The failed hook may still answer from a timer it set, after `onError` has answered.
   dropLateAnswers(res, name)
-  if (headersSent(res)) return answeredBeforeFailing(res, name, failed)
-  if (onError === defaultOnError) logHookFailure(`${name} hook threw - answered with the default 500`, failed)
-  await answerError(failed, req, res, onError)
+  if (headersSent(res)) return answeredBeforeFailing(res, name, failed.error)
+  if (onError === defaultOnError) logHookFailure(`${name} hook threw - answered with the default 500`, failed.error)
+  await answerError(failed.error, req, res, onError)
 }
 
 /**

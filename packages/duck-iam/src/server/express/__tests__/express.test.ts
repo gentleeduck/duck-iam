@@ -922,6 +922,38 @@ async function settle(run: () => unknown): Promise<{ rejected: unknown; unhandle
 
 const CLEAN = { rejected: undefined, unhandled: [] }
 
+/** Errors that are also thenables, in each way that adopting one goes wrong. */
+const THENABLE_ERRORS: [string, () => Error][] = [
+  [
+    'whose then getter throws',
+    () =>
+      Object.defineProperty(new Error('hook bug'), 'then', {
+        get() {
+          throw new Error('then getter')
+        },
+      }),
+  ],
+  [
+    'that is a Proxy whose get trap throws',
+    () =>
+      new Proxy(new Error('hook bug'), {
+        get() {
+          throw new Error('get trap')
+        },
+      }),
+  ],
+  ['whose then never calls back', () => Object.assign(new Error('hook bug'), { then() {} })],
+  [
+    'whose then resolves to undefined',
+    () =>
+      Object.assign(new Error('hook bug'), {
+        then(resolve: (value: unknown) => void) {
+          resolve(undefined)
+        },
+      }),
+  ],
+]
+
 /**
  * Values whose text cannot be read: `String()` throws for an object with no prototype, and `instanceof` for a Proxy
  * whose `getPrototypeOf` throws.
@@ -1063,6 +1095,73 @@ describe('a failing Express hook neither stops the process nor leaves the reques
         logged.mockRestore()
       }
     })
+  })
+
+  // A hook's error was returned from an async function, which adopts a thenable: a `then` that throws rejected the
+  // gate, which stops the process on Express 4, one that never calls back left the request open, and one that resolves
+  // to `undefined` read as a hook that had answered nothing.
+  describe.each(GATES)('%s, given a hook that throws an Error that is also a thenable', (_name, make) => {
+    const DEFAULT_500 = [500, { error: 'Internal server error' }]
+    /** `run`, or `'still waiting'` when the gate has not finished within 300 ms. */
+    const within = (outcome: Promise<unknown>) =>
+      Promise.race([outcome, new Promise((resolve) => setTimeout(() => resolve('still waiting'), 300))])
+
+    it.each(THENABLE_ERRORS)(
+      'an onDenied that throws an Error %s gets the default 500 at once',
+      async (_kind, error) => {
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        try {
+          const res = makeNodeRes()
+          const onDenied = () => {
+            throw error()
+          }
+          expect(await within(run(make({ onDenied }), res))).toEqual(CLEAN)
+          expect([res.statusCode, res.body]).toEqual(DEFAULT_500)
+          expect(logged).toHaveBeenCalledOnce()
+        } finally {
+          logged.mockRestore()
+        }
+      },
+    )
+
+    it.each(THENABLE_ERRORS)(
+      'an async onDenied that rejects with an Error %s gets the default 500 at once',
+      async (_kind, error) => {
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        try {
+          const res = makeNodeRes()
+          const onDenied = async () => {
+            await Promise.resolve()
+            throw error()
+          }
+          expect(await within(run(make({ onDenied }), res))).toEqual(CLEAN)
+          expect([res.statusCode, res.body]).toEqual(DEFAULT_500)
+        } finally {
+          logged.mockRestore()
+        }
+      },
+    )
+
+    it.each(THENABLE_ERRORS)(
+      'an onError that throws an Error %s gets the default 500 at once',
+      async (_kind, error) => {
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        try {
+          const res = makeNodeRes()
+          const getUserId = () => {
+            throw new Error('session store down')
+          }
+          const onError = () => {
+            throw error()
+          }
+          expect(await within(run(make({ getUserId, onError }), res))).toEqual(CLEAN)
+          expect([res.statusCode, res.body]).toEqual(DEFAULT_500)
+          expect(logged).toHaveBeenCalledOnce()
+        } finally {
+          logged.mockRestore()
+        }
+      },
+    )
   })
 
   // The gate turned what a hook or an extractor threw into an error inside its catch, and for a value with no text that
