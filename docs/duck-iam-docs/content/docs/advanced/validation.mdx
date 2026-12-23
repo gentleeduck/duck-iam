@@ -545,7 +545,7 @@ validator that emits it, its severity, and the message template.
 | `OPERAND_TYPE_MISMATCH` | `validatePolicy`, `validateRole` | error | `Operator "<op>" expects a <scalar\|array\|number\|string> value` (`a number or ISO-8601 string` for `before` / `after`) |
 | `UNKNOWN_FIELD` | `validatePolicy`, `validateRole` (conditions only) | error | `Unknown field "<key>"; the policy schema forbids additional properties here` |
 | `UNREACHABLE_TARGET` | `validatePolicy`, `validateRoles` | error (warning in one case) | see below |
-| `UNRESOLVABLE_FIELD` | `validatePolicy`, `validateRole` | warning | `Condition field "<path>" does not resolve at evaluation time (expected a subject/resource/environment root or the shorthand action/scope, and no __proto__/constructor/prototype segment)` |
+| `UNRESOLVABLE_FIELD` | `validatePolicy`, `validateRole` | warning | `Condition field "<path>" does not resolve at evaluation time (expected a subject/resource/environment root or the shorthand action/scope, and no __proto__/constructor/prototype segment)`, or for a path with an empty segment `Condition field "<path>" has an empty segment, so it reads nothing and the condition is Indeterminate on every request: its policy votes deny if it carries any deny rule, and its default effect otherwise` |
 | `UNRESOLVABLE_VALUE` | `validatePolicy`, `validateRole` | warning | `Condition value "<value>" references an unresolvable path` |
 
 ## `UNREACHABLE_TARGET` in detail

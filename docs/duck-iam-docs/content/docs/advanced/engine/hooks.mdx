@@ -224,7 +224,7 @@ It also receives reports about rows that load fine and can never do what they sa
 - a policy that targets a role nothing defines;
 - a policy whose `targets` let through no request that its own rules match;
 - a rule with an empty action or resource list, or a condition that is false for every request;
-- a condition on a path that never resolves, or that has an empty segment, which reads a key named `''`;
+- a condition on a path that never resolves, or on a field with an empty segment, which is Indeterminate on every request;
 - a subject who holds a role nothing defines. Here the second argument is the role's id.
 
 Without the hook, each of these is one `console.warn`.

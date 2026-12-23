@@ -186,3 +186,55 @@ describe('a condition reading a path that can never resolve is reported', () => 
     }
   })
 })
+
+// SECURITY: a field with an empty segment read a key named '', which the request supplies, so the request steered the
+// condition: `deny if resource.attributes.tenant. neq 'acme'` let `{ tenant: { '': 'acme' } }` through, and the report
+// said the condition gave every request the same answer. It is Indeterminate now, in the table and in the interpreter,
+// as a `$` reference with an empty segment is, and the report says so.
+describe('a condition field with an empty segment', () => {
+  const guard: AccessControl.IPolicy = {
+    algorithm: 'deny-overrides',
+    id: 'p',
+    name: 'P',
+    rules: [
+      { actions: ['read'], conditions: { all: [] }, effect: 'allow', id: 'a', priority: 1, resources: ['doc'] },
+      {
+        actions: ['read'],
+        conditions: { all: [{ field: 'resource.attributes.tenant.', operator: 'neq', value: 'acme' }] },
+        effect: 'deny',
+        id: 'd',
+        priority: 2,
+        resources: ['doc'],
+      },
+    ],
+  }
+
+  it.each(['production', 'development'] as const)(
+    '%s: denies, whatever the request holds under the key',
+    async (mode) => {
+      const reported: string[] = []
+      const engine = new IamEngine({
+        adapter: new IamMemoryAdapter({ policies: [guard], roles: [] }),
+        hooks: { onPolicyError: (e: Error, id: string) => reported.push(`${id}|${e.message}`) },
+        mode,
+      })
+      const verdicts: boolean[] = []
+      for (const attributes of [{ tenant: 'acme' }, { tenant: { '': 'acme' } }, { tenant: { '': 'other' } }]) {
+        verdicts.push(await engine.can('u1', 'read', { attributes, id: 'd1', type: 'doc' }))
+      }
+      expect(verdicts).toEqual([false, false, false])
+      const advisory = reported.filter((m) => m.includes('reads "resource.attributes.tenant."'))
+      expect(advisory).toHaveLength(1)
+      expect(advisory[0]).toMatch(/has an empty segment/)
+      expect(advisory[0]).toMatch(/Indeterminate on every request/)
+      expect(advisory[0]).not.toMatch(/the same answer/)
+    },
+  )
+
+  it('reports the other reasons as before', async () => {
+    const { engine, reported } = await build(policyFor('user.banned'))
+    await engine.can('u1', 'delete', POST)
+    expect(reported[0]).toMatch(/resolves to null on every request/)
+    expect(reported[0]).not.toMatch(/empty segment/)
+  })
+})

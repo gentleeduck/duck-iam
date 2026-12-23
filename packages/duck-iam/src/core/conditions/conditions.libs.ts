@@ -1,7 +1,7 @@
 import { throwIamError } from '../errors'
 import { toErrorText } from '../errors/normalize'
 import { resolve } from '../resolve'
-import { resolveHeld } from '../resolve/resolve'
+import { hasEmptySegment, resolveHeld } from '../resolve/resolve'
 import { type AccessControl, type IamPrimitives, type IamRequest, iamIsAttributeValue, iamIsScalar } from '../types'
 import { type CharsOf, charReader } from './regex/regex.chars'
 import { type Branches, type Part, parseRegex, partsOf } from './regex/regex.parse'
@@ -610,6 +610,18 @@ export function evalCondition(
     throwIamError('IAM_CONDITION_USER_SOURCED_PATTERN', { field: cond.field, value: String(cond.value) })
   }
   const held = resolveHeld(req, cond.field, caches)
+  // SECURITY: a field with an empty segment read a key named '', which the request supplies, so the request steered the
+  // condition: `deny if resource.attributes.tenant. neq 'acme'` let `{ tenant: { '': 'acme' } }` through. It reads
+  // nothing now, as a `$` reference with one does, and is Indeterminate for every operator, as an absent field would
+  // give every request the answer of a typo.
+  // PERF: tested only for a field that holds nothing.
+  if (held === null && hasEmptySegment(cond.field)) {
+    throwIamError('IAM_CONDITION_OPERAND_TYPE', {
+      field: cond.field,
+      operator: cond.operator,
+      detail: 'the field has an empty segment, so it reads nothing',
+    })
+  }
   const fieldVal = iamIsAttributeValue(held) ? held : null
   const condVal = operandOf(req, cond, caches)
   // SECURITY: wrong-typed operands are Indeterminate, checked before every operator (`matches` included):

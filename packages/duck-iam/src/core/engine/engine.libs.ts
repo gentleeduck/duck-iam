@@ -7,7 +7,7 @@ import { matchesUnconditionally } from '../conditions/conditions'
 import { MAX_CONDITION_DEPTH } from '../conditions/conditions.libs'
 import { hasIamErrorCode, throwIamError, throwIamValidationFailed } from '../errors'
 import type { Explain } from '../explain/explain.types'
-import { BLOCKED_SEGMENTS, isPlain, matchesScope, readField } from '../resolve/resolve'
+import { BLOCKED_SEGMENTS, hasEmptySegment, isPlain, matchesScope, readField } from '../resolve/resolve'
 import type { AccessControl, IamAdapter, IamClient, IamPrimitives, IamRequest } from '../types'
 import { isResolvablePath } from '../validate/validate.libs'
 import type { IamValidate } from '../validate/validate.types'
@@ -645,8 +645,8 @@ export function reportUnmatchableRules(
 /**
  * Reports a condition naming a dot-path that can never resolve - a root outside `subject` / `resource` /
  * `environment`, or a segment the resolver refuses. `resolve` answers `null` for those on every request, so the
- * condition has one answer for any input. Unlike an absent attribute, this is decidable without seeing a request. An
- * empty segment is reported too: it reads a key named '', which no request should hold.
+ * condition has one answer for any input. Unlike an absent attribute, this is decidable without seeing a request. A
+ * path with an empty segment is reported as Indeterminate, as `evalCondition` throws for it on every request.
  */
 export function reportDeadConditionPaths(
   policies: readonly AccessControl.IPolicy[],
@@ -661,10 +661,13 @@ export function reportDeadConditionPaths(
         `${policy.id}\u0000${rule.id}\u0000${path}`,
         policy.id,
         `[@gentleduck/iam:engine] policy ${JSON.stringify(policy.id)} rule ${JSON.stringify(rule.id)} ` +
-          `(${rule.effect}) reads ${JSON.stringify(path)}, which resolves to null on every request - the root must be ` +
-          '"subject", "resource" or "environment", and no segment may be empty or a prototype key. So the condition ' +
-          'gives every request the same answer: never true with "eq" or "in", always true with "neq", "nin", ' +
-          '"not_contains" or "not_exists". Fix the path.',
+          `(${rule.effect}) reads ${JSON.stringify(path)}, ` +
+          (hasEmptySegment(path)
+            ? 'which has an empty segment, so it reads nothing and the condition is Indeterminate on every request: ' +
+              'the policy votes deny if it carries any deny rule, and its default effect otherwise. Fix the path.'
+            : 'which resolves to null on every request - the root must be "subject", "resource" or "environment", ' +
+              'and no segment may be a prototype key. So the condition gives every request the same answer: never ' +
+              'true with "eq" or "in", always true with "neq", "nin", "not_contains" or "not_exists". Fix the path.'),
         report,
       )
     })

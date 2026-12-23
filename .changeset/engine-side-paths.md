@@ -71,9 +71,17 @@ nothing (see below). So such a copy denies below the scope, where the pattern 6.
 **A `$` reference with an empty segment resolves to nothing.** This holds for every condition, as for the copy above. A
 value such as `$resource.attributes.tenant.` or `$subject..id` read the field named `''`, and now makes its condition
 Indeterminate, so a policy with a deny rule denies and `onPolicyError` is called. `resolveConditionValue` returns `null`
-for one. A presence test (`exists`, `not_exists`) reads no value and is unchanged, and so is a field path.
-`validatePolicy` now warns about such a reference with `UNRESOLVABLE_VALUE`, and about a condition field with an empty
-segment with `UNRESOLVABLE_FIELD`. Look for a condition value that starts with `$` and ends with `.` or holds `..`.
+for one. A presence test (`exists`, `not_exists`) reads no value and is unchanged. `validatePolicy` now warns about such
+a reference with `UNRESOLVABLE_VALUE`. Look for a condition value that starts with `$` and ends with `.` or holds `..`.
+
+**A condition field with an empty segment is Indeterminate too.** A field such as `resource.attributes.tenant.` read the
+key named `''`, which the request supplies. So `deny if resource.attributes.tenant. neq 'acme'` let a resource with
+`tenant: { '': 'acme' }` through. 6.0.0 did the same. Now such a field reads nothing, as such a reference does, and its
+condition throws `IAM_CONDITION_OPERAND_TYPE` for every operator, presence tests included, in the table and in the
+interpreter alike. So a policy with a deny rule denies, any other votes its `defaultEffect`, and `onPolicyError` is
+called. `resolve()` returns `null` for such a path. `validatePolicy` warns about such a field with `UNRESOLVABLE_FIELD`,
+and the engine reports it once when it loads the policy. Both now say that the condition is Indeterminate. Look for a
+condition field that starts or ends with `.` or holds `..`.
 
 **An adapter method that throws before it returns a promise no longer leaves a rejection that nothing handles.** The
 engine started the `adapterTimeoutMs` timer before it called the adapter. When a method of an adapter of your own threw

@@ -105,6 +105,25 @@ describe('isResolvablePath agrees with resolve about what will not resolve', () 
     expect(warnings('resource.attributes.tenant')).toHaveLength(0)
   })
 
+  // A field with an empty segment read a key named '', which the request supplies. It resolves to nothing now, as such
+  // a reference does, and its condition is Indeterminate, so the warning says so rather than that it does not resolve.
+  it('names a field with an empty segment as Indeterminate, and resolve() reads it as nothing', () => {
+    const held: IamRequest.IAccessRequest = {
+      ...REQUEST,
+      resource: { attributes: { tenant: { '': 'acme' } }, type: 'doc' },
+    }
+    for (const field of ['resource.attributes.tenant.', 'resource.attributes..tenant', '.resource.attributes.tenant']) {
+      const message = warnings(field)[0]?.message ?? ''
+      expect({ field, resolved: resolve(held, field) }).toEqual({ field, resolved: null })
+      expect({ field, named: message.includes(JSON.stringify(field)) }).toEqual({ field, named: true })
+      expect(message).toMatch(/has an empty segment/)
+      expect(message).toMatch(/Indeterminate on every request/)
+    }
+    // The other reasons keep their text.
+    expect(warnings('subject.__proto__.x')[0]?.message).toMatch(/does not resolve at evaluation time/)
+    expect(warnings('sujbect.id')[0]?.message).toMatch(/does not resolve at evaluation time/)
+  })
+
   it('still accepts every ordinary path, and the two shorthands', () => {
     for (const ok of [
       'subject.id',

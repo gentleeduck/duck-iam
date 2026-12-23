@@ -537,7 +537,8 @@ refusal.** So the neutral outcome of an absent field is `false` for most
 operators — which is fail-closed on an allow rule and fail-**open** on a deny
 rule. §8 tabulates it per operator; the operators that answer `true` on an
 absent field are `neq`, `nin`, `not_contains` and `not_exists`. A field that is
-there but cannot be compared is refused instead (§9, "The field side").
+there but cannot be compared is refused instead (§9, "The field side"). A field
+with an empty segment is refused too, there: it holds nothing on every request.
 
 **On the operand (right-hand) side it is a refusal**, but only for a
 `$`-reference:
@@ -851,7 +852,10 @@ so no stored row carries it. `resolveValue` resolves a reference whose path has 
 empty segment, such as `$resource.attributes.tenant.`, to `null`, so a copy that
 lost the mark is Indeterminate rather than reading a key `''` the request supplies.
 `validatePolicy` warns about such a reference with `UNRESOLVABLE_VALUE`, as
-`isResolvablePath` refuses a path with an empty segment.
+`isResolvablePath` refuses a path with an empty segment. A condition field with an
+empty segment reads nothing in the same way, and is Indeterminate for every operator
+("The field side" in §9). `validatePolicy` warns about one with
+`UNRESOLVABLE_FIELD`.
 
 Note that `condVal` is the **resolved** operand, which is what the validator
 cannot see: a `$`-reference is skipped at authoring time because its type is
@@ -927,6 +931,14 @@ with a `detail` that starts with "the field". Until 6.0.0 such a field answered
   test answers as for any present field, and everything else throws.
   `resolveHeld` is what tells it apart from a missing field, since `resolve`
   returns `null` for both.
+- A field with an empty segment, such as `resource.attributes.tenant.`, holds
+  nothing on every request, as `getSegments` refuses it, and throws for every
+  operator, presence tests included, with the `detail` "the field has an empty
+  segment, so it reads nothing". It is tested only for a field that holds
+  nothing, so a check pays nothing for it. Before, it read the key `''` that the
+  request supplies, so `deny if resource.attributes.tenant. neq 'acme'` let
+  `{ tenant: { '': 'acme' } }` through, and read as an absent field it would
+  give every request the answer of a typo.
 
 `evalMatchesOp` keeps its own `typeof f !== 'string' || typeof v !== 'string'`
 test. Through `evalCondition` neither half is reachable any more; it exists for
