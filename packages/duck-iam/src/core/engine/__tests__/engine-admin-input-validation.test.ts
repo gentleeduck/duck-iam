@@ -613,13 +613,13 @@ describe('engine.admin input validation', () => {
       [
         'a condition value of Infinity',
         'policy',
-        `INVALID_TYPE at "rules[0].conditions.all[0].value": "rules[0].conditions.all[0].value" ${FINITE}`,
+        'OPERAND_TYPE_MISMATCH at "rules[0].conditions.all[0].value"',
         { ...policy, rules: [{ ...rule, conditions: level(Number.POSITIVE_INFINITY) }] },
       ],
       [
         'a condition value of NaN',
         'policy',
-        `INVALID_TYPE at "rules[0].conditions.all[0].value": "rules[0].conditions.all[0].value" ${FINITE}`,
+        'OPERAND_TYPE_MISMATCH at "rules[0].conditions.all[0].value"',
         { ...policy, rules: [{ ...rule, conditions: level(Number.NaN) }] },
       ],
       [
@@ -631,7 +631,7 @@ describe('engine.admin input validation', () => {
       [
         'a permission condition value of NaN',
         'role',
-        `INVALID_TYPE at "permissions[0].conditions.all[0].value": "permissions[0].conditions.all[0].value" ${FINITE}`,
+        'OPERAND_TYPE_MISMATCH at "permissions[0].conditions.all[0].value"',
         { ...role, permissions: [{ action: 'read', conditions: level(Number.NaN), resource: 'post' }] },
       ],
     ]
