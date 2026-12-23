@@ -26,7 +26,9 @@ those hooks is wired, and a subject whose roles inherit others gets a new role l
 For a scoped role that inherits another, a production `authorize()` allocates about as much as in 6.0.0, 3,430 bytes
 against 3,380, and takes about a fifth longer, as it holds the inherited role that 6.0.0 dropped. With nothing cached,
 as at `cacheTTL: 0`, `authorize()` reads the role list once, as 6.0.0 did, and closes the subject over it. It then
-allocates about as much as in 6.0.0 and takes about a tenth longer.
+allocates about as much as in 6.0.0 and takes about a tenth longer. With `beforeEvaluate` wired too, it reads the list
+again after the hook, so a write that lands while the hook runs applies to the check. It then allocates about a fifth
+more than in 6.0.0 and takes about two fifths longer.
 
 **`explain()` and `policyCombine: 'first-applicable'` refuse a role and policy set too large for the table.** Past a
 million action and resource pairs, building the compiled table throws `IAM_TABLE_TOO_LARGE` and every check is
