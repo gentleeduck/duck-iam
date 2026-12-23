@@ -937,12 +937,29 @@ function utf8RoleStore({ fold = false }: { fold?: boolean } = {}) {
   const policies = new Map<string, PolicyRow>()
   const roles = new Map<string, RoleRow>()
   const grants: AssignmentRow[] = []
+  /** Whether a grant row holds every key of `where`, each compared in the form the column compares. */
+  const holds = (row: AssignmentRow, where: Partial<AssignmentRow>): boolean =>
+    Object.entries(where).every(([name, wanted]) => {
+      const held: unknown = Reflect.get(row, name)
+      if (wanted === null || held === null) return wanted === held
+      return typeof wanted === 'string' && typeof held === 'string' && key(held) === key(wanted)
+    })
   const client = {
     accessAssignment: {
-      deleteMany: vi.fn(async ({ where }: { where: { roleId: string } }) => {
+      deleteMany: vi.fn(async ({ where }: { where: Partial<AssignmentRow> }) => {
         const before = grants.length
-        for (let i = grants.length - 1; i >= 0; i--) if (grants[i]?.roleId === kept(where.roleId)) grants.splice(i, 1)
+        for (let i = grants.length - 1; i >= 0; i--) if (holds(grants[i] as AssignmentRow, where)) grants.splice(i, 1)
         return { count: before - grants.length }
+      }),
+      findMany: vi.fn(async ({ where }: { where: Partial<AssignmentRow> }) => grants.filter((g) => holds(g, where))),
+      updateMany: vi.fn(async ({ data, where }: { data: Partial<AssignmentRow>; where: Partial<AssignmentRow> }) => {
+        let count = 0
+        for (const [i, row] of grants.entries()) {
+          if (!holds(row, where)) continue
+          grants[i] = { ...row, ...data, ...(typeof data.scope === 'string' && { scope: kept(data.scope) }) }
+          count++
+        }
+        return { count }
       }),
     },
     accessPolicy: {
@@ -1005,7 +1022,10 @@ function utf8RoleStore({ fold = false }: { fold?: boolean } = {}) {
     })
   const edges = () => Object.fromEntries([...roles.values()].map((r) => [r.id, r.inherits]))
   const ids = () => ({ policies: [...policies.values()].map((p) => p.id), roles: [...roles.values()].map((r) => r.id) })
-  return { adapter: new IamPrismaAdapter(client as never), edges, ids, seed, seedPolicy }
+  /** Stores `editor` for `u` at `scope`, in the form the store keeps. */
+  const grant = (scope: string) => grants.push({ roleId: 'editor', scope: kept(scope), subjectId: 'u' })
+  const scopes = () => grants.map((g) => g.scope)
+  return { adapter: new IamPrismaAdapter(client as never), edges, grant, ids, scopes, seed, seedPolicy }
 }
 
 describe('IamPrismaAdapter deleteRole on a store that keeps text as UTF-8', () => {
@@ -1031,6 +1051,45 @@ describe('IamPrismaAdapter deleteRole on a store that keeps text as UTF-8', () =
 // SECURITY: a store that keeps text as UTF-8 cannot hold `p\uD800` and `p\uFFFD` apart, and its `WHERE` for the one
 // reaches the row of the other: the same row, not another spelling. A delete by the form 6.0.0 saved takes it. A read
 // by half of a pair still names no row, and another case is still another spelling.
+// SECURITY: the engine takes a `fromScope` with half of a surrogate pair as a lookup, as a revoke is, so it can name a
+// grant 6.0.0 wrote that way. The store keeps that grant at U+FFFD, and the move's `deleteMany` and `updateMany` reach
+// it, so it is the grant asked for. Read as another spelling, the move answered `false` while the grant was there.
+describe('IamPrismaAdapter updateAssignmentScope from half of a surrogate pair, on a store that keeps text as UTF-8', () => {
+  it('a move from org\\uD800 to org-2 moves the grant kept at org\\uFFFD', async () => {
+    const { adapter, grant, scopes } = utf8RoleStore()
+    grant('org\uFFFD')
+    expect({
+      moved: await adapter.updateAssignmentScope('u', 'editor', 'org\uD800', 'org-2'),
+      scopes: scopes(),
+    }).toEqual({
+      moved: true,
+      scopes: ['org-2'],
+    })
+  })
+
+  it('ORG\\uD800 is still another spelling of org\\uFFFD where ids ignore case', async () => {
+    const { adapter, grant, scopes } = utf8RoleStore({ fold: true })
+    grant('org\uFFFD')
+    expect({
+      moved: await adapter.updateAssignmentScope('u', 'editor', 'ORG\uD800', 'org-2'),
+      scopes: scopes(),
+    }).toEqual({
+      moved: false,
+      scopes: ['org\uFFFD'],
+    })
+  })
+
+  it.each(['org-2', 'org\uFFFD'])('when %s already holds the grant, the move ends with one grant there', async (to) => {
+    const { adapter, grant, scopes } = utf8RoleStore()
+    grant('org\uFFFD')
+    if (to !== 'org\uFFFD') grant(to)
+    expect({ moved: await adapter.updateAssignmentScope('u', 'editor', 'org\uD800', to), scopes: scopes() }).toEqual({
+      moved: true,
+      scopes: [to],
+    })
+  })
+})
+
 describe('IamPrismaAdapter by an id with half of a surrogate pair, on a store that keeps text as UTF-8', () => {
   const refusal = (call: Promise<unknown>) =>
     call.then(

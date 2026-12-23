@@ -121,8 +121,15 @@ function isForeignKeyViolation(err: unknown): boolean {
 }
 
 /**
+ * How a grant row's ids are matched to the asked ones. `'exact'`, for a read and a grant, wants the very ids.
+ * `'as-kept'`, for a scope move, also takes them as a store that keeps text as UTF-8 keeps them, since the move's
+ * writes reach those rows: see {@link iamIsSameStoredId}.
+ */
+type GrantMatch = 'exact' | 'as-kept'
+
+/**
  * The parameter whose id an assignment row spells otherwise than `(subjectId, roleId, scope)`, or `undefined` for a
- * row of exactly that grant.
+ * row of exactly that grant, or with `'as-kept'` of that grant as the store keeps it.
  * SECURITY: see {@link IamPrismaAdapter._findExact} for why a row of another spelling can come back. A column that
  * folds answers `editor` with a grant of `EDITOR`, and `org-1` with one at `ORG-1`, as it does for the subject.
  */
@@ -132,10 +139,16 @@ function grantSpelledOtherIn(
   roleId: string,
   scope: string | null,
   scopeName: string,
+  match: GrantMatch = 'exact',
 ): string | undefined {
-  if (!iamIsExactId(row.subjectId, subjectId)) return 'subjectId'
-  if (!iamIsExactId(row.roleId, roleId)) return 'roleId'
-  return (row.scope ?? null) === scope ? undefined : scopeName
+  const same = match === 'as-kept' ? iamIsSameStoredId : iamIsExactId
+  if (!same(row.subjectId, subjectId)) return 'subjectId'
+  if (!same(row.roleId, roleId)) return 'roleId'
+  const stored = row.scope ?? null
+  if (stored === scope) return undefined
+  return match === 'as-kept' && stored !== null && scope !== null && iamIsSameStoredId(stored, scope)
+    ? undefined
+    : scopeName
 }
 
 /**
@@ -148,11 +161,12 @@ function grantsOf(
   roleId: string,
   scope: string | null,
   scopeName: string,
+  match: GrantMatch = 'exact',
 ): { readonly exact: boolean; readonly other: string | undefined } {
   let exact = false
   let other: string | undefined
   for (const row of rows) {
-    const spelled = grantSpelledOtherIn(row, subjectId, roleId, scope, scopeName)
+    const spelled = grantSpelledOtherIn(row, subjectId, roleId, scope, scopeName, match)
     if (spelled === undefined) exact = true
     else other ??= spelled
   }
@@ -582,8 +596,10 @@ export class IamPrismaAdapter<
     const from = fromScope ?? null
     const to = toScope ?? null
     // Confirm the source row exists first, or a stale `fromScope` would delete the grant being moved onto.
+    // SECURITY: the `deleteMany` and `updateMany` below reach the rows the store keeps for the ids asked, so a grant kept
+    // at `org\uFFFD` is the one a move from `org\uD800` names, a grant 6.0.0 wrote so, not another spelling.
     const sourceRows = await this._prisma.accessAssignment.findMany({ where: { subjectId, roleId, scope: from } })
-    const sources = grantsOf(sourceRows, subjectId, roleId, from, 'fromScope')
+    const sources = grantsOf(sourceRows, subjectId, roleId, from, 'fromScope', 'as-kept')
     if (!sources.exact) return false
     if (sources.other !== undefined) iamRefuseOtherSpelling(sources.other)
     // Drop any existing target row so the update does not violate the unique index.
@@ -603,6 +619,7 @@ export class IamPrismaAdapter<
       roleId,
       to,
       'toScope',
+      'as-kept',
     )
     if (targets.other !== undefined) iamRefuseOtherSpelling(targets.other)
     if (!targetRows.some(isSource)) {

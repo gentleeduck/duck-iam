@@ -933,7 +933,10 @@ spelling at either scope throws `IAM_ENGINE_PARAM_INVALID` with
 `reason: 'collides'` before anything is written, since the `DELETE` and the
 `UPDATE` compare as the columns do and would move or delete that grant too. The
 source row found at the target does not count. With only another spelling's
-grant at the source, the answer is `false`.
+grant at the source, the answer is `false`. Half of a surrogate pair in
+`fromScope` is not another spelling: MySQL keeps it as U+FFFD, so a move from
+`org\uD800` moves the grant kept at `org\uFFFD` (`_grantAt` matches
+`'as-kept'`), as Prisma's `updateAssignmentScope` does.
 
 Prisma (`prisma/index.ts`) has no time windows, so it deletes the *target* row
 when there is one and then moves the source row onto that scope, with

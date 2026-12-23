@@ -20,7 +20,7 @@ soon as you upgrade. Where the row of another spelling cannot safely read as no 
 subject throws, so every check for that subject is denied. Saving a role, a policy or attributes, and deleting a role
 or a policy, throw while another spelling of the id is stored.
 Half of a surrogate pair is not another spelling: a database that keeps text as UTF-8 keeps it as U+FFFD, so a delete
-by either form takes that row. Moving a grant to another scope throws while a grant of
+or a scope move by either form reaches that row. Moving a grant to another scope throws while a grant of
 another spelling sits at either scope, and returns `false` when only another spelling holds the grant. Revokes still
 reach every spelling, and a grant that collides with another spelling is skipped, so migrate.
 

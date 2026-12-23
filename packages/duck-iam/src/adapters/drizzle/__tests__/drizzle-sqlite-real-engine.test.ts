@@ -1450,3 +1450,59 @@ describe('on the mysql dialect, an id with half of a surrogate pair, against a r
     }).toEqual({ halfPair: [null, null], kept: ['r\uFFFD', 'p\uFFFD'] })
   })
 })
+
+// SECURITY: the engine takes a `fromScope` with half of a surrogate pair as a lookup, as a revoke is, so it can name a
+// grant 6.0.0 wrote that way. SQLite keeps it at U+FFFD, as MySQL does, and the move's `DELETE` and `UPDATE` reach
+// that grant, so it is the grant asked for, as the sqlite dialect, which compares nothing again, already moves it.
+describe('on the mysql dialect, a scope move from half of a surrogate pair, against a real SQLite engine', () => {
+  const grantAt = (raw: DatabaseSync, id: string, scope: string) =>
+    raw
+      .prepare('insert into iam_assignments (id, subject_id, role_id, scope) values (?, ?, ?, ?)')
+      .run(id, 'u', 'editor', scope)
+  const scopes = (raw: DatabaseSync) =>
+    raw
+      .prepare('select scope from iam_assignments order by scope')
+      .all()
+      .map((row) => (row as { scope: string }).scope)
+
+  async function stored(ddl = DDL) {
+    const { db, raw } = makeEngine([], undefined, { ddl })
+    const adapter = adapterFor('mysql', db)
+    await adapter.saveRole({ id: 'editor', name: 'Editor', permissions: [] })
+    grantAt(raw, 'a1', 'org\uFFFD')
+    return { adapter, raw }
+  }
+
+  it('a move from org\\uD800 to org-2 moves the grant kept at org\\uFFFD', async () => {
+    const { adapter, raw } = await stored()
+    expect({
+      moved: await adapter.updateAssignmentScope('u', 'editor', 'org\uD800', 'org-2'),
+      scopes: scopes(raw),
+    }).toEqual({
+      moved: true,
+      scopes: ['org-2'],
+    })
+  })
+
+  it('ORG\\uD800 is still another spelling of org\\uFFFD where the scope column ignores case', async () => {
+    const { adapter, raw } = await stored(NOCASE_SCOPE_DDL)
+    expect({
+      moved: await adapter.updateAssignmentScope('u', 'editor', 'ORG\uD800', 'org-2'),
+      scopes: scopes(raw),
+    }).toEqual({
+      moved: false,
+      scopes: ['org\uFFFD'],
+    })
+  })
+
+  it.each(['org-2', 'org\uFFFD'])('when %s already holds the grant, the move ends with one grant there', async (to) => {
+    const { adapter, raw } = await stored()
+    if (to !== 'org\uFFFD') grantAt(raw, 'a2', to)
+    expect({ moved: await adapter.updateAssignmentScope('u', 'editor', 'org\uD800', to), scopes: scopes(raw) }).toEqual(
+      {
+        moved: true,
+        scopes: [to],
+      },
+    )
+  })
+})

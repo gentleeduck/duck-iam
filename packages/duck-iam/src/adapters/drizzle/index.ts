@@ -207,8 +207,16 @@ function isGrantAt(
 }
 
 /**
+ * How a grant row's ids are matched to the asked ones. `'exact'`, for a read and a grant, wants the very ids.
+ * `'as-kept'`, for a scope move, also takes them as a store that keeps text as UTF-8 keeps them, since the move's
+ * writes reach those rows: see {@link iamIsSameStoredId}.
+ */
+type GrantMatch = 'exact' | 'as-kept'
+
+/**
  * The parameter whose id an assignment row spells otherwise than `(subjectId, roleId, scope)`, or `undefined` when the
- * row is exactly that grant. `scopeName` is what the scope parameter is called.
+ * row is exactly that grant, or with `'as-kept'` that grant as the store keeps it. `scopeName` is what the scope
+ * parameter is called.
  */
 function grantSpelledOtherIn(
   row: IamDrizzle.AssignmentRow,
@@ -216,10 +224,16 @@ function grantSpelledOtherIn(
   roleId: string,
   scope: string | undefined,
   scopeName: string,
+  match: GrantMatch = 'exact',
 ): string | undefined {
-  if (!iamIsExactId(row.subjectId, subjectId)) return 'subjectId'
-  if (!iamIsExactId(row.roleId, roleId)) return 'roleId'
-  return (row.scope ?? undefined) === scope ? undefined : scopeName
+  const same = match === 'as-kept' ? iamIsSameStoredId : iamIsExactId
+  if (!same(row.subjectId, subjectId)) return 'subjectId'
+  if (!same(row.roleId, roleId)) return 'roleId'
+  const stored = row.scope ?? undefined
+  if (stored === scope) return undefined
+  return match === 'as-kept' && stored !== undefined && scope !== undefined && iamIsSameStoredId(stored, scope)
+    ? undefined
+    : scopeName
 }
 
 /**
@@ -1058,7 +1072,9 @@ export class IamDrizzleAdapter<
    * SECURITY: on MySQL only a row of exactly this grant counts, for the reason {@link IamDrizzleAdapter._selectExact}
    * gives, so a grant stored only under another spelling reads as none. While the grant itself is stored, a grant of
    * another spelling at either scope is refused before anything is written: the `DELETE` and the `UPDATE` below compare
-   * as the columns do, so they would move or drop it too. The grant being moved is not such a grant.
+   * as the columns do, so they would move or drop it too. The grant being moved is not such a grant. Nor is the grant
+   * as MySQL keeps it: a move from `org\uD800`, which the engine takes as a lookup, moves the grant kept at
+   * `org\uFFFD`, as those writes reach it ({@link iamIsSameStoredId}).
    */
   async updateAssignmentScope(
     subjectId: string,
@@ -1119,8 +1135,9 @@ export class IamDrizzleAdapter<
   }
 
   /**
-   * The assignment row of exactly `(subjectId, roleId, scope)` among the rows `where` matches, and on MySQL the
-   * parameter whose id another of those rows spells otherwise, if one does. Elsewhere the first row is the grant.
+   * The assignment row of exactly `(subjectId, roleId, scope)`, or of it as the store keeps it, among the rows `where`
+   * matches, and on MySQL the parameter whose id another of those rows spells otherwise, if one does. Elsewhere the
+   * first row is the grant.
    * With `source`, a row that stores the same grant as `source` is left out of both, and `holdsSource` says one was
    * found: the column then takes this scope for the one `source` holds.
    */
@@ -1152,7 +1169,9 @@ export class IamDrizzleAdapter<
         holdsSource = true
         continue
       }
-      const other = this._exactIds ? grantSpelledOtherIn(candidate, subjectId, roleId, scope, scopeName) : undefined
+      const other = this._exactIds
+        ? grantSpelledOtherIn(candidate, subjectId, roleId, scope, scopeName, 'as-kept')
+        : undefined
       if (other === undefined) row ??= candidate
       else otherSpelling ??= other
     }
