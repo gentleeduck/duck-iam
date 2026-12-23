@@ -32,7 +32,9 @@ parent for the role's holders. The rewrite now reads the text each `inherits` co
 array, a JSON string holding the list, which `json: 'string'` stores in a `jsonb` or `json` column, and a text column
 of your own. The row is read again after each write, and a row that changed is written from what it holds now, five
 times at most. Then `deleteRole` reports it through `onPolicyError`, with `rowId: "roles:<id>"`, and rejects, so call
-it again. A permission saved meanwhile was already kept on 6.0.0, and a role deleted meanwhile already stayed deleted,
+it again. A row read again unchanged after a write that missed it cannot be compared, as with a SQLite text holding a
+byte that is not UTF-8. `deleteRole` reports that row at once and rejects: save that role again, then call `deleteRole`
+again. A permission saved meanwhile was already kept on 6.0.0, and a role deleted meanwhile already stayed deleted,
 since Drizzle wrote `inherits` alone.
 
 **A role row that cannot be read no longer stops the rewrite on Prisma and Drizzle.** This is a weakness of 6.0.0. The

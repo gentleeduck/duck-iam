@@ -680,6 +680,50 @@ describe('deleteRole takes an inherits edge away without undoing a write made me
     })
   })
 
+  // The driver reads a byte that is not UTF-8 as U+FFFD, so the text the `UPDATE` compares never equals the stored one.
+  // The row has not changed, so trying again cannot help.
+  it('reports a row it cannot compare after one write, and says to save that role again', async () => {
+    const onPolicyError = vi.fn()
+    const { adapter, beforeEachRewrite, raw } = await seeded(onPolicyError)
+    // ["editor","view\xFFer"]
+    const held = '5B22656469746F72222C2276696577FF6572225D'
+    raw.exec(`update iam_roles set inherits = cast(X'${held}' as text) where id = 'staff'`)
+    let writesOfStaff = 0
+    beforeEachRewrite((params) => {
+      if (params.includes('staff')) writesOfStaff++
+    })
+    const outcome = await adapter.deleteRole('editor').then(
+      () => 'resolved',
+      (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    )
+    const stored = raw.prepare("select hex(inherits) as hex from iam_roles where id = 'staff'").get()
+    expect({
+      outcome,
+      reports: onPolicyError.mock.calls.map(([err, ctx]: unknown[]) => [(err as Error).message, ctx]),
+      stored: stored?.hex,
+      writesOfStaff,
+    }).toEqual({
+      outcome:
+        'IamDrizzleAdapter: role "staff" could not be compared with what was read from it, so its inherits edge to ' +
+        '"editor" was not taken away',
+      reports: [
+        [
+          'the role was deleted but role "staff" may still inherit it: that row does not compare equal to what was ' +
+            'read from it. Save that role again, then call deleteRole again.',
+          { adapter: 'drizzle', rowId: 'roles:editor' },
+        ],
+      ],
+      stored: held,
+      writesOfStaff: 1,
+    })
+    // What the report says to do: saved again, the row holds UTF-8 text, and the edge goes.
+    const read = await adapter.getRole('staff')
+    if (read === null) throw new Error('staff is gone')
+    await adapter.saveRole(read)
+    await adapter.deleteRole('editor')
+    expect((await adapter.getRole('staff'))?.inherits).toEqual(['view\uFFFDer'])
+  })
+
   // SECURITY: a role that keeps the edge gives its holders a role saved again under the deleted id.
   it('goes on past a role row it cannot read, and rejects with IAM_UNREADABLE_ROLE once the others lost the edge', async () => {
     const { db, raw } = makeEngine([])

@@ -166,7 +166,9 @@ Constraints on every dialect:
   row's `updatedAt` on SQLite, where that compares the text. A `saveRole` made
   meanwhile keeps what it saved, and a role deleted meanwhile stays deleted. A row that changed is read
   again and written from what it holds now, five times at most; then
-  `deleteRole` reports it, with `rowId: "roles:<id>"`, and rejects. Up to 6.0.0
+  `deleteRole` reports it, with `rowId: "roles:<id>"`, and rejects. Drizzle
+  reports a row read again unchanged after a write that missed it at once,
+  since that row cannot be compared. Up to 6.0.0
   Prisma upserted each role whole as read, so a permission or an inherit taken
   away meanwhile came back, and a role another admin had deleted meanwhile was
   stored again. Drizzle set `inherits` over whatever the row held, so an inherit

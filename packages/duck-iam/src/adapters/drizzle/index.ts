@@ -109,6 +109,13 @@ interface IRoleRead {
   text: unknown
 }
 
+/** Whether two values a driver returned for the `inherits` text are the same text, or the same bytes for a `blob`. */
+function isSameText(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (!(a instanceof Uint8Array && b instanceof Uint8Array) || a.length !== b.length) return false
+  return a.every((byte, i) => byte === b[i])
+}
+
 /**
  * Optional `ops` this process has already warned about.
  * NOTE: module-level because `withClient` re-creates the adapter per transaction; per-instance would warn on each one.
@@ -744,14 +751,31 @@ export class IamDrizzleAdapter<
    * the text read with the row, and the row is read again after each write. One that still inherits `deletedId` is
    * written from what it holds now, {@link REWRITE_TRIES} times at most. An `UPDATE` creates no row, so a role deleted
    * meanwhile stays deleted.
+   * NOTE: a row read again with the text the `UPDATE` compared with has not changed, so that text cannot compare equal
+   * to what the row holds. A SQLite text holding a byte that is not UTF-8 does that: the driver reads U+FFFD in its
+   * place. Writing again cannot help, so the row is reported at once.
    */
   private async _disinherit(read: IRoleRead, deletedId: string): Promise<void> {
     const roles = this._t.roles
     let current: IRoleRead | undefined = read
+    let compared: unknown
     for (let tries = 0; current !== undefined; tries++) {
       const { row, text }: IRoleRead = current
       const stripped = iamRoleWithoutInherit(this._safeParseRole(row), deletedId)
       if (stripped === null) return
+      if (tries > 0 && isSameText(text, compared)) {
+        this._reportPolicyError(
+          new Error(
+            `the role was deleted but role "${row.id}" may still inherit it: that row does not compare equal to what ` +
+              'was read from it. Save that role again, then call deleteRole again.',
+          ),
+          `roles:${deletedId}`,
+        )
+        throw new Error(
+          `IamDrizzleAdapter: role "${row.id}" could not be compared with what was read from it, so its inherits edge ` +
+            `to "${deletedId}" was not taken away`,
+        )
+      }
       if (tries === REWRITE_TRIES) {
         this._reportPolicyError(
           new Error(
@@ -769,6 +793,7 @@ export class IamDrizzleAdapter<
         .update(roles)
         .set({ inherits: encodeJson(stripped.inherits ?? [], this._json) })
         .where(this._and(this._eq(roles.id, row.id), this._inheritsTextIs(text)))
+      compared = text
       current = (await this._readRolesForRewrite(row.id))[0]
     }
   }
