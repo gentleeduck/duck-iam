@@ -75,8 +75,10 @@ row of `import` now refuse such text anywhere in the row, keys included, and U+0
 a role's scope with no character other than white space, which the SQL schemas refuse, and `NaN` or `Infinity`, which
 JSON keeps as `null`, so a deny on `level lt Infinity` read back as `lt null` would never apply. Every adapter's own
 `savePolicy` and `saveRole` refuse the same rows. A read still takes a row 6.0.0 stored with such text where no store
-compares it. MySQL's column sizes are not checked: it refuses an id or a name over 191 characters, a description over
-1,024, and JSON nested deeper than 100.
+compares it. This check does not know MySQL's column sizes. On Drizzle, a save, a grant, a scope move and
+`setSubjectAttributes` refuse an id, a scope or an actor longer than its column, 191 characters on MySQL, with
+`reason: 'too-long'` before they write. A name over 191 characters, a description over 1,024, JSON nested deeper than
+100, and on Prisma any value longer than its column are refused by MySQL at the write, in strict mode, its default.
 
 **An import that fails partway no longer leaves a deny deleted before its replacement is written.** This is a security
 fix for 6.0.0, where `replace` deleted the stale rows first and both modes wrote the snapshot in its own order. A store

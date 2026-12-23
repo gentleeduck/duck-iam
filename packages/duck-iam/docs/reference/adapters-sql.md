@@ -770,8 +770,13 @@ and each adapter's own `savePolicy` and `saveRole`, through
 it written and the denies after it not. The same check refuses a `version`
 outside an `integer` column or below 1, a blank `name` or role `scope`, which the
 schemas' checks refuse, and `NaN` or `Infinity`, which JSON keeps as `null`.
-MySQL's column sizes are not checked: an id or a name over 191 characters, a
-description over 1,024, or JSON nested deeper than 100 still fails at the write. Revokes and deletes still take such ids. The
+That check does not know MySQL's column sizes. The Drizzle adapter's own
+`_assertFits` refuses an id, a scope or an actor longer than its column, 191
+characters on MySQL, with `reason: 'too-long'` before a save, a grant, a scope
+move or `setSubjectAttributes` writes. A name over 191 characters, a
+description over 1,024, JSON nested deeper than 100, and on Prisma any value
+longer than its column still fail at the write, in MySQL's default strict mode.
+Revokes and deletes still take such ids. The
 database looks them up as U+FFFD, so `revokeRole('x\uD800', ...)` also takes the
 grant away from `x\uFFFD`. `deleteRole('r\uD800')` deletes the role kept as
 `r\uFFFD`, and the `inherits` edges that name it in either form go with it, as
