@@ -106,11 +106,12 @@ timeout of its own can reject before `adapterTimeoutMs` runs out. The HTTP adapt
 shorter. The engine then saw a plain failure and had nothing to wait for, and when the server applied the write
 afterwards, a revoked grant stayed cached on every engine until `cacheTTL` ended. 6.0.0 did the same. Now a write that
 fails with no coded refusal, or that settles late with one, is followed by one more clear of every cache, published,
-twice `adapterTimeoutMs` later, or 10 seconds when it is `0`. When the adapter gives up first, the write went out at
-most `adapterTimeoutMs` before, so a store still working on it may take three times what you allow one call. A coded
-refusal, such as `IAM_ROLE_NOT_FOUND` or a 4xx answer, applied nothing and gets no such clear, but an HTTP 5xx answer
-does, as a gateway that gave up may still see its store apply the write. Keep the whole budget of an adapter with a
-timeout of its own above `adapterTimeoutMs`: for `IamHttpAdapter` that is `timeoutMs` times `retries + 1`, plus the
-backoff. Then the engine's timeout fires first, and its clear follows the write's own answer. The admin docs now say
-what to do after a write times out, and that a grant that timed out can land after a newer revoke and win in the store,
-which the caches then follow.
+twice `adapterTimeoutMs` later, or 10 seconds when it is `0`. So in an outage of the store, each admin write that fails
+also drops every cache on every engine once more, and the checks after that read the store again. When the adapter gives
+up first, the write went out at most `adapterTimeoutMs` before, so a store still working on it may take three times what
+you allow one call. A coded refusal, such as `IAM_ROLE_NOT_FOUND` or a 4xx answer, applied nothing and gets no such
+clear, but an HTTP 5xx answer does, as a gateway that gave up may still see its store apply the write. Keep the whole
+budget of an adapter with a timeout of its own above `adapterTimeoutMs`: for `IamHttpAdapter` that is `timeoutMs` times
+`retries + 1`, plus the backoff. Then the engine's timeout fires first, and its clear follows the write's own answer.
+The admin docs now say what to do after a write times out, and that a grant that timed out can land after a newer revoke
+and win in the store, which the caches then follow.

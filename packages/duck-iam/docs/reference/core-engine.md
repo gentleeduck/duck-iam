@@ -750,10 +750,12 @@ and past `cacheTTL` a clear changes nothing. `refusedWrite` decides what
 refused: a coded error, but for the HTTP adapter's `IAM_HTTP_RESPONSE_ERROR`
 with a status of 500 or more and `IAM_HTTP_RETRY_EXHAUSTED`, whose write the
 server may still apply. A timeout, an abort or a lost connection refuses
-nothing. The timer is unref'd, so it keeps no process alive. An HTTP budget,
-`timeoutMs` times `retries` + 1 plus the backoff, should exceed
-`adapterTimeoutMs`: then the engine's timeout fires first, and its clear follows
-the write's own answer instead of a guess.
+nothing. Each failure sets a timer of its own, unref'd, so it keeps no process
+alive. So in an outage of the store each admin write that fails drops every
+cache on every engine once more, and the checks after that read the store again,
+denying while it is down. An HTTP budget, `timeoutMs` times `retries` + 1 plus
+the backoff, should exceed `adapterTimeoutMs`: then the engine's timeout fires
+first, and its clear follows the write's own answer instead of a guess.
 
 The mutation event is deliberately **not** symmetric with this. `onMutation`
 still fires only after a write resolves, because an audit seam that records
