@@ -449,6 +449,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `__tests__/public-error-and-type-surface.test.ts` | 9 | IamError construction |
 | `__tests__/public-surface-internals.test.ts` | 7 | public surface: mutable internals stay internal |
 | `__tests__/public-surface-naming.test.ts` | 23 | package root naming |
+| `__tests__/release-workflow.test.ts` | 29 | the release build runs in a job with no secret and no write token |
 | `__tests__/shipped-docs-parity.test.ts` | 5 | the docs the README points at are the docs that ship |
 | `__tests__/test-command-partition.test.ts` | 5 | the two test commands partition every test file |
 | `__tests__/test-inventory-freshness.test.ts` | 5 | test inventory stays honest |
@@ -480,4 +481,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 146 |
 | Package surface | 12 | 124 |
 | Other | 1 | 4 |
-| **Total** | **362** | **8361** |
+| **Total** | **363** | **8390** |

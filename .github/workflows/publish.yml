@@ -1,16 +1,31 @@
 name: Release
 
-# Two-stage release flow:
-#   1. release-pr  -> runs on every push to main, opens / refreshes the
-#                     "chore: version packages" PR via changesets. Never
-#                     publishes.
-#   2. publish     -> only runs when the head commit message is exactly
-#                     "chore: version packages" (i.e. the version-bump PR
-#                     just merged). Sits behind the `npm` environment so a
-#                     reviewer must approve before anything hits the
-#                     registry. First-time publishes of new packages still
-#                     need a manual `npm publish --access=public` to seed
-#                     the registry entry.
+# Three jobs:
+#   1. release-pr -> runs on every push to main whose head commit message does
+#                    not start with "chore: version packages". Opens or
+#                    refreshes that PR via changesets. Never builds or
+#                    publishes.
+#   2. build      -> runs when the head commit message starts with
+#                    "chore: version packages" (i.e. the version-bump PR just
+#                    merged), or on a manual run. Builds and packs every
+#                    package under packages/* and uploads the tarballs. The
+#                    build runs code from many dependencies, so this job holds
+#                    no secret and only a read token.
+#   3. publish    -> runs after build. Checks each tarball against this
+#                    commit: a package under packages/* at the version this
+#                    commit has, holding this commit's package.json byte for
+#                    byte, so that its publishConfig cannot point npm or the
+#                    token elsewhere. Then publishes the tarballs to npm,
+#                    pushes the release tags and creates the GitHub releases.
+#                    It builds nothing and runs no install script, so no build
+#                    tool runs next to the npm token or a token that can write
+#                    to the repo. Only the changesets CLI and npm hold both
+#                    tokens, in the Publish step.
+#
+# publish runs in the `npm` environment. It waits for a reviewer only if that
+# environment has a required reviewer, which is set in the repo settings, not
+# here. First-time publishes of new packages still need a manual
+# `npm publish --access=public` to seed the registry entry.
 
 on:
   push:
@@ -23,12 +38,11 @@ concurrency: ${{ github.workflow }}-${{ github.ref }}
 permissions:
   contents: read
 
+# Every job gets this env, the build job too, so it holds no secret.
 env:
   BUN_VERSION: "1.3.10"
   NODE_VERSION: "22"
   NEXT_PUBLIC_APP_URL: https://gentleduck.org/duck-iam
-  TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
-  TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
   HUSKY: "0"
 
 jobs:
@@ -36,13 +50,19 @@ jobs:
     name: Open / refresh version PR
     if: "!startsWith(github.event.head_commit.message, 'chore: version packages')"
     runs-on: ubuntu-latest
-    # changesets/action commits the version bump and opens the PR.
+    # changesets/action commits the version bump and opens the PR. With these
+    # permissions the job builds nothing, restores no cache and runs no
+    # install script. Nor does changesets run a formatter on the changelogs:
+    # `format` is false in .changeset/config.json, because by default it runs
+    # whichever formatter it finds in node_modules.
     permissions:
       contents: write
       pull-requests: write
     steps:
       - name: Checkout Repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -54,32 +74,10 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
-
-      - name: Cache Bun install
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            ~/.bun/install/cache
-            node_modules
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
-
-      - name: Cache Turbo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: .turbo
-          key: turbo-${{ runner.os }}-${{ github.job }}-${{ hashFiles('bun.lock', 'turbo.json') }}-${{ github.run_id }}
-          restore-keys: |
-            turbo-${{ runner.os }}-${{ github.job }}-${{ hashFiles('bun.lock', 'turbo.json') }}-
-            turbo-${{ runner.os }}-${{ github.job }}-
-            turbo-${{ runner.os }}-
+          no-cache: true
 
       - name: Install Dependencies
-        run: bun install
-
-      - name: Build
-        run: bunx turbo run build --filter='./packages/*'
+        run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Create Release Pull Request
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
@@ -90,17 +88,65 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  publish:
-    name: Publish to npm
+  build:
+    name: Build and pack
     if: "startsWith(github.event.head_commit.message, 'chore: version packages') || github.event_name == 'workflow_dispatch'"
     runs-on: ubuntu-latest
+    # turbo, tsdown and the install scripts bun trusts run here. They find no
+    # secret, and the job's GITHUB_TOKEN can only read. What this job uploads is
+    # no more trusted than they are, so the publish job checks it before npm
+    # reads it.
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+          no-cache: true
+
+      - name: Install Dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build
+        run: bunx turbo run build --filter='./packages/*'
+
+      # Writes publish-plan.json, and a tarball for each package whose version
+      # is not on npm yet.
+      - name: Pack
+        run: bunx changeset pack --out-dir "$RUNNER_TEMP/release-pack"
+
+      - name: Upload packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-pack
+          path: ${{ runner.temp }}/release-pack
+          if-no-files-found: error
+
+  publish:
+    name: Publish to npm
+    needs: build
+    runs-on: ubuntu-latest
     environment: npm
-    # `changeset publish` pushes the release tags.
+    # changesets/action pushes the release tags and creates the GitHub
+    # releases.
     permissions:
       contents: write
     steps:
       - name: Checkout Repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -112,15 +158,34 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+          no-cache: true
 
+      # Only for the changesets CLI, which publishes and tags.
       - name: Install Dependencies
-        run: bun install
+        run: bun install --frozen-lockfile --ignore-scripts
 
-      - name: Publish
-        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+      - name: Download packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          publish-script: bun run release
+          name: release-pack
+          path: ${{ runner.temp }}/release-pack
+
+      # The token can publish more than this repo's packages, and npm applies
+      # the publishConfig of the package.json in each tarball as its own config,
+      # a registry or a proxy included. This stops the job unless every tarball
+      # is a package under packages/* at the version this commit has, holding
+      # this commit's package.json byte for byte and nothing outside package/.
+      - name: Check packages
+        run: node scripts/check-release-pack.mjs "$RUNNER_TEMP/release-pack"
+
+      # Publishes the tarballs as packed. npm runs no lifecycle script for a
+      # tarball, so nothing rebuilds here. changesets/action/publish hands the
+      # job's GITHUB_TOKEN to this script as well, so the changesets CLI and npm
+      # hold it next to the npm token.
+      - name: Publish
+        uses: changesets/action/publish@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        with:
+          script: node node_modules/@changesets/cli/bin.js publish --from-pack-dir ${{ runner.temp }}/release-pack
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # setup-node's registry-url writes the .npmrc that reads this; v2 no longer writes one from NPM_TOKEN.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_AUTH_TOKEN }}
