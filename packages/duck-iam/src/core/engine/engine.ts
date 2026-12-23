@@ -69,7 +69,7 @@ import {
 } from './engine.stats'
 import type { IamEngineTypes } from './engine.types'
 
-/** The rows one check evaluates, as they were read: a table, or the interpreter's policies under `'first-applicable'`. */
+/** The rows one check evaluates, as read: a table, or under `'first-applicable'` the policies the interpreter reads. */
 interface ICheckRows {
   /** `null` under `'first-applicable'`, which has no table. */
   readonly table: CompiledTable | null
@@ -92,9 +92,9 @@ interface IBuiltTable extends ICheckRows {
 }
 
 /**
- * What one check hands from step to step. The evaluation sets `failOpen`. `rows` are what an `authorize()` read to close
- * the subject it was given, when its role list was not cached. The check evaluates those rows, so it reads the role
- * list once, as 6.0.0 did.
+ * What one check hands from step to step. The evaluation sets `failOpen`. `rows` are what an `authorize()` read to
+ * close the subject it was given, when its role list was not cached, and no `beforeEvaluate` was left to run before the
+ * check. The check evaluates those rows, so it reads the role list once, as 6.0.0 did.
  * PERF: carried here, as an argument or a local more makes the frame of every check bigger, `can()`'s too.
  */
 interface ICheckSignals {
@@ -680,8 +680,20 @@ export class IamEngine<
   }
 
   /**
+   * The role list an `authorize()` closes the subject it was given over, before `beforeEvaluate`, when none is cached.
+   * With no hook wired, it is read with the rest of the rows the check evaluates, so the check reads it once.
+   * SECURITY: with one wired, only the list is read, and the check reads its rows after the hook, as 6.0.0 did. A hook
+   * can take any time, so a write that lands while it runs, published or not, applies to the check, and so does a
+   * `cacheTTL` that lapses. PERF: the table is then built once, after the hook.
+   */
+  private _rolesToClose(signals: ICheckSignals): Promise<readonly AccessControl.IRole[]> {
+    return this._hooks.beforeEvaluate === undefined ? this._readRows(signals) : this._loadRoles()
+  }
+
+  /**
    * Reads the rows a check evaluates, keeps them in `signals.rows` for {@link _evaluateOnce}, and returns their roles.
    * For an `authorize()` whose role list is not cached, so the list it closes the subject over is the one it evaluates.
+   * SECURITY: only where no user code is left to run before the evaluation; see {@link _rolesToClose}.
    */
   private async _readRows(signals: ICheckSignals): Promise<readonly AccessControl.IRole[]> {
     const drops = this._tableDrops
@@ -699,8 +711,8 @@ export class IamEngine<
 
   /**
    * `rows` while the table has not been dropped since they were read, else `undefined`.
-   * SECURITY: a drop, as on an invalidation while `beforeEvaluate` ran, means the rows may have changed since. The check
-   * then reads them again, as 6.0.0 read them after the hook, so a revoke published by then applies to it.
+   * SECURITY: a drop, as on an invalidation published meanwhile, means the rows may have changed since. The check then
+   * reads them again, so the revoke applies to it.
    */
   private _rowsStill(rows: ICheckRows | undefined): ICheckRows | undefined {
     return rows !== undefined && rows.drops === this._tableDrops ? rows : undefined
@@ -735,7 +747,7 @@ export class IamEngine<
       return { allowed: false, decision: this._syntheticDenyDecision('input', reason) }
     }
 
-    // The rows an uncached `authorize()` read before its hooks ran, else the current ones.
+    // The rows an uncached `authorize()` read to close its subject, while it may use them, else the current ones.
     const built = this._rowsStill(signals.rows) ?? (await this._getCompiledTable())
 
     if (built === null || built.table === null) {
@@ -904,11 +916,11 @@ export class IamEngine<
       if (caller === 'authorize') assertOwnRequest(req)
       if (req.subject.roles == null) req = withSubject(req, withRoles(req.subject, []))
       // SECURITY: see closedSubject. One this engine loaded is closed already.
-      // PERF: the role list is awaited only when it is not cached, and then read with the rows the check evaluates, so
-      // it is read once. The rest is a method of its own, as every local here makes the frame of every check bigger,
-      // `can()`'s too.
+      // PERF: the role list is awaited only when it is not cached, and then, with no `beforeEvaluate` wired, read with
+      // the rows the check evaluates, so it is read once. The rest is a method of its own, as every local here makes
+      // the frame of every check bigger, `can()`'s too.
       if (caller === 'authorize') {
-        req = this._closedGiven(req, cachedRoles(this._loaderDeps()) ?? (await this._readRows(signals)), true)
+        req = this._closedGiven(req, cachedRoles(this._loaderDeps()) ?? (await this._rolesToClose(signals)), true)
       }
       // PERF: spares most subjects the call. Only an empty list is passed over: what is no list must be refused.
       if (req.scope != null && req.subject.scopedRoles?.length !== 0) {
@@ -974,10 +986,9 @@ export class IamEngine<
     signals: ICheckSignals,
   ): Promise<IamRequest.IAccessRequest<TAction, TResource, TScope>> {
     const prepared = await this._prepare(req, false)
-    // The rows the check read before the hook, while they are still the ones it evaluates.
-    const roles =
-      this._rowsStill(signals.rows)?.roles ?? cachedRoles(this._loaderDeps()) ?? (await this._readRows(signals))
-    return this._closedGiven(prepared, roles, false)
+    // Read after the hook, with the rows the check then evaluates. A hook is wired here, since without one `_prepare`
+    // refuses roles that cannot be read, so no rows were kept before it.
+    return this._closedGiven(prepared, cachedRoles(this._loaderDeps()) ?? (await this._readRows(signals)), false)
   }
 
   /** A synthesized fail-closed decision for a non-evaluation deny: engine failure, not a policy vote. */

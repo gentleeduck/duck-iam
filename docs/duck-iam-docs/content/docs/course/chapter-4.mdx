@@ -85,7 +85,7 @@ const request: IamRequest.IAccessRequest = {
 const decision = await engine.authorize(request)
 ```
 
-`authorize` loads no subject and keeps none in the subject cache. It does read the role list, from its cache, or from the adapter when the cache has none, together with the policies it then evaluates, so it reads the list once. It adds to `subject.roles` every role they inherit, as `can()` does for the subject it loads. With `scope` set it does the same for `subject.scopedRoles`, and a role inherited that declares a scope of its own is held at that scope, as in `can()`. It treats a missing `subject.roles` as `[]` and denies one that is not a list of text, enriches scoped roles when `scope` is set, and defaults `environment.now`.
+`authorize` loads no subject and keeps none in the subject cache. It does read the role list, from its cache, or from the adapter when the cache has none, together with the policies it then evaluates. With `beforeEvaluate` wired it reads the policies after the hook, and the role list again with them when it is not cached, so a write that lands while the hook runs applies to the check. It adds to `subject.roles` every role they inherit, as `can()` does for the subject it loads. With `scope` set it does the same for `subject.scopedRoles`, and a role inherited that declares a scope of its own is held at that scope, as in `can()`. It treats a missing `subject.roles` as `[]` and denies one that is not a list of text, enriches scoped roles when `scope` is set, and defaults `environment.now`.
 
 ## Development and production mode
 
