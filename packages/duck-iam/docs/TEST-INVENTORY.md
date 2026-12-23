@@ -242,7 +242,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/unified-verdict-path.test.ts` | 12 | development keeps the rich decision while the table supplies the verdict |
 | `core/engine/__tests__/unvalidated-policy-operand.test.ts` | 16 | a policy that never passed the validator still cannot over-grant |
 | `core/engine/__tests__/verdict-differential.test.ts` | 4 | E2E verdict parity: compiled table vs interpreter over generated catalogs |
-| `core/engine/__tests__/write-that-lands-after-its-timeout.test.ts` | 22 | a write that lands after its own timeout |
+| `core/engine/__tests__/write-that-lands-after-its-timeout.test.ts` | 24 | a write that lands after its own timeout |
 | `core/errors/__tests__/errors.codes.test.ts` | 4 | IAM_ERRORS |
 | `core/errors/__tests__/errors.kit-wiring.test.ts` | 1 | IamError is both the class and a code-parameterized type |
 | `core/errors/__tests__/errors.test.ts` | 23 | IamError construction |
@@ -320,7 +320,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 85 | validateRoles() |
-| **Subtotal** | **4745** | |
+| **Subtotal** | **4747** | |
 
 ---
 
@@ -473,7 +473,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 282 |
 | Adapters | 58 | 2751 |
 | Clients | 12 | 149 |
-| Core | 194 | 4745 |
+| Core | 194 | 4747 |
 | Devtools | 16 | 329 |
 | Invalidators | 14 | 183 |
 | Observability | 3 | 24 |
@@ -481,4 +481,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 148 |
 | Package surface | 13 | 174 |
 | Other | 1 | 4 |
-| **Total** | **363** | **10336** |
+| **Total** | **363** | **10338** |
