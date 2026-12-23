@@ -1088,6 +1088,21 @@ describe('IamPrismaAdapter updateAssignmentScope from half of a surrogate pair, 
       scopes: [to],
     })
   })
+
+  // The engine refuses a `toScope` with half of a pair, so only a direct call names one. The store keeps the move at
+  // U+FFFD, and its `deleteMany` reaches the grant kept there, so that grant is the one the move lands on.
+  it('a move to org\\uD800 while org\\uFFFD holds the grant ends with one grant there', async () => {
+    const { adapter, grant, scopes } = utf8RoleStore()
+    grant('org-1')
+    grant('org\uFFFD')
+    expect({
+      moved: await adapter.updateAssignmentScope('u', 'editor', 'org-1', 'org\uD800'),
+      scopes: scopes(),
+    }).toEqual({
+      moved: true,
+      scopes: ['org\uFFFD'],
+    })
+  })
 })
 
 describe('IamPrismaAdapter by an id with half of a surrogate pair, on a store that keeps text as UTF-8', () => {
