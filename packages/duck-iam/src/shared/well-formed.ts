@@ -15,6 +15,18 @@ export function isWellFormedText(text: string): boolean {
   return !LONE_SURROGATE.test(text)
 }
 
+/** Every lone half, for {@link asKeptAsUtf8}. */
+const LONE_SURROGATES = new RegExp(LONE_SURROGATE.source, 'gu')
+
+/**
+ * `text` as a store that keeps it as UTF-8 gives it back: each half of a surrogate pair without the other half becomes
+ * U+FFFD, as `Buffer.from(text, 'utf8').toString('utf8')` does. Postgres, MySQL and SQLite keep a text column so, and
+ * Redis a key, a hash field and a set member. A JSON value can keep the half, as a `\u` escape.
+ */
+export function asKeptAsUtf8(text: string): string {
+  return text.replace(LONE_SURROGATES, '\uFFFD')
+}
+
 /** Text in a row that is not well-formed, and where it is. */
 export interface IIllFormedText {
   /** Where it is, such as `targets.roles[0]`. For a key, the object that holds it, so the path never quotes it. */

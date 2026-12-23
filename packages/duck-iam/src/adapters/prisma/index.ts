@@ -15,6 +15,7 @@ import {
 } from '../../shared/rows'
 import { iamAssertAssignableScope } from '../../shared/scope'
 import { iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
+import { asKeptAsUtf8 } from '../../shared/well-formed'
 
 /** IamPrisma adapter integration types. Type-only namespace - zero bundle cost. */
 export namespace IamPrisma {
@@ -279,7 +280,8 @@ export class IamPrismaAdapter<
     await this._prisma.accessAssignment.deleteMany({ where: { roleId: id } })
     for (const row of await this._prisma.accessRole.findMany()) {
       const role = this._readRole(row)
-      const stripped = iamRoleWithoutInherit(role, id)
+      // The store found the role by the form it keeps, so an edge in either form names it.
+      const stripped = iamRoleWithoutInherit(role, id, asKeptAsUtf8)
       if (stripped === null) continue
       const data = fromRole(stripped)
       await this._prisma.accessRole.upsert({ create: data, update: data, where: { id: stripped.id } })

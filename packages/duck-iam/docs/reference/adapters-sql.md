@@ -675,7 +675,11 @@ refuses it on a grant, on `setAttributes` and on a save, and a load refuses a
 stored row with such text where a store compares it, so every check denies
 until the row is saved again. Revokes and deletes still take such ids. The
 database looks them up as U+FFFD, so `revokeRole('x\uD800', ...)` also takes the
-grant away from `x\uFFFD`. Calling the adapter directly skips these checks.
+grant away from `x\uFFFD`. `deleteRole('r\uD800')` deletes the role kept as
+`r\uFFFD`, and the `inherits` edges that name it in either form go with it, as
+`deleteRole('r\uFFFD')` takes an edge 6.0.0 kept as `r\ud800` in SQLite's JSON.
+6.0.0 left those edges, so a role saved again as `r\uFFFD` was inherited again.
+Calling the adapter directly skips these checks.
 
 A 6.0.0 store can hold grants and attributes written under such a subject id,
 which the U+FFFD form of the id now reads, and grants in a scope written that

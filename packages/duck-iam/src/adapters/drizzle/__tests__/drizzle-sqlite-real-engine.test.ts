@@ -618,7 +618,14 @@ describe('text that is not well-formed, against a real SQLite engine', () => {
         .prepare(sql)
         .all()
         .map((row) => Object.values(row as object)[0])
-    return { adapter, column, engine, errors, told }
+    /** A role written as 6.0.0 wrote it: the driver keeps the id as UTF-8, and the JSON keeps each escape. */
+    const seedRole = (row: AccessControl.IRole<string, string, string, string>) =>
+      raw
+        .prepare('insert into iam_roles (id, name, permissions, inherits) values (?, ?, ?, ?)')
+        .run(row.id, row.name, JSON.stringify(row.permissions), JSON.stringify(row.inherits ?? []))
+    /** Each role's id and edges, by id. */
+    const edges = async () => Object.fromEntries((await adapter.listRoles()).map((r) => [r.id, r.inherits ?? []]))
+    return { adapter, column, edges, engine, errors, seedRole, told }
   }
 
   it('x\\uD800 and x\\uDBFF do not read the grants and attributes SQLite keeps for x\\uFFFD', async () => {
@@ -686,6 +693,44 @@ describe('text that is not well-formed, against a real SQLite engine', () => {
     await engine.admin.deleteRole('r\uDBFF')
     expect((await adapter.listRoles()).map((r) => r.id)).toEqual(['admin'])
     expect(column('select count(*) from iam_assignments')).toEqual([0])
+  })
+
+  // SECURITY: an edge left to a deleted role re-attaches to a role saved again under its id.
+  it('deleteRole by r\uD800 takes the edges to r\uFFFD, the role SQLite deleted, and no other edge', async () => {
+    const { adapter, edges, engine } = store()
+    await adapter.saveRole({ id: 'r\uFFFD', name: 'Parent', permissions: [{ action: 'read', resource: 'post' }] })
+    await adapter.saveRole({ id: 'member', inherits: ['r\uFFFD'], name: 'Member', permissions: [] })
+    await adapter.saveRole({ id: 'other', inherits: ['r', 'r\uFFFD\uFFFD', 'rx'], name: 'Other', permissions: [] })
+    for (const id of ['r', 'rx', 'r\uFFFD\uFFFD']) await adapter.saveRole({ id, name: id, permissions: [] })
+    await adapter.assignRole('bob', 'member')
+
+    await engine.admin.deleteRole('r\uD800')
+    expect(await edges()).toEqual({
+      member: [],
+      other: ['r', 'r\uFFFD\uFFFD', 'rx'],
+      r: [],
+      rx: [],
+      'r\uFFFD\uFFFD': [],
+    })
+    await engine.admin.saveRole({ id: 'r\uFFFD', name: 'Again', permissions: [{ action: 'delete', resource: 'post' }] })
+    expect(await engine.can('bob', 'delete', post)).toBe(false)
+  })
+
+  it('deleteRole by r\uFFFD takes an edge 6.0.0 kept as r\ud800 in its JSON, so the store reads again', async () => {
+    const { column, edges, engine, seedRole } = store()
+    seedRole(member)
+    seedRole({ id: 'r\uD800', name: 'Lone', permissions: [] })
+    seedRole({ id: 'staff', inherits: ['r\uD800', 'r'], name: 'Staff', permissions: [] })
+    seedRole({ id: 'r', name: 'R', permissions: [] })
+    seedRole({ id: 'reader', name: 'Reader', permissions: [{ action: 'read', resource: 'post' }] })
+    await engine.admin.assignRole('carol', 'reader')
+    expect(column("select inherits from iam_roles where id = 'staff'")).toEqual(['["r\\ud800","r"]'])
+    // The edge is refused on read, so every check denies until it goes.
+    expect(await engine.can('carol', 'read', post)).toBe(false)
+
+    await engine.admin.deleteRole('r\uFFFD')
+    expect((await edges()).staff).toEqual(['r'])
+    expect(await engine.can('carol', 'read', post)).toBe(true)
   })
 })
 

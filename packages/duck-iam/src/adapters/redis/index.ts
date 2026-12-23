@@ -16,7 +16,7 @@ import {
 } from '../../shared/rows'
 import { iamAssertAssignableScope } from '../../shared/scope'
 import { iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
-import { illFormedComparedTextIn, LONE_SURROGATE } from '../../shared/well-formed'
+import { asKeptAsUtf8, illFormedComparedTextIn, LONE_SURROGATE } from '../../shared/well-formed'
 
 /** Redis adapter integration types. Type-only namespace - zero bundle cost. */
 export namespace IamRedis {
@@ -71,17 +71,8 @@ function idIsNotField(id: string): string {
 }
 
 /** Every half of a surrogate pair without the other half, as {@link LONE_SURROGATE} finds one. */
-const LONE_SURROGATES = new RegExp(LONE_SURROGATE.source, 'gu')
 /** Where JSON text may hold a lone surrogate: one itself, or the `\u` escape of half a pair. */
 const MAY_HOLD_LONE_SURROGATE = /[\uD800-\uDFFF]|\\u[dD][89a-fA-F]/u
-
-/**
- * `text` as Redis gives it back. Redis keeps a key, a hash field and a set member as UTF-8, where a lone surrogate
- * becomes U+FFFD, as `Buffer.from(text, 'utf8').toString('utf8')` does. A JSON value keeps it, as a `\u` escape.
- */
-function asRedisKeepsIt(text: string): string {
-  return text.replace(LONE_SURROGATES, '\uFFFD')
-}
 
 /**
  * Why a valid row read from the hash field `field` cannot be used, or `undefined` when it can.
@@ -288,7 +279,7 @@ export class IamRedisAdapter<
    * WARN: that key is shared by every id Redis keeps the same way, so the grant goes for each of them.
    */
   private _assignmentsKeyToRemoveFrom(subjectId: string): string {
-    return `${this._prefix}assignments:${asRedisKeepsIt(subjectId)}`
+    return `${this._prefix}assignments:${asKeptAsUtf8(subjectId)}`
   }
 
   /**
@@ -436,7 +427,7 @@ export class IamRedisAdapter<
     const value = await this._client.hget(this._policiesKey(), id)
     if (value === null) return null
     // A field is kept as UTF-8, so such an id reaches the row of its U+FFFD form, which it does not name.
-    if (LONE_SURROGATE.test(id) && this._safeParsePolicy(value, id).id === asRedisKeepsIt(id)) return null
+    if (LONE_SURROGATE.test(id) && this._safeParsePolicy(value, id).id === asKeptAsUtf8(id)) return null
     return this._policyAt(id, value)
   }
 
@@ -469,7 +460,7 @@ export class IamRedisAdapter<
     const value = await this._client.hget(this._rolesKey(), id)
     if (value === null) return null
     // A field is kept as UTF-8, so such an id reaches the row of its U+FFFD form, which it does not name.
-    if (LONE_SURROGATE.test(id) && this._safeParseRole(value, id).id === asRedisKeepsIt(id)) return null
+    if (LONE_SURROGATE.test(id) && this._safeParseRole(value, id).id === asKeptAsUtf8(id)) return null
     return this._roleAt(id, value)
   }
 
@@ -489,7 +480,7 @@ export class IamRedisAdapter<
     await this._client.hdel(this._rolesKey(), id)
     await this._disinheritEverywhere(id)
     // A grant reads back as Redis keeps it, with U+FFFD for each lone surrogate, so it is looked for in that form.
-    await this._revokeEverywhere(asRedisKeepsIt(id))
+    await this._revokeEverywhere(asKeptAsUtf8(id))
   }
 
   /**
@@ -501,7 +492,7 @@ export class IamRedisAdapter<
     const entries = await this._client.hgetall(this._rolesKey())
     for (const [rowId, raw] of Object.entries(entries)) {
       const role = this._safeParseRole(raw, rowId)
-      const stripped = iamRoleWithoutInherit(role, deletedId, asRedisKeepsIt)
+      const stripped = iamRoleWithoutInherit(role, deletedId, asKeptAsUtf8)
       if (stripped !== null) await this._client.hset(this._rolesKey(), rowId, JSON.stringify(stripped))
     }
   }
@@ -608,7 +599,7 @@ export class IamRedisAdapter<
     // A grant of an id that is not well-formed reads back with U+FFFD in its place, so it is looked for in that form.
     // SECURITY: such a grant can always be taken away, though it can no longer be made.
     if (LONE_SURROGATE.test(roleId)) {
-      return this.revokeRole(subjectId, iamAsRoleLiteral<TRole>(asRedisKeepsIt(roleId)), scope)
+      return this.revokeRole(subjectId, iamAsRoleLiteral<TRole>(asKeptAsUtf8(roleId)), scope)
     }
     const key = this._assignmentsKeyToRemoveFrom(subjectId)
     // Serialised so a racing migration cannot SADD the migrated member after this SREM.

@@ -56,6 +56,9 @@ reported to `onError`, before the adapter is asked, and a cached check costs not
 an id or scope on a grant and on `setAttributes`, and a policy or role with such text in its id, targets, scopes,
 `inherits` or conditions on `savePolicy`, `saveRole` and `import`. `import` checks every row before its first write.
 Names, descriptions and metadata are not checked, since nothing compares them. Revokes and deletes still take such ids.
+On the Drizzle and Prisma adapters, `deleteRole('r\uD800')` deletes the role kept as `r\uFFFD`, and now also the
+`inherits` edges that name it in either form. 6.0.0 left those edges, so a role saved again as `r\uFFFD` was inherited
+again by the roles that had inherited the deleted one.
 
 **A 6.0.0 store can hold rows written that way.** Grants and attributes written for such a subject id are kept under
 its U+FFFD form, which now reads them, and a revoke with the original id also takes a grant away from the U+FFFD form.
