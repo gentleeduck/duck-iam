@@ -34,9 +34,10 @@ such as `{ none: [ , ] }`, was passed over, so `{ all: [ , ] }` and `{ none: [ ,
 an allow written with one let everyone through. A hole is now refused the same way. Only code makes a hole, JSON never
 does, and the validators already refused all of these, so this concerns the same rows as above.
 
-**What the checks cost.** Reading every key of a group costs a little when a policy is first indexed: about 7 to 16
-percent longer for a policy of 100 rules without conditions. A check costs about what it did in 6.0.0, and one that meets
-conditions allocates about 40 percent less.
+**What the checks cost.** Reading every key of a group costs time when a policy is first indexed: about 10 to 12
+microseconds more for a policy of 100 rules, each with `{ all: [] }`. `bun run bench evaluate` shows it as 30 against 18
+microseconds. It is paid once each time a policy is loaded, not on a check. A check costs about what it did in 6.0.0,
+and one that meets conditions allocates about 40 percent less.
 
 **A deeply nested role no longer denies every check in development.** Development mode builds a policy from your roles
 and freezes it. The freeze recursed without a bound, so a role nested about 2,500 groups deep, from an adapter that does
