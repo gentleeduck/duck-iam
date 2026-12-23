@@ -168,8 +168,14 @@ const roleMaps = new WeakMap<readonly AccessControl.IRole[], ReadonlyMap<string,
 function rolesById(roles: readonly AccessControl.IRole[]): ReadonlyMap<string, AccessControl.IRole> {
   const known = roleMaps.get(roles)
   if (known) return known
-  // Nobody holds a row that is `null`. The table refuses it by its place in the list.
-  const byId = new Map(roles.filter(Boolean).map((role) => [role.id, role]))
+  // PERF: a loop, as an uncached `authorize()` builds this for every role list it reads, and the pairs a `Map` is made
+  // from cost one array each.
+  const byId = new Map<string, AccessControl.IRole>()
+  for (let i = 0; i < roles.length; i++) {
+    const role = roles[i]
+    // Nobody holds a row that is `null`. The table refuses it by its place in the list.
+    if (role) byId.set(role.id, role)
+  }
   roleMaps.set(roles, byId)
   return byId
 }
@@ -490,6 +496,14 @@ export function loadRbacPolicy<
   return policy
 }
 
+/** The role list each list {@link loadAllPolicies} merged was made from. */
+const mergedFrom = new WeakMap<readonly AccessControl.IPolicy[], AccessControl.IRole[]>()
+
+/** The role list {@link loadAllPolicies} made `merged` from, so a check can close a subject over that same list. */
+export function rolesMergedInto(merged: readonly AccessControl.IPolicy[]): AccessControl.IRole[] | undefined {
+  return mergedFrom.get(merged)
+}
+
 /**
  * {@link mergePolicies} for the cached roles and policies, memoized.
  * SECURITY: what reads this reads nothing else, so it refuses the rows that building the table refuses: one that cannot
@@ -509,7 +523,9 @@ export async function loadAllPolicies<
       const [policies, roles] = await Promise.all([loadPolicies(deps), loadRoles(deps)])
       await deps.refuseUnusableRows(policies, roles)
       deps.reportPolicyTargetProblems(policies, roles)
-      return { notAfter: expiryOf(policies, roles), value: mergePolicies(loadRbacPolicy(deps, roles), policies) }
+      const value = mergePolicies(loadRbacPolicy(deps, roles), policies)
+      mergedFrom.set(value, roles)
+      return { notAfter: expiryOf(policies, roles), value }
     },
   })
 }
