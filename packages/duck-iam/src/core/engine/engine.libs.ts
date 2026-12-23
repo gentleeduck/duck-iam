@@ -189,12 +189,26 @@ export interface IRowCaps {
   readonly maxRoles: number
 }
 
-/** The rows of a list that was read, or none when the adapter could not read one of them. */
-function readableOrNone<TRow>(result: PromiseSettledResult<TRow[]>): readonly TRow[] {
+/** The rows of a list that was read, or `undefined` when the adapter could not read one of them. */
+function readableOrUnknown<TRow>(result: PromiseSettledResult<TRow[]>): readonly TRow[] | undefined {
   if (result.status === 'fulfilled') return result.value
   const reason: unknown = result.reason
-  if (hasIamErrorCode(reason, 'IAM_UNREADABLE_POLICY') || hasIamErrorCode(reason, 'IAM_UNREADABLE_ROLE')) return []
+  if (hasIamErrorCode(reason, 'IAM_UNREADABLE_POLICY') || hasIamErrorCode(reason, 'IAM_UNREADABLE_ROLE'))
+    return undefined
   throw reason
+}
+
+/** The rows of a list that was read, or none when the adapter could not read one of them. */
+function readableOrNone<TRow>(result: PromiseSettledResult<TRow[]>): readonly TRow[] {
+  return readableOrUnknown(result) ?? []
+}
+
+/**
+ * The rows with each id once: the last row of the id, at the place of its first, as writing the rows in order leaves
+ * a store that lists them in the order they were written.
+ */
+function lastOfEachId<TRow extends { readonly id: string }>(rows: readonly TRow[]): TRow[] {
+  return [...new Map(rows.map((row) => [row.id, row])).values()]
 }
 
 /** The rows a store holds once `written` are saved over `stored`: the last row of each id. */
@@ -929,6 +943,11 @@ export function createAdmin<
     const [policies, roles] = await Promise.allSettled(listStored())
     return [readableOrNone(policies), readableOrNone(roles)] as const
   }
+  /** {@link storedRowsToCount}, but `undefined` for a list the adapter could not read, which `import` plans around. */
+  const storedRowsToPlan = async () => {
+    const [policies, roles] = await Promise.allSettled(listStored())
+    return [readableOrUnknown(policies), readableOrUnknown(roles)] as const
+  }
   /**
    * Refuses a write after which the engine would not load the store: more policies than `maxPolicies`, more roles than
    * `maxRoles`, or a table and index of more than {@link IAM_MAX_TABLE_PAIRS} cells.
@@ -1336,18 +1355,25 @@ export function createAdmin<
       // SECURITY: and every id the adapter cannot write, such as `team/a` in a URL. In replace mode the import had
       // deleted a deny by the time it reached such an id.
       assertWritableIds(adapter, snapshot.policies, snapshot.roles)
+      // SECURITY: 6.0.0 wrote the rows in the snapshot's order, so of two rows with one id the last one stayed. The
+      // writes below are reordered, so each id is written once, as its last row; a deny after an allow is not lost.
+      const policies = lastOfEachId(snapshot.policies)
+      const roles = lastOfEachId(snapshot.roles)
 
       const mode = options.mode ?? 'merge'
       // `replace` deletes the stored rows it does not bring, so it must read every one, and one it cannot read stops it.
-      const [existingPolicies, existingRoles] = mode === 'replace' ? await storedRows() : await storedRowsToCount()
+      // `merge` goes on, as in 6.0.0, and plans against such a list as unknown.
+      const [policiesRead, rolesRead] = mode === 'replace' ? await storedRows() : await storedRowsToPlan()
+      const existingPolicies = policiesRead ?? []
+      const existingRoles = rolesRead ?? []
       // Before any write, so a refused import leaves the store as it was. In merge mode the stored rows stay.
       await assertStoreFits(
         'policy',
-        rowsAfterWrite(mode === 'replace' ? [] : existingPolicies, snapshot.policies),
-        rowsAfterWrite(mode === 'replace' ? [] : existingRoles, snapshot.roles),
+        rowsAfterWrite(mode === 'replace' ? [] : existingPolicies, policies),
+        rowsAfterWrite(mode === 'replace' ? [] : existingRoles, roles),
       )
-      const incomingPolicyIds = new Set(snapshot.policies.map((p) => p.id))
-      const incomingRoleIds = new Set(snapshot.roles.map((r) => r.id))
+      const incomingPolicyIds = new Set(policies.map((p) => p.id))
+      const incomingRoleIds = new Set(roles.map((r) => r.id))
       const stalePolicies = mode === 'replace' ? existingPolicies.filter((p) => !incomingPolicyIds.has(p.id)) : []
       const staleRoles = mode === 'replace' ? existingRoles.filter((r) => !incomingRoleIds.has(r.id)) : []
       assertWritableIds(adapter, stalePolicies, staleRoles)
@@ -1372,23 +1398,26 @@ export function createAdmin<
           },
         })
       }
-      for (const p of snapshot.policies) {
+      for (const p of policies) {
         const stored = storedPolicies.get(p.id)
         steps.push({
+          // SECURITY: a list it could not read may hold a version of any id, which may have denied and allowed.
           step: engine.orderedPolicies
             ? IMPORT_STEP.both
-            : stored === undefined
-              ? policyWriteStep('none', votesOf(p), 'save')
-              : votesAlike(stored, p)
-                ? IMPORT_STEP.narrows
-                : policyWriteStep(votesOf(stored), votesOf(p), 'save', keepsWhatItDenied(stored, p)),
+            : policiesRead === undefined
+              ? policyWriteStep('both', votesOf(p), 'save')
+              : stored === undefined
+                ? policyWriteStep('none', votesOf(p), 'save')
+                : votesAlike(stored, p)
+                  ? IMPORT_STEP.narrows
+                  : policyWriteStep(votesOf(stored), votesOf(p), 'save', keepsWhatItDenied(stored, p)),
           write: async () => {
             await run(() => adapter.savePolicy(p, opts), 'admin.savePolicy')
             if (emit) imported.push({ type: 'policy.saved', at, policyId: p.id, ...actorOf(opts) })
           },
         })
       }
-      for (const r of snapshot.roles) {
+      for (const r of roles) {
         const stored = storedRoles.get(r.id)
         steps.push({
           step: stored !== undefined && grantsAlike(stored, r) ? IMPORT_STEP.narrows : IMPORT_STEP.roleSave,
@@ -1422,9 +1451,9 @@ export function createAdmin<
       }
       if (emit) for (const event of imported) await emit(event)
       return {
-        policiesAdded: snapshot.policies.length,
+        policiesAdded: policies.length,
         policiesDeleted,
-        rolesAdded: snapshot.roles.length,
+        rolesAdded: roles.length,
         rolesDeleted,
       }
     },

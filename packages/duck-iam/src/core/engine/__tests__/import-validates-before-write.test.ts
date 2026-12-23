@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { IamHttpAdapter } from '../../../adapters/http'
 import { IamMemoryAdapter } from '../../../adapters/memory'
-import { hasIamErrorCode, type IamError, metaOf } from '../../errors'
+import { hasIamErrorCode, type IamError, metaOf, throwIamError } from '../../errors'
 import type { AccessControl } from '../../types'
 import { IamEngine } from '../engine'
 
@@ -121,6 +121,22 @@ describe('admin.import that fails partway leaves no wider allow', () => {
   class FailsOnWrite extends IamMemoryAdapter {
     failAt = Number.POSITIVE_INFINITY
     writes = 0
+    /** Makes the next list of policies or roles throw, as a store with a row it cannot read does. */
+    unreadableNext: 'policies' | 'roles' | undefined
+    override async listPolicies(...args: Parameters<IamMemoryAdapter['listPolicies']>) {
+      if (this.unreadableNext === 'policies') {
+        this.unreadableNext = undefined
+        throwIamError('IAM_UNREADABLE_POLICY', { adapter: 'memory', detail: 'a row it cannot read', policyId: 'p' })
+      }
+      return super.listPolicies(...args)
+    }
+    override async listRoles(...args: Parameters<IamMemoryAdapter['listRoles']>) {
+      if (this.unreadableNext === 'roles') {
+        this.unreadableNext = undefined
+        throwIamError('IAM_UNREADABLE_ROLE', { adapter: 'memory', detail: 'a row it cannot read', roleId: 'r' })
+      }
+      return super.listRoles(...args)
+    }
     private _write(): void {
       this.writes++
       if (this.writes === this.failAt) throw new Error('connection lost')
@@ -168,6 +184,8 @@ describe('admin.import that fails partway leaves no wider allow', () => {
     readonly assignments: Record<string, string[]>
     readonly attributes?: Record<string, { level: number }>
     readonly snapshot: { policies: Row[]; roles: AccessControl.IRole[] }
+    /** The list the import cannot read when it plans its writes. */
+    readonly unreadable?: 'policies' | 'roles'
   }
   const SCENARIOS: [name: string, scenario: IScenario][] = [
     [
@@ -310,6 +328,23 @@ describe('admin.import that fails partway leaves no wider allow', () => {
       },
     ],
     [
+      'merge, with the stored policies unreadable: a rewrite that drops a stored deny, after the policy that takes it',
+      {
+        assignments: {},
+        mode: 'merge',
+        policies: [policy('p', [rule('deny', ['delete'], ['*'])]), policy('g', [rule('allow', ['*'], ['*'])])],
+        roles: [],
+        snapshot: {
+          policies: [
+            policy('q', [rule('allow', ['read'], ['*']), rule('deny', ['delete'], ['*'])]),
+            policy('p', [rule('deny', ['read'], ['secret'])]),
+          ],
+          roles: [],
+        },
+        unreadable: 'policies',
+      },
+    ],
+    [
       'replace: a deny moved out of a policy the snapshot keeps under its id',
       {
         assignments: { bob: ['member'] },
@@ -334,11 +369,13 @@ describe('admin.import that fails partway leaves no wider allow', () => {
       policies: structuredClone(policies),
       roles: structuredClone(roles),
     })
-  const run = (adapter: IamMemoryAdapter, { mode, snapshot }: IScenario) =>
-    new IamEngine({ adapter, cacheTTL: 0 }).admin.import(
+  const run = (adapter: FailsOnWrite, { mode, snapshot, unreadable }: IScenario) => {
+    adapter.unreadableNext = unreadable
+    return new IamEngine({ adapter, cacheTTL: 0 }).admin.import(
       { exportedAt: '', schemaVersion: 1, ...structuredClone(snapshot) } as never,
       { mode },
     )
+  }
 
   /** Each check that a store the import stopped at some write allows, and neither the old rows nor the snapshot do. */
   async function widerPrefixes(scenario: IScenario): Promise<string[]> {
@@ -436,6 +473,74 @@ describe('admin.import that fails partway leaves no wider allow', () => {
       expect(checked).toBeGreaterThan(100)
     }, 60_000)
   })
+
+  // 6.0.0 wrote the snapshot in its own order, so of two rows with one id the last one stayed. The plan reorders the
+  // writes, so each id is written once, as its last row: a deny listed after an allow of its id is not lost.
+  it.each(['merge', 'replace'] as const)('in %s mode, of two rows with one id the last one stays', async (mode) => {
+    const denyDelete = (id: string) => policy(id, [rule('deny', ['delete'], ['*'])])
+    const allowAll = (id: string) => policy(id, [rule('allow', ['*'], ['*'])])
+    const events: string[] = []
+    const adapter = new IamMemoryAdapter({
+      assignments: { bob: ['member'] },
+      policies: [denyDelete('p')],
+      roles: [role('member'), role('r', [['read', 'post']])],
+    })
+    const engine = new IamEngine({
+      adapter,
+      cacheTTL: 0,
+      hooks: {
+        onMutation: (e) => {
+          events.push(`${e.type} ${'policyId' in e ? e.policyId : 'roleId' in e ? e.roleId : ''}`)
+        },
+      },
+    })
+    const result = await engine.admin.import(
+      {
+        exportedAt: '',
+        policies: [allowAll('p'), denyDelete('p'), allowAll('q'), denyDelete('q')],
+        roles: [role('member'), role('r', [['delete', '*']]), role('r', [['read', 'post']])],
+        schemaVersion: 1,
+      } as never,
+      { mode },
+    )
+    expect((await adapter.getPolicy('p'))?.rules.map((r) => r.effect)).toEqual(['deny'])
+    expect((await adapter.getPolicy('q'))?.rules.map((r) => r.effect)).toEqual(['deny'])
+    expect((await adapter.getRole('r'))?.permissions).toEqual([{ action: 'read', resource: 'post' }])
+    expect(await engine.can('bob', 'delete', { attributes: {}, type: 'post' })).toBe(false)
+    // Counted and reported once per id; 6.0.0 counted every row.
+    expect(result).toEqual({ policiesAdded: 2, policiesDeleted: 0, rolesAdded: 2, rolesDeleted: 0 })
+    expect(
+      events.filter((e) => e.endsWith('.saved p') || e.endsWith('.saved q') || e.endsWith('.saved r')),
+    ).toHaveLength(3)
+  })
+
+  // Replace mode deletes what it lists, so a list it cannot read stops it before any write, as in 6.0.0.
+  it.each(['policies', 'roles'] as const)(
+    'in replace mode, stored %s it cannot read stop it before any write',
+    async (which) => {
+      const adapter = new FailsOnWrite({
+        policies: [policy('p', [rule('deny', ['delete'], ['*'])])],
+        roles: [role('member')],
+      })
+      adapter.unreadableNext = which
+      const err = await new IamEngine({ adapter, cacheTTL: 0 }).admin
+        .import(
+          {
+            exportedAt: '',
+            policies: [policy('g', [rule('allow', ['*'], ['*'])])],
+            roles: [role('member')],
+            schemaVersion: 1,
+          } as never,
+          { mode: 'replace' },
+        )
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+      expect(hasIamErrorCode(err, which === 'policies' ? 'IAM_UNREADABLE_POLICY' : 'IAM_UNREADABLE_ROLE')).toBe(true)
+      expect(adapter.writes).toBe(0)
+    },
+  )
 
   // Under `first-applicable` the order of the policy list decides, and the memory adapter lists rows in the order they
   // were written. So there the import keeps the snapshot's order, and a check decides as the snapshot's order says.

@@ -1639,7 +1639,13 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   most one write can do both, no failure leaves the store allowing what neither
   the old rows nor the snapshot allow. `import-validates-before-write.test.ts`
   fails the n-th write for every n, over named cases and 240 drawn at random.
-  On SQL, an import inside `withTransaction` rolls back on any failure. Under
+  On SQL, an import inside `withTransaction` rolls back on any failure. A
+  snapshot id held twice is written once, as its last row (`lastOfEachId`), so
+  the reorder cannot put an allow-only version after a deny of the same id; the
+  counts and events count it once. In `merge` mode a list the adapter cannot
+  read (`storedRowsToPlan`, `readableOrUnknown`) is planned against as unknown:
+  every policy save is taken to drop a deny and an allow, and goes at step 2 in
+  the snapshot's order. `replace` stops at such a list, as 6.0.0 did. Under
   `policyCombine: 'first-applicable'` the engine passes `orderedPolicies`, and
   every policy save goes in the snapshot's order at one step, since there the
   order of the policy list decides and an adapter like memory lists rows in the

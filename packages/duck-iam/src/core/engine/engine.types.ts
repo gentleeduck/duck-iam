@@ -157,7 +157,10 @@ export namespace IamEngineTypes {
     readonly mode?: 'merge' | 'replace'
   }
 
-  /** Policy and role counts added and deleted by {@link IAdmin.import}. */
+  /**
+   * Policy and role counts added and deleted by {@link IAdmin.import}. An id the snapshot holds twice counts once, as
+   * it is written once, as its last row.
+   */
   export interface IImportResult {
     readonly policiesAdded: number
     readonly policiesDeleted: number
