@@ -314,7 +314,7 @@ What can only take access away goes before every other write, and what can only 
 
 In 6.0.0 `'replace'` also deleted first and both modes wrote the snapshot in its own order, so a failure between `deny-old`'s delete and `deny-new`'s write let through what both deny. That no longer happens.
 
-When an import fails, run it again until it succeeds, or run it in a transaction. On a SQL store, run the import inside `withTransaction`, and any failure rolls all of it back:
+When an import fails, run it again until it succeeds, or run it in a transaction. On Drizzle with node-postgres, postgres-js or mysql2, `db.transaction` waits for its callback and rolls back when it throws, so any failure undoes the whole import:
 
 ```ts
 const pending = await db.transaction(async (tx) => {
@@ -324,6 +324,8 @@ const pending = await db.transaction(async (tx) => {
 })
 await pending.flush()
 ```
+
+better-sqlite3 and `bun:sqlite` run a transaction synchronously, so they cannot hold an import, which is async. better-sqlite3 throws `Transaction function cannot return a promise` and rolls back at once, and `bun:sqlite` commits at once. Either way the import goes on outside the transaction, and a failure is not rolled back; on better-sqlite3 it also becomes an unhandled rejection. There, run a failed import again until it succeeds.
 
 `schemaVersion` must be exactly `1`. Anything else throws before a single write: the coded `IamError` `IAM_ENGINE_SNAPSHOT_VERSION_UNSUPPORTED` (`meta: { got }`, `got` formatted through the same 64-char-truncating, shape-only interpolation described above - e.g. `` got: "string 'v2'" ``). A `policies`/`roles` field that is not an array throws `IAM_ENGINE_SNAPSHOT_FIELD_INVALID` (`meta: { field }`) instead.
 
@@ -373,7 +375,7 @@ Admin is the right surface for admin UIs, internal scripts, and IdP or SCIM sync
 
 ## Gotchas
 
-- **`import` checks everything before it writes anything**, so a malformed snapshot cannot half-apply. It is still not transactional across the adapter: a store that fails partway keeps the rows written before. When at most one write can both add access and take it away, such as a role save that changes what the role grants, what is left allows nothing that neither side allows; with more, it can, as in 6.0.0. Run a failed import again until it succeeds, or on SQL run it inside `withTransaction`. The import's mutation events are buffered and emitted only after every write lands, in the order of the writes, so an import that throws does not report a history of the rows that happened to go first.
+- **`import` checks everything before it writes anything**, so a malformed snapshot cannot half-apply. It is still not transactional across the adapter: a store that fails partway keeps the rows written before. When at most one write can both add access and take it away, such as a role save that changes what the role grants, what is left allows nothing that neither side allows; with more, it can, as in 6.0.0. Run a failed import again until it succeeds, or run it inside `withTransaction` on Drizzle with node-postgres, postgres-js or mysql2. better-sqlite3 and `bun:sqlite` cannot hold it, since their transactions are synchronous. The import's mutation events are buffered and emitted only after every write lands, in the order of the writes, so an import that throws does not report a history of the rows that happened to go first.
 - **`revokeRole` without a scope removes every scope.** That is not a bug; passing `undefined` is not the same as passing an unscoped grant.
 - **`assignRole` is idempotent on every shipped adapter.** A repeat grant is a no-op, not an error.
 - **`setAttributes` merges, and the merge is not transactional.** Concurrent writers to the same subject can lose data.

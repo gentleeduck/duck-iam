@@ -1645,8 +1645,13 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   reading `secret` into a permission of `reader` saves the policy at `both` and
   the role at `roleSave`, and a failure between them lets whoever lacks `reader`
   read it. So can a permission moved from one role to another, or two rewritten
-  policies that each drop a deny the other brings. On SQL, an import inside
-  `withTransaction` rolls back on any failure. A
+  policies that each drop a deny the other brings. Inside `withTransaction` any
+  failure rolls the import back on a driver whose transaction awaits its
+  callback: Drizzle's node-postgres, postgres-js and mysql2 sessions do.
+  better-sqlite3 and `bun:sqlite` run the callback synchronously, so the import
+  runs outside the transaction: better-sqlite3 throws `Transaction function
+  cannot return a promise` and rolls back at once, and `bun:sqlite` commits at
+  once. A
   snapshot id held twice is written once, as its last row (`lastOfEachId`), so
   the reorder cannot put an allow-only version after a deny of the same id; the
   counts and events count it once. The policy steps need the stored policies:

@@ -91,8 +91,11 @@ changes the role's permissions, parents or scope is such a write. With two or mo
 through what both sides deny, as in 6.0.0. A merge that moves a policy's deny on reading `secret` into a permission of
 the role `reader` saves the policy first, so a failure at the role save lets users without `reader` read the secret.
 Moving a permission from one role to another is the same: between the two role saves no role holds it, so a policy that
-allows it to everyone lets everyone do it. If an import fails, run it again until it succeeds, or on SQL run it inside
-`withTransaction`, and any failure rolls all of it back. The import also asks the adapter about every id
+allows it to everyone lets everyone do it. If an import fails, run it again until it succeeds, or run it in a
+transaction. On Drizzle with node-postgres, postgres-js or mysql2, an import through `engine.withTransaction(tx)` inside
+`db.transaction(async (tx) => ...)` is rolled back on any failure. better-sqlite3 and `bun:sqlite` run transactions
+synchronously and cannot hold it: better-sqlite3 throws `Transaction function cannot return a promise`, and on both the
+import goes on outside the transaction. The import also asks the adapter about every id
 before its first write, through the new optional `IAdapter.assertWritableId`. The HTTP adapter's refuses an id it
 cannot put in a URL, such as `team/a`, with `IAM_HTTP_ID_INVALID`. In 6.0.0 a `replace` import had deleted `deny-old` by
 then, and wrote nothing. The import's mutation events follow the new order of its writes. Under

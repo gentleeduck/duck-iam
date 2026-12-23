@@ -127,7 +127,9 @@ export namespace IamEngineTypes {
      * only add it last, so when at most one write can do both, what is left allows nothing that neither the old rows
      * nor the snapshot allow. A role save that changes what the role grants is such a write: with a policy save that
      * drops a deny the role brings back, a failure between them lets through what both sides deny, as in 6.0.0. Run a
-     * failed import again, or inside `withTransaction`, where a failure on SQL rolls all of it back.
+     * failed import again, or inside `withTransaction` on a driver whose transaction awaits its callback, such as
+     * node-postgres under Drizzle. better-sqlite3 and `bun:sqlite` run transactions synchronously, so the import runs
+     * outside them.
      */
     import(
       snapshot: ISnapshot<TAction, TResource, TRole, TScope>,
