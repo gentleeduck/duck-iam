@@ -152,11 +152,11 @@ is fixed. An HTTP server that returns a row twice, from a join for example, now 
 id once.
 
 **`getEffectiveRoles()` rejects where every check denies on a stored row**, as `explain()` does: a policy or role that
-cannot be read, or two with one id. It rejects with `IAM_POLICY_COMPILE_FAILED`, and `onPolicyError` names the row.
-It also stops at the caps where every check denies: past the table cap with `IAM_TABLE_TOO_LARGE`, as `explain()`
-does, and past `maxPolicies` with `IAM_ENGINE_ROW_CAP_EXCEEDED`. It used to answer with roles that the checks refuse,
-such as an `admin` that a copy of `viewer` inherits. If you show its list in a UI, its catch now also sees a broken
-store.
+cannot be read, or two with one id. It rejects with `IAM_POLICY_COMPILE_FAILED`, and `onPolicyError` names the row. It
+used to answer with roles that the checks refuse, such as an `admin` that a copy of `viewer` inherits. It also rejects
+where the checks' load stops at a cap and every check denies: with `IAM_TABLE_TOO_LARGE` past `IAM_MAX_TABLE_PAIRS`,
+and with `IAM_ENGINE_ROW_CAP_EXCEEDED` past `maxPolicies`. 6.0.0 read no policies in `getEffectiveRoles` and returned
+the roles in both cases. If you show its list in a UI, its catch now also sees a broken store.
 
 **The HTTP adapter's `timeoutMs` covers the body.** It used to stop at the headers. A server that sent its headers and
 then stalled held the check until the engine's `adapterTimeoutMs`, 5 seconds by default, and the read was not retried.
