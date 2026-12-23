@@ -153,9 +153,10 @@ id once.
 
 **`getEffectiveRoles()` rejects where every check denies on a stored row**, as `explain()` does: a policy or role that
 cannot be read, or two with one id. It rejects with `IAM_POLICY_COMPILE_FAILED`, and `onPolicyError` names the row.
-Past the table cap it rejects with `IAM_TABLE_TOO_LARGE`, as `explain()` does. It used to answer with roles that the
-checks refuse, such as an `admin` that a copy of `viewer` inherits. If you show its list in a UI, its catch now also
-sees a broken store.
+It also stops at the caps where every check denies: past the table cap with `IAM_TABLE_TOO_LARGE`, as `explain()`
+does, and past `maxPolicies` with `IAM_ENGINE_ROW_CAP_EXCEEDED`. It used to answer with roles that the checks refuse,
+such as an `admin` that a copy of `viewer` inherits. If you show its list in a UI, its catch now also sees a broken
+store.
 
 **The HTTP adapter's `timeoutMs` covers the body.** It used to stop at the headers. A server that sent its headers and
 then stalled held the check until the engine's `adapterTimeoutMs`, 5 seconds by default, and the read was not retried.
