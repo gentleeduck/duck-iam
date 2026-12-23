@@ -985,7 +985,7 @@ store refuses. `assignRole` refuses such a role or scope with
 `IAM_REDIS_ASSIGNMENT_ENCODING_INVALID`. The engine's `import` checks every row
 the same way before it writes any. A grant can still be taken
 away: `revokeRole` with such an id looks for the member as Redis keeps it
-(`asRedisKeepsIt`, the same as `Buffer.from(id, 'utf8').toString('utf8')`), and
+(`asKeptAsUtf8`, the same as `Buffer.from(id, 'utf8').toString('utf8')`), and
 `deleteRole` sweeps the grants in that form. It strips an `inherits` edge when
 the edge and the deleted id are the same as Redis keeps them, so a delete by
 `r\uFFFD`, the form a UI shows, takes out an edge written `r\uD800`.
