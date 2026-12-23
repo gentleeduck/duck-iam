@@ -818,14 +818,19 @@ but reads back the same, so that answer would look like a write. `_disinherit`
 reports such a row and throws at once. Without `eval`, or when the server
 refuses the script (`isEvalRefused`: `NOPERM`, or `ERR unknown command`), it is
 `_setFieldIfReadAgain`, `_latestField` just before the `HSET`, which leaves a
-`saveRole` that lands between those two commands lost. Up to 6.0.0 `deleteRole`
-sent no `EVAL` here, so a refusal does not make it reject: once that write has
-run, `_warnEvalRefused` warns once per adapter, and the script is tried again on
-each later write, so granting `+eval` closes the race. Any other error of the
-script is thrown. A row that changed since it was read is rewritten from what it
-holds now, `REWRITE_TRIES` (5) writes at most, and then the row is reported and
-the rewrite throws. A row that is gone stays gone. Up to 6.0.0 the rewrite wrote
-the copies it read at the start back, so a `saveRole` that landed meanwhile was
+`saveRole` that lands between those two commands lost. A `deleteRole` of that
+role that lands there is undone by the `HSET`, which creates the field again and
+answers 1, so the outcome says `created`. `_removeStoredAgain` then reads the
+row again, `HDEL`s it while it holds what was written, and reports it either
+way, which leaves a `saveRole` that lands between that read and the `HDEL`
+removed with it. Up to 6.0.0 `deleteRole` sent no `EVAL` here, so a refusal does
+not make it reject: once that write has run, `_warnEvalRefused` warns once per
+adapter, and the script is tried again on each later write, so granting `+eval`
+closes these races. Any other error of the script is thrown. A row that changed
+since it was read is rewritten from what it holds now, `REWRITE_TRIES` (5)
+writes at most, and then the row is reported and the rewrite throws. A row that
+is gone when it is read again stays gone. Up to 6.0.0 the rewrite wrote the
+copies it read at the start back, so a `saveRole` that landed meanwhile was
 undone, a permission it took away included, and a role deleted meanwhile was
 stored again.
 

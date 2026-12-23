@@ -27,6 +27,7 @@ export namespace IamRedis {
     get(key: string): Promise<string | null>
     set(key: string, value: string): Promise<unknown>
     del(...keys: string[]): Promise<number>
+    /** Answers how many fields it created, 0 for an update, as Redis does: `deleteRole` without `eval` relies on it. */
     hset(key: string, field: string, value: string): Promise<number>
     hget(key: string, field: string): Promise<string | null>
     hdel(key: string, ...fields: string[]): Promise<number>
@@ -473,8 +474,12 @@ export class IamRedisAdapter<
             `inherits edge to "${deletedId}"`,
         )
       }
-      const outcome = await this._setFieldIfHeld(this._rolesKey(), rowId, raw, JSON.stringify(stripped))
-      if (outcome.written) return
+      const next = JSON.stringify(stripped)
+      const outcome = await this._setFieldIfHeld(this._rolesKey(), rowId, raw, next)
+      if (outcome.written) {
+        if (outcome.created) await this._removeStoredAgain(rowId, next, deletedId)
+        return
+      }
       // SECURITY: Lua compares the bytes Redis keeps, the client what it decoded. A row that is not UTF-8, written by
       // another client, reads back the same while it never compares equal, so it is not written. Taken for a write,
       // it would keep its edge to the deleted role, and nothing would say so.
@@ -517,28 +522,68 @@ export class IamRedisAdapter<
       this._warnEvalRefused(error)
       return outcome
     }
-    if (reply === 1) return { written: true }
+    // The script writes only over a field that holds what was read, so it never creates one.
+    if (reply === 1) return { created: false, written: true }
     if (reply !== null && typeof reply !== 'string') throw unreadableReply('EVAL')
     return { held: reply, written: false }
   }
 
-  /** {@link _setFieldIfHeld} without `eval`: the field is read again just before the `HSET`, which leaves a race. */
+  /**
+   * {@link _setFieldIfHeld} without `eval`: the field is read again just before the `HSET`, which leaves a race. A
+   * field deleted between the two is created by the `HSET`, which answers 1 then, so the outcome says so.
+   */
   private async _setFieldIfReadAgain(key: string, field: string, expected: string, next: string): Promise<SetOutcome> {
     const held = await this._latestField(key, field)
     if (held !== expected) return { held, written: false }
-    await this._client.hset(key, field, next)
-    return { written: true }
+    const created = (await this._client.hset(key, field, next)) === 1
+    return { created, written: true }
+  }
+
+  /**
+   * Role `rowId` was deleted between the read again and the `HSET` of {@link _setFieldIfReadAgain}, so that write
+   * stored it again, its permissions included. It is removed again while it holds what was written, and reported
+   * either way.
+   * NOTE: without `eval` the check and the `HDEL` are two commands, so a `saveRole` of that role that lands between
+   * them is removed with it.
+   */
+  private async _removeStoredAgain(rowId: string, written: string, deletedId: string): Promise<void> {
+    const key = this._rolesKey()
+    const happened = `role "${rowId}" was deleted while its edge to this role was taken away, and that write`
+    let kept: boolean
+    try {
+      const held = await this._latestField(key, rowId)
+      kept = held !== null && held !== written
+      if (held === written) await this._client.hdel(key, rowId)
+    } catch (error) {
+      this._reportPolicyError(
+        new Error(
+          `${happened} stored it again. It could not be removed again (${serverWords(error)}): delete it again.`,
+        ),
+        `roles:${deletedId}`,
+        'sweep',
+      )
+      throw error
+    }
+    this._reportPolicyError(
+      new Error(
+        kept
+          ? `${happened} stored it again. It has changed since, so it was kept: delete it again unless that ` +
+              'was a save meant to stand.'
+          : `${happened} stored it again for a moment: it was removed again.`,
+      ),
+      `roles:${deletedId}`,
+      'sweep',
+    )
   }
 
   private _warnEvalRefused(error: unknown): void {
     if (this._evalRefusedWarned) return
     this._evalRefusedWarned = true
-    // The server's words without the arguments an unknown-command error repeats, which hold the script and the row.
-    const reason = toErrorMessage(error).split(', with args beginning with')[0]
     console.warn(
-      `[@gentleduck/iam:redis] the server refused EVAL (${reason}), so deleteRole writes each role ` +
-        'that inherits the deleted one back by reading it again just before the HSET. A saveRole that lands between ' +
-        'those two commands is lost. Grant the Redis user +eval to close that race.',
+      `[@gentleduck/iam:redis] the server refused EVAL (${serverWords(error)}), so deleteRole writes each role ` +
+        'that inherits the deleted one back by reading it again just before the HSET. A saveRole of that role that ' +
+        'lands between those two commands is lost, and a deleteRole of it there stores it again for a moment, until ' +
+        'the adapter removes it again and reports it. Grant the Redis user +eval to close those races.',
     )
   }
 
@@ -941,8 +986,18 @@ function unsweptSets(left: readonly string[], firstError: string): string {
 /** How many times the inherits rewrite writes one role row back before it gives up on a row that keeps changing. */
 const REWRITE_TRIES = 5
 
-/** What a compare-and-set did: wrote, or found the field holding something else, `null` once it is gone. */
-type SetOutcome = { readonly written: true } | { readonly written: false; readonly held: string | null }
+/**
+ * What a compare-and-set did: wrote, and whether that created the field, or found the field holding something else,
+ * `null` once it is gone.
+ */
+type SetOutcome =
+  | { readonly written: true; readonly created: boolean }
+  | { readonly written: false; readonly held: string | null }
+
+/** The server's words, without the arguments an unknown-command error repeats, which hold the script and the row. */
+function serverWords(error: unknown): string {
+  return toErrorMessage(error).split(', with args beginning with')[0] as string
+}
 
 /**
  * Whether `error` is the server refusing `EVAL` itself: an ACL without `+eval` answers `NOPERM`, and a server without

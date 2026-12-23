@@ -53,12 +53,16 @@ error. On a server shared with another app, give the adapter a `keyPrefix` of it
 6.0.0. The `inherits` rewrite read every role row once and wrote the changed copies back. A `saveRole` that landed
 meanwhile on a role that inherited the deleted one was undone, a permission it took away included, and a role deleted
 meanwhile was stored again. Each role is now written back only over the row that was read. On a client with `eval`,
-ioredis included, that is one Lua script, which closes the race once the Redis user has `+eval`. Without `eval`, or when
-the server refuses the script, the adapter reads the row again just before it writes, and a save that lands between
-those two commands is still lost. A refused script does not make `deleteRole` reject, so it needs no new permission for
-this: the adapter warns once through `console.warn`, `[@gentleduck/iam:redis] the server refused EVAL (...)`, and goes
-on. Grant `+eval` to close that race. With `eval`, a role row that is not UTF-8, written by another client, cannot be
-compared with what was read, so `deleteRole` reports it and rejects: save that role again, then call `deleteRole` again.
+ioredis included, that is one Lua script, which closes the races once the Redis user has `+eval`. Without `eval`, or
+when the server refuses the script, the adapter reads the row again just before it writes, and a save that lands between
+those two commands is still lost. A delete of that role that lands there is undone by the write, which stores the role
+again for a moment: the adapter sees that from the `HSET` answer, removes the role again unless it changed since, and
+reports it through `onPolicyError`. A save of that role that lands just before that removal is removed with it. So a
+wrapper of your own must answer `hset` as Redis does, 1 only when it created the field. A refused script does not make
+`deleteRole` reject, so it needs no new permission for this: the adapter warns once through `console.warn`,
+`[@gentleduck/iam:redis] the server refused EVAL (...)`, and goes on. Grant `+eval` to close those races. With `eval`, a
+role row that is not UTF-8, written by another client, cannot be compared with what was read, so `deleteRole` reports it
+and rejects: save that role again, then call `deleteRole` again.
 
 **A Redis sweep that could not finish is no longer logged as a malformed row.** With no `onPolicyError`, the reports of
 a `deleteRole` that may have left grants behind went to `console.warn` as

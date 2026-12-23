@@ -1482,6 +1482,121 @@ describe("deleteRole's inherits rewrite writes a role back only over the row it 
     expect(await adapter.getRole('editor')).toBeNull()
   })
 
+  // SECURITY: without the script, a deleteRole of the inheriting role itself that lands between the read again and the
+  // HSET is undone by that HSET, which stores the deleted row again, its permissions included. Nobody holds it, since
+  // that deleteRole swept its grants, but the role is there to grant again, and nothing said so.
+  const readingAgain = [clients[0], clients[2]] as const
+
+  /** Runs `during` once, right after the rewrite has read role `editor` again, before it writes the row back. */
+  function justBeforeTheWrite(client: IamRedis.ILike, during: () => Promise<unknown>): void {
+    const hget = client.hget.bind(client)
+    let fired = false
+    client.hget = async (key: string, field: string) => {
+      const row = await hget(key, field)
+      if (!fired && key === 'iam:roles' && field === 'editor') {
+        fired = true
+        await during()
+      }
+      return row
+    }
+  }
+
+  /** Runs `during` once, right after the first `HSET` of role `editor`. */
+  function rightAfterTheWrite(client: IamRedis.ILike, during: () => Promise<unknown>): void {
+    const hset = client.hset.bind(client)
+    let fired = false
+    client.hset = async (key: string, field: string, value: string) => {
+      const added = await hset(key, field, value)
+      if (!fired && key === 'iam:roles' && field === 'editor') {
+        fired = true
+        await during()
+      }
+      return added
+    }
+  }
+
+  const STORED_AGAIN =
+    'roles:admin: role "editor" was deleted while its edge to this role was taken away, and that write'
+
+  it.each(readingAgain)(
+    '%s: a deleteRole of that role just before the write is undone again, and reported',
+    async (_label, make) => {
+      const client = make()
+      const { adapter, errors } = setup(client)
+      await adapter.saveRole(ADMIN)
+      await adapter.saveRole(v1)
+      await adapter.assignRole('erin', 'editor')
+      justBeforeTheWrite(client, () => adapter.deleteRole('editor'))
+
+      await adapter.deleteRole('admin')
+
+      expect(await client.hget('iam:roles', 'editor')).toBeNull()
+      expect(await adapter.getSubjectRoles('erin')).toEqual([])
+      expect(errors).toEqual([`${STORED_AGAIN} stored it again for a moment: it was removed again.`])
+    },
+  )
+
+  it.each(readingAgain)('%s: a save of that role right after the write is kept, and reported', async (_label, make) => {
+    const client = make()
+    const { adapter, errors } = setup(client)
+    await adapter.saveRole(ADMIN)
+    await adapter.saveRole(v1)
+    justBeforeTheWrite(client, () => adapter.deleteRole('editor'))
+    rightAfterTheWrite(client, () => adapter.saveRole(v2))
+
+    await adapter.deleteRole('admin')
+
+    expect((await adapter.getRole('editor'))?.name).toBe('Editor v2')
+    expect(errors).toEqual([
+      `${STORED_AGAIN} stored it again. It has changed since, so it was kept: delete it again unless that was a save meant to stand.`,
+    ])
+  })
+
+  it('a row stored again that cannot be removed again is reported, and deleteRole rejects once the grants are swept', async () => {
+    const client = new FakeIoredis(new AuthFakeRedis())
+    const { adapter, errors } = setup(client)
+    await grantAll(adapter)
+    await adapter.saveRole(v1)
+    justBeforeTheWrite(client, () => adapter.deleteRole('editor'))
+    const hdel = client.hdel.bind(client)
+    rightAfterTheWrite(client, async () => {
+      client.hdel = async () => {
+        throw new Error("NOPERM User iam has no permissions to run the 'hdel' command")
+      }
+    })
+
+    await expect(adapter.deleteRole('admin')).rejects.toThrow(/'hdel' command/)
+
+    client.hdel = hdel
+    expect((await adapter.getRole('editor'))?.inherits ?? []).toEqual([])
+    expect(errors).toEqual([
+      `${STORED_AGAIN} stored it again. It could not be removed again (NOPERM User iam has no permissions to run the 'hdel' command): delete it again.`,
+    ])
+    expect(await heldAfterRecreate(adapter)).toEqual([])
+  })
+
+  it('control: with eval, a deleteRole of that role just before the script leaves it deleted, and reports nothing', async () => {
+    const cluster = new FakeCluster()
+    const { adapter, errors } = setup(cluster)
+    await adapter.saveRole(ADMIN)
+    await adapter.saveRole(v1)
+    const run = cluster.eval.bind(cluster)
+    let fired = false
+    cluster.eval = async (script: string, numkeys: number, ...keysAndArgs: string[]) => {
+      if (!fired && script.includes('HSET')) {
+        fired = true
+        await adapter.deleteRole('editor')
+      }
+      return run(script, numkeys, ...keysAndArgs)
+    }
+
+    await adapter.deleteRole('admin')
+
+    expect(fired).toBe(true)
+    expect(await cluster.hget('iam:roles', 'editor')).toBeNull()
+    expect(errors).toEqual([])
+  })
+
   it('with eval, a saveRole that lands just before the write is kept as well', async () => {
     const cluster = new FakeCluster()
     const { adapter } = setup(cluster)
