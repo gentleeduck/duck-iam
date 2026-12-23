@@ -48,9 +48,9 @@ create table iam_subject_attrs (
 
 interface IGates {
   /** Awaited before the statement executes. */
-  before?: (sql: string) => Promise<void> | void
+  before?: (sql: string, params: readonly unknown[]) => Promise<void> | void
   /** Awaited after it executes, before its rows are handed back to drizzle. */
-  after?: (sql: string) => Promise<void> | void
+  after?: (sql: string, params: readonly unknown[]) => Promise<void> | void
 }
 
 /**
@@ -62,15 +62,15 @@ function makeEngine(log: string[], gates?: IGates, { ddl = DDL, foreignKeys = tr
   raw.exec(ddl)
   const db = drizzle(async (sql, params, method) => {
     log.push(sql)
-    await gates?.before?.(sql)
+    await gates?.before?.(sql, params)
     const stmt = raw.prepare(sql)
     if (method === 'run') {
       stmt.run(...(params as never[]))
-      await gates?.after?.(sql)
+      await gates?.after?.(sql, params)
       return { rows: [] }
     }
     const rows = stmt.all(...(params as never[])).map((r) => Object.values(r as object))
-    await gates?.after?.(sql)
+    await gates?.after?.(sql, params)
     return { rows: method === 'get' ? (rows[0] ?? []) : rows }
   })
   return { db, raw }
@@ -568,6 +568,135 @@ describe.each([
     expect(grantsOf('temp')).toEqual([])
     await adapter.saveRole(role('temp', 'Temp again'))
     expect(await adapter.getSubjectRoles('mallory')).toEqual([])
+  })
+})
+
+// SECURITY: deleteRole reads every role once, then writes each one that inherited the deleted role back without that
+// edge. Up to 6.0.0 that write set `inherits` over whatever the row held by then, so an inherit an admin took away
+// meanwhile came back, and with it the permissions of that parent.
+describe('deleteRole takes an inherits edge away without undoing a write made meanwhile, against a real SQLite engine', () => {
+  const staff: AccessControl.IRole<string, string, string> = {
+    description: '',
+    id: 'staff',
+    inherits: ['editor', 'viewer'],
+    name: 'Staff',
+    permissions: [
+      { action: 'read', resource: 'comment' },
+      { action: 'write', resource: 'comment' },
+    ],
+  }
+  /** The rewrite's read: every role, with no `where`. */
+  const isRewriteRead = (sql: string) => /^\s*select [^;]* from "iam_roles"\s*$/i.test(sql)
+  const isRewrite = (sql: string) => /^\s*update "iam_roles" set [^;]*"inherits" = /i.test(sql)
+
+  /** viewer, editor, and staff, which inherits both. The gates run another admin's write inside the rewrite. */
+  async function seeded(onPolicyError?: (err: Error) => void) {
+    let onRead: (() => Promise<unknown>) | undefined
+    let onWrite: ((params: readonly unknown[]) => void) | undefined
+    const { db, raw } = makeEngine([], {
+      after: async (sql) => {
+        if (onRead === undefined || !isRewriteRead(sql)) return
+        const write = onRead
+        onRead = undefined
+        await write()
+      },
+      before: (sql, params) => {
+        if (isRewrite(sql)) onWrite?.(params)
+      },
+    })
+    const adapter = adapterFor('sqlite', db, onPolicyError)
+    for (const r of [role('viewer', 'Viewer'), role('editor', 'Editor'), staff]) await adapter.saveRole(r)
+    return {
+      adapter,
+      /** Runs `write` on the same database just before each write of the rewrite. */
+      beforeEachRewrite: (write: (params: readonly unknown[]) => void) => {
+        onWrite = write
+      },
+      /** Runs `write` once the rewrite has read the roles, before it writes any of them back. */
+      onceTheRolesAreRead: (write: () => Promise<unknown>) => {
+        onRead = write
+      },
+      raw,
+    }
+  }
+
+  // SECURITY: written back, the inherit the admin took away grants the parent's permissions again.
+  it('keeps an inherit a saveRole took away meanwhile', async () => {
+    const { adapter, onceTheRolesAreRead } = await seeded()
+    onceTheRolesAreRead(() => adapter.saveRole({ ...staff, inherits: ['editor'] }))
+    await adapter.deleteRole('editor')
+    expect((await adapter.getRole('staff'))?.inherits ?? []).toEqual([])
+  })
+
+  it('CONTROL: keeps a permission a saveRole took away meanwhile', async () => {
+    const { adapter, onceTheRolesAreRead } = await seeded()
+    const fewer = { ...staff, permissions: [{ action: 'read', resource: 'comment' }] }
+    onceTheRolesAreRead(() => adapter.saveRole(fewer))
+    await adapter.deleteRole('editor')
+    expect(await adapter.getRole('staff')).toEqual({ ...fewer, inherits: ['viewer'] })
+  })
+
+  it('CONTROL: does not store again a role another admin deleted meanwhile', async () => {
+    const { adapter, onceTheRolesAreRead } = await seeded()
+    onceTheRolesAreRead(() => adapter.deleteRole('staff'))
+    await adapter.deleteRole('editor')
+    expect((await adapter.listRoles()).map((r) => r.id)).toEqual(['viewer'])
+  })
+
+  it('reports a role that changed before each of five writes and rejects, once the others have lost the edge', async () => {
+    const onPolicyError = vi.fn()
+    const { adapter, beforeEachRewrite, raw } = await seeded(onPolicyError)
+    await adapter.saveRole({ ...role('lead', 'Lead'), inherits: ['editor'] })
+    let writesOfStaff = 0
+    // Another admin stores staff's parents just before each write of it, each time in the other order.
+    beforeEachRewrite((params) => {
+      if (!params.includes('staff')) return
+      const parents = ++writesOfStaff % 2 === 1 ? '["viewer","editor"]' : '["editor","viewer"]'
+      raw.prepare("update iam_roles set inherits = ? where id = 'staff'").run(parents)
+    })
+    const outcome = await adapter.deleteRole('editor').then(
+      () => 'resolved',
+      (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    )
+    expect({
+      lead: (await adapter.getRole('lead'))?.inherits ?? [],
+      outcome,
+      reports: onPolicyError.mock.calls.map(([err, ctx]: unknown[]) => [(err as Error).message, ctx]),
+      writesOfStaff,
+    }).toEqual({
+      lead: [],
+      outcome:
+        'IamDrizzleAdapter: role "staff" changed before each of 5 writes that would take away its inherits edge to ' +
+        '"editor"',
+      reports: [
+        [
+          'the role was deleted but role "staff" may still inherit it: that row changed before each of 5 writes. ' +
+            'Call deleteRole again.',
+          { adapter: 'drizzle', rowId: 'roles:editor' },
+        ],
+      ],
+      writesOfStaff: 5,
+    })
+  })
+
+  // SECURITY: a role that keeps the edge gives its holders a role saved again under the deleted id.
+  it('goes on past a role row it cannot read, and rejects with IAM_UNREADABLE_ROLE once the others lost the edge', async () => {
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db, () => {})
+    for (const r of [role('viewer', 'Viewer'), role('editor', 'Editor')]) await adapter.saveRole(r)
+    // Read before staff. Its `permissions` is not JSON, so the adapter cannot read the row.
+    raw
+      .prepare("insert into iam_roles (id, name, permissions, inherits) values (?, 'Broken', '[{\"action\":', ?)")
+      .run('broken', '["editor"]')
+    await adapter.saveRole(staff)
+    const refused = await adapter.deleteRole('editor').then(
+      () => false,
+      (err: unknown) => hasIamErrorCode(err, 'IAM_UNREADABLE_ROLE'),
+    )
+    expect({ refused, staff: (await adapter.getRole('staff'))?.inherits ?? [] }).toEqual({
+      refused: true,
+      staff: ['viewer'],
+    })
   })
 })
 

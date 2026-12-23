@@ -100,6 +100,9 @@ export namespace IamDrizzle {
   }
 }
 
+/** How many times the inherits rewrite writes one role row back before it gives up on a row that keeps changing. */
+const REWRITE_TRIES = 5
+
 /**
  * Optional `ops` this process has already warned about.
  * NOTE: module-level because `withClient` re-creates the adapter per transaction; per-instance would warn on each one.
@@ -708,15 +711,73 @@ export class IamDrizzleAdapter<
     await this._dropGrantsOf(id)
     await this._db.delete(this._t.roles).where(this._eq(this._t.roles.id, id))
     await this._dropGrantsOf(id)
+    await this._disinheritEverywhere(id)
+  }
+
+  /**
+   * Writes every role that inherits `deletedId` back without that edge. A row it cannot read or write does not stop the
+   * others; the first error is thrown once they are done.
+   */
+  private async _disinheritEverywhere(deletedId: string): Promise<void> {
+    let failure: { error: unknown } | undefined
     for (const row of await this._selectAll<IamDrizzle.RoleRow>(this._t.roles)) {
-      const role = this._safeParseRole(row)
-      const stripped = iamRoleWithoutInherit(role, id)
-      if (stripped === null) continue
-      await this._db
-        .update(this._t.roles)
-        .set({ inherits: encodeJson(stripped.inherits ?? [], this._json) })
-        .where(this._eq(this._t.roles.id, stripped.id))
+      try {
+        await this._disinherit(row, deletedId)
+      } catch (error) {
+        failure ??= { error }
+      }
     }
+    if (failure !== undefined) throw failure.error
+  }
+
+  /**
+   * Takes the edge to `deletedId` out of the `inherits` of role row `read`, only while the row still holds what was read.
+   * SECURITY: the rows are read once for the whole rewrite. Up to 6.0.0 `inherits` was set over whatever the row held by
+   * then, so an inherit a `saveRole` took away meanwhile came back. The row is read again after each write, and one that
+   * still inherits `deletedId` is written from what it holds now, {@link REWRITE_TRIES} times at most. An `UPDATE`
+   * creates no row, so a role deleted meanwhile stays deleted.
+   */
+  private async _disinherit(read: IamDrizzle.RoleRow, deletedId: string): Promise<void> {
+    const roles = this._t.roles
+    let row: IamDrizzle.RoleRow | undefined = read
+    for (let tries = 0; row !== undefined; tries++) {
+      const stripped = iamRoleWithoutInherit(this._safeParseRole(row), deletedId)
+      if (stripped === null) return
+      if (tries === REWRITE_TRIES) {
+        this._reportPolicyError(
+          new Error(
+            `the role was deleted but role "${row.id}" may still inherit it: that row changed before each of ` +
+              `${REWRITE_TRIES} writes. Call deleteRole again.`,
+          ),
+          `roles:${deletedId}`,
+        )
+        throw new Error(
+          `IamDrizzleAdapter: role "${row.id}" changed before each of ${REWRITE_TRIES} writes that would take away its ` +
+            `inherits edge to "${deletedId}"`,
+        )
+      }
+      await this._db
+        .update(roles)
+        .set({ inherits: encodeJson(stripped.inherits ?? [], this._json) })
+        .where(this._and(this._eq(roles.id, row.id), this._inheritsStillHold(row.inherits)))
+      row = await this._selectExact<IamDrizzle.RoleRow, 'id'>(roles, 'id', row.id, 'skip')
+    }
+  }
+
+  /**
+   * A condition that holds while a role row's `inherits` is still `read`, the value read from it.
+   * NOTE: per dialect, since a JSON column does not compare with a parameter alike on each. Postgres has no `=` for
+   * `json`, and MySQL reads a string parameter as a JSON string, so a plain `=` would never hold there. Both compare
+   * the values as JSON, which for a list of ids is exact and in order. SQLite compares the text the column holds with
+   * the text read from it, through the column's own encoding.
+   */
+  private _inheritsStillHold(read: unknown): SQL | undefined {
+    const column: SQLWrapper = this._t.roles.inherits
+    if (this._dialect === 'sqlite') return this._eq(column, read)
+    const text = typeof read === 'string' ? read : JSON.stringify(read)
+    if (this._dialect === 'mysql') return sql`cast(${column} as json) = cast(${text} as json)`
+    // `to_jsonb` reads `jsonb`, `json` and a `text[]` of your own alike; a `text` column holds the JSON as text.
+    return this._json === 'string' ? sql`${column}::jsonb = ${text}::jsonb` : sql`to_jsonb(${column}) = ${text}::jsonb`
   }
 
   /** Deduplicated IDs of the subject's active *unscoped* roles; scoped ones come from `getSubjectScopedRoles`. */

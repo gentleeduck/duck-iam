@@ -61,6 +61,17 @@ function isNullCond(c: unknown): c is { type: 'isNull'; args: [{ name: string }]
 /** `eq` as the column's collation reads it: exact unless a mock says otherwise. */
 type Same = (stored: unknown, asked: unknown) => boolean
 
+/**
+ * The JSON text the adapter compares a role row's `inherits` with, in its rewrite: `to_jsonb(col) = $1::jsonb` and
+ * `col::jsonb = $1::jsonb` on Postgres, `cast(col as json) = cast(? as json)` on MySQL. `undefined` for anything else.
+ */
+function inheritsComparedWith(c: unknown): string | undefined {
+  if (typeof c !== 'object' || c === null || !('queryChunks' in c) || !Array.isArray(c.queryChunks)) return undefined
+  const chunks: unknown[] = c.queryChunks
+  const names = chunks.some((k) => typeof k === 'object' && k !== null && Reflect.get(k, 'name') === 'inherits')
+  return names ? chunks.find((k): k is string => typeof k === 'string') : undefined
+}
+
 function rowMatches(row: Row, cond: unknown, same: Same = (stored, asked) => stored === asked): boolean {
   if (!cond) return true
   if (isAnd(cond)) return cond.args.every((sub) => rowMatches(row, sub, same))
@@ -75,6 +86,12 @@ function rowMatches(row: Row, cond: unknown, same: Same = (stored, asked) => sto
   if (isEq(cond)) {
     const [col, val] = cond.args
     return same(row[col.name], val)
+  }
+  const compared = inheritsComparedWith(cond)
+  if (compared !== undefined) {
+    // As `jsonb` and MySQL's JSON compare: the values, whether the row holds them as JSON or as its text.
+    const held = typeof row.inherits === 'string' ? JSON.parse(row.inherits) : row.inherits
+    return JSON.stringify(held) === JSON.stringify(JSON.parse(compared))
   }
   return false
 }
@@ -92,7 +109,7 @@ function makeDrizzleMock(): {
 
   const tableRefs = {
     policies: { id: { name: 'id' } },
-    roles: { id: { name: 'id' } },
+    roles: { id: { name: 'id' }, inherits: { name: 'inherits' } },
     assignments: {
       id: { name: 'id' },
       subjectId: { name: 'subjectId' },
@@ -292,6 +309,7 @@ function makeMysqlMock({ collation = 'exact' }: { collation?: 'exact' | 'folding
     roles: {
       createdBy: varchar191('createdBy'),
       id: varchar191('id'),
+      inherits: { name: 'inherits' },
       scope: varchar191('scope'),
       updatedBy: varchar191('updatedBy'),
     },
