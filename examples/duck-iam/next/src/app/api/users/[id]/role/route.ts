@@ -30,7 +30,11 @@ export const POST = route(
         .limit(1)
       if (!target) return Response.json({ error: 'not found' }, { status: 404 })
 
-      await setRole(getEngine(), db, targetId, roleId, scope)
+      // The guard around this handler only asked whether the caller manages roles at all. The
+      // role-ceiling policy, which setRole asks, refuses a role or a user ranked at or above the caller.
+      if (!(await setRole(getEngine(), session.id, targetId, roleId, scope))) {
+        return Response.json({ error: 'you can only grant or take away roles ranked below your own' }, { status: 403 })
+      }
       return Response.json({ ok: true, userId: targetId, roleId, scope })
     },
     {

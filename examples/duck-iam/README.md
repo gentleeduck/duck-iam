@@ -25,11 +25,16 @@ per backend:
   `isOrderStatus` — `orders.status` is a plain `text` column with no Postgres CHECK behind it, so
   every framework's `PATCH /orders/:id` validates against this guard before writing.
 - `@examples/duck-iam-shared/iam` — the `createIam` schema, roles, the `deny-self-account-delete`
-  policy, `buildEngine(db)` (wraps a caller-supplied `NodePgDatabase` in an `IamDrizzleAdapter`,
-  `dialect: 'pg'` the default), and two helpers so every framework's `POST /users/:id/role`
-  handler shares one implementation: `isAppRole` and `setRole(engine, db, targetId, roleId,
-  scope)` (revokes every other role the target holds in that scope before assigning the new one —
-  `assignRole` alone is additive RBAC, but DuckMarket's model is one role per company).
+  and `role-ceiling` policies, `buildEngine(db)` (wraps a caller-supplied `NodePgDatabase` in an
+  `IamDrizzleAdapter`, `dialect: 'pg'` the default), and two helpers so every framework's
+  `POST /users/:id/role` handler shares one implementation: `isAppRole` and `setRole(engine,
+  actorId, targetId, roleId, scope)`. `setRole` asks the engine whether the actor may make the
+  change, and returns `false` without writing anything when the `role-ceiling` policy refuses it;
+  the handler then answers `403`. When the database holds no `role-ceiling` policy at all, it
+  throws without writing anything, so the handler answers `500` and the server logs that
+  `bun run db:seed` loads the policy. Otherwise it revokes every other role the target holds in
+  that scope before assigning the new one (`assignRole` alone is additive RBAC, but DuckMarket's
+  model is one role per company).
 - `@examples/duck-iam-shared/auth` — `buildAuth(db)`, wiring `@gentleduck/auth`'s
   `drizzlePgAdapter`, a `passwords()` provider, and a cookie transport over the same `db`; and
   `resolveIdentityId(auth, headers)`, the one place every framework's session middleware calls
@@ -49,10 +54,13 @@ per backend:
   table's plain `text` column checks that an email looks like one — and `readTrimmedString(body,
   key)`, used for every free-text name (`signUp`'s `name`/`companyName`, a company's or product's
   `name`), which trims and rejects whitespace-only input `readString` would otherwise accept.
-- `@examples/duck-iam-shared/deletion-guards` — `companyHasUsers(db, companyId)` and
-  `userOwnsRows(db, userId)`. None of the domain FKs cascade, so `DELETE /companies/:id` and
-  `DELETE /users/:id` check first and answer `409 Conflict` when the target still has dependents,
-  instead of letting Postgres refuse the statement with an unhandled constraint-violation error.
+- `@examples/duck-iam-shared/deletion-guards` — `companyHasUsers(db, companyId)`,
+  `userOwnsRows(db, userId)`, and `deleteCompanyUser(db, companyId, userId)`, the one
+  implementation of every framework's `DELETE /users/:id`. None of the domain FKs cascade, so
+  `DELETE /companies/:id` and `DELETE /users/:id` check first and answer `409 Conflict` when the
+  target still has dependents, instead of letting Postgres refuse the statement with an unhandled
+  constraint-violation error. `deleteCompanyUser` looks the user up within the caller's company
+  before that check, so another company's user gets the same `404` as an id that does not exist.
 - `@examples/duck-iam-shared/db` — `createDb()`, a `pg.Pool` + `drizzle-orm/node-postgres`
   connection factory. Each framework calls this once, from its own `src/db/index.ts` — a
   separate OS process can't share a live pool object, but every process points at the same
@@ -60,6 +68,9 @@ per backend:
 
 `drizzle-kit generate` runs once, from `shared/`, against `shared/src/schema.ts`; the resulting
 SQL in `shared/drizzle/` is the single migration history every framework's `db:migrate` applies.
+The schema re-exports duck-auth's and duck-iam's tables, so an upgrade that changes theirs needs a
+new migration too: `bun run db:generate` in `shared/` writes it, and a test there fails while the
+history lags behind the schema.
 
 ## Database
 
@@ -78,7 +89,10 @@ cp .env.example .env   # run inside each package directory you touch
 instead of silently connecting somewhere unexpected. `PORT` is optional per framework (defaults
 match the table below). Bun loads `.env` automatically for `express`/`hono`/`nest`/`next dev`;
 the one-off `db:migrate`/`db:seed` scripts under `next` run via `tsx --env-file=.env` since `tsx`
-doesn't load it on its own.
+doesn't load it on its own. Every `db:seed` script sets `NODE_ENV=development`, as `dev` and
+`start` do: duck-auth reads an unset `NODE_ENV` as production, and its production checks refuse
+this example's in-memory rate limiter, its `http://localhost` base URL and its lack of a `lockout`
+event handler.
 
 ## The domain: DuckMarket
 
@@ -97,11 +111,24 @@ part 4 "IAM"), scaled down to something a reader can hold in their head in one s
 - **Ownership condition:** a `deny-self-account-delete` policy — `deny` on `delete:users` when
   `isOwner('resource.attributes.id')` — under `algorithm('deny-overrides')`, the exact shape of
   iryss's own canonical example.
+- **Role ceiling:** a `role-ceiling` policy, also under `deny-overrides`. You may grant or take
+  away only roles ranked below your own, so a manager can move viewers and staff but cannot make
+  anyone a manager or an admin, cannot change an admin, and cannot change their own role. Nobody
+  outranks admin, so `POST /users/:id/role` makes no admins: the seeded `admin@acme.test` and
+  whoever signs up a new company are the only ones. `setRole` reads both users' roles and the
+  policies fresh, since another framework's server or `db:seed` may have changed them within the
+  engine's 30-second cache, and puts the highest rank the change touches on the resource as
+  `rank`. The route guards and `GET /me/permissions` check without a `rank`, so they only say
+  whether you may manage roles at all. A database seeded before this policy existed needs
+  `bun run db:seed` again to load it. Until then no role can change: without the stored policy
+  nothing would stop a manager, so `setRole` refuses to decide.
 - **Anonymous subject:** an unauthenticated request resolves to subject id `anonymous`, seeded
   with zero role assignments anywhere — fail-closed, never `null`.
 - **Derived permission batch:** `GET /me/permissions` calls `engine.permissions()` once per
   request and returns exactly what the guards enforce, the same shape as iryss's own
-  `GET /auth/permissions`.
+  `GET /auth/permissions`. Every check carries the caller's company as its scope, so every key
+  starts with `@<companyId>:`. The Next.js dashboard passes that company as `scope` to each
+  `<Can>`; a gate without it looks for an unscoped key that is not there and stays hidden.
 
 duck-iam itself is authorization only — it has no opinion on how a subject proves who it is.
 These examples used to stub that out with a fake `POST /session { email }` bearer token. They now
@@ -172,5 +199,12 @@ Each framework directory is backend-only (`src/`, no `backend/` subfolder) and o
 actually per-framework: routing, the adapter wiring, its own `pg.Pool`. Run any one with
 `cp .env.example .env && bun run db:setup && bun run dev` from inside its directory (only one
 framework needs to run `db:setup` — every process migrates and seeds the same shared database).
+Run `db:setup` again after pulling changes: `db:migrate` applies any new migration and `db:seed`
+reloads the roles and policies. Both can run again on a database they already set up. A rerun of
+`db:seed` also resets every demo account's password to `duckiam-examples` and gives each one its
+seeded role again, on top of any role set since, so a demoted `manager@acme.test` is a manager
+again. It puts back seeded rows you deleted and leaves the rest as they are.
+
+`bun run test` in `shared/` or `next/` runs that package's tests. They need no database.
 
 See `TODO.md` for the build/verification checklist.

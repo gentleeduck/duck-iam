@@ -1,6 +1,6 @@
 import type { AppAuth } from '@examples/duck-iam-shared/auth'
 import { readString } from '@examples/duck-iam-shared/body'
-import { userOwnsRows } from '@examples/duck-iam-shared/deletion-guards'
+import { deleteCompanyUser } from '@examples/duck-iam-shared/deletion-guards'
 import { type AppEngine, access, isAppRole, setRole } from '@examples/duck-iam-shared/iam'
 import { users } from '@examples/duck-iam-shared/schema'
 import { expressCsrf } from '@gentleduck/auth/server/express'
@@ -49,15 +49,12 @@ export function usersRouter(engine: AppEngine, auth: AppAuth) {
     async (req, res) => {
       const companyId = sessionOf(req)?.companyId
       if (!companyId) return res.status(404).json({ error: 'not found' })
-      // Same FK-violation reasoning as companies.ts: check before the DB refuses it the hard way.
-      if (await userOwnsRows(db, paramId(req))) {
+      const outcome = await deleteCompanyUser(db, companyId, paramId(req))
+      if (outcome === 'not-found') return res.status(404).json({ error: 'not found' })
+      // Same FK-violation reasoning as companies.ts: refused before the DB refuses it the hard way.
+      if (outcome === 'owns-rows') {
         return res.status(409).json({ error: 'cannot delete a user who owns products or orders' })
       }
-      const deleted = await db
-        .delete(users)
-        .where(and(eq(users.id, paramId(req)), eq(users.companyId, companyId)))
-        .returning({ id: users.id })
-      if (deleted.length === 0) return res.status(404).json({ error: 'not found' })
       res.json({ ok: true })
     },
   )
@@ -67,16 +64,21 @@ export function usersRouter(engine: AppEngine, auth: AppAuth) {
     asHandler(iamGuard(engine, 'manageRoles', 'users', { getUserId, getScope })),
     async (req, res) => {
       const roleId = readString(req.body, 'roleId')
-      const scope = sessionOf(req)?.companyId
+      const session = sessionOf(req)
+      const scope = session?.companyId
       if (!isAppRole(roleId)) return res.status(400).json({ error: `roleId must be one of ${access.roles.join(', ')}` })
-      if (!scope) return res.status(400).json({ error: 'caller has no company scope' })
+      if (!session || !scope) return res.status(400).json({ error: 'caller has no company scope' })
       const [target] = await db
         .select({ id: users.id })
         .from(users)
         .where(and(eq(users.id, paramId(req)), eq(users.companyId, scope)))
         .limit(1)
       if (!target) return res.status(404).json({ error: 'not found' })
-      await setRole(engine, db, paramId(req), roleId, scope)
+      // The guard above only asked whether the caller manages roles at all. The role-ceiling
+      // policy, which setRole asks, refuses a role or a user ranked at or above the caller.
+      if (!(await setRole(engine, session.id, paramId(req), roleId, scope))) {
+        return res.status(403).json({ error: 'you can only grant or take away roles ranked below your own' })
+      }
       res.json({ ok: true, userId: paramId(req), roleId, scope })
     },
   )

@@ -1,4 +1,4 @@
-import { userOwnsRows } from '@examples/duck-iam-shared/deletion-guards'
+import { deleteCompanyUser } from '@examples/duck-iam-shared/deletion-guards'
 import { users } from '@examples/duck-iam-shared/schema'
 import { withIamAccess } from '@gentleduck/iam/server/next'
 import { and, eq } from 'drizzle-orm'
@@ -44,15 +44,12 @@ export const DELETE = route(
       const { id } = await ctx.params
       const companyId = (await sessionOf(req)).companyId
       if (!companyId) return Response.json({ error: 'not found' }, { status: 404 })
-      // Same FK-violation reasoning as companies/[id]/route.ts: check before the DB refuses it the hard way.
-      if (await userOwnsRows(db, id)) {
+      const outcome = await deleteCompanyUser(db, companyId, id)
+      if (outcome === 'not-found') return Response.json({ error: 'not found' }, { status: 404 })
+      // Same FK-violation reasoning as companies/[id]/route.ts: refused before the DB refuses it the hard way.
+      if (outcome === 'owns-rows') {
         return Response.json({ error: 'cannot delete a user who owns products or orders' }, { status: 409 })
       }
-      const deleted = await db
-        .delete(users)
-        .where(and(eq(users.id, id), eq(users.companyId, companyId)))
-        .returning({ id: users.id })
-      if (deleted.length === 0) return Response.json({ error: 'not found' }, { status: 404 })
       return Response.json({ ok: true })
     },
     {

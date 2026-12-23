@@ -8,6 +8,13 @@
       "when": 1790532377937,
       "tag": "0000_sweet_gunslinger",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797931257894,
+      "tag": "0001_auth_identity_provider_tenants",
+      "breakpoints": true
     }
   ]
 }

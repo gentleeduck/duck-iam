@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react'
 import { Can, useAccess } from '@/access'
 import { api, type Company, type Order, type Product, type UserRow } from './api'
 
+// Every role, as `access.roles` lists them. The server's role-ceiling policy refuses the ones at or
+// above your own rank, and that refusal shows up as a notice.
 const ROLE_OPTIONS = ['viewer', 'staff', 'manager', 'admin']
 // Duplicated from `shared/src/schema.ts`'s `ORDER_STATUSES` rather than imported — that module
 // pulls in `drizzle-orm/pg-core`, which must never reach a client bundle (same reasoning as
@@ -80,7 +82,9 @@ export function DuckMarket({
         <h2>Your permissions</h2>
         <p className="muted">
           Fetched once via <code>GET /api/me/permissions</code> (one <code>engine.permissions()</code> batch call), then
-          gates every control below through <code>&lt;Can&gt;</code> — never a client-side guess.
+          gates every control below through <code>&lt;Can&gt;</code> — never a client-side guess. The map is built for
+          your company, so every key starts with <code>@{companyId}:</code>, and each gate passes that company as its{' '}
+          <code>scope</code> to find its key.
         </p>
         <table>
           <thead>
@@ -107,7 +111,7 @@ export function DuckMarket({
         {company ? (
           <div className="row">
             <span>{company.name}</span>
-            <Can action="update" resource="companies">
+            <Can action="update" resource="companies" scope={companyId}>
               <button
                 type="button"
                 onClick={() => {
@@ -125,7 +129,7 @@ export function DuckMarket({
 
       <section>
         <h2>Products</h2>
-        <Can action="create" resource="products">
+        <Can action="create" resource="products" scope={companyId}>
           <form
             className="row"
             onSubmit={(e) => {
@@ -158,7 +162,7 @@ export function DuckMarket({
                   <td>{p.name}</td>
                   <td>${(p.priceCents / 100).toFixed(2)}</td>
                   <td>
-                    <Can action="delete" resource="products">
+                    <Can action="delete" resource="products" scope={companyId}>
                       <button
                         className="danger"
                         type="button"
@@ -177,7 +181,7 @@ export function DuckMarket({
 
       <section>
         <h2>Orders</h2>
-        <Can action="create" resource="orders">
+        <Can action="create" resource="orders" scope={companyId}>
           <form
             className="row"
             onSubmit={(e) => {
@@ -223,7 +227,7 @@ export function DuckMarket({
                     <td>{o.quantity}</td>
                     <td>{o.status}</td>
                     <td>
-                      <Can action="update" resource="orders">
+                      <Can action="update" resource="orders" scope={companyId}>
                         <select
                           value={o.status}
                           aria-label={`Update status for order of ${productName}`}
@@ -271,7 +275,7 @@ export function DuckMarket({
                 <tr key={u.id}>
                   <td>{u.email}</td>
                   <td>
-                    <Can action="manageRoles" resource="users">
+                    <Can action="manageRoles" resource="users" scope={companyId}>
                       <select
                         defaultValue=""
                         aria-label={`Assign role for ${u.email}`}
@@ -291,7 +295,7 @@ export function DuckMarket({
                     </Can>
                   </td>
                   <td>
-                    <Can action="delete" resource="users">
+                    <Can action="delete" resource="users" scope={companyId}>
                       <button
                         className="danger"
                         type="button"
