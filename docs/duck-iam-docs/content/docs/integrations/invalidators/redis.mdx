@@ -144,6 +144,7 @@ Three wire formats exist. Which one the invalidator writes is decided by `secret
     "channel": "duck-iam:invalidate:tenant:acme",
     "event": { "kind": "subject", "subjectId": "u-1" },
     "instanceId": "0d3f1b9c-7a42-4a1e-9d6b-2e5c0f8a1234",
+    "nonce": "9b1e6f0c2a7d4e8b3f5a1c6d0e9b2a47",
     "ts": 1764700000000
   },
   "sig": "5f3c9a1e8b7d4c2a0f6e9d8c7b6a5948372615049382716f5e4d3c2b1a0f9e8d",
@@ -154,18 +155,21 @@ Three wire formats exist. Which one the invalidator writes is decided by `secret
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `v` | `2` | Wire-format version. Bumped only on an incompatible envelope change. |
-| `sig` | `string` (hex) | `HMAC-SHA256(secret, canonicalJSON(payload))`, lower-case hex. |
+| `sig` | `string` (hex) | `HMAC-SHA256(secret, canonicalJSON(payload))`, lower-case hex. A receiver also takes upper case, and drops a `sig` that is not 64 hex digits. |
 | `payload.channel` | `string` | The effective channel this envelope was signed for. Compared with the channel it arrived on. |
 | `payload.event` | `IamEngineTypes.IInvalidateEvent` | The invalidation to apply. |
 | `payload.instanceId` | `string` | UUID generated once per invalidator instance. Drives self-echo filtering. |
+| `payload.nonce` | `string` (hex) | 16 random bytes from `node:crypto`, new for every publish. Since 6.0.1. |
 | `payload.ts` | `number` | `Date.now()` at publish time. Drives the replay window. |
+
+**Why every envelope carries a nonce.** A receiver remembers each signature it applied, to refuse a copy of it as a replay. Up to 6.0.0 the payload had no nonce, so one event published twice in the same millisecond was signed alike, and every peer dropped the second publish as a replay. Ordinary admin flows do that, such as revoking two roles of one person in a row. A peer that had read the person between the two writes kept the state after the first one until its `cacheTTL` ran out. Receivers never read the nonce: they verify the signature over the payload as it arrives. So a 5.13 or 6.0.0 node accepts an envelope with a nonce, and a 6.0.1 node accepts one without.
 
 **Why the channel is inside the signature.** v1's pre-image was `{event, instanceId, ts}`. A signature over that says only "someone holding the secret wrote this" - and on a shared fleet secret, that is every tenant. An envelope validly signed for tenant A therefore verified on tenant B's channel byte for byte, and was honoured. Channel routing decides who Redis *delivers* to; it says nothing about what a node accepts from someone publishing to its channel directly. v2 signs the channel and the verifier compares it with the channel the message arrived on.
 
 The HMAC pre-image is **not** the bytes on the wire - it is `canonicalJSON(payload)`, a serialisation with object keys sorted lexicographically at every level and array order preserved. Publisher and verifier therefore agree byte-for-byte regardless of how either host's JSON engine orders keys. For the envelope above the pre-image is:
 
 ```json
-{"channel":"duck-iam:invalidate:tenant:acme","event":{"kind":"subject","subjectId":"u-1"},"instanceId":"0d3f1b9c-7a42-4a1e-9d6b-2e5c0f8a1234","ts":1764700000000}
+{"channel":"duck-iam:invalidate:tenant:acme","event":{"kind":"subject","subjectId":"u-1"},"instanceId":"0d3f1b9c-7a42-4a1e-9d6b-2e5c0f8a1234","nonce":"9b1e6f0c2a7d4e8b3f5a1c6d0e9b2a47","ts":1764700000000}
 ```
 
 The payload is signed *after* a JSON round-trip, not as the in-memory object. `canonicalJSON` walking the live value emitted the literal token `undefined` for a property `JSON.stringify` drops outright, so the two sides hashed different byte strings and the signature could never match. `cache.invalidateRoles()` with no argument publishes exactly that shape - `{kind:'roles', roleId: undefined}` - so a blanket role revoke stopped propagating the moment signing was enabled. Round-tripping first also covers `Date`, `toJSON`, functions, symbols and array holes without enumerating them.
@@ -322,8 +326,9 @@ Every rejection path drops the message and reports it through `onMessageDropped`
 | Envelope signed for a different channel | Dropped: cross-tenant relay refused | `envelope was signed for a different channel` |
 | Secrets differ between peers | Dropped on both sides; invalidation is silently dead | `signature mismatch` |
 | Payload tampered in flight | Dropped | `signature mismatch` |
+| A `sig` that is not 64 hex digits, such as one with U+0161 for `a` | Dropped before the HMAC | `signature mismatch` |
 | Clock skew above 30 s in either direction | Every message dropped | `replay window exceeded` |
-| The same signed envelope arrives again within 30 s | Dropped; the first one was applied | `replayed envelope (this signature was already applied)` |
+| The same signed envelope arrives again inside its window, its `sig` in any letter case | Dropped; the first one was applied | `replayed envelope (this signature was already applied)` |
 | Wire message above 16 KB of UTF-8 | Dropped before `JSON.parse` | `oversize wire message` |
 | Unparseable JSON | Dropped | `invalid JSON` (reported only when `secret` is set) |
 | Payload nesting above depth 8, or above 64 total keys | Dropped before canonicalisation | `payload exceeds depth/key limits` |
@@ -356,7 +361,7 @@ onMessageDropped?: (reason: string, channel: string, suppressed: number) => void
 Three properties of the hook are deliberate:
 
 - **`reason` is one of the module's own fixed strings, never anything from the message.** A drop reason reaches a log or an alert and must not be attacker-composed. The one exception is `publish failed (<message>)`, which interpolates the client's own error text - so if you label a counter with `reason`, normalise that row to a constant first or the label is unbounded.
-- **It fires on the same coalescing schedule as the warning it replaces** - at most once per 60 s per channel per kind. Inbound traffic is attacker-driven, and a hook invoked per message would be an amplifier pointed at your own alerting. `suppressed` carries the count coalesced since the last report, so wire it as `counter.inc(1 + suppressed)` to see the true rate.
+- **It fires on the same coalescing schedule as the warning it replaces** - at most once per 60 s per invalidator and kind. Inbound traffic is attacker-driven, and a hook invoked per message would be an amplifier pointed at your own alerting. `suppressed` carries the count coalesced since the last report, so wire it as `counter.inc(1 + suppressed)` to see the true rate.
 - **A throwing hook is swallowed.** A pub/sub callback that throws takes the client's listener down with it.
 
 The hook replaces the console warning rather than doubling it. Read the reason, not the count:
@@ -366,7 +371,7 @@ The hook replaces the console warning rather than doubling it. Read the reason, 
 | Either `without secret configured`, or `unsigned message with secret configured` | The fleet is split mid-rollout. Finish it now - every node is serving up to one `cacheTTL` of stale allow. |
 | `v:1 envelope is not channel-bound` | Old nodes remain. Finish the upgrade, or set `acceptLegacyUnboundEnvelopes: true` on the new nodes for the duration and remove it after. |
 | `replay window exceeded` | Check clock skew across replicas before suspecting the network. |
-| `replayed envelope (this signature was already applied)` | Somebody repeats captured messages, or something between the nodes delivers each one twice. Nothing is applied twice. |
+| `replayed envelope (this signature was already applied)` | Somebody repeats captured messages, or something between the nodes delivers each one twice. Nothing is applied twice. A node on 6.0.0 or older also causes it when it publishes one event twice in the same millisecond, and then the second one was real: upgrade that node. |
 | `signature mismatch` in volume | A half-applied secret rotation, or somebody is publishing to your channel. |
 | `oversize` / `depth/key` / `malformed` / `invalid JSON` | Someone else has PUBLISH rights on the channel. Tighten the Redis ACL. |
 | `envelope was signed for a different channel` | A relay between tenants. Investigate who can PUBLISH across them. |
@@ -409,19 +414,21 @@ The guards in the diagram carry specific reasoning:
 - **16 KB byte cap.** Measured with `Buffer.byteLength(s, 'utf8')`, not `s.length`. A payload of four-byte emoji would sail past a UTF-16 code-unit cap while carrying four times the bytes; a test builds exactly that blob and asserts it is dropped.
 - **Depth 8 and 64 keys.** The canonical-JSON serialiser used to compute the HMAC pre-image is recursive, so an adversary who could hand it an arbitrarily deep object could stack-overflow the verifier before authentication. The measuring walker is itself iterative - a 100k-deep payload must not `RangeError`, and a test asserts it does not. `canonicalJSON` additionally carries its own depth-16 cap as defence in depth for the publish path.
 - **Refusing a signed envelope in unsigned mode.** Unwrapping it without verifying would let an attacker choose `instanceId`. Set it to a value that collides with the receiver's own UUID and the self-echo filter silences *legitimate* invalidations from every other node - a stale-cache attack that leaves no trace. The envelope is dropped instead.
-- **The 30-second replay window.** Checked in both directions (`age > 30_000` or `age < -30_000`), so a message from a node whose clock runs fast is rejected too. Keep the fleet on NTP: this is the failure that looks like a network problem and is not one. A replay *within* the window is dropped too: each node remembers the signatures it accepted in the last 30 seconds (at most 5,000) and applies each one once.
+- **The 30-second replay window.** Checked in both directions (`age > 30_000` or `age < -30_000`), so a message from a node whose clock runs fast is rejected too. Keep the fleet on NTP: this is the failure that looks like a network problem and is not one. A replay *within* the window is dropped too: each node remembers the signatures it accepted, at most 5,000, and applies each one once while it remembers it. It keeps each one until its envelope can no longer pass the window, 30 seconds after its `ts` or after it arrived, whichever is later. Up to 6.0.0 it kept each for 30 seconds from arrival, so a copy of an envelope from a node whose clock ran ahead was applied again in the last seconds of its window. Kept longer, the signatures from a clock running ahead fill the 5,000 a little sooner. When more than 5,000 are kept at once, the oldest is pushed out, and a copy of it still inside its window is applied again: one more cache clear, never a wrong allow. That is on purpose, since refusing new envelopes instead would leave caches stale. It remembers each signature as it computes it, not as it arrives, and it drops a `sig` that is not 64 hex digits as `signature mismatch` before the HMAC. Hex reads `A-F` as `a-f`, so a captured `sig` with some letters upper-cased still verifies, and `Buffer.from(sig, 'hex')` reads a character above U+00FF by its low byte, so U+0161 reads as `a`. About 248 characters read as each digit. Up to 6.0.0 each such spelling verified and was applied again, as often as anyone could send it, and the cap of 5,000 bounded only the memory. Each publish signs a nonce of its own, so two real publishes never share a signature, even of one event in the same millisecond.
 - **The event vocabulary is drop-only.** `all`, `policies`, `roles`, `subject`; there is no verb that grants anything. The worst a forger with the secret achieves is a cache wipe, never an allow the store does not have.
 - **Handler dispatch is per handler, in its own `try/catch`.** Two engines sharing one invalidator is a documented pattern, and an unguarded loop meant engine A's broken handler left engine B on a stale allow. The same dispatch runs for an inbound message and for the engines on the invalidator that published.
 
 ### Warn coalescing
 
-Drop warns are rate-limited per channel to one every 60 seconds. The first drop on a channel warns immediately and opens the window; further drops inside it are counted silently; the next drop after the window closes warns again and reports how many were suppressed:
+Drop warns are rate-limited per invalidator to one of each kind every 60 seconds. The first drop warns immediately and opens the window; further drops inside it are counted silently; the next drop after the window closes warns again and reports how many were suppressed:
 
 ```
 [@gentleduck/iam:invalidator:redis] dropping unverifiable message on channel "duck-iam:invalidate" (signature mismatch). 412 prior drops coalesced.
 ```
 
-The window replaced a one-shot latch that an attacker could burn on a benign first drop and then flood behind. The rate-limit state lives at module scope and is keyed by **kind plus channel**, so two invalidators on the same channel in one process share one window - but inbound drops and publish failures do not. Keying on the channel alone meant one junk message a minute claimed the window and coalesced away the publish-failure warning for a broker outage happening at the same time: the report an operator needs most, suppressed by traffic anyone with PUBLISH rights can generate.
+The window replaced a one-shot latch that an attacker could burn on a benign first drop and then flood behind. Each invalidator keeps one window per **kind**, so inbound drops and publish failures never share one. A single window for both meant one junk message a minute claimed it and coalesced away the publish-failure warning for a broker outage happening at the same time: the report an operator needs most, suppressed by traffic anyone with PUBLISH rights can generate.
+
+Two invalidators on one channel in one process, such as one per engine, each report their own drops on that schedule. Up to 6.0.0 the windows lived at module scope, keyed by channel, so the first of the two to drop a message used up the window and the other's `onMessageDropped` heard nothing for 60 seconds.
 
 <Callout tone="info" title="A tenant-scoped channel is logged redacted">
   Every console warning that names a channel runs it through a redactor first: a plain channel logs unchanged, but a `tenantId`-derived channel (`...:tenant:<slug>`) has the slug replaced with an 8-character SHA-256 digest of itself before it reaches any log line. The tenant slug never appears in cleartext in a warning, even though it does appear in the pub/sub channel name itself.
@@ -479,7 +486,7 @@ Returns an invalidator bound to the resolved channel. For an engine whose roles 
 | `secret` | `string \| null` | `null` | Shared HMAC-SHA256 secret. When set, publishes `v:2` channel-bound signed envelopes and drops anything that does not verify. Required in production. An empty string is refused at construction with `IAM_REDIS_INVALIDATOR_SECRET_EMPTY`, so a variable that is set but empty does not pass for a secret |
 | `onPublishError` | `(err: Error, channel: string) => void` | rate-limited `console.warn` | Called when `client.publish` throws **or rejects**. Receives the effective channel |
 | `onSubscribeError` | `(err: Error, channel: string) => void` | `console.warn` on every failed attempt | Called when `client.subscribe` throws or rejects. Page on this |
-| `onMessageDropped` | `(reason: string, channel: string, suppressed: number) => void` | rate-limited `console.warn` | An inbound message was refused. Coalesced to one call per 60 s per channel per kind |
+| `onMessageDropped` | `(reason: string, channel: string, suppressed: number) => void` | rate-limited `console.warn` | An inbound message was refused. Coalesced to one call per 60 s per invalidator and kind |
 | `acceptLegacyUnboundEnvelopes` | `boolean` | `false` | Accept pre-v2, channel-unbound envelopes during a rolling upgrade. Turn it off after |
 
 ### `IamRedisInvalidator.IPubSubLike`

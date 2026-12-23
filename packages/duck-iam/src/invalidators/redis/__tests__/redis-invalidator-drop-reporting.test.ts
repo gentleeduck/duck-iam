@@ -326,3 +326,78 @@ describe('inbound drops and publish failures do not share a coalescing budget', 
     }
   })
 })
+
+// Giving each engine its own invalidator puts two on one channel in one process. A forged message reaches both, and the
+// first one to report it must not use up the other's window.
+describe('two invalidators on one channel each report their own drops', () => {
+  let warnSpy: ReturnType<typeof vi.spyOn>
+
+  beforeEach(() => {
+    warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    warnSpy.mockRestore()
+  })
+
+  /** Two invalidators on one channel, each on its own bus as two engines would be, each with its own hook. */
+  function twoOnOneChannel(bus: () => IamRedisInvalidator.IPubSubLike & { deliver: Handler } = makeBus) {
+    const channel = uniqueChannel()
+    const nodes = [bus(), bus()].map((client) => {
+      const heard: { reason: string; suppressed: number }[] = []
+      const inv = createIamRedisInvalidator({
+        channel,
+        client,
+        onMessageDropped: (reason, _channel, suppressed) => heard.push({ reason, suppressed }),
+        secret: 'shared-secret',
+      })
+      inv.subscribe(() => {})
+      return { deliver: client.deliver, heard, inv }
+    })
+    /** Hands `message` to both, as Redis does for every subscriber on the channel. */
+    const deliver = (message: string): void => {
+      for (const node of nodes) node.deliver(message)
+    }
+    return { deliver, nodes }
+  }
+
+  const forged = JSON.stringify({ payload: { event: { kind: 'all' } }, sig: 'ab'.repeat(32), v: 2 })
+
+  it('a forged message that reaches both is reported by both hooks', () => {
+    const { deliver, nodes } = twoOnOneChannel()
+    deliver(forged)
+    expect(nodes.map((node) => node.heard)).toEqual([
+      [{ reason: 'signature mismatch', suppressed: 0 }],
+      [{ reason: 'signature mismatch', suppressed: 0 }],
+    ])
+  })
+
+  it('a publish failure is reported by each, too', () => {
+    const { nodes } = twoOnOneChannel(makeFailingBus)
+    for (const node of nodes) node.inv.publish({ kind: 'all' })
+    expect(nodes.map((node) => node.heard)).toEqual([
+      [{ reason: 'publish failed (connection lost)', suppressed: 0 }],
+      [{ reason: 'publish failed (connection lost)', suppressed: 0 }],
+    ])
+  })
+
+  it('each still coalesces its own drops for 60 s, then says how many it held back', () => {
+    vi.useFakeTimers()
+    try {
+      const { deliver, nodes } = twoOnOneChannel()
+      for (let i = 0; i < 5; i++) deliver(forged)
+      vi.advanceTimersByTime(59_999)
+      deliver(forged)
+      expect(nodes.map((node) => node.heard.length)).toEqual([1, 1])
+
+      vi.advanceTimersByTime(1)
+      deliver(forged)
+      const reported = [
+        { reason: 'signature mismatch', suppressed: 0 },
+        { reason: 'signature mismatch', suppressed: 5 },
+      ]
+      expect(nodes.map((node) => node.heard)).toEqual([reported, reported])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

@@ -329,10 +329,17 @@ has a `secret`.
     "channel":    "duck-iam:invalidate:tenant:acme",
     "instanceId": "<uuid, per invalidator instance>",
     "event":      { "kind": "roles", "roleId": "editor" },
+    "nonce":      "<32 hex chars, new for every publish>",
     "ts":         1757000000000
   }
 }
 ```
+
+`nonce` is 16 random bytes from `node:crypto`, new for every publish, since
+6.0.1. It makes each signature unique, so the replay check below never takes a
+second real publish for a replay. Receivers never read it and verify the
+signature over the payload as it arrives, so 5.13 and 6.0.0 nodes accept an
+envelope with a nonce, and 6.0.1 nodes accept one without.
 
 **v1, signed but channel-unbound (legacy).** Same shape without
 `payload.channel`. Refused by default; accepted only under
@@ -439,7 +446,10 @@ Notes on individual gates:
 - Signature compare is `timingSafeEqual` over decoded hex, with a length check
   first so a mismatched length cannot short-circuit into a timing oracle. A
   static test asserts the `node:crypto` import so nobody refactors it back to
-  `===`.
+  `===`. Before it, a `sig` that is not 64 hex digits, in either case, is
+  dropped as `'signature mismatch'`: `Buffer.from(s, 'hex')` reads a character
+  above U+00FF by its low byte, so U+0161 reads as `a`, and about 248 characters
+  read as each digit (`envelope-replay.test.ts`).
 - The replay window is ±30 s and **symmetric**. A node whose clock is more than
   30 seconds off its peers drops every inbound envelope with
   `'replay window exceeded'`. Keep NTP healthy; this is the failure that looks
@@ -448,11 +458,27 @@ Notes on individual gates:
   refused: each node remembers the signatures it has applied and drops a second
   copy with `'replayed envelope (this signature was already applied)'`. The set
   is per node, not per fleet, holds at most 5 000 signatures, and exists only in
-  signed mode - an unsigned channel has nothing authentic to dedupe. One
-  consequence: a node that publishes the same event twice inside one millisecond
-  produces one envelope twice, and peers apply it once, which is the same wipe
-  (`envelope-replay.test.ts`,
-  `e2e-invalidation-failure-modes.e2e.test.ts`).
+  signed mode - an unsigned channel has nothing authentic to dedupe
+  (`envelope-replay.test.ts`, `e2e-invalidation-failure-modes.e2e.test.ts`). It
+  keeps each signature until its envelope can no longer pass the window,
+  `max(arrival, ts) + 30 s`. Up to 6.0.0 it kept each 30 s from arrival, so a
+  copy of an envelope from a node whose clock ran ahead was applied again late
+  in its window. Kept longer, the signatures from a clock running ahead fill the
+  cap a little sooner. At the cap the oldest signature, by arrival, is pushed
+  out, and a copy of it still inside its window is applied again, one more cache
+  clear and never a wrong allow: refusing new envelopes instead would leave
+  caches stale. It holds the signature this node computed (`expected`), not the
+  `sig` that arrived: `safeHexEqual` reads `A-F` as `a-f`, so a copy with some
+  letters of `sig` upper-cased still verifies. Up to 6.0.0 the set held the
+  received text, and with the low-byte spellings above, a captured envelope
+  could be spelled anew and applied again as often as anyone could send it, with
+  no secret needed. The 5 000 cap bounded only the memory. Every publish signs a
+  nonce of its own, so one event published twice in the same millisecond gives
+  two signatures and peers apply both. Up to 6.0.0 it gave one envelope twice,
+  and peers dropped the second as a replay. That was not the same wipe: a peer
+  that had read the subject between the two writes, such as two role revokes in
+  a row, kept the state after the first one until its `cacheTTL` ran out. A node
+  still on 6.0.0 publishes that way during a rolling upgrade.
 - A `v:1` envelope is refused in unsigned mode rather than accepted as
   best-effort: honouring it would let an attacker forge `instanceId`, and a
   forged match against the receiver's own id would *suppress* legitimate
@@ -504,12 +530,12 @@ The full set of `reason` strings:
 | `unsigned message with secret configured` | **This node signs, peer does not.** The other half. |
 | `v:1 envelope is not channel-bound` | Pre-v2 peer, and this node did not opt in |
 | `malformed envelope` | `sig` not a string, or `payload` not an object |
-| `signature mismatch` | HMAC failed — wrong secret, or tampering |
+| `signature mismatch` | `sig` not 64 hex digits, or HMAC failed — wrong secret, or tampering |
 | `malformed inner payload (channel)` | v:2 envelope with no string `channel` |
 | `envelope was signed for a different channel` | Cross-tenant relay refused |
 | `missing or invalid ts` | No finite timestamp to check the replay window against |
 | `replay window exceeded` | Older or newer than ±30 s — usually clock skew |
-| `replayed envelope (this signature was already applied)` | A verbatim second copy of an envelope this node already applied |
+| `replayed envelope (this signature was already applied)` | A second copy of an envelope this node already applied, its `sig` in any letter case, or, from a node on 6.0.0 or older, the same event published twice in one millisecond |
 | `malformed inner payload (instanceId)` / `(event)` | Signed but shape-invalid |
 | `malformed legacy payload (instanceId)` / `(event)` | Unsigned and shape-invalid |
 | `publish failed (<message>)` | See below — this one is an *outbound* failure |
@@ -523,7 +549,7 @@ Three properties of the hook are deliberate:
   counter with `reason`, normalise that row to a constant first or it is
   unbounded cardinality.
 - **It fires on the same coalescing schedule as the warning it replaces** — at
-  most once per 60 s per channel per kind. Inbound traffic is attacker-driven,
+  most once per 60 s per invalidator and kind. Inbound traffic is attacker-driven,
   and a hook invoked per message would be an amplifier pointed at the operator's
   own alerting. `suppressed` carries the count coalesced since the last report,
   so a hook wired to a counter sees the true rate rather than one event per
@@ -537,13 +563,18 @@ table: if you wire `onMessageDropped` but not `onPublishError`, publish failures
 arrive at `onMessageDropped` too, with a `publish failed (...)` reason, because
 `reportPublishFailure` falls through to the same reporter.
 
-**Inbound drops and publish failures no longer share a coalescing budget.** The
-latch state is module-level and was keyed on the channel alone, so one junk
-message a minute claimed the window and coalesced away the publish-failure
-warning for a broker outage happening at the same time — the report an operator
-needs most, suppressed by traffic anyone with PUBLISH rights can generate. The
-key now carries the kind (`'inbound\0<channel>'` vs `'publish\0<channel>'`), and
-a NUL cannot occur in a channel name so the namespaces cannot collide
+**Inbound drops and publish failures no longer share a coalescing budget.** One
+window for both meant one junk message a minute claimed it and coalesced away the
+publish-failure warning for a broker outage happening at the same time — the
+report an operator needs most, suppressed by traffic anyone with PUBLISH rights
+can generate. Each kind now has its own window
+(`redis-invalidator-drop-reporting.test.ts`).
+
+**Each invalidator keeps its own windows.** Two invalidators on one channel in
+one process, such as one per engine, each report their own drops on the same
+60 s schedule. Up to 6.0.0 the state lived at module scope, keyed by channel, so
+the first of the two to drop a message used up the window, and the other's
+`onMessageDropped` heard nothing for 60 s
 (`redis-invalidator-drop-reporting.test.ts`).
 
 **What an operator should do about a drop.** Read the reason, not the count:
@@ -553,7 +584,7 @@ a NUL cannot occur in a channel name so the namespaces cannot collide
 | The two `without secret configured` / `unsigned message` reasons | Your fleet is split mid-rollout. Finish the rollout **now** — every node is serving up to one `cacheTTL` of stale allow. |
 | `v:1 envelope is not channel-bound` | Old nodes remain. Either finish the upgrade or set `acceptLegacyUnboundEnvelopes: true` on the new nodes for the duration, and remove it after. |
 | `replay window exceeded` | Check clock skew across replicas before suspecting the network. |
-| `replayed envelope` in volume | Somebody is repeating captured envelopes on your channel. Tighten the Redis ACL; the drops themselves are harmless. |
+| `replayed envelope` in volume | Somebody is repeating captured envelopes on your channel. Tighten the Redis ACL; the drops themselves are harmless. From a node on 6.0.0 or older it can also be a second real publish of one event in the same millisecond, which was not harmless: upgrade that node. |
 | `signature mismatch` in volume | Either a secret rotation half-applied, or somebody is publishing to your channel. |
 | `oversize` / `depth/key` / `malformed` / `invalid JSON` | Someone else has PUBLISH rights on the channel. Tighten the Redis ACL. |
 | `envelope was signed for a different channel` | A relay between tenants. Investigate who can PUBLISH across them. |

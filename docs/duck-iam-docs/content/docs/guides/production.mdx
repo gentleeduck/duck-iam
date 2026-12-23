@@ -128,7 +128,7 @@ The Redis helper:
 - Delivers at-least-once; `engine.cache.invalidate*()` is idempotent.
 - Defaults to the channel `'duck-iam:invalidate'`.
 - Signs each envelope with HMAC-SHA256 when `secret` is set - the signature covers the channel, so an envelope signed for one tenant is refused on another's - and drops anything unverified, outside a 30-second replay window, or over the 16 KiB pre-auth wire cap.
-- Surfaces publish failures through `onPublishError` (a throw **or** a rejection), subscribe failures through `onSubscribeError`, and refused inbound messages through `onMessageDropped`. Without a hook, each falls back to `console.warn`. Publish failures and refused messages are limited to one line per channel and kind a minute, which counts the ones it held back. A failed subscribe warns every time.
+- Surfaces publish failures through `onPublishError` (a throw **or** a rejection), subscribe failures through `onSubscribeError`, and refused inbound messages through `onMessageDropped`. Without a hook, each falls back to `console.warn`. Publish failures and refused messages are limited to one line per invalidator and kind a minute, which counts the ones it held back. A failed subscribe warns every time.
 
 Every inbound `reason` is a fixed string from the module, safe as a metric label. The outbound `publish failed (<message>)` reason interpolates the driver's error text and is not; collapse it to a constant before labelling with it.
 

@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { isApplicableEvent } from '../../core/engine/engine.invalidation'
 import type { IamEngineTypes } from '../../core/engine/engine.types'
 import { throwIamError } from '../../core/errors'
@@ -55,7 +55,7 @@ export namespace IamRedisInvalidator {
      */
     onSubscribeError?: (err: Error, channel: string) => void
     /**
-     * Replaces the drop warning, coalesced per channel per 60s; `suppressed` counts drops since the last call.
+     * Replaces the drop warning, coalesced per invalidator per 60s; `suppressed` counts drops since the last call.
      * Also receives publish failures when `onPublishError` is unset. A throwing hook is ignored.
      * SECURITY: `reason` never carries inbound message content, and coalescing stops inbound traffic flooding the hook.
      */
@@ -98,22 +98,38 @@ const MAX_SEEN_SIGNATURES = 5_000
 
 /** Signatures already applied on this channel, so a verbatim envelope is not replayed inside the window. */
 interface ISeenEnvelopes {
-  /** `false` when this signature was already accepted; recording it otherwise. */
-  accept(sig: string, now: number): boolean
+  /**
+   * `false` when this signature was already accepted; recording it otherwise, for as long as its envelope can pass the
+   * window. `ts` is the envelope's signed timestamp and `now` the time the window was checked at.
+   * SECURITY: pass the signature as this node computed it, never as received. Hex reads `A-F` as `a-f`, so one signature
+   * can arrive spelled many ways, and keyed by the received text each spelling was a new entry.
+   */
+  accept(sig: string, ts: number, now: number): boolean
 }
 
-/** Entries are inserted in time order, so pruning stops at the first one still inside the window. */
+/**
+ * Keeps each signature until `max(now, ts) + REPLAY_WINDOW_MS`, the last moment its envelope passes the window.
+ * SECURITY: the window is checked against `ts`, not against arrival. Kept for 30s after it arrived, as up to 6.0.0, an
+ * envelope from a node whose clock ran ahead was still inside its window when its entry went, and a copy sent then was
+ * applied again. `now` must be the time the window was checked at, so the two cannot disagree by a tick.
+ * NOTE: entries go in by arrival but expire by `ts`, so the prune stops at the first one still kept, and an expired one
+ * behind it stays until then. Its envelope cannot reach `accept` meanwhile: the window already drops it. An entry from
+ * a clock running ahead stays longer than 30s from arrival, so such a clock fills `MAX_SEEN_SIGNATURES` a little
+ * sooner.
+ */
 function createSeenEnvelopes(): ISeenEnvelopes {
   const seen = new Map<string, number>()
   return {
-    accept(sig, now) {
-      for (const [seenSig, at] of seen) {
-        if (now - at <= REPLAY_WINDOW_MS) break
+    accept(sig, ts, now) {
+      for (const [seenSig, keptUntil] of seen) {
+        if (now <= keptUntil) break
         seen.delete(seenSig)
       }
       if (seen.has(sig)) return false
-      seen.set(sig, now)
-      // Oldest first, matching insertion order; the window prune above usually gets there first.
+      seen.set(sig, Math.max(now, ts) + REPLAY_WINDOW_MS)
+      // Oldest first, by arrival; the prune above usually gets there first. A copy of the one pushed out that is still
+      // inside its window is then applied again: one more cache clear, never an allow. Refusing the new envelope
+      // instead would leave a cache stale.
       while (seen.size > MAX_SEEN_SIGNATURES) {
         const oldest = seen.keys().next()
         if (oldest.done) break
@@ -149,9 +165,7 @@ function warnOncePerChannel(warned: Set<string>, channel: string, message: strin
   console.warn(message)
 }
 
-/** Drop-warn coalescing state per key: time of the last warn and drops suppressed since. */
-const _DROP_WARN_STATE = new Map<string, { lastWarn: number; suppressed: number }>()
-/** Minimum gap between drop warns for a single channel. */
+/** Minimum gap between drop warns of one kind from one invalidator. */
 const DROP_WARN_WINDOW_MS = 60_000
 /**
  * Minimum gap between `subscribe` retries after a failure.
@@ -241,13 +255,30 @@ interface SignedEnvelope<TRole extends string> {
     readonly channel: string
     readonly instanceId: string
     readonly event: IamEngineTypes.IInvalidateEvent<TRole>
+    /**
+     * Random hex, new for every publish, so no two publishes share a signature.
+     * NOTE: never read on receive, so an envelope from a 6.0.0 node, which has none, still verifies.
+     */
+    readonly nonce: string
     readonly ts: number
   }
 }
 
+/** Bytes of randomness in each envelope's nonce. */
+const NONCE_BYTES = 16
+
+/**
+ * A signature as it may arrive: an HMAC-SHA256 in hex, either case. Upper case still verifies, as on 6.0.0.
+ * SECURITY: checked before `safeHexEqual`, which does not check it. `Buffer.from(s, 'hex')` reads a character above
+ * U+00FF by its low byte, so U+0161 reads as `a` and about 248 characters read as each digit.
+ */
+const SIGNATURE_SHAPE = /^[0-9a-f]{64}$/i
+
 /**
  * Compares two hex strings; `false` on any type, length or decode mismatch.
  * SECURITY: constant-time via `timingSafeEqual`, never `===`. Lengths go first because it throws on a mismatch.
+ * NOTE: a string that only reads as hex, such as one with U+0161 for `a`, decodes to the same bytes and compares equal;
+ * the caller refuses it first, with `SIGNATURE_SHAPE`.
  */
 function safeHexEqual(a: string, b: string): boolean {
   if (typeof a !== 'string' || typeof b !== 'string') return false
@@ -268,7 +299,9 @@ function safeHexEqual(a: string, b: string): boolean {
 
 /**
  * Cross-instance cache invalidation over Redis pub/sub. Delivery is at-least-once; invalidation is idempotent.
- * SECURITY: set `secret` in production; signed envelopes are held to a 30s replay window and applied at most once.
+ * SECURITY: set `secret` in production; signed envelopes are held to a 30s replay window, and each is applied once
+ * while this node remembers its signature, at most 5,000 at a time. Past that the oldest goes, and a copy of it still
+ * inside its window is applied again, which only clears the caches once more.
  *
  * @template TRole - Role identifier union the engine is parameterised over.
  * @param config - Supplies the client and optional channel; see {@link IamRedisInvalidator.IConfig}.
@@ -339,14 +372,19 @@ export function createIamRedisInvalidator<TRole extends string = string>(
   }
 
   /**
-   * Reports an inbound drop or publish failure, at most once per kind and channel per window.
+   * Drop-warn coalescing state per kind: time of the last warn and drops suppressed since.
+   * SECURITY: per invalidator. At module scope, keyed by channel, the first of two invalidators on one channel to drop
+   * a message used up the window, and the other's `onMessageDropped` heard nothing for 60s.
+   */
+  const dropWarnState = new Map<'inbound' | 'publish', { lastWarn: number; suppressed: number }>()
+
+  /**
+   * Reports an inbound drop or publish failure, at most once per kind per window.
    * SECURITY: each kind has its own budget, so attacker-sent junk cannot coalesce away a publish-failure warning.
    */
   function reportDrop(kind: 'inbound' | 'publish', channelName: string, reason: string): void {
     const now = Date.now()
-    // NUL-separated, so the two kinds never share a key.
-    const key = `${kind}\u0000${channelName}`
-    const state = _DROP_WARN_STATE.get(key)
+    const state = dropWarnState.get(kind)
     const emit = (suppressed: number, tail: string): void => {
       if (tryHook(config.onMessageDropped, reason, channelName, suppressed)) return
       console.warn(
@@ -354,7 +392,7 @@ export function createIamRedisInvalidator<TRole extends string = string>(
       )
     }
     if (!state) {
-      _DROP_WARN_STATE.set(key, { lastWarn: now, suppressed: 0 })
+      dropWarnState.set(kind, { lastWarn: now, suppressed: 0 })
       emit(0, `Further drops within ${DROP_WARN_WINDOW_MS}ms are coalesced.`)
       return
     }
@@ -439,8 +477,11 @@ export function createIamRedisInvalidator<TRole extends string = string>(
       deliver(event)
       let payload: string
       if (secret !== null) {
-        // SECURITY: sign the channel too; on a shared secret a signature alone only proves "some tenant".
-        const inner = { channel, event, instanceId, ts: Date.now() }
+        // SECURITY: sign the channel too; on a shared secret a signature alone only proves "some tenant". The nonce
+        // keeps the same event published twice in one millisecond from signing alike: peers refuse a signature they
+        // have seen, and would drop the second write's invalidation as a replay.
+        const nonce = randomBytes(NONCE_BYTES).toString('hex')
+        const inner = { channel, event, instanceId, nonce, ts: Date.now() }
         const sig = createHmac('sha256', secret).update(signingPreimage(inner)).digest('hex')
         const envelope: SignedEnvelope<TRole> = { payload: inner, sig, v: ENVELOPE_V }
         payload = JSON.stringify(envelope)
@@ -550,6 +591,12 @@ function parseIncoming<TRole extends string>(
       warnDropOnce(channel, 'malformed envelope')
       return null
     }
+    // SECURITY: refused before the HMAC, as every other wrong signature is. Up to 6.0.0 a `sig` spelled with characters
+    // that only read as hex digits verified, and the replay check took each spelling for a new signature.
+    if (!SIGNATURE_SHAPE.test(sig)) {
+      warnDropOnce(channel, 'signature mismatch')
+      return null
+    }
     // SECURITY: `payload` is already round-tripped, matching `signingPreimage`; compared in constant time.
     const expected = createHmac('sha256', secret).update(canonicalJSON(payload)).digest('hex')
     if (!safeHexEqual(sig, expected)) {
@@ -574,14 +621,19 @@ function parseIncoming<TRole extends string>(
       warnDropOnce(channel, 'missing or invalid ts')
       return null
     }
-    const age = Date.now() - ts
+    const now = Date.now()
+    const age = now - ts
     if (age > REPLAY_WINDOW_MS || age < -REPLAY_WINDOW_MS) {
       warnDropOnce(channel, 'replay window exceeded')
       return null
     }
-    // SECURITY: in-window verbatim replay. The signature covers the payload, so the same one twice is the same
-    // publish twice, and anyone with channel access could otherwise repeat it for the whole window.
-    if (seenEnvelopes !== null && !seenEnvelopes.accept(sig, Date.now())) {
+    // SECURITY: in-window verbatim replay. The signature covers the payload and its per-publish nonce, so the same one
+    // twice is the same publish twice, and anyone with channel access could otherwise repeat it for the whole window.
+    // Keyed by `expected`, not `sig`: a captured `sig` with some letters upper-cased still verifies, and keyed by `sig`
+    // each such spelling was applied again. It gets `ts` and the `now` the window was checked at, so it keeps the entry
+    // for as long as the window lets the envelope through.
+    // WARN: a 6.0.0 node signs no nonce, so its two publishes of one event in one millisecond still look like one.
+    if (seenEnvelopes !== null && !seenEnvelopes.accept(expected, ts, now)) {
       warnDropOnce(channel, 'replayed envelope (this signature was already applied)')
       return null
     }

@@ -29,7 +29,7 @@ function bus(): {
 
 const SECRET = 'one-secret-across-the-fleet'
 
-/** Drop reports coalesce per channel for 60s at module scope, so each test needs its own tenant. */
+/** Each test gets its own tenant, so nothing kept per channel, such as the unsigned warning, carries over. */
 let tenantSeq = 0
 function uniqueTenant(name: string): string {
   tenantSeq += 1
