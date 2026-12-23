@@ -7,7 +7,8 @@ import { appliedRows, batchResult, loopFallback } from '../batch'
 import { matchesUnconditionally } from '../conditions/conditions'
 import { MAX_CONDITION_DEPTH } from '../conditions/conditions.libs'
 import { hasIamErrorCode, throwIamError, throwIamValidationFailed } from '../errors'
-import { BLOCKED_SEGMENTS, isPlain, matchesScope, readField } from '../resolve/resolve'
+import type { Explain } from '../explain/explain.types'
+import { BLOCKED_SEGMENTS, hasEmptySegment, isPlain, matchesScope, readField } from '../resolve/resolve'
 import type { AccessControl, IamAdapter, IamClient, IamPrimitives, IamRequest } from '../types'
 import { isResolvablePath } from '../validate/validate.libs'
 import type { IamValidate } from '../validate/validate.types'
@@ -16,6 +17,21 @@ import type { IamEngineTypes } from './engine.types'
 
 /** Stands in for the engine's abort signal when an admin facade was built without a timeout. */
 const NEVER_ABORTED: AbortSignal = new AbortController().signal
+
+/**
+ * `fn` called with `signal`, and a throw before it returns a promise given back as a rejection, as an async method
+ * gives one back.
+ * SECURITY: such a throw left the `Promise.all` it was a part of unbuilt, so the calls already started beside it were
+ * held by nothing. One that then rejected, or ran out its timeout, was a rejection nobody handled, which ends the
+ * process by default.
+ */
+export function callAdapter<T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, signal: AbortSignal): Promise<T> {
+  try {
+    return fn({ signal })
+  } catch (error) {
+    return Promise.reject(error)
+  }
+}
 
 /**
  * A copy of `value`, an instance of a class, with other `fields`.
@@ -52,6 +68,15 @@ export function withRoles(subject: IamRequest.ISubject, roles: readonly string[]
   return isPlain(subject) ? { ...subject, roles } : copyWith(subject, { roles }, 'subject.')
 }
 
+/** `subject` with other `roles` and `scopedRoles`. */
+export function withHeldRoles(
+  subject: IamRequest.ISubject,
+  roles: readonly string[],
+  scopedRoles: readonly IamRequest.IScopedRole[],
+): IamRequest.ISubject {
+  return isPlain(subject) ? { ...subject, roles, scopedRoles } : copyWith(subject, { roles, scopedRoles }, 'subject.')
+}
+
 /**
  * A copy of a cached subject that a hook or a caller may write to: every list and plain object in it is new, at any
  * depth, since a condition can read at any depth. An object of a class is kept, as the engine reads it through.
@@ -60,6 +85,170 @@ export function withRoles(subject: IamRequest.ISubject, roles: readonly string[]
  */
 export function detachedSubject(subject: IamRequest.ISubject): IamRequest.ISubject {
   return copyPlain(subject, [], []) as IamRequest.ISubject
+}
+
+/**
+ * A {@link detachedSubject} for `onError`'s report of a failure. One that cannot be copied, such as one whose attribute
+ * has a getter that throws, is reported by its id and its roles alone, read so that nothing in them can throw again.
+ * NOTE: it never throws, so the report reaches `onError`, and the hook's wrapper does not blame the hook for a throw of
+ * the engine's own.
+ */
+export function reportableSubject(subject: IamRequest.ISubject): IamRequest.ISubject {
+  try {
+    return detachedSubject(subject)
+  } catch {
+    let id = ''
+    let roles: string[] = []
+    try {
+      id = String(subject.id)
+      roles = Array.from(subject.roles, String)
+    } catch {}
+    return { attributes: {}, id, roles }
+  }
+}
+
+/**
+ * A copy of a decision that a hook or a caller may write to, its rule copied as {@link detachedSubject} copies a subject.
+ * SECURITY: a development decision names the rule the cached policies hold, and the table and the interpreter read that
+ * rule on every check until `cacheTTL` ends. A condition a hook redacted for its log would apply to every later check.
+ */
+export function detachedDecision(decision: AccessControl.IDecision): AccessControl.IDecision {
+  if (decision.rule === undefined) return { ...decision }
+  return { ...decision, rule: copiesOfStored([[decision.rule, 'rule']])[0] as AccessControl.IRule }
+}
+
+/**
+ * A copy of an `explain()` trace that its caller may write to. SECURITY: see {@link detachedDecision}. Besides the rule
+ * that decided, the trace names the deciding rule of each policy and the list each condition expected, all of them
+ * what the cached policies hold.
+ */
+export function detachedTrace(trace: Explain.IResult): Explain.IResult {
+  // The rules as rules, so that the trace's paths to them find these copies.
+  const roots: [value: unknown, held: Held][] = [[trace.decision.rule, 'rule']]
+  for (const policy of trace.policies) roots.push([policy.decidingRule, 'rule'])
+  roots.push([trace, 'value'])
+  return copiesOfStored(roots)[roots.length - 1] as Explain.IResult
+}
+
+/** What a stored object is to the engine: a rule, a condition (a group or a leaf), or a value it holds. */
+type Held = 'rule' | 'condition' | 'value'
+
+/** The fields the engine reads of a rule, and of a group or a leaf. */
+const READ_OF: Readonly<Record<Exclude<Held, 'value'>, readonly string[]>> = {
+  condition: ['all', 'any', 'none', 'field', 'operator', 'value'],
+  rule: ['actions', 'conditions', 'effect', 'id', 'priority', 'resources'],
+}
+
+/** What the field `key` of something `held` is. A list is what its items are. */
+function heldAt(held: Held, key: string): Held {
+  if (held === 'rule') return key === 'conditions' ? 'condition' : 'value'
+  if (held === 'condition') return key === 'all' || key === 'any' || key === 'none' ? 'condition' : 'value'
+  return 'value'
+}
+
+/** Whether `key` is a field of `value`'s class, own or defined on a prototype below `Object.prototype`. */
+function hasClassField(value: object, key: string): boolean {
+  for (
+    let from: object | null = value;
+    from !== null && from !== Object.prototype;
+    from = Object.getPrototypeOf(from)
+  ) {
+    if (Object.hasOwn(from, key)) return true
+  }
+  return false
+}
+
+/** Sets `key` of a copy. NOTE: as in copyPlain, an own `__proto__` key stays a key. */
+function put(to: Record<string, unknown>, key: string, item: unknown): void {
+  if (key === '__proto__' && Object.getPrototypeOf(to) !== null) {
+    Object.defineProperty(to, key, { configurable: true, enumerable: true, value: item, writable: true })
+  } else {
+    to[key] = item
+  }
+}
+
+/**
+ * {@link copyPlain} of each of `roots`, what the stored policies hold, at any depth: a rule's `metadata` nests as deep
+ * as its adapter read it, and copied by calls it would run out of stack, so the check would fail. Each object is copied
+ * once, so one that two paths share stays shared, and a cycle stays a cycle, also across roots.
+ * SECURITY: a rule, a group or a leaf made of a class, such as an ORM's model, is copied into a plain object too: its
+ * own fields, and what the engine reads of it (see READ_OF), also when its class defines that as getters. Kept, it would
+ * be the cached rule. An object of a class is kept only where nothing but values hold it, such as the rule's `metadata`,
+ * as the engine does not read it to decide. So every rule and condition is copied before any value is: kept when it was
+ * first reached as a value, a leaf that a condition holds too was handed out, and a write to it changed later checks.
+ * PERF: a map of what is copied, and lists of what is still to fill. Only development copies a rule.
+ */
+function copiesOfStored(roots: readonly (readonly [value: unknown, held: Held])[]): unknown[] {
+  type Unfilled = [from: object, to: Record<string, unknown> | unknown[], held: Held]
+  const copies = new Map<object, unknown>()
+  const unfilledRead: Unfilled[] = []
+  const unfilled: Unfilled[] = []
+  // The value fields of the rules and conditions, set once every rule and condition is copied.
+  const values: [to: Record<string, unknown>, key: string, item: unknown][] = []
+  const copyOf = (item: unknown, held: Held): unknown => {
+    if (item === null || typeof item !== 'object') return item
+    const known = copies.get(item)
+    if (known !== undefined) return known
+    let copy: Record<string, unknown> | unknown[]
+    if (Array.isArray(item)) {
+      copy = []
+    } else {
+      const proto = Object.getPrototypeOf(item)
+      const plain = proto === Object.prototype || proto === null
+      if (!plain && held === 'value') return item
+      copy = proto === null ? Object.create(null) : {}
+    }
+    copies.set(item, copy)
+    ;(held === 'value' ? unfilled : unfilledRead).push([item, copy, held])
+    return copy
+  }
+  // Read once, as the engine reads it. A value keeps its place among the fields, and is set later.
+  const fill = (to: Record<string, unknown>, key: string, item: unknown, held: Held): void => {
+    if (held !== 'value') {
+      put(to, key, copyOf(item, held))
+      return
+    }
+    put(to, key, undefined)
+    values.push([to, key, item])
+  }
+
+  const copied = roots.map(([value, held]) => (held === 'value' ? undefined : copyOf(value, held)))
+  // Every rule and condition first, reached through what the engine reads alone.
+  for (let next = unfilledRead.pop(); next !== undefined; next = unfilledRead.pop()) {
+    const [from, to, held] = next
+    if (Array.isArray(to)) {
+      const list = from as unknown[]
+      for (let i = 0; i < list.length; i++) to.push(copyOf(list[i], held))
+      continue
+    }
+    for (const key in from) {
+      if (Object.hasOwn(from, key)) fill(to, key, (from as Record<string, unknown>)[key], heldAt(held, key))
+    }
+    if (held === 'value' || isPlain(from)) continue
+    // A getter of the class, or a field it does not list, which `for...in` does not see.
+    for (const key of READ_OF[held]) {
+      if (Object.hasOwn(to, key) || !hasClassField(from, key)) continue
+      fill(to, key, (from as Record<string, unknown>)[key], heldAt(held, key))
+    }
+  }
+  // Then the values, now that every object a condition holds has its copy.
+  for (let i = 0; i < roots.length; i++) {
+    const [value, held] = roots[i] as readonly [unknown, Held]
+    if (held === 'value') copied[i] = copyOf(value, held)
+  }
+  for (const [to, key, item] of values) put(to, key, copyOf(item, 'value'))
+  for (let next = unfilled.pop(); next !== undefined; next = unfilled.pop()) {
+    const [from, to] = next
+    if (Array.isArray(to)) {
+      const list = from as unknown[]
+      for (let i = 0; i < list.length; i++) to.push(copyOf(list[i], 'value'))
+      continue
+    }
+    for (const key in from) {
+      if (Object.hasOwn(from, key)) put(to, key, copyOf((from as Record<string, unknown>)[key], 'value'))
+    }
+  }
+  return copied
 }
 
 /**
@@ -505,7 +694,8 @@ export function reportUnmatchableRules(
 /**
  * Reports a condition naming a dot-path that can never resolve - a root outside `subject` / `resource` /
  * `environment`, or a segment the resolver refuses. `resolve` answers `null` for those on every request, so the
- * condition has one answer for any input. Unlike an absent attribute, this is decidable without seeing a request.
+ * condition has one answer for any input. Unlike an absent attribute, this is decidable without seeing a request. A
+ * path with an empty segment is reported as Indeterminate, as `evalCondition` throws for it on every request.
  */
 export function reportDeadConditionPaths(
   policies: readonly AccessControl.IPolicy[],
@@ -520,10 +710,13 @@ export function reportDeadConditionPaths(
         `${policy.id}\u0000${rule.id}\u0000${path}`,
         policy.id,
         `[@gentleduck/iam:engine] policy ${JSON.stringify(policy.id)} rule ${JSON.stringify(rule.id)} ` +
-          `(${rule.effect}) reads ${JSON.stringify(path)}, which resolves to null on every request - the root must be ` +
-          '"subject", "resource" or "environment", and no segment may be a prototype key. So the condition gives every ' +
-          'request the same answer: never true with "eq" or "in", always true with "neq", "nin", "not_contains" or ' +
-          '"not_exists". Fix the path.',
+          `(${rule.effect}) reads ${JSON.stringify(path)}, ` +
+          (hasEmptySegment(path)
+            ? 'which has an empty segment, so it reads nothing and the condition is Indeterminate on every request: ' +
+              'the policy votes deny if it carries any deny rule, and its default effect otherwise. Fix the path.'
+            : 'which resolves to null on every request - the root must be "subject", "resource" or "environment", ' +
+              'and no segment may be a prototype key. So the condition gives every request the same answer: never ' +
+              'true with "eq" or "in", always true with "neq", "nin", "not_contains" or "not_exists". Fix the path.'),
         report,
       )
     })
@@ -836,7 +1029,7 @@ export function createAdmin<
 ): IamEngineTypes.IAdmin<TAction, TResource, TRole, TScope> {
   /** Runs one adapter call under `adapterTimeoutMs`; unbounded when the caller wired no `withTimeout`. */
   const run = <T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, label: string): Promise<T> =>
-    engine.withTimeout ? engine.withTimeout(fn, label) : fn({ signal: NEVER_ABORTED })
+    engine.withTimeout ? engine.withTimeout(fn, label) : callAdapter(fn, NEVER_ABORTED)
   const listStored = () =>
     [
       run((o) => adapter.listPolicies(o), 'admin.listPolicies'),

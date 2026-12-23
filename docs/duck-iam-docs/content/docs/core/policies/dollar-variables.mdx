@@ -182,7 +182,7 @@ Two consequences worth planning for:
 
 - **`$environment.now` needs the engine.** The engine injects `environment.now = Date.now()` after `beforeEvaluate`, so a hook-pinned clock survives. A request built by hand and passed straight to `iamEvaluate` gets no such injection, and a temporal rule against `$environment.now` on it throws.
 
-The validator catches typos but not absent data. A `$` value whose root is not resolvable produces the warning `UNRESOLVABLE_VALUE` - `Condition value "$foo.bar" references an unresolvable path`. Warnings do not make `build()` throw, so read them: see [validation](/duck-iam/advanced/validation).
+The validator catches typos but not absent data. A `$` value whose root is not resolvable, or whose path has an empty segment, such as `$subject..id`, produces the warning `UNRESOLVABLE_VALUE` - `Condition value "$foo.bar" references an unresolvable path`. Warnings do not make `build()` throw, so read them: see [validation](/duck-iam/advanced/validation).
 
 ## Typed `$`-paths
 

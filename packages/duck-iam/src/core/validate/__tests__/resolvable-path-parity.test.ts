@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { resolveValue } from '../../conditions/conditions.libs'
 import { BLOCKED_SEGMENTS, resolve } from '../../resolve/resolve'
 import type { IamRequest } from '../../types'
 import { validatePolicy } from '../validate'
@@ -77,6 +78,50 @@ describe('isResolvablePath agrees with resolve about what will not resolve', () 
     expect(
       issuesFor({ field: 'subject.id', operator: 'eq', value: '$resource.attributes.ownerId' }, 'UNRESOLVABLE_VALUE'),
     ).toHaveLength(0)
+  })
+
+  // A `$` reference with an empty segment reads no field, whatever the request holds (see `resolveValue`), so a save
+  // names it as it names any other reference that will not resolve. A field reads an empty segment as a key named '',
+  // which is all but always a typo, so it is named as well.
+  it('warns about a path with an empty segment, which a $-reference reads as nothing', () => {
+    const held: IamRequest.IAccessRequest = {
+      ...REQUEST,
+      resource: { attributes: { tenant: { '': 'acme' } }, type: 'doc' },
+    }
+    for (const reference of ['$resource.attributes.tenant.', '$resource.attributes..tenant']) {
+      const found = issuesFor({ field: 'subject.id', operator: 'eq', value: reference }, 'UNRESOLVABLE_VALUE')
+      expect({ found: found.length, reference }).toEqual({ found: 1, reference })
+      expect(resolveValue(held, reference)).toBeNull()
+    }
+    expect(
+      issuesFor({ field: 'subject.id', operator: 'eq', value: '$subject..id' }, 'UNRESOLVABLE_VALUE'),
+    ).toHaveLength(1)
+    expect(warnings('resource.attributes.tenant.')).toHaveLength(1)
+    expect(warnings('subject..id')).toHaveLength(1)
+    // The controls: the same paths without the empty segment stay quiet.
+    expect(
+      issuesFor({ field: 'subject.id', operator: 'eq', value: '$resource.attributes.tenant' }, 'UNRESOLVABLE_VALUE'),
+    ).toHaveLength(0)
+    expect(warnings('resource.attributes.tenant')).toHaveLength(0)
+  })
+
+  // A field with an empty segment read a key named '', which the request supplies. It resolves to nothing now, as such
+  // a reference does, and its condition is Indeterminate, so the warning says so rather than that it does not resolve.
+  it('names a field with an empty segment as Indeterminate, and resolve() reads it as nothing', () => {
+    const held: IamRequest.IAccessRequest = {
+      ...REQUEST,
+      resource: { attributes: { tenant: { '': 'acme' } }, type: 'doc' },
+    }
+    for (const field of ['resource.attributes.tenant.', 'resource.attributes..tenant', '.resource.attributes.tenant']) {
+      const message = warnings(field)[0]?.message ?? ''
+      expect({ field, resolved: resolve(held, field) }).toEqual({ field, resolved: null })
+      expect({ field, named: message.includes(JSON.stringify(field)) }).toEqual({ field, named: true })
+      expect(message).toMatch(/has an empty segment/)
+      expect(message).toMatch(/Indeterminate on every request/)
+    }
+    // The other reasons keep their text.
+    expect(warnings('subject.__proto__.x')[0]?.message).toMatch(/does not resolve at evaluation time/)
+    expect(warnings('sujbect.id')[0]?.message).toMatch(/does not resolve at evaluation time/)
   })
 
   it('still accepts every ordinary path, and the two shorthands', () => {

@@ -45,6 +45,7 @@ function makeDeps(overrides: Partial<IIamLoaderDeps<A, R, Ro, S>> = {}): IIamLoa
     subjectCache: new IamLRUCache<IamRequest.ISubject>(100, 60_000),
     reportUndefinedAssignedRole: () => {},
     refuseBrokenRows: async () => {},
+    refuseUnusableRows: async () => {},
     reportPolicyTargetProblems: () => {},
     scopeMode: 'flat',
     inFlight: {

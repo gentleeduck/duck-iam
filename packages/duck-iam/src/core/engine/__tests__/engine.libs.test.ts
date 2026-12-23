@@ -3,6 +3,7 @@ import { MAX_CONDITION_DEPTH } from '../../conditions/conditions.libs'
 import type { AccessControl, IamRequest } from '../../types'
 import {
   deepFreezePolicy,
+  detachedDecision,
   detachedSubject,
   ensureEnvNow,
   runSingleFlight,
@@ -489,5 +490,216 @@ describe('detachedSubject', () => {
     } finally {
       delete polluted.injected
     }
+  })
+})
+
+// A rule is copied without calls, as its metadata nests as deep as an adapter read it; it is copied as a subject is.
+describe('detachedDecision', () => {
+  class Model {
+    constructor(readonly tier: string) {}
+  }
+  const decided = (metadata: unknown): AccessControl.IDecision => ({
+    allowed: false,
+    duration: 0,
+    effect: 'deny',
+    reason: 'Denied by rule "r1"',
+    rule: {
+      actions: ['read'],
+      conditions: { all: [{ field: 'resource.attributes.tags', operator: 'contains', value: 'secret' }] },
+      effect: 'deny',
+      id: 'r1',
+      metadata: metadata as AccessControl.IRule['metadata'],
+      priority: 0,
+      resources: ['doc'],
+    },
+    timestamp: 0,
+  })
+  const metadataOf = (decision: AccessControl.IDecision) => decision.rule?.metadata as Record<string, unknown>
+
+  it('makes every list and plain object of the rule new, and keeps the rest', () => {
+    const model = new Model('gold')
+    const decision = decided({ model, owner: { teams: ['support'] }, when: new Date(0) })
+    const copy = detachedDecision(decision)
+    expect(copy).toEqual(decision)
+    expect(copy).not.toBe(decision)
+    expect(copy.rule).not.toBe(decision.rule)
+    expect(copy.rule?.conditions).not.toBe(decision.rule?.conditions)
+    const leafOf = (d: AccessControl.IDecision) => (d.rule?.conditions as { all: unknown[] }).all[0]
+    expect(leafOf(copy)).not.toBe(leafOf(decision))
+    expect(metadataOf(copy).owner).not.toBe(metadataOf(decision).owner)
+    expect(metadataOf(copy).model).toBe(model)
+    expect(metadataOf(copy).when).toBe(metadataOf(decision).when)
+  })
+
+  it('copies an object without a prototype into one without a prototype', () => {
+    const metadata = Object.assign(Object.create(null), { plan: 'free' })
+    const copied = metadataOf(detachedDecision(decided(metadata)))
+    expect(copied).not.toBe(metadata)
+    expect(Object.getPrototypeOf(copied)).toBeNull()
+    expect(copied.plan).toBe('free')
+  })
+
+  it('keeps an own `__proto__` key a key, and the prototype as it was', () => {
+    const copied = metadataOf(detachedDecision(decided(JSON.parse('{"__proto__": {"admin": true}, "plan": "free"}'))))
+    expect(Object.getPrototypeOf(copied)).toBe(Object.prototype)
+    expect(Object.hasOwn(copied, '__proto__')).toBe(true)
+    expect(copied.admin).toBeUndefined()
+  })
+
+  it('copies a cycle as a cycle, and what two fields share as one copy', () => {
+    const org: Record<string, unknown> = { name: 'acme' }
+    org.self = org
+    org.members = [org]
+    const shared = { level: 1 }
+    const copied = metadataOf(detachedDecision(decided({ a: shared, b: shared, org })))
+    const copiedOrg = copied.org as Record<string, unknown>
+    expect(copiedOrg).not.toBe(org)
+    expect(copiedOrg.self).toBe(copiedOrg)
+    expect((copiedOrg.members as unknown[])[0]).toBe(copiedOrg)
+    expect(copied.a).not.toBe(shared)
+    expect(copied.a).toBe(copied.b)
+  })
+
+  it('leaves out what a polluted prototype would add', () => {
+    const polluted = Object.prototype as Record<string, unknown>
+    polluted.injected = 'yes'
+    try {
+      expect(Object.keys(metadataOf(detachedDecision(decided({ plan: 'free' }))))).toEqual(['plan'])
+    } finally {
+      delete polluted.injected
+    }
+  })
+
+  it('copies metadata at any depth', () => {
+    let metadata: Record<string, unknown> = { leaf: true }
+    for (let i = 0; i < 100_000; i++) metadata = { v: metadata }
+    let at = metadataOf(detachedDecision(decided(metadata)))
+    let depth = 0
+    for (; at.v !== undefined; at = at.v as Record<string, unknown>) depth++
+    expect(depth).toBe(100_000)
+    expect(at.leaf).toBe(true)
+  })
+
+  // SECURITY: an adapter of your own may hand over a rule, a group or a leaf made of a class, such as an ORM's model. Kept
+  // as it is, the copy would be the cached rule, and a hook that redacts it for a log would change every later check.
+  it('copies a rule made of a class as a plain object, and writes to it reach no stored part', () => {
+    class RuleRow {
+      constructor(fields: object) {
+        Object.assign(this, fields)
+      }
+    }
+    const leaf = { field: 'resource.attributes.status', operator: 'eq', value: 'locked' }
+    const stored = new RuleRow({
+      ...decided(undefined).rule,
+      conditions: { all: [leaf] },
+      metadata: { model: new Model('x') },
+    })
+    const copy = detachedDecision({ ...decided(undefined), rule: stored as AccessControl.IRule })
+    const rule = copy.rule as unknown as { conditions: { all: { value: string }[] }; metadata: { model: Model } }
+    expect(Object.getPrototypeOf(rule)).toBe(Object.prototype)
+    expect(rule).toEqual({ ...stored })
+    ;(rule.conditions.all[0] as { value: string }).value = '[redacted]'
+    expect(leaf.value).toBe('locked')
+    // What the engine never reads to decide keeps its class, as in a plain rule.
+    expect(rule.metadata.model).toBe((stored as unknown as { metadata: { model: Model } }).metadata.model)
+  })
+
+  it('copies what the engine reads of a rule, a group and a leaf through the getters of its class', () => {
+    class Row {
+      readonly #fields: Record<string, unknown>
+      constructor(fields: Record<string, unknown>) {
+        this.#fields = fields
+      }
+      get field() {
+        return this.#fields.field
+      }
+      get operator() {
+        return this.#fields.operator
+      }
+      get value() {
+        return this.#fields.value
+      }
+      get all() {
+        return this.#fields.all
+      }
+      get actions() {
+        return this.#fields.actions
+      }
+      get conditions() {
+        return this.#fields.conditions
+      }
+      get effect() {
+        return this.#fields.effect
+      }
+      get id() {
+        return this.#fields.id
+      }
+      get priority() {
+        return this.#fields.priority
+      }
+      get resources() {
+        return this.#fields.resources
+      }
+    }
+    const values = ['archived', 'locked']
+    const leaf = new Row({ field: 'resource.attributes.status', operator: 'in', value: values })
+    const group = new Row({ all: [leaf] })
+    const stored = new Row({
+      actions: ['update'],
+      conditions: group,
+      effect: 'deny',
+      id: 'r1',
+      priority: 0,
+      resources: ['post'],
+    })
+    const copy = detachedDecision({ ...decided(undefined), rule: stored as unknown as AccessControl.IRule })
+    // Compared as a boolean: printed, the prototype would read the getters, which throw on it.
+    expect(Object.getPrototypeOf(copy.rule) === Object.prototype).toBe(true)
+    expect(copy.rule).toEqual({
+      actions: ['update'],
+      conditions: { all: [{ field: 'resource.attributes.status', operator: 'in', value: ['archived', 'locked'] }] },
+      effect: 'deny',
+      id: 'r1',
+      priority: 0,
+      resources: ['post'],
+    })
+    const copied = (copy.rule?.conditions as unknown as { all: { value: string[] }[] }).all[0] as { value: string[] }
+    expect(Object.getPrototypeOf(copied)).toBe(Object.prototype)
+    copied.value.splice(0, 2, 'none')
+    expect(values).toEqual(['archived', 'locked'])
+  })
+
+  // SECURITY: an object of a class is kept only where the rule holds it as a value alone. Reached first through
+  // `metadata`, a leaf the conditions hold too was kept, and a write to the copy's `metadata.value` changed every later
+  // check. The same held for a plain group in `metadata` whose leaf is of a class.
+  it('copies an object a condition holds, also where the rule holds it as a value first', () => {
+    class Leaf {
+      constructor(fields: object) {
+        Object.assign(this, fields)
+      }
+    }
+    const base = { actions: ['read'], effect: 'deny', id: 'r1', priority: 0, resources: ['doc'] }
+    // `metadata` first, so it is reached before `conditions`.
+    const ruleWith = (metadata: unknown, conditions: unknown): AccessControl.IRule =>
+      Object.assign({ metadata }, base, { conditions }) as AccessControl.IRule
+    const leaf = new Leaf({ field: 'resource.attributes.status', operator: 'eq', value: 'locked' })
+    const direct = detachedDecision({ ...decided(undefined), rule: ruleWith(leaf, { all: [leaf] }) })
+      .rule as unknown as {
+      conditions: { all: { value: string }[] }
+      metadata: { value: string }
+    }
+    expect(Object.keys(direct)[0]).toBe('metadata')
+    // One object in the store, so one copy, and it is the condition's.
+    expect(direct.metadata).toBe(direct.conditions.all[0])
+    direct.metadata.value = 'x'
+    expect((leaf as unknown as { value: string }).value).toBe('locked')
+
+    const inGroup = new Leaf({ field: 'resource.attributes.status', operator: 'eq', value: 'locked' })
+    const group = { all: [inGroup] }
+    const viaGroup = detachedDecision({ ...decided(undefined), rule: ruleWith(group, group) }).rule as unknown as {
+      conditions: { all: { value: string }[] }
+    }
+    ;(viaGroup.conditions.all[0] as { value: string }).value = 'x'
+    expect((inGroup as unknown as { value: string }).value).toBe('locked')
   })
 })

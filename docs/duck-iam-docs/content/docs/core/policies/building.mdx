@@ -231,7 +231,7 @@ Errors a builder-built policy can hit:
 | `ERR_REGEX_USER_SOURCED` | A `matches` pattern that is a `$`-path, so the request would supply the pattern |
 | `INVALID_ALGORITHM`, `INVALID_EFFECT`, `INVALID_OPERATOR`, `INVALID_CONDITION`, `INVALID_RULE` | Only reachable when bypassing the typed API (for example `check('x', 'like' as never, 1)`) |
 
-Warnings (returned by `validatePolicy()`, never thrown): `DUPLICATE_RULE_ID`, `UNRESOLVABLE_FIELD` (field root is not `subject`, `resource`, `environment`, `action`, or `scope`), `UNRESOLVABLE_VALUE` (`$`-value with an unresolvable root), `BROAD_ALLOW` (unconditional `allow` on `*`/`*`), `UNREACHABLE_TARGET` (a target over 1000 action and resource pairs, which is not checked). Full code reference: [validation](/duck-iam/advanced/validation).
+Warnings (returned by `validatePolicy()`, never thrown): `DUPLICATE_RULE_ID`, `UNRESOLVABLE_FIELD` (field root is not `subject`, `resource`, `environment`, `action`, or `scope`, or a segment is empty), `UNRESOLVABLE_VALUE` (`$`-value with an unresolvable root), `BROAD_ALLOW` (unconditional `allow` on `*`/`*`), `UNREACHABLE_TARGET` (a target over 1000 action and resource pairs, which is not checked). Full code reference: [validation](/duck-iam/advanced/validation).
 
 ## API reference
 

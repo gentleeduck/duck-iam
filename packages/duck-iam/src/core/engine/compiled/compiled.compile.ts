@@ -158,6 +158,29 @@ function sumOf<T>(items: readonly T[], count: (item: T) => number): number {
   return sum
 }
 
+/** Throws `IAM_TABLE_TOO_LARGE` for a table of `size` past {@link IAM_MAX_TABLE_PAIRS}. */
+function refuseOversized(size: ITableSize): void {
+  if (size.pairs <= IAM_MAX_TABLE_PAIRS) return
+  throwIamError('IAM_TABLE_TOO_LARGE', {
+    actions: size.actions,
+    resources: size.resources,
+    indexed: size.indexed,
+    limit: IAM_MAX_TABLE_PAIRS,
+  })
+}
+
+/**
+ * Throws `IAM_TABLE_TOO_LARGE` where {@link compileTable} would, for a path that reads these rows without a table.
+ * SECURITY: past the limit every check is denied. The interpreter has no limit of its own, so without this `explain()`
+ * and `first-applicable` would answer for rows the table refuses.
+ */
+export function assertTableFits(
+  roleRows: readonly AccessControl.IRole[],
+  policies: readonly AccessControl.IPolicy[],
+): void {
+  refuseOversized(tableSizeOf(roleRows, policies))
+}
+
 /**
  * Compiles roles and policies into a flat lookup table. ABAC and RBAC stay separate votes, combined in `lookup()`.
  * Throws `IAM_POLICY_COMPILE_FAILED` on a malformed policy or role, and `IAM_TABLE_TOO_LARGE` past
@@ -185,15 +208,7 @@ export function compileTable(
   const names = namesOf(flatPolicies, roles)
   // SECURITY: before any cell is made or any policy indexed, as each costs every process that checks. See
   // IAM_MAX_TABLE_PAIRS.
-  const size = sizeOf(names.actions.size, names.resources.size, sumOf(residualPolicies, indexEntriesOf))
-  if (size.pairs > IAM_MAX_TABLE_PAIRS) {
-    throwIamError('IAM_TABLE_TOO_LARGE', {
-      actions: size.actions,
-      resources: size.resources,
-      indexed: size.indexed,
-      limit: IAM_MAX_TABLE_PAIRS,
-    })
-  }
+  refuseOversized(sizeOf(names.actions.size, names.resources.size, sumOf(residualPolicies, indexEntriesOf)))
   const actions = [...names.actions]
   const resources = [...names.resources]
   const nR = resources.length

@@ -932,7 +932,7 @@ What it costs when you do call it, relative to `can()`:
   including all `__rbac__` rules for every role in the catalog. The trace in
   §5.5 has 8 RBAC rule traces for a three-role catalog.
 - **Every condition leaf is read again for the trace** — `resolve()` for
-  `actual`, `resolveConditionValue()` for `expected` and `evalCondition()` for its
+  `actual`, `operandOf()` for `expected` and `evalCondition()` for its
   `result`, on top of one `evalConditionGroup()` pass for every group around it.
   The duplicate resolve is deliberate: the trace has to show what an operand
   resolved *to*.

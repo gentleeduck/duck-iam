@@ -1,13 +1,14 @@
 // Cache-fronted loaders, kept out of the engine class so single-flight, timeouts and row caps test in isolation.
 
 import type { IamLRUCache } from '../../shared/cache'
+import { textListProblem } from '../../shared/text-list'
 import { hasIamErrorCode, throwIamError } from '../errors'
 import { toErrorMessage } from '../errors/normalize'
 import { resolveEffectiveRoles, rolesToPolicy } from '../rbac'
 import { namedScope } from '../rbac/rbac.libs'
 import type { AccessControl, IamAdapter, IamRequest } from '../types'
 import type { IEngineInFlightBag, ISingleFlightSlot } from './engine.invalidation'
-import { deepFreezePolicy, runSingleFlight, runSingleFlightKeyed } from './engine.libs'
+import { deepFreezePolicy, runSingleFlight, runSingleFlightKeyed, withHeldRoles, withRoles } from './engine.libs'
 import type { IIamCachesForStats } from './engine.stats'
 
 /** Everything a loader needs. The engine builds one bag per instance and shares it across every loader. */
@@ -36,6 +37,15 @@ export interface IIamLoaderDeps<
 
   /** Throws when a stored row cannot be read, and reports it, as building the compiled table does. */
   refuseBrokenRows: (policies: readonly AccessControl.IPolicy[], roles: readonly AccessControl.IRole[]) => void
+
+  /**
+   * Throws for rows the compiled table refuses, one that cannot be read or more than it holds, and reports it, as
+   * building the table does.
+   */
+  refuseUnusableRows: (
+    policies: readonly AccessControl.IPolicy[],
+    roles: readonly AccessControl.IRole[],
+  ) => Promise<void>
 
   /**
    * Reports a policy whose targets make it unreachable - a `targets.roles` naming no stored role, or an
@@ -180,6 +190,188 @@ export async function loadRoles<
 }
 
 /**
+ * `held` closed over `inherits`; see {@link resolveEffectiveRoles}.
+ * SECURITY: a held role whose parents cannot be read is reported as building the table reports it. Taken without them,
+ * the subject would pass every deny that targets one, and a loaded subject would keep doing so for as long as it is
+ * cached, also once the row is repaired.
+ */
+function closureOf(
+  deps: Pick<IIamLoaderDeps<string, string, string, string>, 'refuseBrokenRows'>,
+  allRoles: readonly AccessControl.IRole[],
+  held: string[],
+  reportUndefined?: (roleId: string) => void,
+): string[] {
+  try {
+    return resolveEffectiveRoles(held, rolesById(allRoles), reportUndefined)
+  } catch (err) {
+    if (hasIamErrorCode(err, 'IAM_POLICY_COMPILE_FAILED')) deps.refuseBrokenRows([], allRoles)
+    throw err
+  }
+}
+
+/**
+ * The closure of each role over `inherits`, per role list, for {@link closedSubject}.
+ * PERF: `authorize()` closes the subject it is given on every call, where `can()` closes one per load. Only a role the
+ * list defines and that inherits another gets an entry, so the list bounds them, and a role whose closure throws gets
+ * none, so it throws every time. A list is known by its identity, as in {@link rolesById}.
+ */
+const closures = new WeakMap<readonly AccessControl.IRole[], Map<string, readonly string[]>>()
+
+/** {@link closureOf} of one role, the role first, kept per role list; see {@link closures}. Never hand it out. */
+function closureOfOne(
+  deps: Pick<IIamLoaderDeps<string, string, string, string>, 'refuseBrokenRows'>,
+  allRoles: readonly AccessControl.IRole[],
+  byId: ReadonlyMap<string, AccessControl.IRole>,
+  role: string,
+): readonly string[] {
+  let byRole = closures.get(allRoles)
+  if (byRole === undefined) {
+    byRole = new Map()
+    closures.set(allRoles, byRole)
+  }
+  let closure = byRole.get(role)
+  if (closure === undefined) {
+    closure = Object.freeze(closureOf(deps, allRoles, [role]))
+    // Checked here, not left to the callers, so no id a caller makes up gets an entry.
+    if (inheritsAny(byId, role)) byRole.set(role, closure)
+  }
+  return closure
+}
+
+/**
+ * `held` closed over `inherits`: the roles given in their places, then the ones they inherit, in the order
+ * {@link resolveEffectiveRoles} walks them. `held` itself when they inherit nothing, else a new list, as a hook may
+ * write to the one it is handed.
+ * PERF: made from the closure of each role, kept in {@link closures}, where closing them together would walk the whole
+ * graph on every call. A list is searched while it is short, as a session's is, and a set keeps a long one linear.
+ */
+function heldThenInherited(
+  deps: Pick<IIamLoaderDeps<string, string, string, string>, 'refuseBrokenRows'>,
+  allRoles: readonly AccessControl.IRole[],
+  byId: ReadonlyMap<string, AccessControl.IRole>,
+  held: readonly string[],
+): readonly string[] {
+  // One role comes first in its closure, so the closure is the list.
+  if (held.length === 1) {
+    const closure = closureOfOne(deps, allRoles, byId, held[0] as string)
+    return closure.length === 1 ? held : [...closure]
+  }
+  let roles: string[] | undefined
+  let seen = held.length > 32 ? new Set(held) : undefined
+  try {
+    for (let i = 0; i < held.length; i++) {
+      const role = held[i] as string
+      if (!inheritsAny(byId, role)) continue
+      const closure = closureOfOne(deps, allRoles, byId, role)
+      for (let j = 1; j < closure.length; j++) {
+        const inherited = closure[j] as string
+        if (seen === undefined ? (roles ?? held).includes(inherited) : seen.has(inherited)) continue
+        roles ??= [...held]
+        roles.push(inherited)
+        if (seen !== undefined) seen.add(inherited)
+        else if (roles.length > 32) seen = new Set(roles)
+      }
+    }
+  } catch (err) {
+    // SECURITY: the depth limit counts the shortest way to a role from any role held, as in `resolveSubject`, and one
+    // role's own way can be longer. Closed together, the roles are refused only where `can()` refuses them.
+    if (!hasIamErrorCode(err, 'IAM_INHERITANCE_TOO_DEEP')) throw err
+    const given = new Set(held)
+    const inherited = closureOf(deps, allRoles, [...held]).filter((role) => !given.has(role))
+    return inherited.length === 0 ? held : [...held, ...inherited]
+  }
+  return roles ?? held
+}
+
+/** The scope a role held through `inherits` is held at: its own, as `rolesToPolicy` gates it, else the assignment's. */
+function inheritedScope(
+  byId: ReadonlyMap<string, AccessControl.IRole>,
+  role: string,
+  assigned: string | undefined,
+): string | undefined {
+  return namedScope(byId.get(role)?.scope) ?? assigned
+}
+
+/** Whether the role `id` names has an `inherits` to walk, or one that cannot be read. */
+function inheritsAny(byId: ReadonlyMap<string, AccessControl.IRole>, id: unknown): boolean {
+  const inherits: unknown = typeof id === 'string' ? byId.get(id)?.inherits : undefined
+  return inherits != null && !(Array.isArray(inherits) && inherits.length === 0)
+}
+
+/**
+ * Whether one of `held`, role ids or scoped assignments, inherits a role.
+ * PERF: a loop, so a subject whose roles inherit nothing costs no allocation.
+ */
+function holdsAnHeir(
+  byId: ReadonlyMap<string, AccessControl.IRole>,
+  held: readonly string[] | readonly IamRequest.IScopedRole[],
+): boolean {
+  for (let i = 0; i < held.length; i++) {
+    const item: unknown = held[i]
+    if (inheritsAny(byId, typeof item === 'object' && item !== null ? Reflect.get(item, 'role') : item)) return true
+  }
+  return false
+}
+
+/**
+ * A subject the caller built, as `authorize()` gets it, with its roles closed over `inherits` as {@link resolveSubject}
+ * closes a loaded one, and its scoped roles too when `scoped`, as the request names a scope. The same subject when none
+ * of the roles it holds inherits another.
+ * SECURITY: a policy's `targets.roles` and a condition on `subject.roles` read the role ids the subject holds. Without
+ * the inherited ones, a deny that targets one of them is skipped.
+ * NOTE: roles that are not a list of text are passed on as they are. `beforeEvaluate` may repair them, and
+ * `authorize()` closes what it returns, or refuses them. A role nothing defines is not reported, unlike in
+ * {@link resolveSubject}: the ids come from the caller, and a report remembers each one.
+ */
+export function closedSubject(
+  deps: Pick<IIamLoaderDeps<string, string, string, string>, 'refuseBrokenRows'>,
+  subject: IamRequest.ISubject,
+  allRoles: readonly AccessControl.IRole[],
+  scoped: boolean,
+): IamRequest.ISubject {
+  const held = subject.roles
+  const byId = rolesById(allRoles)
+  // What was given stays where it was, and what it inherits comes after it, so a condition that reads a role or an
+  // assignment by its place still finds it there.
+  let roles = held
+  if (textListProblem('subject.roles', held) === undefined && holdsAnHeir(byId, held)) {
+    roles = heldThenInherited(deps, allRoles, byId, held)
+  }
+  const assigned = subject.scopedRoles
+  // What cannot be read is passed on as it is: `enrichSubjectWithScopedRoles` refuses it.
+  if (!scoped || !Array.isArray(assigned) || !holdsAnHeir(byId, assigned)) {
+    return roles === held ? subject : withRoles(subject, roles)
+  }
+  // PERF: this runs on every authorize() of such a subject, so the roles inherited go straight onto one copy of the
+  // list, and no loop takes an iterator. A list made at its size with `new Array(n)` has holes, and the merge of scoped
+  // roles, meeting two kinds of list, would allocate more on every check.
+  let scopedRoles: IamRequest.IScopedRole[] | undefined
+  for (let i = 0; i < assigned.length; i++) {
+    const sr: unknown = assigned[i]
+    if (typeof sr !== 'object' || sr === null) continue
+    // Read once, through the assignment, as a copy would lose the getters of a class.
+    const { attributes, role: assignedRole, scope } = sr as IamRequest.IScopedRole
+    if (typeof assignedRole !== 'string' || !inheritsAny(byId, assignedRole)) continue
+    // The role first, then what it inherits, each once.
+    const closure = closureOfOne(deps, allRoles, byId, assignedRole)
+    for (let j = 1; j < closure.length; j++) {
+      const role = closure[j] as string
+      const at = inheritedScope(byId, role, scope)
+      scopedRoles ??= [...assigned]
+      scopedRoles.push(attributes === undefined ? { role, scope: at } : { attributes, role, scope: at })
+    }
+  }
+  return withHeldRoles(subject, roles, scopedRoles ?? [...assigned])
+}
+
+/** The cached role list, or `undefined` when it has to be loaded. PERF: read without a promise. */
+export function cachedRoles(
+  deps: Pick<IIamLoaderDeps<string, string, string, string>, 'roleCache'>,
+): AccessControl.IRole[] | undefined {
+  return deps.roleCache.peek('all')
+}
+
+/**
  * One subject's effective roles, scoped roles and attributes, single-flighted per id.
  * Throws past `maxConcurrentSubjectLoads`, and caches only until the role list it was resolved against lapses or, when
  * the adapter reports one, the subject's next grant boundary - whichever comes first.
@@ -228,26 +420,16 @@ export async function resolveSubject<
           : Promise.resolve(null),
       ])
       const byId = rolesById(allRoles)
-      const closureOf = (held: string[]): string[] => {
-        try {
-          return resolveEffectiveRoles(held, byId, (roleId) => deps.reportUndefinedAssignedRole(subjectId, roleId))
-        } catch (err) {
-          // SECURITY: a held role whose parents cannot be read. Loaded without them, the subject would pass every deny
-          // that targets one, for as long as it is cached and also once the row is repaired.
-          if (hasIamErrorCode(err, 'IAM_POLICY_COMPILE_FAILED')) deps.refuseBrokenRows([], allRoles)
-          throw err
-        }
-      }
-      const roles = closureOf(assignedRoles)
+      const report = (roleId: string) => deps.reportUndefinedAssignedRole(subjectId, roleId)
+      const roles = closureOf(deps, allRoles, assignedRoles, report)
       const scopedRolesFn = deps.adapter.getSubjectScopedRoles
       const assignedScopedRoles = scopedRolesFn
         ? await deps.withTimeout((opts) => scopedRolesFn.call(deps.adapter, subjectId, opts), 'getSubjectScopedRoles')
         : undefined
-      // Scoped assignments close over `inherits` too. Inherited roles take their own `IRole.scope` (as
-      // `rolesToPolicy` gates them), else the row's; the directly assigned role keeps `sr.scope`.
+      // Scoped assignments close over `inherits` too; the directly assigned role keeps `sr.scope`.
       const scopedRoles = assignedScopedRoles?.flatMap((sr) =>
-        closureOf([sr.role]).map((role) =>
-          role === sr.role ? { ...sr, role } : { ...sr, role, scope: namedScope(byId.get(role)?.scope) ?? sr.scope },
+        closureOf(deps, allRoles, [sr.role], report).map((role) =>
+          role === sr.role ? { ...sr, role } : { ...sr, role, scope: inheritedScope(byId, role, sr.scope) },
         ),
       )
       const rolesLapse = expiryOf(allRoles)
@@ -301,7 +483,8 @@ export function loadRbacPolicy<
 
 /**
  * {@link mergePolicies} for the cached roles and policies, memoized.
- * SECURITY: what reads this reads nothing else, so it refuses the rows that building the table refuses.
+ * SECURITY: what reads this reads nothing else, so it refuses the rows that building the table refuses: one that cannot
+ * be read, and more than the table holds.
  */
 export async function loadAllPolicies<
   TAction extends string,
@@ -315,7 +498,7 @@ export async function loadAllPolicies<
     slot: deps.inFlight.merged,
     build: async () => {
       const [policies, roles] = await Promise.all([loadPolicies(deps), loadRoles(deps)])
-      deps.refuseBrokenRows(policies, roles)
+      await deps.refuseUnusableRows(policies, roles)
       deps.reportPolicyTargetProblems(policies, roles)
       return { notAfter: expiryOf(policies, roles), value: mergePolicies(loadRbacPolicy(deps, roles), policies) }
     },

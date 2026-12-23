@@ -40,13 +40,14 @@ The full-request entry point. `can` and `check` funnel into it.
 
 What it does, in order:
 
-1. If `request.scope` is set and the subject has any `scopedRoles`, merges the matching grants into `subject.roles` per `scopeMode` / `scopeCombine`.
-2. Awaits `beforeEvaluate` if configured, and adopts whatever request it returns.
-3. Denies a request it cannot read: `action`, `resource.type`, `resource.id`, `scope` or `subject.id` is not text, or `subject.roles` is not a list of text. `onError` gets `IAM_VALIDATION_FAILED`. The hook may have repaired the request by now, except for a scope or roles that step 1 could not read.
-4. Defaults `environment.now` to `Date.now()` **only if the caller (or the hook) did not set one**, so a pinned clock survives.
-5. Refuses outright if `action` or `resource.type` is the reserved refusal token `'unknown'`, with `failure: 'input'`. The framework adapters hand the engine that token for a request they could not map, and it has to lose to a wildcard grant rather than match one.
-6. Gets the verdict from the [compiled table](/duck-iam/advanced/engine/compiled), in **both** modes. Development additionally runs the interpreter for provenance and throws if the two disagree.
-7. Fires the trailing hooks outside the evaluation `try`, so a throwing hook cannot rewrite the verdict.
+1. Adds to `subject.roles` every role they inherit, from the role catalog the engine loads, as `can()` does for the subject it loads. With `request.scope` set, each of `subject.scopedRoles` gets the roles its role inherits too, each held at its own declared scope, else at the grant's. So an inherited role that declares a scope of its own is held at that scope even when no grant you passed is in it, and its permissions and the policies that target it apply there. A grant of `editor` in `org-1`, where `editor` inherits `org2-admin` declared at `org-2`, answers in `org-2` with what `org2-admin` grants. `can()` has always done this (see [scope and inheritance](/duck-iam/core/roles/scoped#scope-and-inheritance)), and up to 6.0.0 `authorize()` did not, so look for roles that inherit a role scoped elsewhere. The roles you gave keep their places, and the inherited ones come after them. A role more than 32 levels up denies the request, with `IAM_INHERITANCE_TOO_DEEP` to `onError`.
+2. If `request.scope` is set and the subject has any `scopedRoles`, merges the matching grants into `subject.roles` per `scopeMode` / `scopeCombine`.
+3. Awaits `beforeEvaluate` if configured, and adopts whatever request it returns.
+4. Denies a request it cannot read: `action`, `resource.type`, `resource.id`, `scope` or `subject.id` is not text, or `subject.roles` is not a list of text. `onError` gets `IAM_VALIDATION_FAILED`. The hook may have repaired the request by now, except for a scope or roles that step 2 could not read. Roles the hook repaired get what they inherit added here, since step 1 could not read them.
+5. Defaults `environment.now` to `Date.now()` **only if the caller (or the hook) did not set one**, so a pinned clock survives.
+6. Refuses outright if `action` or `resource.type` is the reserved refusal token `'unknown'`, with `failure: 'input'`. The framework adapters hand the engine that token for a request they could not map, and it has to lose to a wildcard grant rather than match one.
+7. Gets the verdict from the [compiled table](/duck-iam/advanced/engine/compiled), in **both** modes. Development additionally runs the interpreter for provenance and throws if the two disagree.
+8. Fires the trailing hooks outside the evaluation `try`, so a throwing hook cannot rewrite the verdict.
 
 ```ts
 const decision = await engine.authorize({
@@ -60,13 +61,14 @@ const decision = await engine.authorize({
 
 <Callout tone="warning" title="authorize never rejects">
   Any throw inside the evaluation - a broken adapter, a throwing
-  `beforeEvaluate`, an over-cap policy load - is caught, routed to `onError`,
+  `beforeEvaluate`, an over-cap policy load, a development rule that cannot be
+  copied for you - is caught, routed to `onError`,
   and turned into a fail-closed result: `false` in production, a
   `reason: 'Evaluation error'` deny decision in development. `onError` is itself
   wrapped, so a buggy `onError` cannot escape and cannot flip the deny.
 </Callout>
 
-There is no public `engine.resolveSubject`. Subject resolution is internal; build the `subject` yourself from your session, or call [`getEffectiveRoles`](#geteffectiveroles) to get the same role list the engine would compute. The roles you list bring every permission they inherit, but a policy that targets a role, or has a condition on `subject.roles`, sees only the ids you listed. `getEffectiveRoles` and `resolveEffectiveRoles` include the inherited ones, as `can()` does.
+There is no public `engine.resolveSubject`. Subject resolution is internal; build the `subject` yourself from your session, or call [`getEffectiveRoles`](#geteffectiveroles) to get the same role list the engine would compute. List the roles the subject holds: step 1 adds the ones they inherit, so a policy that targets a role, or has a condition on `subject.roles`, sees the inherited ones too, as in `can()`. Up to 6.0.0 it saw only the ids you listed, and a deny on an inherited role was skipped. A role that a hook adds to `subject.roles` is taken as it is, in `can()` as well.
 
 ### can
 
@@ -102,7 +104,7 @@ check(
 ): Promise<AccessControl.ModeResult<TMode>>
 ```
 
-Identical to `can` except that it returns the mode-dependent result rather than unwrapping it. Use it when you want to log the deciding rule and policy alongside the verdict.
+Identical to `can` except that it returns the mode-dependent result rather than unwrapping it. Use it when you want to log the deciding rule and policy alongside the verdict. The decision is yours to change: its `rule` is a copy of the stored one, so redacting it for a log changes no later check. A rule that cannot be copied, such as one whose adapter reads a column in a getter that throws, is an evaluation error: the check denies with `failure: 'evaluation'`, and `onError` gets the error.
 
 ```ts
 const decision = await engine.check('user-1', 'delete', {
@@ -246,8 +248,9 @@ The `this` parameter pins the method to a development-mode engine, so calling it
 | --- | --- |
 | engine is in production mode | `IAM_ENGINE_EXPLAIN_UNAVAILABLE` |
 | `subjectId` invalid | `IAM_ENGINE_PARAM_INVALID`, as in `permissions` |
-| the request cannot be read, as in step 3 of [`authorize`](#authorize) | `IAM_VALIDATION_FAILED`, `meta: { kind: 'request', issues }` |
+| the request cannot be read, as in step 4 of [`authorize`](#authorize) | `IAM_VALIDATION_FAILED`, `meta: { kind: 'request', issues }` |
 | a stored policy or role cannot be read | `IAM_POLICY_COMPILE_FAILED`, `meta: { policyId, detail }` |
+| a rule the trace names cannot be copied, as when a getter of it throws | the error it threw |
 
 Hook behaviour is deliberately narrow: `beforeEvaluate` **runs** because it changes the evaluation. `afterEvaluate`, `onDeny`, `onError` and `onMetrics` do not fire, and `onPolicyError` fires only for a broken row found while loading. Explain is read-only diagnostics.
 

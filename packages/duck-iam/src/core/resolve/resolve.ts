@@ -34,8 +34,18 @@ function rememberPath(cache: Map<string, string[] | null>, path: string, value: 
 }
 
 /**
+ * Whether `path` has an empty segment, such as `resource.attributes.tenant.` or `subject..id`, which {@link resolve}
+ * reads as nothing.
+ */
+export function hasEmptySegment(path: string): boolean {
+  return path === '' || path.startsWith('.') || path.endsWith('.') || path.includes('..')
+}
+
+/**
  * Splits and validates a dot-path, memoizing the result.
- * Returns `null` for paths with an unknown root or a blocked segment.
+ * Returns `null` for paths with an unknown root, a blocked segment or an empty one.
+ * SECURITY: an empty segment read a key named '', which the request supplies, so the request chose what the path read.
+ * No policy needs a field named '', and a condition on such a field is Indeterminate (see `evalCondition`).
  */
 function getSegments(path: string, cache: Map<string, string[] | null> = pathCache): string[] | null {
   const cached = cache.get(path)
@@ -46,7 +56,7 @@ function getSegments(path: string, cache: Map<string, string[] | null> = pathCac
   if (!segments[0] || !ALLOWED_ROOTS.has(segments[0])) return rememberPath(cache, path, null)
 
   for (const seg of segments) {
-    if (BLOCKED_SEGMENTS.has(seg)) return rememberPath(cache, path, null)
+    if (seg === '' || BLOCKED_SEGMENTS.has(seg)) return rememberPath(cache, path, null)
   }
 
   return rememberPath(cache, path, segments)

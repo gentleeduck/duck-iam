@@ -500,7 +500,7 @@ Errors block. Warnings do not.
 | `CIRCULAR_INHERIT` | warning | roles | An inheritance cycle | Runtime-safe (the engine lists each role once), so it is a warning |
 | `EMPTY_ROLE` | warning | roles | No permissions and no inheritance | Usually a half-finished role |
 | `BROAD_ALLOW` | warning | rule | `allow` on `['*']` × `['*']` with no conditions | Intentional for a super-admin; a warning so it does not block, but confirm it |
-| `UNRESOLVABLE_FIELD` | warning | condition | `field` has no known root, or names a blocked segment | Use a `subject.` / `resource.` / `environment.` root or the `action` / `scope` shorthand, and no `__proto__` / `constructor` / `prototype` segment. Such a path resolves to `null` at evaluation, so the condition gives every request the same answer: never true with `eq` or `in`, always true with `neq`, `nin`, `not_contains` and `not_exists` |
+| `UNRESOLVABLE_FIELD` | warning | condition | `field` has no known root, names a blocked segment, or has an empty segment | Use a `subject.` / `resource.` / `environment.` root or the `action` / `scope` shorthand, and no `__proto__` / `constructor` / `prototype` segment. Such a path resolves to `null` at evaluation, so the condition gives every request the same answer: never true with `eq` or `in`, always true with `neq`, `nin`, `not_contains` and `not_exists`. A path with an empty segment is the exception: its condition is Indeterminate on every request, for every operator, and the message says so |
 | `UNRESOLVABLE_VALUE` | warning | condition | A `$`-prefixed operand referencing a path that will not resolve | Same fix |
 
 `UNRESOLVABLE_FIELD` is only a warning because the policy remains storable and

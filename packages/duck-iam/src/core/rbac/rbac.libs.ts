@@ -1,5 +1,5 @@
 import { textListProblem } from '../../shared/text-list'
-import { isCondition, isUserSourcedValue } from '../conditions/conditions.libs'
+import { isCondition, isUserSourcedValue, literalCondition } from '../conditions/conditions.libs'
 import { throwIamError } from '../errors'
 import type { AccessControl } from '../types'
 
@@ -103,7 +103,9 @@ export function conditionsOf({ conditions }: AccessControl.IPermission): AccessC
 
 /**
  * A condition that compares `field` with `text` as it is written, the way the compiled table does.
- * SECURITY: a condition value that starts with `$` is looked up in the request. A list item or a pattern never is.
+ * SECURITY: a condition value that starts with `$` is looked up in the request. A list item never is, and neither is
+ * the value of a condition `literalCondition` made. A pattern would be read as text too, but it stops at
+ * `MAX_REGEX_LENGTH` and its input at `MAX_REGEX_INPUT_LENGTH`, where the table compares a scope of any length.
  */
 export function textCondition(
   field: string,
@@ -112,5 +114,5 @@ export function textCondition(
 ): AccessControl.ICondition {
   if (!isUserSourcedValue(text)) return { field, operator, value: text }
   if (operator !== 'starts_with') return { field, operator: 'in', value: [text] }
-  return { field, operator: 'matches', value: `^${text.replace(/\W/g, '\\$&')}` }
+  return literalCondition(field, operator, text)
 }

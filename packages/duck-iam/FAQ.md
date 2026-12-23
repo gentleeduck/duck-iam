@@ -121,6 +121,11 @@ role graph cannot hang the check. A plain visited set would pin each role to the
 depth it was first reached at, and two set-equal `inherits` arrays in different
 orders would then resolve to different permissions.
 
+A subject you hand to `authorize()` is the exception, as nothing caches it: the
+roles it lists are closed over `inherits` on each call, against the cached role
+list, and only when one of them inherits another. What each role inherits is
+kept per role list, so the chain is walked once per list, not once per check.
+
 ### 8. Short-circuits everywhere
 
 - Policy `targets` are checked before the index is even consulted, so a policy

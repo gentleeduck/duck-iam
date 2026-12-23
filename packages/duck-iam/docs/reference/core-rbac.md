@@ -89,6 +89,12 @@ assignment rows ──> resolveSubject ──> ISubject { roles, scopedRoles, at
 Only at request time does `enrichSubjectWithScopedRoles` merge the scoped half
 into `roles` for the scope being asked about. Full sequence in §4.
 
+A subject handed to `authorize()` is closed the same way before anything reads
+it (`closedSubject` in `engine.loaders.ts`): its `roles`, and with a scope each
+of its `scopedRoles`, retagged by the same rule. The roles given keep their
+places and the inherited ones are appended. Up to 6.0.0 it was not, so a
+`targets.roles` or `subject.roles` condition saw only the ids the caller listed.
+
 ### Inheritance
 
 `resolveEffectiveRoles(assignedRoles, allRoles)` (`src/core/rbac/rbac.ts`)
@@ -259,7 +265,15 @@ scope value. Testing truthiness here let `scope: ''` grant everywhere.
 **A scope is plain text**, and so is a role's `id`. The compiled table compares
 them as they are written. The interpreter gets them as conditions, where a value
 that starts with `$` is looked up in the request, so `rolesToPolicy` writes such a
-text as a list of one (`in`) or as a pattern (`matches`), which never are. To
+text as a list of one (`in`), whose items never are. What is below such a scope it
+writes as a `starts_with` that `literalCondition` (`conditions.libs.ts`) marks with
+a symbol, and `operandOf` reads the value of a marked condition as it is written.
+A pattern (`matches`) did this before, and stopped at `MAX_REGEX_LENGTH` and at
+`MAX_REGEX_INPUT_LENGTH`, where the table's `scopeCovers` compares any length. A
+JSON or `structuredClone` copy drops the mark and reads the text as a path. It
+ends with `.`, and `resolveValue` resolves a `$` path with an empty segment to
+nothing, so the copy's test is Indeterminate and denies below the scope, also
+where the request holds a key `''` there. To
 grant in the person's own org, put the reference in the permission's `conditions`:
 `{ field: 'scope', operator: 'eq', value: '$subject.attributes.org' }`.
 `role-rows-read-alike.test.ts` checks both engines.
@@ -431,8 +445,12 @@ string prefix: `org-10` is not under `org-1`, and `org-a` is not under `org`.
 `scopeAncestors(scope)`, which cuts at each `.`; `scopeCovers` and the
 hierarchical `rolesToPolicy` condition get it by requiring `scope + '.'`.
 
-`override` never grants anything `union` would not (also pinned), but it can deny
-what `union` allows. The shape that surprises people is inheritance-driven:
+With roles alone, `override` never grants anything `union` would not (also
+pinned), but it can deny what `union` allows. With a policy that reads the role
+list it can also grant what `union` denies, as the level it drops takes its
+roles with it: a deny that targets one of them no longer applies, and an allow
+that needs one of them to be absent, as with `not_contains`, no longer finds it.
+The shape that surprises people is inheritance-driven:
 
 > **Override shadowing.** `mgr` is assigned at `org-a` and inherits `team-tools`,
 > which *declares* `org-a.team-1`. The retag (§3.4) files a scoped role at
@@ -448,6 +466,28 @@ what `union` allows. The shape that surprises people is inheritance-driven:
 > scopes below the level you assign at, use `scopeCombine: 'union'` (the
 > default), or keep declared scopes off the inherited roles and let the
 > assignment scope carry the confinement.
+>
+> **A deny on the displaced role.** The same displacement drops a deny that
+> targets the displaced role, through `targets.roles` or a condition on
+> `subject.roles`. `admin` is assigned at `org-a`, a policy denies `delete` to
+> `admin`, and the person also holds `team-writer`, which grants `delete`, at
+> `org-a.team-1`: by an assignment there, or because `admin` inherits it and it
+> declares that scope. Under `override` the subject holds only `team-writer` at
+> `org-a.team-1`, the deny does not apply, and there `can(delete)` is `true`
+> where `union` answers `false`. `authorize()` answers the same, as it holds an
+> inherited role at its declared scope (pinned in
+> `engine-cross-scope-inheritance.test.ts`). Under `override`, write such a deny
+> against the action, the resource or attributes, which every level reads, or
+> stay on `union`.
+>
+> **An allow that needs a role to be absent.** `suspended` is assigned at
+> `org-a`, `member` at `org-a.team-1`, and a policy lets members read when
+> `subject.roles` does not contain `suspended`, by `not_contains` or a `none`
+> group. At `org-a.team-1` the subject holds both under `union`, and the read is
+> denied. Under `override` it holds only `member`, and the read is allowed, in
+> `can()` and `authorize()` alike (pinned in the same test). Under `override`,
+> keep a state such as a suspension off the role list, as an attribute that
+> every level reads, or stay on `union`.
 
 The engine's own scope walk is public, so callers doing scope-aware rank or reach
 calculations use the same relation rather than reimplementing it:
@@ -1047,9 +1087,13 @@ any of them is unsettled.
    or scope the assignment.
 2. **`scopeCombine: 'override'` reads the retagged scoped roles**, so an
    inherited role that declares a child scope shadows the parent assignment at
-   that child — §3.2, "Override shadowing". **Do:** stay on the default `union`
-   unless every declared scope in the catalog sits at or above the level you
-   assign at.
+   that child — §3.2, "Override shadowing". A deny that targets the shadowed
+   role stops applying there with it, and an allow that needs a role held at a
+   broader level to be absent no longer finds it there. **Do:** stay on the
+   default `union` unless every declared scope in the catalog sits at or above
+   the level you assign at, and under `override` write a deny against the
+   action, the resource or attributes, not a role, and keep a state such as a
+   suspension off the role list.
 3. **A role-level `scope: '*'` is honoured as global at runtime, but the field
    is typed `TScope`.** `IPermission.scope` is `TScope | '*'`
    (`src/core/types/access-control.ts`); `IRole.scope` is `TScope`.

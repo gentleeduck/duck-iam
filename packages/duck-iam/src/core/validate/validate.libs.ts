@@ -16,7 +16,7 @@ export {
   MAX_UNBOUNDED_QUANTIFIERS,
 } from '../conditions/conditions.libs'
 
-import { ALLOWED_ROOTS, BLOCKED_SEGMENTS } from '../resolve/resolve'
+import { ALLOWED_ROOTS, BLOCKED_SEGMENTS, hasEmptySegment } from '../resolve/resolve'
 import type { IamValidate } from './validate.types'
 
 export function isPlainObjectLike(v: unknown): v is Record<string, unknown> {
@@ -79,11 +79,14 @@ const RESOLVABLE_SHORTHANDS = new Set(['action', 'scope'])
 /**
  * True when `path` would resolve to a real attribute at evaluation time.
  * NOTE: shares {@link ALLOWED_ROOTS} and {@link BLOCKED_SEGMENTS} with the resolver, so blocked segments are flagged.
+ * An empty segment is too: a `$` reference with one reads no field (see `resolveValue`), and a field reads it as a key
+ * named '', which is all but always a typo.
  *
- * @returns `true` when the path has a known root and no blocked segment.
+ * @returns `true` when the path has a known root, and no blocked or empty segment.
  */
 export function isResolvablePath(path: string): boolean {
   if (RESOLVABLE_SHORTHANDS.has(path)) return true
+  if (path.endsWith('.') || path.includes('..')) return false
   const segments = path.split('.')
   const root = segments[0]
   if (!root || !ALLOWED_ROOTS.has(root)) return false
@@ -219,9 +222,12 @@ export function validateConditionItem(input: unknown, path: string, issues: IamV
       issues.push({
         type: 'warning',
         code: 'UNRESOLVABLE_FIELD',
-        message:
-          `Condition field "${obj.field}" does not resolve at evaluation time (expected a subject/resource/` +
-          'environment root or the shorthand action/scope, and no __proto__/constructor/prototype segment)',
+        message: hasEmptySegment(obj.field)
+          ? `Condition field "${obj.field}" has an empty segment, so it reads nothing and the condition is ` +
+            'Indeterminate on every request: its policy votes deny if it carries any deny rule, and its default ' +
+            'effect otherwise'
+          : `Condition field "${obj.field}" does not resolve at evaluation time (expected a subject/resource/` +
+            'environment root or the shorthand action/scope, and no __proto__/constructor/prototype segment)',
         path: `${path}.field`,
       })
     }

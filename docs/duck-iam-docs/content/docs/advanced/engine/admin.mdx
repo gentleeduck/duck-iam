@@ -231,7 +231,7 @@ Every admin method validates before doing anything. Every guard throws a coded `
 | Nesting depth at most 16 | `attrs` | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'too-deep', depth }`) |
 | Schema validity | `policy`, `role` | `IAM_VALIDATION_FAILED` (`meta: { kind, issues }`) |
 
-The adapter can refuse a write too: `IAM_ROLE_NOT_FOUND` for granting a role nothing defines, and `IAM_ASSIGN_OPTIONS_UNSUPPORTED` as above. A call that takes longer than `adapterTimeoutMs` throws a plain `Error`, `admin.savePolicy timed out after 5000ms`. The write may still have landed by then, so the caches are dropped either way.
+The adapter can refuse a write too: `IAM_ROLE_NOT_FOUND` for granting a role nothing defines, and `IAM_ASSIGN_OPTIONS_UNSUPPORTED` as above. A call that takes longer than `adapterTimeoutMs` throws a plain `Error`, `admin.savePolicy timed out after 5000ms`. The write may still have landed by then, so the caches are dropped either way. It may also land later, after a check has cached the old answer again, so once the call settles, either way, the engine drops every cache again and tells the other engines through the invalidator. An adapter can also give up on a write itself before `adapterTimeoutMs` runs out, and then the engine has no answer to wait for. So a write that fails with no coded refusal, or that settles late with one, is followed by one more drop of every cache, published, twice `adapterTimeoutMs` later (10 seconds when it is `0`). A coded refusal such as `IAM_ROLE_NOT_FOUND` applied nothing and gets none. A read gets neither, as it changes nothing in the store.
 
 The 1024-character cap exists because these values become URL segments on the HTTP adapter, key components on Redis, and column values on SQL. The 256-key and depth-16 attribute caps bound what a hostile caller can push into a JSON column and what the dot-path resolver has to walk.
 
@@ -246,6 +246,15 @@ The 1024-character cap exists because these values become URL segments on the HT
   the snapshot `schemaVersion` - truncates strings at 64 characters and reports arrays and
   objects by shape only.
 </Callout>
+
+### After a write times out
+
+A write that rejects with a timeout, the engine's or the adapter's own, has an unknown outcome: the store may hold it already, may apply it later, or may never apply it. The engine clears its caches as above, but only the store knows what it holds.
+
+- **Read the row again once the adapter's call has settled.** For the HTTP adapter that is once its whole budget has passed, `timeoutMs` times `retries + 1` plus the backoff, and for a database adapter once the driver's statement timeout has. Read a policy or a role with `getPolicy` or `getRole`, and an assignment with the adapter's own `getSubjectRoles` or `getSubjectScopedRoles`.
+- **Retry a revoke until it resolves.** Every admin write is idempotent by id, so a retry of one that did land changes nothing.
+- **Call `engine.cache.invalidate()` once the store holds a write that the adapter gave up on itself.** The engine clears its caches once more twice `adapterTimeoutMs` after such a failure, and a store slower than that leaves the old answer cached until `cacheTTL` ends. The call clears every cache and publishes `{ kind: 'all' }` to the other engines.
+- **A grant that timed out can land after a newer revoke, and win.** The store applies each write when it gets it, so a slow `assignRole` can reach it after a `revokeRole` of the same role made later, and leave the grant in the store. The caches follow the store, so every engine allows again once it reads the row. Read the assignment after the revoke resolves, and revoke it again if the grant is there.
 
 ### export
 

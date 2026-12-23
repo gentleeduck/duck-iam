@@ -79,6 +79,29 @@ describe('documented shapes match the code', () => {
     expect(faq).toMatch(/Any\s+number of roles compiles/)
   })
 
+  // `authorize()` loads no subject, but it closes the one it is given over `inherits`, from the role list it reads.
+  it('no doc says authorize() takes the subject it is given as it is', async () => {
+    const engine = readFileSync(join(PKG, 'src/core/engine/engine.ts'), 'utf8')
+    expect(engine).toMatch(
+      /if \(caller === 'authorize'\) \{\s+req = this\._closedGiven\(req, cachedRoles\(this\._loaderDeps\(\)\)/,
+    )
+    const stale = ['skips subject resolution entirely', 'because you already handed it a resolved subject']
+    const bad: string[] = []
+    for await (const doc of glob('docs/duck-iam-docs/content/docs/**/*.mdx', { cwd: REPO })) {
+      const text = read(doc)
+      for (const phrase of stale) if (text.includes(phrase)) bad.push(`${doc}: ${phrase}`)
+    }
+    expect(bad).toEqual([])
+  })
+
+  // The scope test `rolesToPolicy` builds compares a `$` scope as text, so the page on `$` names that exception.
+  it('the page on `$` references names the one value the engine compares as written', () => {
+    const conditions = readFileSync(join(PKG, 'src/core/conditions/conditions.libs.ts'), 'utf8')
+    expect(conditions).toContain('export function literalCondition(')
+    const page = read('docs/duck-iam-docs/content/docs/advanced/config/dollar-paths.mdx')
+    expect(page).toContain('`literalCondition`')
+  })
+
   it('IResource.attributes is still required, so no doc may omit it', () => {
     const request = readFileSync(join(PKG, 'src/core/types/request.ts'), 'utf8')
     // Not `attributes?:` - if this ever becomes optional the docs below are

@@ -225,8 +225,9 @@ policy id. In production it is `can` with a wider return type.
 
 `authorize` when you already hold a resolved `ISubject` — a request middleware
 that resolved the subject once for several checks, or a caller injecting a
-synthetic subject. It skips `resolveSubject` entirely; `can`/`check` are thin
-wrappers that resolve and then call it.
+synthetic subject. It loads no subject, but it closes the one it is given over
+`inherits` as `resolveSubject` does (`closedSubject`, below); `can`/`check` are
+thin wrappers that resolve and then call it.
 
 `permissions` for a UI gate: one subject, many `(action, resource)` pairs. It
 resolves the subject and makes sure the compiled table is built once, then
@@ -257,6 +258,44 @@ flowchart TD
     L --> M["_emitMetrics(req, allowed, t0, failOpen)"]
 ```
 
+Between `B` and `C`, a subject the caller built gets the roles it inherits
+(`closedSubject` in `engine.loaders.ts`), against the cached `loadRoles()`. Its
+`roles` are closed over `inherits`, and with a scope each of its `scopedRoles`
+too, by the rule of section 9.1. So an inherited role that declares a scope of
+its own is held at that scope, also when no scoped role given is there, and its
+permissions and the policies that target it apply there, as in `can()`. Up to
+6.0.0 `authorize()` held it nowhere. The roles given keep their places and the
+inherited ones are appended, so a condition that reads one by its place still
+finds it. A subject whose roles inherit nothing is passed on as it is. Up to
+6.0.0 there was no closure here, so a deny whose `targets.roles` or
+`subject.roles` condition names an inherited role was skipped. Roles that are
+not a list of text are left for `beforeEvaluate` to repair, and what it returns
+is closed after `F`. A role a hook adds is taken as it is, as in `can()`. A role
+nothing defines is not reported here, since the ids come from the caller. The
+role list is read before `J`: when it is not cached and the adapter fails, a
+request with the reserved token is denied as an evaluation error, and `onError`
+gets the failure.
+
+What this costs a check is kept small, as `authorize()` runs it on every call
+where `can()` closes a subject once per load. The cached list is read without a
+promise (`cachedRoles`), which costs a clock read. What each role inherits is
+kept per role list (`closures`), so a subject that holds a role that inherits
+others costs a copy of its role list, not a walk of the graph. With a scope, the
+roles inherited go onto one copy of the scoped roles given, and no loop takes an
+iterator. A list made at its size would hold no room to spare, but
+`new Array(n)` has holes, and `enrichSubjectWithScopedRoles` would then meet two
+kinds of list and allocate more on every check. So a scoped role that inherits
+costs its new entries, one list, the subject and the request, and allocates
+about as much as in 6.0.0, which did not close it. A list read after an admin
+write is another list, so a role is closed as written. The depth limit counts
+the shortest way to a role from any role held, so a subject holding several
+roles is closed in one walk when one role's own way is too long, as
+`resolveSubject` closes it. The closure is a method of its own (`_closedGiven`),
+as every variable of `_authorize` makes the frame of every check bigger, and `L`
+and `M` are skipped when none of `afterEvaluate`, `onDeny` and `onMetrics` is
+wired: called but not folded into the check by the optimizer, they cost a
+promise.
+
 The hooks of a check that the engine loaded the subject for get a copy of it
 (`detachedSubject`): every list and plain object in it is new, at any depth, an
 object without a prototype included, and an object of a class is kept. The
@@ -264,14 +303,55 @@ subject is cached for `cacheTTL`, so a role a hook pushed onto the cached one
 would be held on every later check of that person. `onError` gets the copy as
 well, also when `beforeEvaluate` threw, and so does each check of
 `permissions()`. `explain()` copies the subject whether or not a hook is wired,
-since its trace hands the attributes to the caller.
+since its trace hands the attributes to the caller. A subject that cannot be
+copied, such as one with an attribute whose getter throws, fails the copy, and
+`onError` gets one that holds the id and the roles alone (`reportableSubject`),
+read so that nothing in them can throw again. Before, the copy for `onError`
+threw inside the hook's wrapper, so `onError` was never called and the console
+blamed it, and `permissions()` rejected with the getter's error; 6.0.0 did the
+same. `beforeEvaluate`'s copy is what gets evaluated, so when it fails the check
+denies, and in `can()` and `check()` `onError` gets the id alone, as for a
+subject that could not be loaded.
 
 The copy is made up front only for `beforeEvaluate`, since what it returns is
-what gets evaluated. `afterEvaluate` and `onDeny` share one copy, made when the
-first of them runs (`_fireTrailingHooks`), and `onError` gets its own when it
+what gets evaluated. `afterEvaluate` and `onDeny` share one copy, made when one
+of them is to run (`_fireTrailingHooks`), and `onError` gets its own when it
 runs. A check that runs no hook copies nothing. The copy keeps the path it is on
 rather than a map of everything copied, which halved its cost: an object that
 two fields share is copied twice, and a cycle stays a cycle.
+
+A development decision names the rule that decided it, and that rule is the one
+the cached policies hold: the table and the interpreter read it on every check
+until `cacheTTL` ends. So `afterEvaluate` and `onDeny` share a copy of the
+decision as well (`detachedDecision`), made when the first of them runs. Its
+rule is copied as the subject is, but by a loop rather than by calls
+(`copiesOfStored`), as an adapter of your own may hand over `metadata` thousands
+of levels deep, where calls would run out of stack and fail the check. An object
+two fields of the rule share stays one object in the copy. Unlike the subject's
+copy, a rule, a group or a leaf made of a class is copied too, into a plain
+object: its own fields, and what the engine reads of it (`READ_OF`), read once
+through the getters of its class. Kept, it was the cached rule, so a hook that
+redacted it for a log changed every later check. An object of a class that the
+rule holds as a value alone, such as in its `metadata`, is kept, as no check
+reads it. Every rule and condition is copied before any value, so an object that
+a condition holds is copied as a condition, also where the `metadata` holds it
+too and comes first. Kept there, it was the cached leaf, and a write to the
+copy's `metadata` changed later checks. `check()` and
+`authorize()` return a copy of their own, made inside the evaluation's `try` in
+`_authorize`, and the hooks' copy is made from it. So what a
+hook wrote to its copy is not what the caller gets, and a rule that cannot be
+copied, such as one with a getter that throws, is an evaluation error like any
+other: `onError` gets it once, the check is an `'evaluation'` deny, neither
+`afterEvaluate` nor `onDeny` fires, and neither call rejects. `explain()` throws
+it, as it throws for a stored policy it cannot read. `can()` reads the engine's
+verdict and copies nothing for itself. In `can()` and `permissions()` such a
+rule fails only the hooks' copy: neither hook fires, `onError` gets the error
+once per check, and the verdict stands. `onDeny` fires on that
+verdict too, not on `decision.allowed`, which a hook may have written to.
+`explain()` returns a copy of its whole trace (`detachedTrace`), as the deciding
+rule of each policy and the list each condition expected are the stored ones.
+Production's decision is made for the hooks and names no rule, so it is not
+copied.
 
 The request is checked *after* `beforeEvaluate`, so the hook may turn a list that
 a catch-all route gave into text, and what the hook returns is checked as well.
@@ -559,10 +639,11 @@ configuration mistake throws.
 | A policy's `targets.actions` / `targets.resources` match no rule the policy holds | **not a deny** — the targets admit only requests no rule answers, which retires it | `onPolicyError` once per policy and dimension, else one `console.warn` |
 | A rule's `actions` / `resources` fall outside its own policy's targets | **not a deny** — the policy fires, but that rule never does | `onPolicyError` once per policy, rule and dimension, else one `console.warn` |
 | A rule's condition reads a path that can never resolve | **not a deny** — `resolve` answers `null` for every request, so the condition has one fixed answer: never true with `eq` or `in`, always true with `neq`, `nin`, `not_contains` and `not_exists` | `onPolicyError` once per policy, rule and path, else one `console.warn` |
+| A rule's condition reads a field with an empty segment, such as `resource.attributes.tenant.` | Indeterminate on every request, for every operator: deny if the **policy** carries any deny rule, else the `defaultEffect` vote. `resolve` reads such a path as nothing, even where the request holds a key `''`, as it reads a `$` reference with one, so no request can steer it | at load, `onPolicyError` once per policy, rule and path, else one `console.warn`; at each check, `onPolicyError` as for any policy that throws |
 | A rule is unreachable from its own contents (empty `actions`/`resources`, an empty `any`, `in` against an empty list) | **not a deny** — no request can reach the rule | `onPolicyError` once per policy and rule, else one `console.warn` |
 | A subject holds a role nothing defines | **not a deny** — the id stays an effective role, but its `inherits` are unwalkable, so a deny targeting a role it conferred retires | `onPolicyError` once per role id, else one `console.warn` |
 | A stored policy or role cannot be read, so the compiled table cannot be built | `false` for every request until fixed. `explain()` throws | `onError`, plus `onPolicyError` for `IAM_POLICY_COMPILE_FAILED`. Without that hook, and for anything else, one `console.error` |
-| The stored rows name more than `IAM_MAX_TABLE_PAIRS` (1,000,000) pairs of an action and a resource, each entry in the index of a policy with a wildcard counted as twelve | `false` for every request until fixed. The admin refuses a write that would get there | `onError` with `IAM_TABLE_TOO_LARGE`, plus one `console.error` |
+| The stored rows name more than `IAM_MAX_TABLE_PAIRS` (1,000,000) pairs of an action and a resource, each entry in the index of a policy with a wildcard counted as twelve | `false` for every request until fixed, `'first-applicable'` too. `explain()` throws. The admin refuses a write that would get there | `onError` with `IAM_TABLE_TOO_LARGE`, plus one `console.error` |
 | Development table/interpreter disagreement | `false` + `console.error` | `onError` |
 | The adapter returns more than `maxRoles` roles or `maxPolicies` policies | `false` for every request until the cap is raised | `onError` with `IAM_ENGINE_ROW_CAP_EXCEEDED` |
 | The subject holds a role that inherits another from more than 32 levels up | `false` for every request of that subject — a role list cut short would lose the denies on the role it misses | `onError` with `IAM_INHERITANCE_TOO_DEEP` |
@@ -597,7 +678,7 @@ precisely because role permissions are allow-only — there is no deny to lose.
 | --- | --- |
 | `new IamEngine(...)` | Any of the config guards in §2.2 |
 | `setInvalidator(x)` | `x` is neither `null` nor an object with `publish` **and** `subscribe` methods (`IAM_ENGINE_INVALIDATOR_SHAPE_INVALID`) |
-| `explain()` | Engine is in production mode, `subjectId` is malformed, the request holds something else than text where text belongs (§5.1), or the subject cannot be resolved, as for `getEffectiveRoles()` below (no catch on this path either) |
+| `explain()` | Engine is in production mode, `subjectId` is malformed, the request holds something else than text where text belongs (§5.1), the subject cannot be resolved, as for `getEffectiveRoles()` below (no catch on this path either), or the stored rows are ones the compiled table refuses: one it cannot read, or more than `IAM_MAX_TABLE_PAIRS` (§7.4) |
 | `permissions()` | `subjectId` malformed, `checks.length > 1024`, or a check whose `action`, `resource`, `resourceId` or `scope` is not text |
 | `getEffectiveRoles()` | `scope` is not text, the adapter read fails or does not answer with role ids, or the subject holds a role with a chain of more than 32 levels or with an `inherits` that cannot be read (no catch on this path) |
 | `withTransaction(client)` | The adapter has no `withClient` |
@@ -643,11 +724,55 @@ write that did land is a revocation that never took effect. The batch paths
 already worked this way — `settlePartialBatch` invalidates every requested row
 after a batch throws part-way — and the single-row methods now do too.
 
+That alone leaves a gap. A check that runs after the timeout and before the
+write lands reads the old rows and caches them again, here and on every engine
+that heard the invalidation, so a revoke that lands late was kept until the TTL.
+So when an admin write that timed out settles after all, fulfilled or rejected,
+the engine clears every cache again and publishes `{ kind: 'all' }` (the `late`
+argument of `_withTimeout`, which `_adminCall` passes). An admin read,
+`admin.get*` and `admin.list*` by its label, gets none, nor do the loaders and
+`healthCheck`, as a read that lands late changes nothing in the store.
+`whenSettledLate` attaches it outside `_withTimeout`, so the closures of a
+loader's call hold no more than they did.
+
+That still leaves the write the adapter gives up on itself. Its own timeout can
+reject before the engine's runs out: the HTTP adapter with `retries: 0` and its
+default `timeoutMs` of 5,000 ties the default `adapterTimeoutMs`, and its timer
+is set first, so it wins. So does any adapter whose whole budget is shorter. The
+engine then sees a plain failure, waits for nothing, and the server may still
+apply the write. So a write that fails with no coded refusal, or that settles
+late with one, is followed by one more clear, published, `lateWriteGraceMs`
+later: twice `adapterTimeoutMs`, or 10 seconds when it is `0`. When the adapter
+gives up first, the write went out at most `adapterTimeoutMs` before, so a store
+still working on it may take three times what the operator allows one call. A
+longer window would keep a write that did land in that time stale for longer,
+and past `cacheTTL` a clear changes nothing. `refusedWrite` decides what
+refused: a coded error, but for the HTTP adapter's `IAM_HTTP_RESPONSE_ERROR`
+with a status of 500 or more and `IAM_HTTP_RETRY_EXHAUSTED`, whose write the
+server may still apply. A timeout, an abort or a lost connection refuses
+nothing. Each failure sets a timer of its own, unref'd, so it keeps no process
+alive. So in an outage of the store each admin write that fails drops every
+cache on every engine once more, and the checks after that read the store again,
+denying while it is down. An HTTP budget, `timeoutMs` times `retries` + 1 plus
+the backoff, should exceed `adapterTimeoutMs`: then the engine's timeout fires
+first, and its clear follows the write's own answer instead of a guess.
+
 The mutation event is deliberately **not** symmetric with this. `onMutation`
 still fires only after a write resolves, because an audit seam that records
 writes which may not have happened is worse than one that misses a write whose
 fate the engine never learned. Invalidation is safe to perform speculatively;
 claiming a fact is not.
+
+The timer starts once the adapter's method has returned (`_withTimeout`), and a
+method that throws before it returns a promise gives back a rejection instead
+(`callAdapter`). So a method that throws at once, such as one that checks its
+connection first, leaves no timer behind, and the reads started beside it in one
+`Promise.all` are still held. Before, each left a promise that nothing held when
+it failed, and Node ends the process on that by default. This holds for the
+decision path's reads, the admin, and an admin in a transaction, whose `run`
+calls `callAdapter` too. A `getSubjectGrantBoundary` that throws at once now
+goes on as one that rejects: the check answers with the roles the same load
+read, and the subject is not cached.
 
 Inside a transaction the admin is unbounded on purpose. `createAdmin` takes
 `withTimeout` as an option and `engine.withTransaction` does not pass it: aborting a
@@ -1153,8 +1278,10 @@ The compiler runs before the checks for rules that can never match (§8.1), so a
 nobody can read is named as such and does not break one of those first.
 
 `explain()` and `'first-applicable'` build no table, and read what `loadAllPolicies`
-merges. It runs the same check first, because the interpreter is no better at these
-rows: it passes over a deny whose action is not text.
+merges. It runs the same checks first, `assertReadableRows` and the size count
+`assertTableFits` makes from `tableSizeOf`, because the interpreter is no better at
+these rows: it passes over a deny whose action is not text, and it has no limit of its
+own, so it would answer for rows the table refuses.
 
 `_readOrReport` wraps both, and routes the two cases apart:
 
@@ -1426,6 +1553,8 @@ scope the assignment never recorded. Only the roles reached *through*
 inheritance get retagged with their own `IRole.scope`, falling back to the row's
 scope when the inherited role declares none, or `'*'`, which means the same.
 `engine-cross-scope-inheritance.test.ts` pins all four corners of this.
+`closedSubject` applies the same rule (`inheritedScope`) to the scoped roles of a
+subject `authorize()` is given, appending the inherited ones after the list.
 
 ### 9.2 Load shedding
 
@@ -1684,9 +1813,11 @@ and the latency spike that follows.
   commit `8a2f5146` the same opt-in also gates the public `iamEvaluatePolicy` /
   `iamEvaluatePolicyFast` exports, which used to absorb a throwing rule into a
   permit on their own regardless.
-- **An adapter that implements `getSubjectGrantBoundary` and lets it throw
-  disables subject caching for that subject** — correct, but it will show up as
-  adapter load, not as a wrong answer. Watch for the `console.warn`.
+- **An adapter that implements `getSubjectGrantBoundary` and lets it throw, at
+  once or by rejecting, disables subject caching for that subject** — correct,
+  but it will show up as adapter load, not as a wrong answer. The check answers
+  with the roles the same load read, so it grants nothing the store does not.
+  Watch for the `console.warn`.
 - **`cache.invalidateSubject` does not rebuild the compiled table.** It does not
   need to; but if you were relying on a subject invalidation to pick up a
   *policy* change, it will not.

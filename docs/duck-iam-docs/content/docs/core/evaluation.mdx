@@ -86,6 +86,8 @@ Before 5.5.0, `resolveSubject` closed only the unscoped assignments over `inheri
 
 `engine.getEffectiveRoles(subjectId, scope?)` exposes the result of this step plus the enrichment below, and shares the same cache.
 
+`authorize()` with a subject you built loads nothing for it, but it still takes the closure. It adds to `subject.roles` every role they inherit, from the cached `listRoles()`, and with a scope it closes each of `subject.scopedRoles` as step 6 does. The roles you gave keep their places, and the inherited ones come after them. Up to 6.0.0 it took none, so a policy that targets an inherited role, or a condition on `subject.roles`, saw only the roles you listed.
+
 ## Step 2 - scoped-role enrichment
 
 First, `authorize()` refuses a request it cannot read: one whose `action`, `resource.type`, `resource.id`, `scope` or `subject.id` is not text, or whose `subject.roles` is not a list of text. No rule could match such a value, so a deny that names it would be skipped. The check is denied, and `onError` gets `IAM_VALIDATION_FAILED`. An id or a scope you leave out is fine.

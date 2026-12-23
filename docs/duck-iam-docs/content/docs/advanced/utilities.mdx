@@ -234,6 +234,7 @@ resolve(request, 'action')                         // 'update'
 resolve(request, 'scope')                          // null
 resolve(request, 'invalid.path')                   // null - unknown root
 resolve(request, 'subject.__proto__.x')            // null - blocked segment
+resolve(request, 'resource.attributes.ownerId.')   // null - empty segment
 ```
 
 A `null` here is indistinguishable from a genuinely-null attribute, which is why
@@ -257,7 +258,10 @@ The map itself (`pathCache`) and the root set (`ALLOWED_ROOTS`) are not exported
 [what is deliberately not exported](#what-is-deliberately-not-exported). `ALLOWED_ROOTS` is
 nevertheless the same set `isResolvablePath` in the validator consults, and the two share
 `BLOCKED_SEGMENTS` as well, which is what keeps the `UNRESOLVABLE_FIELD` warning honest
-about `__proto__` paths as well as typo'd roots.
+about `__proto__` paths as well as typo'd roots. It also warns about a path with an empty
+segment, such as `subject..id`. `resolve` reads that as nothing, even where the request
+holds a key `''`, and a condition on such a field, or with such a `$` reference, is
+Indeterminate on every request: its policy votes deny if it carries a deny rule.
 
 ## Condition primitives
 

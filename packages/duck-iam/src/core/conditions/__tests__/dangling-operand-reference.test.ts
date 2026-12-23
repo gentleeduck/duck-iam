@@ -144,3 +144,115 @@ describe('B-F2 not_contains takes a scalar operand', () => {
     }).toEqual({ allowed: false, writeRefuses: ['OPERAND_TYPE_MISMATCH'] })
   })
 })
+
+// SECURITY: `rolesToPolicy` marks the test for what is below a `$` scope as text, and a JSON copy drops the mark. Read as
+// a reference, its `$resource.attributes.tenant.` compared the scope with `tenant['']`, a value the request supplies.
+describe('a $-reference with an empty segment reads no field', () => {
+  const holding: IamRequest.IAccessRequest = {
+    ...REQUEST_BASE,
+    resource: { attributes: { '': { tenant: 'victim-org' }, tenant: { '': 'victim-org' } }, type: 'post' },
+    scope: 'victim-org.team',
+  }
+  const tenantPolicy = (effect: AccessControl.Effect, value: string): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id: 'tenant',
+    name: 'tenant',
+    rules: [
+      {
+        actions: ['read'],
+        conditions: { all: [{ field: 'scope', operator: 'starts_with', value }] },
+        effect,
+        id: 'below-tenant',
+        priority: 1,
+        resources: ['post'],
+      },
+      ...(effect === 'deny'
+        ? [
+            {
+              actions: ['read'],
+              conditions: { all: [] },
+              effect: 'allow' as const,
+              id: 'all',
+              priority: 0,
+              resources: ['post'],
+            },
+          ]
+        : []),
+    ],
+  })
+
+  it.each(['$resource.attributes.tenant.', '$resource.attributes..tenant'])(
+    '%s is Indeterminate, also where the request holds a value under an empty key',
+    (value) => {
+      expect(() => evalCondition(holding, { field: 'scope', operator: 'starts_with', value })).toThrow(
+        'IAM_CONDITION_OPERAND_TYPE',
+      )
+      expect(evaluate([tenantPolicy('allow', value)], holding, 'deny').allowed).toBe(false)
+    },
+  )
+
+  // Indeterminate denies where the policy holds a deny, so no stored policy that reads such a path allows more.
+  it('a deny written so denies, where the value under the empty key let the request through', () => {
+    const elsewhere = { ...holding, scope: 'other-org.team' }
+    expect(evaluate([tenantPolicy('deny', '$resource.attributes.tenant.')], elsewhere, 'deny').allowed).toBe(false)
+    expect(evaluate([tenantPolicy('deny', '$resource.attributes.other')], elsewhere, 'deny').allowed).toBe(false)
+  })
+
+  it('a presence test reads no operand', () => {
+    const value = '$resource.attributes.tenant.'
+    expect(evalCondition(holding, { field: 'resource.attributes.tenant', operator: 'exists', value })).toBe(true)
+  })
+})
+
+// SECURITY: a field with an empty segment read a key named '', which the request supplies, so the request steered the
+// condition: `deny if resource.attributes.tenant. neq 'acme'` let `{ tenant: { '': 'acme' } }` through. It is
+// Indeterminate now, as a `$` reference with an empty segment is, for every operator and whatever the request holds.
+describe('a field with an empty segment is Indeterminate, as such a reference is', () => {
+  const at = (attributes: IamPrimitives.Attributes): IamRequest.IAccessRequest => ({
+    ...REQUEST_BASE,
+    resource: { attributes, type: 'post' },
+  })
+  const requests = [
+    at({ tenant: 'acme' }),
+    at({ tenant: { '': 'acme' } }),
+    at({ '': { tenant: 'acme' }, tenant: { '': 'other' } }),
+  ]
+
+  it.each(['resource.attributes.tenant.', 'resource.attributes..tenant', '.resource.attributes.tenant'])(
+    '%s throws for every operator, whatever the request holds',
+    (field) => {
+      const conditions: AccessControl.ICondition[] = [
+        { field, operator: 'eq', value: 'acme' },
+        { field, operator: 'neq', value: 'acme' },
+        { field, operator: 'in', value: ['acme'] },
+        { field, operator: 'exists' },
+        { field, operator: 'not_exists' },
+      ]
+      for (const request of requests) {
+        for (const condition of conditions) {
+          expect(() => evalCondition(request, condition)).toThrow('IAM_CONDITION_OPERAND_TYPE')
+        }
+      }
+    },
+  )
+
+  it('a deny written so denies every request, and the allow beside it grants none', () => {
+    const policy: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'p',
+      name: 'P',
+      rules: [
+        { actions: ['read'], conditions: { all: [] }, effect: 'allow', id: 'a', priority: 1, resources: ['post'] },
+        {
+          actions: ['read'],
+          conditions: { all: [{ field: 'resource.attributes.tenant.', operator: 'neq', value: 'acme' }] },
+          effect: 'deny',
+          id: 'd',
+          priority: 2,
+          resources: ['post'],
+        },
+      ],
+    }
+    expect(requests.map((request) => evaluate([policy], request, 'deny').allowed)).toEqual([false, false, false])
+  })
+})

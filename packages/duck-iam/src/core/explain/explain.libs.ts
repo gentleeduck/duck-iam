@@ -1,5 +1,5 @@
-import { evalConditionGroup, resolveConditionValue } from '../conditions/conditions'
-import { evalCondition, isCondition, refuseConditionItem } from '../conditions/conditions.libs'
+import { evalConditionGroup } from '../conditions/conditions'
+import { evalCondition, isCondition, operandOf, refuseConditionItem } from '../conditions/conditions.libs'
 import { toErrorMessage, toErrorText } from '../errors/normalize'
 import {
   combiners,
@@ -21,7 +21,7 @@ import type { Explain } from './explain.types'
  */
 function traceLeaf(req: IamRequest.IAccessRequest, cond: AccessControl.ICondition): Explain.ILeafTrace {
   const actual = resolve(req, cond.field)
-  const expected = resolveConditionValue(req, cond.value ?? null)
+  const expected = operandOf(req, cond)
   const result = evalCondition(req, cond)
   return { type: 'condition', field: cond.field, operator: cond.operator, expected, actual, result }
 }

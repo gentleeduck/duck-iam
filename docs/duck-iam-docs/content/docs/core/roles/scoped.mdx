@@ -224,12 +224,16 @@ The prefix is a **path segment, not a string prefix**. `org-10` is not under `or
 
 A role assigned at an empty scope is held nowhere. The adapters refuse to store one, so one in the store is a scope that went missing. `scopeAncestors` stops before an empty level, so `''` is not the parent of `.x`.
 
-`override` never grants anything `union` would not, but it can deny what `union` allows, and the shape that surprises people is inheritance-driven.
+With roles alone, `override` never grants anything `union` would not, but it can deny what `union` allows, and the shape that surprises people is inheritance-driven. With a policy that reads the role list, `override` can also grant what `union` denies, as the level it drops takes its roles with it: a deny that targets one of them no longer applies, and an allow that needs one of them to be absent, as with `not_contains`, no longer finds it.
 
 <Callout tone="warning" title="Override shadowing">
 `override` takes its input from the **retagged** scoped roles, not from the assignment rows. `mgr` is assigned at `org-a` and inherits `team-tools`, which declares `org-a.team-1`. The retag files a scoped role at `org-a.team-1` that nobody assigned there, so `org-a.team-1` is now "a level that has a grant" - and under `override` it wins, discarding `mgr` itself. At `org-a.team-1` the subject holds `['team-tools']` and `can(write)` is `false`; at `org-a` it is `true`.
 
-If your catalog has roles that declare scopes below the level you assign at, stay on the default `scopeCombine: 'union'`, or keep declared scopes off the inherited roles and let the assignment scope carry the confinement.
+The same displacement drops a deny that targets the displaced role, through `targets.roles` or a condition on `subject.roles`. Say `admin` is assigned at `org-a`, and a policy denies `delete` to `admin`. If the person also holds `team-writer`, which grants `delete`, at `org-a.team-1`, by an assignment there or because `admin` inherits it and it declares that scope, then `override` keeps only `org-a.team-1`. The subject does not hold `admin` there, so the deny does not apply: at `org-a.team-1`, `can(delete)` is `true` under `override` and `false` under `union`. `authorize()` answers the same, as it holds an inherited role at the scope the role declares.
+
+An allow that needs a role to be absent goes the same way. Say `suspended` is assigned at `org-a` and `member` at `org-a.team-1`, and a policy lets members read when `subject.roles` does not contain `suspended`, by `not_contains` or a `none` group. At `org-a.team-1` the subject holds both under `union`, so `can(read)` is `false`. Under `override` it holds only `member`, so `can(read)` is `true`. `authorize()` answers the same.
+
+If your catalog has roles that declare scopes below the level you assign at, stay on the default `scopeCombine: 'union'`, or keep declared scopes off the inherited roles and let the assignment scope carry the confinement. Under `override`, write a deny against the action, the resource or attributes, which every level reads, rather than against a role, and do not let an allow depend on a role being absent. A state such as a suspension, kept as an attribute like `subject.attributes.suspended`, reads the same at every level. Or stay on `union`.
 </Callout>
 
 The engine's own scope walk is exported, so callers doing scope-aware rank or reach calculations use the same relation rather than reimplementing it:
@@ -286,7 +290,7 @@ To confine an inherited permission, declare the scope on the role that declares 
 
 A permission that carries its own scope keeps it, because `perm.scope` wins over `owner.scope`. A permission granted with `.grantScoped('org-2', ...)` stays bound to `org-2` however it is inherited.
 
-For scoped **assignments**, inheritance is resolved before enrichment: a scoped grant of `admin` expands to `admin` plus everything `admin` inherits. The directly assigned role keeps the scope it was actually assigned at; every inherited role is **re-tagged** with its own `IRole.scope`, falling back to the assignment row's scope when it declares none or `'*'`, which mean the same. That retag matches how `rolesToPolicy` gates each role's rules, and it is where the surprising answers come from:
+For scoped **assignments**, inheritance is resolved before enrichment: a scoped grant of `admin` expands to `admin` plus everything `admin` inherits. The directly assigned role keeps the scope it was actually assigned at; every inherited role is **re-tagged** with its own `IRole.scope`, falling back to the assignment row's scope when it declares none or `'*'`, which mean the same. `authorize()` does the same with the `scopedRoles` of a subject you build, so a session you project into one gets the same answers. That retag matches how `rolesToPolicy` gates each role's rules, and it is where the surprising answers come from:
 
 - **Cross-tenant reach.** `lead` (no declared scope) inherits `b-admin` (declares `org-b`), assigned to `u1` at `org-a`. Then `getEffectiveRoles('u1', 'org-a')` is `['lead']` and `getEffectiveRoles('u1', 'org-b')` is `['b-admin']`. A grant made only in org-a produces an allow in org-b.
 - **Upward escalation.** A grant made only at `org-a.team-1`, of a role that inherits one declaring `org-a`, answers at `org-a`. This happens in **flat** mode too - it is the retag, not a hierarchy walk.

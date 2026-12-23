@@ -565,3 +565,495 @@ describe('a hook that writes to the request changes that check alone', () => {
     expect(await engine.can('u1', 'read', { attributes: {}, type: 'report' })).toBe(false)
   })
 })
+
+// SECURITY: a development decision names the rule that decided it, and that rule is the one the cached policies hold.
+// The table and the interpreter read it on every check until `cacheTTL` ends, so what a hook or a caller writes to a
+// decision must stay with that decision.
+describe('a write to a decision changes that decision alone', () => {
+  type Leaf = { field: string; operator: string; value: unknown }
+  type WritableRule = { conditions: { all?: Leaf[]; none?: Leaf[] }; effect: string }
+  const SECRET = { attributes: { secret: true }, id: 'd1', type: 'doc' }
+  const ARCHIVED = { attributes: { status: 'archived' }, id: 'p1', type: 'post' }
+  const LIVE = { attributes: { status: 'live' }, id: 'p2', type: 'post' }
+  const store = () =>
+    new IamMemoryAdapter<string, string, string, string>({
+      assignments: { alice: ['viewer', 'member'] },
+      policies: [
+        {
+          algorithm: 'deny-overrides',
+          id: 'no-secret',
+          name: 'No secret docs',
+          rules: [
+            {
+              actions: ['read'],
+              conditions: { all: [{ field: 'resource.attributes.secret', operator: 'eq', value: true }] },
+              effect: 'deny',
+              id: 'deny-secret',
+              priority: 0,
+              resources: ['doc'],
+            },
+          ],
+        },
+        {
+          algorithm: 'deny-overrides',
+          id: 'not-archived',
+          name: 'Archived posts are read-only',
+          rules: [
+            {
+              actions: ['update'],
+              conditions: {
+                none: [{ field: 'resource.attributes.status', operator: 'in', value: ['archived', 'locked'] }],
+              },
+              effect: 'allow',
+              id: 'update-unless-archived',
+              priority: 0,
+              resources: ['post'],
+            },
+          ],
+        },
+      ],
+      roles: [
+        { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'doc' }] },
+        { id: 'member', name: 'Member', permissions: [{ action: 'update', resource: 'post' }] },
+      ],
+    })
+  const engineIn = (mode: AccessControl.Mode, hooks: IamEngineTypes.IHooks = {}) =>
+    new IamEngine<string, string, string, string, AccessControl.Mode>({ adapter: store(), cacheTTL: 3600, hooks, mode })
+  const devEngine = (hooks: IamEngineTypes.IHooks = {}) =>
+    new IamEngine<string, string, string, string, 'development'>({
+      adapter: store(),
+      cacheTTL: 3600,
+      hooks,
+      mode: 'development',
+    })
+  // The types mark a decision read-only, so a hook in TypeScript needs a cast to write to it. In JavaScript it needs none.
+  const writable = (rule: AccessControl.IRule | undefined) => rule as unknown as WritableRule
+  const redact = (group: WritableRule['conditions']) => {
+    for (const leaf of [...(group.all ?? []), ...(group.none ?? [])]) {
+      leaf.value = Array.isArray(leaf.value) ? leaf.value.map(() => '[redacted]') : '[redacted]'
+    }
+  }
+  // A condition no request meets, so a deny that gains it no longer applies.
+  const NOBODY: Leaf = { field: 'subject.id', operator: 'eq', value: 'nobody' }
+
+  it.each<[string, (rule: WritableRule) => void]>([
+    ['its effect', (rule) => void (rule.effect = 'allow')],
+    ['its conditions', (rule) => void (rule.conditions = { all: [NOBODY] })],
+    ['the list of its conditions', (rule) => void (rule.conditions.all as Leaf[]).push(NOBODY)],
+    ['the value of a condition', (rule) => void (((rule.conditions.all as Leaf[])[0] as Leaf).value = false)],
+    ['the field of a condition', (rule) => void (((rule.conditions.all as Leaf[])[0] as Leaf).field = 'subject.id')],
+  ])(
+    'what a caller writes to %s, in the rule check() returned, is not read by the next check',
+    async (_what, write) => {
+      const engine = devEngine()
+      const first = await engine.check('alice', 'read', SECRET)
+      expect(first).toMatchObject({ allowed: false, rule: { effect: 'deny', id: 'deny-secret' } })
+      write(writable(first.rule))
+      expect(await engine.check('alice', 'read', SECRET)).toMatchObject({ allowed: false, rule: { effect: 'deny' } })
+      expect(await engine.can('alice', 'read', SECRET)).toBe(false)
+    },
+  )
+
+  it.each(['afterEvaluate', 'onDeny'] as const)(
+    'what %s writes to the rule is not read by the next check',
+    async (hook) => {
+      const engine = devEngine({
+        [hook]: (_req: unknown, d: AccessControl.IDecision) => void (writable(d.rule).effect = 'allow'),
+      })
+      expect(await engine.can('alice', 'read', SECRET)).toBe(false)
+      expect(await engine.can('alice', 'read', SECRET)).toBe(false)
+    },
+  )
+
+  it('what afterEvaluate writes to the rule in permissions() is not read by the next check', async () => {
+    const engine = devEngine({
+      afterEvaluate: (_req, d) => {
+        if (d.rule) writable(d.rule).conditions = { all: [] }
+      },
+    })
+    expect(await engine.permissions('alice', [{ action: 'update', resource: 'post' }])).toEqual({ 'update:post': true })
+    expect(await engine.can('alice', 'update', ARCHIVED)).toBe(false)
+  })
+
+  it('a hook that redacts the values of the conditions it logs leaves the policy as it was', async () => {
+    const logged: string[] = []
+    const engine = devEngine({
+      afterEvaluate: (_req, d) => {
+        if (d.rule) redact(writable(d.rule).conditions)
+        logged.push(JSON.stringify(d.rule?.conditions))
+      },
+    })
+    expect(await engine.can('alice', 'update', ARCHIVED)).toBe(false)
+    expect(await engine.can('alice', 'update', LIVE)).toBe(true)
+    expect(await engine.can('alice', 'update', ARCHIVED)).toBe(false)
+    expect(logged[1]).toContain('[redacted]')
+  })
+
+  it.each(['production', 'development'] as const)(
+    'a hook that writes allowed changes neither the verdict nor whether onDeny fires (%s)',
+    async (mode) => {
+      const onDeny = vi.fn()
+      const engine = engineIn(mode, {
+        afterEvaluate: (_req, d) => void ((d as { allowed: boolean }).allowed = true),
+        onDeny,
+      })
+      const verdictOf = (r: boolean | AccessControl.IDecision) => (typeof r === 'boolean' ? r : r.allowed)
+      const subject = { attributes: {}, id: 'alice', roles: ['viewer'] }
+      expect(verdictOf(await engine.check('alice', 'read', SECRET))).toBe(false)
+      expect(await engine.can('alice', 'read', SECRET)).toBe(false)
+      expect(verdictOf(await engine.authorize({ action: 'read', resource: SECRET, subject }))).toBe(false)
+      expect(onDeny).toHaveBeenCalledTimes(3)
+    },
+  )
+
+  it('afterEvaluate and onDeny share one copy, and check() returns another', async () => {
+    const seen: AccessControl.IDecision[] = []
+    const engine = devEngine({ afterEvaluate: (_req, d) => void seen.push(d), onDeny: (_req, d) => void seen.push(d) })
+    const returned = await engine.check('alice', 'read', SECRET)
+    expect(seen).toHaveLength(2)
+    expect(seen[0]).toBe(seen[1])
+    expect(seen[0]).not.toBe(returned)
+    expect(seen[0]?.rule).not.toBe(returned.rule)
+    expect(seen[0]).toEqual(returned)
+  })
+
+  it('what a caller writes to the rule of what explain() returns is not read by the next check', async () => {
+    const engine = devEngine()
+    writable((await engine.explain('alice', 'read', SECRET)).decision.rule).effect = 'allow'
+    expect(await engine.can('alice', 'read', SECRET)).toBe(false)
+  })
+
+  it("what a caller writes to a policy's deciding rule in what explain() returns is not read by the next check", async () => {
+    const engine = devEngine()
+    const traced = (await engine.explain('alice', 'read', SECRET)).policies.find((p) => p.policyId === 'no-secret')
+    expect(traced?.decidingRule?.id).toBe('deny-secret')
+    writable(traced?.decidingRule).effect = 'allow'
+    expect(await engine.can('alice', 'read', SECRET)).toBe(false)
+  })
+
+  it('what a caller writes to the list a condition expected, in what explain() returns, is not read by the next check', async () => {
+    const engine = devEngine()
+    const traced = (await engine.explain('alice', 'update', ARCHIVED)).policies.find(
+      (p) => p.policyId === 'not-archived',
+    )
+    const leaf = traced?.rules[0]?.conditions.children[0]
+    expect(leaf).toMatchObject({ expected: ['archived', 'locked'], type: 'condition' })
+    ;(leaf as { expected: string[] }).expected.splice(0, 2, 'none')
+    expect(await engine.can('alice', 'update', ARCHIVED)).toBe(false)
+  })
+
+  // An adapter of your own may read a metadata column as deep as it was written. The copy must reach its end.
+  it.each([
+    ['deny', false],
+    ['allow', true],
+  ] as const)('a decision whose %s rule holds metadata 20,000 levels deep is copied whole', async (effect, allowed) => {
+    type Nested = { leaf?: true; v?: Nested }
+    let metadata: Nested = { leaf: true }
+    for (let i = 0; i < 20_000; i++) metadata = { v: metadata }
+    const depthOf = (value: unknown) => {
+      let depth = 0
+      let at = value as Nested | undefined
+      for (; at?.v !== undefined; at = at.v) depth++
+      return at?.leaf === true ? depth : -1
+    }
+    const adapter = new IamMemoryAdapter<string, string, string, string>({
+      assignments: { alice: ['viewer'] },
+      roles: [{ id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'doc' }] }],
+    })
+    const rule = {
+      actions: ['read'],
+      conditions: { all: [] },
+      effect,
+      id: 'deep',
+      metadata,
+      priority: 0,
+      resources: ['doc'],
+    }
+    // Not what the types allow, but what an adapter that reads a JSON column as it is hands over.
+    const stored = [{ algorithm: 'deny-overrides', id: 'deep-meta', name: 'Deep metadata', rules: [rule] }]
+    adapter.listPolicies = async () => stored as unknown as AccessControl.IPolicy[]
+    const seen: unknown[] = []
+    const engine = new IamEngine<string, string, string, string, 'development'>({
+      adapter,
+      hooks: {
+        afterEvaluate: (_req, d) => void seen.push(d.rule?.metadata),
+        onDeny: (_req, d) => void seen.push(d.rule?.metadata),
+        onError: (err) => void seen.push(err),
+      },
+      mode: 'development',
+    })
+    const doc = { attributes: {}, id: 'd1', type: 'doc' }
+    const reason = `${allowed ? 'Allowed' : 'Denied'} by rule "deep"`
+    const checked = await engine.check('alice', 'read', doc)
+    expect({ allowed: checked.allowed, failure: checked.failure, reason: checked.reason }).toEqual({
+      allowed,
+      failure: undefined,
+      reason,
+    })
+    expect(depthOf(checked.rule?.metadata)).toBe(20_000)
+    // Compared by identity alone: a failing `toBe` compares deeply as well, and runs out of stack.
+    expect(checked.rule?.metadata === metadata).toBe(false)
+    const subject = { attributes: {}, id: 'alice', roles: ['viewer'] }
+    const authorized = await engine.authorize({ action: 'read', resource: doc, subject })
+    expect({ allowed: authorized.allowed, reason: authorized.reason }).toEqual({ allowed, reason })
+    expect(depthOf(authorized.rule?.metadata)).toBe(20_000)
+    const explained = await engine.explain('alice', 'read', doc)
+    expect({ allowed: explained.decision.allowed, reason: explained.decision.reason }).toEqual({ allowed, reason })
+    expect(depthOf(explained.decision.rule?.metadata)).toBe(20_000)
+    // `afterEvaluate` for check() and authorize(), and `onDeny` too on a deny. `onError` never.
+    expect(seen).toHaveLength(allowed ? 2 : 4)
+    for (const copy of seen) {
+      expect(depthOf(copy)).toBe(20_000)
+      expect(copy === metadata).toBe(false)
+    }
+  })
+
+  // An adapter of your own may read a column only when it is asked for. No evaluation reads `metadata`, but the copy
+  // the caller gets does, so a rule that cannot be copied fails as any other evaluation does.
+  it('a rule that cannot be copied denies check() and authorize() as an evaluation error, and neither rejects', async () => {
+    const corrupt = new Error('lazy metadata column is corrupt')
+    const rule = {
+      actions: ['read'],
+      conditions: { all: [] },
+      effect: 'allow',
+      id: 'allow-read',
+      priority: 1,
+      resources: ['doc'],
+    }
+    Object.defineProperty(rule, 'metadata', {
+      enumerable: true,
+      get: () => {
+        throw corrupt
+      },
+    })
+    const adapter = new IamMemoryAdapter<string, string, string, string>({})
+    const stored = [{ algorithm: 'deny-overrides', id: 'lazy', name: 'Lazy columns', rules: [rule] }]
+    adapter.listPolicies = async () => stored as unknown as AccessControl.IPolicy[]
+    const errors: unknown[] = []
+    const hooked: string[] = []
+    const engine = new IamEngine<string, string, string, string, 'development'>({
+      adapter,
+      hooks: {
+        afterEvaluate: (_req, d) => void hooked.push(`afterEvaluate:${d.allowed}`),
+        onDeny: () => void hooked.push('onDeny'),
+        onError: (err) => void errors.push(err),
+      },
+      mode: 'development',
+    })
+    const doc = { attributes: {}, id: 'd1', type: 'doc' }
+    const subject = { attributes: {}, id: 'u1', roles: [] }
+    const shapeOf = (d: AccessControl.IDecision) => ({ allowed: d.allowed, failure: d.failure, reason: d.reason })
+    const denied = { allowed: false, failure: 'evaluation', reason: 'Evaluation error' }
+    expect(shapeOf(await engine.check('u1', 'read', doc))).toEqual(denied)
+    expect(errors).toEqual([corrupt])
+    expect(shapeOf(await engine.authorize({ action: 'read', resource: doc, subject }))).toEqual(denied)
+    expect(errors).toEqual([corrupt, corrupt])
+    // As on every evaluation error, onError reports it, and neither hook fires.
+    expect(hooked).toEqual([])
+    // explain() throws, as it does for any stored policy it cannot read.
+    await expect(engine.explain('u1', 'read', doc)).rejects.toThrow(corrupt)
+    // can() hands out no rule, and production copies none, so both answer from the verdict.
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect(await engine.can('u1', 'read', doc)).toBe(true)
+    } finally {
+      quiet.mockRestore()
+    }
+    expect(await new IamEngine({ adapter, mode: 'production' }).can('u1', 'read', doc)).toBe(true)
+  })
+
+  // can() and permissions() hand out no rule, so a rule that cannot be copied fails the hooks' copy alone. The hooks
+  // must not get the cached rule, so they are skipped, and onError hears of it once per check, as for any failed copy.
+  it('a rule the hooks cannot copy is reported to onError once per check of can() and permissions()', async () => {
+    const corrupt = new Error('lazy metadata column is corrupt')
+    const lazy = (effect: string, action: string) => {
+      const rule = { actions: [action], conditions: { all: [] }, effect, id: `${effect}-${action}`, priority: 1 }
+      Object.defineProperty(rule, 'metadata', {
+        enumerable: true,
+        get: () => {
+          throw corrupt
+        },
+      })
+      return Object.assign(rule, { resources: ['doc'] })
+    }
+    const adapter = new IamMemoryAdapter<string, string, string, string>({})
+    const stored = [
+      {
+        algorithm: 'deny-overrides',
+        id: 'lazy',
+        name: 'Lazy columns',
+        rules: [lazy('allow', 'read'), lazy('deny', 'delete')],
+      },
+    ]
+    adapter.listPolicies = async () => stored as unknown as AccessControl.IPolicy[]
+    const errors: [unknown, string][] = []
+    const hooked: string[] = []
+    const engine = new IamEngine<string, string, string, string, 'development'>({
+      adapter,
+      hooks: {
+        afterEvaluate: (_req, d) => void hooked.push(`afterEvaluate:${d.allowed}`),
+        onDeny: () => void hooked.push('onDeny'),
+        onError: (err, req) => void errors.push([err, req.action]),
+      },
+      mode: 'development',
+    })
+    const doc = { attributes: {}, id: 'd1', type: 'doc' }
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect(await engine.can('u1', 'read', doc)).toBe(true)
+      expect(await engine.can('u1', 'delete', doc)).toBe(false)
+      expect(errors).toEqual([
+        [corrupt, 'read'],
+        [corrupt, 'delete'],
+      ])
+      const checks = [
+        { action: 'read', resource: 'doc' },
+        { action: 'delete', resource: 'doc' },
+      ]
+      expect(Object.values(await engine.permissions('u1', checks))).toEqual([true, false])
+      expect(errors.slice(2)).toEqual([
+        [corrupt, 'read'],
+        [corrupt, 'delete'],
+      ])
+      expect(hooked).toEqual([])
+    } finally {
+      quiet.mockRestore()
+    }
+  })
+
+  // An adapter of your own may hand over rules made of a class, such as an ORM's models.
+  it('a rule made of a class is copied too, so a hook that redacts it changes no later check', async () => {
+    class RuleRow {
+      constructor(fields: object) {
+        Object.assign(this, fields)
+      }
+    }
+    const leaf = { field: 'resource.attributes.status', operator: 'eq', value: 'locked' }
+    const denyLocked = new RuleRow({
+      actions: ['read'],
+      conditions: { all: [leaf] },
+      effect: 'deny',
+      id: 'deny-locked',
+      priority: 10,
+      resources: ['doc'],
+    })
+    const allowRead = {
+      actions: ['read'],
+      conditions: { all: [] },
+      effect: 'allow',
+      id: 'allow-read',
+      priority: 1,
+      resources: ['doc'],
+    }
+    const adapter = new IamMemoryAdapter<string, string, string, string>({})
+    const stored = [
+      { algorithm: 'deny-overrides', id: 'no-locked', name: 'No locked docs', rules: [denyLocked, allowRead] },
+    ]
+    adapter.listPolicies = async () => stored as unknown as AccessControl.IPolicy[]
+    const dev = new IamEngine<string, string, string, string, 'development'>({
+      adapter,
+      hooks: { onDeny: (_req, d) => redact(writable(d.rule).conditions) },
+      mode: 'development',
+    })
+    const locked = { attributes: { status: 'locked' }, id: 'd1', type: 'doc' }
+    const first = await dev.check('alice', 'read', locked)
+    expect(first.allowed).toBe(false)
+    expect(Object.getPrototypeOf(first.rule)).toBe(Object.prototype)
+    expect(await dev.check('bob', 'read', locked)).toMatchObject({
+      allowed: false,
+      reason: 'Denied by rule "deny-locked"',
+    })
+    expect(leaf.value).toBe('locked')
+    // A redacted copy is the caller's own as well.
+    redact(writable(first.rule).conditions)
+    expect(await dev.can('carol', 'read', locked)).toBe(false)
+    const trace = await dev.explain('dave', 'read', locked)
+    redact(writable(trace.decision.rule).conditions)
+    redact(writable(trace.policies[0]?.decidingRule).conditions)
+    expect(leaf.value).toBe('locked')
+    expect(await dev.can('erin', 'read', locked)).toBe(false)
+  })
+})
+
+// SECURITY: the hooks get a copy of the cached subject. One that cannot be copied, such as one whose attribute has a
+// getter that throws, was reported to no one: the copy for `onError` threw again inside the hook's wrapper, and the
+// console blamed `onError`. It gets the id and the roles alone instead, and a batch no longer rejects over it.
+describe('a subject the hooks cannot copy', () => {
+  const column = new Error('getter of a column')
+  const roles = [{ id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'doc' }] }]
+  const doc = { attributes: {}, id: 'd1', type: 'doc' }
+  const reported = { attributes: {}, id: 'u1', roles: ['viewer'] }
+  function uncopyable(): IamMemoryAdapter<string, string, string, string> {
+    const adapter = new IamMemoryAdapter<string, string, string, string>({ assignments: { u1: ['viewer'] }, roles })
+    adapter.getSubjectAttributes = async () =>
+      Object.defineProperty({}, 'tier', {
+        enumerable: true,
+        get: () => {
+          throw column
+        },
+      })
+    return adapter
+  }
+  async function blamed(run: () => Promise<unknown>): Promise<{ blamed: string[]; result: unknown }> {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const result = await run()
+      return { blamed: quiet.mock.calls.map((call) => String(call[0])), result }
+    } finally {
+      quiet.mockRestore()
+    }
+  }
+
+  it.each(['production', 'development'] as const)('%s: onError hears of the copy that failed', async (mode) => {
+    const seen: unknown[] = []
+    const engine = new IamEngine<string, string, string, string, typeof mode>({
+      adapter: uncopyable(),
+      hooks: {
+        afterEvaluate: () => void seen.push('afterEvaluate'),
+        onError: (err, req) => void seen.push([err, req.subject]),
+      },
+      mode,
+    })
+    // The verdict stands, as the check itself was evaluated, and afterEvaluate is skipped, as for a rule.
+    expect(await blamed(() => engine.can('u1', 'read', doc))).toEqual({ blamed: [], result: true })
+    expect(seen).toEqual([[column, reported]])
+  })
+
+  it('onError hears of an evaluation error with the id and the roles', async () => {
+    const down = new Error('policies store down')
+    const adapter = uncopyable()
+    adapter.listPolicies = async () => {
+      throw down
+    }
+    const seen: unknown[] = []
+    const engine = new IamEngine<string, string, string, string>({
+      adapter,
+      hooks: { onError: (err, req) => void seen.push([err, req.subject]) },
+      mode: 'production',
+    })
+    expect(await blamed(() => engine.can('u1', 'read', doc))).toEqual({ blamed: [], result: false })
+    expect(seen).toEqual([[down, reported]])
+  })
+
+  it('permissions() denies each check whose copy failed, and resolves', async () => {
+    const seen: unknown[] = []
+    const engine = new IamEngine<string, string, string, string>({
+      adapter: uncopyable(),
+      hooks: {
+        beforeEvaluate: (req) => req,
+        onError: (err, req) => void seen.push([err, req.subject]),
+      },
+      mode: 'production',
+    })
+    const checks = [
+      { action: 'read', resource: 'doc' },
+      { action: 'delete', resource: 'doc' },
+    ]
+    const map = await blamed(() => engine.permissions('u1', checks).then(Object.values, (err: unknown) => err))
+    expect(map).toEqual({ blamed: [], result: [false, false] })
+    expect(seen).toEqual([
+      [column, reported],
+      [column, reported],
+    ])
+  })
+})

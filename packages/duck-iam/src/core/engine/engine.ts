@@ -2,6 +2,7 @@ import { IamLRUCache } from '../../shared/cache'
 import { iamBuildPermissionKey } from '../../shared/keys'
 import { iamIsReservedRefusal } from '../../shared/reserved'
 import { iamAsActionLiteral, iamAsResourceLiteral, iamAsRoleLiteral } from '../../shared/tenant-literals'
+import { textListProblem } from '../../shared/text-list'
 import { clearRegexCache } from '../conditions/conditions.libs'
 import { hasIamErrorCode, throwIamError } from '../errors'
 import { toErrorMessage } from '../errors/normalize'
@@ -27,10 +28,14 @@ import {
 import {
   assertNonEmptyStringParam,
   assertReadableChecks,
+  callAdapter,
   createAdmin,
+  detachedDecision,
   detachedSubject,
+  detachedTrace,
   enrichSubjectWithScopedRoles,
   ensureEnvNow,
+  reportableSubject,
   reportDeadConditionPaths,
   reportDeadPolicyTargets,
   reportUnmatchableRules,
@@ -45,6 +50,8 @@ import {
 } from './engine.libs'
 import { disposeInvalidator, preloadEngine, runHealthCheck } from './engine.lifecycle'
 import {
+  cachedRoles,
+  closedSubject,
   expiryOf,
   type IIamLoaderDeps,
   loadAllPolicies,
@@ -160,6 +167,54 @@ const UNEVALUATED_DENY_REASON = {
 /** What failed when the subject or the table could not be loaded. A row that cannot be read is no adapter outage. */
 function failureOf(err: Error): 'evaluation' | 'resolution' {
   return hasIamErrorCode(err, 'IAM_POLICY_COMPILE_FAILED') ? 'evaluation' : 'resolution'
+}
+
+/** What a call that timed out is told when it settles after all: whether it failed, and with what. */
+type LateSettle = (failed: boolean, error: unknown) => void
+
+/**
+ * Runs `late` once `call` settles, either way, if `raced` lost to the timeout, which alone aborts `signal`.
+ * PERF: a function of its own, so the closures of `_withTimeout` hold nothing more for the loaders' calls.
+ */
+function whenSettledLate(raced: Promise<unknown>, call: unknown, signal: AbortSignal, late: LateSettle): void {
+  raced.then(undefined, () => {
+    if (signal.aborted) {
+      Promise.resolve(call).then(
+        () => late(false, undefined),
+        (error: unknown) => late(true, error),
+      )
+    }
+  })
+}
+
+/** Whether an admin call only reads, by the label `createAdmin` gives it: `admin.get*` and `admin.list*`. */
+function adminReadOnly(label: string): boolean {
+  return label.startsWith('admin.get') || label.startsWith('admin.list')
+}
+
+/**
+ * Whether a failed adapter call refused its write, so that none of it can land later: a coded error, but for the HTTP
+ * adapter's answer to a server error, whose write the server may still apply. A timeout, an abort or a lost connection
+ * refuses nothing.
+ */
+function refusedWrite(error: unknown): boolean {
+  if (hasIamErrorCode(error, 'IAM_HTTP_RESPONSE_ERROR')) return error.meta.status < 500
+  if (hasIamErrorCode(error, 'IAM_HTTP_RETRY_EXHAUSTED')) return false
+  const code: unknown = error instanceof Error ? Reflect.get(error, 'code') : undefined
+  return typeof code === 'string' && code.startsWith('IAM_')
+}
+
+/**
+ * How long after a write fails with no coded refusal the engine clears every cache once more: twice `adapterTimeoutMs`,
+ * or twice its default of 5,000 when it is 0.
+ * When the adapter gives up first, the write went out at most `adapterTimeoutMs` before, as the engine would have timed
+ * out otherwise. Twice that again lets a store that is still working on it take three times what the operator allows
+ * one call. A longer window keeps the answer of a write that did land in that time stale for longer, and past
+ * `cacheTTL` a clear changes nothing, as the entries have lapsed by then. A failure after the engine's timeout gets the
+ * same window from when it comes.
+ */
+function lateWriteGraceMs(adapterTimeoutMs: number): number {
+  return 2 * (adapterTimeoutMs > 0 ? adapterTimeoutMs : 5_000)
 }
 
 /**
@@ -390,14 +445,23 @@ export class IamEngine<
   }
 
   /**
-   * Runs an adapter call under `adapterTimeoutMs`, aborting its signal and throwing on expiry.
+   * Runs an adapter call under `adapterTimeoutMs`, aborting its signal and rejecting on expiry. A throw before the call
+   * returns a promise rejects too. `late` runs when a call that timed out settles after all, fulfilled or rejected.
    * SECURITY: the timeout error reaches the entry point's catch, which denies.
    */
-  private _withTimeout<T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, label: string): Promise<T> {
+  private _withTimeout<T>(
+    fn: (opts: { signal: AbortSignal }) => Promise<T>,
+    label: string,
+    late?: LateSettle,
+  ): Promise<T> {
     if (this._adapterTimeoutMs <= 0) {
-      return fn({ signal: new AbortController().signal })
+      return callAdapter(fn, new AbortController().signal)
     }
     const ctrl = new AbortController()
+    // SECURITY: called before the timer is set, and a throw comes back as a rejection. An adapter method that throws
+    // before it returns a promise left the timer running, and when it ran out it rejected a promise nobody held, which
+    // ends the process by default. See callAdapter for the calls beside it.
+    const call = callAdapter(fn, ctrl.signal)
     let timer: ReturnType<typeof setTimeout> | null = null
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
@@ -405,9 +469,11 @@ export class IamEngine<
         reject(new Error(`[@gentleduck/iam:engine] ${label} timed out after ${this._adapterTimeoutMs}ms`))
       }, this._adapterTimeoutMs)
     })
-    return Promise.race<T>([fn({ signal: ctrl.signal }), timeout]).finally(() => {
+    const raced = Promise.race<T>([call, timeout]).finally(() => {
       if (timer) clearTimeout(timer)
     })
+    if (late !== undefined) whenSettledLate(raced, call, ctrl.signal, late)
+    return raced
   }
 
   /** @internal Build the cache-bag the helper modules use to mutate state. */
@@ -471,9 +537,17 @@ export class IamEngine<
 
   private _deps: IIamLoaderDeps<TAction, TResource, TRole, TScope> | undefined
 
-  /** @internal What the loaders need. PERF: built once, since every check loads its subject through it. */
+  /**
+   * @internal What the loaders need. PERF: built once, since every check loads its subject through it. The bag is built
+   * elsewhere, so this stays small: the optimizer inlines it into every check, and its closures would cost each call.
+   */
   private _loaderDeps(): IIamLoaderDeps<TAction, TResource, TRole, TScope> {
-    this._deps ??= {
+    return this._deps ?? this._buildLoaderDeps()
+  }
+
+  /** {@link _loaderDeps}, the first time. */
+  private _buildLoaderDeps(): IIamLoaderDeps<TAction, TResource, TRole, TScope> {
+    this._deps = {
       adapter: this._adapter,
       ...this._cachesForStats(),
       inFlight: this._inFlight,
@@ -482,6 +556,14 @@ export class IamEngine<
       maxConcurrentSubjectLoads: this._maxConcurrentSubjectLoads,
       reportUndefinedAssignedRole: (subjectId, roleId) => this._reportUndefinedAssignedRole(subjectId, roleId),
       refuseBrokenRows: (policies, roles) => this._readOrReport(() => assertReadableRows(policies, roles)),
+      // One read, as the table build makes: `_readOrReport` logs again after any read that works.
+      refuseUnusableRows: async (policies, roles) => {
+        const { assertTableFits } = await import('./compiled/compiled.compile')
+        this._readOrReport(() => {
+          assertReadableRows(policies, roles)
+          assertTableFits(roles, policies)
+        })
+      },
       reportPolicyTargetProblems: (policies, roles) => this._reportPolicyTargetProblems(policies, roles),
       scopeMode: this._scopeMode,
       withTimeout: (fn, label) => this._withTimeout(fn, label),
@@ -733,41 +815,63 @@ export class IamEngine<
    * SECURITY: any evaluation error is reported to `onError` and denies.
    */
   authorize(request: IamRequest.IAccessRequest<TAction, TResource, TScope>): Promise<AccessControl.ModeResult<TMode>> {
-    return this._authorize(request, false)
+    // PERF: production answers with a `boolean`, so it gets the promise as it is. A closure here would cost every call.
+    return this._authorize(request, 'authorize')
   }
 
-  /** {@link authorize}. `loaded` when this engine loaded the subject, as its roles are known to be text then. */
+  /**
+   * {@link authorize}, for `caller`. `can()` and `check()` pass a subject this engine loaded, whose roles are known to
+   * be text. `can()` reads the verdict alone. Any other caller gets the decision, and in development a copy of its own.
+   * PERF: one argument says both, as each argument makes the frame of every check bigger. It is always text, so the
+   * optimizer sees one type.
+   */
   private async _authorize(
     request: IamRequest.IAccessRequest<TAction, TResource, TScope>,
-    loaded: boolean,
+    caller: 'authorize' | 'can' | 'check',
   ): Promise<AccessControl.ModeResult<TMode>> {
     // SECURITY: a subject this engine loaded is the cached one, and a hook may write to it; see detachedSubject.
     // PERF: `beforeEvaluate` runs on every check, so its copy is made here. Another hook gets one only when it runs, so a
     // check that runs none, such as an allow with only `onError` wired, copies nothing.
-    const early = loaded && this._hooks.beforeEvaluate !== undefined
+    const early = caller !== 'authorize' && this._hooks.beforeEvaluate !== undefined
     let req = early ? withSubject(request, detachedSubject(request.subject)) : request
-    const late = loaded && !early
+    const late = caller !== 'authorize' && !early
     // Also for `afterEvaluate`/`onDeny`, whose production decision needs a real `duration`.
     const t0 = this._observerT0()
 
     const signals: { failOpen?: boolean } = {}
     let verdict: { allowed: boolean; decision?: AccessControl.IDecision }
     try {
-      if (!loaded) assertOwnRequest(req)
+      if (caller === 'authorize') assertOwnRequest(req)
       if (req.subject.roles == null) req = withSubject(req, withRoles(req.subject, []))
+      // SECURITY: see closedSubject. One this engine loaded is closed already.
+      // PERF: the role list is awaited only when it is not cached. The rest is a method of its own, as every local here
+      // makes the frame of every check bigger, `can()`'s too.
+      if (caller === 'authorize') {
+        req = this._closedGiven(req, cachedRoles(this._loaderDeps()) ?? (await this._loadRoles()), true)
+      }
       // PERF: spares most subjects the call. Only an empty list is passed over: what is no list must be refused.
       if (req.scope != null && req.subject.scopedRoles?.length !== 0) {
         const enriched = enrichSubjectWithScopedRoles(req.subject, req.scope, this._scopeMode, this._scopeCombine)
         if (enriched !== req.subject) req = withSubject(req, enriched)
       }
 
-      req = await this._prepare(req, loaded)
+      // Roles given that cannot be read are left for `beforeEvaluate` to repair, and closed once it has.
+      req =
+        caller !== 'authorize' || textListProblem('subject.roles', req.subject.roles) === undefined
+          ? await this._prepare(req, caller !== 'authorize')
+          : await this._prepareRepaired(req)
       verdict = await this._evaluateOnce(req, this._onPolicyErrorAdapter(), signals)
+      // SECURITY: see detachedDecision. A development decision names the rule the cached policies hold. Copied in this
+      // try, so a rule that cannot be copied, such as one with a getter that throws, is an evaluation error like any
+      // other. The hooks copy this copy for themselves, so what they write is not handed out.
+      if (caller !== 'can' && verdict.decision !== undefined) {
+        verdict = { allowed: verdict.allowed, decision: detachedDecision(verdict.decision) }
+      }
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error))
       // Wrapped, so a throwing `onError` cannot escape the fail-closed deny.
       await this._safeHookCall(
-        () => this._hooks.onError?.(err, late ? withSubject(req, detachedSubject(req.subject)) : req),
+        () => this._hooks.onError?.(err, late ? withSubject(req, reportableSubject(req.subject)) : req),
         'onError',
       )
       this._emitMetrics(req, false, t0, false)
@@ -779,8 +883,36 @@ export class IamEngine<
     // Outside the evaluation try, each hook wrapped, so a hook throw cannot rewrite the decision or skip the others.
     // Production has no `IDecision`, so one is built from the verdict.
     const { allowed, decision = null } = verdict
-    await this._fireTrailingHooks(req, decision, allowed, t0, signals.failOpen === true, true, late)
+    // PERF: called only when it has a hook to fire. As a call the optimizer did not fold in, it costs a promise.
+    if (this._hooks.afterEvaluate || this._hooks.onDeny || this._hooks.onMetrics) {
+      await this._fireTrailingHooks(req, decision, allowed, t0, signals.failOpen === true, true, late)
+    }
+    // NOTE: the caller's own copy, except for `can()`, which gets the decision the engine holds and does not return it.
     return this._asResult(this._mode === 'production' || decision === null ? allowed : decision)
+  }
+
+  /**
+   * `req` with the subject its caller built closed over `inherits`, against `allRoles`; see closedSubject. `scoped`
+   * before its scoped roles are merged, so that they are closed too.
+   */
+  private _closedGiven(
+    req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+    allRoles: readonly AccessControl.IRole[],
+    scoped: boolean,
+  ): IamRequest.IAccessRequest<TAction, TResource, TScope> {
+    const closed = closedSubject(this._loaderDeps(), req.subject, allRoles, scoped && req.scope != null)
+    return closed === req.subject ? req : withSubject(req, closed)
+  }
+
+  /**
+   * {@link _prepare} for a subject its caller built whose roles cannot be read. `beforeEvaluate` may repair them, and
+   * what it returns is closed over `inherits`, as roles that can be read are closed before it runs.
+   */
+  private async _prepareRepaired(
+    req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+  ): Promise<IamRequest.IAccessRequest<TAction, TResource, TScope>> {
+    const prepared = await this._prepare(req, false)
+    return this._closedGiven(prepared, cachedRoles(this._loaderDeps()) ?? (await this._loadRoles()), false)
   }
 
   /** A synthesized fail-closed decision for a non-evaluation deny: engine failure, not a policy vote. */
@@ -924,7 +1056,8 @@ export class IamEngine<
   /**
    * Runs `beforeEvaluate` if wired, refuses a request that cannot be read, and defaults its evaluation clock. The hook
    * comes first: it may repair the request, and a `now` it pins wins. Shared by `authorize()`, `explain()` and
-   * `permissions()`'s per-check loop. `loaded` as in {@link _authorize}; a hook may have changed the roles since.
+   * `permissions()`'s per-check loop. `loaded` when this engine loaded the subject, as its roles are known to be text
+   * then; a hook may have changed them since.
    */
   private async _prepare(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
@@ -998,7 +1131,7 @@ export class IamEngine<
   /**
    * Fires `afterEvaluate`/`onDeny` (if either is wired) and `onMetrics` (if `telemetry`) for one evaluated request.
    * Shared by `authorize()` and `permissions()`'s per-check loop, so the two can never drift on when a hook fires.
-   * `detach` when `req` holds the cached subject: the two hooks then share one copy, made when the first of them runs.
+   * `detach` when `req` holds the cached subject: the two hooks then share one copy, made when a hook is to run.
    */
   private async _fireTrailingHooks(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
@@ -1009,14 +1142,30 @@ export class IamEngine<
     telemetry: boolean,
     detach: boolean,
   ): Promise<void> {
-    if (this._hooks.afterEvaluate || this._hooks.onDeny) {
-      const d = decisionForHooks ?? this._verdictOnlyDecision(allowed, t0)
-      let copy: IamRequest.IAccessRequest<TAction, TResource, TScope> | undefined
-      // SECURITY: see detachedSubject. Made inside the hook's call, so a subject that cannot be copied skips the hook.
-      const forHook = () => (copy ??= detach ? withSubject(req, detachedSubject(req.subject)) : req)
-      await this._safeHookCall(() => this._hooks.afterEvaluate?.(forHook(), d), 'afterEvaluate')
-      if (!d.allowed) {
-        await this._safeHookCall(() => this._hooks.onDeny?.(forHook(), d), 'onDeny')
+    // PERF: an allow with only `onDeny` wired runs no hook, so it copies and builds nothing.
+    if (this._hooks.afterEvaluate || (!allowed && this._hooks.onDeny)) {
+      let d = decisionForHooks ?? this._verdictOnlyDecision(allowed, t0)
+      let copy: IamRequest.IAccessRequest<TAction, TResource, TScope>
+      // SECURITY: see detachedSubject and detachedDecision. The decision first, so no hook gets the one the engine
+      // holds. Production's decision is made for the hooks and names no rule, so it is not copied. One that cannot be
+      // copied, such as a rule whose getter throws, skips both hooks, and `onError` gets the error once, as `authorize()`
+      // reports a copy it cannot make. The verdict stands: the check itself was evaluated.
+      try {
+        if (this._mode !== 'production') d = detachedDecision(d)
+        copy = detach ? withSubject(req, detachedSubject(req.subject)) : req
+      } catch (error) {
+        const err = error instanceof Error ? error : new Error(String(error))
+        await this._safeHookCall(
+          () => this._hooks.onError?.(err, detach ? withSubject(req, reportableSubject(req.subject)) : req),
+          'onError',
+        )
+        if (telemetry) this._emitMetrics(req, allowed, t0, failOpen)
+        return
+      }
+      await this._safeHookCall(() => this._hooks.afterEvaluate?.(copy, d), 'afterEvaluate')
+      // The engine's verdict, as a hook may have written to the decision.
+      if (!allowed) {
+        await this._safeHookCall(() => this._hooks.onDeny?.(copy, d), 'onDeny')
       }
     }
     if (telemetry) this._emitMetrics(req, allowed, t0, failOpen)
@@ -1041,7 +1190,7 @@ export class IamEngine<
     }
     try {
       const subject = await this._resolveSubject(subjectId)
-      const result = await this._authorize({ subject, action, resource, environment, scope }, true)
+      const result = await this._authorize({ subject, action, resource, environment, scope }, 'can')
       return typeof result === 'boolean' ? result : result.allowed
     } catch (error) {
       // Subject resolution runs outside authorize()'s catch, so deny here too.
@@ -1080,7 +1229,7 @@ export class IamEngine<
     }
     try {
       const subject = await this._resolveSubject(subjectId)
-      return await this._authorize({ subject, action, resource, environment, scope }, true)
+      return await this._authorize({ subject, action, resource, environment, scope }, 'check')
     } catch (error) {
       const failure = await this._denyUnresolved(error, req, t0)
       if (this._mode === 'production') return this._asResult(false)
@@ -1130,12 +1279,15 @@ export class IamEngine<
     // PERF: imported lazily so production bundles can split the explain chunk out.
     const { explainEvaluation } = await import('../explain')
 
-    return explainEvaluation(
-      allPolicies,
-      req,
-      this._defaultEffect,
-      { subjectId, originalRoles, scopedRolesApplied },
-      this._policyCombine,
+    // SECURITY: see detachedTrace.
+    return detachedTrace(
+      explainEvaluation(
+        allPolicies,
+        req,
+        this._defaultEffect,
+        { subjectId, originalRoles, scopedRolesApplied },
+        this._policyCombine,
+      ),
     )
   }
 
@@ -1226,7 +1378,7 @@ export class IamEngine<
         verdict = await this._evaluateOnce(req, onPolicyError, signals)
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error))
-        const errReq = this._checkRequest(detach ? detachedSubject(subject) : subject, c, environment)
+        const errReq = this._checkRequest(detach ? reportableSubject(subject) : subject, c, environment)
         await this._safeHookCall(() => this._hooks.onError?.(err, errReq), 'onError')
         await this._emitUnevaluatedDeny(errReq, 'evaluation', t0, telemetry)
         map[key] = false
@@ -1249,7 +1401,7 @@ export class IamEngine<
     this._admin ??= createAdmin<TAction, TResource, TRole, TScope>(this._adapter, {
       cache: this.cache,
       rowCaps: { maxPolicies: this._maxPolicies, maxRoles: this._maxRoles },
-      withTimeout: (fn, label) => this._withTimeout(fn, label),
+      withTimeout: (fn, label) => this._adminCall(fn, label),
       // PERF: omitted without `onMutation`, so no events are built.
       ...(this._hooks.onMutation !== undefined && {
         mutations: {
@@ -1259,6 +1411,36 @@ export class IamEngine<
       }),
     })
     return this._admin
+  }
+
+  /**
+   * One admin adapter call under `adapterTimeoutMs`.
+   * SECURITY: a write that failed may still land. The engine invalidated and published when it failed, so a check run
+   * since cached the old answer again, here and on every engine that heard it: for a revoke, the grant, until
+   * `cacheTTL` ends. So a write that timed out clears every cache, published, once it settles after all, either way.
+   * And a write that fails with no coded refusal, by the engine's timeout or by the adapter's own, or that settles late
+   * with one, clears them once more {@link lateWriteGraceMs} later: the adapter may have given up before the engine
+   * did, so the engine sees no settling it can wait for. A read changes nothing in the store, so it gets neither.
+   */
+  private _adminCall<T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, label: string): Promise<T> {
+    if (adminReadOnly(label)) return this._withTimeout(fn, label)
+    const raced = this._withTimeout(fn, label, (failed, error) => {
+      this._invalidateAll({})
+      if (failed) this._clearAgainLater(error)
+    })
+    raced.then(undefined, (error: unknown) => this._clearAgainLater(error))
+    return raced
+  }
+
+  /** Clears every cache, published, {@link lateWriteGraceMs} from now, unless `error` refused the write. */
+  private _clearAgainLater(error: unknown): void {
+    if (refusedWrite(error)) return
+    const timer: { unref?: () => void } | number = setTimeout(
+      () => this._invalidateAll({}),
+      lateWriteGraceMs(this._adapterTimeoutMs),
+    )
+    // No reason for the process to stay up.
+    if (typeof timer === 'object') timer.unref?.()
   }
 
   /**

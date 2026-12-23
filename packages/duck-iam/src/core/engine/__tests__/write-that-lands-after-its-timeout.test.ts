@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { IamHttpAdapter } from '../../../adapters/http'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import type { AccessControl, IamAdapter } from '../../types'
 import { IamEngine } from '../engine'
+import type { IamEngineTypes } from '../engine.types'
 
 // `adapterTimeoutMs` bounds how long the caller waits, not how long the store takes. A write that lands after the
 // race has already rejected used to skip its own invalidation, so the revoked grant answered from cache until the
@@ -242,5 +244,231 @@ describe('a write that lands after its own timeout', () => {
     expect(await adapter.getSubjectScopedRoles?.('u1')).toEqual([{ role: 'writer', scope: 'org-2' }])
     expect(await engine.can('u1', 'delete', POST, undefined, 'org-1')).toBe(false)
     expect(await engine.can('u1', 'delete', POST, undefined, 'org-2')).toBe(true)
+  })
+})
+
+/** An invalidation bus in memory: every engine on it hears what any of them publishes. */
+function bus(): { invalidator: () => IamEngineTypes.IInvalidator; published: IamEngineTypes.IInvalidateEvent[] } {
+  const handlers: ((event: IamEngineTypes.IInvalidateEvent) => void)[] = []
+  const published: IamEngineTypes.IInvalidateEvent[] = []
+  return {
+    invalidator: () => ({
+      publish: (event) => {
+        published.push(event)
+        for (const handler of handlers) handler(event)
+      },
+      subscribe: (handler) => {
+        handlers.push(handler)
+        return () => {}
+      },
+    }),
+    published,
+  }
+}
+
+// SECURITY: the engine clears its caches and publishes when the call times out. A check run before the write lands
+// then caches the old answer again, on this engine and on every engine that heard the event, until the TTL ends: for
+// a revoke, the grant is kept. So a call that timed out clears them and publishes again once it settles.
+describe('a write that lands after its timeout, past a check that cached the old answer', () => {
+  it.each(['resolves', 'rejects'] as const)(
+    'drops a revoked grant here and on an engine that listens, once the revoke lands and %s',
+    async (outcome) => {
+      const store = new IamMemoryAdapter({ assignments: { u1: ['writer'] }, policies: [], roles: ROLES })
+      let land = (): void => {}
+      const gate = new Promise<void>((resolve) => {
+        land = resolve
+      })
+      // The store applies the revoke only when the test lets it, well after the caller stopped waiting.
+      const slow = new Proxy(store, {
+        get(target, prop, receiver) {
+          const value = Reflect.get(target, prop, receiver)
+          if (prop !== 'revokeRole' || typeof value !== 'function') return value
+          return async (...args: unknown[]) => {
+            await gate
+            await Reflect.apply(value, store, args)
+            if (outcome === 'rejects') throw new Error('connection reset after the write')
+          }
+        },
+      })
+      const { invalidator, published } = bus()
+      const local = new IamEngine({
+        adapter: slow,
+        adapterTimeoutMs: TIMEOUT,
+        cacheTTL: 60_000,
+        invalidator: invalidator(),
+        mode: 'production',
+      })
+      const peer = new IamEngine({ adapter: store, cacheTTL: 60_000, invalidator: invalidator(), mode: 'production' })
+      expect(await peer.can('u1', 'delete', POST)).toBe(true)
+
+      await expect(local.admin.revokeRole('u1', 'writer')).rejects.toThrow('timed out')
+      // Before it lands, both engines read the grant again, and cache it.
+      expect(await local.can('u1', 'delete', POST)).toBe(true)
+      expect(await peer.can('u1', 'delete', POST)).toBe(true)
+      const publishedAtTimeout = published.length
+
+      land()
+      await sleep(LATE)
+      expect(await store.getSubjectRoles('u1')).toEqual([])
+      expect({ local: await local.can('u1', 'delete', POST), peer: await peer.can('u1', 'delete', POST) }).toEqual({
+        local: false,
+        peer: false,
+      })
+      expect(published.length).toBeGreaterThan(publishedAtTimeout)
+    },
+  )
+})
+
+/**
+ * An HTTP store that applies a revoke `applyMs` after it gets one, whatever the client does by then. `answer` is what
+ * it sends back: an answer once the revoke is applied, a 503 at once as a gateway that gave up on its store does, none
+ * at all, or a 404, which refuses the revoke and applies nothing.
+ */
+function slowStore(applyMs: number, answer: 'when-applied' | 'never' | 503 | 404) {
+  const held = new Map([['u1', new Set(['writer'])]])
+  const json = (body: unknown, status = 200): Response => Response.json(body, { status })
+  const fetch = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
+    const { pathname } = new URL(String(input))
+    if (init.method === 'DELETE') {
+      if (answer === 404) return json({ error: 'no such grant' }, 404)
+      const [, , subject = '', , role = ''] = pathname.split('/')
+      setTimeout(() => held.get(subject)?.delete(decodeURIComponent(role)), applyMs)
+      if (answer === 503) return json({ error: 'the store did not answer in time' }, 503)
+      return new Promise<Response>((resolve, reject) => {
+        if (answer === 'never') return
+        const timer = setTimeout(() => resolve(json({})), applyMs + 1)
+        init.signal?.addEventListener('abort', () => {
+          clearTimeout(timer)
+          reject(init.signal?.reason)
+        })
+      })
+    }
+    if (pathname === '/policies') return json([])
+    if (pathname === '/roles') return json(ROLES)
+    const route = pathname.match(/^\/subjects\/([^/]+)\/(roles|scoped-roles|attributes)$/)
+    if (route?.[2] === 'roles') return json([...(held.get(route[1] ?? '') ?? [])])
+    if (route?.[2] === 'scoped-roles') return json([])
+    if (route?.[2] === 'attributes') return json({})
+    return json({}, 404)
+  }
+  return { fetch, held }
+}
+
+// SECURITY: an adapter that gives up on a write itself rejects before the engine's timer runs out, so the engine never
+// sees a timeout and clears nothing when the write lands: the HTTP adapter with `retries: 0` and its default
+// `timeoutMs` of 5,000 ties the default `adapterTimeoutMs` and wins, and so does any whose whole budget is shorter. The
+// store may still apply the write, and the grant it revokes stays cached on every engine until `cacheTTL` ends. So a
+// write that fails with no coded refusal is followed by one more clear, twice `adapterTimeoutMs` later.
+describe('a write the store applies after the adapter gave up on it', () => {
+  const T = 40
+  const CASES = [
+    {
+      applyMs: 60,
+      answer: 'when-applied',
+      checkAt: [41],
+      http: { retries: 0, timeoutMs: T },
+      name: 'its own timeout is adapterTimeoutMs, and it wins the tie',
+      settledAt: 41,
+    },
+    {
+      applyMs: 60,
+      answer: 'when-applied',
+      checkAt: [25],
+      http: { backoffMs: 1, retries: 1, timeoutMs: 10 },
+      name: 'its whole budget is shorter than adapterTimeoutMs',
+      settledAt: 25,
+    },
+    {
+      applyMs: 60,
+      answer: 503,
+      checkAt: [1],
+      http: { retries: 0 },
+      name: 'a gateway answers 503 at once',
+      settledAt: 1,
+    },
+    // The engine times out first. The adapter goes on, gives up at 153 ms, and the store applies the revoke after that.
+    {
+      applyMs: 200,
+      answer: 'when-applied',
+      checkAt: [41, 170],
+      http: { backoffMs: 1, retries: 2, timeoutMs: 50 },
+      name: 'it gives up after the engine did',
+      settledAt: 153,
+    },
+    {
+      applyMs: 60,
+      answer: 'never',
+      checkAt: [41],
+      http: { retries: 0, timeoutMs: 0 },
+      name: 'it never answers',
+      settledAt: T,
+    },
+  ] as const
+
+  it.each(CASES)('drops the grant on both engines once the store applies it: $name', async (c) => {
+    vi.useFakeTimers()
+    try {
+      const store = slowStore(c.applyMs, c.answer)
+      const http = (config: { backoffMs?: number; retries: number; timeoutMs?: number }) =>
+        new IamHttpAdapter({ baseUrl: 'https://iam.test', circuitBreakerThreshold: 100, fetch: store.fetch, ...config })
+      const { invalidator } = bus()
+      const local = new IamEngine({
+        adapter: http(c.http),
+        adapterTimeoutMs: T,
+        cacheTTL: 60_000,
+        invalidator: invalidator(),
+        mode: 'production',
+      })
+      const peer = new IamEngine({
+        adapter: http({ retries: 0 }),
+        cacheTTL: 60_000,
+        invalidator: invalidator(),
+        mode: 'production',
+      })
+      const both = async () => ({
+        local: await local.can('u1', 'delete', POST),
+        peer: await peer.can('u1', 'delete', POST),
+      })
+      expect(await both()).toEqual({ local: true, peer: true })
+
+      const revoke = local.admin.revokeRole('u1', 'writer').then(
+        () => 'resolved',
+        () => 'rejected',
+      )
+      let now = 0
+      const advanceTo = async (ms: number): Promise<void> => {
+        await vi.advanceTimersByTimeAsync(ms - now)
+        now = ms
+      }
+      // Each check before the store applies the revoke reads the grant again, and caches it.
+      for (const at of c.checkAt) {
+        await advanceTo(at)
+        expect(await both()).toEqual({ local: true, peer: true })
+      }
+      expect(await revoke).toBe('rejected')
+      await advanceTo(Math.max(c.applyMs, c.settledAt) + 1)
+      expect(store.held.get('u1')?.has('writer')).toBe(false)
+
+      await advanceTo(c.settledAt + 2 * T + 1)
+      expect(await both()).toEqual({ local: false, peer: false })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('schedules nothing more for a coded refusal, which applied nothing', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = slowStore(0, 404)
+      const { invalidator, published } = bus()
+      const adapter = new IamHttpAdapter({ baseUrl: 'https://iam.test', fetch: store.fetch, retries: 0 })
+      const engine = new IamEngine({ adapter, adapterTimeoutMs: T, invalidator: invalidator(), mode: 'production' })
+      await expect(engine.admin.revokeRole('u1', 'writer')).rejects.toThrow('IAM_HTTP_RESPONSE_ERROR')
+      const atRefusal = published.length
+      await vi.advanceTimersByTimeAsync(4 * T)
+      expect({ after: published.length, timers: vi.getTimerCount() }).toEqual({ after: atRefusal, timers: 0 })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

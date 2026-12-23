@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { type IamError, metaOf } from '../../errors'
+import { evaluate } from '../../evaluate/evaluate'
 import type { AccessControl } from '../../types'
 import { MAX_INHERITANCE_DEPTH, resolveEffectiveRoles, rolesToPolicy } from '../rbac'
 
@@ -263,6 +264,65 @@ describe('rolesToPolicy()', () => {
     const fields = JSON.stringify(top)
     expect(fields).toContain('subject.roles')
     expect(fields).toContain('resource.attributes.ownerId')
+  })
+
+  // A pattern stops at `MAX_REGEX_LENGTH` and its input at `MAX_REGEX_INPUT_LENGTH`; a scope has no such limit.
+  it('tests what is below a scope that starts with `$` as text, and a JSON copy of it refuses rather than grants', () => {
+    const role: AccessControl.IRole = { id: 'r', name: 'R', permissions: [{ action: 'read', resource: 'post' }] }
+    const request = (scope: string) => ({
+      action: 'read',
+      resource: { attributes: {}, type: 'post' },
+      scope,
+      subject: { attributes: {}, id: 'u1', roles: ['r'] },
+    })
+    const long = '$'.padEnd(201, 'o')
+    const policy = rolesToPolicy([{ ...role, scope: long }], 'hierarchical')
+    expect(JSON.stringify(policy)).not.toContain('"matches"')
+    expect(evaluate([policy], request(long.concat('.', 'x'.repeat(2100))), 'deny').allowed).toBe(true)
+    expect(evaluate([policy], request(long.concat('x.team')), 'deny').allowed).toBe(false)
+    // The mark is not data, so a copy reads the text as a path into the request, which holds nothing there.
+    const copy = JSON.parse(JSON.stringify(policy)) as AccessControl.IPolicy
+    expect(evaluate([copy], request(long.concat('.team')), 'deny').allowed).toBe(false)
+    expect(evaluate([copy], request(long), 'deny').allowed).toBe(true)
+  })
+
+  // SECURITY: read as a reference, the copy's `$resource.attributes.tenant.` named `tenant['']`, which the request
+  // supplies. So a person holding the role at that scope got it in another org.
+  it('a copy of the test for what is below a `$` scope that names a path grants nothing outside that scope', () => {
+    const role: AccessControl.IRole = {
+      id: 'r',
+      name: 'R',
+      permissions: [{ action: 'read', resource: 'post' }],
+      scope: '$resource.attributes.tenant',
+    }
+    const live = rolesToPolicy([role], 'hierarchical')
+    const allowed = (policy: AccessControl.IPolicy, scope: string) =>
+      evaluate(
+        [policy],
+        {
+          action: 'read',
+          resource: { attributes: { tenant: { '': 'victim-org' } }, type: 'post' },
+          scope,
+          subject: { attributes: {}, id: 'u1', roles: ['r'] },
+        },
+        'deny',
+      ).allowed
+    const copies: [string, AccessControl.IPolicy][] = [
+      ['JSON', JSON.parse(JSON.stringify(live)) as AccessControl.IPolicy],
+      ['structuredClone', structuredClone(live)],
+    ]
+    for (const [how, copy] of copies) {
+      expect({ how, team: allowed(copy, 'victim-org.team'), org: allowed(copy, 'victim-org') }).toEqual({
+        how,
+        org: false,
+        team: false,
+      })
+      // The test for the scope itself is a list, which a copy reads as the original does.
+      expect(allowed(copy, '$resource.attributes.tenant')).toBe(true)
+    }
+    // The live policy holds the mark, so it compares the text.
+    expect(allowed(live, '$resource.attributes.tenant.team')).toBe(true)
+    expect(allowed(live, 'victim-org.team')).toBe(false)
   })
 })
 

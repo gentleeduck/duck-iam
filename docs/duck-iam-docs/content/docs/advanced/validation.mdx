@@ -171,14 +171,14 @@ Per condition leaf:
 |---|---|---|
 | `field` is a non-empty string | error | `MISSING_FIELD` |
 | `field.length` within `MAX_FIELD_LENGTH` | error | `LIMIT_EXCEEDED` |
-| `field` root resolves (`subject`, `resource`, `environment`, or the `action` / `scope` shorthands) | warning | `UNRESOLVABLE_FIELD` |
+| `field` root resolves (`subject`, `resource`, `environment`, or the `action` / `scope` shorthands), and no segment is empty | warning | `UNRESOLVABLE_FIELD` |
 | `operator` is in `VALID_OPERATORS` | error | `INVALID_OPERATOR` |
 | Any operator but `exists` / `not_exists` carries a `value` | error | `MISSING_VALUE` |
 | The operand's type matches what the operator compares | error | `OPERAND_TYPE_MISMATCH` |
 | No key outside the leaf shape | error | `UNKNOWN_FIELD` |
 | String `value` within `MAX_CONDITION_VALUE_LENGTH` | error | `LIMIT_EXCEEDED` |
 | Array `value`: first oversized string element only | error | `LIMIT_EXCEEDED` |
-| `$`-prefixed `value` resolves | warning | `UNRESOLVABLE_VALUE` |
+| `$`-prefixed `value` resolves, and no segment of its path is empty | warning | `UNRESOLVABLE_VALUE` |
 | `matches` with a literal string pattern passes `detectCatastrophicRegex` | error | `ERR_REGEX_CATASTROPHIC` |
 | `matches` pattern compiles | error | `ERR_REGEX_INVALID` |
 | `matches` pattern is not `$`-sourced from the request | error | `ERR_REGEX_USER_SOURCED` |
@@ -570,7 +570,7 @@ validator that emits it, its severity, and the message template.
 | `OPERAND_TYPE_MISMATCH` | `validatePolicy`, `validateRole` | error | `Operator "<op>" expects a <scalar\|array\|number\|string> value` (`a number or ISO-8601 string` for `before` / `after`). Also for a number that is not finite, alone or in a list, and for a list with a hole, which JSON writes as `null` |
 | `UNKNOWN_FIELD` | `validatePolicy`, `validateRole` (conditions only) | error | `Unknown field "<key>"; the policy schema forbids additional properties here` |
 | `UNREACHABLE_TARGET` | `validatePolicy`, `validateRoles` | error (warning in one case) | see below |
-| `UNRESOLVABLE_FIELD` | `validatePolicy`, `validateRole` | warning | `Condition field "<path>" does not resolve at evaluation time (expected a subject/resource/environment root or the shorthand action/scope, and no __proto__/constructor/prototype segment)` |
+| `UNRESOLVABLE_FIELD` | `validatePolicy`, `validateRole` | warning | `Condition field "<path>" does not resolve at evaluation time (expected a subject/resource/environment root or the shorthand action/scope, and no __proto__/constructor/prototype segment)`, or for a path with an empty segment `Condition field "<path>" has an empty segment, so it reads nothing and the condition is Indeterminate on every request: its policy votes deny if it carries any deny rule, and its default effect otherwise` |
 | `UNRESOLVABLE_VALUE` | `validatePolicy`, `validateRole` | warning | `Condition value "<value>" references an unresolvable path` |
 
 ## `UNREACHABLE_TARGET` in detail

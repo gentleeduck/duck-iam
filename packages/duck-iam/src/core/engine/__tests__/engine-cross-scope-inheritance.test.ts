@@ -151,3 +151,477 @@ describe('Engine.can() - cross-scope role inheritance', () => {
     )
   })
 })
+
+// SECURITY: a policy's `targets.roles` and a condition on `subject.roles` read the role ids the subject holds. `can()`
+// closes those over `inherits` when it loads the subject. `authorize()` takes a subject the caller built, so it closes
+// that one the same way, or a deny that targets an inherited role would be skipped.
+describe('Engine.authorize() - roles held through inherits', () => {
+  const post = { attributes: {}, id: 'p1', type: 'post' }
+  const anything = (id: string, effect: AccessControl.Effect, actions: string[]): AccessControl.IRule => ({
+    actions,
+    conditions: { all: [] },
+    effect,
+    id,
+    priority: 0,
+    resources: ['*'],
+  })
+  const suspendViewers: AccessControl.IPolicy = {
+    algorithm: 'deny-overrides',
+    id: 'suspend-viewers',
+    name: 'Suspend viewers',
+    rules: [anything('d', 'deny', ['*'])],
+    targets: { roles: ['viewer'] },
+  }
+  const viewersPublish: AccessControl.IPolicy = {
+    algorithm: 'allow-overrides',
+    id: 'viewers-publish',
+    name: 'Viewers publish',
+    rules: [anything('a', 'allow', ['publish'])],
+    targets: { roles: ['viewer'] },
+  }
+  const viewersExport: AccessControl.IPolicy = {
+    algorithm: 'allow-overrides',
+    id: 'viewers-export',
+    name: 'Viewers export',
+    rules: [
+      {
+        ...anything('e', 'allow', ['export']),
+        conditions: { all: [{ field: 'subject.roles', operator: 'contains', value: 'viewer' }] },
+      },
+    ],
+  }
+  const roles: AccessControl.IRole[] = [
+    { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },
+    {
+      id: 'editor',
+      inherits: ['viewer'],
+      name: 'Editor',
+      permissions: [{ action: 'delete', resource: 'post' }],
+    },
+  ]
+  const engineWith = (policies: AccessControl.IPolicy[], mode: AccessControl.Mode) =>
+    new IamEngine<string, string, string, string, AccessControl.Mode>({
+      adapter: new IamMemoryAdapter({ assignments: { alice: ['editor'] }, policies, roles }),
+      mode,
+    })
+  const verdictOf = (answer: boolean | AccessControl.IDecision) =>
+    typeof answer === 'boolean' ? answer : answer.allowed
+  const editor = { attributes: {}, id: 'alice', roles: ['editor'] }
+  const projected = { attributes: {}, id: 'alice', roles: [], scopedRoles: [{ role: 'editor', scope: 'org-1' }] }
+
+  it.each(['production', 'development'] as const)(
+    'a deny that targets a role the subject inherits applies, as in can() (%s)',
+    async (mode) => {
+      const engine = engineWith([suspendViewers], mode)
+      expect(await engine.can('alice', 'delete', post)).toBe(false)
+      expect(verdictOf(await engine.authorize({ action: 'delete', resource: post, subject: editor }))).toBe(false)
+      const atOrg = { action: 'delete', resource: post, scope: 'org-1', subject: projected }
+      expect(verdictOf(await engine.authorize(atOrg))).toBe(false)
+    },
+  )
+
+  it.each(['production', 'development'] as const)(
+    'a subject or a scoped role made of a class is closed as well (%s)',
+    async (mode) => {
+      class Session {
+        readonly attributes = {}
+        readonly id = 'alice'
+        get roles(): string[] {
+          return ['editor']
+        }
+      }
+      class Grant {
+        get role(): string {
+          return 'editor'
+        }
+        get scope(): string {
+          return 'org-1'
+        }
+      }
+      const engine = engineWith([suspendViewers], mode)
+      expect(verdictOf(await engine.authorize({ action: 'delete', resource: post, subject: new Session() }))).toBe(
+        false,
+      )
+      const granted = { ...projected, scopedRoles: [new Grant()] }
+      const atOrg = { action: 'delete', resource: post, scope: 'org-1', subject: granted }
+      expect(verdictOf(await engine.authorize(atOrg))).toBe(false)
+      // Control: the role itself grants the delete.
+      const open = engineWith([], mode)
+      expect(verdictOf(await open.authorize({ action: 'delete', resource: post, subject: new Session() }))).toBe(true)
+      expect(verdictOf(await open.authorize(atOrg))).toBe(true)
+    },
+  )
+
+  it.each(['production', 'development'] as const)(
+    'an allow that targets a role the subject inherits applies too, as in can() (%s)',
+    async (mode) => {
+      const engine = engineWith([viewersPublish], mode)
+      expect(await engine.can('alice', 'publish', post)).toBe(true)
+      expect(verdictOf(await engine.authorize({ action: 'publish', resource: post, subject: editor }))).toBe(true)
+    },
+  )
+
+  it.each(['production', 'development'] as const)(
+    'a condition on subject.roles sees a role the subject inherits, as in can() (%s)',
+    async (mode) => {
+      const engine = engineWith([viewersExport], mode)
+      expect(await engine.can('alice', 'export', post)).toBe(true)
+      expect(verdictOf(await engine.authorize({ action: 'export', resource: post, subject: editor }))).toBe(true)
+    },
+  )
+
+  it('an inherited role that declares a scope of its own is held there only, as in can()', async () => {
+    const scopedRoles: AccessControl.IRole[] = [
+      { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }], scope: 'org-2' },
+      { id: 'editor', inherits: ['viewer'], name: 'Editor', permissions: [{ action: 'delete', resource: 'post' }] },
+    ]
+    const adapter = new IamMemoryAdapter({ policies: [suspendViewers], roles: scopedRoles })
+    await adapter.assignRole('alice', 'editor', 'org-1')
+    await adapter.assignRole('alice', 'editor', 'org-2')
+    const engine = new IamEngine({ adapter })
+    for (const scope of ['org-1', 'org-2']) {
+      const subject = {
+        attributes: {},
+        id: 'alice',
+        roles: [],
+        scopedRoles: [
+          { role: 'editor', scope: 'org-1' },
+          { role: 'editor', scope: 'org-2' },
+        ],
+      }
+      const authorized = await engine.authorize({ action: 'delete', resource: post, scope, subject })
+      expect(authorized).toBe(await engine.can('alice', 'delete', post, undefined, scope))
+    }
+    expect(await engine.can('alice', 'delete', post, undefined, 'org-1')).toBe(true)
+    expect(await engine.can('alice', 'delete', post, undefined, 'org-2')).toBe(false)
+  })
+
+  it('a subject whose roles inherit nothing is evaluated as it was given', async () => {
+    const seen: unknown[] = []
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ roles }),
+      hooks: {
+        beforeEvaluate: (req) => {
+          seen.push(req.subject)
+          return req
+        },
+      },
+    })
+    const viewer = { attributes: {}, id: 'bob', roles: ['viewer', 'ghost'] }
+    expect(await engine.authorize({ action: 'read', resource: post, subject: viewer })).toBe(true)
+    expect(seen).toEqual([viewer])
+    expect(seen[0]).toBe(viewer)
+  })
+
+  it('beforeEvaluate sees the roles closed, the ones given first and in their places, as in can()', async () => {
+    const seen: unknown[] = []
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ assignments: { alice: ['editor'] }, roles }),
+      hooks: {
+        beforeEvaluate: (req) => {
+          seen.push(req.subject.roles)
+          return req
+        },
+      },
+    })
+    const given = ['ghost', 'editor']
+    await engine.authorize({ action: 'read', resource: post, subject: { ...editor, roles: given } })
+    await engine.can('alice', 'read', post)
+    expect(seen).toEqual([
+      ['ghost', 'editor', 'viewer'],
+      ['editor', 'viewer'],
+    ])
+    expect(given).toEqual(['ghost', 'editor'])
+  })
+
+  it('beforeEvaluate sees the scoped roles closed, each inherited one at its scope, after the ones given', async () => {
+    const seen: unknown[] = []
+    const ladder: AccessControl.IRole[] = [
+      { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },
+      { id: 'auditor', name: 'Auditor', permissions: [{ action: 'export', resource: 'post' }], scope: 'org-9' },
+      { id: 'editor', inherits: ['viewer'], name: 'Editor', permissions: [{ action: 'delete', resource: 'post' }] },
+      { id: 'lead', inherits: ['editor', 'auditor'], name: 'Lead', permissions: [] },
+    ]
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ roles: ladder }),
+      hooks: {
+        beforeEvaluate: (req) => {
+          seen.push(req.subject.scopedRoles)
+          return req
+        },
+      },
+    })
+    const given = [
+      { role: 'lead', scope: 'org-1' },
+      { role: 'viewer', scope: 'org-2' },
+      { attributes: { seat: 'a' }, role: 'editor', scope: 'org-3' },
+    ]
+    const subject = { attributes: {}, id: 'alice', roles: [], scopedRoles: given }
+    expect(await engine.authorize({ action: 'read', resource: post, scope: 'org-1', subject })).toBe(true)
+    expect(seen).toEqual([
+      [
+        ...given,
+        { role: 'editor', scope: 'org-1' },
+        { role: 'viewer', scope: 'org-1' },
+        { role: 'auditor', scope: 'org-9' },
+        { attributes: { seat: 'a' }, role: 'viewer', scope: 'org-3' },
+      ],
+    ])
+    expect((seen[0] as unknown[])[0]).toBe(given[0])
+    expect(given).toHaveLength(3)
+  })
+
+  // The hook runs before the request is refused, so it may repair it.
+  it.each(['production', 'development'] as const)(
+    'roles that beforeEvaluate repairs are closed as well (%s)',
+    async (mode) => {
+      const seen: unknown[] = []
+      const repairing = (policies: AccessControl.IPolicy[]) =>
+        new IamEngine<string, string, string, string, AccessControl.Mode>({
+          adapter: new IamMemoryAdapter({ policies, roles }),
+          hooks: {
+            beforeEvaluate: (req) => {
+              seen.push(req.subject.roles)
+              const text: unknown = req.subject.roles
+              return { ...req, subject: { ...req.subject, roles: String(text).split(',') } }
+            },
+          },
+          mode,
+        })
+      const request = {
+        action: 'delete',
+        resource: post,
+        subject: { ...editor, roles: 'editor' as unknown as string[] },
+      }
+      expect(verdictOf(await repairing([]).authorize(request))).toBe(true)
+      expect(verdictOf(await repairing([suspendViewers]).authorize(request))).toBe(false)
+      expect(seen).toEqual(['editor', 'editor'])
+    },
+  )
+
+  it.each(['production', 'development'] as const)(
+    'a subject holding a role more than 32 levels below another is denied, as in can() (%s)',
+    async (mode) => {
+      const chain: AccessControl.IRole[] = Array.from({ length: 34 }, (_, i) => ({
+        id: `r${i}`,
+        inherits: i === 33 ? [] : [`r${i + 1}`],
+        name: `R${i}`,
+        permissions: [{ action: 'read', resource: 'post' }],
+      }))
+      const seen: string[] = []
+      const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({
+        adapter: new IamMemoryAdapter({ roles: chain }),
+        hooks: { onError: (err) => void seen.push((err as { code?: string }).code ?? err.message) },
+        mode,
+      })
+      const subject = { attributes: {}, id: 'carol', roles: ['r0'] }
+      expect(verdictOf(await engine.authorize({ action: 'read', resource: post, subject }))).toBe(false)
+      expect(seen).toEqual(['IAM_INHERITANCE_TOO_DEEP'])
+    },
+  )
+
+  // The depth limit counts the shortest way to a role from any role held, so a role far below one is near another.
+  it('a role far below one role held is in reach when another role held is near it, as in can()', async () => {
+    const chain: AccessControl.IRole[] = Array.from({ length: 41 }, (_, i) => ({
+      id: `r${i}`,
+      inherits: i === 40 ? [] : [`r${i + 1}`],
+      name: `R${i}`,
+      permissions: [{ action: 'read', resource: 'post' }],
+    }))
+    const seen: string[] = []
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ assignments: { carol: ['r0', 'r20'] }, roles: chain }),
+      hooks: { onError: (err) => void seen.push((err as { code?: string }).code ?? err.message) },
+    })
+    expect(await engine.can('carol', 'read', post)).toBe(true)
+    const both = { attributes: {}, id: 'carol', roles: ['r0', 'r20'] }
+    expect(await engine.authorize({ action: 'read', resource: post, subject: both })).toBe(true)
+    expect(seen).toEqual([])
+    // Control: from `r0` alone, `r33` is 33 levels up.
+    const one = { attributes: {}, id: 'carol', roles: ['r0'] }
+    expect(await engine.authorize({ action: 'read', resource: post, subject: one })).toBe(false)
+    expect(seen).toEqual(['IAM_INHERITANCE_TOO_DEEP'])
+  })
+
+  it('roles held together get each role they inherit once, after them, as can() holds them', async () => {
+    const catalog: AccessControl.IRole[] = [
+      ...roles,
+      { id: 'auditor', inherits: ['viewer', 'reader'], name: 'Auditor', permissions: [] },
+      { id: 'reader', name: 'Reader', permissions: [] },
+    ]
+    const seen: unknown[] = []
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ assignments: { alice: ['editor', 'auditor'] }, roles: catalog }),
+      hooks: {
+        beforeEvaluate: (req) => {
+          seen.push(req.subject.roles)
+          return req
+        },
+      },
+    })
+    const subject = { attributes: {}, id: 'alice', roles: ['editor', 'auditor'] }
+    await engine.authorize({ action: 'read', resource: post, subject })
+    await engine.authorize({ action: 'read', resource: post, subject })
+    expect(seen).toEqual([
+      ['editor', 'auditor', 'viewer', 'reader'],
+      ['editor', 'auditor', 'viewer', 'reader'],
+    ])
+    expect([...(await engine.getEffectiveRoles('alice'))].sort()).toEqual(['auditor', 'editor', 'reader', 'viewer'])
+    expect(subject.roles).toEqual(['editor', 'auditor'])
+  })
+
+  // `authorize()` keeps what each role inherits for the role list it read; a list read after a write is another one.
+  it('a role written through the admin is closed as written by the next authorize()', async () => {
+    const editorRole = roles[1] as AccessControl.IRole
+    const guest: AccessControl.IRole = { id: 'guest', name: 'Guest', permissions: [] }
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ policies: [suspendViewers], roles: [...roles, guest] }),
+    })
+    const request = { action: 'delete', resource: post, subject: editor }
+    expect(await engine.authorize(request)).toBe(false)
+    await engine.admin.saveRole({ ...editorRole, inherits: ['guest'] })
+    expect(await engine.authorize(request)).toBe(true)
+    // SECURITY: the other way round, a deny on a role it now inherits applies at once.
+    await engine.admin.saveRole({ ...editorRole, inherits: ['viewer'] })
+    expect(await engine.authorize(request)).toBe(false)
+  })
+
+  // `can()` has always held such a role there (see "Scope and inheritance" in the scoped roles guide). Up to 6.0.0
+  // `authorize()` did not, so this is what an app that projects memberships into `scopedRoles` gets on upgrade.
+  it.each(['flat', 'hierarchical'] as const)(
+    'an inherited role that declares a scope of its own is held at that scope, also where no grant given is (%s)',
+    async (scopeMode) => {
+      const catalog: AccessControl.IRole[] = [
+        {
+          id: 'org2-admin',
+          name: 'Org 2 admin',
+          permissions: [{ action: 'delete', resource: 'post' }],
+          scope: 'org-2',
+        },
+        { id: 'editor', inherits: ['org2-admin'], name: 'Editor', permissions: [{ action: 'read', resource: 'post' }] },
+      ]
+      const org2AdminsExport: AccessControl.IPolicy = {
+        algorithm: 'allow-overrides',
+        id: 'org2-admins-export',
+        name: 'Org 2 admins export',
+        rules: [anything('x', 'allow', ['export'])],
+        targets: { roles: ['org2-admin'] },
+      }
+      const adapter = new IamMemoryAdapter({ policies: [org2AdminsExport], roles: catalog })
+      await adapter.assignRole('alice', 'editor', 'org-1')
+      const engine = new IamEngine({ adapter, scopeMode })
+      // The one grant given is at org-1.
+      const subject = { attributes: {}, id: 'alice', roles: [], scopedRoles: [{ role: 'editor', scope: 'org-1' }] }
+      for (const action of ['read', 'delete', 'export']) {
+        for (const scope of ['org-1', 'org-2']) {
+          const authorized = await engine.authorize({ action, resource: post, scope, subject })
+          expect(authorized, `${action} at ${scope}`).toBe(await engine.can('alice', action, post, undefined, scope))
+        }
+      }
+      // Both what the inherited role grants and an allow that targets it answer at org-2.
+      expect(await engine.authorize({ action: 'delete', resource: post, scope: 'org-2', subject })).toBe(true)
+      expect(await engine.authorize({ action: 'export', resource: post, scope: 'org-2', subject })).toBe(true)
+      expect(await engine.authorize({ action: 'read', resource: post, scope: 'org-2', subject })).toBe(false)
+    },
+  )
+
+  // `override` reads only the most specific level that holds a grant, and an inherited role is held at the scope it
+  // declares. There it displaces the role that confers it, and a deny that targets that role with it. Up to 6.0.0
+  // `authorize()` held no inherited role, so it still denied there. An allow that needs a role to be absent grants
+  // there too, as the level `override` drops takes the role with it. See "Override shadowing" in the scoped roles guide.
+  it.each(['production', 'development'] as const)(
+    'under override, a role inherited at a narrower scope displaces the one assigned there, as in can() (%s)',
+    async (mode) => {
+      const catalog: AccessControl.IRole[] = [
+        { id: 'admin', inherits: ['team-writer'], name: 'Admin', permissions: [{ action: 'read', resource: 'post' }] },
+        {
+          id: 'team-writer',
+          name: 'Team writer',
+          permissions: [{ action: 'delete', resource: 'post' }],
+          scope: 'org-1.team-a',
+        },
+      ]
+      const noAdminDelete: AccessControl.IPolicy = {
+        algorithm: 'deny-overrides',
+        id: 'no-admin-delete',
+        name: 'Admins never delete',
+        rules: [anything('d', 'deny', ['delete'])],
+        targets: { roles: ['admin'] },
+      }
+      const verdicts = async (scopeCombine: 'union' | 'override') => {
+        const adapter = new IamMemoryAdapter({ policies: [noAdminDelete], roles: catalog })
+        await adapter.assignRole('alice', 'admin', 'org-1')
+        const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({
+          adapter,
+          mode,
+          scopeCombine,
+          scopeMode: 'hierarchical',
+        })
+        const subject = { attributes: {}, id: 'alice', roles: [], scopedRoles: [{ role: 'admin', scope: 'org-1' }] }
+        const seen: Record<string, boolean> = {}
+        for (const scope of ['org-1', 'org-1.team-a']) {
+          seen[`can@${scope}`] = await engine.can('alice', 'delete', post, undefined, scope)
+          const authorized = await engine.authorize({ action: 'delete', resource: post, scope, subject })
+          seen[`authorize@${scope}`] = verdictOf(authorized)
+        }
+        return seen
+      }
+      expect(await verdicts('union')).toEqual({
+        'authorize@org-1': false,
+        'authorize@org-1.team-a': false,
+        'can@org-1': false,
+        'can@org-1.team-a': false,
+      })
+      // At org-1.team-a the subject holds `team-writer` alone, so the deny on `admin` does not apply.
+      expect(await verdicts('override')).toEqual({
+        'authorize@org-1': false,
+        'authorize@org-1.team-a': true,
+        'can@org-1': false,
+        'can@org-1.team-a': true,
+      })
+
+      // Members read, unless they are suspended. `suspended` is held at org-a and `member` at org-a.team-1.
+      const absent = async (scopeCombine: 'union' | 'override', conditions: AccessControl.IConditionGroup) => {
+        const membersRead: AccessControl.IPolicy = {
+          algorithm: 'deny-overrides',
+          id: 'members-read',
+          name: 'Members read unless suspended',
+          rules: [{ actions: ['read'], conditions, effect: 'allow', id: 'r', priority: 1, resources: ['post'] }],
+        }
+        const adapter = new IamMemoryAdapter({
+          policies: [membersRead],
+          roles: [
+            { id: 'member', name: 'Member', permissions: [] },
+            { id: 'suspended', name: 'Suspended', permissions: [] },
+          ],
+        })
+        await adapter.assignRole('bob', 'suspended', 'org-a')
+        await adapter.assignRole('bob', 'member', 'org-a.team-1')
+        const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({
+          adapter,
+          mode,
+          scopeCombine,
+          scopeMode: 'hierarchical',
+        })
+        const scopedRoles = [
+          { role: 'suspended', scope: 'org-a' },
+          { role: 'member', scope: 'org-a.team-1' },
+        ]
+        const subject = { attributes: {}, id: 'bob', roles: [], scopedRoles }
+        const scope = 'org-a.team-1'
+        return {
+          authorize: verdictOf(await engine.authorize({ action: 'read', resource: post, scope, subject })),
+          can: await engine.can('bob', 'read', post, undefined, scope),
+        }
+      }
+      const member = { field: 'subject.roles', operator: 'contains', value: 'member' } as const
+      const notSuspended = { field: 'subject.roles', operator: 'not_contains', value: 'suspended' } as const
+      const suspended = { field: 'subject.roles', operator: 'contains', value: 'suspended' } as const
+      for (const conditions of [{ all: [member, notSuspended] }, { all: [member, { none: [suspended] }] }]) {
+        expect(await absent('union', conditions)).toEqual({ authorize: false, can: false })
+        // At org-a.team-1 the subject holds `member` alone, so the allow finds no `suspended` to refuse.
+        expect(await absent('override', conditions)).toEqual({ authorize: true, can: true })
+      }
+    },
+  )
+})

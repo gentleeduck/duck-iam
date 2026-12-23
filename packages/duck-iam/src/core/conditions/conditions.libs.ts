@@ -1,7 +1,7 @@
 import { throwIamError } from '../errors'
 import { toErrorText } from '../errors/normalize'
 import { resolve } from '../resolve'
-import { resolveHeld } from '../resolve/resolve'
+import { hasEmptySegment, resolveHeld } from '../resolve/resolve'
 import { type AccessControl, type IamPrimitives, type IamRequest, iamIsAttributeValue, iamIsScalar } from '../types'
 import { type CharsOf, charReader } from './regex/regex.chars'
 import { type Branches, type Part, parseRegex, partsOf } from './regex/regex.parse'
@@ -668,16 +668,31 @@ function refuseLeafWithGroup(cond: AccessControl.ICondition): never {
   })
 }
 
-/** Resolves a `$`-prefixed reference (e.g. `$subject.id`) against the request; other values pass through unchanged. */
+/**
+ * Resolves a `$`-prefixed reference (e.g. `$subject.id`) against the request; other values pass through unchanged. A
+ * reference whose path has an empty segment, such as `$resource.attributes.tenant.`, resolves to nothing.
+ * SECURITY: such a path reads a field named `''`, which the request supplies. What `rolesToPolicy` tests below a scope
+ * that starts with `$` is that scope and a `.`, and a copy that lost its mark ({@link LITERAL_VALUE}) reads it as a path:
+ * it compared the request's scope with a value the request chose. No policy needs a field named `''`, so the condition
+ * is Indeterminate instead.
+ */
 export function resolveValue(
   req: IamRequest.IAccessRequest,
   value: IamPrimitives.AttributeValue,
   caches?: { path?: Map<string, string[] | null> },
 ): IamPrimitives.AttributeValue {
-  if (typeof value === 'string' && value.startsWith('$')) {
-    return resolve(req, value.slice(1), caches)
-  }
-  return value
+  return typeof value === 'string' && value.startsWith('$') ? referenced(req, value, caches) : value
+}
+
+/** What the `$`-reference `value` names in the request; see {@link resolveValue}. */
+function referenced(
+  req: IamRequest.IAccessRequest,
+  value: string,
+  caches: { path?: Map<string, string[] | null> } | undefined,
+): IamPrimitives.AttributeValue {
+  // A leading `.` leaves the root empty, which `resolve` refuses already.
+  if (value.endsWith('.') || value.includes('..')) return null
+  return resolve(req, value.slice(1), caches)
 }
 
 /**
@@ -687,6 +702,45 @@ export function resolveValue(
 export function isUserSourcedValue(value: IamPrimitives.AttributeValue): boolean {
   return typeof value === 'string' && value.startsWith('$')
 }
+
+/**
+ * Marks a condition whose `value` is compared as it is written, even when it starts with `$`. Only the package sets it,
+ * on a condition it builds from text that is no reference, such as the scope a role declares.
+ * SECURITY: a symbol, so no stored row or request body can carry it. A copy made through JSON or `structuredClone`
+ * drops it and reads the value as a reference again. The package marks only the test for what is below a scope, whose
+ * value ends with `.`, so such a copy names an empty segment, which {@link resolveValue} resolves to nothing, and the
+ * condition is Indeterminate.
+ */
+const LITERAL_VALUE: unique symbol = Symbol('@gentleduck/iam:literal-value')
+
+/** A condition that compares `field` with `value` as it is written; see {@link LITERAL_VALUE}. */
+export function literalCondition(
+  field: string,
+  operator: AccessControl.Operator,
+  value: string,
+): AccessControl.ICondition {
+  const condition = { field, operator, value, [LITERAL_VALUE]: true }
+  return condition
+}
+
+/**
+ * What `cond` compares its field with: {@link resolveValue} of its `value`, or the value as it is written for a
+ * condition {@link literalCondition} made.
+ * PERF: runs on every leaf a check meets. The value is tested once, and the mark is read only for a value that starts
+ * with `$`.
+ */
+export function operandOf(
+  req: IamRequest.IAccessRequest,
+  cond: AccessControl.ICondition,
+  caches?: { path?: Map<string, string[] | null> },
+): IamPrimitives.AttributeValue {
+  const value = cond.value
+  if (typeof value !== 'string' || !value.startsWith('$')) return value ?? null
+  return (cond as Marked)[LITERAL_VALUE] === true ? value : referenced(req, value, caches)
+}
+
+/** A condition as {@link literalCondition} may have marked it. */
+type Marked = AccessControl.ICondition & { readonly [LITERAL_VALUE]?: true }
 
 /**
  * Evaluates one flat condition against the request.
@@ -710,8 +764,20 @@ export function evalCondition(
     throwIamError('IAM_CONDITION_USER_SOURCED_PATTERN', { field: cond.field, value: String(cond.value) })
   }
   const held = resolveHeld(req, cond.field, caches)
+  // SECURITY: a field with an empty segment read a key named '', which the request supplies, so the request steered the
+  // condition: `deny if resource.attributes.tenant. neq 'acme'` let `{ tenant: { '': 'acme' } }` through. It reads
+  // nothing now, as a `$` reference with one does, and is Indeterminate for every operator, as an absent field would
+  // give every request the answer of a typo.
+  // PERF: tested only for a field that holds nothing.
+  if (held === null && hasEmptySegment(cond.field)) {
+    throwIamError('IAM_CONDITION_OPERAND_TYPE', {
+      field: cond.field,
+      operator: cond.operator,
+      detail: 'the field has an empty segment, so it reads nothing',
+    })
+  }
   const fieldVal = iamIsAttributeValue(held) ? held : null
-  const condVal = resolveValue(req, cond.value ?? null, caches)
+  const condVal = operandOf(req, cond, caches)
   // SECURITY: wrong-typed operands are Indeterminate, checked before every operator (`matches` included):
   // seeded or migrated rows skip the validator, and a `$`-reference only has a type once resolved.
   if (!VALUELESS_OPERATORS.has(cond.operator)) {
