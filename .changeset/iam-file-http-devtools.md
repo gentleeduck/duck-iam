@@ -52,13 +52,14 @@ Saving the policy `p\uDBFF` replaced the policy `p\uD800`, so a deny could be lo
 its JSON columns, a deny that targets the role `r\uD800` reached none of its holders, because the role and its grants
 were kept as `r\uFFFD`. Postgres `jsonb` and MySQL `JSON` refuse such text, so there that policy failed at save. The
 engine now refuses such text for every adapter. A check for such a subject id denies with `IAM_VALIDATION_FAILED`,
-reported to `onError`, before the adapter is asked, and a cached check costs nothing more. A check whose scope or
-resource id holds such text denies the same way, as does a subject handed to `authorize` with such text in its id,
-roles or scoped roles. In 6.0.0 Dave, banned in `org\uFFFD`, was denied there and allowed in `org\uD800`, which the
-app's own SQL read as `org\uFFFD`. The scope is refused before the roles held in it are merged, so a `beforeEvaluate`
-that turns such a scope into its U+FFFD form cannot skip them. `engine.admin` refuses such an id or scope on a grant
-and on `setAttributes`, and a policy or role with such text anywhere in it, as a later paragraph says. Revokes and
-deletes still take such ids.
+reported to `onError`, before the adapter is asked. A check whose scope or resource id holds such text denies the
+same way, as does a subject handed to `authorize` with such text in its id, roles or scoped roles. These reads make a
+cached `can()` or `check()` about 13 ns slower, out of about 370, and a cached `authorize()`, which also reads the
+subject it is given, about 26 ns. In 6.0.0 Dave, banned in `org\uFFFD`, was denied there and allowed in `org\uD800`,
+which the app's own SQL read as `org\uFFFD`. The scope is refused before the roles held in it are merged, so a
+`beforeEvaluate` that turns such a scope into its U+FFFD form cannot skip them. `engine.admin` refuses such an id or
+scope on a grant and on `setAttributes`, and a policy or role with such text anywhere in it, as a later paragraph
+says. Revokes and deletes still take such ids.
 On the Drizzle and Prisma adapters, `deleteRole('r\uD800')` deletes the role kept as `r\uFFFD`, and now also the
 `inherits` edges that name it in either form. 6.0.0 left those edges, so a role saved again as `r\uFFFD` was inherited
 again by the roles that had inherited the deleted one. Such a revoke or delete now also ends the cached checks of the

@@ -71,28 +71,32 @@ export function illFormedComparedTextIn(kind: 'policy' | 'role', row: unknown): 
   const found = illFormedTextIn(fields.id, 'id')
   if (found !== undefined) return found
   if (kind === 'policy') {
-    return illFormedTextIn(fields.targets, 'targets') ?? illFormedTextInEach(fields.rules, 'rules', RULE_FIELDS)
+    return illFormedTextIn(fields.targets, 'targets') ?? illFormedTextInItems(fields.rules, 'rules', false)
   }
   return (
     illFormedTextIn(fields.scope, 'scope') ??
     illFormedTextIn(fields.inherits, 'inherits') ??
-    illFormedTextInEach(fields.permissions, 'permissions', PERMISSION_FIELDS)
+    illFormedTextInItems(fields.permissions, 'permissions', true)
   )
 }
 
-const RULE_FIELDS = ['conditions'] as const
-const PERMISSION_FIELDS = ['scope', 'conditions'] as const
-
-/** {@link illFormedTextIn} over the `fields` of each item of `list`, when it is a list. */
-function illFormedTextInEach(list: unknown, path: string, fields: readonly string[]): IIllFormedText | undefined {
+/**
+ * {@link illFormedTextIn} over the `scope`, when `scoped`, and then the `conditions` of each item of `list`, when it is
+ * a list: the permissions of a role, or the rules of a policy.
+ * PERF: building the table reads every role this way. Each field is read by name, once, so what is tested is what is
+ * located, and its path is built only once it holds such text.
+ */
+function illFormedTextInItems(list: unknown, path: string, scoped: boolean): IIllFormedText | undefined {
   if (!Array.isArray(list)) return undefined
   for (let i = 0; i < list.length; i++) {
     const item: unknown = list[i]
     if (typeof item !== 'object' || item === null) continue
-    for (const field of fields) {
-      const found = illFormedTextIn((item as Record<string, unknown>)[field], `${path}[${i}].${field}`)
-      if (found !== undefined) return found
+    if (scoped) {
+      const scope = (item as { scope?: unknown }).scope
+      if (holdsIllFormedText(scope)) return locate(scope, `${path}[${i}].scope`)
     }
+    const conditions = (item as { conditions?: unknown }).conditions
+    if (holdsIllFormedText(conditions)) return locate(conditions, `${path}[${i}].conditions`)
   }
   return undefined
 }
@@ -100,6 +104,10 @@ function illFormedTextInEach(list: unknown, path: string, fields: readonly strin
 function holdsIllFormedText(value: unknown): boolean {
   if (typeof value === 'string') return !isWellFormedText(value)
   if (typeof value !== 'object' || value === null) return false
+  if (Array.isArray(value)) {
+    const inList = illFormedInFlatList(value)
+    if (inList !== undefined) return inList
+  }
   const seen = new Set<object>()
   const stack: unknown[] = [value]
   while (stack.length > 0) {
@@ -117,6 +125,24 @@ function holdsIllFormedText(value: unknown): boolean {
     for (const key of Object.keys(node)) {
       if (!isWellFormedText(key)) return true
       stack.push((node as Record<string, unknown>)[key])
+    }
+  }
+  return false
+}
+
+/**
+ * Whether a list that holds no list or object holds such text, or `undefined` for one that does, which the walk then
+ * reads from its start.
+ * PERF: a list of text, such as `inherits`, is read without the walk's set and stack, which building the table would
+ * otherwise make for every role.
+ */
+function illFormedInFlatList(list: readonly unknown[]): boolean | undefined {
+  for (let i = 0; i < list.length; i++) {
+    const item: unknown = list[i]
+    if (typeof item === 'string') {
+      if (!isWellFormedText(item)) return true
+    } else if (typeof item === 'object' && item !== null) {
+      return undefined
     }
   }
   return false
