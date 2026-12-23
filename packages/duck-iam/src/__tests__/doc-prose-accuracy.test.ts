@@ -222,6 +222,264 @@ describe('counts and cross-references stay true', () => {
   })
 })
 
+/** The docs a reader copies from, past and generated pages left out. */
+const READER_DOCS = [
+  'README.md',
+  'guides/duck-iam-setup.md',
+  'skills/duck-iam/**/*.md',
+  'packages/duck-iam/*.md',
+  'packages/duck-iam/docs/**/*.md',
+  'docs/duck-iam-docs/content/docs/**/*.mdx',
+  'examples/**/README.md',
+]
+
+async function readerDocs(): Promise<string[]> {
+  const out: string[] = []
+  for await (const doc of glob(READER_DOCS, { cwd: REPO })) {
+    if (/changelog\.mdx?$|ARCHITECTURE-PERF\.md$|\/api\/generated\/|node_modules/i.test(doc)) continue
+    out.push(doc)
+  }
+  return out.sort()
+}
+
+/** The lines of `text` inside code fences (`code: true`) or outside them. */
+function fenced(text: string, code: boolean): string[] {
+  const out: string[] = []
+  let inside = false
+  for (const line of text.split('\n')) {
+    if (/^\s*```/.test(line)) inside = !inside
+    else if (inside === code) out.push(line)
+  }
+  return out
+}
+
+/** Each fenced code block of `text`, as one string. */
+function codeBlocks(text: string): string[] {
+  const out: string[] = []
+  let block: string[] | undefined
+  for (const line of text.split('\n')) {
+    if (!/^\s*```/.test(line)) block?.push(line)
+    else if (block) {
+      out.push(block.join('\n'))
+      block = undefined
+    } else block = []
+  }
+  return out
+}
+
+/** From `heading` to the next heading of its level or above. */
+function sectionOf(text: string, heading: string): string {
+  const start = text.indexOf(heading)
+  expect(start, `${heading} not found`).toBeGreaterThan(-1)
+  const level = heading.indexOf(' ')
+  const end = text.slice(start + heading.length).search(new RegExp(`\\n#{1,${level}} `))
+  return end === -1 ? text.slice(start) : text.slice(start, start + heading.length + end)
+}
+
+describe('the docs say which request data is only a claim', () => {
+  // A member of one org named that org in a header, and the gate allowed her on another org's record.
+  it('no code sample takes the scope from a header the client sends', async () => {
+    const bad: string[] = []
+    const docs = await readerDocs()
+    for (const doc of docs) {
+      const lines = fenced(read(doc), true)
+      for (const [i, line] of lines.entries()) {
+        // A `getScope` body may go on over the lines indented below it.
+        const indent = line.search(/\S/)
+        let body = line
+        for (const next of lines.slice(i + 1)) {
+          if (next.trim() === '' || next.search(/\S/) <= indent) break
+          body += `\n${next}`
+        }
+        const readsScope = /\bgetScope\b/.test(line) || /\bscope\s*[:=]/.test(line)
+        if (
+          (readsScope && /\bheaders?\b/i.test(body)) ||
+          /['"]x-(org|tenant|team|workspace|company|account|scope)/i.test(line)
+        )
+          bad.push(`${doc}: ${line.trim()}`)
+      }
+    }
+    expect(docs.length).toBeGreaterThan(100)
+    expect(bad).toEqual([])
+  })
+
+  it('every page that shows a getScope says the scope is a claim the record must belong to', async () => {
+    const shown: string[] = []
+    const silent: string[] = []
+    for (const doc of await readerDocs()) {
+      const text = read(doc)
+      if (!fenced(text, true).some((line) => /\bgetScope\s*:/.test(line))) continue
+      shown.push(doc)
+      const prose = fenced(text, false).join('\n')
+      if (!/is only a claim/.test(prose) || !/must belong to/.test(prose)) silent.push(doc)
+    }
+    expect(shown).toContain('docs/duck-iam-docs/content/docs/integrations/server/express.mdx')
+    expect(silent).toEqual([])
+    // The framework pages send the reader there for the whole rule.
+    const overview = sectionOf(
+      read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx'),
+      '### Where the scope comes from',
+    )
+    expect(overview).toContain('must belong to the scope it is checked in')
+  })
+
+  // The option tables and the editor's hover text described `getScope` as reading the scope the request names, with no
+  // word that such a scope is only a claim.
+  it('every getScope row and comment that has the request name the scope calls it a claim', async () => {
+    const bad: string[] = []
+    for (const doc of await readerDocs()) {
+      for (const line of fenced(read(doc), false)) {
+        if (/^\|\s*`getScope`\s*\|/.test(line) && /\bnames\b/.test(line) && !/\bclaim\b/.test(line)) {
+          bad.push(`${doc}: ${line.slice(0, 100)}`)
+        }
+      }
+    }
+    for (const file of ['express', 'hono', 'next'].map((f) => `packages/duck-iam/src/server/${f}/index.ts`)) {
+      for (const m of read(file).matchAll(/\/\*\*((?:(?!\*\/)[\s\S])*)\*\/\s*getScope\?:/g)) {
+        const comment = m[1] ?? ''
+        if (/\bnames it\b/.test(comment) && !/\bclaim\b/.test(comment))
+          bad.push(`${file}: ${comment.trim().slice(0, 100)}`)
+      }
+    }
+    expect(bad).toEqual([])
+  })
+
+  // The check saw a document in its own team, and a body that carried `teamId` then moved it into another team.
+  it('no course sample writes the request body into a document whole', () => {
+    const code = fenced(read('docs/duck-iam-docs/content/docs/course/chapter-6.mdx'), true).join('\n')
+    expect(code).toMatch(/(create|update)Document\(/)
+    expect(code).not.toMatch(/(create|update)Document\([^;]*(\.\.\.req\.body|await req\.json\(\)\s*\)|req\.body\s*\))/)
+  })
+
+  // With no org on the session the lookup ran as `{ orgId: undefined }`, which an ORM such as Prisma drops, so it found
+  // a post of any org while the comment said a post of another org is not found.
+  it('the overview sample looks nothing up when the session has no org', () => {
+    const section = sectionOf(
+      read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx'),
+      '### Where the scope comes from',
+    )
+    const code = fenced(section, true).join('\n')
+    expect(code).not.toMatch(/posts\.find\(\{ orgId: orgOf\(req\)/)
+    expect(code).toMatch(/orgId \? await posts\.find\(\{ orgId,/)
+  })
+
+  // With no rule on the attributes it loads, the guard allowed a post of another org, so only the handler's lookup held.
+  it('every nested-route sample looks the post up inside the org in its handler as well', () => {
+    for (const page of ['express', 'hono', 'next']) {
+      const text = read(`docs/duck-iam-docs/content/docs/integrations/server/${page}.mdx`)
+      const nested = codeBlocks(text).filter((code) => /orgs\/(:orgId|\[orgId\])\/posts/.test(code))
+      expect(nested, `${page}: no nested-route sample`).not.toEqual([])
+      for (const code of nested) {
+        // Once in `getResourceAttributes`, once in the handler, which answers 404 when the post is not in the org.
+        expect(code.match(/posts\.find\(\{ orgId/g)?.length ?? 0, page).toBeGreaterThanOrEqual(2)
+        expect(code, page).toMatch(/404/)
+      }
+    }
+  })
+
+  // On APFS and NTFS `SECRET.txt` opens `secret.txt` under another id, so a deny on the one missed the other.
+  it('the whole-path section says where one id per file holds, and keys rules on the real path elsewhere', () => {
+    const section = sectionOf(
+      read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx'),
+      '### My route matches a whole path',
+    )
+    expect(section).not.toContain('One id per file, however the path is written')
+    expect(section).toMatch(/ignores? case/)
+    expect(section).toMatch(/Unicode normali[sz]ation/)
+    // Lower-casing the path misses what APFS folds: it opens `secret.txt` for the name written with a long s.
+    expect(section).toContain('\u017fecret.txt')
+    expect(fenced(section, true).join('\n')).toContain('realpathSync.native')
+
+    const reference = sectionOf(read('packages/duck-iam/docs/reference/server.md'), '### 2.7')
+    expect(reference).toMatch(/ignores? case/)
+    expect(reference).toContain('realpathSync.native')
+  })
+
+  // realpath(3) asks the file system for each name on macOS and Windows only. On Linux it keeps the request's spelling,
+  // so on a mount that folds case, such as a folder Docker mounts from a Mac, `SECRET.txt` kept an id of its own.
+  it('the real-path remedy says Linux keeps the spelling of the request, and checks each name against its directory', () => {
+    const section = sectionOf(
+      read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx'),
+      '### My route matches a whole path',
+    )
+    const prose = fenced(section, false).join('\n')
+    expect(prose).not.toContain('`fs.realpathSync.native` gives that path with each name spelled as the disk stores it')
+    expect(prose).toMatch(/Linux[^.]*keeps each name as the request spelled it/)
+    expect(prose).toMatch(/casefold/)
+    expect(fenced(section, true).join('\n')).toContain('readdirSync')
+
+    const reference = sectionOf(read('packages/duck-iam/docs/reference/server.md'), '### 2.7')
+    expect(reference).toMatch(/Linux[^.]*keeps each name as the request spelled it/)
+    expect(reference).toContain('readdirSync')
+  })
+
+  // A hard link is a second real path, so `hard.txt` kept an id of its own and the deny on `/secret.txt` missed it.
+  it('the whole-path section does not promise one id for a hard link', () => {
+    const section = sectionOf(
+      read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx'),
+      '### My route matches a whole path',
+    )
+    const prose = fenced(section, false).join('\n')
+    expect(prose).not.toMatch(/(^|\. )A link gets the id of the file it points to/m)
+    expect(prose).toMatch(/A hard link is another real path/)
+    expect(sectionOf(read('packages/duck-iam/docs/reference/server.md'), '### 2.7')).toMatch(/hard link/)
+  })
+
+  // Middleware runs before next.config rewrites, so `/dashboard` served the `/admin` page and its server actions.
+  it('the Next page says a middleware rule sees the path before next.config rewrites', () => {
+    const section = sectionOf(
+      read('docs/duck-iam-docs/content/docs/integrations/server/next.mdx'),
+      '### Which path a rule sees',
+    )
+    expect(section).toMatch(/before the rewrites in `next\.config`/)
+    expect(section).toMatch(/server actions/)
+    expect(section).toContain('checkIamAccess')
+    expect(section).toContain('matcher')
+
+    const reference = read('packages/duck-iam/docs/reference/server.md')
+    const start = reference.indexOf('0. The paths a rule may see')
+    expect(start, 'step 0 of the middleware not found').toBeGreaterThan(-1)
+    const step = reference.slice(start, reference.indexOf('\n1. ', start))
+    expect(step).toMatch(/before the rewrites in `next\.config`/)
+  })
+
+  // The section opened with "the path your app routes on", which under a rewrite is the destination, not what a rule
+  // sees. A route handler that a rewrite reaches was as open as the page, and the remedy named pages and actions only.
+  it('the Next section says from its first line that a rule sees the path before rewrites, and covers route handlers', () => {
+    const section = sectionOf(
+      read('docs/duck-iam-docs/content/docs/integrations/server/next.mdx'),
+      '### Which path a rule sees',
+    )
+    expect(section).not.toContain('the path your app routes on')
+    expect(section.split('\n\n')[1]).toMatch(/before any rewrite/)
+    expect(section).toMatch(/route handler/)
+    expect(section).toContain('withIamAccess')
+
+    const reference = read('packages/duck-iam/docs/reference/server.md')
+    const start = reference.indexOf('0. The paths a rule may see')
+    expect(start, 'step 0 of the middleware not found').toBeGreaterThan(-1)
+    const step = reference.slice(start, reference.indexOf('\n1. ', start))
+    expect(step).not.toContain('the path Next routes on')
+    expect(step).toMatch(/route handler/)
+    expect(step).toContain('withIamAccess')
+  })
+
+  // Step 0 named the rewrites in next.config alone, though a NextResponse.rewrite() of the app's own after the check
+  // leaves the page it serves as open, and it did not point at the Next page's warning, which gives the examples.
+  it("step 0 of the reference says a rule sees the path before the app's own rewrite, and points at the warning", () => {
+    const page = read('docs/duck-iam-docs/content/docs/integrations/server/next.mdx')
+    expect(sectionOf(page, '### Which path a rule sees')).toContain('title="A rule sees the path before the rewrites"')
+
+    const reference = read('packages/duck-iam/docs/reference/server.md')
+    const start = reference.indexOf('0. The paths a rule may see')
+    expect(start, 'step 0 of the middleware not found').toBeGreaterThan(-1)
+    const step = reference.slice(start, reference.indexOf('\n1. ', start))
+    expect(step).toMatch(/before a `NextResponse\.rewrite\(\)` of the app's own/)
+    expect(step).toContain('"A rule sees the path before the rewrites"')
+    expect(step).toContain('(https://gentleduck.org/duck-iam/duck-iam/integrations/server/next#which-path-a-rule-sees)')
+  })
+})
+
 describe('the engine reference keeps up with the config type', () => {
   /** Top-level `readonly x?:` members of `IConfig`; nested object members sit deeper and are skipped. */
   function configOptionNames(): string[] {

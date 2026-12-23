@@ -737,6 +737,8 @@ export function iamGuard<
     /**
      * The scope this check runs under, when the route names it (`/orgs/:orgId/...`). Consulted only when the static
      * `scope` is absent; without either, a scoped grant does not apply and a rule reading `scope` cannot fire.
+     * SECURITY: a scope the request names is only a claim, and the guard never loads the record. Look the record up
+     * inside this scope, or deny in a policy when its own scope differs from `$scope` (`SECURITY.md`, Scope sourcing).
      */
     getScope?: (c: HonoContext) => TScope | undefined
     /**

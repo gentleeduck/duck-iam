@@ -139,7 +139,7 @@ export function withIamAccess<
 | `getUserId` | `(req) => string \| null \| Promise<string \| null>` | **required**: the factory throws without it | Subject id. May be async, unlike Express, Hono, and NestJS. |
 | `getEnvironment` | `(req) => IamRequest.IEnvironment` | `iamExtractEnvironment({ headers: req.headers, method: req.method, url: req.url })` | `{ ip, userAgent, timestamp }`. |
 | `scope` | `TScope` | `undefined` | Fixed scope for this handler. Wins over `getScope`. |
-| `getScope` | `(req, params) => TScope \| undefined` | none: `scope` stays `undefined` | The scope the route names, such as `[orgId]`. Without either, a scoped grant does not apply and a rule reading `scope` cannot fire. |
+| `getScope` | `(req, params) => TScope \| undefined` | none: `scope` stays `undefined` | The scope the route names, such as `[orgId]`, which is only a claim: the record must belong to it, see [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from). Without either, a scoped grant does not apply and a rule reading `scope` cannot fire. |
 | `getResourceId` | `(req, params) => string \| undefined` | `params?.id` | Which instance the check is about. By default the list that a catch-all route such as `[...id]` gives is joined with `/`. A path with an empty, `.` or `..` segment, or with a `\`, is refused. Read your own through `iamResourceIdOf` from `@gentleduck/iam/server/generic` to keep that refusal. What you return yourself has to be text, see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). |
 | `getResourceAttributes` | `(req, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | The record's own attributes. May be async, so this is where the wrapper can load the row. Use `null` for a value that is absent, never `undefined`. |
 | `onError` | `(err, req) => Response` | `Response.json({ error: 'Internal server error' }, { status: 500 })` | Runs when `ctx.params` rejects, or when an extractor or `engine.can()` throws. |
@@ -171,17 +171,31 @@ On a nested route, name the parameter that holds the row, and the tenant, or the
 
 ```ts
 // app/api/orgs/[orgId]/posts/[postId]/route.ts
+async function deleteOrgPost(_req: Request, ctx: RouteContext) {
+  const { orgId, postId } = await ctx.params
+  // With no rule on its attributes, the wrapper allows a post it did not find, so this lookup keeps another org's out.
+  const post = orgId && postId ? await posts.find({ orgId, id: postId }) : null
+  if (!post) return Response.json({ error: 'Not found' }, { status: 404 })
+  await posts.delete(post.id)
+  return Response.json({ deleted: post.id })
+}
+
 // `iamResourceIdOf` (`@gentleduck/iam/server/generic`) keeps the checks the guard makes on its own `id`.
-export const DELETE = withIamAccess(engine, 'delete', 'post', handler, {
+export const DELETE = withIamAccess(engine, 'delete', 'post', deleteOrgPost, {
   getUserId,
   getResourceId: (_req, params) => iamResourceIdOf(params?.postId),
   getScope: (_req, params) => params?.orgId,
-  getResourceAttributes: async (_req, { resourceId }) => {
-    const post = resourceId ? await posts.findById(resourceId) : null
+  // The org in the path is the client's claim, so the post is looked up inside it, here and in the handler.
+  getResourceAttributes: async (_req, { resourceId, scope }) => {
+    const post = resourceId && scope ? await posts.find({ orgId: scope, id: resourceId }) : null
     return { ownerId: post?.ownerId ?? null, status: post?.status ?? null }
   },
 })
 ```
+
+<Callout tone="warning" title="A scope the request names is only a claim">
+The client writes the `[orgId]` in the path, as it writes every header, the query and the body. Wherever the scope comes from, the record must belong to it. The wrapper names the record by its id and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope, in `getResourceAttributes` and in the handler as above, and answer 404 when it is not there. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
+</Callout>
 
 <Callout tone="warning" title="GetUserId is required and identity never comes from headers">
 `withIamAccess` throws at construction when `opts.getUserId` is omitted: the coded `IamError` `IAM_SERVER_GET_USER_ID_REQUIRED` (`meta: { framework: 'next' }`) - deriving identity from request headers is unsafe. Before 2.1.0 the default trusted the `x-user-id` request header, which any unauthenticated client can forge with `curl -H 'X-User-Id: admin'`. The test `throws at construction when getUserId is omitted` pins the current behaviour. Derive the subject from NextAuth `auth()`, Clerk, a verified JWT, or your own cookie session.
@@ -321,7 +335,7 @@ export function createIamNextMiddleware<
 | `basePath` | `string` | no | The `basePath` from `next.config`. Needed only when you use the Pages Router's `i18n` as well; see [Which path a rule sees](#which-path-a-rule-sees). |
 | `getEnvironment` | `(req) => IamRequest.IEnvironment` | no | Default `iamExtractEnvironment({ headers, method, url })`, as in `withIamAccess`. |
 | `getResourceId` | `(req, { action, resource, scope }) => string \| undefined` | no | Which instance the matched rule is about. No default, because only the rule's own path shape says which segment is the id. Without it a rule reading `resource.id` cannot fire here. |
-| `getScope` | `(req, { action, resource }) => TScope \| undefined` | no | The scope the URL names. Asked only when the matched rule has no `scope`. |
+| `getScope` | `(req, { action, resource }) => TScope \| undefined` | no | The scope the URL names, which is only a claim: the record must belong to it, see [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from). Asked only when the matched rule has no `scope`. |
 | `getResourceAttributes` | `(req, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | no | The record's own attributes. Without it they are `{}`. |
 | `onDenied` | `(req) => Response` | no | Default `403 { error: 'Forbidden' }`. Also answers the two path refusals below. |
 | `onUnauthorized` | `(req) => Response` | no | Default `401 { error: 'Unauthorized' }`. |
@@ -363,7 +377,7 @@ export const config = { matcher: ['/api/:path*'] }
 
 ### Which path a rule sees
 
-A rule sees the path your app routes on, `req.nextUrl.pathname`, without the `basePath` and the locale. So a `/admin` rule covers `/app/admin` under `basePath: '/app'`, and `/fr/admin` under the Pages Router's `i18n`, as Next serves the `/admin` page for both. The rules are matched on the path in the URL as well, so a rule that names the `basePath` or a locale still applies. Where the two paths match different rules, both run, and both must allow.
+A rule sees the path the client asked for, before any rewrite, as `req.nextUrl.pathname`: without the `basePath` and the locale. So a `/admin` rule covers `/app/admin` under `basePath: '/app'`, and `/fr/admin` under the Pages Router's `i18n`, as Next serves the `/admin` page for both. The rules are matched on the path in the URL as well, so a rule that names the `basePath` or a locale still applies. Where the two paths match different rules, both run, and both must allow.
 
 With a `basePath` and `i18n` together, Next 16 hands middleware `/fr/app/fr/admin` for `/app/fr/admin` in every locale but the default one, and `nextUrl.pathname` is `/app/fr/admin` there. A page at `/app/fr/admin` in an app without a `basePath` reads the same, so pass your `basePath` to the middleware as well, and it takes the `basePath` and the locale off such a path:
 
@@ -372,6 +386,10 @@ const check = createIamNextMiddleware(engine, { basePath: '/app', getUserId, rul
 ```
 
 Without it a `/admin` rule does not match those requests, and they pass unchecked.
+
+<Callout tone="warning" title="A rule sees the path before the rewrites">
+Middleware runs before the rewrites in `next.config`, so a rule sees the path the client asked for, not the page a rewrite serves for it. With the rewrite `{ source: '/dashboard', destination: '/admin' }`, a `/admin` rule does not cover the admin page at `/dashboard`, nor the server actions on that page, which post to `/dashboard` as well. A route handler is no different: with `{ source: '/api/v1/:path*', destination: '/api/:path*' }`, an `/api/posts` rule does not cover `/api/v1/posts`. A `NextResponse.rewrite()` of your own after the check is the same again. So check where the code runs: in the page and in each of its server actions with [`checkIamAccess`](#checkiamaccess), and in a route handler with [`withIamAccess`](#withiamaccess). Or give each rewrite source a rule of its own and make sure the middleware's `matcher` covers it.
+</Callout>
 
 Order matters, because `rules.find()` stops at the first hit. A broad `'/api'` rule placed first shadows every narrower rule after it.
 

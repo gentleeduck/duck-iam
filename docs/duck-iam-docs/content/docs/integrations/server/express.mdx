@@ -154,12 +154,17 @@ app.use(
   '/api',
   iamAccessMiddleware(engine, {
     getUserId: (req) => req.user?.id ?? null,
-    getScope: (req) => (typeof req.headers?.['x-org-id'] === 'string' ? req.headers['x-org-id'] : undefined),
+    // The org your auth layer put on the session, not one the request names.
+    getScope: (req) => (typeof req.user?.orgId === 'string' ? req.user.orgId : undefined),
     onDenied: (req, res) => res.status(403).json({ error: 'Forbidden', path: req.path }),
     onError: (err, _req, res) => { log.error(err); res.status(500).json({ error: 'Internal server error' }) },
   }),
 )
 ```
+
+<Callout tone="warning" title="A scope the request names is only a claim">
+A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it. This middleware names the record by its path and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope in your handler, and answer 404 when it is not there. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
+</Callout>
 
 ### Path-derived resources
 
@@ -198,7 +203,7 @@ export function iamGuard<
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `scope` | `TScope` | none | Fixed scope for the route. Wins over `getScope`. |
-| `getScope` | `(req) => TScope \| undefined` | none: `scope` stays `undefined` | The scope the request names, such as `:orgId`. Without either, a scoped grant does not apply and a rule reading `scope` cannot fire. |
+| `getScope` | `(req) => TScope \| undefined` | none: `scope` stays `undefined` | The scope the request names, such as `:orgId`, which is only a claim: the record must belong to it, see [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from). Without either, a scoped grant does not apply and a rule reading `scope` cannot fire. |
 | `getResourceId` | `(req) => string \| undefined` | `req.params?.id` | Which instance the check is about. By default the list that a wildcard such as `/files/*id` gives is joined with `/`. A path with an empty, `.` or `..` segment, or with a `\`, is refused. Read your own through `iamResourceIdOf` from `@gentleduck/iam/server/generic` to keep that refusal. What you return yourself has to be text, see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). |
 | `getResourceAttributes` | `(req, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | The record's own attributes. May be async, so this is where a guard can load the row. Use `null` for a value that is absent, never `undefined`. |
 
@@ -231,12 +236,19 @@ app.delete(
   iamGuard(engine, 'delete', 'post', {
     getResourceId: (req) => iamResourceIdOf(req.params?.postId),
     getScope: (req) => req.params?.orgId,
-    getResourceAttributes: async (_req, { resourceId }) => {
-      const post = resourceId ? await posts.findById(resourceId) : null
+    // The org in the path is the client's claim, so the post is looked up inside it, here and in the handler.
+    getResourceAttributes: async (_req, { resourceId, scope }) => {
+      const post = resourceId && scope ? await posts.find({ orgId: scope, id: resourceId }) : null
       return { ownerId: post?.ownerId ?? null, status: post?.status ?? null }
     },
   }),
-  deletePostHandler,
+  async (req, res) => {
+    // With no rule on its attributes, the guard allows a post it did not find, so this lookup keeps another org's out.
+    const post = await posts.find({ orgId: req.params.orgId, id: req.params.postId })
+    if (!post) return res.status(404).end()
+    await posts.delete(post.id)
+    res.status(204).end()
+  },
 )
 ```
 

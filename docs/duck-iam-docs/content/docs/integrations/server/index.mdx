@@ -81,6 +81,30 @@ Resource types are used verbatim from the path, so `/posts` produces `posts`, no
 
 The method map is the same everywhere: `GET`, `HEAD`, `OPTIONS` read; `POST` creates; `PUT` and `PATCH` update; `DELETE` deletes. The method is uppercased before the lookup, which is both case-insensitivity and the thing that stops `__proto__`, `constructor` and `toString` reaching an inherited value through the object literal.
 
+### Where the scope comes from
+
+No wrapper reads a scope by default. `getScope`, or a fixed `scope`, names the org or tenant whose grants apply. Take it from the session, the org your auth layer signed the person into, or from the record the request is about. A scope the request names, in a header such as `x-org-id`, the path, the query or the body, is only a claim. The client picks it, and it picks one where it holds a role.
+
+So the record must belong to the scope it is checked in. The wrappers name a record by its id and never load it, so they cannot see which org it is in: someone with a role in one org passes the check for a record of another. Do one of these:
+
+- Look the row up inside the scope, in `getResourceAttributes` and in the handler, and answer 404 when it is not there.
+- Return the row's own org from `getResourceAttributes`, and deny in a policy when it differs from `$scope`, as the tenant isolation policy of [chapter 5](/duck-iam/course/chapter-5#using-scope-in-conditions) does. A missing row has no org, so it is denied too.
+- Check in the handler once the row is loaded, with the row's own org as the scope.
+
+```ts
+// The org your auth layer put on the session, not one the request names.
+const orgOf = (req: Request) => req.user?.orgId
+
+app.delete('/posts/:id', iamGuard(engine, 'delete', 'post', { getScope: orgOf }), async (req, res) => {
+  const orgId = orgOf(req)
+  // Looked up inside that org, so a post of another org is not found. With no org on the session, none is.
+  const post = orgId ? await posts.find({ orgId, id: req.params.id }) : null
+  if (!post) return res.status(404).end()
+  await posts.delete(post.id)
+  res.status(204).end()
+})
+```
+
 ### Refusal sentinels
 
 An unmapped method does **not** fall back to `read`. It yields `IAM_UNKNOWN_ACTION`, and an ambiguous path yields `IAM_UNKNOWN_RESOURCE` - both the literal string `'unknown'`, which the engine treats as a **reserved token**: `authorize` and `permissions` refuse it before consulting any policy, in either engine mode, and `onDeny` fires with a reason containing `reserved refusal token`.
@@ -206,7 +230,7 @@ Pass `getResourceId`. Every guard takes it: `iamGuard` in Express and Hono, `wit
 
 A catch-all route, `/files/*id` in Express 5 or `[...id]` in Next.js, gives its parameter as a list of path segments. The guards join the one called `id` with `/`, so the resource id is the path the route matched, such as `2026/plan.txt`, and that is what a rule on `resource.id` compares. Nest's `@Get('files/*')` gives the path as the text `params['*']` on Fastify, and as the list `params.path` on Express, where Nest renames the wildcard `{*path}`. The Nest guard reads either one when the route names no `:id`. Before 6.0.1 it read no id there, so a deny on one file never fired. A wildcard of another name, such as `files/*rest`, is not read: name it `id`.
 
-A path that names a file in more than one way is refused: one with an empty, `.` or `..` segment, or with a `\`, such as `secret/`, `/secret` or `x/../secret`. A deny on `secret` would not cover those, while `path.join` opens the same file for them. The same goes for a route's `:id`, since Express, Nest and Hono decode a `%2F` in it into a `/`. The guard answers such a request through `onError`, with `IAM_VALIDATION_FAILED`.
+A path that names a file in more than one way through its slashes and dots is refused: one with an empty, `.` or `..` segment, or with a `\`, such as `secret/`, `/secret` or `x/../secret`. A deny on `secret` would not cover those, while `path.join` opens the same file for them. The same goes for a route's `:id`, since Express, Nest and Hono decode a `%2F` in it into a `/`. The guard answers such a request through `onError`, with `IAM_VALIDATION_FAILED`.
 
 If the parameter has another name, read it through `iamResourceIdOf`, which joins the list and refuses such a path as the guards do. If you call the engine yourself, join the list first. What your own `getResourceId` returns is passed on as it is, and the engine denies a request whose id is a list, because no rule could match it. That includes a query parameter or a body field that the caller sent twice.
 
@@ -218,13 +242,43 @@ If the parameter has another name, read it through `iamResourceIdOf`, which join
 ```ts
 import path from 'node:path'
 
-/** One id per file, however the path is written: `secret/` and `x/../secret` are `/secret` too. */
+/** One id per path, however its slashes and dots are written: `secret/` and `x/../secret` are `/secret` too. */
 const fileIdOf = (req: Request) => path.posix.resolve('/', [req.params.path].flat().join('/'))
 
 app.get('/files/*path', iamGuard(engine, 'read', 'file', { getResourceId: fileIdOf }), (req, res) => {
   res.sendFile(fileIdOf(req), { root: FILES_DIR })
 })
 ```
+
+That is one id per file only where the file system tells every spelling of a name apart, as Linux does by default. macOS and Windows ignore case, so `SECRET.txt` and `Secret.TXT` open `secret.txt` there. So do some Linux mounts: a CIFS share, a vfat or exFAT disk, an ext4 folder with casefold set, WSL's `/mnt/c`, and a folder Docker mounts from a Mac or Windows host. macOS also ignores Unicode normalization, so `café.txt` written with a combining accent, `e` and then U+0301, opens the `café.txt` written with `é`. Each spelling is another id, so a deny on `/secret.txt` misses the others, and the same goes for the id the guards take from the route themselves. Lower-casing the path is not enough: macOS also opens `secret.txt` for `ſecret.txt`, written with a long s.
+
+On such a file system, key the rules on an id the file has only once: the id of its record, where files have one, or its real path with each name spelled as the disk stores it. On macOS and Windows `fs.realpathSync.native` asks the file system for each name, so it gives that spelling. On Linux it resolves links and dots and keeps each name as the request spelled it, so on a mount that folds case `SECRET.txt` stays `SECRET.txt`. The sample therefore also refuses a name that its directory does not list as written:
+
+```ts
+import { readdirSync, realpathSync } from 'node:fs'
+
+const ROOT = realpathSync.native(FILES_DIR)
+
+/**
+ * The file's own path under ROOT, each name as its directory lists it. `secret.txt` gives `/secret.txt`, and so does
+ * `SECRET.txt` on macOS and Windows. On a Linux mount that folds case, `SECRET.txt` is refused.
+ */
+const realFileIdOf = (req: Request) => {
+  const names = path.relative(ROOT, realpathSync.native(path.join(ROOT, fileIdOf(req)))).split(path.sep)
+  let dir = ROOT
+  for (const name of names) {
+    if (!readdirSync(dir).includes(name)) throw new Error('Not the name the disk stores')
+    dir = path.join(dir, name)
+  }
+  return `/${names.join('/')}`
+}
+
+app.get('/files/*path', iamGuard(engine, 'read', 'file', { getResourceId: realFileIdOf }), (req, res) => {
+  res.sendFile(fileIdOf(req), { root: FILES_DIR })
+})
+```
+
+Write the rules with the names as the disk stores them. A symbolic link gets the id of the file it points to, and one that leads out of `ROOT` is refused. A hard link is another real path, so where the tree can hold hard links, key the rules on the record id. A file that is not there has no real path, so `realpathSync.native` throws, and the guard answers through `onError`, as it does for a name the loop refuses. The loop reads each directory on the path for every request, so where the files have records, their id is the cheaper key as well.
 
 ### Owner checks
 
