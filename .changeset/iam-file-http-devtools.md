@@ -55,11 +55,12 @@ engine now refuses such text for every adapter. A check for such a subject id de
 reported to `onError`, before the adapter is asked. A check whose scope or resource id holds such text denies the
 same way, as does a subject handed to `authorize` with such text in its id, roles or scoped roles. These reads make a
 cached `can()` or `check()` about 13 ns slower, out of about 370, and a cached `authorize()`, which also reads the
-subject it is given, about 26 ns. In 6.0.0 Dave, banned in `org\uFFFD`, was denied there and allowed in `org\uD800`,
-which the app's own SQL read as `org\uFFFD`. The scope is refused before the roles held in it are merged, so a
-`beforeEvaluate` that turns such a scope into its U+FFFD form cannot skip them. `engine.admin` refuses such an id or
-scope on a grant and on `setAttributes`, and a policy or role with such text anywhere in it, as a later paragraph
-says. Revokes and deletes still take such ids.
+subject it is given, about 26 ns. The `iamEvaluate` functions read the subject they are given too, about 30 ns a call,
+so `iamEvaluatePolicyFast()` on a policy of two rules takes about 85 ns against 55. In 6.0.0 Dave, banned in
+`org\uFFFD`, was denied there and allowed in `org\uD800`, which the app's own SQL read as `org\uFFFD`. The scope is
+refused before the roles held in it are merged, so a `beforeEvaluate` that turns such a scope into its U+FFFD form
+cannot skip them. `engine.admin` refuses such an id or scope on a grant and on `setAttributes`, and a policy or role
+with such text anywhere in it, as a later paragraph says. Revokes and deletes still take such ids.
 On the Drizzle and Prisma adapters, `deleteRole('r\uD800')` deletes the role kept as `r\uFFFD`, and now also the
 `inherits` edges that name it in either form. 6.0.0 left those edges, so a role saved again as `r\uFFFD` was inherited
 again by the roles that had inherited the deleted one. Such a revoke or delete now also ends the cached checks of the
@@ -119,7 +120,9 @@ refused. Look for
 U+FFFD in the id and scope columns of your IAM tables: the Drizzle adapter page has a query for each database. A store
 that keeps such text as it was written, such as SQLite's JSON columns or the file adapter, can also hold a policy or
 role with it in a target, a scope, an `inherits` edge or a condition. Every check denies after the upgrade until such a
-row is saved again with well-formed text, and `onPolicyError` names it.
+row is saved again with well-formed text, and `onPolicyError` names it. The engine reads every stored policy and role
+for such text when it builds its table, so the first check after a policy or role changes takes longer: about 20
+microseconds more for 100 roles with conditions, and about 0.2 ms more for 1,000.
 
 **The file adapter keeps the store's file mode and group.** A write renames a temp file over the store, and the temp
 file got the process default mode and the process's group. Under the usual umask of 022, a store kept at `0600` became
