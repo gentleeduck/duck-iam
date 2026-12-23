@@ -3,7 +3,7 @@ title: "Interface: IConfig"
 description: "Configuration for creating an IamEngine instance."
 ---
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:374](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L374)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:380](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L380)
 
 Configuration for creating an `IamEngine` instance.
 
@@ -55,7 +55,7 @@ Engine mode (`'development'` or `'production'`).
 
 > `readonly` **adapter**: [`IAdapter`](../../IamAdapter/interfaces/IAdapter)\<`TAction`, `TResource`, `TRole`, `TScope`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:382](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L382)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:388](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L388)
 
 The storage adapter that provides policies, roles, and subject data.
 
@@ -65,7 +65,7 @@ The storage adapter that provides policies, roles, and subject data.
 
 > `readonly` `optional` **adapterTimeoutMs?**: `number`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:419](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L419)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:425](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L425)
 
 Per-adapter-call timeout in ms, enforced by aborting `IReadOptions.signal`. Defaults to `5_000`; `0` disables.
 An adapter that ignores the signal still frees the caller, but its call runs on in the background.
@@ -78,7 +78,7 @@ the caller; retries must stay idempotent. Inside a transaction the admin is unbo
 
 > `readonly` `optional` **allowFailOpen?**: `boolean`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:412](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L412)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:418](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L418)
 
 Must be `true` to use `defaultEffect: 'allow'`, in either mode; the constructor refuses it otherwise.
 SECURITY: fail-open lets a buggy condition or an adapter blip turn a deny into an allow.
@@ -89,7 +89,7 @@ SECURITY: fail-open lets a buggy condition or an adapter blip turn a deny into a
 
 > `readonly` `optional` **cacheTTL?**: `number`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:386](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L386)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:392](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L392)
 
 Cache time-to-live in seconds. Defaults to `60`. Set to `0` to disable caching.
 
@@ -99,7 +99,7 @@ Cache time-to-live in seconds. Defaults to `60`. Set to `0` to disable caching.
 
 > `readonly` `optional` **defaultEffect?**: `"allow"` \| `"deny"`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:384](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L384)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:390](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L390)
 
 The default effect when no rule matches. Defaults to `'deny'`.
 
@@ -109,7 +109,7 @@ The default effect when no rule matches. Defaults to `'deny'`.
 
 > `readonly` `optional` **hooks?**: [`IHooks`](IHooks)\<`TAction`, `TResource`, `TScope`, `TRole`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:390](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L390)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:396](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L396)
 
 Lifecycle hooks for observing or transforming requests and decisions.
 
@@ -119,7 +119,7 @@ Lifecycle hooks for observing or transforming requests and decisions.
 
 > `readonly` `optional` **hookTimeoutMs?**: `number`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:424](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L424)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:430](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L430)
 
 Ms to wait for a promise a hook returns. Defaults to `5_000`; `0` waits indefinitely.
 On expiry `beforeEvaluate` fails the evaluation (`onError`, then deny); other hooks are logged and left running.
@@ -130,7 +130,7 @@ On expiry `beforeEvaluate` fails the evaluation (`onError`, then deny); other ho
 
 > `readonly` `optional` **invalidator?**: [`IInvalidator`](IInvalidator)\<`TRole`\>
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:434](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L434)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:440](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L440)
 
 Cross-instance invalidation (e.g. `createIamRedisInvalidator`): every subscribed engine drops caches on a write.
 Read at construction; attach a later-built client with `engine.setInvalidator(...)`.
@@ -141,7 +141,7 @@ Read at construction; attach a later-built client with `engine.setInvalidator(..
 
 > `readonly` `optional` **maxCacheSize?**: `number`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:388](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L388)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:394](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L394)
 
 Maximum number of entries in the subject cache. Defaults to `1000`.
 
@@ -151,7 +151,7 @@ Maximum number of entries in the subject cache. Defaults to `1000`.
 
 > `readonly` `optional` **maxConcurrentSubjectLoads?**: `number`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:429](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L429)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:435](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L435)
 
 Cap on concurrent uncached subject loads. Defaults to `512`; `0` is unbounded. Cache hits and joins do not count.
 Past the cap a new load throws `subject load shed`, which checks turn into a deny.
@@ -162,7 +162,7 @@ Past the cap a new load throws `subject load shed`, which checks turn into a den
 
 > `readonly` `optional` **maxPolicies?**: `number`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:405](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L405)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:411](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L411)
 
 Cap on policies loaded from the adapter. Defaults to `10_000`.
 An over-cap load throws on cache fill; lower it to fail loudly on a runaway adapter. `admin.savePolicy` and
@@ -174,7 +174,7 @@ An over-cap load throws on cache fill; lower it to fail loudly on a runaway adap
 
 > `readonly` `optional` **maxRoles?**: `number`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:407](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L407)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:413](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L413)
 
 Hard ceiling on roles loaded from the adapter. Defaults to `10_000`. The admin refuses a write past it.
 
@@ -184,7 +184,7 @@ Hard ceiling on roles loaded from the adapter. Defaults to `10_000`. The admin r
 
 > `readonly` `optional` **mode?**: `TMode`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:397](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L397)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:403](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L403)
 
 `'production'` (default) returns booleans; `'development'` returns `IDecision` and enables `explain()`.
 WARN: a `TMode` type argument does not set this; without `mode` the engine runs production while typed otherwise.
@@ -197,7 +197,7 @@ answers a decision object that is truthy even for a deny.
 
 > `readonly` `optional` **policyCombine?**: [`PolicyCombine`](../../AccessControl/type-aliases/PolicyCombine)
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:399](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L399)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:405](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L405)
 
 How decisions combine across policies. Defaults to `'and'`. See [AccessControl.PolicyCombine](../../AccessControl/type-aliases/PolicyCombine).
 
@@ -207,7 +207,7 @@ How decisions combine across policies. Defaults to `'and'`. See [AccessControl.P
 
 > `readonly` `optional` **scopeCombine?**: `"union"` \| `"override"`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:445](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L445)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:451](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L451)
 
 Under `'hierarchical'`, how matching levels combine: `'union'` (default) adds them all;
 `'override'` keeps only the most specific. Ignored under `'flat'`.
@@ -219,7 +219,7 @@ SECURITY: the constructor refuses any other value; the default is the wider bran
 
 > `readonly` `optional` **scopeMode?**: `"flat"` \| `"hierarchical"`
 
-Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:439](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L439)
+Defined in: [packages/duck-iam/src/core/engine/engine.types.ts:445](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/engine/engine.types.ts#L445)
 
 `'flat'` (default) matches scopes exactly; `'hierarchical'` also lets `'org-1'` cover `'org-1.team-2'`.
 Applies to assignment scopes and to scopes a role or permission declares. See `scopeCombine`.

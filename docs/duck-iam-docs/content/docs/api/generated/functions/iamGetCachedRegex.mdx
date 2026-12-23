@@ -1,14 +1,16 @@
 ---
 title: "Function: iamGetCachedRegex()"
-description: "Compiled regex for pattern, or null when it is invalid or refused by detectCatastrophicRegex. PERF: a hit is re-inserted, so Map order is recency order and eviction is LRU."
+description: "Compiled regex for pattern, or null when it is invalid or refused by detectCatastrophicRegex. PERF: a hit is re-inserted, so Map order is recency order and eviction is LRU. A refusal is kept beside the cache, so a refused pattern costs the guard once: the slowest take it tens of milliseconds. Past REGEX\\_CACHE\\_MAX refusals, a new one is judged each time it is met."
 ---
 
 > **iamGetCachedRegex**(`pattern`: `string`, `cache?`: `Map`\<`string`, `RegExp`\>): `RegExp` \| `null`
 
-Defined in: [packages/duck-iam/src/core/conditions/conditions.libs.ts:279](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/conditions/conditions.libs.ts#L279)
+Defined in: [packages/duck-iam/src/core/conditions/conditions.libs.ts:326](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/conditions/conditions.libs.ts#L326)
 
 Compiled regex for `pattern`, or `null` when it is invalid or refused by [detectCatastrophicRegex](iamDetectCatastrophicRegex).
-PERF: a hit is re-inserted, so Map order is recency order and eviction is LRU.
+PERF: a hit is re-inserted, so Map order is recency order and eviction is LRU. A refusal is kept beside the cache, so
+a refused pattern costs the guard once: the slowest take it tens of milliseconds. Past [REGEX\_CACHE\_MAX](../variables/IAM_REGEX_CACHE_MAX)
+refusals, a new one is judged each time it is met.
 
 ## Parameters
 
