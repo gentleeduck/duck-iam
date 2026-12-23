@@ -168,14 +168,51 @@ function failureOf(err: Error): 'evaluation' | 'resolution' {
   return hasIamErrorCode(err, 'IAM_POLICY_COMPILE_FAILED') ? 'evaluation' : 'resolution'
 }
 
+/** What a call that timed out is told when it settles after all: whether it failed, and with what. */
+type LateSettle = (failed: boolean, error: unknown) => void
+
 /**
  * Runs `late` once `call` settles, either way, if `raced` lost to the timeout, which alone aborts `signal`.
  * PERF: a function of its own, so the closures of `_withTimeout` hold nothing more for the loaders' calls.
  */
-function whenSettledLate(raced: Promise<unknown>, call: unknown, signal: AbortSignal, late: () => void): void {
+function whenSettledLate(raced: Promise<unknown>, call: unknown, signal: AbortSignal, late: LateSettle): void {
   raced.then(undefined, () => {
-    if (signal.aborted) Promise.resolve(call).then(late, late)
+    if (signal.aborted) {
+      Promise.resolve(call).then(
+        () => late(false, undefined),
+        (error: unknown) => late(true, error),
+      )
+    }
   })
+}
+
+/** Whether an admin call only reads, by the label `createAdmin` gives it: `admin.get*` and `admin.list*`. */
+function adminReadOnly(label: string): boolean {
+  return label.startsWith('admin.get') || label.startsWith('admin.list')
+}
+
+/**
+ * Whether a failed adapter call refused its write, so that none of it can land later: a coded error, but for the HTTP
+ * adapter's answer to a server error, whose write the server may still apply. A timeout, an abort or a lost connection
+ * refuses nothing.
+ */
+function refusedWrite(error: unknown): boolean {
+  if (hasIamErrorCode(error, 'IAM_HTTP_RESPONSE_ERROR')) return error.meta.status < 500
+  if (hasIamErrorCode(error, 'IAM_HTTP_RETRY_EXHAUSTED')) return false
+  const code: unknown = error instanceof Error ? Reflect.get(error, 'code') : undefined
+  return typeof code === 'string' && code.startsWith('IAM_')
+}
+
+/**
+ * How long after a write fails with no coded refusal the engine clears every cache once more: twice `adapterTimeoutMs`,
+ * or twice its default of 5,000 when it is 0.
+ * The write went out at most `adapterTimeoutMs` before it failed, as the engine waits no longer, and an adapter with a
+ * shorter budget of its own gives up sooner. Twice that again lets a store that is still working on it take three times
+ * what the operator allows one call. A longer window keeps the answer of a write that did land in that time stale for
+ * longer, and past `cacheTTL` a clear changes nothing, as the entries have lapsed by then.
+ */
+function lateWriteGraceMs(adapterTimeoutMs: number): number {
+  return 2 * (adapterTimeoutMs > 0 ? adapterTimeoutMs : 5_000)
 }
 
 /**
@@ -413,7 +450,7 @@ export class IamEngine<
   private _withTimeout<T>(
     fn: (opts: { signal: AbortSignal }) => Promise<T>,
     label: string,
-    late?: () => void,
+    late?: LateSettle,
   ): Promise<T> {
     if (this._adapterTimeoutMs <= 0) {
       return callAdapter(fn, new AbortController().signal)
@@ -1362,11 +1399,7 @@ export class IamEngine<
     this._admin ??= createAdmin<TAction, TResource, TRole, TScope>(this._adapter, {
       cache: this.cache,
       rowCaps: { maxPolicies: this._maxPolicies, maxRoles: this._maxRoles },
-      // SECURITY: a write that timed out may still land. The engine invalidated and published at the timeout, so a
-      // check run since cached the old answer again, here and on every engine that heard it: for a revoke, the grant.
-      // So once such a call settles, either way, every cache is cleared and that is published again. The admin's reads
-      // get it too, as `run` does not tell them apart; a late read only costs one more clear.
-      withTimeout: (fn, label) => this._withTimeout(fn, label, () => this._invalidateAll({})),
+      withTimeout: (fn, label) => this._adminCall(fn, label),
       // PERF: omitted without `onMutation`, so no events are built.
       ...(this._hooks.onMutation !== undefined && {
         mutations: {
@@ -1376,6 +1409,36 @@ export class IamEngine<
       }),
     })
     return this._admin
+  }
+
+  /**
+   * One admin adapter call under `adapterTimeoutMs`.
+   * SECURITY: a write that failed may still land. The engine invalidated and published when it failed, so a check run
+   * since cached the old answer again, here and on every engine that heard it: for a revoke, the grant, until
+   * `cacheTTL` ends. So a write that timed out clears every cache, published, once it settles after all, either way.
+   * And a write that fails with no coded refusal, by the engine's timeout or by the adapter's own, or that settles late
+   * with one, clears them once more {@link lateWriteGraceMs} later: the adapter may have given up before the engine
+   * did, so the engine sees no settling it can wait for. A read changes nothing in the store, so it gets neither.
+   */
+  private _adminCall<T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, label: string): Promise<T> {
+    if (adminReadOnly(label)) return this._withTimeout(fn, label)
+    const raced = this._withTimeout(fn, label, (failed, error) => {
+      this._invalidateAll({})
+      if (failed) this._clearAgainLater(error)
+    })
+    raced.then(undefined, (error: unknown) => this._clearAgainLater(error))
+    return raced
+  }
+
+  /** Clears every cache, published, {@link lateWriteGraceMs} from now, unless `error` refused the write. */
+  private _clearAgainLater(error: unknown): void {
+    if (refusedWrite(error)) return
+    const timer: { unref?: () => void } | number = setTimeout(
+      () => this._invalidateAll({}),
+      lateWriteGraceMs(this._adapterTimeoutMs),
+    )
+    // No reason for the process to stay up.
+    if (typeof timer === 'object') timer.unref?.()
   }
 
   /**

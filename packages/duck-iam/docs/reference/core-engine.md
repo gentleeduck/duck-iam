@@ -718,13 +718,33 @@ after a batch throws part-way — and the single-row methods now do too.
 That alone leaves a gap. A check that runs after the timeout and before the
 write lands reads the old rows and caches them again, here and on every engine
 that heard the invalidation, so a revoke that lands late was kept until the TTL.
-So when an admin call that timed out settles after all, fulfilled or rejected,
+So when an admin write that timed out settles after all, fulfilled or rejected,
 the engine clears every cache again and publishes `{ kind: 'all' }` (the `late`
-argument of `_withTimeout`). The admin passes it for every call, its reads too,
-as `run` does not tell them apart. The loaders and `healthCheck` pass none, as a
-read that lands late changes nothing in the store. `whenSettledLate` attaches it
-outside `_withTimeout`, so the closures of a loader's call hold no more than
-they did.
+argument of `_withTimeout`, which `_adminCall` passes). An admin read,
+`admin.get*` and `admin.list*` by its label, gets none, nor do the loaders and
+`healthCheck`, as a read that lands late changes nothing in the store.
+`whenSettledLate` attaches it outside `_withTimeout`, so the closures of a
+loader's call hold no more than they did.
+
+That still leaves the write the adapter gives up on itself. Its own timeout can
+reject before the engine's runs out: the HTTP adapter with `retries: 0` and its
+default `timeoutMs` of 5,000 ties the default `adapterTimeoutMs`, and its timer
+is set first, so it wins. So does any adapter whose whole budget is shorter. The
+engine then sees a plain failure, waits for nothing, and the server may still
+apply the write. So a write that fails with no coded refusal, or that settles
+late with one, is followed by one more clear, published, `lateWriteGraceMs`
+later: twice `adapterTimeoutMs`, or 10 seconds when it is `0`. When the adapter
+gives up first, the write went out at most `adapterTimeoutMs` before, so a store
+still working on it may take three times what the operator allows one call. A
+longer window would keep a write that did land in that time stale for longer,
+and past `cacheTTL` a clear changes nothing. `refusedWrite` decides what
+refused: a coded error, but for the HTTP adapter's `IAM_HTTP_RESPONSE_ERROR`
+with a status of 500 or more and `IAM_HTTP_RETRY_EXHAUSTED`, whose write the
+server may still apply. A timeout, an abort or a lost connection refuses
+nothing. The timer is unref'd, so it keeps no process alive. An HTTP budget,
+`timeoutMs` times `retries` + 1 plus the backoff, should exceed
+`adapterTimeoutMs`: then the engine's timeout fires first, and its clear follows
+the write's own answer instead of a guess.
 
 The mutation event is deliberately **not** symmetric with this. `onMutation`
 still fires only after a write resolves, because an audit seam that records

@@ -80,6 +80,19 @@ read, and the subject is not cached.
 **An admin write that lands after `adapterTimeoutMs` no longer leaves the old answer cached.** The engine clears its
 caches and publishes when the call times out, but the write can still land later. A check run in between cached the old
 rows again, on this engine and on every engine that heard the event, so a revoke that landed late kept its grant until
-`cacheTTL` ended. 6.0.0 did the same. When an admin call that timed out settles after all, fulfilled or rejected, the
-engine now clears every cache again and publishes `{ kind: 'all' }`. So each admin call that times out, as in an outage
-of the store, also drops every cache on every engine once it settles.
+`cacheTTL` ended. 6.0.0 did the same. When an admin write that timed out settles after all, fulfilled or rejected, the
+engine now clears every cache again and publishes `{ kind: 'all' }`. So each admin write that times out, as in an outage
+of the store, also drops every cache on every engine once it settles. An admin read gets no such clear.
+
+**An admin write that the adapter gave up on itself no longer leaves the old answer cached either.** An adapter with a
+timeout of its own can reject before `adapterTimeoutMs` runs out. The HTTP adapter with `retries: 0` and its default
+`timeoutMs` of 5,000 ties the default `adapterTimeoutMs` and wins, and so does any adapter whose whole budget is
+shorter. The engine then saw a plain failure and had nothing to wait for, and when the server applied the write
+afterwards, a revoked grant stayed cached on every engine until `cacheTTL` ended. 6.0.0 did the same. Now a write that
+fails with no coded refusal, or that settles late with one, is followed by one more clear of every cache, published,
+twice `adapterTimeoutMs` later, or 10 seconds when it is `0`. When the adapter gives up first, the write went out at
+most `adapterTimeoutMs` before, so a store still working on it may take three times what you allow one call. A coded
+refusal, such as `IAM_ROLE_NOT_FOUND` or a 4xx answer, applied nothing and gets no such clear, but an HTTP 5xx answer
+does, as a gateway that gave up may still see its store apply the write. Keep the whole budget of an adapter with a
+timeout of its own above `adapterTimeoutMs`: for `IamHttpAdapter` that is `timeoutMs` times `retries + 1`, plus the
+backoff. Then the engine's timeout fires first, and its clear follows the write's own answer.
