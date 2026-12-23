@@ -517,13 +517,15 @@ Reading every key has a price when a policy is indexed, and it is not won back.
 For a group with `any`, or with a list that has items, the answer comes before
 the keys are read, but an empty list or `{}` still needs them all, to refuse a
 second key. On the evaluate bench's policy of 100 rules, each with `{ all: [] }`,
-`iamIndexPolicy` the first time it sees the policy took 63 microseconds against
-59 for 6.0.0, best of five; the median of the five paired runs was 16 percent
-slower. A check costs about what it did in 6.0.0: 9.6 against 9.3 microseconds for the
+`iamIndexPolicy` the first time it sees the policy took 30 microseconds against
+18 for 6.0.0, the mean of two runs each, taken in turn on a quiet machine. A
+plain Node loop over the built package puts it at 42 against 31, so the cost is
+about 10 to 12 microseconds a policy of that size, paid once when it is loaded.
+Earlier runs on a busy machine put it at 16 percent. A check costs about what it did in 6.0.0: 9.6 against 9.3 microseconds for the
 role-count bench's 32 conditional grants, best of five, 5 percent faster by the
 median of the paired runs, and it allocates 5.0 KB a check against 8.6 KB, since
-the lists are no longer read with a callback. The machine was busy for all of
-these runs, so read them as a range, not a figure.
+the lists are no longer read with a callback. The machine was busy for the runs
+of a check, so read them as a range, not a figure.
 
 ---
 
