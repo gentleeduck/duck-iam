@@ -40,8 +40,8 @@ under a well-formed id when the id is what is wrong, grant the new role to whoev
 old row with `deleteRole` or `deletePolicy`. A 6.0.0 store can also hold grants and attributes written for such a
 subject id under the key of its U+FFFD form, which that form still reads, and `revokeRole` with the original id also
 changes what the U+FFFD form holds. Grants in such a scope are kept as U+FFFD too, so a ban granted in `org\uD800`
-misses requests in `org\uD800`, before the upgrade and after. The Redis adapter page shows how to list, with `SSCAN`,
-the grants whose subject, role or scope holds U+FFFD.
+missed requests in `org\uD800`. The engine now refuses such a request, as the next paragraph says. The Redis adapter
+page shows how to list, with `SSCAN`, the grants whose subject, role or scope holds U+FFFD.
 
 **The engine refuses a subject id, role id or scope that is not well-formed text, which in 6.0.0 let one subject
 read another's grants on a SQL store.** This is a security fix for 6.0.0. node-postgres, mysql2, `node:sqlite` and
@@ -52,7 +52,9 @@ Saving the policy `p\uDBFF` replaced the policy `p\uD800`, so a deny could be lo
 its JSON columns, a deny that targets the role `r\uD800` reached none of its holders, because the role and its grants
 were kept as `r\uFFFD`. Postgres `jsonb` and MySQL `JSON` refuse such text, so there that policy failed at save. The
 engine now refuses such text for every adapter. A check for such a subject id denies with `IAM_VALIDATION_FAILED`,
-reported to `onError`, before the adapter is asked, and a cached check costs nothing more. `engine.admin` refuses such
+reported to `onError`, before the adapter is asked, and a cached check costs nothing more. A check whose scope or
+resource id holds such text denies the same way. In 6.0.0 Dave, banned in `org\uFFFD`, was denied there and allowed
+in `org\uD800`, which the app's own SQL read as `org\uFFFD`. `engine.admin` refuses such
 an id or scope on a grant and on `setAttributes`, and a policy or role with such text in its id, targets, scopes,
 `inherits` or conditions on `savePolicy`, `saveRole` and `import`. `import` checks every row before its first write.
 Names, descriptions and metadata are not checked, since nothing compares them. Revokes and deletes still take such ids.
@@ -64,7 +66,8 @@ that form, and the checks cached for it went on allowing until `cacheTTL` ended.
 
 **A 6.0.0 store can hold rows written that way.** Grants and attributes written for such a subject id are kept under
 its U+FFFD form, which now reads them, and a revoke with the original id also takes a grant away from the U+FFFD form.
-Grants in such a scope are kept the same way, and a request in the original scope misses them, a ban included. Look for
+Grants in such a scope are kept the same way. A request in the original scope missed them, a ban included, and is now
+refused. Look for
 U+FFFD in the id and scope columns of your IAM tables: the Drizzle adapter page has a query for each database. A store
 that keeps such text as it was written, such as SQLite's JSON columns or the file adapter, can also hold a policy or
 role with it in a target, a scope, an `inherits` edge or a condition. Every check denies after the upgrade until such a

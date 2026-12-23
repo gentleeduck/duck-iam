@@ -3,16 +3,26 @@ import { throwIamValidationFailed } from '../core/errors'
 /**
  * Half of a UTF-16 surrogate pair without the other half. Under the `u` flag a whole pair is one code point, so only a
  * lone half matches.
- * NOTE: a regex, not `String.prototype.isWellFormed`, which Node 18 lacks.
  */
 export const LONE_SURROGATE = /[\uD800-\uDFFF]/u
 
 /** Why such text is refused, worded to follow a sentence that names it. */
 const KEPT_AS_UTF8 = 'a store keeps text as UTF-8, where half of a surrogate pair becomes U+FFFD'
 
-/** Whether `text` holds no half of a surrogate pair without the other half. */
-export function isWellFormedText(text: string): boolean {
-  return !LONE_SURROGATE.test(text)
+/** `String.prototype.isWellFormed`, which Node has from 20. The lib this package builds with does not declare it. */
+const nativeIsWellFormed = (String.prototype as { isWellFormed?: (this: string) => boolean }).isWellFormed
+
+/**
+ * Whether `text` holds no half of a surrogate pair without the other half.
+ * PERF: every check asks it of its text. `isWellFormed` allocates nothing and answers text that has no character
+ * past U+00FF without reading it. Node 18 lacks it, so there the regex reads the text.
+ */
+export const isWellFormedText: (text: string) => boolean =
+  nativeIsWellFormed === undefined ? (text) => !LONE_SURROGATE.test(text) : (text) => nativeIsWellFormed.call(text)
+
+/** Why the `field` of a request is refused. Built only for a refusal, so a check that passes allocates nothing. */
+export function illFormedRequestText(field: string): string {
+  return `\`${field}\` is not well-formed text: ${KEPT_AS_UTF8}, so it may not match what a store keeps for it`
 }
 
 /** Every lone half, for {@link asKeptAsUtf8}. */
@@ -88,14 +98,14 @@ function illFormedTextInEach(list: unknown, path: string, fields: readonly strin
 }
 
 function holdsIllFormedText(value: unknown): boolean {
-  if (typeof value === 'string') return LONE_SURROGATE.test(value)
+  if (typeof value === 'string') return !isWellFormedText(value)
   if (typeof value !== 'object' || value === null) return false
   const seen = new Set<object>()
   const stack: unknown[] = [value]
   while (stack.length > 0) {
     const node = stack.pop()
     if (typeof node === 'string') {
-      if (LONE_SURROGATE.test(node)) return true
+      if (!isWellFormedText(node)) return true
       continue
     }
     if (typeof node !== 'object' || node === null || seen.has(node)) continue
@@ -105,7 +115,7 @@ function holdsIllFormedText(value: unknown): boolean {
       continue
     }
     for (const key of Object.keys(node)) {
-      if (LONE_SURROGATE.test(key)) return true
+      if (!isWellFormedText(key)) return true
       stack.push((node as Record<string, unknown>)[key])
     }
   }
@@ -118,7 +128,7 @@ function locate(value: unknown, start: string): IIllFormedText | undefined {
   while (stack.length > 0) {
     const [node, path] = stack.pop() as [unknown, string]
     if (typeof node === 'string') {
-      if (LONE_SURROGATE.test(node)) return { key: false, path, text: node }
+      if (!isWellFormedText(node)) return { key: false, path, text: node }
       continue
     }
     if (typeof node !== 'object' || node === null || seen.has(node)) continue
@@ -128,7 +138,7 @@ function locate(value: unknown, start: string): IIllFormedText | undefined {
       continue
     }
     for (const key of Object.keys(node)) {
-      if (LONE_SURROGATE.test(key)) return { key: true, path, text: key }
+      if (!isWellFormedText(key)) return { key: true, path, text: key }
       stack.push([(node as Record<string, unknown>)[key], path === '' ? key : `${path}.${key}`])
     }
   }

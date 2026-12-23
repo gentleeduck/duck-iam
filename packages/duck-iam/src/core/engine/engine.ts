@@ -2,6 +2,7 @@ import { IamLRUCache } from '../../shared/cache'
 import { iamBuildPermissionKey } from '../../shared/keys'
 import { iamIsReservedRefusal } from '../../shared/reserved'
 import { iamAsActionLiteral, iamAsResourceLiteral, iamAsRoleLiteral } from '../../shared/tenant-literals'
+import { illFormedRequestText, isWellFormedText } from '../../shared/well-formed'
 import { clearRegexCache } from '../conditions/conditions.libs'
 import { hasIamErrorCode, throwIamError } from '../errors'
 import { toErrorMessage } from '../errors/normalize'
@@ -1059,6 +1060,10 @@ export class IamEngine<
    */
   async getEffectiveRoles(subjectId: string, scope?: TScope): Promise<readonly TRole[]> {
     if (typeof subjectId !== 'string' || subjectId.length === 0 || subjectId.length > 1024) return []
+    // As a check refuses it: the roles a store keeps in `org\uFFFD` would be missing from a list for `org\uD800`.
+    if (typeof scope === 'string' && !isWellFormedText(scope)) {
+      throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [illFormedRequestText('scope')] })
+    }
     const subject = await this._resolveSubject(subjectId)
     const enriched = enrichSubjectWithScopedRoles(subject, scope, this._scopeMode, this._scopeCombine)
     // SECURITY: the subject's closure is read by id, the last of two roles with one id winning, and reads no permissions.

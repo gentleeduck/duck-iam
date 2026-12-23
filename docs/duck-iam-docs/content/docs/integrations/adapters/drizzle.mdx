@@ -363,7 +363,7 @@ In 6.0.0 that let a check for `x\uD800` read the roles and attributes of `x\uFFF
 
 The engine now refuses such text for every adapter. A check for such a subject id denies with `IAM_VALIDATION_FAILED`, reported to `onError`, before the adapter is asked. `engine.admin` refuses such an id or scope on a grant, such a subject id on `setAttributes`, and a policy or role with such text in its id, targets, scopes, `inherits` or conditions on a save or an import. Names, descriptions and metadata are left alone, since nothing compares them. `revokeRole`, `deleteRole` and `deletePolicy` still take such ids, so what 6.0.0 stored can be removed. The database looks the id up as U+FFFD, so `revokeRole('x\uD800', ...)` also revokes that role from `x\uFFFD`, and `deleteRole('r\uD800')` deletes the role kept as `r\uFFFD` with the `inherits` edges that name it in either form. 6.0.0 left those edges, so a role saved again as `r\uFFFD` was inherited again. Calling the adapter directly skips all of this.
 
-A 6.0.0 store can hold grants and attributes written under such a subject id, which the U+FFFD form of the id now reads, and grants in a scope written that way, which a request in the original scope misses. Look for U+FFFD in the id and scope columns:
+A 6.0.0 store can hold grants and attributes written under such a subject id, which the U+FFFD form of the id now reads, and grants in a scope written that way, which a request in the original scope missed. The engine now refuses such a request. Look for U+FFFD in the id and scope columns:
 
 ```sql
 -- Postgres

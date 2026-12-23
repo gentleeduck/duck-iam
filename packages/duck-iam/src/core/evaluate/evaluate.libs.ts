@@ -1,6 +1,6 @@
 /** biome-ignore-all lint/style/noNonNullAssertion: hot-path index iteration is guarded by `i < arr.length`. */
 import { textListProblem } from '../../shared/text-list'
-import { illFormedComparedTextProblem } from '../../shared/well-formed'
+import { illFormedComparedTextProblem, illFormedRequestText, isWellFormedText } from '../../shared/well-formed'
 import { evalConditionGroup, matchesUnconditionally } from '../conditions/conditions'
 import {
   isOperator,
@@ -59,6 +59,12 @@ function requestProblem(
   if (resource.id != null && typeof resource.id !== 'string') return '`resource.id` is not a string'
   if (scope != null && typeof scope !== 'string') return '`scope` is not a string'
   if (subject.id != null && typeof subject.id !== 'string') return '`subject.id` is not a string'
+  // SECURITY: a store keeps `org\uD800` as `org\uFFFD`. A scope or a resource id from the client that the app looks
+  // up in its own SQL names the second, while a ban or a deny held there misses the first, so such text is refused.
+  // PERF: one call each, about 8 ns, so only these two, which an app looks up in its store. The engine checks a subject
+  // id before it loads one.
+  if (resource.id != null && !isWellFormedText(resource.id)) return illFormedRequestText('resource.id')
+  if (scope != null && !isWellFormedText(scope)) return illFormedRequestText('scope')
   return loaded || subject.roles == null ? undefined : textListProblem('subject.roles', subject.roles)
 }
 

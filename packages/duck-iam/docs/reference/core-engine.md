@@ -223,8 +223,22 @@ asks the adapter: `can`, `check` and `permissions` deny and report it to
 `onError`, and `explain` and `getEffectiveRoles` reject with it. The test runs
 only when the subject cache misses, after the in-flight lookup, since such an id
 is never cached, so a cached check costs nothing more. The helpers are in
-`src/shared/well-formed.ts`, and use a regex, since Node 18 has no
-`String.prototype.isWellFormed`.
+`src/shared/well-formed.ts`. They use `String.prototype.isWellFormed` where the
+runtime has it, and a regex on Node 18, which lacks it.
+
+A request's `scope` and `resource.id` must be well-formed too, since an app
+often looks them up in its own store. Dave is banned in `org\uFFFD`: a check in
+`org\uFFFD` is denied, but in 6.0.0 a check in `org\uD800` was allowed, while
+the app's SQL read that scope as `org\uFFFD`. A ban granted in `org\uD800` was
+kept as `org\uFFFD` and missed the same way. `requestProblem`
+(`evaluate.libs.ts`) now refuses such a scope or resource id on every check, so
+`can`, `check`, `authorize` and each check of `permissions` deny with
+`IAM_VALIDATION_FAILED` and report it to `onError`. `explain`,
+`getEffectiveRoles` and the evaluators that run without an engine throw it. The
+test is one `isWellFormed` call per field the request holds, about 8 ns, and
+allocates nothing. The action, the resource type, a subject handed to
+`authorize` and the attributes are not tested: checking the first two as well
+made a cached check about 6% slower.
 
 ### 3.1 Which one to call
 
@@ -590,6 +604,7 @@ configuration mistake throws.
 | The adapter returns more than `maxRoles` roles or `maxPolicies` policies | `false` for every request until the cap is raised | `onError` with `IAM_ENGINE_ROW_CAP_EXCEEDED` |
 | The subject holds a role that inherits another from more than 32 levels up | `false` for every request of that subject — a role list cut short would lose the denies on the role it misses | `onError` with `IAM_INHERITANCE_TOO_DEEP` |
 | The request holds something else than text in `action`, `resource.type`, `resource.id`, `scope` or `subject.id` — the list a catch-all route gives, a number, an object | `false` — it equals no text, so a deny that names the value would be skipped. An id or a scope that is left out, or `null`, is none | `onError` with `IAM_VALIDATION_FAILED` |
+| The request's `scope` or `resource.id` is not well-formed text: it holds half of a UTF-16 surrogate pair on its own | `false` — a store keeps such text as U+FFFD, so a ban or a deny kept for the scope or the resource would be skipped | `onError` with `IAM_VALIDATION_FAILED` |
 | The subject's roles are not a list of text: in `subject.roles`, in `subject.scopedRoles` when the request names a scope, or in what the adapter's `getSubjectRoles` returned | `false` — a deny that targets the role would be skipped | `onError` with `IAM_VALIDATION_FAILED` |
 | `beforeEvaluate` returns such a request, or one without a `subject.roles` list | `false` — read as "no roles", it would skip every deny that targets a role | `onError` with `IAM_VALIDATION_FAILED` |
 

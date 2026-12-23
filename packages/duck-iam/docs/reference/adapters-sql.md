@@ -683,8 +683,8 @@ Calling the adapter directly skips these checks.
 
 A 6.0.0 store can hold grants and attributes written under such a subject id,
 which the U+FFFD form of the id now reads, and grants in a scope written that
-way, which a request in the original scope misses. To find them, look for
-U+FFFD in the id and scope columns:
+way, which a request in the original scope missed. The engine now refuses such
+a request. To find them, look for U+FFFD in the id and scope columns:
 
 ```sql
 -- Postgres
