@@ -344,7 +344,7 @@ The cache and the permission-key helpers are the exception: they come from `@gen
 | `iamSplitPermissionKey` / `iamParsePermissionKey` | function | Split a key into unescaped segments; parse one into `{ scope, action, resource, resourceId }`, or `null` if it is not a key |
 | `throwIamError` / `rethrowIamError` | function | Throw (or wrap and rethrow) a coded `IamError.Error` by `IamError.Code` |
 | `fail` | function | Builds a `KitError` for a `Code` without throwing it, for a caller that returns or wraps it manually |
-| `asIamError` / `hasIamErrorCode` / `metaOf` | function | Narrow an unknown catch value to an `IamError.Error`; test its code; read its metadata |
+| `asIamError` / `hasIamErrorCode` / `metaOf` | function | Narrow an unknown catch value to an `IamError.Error`; test its code; read its metadata. `asIamError` and `rethrowIamError` keep an `IamError` of another copy of the package, such as the CJS build beside the ESM one, with its own code and status, as `hasIamErrorCode` matches it |
 | `throwIamValidationFailed` | function | Throws the coded validation-failure error carrying an `IamValidate.IResult` |
 | `IAM_ERRORS` | const | The registry every `IamError.Code` is a key of - status, message template, and metadata shape per code |
 | `IamCrudAction` / `WhenGroupFn` | type | One of the four actions `.grantCRUD()` grants; the callback that `.when()`, `.grantWhen()` and the condition groups take |

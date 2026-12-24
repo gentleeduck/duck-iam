@@ -10,9 +10,30 @@ export const IamError = kit.ErrorClass
 export type IamError<C extends IamError.Code = IamError.Code> = KitError<typeof IAM_ERRORS, C>
 
 export const fail = kit.fail
-export const asIamError = kit.asError
 export const hasIamErrorCode = kit.hasErrorCode
 export const metaOf = kit.metaOf
+
+/**
+ * Whether `err` is an `IamError` of this copy of the package or of another: the ESM and CJS builds each make their own
+ * class, and so does another version, so `instanceof` misses them.
+ * SECURITY: an `Error`, named `IamError`, with a `code` this registry holds as its own and a `meta` object. A body a
+ * request sent is no `Error`, so it cannot pass for one.
+ */
+function isIamErrorOfAnyCopy(err: unknown): err is IamError {
+  if (err instanceof IamError) return true
+  if (!(err instanceof Error) || err.name !== 'IamError') return false
+  const { code, meta } = err as { code?: unknown; meta?: unknown }
+  return typeof code === 'string' && Object.hasOwn(IAM_ERRORS, code) && typeof meta === 'object' && meta !== null
+}
+
+/**
+ * `err` as an `IamError`: as it stands when it is one, of any copy of the package, and otherwise a new one with `code`
+ * and `err` as its `cause`.
+ * WARN: the kit's own `asError` keeps only its own class, so another copy's 400 or 404 came back as `code`, often a 500.
+ */
+export function asIamError<C extends IamError.Code>(error: unknown, code: C, ...args: IamError.Args<C>): IamError {
+  return isIamErrorOfAnyCopy(error) ? error : kit.asError(error, code, ...args)
+}
 
 // Real function declarations, not `const throwIamError = kit.throwError`: TypeScript's unreachable-code
 // analysis does not reliably carry a `never` return type through a const-aliased generic object method
@@ -23,8 +44,9 @@ export function throwIamError<C extends IamError.Code>(code: C, ...args: IamErro
   return kit.throwError(code, ...args)
 }
 
+/** {@link asIamError}, thrown rather than returned. */
 export function rethrowIamError<C extends IamError.Code>(error: unknown, code: C, ...args: IamError.Args<C>): never {
-  return kit.rethrowError(error, code, ...args)
+  throw asIamError(error, code, ...args)
 }
 
 export namespace IamError {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { asIamError, hasIamErrorCode, IamError, metaOf, rethrowIamError, throwIamError } from '../errors'
 import { IAM_ERRORS } from '../errors.codes'
 import { toError, toErrorMessage, toErrorText } from '../normalize'
@@ -110,6 +110,38 @@ describe('throwIamError, asIamError, rethrowIamError', () => {
   it('asIamError passes an existing IamError through unchanged', () => {
     const original = new IamError('IAM_ROLE_NOT_FOUND', { adapter: 'file' })
     expect(asIamError(original, 'IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED')).toBe(original)
+  })
+
+  // Two copies of the package (its ESM and CJS builds, or two versions) each make their own IamError class, so
+  // `instanceof` misses the other's. Rewrapped under the fallback code, a 400 or a 404 was answered as a 500.
+  it('asIamError and rethrowIamError keep an IamError from another copy of the package', async () => {
+    vi.resetModules()
+    const other = await import('../errors')
+    expect(other.IamError).not.toBe(IamError)
+    const original = other.fail('IAM_ROLE_NOT_FOUND', { adapter: 'file' })
+    expect(asIamError(original, 'IAM_POLICY_COMPILE_FAILED', { detail: 'x', policyId: 'p' })).toBe(original)
+    let rethrown: unknown
+    try {
+      rethrowIamError(original, 'IAM_POLICY_COMPILE_FAILED', { detail: 'x', policyId: 'p' })
+    } catch (err) {
+      rethrown = err
+    }
+    expect(rethrown).toBe(original)
+    expect((rethrown as IamError).status).toBe(404)
+  })
+
+  it('still wraps what only looks like an IamError, such as a body a request sent', () => {
+    const lookalikes: unknown[] = [
+      { code: 'IAM_ROLE_NOT_FOUND', meta: {}, name: 'IamError', status: 404 },
+      Object.assign(new Error('x'), { code: 'IAM_NOT_A_CODE', meta: {}, name: 'IamError' }),
+      Object.assign(new Error('x'), { code: 'IAM_ROLE_NOT_FOUND', name: 'IamError' }),
+      Object.assign(new Error('x'), { code: 'constructor', meta: {}, name: 'IamError' }),
+    ]
+    for (const lookalike of lookalikes) {
+      const err = asIamError(lookalike, 'IAM_POLICY_COMPILE_FAILED', { detail: 'x', policyId: 'p' })
+      expect(err).not.toBe(lookalike)
+      expect(err.code).toBe('IAM_POLICY_COMPILE_FAILED')
+    }
   })
 
   it('rethrowIamError wraps anything else with the fallback code', () => {
