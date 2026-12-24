@@ -686,30 +686,44 @@ export function refuseGroupKeys(group: object): never {
 }
 
 /**
- * Whether a leaf also carries `all`, `any` or `none`, seen as `validateConditionItem` sees one: through
- * {@link holdsOwn}. {@link evalCondition} refuses such a leaf.
- * SECURITY: a leaf is read as a leaf, so the group it carries would be passed over, and a restriction with it.
+ * Whether a leaf carries a key besides `field`, `operator` and `value`, seen as `validateConditionItem` sees one:
+ * through {@link holdsOwn}, so a key holding `undefined`, an inherited key and a symbol key are none. {@link evalCondition}
+ * refuses such a leaf.
+ * SECURITY: a leaf is read by those three alone, so whatever else it carries would be passed over, and a restriction
+ * with it: a group beside them, or a misspelled one such as `nnone`.
  */
-export function leafHasGroupKey(cond: object): boolean {
-  // NOTE: a caller of the exported `evalCondition` can hand it anything. A primitive is no leaf, and `in` would throw a
-  // bare `TypeError` on it before the coded refusals below could name it.
+export function leafHasForeignKey(cond: object): boolean {
+  // NOTE: a caller of the exported `evalCondition` can hand it anything. A primitive is no leaf, and is left to the coded
+  // refusals below to name.
   if (typeof cond !== 'object' || cond === null) return false
-  // PERF: `in` first. It is cheap, false for nearly every leaf, and true wherever `holdsOwn` is.
-  return (
-    ('all' in cond && holdsOwn(cond, 'all')) ||
-    ('any' in cond && holdsOwn(cond, 'any')) ||
-    ('none' in cond && holdsOwn(cond, 'none'))
-  )
+  // PERF: `for...in` takes no allocation, and on a leaf it meets three keys.
+  for (const key in cond) {
+    if (key !== 'field' && key !== 'operator' && key !== 'value' && holdsOwn(cond, key)) return true
+  }
+  return false
 }
 
-/** Throws `IAM_CONDITION_GROUP_INVALID` for a leaf {@link leafHasGroupKey} refuses, naming the keys it carries. */
-function refuseLeafWithGroup(cond: AccessControl.ICondition): never {
-  const keys = GROUP_KEYS.filter((key) => holdsOwn(cond, key))
+/**
+ * Throws `IAM_CONDITION_GROUP_INVALID` for a leaf {@link leafHasForeignKey} refuses, naming the keys it carries:
+ * `leaf-and-group` when one of them is `all`, `any` or `none`, `unknown-keys` otherwise.
+ */
+function refuseLeafWithForeignKey(cond: AccessControl.ICondition): never {
+  const groups = GROUP_KEYS.filter((key) => holdsOwn(cond, key))
+  if (groups.length > 0) {
+    throwIamError('IAM_CONDITION_GROUP_INVALID', {
+      reason: 'leaf-and-group',
+      detail: `condition on ${toErrorText(cond.field)} also has ${groups.join(' and ')}; an item is a condition or a group, not both`,
+    })
+  }
+  const others = Object.keys(cond).filter((key) => !CONDITION_KEYS.has(key) && holdsOwn(cond, key))
   throwIamError('IAM_CONDITION_GROUP_INVALID', {
-    reason: 'leaf-and-group',
-    detail: `condition on ${toErrorText(cond.field)} also has ${keys.join(' and ')}; an item is a condition or a group, not both`,
+    reason: 'unknown-keys',
+    detail: `condition on ${toErrorText(cond.field)} also has ${others.map(toErrorText).join(', ')}, which nothing reads`,
   })
 }
+
+/** The keys a leaf is read by; {@link leafHasForeignKey} refuses any other. */
+const CONDITION_KEYS: ReadonlySet<string> = new Set(['field', 'operator', 'value'])
 
 /**
  * Resolves a `$`-prefixed reference (e.g. `$subject.id`) against the request; other values pass through unchanged. A
@@ -794,8 +808,8 @@ export function evalCondition(
   cond: AccessControl.ICondition,
   caches?: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> },
 ): boolean {
-  // SECURITY: the shape before what it holds. The validators refuse a leaf that carries a group too.
-  if (leafHasGroupKey(cond)) refuseLeafWithGroup(cond)
+  // SECURITY: the shape before what it holds. The validators refuse a leaf with any other key too.
+  if (leafHasForeignKey(cond)) refuseLeafWithForeignKey(cond)
   // SECURITY: next, since every check below goes by the operator's name. Unknown is Indeterminate; `false` would
   // retire a deny rule.
   if (!isOperator(cond.operator)) {

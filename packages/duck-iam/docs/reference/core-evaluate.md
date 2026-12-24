@@ -457,7 +457,11 @@ Behaviours that follow from that shape:
   message is built only on the way to the throw.
 - **A leaf that also carries `all`, `any` or `none`** throws
   `reason: 'leaf-and-group'` from `evalCondition`, before the operator is
-  read. Read as a leaf, the group it carried would be passed over.
+  read. Read as a leaf, the group it carried would be passed over. A leaf with
+  any other own key besides `field`, `operator` and `value` throws
+  `reason: 'unknown-keys'` there too (`leafHasForeignKey`), as a misspelled
+  `nnone` was passed over the same way up to 6.0.0. A key holding `undefined`,
+  an inherited key and a symbol key are no keys, as `validatePolicy` reads them.
 - **`{}` is unconditionally true.** So is `{ all: [] }` and `{ none: [] }`.
   `{ any: [] }` is unconditionally **false**: no item is true.
 - **`MAX_CONDITION_DEPTH` is 10** (`conditions.libs.ts`) and the comparison

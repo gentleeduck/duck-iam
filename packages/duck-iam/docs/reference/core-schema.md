@@ -104,7 +104,8 @@ with `IAM_CONDITION_GROUP_INVALID` (`reason: 'several-keys'`). Up to 6.0.0 the
 evaluator read one key and ignored the rest, so the author's second restriction
 was simply gone. The same goes for a group with another key beside its one
 (`UNKNOWN_FIELD` here, `reason: 'unknown-keys'` there) and a leaf that also
-carries a group key (`UNKNOWN_FIELD`, `reason: 'leaf-and-group'`). The test at
+carries a group key (`UNKNOWN_FIELD`, `reason: 'leaf-and-group'`), or any other
+key (`UNKNOWN_FIELD`, `reason: 'unknown-keys'`). The test at
 `src/core/validate/__tests__/validate-unknown-keys.test.ts` holds the validator
 and the evaluator to the same answer for each of these shapes. The type refuses
 two keys as well: each arm declares the other two keys as `?: never`.

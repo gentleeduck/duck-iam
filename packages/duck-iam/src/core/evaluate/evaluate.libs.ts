@@ -11,7 +11,7 @@ import { evalConditionGroup, matchesUnconditionally } from '../conditions/condit
 import {
   groupKeyOf,
   isOperator,
-  leafHasGroupKey,
+  leafHasForeignKey,
   MAX_CONDITION_DEPTH,
   OPERAND_TYPES,
   operandHasType,
@@ -490,7 +490,7 @@ function needsConditionEval(c: AccessControl.IConditionGroup | undefined): boole
 
 /** Whether evaluating one condition can throw: see {@link conditionsMayThrow}. */
 function conditionMayThrow(condition: object): boolean {
-  if (leafHasGroupKey(condition)) return true
+  if (leafHasForeignKey(condition)) return true
   const field = Reflect.get(condition, 'field')
   const operator = Reflect.get(condition, 'operator')
   if (typeof field !== 'string' || !isOperator(operator)) return true

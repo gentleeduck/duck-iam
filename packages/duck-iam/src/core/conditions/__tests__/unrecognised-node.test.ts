@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { IamMemoryAdapter } from '../../../adapters/memory'
+import { IamEngine } from '../../engine'
 import { IamError, metaOf } from '../../errors'
 import type { AccessControl, IamRequest } from '../../types'
 import { evalConditionGroup, matchesUnconditionally } from '../conditions'
@@ -145,6 +147,52 @@ describe('a leaf that also carries a group key is refused', () => {
   // The exported evaluator can be handed anything. The check for a group key must not throw before the coded refusals.
   it.each(['owner', 7, true])('CONTROL: evalCondition still refuses %s with the coded error', (value) => {
     expect(() => evalCondition(req, value as never)).toThrow('IAM_CONDITION_OPERATOR_UNKNOWN')
+  })
+})
+
+// SECURITY: a leaf was read by its field, operator and value alone, so a key beside them, and any restriction written in
+// it, was passed over. `{ ...isEng, nnone: [isOwner] }` let the owner in. The validators refuse such a leaf too.
+describe('a leaf with a key nothing reads is refused', () => {
+  it.each([
+    ['a misspelled group key', { ...isEng, nnone: [isEng] }, 'nnone'],
+    ['a misspelled operand key', { ...isEng, vaule: 'sales' }, 'vaule'],
+    ['an unrelated key', { ...isEng, note: 'eng only' }, 'note'],
+    ['a key holding null', { ...isEng, extra: null }, 'extra'],
+  ])('%s', (_label, leaf, named) => {
+    const meta = refusal(() => evalConditionGroup(req, group({ all: [leaf] })))
+    expect(meta.reason).toBe('unknown-keys')
+    expect(meta.detail).toContain(named)
+    expect(refusal(() => evalCondition(req, leaf as AccessControl.ICondition)).reason).toBe('unknown-keys')
+  })
+
+  it('an allow with one grants nothing, in either mode, residual or not', async () => {
+    const notU1 = { field: 'subject.id', operator: 'eq', value: 'u1' }
+    const answers = async (leaf: object) => {
+      const out: boolean[] = []
+      for (const resources of [['doc'], ['*']]) {
+        const policy = {
+          algorithm: 'deny-overrides',
+          id: 'p1',
+          name: 'eng may read, but not u1',
+          rules: [{ actions: ['read'], conditions: { all: [leaf] }, effect: 'allow', id: 'r', priority: 0, resources }],
+        } as unknown as AccessControl.IPolicy
+        for (const mode of ['development', 'production'] as const) {
+          const adapter = new IamMemoryAdapter({ attributes: { u1: { dept: 'eng' } }, policies: [policy] })
+          const engine = new IamEngine({ adapter, cacheTTL: 0, mode })
+          out.push(await engine.can('u1', 'read', { attributes: {}, id: 'd1', type: 'doc' }))
+        }
+      }
+      return out
+    }
+    expect(await answers({ ...isEng, nnone: [notU1] })).toEqual([false, false, false, false])
+    // CONTROL: the same leaf without the key allows, so `false` above is the refusal.
+    expect(await answers(isEng)).toEqual([true, true, true, true])
+  })
+
+  it('CONTROL: a key holding undefined, an inherited key and a symbol key are no keys, as `validatePolicy` reads them', () => {
+    expect(evalCondition(req, { ...isEng, extra: undefined } as AccessControl.ICondition)).toBe(true)
+    expect(evalCondition(req, Object.assign(Object.create({ extra: 1 }), isEng))).toBe(true)
+    expect(evalCondition(req, { ...isEng, [Symbol('mark')]: true } as AccessControl.ICondition)).toBe(true)
   })
 })
 
