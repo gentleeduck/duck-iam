@@ -148,6 +148,8 @@ const ownerOrAdmin = when()
 
 The three terminal methods are `buildAll()` (`{ all }`), `buildAny()` (`{ any }`), and `buildNone()` (`{ none }`). Nothing chained yields an empty group: `{ all: [] }` and `{ none: [] }` match every request, `{ any: [] }` matches none. See [conditions](/duck-iam/core/policies/conditions) and [nesting](/duck-iam/core/policies/nesting#empty-condition-groups).
 
+To reuse a group in `.when()`, `.whenAny()`, `grantWhen()` or a nested `and`/`or`/`not`, return the builder itself, as in `.when(() => when().or((o) => o.isOwner().role('admin')))`. A `When` from another copy of the package, such as the CJS build in an ESM app, works too. A callback that returns a built group, a rule builder or anything else that is not a `When` throws `IAM_BUILDER_WHEN_CALLBACK_INVALID`, since reading it as no conditions would grant everyone.
+
 ## Typed builders from createIam()
 
 `createIam()` returns the same builders with `TAction`, `TResource`, `TRole`, `TScope`, and `TContext` fixed, so invalid actions, resources, and role IDs are compile errors:

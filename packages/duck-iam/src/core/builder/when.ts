@@ -332,18 +332,47 @@ function assertNonEmptyList(method: 'roles' | 'scopes' | 'resourceType', values:
 }
 
 /**
- * Picks the builder a condition callback meant: the returned one when it differs from the one given.
- * SECURITY: ignoring a returned group leaves `{ all: [] }`, an unconditional grant. Conditions on both throw.
+ * Marks a {@link When} the same way in every copy of the package: its ESM and its CJS build, or two versions in one app.
+ * SECURITY: `instanceof` knows only this copy's class. A builder from another copy was read as no conditions, so the
+ * rule or the role permission it was meant to narrow granted everyone.
+ */
+const WHEN_BRAND: unique symbol = Symbol.for('@gentleduck/iam:when')
+Object.defineProperty(When.prototype, WHEN_BRAND, { value: true })
+
+/** Whether `value` is a {@link When} of this copy of the package or of any other that marks it with the brand. */
+function isWhen(value: unknown): value is When {
+  if (value instanceof When) return true
+  return value !== null && typeof value === 'object' && Reflect.get(value, WHEN_BRAND) === true
+}
+
+/** What a callback returned, for an error: its type, or its class. */
+function describeReturned(value: unknown): string {
+  if (value === null) return 'null'
+  if (typeof value !== 'object') return typeof value
+  if (Array.isArray(value)) return 'an array'
+  const name = Reflect.get(value, 'constructor')?.name
+  return typeof name === 'string' && name !== '' && name !== 'Object' ? `an object of class ${name}` : 'a plain object'
+}
+
+/**
+ * Picks the builder a condition callback meant: the returned one when it differs from the one given. A callback that
+ * returns nothing, as plain JavaScript may, means the one given.
+ * SECURITY: ignoring a returned group leaves `{ all: [] }`, an unconditional grant, so what cannot be read throws: a
+ * built group, a rule builder, or a `When` of a copy that predates the brand. Conditions on both throw too.
  */
 export function iamChosenWhen<W extends { buildAll(): { readonly all: readonly unknown[] } }>(
   given: W,
-  returned: W,
+  returned: unknown,
 ): W {
-  if (!(returned instanceof When) || returned === given) return given
+  if (returned === undefined || returned === given) return given
+  if (!isWhen(returned)) {
+    throwIamError('IAM_BUILDER_WHEN_CALLBACK_INVALID', { got: describeReturned(returned), reason: 'not-a-builder' })
+  }
   if (given.buildAll().all.length > 0) {
     throwIamError('IAM_BUILDER_WHEN_GROUP_CONFLICT')
   }
-  return returned
+  // A builder of any copy has the three `build*` methods every caller reads it by.
+  return returned as unknown as W
 }
 
 /**

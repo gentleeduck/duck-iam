@@ -512,6 +512,19 @@ different builder is refused with `IAM_BUILDER_WHEN_GROUP_CONFLICT`, because no
 reading keeps both. Chain onto the builder passed in, or return a group built
 elsewhere, not both.
 
+A `When` from another copy of the package counts as a builder too. An app can
+load the ESM and the CJS build at once, or two versions, and each holds its own
+`When` class, so `instanceof` misses the other one's. Each copy marks its `When`
+with a brand made by `Symbol.for('@gentleduck/iam:when')`, and `iamChosenWhen`
+reads a branded builder through its own `buildAll`/`buildAny`/`buildNone`.
+Before 6.0.1 such a builder was taken for "nothing returned", and the rule or
+role permission granted everyone. A callback that returns anything else throws
+`IAM_BUILDER_WHEN_CALLBACK_INVALID` with `reason: 'not-a-builder'` and what it
+got: a built group such as `when().isOwner().buildAll()`, a `RuleBuilder`,
+`null`, or a `When` of a copy older than 6.0.1, which has no brand. Only
+`undefined`, which plain JavaScript returns from a callback with no `return`,
+still means the builder passed in.
+
 `PolicyBuilder.rule()` (`policy.ts`) also uses a returned `RuleBuilder`, and
 otherwise the one passed in, but it has no such conflict check: what the callback
 chained onto its argument is dropped when it returns another builder. Return the

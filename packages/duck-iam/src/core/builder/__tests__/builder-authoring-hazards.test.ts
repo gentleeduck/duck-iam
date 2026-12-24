@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { hasIamErrorCode, type IamError, metaOf } from '../../errors'
 import { evaluate } from '../../evaluate/evaluate'
 import { rolesToPolicy } from '../../rbac'
@@ -6,7 +6,7 @@ import type { AccessControl, IamPrimitives, IamRequest } from '../../types'
 import { definePolicy } from '../policy'
 import { defineRole } from '../role'
 import { defineRule } from '../rule'
-import { when } from '../when'
+import { When, when } from '../when'
 
 function thrown(fn: () => unknown): unknown {
   try {
@@ -280,5 +280,65 @@ describe('the builders emit absent keys, not keys holding undefined', () => {
 
     expect(JSON.parse(JSON.stringify(policy))).toEqual(policy)
     expect(JSON.parse(JSON.stringify(role))).toEqual(role)
+  })
+})
+
+// Two copies of the package (its ESM and CJS builds, or two versions) each hold a `When` class, so `instanceof` misses
+// a builder from the other one. Read as no conditions, a rule or a role permission grants everyone.
+describe('a condition callback that returns a builder from another copy of the package', () => {
+  async function otherCopy(): Promise<typeof import('../when')> {
+    vi.resetModules()
+    const copy = await import('../when')
+    expect(copy.When).not.toBe(When)
+    return copy
+  }
+
+  it('keeps its conditions on a rule, a role permission and a nested group', async () => {
+    const other = await otherCopy()
+    const admin = () => other.when().role('admin') as unknown as When
+
+    const rule = defineRule('post.update').allow().on('update').of('post').when(admin).build()
+    expect(verdict([rule], REQUEST({}, ['reader']))).toBe(false)
+    expect(verdict([rule], REQUEST({}, ['admin']))).toBe(true)
+
+    const any = defineRule('post.update').allow().on('update').of('post').whenAny(admin).build()
+    expect(verdict([any], REQUEST({}, ['reader']))).toBe(false)
+
+    const role = defineRole('author').grantWhen('update', 'post', admin).build()
+    const rbac = rolesToPolicy([role])
+    expect(verdict([...rbac.rules], REQUEST({}, ['author']))).toBe(false)
+
+    const banned = () => other.when().attr('banned', 'eq', true) as unknown as When
+    const nested = defineRule('post.update')
+      .allow()
+      .on('update')
+      .of('post')
+      .when((w) => w.not(banned))
+      .build()
+    expect(verdict([nested], REQUEST({ banned: true }))).toBe(false)
+    expect(verdict([nested], REQUEST({ banned: false }))).toBe(true)
+  })
+
+  it('refuses a returned value it cannot read, rather than taking it for no conditions', () => {
+    // A `When` from a copy older than 6.0.1 carries no brand; a built group, a rule builder and null are no builders.
+    class OldWhen {
+      buildAll() {
+        return { all: [{ field: 'subject.roles', operator: 'contains', value: 'admin' }] }
+      }
+    }
+    const returns = [new OldWhen(), when().role('admin').buildAll(), defineRule('r'), null, 'admin']
+    for (const value of returns) {
+      const err = thrown(() =>
+        defineRule('post.update')
+          .allow()
+          .on('update')
+          .of('post')
+          .when(() => value as unknown as When)
+          .build(),
+      )
+      expect(hasIamErrorCode(err, 'IAM_BUILDER_WHEN_CALLBACK_INVALID')).toBe(true)
+    }
+    const err = thrown(() => defineRole('author').grantWhen('update', 'post', () => new OldWhen() as unknown as When))
+    expect(hasIamErrorCode(err, 'IAM_BUILDER_WHEN_CALLBACK_INVALID')).toBe(true)
   })
 })
