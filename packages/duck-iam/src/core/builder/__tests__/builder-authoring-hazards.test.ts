@@ -342,3 +342,53 @@ describe('a condition callback that returns a builder from another copy of the p
     expect(hasIamErrorCode(err, 'IAM_BUILDER_WHEN_CALLBACK_INVALID')).toBe(true)
   })
 })
+
+// A nested callback that drops its own argument and chains onto the outer builder copies the outer conditions into the
+// group: `.not(() => w.isOwner())` built "draft and owner and not (draft and owner)", a deny that never fires.
+describe('a nested callback that reaches the builder it is nested in', () => {
+  const draft: IamRequest.IAccessRequest = {
+    action: 'update',
+    resource: { attributes: { ownerId: 'alice', status: 'draft' }, type: 'post' },
+    subject: { attributes: {}, id: 'mallory', roles: [] },
+  }
+  const denyDraft = (fn: (w: When) => When) => defineRule('deny-draft').deny().on('update').of('post').when(fn).build()
+
+  it('refuses one that returns the outer builder, or one further out', () => {
+    const cases = [
+      (w: When) => w.resourceAttr('status', 'eq', 'draft').not(() => w.isOwner()),
+      (w: When) => w.resourceAttr('status', 'eq', 'draft').or(() => w.role('staff').role('admin')),
+      (w: When) => w.resourceAttr('status', 'eq', 'draft').and((a) => a.not(() => w.isOwner())),
+    ]
+    for (const fn of cases) {
+      const err = thrown(() => denyDraft(fn))
+      expect(hasIamErrorCode(err, 'IAM_BUILDER_WHEN_CALLBACK_INVALID')).toBe(true)
+      expect(
+        metaOf(err as IamError<'IAM_BUILDER_WHEN_CALLBACK_INVALID'>, 'IAM_BUILDER_WHEN_CALLBACK_INVALID').reason,
+      ).toBe('builder-in-use')
+    }
+  })
+
+  it('refuses one that chains onto the outer builder and returns its own', () => {
+    const err = thrown(() => denyDraft((w) => w.resourceAttr('status', 'eq', 'draft').not((n) => (w.isOwner(), n))))
+    expect(hasIamErrorCode(err, 'IAM_BUILDER_WHEN_CALLBACK_INVALID')).toBe(true)
+  })
+
+  it('leaves the documented forms alone, a shared group included', () => {
+    const shared = when().isOwner()
+    const rules = [
+      denyDraft((w) => w.resourceAttr('status', 'eq', 'draft').not((n) => n.isOwner())),
+      denyDraft((w) => w.resourceAttr('status', 'eq', 'draft').not(() => shared)),
+    ]
+    for (const rule of rules) {
+      const allow = defineRule('allow')
+        .allow()
+        .on('update')
+        .of('post')
+        .when((w) => w.role('reader'))
+        .build()
+      expect(verdict([allow, rule], { ...draft, subject: { ...draft.subject, roles: ['reader'] } })).toBe(false)
+    }
+    // The outer builder can be chained again once the nested callback is done.
+    expect(() => shared.role('admin')).not.toThrow()
+  })
+})

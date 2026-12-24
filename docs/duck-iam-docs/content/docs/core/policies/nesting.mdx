@@ -20,6 +20,8 @@ A rule's condition tree is a group of leaves and nested groups. `When` gives you
 
 Each of `and()`, `or()`, and `not()` constructs a fresh `When`, runs your callback against it, and pushes the resulting group into the parent as a **single item**. The parent's own conjunction is unaffected: a group is just one more child.
 
+Chain onto the builder the callback is handed (`n`, `o`, `a` above). While the callback runs, the parent is in use, so a callback that returns the parent or calls a method on it, as in `w.not(() => w.isOwner())`, throws `IAM_BUILDER_WHEN_CALLBACK_INVALID`. Before 6.0.1 that form copied the parent's conditions into the group, and the deny never fired.
+
 <Callout tone="warning" title="not() is NOR, not a per-child negation">
   `w.not((n) => n.a().b())` builds `none: [a, b]`, which is true only when **both** `a` and `b` are false - that is, `NOT (a OR b)`, not `NOT a OR NOT b`. Two separate `not()` calls (`w.not(x).not(y)`) are `NOT x AND NOT y`, which for this shape happens to be the same thing. If you want `NOT a OR NOT b`, write `w.or((o) => o.not((n) => n.a()).not((n) => n.b()))`.
 </Callout>

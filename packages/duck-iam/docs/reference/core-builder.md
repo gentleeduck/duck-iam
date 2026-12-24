@@ -525,6 +525,14 @@ got: a built group such as `when().isOwner().buildAll()`, a `RuleBuilder`,
 `undefined`, which plain JavaScript returns from a callback with no `return`,
 still means the builder passed in.
 
+While a nested `and`/`or`/`not` callback runs, the builder it is nested in is in
+use, and so is every builder further out. A callback that returns one of them,
+as in `w.not(() => w.isOwner())`, used to copy the outer conditions into the
+group and build "A and not A", a deny that never fires. One that chains onto one
+of them, as in `w.not((n) => (w.isOwner(), n))`, put the condition beside the
+group instead of in it. Both now throw `IAM_BUILDER_WHEN_CALLBACK_INVALID` with
+`reason: 'builder-in-use'`. Chain onto the builder the callback is handed.
+
 `PolicyBuilder.rule()` (`policy.ts`) also uses a returned `RuleBuilder`, and
 otherwise the one passed in, but it has no such conflict check: what the callback
 chained onto its argument is dropped when it returns another builder. Return the

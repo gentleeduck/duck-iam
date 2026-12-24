@@ -58,6 +58,21 @@ export class When<
 > {
   private _items: Array<AccessControl.ICondition | AccessControl.IConditionGroup> = []
 
+  /** Appends one condition or group, once no nested callback of this builder is running. */
+  private _add(item: AccessControl.ICondition | AccessControl.IConditionGroup): void {
+    this._refuseInUse()
+    this._items.push(item)
+  }
+
+  /**
+   * Throws while one of this builder's nested callbacks runs, which should reach only the builder it was handed.
+   * SECURITY: a condition added to this builder from there lands beside the group instead of in it, so
+   * `.not((n) => (w.isOwner(), n))` built "owner and not nothing", a deny that fires for the owner alone.
+   */
+  private _refuseInUse(): void {
+    if (IN_USE.has(this)) throwIamError('IAM_BUILDER_WHEN_CALLBACK_INVALID', { got: 'When', reason: 'builder-in-use' })
+  }
+
   /**
    * Appends a raw condition. `field` is a typed dot-path into `TContext`; `value` is inferred from it, except that
    * any string is accepted, since it may be a `$`-path. Omit `value` for `exists`.
@@ -74,7 +89,7 @@ export class When<
     op: AccessControl.Operator,
     value?: DotPath.FieldValue<TContext, P> | DotPath.FlexibleDollarPaths<TContext>,
   ): this {
-    this._items.push({ field, operator: op, value })
+    this._add({ field, operator: op, value })
     return this
   }
 
@@ -83,7 +98,7 @@ export class When<
     field: P,
     value: DotPath.FieldValue<TContext, P> | DotPath.FlexibleDollarPaths<TContext>,
   ): this {
-    this._items.push({ field, operator: 'eq', value })
+    this._add({ field, operator: 'eq', value })
     return this
   }
 
@@ -92,7 +107,7 @@ export class When<
     field: P,
     value: DotPath.FieldValue<TContext, P> | DotPath.FlexibleDollarPaths<TContext>,
   ): this {
-    this._items.push({ field, operator: 'neq', value })
+    this._add({ field, operator: 'neq', value })
     return this
   }
 
@@ -101,75 +116,75 @@ export class When<
     field: P,
     values: Array<DotPath.FieldValue<TContext, P> | DotPath.FlexibleDollarPaths<TContext>>,
   ): this {
-    this._items.push({ field, operator: 'in', value: values as IamPrimitives.AttributeValue })
+    this._add({ field, operator: 'in', value: values as IamPrimitives.AttributeValue })
     return this
   }
 
   /** Asserts the array at `field` contains `value`, e.g. `w.contains('subject.roles', 'admin')`. */
   contains<P extends DotPath.FlexibleDotPaths<TContext>>(field: P, value: string): this {
-    this._items.push({ field, operator: 'contains', value })
+    this._add({ field, operator: 'contains', value })
     return this
   }
 
   /** Asserts `field` is defined and non-null. */
   exists<P extends DotPath.FlexibleDotPaths<TContext>>(field: P): this {
-    this._items.push({ field, operator: 'exists' })
+    this._add({ field, operator: 'exists' })
     return this
   }
 
   /** Asserts `field > value`. */
   gt<P extends DotPath.FlexibleDotPaths<TContext>>(field: P, value: number): this {
-    this._items.push({ field, operator: 'gt', value })
+    this._add({ field, operator: 'gt', value })
     return this
   }
 
   /** Asserts `field >= value`. */
   gte<P extends DotPath.FlexibleDotPaths<TContext>>(field: P, value: number): this {
-    this._items.push({ field, operator: 'gte', value })
+    this._add({ field, operator: 'gte', value })
     return this
   }
 
   /** Asserts `field < value`. */
   lt<P extends DotPath.FlexibleDotPaths<TContext>>(field: P, value: number): this {
-    this._items.push({ field, operator: 'lt', value })
+    this._add({ field, operator: 'lt', value })
     return this
   }
 
   /** Asserts `field <= value`. */
   lte<P extends DotPath.FlexibleDotPaths<TContext>>(field: P, value: number): this {
-    this._items.push({ field, operator: 'lte', value })
+    this._add({ field, operator: 'lte', value })
     return this
   }
 
   /** Asserts `field` matches the regular expression source `regex`. */
   matches<P extends DotPath.FlexibleDotPaths<TContext>>(field: P, regex: string): this {
-    this._items.push({ field, operator: 'matches', value: regex })
+    this._add({ field, operator: 'matches', value: regex })
     return this
   }
 
   /** Asserts the subject holds `roleId`; same as `w.contains('subject.roles', roleId)`. */
   role(roleId: TRole): this {
-    this._items.push({ field: 'subject.roles', operator: 'contains', value: roleId })
+    this._add({ field: 'subject.roles', operator: 'contains', value: roleId })
     return this
   }
 
   /** Asserts the subject holds at least one of `roleIds`. Throws when called with none. */
   roles(...roleIds: TRole[]): this {
     assertNonEmptyList('roles', roleIds)
-    this._items.push({ field: 'subject.roles', operator: 'in', value: [...roleIds] })
+    this._add({ field: 'subject.roles', operator: 'in', value: [...roleIds] })
     return this
   }
 
   /** Asserts the request scope is `id`. */
   scope(id: TScope): this {
-    this._items.push({ field: 'scope', operator: 'eq', value: id })
+    this._add({ field: 'scope', operator: 'eq', value: id })
     return this
   }
 
   /** Asserts the request scope is one of `ids`. Throws when called with none. */
   scopes(...ids: TScope[]): this {
     assertNonEmptyList('scopes', ids)
-    this._items.push({ field: 'scope', operator: 'in', value: [...ids] })
+    this._add({ field: 'scope', operator: 'in', value: [...ids] })
     return this
   }
 
@@ -185,14 +200,14 @@ export class When<
   isOwner(
     ownerField: DotPath.FlexibleDotPaths<TContext> = 'resource.attributes.ownerId' as DotPath.FlexibleDotPaths<TContext>,
   ): this {
-    this._items.push({ field: ownerField, operator: 'eq', value: '$subject.id' })
+    this._add({ field: ownerField, operator: 'eq', value: '$subject.id' })
     return this
   }
 
   /** Asserts `resource.type` is one of `types`. Throws when called with none. */
   resourceType(...types: (TResource | '*')[]): this {
     assertNonEmptyList('resourceType', types)
-    this._items.push({ field: 'resource.type', operator: 'in', value: [...types] })
+    this._add({ field: 'resource.type', operator: 'in', value: [...types] })
     return this
   }
 
@@ -211,7 +226,7 @@ export class When<
       | DotPath.ConditionValue<TContext, DotPath.AttrValue<DotPath.SubjectAttrShape<TContext>, K>>
       | DotPath.FlexibleDollarPaths<TContext>,
   ): this {
-    this._items.push({ field: `subject.attributes.${path}`, operator: op, value })
+    this._add({ field: `subject.attributes.${path}`, operator: op, value })
     return this
   }
 
@@ -230,7 +245,7 @@ export class When<
       | DotPath.ConditionValue<TContext, DotPath.AttrValue<DotPath.ResolvedResourceAttrs<TContext, TActiveResource>, K>>
       | DotPath.FlexibleDollarPaths<TContext>,
   ): this {
-    this._items.push({ field: `resource.attributes.${path}`, operator: op, value })
+    this._add({ field: `resource.attributes.${path}`, operator: op, value })
     return this
   }
 
@@ -249,7 +264,7 @@ export class When<
       | DotPath.ConditionValue<TContext, DotPath.AttrValue<DotPath.EnvAttrShape<TContext>, K>>
       | DotPath.FlexibleDollarPaths<TContext>,
   ): this {
-    this._items.push({ field: `environment.${path}`, operator: op, value })
+    this._add({ field: `environment.${path}`, operator: op, value })
     return this
   }
 
@@ -265,8 +280,16 @@ export class When<
       w: When<TAction, TResource, TRole, TScope, TContext, TActiveResource>,
     ) => AccessControl.ICondition | AccessControl.IConditionGroup,
   ): this {
+    this._refuseInUse()
     const nested = new When<TAction, TResource, TRole, TScope, TContext, TActiveResource>()
-    this._items.push(close(iamChosenWhen(nested, fn(nested))))
+    IN_USE.add(this)
+    let chosen: When<TAction, TResource, TRole, TScope, TContext, TActiveResource>
+    try {
+      chosen = iamChosenWhen(nested, fn(nested))
+    } finally {
+      IN_USE.delete(this)
+    }
+    this._items.push(close(chosen))
     return this
   }
 
@@ -332,6 +355,12 @@ function assertNonEmptyList(method: 'roles' | 'scopes' | 'resourceType', values:
 }
 
 /**
+ * The builders one of whose nested `and`/`or`/`not` callbacks is running. Weak, so a builder a callback threw out of
+ * is not kept.
+ */
+const IN_USE = new WeakSet<object>()
+
+/**
  * Marks a {@link When} the same way in every copy of the package: its ESM and its CJS build, or two versions in one app.
  * SECURITY: `instanceof` knows only this copy's class. A builder from another copy was read as no conditions, so the
  * rule or the role permission it was meant to narrow granted everyone.
@@ -358,7 +387,8 @@ function describeReturned(value: unknown): string {
  * Picks the builder a condition callback meant: the returned one when it differs from the one given. A callback that
  * returns nothing, as plain JavaScript may, means the one given.
  * SECURITY: ignoring a returned group leaves `{ all: [] }`, an unconditional grant, so what cannot be read throws: a
- * built group, a rule builder, or a `When` of a copy that predates the brand. Conditions on both throw too.
+ * built group, a rule builder, or a `When` of a copy that predates the brand. A builder still being built around this
+ * group, and conditions on both, throw too.
  */
 export function iamChosenWhen<W extends { buildAll(): { readonly all: readonly unknown[] } }>(
   given: W,
@@ -367,6 +397,11 @@ export function iamChosenWhen<W extends { buildAll(): { readonly all: readonly u
   if (returned === undefined || returned === given) return given
   if (!isWhen(returned)) {
     throwIamError('IAM_BUILDER_WHEN_CALLBACK_INVALID', { got: describeReturned(returned), reason: 'not-a-builder' })
+  }
+  // SECURITY: a builder whose nested callback is running is the one around this group, or one further out. Read as the
+  // group, its own conditions were copied into it, so `.not(() => w.isOwner())` built "A and not A".
+  if (IN_USE.has(returned)) {
+    throwIamError('IAM_BUILDER_WHEN_CALLBACK_INVALID', { got: 'When', reason: 'builder-in-use' })
   }
   if (given.buildAll().all.length > 0) {
     throwIamError('IAM_BUILDER_WHEN_GROUP_CONFLICT')
