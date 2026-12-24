@@ -494,6 +494,7 @@ shaped the grant is refused.
 | `{all: []}` | `.every` over nothing → **true**, matches every request | only set when the callback added a condition |
 | `{any: []}` | `.some` over nothing → **false**, matches nothing | set unconditionally |
 | `{all: [{all: []}]}`, `{any: [{none: []}]}` | holds for every request, one level down or more | not set |
+| `{all: [{field, operator: 'nin', value: []}]}`, `{none: [{field, operator: 'in', value: []}]}` | holds for every request: nothing is a member of the empty list | not set |
 
 The asymmetry is reasoned out in both methods' source comments, and it is about
 which empty group can stand in for "the author narrowed this rule". An empty
@@ -504,7 +505,10 @@ fire, so it cannot hide a broad grant, and building an `any` list from a
 collection that came out empty is a legitimate way to say "nobody". So
 `defineRule('r').whenAny(w => w).build()` builds and emits `{any: []}`, while
 `defineRule('r').when(w => w).build()` throws. The test reads the whole group (`alwaysHolds` in
-`rule.ts`), so `.when(w => w.and(a => a))` throws too: before 6.0.1 only the top
+`rule.ts`), and reads a condition by `leafAlwaysHolds` and `leafNeverHolds`
+(`conditions.ts`), the pair the engine's report of a rule no request can reach
+uses, so `.when(w => w.and(a => a))` and `.when(w => w.check(f, 'nin', []))`
+throw too: before 6.0.1 only the top
 level was read, and an empty list one level down let allow `*` on `*` through.
 
 ### 4.3 A condition callback's return value is honoured

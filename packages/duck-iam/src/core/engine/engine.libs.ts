@@ -7,7 +7,7 @@ import { textListProblem } from '../../shared/text-list'
 import { assertWellFormedId, isKeepableText, unkeptRequestText } from '../../shared/well-formed'
 import type { Batch } from '../batch'
 import { appliedRows, batchResult, loopFallback } from '../batch'
-import { matchesUnconditionally } from '../conditions/conditions'
+import { leafAlwaysHolds, leafNeverHolds, matchesUnconditionally } from '../conditions/conditions'
 import { MAX_CONDITION_DEPTH } from '../conditions/conditions.libs'
 import { hasIamErrorCode, throwIamError, throwIamValidationFailed } from '../errors'
 import type { Explain } from '../explain/explain.types'
@@ -588,7 +588,7 @@ function neverMatchesReason(item: object): string | undefined {
   if (isEmptyList(Reflect.get(item, 'any'))) {
     return 'has an empty "any" condition group, which is false for every request'
   }
-  if (Reflect.get(item, 'operator') === 'in' && isEmptyList(Reflect.get(item, 'value'))) {
+  if (leafNeverHolds(item)) {
     return `tests ${JSON.stringify(String(Reflect.get(item, 'field')))} with "in" against an empty list, and nothing is a member of the empty list`
   }
   return undefined
@@ -597,9 +597,7 @@ function neverMatchesReason(item: object): string | undefined {
 /** Whether this item is true for every request: `{}`, an empty `all`/`none`, or `nin` against an empty list. */
 function alwaysMatches(item: unknown): boolean {
   if (typeof item !== 'object' || item === null) return false
-  if (!isConditionGroup(item)) {
-    return Reflect.get(item, 'operator') === 'nin' && isEmptyList(Reflect.get(item, 'value'))
-  }
+  if (!isConditionGroup(item)) return leafAlwaysHolds(item)
   return matchesUnconditionally(item)
 }
 

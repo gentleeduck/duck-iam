@@ -180,6 +180,38 @@ describe('RuleBuilder refuses a rule whose conditions all hold for everyone', ()
     expect(throwsCode(() => rule().build(), 'IAM_BUILDER_RULE_UNCONFIGURED')).toBe(true)
   })
 
+  // `nin []` holds for every request and `in []` for none, as the engine's dead-rule report reads them.
+  it.each([
+    ["when(w => w.check(f, 'nin', []))", () => defineRule('r').when((w) => w.check('subject.attributes.x', 'nin', []))],
+    [
+      'when(w => w.not(n => n.in(f, [])))',
+      () => defineRule('r').when((w) => w.not((n) => n.in('subject.attributes.x', []))),
+    ],
+    [
+      "when(w => w.or(o => o.check(f, 'nin', [])))",
+      () => defineRule('r').when((w) => w.or((o) => o.check('subject.attributes.x', 'nin', []).role('admin'))),
+    ],
+    [
+      "whenAny(w => w.check(f, 'nin', []))",
+      () => defineRule('r').whenAny((w) => w.check('subject.attributes.x', 'nin', [])),
+    ],
+  ])('%s, a condition that holds for everyone', (_, rule) => {
+    expect(throwsCode(() => rule().build(), 'IAM_BUILDER_RULE_UNCONFIGURED')).toBe(true)
+  })
+
+  it('still builds a condition that holds for nobody, which fails closed', () => {
+    expect(() =>
+      defineRule('r')
+        .when((w) => w.in('subject.attributes.x', []))
+        .build(),
+    ).not.toThrow()
+    expect(() =>
+      defineRule('r')
+        .when((w) => w.not((n) => n.check('subject.attributes.x', 'nin', [])))
+        .build(),
+    ).not.toThrow()
+  })
+
   it('still builds a group that holds for nobody, which fails closed', () => {
     expect(
       defineRule('r')

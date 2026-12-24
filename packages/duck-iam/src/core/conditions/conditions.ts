@@ -151,3 +151,22 @@ export function matchesUnconditionally(group: AccessControl.IConditionGroup | un
   if (key === 'none') return Array.isArray(group.none) && group.none.length === 0
   return key === '' && Object.keys(group).length === 0
 }
+
+/**
+ * Whether a condition is true for every request it can answer, read from the condition alone: `nin` against an empty
+ * list, since nothing is a member of it. A field it cannot compare still makes it Indeterminate.
+ * NOTE: the builders' refusal of a rule that configured nothing and the engine's report of a rule no request can reach
+ * read a condition by this pair, so they cannot disagree on one.
+ */
+export function leafAlwaysHolds(leaf: object): boolean {
+  return Reflect.get(leaf, 'operator') === 'nin' && isEmptyListValue(Reflect.get(leaf, 'value'))
+}
+
+/** Whether a condition is false for every request: `in` against an empty list. See {@link leafAlwaysHolds}. */
+export function leafNeverHolds(leaf: object): boolean {
+  return Reflect.get(leaf, 'operator') === 'in' && isEmptyListValue(Reflect.get(leaf, 'value'))
+}
+
+function isEmptyListValue(value: unknown): boolean {
+  return Array.isArray(value) && value.length === 0
+}

@@ -1,3 +1,4 @@
+import { leafAlwaysHolds, leafNeverHolds } from '../conditions/conditions'
 import { throwIamError, throwIamValidationFailed } from '../errors'
 import { textCondition } from '../rbac/rbac.libs'
 import type { AccessControl, DotPath, IamPrimitives } from '../types'
@@ -258,21 +259,25 @@ export class RuleBuilder<
 type Item = AccessControl.ICondition | AccessControl.IConditionGroup
 
 /**
- * Whether a group the builders emitted holds for every request, whatever it holds: `{ all: [] }`, `{ none: [] }`, or
- * only groups like them, as `w.and(a => a)` builds. A condition never does.
+ * Whether a group the builders emitted holds for every request, whatever it holds: `{ all: [] }`, `{ none: [] }`, a
+ * condition `nin []`, or only items like them, as `w.and(a => a)` builds. A condition is read as the engine's report of
+ * a rule no request can reach reads it, by {@link leafAlwaysHolds}.
  * SECURITY: such a group says nothing about who is granted, so it does not count as configuring a rule. Read only one
  * level deep, `{ all: [{ all: [] }] }` let allow `*` on `*` through `build()`'s refusal.
  */
 function alwaysHolds(item: Item): boolean {
-  if ('field' in item) return false
+  if ('field' in item) return leafAlwaysHolds(item)
   if (item.all !== undefined) return item.all.every(alwaysHolds)
   if (item.any !== undefined) return item.any.some(alwaysHolds)
   return item.none?.every(neverHolds) === true
 }
 
-/** Whether a group the builders emitted holds for no request: `{ any: [] }`, or groups like it. See {@link alwaysHolds}. */
+/**
+ * Whether a group the builders emitted holds for no request: `{ any: [] }`, a condition `in []`, or items like them.
+ * See {@link alwaysHolds}.
+ */
 function neverHolds(item: Item): boolean {
-  if ('field' in item) return false
+  if ('field' in item) return leafNeverHolds(item)
   if (item.all !== undefined) return item.all.some(neverHolds)
   if (item.any !== undefined) return item.any.every(neverHolds)
   return item.none?.some(alwaysHolds) === true
