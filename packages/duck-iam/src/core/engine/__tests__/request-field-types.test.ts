@@ -381,7 +381,7 @@ describe('the roles of a subject that are not a list of text', () => {
     expect(errors).toEqual([
       ...NOT_A_LIST.map(() => refusal('assignedRoles', 'an array')),
       ...NOT_TEXT.map(() => refusal('assignedRoles[1]')),
-      refusal('assignedRoles[0]'),
+      refusal('subject.scopedRoles[0].role'),
       refusal('subject.scopedRoles[0].scope'),
     ])
   })

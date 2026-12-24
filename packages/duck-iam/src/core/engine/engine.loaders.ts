@@ -5,6 +5,7 @@ import { textListProblem } from '../../shared/text-list'
 import { assertWellFormedId, illFormedGrantProblem } from '../../shared/well-formed'
 import { hasIamErrorCode, throwIamError } from '../errors'
 import { toErrorMessage } from '../errors/normalize'
+import { assertReadableRows, bagProblem } from '../evaluate/evaluate.libs'
 import { resolveEffectiveRoles, rolesToPolicy } from '../rbac'
 import { namedScope } from '../rbac/rbac.libs'
 import type { AccessControl, IamAdapter, IamRequest } from '../types'
@@ -89,12 +90,14 @@ async function cacheOrBuild<T extends object>(opts: {
   cache: IamLRUCache<T>
   key: string
   slot: ISingleFlightSlot<T>
-  build: () => Promise<{ value: T; notAfter?: number }>
+  /** `keep: false` hands the value to the callers waiting for it and caches nothing. */
+  build: () => Promise<{ value: T; notAfter?: number; keep?: boolean }>
 }): Promise<T> {
   const cached = opts.cache.get(opts.key)
   if (cached) return cached
   if (opts.slot.value) return opts.slot.value
   let notAfter: number | undefined
+  let keep = true
   return runSingleFlight(
     () => opts.slot.value,
     (p) => {
@@ -103,9 +106,11 @@ async function cacheOrBuild<T extends object>(opts: {
     async () => {
       const built = await opts.build()
       notAfter = built.notAfter
+      keep = built.keep !== false
       return built.value
     },
     (value) => {
+      if (!keep) return
       opts.cache.set(opts.key, value, notAfter)
       expiries.set(value, opts.cache.expiresAt(opts.key) ?? 0)
     },
@@ -126,14 +131,25 @@ async function loadAllCapped<T>(opts: {
   fetch: () => Promise<T[]>
   cap: number
   capField: string
-  noun: string
+  noun: 'policies' | 'roles'
+  /** Throws for rows the checks refuse. */
+  refuse: (items: T[]) => void
 }): Promise<T[]> {
   return cacheOrBuild({
     cache: opts.cache,
     key: 'all',
     slot: opts.slot,
     build: async () => {
-      const items = [...(await opts.fetch())]
+      const answer: unknown = await opts.fetch()
+      // SECURITY: text spread into its characters, and `''` read as an empty store.
+      if (!Array.isArray(answer)) {
+        const method = opts.noun === 'policies' ? 'listPolicies' : 'listRoles'
+        throwIamError('IAM_VALIDATION_FAILED', {
+          issues: [`\`${method}()\` answered ${answer === null ? 'null' : typeof answer}, not a list`],
+          kind: opts.noun === 'policies' ? 'policy' : 'role',
+        })
+      }
+      const items = [...(answer as T[])]
       if (items.length > opts.cap) {
         throwIamError('IAM_ENGINE_ROW_CAP_EXCEEDED', {
           noun: opts.noun,
@@ -142,7 +158,10 @@ async function loadAllCapped<T>(opts: {
           capField: opts.capField,
         })
       }
-      return { value: items }
+      // Rows the checks refuse are not cached. Cached, every check denied for a full `cacheTTL` after the store answered
+      // right again, as the table build refused them each time. They are still handed on: the build refuses them, and
+      // `preload()` names every one.
+      return { keep: rowsReadable(opts.refuse, items), value: items }
     },
   })
 }
@@ -161,6 +180,7 @@ export async function loadPolicies<
     cap: deps.maxPolicies,
     capField: 'maxPolicies',
     noun: 'policies',
+    refuse: (policies) => assertReadableRows(policies, []),
   })
 }
 
@@ -204,6 +224,7 @@ export async function loadRoles<
     cap: deps.maxRoles,
     capField: 'maxRoles',
     noun: 'roles',
+    refuse: (roles) => assertReadableRows([], roles),
   })
 }
 
@@ -382,6 +403,41 @@ export function closedSubject(
   return withHeldRoles(subject, roles, scopedRoles ?? [...assigned])
 }
 
+/** Whether `refuse` takes `items`. PERF: once per load, not per check, and cheap next to a table build. */
+function rowsReadable<T>(refuse: (items: T[]) => void, items: T[]): boolean {
+  try {
+    refuse(items)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * What stops the attributes and the scoped grants an adapter answered for a subject from being read, if anything.
+ * SECURITY: read as "none", a deny that reads what is missing stopped applying, and the subject was cached so. Text, a
+ * list, a `Map`, a promise or nothing holds no attribute a condition reads; an object of a class is read through its
+ * getters. A scoped grant with no scope is held nowhere, so a ban written as one was lost: a global grant belongs in
+ * `getSubjectRoles`. A grant an older store kept at `''` is read, and held nowhere, as before.
+ * PERF: asked once per load, and the subject cache keeps the answer.
+ */
+function storedAnswerProblem(attributes: unknown, scopedRoles: unknown): string | undefined {
+  const bag =
+    attributes == null ? '`subject.attributes` is not an object' : bagProblem('subject.attributes', attributes)
+  if (bag !== undefined) return bag
+  if (!Array.isArray(scopedRoles)) return '`subject.scopedRoles` is not an array'
+  for (let i = 0; i < scopedRoles.length; i++) {
+    const grant: unknown = scopedRoles[i]
+    const at = `\`subject.scopedRoles[${i}]`
+    if (typeof grant !== 'object' || grant === null) return `${at}\` is not an object`
+    const { role, scope } = grant as { role?: unknown; scope?: unknown }
+    if (typeof role !== 'string') return `${at}.role\` is not a string`
+    if (scope == null) return `${at}.scope\` is missing: a grant with no scope belongs in \`getSubjectRoles()\``
+    if (typeof scope !== 'string') return `${at}.scope\` is not a string`
+  }
+  return undefined
+}
+
 /** The cached role list, or `undefined` when it has to be loaded. PERF: read without a promise. */
 export function cachedRoles(
   deps: Pick<IIamLoaderDeps<string, string, string, string>, 'roleCache'>,
@@ -449,7 +505,9 @@ export async function resolveSubject<
         ? await deps.withTimeout((opts) => scopedRolesFn.call(deps.adapter, subjectId, opts), 'getSubjectScopedRoles')
         : undefined
       // SECURITY: a grant 6.0.0 stored in text that is not well-formed refuses its holder on every path alike.
-      const grantProblem = illFormedGrantProblem(assignedRoles, assignedScopedRoles)
+      const grantProblem =
+        storedAnswerProblem(attributes, scopedRolesFn === undefined ? [] : assignedScopedRoles) ??
+        illFormedGrantProblem(assignedRoles, assignedScopedRoles)
       if (grantProblem !== undefined)
         throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [grantProblem] })
       // Scoped assignments close over `inherits` too; the directly assigned role keeps `sr.scope`.

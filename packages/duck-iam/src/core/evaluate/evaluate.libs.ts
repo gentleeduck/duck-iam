@@ -64,7 +64,7 @@ export function assertOwnRequest(request: IamRequest.IAccessRequest): void {
  * SECURITY: a condition reads an attribute by its key. A promise, a `Map`, a `Set`, a list, text or a function holds
  * no such key, so a deny on one was skipped while an allow on the type still applied.
  */
-function bagProblem(name: string, bag: unknown): string | undefined {
+export function bagProblem(name: string, bag: unknown): string | undefined {
   if (bag == null) return undefined
   if (typeof bag !== 'object') return `\`${name}\` is not an object`
   if (Array.isArray(bag)) return `\`${name}\` is a list, not an object`

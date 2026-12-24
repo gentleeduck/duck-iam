@@ -229,3 +229,145 @@ describe('a broken store read', () => {
     expect(await engineOn(empty).can('u1', 'read', { attributes: {}, type: 'post' })).toBe(true)
   })
 })
+
+// SECURITY: an answer of the wrong shape was read as "nothing there". A deny that reads what went missing stopped
+// applying, and the subject was cached so, for up to `cacheTTL`. No shipped adapter answers these: a custom one does.
+describe('an answer of the wrong shape from a custom adapter is refused, and the check denies', () => {
+  const post = { attributes: {}, type: 'post' }
+  const member: AccessControl.IRole = {
+    id: 'member',
+    name: 'member',
+    permissions: [{ action: 'read', resource: 'post' }],
+  }
+  const banned: AccessControl.IRole = { id: 'banned', name: 'banned', permissions: [] }
+  const deny = (id: string, targets: AccessControl.IPolicy['targets'], field?: string): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id,
+    name: id,
+    rules: [
+      {
+        actions: ['*'],
+        conditions: field === undefined ? { all: [] } : { all: [{ field, operator: 'eq', value: true }] },
+        effect: 'deny',
+        id: `${id}-r`,
+        priority: 1,
+        resources: ['*'],
+      },
+      // Under the default combine a policy that applies must allow, so it allows what it does not deny.
+      { actions: ['*'], conditions: { all: [] }, effect: 'allow', id: `${id}-a`, priority: 0, resources: ['*'] },
+    ],
+    ...(targets === undefined ? {} : { targets }),
+  })
+
+  /** An engine on a memory store where `method` answers `answer`, and what `onError` got. */
+  function engineAnswering(
+    method: keyof IamAdapter.IAdapter,
+    answer: () => unknown,
+    policies: AccessControl.IPolicy[],
+  ) {
+    const adapter = new IamMemoryAdapter({ assignments: { u1: ['member'] }, policies, roles: [member, banned] })
+    const errors: string[] = []
+    const broken = new Proxy(adapter, {
+      get(target, prop, receiver) {
+        if (prop !== method) return Reflect.get(target, prop, receiver)
+        return async () => answer()
+      },
+    })
+    const engine = new IamEngine({
+      adapter: broken,
+      cacheTTL: 600,
+      hooks: { onError: (err) => void errors.push((err as { code?: string }).code ?? err.message) },
+    })
+    return { engine, errors }
+  }
+
+  it.each([
+    ['null', () => null],
+    ['undefined', () => undefined],
+    ['JSON text', () => '{"suspended":true}'],
+    ['a list', () => [['suspended', true]]],
+    ['a number', () => 42],
+    ['a Map', () => new Map([['suspended', true]])],
+    ['a Set', () => new Set(['suspended'])],
+  ])('subject attributes that are %s', async (_name, answer) => {
+    const { engine, errors } = engineAnswering('getSubjectAttributes', answer, [
+      deny('suspended', undefined, 'subject.attributes.suspended'),
+    ])
+    expect(await engine.can('u1', 'read', post)).toBe(false)
+    expect(await engine.permissions('u1', [{ action: 'read', resource: 'post' }])).toEqual({ 'read:post': false })
+    expect(errors[0]).toBe('IAM_VALIDATION_FAILED')
+  })
+
+  it('subject attributes made of a class are still read, its getters included', async () => {
+    class Profile {
+      get suspended(): boolean {
+        return true
+      }
+    }
+    const suspended = deny('suspended', undefined, 'subject.attributes.suspended')
+    expect(
+      await engineAnswering('getSubjectAttributes', () => new Profile(), [suspended]).engine.can('u1', 'read', post),
+    ).toBe(false)
+    expect(await engineAnswering('getSubjectAttributes', () => ({}), [suspended]).engine.can('u1', 'read', post)).toBe(
+      true,
+    )
+  })
+
+  it.each([
+    ['null', () => null],
+    ['undefined', () => undefined],
+    ['an object', () => ({ role: 'banned', scope: 'org-1' })],
+    ['a row with no scope', () => [{ role: 'banned' }]],
+    ['a row whose scope is null', () => [{ role: 'banned', scope: null }]],
+    ['a row whose scope column is misspelt', () => [{ role: 'banned', scope_id: 'org-1' }]],
+    ['a row whose scope is no text', () => [{ role: 'banned', scope: 7 }]],
+    ['a row that is no object', () => ['banned']],
+  ])('scoped roles that are %s', async (_name, answer) => {
+    const ban = deny('ban', { roles: ['banned'] })
+    const { engine, errors } = engineAnswering('getSubjectScopedRoles', answer, [ban])
+    expect(await engine.can('u1', 'read', post, undefined, 'org-1')).toBe(false)
+    expect(await engine.can('u1', 'read', post)).toBe(false)
+    expect(errors[0]).toBe('IAM_VALIDATION_FAILED')
+  })
+
+  it('scoped roles an older store kept at an empty scope are still read, and held nowhere', async () => {
+    const ban = deny('ban', { roles: ['banned'] })
+    const { engine, errors } = engineAnswering('getSubjectScopedRoles', () => [{ role: 'banned', scope: '' }], [ban])
+    expect(await engine.can('u1', 'read', post, undefined, 'org-1')).toBe(true)
+    expect(errors).toEqual([])
+    const healthy = engineAnswering('getSubjectScopedRoles', () => [{ role: 'banned', scope: 'org-1' }], [ban])
+    expect(await healthy.engine.can('u1', 'read', post, undefined, 'org-1')).toBe(false)
+  })
+
+  it.each(['listPolicies', 'listRoles'] as const)('%s answering text is refused, as no list', async (method) => {
+    const { engine, errors } = engineAnswering(method, () => '', [])
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect(await engine.can('u1', 'read', post)).toBe(false)
+    expect(errors[0]).toBe('IAM_VALIDATION_FAILED')
+  })
+
+  // The rows are refused before they are cached, so a check reads the store again, and one that answers right again is
+  // honoured at once, not after `cacheTTL`.
+  it.each([
+    ['listPolicies', (good: unknown[]) => [...good, null]],
+    ['listRoles', (good: unknown[]) => [...good, ...good]],
+  ] as const)('%s answering rows the checks refuse is not cached', async (method, odd) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const adapter = new IamMemoryAdapter({ assignments: { u1: ['member'] }, policies: [], roles: [member] })
+    let broken = true
+    const flaky = new Proxy(adapter, {
+      get(target, prop, receiver) {
+        const real = Reflect.get(target, prop, receiver)
+        if (prop !== method) return real
+        return async (...args: unknown[]) => {
+          const good = (await real.apply(target, args)) as unknown[]
+          return broken ? odd(good) : good
+        }
+      },
+    })
+    const engine = new IamEngine({ adapter: flaky, cacheTTL: 600 })
+    expect(await engine.can('u1', 'read', post)).toBe(false)
+    broken = false
+    expect(await engine.can('u1', 'read', post)).toBe(true)
+  })
+})

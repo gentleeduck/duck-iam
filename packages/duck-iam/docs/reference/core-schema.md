@@ -273,7 +273,7 @@ export interface IAccessRequest<TAction, TResource, TScope> {
 | Field | Optional | Omitting it means |
 |---|---|---|
 | `ISubject.scopedRoles` | yes | No scoped assignments; only the flat `roles` list applies. An adapter that omits `getSubjectScopedRoles` leaves this undefined |
-| `IScopedRole.scope` | yes | A global grant of that role |
+| `IScopedRole.scope` | yes | A grant held at no scope, so it grants nothing. A global grant belongs in `ISubject.roles`, or in `getSubjectRoles()` for an adapter. On a subject handed to `authorize()` such an entry is read and held nowhere; from `getSubjectScopedRoles()` the engine refuses the answer, and the subject's checks deny |
 | `IScopedRole.attributes` | yes | Per-*assignment* attributes, distinct from `ISubject.attributes` which describe the subject globally. Undefined when the store carries none |
 | `IResource.id` | yes | The check is about the resource *type*, not one instance |
 | `IEnvironment.now` | yes | **Auto-injected by the engine as `Date.now()` when absent** (`ensureEnvNow`, `engine.libs.ts`), so `before` / `after` and `$environment.now` always resolve. An explicit `now` is never overwritten — pin it in tests or a `beforeEvaluate` hook |

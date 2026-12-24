@@ -39,7 +39,7 @@ compatibility and name the parameter `_opts` to say so.
 
 | Method | Signature | Required | Contract |
 | --- | --- | --- | --- |
-| `listPolicies` | `(opts?) => Promise<IPolicy[]>` | yes | Every stored policy. `[]` on an empty store, never `null`. |
+| `listPolicies` | `(opts?) => Promise<IPolicy[]>` | yes | Every stored policy. `[]` on an empty store, never `null`. The engine refuses an answer that is not a list, and caches no list it refuses. |
 | `getPolicy` | `(id, opts?) => Promise<IPolicy \| null>` | yes | `null` on a miss — a miss is not an error. |
 | `savePolicy` | `(policy, opts?: IActorOptions) => Promise<void>` | yes | Upsert by `id`. Validates before writing; refuses an unknown field. |
 | `deletePolicy` | `(id) => Promise<void>` | yes | No-op when absent. |
@@ -48,14 +48,14 @@ compatibility and name the parameter `_opts` to say so.
 | `saveRole` | `(role, opts?: IActorOptions) => Promise<void>` | yes | Upsert by `id`. Validates before writing. |
 | `deleteRole` | `(id) => Promise<void>` | yes | Deletes the role, **every grant that named it**, and **every `inherits` edge that named it**. |
 | `getSubjectRoles` | `(subjectId, opts?) => Promise<TRole[]>` | yes | **Global (unscoped) grants only.** Deduplicated. A *corrupt* row throws rather than answering the grants it could read — see below. |
-| `getSubjectScopedRoles` | `(subjectId, opts?) => Promise<IScopedRole[]>` | optional | **Scoped grants only** — the complement of the above, never overlapping it. A *corrupt* row throws here too. |
+| `getSubjectScopedRoles` | `(subjectId, opts?) => Promise<IScopedRole[]>` | optional | **Scoped grants only** — the complement of the above, never overlapping it. A *corrupt* row throws here too. The engine refuses an answer that is not a list, or holds an entry without a text `role` and a text `scope`. |
 | `assignRole` | `(subjectId, roleId, scope?, opts?: IAssignOptions) => Promise<void>` | yes | Idempotent per `(subject, role, scope)`. Refuses an unstored role. Refuses `opts` it cannot store, except `actor`, which it ignores. |
 | `revokeRole` | `(subjectId, roleId, scope?, opts?: IRevokeOptions) => Promise<void>` | yes | With a scope: that row only. **Without a scope: every row for that role, scoped ones included.** |
 | `updateAssignmentScope` | `(subjectId, roleId, fromScope, toScope, actor?) => Promise<boolean>` | optional | Moves one grant in place. `false` when there is no such grant — and `false` must mean *nothing was written*. A move to the scope the grant already has keeps it and returns `true`, and so does a move to a scope the store takes for that one, such as `ORG-1` for `org-1` on a column that ignores case, or `orgé` for `orge` on one that ignores accents. Both ends go through `iamAssertAssignableScope`: the `from` as a lookup, the `to` as a grant. |
 | `assignRoleMany` | `(rows: readonly IAssignRow[]) => Promise<readonly number[] \| null>` | optional | Set-based assign. Returns indices into `rows` of the grants actually written, or `null` when the driver cannot say. |
 | `revokeRoleMany` | `(rows: readonly IRevokeRow[]) => Promise<readonly number[] \| null>` | optional | Set-based revoke, same reporting rule. |
 | `getSubjectGrantBoundary` | `(subjectId, opts?) => Promise<number \| null>` | optional | Earliest **future** `startsAt`/`expiresAt` across the subject's grants, epoch ms, so the engine can cap its cache entry there. `null` when nothing is time-boxed. |
-| `getSubjectAttributes` | `(subjectId, opts?) => Promise<Attributes>` | yes | `{}` when nothing is recorded — but a *corrupt* row throws, it does not answer `{}`. |
+| `getSubjectAttributes` | `(subjectId, opts?) => Promise<Attributes>` | yes | `{}` when nothing is recorded — but a *corrupt* row throws, it does not answer `{}`. The engine refuses an answer that is not an object, such as `null`, text, a list or a `Map`. |
 | `setSubjectAttributes` | `(subjectId, attrs, opts?: IActorOptions) => Promise<void>` | yes | Shallow **merge**, per key. Keys absent from `attrs` survive. |
 | `withClient` | `(client: unknown) => IAdapter` | optional | Re-binds to a driver handle, typically a transaction. Absent means `IamEngine.withTransaction` throws rather than silently writing outside the caller's transaction. |
 | `assertWritableId` | `(kind: 'policy' \| 'role', id: string) => void` | optional | Throws, as the writes would, for an id the adapter cannot write. `engine.admin.import` asks it of every id it would save or delete before its first write (`assertWritableIds`), so such an id cannot stop an import halfway. Only `IamHttpAdapter` has one: it refuses what `segment` refuses. |
