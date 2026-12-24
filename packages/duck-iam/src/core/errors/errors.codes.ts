@@ -50,7 +50,7 @@ export const IAM_ERRORS = {
   IAM_BUILDER_WHEN_CALLBACK_INVALID: detail<{ reason: 'not-a-builder' | 'builder-in-use'; got: string }>(500),
   IAM_BUILDER_RULE_SCOPE_EMPTY: detail<{ ruleId: string }>(500),
   IAM_BUILDER_RULE_UNCONFIGURED: detail<{ ruleId: string }>(500),
-  IAM_BUILDER_ARGUMENT_INVALID: detail<{ method: string; reason: 'not-text'; got: string }>(500),
+  IAM_BUILDER_ARGUMENT_INVALID: detail<{ method: string; reason: 'not-text' | 'wildcard'; got: string }>(500),
   IAM_ENGINE_PARAM_INVALID: detail<{
     name: string
     reason: 'empty' | 'too-long' | 'collides'

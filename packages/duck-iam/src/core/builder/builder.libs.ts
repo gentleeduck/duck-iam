@@ -25,3 +25,14 @@ export function assertScopeText(method: ScopeMethod, scopes: readonly unknown[])
     })
   }
 }
+
+/**
+ * Throws `IAM_BUILDER_ARGUMENT_INVALID` for a `'*'` among the types handed to `When.resourceType`.
+ * SECURITY: a condition compares, so `resource.type in ['*']` matched only the type named `*`, and a deny written with
+ * it never fired. Read as "any type" it could only be left out, which changes what an `or` or a `not` it sits in means:
+ * `or(o => o.resourceType('*').role('admin'))` would become "admin only". Leaving it out of the rule says "any type".
+ */
+export function refuseWildcardType(types: readonly string[]): void {
+  if (!types.includes('*')) return
+  throwIamError('IAM_BUILDER_ARGUMENT_INVALID', { got: '*', method: 'When.resourceType', reason: 'wildcard' })
+}

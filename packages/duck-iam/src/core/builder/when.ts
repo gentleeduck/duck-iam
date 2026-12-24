@@ -1,7 +1,7 @@
 import { throwIamError } from '../errors'
 import { textCondition } from '../rbac/rbac.libs'
 import type { AccessControl, DotPath, IamPrimitives } from '../types'
-import { assertScopeText } from './builder.libs'
+import { assertScopeText, refuseWildcardType } from './builder.libs'
 
 /**
  * Shape of the callback passed to `When.and`/`.or`/`.not`, `RuleBuilder.when`/`.whenAny` and
@@ -213,9 +213,13 @@ export class When<
     return this
   }
 
-  /** Asserts `resource.type` is one of `types`. Throws when called with none. */
-  resourceType(...types: (TResource | '*')[]): this {
+  /**
+   * Asserts `resource.type` is one of `types`. Throws when called with none, or with `'*'`: a condition cannot say "any
+   * type", so leave it out instead.
+   */
+  resourceType(...types: TResource[]): this {
     assertNonEmptyList('resourceType', types)
+    refuseWildcardType(types)
     this._add({ field: 'resource.type', operator: 'in', value: [...types] })
     return this
   }

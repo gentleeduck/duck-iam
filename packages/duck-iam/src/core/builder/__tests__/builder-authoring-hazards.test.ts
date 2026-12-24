@@ -467,3 +467,23 @@ describe('a scope that is no text', () => {
     expect(role.permissions).toEqual([{ action: 'delete', resource: 'invoice' }])
   })
 })
+
+// `resourceType('*')` wrote `resource.type in ['*']`, which matches only a resource whose type is the text `*`, so a
+// deny written with it never fired, though `'*'` means every one in `.on()`, `.of()` and `.forScope()`.
+describe("resourceType('*')", () => {
+  it('is refused, since a condition cannot say "any type" inside an or or a not', () => {
+    const err = thrown(() => when().resourceType('post', '*' as never))
+    expect(hasIamErrorCode(err, 'IAM_BUILDER_ARGUMENT_INVALID')).toBe(true)
+    expect(metaOf(err as IamError<'IAM_BUILDER_ARGUMENT_INVALID'>, 'IAM_BUILDER_ARGUMENT_INVALID')).toMatchObject({
+      method: 'When.resourceType',
+      reason: 'wildcard',
+    })
+  })
+
+  it('is a type error once resources are declared', () => {
+    const typed = when<'read', 'post' | 'doc'>()
+    // @ts-expect-error '*' is no resource type
+    expect(() => typed.resourceType('*')).toThrow()
+    expect(typed.resourceType('post', 'doc').buildAll().all).toHaveLength(1)
+  })
+})

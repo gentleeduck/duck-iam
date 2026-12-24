@@ -69,7 +69,7 @@ There is no shorthand for `nin`, `not_contains`, `starts_with`, `ends_with`, `no
 | `scope(id)` | `scope eq id` |
 | `scopes(...ids)` | `scope in [ids]` |
 | `isOwner(ownerField = 'resource.attributes.ownerId')` | `ownerField eq '$subject.id'` |
-| `resourceType(...types)` | `resource.type in [types]` |
+| `resourceType(...types)` | `resource.type in [types]`; `'*'` throws, so leave the condition out for any type |
 | `attr(key, op, value?)` | `subject.attributes.<key> op value` |
 | `resourceAttr(key, op, value?)` | `resource.attributes.<key> op value` |
 | `env(key, op, value?)` | `environment.<key> op value` |
@@ -248,7 +248,7 @@ class When<TAction, TResource, TRole, TScope, TContext extends object = DotPath.
   scope(id: TScope): this
   scopes(...ids: TScope[]): this
   isOwner(ownerField?: DotPath.FlexibleDotPaths<TContext>): this
-  resourceType(...types: (TResource | '*')[]): this
+  resourceType(...types: TResource[]): this
   attr<K extends DotPath.SubjectAttrs<TContext> & string>(path: K, op: AccessControl.Operator, value?: ...): this
   resourceAttr<K extends DotPath.ResolvedResourceAttrPaths<TContext, TActiveResource> & string>(path: K, op: AccessControl.Operator, value?: ...): this
   env<K extends DotPath.EnvAttrs<TContext> & string>(path: K, op: AccessControl.Operator, value?: ...): this

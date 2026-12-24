@@ -234,7 +234,7 @@ Every method appends one item and returns `this`. The terminal `buildAll()` /
 | `.roles(...ids)` | `{ field: 'subject.roles', operator: 'in', value: ids }` |
 | `.scope(id)` | `{ field: 'scope', operator: 'eq', value: id }`, or `{ operator: 'in', value: [id] }` for an id that starts with `$` |
 | `.scopes(...ids)` | `{ field: 'scope', operator: 'in', value: ids }` |
-| `.resourceType(...types)` | `{ field: 'resource.type', operator: 'in', value: types }` |
+| `.resourceType(...types)` | `{ field: 'resource.type', operator: 'in', value: types }`; `'*'` throws `IAM_BUILDER_ARGUMENT_INVALID` with `reason: 'wildcard'` |
 | `.isOwner(ownerField?)` | `{ field: ownerField ?? 'resource.attributes.ownerId', operator: 'eq', value: '$subject.id' }` |
 | `.attr(path, op, value?)` | prefixes `subject.attributes.` |
 | `.resourceAttr(path, op, value?)` | prefixes `resource.attributes.` |
@@ -242,7 +242,11 @@ Every method appends one item and returns `this`. The terminal `buildAll()` /
 | `.and(fn)` / `.or(fn)` / `.not(fn)` | appends a nested `all` / `any` / `none` group as one item |
 
 `.roles()`, `.scopes()` and `.resourceType()` throw when called with **zero**
-arguments — see §4.4. `.check`, `.eq`, `.neq`, `.contains`, `.attr`,
+arguments — see §4.4. `.resourceType('*')` throws too. A condition compares, so it
+matched only the type named `*`, and a deny written with it never fired. Read as
+"any type" it could only be dropped, which changes what an `or` or a `not` around
+it means, so it is refused; leave the condition out to mean any type. Its
+parameter is `TResource[]`, so with declared resources `'*'` does not compile. `.check`, `.eq`, `.neq`, `.contains`, `.attr`,
 `.resourceAttr` and `.env` also accept a `$`-prefixed dollar path as the value
 (`'$subject.id'`, `'$resource.attributes.ownerId'`), resolved against the request
 at evaluation time. `.gt` / `.gte` / `.lt` / `.lte` take a number only, so use
