@@ -558,7 +558,7 @@ the evaluator applies at read time cannot drift.
 | `subset_of`, `superset_of` | `array` (of scalars) | Same class |
 | `gt`, `gte`, `lt`, `lte` | `number` | — |
 | `starts_with`, `ends_with`, `matches` | `string` | — |
-| `before`, `after` | `temporal` (number or ISO-8601 string) | — |
+| `before`, `after` | `temporal` (finite number, or date text as `YYYY-MM-DD` or a date and time with `Z` or an offset) | A literal `Date.parse` could not read answered `false`, and one with no offset was read in the zone of the server |
 | `exists`, `not_exists` | none | Any operand, or none, is fine |
 
 Two exemptions, both deliberate:

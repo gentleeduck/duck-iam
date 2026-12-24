@@ -1,7 +1,7 @@
 // A condition's operand must be present and match the operator's type, and a `matches` pattern must compile.
 import { describe, expect, it } from 'vitest'
 import { POLICY_JSON_SCHEMA } from '../../schema'
-import { validatePolicy } from '../validate'
+import { parsePolicyRow, validatePolicy } from '../validate'
 
 function policyWithCondition(condition: unknown): unknown {
   return {
@@ -122,6 +122,68 @@ describe('an operand that JSON would write as null', () => {
       expect(codesFor({ field: 'subject.attributes.team', operator: 'in', value: [value, 'eng'] })).toEqual([])
     }
     expect(codesFor({ field: 'subject.attributes.age', operator: 'gt', value: -1e308 })).toEqual([])
+  })
+})
+
+// The message said `expects a number value` for `NaN`, which names no problem, and nothing of where a list goes wrong.
+describe('the operand type message names what is wrong', () => {
+  it.each<[string, unknown, string]>([
+    ['gt', Number.NaN, 'Operator "gt" expects a finite number; the value is NaN'],
+    ['gt', '18', 'Operator "gt" expects a finite number; the value is a string'],
+    [
+      'in',
+      [1, Number.POSITIVE_INFINITY],
+      'Operator "in" expects a list of strings, booleans, null or finite numbers; the value holds Infinity at index 1',
+    ],
+    [
+      'nin',
+      afterHole('banned'),
+      'Operator "nin" expects a list of strings, booleans, null or finite numbers; the value has a hole at index 0',
+    ],
+    ['eq', Number.NaN, 'Operator "eq" expects a string, a boolean, null or a finite number; the value is NaN'],
+    ['ends_with', 1, 'Operator "ends_with" expects a string; the value is a number'],
+    ['after', true, 'Operator "after" expects a finite number or a date string; the value is a boolean'],
+  ])('%s with %o', (operator, value, message) => {
+    const { issues } = validatePolicy(policyWithCondition({ field: 'subject.attributes.team', operator, value }))
+    expect(issues).toEqual([expect.objectContaining({ code: 'OPERAND_TYPE_MISMATCH', message })])
+  })
+})
+
+// SECURITY: the evaluator read a date and time with no offset in the zone of the server, and text that is no date as
+// one, and validatePolicy took any text. A literal the evaluator refuses is refused here too.
+describe('a before or after literal that is not a date in a form the evaluator reads', () => {
+  it.each([
+    ['soon', /the value is text that is not a date; write YYYY-MM-DD/],
+    ['1', /the value is text that is not a date/],
+    ['2027-02-30', /the value is text that is not a date/],
+    ['July 4, 2026', /the value is text that is not a date/],
+    ['2026-07-04T10:00:00', /the value is a date and time with no offset.*add Z or an offset/],
+  ])('refuses %s', (value, message) => {
+    for (const operator of ['before', 'after']) {
+      const { issues } = validatePolicy(policyWithCondition({ field: 'subject.attributes.at', operator, value }))
+      expect(issues).toEqual([
+        expect.objectContaining({ code: 'OPERAND_TYPE_MISMATCH', message: expect.stringMatching(message) }),
+      ])
+    }
+  })
+
+  it.each<unknown>(['2026-07-04', '2026-07-04T10:00:00Z', '2026-07-04 10:00:00+02:00', 0, 1_782_000_000_000])(
+    'CONTROL: accepts %s',
+    (value) => {
+      expect(codesFor({ field: 'subject.attributes.at', operator: 'before', value })).toEqual([])
+    },
+  )
+
+  // 6.0.0 took any text here. An adapter that cannot read a row throws for the whole store, so such a row is read, and
+  // the evaluator refuses the literal on its own.
+  it('a stored row that holds one is still read', () => {
+    const row = policyWithCondition({ field: 'subject.attributes.at', operator: 'before', value: '2026-07-04T10:00' })
+    expect(validatePolicy(row).valid).toBe(false)
+    expect(parsePolicyRow(row)).toBe(row)
+    // CONTROL: a literal 6.0.0 refused as well is still not read.
+    expect(
+      parsePolicyRow(policyWithCondition({ field: 'subject.attributes.at', operator: 'before', value: true })),
+    ).toBe(null)
   })
 })
 

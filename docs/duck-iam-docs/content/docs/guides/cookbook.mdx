@@ -228,7 +228,7 @@ export const embargo = access
 
 A report without a `publishAt`, or with one that is not a date, stays closed.
 
-The engine sets `environment.now` to `Date.now()` on every request, unless the caller or a `beforeEvaluate` hook already set it - which is how you get a deterministic clock in tests. The `before` and `after` operators turn both sides into epoch milliseconds (numbers pass through, ISO-8601 strings are parsed) and return `false` when one of them is not a date. A `$` path that resolves to nothing throws `IAM_CONDITION_OPERAND_TYPE` instead, and the rule does not apply.
+The engine sets `environment.now` to `Date.now()` on every request, unless the caller or a `beforeEvaluate` hook already set it - which is how you get a deterministic clock in tests. The `before` and `after` operators turn both sides into epoch milliseconds: numbers pass through, and date text such as `2026-07-04` or `2026-07-04T10:00:00Z` is parsed. They return `false` when the field is absent. A value that is there and is not a date, a date and time with no offset included, throws `IAM_CONDITION_OPERAND_TYPE`, and so does a `$` path that resolves to nothing. The rule does not apply, and a policy with a deny votes deny.
 
 <Callout tone="warning" title="Do not use `gt` / `lt` on dates">
 `gt`, `gte`, `lt`, and `lte` compare numbers only. A field that holds an

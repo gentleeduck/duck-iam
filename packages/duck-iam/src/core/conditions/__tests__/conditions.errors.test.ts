@@ -64,6 +64,51 @@ describe('evalCondition throws IAM_CONDITION_OPERAND_TYPE for a wrong-typed oper
   })
 })
 
+/** `items` after a hole at index 0. */
+function afterHole(...items: unknown[]): unknown[] {
+  const list: unknown[] = []
+  list.length = 1
+  list.push(...items)
+  return list
+}
+
+// The refusal said "expects a number operand, got number" for `NaN`, which names no problem, and "a array" for a list.
+describe('a wrong-typed operand is refused with what is wrong with it', () => {
+  it.each<[string, unknown, string]>([
+    ['gt', Number.NaN, 'expects a finite number; the operand is NaN'],
+    ['lte', Number.NEGATIVE_INFINITY, 'expects a finite number; the operand is -Infinity'],
+    ['gt', '18', 'expects a finite number; the operand is a string'],
+    [
+      'in',
+      [1, Number.NaN],
+      'expects a list of strings, booleans, null or finite numbers; the operand holds NaN at index 1',
+    ],
+    [
+      'in',
+      afterHole('eng'),
+      'expects a list of strings, booleans, null or finite numbers; the operand has a hole at index 0',
+    ],
+    [
+      'nin',
+      ['a', { id: 1 }],
+      'expects a list of strings, booleans, null or finite numbers; the operand holds an object at index 1',
+    ],
+    ['subset_of', 'eng', 'expects a list of strings, booleans, null or finite numbers; the operand is a string'],
+    ['eq', Number.POSITIVE_INFINITY, 'expects a string, a boolean, null or a finite number; the operand is Infinity'],
+    ['contains', ['a'], 'expects a string, a boolean, null or a finite number; the operand is a list'],
+    ['starts_with', 1, 'expects a string; the operand is a number'],
+    ['before', true, 'expects a finite number or a date string; the operand is a boolean'],
+    ['after', Number.NaN, 'expects a finite number or a date string; the operand is NaN'],
+  ])('%s with %o', (operator, value, detail) => {
+    try {
+      evalCondition(req, { field: 'resource.type', operator, value } as never)
+      expect.unreachable()
+    } catch (err) {
+      expect(metaOf(err as IamError<'IAM_CONDITION_OPERAND_TYPE'>, 'IAM_CONDITION_OPERAND_TYPE').detail).toBe(detail)
+    }
+  })
+})
+
 // SECURITY: a field that arrives as another type, such as a Postgres `numeric` read as text or a MySQL boolean read as
 // `1`, answered `false`. On a deny rule that skips the deny while the allows still apply.
 describe('evalCondition throws IAM_CONDITION_OPERAND_TYPE for a present field it cannot compare', () => {

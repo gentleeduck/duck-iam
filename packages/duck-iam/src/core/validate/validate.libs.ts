@@ -3,7 +3,9 @@ import {
   MAX_CONDITION_DEPTH,
   MISREAD_MODIFIER_REASON,
   OPERAND_TYPES,
+  OPERAND_WANTED,
   operandHasType,
+  operandProblem,
   VALUELESS_OPERATORS,
 } from '../conditions/conditions.libs'
 import { toErrorText } from '../errors/normalize'
@@ -291,12 +293,14 @@ export function validateConditionItem(input: unknown, path: string, issues: IamV
         // `OPERAND_TYPES` table on read.
         const expected = OPERAND_TYPES.get(operator)
         if (expected !== undefined && !operandHasType(expected, obj.value)) {
-          issues.push({
+          const issue: IamValidate.IIssue = {
             type: 'error',
             code: 'OPERAND_TYPE_MISMATCH',
-            message: `Operator "${operator}" expects ${expected === 'temporal' ? 'a number or ISO-8601 string' : `a ${expected}`} value`,
+            message: `Operator "${operator}" expects ${OPERAND_WANTED[expected]}; the value ${operandProblem(expected, obj.value) ?? 'is refused'}`,
             path: `${path}.value`,
-          })
+          }
+          // 6.0.0 took any text for `before` and `after`. The evaluator refuses what this one does on its own.
+          issues.push(expected === 'temporal' && typeof obj.value === 'string' ? readableWhenStored(issue) : issue)
         }
       }
     }

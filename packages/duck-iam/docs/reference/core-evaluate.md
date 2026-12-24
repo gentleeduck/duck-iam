@@ -808,8 +808,8 @@ only ever asked about a field it can compare.
 | `not_exists` | — (valueless) | `f === null \|\| f === undefined` | **`true`** | `false` |
 | `subset_of` | array of scalars | both arrays and `f.every((i) => v.includes(i))` | `false` | throws, also for a list of other types than `v` |
 | `superset_of` | array of scalars | both arrays and `v.every((i) => f.includes(i))` | `false` | throws, as `subset_of` |
-| `before` | number or ISO-8601 string | `toEpoch(f) < toEpoch(v)`, both finite | `false` | throws, also for a string that is not a date or a number that is not finite |
-| `after` | number or ISO-8601 string | `toEpoch(f) > toEpoch(v)`, both finite | `false` | throws, as `before` |
+| `before` | finite number or date text (`dateTextEpoch`) | `toEpoch(f) < toEpoch(v)` | `false` | throws, also for text that is not a date, a date and time with no offset, or a number that is not finite |
+| `after` | finite number or date text | `toEpoch(f) > toEpoch(v)` | `false` | throws, as `before` |
 
 The four bolded `true`s are the whole risk surface for a missing attribute. An
 `allow if subject.attributes.tier neq 'banned'` rule grants to a subject with no
@@ -854,10 +854,20 @@ Notes per family:
   entirely: any `value` on them, including a `$`-reference that resolves to
   nothing, is ignored rather than refused.
 - **`before`/`after` coerce with `toEpoch`** (`conditions.libs.ts`): numbers
-  pass through as epoch ms, strings go through `Date.parse`, anything else is
+  pass through as epoch ms, text goes through `dateTextEpoch`, anything else is
   `NaN`. Both operands are checked with `Number.isFinite`, so `Infinity` fails
-  too — a `NaN`-only guard let those through. Pair with the engine-injected
-  `$environment.now`.
+  too — a `NaN`-only guard let those through. `dateTextEpoch` reads
+  `YYYY-MM-DD` as midnight UTC, and `YYYY-MM-DDTHH:mm[:ss[.f]]`, `T` or a
+  space, with `Z`, `+hh`, `+hhmm` or `+hh:mm`, and checks that the day is in
+  the calendar and the time is a time of day. It reads by character, faster
+  than `Date.parse`. Up to 6.0.0 text went through `Date.parse`, which reads a
+  date and time with no offset in the zone of the server, `'1'` as 2001 and
+  `'2027-02-30'` as 2 March. `operandHasType('temporal')` takes text only in
+  these forms, so the validator refuses a literal the evaluator would refuse,
+  and `validatePolicy` marks that issue so a stored row with it is still read
+  (`isReadableWhenStored`). `operandProblem` and `OPERAND_WANTED` word every
+  operand refusal, in the evaluator and the validator alike. Pair with the
+  engine-injected `$environment.now`.
 
 ### `evaluateOperator` is not the decision path
 

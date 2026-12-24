@@ -64,7 +64,14 @@ const SAMPLES: readonly [string, unknown][] = [
   ['an array holding Infinity', [Number.POSITIVE_INFINITY, 'a']],
   ['an array with a hole', afterHole('a')],
   ['an array holding null', [null, 'a']],
+  // `before` and `after` read a date, or a date and time with an offset, and nothing else.
+  ['a date', '2026-07-04'],
+  ['a date and time', '2026-07-04T10:00:00Z'],
+  ['a date and time with no offset', '2026-07-04T10:00:00'],
 ]
+
+/** The samples above that `before` and `after` read as a point in time. */
+const DATE_SAMPLES: ReadonlySet<unknown> = new Set(['2026-07-04', '2026-07-04T10:00:00Z'])
 
 /** The model's own scalar test, kept separate from the product's: a number must be finite, as JSON writes it. */
 function isScalarSample(value: unknown): boolean {
@@ -97,7 +104,7 @@ function satisfies(kind: OperandKind, value: unknown): boolean {
     case 'string':
       return typeof value === 'string'
     case 'temporal':
-      return (typeof value === 'number' && Number.isFinite(value)) || typeof value === 'string'
+      return (typeof value === 'number' && Number.isFinite(value)) || DATE_SAMPLES.has(value)
   }
 }
 

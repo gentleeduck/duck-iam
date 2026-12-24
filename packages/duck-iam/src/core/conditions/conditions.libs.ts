@@ -86,8 +86,45 @@ export function operandHasType(kind: 'array' | 'number' | 'scalar' | 'string' | 
     case 'string':
       return typeof value === 'string'
     case 'temporal':
-      return typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value))
+      // SECURITY: text only in a form {@link dateTextEpoch} reads, so a literal the evaluator would read by the zone of
+      // the server, or read at all though it is no date, is refused where it is written.
+      return typeof value === 'string' ? Number.isFinite(dateTextEpoch(value)) : Number.isFinite(value)
   }
+}
+
+/** What an operand of each type must be, as a refusal says it. */
+export const OPERAND_WANTED: Readonly<Record<'array' | 'number' | 'scalar' | 'string' | 'temporal', string>> = {
+  array: 'a list of strings, booleans, null or finite numbers',
+  number: 'a finite number',
+  scalar: 'a string, a boolean, null or a finite number',
+  string: 'a string',
+  temporal: 'a finite number or a date string',
+}
+
+/**
+ * What is wrong with `value` as an operand of type `kind`, to follow "the operand" or "the value", or `undefined` when
+ * {@link operandHasType} takes it. A list names its first bad item and where it stands.
+ * NOTE: the evaluator and the validators both say it, and only on the way to a refusal.
+ */
+export function operandProblem(
+  kind: 'array' | 'number' | 'scalar' | 'string' | 'temporal',
+  value: unknown,
+): string | undefined {
+  if (operandHasType(kind, value)) return undefined
+  if (kind === 'array' && Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      if (!(i in value)) return `has a hole at index ${i}`
+      if (!isKeptScalar(value[i])) return `holds ${valueKind(value[i])} at index ${i}`
+    }
+  }
+  if (kind === 'temporal' && typeof value === 'string') return dateTextProblem(value)
+  return `is ${valueKind(value)}`
+}
+
+/** How a refusal names what `v` is: `NaN`, `Infinity` and `null` by name, anything else by its kind. */
+function valueKind(v: unknown): string {
+  if (v === null || v === undefined || (typeof v === 'number' && !Number.isFinite(v))) return String(v)
+  return kindOf(v)
 }
 
 /** LRU capacity of every compiled-regex cache, process-wide or per-Engine. */
@@ -422,13 +459,128 @@ function refuse(refused: Set<string>, pattern: string): typeof REFUSED {
 }
 
 /**
- * Epoch ms for `before`/`after`: numbers pass through, strings go through `Date.parse`, anything else is `NaN`.
- * SECURITY: `NaN` makes the comparison fail closed.
+ * Epoch ms for `before`/`after`: numbers pass through, text goes through {@link dateTextEpoch}, anything else is `NaN`.
+ * SECURITY: `NaN` makes the comparison fail closed, and the callers refuse it before.
  */
 function toEpoch(v: IamPrimitives.AttributeValue): number {
   if (typeof v === 'number') return v
-  if (typeof v === 'string') return Date.parse(v)
+  if (typeof v === 'string') return dateTextEpoch(v)
   return NaN
+}
+
+/**
+ * Epoch ms for date text in a form `before` and `after` read, or `NaN`: `YYYY-MM-DD`, which is midnight UTC as
+ * ECMAScript reads it, or that and `T` or a space, `HH:mm`, optional `:ss` and a fraction of up to nine digits, and `Z`
+ * or an offset as `+hh`, `+hhmm` or `+hh:mm`. The date must be a day of the calendar and the time a time of day.
+ * SECURITY: not `Date.parse`. It reads a date and time with no offset in the zone of the server, so a deny on
+ * `embargoUntil after now` fired up to fourteen hours early or late by where it ran. It reads text that is no date as
+ * one, `'1'` as 2001 and `'2027-02-30'` as 2 March, and V8 and JavaScriptCore read some forms differently. This reads
+ * the same instant on every runtime, or nothing.
+ * PERF: by character, faster than `Date.parse`, since a check may read a date four times.
+ */
+export function dateTextEpoch(text: string): number {
+  const n = text.length
+  if (n < 10 || text.charCodeAt(4) !== DASH || text.charCodeAt(7) !== DASH) return NaN
+  const year = digitsAt(text, 0, 4)
+  const month = digitsAt(text, 5, 2)
+  const day = digitsAt(text, 8, 2)
+  if (year < 0 || month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return NaN
+  const midnight = daysFromCivil(year, month, day) * DAY_MS
+  if (n === 10) return midnight
+  const between = text.charCodeAt(10)
+  if ((between !== UPPER_T && between !== SPACE) || n < 16 || text.charCodeAt(13) !== COLON) return NaN
+  const hour = digitsAt(text, 11, 2)
+  const minute = digitsAt(text, 14, 2)
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return NaN
+  let at = 16
+  let second = 0
+  let ms = 0
+  if (text.charCodeAt(at) === COLON) {
+    second = digitsAt(text, at + 1, 2)
+    if (second < 0 || second > 59) return NaN
+    at += 3
+    if (text.charCodeAt(at) === DOT) {
+      const first = ++at
+      while (at < n && at - first < 9 && digitsAt(text, at, 1) >= 0) at++
+      const count = at - first
+      if (count === 0) return NaN
+      ms = digitsAt(text, first, Math.min(count, 3)) * (count === 1 ? 100 : count === 2 ? 10 : 1)
+    }
+  }
+  // A date and time with no offset is refused; see `dateTextProblem`.
+  if (at === n) return NaN
+  const sign = text.charCodeAt(at)
+  let offset = 0
+  if (sign === UPPER_Z) {
+    if (at + 1 !== n) return NaN
+  } else if (sign === PLUS || sign === DASH) {
+    const hours = digitsAt(text, at + 1, 2)
+    const rest = n - at - 3
+    const minutes =
+      rest === 0
+        ? 0
+        : rest === 2
+          ? digitsAt(text, at + 3, 2)
+          : rest === 3 && text.charCodeAt(at + 3) === COLON
+            ? digitsAt(text, at + 4, 2)
+            : -1
+    if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return NaN
+    offset = (sign === DASH ? -1 : 1) * (hours * 60 + minutes)
+  } else {
+    return NaN
+  }
+  return midnight + ((hour * 60 + minute - offset) * 60 + second) * 1000 + ms
+}
+
+const DASH = 45
+const PLUS = 43
+const COLON = 58
+const DOT = 46
+const SPACE = 32
+const UPPER_T = 84
+const UPPER_Z = 90
+
+/** The number the `count` digits of `text` from `at` write, or `-1` where one is not a digit or not there. */
+function digitsAt(text: string, at: number, count: number): number {
+  let value = 0
+  for (let i = at; i < at + count; i++) {
+    const digit = text.charCodeAt(i) - 48
+    // `charCodeAt` past the end is `NaN`, which neither test below holds for.
+    if (!(digit >= 0 && digit <= 9)) return -1
+    value = value * 10 + digit
+  }
+  return value
+}
+
+/** Why date text is one {@link dateTextEpoch} refuses, or `undefined` when it reads it. Only on the way to a refusal. */
+export function dateTextProblem(text: string): string | undefined {
+  if (Number.isFinite(dateTextEpoch(text))) return undefined
+  // A date alone reads, so text that reads once `Z` is added holds a time with no offset.
+  if (Number.isFinite(dateTextEpoch(`${text}Z`))) {
+    return (
+      'is a date and time with no offset, which each server reads in its own time zone; add Z or an offset such as ' +
+      '+02:00, or pass epoch ms'
+    )
+  }
+  return 'is text that is not a date; write YYYY-MM-DD, or a date and time with Z or an offset, as 2026-07-04T10:00:00Z'
+}
+
+const DAY_MS = 86_400_000
+
+/** Days in `month` (1 to 12) of `year`, by the Gregorian calendar. */
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28
+  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31
+}
+
+/** Days from 1970-01-01 to a day of the Gregorian calendar, after Howard Hinnant's `days_from_civil`. */
+function daysFromCivil(year: number, month: number, day: number): number {
+  const y = month <= 2 ? year - 1 : year
+  const era = Math.floor(y / 400)
+  const yearOfEra = y - era * 400
+  const dayOfYear = Math.floor((153 * (month + (month > 2 ? -3 : 9)) + 2) / 5) + day - 1
+  const dayOfEra = yearOfEra * 365 + Math.floor(yearOfEra / 4) - Math.floor(yearOfEra / 100) + dayOfYear
+  return era * 146_097 + dayOfEra - 719_468
 }
 
 /** Shared `before`/`after` shape: both operands through {@link toEpoch}, fails closed unless both parsed. */
@@ -601,7 +753,9 @@ function unreadable(operator: AccessControl.Operator, v: IamPrimitives.Attribute
     case 'after':
       if (Number.isFinite(toEpoch(v))) return undefined
       if (typeof v === 'number') return 'is not a finite number'
-      return typeof v === 'string' ? 'is a string that is not a date' : `is ${kindOf(v)}, not a number or a date string`
+      return typeof v === 'string'
+        ? (dateTextProblem(v) ?? 'is text that is not a date')
+        : `is ${kindOf(v)}, not a number or a date string`
     default:
       return undefined
   }
@@ -891,11 +1045,10 @@ export function evalCondition(
     }
     const expected = OPERAND_TYPES.get(cond.operator)
     if (expected !== undefined && !operandHasType(expected, condVal)) {
-      const wanted = expected === 'temporal' ? 'a number or ISO-8601 string' : `a ${expected}`
       throwIamError('IAM_CONDITION_OPERAND_TYPE', {
         field: cond.field,
         operator: cond.operator,
-        detail: `expects ${wanted} operand, got ${typeof condVal}`,
+        detail: `expects ${OPERAND_WANTED[expected]}; ${isUserSourcedValue(cond.value) ? `operand reference ${JSON.stringify(cond.value)}` : 'the operand'} ${operandProblem(expected, condVal) ?? 'is refused'}`,
       })
     }
     // SECURITY: an operand read from the request must compare as well as a field must. `deny if environment.now after

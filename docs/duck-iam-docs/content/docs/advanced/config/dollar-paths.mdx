@@ -156,7 +156,7 @@ The subject's department must match the resource's.
 .when((w) => w.check('subject.attributes.suspendedUntil', 'after', '$environment.now'))
 ```
 
-Both sides are coerced to epoch milliseconds: numbers pass through and ISO-8601 strings are parsed. A string that does not parse, or a field of any other type, makes the comparison `false`. An operand of any other type throws `IAM_CONDITION_OPERAND_TYPE`.
+Both sides are read as epoch milliseconds: a finite number passes through, and date text is parsed. Date text is `YYYY-MM-DD`, or a date and time with `Z` or an offset, such as `2026-07-04T10:00:00Z` or `2026-07-04 10:00:00+02:00`. Text in any other form, a date and time with no offset included, and a value of any other type throw `IAM_CONDITION_OPERAND_TYPE` on either side, so a policy with a deny votes deny. An absent field makes the comparison `false`.
 
 ## Gotchas
 
