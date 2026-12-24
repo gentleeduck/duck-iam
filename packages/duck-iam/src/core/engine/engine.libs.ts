@@ -121,6 +121,18 @@ export function detachedDecision(decision: AccessControl.IDecision): AccessContr
 }
 
 /**
+ * A copy of a condition group, as {@link detachedDecision} copies a rule's: what the evaluator reads of each group and
+ * leaf, also when a class defines it as a getter, and every value a leaf holds that is a list or a plain object.
+ * SECURITY: the policy made of the roles is frozen, and a permission's conditions are the adapter's own objects. A
+ * custom adapter that answers with the rows it keeps found them frozen, so its next edit threw or was dropped.
+ */
+export function detachedConditions<T extends AccessControl.ICondition | AccessControl.IConditionGroup>(
+  conditions: T,
+): T {
+  return copiesOfStored([[conditions, 'condition']])[0] as T
+}
+
+/**
  * A copy of an `explain()` trace that its caller may write to. SECURITY: see {@link detachedDecision}. Besides the rule
  * that decided, the trace names the deciding rule of each policy and the list each condition expected, all of them
  * what the cached policies hold.
@@ -159,6 +171,14 @@ function hasClassField(value: object, key: string): boolean {
     if (Object.hasOwn(from, key)) return true
   }
   return false
+}
+
+/** Sets on `to` each mark `from` holds: a field of its own under a symbol, enumerable, and not a getter. */
+function copyMarks(from: object, to: object): void {
+  for (const mark of Object.getOwnPropertySymbols(from)) {
+    const field = Object.getOwnPropertyDescriptor(from, mark)
+    if (field?.enumerable === true && 'value' in field) Reflect.set(to, mark, field.value)
+  }
 }
 
 /** Sets `key` of a copy. NOTE: as in copyPlain, an own `__proto__` key stays a key. */
@@ -227,6 +247,9 @@ function copiesOfStored(roots: readonly (readonly [value: unknown, held: Held])[
     for (const key in from) {
       if (Object.hasOwn(from, key)) fill(to, key, (from as Record<string, unknown>)[key], heldAt(held, key))
     }
+    // The package marks a condition whose value is text and no reference under a symbol of its own, which `for...in`
+    // does not see. Lost, the copy would read such a value, a scope that starts with `$`, as a path.
+    if (held === 'condition') copyMarks(from, to)
     if (held === 'value' || isPlain(from)) continue
     // A getter of the class, or a field it does not list, which `for...in` does not see.
     for (const key of READ_OF[held]) {

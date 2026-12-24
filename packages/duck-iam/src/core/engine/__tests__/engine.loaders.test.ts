@@ -206,6 +206,37 @@ describe('loadRbacPolicy', () => {
     expect(loadRbacPolicy(deps, before).rules).toHaveLength(1)
     expect(loadRbacPolicy(deps, after).rules).toHaveLength(0)
   })
+
+  // A custom adapter may answer with the rows it keeps and edit them in place later. The freeze is the engine's, so it
+  // lands on a copy; frozen, the adapter's own edit threw in strict code and was dropped in sloppy code.
+  it("freezes a copy of a permission's conditions, never the adapter's own", async () => {
+    class Leaf {
+      get field(): string {
+        return 'resource.attributes.ownerId'
+      }
+      readonly operator = 'eq'
+      readonly value = '$subject.id'
+    }
+    const leaf = { field: 'resource.attributes.status', operator: 'in', value: ['draft'] }
+    const classLeaf = new Leaf()
+    const conditions = { all: [leaf, classLeaf] } as unknown as AccessControl.IConditionGroup
+    const deps = makeDeps()
+    deps.adapter.listRoles = async () => [
+      { id: 'editor', name: 'editor', permissions: [{ action: 'delete', resource: 'post', conditions }] },
+    ]
+    const policy = loadRbacPolicy(deps, await loadRoles(deps))
+    for (const own of [conditions, conditions.all, leaf, leaf.value, classLeaf])
+      expect(Object.isFrozen(own)).toBe(false)
+    const [, copy] = (policy.rules[0]?.conditions as { all: AccessControl.IConditionGroup[] }).all
+    expect(Object.isFrozen(copy)).toBe(true)
+    // The copy still reads what the evaluator reads, the getters of a class included.
+    expect(copy).toEqual({
+      all: [
+        { field: 'resource.attributes.status', operator: 'in', value: ['draft'] },
+        { field: 'resource.attributes.ownerId', operator: 'eq', value: '$subject.id' },
+      ],
+    })
+  })
 })
 
 describe('loadAllPolicies', () => {

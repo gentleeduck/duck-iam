@@ -9,7 +9,14 @@ import { resolveEffectiveRoles, rolesToPolicy } from '../rbac'
 import { namedScope } from '../rbac/rbac.libs'
 import type { AccessControl, IamAdapter, IamRequest } from '../types'
 import type { IEngineInFlightBag, ISingleFlightSlot } from './engine.invalidation'
-import { deepFreezePolicy, runSingleFlight, runSingleFlightKeyed, withHeldRoles, withRoles } from './engine.libs'
+import {
+  deepFreezePolicy,
+  detachedConditions,
+  runSingleFlight,
+  runSingleFlightKeyed,
+  withHeldRoles,
+  withRoles,
+} from './engine.libs'
 import type { IIamCachesForStats } from './engine.stats'
 
 /** Everything a loader needs. The engine builds one bag per instance and shares it across every loader. */
@@ -464,10 +471,15 @@ export async function resolveSubject<
 
 /**
  * The synthetic policy role definitions compile to, so RBAC and ABAC share one evaluation path.
- * SECURITY: deep-frozen; every evaluation shares it, so an in-place mutation would rewrite the model.
+ * SECURITY: deep-frozen; every evaluation shares it, so an in-place mutation would rewrite the model. Each rule holds a
+ * copy of its permission's conditions, so the freeze reaches no object of the adapter's: a custom adapter that answers
+ * with the rows it keeps may still edit them.
  */
 export function rbacPolicyOf(roles: AccessControl.IRole[], scopeMode: 'flat' | 'hierarchical'): AccessControl.IPolicy {
-  return deepFreezePolicy(rolesToPolicy(roles, scopeMode))
+  const policy = rolesToPolicy(roles, scopeMode)
+  // In place, as the rule keeps the role it came from under a mark no spread copies.
+  for (const rule of policy.rules) Object.assign(rule, { conditions: detachedConditions(rule.conditions) })
+  return deepFreezePolicy(policy)
 }
 
 /**

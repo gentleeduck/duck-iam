@@ -79,7 +79,7 @@ The loaders compose:
 | Merged policies | policies + RBAC policy | Merged policies |
 | Subject | `getSubjectRoles`, `getSubjectAttributes`, roles, optional `getSubjectScopedRoles` and `getSubjectGrantBoundary` | Subject |
 
-The RBAC policy is [deep-frozen](/duck-iam/core/roles/roles-to-policy) before being cached, so a consumer mutating a rule from a cached policy throws in strict mode rather than silently poisoning every subsequent evaluation.
+The RBAC policy is [deep-frozen](/duck-iam/core/roles/roles-to-policy) before being cached, so a consumer mutating a rule from a cached policy throws in strict mode rather than silently poisoning every subsequent evaluation. Its rules hold a copy of each permission's conditions, so the freeze never reaches the role rows your adapter returned, and a custom adapter that keeps its rows in memory may still edit them.
 
 ### Subject resolution
 

@@ -640,7 +640,10 @@ directly assigned ids alone.
   grant and nothing else. Up to 6.0.0 the freeze recursed without a bound, so a
   role about 2,500 groups deep overflowed the stack and every check in
   development mode denied. A condition's `value` list is not frozen, as it was
-  not in 6.0.0, so a write into one is not caught.
+  not in 6.0.0, so a write into one is not caught. Each rule holds a copy of its
+  permission's conditions (`detachedConditions`), so the freeze lands on the
+  engine's own objects. Up to 6.0.0 it froze the adapter's, and a custom adapter
+  that answers `listRoles()` with the rows it keeps could no longer edit them.
 
 Two mechanisms guard the subject cache:
 
