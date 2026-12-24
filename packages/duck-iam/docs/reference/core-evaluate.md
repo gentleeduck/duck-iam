@@ -830,6 +830,12 @@ Notes per family:
   and `not_contains`, so the same type confusion cannot bypass one in each
   direction. An absent field is a different case: an empty list contains
   nothing, so `not_contains` holds.
+- **`in`/`nin` read a list that arrives as text as one value.** Text is a
+  scalar to them, so a `groups` claim of `'banned,staff'` is not `in
+  ['banned']`, and `nin ['banned']` holds. They cannot refuse a text field, since
+  `tier in ['gold', 'silver']` is their normal use. Split such a claim before the
+  check, or write the deny with `contains`, which refuses a field that is not a
+  list.
 - **`in`/`nin` require every operand element to be a scalar**, not just the
   container (`operandHasType('array', v)`), because the membership check is
   `includes`. An array of objects matched nothing by reference and quietly
