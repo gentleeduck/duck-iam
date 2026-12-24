@@ -374,6 +374,36 @@ describe("a $-reference that resolves to '' is no prefix and no suffix", () => {
     }).toEqual({ empty: false, other: false, own: true })
   })
 
+  // `contains` and `not_contains` are list membership, never a search in text, so every text holding `''` gives them
+  // nothing to match: a text field is refused whatever the operand, and a list holds `''` or does not.
+  it.each(['contains', 'not_contains'] as const)(
+    "%s with a reference that brings '' does not search the text",
+    (operator) => {
+      const cond: AccessControl.ICondition = {
+        field: 'resource.attributes.path',
+        operator,
+        value: '$subject.attributes.homePrefix',
+      }
+      expect(() => evalCondition(holding(''), cond)).toThrow('IAM_CONDITION_OPERAND_TYPE')
+      const tagged = (tags: string[]): IamRequest.IAccessRequest => ({
+        ...holding(''),
+        resource: { attributes: { path: tags }, type: 'post' },
+      })
+      expect([evalCondition(tagged(['a', '']), cond), evalCondition(tagged(['a']), cond)]).toEqual(
+        operator === 'contains' ? [true, false] : [false, true],
+      )
+    },
+  )
+
+  it("matches refuses any reference as its pattern, '' included", () => {
+    const cond: AccessControl.ICondition = {
+      field: 'resource.attributes.path',
+      operator: 'matches',
+      value: '$subject.attributes.homePrefix',
+    }
+    expect(() => evalCondition(holding(''), cond)).toThrow('IAM_CONDITION_USER_SOURCED_PATTERN')
+  })
+
   it("CONTROL: a literal '' is the author's, and eq still compares a '' a reference brings", () => {
     expect(evalCondition(holding(''), { field: 'resource.attributes.path', operator: 'starts_with', value: '' })).toBe(
       true,
