@@ -259,7 +259,7 @@ interface IMetricsEvent<TAction, TResource> {
 | `allowed` | Final verdict. `false` on every error path. |
 | `durationMs` | Milliseconds from the start of the evaluation to this event, the awaited `beforeEvaluate`, `afterEvaluate` and `onDeny` included. Loading the subject is not in it. |
 | `mode` | `'development'` or `'production'`. |
-| `failOpen` | `true` when an allow rests on `defaultEffect: 'allow'`, because nothing applied to the request or because something that applies did not decide. Always `false` for a deny. |
+| `failOpen` | `true` when an allow rests on `defaultEffect: 'allow'`, because nothing applied to the request or because something that applies did not decide. Always `false` for a deny. Under `policyCombine: 'allow-overrides'`, `false` when a rule allowed, since that allow decides on its own. |
 
 ```ts
 new IamEngine({

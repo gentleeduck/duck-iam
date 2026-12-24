@@ -91,6 +91,12 @@ describe.each(['and', 'allow-overrides'] as const)('every mix of votes under %s'
           if (effects.length === 0) effects.push(defaultEffect)
           const allowed = combine === 'and' ? !effects.includes('deny') : effects.includes('allow')
           const onDefault = votes.length === 0 || votes.includes('default')
+          // Under allow-overrides an allow by a rule decides whatever the fallback says, so nothing rests on it.
+          const failOpen =
+            allowed &&
+            onDefault &&
+            defaultEffect === 'allow' &&
+            !(combine === 'allow-overrides' && votes.includes('allow'))
 
           const table = compileTable(roles, policies, combine)
           const signals: { failOpen?: boolean } = {}
@@ -99,11 +105,12 @@ describe.each(['and', 'allow-overrides'] as const)('every mix of votes under %s'
             errors++
           }
           expect(lookup(table, 'read', 'post', request, defaultEffect, onError, signals), mix).toBe(allowed)
-          expect(signals.failOpen ?? false, mix).toBe(allowed && onDefault && defaultEffect === 'allow')
+          expect(signals.failOpen ?? false, mix).toBe(failOpen)
           expect(errors, mix).toBe(cell[2] + roleErrors + residual[2])
-          expect(evaluate([rolesToPolicy(roles), ...policies], request, defaultEffect, combine).allowed, mix).toBe(
-            allowed,
-          )
+          const interpreted: { failOpen?: boolean } = {}
+          const all = [rolesToPolicy(roles), ...policies]
+          expect(evaluate(all, request, defaultEffect, combine, undefined, interpreted).allowed, mix).toBe(allowed)
+          expect(interpreted.failOpen ?? false, mix).toBe(failOpen)
           mixes++
         }
       }

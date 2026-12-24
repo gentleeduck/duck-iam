@@ -162,12 +162,22 @@ describe('failOpen is not raised where the allow is real', () => {
   })
 })
 
-// The interpreter stops at the first allow, so it never reaches a defaulting sibling after it. The table keeps no
-// order between policies: it counts every allow, and reports the sibling.
-describe('allow-overrides: an explicit allow before a defaulting policy', () => {
-  it('is raised by the table alone', () => {
-    const { slow, fast } = run([allowRule, denyBanned('p1')], 'allow', 'allow-overrides')
+// Under allow-overrides an allow by a rule decides whatever the fallback says, so the allow does not rest on it. The
+// table raised failOpen for a defaulting sibling all the same, and the interpreter did when the sibling came first.
+describe('allow-overrides: an explicit allow beside a defaulting policy', () => {
+  it.each([
+    ['after it', [allowRule, denyBanned('p1')]],
+    ['before it', [denyBanned('p1'), allowRule]],
+    ['before it, with a rule that may throw', [denyByReference, allowRule]],
+  ])('raises nothing, with the explicit allow %s', (_, policies) => {
+    const { slow, fast } = run(policies, 'allow', 'allow-overrides')
     expect(slow).toEqual({ allowed: true, failOpen: false })
+    expect(fast).toEqual({ allowed: true, failOpen: false })
+  })
+
+  it('is still raised under and, where the defaulting policy could have denied', () => {
+    const { slow, fast } = run([denyBanned('p1'), allowRule], 'allow', 'and')
+    expect(slow).toEqual({ allowed: true, failOpen: true })
     expect(fast).toEqual({ allowed: true, failOpen: true })
   })
 })

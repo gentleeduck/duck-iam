@@ -208,9 +208,11 @@ export function lookup(
   votes |= residualVotes(table.residualPolicies, req, defaultEffect, caches, onPolicyError)
 
   const onDefault = votes === 0 || (votes & UNDECIDED) !== 0
+  // Under allow-overrides an allow by a rule decides whatever the fallback says, so the verdict does not rest on it.
+  const ruleOverrides = table.policyCombine === 'allow-overrides' && (votes & ALLOW) !== 0
   if (onDefault) votes |= defaultEffect === 'allow' ? ALLOW : DENY
   // NOTE: 'first-applicable' would fold as 'and' (stricter); `IamEngine._getCompiledTable` keeps it off this path.
   const allowed = table.policyCombine === 'allow-overrides' ? (votes & ALLOW) !== 0 : (votes & DENY) === 0
-  if (signals && allowed && onDefault && defaultEffect === 'allow') signals.failOpen = true
+  if (signals && allowed && onDefault && !ruleOverrides && defaultEffect === 'allow') signals.failOpen = true
   return allowed
 }

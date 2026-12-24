@@ -158,6 +158,29 @@ function allowedByDefaultEffect(decision: AccessControl.IDecision): boolean {
   return decision.allowed && decision.rule === undefined && decision.applicable !== false
 }
 
+/**
+ * Whether a policy of `policies` from `from` on allows by one of its rules. Read only to say whether an allow under
+ * `allow-overrides` rests on the fallback, so a policy that throws is reported to no one, and counts as no such allow.
+ * PERF: run only when signals are asked for and the first allow came from the fallback.
+ */
+function laterAllowsByRule(
+  policies: readonly AccessControl.IPolicy[],
+  from: number,
+  request: IamRequest.IAccessRequest,
+  defaultEffect: AccessControl.Effect,
+  caches: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> } | undefined,
+): boolean {
+  for (let i = from; i < policies.length; i++) {
+    try {
+      const decision = evaluatePolicy(policies[i]!, request, defaultEffect, caches)
+      if (decision.allowed && decision.rule !== undefined && decision.applicable !== false) return true
+    } catch {
+      // Indeterminate, which is no allow by a rule.
+    }
+  }
+  return false
+}
+
 /** The cross-policy fallback decision {@link evaluate} returns when nothing decided; only `reason` varies by caller. */
 function defaultDecision(
   defaultEffect: AccessControl.Effect,
@@ -254,11 +277,15 @@ export function evaluate(
 
   if (combine === 'allow-overrides') {
     let lastDeny: AccessControl.IDecision | null = null
-    for (const policy of policies) {
-      const decision = safeEval(policy)
+    for (let i = 0; i < policies.length; i++) {
+      const decision = safeEval(policies[i]!)
       if (decision.applicable === false) continue
       if (decision.allowed) {
-        if (signals && allowedByDefaultEffect(decision)) signals.failOpen = true
+        // An allow by a rule decides whatever the fallback says, so the verdict rests on the fallback only when no
+        // policy after this one allows by a rule. Those are read only to say so, and report nothing.
+        if (signals && allowedByDefaultEffect(decision)) {
+          if (!laterAllowsByRule(policies, i + 1, request, defaultEffect, caches)) signals.failOpen = true
+        }
         return { ...decision, duration: performance.now() - start }
       }
       lastDeny = decision

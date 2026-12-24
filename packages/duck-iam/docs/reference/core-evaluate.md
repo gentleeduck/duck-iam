@@ -1260,16 +1260,21 @@ system opens up, and the boolean verdict hides it.
 
 `failOpen` is never set on a deny verdict. An allow rule in one policy does not
 clear it for another: under `'and'` every vote has to be an allow, so one that
-fell back is enough.
+fell back is enough. Under `'allow-overrides'` it is the other way round: an
+allow by a rule decides whatever the fallback says, so the flag stays down when
+one is there. Before 6.0.1 both engines raised it there all the same, the table
+always and the interpreter when the policy that fell back came first.
 
 `onMetrics` gets the same flag in both modes, because a metric that moves in
 development and not in production is worse than no metric.
 `failopen-signal.test.ts` runs a 40-case dev/prod parity matrix over policyCombine ×
 defaultEffect × policy set, and the random comparison in
-`verdict-differential.test.ts` covers the rest. Under `'allow-overrides'` the
-interpreter stops at the first allow, while the table reads every vote and so can
-raise the flag for a policy the interpreter never reached. Development reports
-what either of them raised.
+`verdict-differential.test.ts` covers the rest, and `compiled.votes.test.ts`
+holds both engines to the same flag on every mix of votes. Under
+`'allow-overrides'` the interpreter stops at the first allow; when that allow
+came from the fallback, and only when signals are asked for, it reads the
+policies after it to see whether one allows by a rule, reporting nothing they
+throw. Development reports what either of them raised.
 
 `IVoteSource` (`evaluate.ts`) is the per-policy half of the same mechanism:
 `evaluatePolicyFast` cannot carry "this vote came from the fallback" in a

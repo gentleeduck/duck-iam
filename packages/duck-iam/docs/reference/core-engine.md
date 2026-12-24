@@ -788,7 +788,8 @@ precisely because role permissions are allow-only — there is no deny to lose.
 `lookup` and `evaluate` both thread a `signals: { failOpen?: boolean }` bag,
 raised only when the verdict is **allow** and a vote for it came from the
 `defaultEffect` fallback rather than a rule, or nothing voted at all. It is never
-raised on a deny.
+raised on a deny, and under `'allow-overrides'` it is not raised when a rule
+allowed, since that allow decides on its own.
 
 The value reaches `onMetrics` as `IMetricsEvent.failOpen`. Chart it: it is how
 you detect silent policy-set breakage — a broken adapter, a mass deletion,

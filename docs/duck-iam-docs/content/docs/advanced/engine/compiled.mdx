@@ -327,7 +327,7 @@ Only which kinds of vote were cast matters, not how many or in what order, so a 
 const allowed = policyCombine === 'allow-overrides' ? (votes & ALLOW) !== 0 : (votes & DENY) === 0
 ```
 
-With `'allow-overrides'` one allow is enough. Otherwise one deny refuses. If nobody voted, the verdict is `defaultEffect`. When an allow rests on `defaultEffect`, through an undecided vote or because nobody voted, the engine raises the `failOpen` signal that surfaces in `onMetrics`.
+With `'allow-overrides'` one allow is enough. Otherwise one deny refuses. If nobody voted, the verdict is `defaultEffect`. When an allow rests on `defaultEffect`, through an undecided vote or because nobody voted, the engine raises the `failOpen` signal that surfaces in `onMetrics`. Under `'allow-overrides'` an allow vote from a rule decides on its own, so the signal stays down when there is one.
 
 ### The flat policies' votes
 

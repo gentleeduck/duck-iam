@@ -180,7 +180,7 @@ The combine semantics are identical; the mechanics differ in two visible ways. T
 | `'first-applicable'` | supported | cannot be represented; the table is skipped, and the constructor refuses the pair in production |
 | `'allow-overrides'` | first allow wins, stops | every vote is collected first, then one allow is enough |
 
-The compiled lookup collects the votes of the flat policies with a rule for the request, one vote of the roles, and one per residual policy that could not be flattened. An abstention is not a vote, and a policy that applies but does not decide votes `defaultEffect`. `'and'` allows when no vote is a deny, `'allow-overrides'` when at least one is an allow. When nobody voted, the verdict is `defaultEffect`. An allow that rests on `defaultEffect` raises the same `failOpen` signal.
+The compiled lookup collects the votes of the flat policies with a rule for the request, one vote of the roles, and one per residual policy that could not be flattened. An abstention is not a vote, and a policy that applies but does not decide votes `defaultEffect`. `'and'` allows when no vote is a deny, `'allow-overrides'` when at least one is an allow. When nobody voted, the verdict is `defaultEffect`. An allow that rests on `defaultEffect` raises the same `failOpen` signal. Under `'allow-overrides'` an allow from a rule decides on its own, so the signal stays down when one voted.
 
 <Callout tone="info" title="Both paths are held to the same answer">
 `compiled.differential.test.ts` and `compiled.combine-invariance.test.ts` run the compiled path against the reference evaluator across generated policy sets and assert identical verdicts, including for NotApplicable cases. A disagreement is a bug in the compiler, not a documented mode difference.
