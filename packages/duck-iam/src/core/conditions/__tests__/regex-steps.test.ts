@@ -155,7 +155,8 @@ const FINE: Record<string, readonly string[]> = {
   'long texts of one kind': [raw`^.{1,255}$`, raw`a{1,1000}`, raw`a{100000000}`, raw`^[\w-]{1,64}$`, raw`^\s*\S+\s*$`],
   'parts that ignore case': [
     raw`(?i:^admin-)`,
-    raw`^(?i:admin|editor)$`,
+    // One group per branch: V8 before 15.0 misreads `^(?i:admin|editor)$`, which is refused for that.
+    raw`^(?:(?i:admin)|(?i:editor))$`,
     raw`(?i:^.*admin.*$)`,
     raw`^(?i:[a-z0-9._%+-]+)@example\.com$`,
   ],

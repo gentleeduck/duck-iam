@@ -202,3 +202,56 @@ describe('validatePolicy() - malformed conditions', () => {
     }
   })
 })
+
+// SECURITY: an adapter throws for a stored row it cannot read, and that denies every check for everyone until the row is
+// fixed. A pattern 6.0.0 accepted and this release refuses is refused again where it is evaluated, so the row is read
+// and its policy denies where it would have used it. A write still refuses it.
+describe('a stored row that holds only what this release newly refuses is still read', () => {
+  const misread = String.raw`^(?i:admin|[a-z]+-ops)$`
+  const holding = (value: string) => ({
+    ...validPolicy,
+    rules: [
+      {
+        ...validPolicy.rules[0],
+        conditions: { all: [{ field: 'subject.attributes.team', operator: 'matches', value }] },
+      },
+    ],
+  })
+  const roleHolding = (value: string) => ({
+    ...validRole,
+    permissions: [
+      {
+        action: 'read',
+        conditions: { all: [{ field: 'subject.attributes.team', operator: 'matches', value }] },
+        resource: 'post',
+      },
+    ],
+  })
+
+  it('validatePolicy and validateRole refuse it, naming the rewrite', () => {
+    for (const result of [validatePolicy(holding(misread)), validateRole(roleHolding(misread))]) {
+      expect(result.valid).toBe(false)
+      expect(result.issues).toEqual([
+        expect.objectContaining({
+          code: 'ERR_REGEX_CATASTROPHIC',
+          message: expect.stringContaining('(?:(?i:admin)|(?i:[a-z]+-ops))'),
+        }),
+      ])
+    }
+  })
+
+  it('parsePolicyRow and parseRoleRow read it', () => {
+    const policy = holding(misread)
+    const role = roleHolding(misread)
+    expect(parsePolicyRow(policy)).toBe(policy)
+    expect(parseRoleRow(role)).toBe(role)
+  })
+
+  it('CONTROL: a row that also holds what 6.0.0 refused is still not read', () => {
+    expect(parsePolicyRow(holding('(a+)+'))).toBeNull()
+    expect(parseRoleRow(roleHolding('(a+)+'))).toBeNull()
+    const both = holding(misread)
+    both.rules[0] = { ...both.rules[0], priority: Number.NaN } as never
+    expect(parsePolicyRow(both)).toBeNull()
+  })
+})

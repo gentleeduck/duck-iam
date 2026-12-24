@@ -1094,6 +1094,18 @@ such a `^`, also inside a lookahead and inside `(?m:`, since Node 24 and 25 do n
 always apply a modifier where it is written. A lookbehind is read backwards and is
 not slowed, and neither is a `$`.
 
+`findMisreadModifier` runs last and refuses a modifier group that names `i`, as
+`(?i:`, `(?is:` and `(?-i:` do, and holds a `|` at any depth. The modifiers
+proposal applies the flag to every branch, and JavaScriptCore and V8 15 do. V8
+14.8 and older, on Node 25, Cloudflare Workers and Chrome 148, read a class in a
+later branch with the case told apart, and older V8 more than that. So
+`^(?i:admin|[a-z]+-ops)$` missed `DEV-OPS` and skipped a deny there, and
+`^(?i:x|[^A-Z])$` matched `q`. It is a refusal for correctness, not cost, so its
+reason (`MISREAD_MODIFIER_REASON`) names the rewrite, one group per branch:
+`^(?:(?i:admin)|(?i:[a-z]+-ops))$`. Running last means a pattern refused for this
+alone is one 6.0.0 accepted, and `validatePolicy` marks that issue so a stored
+row that holds it is still read (`isReadableWhenStored`).
+
 A part that repeats more than once and reads no character, such as `(?:\b)+`,
 `()*` or `(?=a){2}`, means the same written once. Bun 1.4 runs every step of a
 pattern that holds one about six times slower than Node does, which the count does

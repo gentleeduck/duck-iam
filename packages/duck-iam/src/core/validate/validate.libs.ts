@@ -1,6 +1,7 @@
 import {
   detectCatastrophicRegex,
   MAX_CONDITION_DEPTH,
+  MISREAD_MODIFIER_REASON,
   OPERAND_TYPES,
   operandHasType,
   VALUELESS_OPERATORS,
@@ -191,6 +192,28 @@ function nullOperandNote(operator: unknown, value: unknown): string {
   return `; its operand holds null, so "${operator}" is ${always ? 'true' : 'false'} for every request`
 }
 
+/**
+ * Errors a stored row may carry and still be read: what 6.0.0 accepted and this release refuses on a write.
+ * SECURITY: an adapter throws for a row it cannot read, and that denies every check, for everyone, until the row is
+ * fixed. The evaluator refuses what each of these names on its own, as Indeterminate, so the policy holding it is read
+ * and denies where it would have used it. `savePolicy`, `saveRole` and an import still refuse it.
+ */
+const storedReadable = new WeakSet<IamValidate.IIssue>()
+
+/** Marks `issue` as one a stored row may carry and still be read; see {@link storedReadable}. */
+function readableWhenStored(issue: IamValidate.IIssue): IamValidate.IIssue {
+  storedReadable.add(issue)
+  return issue
+}
+
+/**
+ * Whether a stored row that carries `issue` may still be read: a warning, or an error that names only what this
+ * release newly refuses; see {@link storedReadable}.
+ */
+export function isReadableWhenStored(issue: IamValidate.IIssue): boolean {
+  return issue.type !== 'error' || storedReadable.has(issue)
+}
+
 /** Keys `POLICY_JSON_SCHEMA` declares on a leaf condition. */
 const CONDITION_KEYS: ReadonlySet<string> = new Set(['field', 'operator', 'value'])
 
@@ -322,12 +345,13 @@ export function validateConditionItem(input: unknown, path: string, issues: IamV
     if (obj.operator === 'matches' && typeof obj.value === 'string' && !obj.value.startsWith('$')) {
       const result = detectCatastrophicRegex(obj.value)
       if (!result.safe) {
-        issues.push({
+        const issue: IamValidate.IIssue = {
           type: 'error',
           code: 'ERR_REGEX_CATASTROPHIC',
           message: `Condition "matches" pattern rejected: ${result.reason}`,
           path: `${path}.value`,
-        })
+        }
+        issues.push(result.reason === MISREAD_MODIFIER_REASON ? readableWhenStored(issue) : issue)
       } else if (!isCompilableRegex(obj.value)) {
         // An uncompilable pattern is refused at evaluation (Indeterminate); catch it here where the author sees it.
         issues.push({

@@ -8,6 +8,7 @@ import {
   checkKnownKeys,
   hasControlChar,
   isPlainObjectLike as isPlainObject,
+  isReadableWhenStored,
   POLICY_KEYS,
   POLICY_LIMITS,
   TARGET_KEYS,
@@ -656,6 +657,8 @@ export function validateRole(input: unknown): IamValidate.IResult {
 
 /**
  * Parse a single policy row from `unknown`; returns the typed row or `null` on validation failure.
+ * A row whose only errors name what 6.0.0 accepted and this release refuses on a write is read: the evaluator refuses
+ * that part on its own, so the policy denies where it would have used it (see `isReadableWhenStored`).
  * NOTE: the unions are TS-only and trusted at the adapter boundary, not checked at runtime.
  *
  * @template TAction   - Action string union.
@@ -667,7 +670,7 @@ export function parsePolicyRow<
   TResource extends string = string,
   TRole extends string = string,
 >(raw: unknown): AccessControl.IPolicy<TAction, TResource, TRole> | null {
-  if (!validatePolicy(raw).valid) return null
+  if (!validatePolicy(raw).issues.every(isReadableWhenStored)) return null
   return raw as AccessControl.IPolicy<TAction, TResource, TRole>
 }
 
@@ -678,6 +681,6 @@ export function parseRoleRow<
   TRole extends string = string,
   TScope extends string = string,
 >(raw: unknown): AccessControl.IRole<TAction, TResource, TRole, TScope> | null {
-  if (!validateRole(raw).valid) return null
+  if (!validateRole(raw).issues.every(isReadableWhenStored)) return null
   return raw as AccessControl.IRole<TAction, TResource, TRole, TScope>
 }

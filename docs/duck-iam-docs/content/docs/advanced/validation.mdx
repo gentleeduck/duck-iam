@@ -388,6 +388,11 @@ export function parsePolicyRow<
 
 Runs `validatePolicy` and returns the typed row when `valid` is `true`, `null` otherwise.
 Warnings do not cause a `null`; it gates on `valid`, so a `BROAD_ALLOW` policy still parses.
+One kind of error does not cause a `null` either: one that names what 6.0.0 accepted and
+6.0.1 refuses on a write, which is a `matches` pattern with a modifier group that names `i`
+and holds a `|`. The evaluator refuses that pattern on its own, so the policy is read and
+denies where it would have used it. A `null` would make an adapter throw for the whole store,
+and deny every check for everyone. `savePolicy` and an import still refuse such a row.
 It returns the *identical object* on success (a validated narrowing, not a copy or a
 normaliser) and replaces the `validatePolicy(row)`-then-cast pattern that was a
 type-safety hole at every adapter boundary.
@@ -440,6 +445,7 @@ The checks run in this order, so the most specific `reason` wins:
 | A `^` after a part that can read a character, e.g. `a?^b` | `` `^` after a part that can read a character (e.g. `a?^b`) - write it first; slow to compile `` |
 | Any other pattern that can take more than 500 million steps on a value of 2,048 characters, e.g. `(\d+)(\d+)x` | ``too many ways to split a value between its parts (e.g. `.*foo.*$` or `(\d+)(\d+)x`) - backtracking risk`` |
 | Any other pattern that V8 would take as long to compile, e.g. 30 optional letters in a row | ``too many ways to read 8 characters in a row (e.g. 30 optional letters) - slow to compile`` |
+| A modifier group that names `i` and holds a `\|` at any depth, e.g. `^(?i:admin\|[a-z]+-ops)$`, which V8 before 15.0 reads differently from other runtimes | ``a modifier group that names `i` holds a `\|` (e.g. `^(?i:admin\|[a-z]+-ops)$`) - V8 before 15.0, as on Node 24 and 25 and Cloudflare Workers, reads some of its branches with the case told apart; write one group per branch, as `^(?:(?i:admin)\|(?i:[a-z]+-ops))$` `` |
 | Otherwise | `{ safe: true }` |
 
 `a{5}` (an exact count) is not a range. The pattern is read the way `RegExp` reads it, so the
@@ -661,7 +667,8 @@ definePolicy('p1')
   are screened; a policy `id` or `name` and a rule `id` are not. Screen those in your admin form: a control
   character is invisible in a UI, so the id reads as a different id than it is.
 - **`parsePolicyRow` returns the row when only warnings fired.** It gates on `valid`, not
-  on `issues.length`.
+  on `issues.length`. It also returns a row whose only errors name what 6.0.1 newly refuses
+  on a write, so a store written by 6.0.0 still loads.
 - **The generics are not enforced.** `parsePolicyRow<TAction>` narrows the TypeScript
   type; the runtime never checks the strings.
 - **`conditions` is required on a rule.** Use `{ all: [] }` for an unconditional rule; the

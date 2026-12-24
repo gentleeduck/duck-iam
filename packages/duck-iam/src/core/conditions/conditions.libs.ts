@@ -170,8 +170,33 @@ export function detectCatastrophicRegex(pattern: string): { safe: boolean; reaso
     findAdjacentRepeats(branches, charsOf) ??
     findRepeatChain(branches, charsOf) ??
     findLateStart(branches) ??
-    findTooManySteps(branches, charsOf)
+    findTooManySteps(branches, charsOf) ??
+    // Last, so a pattern refused for this alone is one that 6.0.0 accepted; see `isReadableWhenStored`.
+    findMisreadModifier(branches)
   return reason === null ? { safe: true } : { safe: false, reason }
+}
+
+/** What {@link detectCatastrophicRegex} answers for a pattern {@link findMisreadModifier} refuses. */
+export const MISREAD_MODIFIER_REASON =
+  'a modifier group that names `i` holds a `|` (e.g. `^(?i:admin|[a-z]+-ops)$`) - V8 before 15.0, as on Node 24 and ' +
+  '25 and Cloudflare Workers, reads some of its branches with the case told apart; write one group per branch, as ' +
+  '`^(?:(?i:admin)|(?i:[a-z]+-ops))$`'
+
+/**
+ * Finds a modifier group that names `i`, as `(?i:`, `(?is:` or `(?-i:` do, and holds a `|` at any depth.
+ * SECURITY: the modifiers proposal applies the flag to every branch, and JavaScriptCore and V8 15 do. V8 14.8 and
+ * older read a class in a later branch with the case told apart, and older V8 more than that, so `^(?i:admin|[a-z]+-ops)$`
+ * missed `DEV-OPS` on Node 25 and Workers and skipped the deny on it, and `^(?i:x|[^A-Z])$` matched `q`. A pattern
+ * must decide the same on every runtime. One modifier group per branch reads right on all of them.
+ */
+function findMisreadModifier(branches: Branches): string | null {
+  for (const part of partsOf(branches)) {
+    if (part.kind !== 'group' || !/^\(\?[a-z-]*i[a-z-]*:/.test(part.source)) continue
+    if (part.branches.length > 1 || partsOf(part.branches).some((inner) => inner.branches.length > 1)) {
+      return MISREAD_MODIFIER_REASON
+    }
+  }
+  return null
 }
 
 /**

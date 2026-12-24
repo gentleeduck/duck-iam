@@ -431,12 +431,18 @@ function parseRoleRow<TAction, TResource, TRole, TScope>(raw: unknown): AccessCo
 | `validatePolicy` | `unknown` — a store row, an admin form payload, parsed JSON — plus an optional declared vocabulary | `IResult` | never; `validate-boundary-robustness.test.ts` pins that for malformed rule rows |
 | `validateRole` | `unknown` | `IResult` | never — every path returns an `IResult`, including the `!isPlainObject` early return in `validate.ts` |
 | `validateRoles` | `unknown` rows, plus an optional declared vocabulary | `IResult` | never — a row that is not an `IRole` is reported as an `INVALID_TYPE` issue (`validate.ts`), not thrown |
-| `parsePolicyRow` | `unknown` | the row itself (same reference) when `valid`, else `null` | never |
+| `parsePolicyRow` | `unknown` | the row itself (same reference) when `valid`, or when its only errors are ones `isReadableWhenStored` lets through, else `null` | never |
 | `parseRoleRow` | `unknown` | ditto | never |
 
 `parsePolicyRow` returns the *identical object* on success — it is a validated
 narrowing, not a copy or a normaliser. Warning-level issues do not stop it: a
-`BROAD_ALLOW` policy still parses (`validate-rows.test.ts`).
+`BROAD_ALLOW` policy still parses (`validate-rows.test.ts`). Nor does an error
+that names what 6.0.0 accepted and 6.0.1 refuses on a write, a `matches`
+pattern with a modifier group that names `i` and holds a `|`. `validate.libs.ts`
+marks such an issue in a `WeakSet` (`isReadableWhenStored`). The evaluator
+refuses the pattern on its own, so the row is read and its policy denies where
+it would have used it, and an adapter does not throw for the whole store.
+`savePolicy`, `saveRole` and an import still refuse it.
 
 Nothing here throws by design. The reason is stated at
 `validate-boundary-robustness.test.ts`: these are the boundary functions for
