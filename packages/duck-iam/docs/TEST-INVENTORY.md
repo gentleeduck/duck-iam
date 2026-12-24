@@ -165,7 +165,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/admin-star-scope.test.ts` | 7 | admin refuses a "*" scope on a grant |
 | `core/engine/__tests__/admin-write-cache-coherence.test.ts` | 7 | a long-lived engine after every admin write |
 | `core/engine/__tests__/admin.batch.test.ts` | 18 | IAdmin batch writes |
-| `core/engine/__tests__/broken-adapter-fail-closed.test.ts` | 26 | a broken store read |
+| `core/engine/__tests__/broken-adapter-fail-closed.test.ts` | 30 | a broken store read |
 | `core/engine/__tests__/compile-failure-is-reported.test.ts` | 149 | a compile failure fails closed and is reported |
 | `core/engine/__tests__/compiled.errors.test.ts` | 30 | compileTable throws IAM_POLICY_COMPILE_FAILED for a shape it cannot walk |
 | `core/engine/__tests__/condition-path-dead-on-arrival.test.ts` | 15 | a condition reading a path that can never resolve is reported |
@@ -474,7 +474,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 282 |
 | Adapters | 58 | 2751 |
 | Clients | 12 | 149 |
-| Core | 195 | 4823 |
+| Core | 195 | 4827 |
 | Devtools | 16 | 329 |
 | Invalidators | 14 | 183 |
 | Observability | 3 | 24 |
@@ -482,4 +482,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 148 |
 | Package surface | 13 | 174 |
 | Other | 1 | 4 |
-| **Total** | **364** | **10414** |
+| **Total** | **364** | **10418** |

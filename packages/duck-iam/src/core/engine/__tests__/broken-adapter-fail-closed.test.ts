@@ -371,3 +371,107 @@ describe('an answer of the wrong shape from a custom adapter is refused, and the
     expect(await engine.can('u1', 'read', post)).toBe(true)
   })
 })
+
+// A role list the checks refuse is not cached, so the next read can answer another. One check must never close its
+// subject over the refused list and evaluate the next one: a subject closed without an `inherits` edge misses the deny
+// on the role the edge leads to.
+describe('a refused role list decides nothing', () => {
+  const post = { attributes: {}, type: 'post' }
+  const staff: AccessControl.IRole = {
+    id: 'staff',
+    inherits: ['suspended'],
+    name: 'staff',
+    permissions: [{ action: 'read', resource: 'post' }],
+  }
+  const suspended: AccessControl.IRole = { id: 'suspended', name: 'suspended', permissions: [] }
+  const ban: AccessControl.IPolicy = {
+    algorithm: 'deny-overrides',
+    id: 'ban',
+    name: 'ban',
+    rules: [
+      { actions: ['*'], conditions: { all: [] }, effect: 'deny', id: 'ban-r', priority: 1, resources: ['*'] },
+      { actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'ban-a', priority: 0, resources: ['*'] },
+    ],
+    targets: { roles: ['suspended'] },
+  }
+
+  /** A store whose first `listRoles()` holds `staff` twice, the last copy without its edge; then the right list. */
+  function flakyStore() {
+    const adapter = new IamMemoryAdapter({ assignments: { u1: ['staff'] }, policies: [ban], roles: [staff, suspended] })
+    let reads = 0
+    const flaky = new Proxy(adapter, {
+      get(target, prop, receiver) {
+        const real = Reflect.get(target, prop, receiver)
+        if (prop !== 'listRoles') return real
+        return async (...args: unknown[]) => {
+          const good = (await real.apply(target, args)) as AccessControl.IRole[]
+          return reads++ === 0 ? [...good, { ...staff, inherits: [] }] : good
+        }
+      },
+    })
+    return flaky
+  }
+
+  it.each([
+    ['production', {}],
+    ['development', { mode: 'development' as const }],
+  ])('%s: can() denies a subject closed over it, and no later check reads that subject', async (_mode, config) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const engine = new IamEngine({ adapter: flakyStore(), cacheTTL: 600, ...config })
+    expect(await engine.getEffectiveRoles('u1').catch(() => 'refused')).toBe('refused')
+    const first = await engine.can('u1', 'read', post)
+    expect(await engine.can('u1', 'read', post)).toBe(false)
+    expect(first).toBe(false)
+  })
+
+  it('authorize() with a hook denies a subject closed over it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const engine = new IamEngine({ adapter: flakyStore(), cacheTTL: 600, hooks: { beforeEvaluate: (req) => req } })
+    const decision = await engine.authorize({
+      action: 'read',
+      resource: post,
+      subject: { attributes: {}, id: 'u1', roles: ['staff'] },
+    })
+    expect(typeof decision === 'boolean' ? decision : decision.allowed).toBe(false)
+  })
+})
+
+// A grant is read once. A class whose `role` and `scope` are getters on its prototype is read through them, as the
+// check reads it, and its values are what the engine holds, not what a copy of its own fields would hold.
+describe('a scoped grant made of a class', () => {
+  class Grant {
+    #reads = 0
+    get role(): string {
+      return 'banned'
+    }
+    get scope(): string {
+      // A second read answers another scope: the engine must hold the one it checked.
+      return this.#reads++ === 0 ? 'org-1' : 'org-2'
+    }
+  }
+
+  it('is held at the scope its getter gave, and its deny applies there', async () => {
+    const member: AccessControl.IRole = {
+      id: 'member',
+      name: 'member',
+      permissions: [{ action: 'read', resource: 'post' }],
+    }
+    const banned: AccessControl.IRole = { id: 'banned', name: 'banned', permissions: [] }
+    const ban: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'ban',
+      name: 'ban',
+      rules: [
+        { actions: ['*'], conditions: { all: [] }, effect: 'deny', id: 'ban-r', priority: 1, resources: ['*'] },
+        { actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'ban-a', priority: 0, resources: ['*'] },
+      ],
+      targets: { roles: ['banned'] },
+    }
+    const adapter = new IamMemoryAdapter({ assignments: { u1: ['member'] }, policies: [ban], roles: [member, banned] })
+    vi.spyOn(adapter, 'getSubjectScopedRoles').mockImplementation(async () => [new Grant()] as never)
+    const engine = new IamEngine({ adapter, cacheTTL: 600 })
+    expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' }, undefined, 'org-1')).toBe(false)
+    expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' }, undefined, 'org-2')).toBe(true)
+    expect(await engine.getEffectiveRoles('u1', 'org-1')).toEqual(['member', 'banned'])
+  })
+})

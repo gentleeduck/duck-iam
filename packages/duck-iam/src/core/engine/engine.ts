@@ -1619,8 +1619,9 @@ export class IamEngine<
     await preloadEngine({
       loadForChecks: () => this._loadForChecks(),
       // The stored ones alone: the policy generated from the roles may hold more rules than an operator's.
-      loadPolicies: () => loadPolicies(this._loaderDeps()),
-      loadRoles: () => this._loadRoles(),
+      // Raw, so a list the checks refuse is handed on and the validators can name every row in it.
+      loadPolicies: () => loadPolicies(this._loaderDeps(), true),
+      loadRoles: () => loadRoles(this._loaderDeps(), true),
       loadValidator: opts.validator === true,
     })
   }

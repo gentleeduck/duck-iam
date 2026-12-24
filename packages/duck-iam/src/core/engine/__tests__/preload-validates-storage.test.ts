@@ -165,7 +165,8 @@ describe('preload is the only check on rows the write path never saw', () => {
         'role at index 2: Role must have a non-empty string "id"',
       ],
     })
-    expect(heard).toEqual(['<unnamed>'])
+    // Each list is refused as it loads, so each is reported: the policies by the row, the roles as the RBAC policy.
+    expect([...heard].sort()).toEqual(['<unnamed>', '__rbac__'])
   })
 
   it('throws what else keeps the checks from being ready, once every row is valid', async () => {
