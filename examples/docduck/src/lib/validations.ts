@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { MEMBER_ROLES } from './access-model'
 
 export const loginSchema = z.object({
   email: z.string().email('Invalid email address'),
@@ -24,6 +25,9 @@ export const inviteMemberSchema = z.object({
   email: z.string().email('Invalid email address'),
   role: z.enum(['viewer', 'editor', 'admin'], { message: 'Invalid role' }),
 })
+
+/** A role a member action may name. The `role-ceiling` policy decides who may grant which. */
+export const memberRoleSchema = z.enum(MEMBER_ROLES, { message: 'Invalid role' })
 
 export const createDocumentSchema = z.object({
   title: z.string().min(1, 'Title is required').max(100, 'Title too long'),

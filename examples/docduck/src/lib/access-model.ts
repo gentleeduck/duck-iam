@@ -21,7 +21,8 @@ export interface DocDuckContext {
   resource: {
     type: string
     id?: string
-    attributes: { ownerId: string; isPublic: boolean }
+    /** `rank` is on a member action's resource only, for the `role-ceiling` policy. */
+    attributes: { ownerId: string; isPublic: boolean; rank: number }
   }
   environment: Record<string, never>
 }
@@ -69,6 +70,15 @@ export const owner = access.defineRole('owner').name('Owner').inherits('admin').
 
 export const allRoles = [viewer, editor, admin, owner]
 
+/** The roles a member can hold, lowest first. */
+export const MEMBER_ROLES = ['viewer', 'editor', 'admin', 'owner'] as const
+
+/** A role's rank: its place in `MEMBER_ROLES`, viewer lowest. A role this list lacks ranks above them all. */
+export function rankOf(role: string): number {
+  const rank = (MEMBER_ROLES as readonly string[]).indexOf(role)
+  return rank === -1 ? MEMBER_ROLES.length : rank
+}
+
 // ── ABAC Policies ──────────────────────────────────────────────────
 
 export const docOwnershipPolicy = access
@@ -101,15 +111,59 @@ export const publicDocsPolicy = access
   )
   .build()
 
-// NOTE: these policies are defined but NOT seeded to the DB, because they are
-// stricter than they read. The engine AND-combines all policies, and one that
-// covers a request without deciding it answers the default, deny. So
-// `doc-ownership` refuses editors their own documents too, and `public-docs`
-// refuses everyone the private ones. To use one, give it an allow rule without
-// conditions for what it should let through. Requests outside its targets are
-// not affected.
-// For this example, RBAC roles provide all needed permissions.
-export const allPolicies: (typeof docOwnershipPolicy)[] = []
+// Role changes have a ceiling, the rule the duck-iam examples keep: you may
+// grant or take away only roles ranked below your own, so nobody can promote
+// themselves, change their own role, or change a member ranked at or above
+// them. The member actions put `rank` on the resource, the higher of the role
+// they grant and the member's current one. Each deny rule names the roles that
+// outrank one rank, and nobody outranks owner, so no member action makes a
+// second owner. A check without a `rank`, such as the workspace layout's
+// permission map, sees only the allow rule: may this user manage members at all.
+export const roleCeilingPolicy = access
+  .definePolicy('role-ceiling')
+  .name('Change only roles ranked below your own')
+  .target({ actions: ['manage'], resources: ['member'] })
+  .algorithm('deny-overrides')
+  .rule('allow-manage-members', (r) => r.allow().on('manage').of('member'))
+  .rule('viewer-needs-editor-or-above', (r) =>
+    r
+      .deny()
+      .on('manage')
+      .of('member')
+      .when((w) => w.gte('resource.attributes.rank', rankOf('viewer')).not((n) => n.roles('editor', 'admin', 'owner'))),
+  )
+  .rule('editor-needs-admin-or-above', (r) =>
+    r
+      .deny()
+      .on('manage')
+      .of('member')
+      .when((w) => w.gte('resource.attributes.rank', rankOf('editor')).not((n) => n.roles('admin', 'owner'))),
+  )
+  .rule('admin-needs-owner', (r) =>
+    r
+      .deny()
+      .on('manage')
+      .of('member')
+      .when((w) => w.gte('resource.attributes.rank', rankOf('admin')).not((n) => n.role('owner'))),
+  )
+  .rule('nobody-outranks-owner', (r) =>
+    r
+      .deny()
+      .on('manage')
+      .of('member')
+      .when((w) => w.gte('resource.attributes.rank', rankOf('owner'))),
+  )
+  .build()
+
+// NOTE: `doc-ownership` and `public-docs` are defined but NOT seeded to the
+// DB, because they are stricter than they read. The engine AND-combines all
+// policies, and one that covers a request without deciding it answers the
+// default, deny. So `doc-ownership` refuses editors their own documents too,
+// and `public-docs` refuses everyone the private ones. To use one, give it an
+// allow rule without conditions for what it should let through. Requests
+// outside its targets are not affected. `role-ceiling` has that allow rule.
+// For everything else in this example, RBAC roles provide the permissions.
+export const allPolicies = [roleCeilingPolicy]
 
 // ── Permission checks for the frontend ─────────────────────────────
 

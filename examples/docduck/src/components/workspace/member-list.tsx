@@ -7,6 +7,8 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { Can } from '@/lib/access-client'
+import { MEMBER_ROLES, rankOf } from '@/lib/access-model'
+import { useWorkspace } from './workspace-provider'
 
 interface Member {
   id: string
@@ -20,8 +22,6 @@ interface Props {
   onRoleChange: (memberId: string, newRole: string) => void
   onRemove: (memberId: string) => void
 }
-
-const ROLES = ['viewer', 'editor', 'admin', 'owner']
 
 const roleBadgeVariant: Record<string, 'default' | 'secondary' | 'destructive' | 'outline' | 'warning'> = {
   owner: 'default',
@@ -40,6 +40,18 @@ function getInitials(name: string): string {
 }
 
 export function MemberList({ members, onRoleChange, onRemove }: Props) {
+  // The controls follow the role ceiling the member actions enforce: you change only members ranked below you, never
+  // yourself, and only to a role below your own. The server decides; this only hides what it would refuse.
+  const { membership } = useWorkspace()
+  const ownRank = (MEMBER_ROLES as readonly string[]).indexOf(membership.role)
+  const assignable = MEMBER_ROLES.filter((role) => rankOf(role) < ownRank)
+  const canChange = (member: Member) => member.userId !== membership.userId && rankOf(member.role) < ownRank
+  const badge = (member: Member) => (
+    <Badge variant={roleBadgeVariant[member.role] ?? 'outline'} className="capitalize">
+      {member.role}
+    </Badge>
+  )
+
   return (
     <Card>
       <div className="divide-y">
@@ -58,42 +70,41 @@ export function MemberList({ members, onRoleChange, onRemove }: Props) {
             </div>
 
             <div className="flex items-center gap-2">
-              <Can
-                action="manage"
-                resource="member"
-                fallback={
-                  <Badge variant={roleBadgeVariant[member.role] ?? 'outline'} className="capitalize">
-                    {member.role}
-                  </Badge>
-                }>
-                <select
-                  value={member.role}
-                  onChange={(e) => onRoleChange(member.id, e.target.value)}
-                  className="rounded-md border bg-background px-2 py-1 text-sm">
-                  {ROLES.map((r) => (
-                    <option key={r} value={r}>
-                      {r}
-                    </option>
-                  ))}
-                </select>
+              <Can action="manage" resource="member" fallback={badge(member)}>
+                {canChange(member) ? (
+                  <select
+                    value={member.role}
+                    onChange={(e) => onRoleChange(member.id, e.target.value)}
+                    className="rounded-md border bg-background px-2 py-1 text-sm">
+                    {assignable.map((r) => (
+                      <option key={r} value={r}>
+                        {r}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  badge(member)
+                )}
               </Can>
 
               <Can action="manage" resource="member">
-                <TooltipProvider>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="h-8 w-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
-                        onClick={() => onRemove(member.id)}>
-                        <TrashIcon className="h-4 w-4" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>Remove member</TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
+                {canChange(member) && (
+                  <TooltipProvider>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          onClick={() => onRemove(member.id)}>
+                          <TrashIcon className="h-4 w-4" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>Remove member</TooltipContent>
+                    </Tooltip>
+                  </TooltipProvider>
+                )}
               </Can>
             </div>
           </div>

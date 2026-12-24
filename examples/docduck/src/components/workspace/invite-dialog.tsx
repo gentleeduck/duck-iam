@@ -5,7 +5,9 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { MEMBER_ROLES, rankOf } from '@/lib/access-model'
 import { inviteMemberSchema } from '@/lib/validations'
+import { useWorkspace } from './workspace-provider'
 
 interface Props {
   onInvite: (email: string, role: string) => Promise<void>
@@ -15,6 +17,10 @@ interface Props {
 export function InviteDialog({ onInvite, onClose }: Props) {
   const [loading, setLoading] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
+  // An invite grants a role, so it meets the same ceiling as a role change: only roles ranked below your own.
+  const { membership } = useWorkspace()
+  const ownRank = (MEMBER_ROLES as readonly string[]).indexOf(membership.role)
+  const roles = inviteMemberSchema.shape.role.options.filter((role) => rankOf(role) < ownRank)
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -63,10 +69,15 @@ export function InviteDialog({ onInvite, onClose }: Props) {
           </div>
           <div className="space-y-2">
             <Label htmlFor="role">Role</Label>
-            <select id="role" name="role" className="w-full rounded-md border bg-background px-3 py-2 text-sm">
-              <option value="viewer">Viewer</option>
-              <option value="editor">Editor</option>
-              <option value="admin">Admin</option>
+            <select
+              id="role"
+              name="role"
+              className="w-full rounded-md border bg-background px-3 py-2 text-sm capitalize">
+              {roles.map((role) => (
+                <option key={role} value={role}>
+                  {role}
+                </option>
+              ))}
             </select>
             {errors.role && <p className="text-destructive text-xs">{errors.role}</p>}
           </div>
