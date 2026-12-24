@@ -57,13 +57,41 @@ export function assertOwnRequest(request: IamRequest.IAccessRequest): void {
   assertOwnFields(request.subject, SUBJECT_FIELDS, 'subject.')
 }
 
+/**
+ * What is wrong with a bag of attributes a request hands over, if anything. Left out, or `null`, it is none. An
+ * instance of a class is read as an object.
+ * SECURITY: a condition reads an attribute by its key. A promise, a `Map`, a `Set`, a list, text or a function holds
+ * no such key, so a deny on one was skipped while an allow on the type still applied.
+ */
+function bagProblem(name: string, bag: unknown): string | undefined {
+  if (bag == null) return undefined
+  if (typeof bag !== 'object') return `\`${name}\` is not an object`
+  if (Array.isArray(bag)) return `\`${name}\` is a list, not an object`
+  if (bag instanceof Map || bag instanceof Set)
+    return `\`${name}\` is a ${bag instanceof Map ? 'Map' : 'Set'}, not an object`
+  if (isPromiseLike(bag)) return `\`${name}\` is a promise: await it first`
+  return undefined
+}
+
+/**
+ * Whether `bag` is a promise, or holds a `then` method of its own.
+ * NOTE: reads no getter. A server gate already read the `then` of an answer once, to tell a promise from a value, and a
+ * getter there runs once a check.
+ */
+function isPromiseLike(bag: object): boolean {
+  if (bag instanceof Promise) return true
+  return Object.hasOwn(bag, 'then') && typeof Object.getOwnPropertyDescriptor(bag, 'then')?.value === 'function'
+}
+
 /** What is wrong with a request that cannot be read. Left out, or `null`, an optional field is none. */
 function requestProblem(
-  { action, resource, scope, subject }: IamRequest.IAccessRequest,
+  { action, environment, resource, scope, subject }: IamRequest.IAccessRequest,
   loaded: boolean,
 ): string | undefined {
   if (typeof action !== 'string') return '`action` is not a string'
   if (typeof resource.type !== 'string') return '`resource.type` is not a string'
+  const bag = bagProblem('resource.attributes', resource.attributes) ?? bagProblem('environment', environment)
+  if (bag !== undefined) return bag
   if (resource.id != null && typeof resource.id !== 'string') return '`resource.id` is not a string'
   if (scope != null && typeof scope !== 'string') return '`scope` is not a string'
   if (subject.id != null && typeof subject.id !== 'string') return '`subject.id` is not a string'
@@ -76,6 +104,8 @@ function requestProblem(
   // PERF: the engine checked the id of a subject it loaded before the load, and kept the fast path for its roles.
   if (loaded) return undefined
   if (subject.id != null && !isKeepableText(subject.id)) return unkeptRequestText('subject.id', subject.id)
+  const attributes = bagProblem('subject.attributes', subject.attributes)
+  if (attributes !== undefined) return attributes
   // NOTE: the roles are asked only to be well-formed, as the load asks of the grants it reads, so a check with a hook
   // answers as one without. They are compared with nothing a store keeps, and no request scope that holds U+0000, or
   // starts with U+FEFF or U+FFFE, gets this far.
@@ -115,6 +145,10 @@ function illFormedScopedRole(scopedRoles: unknown): string | undefined {
  * roles on every check: only the resource was handed over.
  */
 export function assertReadableRequest(request: IamRequest.IAccessRequest, loaded = false): void {
+  // SECURITY: text, or a list, has no roles and no attributes, so it read as a subject that no deny names.
+  if (typeof request.subject !== 'object' || request.subject === null || Array.isArray(request.subject)) {
+    throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: ['`subject` is not an object'] })
+  }
   if (!loaded) assertOwnRequest(request)
   assertOwnFields(request.resource, RESOURCE_FIELDS, 'resource.')
   const problem = requestProblem(request, loaded)

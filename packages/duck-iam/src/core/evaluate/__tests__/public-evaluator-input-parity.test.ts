@@ -123,3 +123,75 @@ describe('the public evaluators give a request with no clock the current time, a
     expect(iamEvaluatePolicyFast(p, req)).toBe(true)
   })
 })
+
+// A condition reads an attribute by its key. A promise, a Map, a Set, a list, text or a function holds no such key, so
+// a deny on one was skipped while an allow on the type still applied.
+describe('the engine and the public evaluators refuse a bag of attributes that is no object', () => {
+  const denyOn = (field: string) =>
+    policy([
+      ALLOW_ALL,
+      { ...ALLOW_ALL, conditions: { all: [{ field, operator: 'eq', value: true }] }, effect: 'deny', id: 'locked' },
+    ])
+  const BAGS: [string, () => unknown][] = [
+    ['a promise', () => Promise.resolve({ locked: true })],
+    ['a Map', () => new Map([['locked', true]])],
+    ['a Set', () => new Set(['locked'])],
+    ['a list', () => [true]],
+    ['text', () => 'locked'],
+    ['a function', () => Object.assign(() => true, { locked: true })],
+  ]
+  const PLACES: [string, string, (bag: unknown) => IamRequest.IAccessRequest][] = [
+    [
+      'resource.attributes',
+      'resource.attributes.locked',
+      (bag) => request({ resource: { attributes: bag as never, type: 'post' } }),
+    ],
+    ['environment', 'environment.locked', (bag) => request({ environment: bag as never })],
+    [
+      'subject.attributes',
+      'subject.attributes.locked',
+      (bag) => request({ subject: { ...SUBJECT, attributes: bag as never } }),
+    ],
+  ]
+  const CASES = PLACES.flatMap(([place, field, make]) =>
+    BAGS.map(([what, bag]) => [place, what, field, make, bag] as const),
+  )
+
+  it.each(CASES)('`%s` as %s', async (place, _, field, make, bag) => {
+    const p = denyOn(field)
+    const refused = (fn: () => unknown) => {
+      try {
+        fn()
+        return undefined
+      } catch (err) {
+        return hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') ? err.meta : err
+      }
+    }
+    const expected = { issues: [expect.stringContaining(`\`${place}\``)], kind: 'request' }
+    expect(refused(() => iamEvaluate([p], make(bag())))).toEqual(expected)
+    expect(refused(() => iamEvaluatePolicy(p, make(bag())))).toEqual(expected)
+    expect(refused(() => iamEvaluatePolicyFast(p, make(bag())))).toEqual(expected)
+    expect(refused(() => explainEvaluation([p], make(bag()), 'deny', SUBJECT_INFO))).toEqual(expected)
+    if (place !== 'subject.attributes') expect((await engineDecision(p, make(bag()))).allowed).toBe(false)
+  })
+
+  it('takes an instance of a class, and null or no bag as none', async () => {
+    class Bag {
+      locked = true
+    }
+    const p = denyOn('resource.attributes.locked')
+    const req = request({ resource: { attributes: new Bag() as never, type: 'post' } })
+    expect(iamEvaluate([p], req).allowed).toBe(false)
+    expect((await engineDecision(p, req)).allowed).toBe(false)
+    for (const none of [null, undefined]) {
+      expect(iamEvaluate([p], request({ environment: none as never })).allowed).toBe(true)
+      expect(iamEvaluate([p], request({ resource: { attributes: none as never, type: 'post' } })).allowed).toBe(true)
+    }
+  })
+
+  it('refuses a subject that is no object', () => {
+    for (const subject of ['u1', 5, [SUBJECT]]) {
+      expect(() => iamEvaluate([policy([ALLOW_ALL])], request({ subject: subject as never }))).toThrow()
+    }
+  })
+})
