@@ -13,6 +13,7 @@ import type { IEngineInFlightBag, ISingleFlightSlot } from './engine.invalidatio
 import {
   deepFreezePolicy,
   detachedConditions,
+  enrichSubjectWithScopedRoles,
   runSingleFlight,
   runSingleFlightKeyed,
   withHeldRoles,
@@ -689,6 +690,94 @@ function heldThenClosed(
   return roles === assigned ? closed : [...roles]
 }
 
+/** What a subject held before the engine closed it over `inherits`, and the role list it was closed over. */
+export interface IClosureInputs {
+  readonly over: readonly AccessControl.IRole[]
+  readonly roles: readonly string[]
+  readonly scopedRoles: readonly IamRequest.IScopedRole[] | undefined
+}
+
+/**
+ * {@link IClosureInputs} of each subject {@link resolveSubject} made, so a check can close its roles again.
+ * PERF: one entry a load, gone with the subject.
+ */
+const closureInputs = new WeakMap<IamRequest.ISubject, IClosureInputs>()
+
+/** What `subject`, one {@link resolveSubject} made, held before it was closed over `inherits`, if it is one. */
+export function closureInputsOf(subject: IamRequest.ISubject): IClosureInputs | undefined {
+  return closureInputs.get(subject)
+}
+
+/** What a check closes a subject's roles from, again, once `beforeEvaluate` has run. */
+export interface IHandedRoles {
+  /** The roles the subject held before the engine closed them: what its caller gave, or what the store grants. */
+  readonly given: readonly unknown[]
+  /** The scoped roles likewise. */
+  readonly givenScoped: unknown
+  /** The roles the hook was handed, closed and merged, as they were before it ran. */
+  readonly handed: readonly unknown[]
+}
+
+/**
+ * `subject` with its roles closed over `inherits` against `allRoles`, the rows the check evaluates, and the scoped
+ * roles merged at `scope`: from `given` and `givenScoped`, as the engine closes them before `beforeEvaluate`. With
+ * `handed`, what the hook returned is read against what it was handed: a role it added is closed too, a role it took
+ * away stays away, and the roles the engine had added are made again. The scoped roles it returns are the ones the
+ * check reads, but only those it was given are merged. `closeScoped` when the scoped roles are closed with no scope
+ * too, as for a subject {@link resolveSubject} made.
+ * SECURITY: closed before the hook, against the rows read then, the roles kept an `inherits` edge a write removed
+ * while the hook ran or the table loaded, a role the hook pushed missed the denies aimed at the roles it inherits, and
+ * a scope the hook set was evaluated with the scoped roles of the one the call named.
+ */
+export function rederivedSubject(
+  deps: IClosingDeps,
+  subject: IamRequest.ISubject,
+  allRoles: readonly AccessControl.IRole[],
+  inputs: IHandedRoles,
+  hooked: boolean,
+  scope: string | undefined,
+  closeScoped: boolean,
+): IamRequest.ISubject {
+  const byId = rolesById(allRoles)
+  const held = subject.roles
+  let base: readonly string[] = inputs.given as readonly string[]
+  let removed: Set<unknown> | undefined
+  if (hooked) {
+    const given = new Set(inputs.given)
+    const handed = new Set(inputs.handed)
+    const kept = new Set<unknown>(held)
+    base = held.filter((role) => given.has(role) || !handed.has(role))
+    for (const role of handed) {
+      if (kept.has(role)) continue
+      removed ??= new Set()
+      removed.add(role)
+    }
+  }
+  const roles =
+    textListProblem('subject.roles', base) === undefined && holdsAnHeir(byId, base)
+      ? heldThenInherited(deps, allRoles, byId, base)
+      : base
+  const given = inputs.givenScoped as readonly IamRequest.IScopedRole[] | undefined
+  const scoped =
+    (closeScoped || scope != null) && Array.isArray(given) && holdsAnHeir(byId, given)
+      ? (closedScopedRows(deps, allRoles, byId, given) ?? given)
+      : given
+  let merged = roles
+  if (scope != null && scoped?.length !== 0) {
+    merged = enrichSubjectWithScopedRoles(
+      withHeldRoles(subject, roles, scoped as IamRequest.IScopedRole[]),
+      scope,
+      deps.scopeMode,
+      deps.scopeCombine,
+    ).roles
+  }
+  const away = removed
+  const final = away === undefined ? merged : merged.filter((role) => !away.has(role))
+  const scopedRoles = hooked ? subject.scopedRoles : scoped
+  if (scopedRoles === undefined || scopedRoles === subject.scopedRoles) return withRoles(subject, final)
+  return withHeldRoles(subject, final, scopedRoles)
+}
+
 /** The cached role list, or `undefined` when it has to be loaded. PERF: read without a promise. */
 export function cachedRoles(
   deps: Pick<IIamLoaderDeps<string, string, string, string>, 'roleCache'>,
@@ -776,6 +865,8 @@ export async function resolveSubject<
       // A boundary that is no moment, such as `NaN`, is ignored; the role list still lapses when it does.
       notAfter = Number.isFinite(nextChange) ? nextChange : rolesLapse
       const subject: IamRequest.ISubject = { id: subjectId, roles, scopedRoles, attributes }
+      const given = new Set(assignedRoles).size === assignedRoles.length ? assignedRoles : [...new Set(assignedRoles)]
+      closureInputs.set(subject, { over: allRoles, roles: given, scopedRoles: grants })
       return subject
     },
     (subject) => deps.subjectCache.set(subjectId, subject, notAfter),

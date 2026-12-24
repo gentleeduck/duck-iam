@@ -328,34 +328,50 @@ flowchart TD
     L --> M["_emitMetrics(req, allowed, t0, failOpen)"]
 ```
 
-Between `B` and `C`, a subject the caller built gets the roles it inherits
-(`closedSubject` in `engine.loaders.ts`), against the cached role list. Its
-`roles` are closed over `inherits`, and with a scope each of its `scopedRoles`
-too, by the rule of section 9.1. So an inherited role that declares a scope of
-its own is held at that scope, also when no scoped role given is there, and its
-permissions and the policies that target it apply there, as in `can()`. Up to
-6.0.0 `authorize()` held it nowhere. The roles given keep their places and the
-inherited ones are appended, so a condition that reads one by its place still
-finds it. A subject whose roles inherit nothing is passed on as it is. Up to
-6.0.0 there was no closure here, so a deny whose `targets.roles` or
-`subject.roles` condition names an inherited role was skipped. Roles that are
-not a list of text are left for `beforeEvaluate` to repair, and what it returns
-is closed after `F`. A role a hook adds is taken as it is, as in `can()`. A role
-nothing defines is not reported here, since the ids come from the caller. When
-no role list is cached, the list is read with the rest of the rows the check
-evaluates (`_readRows`): the table is built, or under `'first-applicable'` the
-merged policies are loaded, and the subject is closed over the roles they were
-made from. The check then evaluates those rows, so it reads the list once, as
-6.0.0 did. With `beforeEvaluate` wired, only the list is read before `E`
-(`_rolesToClose`), and the rows the check evaluates are read at `N`, after the
-hook, as 6.0.0 read them. A hook can take any time, so a write that landed while
-it ran applies to the check, published or not, and so does a `cacheTTL` that
-lapsed. At `cacheTTL: 0` the list is then read twice, and the table built once.
-When the table was dropped between the read and the evaluation, as by an
-invalidation, the check reads the rows again. The role list is read before `J`:
-when it is not cached and the adapter fails, a request with the reserved token
-is denied as an evaluation error, and `onError` gets the failure. With no hook
-wired that is so too when the table cannot be built.
+A subject the caller built gets the roles it inherits (`closedSubject` in
+`engine.loaders.ts`). Its `roles` are closed over `inherits`, and with a scope
+each of its `scopedRoles` too, by the rule of section 9.1. So an inherited role
+that declares a scope of its own is held at that scope, also when no scoped role
+given is there, and its permissions and the policies that target it apply there,
+as in `can()`. Up to 6.0.0 `authorize()` held it nowhere. The roles given keep
+their places and the inherited ones are appended, so a condition that reads one
+by its place still finds it. A subject whose roles inherit nothing is passed on
+as it is. Up to 6.0.0 there was no closure here, so a deny whose `targets.roles`
+or `subject.roles` condition names an inherited role was skipped. A role nothing
+defines is not reported here, since the ids come from the caller.
+
+The roles are closed at `N`, over the role list that the rows the check
+evaluates were made from, after the last read (`_evaluated`). The table is
+built, or under `'first-applicable'` the merged policies are loaded, and the
+subject is closed over the roles they were made from, so the check reads the
+list once, as 6.0.0 did. Nothing awaits between the closure, the merge of the
+scoped roles and the evaluation, and the scope is read once for both
+(`requestAt`): a request of a class, or a getter, could answer another scope at
+each read, and the roles merged at one scope would be evaluated at another. When
+the table was dropped between the read and the evaluation, as by an
+invalidation, the check reads the rows again.
+
+With `beforeEvaluate` wired, the roles are closed and the scoped roles merged
+before `E` as well, against the cached role list or one read then, so the hook
+sees them (`_handOver`). The engine keeps what the subject held before that, and
+what the hook was handed. At `N` it closes the roles again from that, over the
+rows read after the hook (`rederivedSubject`). So a role the hook pushed gets
+what it inherits, an inherited role it took away stays away, and an `inherits`
+edge removed while the hook ran grants nothing. A hook can take any time, so a
+write that landed while it ran applies to the check, published or not, and so
+does a `cacheTTL` that lapsed. The scoped roles given are merged at the scope
+the hook returns, so a hook that sets the scope from the host gets the roles
+held there, and none of those of the scope it was called with. Scoped roles the
+hook adds to `subject.scopedRoles` are not merged, as in 6.0.0. Roles that are
+not a list of text are left for the hook to repair, and closed at `N`. The role
+list is then read before `J`: when it is not cached and the adapter fails, a
+request with the reserved token is denied as an evaluation error, and `onError`
+gets the failure.
+
+A subject the engine loaded was closed when it was loaded. At `N` it is closed
+again only when the rows were made from another role list than the one it was
+closed over, as after an admin write, so a cached subject on a warm table costs
+one lookup in a `WeakMap` (`closureInputsOf`) and no copy.
 
 What this costs a check is kept small, as `authorize()` runs it on every call
 where `can()` closes a subject once per load. The cached list is read without a
@@ -371,8 +387,8 @@ about as much as in 6.0.0, which did not close it. A list read after an admin
 write is another list, so a role is closed as written. The depth limit counts
 the shortest way to a role from any role held, so a subject holding several
 roles is closed in one walk when one role's own way is too long, as
-`resolveSubject` closes it. The closure is a method of its own (`_closedGiven`),
-and the rows it read travel in `signals`, as every variable of `_authorize` and
+`resolveSubject` closes it. The closure is a method of its own (`_evaluated`),
+and what it needs travels in `signals`, as every variable of `_authorize` and
 every argument of `_evaluateOnce` makes the frame of every check bigger, and `L`
 and `M` are skipped when none of `afterEvaluate`, `onDeny` and `onMetrics` is
 wired: called but not folded into the check by the optimizer, they cost a
@@ -394,6 +410,19 @@ blamed it, and `permissions()` rejected with the getter's error; 6.0.0 did the
 same. `beforeEvaluate`'s copy is what gets evaluated, so when it fails the check
 denies, and in `can()` and `check()` `onError` gets the id alone, as for a
 subject that could not be loaded.
+
+With `beforeEvaluate` wired, `authorize()` copies the subject it is given as
+well, as its caller may hand that subject to the next check. And every check
+hands the hook a plain copy of the request (`plainRequest`), with copies of
+`environment`, `resource` and `resource.attributes` one level deep. So a role
+the hook pushes, or a flag it sets in the environment, changes neither the
+caller's objects nor the next check. An object of a class is kept as it is. In
+`permissions()` the checks share one `environment` and may share their
+`attributes`, so each check gets its own copy of both whenever a hook that is
+handed the request is wired, and the request `onError` gets is copied too. What
+the hook returns is read once, field by field (`pinnedRequest`), as `readField`
+reads it, so a getter cannot answer one scope for the merge and another for the
+evaluation. With no hook wired nothing is copied.
 
 The copy is made up front only for `beforeEvaluate`, since what it returns is
 what gets evaluated. `afterEvaluate` and `onDeny` share one copy, made when one
@@ -439,7 +468,7 @@ The request is checked *after* `beforeEvaluate`, so the hook may turn a list tha
 a catch-all route gave into text, and what the hook returns is checked as well.
 The scoped roles are merged before the hook, so a scope or roles that are no text
 are refused there already: the merge cannot read them, and a hook would come too
-late. `explain()` and each check of `permissions()` go through the same step
+late. They are merged again after it, at the scope it returns. `explain()` and each check of `permissions()` go through the same step
 (`_prepare`, `engine.ts`).
 
 What the engine adds to a request, it adds to a copy, and a spread copies an
@@ -554,7 +583,10 @@ imported lazily so production bundles never pull the explain chunk in.
 `explain` applies `beforeEvaluate` (it changes the evaluation) but fires none of
 `afterEvaluate` / `onDeny` / `onError` — it is read-only. It also runs the
 **interpreter only**, not the compiled table, and reports `originalRoles` plus
-`scopedRolesApplied` alongside the decision.
+`scopedRolesApplied` alongside the decision. Both are the roles the decision
+used: after `beforeEvaluate`, closed over `inherits` against the rows it reads,
+as a check closes them. Up to 6.0.0 they were the roles from before the hook,
+so a role the hook pushed was evaluated but not shown.
 
 Commit `8a2f5146` closed two drifts between `explain()` and `can()`, both from a
 hand-copy of the decision logic: `traceGroup` collapsed an empty group and an

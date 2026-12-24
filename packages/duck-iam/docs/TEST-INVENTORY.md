@@ -183,7 +183,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine-check-invalid-subject.test.ts` | 13 | engine.check() with an invalid subjectId |
 | `core/engine/__tests__/engine-compiled-table-ttl.test.ts` | 17 | how often the table is built |
 | `core/engine/__tests__/engine-config-guards.test.ts` | 14 | single-field config guards throw IAM_ENGINE_INVALID_CONFIG |
-| `core/engine/__tests__/engine-cross-scope-inheritance.test.ts` | 63 | Engine.can() - cross-scope role inheritance |
+| `core/engine/__tests__/engine-cross-scope-inheritance.test.ts` | 76 | Engine.can() - cross-scope role inheritance |
 | `core/engine/__tests__/engine-eval-error-fails-closed.test.ts` | 10 |  |
 | `core/engine/__tests__/engine-hook-timeout.test.ts` | 17 | a hook whose promise never settles does not hold the call open |
 | `core/engine/__tests__/engine-import-error-cap.test.ts` | 9 | engine.admin.import schemaVersion error interpolation cap |
@@ -223,7 +223,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/preload-surfaces-compile-error.test.ts` | 12 |  |
 | `core/engine/__tests__/preload-validates-storage.test.ts` | 16 | preload is the only check on rows the write path never saw |
 | `core/engine/__tests__/request-field-types.test.ts` | 172 | a request field that holds something else than text |
-| `core/engine/__tests__/request-made-of-classes.test.ts` | 103 |  |
+| `core/engine/__tests__/request-made-of-classes.test.ts` | 111 |  |
 | `core/engine/__tests__/role-chain-too-deep.test.ts` | 26 |  |
 | `core/engine/__tests__/role-created-after-subject-cached.test.ts` | 5 | a role created after a subject was cached |
 | `core/engine/__tests__/rule-excluded-by-its-own-policy.test.ts` | 10 | a rule its own policy’s targets never admit is reported |
@@ -474,7 +474,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 282 |
 | Adapters | 58 | 2751 |
 | Clients | 12 | 149 |
-| Core | 195 | 4843 |
+| Core | 195 | 4864 |
 | Devtools | 16 | 329 |
 | Invalidators | 14 | 183 |
 | Observability | 3 | 24 |
@@ -482,4 +482,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 148 |
 | Package surface | 13 | 174 |
 | Other | 1 | 4 |
-| **Total** | **364** | **10434** |
+| **Total** | **364** | **10455** |

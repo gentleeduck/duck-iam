@@ -309,8 +309,9 @@ describe('Engine.authorize() - roles held through inherits', () => {
     })
     const viewer = { attributes: {}, id: 'bob', roles: ['viewer', 'ghost'] }
     expect(await engine.authorize({ action: 'read', resource: post, subject: viewer })).toBe(true)
+    // A copy, as the caller may hand this subject to the next check.
     expect(seen).toEqual([viewer])
-    expect(seen[0]).toBe(viewer)
+    expect(seen[0]).not.toBe(viewer)
   })
 
   it('beforeEvaluate sees the roles closed, the ones given first and in their places, as in can()', async () => {
@@ -367,7 +368,7 @@ describe('Engine.authorize() - roles held through inherits', () => {
         { attributes: { seat: 'a' }, role: 'viewer', scope: 'org-3' },
       ],
     ])
-    expect((seen[0] as unknown[])[0]).toBe(given[0])
+    expect((seen[0] as unknown[])[0]).not.toBe(given[0])
     expect(given).toHaveLength(3)
   })
 
@@ -1166,5 +1167,212 @@ describe('can() and authorize() lay out the roles they close alike', () => {
     const subject = { attributes: {}, id: 'alice', roles: ['editor', 'auditor'] }
     expect(await engine.can('alice', 'read', post)).toBe(true)
     expect(await engine.authorize({ action: 'read', resource: post, subject })).toBe(true)
+  })
+})
+
+// The roles a check evaluates are closed over `inherits` against the rows it evaluates, after `beforeEvaluate`, from
+// the roles the subject held before the engine closed them. What the hook added is closed too, what it took away stays
+// away, and the scoped roles are merged at the scope it leaves.
+describe('the roles are closed again after beforeEvaluate, against the rows the check evaluates', () => {
+  const MODES = ['production', 'development'] as const
+  const post = { attributes: {}, id: 'p1', type: 'post' }
+  const draft = { attributes: { draft: true }, id: 'p2', type: 'post' }
+  const ladder = (): AccessControl.IRole[] => [
+    { id: 'admin', name: 'Admin', permissions: [{ action: 'delete', resource: 'post' }] },
+    { id: 'editor', inherits: ['admin'], name: 'Editor', permissions: [{ action: 'read', resource: 'post' }] },
+  ]
+  const allowedOf = (result: boolean | AccessControl.IDecision): boolean =>
+    typeof result === 'boolean' ? result : result.allowed
+  const given = () => ({ attributes: {}, id: 'alice', roles: ['editor'] })
+
+  it.each(MODES.flatMap((mode) => [0, 60].map((cacheTTL) => [mode, cacheTTL] as const)))(
+    'an inherits edge removed while the hook runs does not grant (%s, cacheTTL %s)',
+    async (mode, cacheTTL) => {
+      for (const path of ['authorize', 'can'] as const) {
+        const adapter = new IamMemoryAdapter({ assignments: { alice: ['editor'] }, roles: ladder() })
+        let during: (() => Promise<void>) | undefined
+        const engine = new IamEngine({
+          adapter,
+          cacheTTL,
+          hooks: {
+            beforeEvaluate: async (req) => {
+              const write = during
+              during = undefined
+              await write?.()
+              return req
+            },
+          },
+          mode,
+        })
+        await engine.can('alice', 'read', post)
+        during = () =>
+          engine.admin.saveRole({ id: 'editor', name: 'Editor', permissions: [{ action: 'read', resource: 'post' }] })
+        const allowed =
+          path === 'authorize'
+            ? allowedOf(await engine.authorize({ action: 'delete', resource: post, subject: given() }))
+            : await engine.can('alice', 'delete', post)
+        expect([path, allowed]).toEqual([path, false])
+      }
+    },
+  )
+
+  it.each(MODES)('an inherits edge removed while the rows load does not grant, with no hook (%s)', async (mode) => {
+    for (const path of ['authorize', 'can'] as const) {
+      const adapter = new IamMemoryAdapter({ assignments: { alice: ['editor'] }, roles: ladder() })
+      const listRoles = adapter.listRoles.bind(adapter)
+      let slow = true
+      vi.spyOn(adapter, 'listRoles').mockImplementation(async (opts) => {
+        const rows = await listRoles(opts)
+        if (slow) {
+          slow = false
+          await new Promise((settle) => setTimeout(settle, 20))
+        }
+        return rows
+      })
+      const engine = new IamEngine({ adapter, cacheTTL: 60, mode })
+      const inFlight =
+        path === 'authorize'
+          ? engine.authorize({ action: 'delete', resource: post, subject: given() }).then(allowedOf)
+          : engine.can('alice', 'delete', post)
+      await new Promise((settle) => setTimeout(settle, 5))
+      await engine.admin.saveRole({ id: 'editor', name: 'Editor', permissions: [{ action: 'read', resource: 'post' }] })
+      expect([path, await inFlight]).toEqual([path, false])
+    }
+  })
+
+  // The probe of the audit: a pushed editor got the grants of the viewer it inherits, but not the deny aimed at it.
+  it.each(MODES)('a role the hook pushes is closed over what it inherits (%s)', async (mode) => {
+    const roles: AccessControl.IRole[] = [
+      { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },
+      { id: 'editor', inherits: ['viewer'], name: 'Editor', permissions: [{ action: 'update', resource: 'post' }] },
+    ]
+    const noDrafts: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'viewers-no-drafts',
+      name: 'Viewers read no drafts',
+      rules: [
+        {
+          actions: ['read'],
+          conditions: { all: [{ field: 'resource.attributes.draft', operator: 'eq', value: true }] },
+          effect: 'deny',
+          id: 'd',
+          priority: 0,
+          resources: ['post'],
+        },
+        { actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'a', priority: 0, resources: ['*'] },
+      ],
+      targets: { roles: ['viewer'] },
+    }
+    const seen: string[][] = []
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ policies: [noDrafts], roles }),
+      hooks: {
+        afterEvaluate: (req) => void seen.push([...req.subject.roles]),
+        beforeEvaluate: (req) => {
+          ;(req.subject.roles as string[]).push('editor')
+          return req
+        },
+      },
+      mode,
+    })
+    expect(await engine.can('nobody', 'read', draft)).toBe(false)
+    const subject = { attributes: {}, id: 'x', roles: [] }
+    expect(allowedOf(await engine.authorize({ action: 'read', resource: draft, subject }))).toBe(false)
+    expect(
+      Object.values(
+        await engine.permissions('nobody', [{ action: 'read', resource: 'post', attributes: { draft: true } }]),
+      ),
+    ).toEqual([false])
+    // Control: the same engine still grants what the pushed role is given.
+    expect(await engine.can('nobody', 'read', post)).toBe(true)
+    expect(seen[0]).toEqual(['editor', 'viewer'])
+  })
+
+  it.each(MODES)('a role the hook takes away stays away, even one the subject inherits (%s)', async (mode) => {
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ assignments: { alice: ['editor'] }, roles: ladder() }),
+      hooks: {
+        beforeEvaluate: (req) => ({
+          ...req,
+          subject: { ...req.subject, roles: req.subject.roles.filter((role) => role !== 'admin') },
+        }),
+      },
+      mode,
+    })
+    const subject = given()
+    // The rules made of a role give it the permissions of the roles it inherits, so `editor` alone still deletes.
+    expect(await engine.can('alice', 'delete', post)).toBe(true)
+    expect(allowedOf(await engine.authorize({ action: 'delete', resource: post, subject }))).toBe(true)
+    const banAdmins: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'ban-admins',
+      name: 'Ban admins',
+      rules: [{ actions: ['*'], conditions: { all: [] }, effect: 'deny', id: 'd', priority: 0, resources: ['*'] }],
+      targets: { roles: ['admin'] },
+    }
+    await engine.admin.savePolicy(banAdmins)
+    expect(await engine.can('alice', 'delete', post)).toBe(true)
+    expect(allowedOf(await engine.authorize({ action: 'delete', resource: post, subject }))).toBe(true)
+  })
+
+  // hooks.mdx names a hook that sets the tenant from the host. The roles held in that tenant decide, not those of the
+  // scope the call named.
+  it.each(MODES)('a hook that changes the scope gets the scoped roles of the scope it sets (%s)', async (mode) => {
+    const roles: AccessControl.IRole[] = [
+      {
+        id: 'admin',
+        name: 'Admin',
+        permissions: [
+          { action: 'delete', resource: 'post' },
+          { action: 'read', resource: 'post' },
+        ],
+      },
+      { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },
+    ]
+    const adapter = new IamMemoryAdapter({ roles })
+    await adapter.assignRole('bob', 'admin', 'org-1')
+    await adapter.assignRole('bob', 'viewer', 'org-2')
+    const engine = new IamEngine({
+      adapter,
+      hooks: {
+        beforeEvaluate: (req) => ({ ...req, scope: String(req.environment?.host).split('.')[0] }),
+      },
+      mode,
+    })
+    const host = { host: 'org-2.example.com' }
+    expect(await engine.can('bob', 'delete', post, host, 'org-1')).toBe(false)
+    expect(await engine.can('bob', 'read', post, host, 'org-1')).toBe(true)
+    expect(
+      Object.values(await engine.permissions('bob', [{ action: 'delete', resource: 'post', scope: 'org-1' }], host)),
+    ).toEqual([false])
+    const subject = {
+      attributes: {},
+      id: 'bob',
+      roles: [],
+      scopedRoles: [
+        { role: 'admin', scope: 'org-1' },
+        { role: 'viewer', scope: 'org-2' },
+      ],
+    }
+    const request = { action: 'delete', environment: host, resource: post, scope: 'org-1', subject }
+    expect(allowedOf(await engine.authorize(request))).toBe(false)
+    // Control: in org-1 itself the admin grant answers.
+    expect(await engine.can('bob', 'delete', post, { host: 'org-1.example.com' }, 'org-2')).toBe(true)
+  })
+
+  it('explain() traces the roles the decision used, after the hook', async () => {
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ roles: ladder() }),
+      hooks: {
+        beforeEvaluate: (req) => {
+          ;(req.subject.roles as string[]).push('editor')
+          return req
+        },
+      },
+      mode: 'development',
+    })
+    const trace = await engine.explain('nobody', 'delete', post)
+    expect(trace.decision.allowed).toBe(true)
+    expect(trace.subject.roles).toEqual(['editor', 'admin'])
   })
 })

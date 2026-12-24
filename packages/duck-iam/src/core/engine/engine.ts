@@ -2,7 +2,6 @@ import { IamLRUCache } from '../../shared/cache'
 import { iamBuildPermissionKey } from '../../shared/keys'
 import { IAM_RESERVED_REFUSAL_REASON, iamIsReservedRefusal } from '../../shared/reserved'
 import { iamAsActionLiteral, iamAsResourceLiteral, iamAsRoleLiteral } from '../../shared/tenant-literals'
-import { textListProblem } from '../../shared/text-list'
 import { isKeepableText } from '../../shared/well-formed'
 import { clearRegexCache } from '../conditions/conditions.libs'
 import { hasIamErrorCode, throwIamError } from '../errors'
@@ -16,7 +15,7 @@ import {
   assertReadableRows,
 } from '../evaluate/evaluate.libs'
 import type { Explain } from '../explain'
-import { clearPathCache } from '../resolve/resolve'
+import { clearPathCache, isPlain, readField } from '../resolve/resolve'
 import type { AccessControl, IamAdapter, IamClient, IamRequest } from '../types'
 import { lookup } from './compiled/compiled.lookup'
 import type { CompiledTable } from './compiled/compiled.types'
@@ -41,6 +40,7 @@ import {
   detachedTrace,
   enrichSubjectWithScopedRoles,
   ensureEnvNow,
+  plainRequest,
   reportableSubject,
   reportDeadConditionPaths,
   reportDeadPolicyTargets,
@@ -58,13 +58,16 @@ import { disposeInvalidator, preloadEngine, runHealthCheck } from './engine.life
 import {
   cachedRoles,
   closedSubject,
+  closureInputsOf,
   expiryOf,
+  type IHandedRoles,
   type IIamLoaderDeps,
   loadAllPolicies,
   loadPolicies,
   loadRoles,
   mergePolicies,
   rbacPolicyOf,
+  rederivedSubject,
   resolveSubject,
   rolesMergedInto,
 } from './engine.loaders'
@@ -75,37 +78,84 @@ import {
 } from './engine.stats'
 import type { IamEngineTypes } from './engine.types'
 
-/** The rows one check evaluates, as read: a table, or under `'first-applicable'` the policies the interpreter reads. */
-interface ICheckRows {
-  /** `null` under `'first-applicable'`, which has no table. */
-  readonly table: CompiledTable | null
+/** The compiled table, and what it was built from. */
+interface IBuiltTable {
+  readonly table: CompiledTable
   /**
    * What the interpreter reads, made from the same rows, as newer ones could rightly disagree with `table`. Empty in
-   * production next to a table, as it never runs there.
+   * production, as it never runs there.
    */
   readonly policies: AccessControl.IPolicy[]
-  /** The role list the rest was made from. */
+  /** The role list the rest was made from, which a check closes its subject's roles over. */
   readonly roles: readonly AccessControl.IRole[]
   /** How many times the engine had dropped its table when these were read. A drop since means newer rows. */
   readonly drops: number
-}
-
-/** The compiled table, and what it was built from. */
-interface IBuiltTable extends ICheckRows {
-  readonly table: CompiledTable
   /** Epoch ms at which the first of the two cached lists lapses, and all of this with it. */
   readonly expiresAt: number
 }
 
 /**
- * What one check hands from step to step. The evaluation sets `failOpen`. `rows` are what an `authorize()` read to
- * close the subject it was given, when its role list was not cached, and no `beforeEvaluate` was left to run before the
- * check. The check evaluates those rows, so it reads the role list once, as 6.0.0 did.
- * PERF: carried here, as an argument or a local more makes the frame of every check bigger, `can()`'s too.
+ * What one check hands from step to step. The evaluation sets `failOpen`. The rest says how {@link IamEngine._evaluated}
+ * closes the subject's roles over the rows the check evaluates, once they are read.
+ * PERF: carried here, as an argument or a local more makes the frame of every check bigger, `can()`'s too. Each check
+ * makes it with every field, so setting one later allocates nothing.
  */
 interface ICheckSignals {
-  failOpen?: boolean
-  rows?: ICheckRows
+  failOpen: boolean | undefined
+  /** A subject its caller built, with no `beforeEvaluate`: closed and its scoped roles merged once the rows are read. */
+  close: boolean
+  /** A subject this engine loaded, closed again only when the rows are not those it was closed over. */
+  loaded: IamRequest.ISubject | undefined
+  /** With `beforeEvaluate`: what the subject held before the engine closed it, and what the hook was handed. */
+  handed: IHandedRoles | undefined
+}
+
+/** What one evaluation answers, and the request it evaluated, which the trailing hooks are handed. */
+interface IVerdict<TAction extends string, TResource extends string, TScope extends string> {
+  readonly allowed: boolean
+  readonly decision?: AccessControl.IDecision
+  readonly request: IamRequest.IAccessRequest<TAction, TResource, TScope>
+}
+
+/** {@link ICheckSignals} for a check of `loaded`, a subject this engine loaded, or of one its caller built. */
+function checkSignals(loaded: IamRequest.ISubject | undefined): ICheckSignals {
+  return { close: loaded === undefined, failOpen: undefined, handed: undefined, loaded }
+}
+
+/**
+ * `req` with `subject`, at `scope` as read once.
+ * SECURITY: a plain request, whatever `req` is. A request of a class, or one with no prototype, is read through, so a
+ * scope set again while the check runs, or a getter that answers another each time, was read once for the merge of
+ * the scoped roles and again for the evaluation. A condition reads no other field of a request.
+ */
+function requestAt<TAction extends string, TResource extends string, TScope extends string>(
+  req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+  subject: IamRequest.ISubject,
+  scope: TScope | undefined,
+): IamRequest.IAccessRequest<TAction, TResource, TScope> {
+  return { action: req.action, environment: req.environment, resource: req.resource, scope, subject }
+}
+
+/**
+ * `next`, what `beforeEvaluate` returned, as a plain request: each field read once, as {@link readField} reads it.
+ * SECURITY: a request of a class, or a getter, read again later could answer another scope than the one the scoped
+ * roles are merged at.
+ */
+function pinnedRequest<TAction extends string, TResource extends string, TScope extends string>(
+  next: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+): IamRequest.IAccessRequest<TAction, TResource, TScope> {
+  if (isPlain(next)) {
+    const { action, environment, resource, scope, subject } = next
+    return { action, environment, resource, scope, subject }
+  }
+  const field = <T>(name: string): T => readField(next, name, name) as T
+  return {
+    action: field('action'),
+    environment: field('environment'),
+    resource: field('resource'),
+    scope: field('scope'),
+    subject: field('subject'),
+  }
 }
 
 /**
@@ -287,7 +337,7 @@ export class IamEngine<
   private _scopeCombine: 'union' | 'override'
   /** The verdict source in both modes. Built on first use; rebuilt after a policy/role invalidation or `cacheTTL`. */
   private _compiledTable: IBuiltTable | null = null
-  /** How many times the table was dropped; see {@link ICheckRows.drops}. */
+  /** How many times the table was dropped; see {@link IBuiltTable.drops}. */
   private _tableDrops = 0
   private _hooks: IamEngineTypes.IHooks<TAction, TResource, TScope>
   private _maxPolicies: number
@@ -690,45 +740,6 @@ export class IamEngine<
   }
 
   /**
-   * The role list an `authorize()` closes the subject it was given over, before `beforeEvaluate`, when none is cached.
-   * With no hook wired, it is read with the rest of the rows the check evaluates, so the check reads it once.
-   * SECURITY: with one wired, only the list is read, and the check reads its rows after the hook, as 6.0.0 did. A hook
-   * can take any time, so a write that lands while it runs, published or not, applies to the check, and so does a
-   * `cacheTTL` that lapses. PERF: the table is then built once, after the hook.
-   */
-  private _rolesToClose(signals: ICheckSignals): Promise<readonly AccessControl.IRole[]> {
-    return this._hooks.beforeEvaluate === undefined ? this._readRows(signals) : this._loadRoles()
-  }
-
-  /**
-   * Reads the rows a check evaluates, keeps them in `signals.rows` for {@link _evaluateOnce}, and returns their roles.
-   * For an `authorize()` whose role list is not cached, so the list it closes the subject over is the one it evaluates.
-   * SECURITY: only where no user code is left to run before the evaluation; see {@link _rolesToClose}.
-   */
-  private async _readRows(signals: ICheckSignals): Promise<readonly AccessControl.IRole[]> {
-    const drops = this._tableDrops
-    const built = await this._getCompiledTable()
-    if (built !== null) {
-      signals.rows = built
-      return built.roles
-    }
-    // `'first-applicable'` has no table. Its interpreter reads the merged policies, made from these roles.
-    const policies = await this._loadAllPolicies()
-    const roles = rolesMergedInto(policies) ?? (await this._loadRoles())
-    signals.rows = { drops, policies, roles, table: null }
-    return roles
-  }
-
-  /**
-   * `rows` while the table has not been dropped since they were read, else `undefined`.
-   * SECURITY: a drop, as on an invalidation published meanwhile, means the rows may have changed since. The check then
-   * reads them again, so the revoke applies to it.
-   */
-  private _rowsStill(rows: ICheckRows | undefined): ICheckRows | undefined {
-    return rows !== undefined && rows.drops === this._tableDrops ? rows : undefined
-  }
-
-  /**
    * The current compiled table, rebuilt when missing or past `cacheTTL`. `null` under `'first-applicable'`, which only
    * development accepts. SECURITY: a table that cannot be built throws, and so denies.
    */
@@ -751,18 +762,34 @@ export class IamEngine<
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     onPolicyError: ((err: Error, policy: AccessControl.IPolicy) => void) | undefined,
     signals: ICheckSignals,
-  ): Promise<{ allowed: boolean; decision?: AccessControl.IDecision }> {
+  ): Promise<IVerdict<TAction, TResource, TScope>> {
     if (iamIsReservedRefusal(req.action) || iamIsReservedRefusal(req.resource?.type)) {
-      return { allowed: false, decision: this._syntheticDenyDecision('input', IAM_RESERVED_REFUSAL_REASON) }
+      const decision = this._syntheticDenyDecision('input', IAM_RESERVED_REFUSAL_REASON)
+      return { allowed: false, decision, request: req }
     }
 
-    // The rows an uncached `authorize()` read to close its subject, while it may use them, else the current ones.
-    const built = this._rowsStill(signals.rows) ?? (await this._getCompiledTable())
-
-    if (built === null || built.table === null) {
-      const decision = this._interpret(built?.policies ?? (await this._loadAllPolicies()), req, onPolicyError, signals)
-      return { allowed: decision.allowed, decision }
+    // SECURITY: the subject's roles are closed over the rows read, after the last read, so the merge of the scoped roles
+    // and the evaluation read one scope with no await between. A drop of the table since the rows were read, as on a
+    // revoke published meanwhile, means newer rows: they are read once more, so the revoke applies to the check.
+    const drops = this._tableDrops
+    let built = await this._getCompiledTable()
+    if (built === null) {
+      // `'first-applicable'` has no table. Its interpreter reads the merged policies, made from these roles.
+      let policies = await this._loadAllPolicies()
+      let request = this._evaluated(req, rolesMergedInto(policies) ?? (await this._loadRoles()), signals)
+      if (drops !== this._tableDrops) {
+        policies = await this._loadAllPolicies()
+        request = this._evaluated(req, rolesMergedInto(policies) ?? (await this._loadRoles()), signals)
+      }
+      const decision = this._interpret(policies, request, onPolicyError, signals)
+      return { allowed: decision.allowed, decision, request }
     }
+    let evaluated = this._evaluated(req, built.roles, signals)
+    if (built.drops !== this._tableDrops) {
+      built = (await this._getCompiledTable()) ?? built
+      evaluated = this._evaluated(req, built.roles, signals)
+    }
+    req = evaluated
 
     const compiled = lookup(
       built.table,
@@ -775,7 +802,7 @@ export class IamEngine<
       this._caches,
     )
 
-    if (this._mode === 'production') return { allowed: compiled }
+    if (this._mode === 'production') return { allowed: compiled, request: req }
 
     // The explanatory run is silent: no `onPolicyError` (the table run already reported; the handler never changes
     // the verdict) and its own `signals`.
@@ -799,7 +826,7 @@ export class IamEngine<
 
     // Report the interpreter's decision for its provenance; a fail-open seen by either run counts.
     if (interpreterSignals.failOpen === true) signals.failOpen = true
-    return { allowed: compiled, decision }
+    return { allowed: compiled, decision, request: req }
   }
 
   /** The interpreter path, shared by every caller so the two can never drift. */
@@ -910,44 +937,38 @@ export class IamEngine<
     request: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     caller: 'authorize' | 'can' | 'check',
   ): Promise<AccessControl.ModeResult<TMode>> {
-    // SECURITY: a subject this engine loaded is the cached one, and a hook may write to it; see detachedSubject.
-    // PERF: `beforeEvaluate` runs on every check, so its copy is made here. Another hook gets one only when it runs, so a
-    // check that runs none, such as an allow with only `onError` wired, copies nothing.
-    const early = caller !== 'authorize' && this._hooks.beforeEvaluate !== undefined
-    let req = early ? withSubject(request, detachedSubject(request.subject)) : request
-    const late = caller !== 'authorize' && !early
+    // SECURITY: with `beforeEvaluate` wired, the hook is handed a plain copy, made once here: of a subject this engine
+    // loaded, the cached one, and of one its caller built, which the caller may hand to the next check. See
+    // detachedSubject and plainRequest.
+    // PERF: another hook gets a copy of the subject only when it runs, so a check that runs none, such as an allow with
+    // only `onError` wired, copies nothing.
+    const hooked = this._hooks.beforeEvaluate !== undefined
+    const late = caller !== 'authorize' && !hooked
     // Also for `afterEvaluate`/`onDeny`, whose production decision needs a real `duration`.
     const t0 = this._observerT0()
 
-    const signals: ICheckSignals = {}
-    let verdict: { allowed: boolean; decision?: AccessControl.IDecision }
+    const signals = checkSignals(caller === 'authorize' ? undefined : request.subject)
+    let req = request
+    let verdict: IVerdict<TAction, TResource, TScope>
     try {
-      if (caller === 'authorize') assertOwnRequest(req)
+      if (caller === 'authorize') assertOwnRequest(request)
+      if (hooked) req = plainRequest(request, detachedSubject(request.subject))
       if (req.subject.roles == null) req = withSubject(req, withRoles(req.subject, []))
-      // SECURITY: see closedSubject. One this engine loaded is closed already.
-      // PERF: the role list is awaited only when it is not cached, and then, with no `beforeEvaluate` wired, read with
-      // the rows the check evaluates, so it is read once. The rest is a method of its own, as every local here makes
-      // the frame of every check bigger, `can()`'s too.
-      if (caller === 'authorize') {
-        req = this._closedGiven(req, cachedRoles(this._loaderDeps()) ?? (await this._rolesToClose(signals)), true)
-      }
-      // PERF: spares most subjects the call. Only an empty list is passed over: what is no list must be refused.
-      if (req.scope != null && req.subject.scopedRoles?.length !== 0) {
+      // SECURITY: see closedSubject. One this engine loaded is closed already. The roles are closed over the rows the
+      // check evaluates, once they are read; see _evaluated.
+      if (hooked) req = await this._handOver(req, signals)
+      else if (caller !== 'authorize' && req.scope != null && req.subject.scopedRoles?.length !== 0) {
+        // PERF: spares most subjects the call. Only an empty list is passed over: what is no list must be refused.
         const enriched = enrichSubjectWithScopedRoles(req.subject, req.scope, this._scopeMode, this._scopeCombine)
         if (enriched !== req.subject) req = withSubject(req, enriched)
       }
-
-      // Roles given that cannot be read are left for `beforeEvaluate` to repair, and closed once it has.
-      req =
-        caller !== 'authorize' || textListProblem('subject.roles', req.subject.roles) === undefined
-          ? await this._prepare(req, caller !== 'authorize')
-          : await this._prepareRepaired(req, signals)
+      req = await this._prepare(req, caller !== 'authorize')
       verdict = await this._evaluateOnce(req, this._onPolicyErrorAdapter(), signals)
       // SECURITY: see detachedDecision. A development decision names the rule the cached policies hold. Copied in this
       // try, so a rule that cannot be copied, such as one with a getter that throws, is an evaluation error like any
       // other. The hooks copy this copy for themselves, so what they write is not handed out.
       if (caller !== 'can' && verdict.decision !== undefined) {
-        verdict = { allowed: verdict.allowed, decision: detachedDecision(verdict.decision) }
+        verdict = { ...verdict, decision: detachedDecision(verdict.decision) }
       }
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error))
@@ -964,13 +985,46 @@ export class IamEngine<
 
     // Outside the evaluation try, each hook wrapped, so a hook throw cannot rewrite the decision or skip the others.
     // Production has no `IDecision`, so one is built from the verdict.
-    const { allowed, decision = null } = verdict
+    const { allowed, decision = null, request: evaluated } = verdict
     // PERF: called only when it has a hook to fire. As a call the optimizer did not fold in, it costs a promise.
     if (this._hooks.afterEvaluate || this._hooks.onDeny || this._hooks.onMetrics) {
-      await this._fireTrailingHooks(req, decision, allowed, t0, signals.failOpen === true, true, late)
+      await this._fireTrailingHooks(evaluated, decision, allowed, t0, signals.failOpen === true, true, late)
     }
     // NOTE: the caller's own copy, except for `can()`, which gets the decision the engine holds and does not return it.
     return this._asResult(this._mode === 'production' || decision === null ? allowed : decision)
+  }
+
+  /**
+   * The request `beforeEvaluate` is handed, from `req`, a plain copy: its subject closed over `inherits` when its caller
+   * built it, and its scoped roles merged at its scope, as before 6.0.1. Records in `signals` what the subject held
+   * before that and what the hook was handed, for {@link _evaluated}.
+   */
+  private async _handOver(
+    req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+    signals: ICheckSignals,
+  ): Promise<IamRequest.IAccessRequest<TAction, TResource, TScope>> {
+    const subject = req.subject
+    let given: readonly unknown[]
+    let givenScoped: unknown
+    if (signals.loaded === undefined) {
+      // Copies, as the hook is handed these very lists when the roles inherit nothing, and may write to them.
+      given = Array.isArray(subject.roles) ? [...subject.roles] : []
+      givenScoped = Array.isArray(subject.scopedRoles)
+        ? subject.scopedRoles.map((grant) =>
+            typeof grant === 'object' && grant !== null && isPlain(grant) ? { ...grant } : grant,
+          )
+        : subject.scopedRoles
+      req = this._closedGiven(req, cachedRoles(this._loaderDeps()) ?? (await this._loadRoles()), true)
+    } else {
+      ;({ given, givenScoped } = this._givenOf(signals.loaded))
+    }
+    if (req.scope != null && req.subject.scopedRoles?.length !== 0) {
+      const enriched = enrichSubjectWithScopedRoles(req.subject, req.scope, this._scopeMode, this._scopeCombine)
+      if (enriched !== req.subject) req = withSubject(req, enriched)
+    }
+    const handed = req.subject.roles
+    signals.handed = { given, givenScoped, handed: Array.isArray(handed) ? [...handed] : [] }
+    return req
   }
 
   /**
@@ -986,18 +1040,47 @@ export class IamEngine<
     return closed === req.subject ? req : withSubject(req, closed)
   }
 
+  /** What `loaded`, a subject this engine loaded, held before it was closed over `inherits`. */
+  private _givenOf(loaded: IamRequest.ISubject): { given: readonly unknown[]; givenScoped: unknown } {
+    const inputs = closureInputsOf(loaded)
+    // One the loader did not make is closed already, and closing it again changes nothing.
+    return inputs === undefined
+      ? { given: [...loaded.roles], givenScoped: loaded.scopedRoles }
+      : { given: inputs.roles, givenScoped: inputs.scopedRoles }
+  }
+
   /**
-   * {@link _prepare} for a subject its caller built whose roles cannot be read. `beforeEvaluate` may repair them, and
-   * what it returns is closed over `inherits`, as roles that can be read are closed before it runs.
+   * `req` as the check evaluates it against `allRoles`, the role list of the rows it reads: its subject's roles closed
+   * over `inherits` and its scoped roles merged at its scope, read once. Runs once the rows are read, with no await
+   * before the evaluation.
+   * SECURITY: closed against an older list, a subject kept an `inherits` edge a write removed while `beforeEvaluate` ran
+   * or the rows loaded. And a scope read again later, as a request of a class reads it, could answer another than the
+   * one the scoped roles were merged at. See rederivedSubject.
+   * PERF: a subject this engine loaded against the list it was closed over, the usual case, is the request as it is.
    */
-  private async _prepareRepaired(
+  private _evaluated(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+    allRoles: readonly AccessControl.IRole[],
     signals: ICheckSignals,
-  ): Promise<IamRequest.IAccessRequest<TAction, TResource, TScope>> {
-    const prepared = await this._prepare(req, false)
-    // Read after the hook, with the rows the check then evaluates. A hook is wired here, since without one `_prepare`
-    // refuses roles that cannot be read, so no rows were kept before it.
-    return this._closedGiven(prepared, cachedRoles(this._loaderDeps()) ?? (await this._readRows(signals)), false)
+  ): IamRequest.IAccessRequest<TAction, TResource, TScope> {
+    const scope = req.scope
+    const deps = this._loaderDeps()
+    let subject = req.subject
+    if (signals.handed !== undefined) {
+      subject = rederivedSubject(deps, subject, allRoles, signals.handed, true, scope, signals.loaded !== undefined)
+    } else if (signals.close) {
+      subject = closedSubject(deps, subject, allRoles, scope != null)
+      // PERF: spares most subjects the call. Only an empty list is passed over: what is no list must be refused.
+      if (scope != null && subject.scopedRoles?.length !== 0) {
+        subject = enrichSubjectWithScopedRoles(subject, scope, this._scopeMode, this._scopeCombine)
+      }
+    } else if (signals.loaded !== undefined) {
+      const inputs = closureInputsOf(signals.loaded)
+      if (inputs === undefined || inputs.over === allRoles) return req
+      const given = { given: inputs.roles, givenScoped: inputs.scopedRoles, handed: [] }
+      subject = rederivedSubject(deps, subject, allRoles, given, false, scope, true)
+    }
+    return subject === req.subject && isPlain(req) ? req : requestAt(req, subject, scope)
   }
 
   /** A synthesized fail-closed decision for a non-evaluation deny: engine failure, not a policy vote. */
@@ -1150,7 +1233,7 @@ export class IamEngine<
   ): Promise<IamRequest.IAccessRequest<TAction, TResource, TScope>> {
     const hooked = this._hooks.beforeEvaluate !== undefined
     if (hooked) {
-      req = await this._runBeforeEvaluate(req)
+      req = pinnedRequest(await this._runBeforeEvaluate(req))
       // SECURITY: a hook can lose the role list. Read as "no roles", every deny that targets a role is skipped.
       if (!Array.isArray(req.subject.roles)) {
         throwIamError('IAM_VALIDATION_FAILED', {
@@ -1349,25 +1432,30 @@ export class IamEngine<
       throwIamError('IAM_ENGINE_EXPLAIN_UNAVAILABLE')
     }
     assertNonEmptyStringParam('explain(): subjectId', subjectId)
+    const loaded = await this._resolveSubject(subjectId)
     // SECURITY: the trace hands the subject's attributes to the caller, and `beforeEvaluate` gets them too.
-    const subject = detachedSubject(await this._resolveSubject(subjectId))
-    const originalRoles = [...subject.roles]
-
-    const enrichedSubject = enrichSubjectWithScopedRoles(subject, scope, this._scopeMode, this._scopeCombine)
-
-    const scopedRolesApplied = enrichedSubject.roles.filter((r) => !originalRoles.includes(r))
-
-    let req: IamRequest.IAccessRequest<TAction, TResource, TScope> = {
-      subject: enrichedSubject,
-      action,
-      resource,
-      environment,
-      scope,
-    }
-
+    let req = plainRequest({ action, environment, resource, scope, subject: loaded }, detachedSubject(loaded))
+    const signals = checkSignals(loaded)
+    if (this._hooks.beforeEvaluate !== undefined) req = await this._handOver(req, signals)
+    else if (scope != null)
+      req = withSubject(req, enrichSubjectWithScopedRoles(req.subject, scope, this._scopeMode, this._scopeCombine))
     req = await this._prepare(req, true)
 
     const allPolicies = await this._loadAllPolicies()
+    // SECURITY: the roles the decision used, closed over the rows it reads and after `beforeEvaluate`, as a check
+    // closes them. A trace that showed the roles from before the hook named roles the decision never read.
+    const allRoles = rolesMergedInto(allPolicies) ?? (await this._loadRoles())
+    const inputs = signals.handed ?? { ...this._givenOf(loaded), handed: [] }
+    const hooked = signals.handed !== undefined
+    const deps = this._loaderDeps()
+    const unscoped = rederivedSubject(deps, req.subject, allRoles, inputs, hooked, undefined, true)
+    const evaluated = requestAt(
+      req,
+      rederivedSubject(deps, req.subject, allRoles, inputs, hooked, req.scope, true),
+      req.scope,
+    )
+    const originalRoles = unscoped.roles
+    const scopedRolesApplied = evaluated.subject.roles.filter((r) => !originalRoles.includes(r))
 
     // PERF: imported lazily so production bundles can split the explain chunk out.
     const { explainEvaluation } = await import('../explain')
@@ -1376,7 +1464,7 @@ export class IamEngine<
     return detachedTrace(
       explainEvaluation(
         allPolicies,
-        req,
+        evaluated,
         this._defaultEffect,
         { subjectId, originalRoles, scopedRolesApplied },
         this._policyCombine,
@@ -1442,37 +1530,42 @@ export class IamEngine<
     // Forward onPolicyError so batch checks report per-policy throws too.
     const onPolicyError = this._onPolicyErrorAdapter()
     // SECURITY: a copy per check, as in authorize(), so what a hook writes is not held by the cache or the next check.
-    // PERF: made up front only for `beforeEvaluate`, as there. The error path is rare, so it copies for any hook.
+    // That is the subject for `beforeEvaluate`, and for any hook the environment and the attributes, which the checks of
+    // a batch may share. PERF: the subject is copied up front only for `beforeEvaluate`, as there.
     const early = this._hooks.beforeEvaluate !== undefined
     const detach = this._hooksGetRequests()
 
     for (const c of checks) {
-      const key = iamBuildPermissionKey(c.action, c.resource, c.resourceId, c.scope)
+      // Read once, as a getter of a class could answer another each time.
+      const { action, attributes, resource, resourceId, scope } = c
+      const read = { action, attributes, resource, resourceId, scope }
+      const key = iamBuildPermissionKey(action, resource, resourceId, scope)
       const t0 =
         (telemetry && this._hooks.onMetrics) || this._hooks.afterEvaluate || this._hooks.onDeny ? performance.now() : 0
 
-      const signals: { failOpen?: boolean } = {}
-      let req: IamRequest.IAccessRequest<TAction, TResource, TScope>
-      let verdict: { allowed: boolean; decision?: AccessControl.IDecision }
+      const signals = checkSignals(subject)
+      let verdict: IVerdict<TAction, TResource, TScope>
 
       try {
         let enrichedSubject = subject
-        if (c.scope != null) {
-          const cached = enrichedByScope.get(c.scope)
+        if (scope != null) {
+          const cached = enrichedByScope.get(scope)
           if (cached) {
             enrichedSubject = cached
           } else {
-            enrichedSubject = enrichSubjectWithScopedRoles(subject, c.scope, this._scopeMode, this._scopeCombine)
-            enrichedByScope.set(c.scope, enrichedSubject)
+            enrichedSubject = enrichSubjectWithScopedRoles(subject, scope, this._scopeMode, this._scopeCombine)
+            enrichedByScope.set(scope, enrichedSubject)
           }
         }
 
-        const checked = early ? detachedSubject(enrichedSubject) : enrichedSubject
-        req = await this._prepare(this._checkRequest(checked, c, environment), true)
-        verdict = await this._evaluateOnce(req, onPolicyError, signals)
+        let req = this._checkRequest(early ? detachedSubject(enrichedSubject) : enrichedSubject, read, environment)
+        if (detach) req = plainRequest(req, req.subject)
+        if (early) signals.handed = { ...this._givenOf(subject), handed: [...enrichedSubject.roles] }
+        verdict = await this._evaluateOnce(await this._prepare(req, true), onPolicyError, signals)
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error))
-        const errReq = this._checkRequest(detach ? reportableSubject(subject) : subject, c, environment)
+        let errReq = this._checkRequest(detach ? reportableSubject(subject) : subject, read, environment)
+        if (detach) errReq = plainRequest(errReq, errReq.subject)
         await this._safeHookCall(() => this._hooks.onError?.(err, errReq), 'onError')
         await this._emitUnevaluatedDeny(errReq, 'evaluation', t0, telemetry)
         map[key] = false
@@ -1481,8 +1574,8 @@ export class IamEngine<
 
       map[key] = verdict.allowed
       // Outside the try, as in authorize(), so a hook throw cannot rewrite the verdict.
-      const { allowed, decision = null } = verdict
-      await this._fireTrailingHooks(req, decision, allowed, t0, signals.failOpen === true, telemetry, !early)
+      const { allowed, decision = null, request: evaluated } = verdict
+      await this._fireTrailingHooks(evaluated, decision, allowed, t0, signals.failOpen === true, telemetry, !early)
     }
 
     return this._asPermissionMap(map)

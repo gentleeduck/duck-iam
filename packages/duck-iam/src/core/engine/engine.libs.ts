@@ -91,6 +91,34 @@ export function detachedSubject(subject: IamRequest.ISubject): IamRequest.ISubje
 }
 
 /**
+ * A plain copy of `request` with `subject` that a hook may write to: each field read once, and the environment, the
+ * resource and the resource's attributes copied too, one level deep. One of them that is an object of a class is kept,
+ * as {@link detachedSubject} keeps one, as the engine reads it through.
+ * SECURITY: an app hands one resource it read, or one environment, to many checks, and a batch shares its environment
+ * between its checks. What a hook wrote to one applied to every later check given it.
+ */
+export function plainRequest<TAction extends string, TResource extends string, TScope extends string>(
+  request: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+  subject: IamRequest.ISubject,
+): IamRequest.IAccessRequest<TAction, TResource, TScope> {
+  const { action, environment, resource, scope } = request
+  const copied = shallowCopy(resource)
+  if (copied !== resource && copied.attributes != null) {
+    ;(copied as { attributes: unknown }).attributes = shallowCopy(copied.attributes)
+  }
+  return { action, environment: shallowCopy(environment), resource: copied, scope, subject }
+}
+
+/** `value` copied one level deep when it is a plain object, else `value` itself. */
+function shallowCopy<T>(value: T): T {
+  if (typeof value !== 'object' || value === null) return value
+  const proto = Object.getPrototypeOf(value)
+  // Assigned to an object with no prototype, `__proto__` is a key like any other, as it is in a spread.
+  if (proto === null) return Object.assign(Object.create(null), value)
+  return proto === Object.prototype ? { ...value } : value
+}
+
+/**
  * A {@link detachedSubject} for `onError`'s report of a failure. One that cannot be copied, such as one whose attribute
  * has a getter that throws, is reported by its id and its roles alone, read so that nothing in them can throw again.
  * NOTE: it never throws, so the report reaches `onError`, and the hook's wrapper does not blame the hook for a throw of

@@ -63,7 +63,7 @@ describe('documented shapes match the code', () => {
     const engine = readFileSync(join(PKG, 'src/core/engine/engine.ts'), 'utf8')
     // The derivation the doc now describes.
     expect(engine).toContain(
-      'const scopedRolesApplied = enrichedSubject.roles.filter((r) => !originalRoles.includes(r))',
+      'const scopedRolesApplied = evaluated.subject.roles.filter((r) => !originalRoles.includes(r))',
     )
   })
 
@@ -82,9 +82,7 @@ describe('documented shapes match the code', () => {
   // `authorize()` loads no subject, but it closes the one it is given over `inherits`, from the role list it reads.
   it('no doc says authorize() takes the subject it is given as it is', async () => {
     const engine = readFileSync(join(PKG, 'src/core/engine/engine.ts'), 'utf8')
-    expect(engine).toMatch(
-      /if \(caller === 'authorize'\) \{\s+req = this\._closedGiven\(req, cachedRoles\(this\._loaderDeps\(\)\)/,
-    )
+    expect(engine).toContain('subject = closedSubject(deps, subject, allRoles, scope != null)')
     const stale = ['skips subject resolution entirely', 'because you already handed it a resolved subject']
     const bad: string[] = []
     for await (const doc of glob('docs/duck-iam-docs/content/docs/**/*.mdx', { cwd: REPO })) {

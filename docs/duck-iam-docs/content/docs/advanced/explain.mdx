@@ -274,7 +274,7 @@ interface IResult {
 | `request.resourceId` | `string \| undefined` | Copied from `request.resource.id`. |
 | `request.scope` | `string \| undefined` | Copied from `request.scope`. |
 | `subject.id` | `string` | The `subjectId` argument, not the resolved subject's id field. |
-| `subject.roles` | `readonly string[]` | Base roles, captured **before** scope enrichment. |
+| `subject.roles` | `readonly string[]` | The roles the decision used, before scope enrichment: after `beforeEvaluate`, with every role they inherit. |
 | `subject.scopedRolesApplied` | `readonly string[]` | Roles the scope added on top of the base set. Empty when no scope was passed or the subject holds no scoped assignments. |
 | `subject.attributes` | `Record<string, AttributeValue>` | The resolved subject's attribute bag, taken from `request.subject.attributes`. |
 | `policies` | `readonly IPolicyTrace[]` | One entry per policy, in load order. Never filtered. |
@@ -452,7 +452,9 @@ interface ISubjectInfo {
 ```
 
 The engine computes `scopedRolesApplied` as the enriched role list minus the original one,
-so a scoped role the subject already held directly does not appear twice.
+so a scoped role the subject already held directly does not appear twice. Both lists are
+taken after `beforeEvaluate`, closed over `inherits` as a check closes them, so a role the
+hook adds shows in the trace with the roles it inherits.
 
 ## A real trace
 

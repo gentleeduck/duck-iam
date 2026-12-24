@@ -254,3 +254,202 @@ it('the exported evaluators refuse an inherited value as well', () => {
   expect(() => iamEvaluate([], { ...REQUEST, subject })).toThrow('IAM_VALIDATION_FAILED')
   expect(iamEvaluate([], REQUEST).allowed).toBe(false)
 })
+
+// SECURITY: an app hands one subject it keeps for a session, or one resource it read, to many checks. What a hook
+// writes to the request it is given applies to that check alone.
+describe('what beforeEvaluate writes to the request stays in its check', () => {
+  const MODES = ['production', 'development'] as const
+  const roles: AccessControl.IRole[] = [
+    { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },
+    { id: 'admin', name: 'Admin', permissions: [{ action: 'delete', resource: 'post' }] },
+  ]
+  const denyWhen = (field: string): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id: `deny-${field}`,
+    name: `Deny on ${field}`,
+    rules: [
+      { actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'a', priority: 0, resources: ['*'] },
+      {
+        actions: ['*'],
+        conditions: { all: [{ field, operator: 'eq', value: true }] },
+        effect: 'deny',
+        id: 'd',
+        priority: 0,
+        resources: ['*'],
+      },
+    ],
+  })
+
+  // The probe of the audit: a break-glass hook pushed `admin` onto the caller's subject, and every later check of it,
+  // break-glass or not, was an admin's.
+  it.each(MODES)('a role it pushes onto a subject the caller built (%s)', async (mode) => {
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ roles }),
+      hooks: {
+        beforeEvaluate: (req) => {
+          if (req.environment?.breakGlass === true) (req.subject.roles as string[]).push('admin')
+          return req
+        },
+      },
+      mode,
+    })
+    const post = { attributes: {}, type: 'post' }
+    const subjects: IamRequest.ISubject[] = [
+      { attributes: {}, id: 'u', roles: ['viewer'] },
+      { attributes: { a: 1 }, id: 'u', roles: ['viewer'], scopedRoles: [] },
+    ]
+    for (const subject of subjects) {
+      const before = structuredClone(subject)
+      const glass = { action: 'delete', environment: { breakGlass: true }, resource: post, subject }
+      expect(allowedOf(await engine.authorize(glass))).toBe(true)
+      expect(subject).toEqual(before)
+      const plain = { action: 'delete', environment: { breakGlass: false }, resource: post, subject }
+      expect(allowedOf(await engine.authorize(plain))).toBe(false)
+    }
+  })
+
+  it.each(MODES)('what it writes to the environment and the resource (%s)', async (mode) => {
+    const adapter = new IamMemoryAdapter({
+      policies: [denyWhen('environment.tainted'), denyWhen('resource.attributes.locked')],
+      roles,
+    })
+    await adapter.assignRole('u', 'viewer')
+    const engine = new IamEngine({
+      adapter,
+      hooks: {
+        beforeEvaluate: (req) => {
+          if (req.action === 'delete') {
+            if (req.environment) (req.environment as Record<string, unknown>).tainted = true
+            ;(req.resource.attributes as Record<string, unknown>).locked = true
+          }
+          return req
+        },
+      },
+      mode,
+    })
+    const environment = { now: 5 }
+    const resource = { attributes: {}, id: 'p1', type: 'post' }
+    const subject = { attributes: {}, id: 'u', roles: ['viewer'] }
+    await engine.authorize({ action: 'delete', environment, resource, subject })
+    await engine.can('u', 'delete', resource, environment)
+    expect([environment, resource]).toEqual([{ now: 5 }, { attributes: {}, id: 'p1', type: 'post' }])
+    expect(allowedOf(await engine.authorize({ action: 'read', environment, resource, subject }))).toBe(true)
+    expect(await engine.can('u', 'read', resource, environment)).toBe(true)
+    // A batch shares one environment, and here one bag of attributes, between its checks.
+    const attributes = {}
+    const map = await engine.permissions(
+      'u',
+      [
+        { action: 'delete', attributes, resource: 'post', resourceId: 'p1' },
+        { action: 'read', attributes, resource: 'post', resourceId: 'p1' },
+      ],
+      environment,
+    )
+    expect(map).toEqual({ 'delete:post:p1': false, 'read:post:p1': true })
+    expect([environment, attributes]).toEqual([{ now: 5 }, {}])
+  })
+})
+
+// A request whose scope changes while it is checked, as a class field the caller sets again or a getter over state
+// another request changes, is checked at one scope: the scoped roles merged are those of the scope evaluated.
+describe('authorize() reads the scope of a request once', () => {
+  const freeze: AccessControl.IPolicy = {
+    algorithm: 'deny-overrides',
+    id: 'acme-freeze',
+    name: 'Acme freeze',
+    rules: [
+      {
+        actions: ['delete'],
+        conditions: { all: [{ field: 'scope', operator: 'eq', value: 'acme' }] },
+        effect: 'deny',
+        id: 'freeze',
+        priority: 0,
+        resources: ['post'],
+      },
+      { actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'rest', priority: 0, resources: ['*'] },
+    ],
+  }
+  const suspended: AccessControl.IPolicy = {
+    algorithm: 'deny-overrides',
+    id: 'suspended',
+    name: 'Suspended',
+    rules: [
+      { actions: ['*'], conditions: { all: [] }, effect: 'deny', id: 'ban', priority: 0, resources: ['*'] },
+      { actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'rest', priority: 0, resources: ['*'] },
+    ],
+    targets: { roles: ['suspended'] },
+  }
+  const roles: AccessControl.IRole[] = [
+    { id: 'editor', name: 'Editor', permissions: [{ action: 'delete', resource: 'post' }] },
+    { id: 'suspended', name: 'Suspended', permissions: [] },
+  ]
+  // A global editor, suspended in beta. In acme the freeze denies, and in beta the suspension.
+  const subject = () => ({
+    attributes: {},
+    id: 'alice',
+    roles: ['editor'],
+    scopedRoles: [{ role: 'suspended', scope: 'beta' }],
+  })
+  const post = { attributes: {}, id: 'p1', type: 'post' }
+  class AccessRequest {
+    constructor(
+      public subject: IamRequest.ISubject,
+      public action: string,
+      public resource: IamRequest.IResource,
+      public scope?: string,
+      public environment?: IamRequest.IEnvironment,
+    ) {}
+  }
+  const SHAPES: [shape: string, build: () => { scope?: string } & IamRequest.IAccessRequest][] = [
+    ['a plain object', () => ({ action: 'delete', resource: post, scope: 'acme', subject: subject() })],
+    [
+      'a plain object with environment.now',
+      () => ({ action: 'delete', environment: { now: 5 }, resource: post, scope: 'acme', subject: subject() }),
+    ],
+    [
+      'an object with no prototype',
+      () => Object.assign(Object.create(null), { action: 'delete', resource: post, scope: 'acme', subject: subject() }),
+    ],
+    ['an instance of a class', () => new AccessRequest(subject(), 'delete', post, 'acme')],
+    [
+      'an instance of a class with environment.now',
+      () => new AccessRequest(subject(), 'delete', post, 'acme', { now: 5 }),
+    ],
+  ]
+
+  /** An engine whose rows are cached, so nothing is read between the call and the merge. */
+  async function warmEngine(mode: 'production' | 'development') {
+    const engine = new IamEngine({ adapter: new IamMemoryAdapter({ policies: [freeze, suspended], roles }), mode })
+    await engine.authorize({ action: 'read', resource: post, subject: subject() })
+    // Control: where neither applies, the editor deletes.
+    const control = await engine.authorize({ action: 'delete', resource: post, scope: 'gamma', subject: subject() })
+    expect(allowedOf(control)).toBe(true)
+    return engine
+  }
+
+  it.each(['production', 'development'] as const)('set again while it is checked (%s)', async (mode) => {
+    const engine = await warmEngine(mode)
+    for (const [shape, build] of SHAPES) {
+      const request = build()
+      const decision = engine.authorize(request)
+      request.scope = 'beta'
+      expect([shape, allowedOf(await decision)]).toEqual([shape, false])
+    }
+  })
+
+  it.each(['production', 'development'] as const)(
+    'a getter that answers another scope each time (%s)',
+    async (mode) => {
+      const engine = await warmEngine(mode)
+      for (const first of ['acme', 'beta']) {
+        let reads = 0
+        const request = Object.assign(Object.create(null), { action: 'delete', resource: post, subject: subject() })
+        Object.defineProperty(request, 'scope', {
+          enumerable: true,
+          get: () => (reads++ === 0 ? first : first === 'acme' ? 'beta' : 'acme'),
+        })
+        expect([first, allowedOf(await engine.authorize(request))]).toEqual([first, false])
+      }
+    },
+  )
+})
