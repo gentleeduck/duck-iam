@@ -450,6 +450,7 @@ function placesOf(
   for (const role of closure) if (role !== assigned) hold(role, tags.get(role))
   const inClosure = new Set(closure)
   const gates = new Map<string, ReadonlySet<string | undefined>>()
+  const gatesOfOthers = new Map<string, ReadonlySet<string | undefined>>()
   for (const above of closure) {
     const at = tags.get(above)
     // A grant at `''` or at none is held nowhere, so nothing reaches anything through it.
@@ -462,7 +463,11 @@ function placesOf(
       next.push(...inheritsOf(byId, below))
       if (below === assigned) continue
       const own = tags.get(below)
-      for (const gate of gatesBelow(byId, inClosure, gates, assigned, below)) {
+      const passed =
+        above === assigned
+          ? gatesBelow(byId, inClosure, gatesOfOthers, assigned, below)
+          : gatesBelow(byId, inClosure, gates, undefined, below)
+      for (const gate of passed) {
         if (gate === undefined || grantReaches(gate, at, mode)) hold(below, at)
         else if (mode === 'hierarchical' && grantReaches(at, gate, mode)) {
           // Held at `own` already when it covers `gate`, unless override lets the roles held at `at` shadow it.
@@ -479,13 +484,15 @@ function placesOf(
 /**
  * The scope each permission `id`'s role passes on is gated at, as `rolesToPolicy` gates it: its own and those of every
  * role below it in `inClosure`. `undefined` for one gated nowhere. Kept in `gates` for the one {@link placesOf} call.
- * NOTE: not those of `assigned`, which a cycle leads back to. They grant through its own rules, whatever it inherits.
+ * NOTE: not those of `skip`, the assigned role when it is the role above, which a cycle leads back to. Through it they
+ * grant by its own rules, at its own scope, whatever it inherits. Through another role above, held elsewhere, they
+ * grant by that role's rules, so they count there.
  */
 function gatesBelow(
   byId: ReadonlyMap<string, AccessControl.IRole>,
   inClosure: ReadonlySet<string>,
   gates: Map<string, ReadonlySet<string | undefined>>,
-  assigned: string,
+  skip: string | undefined,
   id: string,
 ): ReadonlySet<string | undefined> {
   const known = gates.get(id)
@@ -494,7 +501,7 @@ function gatesBelow(
   const visited = new Set([id])
   const next = [id]
   for (let owner = next.pop(); owner !== undefined; owner = next.pop()) {
-    const role = owner === assigned ? undefined : byId.get(owner)
+    const role = owner === skip ? undefined : byId.get(owner)
     if (role !== undefined && Array.isArray(role.permissions)) {
       for (const permission of role.permissions as readonly (AccessControl.IPermission | null)[]) {
         found.add(namedScope(permission?.scope ?? role.scope))

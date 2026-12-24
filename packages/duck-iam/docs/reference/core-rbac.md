@@ -556,7 +556,9 @@ from every request below `t`. So a deny that targets `O` applies wherever what
 `O` grants or passes on answers. Here `t` and `g` are compared as literal
 scopes: a grant stored at `'*'` is the scope `'*'` alone, as
 `enrichSubjectWithScopedRoles` holds it, so nothing reaches another scope
-through it, where `scopeCovers` would read a declared `'*'` as every scope. Up
+through it, where `scopeCovers` would read a declared `'*'` as every scope. In
+a cycle that leads back to the assigned role, its own permissions count through
+every role above but itself, whose own rules grant them at its own scope. Up
 to 6.0.0 `O` was held at its own scope only, and such a deny missed in the scope
 a middle role declares, or in the scope a permission scoped `'*'` or granted at
 a scope of its own carried it to. Each place is listed once per row, and the

@@ -953,6 +953,19 @@ describe('a deny on an inherited role holds wherever its permissions reach', () 
       }),
     ),
     {
+      // A cycle: `lead`, held at org-b, passes on the assigned role's own permission through `middle`, so a deny on
+      // `middle` holds at org-b, where the assigned role is not held and its own rules do not grant.
+      checks: [['read', 'doc', 'org-b']],
+      denied: 'middle',
+      grant: ['owner', 'org-a'],
+      name: 'a three-role cycle',
+      roles: [
+        { id: 'owner', inherits: ['lead'], name: 'Owner', permissions: [{ action: 'read', resource: 'doc' }] },
+        { id: 'lead', inherits: ['middle'], name: 'Lead', permissions: [], scope: 'org-b' },
+        { id: 'middle', inherits: ['owner'], name: 'Middle', permissions: [], scope: 'org-c' },
+      ],
+    },
+    {
       // The diamond scoped.mdx shows: an unscoped inner role reached through an org-a parent and an org-b parent.
       checks: [
         ['read', 'post', 'org-a'],
