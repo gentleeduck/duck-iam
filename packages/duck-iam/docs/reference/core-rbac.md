@@ -304,8 +304,13 @@ so a declared scope covers its descendants:
 
 ```typescript
 const exact = textCondition('scope', 'eq', scope)
-scopeMode === 'hierarchical' ? { any: [exact, textCondition('scope', 'starts_with', `${scope}.`)] } : exact
+scopeMode === 'hierarchical' && scope !== ''
+  ? { any: [exact, textCondition('scope', 'starts_with', `${scope}.`)] }
+  : exact
 ```
+
+A declared `''` gets the exact condition alone. It has no descendants, as
+`scopeAncestors` stops before an empty level, so `''` covers `''` and not `.x`.
 
 Without that arm one config flag meant two different things: an *assignment* at
 `org-1` reached `org-1.team-a` and an identical role-declared `scope: 'org-1'`

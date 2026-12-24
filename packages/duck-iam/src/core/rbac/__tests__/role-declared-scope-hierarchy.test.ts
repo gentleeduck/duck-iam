@@ -90,3 +90,19 @@ describe.each(MODES)('%s: flat is still exact', (mode) => {
     expect(allowedOf(await engine.check('u2', 'write', resource, {}, 'org-1.team-a'))).toBe(false)
   })
 })
+
+// SECURITY: a role assigned at `''` is held nowhere, below it neither, as `scopeAncestors` stops before an empty level.
+// A permission declared at `''` reached every scope whose first level was empty, such as `.x` from an app that built
+// `${org}.${team}` with no org. Only a memory seed or a custom adapter that skips `parseRoleRow` holds such a row.
+describe.each(MODES)("%s: a permission declared at '' covers '' alone", (mode) => {
+  it.each(['permission', 'role'] as const)('declared on the %s, under hierarchical', async (where) => {
+    const permission = { action: 'write', resource: 'doc', ...(where === 'permission' ? { scope: '' } : {}) }
+    const empty = { id: 'empty', name: 'Empty', permissions: [permission], ...(where === 'role' ? { scope: '' } : {}) }
+    const adapter = new IamMemoryAdapter({ assignments: { u3: ['empty'] }, roles: [empty] })
+    const engine = new IamEngine({ adapter, mode, scopeMode: 'hierarchical' })
+    expect(allowedOf(await engine.check('u3', 'write', resource, {}, ''))).toBe(true)
+    for (const scope of ['.x', '.x.y', '.']) {
+      expect(allowedOf(await engine.check('u3', 'write', resource, {}, scope)), scope).toBe(false)
+    }
+  })
+})

@@ -919,7 +919,8 @@ export function reportUnreachableRoleTargets(
 
 /**
  * Whether a scope a role or permission declares reaches a request at `requestScope`.
- * `'flat'` is exact match; `'hierarchical'` also covers descendants, as {@link scopeAncestors} does for assignments.
+ * `'flat'` is exact match; `'hierarchical'` also covers descendants, as {@link scopeAncestors} does for assignments, so
+ * `''` covers `''` alone.
  */
 export function scopeCovers(
   declared: string,
@@ -930,7 +931,9 @@ export function scopeCovers(
   if (matchesScope(declared, requestScope)) return true
   // NOTE: not `=== undefined`: untyped callers pass `null` for "no scope", and a throw here denies the whole check.
   if (typeof requestScope !== 'string') return false
-  return scopeMode === 'hierarchical' && requestScope.startsWith(`${declared}.`)
+  // SECURITY: `''` has no descendants, as {@link scopeAncestors} stops before an empty level. Read as a parent, it
+  // covered every scope whose first level is empty, such as `.x`.
+  return scopeMode === 'hierarchical' && declared !== '' && requestScope.startsWith(`${declared}.`)
 }
 
 /**

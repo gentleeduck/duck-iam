@@ -24,7 +24,7 @@ There are really two mechanisms, and the first two rows above are both spellings
 | `''` means | an ordinary scope; `validateRole` rejects it | refused on write |
 | `undefined` means | global | global |
 | Matched by | the compiled table, through `scopeCovers` (`explain()` shows it as a `scope` condition in `__rbac__`) | `enrichSubjectWithScopedRoles`, literal comparison |
-| Under `scopeMode: 'hierarchical'` | the match widens to cover `scope.*` | the match widens to every ancestor of the request scope |
+| Under `scopeMode: 'hierarchical'` | the match widens to cover `scope.*`, except for `''`, which has no descendants | the match widens to every ancestor of the request scope |
 
 ## 1. Role-level scope
 
@@ -222,7 +222,7 @@ Hierarchical mode is safe to enable for apps that do not use dotted scopes: a sc
 
 The prefix is a **path segment, not a string prefix**. `org-10` is not under `org-1`, and `org-a` is not under `org`. `enrichSubjectWithScopedRoles` gets that by matching against `scopeAncestors(scope)`, which cuts at each `.`; `scopeCovers` and the hierarchical `rolesToPolicy` condition get it by requiring `scope + '.'`.
 
-A role assigned at an empty scope is held nowhere. The adapters refuse to store one, so one in the store is a scope that went missing. `scopeAncestors` stops before an empty level, so `''` is not the parent of `.x`.
+A role assigned at an empty scope is held nowhere. The adapters refuse to store one, so one in the store is a scope that went missing. `scopeAncestors` stops before an empty level, so `''` is not the parent of `.x`. A permission or role that declares `''` covers `''` alone for the same reason, in both modes: `scopeCovers('', '.x', 'hierarchical')` is `false`. Before 6.0.1 such a row, which only a memory seed or a custom adapter that skips `parseRoleRow` can hold, granted at every scope whose first level is empty.
 
 With roles alone, `override` never grants anything `union` would not, but it can deny what `union` allows, and the shape that surprises people is inheritance-driven. With a policy that reads the role list, `override` can also grant what `union` denies, as the level it drops takes its roles with it: a deny that targets one of them no longer applies, and an allow that needs one of them to be absent, as with `not_contains`, no longer finds it.
 

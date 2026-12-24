@@ -1743,9 +1743,14 @@ by `scopeCovers`, which `rbacVote` calls per `RbacGrant`:
 export function scopeCovers(declared: string, requestScope: string | undefined, scopeMode: 'flat' | 'hierarchical'): boolean {
   if (matchesScope(declared, requestScope)) return true
   if (typeof requestScope !== 'string') return false
-  return scopeMode === 'hierarchical' && requestScope.startsWith(`${declared}.`)
+  return scopeMode === 'hierarchical' && declared !== '' && requestScope.startsWith(`${declared}.`)
 }
 ```
+
+A declared `''` covers `''` alone. `scopeAncestors` stops before an empty level,
+so a role assigned at `''` is held nowhere below it, and a permission declared
+there must not reach `.x` either. `rolesToPolicy` emits the exact condition alone
+for `''`, so development's interpreter agrees with the table.
 
 The exact-match arm routes through `matchesScope` rather than reimplementing
 `===`. That matters: `matchesScope` had documented `'*'` as global for as long as

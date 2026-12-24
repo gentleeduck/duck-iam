@@ -80,9 +80,12 @@ export function rolesToPolicy(
       const scope = effectiveScopeOf(perm, owner)
       if (scope !== undefined) {
         const exact = textCondition('scope', 'eq', scope)
-        // Hierarchical: the exact scope or anything under `scope + '.'`, as `scopeAncestors` does for assignments.
+        // Hierarchical: the exact scope or anything under `scope + '.'`, as `scopeAncestors` does for assignments. So
+        // `''` is exact here too: it has no descendants, and `scopeCovers` gives the table the same answer.
         baseConditions.push(
-          scopeMode === 'hierarchical' ? { any: [exact, textCondition('scope', 'starts_with', `${scope}.`)] } : exact,
+          scopeMode === 'hierarchical' && scope !== ''
+            ? { any: [exact, textCondition('scope', 'starts_with', `${scope}.`)] }
+            : exact,
         )
       }
 

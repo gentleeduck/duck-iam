@@ -53,6 +53,16 @@ describe('hierarchical adds descendants and nothing else', () => {
     expect(scopeCovers('', 'org-1', 'hierarchical')).toBe(false)
     expect(scopeCovers('', '', 'flat')).toBe(true)
   })
+
+  // SECURITY: `scopeAncestors` stops before an empty level, so a role assigned at `''` is held nowhere below it. A
+  // permission declared at `''` covered `.x` and `.anything`, every scope whose first level an app left empty.
+  it("covers '' alone with a declared '', as scopeAncestors reads an assignment there", () => {
+    expect(scopeCovers('', '', 'hierarchical')).toBe(true)
+    for (const requested of ['.x', '.x.y', '.']) {
+      expect(scopeCovers('', requested, 'hierarchical')).toBe(false)
+      expect(scopeAncestors(requested)).not.toContain('')
+    }
+  })
 })
 
 // Callers reuse the engine's own scope walk instead of a reimplementation, so these pin identity, not behaviour.
