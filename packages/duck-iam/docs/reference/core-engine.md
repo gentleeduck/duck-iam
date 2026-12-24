@@ -263,7 +263,16 @@ well-formed too, and its `id` must not hold U+0000 or start with U+FEFF or
 U+FFFE. Its roles
 are asked only to be well-formed: they are compared with nothing a store keeps.
 A subject the engine loaded skips these tests, since its id was tested before
-the load.
+the load, and its grants at the load: `illFormedGrantProblem`
+(`src/shared/well-formed.ts`) refuses a subject when the store answers a grant
+whose role or scope is not well-formed text. The memory, file and HTTP stores
+keep such text as it is, and 6.0.0 granted it. No request can name such a
+scope. A check with a hook tests the loaded subject as if the caller had built
+it, and `explain` tests it again, so a grant left for them to find would refuse
+those while the other checks allowed what its other roles grant. Refused at the
+load, the subject is denied on every path alike, until the grant is revoked by
+its exact text. The grant is not dropped instead, since a condition
+can read a grant by its place, as `subject.scopedRoles.0.role`.
 
 Each test is one `isWellFormed` call, about 8 ns, and allocates nothing. A
 cached `can()` with neither a scope nor a resource id costs the same as

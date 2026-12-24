@@ -754,3 +754,70 @@ describe('a request field that holds U+0000, or starts with U+FEFF or U+FFFE', (
     expect(errors).toEqual([])
   })
 })
+
+// SECURITY: 6.0.0 stored a grant in a scope cut in half, such as `org\uD83D`, on the memory, file and HTTP stores, and
+// the memory and file adapters' own `assignRole` still take one. No request can name that scope, but the paths answered
+// its holder differently: checks without a hook allowed what the other roles grant, while a hooked check and explain()
+// refused every request. The subject is refused at the load, so every path denies alike until the grant is revoked.
+describe('a subject holding a stored grant that is not well-formed text', () => {
+  const editor = { id: 'editor', name: 'Editor', permissions: [{ action: 'update', resource: 'post' }] }
+  const held = async (config: object, hooks: IamEngineTypes.IHooks = {}) => {
+    const built = build(config, [], hooks)
+    await built.adapter.saveRole(editor)
+    await built.adapter.assignRole('u1', 'editor', 'org\uD83D')
+    return built
+  }
+  const grantOf = (grant: string) => ({
+    issues: [
+      expect.stringMatching(
+        new RegExp(
+          `^the grant of ${grant.replace(/[\\]/g, '\\\\')} holds text that is not well-formed: .* Revoke it by its exact text`,
+        ),
+      ),
+    ],
+    kind: 'request',
+  })
+  const refused = grantOf('"editor" in the scope "org\\ud83d"')
+  const unchanged = (req: IamRequest.IAccessRequest) => req
+
+  it.each(ENGINES)('%s: every path denies, with a hook or without, and says which grant', async (_mode, config) => {
+    for (const hooks of [{}, { beforeEvaluate: unchanged }]) {
+      const { engine, errors } = await held(config, hooks)
+      const { resource } = REQUEST
+      expect(await engine.can('u1', 'read', resource)).toBe(false)
+      expect(allowedOf(await engine.check('u1', 'read', resource))).toBe(false)
+      expect(await engine.permissions('u1', [{ action: 'read', resource: 'post' }])).toEqual({ 'read:post': false })
+      expect(await engine.getEffectiveRoles('u1').catch(problemOf)).toEqual(refused)
+      if (config.mode === 'development') {
+        expect(await engine.explain('u1', 'read', resource).catch(problemOf)).toEqual(refused)
+      }
+      expect(errors).toEqual([refused, refused, refused])
+    }
+  })
+
+  it.each(ENGINES)('%s: a revoke by the exact scope ends it', async (_mode, config) => {
+    const { adapter, engine, errors } = await held(config)
+    expect(await engine.can('u1', 'read', REQUEST.resource)).toBe(false)
+    await engine.admin.revokeRole('u1', 'editor', 'org\uD83D')
+    expect(await adapter.getSubjectScopedRoles('u1')).toEqual([])
+    expect(await engine.can('u1', 'read', REQUEST.resource)).toBe(true)
+    expect(errors).toEqual([refused])
+  })
+
+  // As an HTTP store answers for a grant 6.0.0 kept of a role whose id was cut in half, which no role defines now.
+  it('an unscoped grant of a role id that is not well-formed is refused the same way', async () => {
+    const { adapter, engine, errors } = build({ mode: 'production' }, [])
+    vi.spyOn(adapter, 'getSubjectRoles').mockResolvedValue(['staff', 'gone\uDBFF'])
+    expect(await engine.can('u1', 'read', REQUEST.resource)).toBe(false)
+    expect(errors).toEqual([grantOf('"gone\\udbff"')])
+  })
+
+  it.each(ENGINES)('CONTROL: %s: a grant in a whole pair is held like any other', async (_mode, config) => {
+    const { adapter, engine, errors } = build(config, [])
+    await adapter.saveRole(editor)
+    await adapter.assignRole('u1', 'editor', 'org\uD83D\uDE00')
+    expect(await engine.can('u1', 'update', REQUEST.resource, undefined, 'org\uD83D\uDE00')).toBe(true)
+    expect(await engine.can('u1', 'read', REQUEST.resource)).toBe(true)
+    expect(errors).toEqual([])
+  })
+})

@@ -76,8 +76,9 @@ function requestProblem(
   // PERF: the engine checked the id of a subject it loaded before the load, and kept the fast path for its roles.
   if (loaded) return undefined
   if (subject.id != null && !isKeepableText(subject.id)) return unkeptRequestText('subject.id', subject.id)
-  // NOTE: the roles are asked only to be well-formed. They are compared with nothing a store keeps, and no request
-  // scope that holds U+0000, or starts with U+FEFF or U+FFFE, gets this far.
+  // NOTE: the roles are asked only to be well-formed, as the load asks of the grants it reads, so a check with a hook
+  // answers as one without. They are compared with nothing a store keeps, and no request scope that holds U+0000, or
+  // starts with U+FEFF or U+FFFE, gets this far.
   if (subject.roles != null) {
     const problem = textListProblem('subject.roles', subject.roles)
     if (problem !== undefined) return problem

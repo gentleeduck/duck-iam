@@ -251,6 +251,7 @@ The `this` parameter pins the method to a development-mode engine, so calling it
 | engine is in production mode | `IAM_ENGINE_EXPLAIN_UNAVAILABLE` |
 | `subjectId` invalid | `IAM_ENGINE_PARAM_INVALID`, as in `permissions` |
 | the request cannot be read, as in step 4 of [`authorize`](#authorize) | `IAM_VALIDATION_FAILED`, `meta: { kind: 'request', issues }` |
+| the store answers a grant for the subject whose role or scope is not well-formed text, which every check of the subject denies | `IAM_VALIDATION_FAILED`, `meta: { kind: 'request', issues }` |
 | a stored policy or role cannot be read | `IAM_POLICY_COMPILE_FAILED`, `meta: { policyId, detail }` |
 | a rule the trace names cannot be copied, as when a getter of it throws | the error it threw |
 

@@ -2,7 +2,7 @@
 
 import type { IamLRUCache } from '../../shared/cache'
 import { textListProblem } from '../../shared/text-list'
-import { assertWellFormedId } from '../../shared/well-formed'
+import { assertWellFormedId, illFormedGrantProblem } from '../../shared/well-formed'
 import { hasIamErrorCode, throwIamError } from '../errors'
 import { toErrorMessage } from '../errors/normalize'
 import { resolveEffectiveRoles, rolesToPolicy } from '../rbac'
@@ -441,6 +441,10 @@ export async function resolveSubject<
       const assignedScopedRoles = scopedRolesFn
         ? await deps.withTimeout((opts) => scopedRolesFn.call(deps.adapter, subjectId, opts), 'getSubjectScopedRoles')
         : undefined
+      // SECURITY: a grant 6.0.0 stored in text that is not well-formed refuses its holder on every path alike.
+      const grantProblem = illFormedGrantProblem(assignedRoles, assignedScopedRoles)
+      if (grantProblem !== undefined)
+        throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [grantProblem] })
       // Scoped assignments close over `inherits` too; the directly assigned role keeps `sr.scope`.
       const scopedRoles = assignedScopedRoles?.flatMap((sr) =>
         closureOf(deps, allRoles, [sr.role], report).map((role) =>

@@ -230,6 +230,46 @@ export function assertWellFormedId(name: keyof typeof KEPT_UNDER_ANOTHER, value:
   ])
 }
 
+/** A grant a store answered for a subject, as {@link illFormedGrantProblem} reads it. */
+interface IHeldGrant {
+  readonly role?: unknown
+  readonly scope?: unknown
+}
+
+/**
+ * What is wrong with the grants a store answered for a subject, when one holds text that is not well-formed, or
+ * `undefined` when none does. Worded to stand alone. What is no text is left to the checks that refuse it.
+ * SECURITY: the memory, file and HTTP stores keep such text as it is, and 6.0.0 granted it. No request can name such a
+ * scope, but a check with a hook and explain() refused the subject while checks without one allowed what its other roles
+ * grant. The subject is refused, not the grant dropped: a condition can read a grant by its place, as
+ * `subject.scopedRoles.0.role`, and a role id can still match `$subject.roles`.
+ * PERF: asked once per load, and the subject cache keeps the answer.
+ */
+export function illFormedGrantProblem(roles: unknown, scopedRoles: unknown): string | undefined {
+  const found = illFormedGrantIn(roles, false) ?? illFormedGrantIn(scopedRoles, true)
+  if (found === undefined) return undefined
+  const scope = typeof found.scope === 'string' ? ` in the scope ${JSON.stringify(found.scope)}` : ''
+  return (
+    `the grant of ${JSON.stringify(found.role)}${scope} holds text that is not well-formed: ${KEPT_AS_UTF8}, so no ` +
+    'request can name it. Revoke it by its exact text'
+  )
+}
+
+function illFormedGrantIn(list: unknown, scoped: boolean): IHeldGrant | undefined {
+  if (!Array.isArray(list)) return undefined
+  for (const item of list as unknown[]) {
+    const grant: IHeldGrant = scoped ? ((item ?? {}) as IHeldGrant) : { role: item }
+    const { role, scope } = grant
+    if (
+      (typeof role === 'string' && !isWellFormedText(role)) ||
+      (typeof scope === 'string' && !isWellFormedText(scope))
+    ) {
+      return grant
+    }
+  }
+  return undefined
+}
+
 /** Where `found` is, for a message: never the key itself, since a message can go back to whoever sent the row. */
 function whereOf(found: IIllFormedText, quote: string): string {
   const where = found.path === '' ? 'the row' : `${quote}${found.path}${quote}`
