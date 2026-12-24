@@ -505,6 +505,9 @@ oldest instead would let a policy holding one refused pattern more than that pus
 one just before it comes round again, and every check would run the screen on all of them.
 The cache map itself still holds only compiled patterns. A pattern longer than
 `IAM_MAX_REGEX_LENGTH` is not remembered, since it is refused before anything reads it.
+A check does not pay for that churn: it keeps what the cache answered with the condition that
+holds the pattern, and asks the cache again only when that condition's pattern changes, so a
+policy with more distinct patterns than the cache holds compiles and judges each one once.
 Pass a per-engine cache to keep tenants from evicting each other, each with its own
 refusals, or call `iamClearRegexCache()` to flush the process-wide one and its refusals.
 Clearing a map of your own does not forget its refusals; pass a new map for that.

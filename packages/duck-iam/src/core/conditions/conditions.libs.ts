@@ -863,16 +863,49 @@ export function evalCondition(
       })
     }
   }
-  if (cond.operator === 'matches') return evalMatchesOp(fieldVal, condVal, caches?.regex, cond.field)
+  if (cond.operator === 'matches') return evalMatchesOp(fieldVal, condVal, caches?.regex, cond.field, cond)
   return ops[cond.operator](fieldVal, condVal)
 }
 
-/** The `matches` operator with an optional per-Engine regex cache; `ops.matches` uses the process-wide one. */
+/** What {@link leafPatterns} holds for a leaf: its pattern, the cache that answered for it, and the answer. */
+interface ILeafPattern {
+  readonly pattern: string
+  readonly cache: Map<string, RegExp>
+  readonly re: RegExp | null
+}
+
+/**
+ * The compiled pattern of each `matches` leaf a check has met, or `null` where it was refused.
+ * PERF: a check meets a policy's patterns in the same order every time. With more distinct patterns than the LRU
+ * holds, each was pushed out just before it came round again, so every check compiled and judged every one: 1,000
+ * rules took 63 ms to 1.4 s a check. A stored policy is read as the same objects check after check, so its leaves keep
+ * their patterns here and the LRU is asked once a leaf. A refused pattern is kept the same way, past the refusals the
+ * cache keeps.
+ * SECURITY: held by the leaf, so it holds no more than the policies the caller holds and goes with them. A pattern is
+ * never read from the request. A leaf is asked again when its pattern or its cache changed, so no cache answers for
+ * another's.
+ */
+const leafPatterns = new WeakMap<object, ILeafPattern>()
+
+/** {@link getCachedRegex} for the pattern of `leaf`, asked once for each leaf; see {@link leafPatterns}. */
+function regexOfLeaf(leaf: object, pattern: string, cache: Map<string, RegExp>): RegExp | null {
+  const held = leafPatterns.get(leaf)
+  if (held !== undefined && held.pattern === pattern && held.cache === cache) return held.re
+  const re = getCachedRegex(pattern, cache)
+  leafPatterns.set(leaf, { cache, pattern, re })
+  return re
+}
+
+/**
+ * The `matches` operator with an optional per-Engine regex cache; `ops.matches` uses the process-wide one.
+ * @param leaf - The condition it answers for, which keeps its compiled pattern; see {@link leafPatterns}.
+ */
 export function evalMatchesOp(
   f: IamPrimitives.AttributeValue,
   v: IamPrimitives.AttributeValue,
   cache?: Map<string, RegExp>,
   field = '<unknown>',
+  leaf?: object,
 ): boolean {
   if (typeof f !== 'string' || typeof v !== 'string') return false
   if (v.length > MAX_REGEX_LENGTH) {
@@ -885,7 +918,7 @@ export function evalMatchesOp(
   if (f.length > MAX_REGEX_INPUT_LENGTH) {
     throwIamError('IAM_CONDITION_REGEX_INPUT_TOO_LARGE', { field, length: f.length })
   }
-  const re = getCachedRegex(v, cache ?? regexCache)
+  const re = leaf === undefined ? getCachedRegex(v, cache ?? regexCache) : regexOfLeaf(leaf, v, cache ?? regexCache)
   // SECURITY: a refused pattern is Indeterminate, like an oversized input; `false` would retire deny rules.
   if (!re) {
     throwIamError('IAM_CONDITION_PATTERN_REFUSED', {

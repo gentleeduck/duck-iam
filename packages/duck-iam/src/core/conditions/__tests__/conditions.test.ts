@@ -490,6 +490,59 @@ describe('regex cache LRU (M1)', () => {
   })
 })
 
+// SECURITY: a check meets a policy's patterns in the same order every time. With more distinct patterns than the LRU
+// holds, each was pushed out just before it came round again, so every check compiled and judged every one: 1,000 rules
+// took 63 ms to 1.4 s a check. A leaf now keeps the pattern compiled for it.
+describe('a policy with more matches patterns than the cache holds', () => {
+  const leavesOf = (patterns: readonly string[]): AccessControl.ICondition[] =>
+    patterns.map((value) => ({ field: 'subject.id', operator: 'matches', value }))
+
+  it('runs the guard on each pattern once, not on every check', async () => {
+    const { REGEX_CACHE_MAX } = await import('../conditions.libs')
+    const patterns = Array.from({ length: REGEX_CACHE_MAX + 44 }, (_, i) => `^thrash${i}-[a-z]+$`)
+    // A `none` reads every item when none matches, as a check against a policy of such rules does.
+    const group: AccessControl.IConditionGroup = { none: leavesOf(patterns) }
+    const caches = { path: new Map<string, string[] | null>(), regex: new Map<string, RegExp>() }
+    expect(evalConditionGroup(makeReq(), group, 0, caches)).toBe(true)
+    const judged = patterns.map(guardRuns)
+    for (let round = 0; round < 3; round++) expect(evalConditionGroup(makeReq(), group, 0, caches)).toBe(true)
+    expect(patterns.filter((pattern, i) => guardRuns(pattern) > (judged[i] ?? 0))).toEqual([])
+    // The cache of patterns keeps its bound: what the leaves keep goes with them.
+    expect(caches.regex.size).toBeLessThanOrEqual(REGEX_CACHE_MAX)
+  })
+
+  it('a refused pattern on a leaf is judged once too, past the refusals the cache keeps', async () => {
+    const { REGEX_CACHE_MAX } = await import('../conditions.libs')
+    const patterns = Array.from({ length: REGEX_CACHE_MAX + 4 }, (_, i) => `(refuse${i}+)+`)
+    const leaves = leavesOf(patterns)
+    const caches = { path: new Map<string, string[] | null>(), regex: new Map<string, RegExp>() }
+    for (const leaf of leaves) expect(() => evalConditionGroup(makeReq(), { all: [leaf] }, 0, caches)).toThrow()
+    const judged = patterns.map(guardRuns)
+    for (const leaf of leaves) expect(() => evalConditionGroup(makeReq(), { all: [leaf] }, 0, caches)).toThrow()
+    expect(patterns.filter((pattern, i) => guardRuns(pattern) > (judged[i] ?? 0))).toEqual([])
+  })
+
+  it('a leaf whose pattern was changed is read with the new one', () => {
+    const leaf = { field: 'subject.id', operator: 'matches' as const, value: '^user-' }
+    const caches = { path: new Map<string, string[] | null>(), regex: new Map<string, RegExp>() }
+    expect(evalConditionGroup(makeReq(), { all: [leaf] }, 0, caches)).toBe(true)
+    leaf.value = '^admin-'
+    expect(evalConditionGroup(makeReq(), { all: [leaf] }, 0, caches)).toBe(false)
+    leaf.value = '(a+)+'
+    expect(() => evalConditionGroup(makeReq(), { all: [leaf] }, 0, caches)).toThrow('IAM_CONDITION_PATTERN_REFUSED')
+  })
+
+  it("a leaf read through another cache takes that cache's pattern, so no cache answers for another", () => {
+    const leaf: AccessControl.ICondition = { field: 'subject.id', operator: 'matches', value: '^user-' }
+    const mine = { path: new Map<string, string[] | null>(), regex: new Map<string, RegExp>() }
+    expect(evalConditionGroup(makeReq(), { all: [leaf] }, 0, mine)).toBe(true)
+    // A cache of the caller's own, holding what it chose to under the pattern.
+    const theirs = { path: new Map<string, string[] | null>(), regex: new Map([['^user-', /^nobody$/]]) }
+    expect(evalConditionGroup(makeReq(), { all: [leaf] }, 0, theirs)).toBe(false)
+    expect(evalConditionGroup(makeReq(), { all: [leaf] }, 0, mine)).toBe(true)
+  })
+})
+
 describe('a refused pattern costs the guard once', () => {
   // From the 2026-12-22 audit: 79 characters that take the guard tens of milliseconds to refuse, and do not compile.
   const SLOW = '^(\\1){0,200}\\B(\\1)(?:\\1(\\1){00}\\1|)(?m:\\1\\1){*0,200a(?i:{00}(?a.?=a)\\1,(?a{0,):'

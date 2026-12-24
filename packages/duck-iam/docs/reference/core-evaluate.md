@@ -1126,6 +1126,16 @@ cache map still holds only compiled patterns. A pattern longer than
 `MAX_REGEX_LENGTH` is neither read nor kept, and neither is a refusal for any
 other error, which may not recur.
 
+`evalCondition` does not ask the LRU on every check. `evalMatchesOp` keeps what
+it answered for each leaf in `leafPatterns`, a `WeakMap` from the leaf to its
+pattern, the cache that answered and the compiled pattern or `null`, and asks
+the cache again only when the leaf's pattern or the cache changed. A check meets
+a policy's patterns in the same order every time, so with more than 256 distinct
+patterns each was pushed out of the LRU just before it came round again, and
+every check compiled and judged every one: in 6.0.0, 1,000 rules took 63 ms
+to 1.4 s a check. The map holds no more than the loaded policies hold, goes
+with them, and never takes a pattern from the request.
+
 ---
 
 ## 10. Signals: `failOpen` and `IVoteSource`
