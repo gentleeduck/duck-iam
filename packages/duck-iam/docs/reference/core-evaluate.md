@@ -95,13 +95,16 @@ the gate took any truthy value, so the text `'false'` turned on the widest allow
 `assertReadableRequest` (`evaluate.libs.ts`) is the engine's own check: it throws
 `IAM_VALIDATION_FAILED` for a request that holds something else than text where text
 belongs, such as the list a catch-all route gives for `resource.id`
-([`core-engine.md`](./core-engine.md) §5.1). It also refuses a `subject` that is no
-object, and a `resource.attributes`, an `environment` or, for a subject the engine
-did not load, a `subject.attributes` that is a promise, a `Map`, a `Set`, a list,
-text or a function (`bagProblem`): a condition reads such a bag by key and found
-nothing, so a deny on it was skipped. It tells a promise by `instanceof Promise` or
-an own `then` method, and reads no getter, since a server gate has already read an
-answer's `then` once. `explainEvaluation` runs it too.
+([`core-engine.md`](./core-engine.md) §5.1). It also refuses a `subject` that is
+missing, and a `subject`, a `resource.attributes`, an `environment` or, for a subject
+the engine did not load, a `subject.attributes` that is a promise, a `Map`, a `Set`,
+a list, text or a function (`bagProblem`): a condition reads such a bag by key and
+found nothing, so a deny on it was skipped. `assertOwnRequest` asks it of the
+subject, so `authorize()` refuses one before it gives a subject with no roles an
+empty list, which turned such a value into an object. A promise is told by
+`instanceof Promise` or a `then` method anywhere up the prototype chain, as a class
+that defines `then()` has; no getter is read, since a server gate has already read
+an answer's `then` once. `explainEvaluation` runs it too.
 
 The exported names are `iamEvaluate`, `iamEvaluatePolicy` and
 `iamEvaluatePolicyFast`. All three are gated, and

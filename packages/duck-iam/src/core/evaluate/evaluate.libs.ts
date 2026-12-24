@@ -53,6 +53,7 @@ function assertOwnFields(value: object | undefined, fields: readonly string[], p
  * what is granted, and no policy has to name them.
  */
 export function assertOwnRequest(request: IamRequest.IAccessRequest): void {
+  refuseUnreadableSubject(request.subject)
   assertOwnFields(request, REQUEST_FIELDS, '')
   assertOwnFields(request.subject, SUBJECT_FIELDS, 'subject.')
 }
@@ -74,13 +75,30 @@ function bagProblem(name: string, bag: unknown): string | undefined {
 }
 
 /**
- * Whether `bag` is a promise, or holds a `then` method of its own.
+ * Whether `bag` is a promise, or holds a `then` method, of its own or on its prototype chain, as a class that defines
+ * `then()` does.
  * NOTE: reads no getter. A server gate already read the `then` of an answer once, to tell a promise from a value, and a
  * getter there runs once a check.
+ * PERF: a plain object costs one own-property test.
  */
 function isPromiseLike(bag: object): boolean {
   if (bag instanceof Promise) return true
-  return Object.hasOwn(bag, 'then') && typeof Object.getOwnPropertyDescriptor(bag, 'then')?.value === 'function'
+  for (let at: object | null = bag; at !== null && at !== Object.prototype; at = Object.getPrototypeOf(at)) {
+    if (!Object.hasOwn(at, 'then')) continue
+    return typeof Object.getOwnPropertyDescriptor(at, 'then')?.value === 'function'
+  }
+  return false
+}
+
+/**
+ * Throws `IAM_VALIDATION_FAILED` for a subject that is missing, or that {@link bagProblem} refuses.
+ * SECURITY: text, a list, a promise or a `Map` has no roles and no attributes a condition reads, so it read as a
+ * subject that no deny names, while an allow for everyone still applied. `authorize()` asks it before it gives a
+ * subject with no roles an empty list, which made such a value an object.
+ */
+function refuseUnreadableSubject(subject: unknown): void {
+  const problem = subject == null ? '`subject` is missing' : bagProblem('subject', subject)
+  if (problem !== undefined) throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [problem] })
 }
 
 /** What is wrong with a request that cannot be read. Left out, or `null`, an optional field is none. */
@@ -145,11 +163,8 @@ function illFormedScopedRole(scopedRoles: unknown): string | undefined {
  * roles on every check: only the resource was handed over.
  */
 export function assertReadableRequest(request: IamRequest.IAccessRequest, loaded = false): void {
-  // SECURITY: text, or a list, has no roles and no attributes, so it read as a subject that no deny names.
-  if (typeof request.subject !== 'object' || request.subject === null || Array.isArray(request.subject)) {
-    throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: ['`subject` is not an object'] })
-  }
-  if (!loaded) assertOwnRequest(request)
+  if (loaded) refuseUnreadableSubject(request.subject)
+  else assertOwnRequest(request)
   assertOwnFields(request.resource, RESOURCE_FIELDS, 'resource.')
   const problem = requestProblem(request, loaded)
   if (problem !== undefined) throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [problem] })

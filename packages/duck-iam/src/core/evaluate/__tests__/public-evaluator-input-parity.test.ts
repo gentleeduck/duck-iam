@@ -189,9 +189,63 @@ describe('the engine and the public evaluators refuse a bag of attributes that i
     }
   })
 
-  it('refuses a subject that is no object', () => {
-    for (const subject of ['u1', 5, [SUBJECT]]) {
-      expect(() => iamEvaluate([policy([ALLOW_ALL])], request({ subject: subject as never }))).toThrow()
+  // A thenable class holds its then() on the prototype, where an own-property test does not look.
+  it('refuses an instance of a class that defines then(), as it is a promise to await', () => {
+    class Lazy {
+      locked = true
+      // biome-ignore lint/suspicious/noThenProperty: the thenable under test
+      then(resolve: (value: unknown) => void) {
+        resolve({ locked: true })
+      }
+    }
+    const p = denyOn('resource.attributes.locked')
+    const req = request({ resource: { attributes: new Lazy() as never, type: 'post' } })
+    expect(() => iamEvaluate([p], req)).toThrow(/IAM_VALIDATION_FAILED/)
+  })
+
+  it('runs no getter for then, at any level of the prototype chain', () => {
+    let reads = 0
+    const base = Object.defineProperty({}, 'then', {
+      get() {
+        reads++
+        return undefined
+      },
+    })
+    const bag = Object.assign(Object.create(base), { locked: true })
+    expect(
+      iamEvaluate([denyOn('resource.attributes.locked')], request({ resource: { attributes: bag, type: 'post' } }))
+        .allowed,
+    ).toBe(false)
+    expect(reads).toBe(0)
+  })
+
+  const SUBJECTS: [string, () => unknown][] = [
+    ['null', () => null],
+    ['text', () => 'u1'],
+    ['a number', () => 5],
+    ['a list', () => [SUBJECT]],
+    ['a promise', () => Promise.resolve(SUBJECT)],
+    ['a Map', () => new Map(Object.entries(SUBJECT))],
+    ['a Set', () => new Set(['u1'])],
+  ]
+
+  it.each(SUBJECTS)('refuses a subject that is %s, in the public evaluators', (_, subject) => {
+    const req = request({ subject: subject() as never })
+    expect(() => iamEvaluate([policy([ALLOW_ALL])], req)).toThrow(/IAM_VALIDATION_FAILED/)
+    expect(() => iamEvaluatePolicyFast(policy([ALLOW_ALL]), req)).toThrow(/IAM_VALIDATION_FAILED/)
+  })
+
+  it.each(SUBJECTS)('refuses a subject that is %s, in engine.authorize()', async (_, subject) => {
+    for (const mode of ['production', 'development'] as const) {
+      const errors: unknown[] = []
+      const engine = new IamEngine({
+        adapter: new IamMemoryAdapter({ policies: [policy([ALLOW_ALL])] }),
+        hooks: { onError: (err) => void errors.push(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') ? err.meta : err) },
+        mode,
+      })
+      const result = await engine.authorize(request({ subject: subject() as never }))
+      expect(typeof result === 'boolean' ? result : result.allowed).toBe(false)
+      expect(errors).toEqual([{ issues: [expect.stringContaining('`subject`')], kind: 'request' }])
     }
   })
 })
