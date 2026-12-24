@@ -532,6 +532,44 @@ describe('a policy with more matches patterns than the cache holds', () => {
     expect(() => evalConditionGroup(makeReq(), { all: [leaf] }, 0, caches)).toThrow('IAM_CONDITION_PATTERN_REFUSED')
   })
 
+  // A refusal that may not recur, such as a full stack while the pattern first runs, is not kept on the leaf: the check
+  // that met it is refused, and the next one asks again.
+  it('a refusal that may not recur refuses that check and not the later ones', () => {
+    const pattern = '^flaky-[a-z]+$'
+    const leaf: AccessControl.ICondition = { field: 'subject.id', operator: 'matches', value: pattern }
+    const req = makeReq({ subject: { attributes: {}, id: 'flaky-one', roles: [] } })
+    const caches = { path: new Map<string, string[] | null>(), regex: new Map<string, RegExp>() }
+    const test = RegExp.prototype.test
+    let thrown = false
+    const spy = vi.spyOn(RegExp.prototype, 'test').mockImplementation(function (this: RegExp, value: string) {
+      if (!thrown && this.source === pattern && value === '') {
+        thrown = true
+        throw new RangeError('Maximum call stack size exceeded')
+      }
+      return test.call(this, value)
+    })
+    try {
+      expect(() => evalConditionGroup(req, { all: [leaf] }, 0, caches)).toThrow('IAM_CONDITION_PATTERN_REFUSED')
+    } finally {
+      spy.mockRestore()
+    }
+    expect(thrown).toBe(true)
+    expect(evalConditionGroup(req, { all: [leaf] }, 0, caches)).toBe(true)
+  })
+
+  it('iamClearRegexCache makes every leaf ask its cache again', () => {
+    const pattern = '^cleared-[a-z]+$'
+    const leaf: AccessControl.ICondition = { field: 'subject.id', operator: 'matches', value: pattern }
+    expect(evalConditionGroup(makeReq(), { all: [leaf] })).toBe(false)
+    const runs = guardRuns(pattern)
+    expect(evalConditionGroup(makeReq(), { all: [leaf] })).toBe(false)
+    expect(guardRuns(pattern)).toBe(runs)
+    iamClearRegexCache()
+    expect(evalConditionGroup(makeReq(), { all: [leaf] })).toBe(false)
+    // The process-wide cache it reads was cleared, so the pattern was judged again.
+    expect(guardRuns(pattern)).toBeGreaterThan(runs)
+  })
+
   it("a leaf read through another cache takes that cache's pattern, so no cache answers for another", () => {
     const leaf: AccessControl.ICondition = { field: 'subject.id', operator: 'matches', value: '^user-' }
     const mine = { path: new Map<string, string[] | null>(), regex: new Map<string, RegExp>() }

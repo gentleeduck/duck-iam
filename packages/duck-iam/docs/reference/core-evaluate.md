@@ -1128,8 +1128,11 @@ other error, which may not recur.
 
 `evalCondition` does not ask the LRU on every check. `evalMatchesOp` keeps what
 it answered for each leaf in `leafPatterns`, a `WeakMap` from the leaf to its
-pattern, the cache that answered and the compiled pattern or `null`, and asks
-the cache again only when the leaf's pattern or the cache changed. A check meets
+pattern, the cache that answered and the compiled pattern or `null` for a final
+refusal, and asks the cache again when the leaf's pattern or the cache changed,
+or after `iamClearRegexCache()`. A refusal that may not recur, such as a full
+stack while the pattern first runs, is not kept: that check is refused and the
+next one asks again. A check meets
 a policy's patterns in the same order every time, so with more than 256 distinct
 patterns each was pushed out of the LRU just before it came round again, and
 every check compiled and judged every one: in 6.0.0, 1,000 rules took 63 ms

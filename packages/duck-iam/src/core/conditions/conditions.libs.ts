@@ -119,10 +119,17 @@ function refusedFor(cache: Map<string, RegExp>): Set<string> {
   return refused
 }
 
+/**
+ * Counts the calls to {@link clearRegexCache}. What a condition keeps of its pattern holds the count it was kept under,
+ * so a clear makes every condition ask its cache again.
+ */
+let regexGeneration = 0
+
 /** Clears the process-wide regex cache and its refusals; per-instance caches passed to {@link getCachedRegex} are untouched. */
 export function clearRegexCache(): void {
   regexCache.clear()
   refusedPatterns.get(regexCache)?.clear()
+  regexGeneration++
 }
 
 /** Max unbounded quantifiers (`+`, `*`, `{n,}`) in one `matches` pattern before it is refused. */
@@ -324,6 +331,18 @@ function findTooManySteps(branches: Branches, charsOf: CharsOf): string | null {
  * @param cache - Per-Engine cache that isolates tenants; defaults to the process-wide `regexCache`.
  */
 export function getCachedRegex(pattern: string, cache: Map<string, RegExp> = regexCache): RegExp | null {
+  const re = compiledOrRefused(pattern, cache)
+  return re === REFUSED ? null : re
+}
+
+/** What {@link compiledOrRefused} answers for a pattern that is refused for good. */
+const REFUSED: unique symbol = Symbol('@gentleduck/iam:refused-pattern')
+
+/**
+ * {@link getCachedRegex}, telling a final refusal ({@link REFUSED}) from one that may not recur (`null`), such as a
+ * full stack. A final refusal is a pattern too long to read, one that does not compile, and one the guard refused.
+ */
+function compiledOrRefused(pattern: string, cache: Map<string, RegExp>): RegExp | typeof REFUSED | null {
   // PERF: only detector-approved patterns are cached, so a hit skips the detector.
   const cached = cache.get(pattern)
   if (cached) {
@@ -332,9 +351,9 @@ export function getCachedRegex(pattern: string, cache: Map<string, RegExp> = reg
     return cached
   }
   // The guard refuses these before it reads them, so they are neither read here nor kept.
-  if (typeof pattern !== 'string' || pattern.length > MAX_REGEX_LENGTH) return null
+  if (typeof pattern !== 'string' || pattern.length > MAX_REGEX_LENGTH) return REFUSED
   const refused = refusedFor(cache)
-  if (refused.has(pattern)) return null
+  if (refused.has(pattern)) return REFUSED
   let re: RegExp
   try {
     // PERF: before the guard, because V8 and JavaScriptCore only check the syntax here, in microseconds, and compile a
@@ -372,9 +391,9 @@ export function copyOfCachedRegex(pattern: string, cache?: Map<string, RegExp>):
 }
 
 /** Keeps `pattern` among the refusals while they are fewer than {@link REGEX_CACHE_MAX}; see {@link refusedPatterns}. */
-function refuse(refused: Set<string>, pattern: string): null {
+function refuse(refused: Set<string>, pattern: string): typeof REFUSED {
   if (refused.size < REGEX_CACHE_MAX) refused.add(pattern)
-  return null
+  return REFUSED
 }
 
 /**
@@ -877,10 +896,14 @@ export function evalCondition(
   return ops[cond.operator](fieldVal, condVal)
 }
 
-/** What {@link leafPatterns} holds for a leaf: its pattern, the cache that answered for it, and the answer. */
+/**
+ * What {@link leafPatterns} holds for a leaf: its pattern, the cache that answered for it and the
+ * {@link regexGeneration} it answered in, and the compiled pattern or `null` for a final refusal.
+ */
 interface ILeafPattern {
   readonly pattern: string
   readonly cache: Map<string, RegExp>
+  readonly generation: number
   readonly re: RegExp | null
 }
 
@@ -893,17 +916,19 @@ interface ILeafPattern {
  * cache keeps.
  * SECURITY: held by the leaf, so it holds no more than the policies the caller holds and goes with them. A pattern is
  * never read from the request. A leaf is asked again when its pattern or its cache changed, so no cache answers for
- * another's.
+ * another's, and after {@link clearRegexCache}. A refusal that may not recur, such as a full stack, is not kept: the
+ * check that met it is refused, and the next one asks again.
  */
 const leafPatterns = new WeakMap<object, ILeafPattern>()
 
 /** {@link getCachedRegex} for the pattern of `leaf`, asked once for each leaf; see {@link leafPatterns}. */
 function regexOfLeaf(leaf: object, pattern: string, cache: Map<string, RegExp>): RegExp | null {
   const held = leafPatterns.get(leaf)
-  if (held !== undefined && held.pattern === pattern && held.cache === cache) return held.re
-  const re = getCachedRegex(pattern, cache)
-  leafPatterns.set(leaf, { cache, pattern, re })
-  return re
+  if (held?.pattern === pattern && held.cache === cache && held.generation === regexGeneration) return held.re
+  const re = compiledOrRefused(pattern, cache)
+  if (re === null) return null
+  leafPatterns.set(leaf, { cache, generation: regexGeneration, pattern, re: re === REFUSED ? null : re })
+  return re === REFUSED ? null : re
 }
 
 /**
