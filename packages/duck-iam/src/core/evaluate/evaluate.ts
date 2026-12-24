@@ -212,10 +212,12 @@ export function evaluate(
       return evaluatePolicy(policy, request, defaultEffect, caches, onPolicyError)
     } catch (err) {
       safeErrorReport(onPolicyError, err, policy)
+      // The policy is named, as `explain()` names it, so a deny it cast can be traced to it.
       if (policyHasDenyRule(policy)) {
         return {
           allowed: false,
           effect: 'deny',
+          policy: policy.id,
           reason: 'Policy evaluation error - denied (indeterminate)',
           duration: 0,
           timestamp: Date.now(),
@@ -224,6 +226,7 @@ export function evaluate(
       return {
         allowed: defaultEffect === 'allow',
         effect: defaultEffect,
+        policy: policy.id,
         reason: `Policy evaluation error - defaulted to ${defaultEffect} (indeterminate)`,
         duration: 0,
         timestamp: Date.now(),

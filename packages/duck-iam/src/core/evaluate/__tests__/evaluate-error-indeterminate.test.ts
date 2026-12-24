@@ -171,3 +171,12 @@ describe('a throwing rule the fast path would skip past', () => {
     expect(evaluatePolicyFast(policy, request(OVERSIZED), 'deny')).toBe(slow)
   })
 })
+
+// In development the decision names the policy that decided, as explain() does. One that could not be evaluated was
+// left unnamed, so a deny it cast could not be traced to it.
+describe('a decision cast by a policy that could not be evaluated names that policy', () => {
+  it.each(['and', 'allow-overrides', 'first-applicable'] as const)('under combine %s', (combine) => {
+    expect(evaluate([denyBots], request(OVERSIZED), 'deny', combine).policy).toBe('p-deny-bots')
+    expect(evaluate([allowOnlyThatThrows], request(OVERSIZED), 'deny', combine).policy).toBe('p-allow-throws')
+  })
+})

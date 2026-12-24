@@ -1453,7 +1453,9 @@ controls, which no catalog validator ever sees.
    `p-deny-bots` is not `__rbac__` and carries a deny — so it propagates.
 7. `safeEval` catches, calls `safeErrorReport(onPolicyError, err, policy)`, sees
    `policyHasDenyRule(policy) === true`, and returns
-   `{ allowed: false, effect: 'deny', reason: 'Policy evaluation error - denied (indeterminate)' }`.
+   `{ allowed: false, effect: 'deny', policy: 'p-deny-bots', reason: 'Policy evaluation error - denied (indeterminate)' }`.
+   The decision names the policy, as `explain()` does; before 6.0.1 it named none,
+   so a development deny cast this way could not be traced.
 8. Final verdict: **deny**, under every `combine`, and under
    `defaultEffect: 'allow'` as well. The padded header cost the attacker the
    request instead of buying one.
