@@ -920,6 +920,39 @@ describe('a deny on an inherited role holds wherever its permissions reach', () 
       }),
     ),
     {
+      // The middle role passes on a permission of the role below it, which reaches the grant's scope through the role
+      // above. So a deny on the middle role holds there too, as `rolesToPolicy` gives each role every permission below.
+      checks: [['read', 'invoice', 'org-1']],
+      denied: 'org2-lead',
+      grant: ['member', 'org-1'],
+      name: 'a middle role that declares a scope, at the scope of the grant',
+      roles: [
+        { id: 'billing', name: 'Billing', permissions: [{ action: 'read', resource: 'invoice' }] },
+        { id: 'org2-lead', inherits: ['billing'], name: 'Org2 lead', permissions: [], scope: 'org-2' },
+        { id: 'member', inherits: ['org2-lead'], name: 'Member', permissions: [] },
+      ],
+    },
+    ...(['union', 'override'] as const).map(
+      (scopeCombine): IShape => ({
+        // The role below declares a scope above the grant's. Under override the roles held at the grant's scope take
+        // the ones held above it from every request below, so it must be held at the grant's scope as well.
+        checks: [['read', 'ticket', 'org.eu.x']],
+        config: { scopeCombine, scopeMode: 'hierarchical' },
+        denied: 'auditor',
+        grant: ['lead', 'org.eu'],
+        name: `a role that declares a scope above the grant's, hierarchical, ${scopeCombine}`,
+        roles: [
+          {
+            id: 'auditor',
+            name: 'Auditor',
+            permissions: [{ action: 'read', resource: 'ticket', scope: 'org.eu.x' }],
+            scope: 'org',
+          },
+          { id: 'lead', inherits: ['auditor'], name: 'Lead', permissions: [] },
+        ],
+      }),
+    ),
+    {
       // The diamond scoped.mdx shows: an unscoped inner role reached through an org-a parent and an org-b parent.
       checks: [
         ['read', 'post', 'org-a'],
@@ -986,6 +1019,58 @@ describe('a deny on an inherited role holds wherever its permissions reach', () 
     expect(await engine.getEffectiveRoles('alice', 'org-3')).toEqual([])
     expect(await engine.getEffectiveRoles('alice', 'org-2')).toEqual(['org2-lead', 'billing'])
   })
+
+  // In a cycle the assigned role's own permissions pass through the role it inherits on their way back to it. They
+  // grant through its own rules, though, whatever it inherits, so the role it inherits gets no place from them.
+  it("holds no role where only the assigned role's own permissions reach, in a cycle", async () => {
+    const roles: AccessControl.IRole[] = [
+      { id: 'a', inherits: ['b'], name: 'A', permissions: [{ action: 'read', resource: 'doc' }], scope: 'org-a' },
+      { id: 'b', inherits: ['a'], name: 'B', permissions: [{ action: 'write', resource: 'doc' }], scope: 'org-b' },
+    ]
+    const adapter = new IamMemoryAdapter({ roles })
+    await adapter.assignRole('alice', 'a', 'org-a')
+    const engine = new IamEngine({ adapter })
+    expect(await engine.getEffectiveRoles('alice', 'org-a')).toEqual(['a'])
+    expect(await engine.getEffectiveRoles('alice', 'org-b')).toEqual(['b'])
+  })
+
+  // A grant stored at `'*'` is held at the scope `'*'` alone, as a write refuses one and a row of 6.0.0 stays literal. So
+  // nothing reaches a permission's own scope through it, and no role it inherits is held there.
+  it.each(['union', 'override'] as const)(
+    "holds no inherited role at a permission's own scope through a grant at '*', hierarchical, %s",
+    async (scopeCombine) => {
+      const roles: AccessControl.IRole[] = [
+        {
+          id: 'tier2',
+          name: 'Tier 2',
+          permissions: [{ action: 'read', resource: 'ticket', scope: 'org-2' }],
+          scope: 'org-9',
+        },
+        { id: 'lead', inherits: ['tier2'], name: 'Lead', permissions: [] },
+      ]
+      const adapter = new IamMemoryAdapter({ roles })
+      vi.spyOn(adapter, 'getSubjectScopedRoles').mockImplementation(async () => [{ role: 'lead', scope: '*' }])
+      const engine = new IamEngine({ adapter, scopeCombine, scopeMode: 'hierarchical' })
+      expect(await engine.getEffectiveRoles('alice', 'org-2')).toEqual([])
+      expect(await engine.getEffectiveRoles('alice', '*')).toEqual(['lead'])
+      const seen: string[][] = []
+      const hooked = new IamEngine({
+        adapter,
+        hooks: {
+          beforeEvaluate: (req) => {
+            seen.push([...req.subject.roles])
+            return req
+          },
+        },
+        scopeCombine,
+        scopeMode: 'hierarchical',
+      })
+      const subject = { attributes: {}, id: 'alice', roles: [], scopedRoles: [{ role: 'lead', scope: '*' }] }
+      const ticket = { attributes: {}, id: 't1', type: 'ticket' }
+      await hooked.authorize({ action: 'read', resource: ticket, scope: 'org-2', subject })
+      expect(seen).toEqual([[]])
+    },
+  )
 })
 
 // can() and authorize() hold a subject's roles laid out alike, so a condition that reads a role or a grant by its

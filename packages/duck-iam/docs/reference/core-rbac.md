@@ -542,17 +542,24 @@ declares none. `namedScope` reads `'*'` as none, since both mean every scope. Th
 matches how `rolesToPolicy` gates each role's rules, so the interpreter and the
 compiled table agree.
 
-An inherited role is also held wherever its permissions reach through a role
-above it (`placesOf`). For each role `Q` in the row's closure, held at `t`, and
-each role `O` below it, each permission of `O` is gated at
-`g = namedScope(perm.scope ?? O.scope)`. When `g` is none or covers `t`, `O` is
-held at `t`. In hierarchical mode, when `g` lies below `t` and `O`'s own scope
-does not cover it, `O` is held at `g`, or at `t` under `scopeCombine: 'override'`,
-where a level at `g` would take `Q` and the rest away from every request below
-it. So a deny that targets `O` applies wherever its permissions grant. Up to
-6.0.0 `O` was held at its own scope only, and such a deny missed in the scope a
-middle role declares, or in the scope a permission scoped `'*'` or granted at a
-scope of its own carried it to. Each place is listed once per row, and the
+An inherited role is also held wherever a permission it passes on reaches
+through a role above it (`placesOf`). For each role `Q` in the row's closure,
+held at `t`, and each role `O` below it, each permission of `O` or of a role
+below `O` is gated at `g = namedScope(perm.scope ?? owner.scope)`, as
+`rolesToPolicy` gates it in the rules of every role above its owner. When `g` is
+none or covers `t`, `O` is held at `t`. In hierarchical mode, when `g` lies below
+`t` and `O`'s own scope does not cover it, `O` is held at `g`, or at `t` under
+`scopeCombine: 'override'`, where a level at `g` would take `Q` and the rest away
+from every request below it. Under override `O`'s own scope counts only when it
+lies at or below `t`, since the roles held at `t` take the ones held above it
+from every request below `t`. So a deny that targets `O` applies wherever what
+`O` grants or passes on answers. Here `t` and `g` are compared as literal
+scopes: a grant stored at `'*'` is the scope `'*'` alone, as
+`enrichSubjectWithScopedRoles` holds it, so nothing reaches another scope
+through it, where `scopeCovers` would read a declared `'*'` as every scope. Up
+to 6.0.0 `O` was held at its own scope only, and such a deny missed in the scope
+a middle role declares, or in the scope a permission scoped `'*'` or granted at
+a scope of its own carried it to. Each place is listed once per row, and the
 places are kept per role list, mode, role and scope, at most 256 scopes a role.
 
 The rows stay in their places, and the roles each row inherits follow them,
@@ -578,7 +585,8 @@ The consequences, each pinned in `e2e-scope-inheritance.e2e.test.ts`:
 - **Diamonds carry per-path scope.** An unscoped inner role reached through an
   `org-a` parent and an `org-b` parent grants in `org-a`, `org-b` *and* the
   assignment scope, and is held in all three, so a deny on it applies in all
-  three. This is why the flattening in `collectPermissions` cannot be
+  three. Each parent passes it on at the assignment scope, so each parent is
+  held there as well as at its own scope. This is why the flattening in `collectPermissions` cannot be
   removed: one rule keyed on the declaring role could not say it.
 - **A declared scope confines only the permissions the role declares itself.**
   `a-lead` declares `scope: 'org-a'`, carries `write doc`, and inherits the

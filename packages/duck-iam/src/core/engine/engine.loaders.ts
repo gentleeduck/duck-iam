@@ -15,7 +15,6 @@ import {
   detachedConditions,
   runSingleFlight,
   runSingleFlightKeyed,
-  scopeCovers,
   withHeldRoles,
   withRoles,
 } from './engine.libs'
@@ -413,15 +412,15 @@ function inheritedPlaces(
 
 /**
  * Where a grant of `assigned` at `scope` holds each role it inherits: at the role's own declared scope, else at the
- * grant's, and also wherever the role's permissions reach through a role above it. Each place once, in the order of
- * {@link closureOfOne}, the first ones first.
+ * grant's, and also wherever a permission it passes on reaches through a role above it: its own, or one of a role below
+ * it. Each place once, in the order of {@link closureOfOne}, the first ones first.
  * SECURITY: `rolesToPolicy` gives a role every permission of the roles below it, each gated at the scope its own role
- * declares. So a permission reaches every scope a role above it is held at, where its own role was not held, and a deny
- * on that role missed there: a middle role that declares a scope, a permission scoped `'*'`, or one granted at a scope of
- * its own. Through a role held at `at`, a permission gated at `gate` reaches `at` whole when `gate` is none or covers
- * `at`, and in hierarchical mode the part of `at` that `gate` lies in, where the role is held at `gate`. Under
- * `scopeCombine: 'override'` it is held at `at` instead, since a narrower grant would take the roles held at `at` from
- * every request below it.
+ * declares. So a permission reaches every scope a role above it is held at, where the roles it passes through were not
+ * held, and a deny on one of them missed there: a middle role that declares a scope, a permission scoped `'*'`, or one
+ * granted at a scope of its own. Through a role held at `at`, a permission gated at `gate` reaches `at` whole when `gate`
+ * is none or covers `at`, and in hierarchical mode the part of `at` that `gate` lies in, where the role is held at `gate`.
+ * Under `scopeCombine: 'override'` it is held at `at` instead, since a narrower grant would take the roles held at `at`
+ * from every request below it, and the roles held at `at` take the ones held above it.
  * NOTE: the assigned role keeps the scope it was assigned at, as in 6.0.0.
  */
 function placesOf(
@@ -450,6 +449,7 @@ function placesOf(
   }
   for (const role of closure) if (role !== assigned) hold(role, tags.get(role))
   const inClosure = new Set(closure)
+  const gates = new Map<string, ReadonlySet<string | undefined>>()
   for (const above of closure) {
     const at = tags.get(above)
     // A grant at `''` or at none is held nowhere, so nothing reaches anything through it.
@@ -460,23 +460,65 @@ function placesOf(
       if (visited.has(below) || !inClosure.has(below)) continue
       visited.add(below)
       next.push(...inheritsOf(byId, below))
-      const role = byId.get(below)
-      if (below === assigned || role === undefined || !Array.isArray(role.permissions)) continue
+      if (below === assigned) continue
       const own = tags.get(below)
-      for (const permission of role.permissions as readonly (AccessControl.IPermission | null)[]) {
-        const gate = namedScope(permission?.scope ?? role.scope)
-        if (gate === undefined || scopeCovers(gate, at, mode)) hold(below, at)
-        else if (
-          mode === 'hierarchical' &&
-          scopeCovers(at, gate, mode) &&
-          !(typeof own === 'string' && scopeCovers(own, gate, mode))
-        ) {
-          hold(below, override ? at : gate)
+      for (const gate of gatesBelow(byId, inClosure, gates, assigned, below)) {
+        if (gate === undefined || grantReaches(gate, at, mode)) hold(below, at)
+        else if (mode === 'hierarchical' && grantReaches(at, gate, mode)) {
+          // Held at `own` already when it covers `gate`, unless override lets the roles held at `at` shadow it.
+          const ownHolds =
+            typeof own === 'string' && grantReaches(own, gate, mode) && (!override || grantReaches(at, own, mode))
+          if (!ownHolds) hold(below, override ? at : gate)
         }
       }
     }
   }
   return places
+}
+
+/**
+ * The scope each permission `id`'s role passes on is gated at, as `rolesToPolicy` gates it: its own and those of every
+ * role below it in `inClosure`. `undefined` for one gated nowhere. Kept in `gates` for the one {@link placesOf} call.
+ * NOTE: not those of `assigned`, which a cycle leads back to. They grant through its own rules, whatever it inherits.
+ */
+function gatesBelow(
+  byId: ReadonlyMap<string, AccessControl.IRole>,
+  inClosure: ReadonlySet<string>,
+  gates: Map<string, ReadonlySet<string | undefined>>,
+  assigned: string,
+  id: string,
+): ReadonlySet<string | undefined> {
+  const known = gates.get(id)
+  if (known !== undefined) return known
+  const found = new Set<string | undefined>()
+  const visited = new Set([id])
+  const next = [id]
+  for (let owner = next.pop(); owner !== undefined; owner = next.pop()) {
+    const role = owner === assigned ? undefined : byId.get(owner)
+    if (role !== undefined && Array.isArray(role.permissions)) {
+      for (const permission of role.permissions as readonly (AccessControl.IPermission | null)[]) {
+        found.add(namedScope(permission?.scope ?? role.scope))
+      }
+    }
+    for (const below of inheritsOf(byId, owner)) {
+      if (visited.has(below) || !inClosure.has(below)) continue
+      visited.add(below)
+      next.push(below)
+    }
+  }
+  gates.set(id, found)
+  return found
+}
+
+/**
+ * Whether what is held or gated at `outer` reaches a request at `inner`: the same scope, or in hierarchical mode one
+ * below it.
+ * SECURITY: not `scopeCovers`, which reads a declared `'*'` as every scope. A role or a permission that declares
+ * `'*'` comes here as none, but a grant stored at `'*'` is the scope `'*'` alone, as `enrichSubjectWithScopedRoles`
+ * holds it. Read as every scope, it held the roles it inherits at the scope of each permission they pass on.
+ */
+function grantReaches(outer: string, inner: string, mode: 'flat' | 'hierarchical'): boolean {
+  return outer === inner || (mode === 'hierarchical' && outer !== '' && inner.startsWith(`${outer}.`))
 }
 
 /** The ids `id`'s role inherits, or none when it has no list of them. */

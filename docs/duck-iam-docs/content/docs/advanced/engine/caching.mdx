@@ -104,7 +104,7 @@ The boundary is **advisory**, and every way a store can get it wrong lands on "c
 
 The throw row is the one to internalise. A boundary the store could not produce is not a boundary of `null` - treating it as one keeps the entry until the role list lapses, which is exactly the stale allow the boundary exists to prevent. The window is still enforced by the read itself; only the caching is lost.
 
-Scoped assignments are closed over `inherits` too, since 5.4.0. The directly-assigned role keeps the scope of the row it came from; each *inherited* role is retagged with its own `IRole.scope` when it names one, and gets the assignment row's scope when it names none or `'*'`. It is also held wherever its permissions reach through a role above it; see [scope and inheritance](/duck-iam/core/roles/scoped#scope-and-inheritance). Without that, a deployment that scopes every assignment would have an empty `subject.roles` and a condition reading `subject.roles` would behave as if the hierarchy did not exist.
+Scoped assignments are closed over `inherits` too, since 5.4.0. The directly-assigned role keeps the scope of the row it came from; each *inherited* role is retagged with its own `IRole.scope` when it names one, and gets the assignment row's scope when it names none or `'*'`. It is also held wherever a permission it passes on reaches through a role above it; see [scope and inheritance](/duck-iam/core/roles/scoped#scope-and-inheritance). Without that, a deployment that scopes every assignment would have an empty `subject.roles` and a condition reading `subject.roles` would behave as if the hierarchy did not exist.
 
 ## Invalidation
 

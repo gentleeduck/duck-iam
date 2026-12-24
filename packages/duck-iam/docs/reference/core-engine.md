@@ -1682,8 +1682,8 @@ the role's own declared default. Retagging it would silently grant authority at 
 scope the assignment never recorded. Only the roles reached *through*
 inheritance get retagged with their own `IRole.scope`, falling back to the row's
 scope when the inherited role declares none, or `'*'`, which means the same.
-An inherited role is also held wherever its permissions reach through a role
-above it, so a deny that targets it applies there (`placesOf`, and
+An inherited role is also held wherever a permission it passes on reaches
+through a role above it, so a deny that targets it applies there (`placesOf`, and
 core-rbac.md §3.4). `engine-cross-scope-inheritance.test.ts` pins all four
 corners of this. `closedSubject` applies the same rule, through the same
 `closedScopedRows`, to the scoped roles of a subject `authorize()` is given, so
