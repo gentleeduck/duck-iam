@@ -331,3 +331,59 @@ describe('a $-reference that resolves to a list holding null has no operand', ()
     }).toEqual({ member: true, missing: false, other: false })
   })
 })
+
+// SECURITY: every text starts and ends with `''`, so a prefix a `$`-reference reads from the request that comes back
+// empty, as a `homePrefix` column with a `''` default does, matched every path. `eq` and `in` still compare `''` as the
+// value it is, as the docs define it.
+describe("a $-reference that resolves to '' is no prefix and no suffix", () => {
+  const holding = (homePrefix: string): IamRequest.IAccessRequest => ({
+    ...REQUEST_BASE,
+    resource: { attributes: { path: '/finance/payroll' }, type: 'post' },
+    subject: { attributes: { homePrefix }, id: 'u1', roles: [] },
+  })
+  const under = (operator: 'starts_with' | 'ends_with'): AccessControl.ICondition => ({
+    field: 'resource.attributes.path',
+    operator,
+    value: '$subject.attributes.homePrefix',
+  })
+
+  it.each(['starts_with', 'ends_with'] as const)('%s throws rather than match every text', (operator) => {
+    expect(() => evalCondition(holding(''), under(operator))).toThrow('IAM_CONDITION_OPERAND_TYPE')
+  })
+
+  it('an allow written so grants a subject with an empty prefix nothing', () => {
+    const policy: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'home',
+      name: 'home',
+      rules: [
+        {
+          actions: ['read'],
+          conditions: { all: [under('starts_with')] },
+          effect: 'allow',
+          id: 'own-tree',
+          priority: 0,
+          resources: ['post'],
+        },
+      ],
+    }
+    expect({
+      empty: evaluate([policy], holding(''), 'deny').allowed,
+      other: evaluate([policy], holding('/hr/'), 'deny').allowed,
+      own: evaluate([policy], holding('/finance/'), 'deny').allowed,
+    }).toEqual({ empty: false, other: false, own: true })
+  })
+
+  it("CONTROL: a literal '' is the author's, and eq still compares a '' a reference brings", () => {
+    expect(evalCondition(holding(''), { field: 'resource.attributes.path', operator: 'starts_with', value: '' })).toBe(
+      true,
+    )
+    expect(
+      evalCondition(holding(''), {
+        field: 'subject.attributes.homePrefix',
+        operator: 'eq',
+        value: '$subject.attributes.homePrefix',
+      }),
+    ).toBe(true)
+  })
+})

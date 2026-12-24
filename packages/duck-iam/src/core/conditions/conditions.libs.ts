@@ -553,6 +553,20 @@ function unreadable(operator: AccessControl.Operator, v: IamPrimitives.Attribute
   }
 }
 
+/**
+ * Why a value a `$`-reference brought cannot be compared, or `undefined`: what {@link unreadable} refuses, and `''` as
+ * the operand of `starts_with` or `ends_with`.
+ * SECURITY: every text starts and ends with `''`, so a prefix read from the request that came back empty, as a
+ * `homePrefix` column with a `''` default gives, matched every path. A literal `''` is the author's and still does, and
+ * `eq` and `in` compare a `''` a reference brings as the value it is.
+ */
+function referenceProblem(operator: AccessControl.Operator, v: IamPrimitives.AttributeValue): string | undefined {
+  if (v === '' && (operator === 'starts_with' || operator === 'ends_with')) {
+    return 'is empty text, which every text starts and ends with'
+  }
+  return unreadable(operator, v)
+}
+
 /** One bit for each scalar type, so that the types two sides hold compare without allocating. `null` has none. */
 function typeBit(v: unknown): number {
   if (typeof v === 'string') return 1
@@ -818,7 +832,7 @@ export function evalCondition(
     }
     // SECURITY: an operand read from the request must compare as well as a field must. `deny if environment.now after
     // $resource.attributes.expiresAt` answered `false` for an `expiresAt` of `''`.
-    const unread = isUserSourcedValue(cond.value) ? unreadable(cond.operator, condVal) : undefined
+    const unread = isUserSourcedValue(cond.value) ? referenceProblem(cond.operator, condVal) : undefined
     if (unread !== undefined) {
       throwIamError('IAM_CONDITION_OPERAND_TYPE', {
         field: cond.field,

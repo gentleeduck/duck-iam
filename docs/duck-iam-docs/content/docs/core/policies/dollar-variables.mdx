@@ -180,6 +180,20 @@ Two consequences worth planning for:
 
   The `all` group short-circuits at the first false `exists`, so the refusing leaf is never reached.
 
+  `exists` lets `''` through, because `''` is a value, as `0` and `false` are. A store that writes `''` for "no tenant" on both the user and the row then lets a user with no tenant read every row that has none. If yours does, test for `''` on both sides as well. This form is for text ids; `neq ''` on a number refuses the condition:
+
+  ```ts
+  .when((w) => w
+    .exists('resource.attributes.tenantId')
+    .exists('subject.attributes.tenantId')
+    .check('resource.attributes.tenantId', 'neq', '')
+    .check('subject.attributes.tenantId', 'neq', '')
+    .check('resource.attributes.tenantId', 'eq', '$subject.attributes.tenantId'),
+  )
+  ```
+
+  `starts_with` and `ends_with` refuse a `$`-reference that resolves to `''`, since every text starts and ends with it: a `homePrefix` that came back empty would otherwise match every path.
+
 - **`$environment.now` needs the engine.** The engine injects `environment.now = Date.now()` after `beforeEvaluate`, so a hook-pinned clock survives. A request built by hand and passed straight to `iamEvaluate` gets no such injection, and a temporal rule against `$environment.now` on it throws.
 
 The validator catches typos but not absent data. A `$` value whose root is not resolvable, or whose path has an empty segment, such as `$subject..id`, produces the warning `UNRESOLVABLE_VALUE` - `Condition value "$foo.bar" references an unresolvable path`. Warnings do not make `build()` throw, so read them: see [validation](/duck-iam/advanced/validation).

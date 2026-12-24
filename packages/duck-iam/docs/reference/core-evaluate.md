@@ -793,8 +793,8 @@ only ever asked about a field it can compare.
 | `nin` | array of scalars | negation of `in` | **`true`** (unless `v` is a literal list that holds `null`) | throws, as `in` |
 | `contains` | scalar | `Array.isArray(f) && f.includes(v)` | `false` | throws, also for a list without `v`'s type |
 | `not_contains` | scalar | `f == null` → `true`; non-array `f` → `false`; else `!f.includes(v)` | **`true`** | throws, as `contains` |
-| `starts_with` | string | `typeof f === 'string' && f.startsWith(v)` | `false` | throws |
-| `ends_with` | string | `f.endsWith(v)` | `false` | throws |
+| `starts_with` | string; a `$`-reference that resolves to `''` throws | `typeof f === 'string' && f.startsWith(v)` | `false` | throws |
+| `ends_with` | string, as `starts_with` | `f.endsWith(v)` | `false` | throws |
 | `matches` | string (non-`$`) | compiled regex `.test(f)` | `false` | throws |
 | `exists` | — (valueless) | `f !== null && f !== undefined` | `false` | `true` |
 | `not_exists` | — (valueless) | `f === null \|\| f === undefined` | **`true`** | `false` |

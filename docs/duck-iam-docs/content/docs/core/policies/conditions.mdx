@@ -158,6 +158,7 @@ Notes per family:
 | The right type | the operator runs |
 | The `value` key absent on a non-valueless operator | coded `IamError` `IAM_CONDITION_OPERAND_TYPE` - detail "requires a `value` and the key is absent" on `meta` |
 | A `$`-reference that resolved to `null` | `IAM_CONDITION_OPERAND_TYPE` - detail "operand reference ... resolved to nothing" on `meta` |
+| A `$`-reference that resolved to `''` on `starts_with` or `ends_with` | `IAM_CONDITION_OPERAND_TYPE` - detail "operand reference ... is empty text, which every text starts and ends with" on `meta` |
 | A `$`-reference that resolved to a list holding `null` | `IAM_CONDITION_OPERAND_TYPE` - detail "operand reference ... resolved to a list that holds null" on `meta` |
 | Any other type mismatch (`in` with a non-array, `gt` with a string, `matches` with `42`) | `IAM_CONDITION_OPERAND_TYPE`, `meta: { field, operator, detail }` |
 | A number that is not finite (`eq NaN`, `in [Infinity, 'eng']`), or a list with a hole | `IAM_CONDITION_OPERAND_TYPE`, as above. JSON writes each as `null` |
