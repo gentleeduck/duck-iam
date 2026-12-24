@@ -15,10 +15,12 @@ import {
   policyApplies,
   policyHasDenyRule,
   ranksByPriority,
+  refuseUnreadableTargets,
   ruleApplies,
   rulePriority,
   ruleTargetsMatch,
   safeErrorReport,
+  targetsProblem,
 } from './evaluate.libs'
 import type { Evaluate } from './evaluate.types'
 
@@ -94,6 +96,9 @@ export function evaluatePolicy(
       `Policy "${policy.id}" has no rule for this action/resource. Not applicable.`,
     )
   }
+
+  // SECURITY: targets it cannot read are Indeterminate, after the NotApplicable tests; see `targetsProblem`.
+  refuseUnreadableTargets(policy)
 
   // SECURITY: a non-finite priority is Indeterminate under the two ranking algorithms. Checked at policy level,
   // after the NotApplicable tests, so the fast path and the interpreter refuse the same requests.
@@ -312,6 +317,11 @@ export function evaluatePolicyFast(
     if (targets.roles?.length) {
       const subjectRoles = Array.isArray(request.subject.roles) ? request.subject.roles : []
       if (!targets.roles.some((role) => subjectRoles.includes(role))) return null
+    }
+    // SECURITY: targets it cannot read go to the interpreter, which is NotApplicable or Indeterminate as it decides.
+    if (targetsProblem(policy) !== undefined) {
+      const decision = evaluatePolicy(policy, request, defaultEffect, caches, onRuleError)
+      return decision.applicable === false ? null : decision.allowed
     }
   }
 

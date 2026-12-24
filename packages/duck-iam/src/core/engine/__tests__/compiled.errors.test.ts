@@ -85,11 +85,20 @@ describe('compileTable throws IAM_POLICY_COMPILE_FAILED for a shape it cannot wa
     ['nothing', undefined],
     ['`null`', null],
     ['an empty object', {}],
-    ['`null` for a list', { actions: null, resources: null, roles: null }],
     ['an empty list', { actions: [], resources: [], roles: [] }],
   ])('but not a policy with %s for `targets`, which is for everyone', (_label, targets) => {
     const policy = { algorithm: 'deny-overrides', name: 'P', ...targeting(targets) } as unknown as AccessControl.IPolicy
     expect(compileTable([], [policy], 'and').kind).toHaveLength(1)
+  })
+
+  // Up to 6.0.0 both were read as no targets, so the policy applied to everyone. Refused here, they would fail every
+  // check, so the table leaves such a policy to the evaluators, which read it as Indeterminate.
+  it.each([
+    ['`null` for a list', { actions: null, resources: null, roles: null }],
+    ['a key it does not know', { role: ['admin'] }],
+  ])('nor a policy with %s for `targets`, which is left to the evaluators', (_label, targets) => {
+    const policy = { algorithm: 'deny-overrides', name: 'P', ...targeting(targets) } as unknown as AccessControl.IPolicy
+    expect(compileTable([], [policy], 'and').residualPolicies).toHaveLength(1)
   })
 
   // Without an id to name it by, a role is named by its place in the list.

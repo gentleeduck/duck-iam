@@ -45,6 +45,7 @@ export const IAM_ERRORS = {
   IAM_EVALUATE_RULE_PRIORITY_INVALID: detail<{ policyId?: string; priority?: unknown }>(500),
   IAM_EVALUATE_RULE_EFFECT_UNKNOWN: detail<{ policyId: string; ruleId: string; effect: unknown }>(500),
   IAM_EVALUATE_ALGORITHM_UNKNOWN: detail<{ policyId: string; algorithm: string }>(500),
+  IAM_EVALUATE_POLICY_TARGETS_UNREADABLE: detail<{ policyId: string; detail: string }>(500),
   IAM_BUILDER_WHEN_EMPTY_LIST: detail<{ method: 'roles' | 'scopes' | 'resourceType' }>(500),
   IAM_BUILDER_WHEN_GROUP_CONFLICT: 500,
   IAM_BUILDER_WHEN_CALLBACK_INVALID: detail<{ reason: 'not-a-builder' | 'builder-in-use'; got: string }>(500),

@@ -137,6 +137,15 @@ last two is the single most common way to get this subsystem wrong.
    (`evaluate.ts`). A policy about `update` has nothing to say about `read`,
    even when its `targets` were silent.
 
+After both, a policy whose `targets` cannot be read (`targetsProblem`,
+`evaluate.libs.ts`: a key other than `actions`, `resources` and `roles`, or `null`
+for one of them) throws `IAM_EVALUATE_POLICY_TARGETS_UNREADABLE`, which the
+combine reads as Indeterminate. Up to 6.0.0 such targets were read as none, so a
+misspelled `role` applied the policy to everyone. They are not refused at load,
+where one stored row would fail every check: the table compiles such a policy
+apart (`isResidualPolicy`), the fast path hands it to `evaluatePolicy`, and
+`explain()` names the cause (`policyRefusal`).
+
 Note that a NotApplicable decision still carries `allowed: defaultEffect ===
 'allow'`. That field is meaningless for a NotApplicable policy — the combiner
 must read `applicable` first. `iamEvaluatePolicy` returning `{ allowed: true,

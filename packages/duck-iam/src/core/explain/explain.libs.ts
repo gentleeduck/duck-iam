@@ -8,6 +8,7 @@ import {
   policyApplies,
   policyHasDenyRule,
   ranksByPriority,
+  targetsProblem,
 } from '../evaluate/evaluate.libs'
 import { IAM_RBAC_POLICY_ID } from '../rbac/rbac'
 import { matchesAction, matchesResource, resolve } from '../resolve'
@@ -104,6 +105,8 @@ function traceRule(rule: AccessControl.IRule, req: IamRequest.IAccessRequest): E
  * read to understand. Like both evaluators, only for a policy with a rule about this request.
  */
 function policyRefusal(policy: AccessControl.IPolicy, matched: readonly AccessControl.IRule[]): string | undefined {
+  const targets = targetsProblem(policy)
+  if (targets !== undefined) return `targets cannot be read: ${targets}`
   if (!isAlgorithm(policy.algorithm)) {
     return `unknown combining algorithm "${toErrorText(policy.algorithm)}"`
   }

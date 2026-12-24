@@ -195,3 +195,73 @@ describe('the engine and the public evaluators refuse a bag of attributes that i
     }
   })
 })
+
+// A misspelled targets key, or a list of null, was read as no targets, so a policy meant for admins applied to
+// everyone. Refused at load it would deny every check, so such a policy is Indeterminate where it is about the request.
+describe('a policy whose targets cannot be read grants nothing, in every evaluator', () => {
+  const unreadable: [string, AccessControl.IPolicy['targets']][] = [
+    ['a misspelled key', { role: ['admin'] } as never],
+    ['roles: null', { roles: null } as never],
+    ['a misspelled key beside a known one', { actions: ['read'], rolez: ['admin'] } as never],
+  ]
+  const ENGINES = [
+    ['production', { mode: 'production' }],
+    ['development', { mode: 'development' }],
+    ['first-applicable', { mode: 'development', policyCombine: 'first-applicable' }],
+  ] as const
+
+  it.each(unreadable)('with %s', async (_, targets) => {
+    const p: AccessControl.IPolicy = { ...policy([ALLOW_ALL]), targets }
+    const req = request()
+    for (const [, config] of ENGINES) {
+      const reported: unknown[] = []
+      const engine = new IamEngine({
+        adapter: new IamMemoryAdapter({ policies: [p] }),
+        hooks: { onPolicyError: (err) => void reported.push((err as { code?: unknown }).code) },
+        ...config,
+      })
+      const result = await engine.authorize(req)
+      expect(typeof result === 'boolean' ? result : result.allowed).toBe(false)
+      expect(reported).toContain('IAM_EVALUATE_POLICY_TARGETS_UNREADABLE')
+    }
+    expect(iamEvaluate([p], req).allowed).toBe(false)
+    const thrown = (fn: () => unknown) => {
+      try {
+        fn()
+        return undefined
+      } catch (err) {
+        return (err as { code?: unknown }).code
+      }
+    }
+    expect(thrown(() => iamEvaluatePolicy(p, req))).toBe('IAM_EVALUATE_POLICY_TARGETS_UNREADABLE')
+    expect(thrown(() => iamEvaluatePolicyFast(p, req))).toBe('IAM_EVALUATE_POLICY_TARGETS_UNREADABLE')
+    const explained = explainEvaluation([p], req, 'deny', SUBJECT_INFO)
+    expect(explained.decision.allowed).toBe(false)
+    expect(explained.policies[0]?.reason).toContain('targets')
+  })
+
+  it('is still NotApplicable where a target it can read does not match, and the store still loads', async () => {
+    const p: AccessControl.IPolicy = {
+      ...policy([ALLOW_ALL]),
+      id: 'odd',
+      targets: { actions: ['write'], role: ['x'] } as never,
+    }
+    const other: AccessControl.IPolicy = { ...policy([ALLOW_ALL]), id: 'other' }
+    expect(iamEvaluatePolicyFast(p, request())).toBe(null)
+    expect(iamEvaluatePolicy(p, request()).applicable).toBe(false)
+    const engine = new IamEngine({ adapter: new IamMemoryAdapter({ policies: [p, other] }) })
+    expect(await engine.authorize(request())).toBe(true)
+  })
+
+  it('still denies by its deny rule', async () => {
+    const p: AccessControl.IPolicy = {
+      ...policy([{ ...ALLOW_ALL, effect: 'deny', id: 'deny-all' }]),
+      id: 'ban',
+      targets: { rolez: ['banned'] } as never,
+    }
+    const other: AccessControl.IPolicy = { ...policy([ALLOW_ALL]), id: 'other' }
+    const engine = new IamEngine({ adapter: new IamMemoryAdapter({ policies: [p, other] }) })
+    expect(await engine.authorize(request())).toBe(false)
+    expect(iamEvaluate([p, other], request()).allowed).toBe(false)
+  })
+})

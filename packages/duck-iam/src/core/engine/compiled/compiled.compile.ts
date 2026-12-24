@@ -11,6 +11,7 @@ import {
   policyTargetsActionResource,
   ranksByPriority,
   storedPolicyProblem,
+  targetsProblem,
 } from '../../evaluate/evaluate.libs'
 import { MAX_INHERITANCE_DEPTH } from '../../rbac'
 import { conditionsOf, effectiveScopeOf, roleProblem } from '../../rbac/rbac.libs'
@@ -43,6 +44,8 @@ function isResidualPolicy(policy: AccessControl.IPolicy): boolean {
   // SECURITY: cell kind comes from `rule.effect` alone, so an unknown algorithm could compile a deny-carrying
   // policy to CONST_ALLOW. `evaluatePolicyFast` rejects it the way the interpreter does.
   if (!isAlgorithm(policy.algorithm)) return true
+  // SECURITY: the flat model would read targets it cannot read as none, and apply the policy to everyone.
+  if (targetsProblem(policy) !== undefined) return true
   // SECURITY: the flat model reads `rule.effect` as allow-or-else, the combiners read it as two positive tests.
   // Rather than pick one for an unvalidated row, hand it to `evaluatePolicyFast`, which refuses it.
   if (policy.rules.some((rule) => !isRuleEffect(rule.effect))) return true

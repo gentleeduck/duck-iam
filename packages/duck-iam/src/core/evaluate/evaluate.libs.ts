@@ -416,6 +416,36 @@ export function policyTargetsActionResource(policy: AccessControl.IPolicy, actio
   return true
 }
 
+/** The keys a policy's `targets` may hold, as `validatePolicy` reads them (`TARGET_KEYS` in `validate.libs.ts`). */
+const TARGET_KEYS: ReadonlySet<string> = new Set(['actions', 'resources', 'roles'])
+
+/**
+ * Why the evaluators cannot read a policy's `targets`, or `undefined` when they can: a key they do not know, or a list
+ * of `null`. A key whose value is `undefined` is left out.
+ * SECURITY: either was read as "no targets", so `{ role: ['admin'] }` or `{ roles: null }` applied the policy to
+ * everyone. Refused at load, it would deny every check, so the evaluators read such a policy as Indeterminate, after
+ * the tests that make it NotApplicable: `validatePolicy` refuses it on the write path.
+ * PERF: no allocation; a policy with no `targets` costs one test.
+ */
+export function targetsProblem(policy: AccessControl.IPolicy): string | undefined {
+  const targets: unknown = policy.targets
+  if (typeof targets !== 'object' || targets === null) return undefined
+  for (const key in targets) {
+    if (!Object.hasOwn(targets, key)) continue
+    const value: unknown = (targets as Record<string, unknown>)[key]
+    if (value === undefined) continue
+    if (!TARGET_KEYS.has(key)) return `\`targets\` holds the unknown key ${JSON.stringify(key)}`
+    if (value === null) return `\`targets.${key}\` is null`
+  }
+  return undefined
+}
+
+/** Throws `IAM_EVALUATE_POLICY_TARGETS_UNREADABLE` for a policy whose `targets` cannot be read; see {@link targetsProblem}. */
+export function refuseUnreadableTargets(policy: AccessControl.IPolicy): void {
+  const detail = targetsProblem(policy)
+  if (detail !== undefined) throwIamError('IAM_EVALUATE_POLICY_TARGETS_UNREADABLE', { detail, policyId: policy.id })
+}
+
 /**
  * Whether a policy's targets match the request, so it should be evaluated at all.
  * A policy with no targets applies to every request; otherwise every specified dimension must match.
