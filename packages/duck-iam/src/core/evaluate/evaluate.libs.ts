@@ -663,6 +663,11 @@ export function buildPolicyIndex(policy: AccessControl.IPolicy): Evaluate.IPolic
   const wildcardBoth: Evaluate.IIndexedRule[] = []
 
   let mayThrow = false
+  // SECURITY: the interpreter skips a rule that throws in the allow-only policy built from the roles, and only there
+  // (`rulesAbstainOnThrow` in `evaluatePolicy`). A condition can throw from a request field of the wrong type, which no
+  // index sees coming, so the fast path threw where the interpreter skipped the grant. Such a policy with a condition
+  // goes to the interpreter.
+  const abstains = policy.id === IAM_RBAC_POLICY_ID && !policy.rules.some((rule) => rule.effect === 'deny')
   for (const [order, rule] of policy.rules.entries()) {
     const c = rule.conditions
     const hasConditions = needsConditionEval(c)
@@ -670,7 +675,7 @@ export function buildPolicyIndex(policy: AccessControl.IPolicy): Evaluate.IPolic
     // NOTE: a non-finite priority needs no flag here; `evaluatePolicyFast` refuses one before it builds the index.
     // PERF: a rule with no conditions to evaluate cannot throw from them, and the fast path never evaluates them, so
     // only a rule that has some is walked by `conditionsMayThrow`. Each walk reads the keys of every group.
-    if (!mayThrow && ((hasConditions && conditionsMayThrow(c)) || !isRuleEffect(rule.effect))) {
+    if (!mayThrow && ((hasConditions && (abstains || conditionsMayThrow(c))) || !isRuleEffect(rule.effect))) {
       mayThrow = true
     }
     const actions = new Set<string>(rule.actions)

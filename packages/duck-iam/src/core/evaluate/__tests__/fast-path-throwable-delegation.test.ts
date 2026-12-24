@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { MAX_REGEX_INPUT_LENGTH } from '../../conditions/conditions.libs'
+import { rolesToPolicy } from '../../rbac/rbac'
 import type { AccessControl, IamRequest } from '../../types'
 import { evaluate, evaluatePolicy, evaluatePolicyFast } from '../evaluate'
 import { indexPolicy } from '../evaluate.libs'
@@ -205,5 +206,40 @@ describe('a policy that can throw is decided by the interpreter, whatever the fa
     }
     expect(indexPolicy(policy).mayThrow).toBe(false)
     expect(evaluatePolicyFast(policy, request('curl/8.0'), 'deny')).toBe(true)
+  })
+})
+
+// The allow-only policy built from the roles skips a grant whose condition throws, in the interpreter. The fast path
+// threw instead, from a condition that reads a request field of the wrong type, which no index can see coming.
+describe('the policy built from the roles answers alike when a grant throws', () => {
+  const roles: AccessControl.IRole[] = [
+    {
+      id: 'sized',
+      name: 'Sized',
+      permissions: [
+        {
+          action: 'read',
+          conditions: { all: [{ field: 'resource.attributes.size', operator: 'gt', value: 5 }] },
+          resource: 'post',
+        },
+      ],
+    },
+    { id: 'reader', name: 'Reader', permissions: [{ action: 'read', resource: 'post' }] },
+  ]
+  const policy = rolesToPolicy(roles)
+  const req = (roleIds: string[]): IamRequest.IAccessRequest => ({
+    action: 'read',
+    resource: { attributes: { size: 'big' }, type: 'post' },
+    subject: { attributes: {}, id: 'u1', roles: roleIds },
+  })
+
+  it.each([
+    ['a role whose grant throws, beside one that allows', ['sized', 'reader'], true],
+    ['only the role whose grant throws', ['sized'], false],
+  ])('%s', (_, roleIds, allowed) => {
+    const slow = evaluatePolicy(policy, req(roleIds), 'deny')
+    expect(slow.allowed).toBe(allowed)
+    expect(evaluatePolicyFast(policy, req(roleIds), 'deny')).toBe(slow.applicable === false ? null : slow.allowed)
+    expect(evaluate([policy], req(roleIds), 'deny').allowed).toBe(allowed)
   })
 })

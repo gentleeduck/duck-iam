@@ -774,6 +774,13 @@ It deliberately over-approximates. It flags:
 | a node with keys but none recognised | `evalConditionGroup` refuses it |
 | one condition, or a list of them, where a rule's group belongs | the same: at the top neither has an `all`, `any` or `none` |
 
+In the allow-only policy `rolesToPolicy` builds (id `__rbac__`, no deny rule), any
+rule with a condition to evaluate sets the flag. The interpreter skips a rule that
+throws there (`rulesAbstainOnThrow`), and a condition can throw from a request field
+of the wrong type, such as `resource.attributes.size` holding text under `gt`, which
+no row above sees. Before 6.0.1 `iamEvaluatePolicyFast` threw on such a request
+where `iamEvaluate` and `iamEvaluatePolicy` skipped the grant.
+
 Flagging only `matches` and unknown operators missed three shapes that throw on
 a perfectly well-known operator, and each one let the fast path return an allow
 from a literal bucket without reaching the wildcard deny that would have thrown.

@@ -43,7 +43,8 @@ export namespace Evaluate {
     /** `action -> resource -> allowed` for unconditional rules in a wildcardless policy; empty otherwise. */
     readonly precomputed: Map<string, Map<string, boolean>>
     /**
-     * Some rule carries a condition that can throw; `conditionsMayThrow` decides which shapes count.
+     * Some rule carries a condition that can throw; `conditionsMayThrow` decides which shapes count. In the allow-only
+     * policy built from the roles, any condition counts, since the interpreter skips a grant that throws there.
      * SECURITY: such a policy is Indeterminate as a whole, so the fast path hands it to the interpreter rather
      * than reaching a verdict before the throwing rule runs.
      */
