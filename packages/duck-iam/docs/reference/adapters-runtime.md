@@ -89,7 +89,11 @@ behaviour behind them is pinned on all six adapters by
 `runEngineCapabilityCompliance` (§2.2) regardless of what this table says. The
 other three have no fallback:
 
-- Without `getSubjectScopedRoles` the engine never sees a scoped grant.
+- Without `getSubjectScopedRoles` the engine never sees a scoped grant, so a
+  scoped suspension would never apply. The admin then refuses a grant in a scope,
+  and a move into one, with `IAM_ASSIGN_OPTIONS_UNSUPPORTED` and `fields:
+  ['scope']`, before it writes any row. Up to 6.0.0 it wrote them. An adapter that
+  stores a scope has to read it back.
 - Without `getSubjectGrantBoundary` a grant with a time window can be served from
   the cache for up to one `cacheTTL` after it ends. An adapter that stores no
   window has nothing to report.
@@ -1176,7 +1180,7 @@ them, throwing the codes the suite asserts on: `IAM_ASSIGN_OPTIONS_UNSUPPORTED`,
 `IAM_VALIDATION_FAILED`.
 
 ```ts
-import type { AccessControl, IamAdapter, IamPrimitives } from '@gentleduck/iam/core'
+import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '@gentleduck/iam/core'
 import { iamAssertNoAssignOptions } from '../../shared/assign-options'
 import { iamAssertRoleExists } from '../../shared/assignment-target'
 import { iamAssertAttributesParam } from '../../shared/attributes'
@@ -1204,6 +1208,7 @@ class MyAdapter implements IamAdapter.IAdapter {
 
   async assignRole(subjectId: string, roleId: string, scope?: string, opts?: IamAdapter.IAssignOptions) {
     iamAssertAssignableScope('mine', scope)          // '' and '*' refused on a grant
+    // A scope stored here must come back from getSubjectScopedRoles below, or no check sees it.
     iamAssertNoAssignOptions('mine', opts)           // refuse what you cannot store
     iamAssertRoleExists('mine', await this.store.has('roles', roleId))
     await this.store.addGrant(subjectId, roleId, scope)
@@ -1219,8 +1224,14 @@ class MyAdapter implements IamAdapter.IAdapter {
     await this.store.mergeAttributes(subjectId, attrs)
   }
 
+  // Optional in the interface, but not for an adapter that stores a scope: without it a scoped grant, a suspension
+  // among them, never reaches a check. Only the grants that have a scope, each `{ role, scope }` with both text.
+  async getSubjectScopedRoles(subjectId: string): Promise<IamRequest.IScopedRole[]> {
+    return this.store.scopedGrantsOf(subjectId)
+  }
+
   // listPolicies, getPolicy, deletePolicy, listRoles, getRole,
-  // getSubjectRoles, getSubjectAttributes — reads, no guards beyond
+  // getSubjectRoles (the grants with no scope), getSubjectAttributes — reads, no guards beyond
   // "a miss is null/[]/{} and corruption is a throw".
 }
 ```

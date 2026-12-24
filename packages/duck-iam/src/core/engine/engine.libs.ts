@@ -1349,6 +1349,11 @@ export function createAdmin<
    */
   const assertAssignableScope = (scope: unknown, intent: 'grant' | 'lookup'): void => {
     iamAssertAssignableScope('engine', scope, intent)
+    // SECURITY: an adapter with no `getSubjectScopedRoles` never shows a check a scoped grant, so one written there, a
+    // suspension among them, would never apply. Refused, as an option the adapter cannot honour is, before any write.
+    if (intent === 'grant' && scope !== undefined && adapter.getSubjectScopedRoles === undefined) {
+      throwIamError('IAM_ASSIGN_OPTIONS_UNSUPPORTED', { adapter: 'engine', fields: ['scope'] })
+    }
   }
   const assertTriple = (
     subjectId: string,

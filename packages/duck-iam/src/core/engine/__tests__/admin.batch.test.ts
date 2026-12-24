@@ -128,7 +128,10 @@ describe('IAdmin batch writes', () => {
       updateAssignmentScope: undefined,
     })
     const move = { fromScope: 'org-1', roleId: 'admin', subjectId: 'u1', toScope: 'org-2' }
-    await new IamEngine({ adapter }).admin.moveRoleScopes([move])
+    // Refused outright: a grant it wrote into a scope, it could not read back.
+    await expect(new IamEngine({ adapter }).admin.moveRoleScopes([move])).rejects.toThrow(
+      'IAM_ASSIGN_OPTIONS_UNSUPPORTED',
+    )
     expect(await full.getSubjectScopedRoles('u1')).toEqual([{ role: 'admin', scope: 'org-1' }])
   })
 

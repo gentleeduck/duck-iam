@@ -157,7 +157,7 @@ const result = await engine.admin.assignRoles([
 // result.outcomes[0] === { row: {...}, ok: true, value: { changed: true } }
 ```
 
-`startsAt`, `expiresAt` and `attributes` need the Drizzle adapter. The others throw `IAM_ASSIGN_OPTIONS_UNSUPPORTED`, since dropping an `expiresAt` would make the grant permanent.
+`startsAt`, `expiresAt` and `attributes` need the Drizzle adapter. The others throw `IAM_ASSIGN_OPTIONS_UNSUPPORTED`, since dropping an `expiresAt` would make the grant permanent. A `scope` needs an adapter with `getSubjectScopedRoles`, which every shipped one has. On one without it, a grant in a scope and a move into one throw `IAM_ASSIGN_OPTIONS_UNSUPPORTED` with `fields: ['scope']` before any row is written, since no check would ever read that grant.
 
 `Batch.Result` is `{ outcomes, applied }`, with one outcome per input row **in input order**, so matching by index stays exact. An outcome carries the row it describes rather than a key derived from it - a `(subject, role, scope)` triple of free-form strings has no unambiguous encoding into one key, and an earlier space-joined version collided whenever an id contained a space.
 
