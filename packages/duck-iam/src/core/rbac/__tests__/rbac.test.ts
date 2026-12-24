@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { type IamError, metaOf } from '../../errors'
 import { evaluate } from '../../evaluate/evaluate'
 import type { AccessControl } from '../../types'
@@ -323,6 +323,34 @@ describe('rolesToPolicy()', () => {
     // The live policy holds the mark, so it compares the text.
     expect(allowed(live, '$resource.attributes.tenant.team')).toBe(true)
     expect(allowed(live, 'victim-org.team')).toBe(false)
+  })
+
+  // Two copies of the package (its ESM and CJS builds, or two versions) each read the mark. A per-copy symbol made the
+  // other copy read the text as a path, which denied a holder of a `$` scope everywhere below it.
+  it('another copy of the package reads the mark of the test for what is below a `$` scope', async () => {
+    const role: AccessControl.IRole = {
+      id: 'r',
+      name: 'R',
+      permissions: [{ action: 'read', resource: 'post' }],
+      scope: '$acme',
+    }
+    vi.resetModules()
+    const other = await import('../rbac')
+    expect(other.rolesToPolicy).not.toBe(rolesToPolicy)
+    const policy = other.rolesToPolicy([role], 'hierarchical')
+    const allowed = (scope: string) =>
+      evaluate(
+        [policy],
+        {
+          action: 'read',
+          resource: { attributes: {}, type: 'post' },
+          scope,
+          subject: { attributes: {}, id: 'u1', roles: ['r'] },
+        },
+        'deny',
+      ).allowed
+    expect(allowed('$acme.team')).toBe(true)
+    expect(allowed('globex.team')).toBe(false)
   })
 })
 

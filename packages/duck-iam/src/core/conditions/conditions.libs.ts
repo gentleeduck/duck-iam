@@ -946,8 +946,10 @@ export function isUserSourcedValue(value: IamPrimitives.AttributeValue): boolean
  * drops it and reads the value as a reference again. The package marks only the test for what is below a scope, whose
  * value ends with `.`, so such a copy names an empty segment, which {@link resolveValue} resolves to nothing, and the
  * condition is Indeterminate.
+ * NOTE: `Symbol.for`, so every copy of the package in one process reads the mark: its ESM and CJS builds, or two
+ * versions. With a symbol of its own each copy read another's policy as a path, and denied below a `$` scope.
  */
-const LITERAL_VALUE: unique symbol = Symbol('@gentleduck/iam:literal-value')
+const LITERAL_VALUE: unique symbol = Symbol.for('@gentleduck/iam:literal-value')
 
 /** A condition that compares `field` with `value` as it is written; see {@link LITERAL_VALUE}. */
 export function literalCondition(

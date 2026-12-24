@@ -267,7 +267,7 @@ them as they are written. The interpreter gets them as conditions, where a value
 that starts with `$` is looked up in the request, so `rolesToPolicy` writes such a
 text as a list of one (`in`), whose items never are. What is below such a scope it
 writes as a `starts_with` that `literalCondition` (`conditions.libs.ts`) marks with
-a symbol, and `operandOf` reads the value of a marked condition as it is written.
+a symbol made by `Symbol.for`, which every copy of the package reads, and `operandOf` reads the value of a marked condition as it is written.
 A pattern (`matches`) did this before, and stopped at `MAX_REGEX_LENGTH` and at
 `MAX_REGEX_INPUT_LENGTH`, where the table's `scopeCovers` compares any length. A
 JSON or `structuredClone` copy drops the mark and reads the text as a path. It

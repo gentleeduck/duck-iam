@@ -935,7 +935,9 @@ read-time cannot drift apart — one table, two call sites.
 for a condition `literalCondition` made, whose value is compared as it is written
 even when it starts with `$`. Only the package makes one, for what is below a scope
 that starts with `$` (`textCondition` in `rbac.libs.ts`), and the mark is a symbol,
-so no stored row carries it. `resolveValue` resolves a reference whose path has an
+so no stored row carries it. It is made with `Symbol.for`, so another copy of the
+package in the process (the CJS build beside the ESM one, or another version)
+reads it too; before 6.0.1 each copy read the other's as a path and denied. `resolveValue` resolves a reference whose path has an
 empty segment, such as `$resource.attributes.tenant.`, to `null`, so a copy that
 lost the mark is Indeterminate rather than reading a key `''` the request supplies.
 `validatePolicy` warns about such a reference with `UNRESOLVABLE_VALUE`, as
