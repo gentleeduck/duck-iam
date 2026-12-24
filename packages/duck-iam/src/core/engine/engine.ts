@@ -1,6 +1,6 @@
 import { IamLRUCache } from '../../shared/cache'
 import { iamBuildPermissionKey } from '../../shared/keys'
-import { iamIsReservedRefusal } from '../../shared/reserved'
+import { IAM_RESERVED_REFUSAL_REASON, iamIsReservedRefusal } from '../../shared/reserved'
 import { iamAsActionLiteral, iamAsResourceLiteral, iamAsRoleLiteral } from '../../shared/tenant-literals'
 import { textListProblem } from '../../shared/text-list'
 import { isKeepableText } from '../../shared/well-formed'
@@ -752,8 +752,7 @@ export class IamEngine<
     signals: ICheckSignals,
   ): Promise<{ allowed: boolean; decision?: AccessControl.IDecision }> {
     if (iamIsReservedRefusal(req.action) || iamIsReservedRefusal(req.resource?.type)) {
-      const reason = 'Denied: the request names the reserved refusal token, which no policy can grant'
-      return { allowed: false, decision: this._syntheticDenyDecision('input', reason) }
+      return { allowed: false, decision: this._syntheticDenyDecision('input', IAM_RESERVED_REFUSAL_REASON) }
     }
 
     // The rows an uncached `authorize()` read to close its subject, while it may use them, else the current ones.

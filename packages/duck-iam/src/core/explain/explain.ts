@@ -1,7 +1,8 @@
-import { iamIsReservedRefusal } from '../../shared/reserved'
+import { IAM_RESERVED_REFUSAL_REASON, iamIsReservedRefusal } from '../../shared/reserved'
+import { ensureEnvNow } from '../engine/engine.libs'
 import {
   assertFailOpenOptIn,
-  assertReadablePolicy,
+  assertPolicyAsTheEngine,
   assertReadableRequest,
   firstApplicableOrder,
 } from '../evaluate/evaluate.libs'
@@ -20,7 +21,7 @@ import type { Explain } from './explain.types'
  * @throws `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` for `defaultEffect: 'allow'` without the opt-in, as the engine and
  *   `iamEvaluate` throw, `IAM_ENGINE_INVALID_CONFIG` for an opt-in that is no boolean or another `defaultEffect`,
  *   `IAM_VALIDATION_FAILED` for a request that a check refuses, and `IAM_POLICY_COMPILE_FAILED` for a policy that
- *   cannot be read.
+ *   cannot be read or holds text that is not well-formed, as `iamEvaluate` throws.
  */
 export function explainEvaluation(
   policies: AccessControl.IPolicy[],
@@ -32,10 +33,12 @@ export function explainEvaluation(
 ): Explain.IResult {
   assertFailOpenOptIn(defaultEffect, allowFailOpen)
   assertReadableRequest(request)
-  policies.forEach(assertReadablePolicy)
+  policies.forEach(assertPolicyAsTheEngine)
   const start = performance.now()
 
-  const policyTraces = policies.map((p) => tracePolicy(p, request, defaultEffect))
+  // As the engine and `iamEvaluate` read it: a request with no clock gets the current time.
+  const evaluated = ensureEnvNow(request)
+  const policyTraces = policies.map((p) => tracePolicy(p, evaluated, defaultEffect))
 
   let finalEffect: AccessControl.Effect = defaultEffect
   let finalReason = 'No policies configured'
@@ -55,7 +58,7 @@ export function explainEvaluation(
   const isReservedRefusal = iamIsReservedRefusal(request.action) || iamIsReservedRefusal(request.resource.type)
   if (isReservedRefusal) {
     finalEffect = 'deny'
-    finalReason = 'Denied: the request names the reserved refusal token, which no policy can grant'
+    finalReason = IAM_RESERVED_REFUSAL_REASON
     finalPolicy = undefined
     finalRule = undefined
   }

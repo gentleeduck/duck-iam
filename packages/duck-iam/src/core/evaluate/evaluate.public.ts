@@ -1,21 +1,40 @@
+import { IAM_RESERVED_REFUSAL_REASON, iamIsReservedRefusal } from '../../shared/reserved'
+import { ensureEnvNow } from '../engine/engine.libs'
 import type { AccessControl, IamRequest } from '../types'
 import { evaluate, evaluatePolicy, evaluatePolicyFast, type IEvalSignals, type IVoteSource } from './evaluate'
-import { assertFailOpenOptIn, assertReadablePolicy, assertReadableRequest } from './evaluate.libs'
+import { assertFailOpenOptIn, assertPolicyAsTheEngine, assertReadableRequest } from './evaluate.libs'
 
 type Caches = { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> }
 
 /**
- * SECURITY: the evaluator is public, so all three entry points enforce the engine's `allowFailOpen` opt-in, and refuse
- * the requests and the policies it refuses; `fail-open-optin-parity.test.ts` pins them together. Internal callers import
- * `./evaluate` and skip this.
+ * The request as the engine would evaluate it, or `undefined` when the engine would deny it before any policy.
+ * SECURITY: the evaluator is public, so all three entry points enforce the engine's `allowFailOpen` opt-in, refuse the
+ * requests it refuses, deny the reserved refusal token it denies and default `environment.now` with its own helper.
+ * Without the token check a `'*'` grant allowed `GET /posts/../admin`, which `iamDefaultResource` maps to the token;
+ * without the clock a deny on `environment.now` read nothing and was skipped. `fail-open-optin-parity.test.ts` and
+ * `public-evaluator-input-parity.test.ts` pin them together. Internal callers import `./evaluate` and skip this.
  */
-function assertAsTheEngine(
+function asTheEngine(
   request: IamRequest.IAccessRequest,
   defaultEffect: AccessControl.Effect,
   allowFailOpen: boolean,
-): void {
+): IamRequest.IAccessRequest | undefined {
   assertFailOpenOptIn(defaultEffect, allowFailOpen)
   assertReadableRequest(request)
+  if (iamIsReservedRefusal(request.action) || iamIsReservedRefusal(request.resource.type)) return undefined
+  return ensureEnvNow(request)
+}
+
+/** The deny the engine answers for the reserved refusal token. */
+function reservedRefusal(): AccessControl.IDecision {
+  return {
+    allowed: false,
+    duration: 0,
+    effect: 'deny',
+    failure: 'input',
+    reason: IAM_RESERVED_REFUSAL_REASON,
+    timestamp: Date.now(),
+  }
 }
 
 /**
@@ -32,9 +51,10 @@ export function iamEvaluate(
   caches?: Caches,
   allowFailOpen = false,
 ): AccessControl.IDecision {
-  assertAsTheEngine(request, defaultEffect, allowFailOpen)
-  policies.forEach(assertReadablePolicy)
-  return evaluate(policies, request, defaultEffect, combine, onPolicyError, signals, caches)
+  const req = asTheEngine(request, defaultEffect, allowFailOpen)
+  if (req === undefined) return reservedRefusal()
+  policies.forEach(assertPolicyAsTheEngine)
+  return evaluate(policies, req, defaultEffect, combine, onPolicyError, signals, caches)
 }
 
 /** {@link evaluatePolicy} with the opt-in and the checks of {@link iamEvaluate}. */
@@ -46,12 +66,13 @@ export function iamEvaluatePolicy(
   onRuleError?: AccessControl.PolicyErrorHandler,
   allowFailOpen = false,
 ): AccessControl.IDecision {
-  assertAsTheEngine(request, defaultEffect, allowFailOpen)
-  assertReadablePolicy(policy)
-  return evaluatePolicy(policy, request, defaultEffect, caches, onRuleError)
+  const req = asTheEngine(request, defaultEffect, allowFailOpen)
+  if (req === undefined) return reservedRefusal()
+  assertPolicyAsTheEngine(policy)
+  return evaluatePolicy(policy, req, defaultEffect, caches, onRuleError)
 }
 
-/** {@link evaluatePolicyFast} with the opt-in and the checks of {@link iamEvaluate}. */
+/** {@link evaluatePolicyFast} with the opt-in and the checks of {@link iamEvaluate}. The reserved token is `false`. */
 export function iamEvaluatePolicyFast(
   policy: AccessControl.IPolicy,
   request: IamRequest.IAccessRequest,
@@ -61,7 +82,11 @@ export function iamEvaluatePolicyFast(
   onRuleError?: AccessControl.PolicyErrorHandler,
   allowFailOpen = false,
 ): boolean | null {
-  assertAsTheEngine(request, defaultEffect, allowFailOpen)
-  assertReadablePolicy(policy)
-  return evaluatePolicyFast(policy, request, defaultEffect, caches, voteSource, onRuleError)
+  const req = asTheEngine(request, defaultEffect, allowFailOpen)
+  if (req === undefined) {
+    if (voteSource) voteSource.fromDefault = false
+    return false
+  }
+  assertPolicyAsTheEngine(policy)
+  return evaluatePolicyFast(policy, req, defaultEffect, caches, voteSource, onRuleError)
 }

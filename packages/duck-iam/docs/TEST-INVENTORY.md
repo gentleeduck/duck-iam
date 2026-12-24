@@ -266,6 +266,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/evaluate/__tests__/malformed-conditions-object.test.ts` | 48 | a condition group that is not an object |
 | `core/evaluate/__tests__/oracle.test.ts` | 10 | property oracle: evaluate, evaluatePolicyFast and the table agree |
 | `core/evaluate/__tests__/priority-tie-parity.test.ts` | 16 | priority ties resolve identically in the interpreter and the fast path |
+| `core/evaluate/__tests__/public-evaluator-input-parity.test.ts` | 9 | the public evaluators deny the reserved refusal token, as the engine does |
 | `core/evaluate/__tests__/rbac-abstain-scope.test.ts` | 5 | only the generated RBAC union lets a throwing rule abstain |
 | `core/evaluate/__tests__/resource-separator-parity.test.ts` | 50 | a resource pattern means the same thing everywhere |
 | `core/evaluate/__tests__/unconditional-agreement.test.ts` | 47 | matchesUnconditionally agrees with evalConditionGroup |
@@ -473,7 +474,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 282 |
 | Adapters | 58 | 2751 |
 | Clients | 12 | 149 |
-| Core | 194 | 4747 |
+| Core | 195 | 4756 |
 | Devtools | 16 | 329 |
 | Invalidators | 14 | 183 |
 | Observability | 3 | 24 |
@@ -481,4 +482,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 148 |
 | Package surface | 13 | 174 |
 | Other | 1 | 4 |
-| **Total** | **363** | **10338** |
+| **Total** | **364** | **10347** |

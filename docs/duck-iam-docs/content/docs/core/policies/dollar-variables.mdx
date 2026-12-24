@@ -53,7 +53,7 @@ Three things follow from the ordering in the diagram:
 
 - **`$subject.roles` is the effective role set**, not the raw assignment: inheritance is already closed over and matching scoped roles are already merged in. See [role inheritance](/duck-iam/core/roles/inheritance) and [scoped roles](/duck-iam/core/roles/scoped).
 - **`beforeEvaluate` can change what a `$` path sees.** A hook that injects `environment.tenantId` makes `$environment.tenantId` resolvable for every policy in that request.
-- **`$environment.now` always resolves.** The engine sets `environment.now` to `Date.now()` in epoch milliseconds when the caller did not supply one, and never overwrites a supplied value - so a test or a replay hook can pin the clock. This is what pairs with the `before` and `after` operators.
+- **`$environment.now` always resolves.** The engine sets `environment.now` to `Date.now()` in epoch milliseconds when the caller did not supply one, or supplied `null`, and never overwrites a supplied value - so a test or a replay hook can pin the clock. This is what pairs with the `before` and `after` operators.
 
 Nothing is resolved at build time. `definePolicy(...).build()` stores the literal string `'$subject.id'`; the same policy JSON works for every request.
 
@@ -194,7 +194,7 @@ Two consequences worth planning for:
 
   `starts_with` and `ends_with` refuse a `$`-reference that resolves to `''`, since every text starts and ends with it: a `homePrefix` that came back empty would otherwise match every path.
 
-- **`$environment.now` needs the engine.** The engine injects `environment.now = Date.now()` after `beforeEvaluate`, so a hook-pinned clock survives. A request built by hand and passed straight to `iamEvaluate` gets no such injection, and a temporal rule against `$environment.now` on it throws.
+- **`$environment.now` is set for you.** The engine injects `environment.now = Date.now()` after `beforeEvaluate`, so a hook-pinned clock survives. `iamEvaluate`, `iamEvaluatePolicy`, `iamEvaluatePolicyFast` and `explainEvaluation` inject it the same way into a request built by hand. Before 6.0.1 they did not, so a temporal rule against `$environment.now` threw, and a deny written as `environment.now after <date>` read nothing and was skipped.
 
 The validator catches typos but not absent data. A `$` value whose root is not resolvable, or whose path has an empty segment, such as `$subject..id`, produces the warning `UNRESOLVABLE_VALUE` - `Condition value "$foo.bar" references an unresolvable path`. Warnings do not make `build()` throw, so read them: see [validation](/duck-iam/advanced/validation).
 

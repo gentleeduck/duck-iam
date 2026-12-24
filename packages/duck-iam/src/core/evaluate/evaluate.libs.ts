@@ -151,6 +151,12 @@ function ruleProblem(rule: AccessControl.IRule | undefined): string | undefined 
 
 /** What stops a stored policy from being read, if anything. */
 function policyProblem(policy: AccessControl.IPolicy): string | undefined {
+  const problem = policyShapeProblem(policy) ?? readRules(policy.rules, undefined)
+  return typeof problem === 'string' ? problem : undefined
+}
+
+/** What stops a policy from being read before its rules are, if anything: its `rules` list and its `targets`. */
+function policyShapeProblem(policy: AccessControl.IPolicy): string | undefined {
   if (!Array.isArray(policy.rules)) return '`rules` is missing or not an array'
   if (policy.targets != null) {
     // SECURITY: read as "no targets", the policy would apply to everyone.
@@ -161,14 +167,28 @@ function policyProblem(policy: AccessControl.IPolicy): string | undefined {
       if (problem !== undefined) return problem
     }
   }
-  // By index, which also sees a hole.
-  for (let i = 0; i < policy.rules.length; i++) {
-    const rule = policy.rules[i]
-    const problem = ruleProblem(rule)
-    if (problem === undefined) continue
-    return `${typeof rule?.id === 'string' ? `rule ${JSON.stringify(rule.id)}` : `rule at index ${i}`}${problem}`
-  }
   return undefined
+}
+
+/**
+ * What stops one of `rules` from being read, or else whether `rules` holds the rules of `checked`, one for one.
+ * PERF: one loop does both, which costs a public evaluator less than a second loop over the rules.
+ */
+function readRules(
+  rules: readonly AccessControl.IRule[],
+  checked: readonly AccessControl.IRule[] | undefined,
+): string | boolean {
+  let same = checked !== undefined && checked.length === rules.length
+  // By index, which also sees a hole.
+  for (let i = 0; i < rules.length; i++) {
+    const rule = rules[i]
+    const problem = ruleProblem(rule)
+    if (problem !== undefined) {
+      return `${typeof rule?.id === 'string' ? `rule ${JSON.stringify(rule.id)}` : `rule at index ${i}`}${problem}`
+    }
+    if (same && checked?.[i] !== rule) same = false
+  }
+  return same
 }
 
 /**
@@ -197,11 +217,17 @@ function refuseUnreadablePolicy(
   index: number,
   problemOf: (policy: AccessControl.IPolicy) => string | undefined,
 ): void {
-  if (policy === null || typeof policy !== 'object') {
-    const detail = `policy at index ${index} is not an object`
-    throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId: '<unnamed>', detail })
-  }
-  const detail = problemOf(policy)
+  refuseNonObjectPolicy(policy, index)
+  refuseUnreadable(policy, index, problemOf(policy))
+}
+
+function refuseNonObjectPolicy(policy: AccessControl.IPolicy, index: number): void {
+  if (policy !== null && typeof policy === 'object') return
+  const detail = `policy at index ${index} is not an object`
+  throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId: '<unnamed>', detail })
+}
+
+function refuseUnreadable(policy: AccessControl.IPolicy, index: number, detail: string | undefined): void {
   if (detail === undefined) return
   if (typeof policy.id === 'string') throwIamError('IAM_POLICY_COMPILE_FAILED', { policyId: policy.id, detail })
   throwIamError('IAM_POLICY_COMPILE_FAILED', {
@@ -242,18 +268,59 @@ export function assertReadableRows(
  * PERF: once per load, not per check.
  */
 function refuseIllFormedText(policies: readonly AccessControl.IPolicy[], roles: readonly AccessControl.IRole[]): void {
-  for (const policy of policies) {
-    const detail = illFormedComparedTextProblem('policy', policy)
-    if (detail === undefined) continue
-    throwIamError('IAM_POLICY_COMPILE_FAILED', {
-      detail,
-      policyId: typeof policy.id === 'string' ? policy.id : '<unnamed>',
-    })
-  }
+  policies.forEach(assertWellFormedPolicyText)
   for (const role of roles) {
     const problem = illFormedComparedTextProblem('role', role)
     if (problem !== undefined) refuseRole(`role ${JSON.stringify(role.id)}`, `: ${problem}`)
   }
+}
+
+/**
+ * Throws `IAM_POLICY_COMPILE_FAILED` for a policy that holds text that is not well-formed where a store compares it.
+ * The engine asks it of every stored policy at load; see {@link refuseIllFormedText}.
+ */
+function assertWellFormedPolicyText(policy: AccessControl.IPolicy): void {
+  refuseIllFormedPolicy(policy, illFormedComparedTextProblem('policy', policy))
+}
+
+function refuseIllFormedPolicy(policy: AccessControl.IPolicy, detail: string | undefined): void {
+  if (detail === undefined) return
+  throwIamError('IAM_POLICY_COMPILE_FAILED', {
+    detail,
+    policyId: typeof policy.id === 'string' ? policy.id : '<unnamed>',
+  })
+}
+
+/**
+ * Each `rules` array the public evaluators have checked, as they checked it: one reference per rule.
+ * PERF: weak, and keyed on the array, as the rule index is, so a policy object built anew around the same rules is not
+ * walked again.
+ */
+const checkedRules = new WeakMap<readonly AccessControl.IRule[], readonly AccessControl.IRule[]>()
+
+/**
+ * Refuses a policy the engine's load refuses: one that cannot be read ({@link assertReadablePolicy}), or that holds
+ * text that is not well-formed where a store compares it ({@link refuseIllFormedText}). For the public evaluators,
+ * which take a policy on every call.
+ * SECURITY: they accepted half a surrogate pair, which the engine refuses, so a deny that targets `r\uD800` answered
+ * one way through them and another through the engine.
+ * PERF: the rules are walked again only when the array holds other rules than when it was last walked, so a call costs
+ * one comparison per rule. The `id` and the `targets` are read every call. A rule changed in place is not seen, as the
+ * rule index does not see it either; see `evaluation.mdx`.
+ */
+export function assertPolicyAsTheEngine(policy: AccessControl.IPolicy, index = 0): void {
+  refuseNonObjectPolicy(policy, index)
+  const shape = policyShapeProblem(policy)
+  refuseUnreadable(policy, index, shape)
+  const rules = policy.rules
+  const read = readRules(rules, checkedRules.get(rules))
+  if (typeof read === 'string') refuseUnreadable(policy, index, read)
+  if (read === true) {
+    refuseIllFormedPolicy(policy, illFormedComparedTextProblem('policy', { id: policy.id, targets: policy.targets }))
+    return
+  }
+  assertWellFormedPolicyText(policy)
+  checkedRules.set(rules, rules.slice())
 }
 
 /**

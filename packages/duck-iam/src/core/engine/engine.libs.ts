@@ -297,13 +297,16 @@ function copyPlain(value: unknown, path: object[], copies: unknown[]): unknown {
 
 /**
  * Defaults `environment.now` to the current epoch ms so temporal operators and `$environment.now` see a real clock.
- * An explicit `now` is kept, so tests and `beforeEvaluate` can pin the clock.
+ * An explicit `now` is kept, so tests and `beforeEvaluate` can pin the clock. The engine and the public evaluators
+ * both call it, so a request without one reads the same clock in both.
+ * SECURITY: a `now` of `null` is none, as `null` is for every optional field of a request. Kept as a pinned clock, it
+ * made a deny on `environment.now` read nothing, and skipped it.
  */
 export function ensureEnvNow<TAction extends string, TResource extends string, TScope extends string>(
   req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
 ): IamRequest.IAccessRequest<TAction, TResource, TScope> {
   const given = req.environment
-  if (given?.now !== undefined) return req
+  if (given?.now != null) return req
   const now = Date.now()
   const environment = given == null || isPlain(given) ? { ...given, now } : copyWith(given, { now }, 'environment.')
   return isPlain(req) ? { ...req, environment } : copyWith(req, { environment })

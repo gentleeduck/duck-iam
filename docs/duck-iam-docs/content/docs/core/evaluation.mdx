@@ -117,7 +117,7 @@ Then, when the request carries a `scope` and the subject has scoped roles, `enri
 
 `beforeEvaluate` runs next, and it can rewrite the request - this is the supported place to inject environment fields, override a subject attribute, or pin a clock for a replay.
 
-`ensureEnvNow()` runs *after* the hook. It sets `environment.now` to `Date.now()` only when it is still absent, so a hook-pinned or test-pinned `now` always wins. Temporal operators and `$environment.now` references depend on this field existing.
+`ensureEnvNow()` runs *after* the hook. It sets `environment.now` to `Date.now()` only when it is still absent or `null`, so a hook-pinned or test-pinned `now` always wins. Temporal operators and `$environment.now` references depend on this field existing.
 
 ## Step 4 - policy-set assembly
 
@@ -338,12 +338,12 @@ function iamIndexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRuleInde
 
 | Export | Returns | Notes |
 | --- | --- | --- |
-| `iamEvaluate` | `IDecision` | Reference implementation. Never throws for a bad policy; routes it to `onPolicyError`. |
+| `iamEvaluate` | `IDecision` | Reference implementation. Throws `IAM_POLICY_COMPILE_FAILED` for a policy that cannot be read; a policy that throws while it is evaluated is Indeterminate and goes to `onPolicyError`. |
 | `iamEvaluatePolicy` | `IDecision` | One policy. `applicable: false` marks NotApplicable. Throws for a bad policy. |
 | `iamEvaluatePolicyFast` | `boolean \| null` | `null` means NotApplicable. Throws for a bad policy. |
 | `iamIndexPolicy` | `Evaluate.IPolicyRuleIndex` | Builds (and `WeakMap`-caches) the rule index the fast path uses. |
 
-The first three throw `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` for a `defaultEffect` of `'allow'` unless `allowFailOpen` is `true`, as the engine does. Only the boolean `true` opts in: an `allowFailOpen` that is no boolean, such as the text `'false'`, and a `defaultEffect` other than `'allow'` or `'deny'` throw `IAM_ENGINE_INVALID_CONFIG`. They throw `IAM_VALIDATION_FAILED` for a request that `authorize()` refuses in step 2.
+The first three throw `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` for a `defaultEffect` of `'allow'` unless `allowFailOpen` is `true`, as the engine does. Only the boolean `true` opts in: an `allowFailOpen` that is no boolean, such as the text `'false'`, and a `defaultEffect` other than `'allow'` or `'deny'` throw `IAM_ENGINE_INVALID_CONFIG`. They throw `IAM_VALIDATION_FAILED` for a request that `authorize()` refuses before any policy, as one that holds a list where text belongs, and `IAM_POLICY_COMPILE_FAILED` for a policy the engine's load refuses, including one that holds half of a UTF-16 surrogate pair where a store compares text. They deny the reserved refusal token `'unknown'` before any policy, as the engine does: `iamEvaluate` and `iamEvaluatePolicy` answer the engine's deny, with `failure: 'input'`, and `iamEvaluatePolicyFast` answers `false`. They give a request with no `environment.now`, or a `now` of `null`, the current time, with the engine's own helper. Before 6.0.1 they did none of these three, so a `'*'` grant allowed what `iamDefaultResource` maps to the token, and a deny on `environment.now` read nothing and was skipped.
 
 The optional `signals` parameter is an out-parameter, not a returned value. The evaluator sets `signals.failOpen = true` when an allow rests on `defaultEffect`: no policy applied, or one that applied had no matching rule or could not be evaluated. It is never set on a deny. Chart it: it is the signal that a policy set has silently gone missing.
 
@@ -363,7 +363,7 @@ The index keys literal rules by action and then by resource. A rule with an expa
 - **The subject cache holds resolved roles.** Assigning a role does not take effect on other engine instances until their cache TTL expires or an invalidation reaches them.
 - **`explain()` is not free and not available in production.** It loads its own module chunk lazily so production bundles pay nothing for it.
 - **`permissions()` enriches per scope.** Each check in the batch goes through scoped-role enrichment for its own scope, with the enriched subject memoised per scope for the batch.
-- **`environment.now` is defaulted after `beforeEvaluate`, and only when it is absent.** Pass it in `environment`, or set it in the hook, if you need a fixed clock.
+- **`environment.now` is defaulted after `beforeEvaluate`, and only when it is absent or `null`.** Pass it in `environment`, or set it in the hook, if you need a fixed clock.
 - **A rule with a non-finite `priority` breaks its policy under `first-match` and `highest-priority`.** Evaluating it throws `IAM_EVALUATE_RULE_PRIORITY_INVALID`, so the policy votes deny if it carries any deny rule, otherwise `defaultEffect`. The other two algorithms never read `priority`.
 
 ## See also

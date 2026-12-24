@@ -61,19 +61,29 @@ in which no policy delegated. The delegation itself is pinned separately by
 ### Public names carry a fail-open gate
 
 The raw three are internal. `src/core/evaluate/evaluate.public.ts` wraps each one
-with `assertAsTheEngine` (`evaluate.public.ts`) and exports it under an
-`iam` prefix:
+with `asTheEngine` (`evaluate.public.ts`) and exports it under an `iam` prefix:
 
 ```ts
-function assertAsTheEngine(
+function asTheEngine(
   request: IamRequest.IAccessRequest,
   defaultEffect: AccessControl.Effect,
   allowFailOpen: boolean,
-): void {
+): IamRequest.IAccessRequest | undefined {
   assertFailOpenOptIn(defaultEffect, allowFailOpen)
   assertReadableRequest(request)
+  if (iamIsReservedRefusal(request.action) || iamIsReservedRefusal(request.resource.type)) return undefined
+  return ensureEnvNow(request)
 }
 ```
+
+`undefined` is the reserved refusal token, which the wrappers deny with the
+engine's own decision (`failure: 'input'`; `iamEvaluatePolicyFast` answers
+`false`). Each policy then goes through `assertPolicyAsTheEngine`
+(`evaluate.libs.ts`): the readability check and the well-formed-text check the
+engine's load runs. The rules are walked for text again only when the `rules` array
+holds other rules than at the last call, so a call costs one comparison per rule.
+`public-evaluator-input-parity.test.ts` pins the token, the text and the clock
+against the engine.
 
 `assertFailOpenOptIn` (`evaluate.libs.ts`) is the one gate the engine's constructor,
 these three and `explainEvaluation` ask. Only the boolean `true` opts in; `undefined`
@@ -628,10 +638,12 @@ every request that lacks the field. A literal `value: null`, or a literal list
 that holds `null`, is an author explicitly testing for null and still works.
 
 The engine injects `environment.now = Date.now()` (`ensureEnvNow`,
-`engine.libs.ts`) after `beforeEvaluate`, so a hook-pinned clock survives. A
-request built by hand and passed straight to `iamEvaluate` gets no such
-injection — a temporal rule against `$environment.now` on such a request throws
-`IAM_CONDITION_OPERAND_TYPE` by the rule above.
+`engine.libs.ts`) after `beforeEvaluate`, so a hook-pinned clock survives, and
+reads a `now` of `null` as none. The public evaluators and `explainEvaluation`
+call the same helper, so a request built by hand reads the same clock. Before
+6.0.1 they did not: a temporal rule against `$environment.now` on such a request
+threw `IAM_CONDITION_OPERAND_TYPE` by the rule above, and a deny in the field form
+(`environment.now after <date>`) read nothing and was skipped.
 
 ### Caches
 
@@ -1477,9 +1489,11 @@ cast `defaultEffect` — still applicable, still not skippable.
 - **Use `evalCondition`, not `evaluateOperator`, anywhere a result is shown to a
   human.** The raw operator table skips the `$`-pattern refusal, so an explain
   trace built on it reports a condition as satisfied that the engine refused.
-- **`environment.now` is engine-injected.** A hand-built request passed straight
-  to `iamEvaluate` has none, and `after`/`before` against `$environment.now`
-  then throws `IAM_CONDITION_OPERAND_TYPE` (a `$`-reference that resolved to nothing) —
+- **`environment.now` is injected when absent or `null`.** By the engine and, since
+  6.0.1, by `iamEvaluate`, `iamEvaluatePolicy`, `iamEvaluatePolicyFast` and
+  `explainEvaluation`, all through `ensureEnvNow`. Call the raw `evaluate` without
+  one and `after`/`before` against `$environment.now` throws
+  `IAM_CONDITION_OPERAND_TYPE` (a `$`-reference that resolved to nothing) —
   Indeterminate, not `false`.
 - **Negated operators are permissive on absent fields.** `neq`, `nin`,
   `not_contains`, `not_exists`. Guard them with `exists` in the same `all`.
