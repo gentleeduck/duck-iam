@@ -100,3 +100,42 @@ describe('the two engines agree on every scope x inheritance cell', () => {
     expect(await check('production', cell, 'org-2')).toBe(false)
   })
 })
+
+// What core/roles and core-rbac.md say of roles alone: another role grants more, and `override` grants nothing `union`
+// would not. Both fail for a role whose own condition reads `subject.roles`, which the docs now name.
+describe('a role whose condition reads subject.roles', () => {
+  const roles: AccessControl.IRole[] = [
+    {
+      id: 'member',
+      name: 'Member',
+      permissions: [
+        {
+          action: 'read',
+          conditions: { all: [{ field: 'subject.roles', operator: 'not_contains', value: 'contractor' }] },
+          resource: 'post',
+        },
+      ],
+    },
+    { id: 'contractor', name: 'Contractor', permissions: [] },
+    { id: 'tester', name: 'Tester', permissions: [] },
+  ]
+  const post = { attributes: {}, type: 'post' }
+  const engineWith = async (scopeCombine: 'union' | 'override') => {
+    const adapter = new IamMemoryAdapter({ assignments: { u: ['member'], v: ['member', 'contractor'] }, roles })
+    await adapter.assignRole('w', 'member')
+    await adapter.assignRole('w', 'contractor', 'org')
+    await adapter.assignRole('w', 'tester', 'org.team')
+    return new IamEngine({ adapter, mode: 'production', scopeCombine, scopeMode: 'hierarchical' })
+  }
+
+  it('narrows access when the subject holds another role', async () => {
+    const engine = await engineWith('union')
+    expect(await engine.can('u', 'read', post)).toBe(true)
+    expect(await engine.can('v', 'read', post)).toBe(false)
+  })
+
+  it("grants under 'override' what 'union' denies", async () => {
+    expect(await (await engineWith('union')).can('w', 'read', post, undefined, 'org.team')).toBe(false)
+    expect(await (await engineWith('override')).can('w', 'read', post, undefined, 'org.team')).toBe(true)
+  })
+})

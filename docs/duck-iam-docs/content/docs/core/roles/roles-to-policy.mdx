@@ -198,7 +198,7 @@ Adapter ETags and external caches key on `rule.id`, so the shape is locked by a 
 
 ## Why allow-overrides
 
-`allow-overrides` means any matching allow rule decides the policy. That is the RBAC contract: holding more roles can only widen access, never narrow it, and a subject with two roles gets the union of their permissions rather than the intersection.
+`allow-overrides` means any matching allow rule decides the policy. That is the RBAC contract: holding more roles widens access, and a subject with two roles gets the union of their permissions rather than the intersection. The one exception is a role's condition that reads `subject.roles`: a grant that asks for a role to be absent, as with `not_contains`, stops applying once the subject holds that role, so another role narrows access there.
 
 ```ts
 await engine.admin.assignRole('u-1', 'viewer')

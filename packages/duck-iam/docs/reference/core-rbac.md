@@ -453,11 +453,12 @@ string prefix: `org-10` is not under `org-1`, and `org-a` is not under `org`.
 `scopeAncestors(scope)`, which cuts at each `.`; `scopeCovers` and the
 hierarchical `rolesToPolicy` condition get it by requiring `scope + '.'`.
 
-With roles alone, `override` never grants anything `union` would not (also
-pinned), but it can deny what `union` allows. With a policy that reads the role
-list it can also grant what `union` denies, as the level it drops takes its
-roles with it: a deny that targets one of them no longer applies, and an allow
-that needs one of them to be absent, as with `not_contains`, no longer finds it.
+When nothing reads the role list, `override` never grants anything `union` would
+not (also pinned), but it can deny what `union` allows. With a policy, or a
+role's own condition, that reads the role list it can also grant what `union`
+denies, as the level it drops takes its roles with it: a deny that targets one
+of them no longer applies, and an allow that needs one of them to be absent, as
+with `not_contains`, no longer finds it.
 The shape that surprises people is inheritance-driven:
 
 > **Override shadowing.** `mgr` is assigned at `org-a` and inherits `team-tools`,

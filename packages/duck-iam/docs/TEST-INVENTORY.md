@@ -288,7 +288,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/rbac/__tests__/inheritance-order-independence.test.ts` | 7 | inheritance resolution does not depend on the order of `inherits` |
 | `core/rbac/__tests__/permission-condition-depth-parity.test.ts` | 19 | an `any` permission condition costs the same depth as an `all` one |
 | `core/rbac/__tests__/rbac-scope-attribution.test.ts` | 6 | rolesToPolicy() scope attribution |
-| `core/rbac/__tests__/rbac-scope-inheritance.test.ts` | 27 | a permission inherited across a scope boundary keeps its declarer scope |
+| `core/rbac/__tests__/rbac-scope-inheritance.test.ts` | 29 | a permission inherited across a scope boundary keeps its declarer scope |
 | `core/rbac/__tests__/rbac.test.ts` | 44 | resolveEffectiveRoles() |
 | `core/rbac/__tests__/role-declared-scope-hierarchy.test.ts` | 24 |  |
 | `core/rbac/__tests__/role-rows-read-alike.test.ts` | 54 | one condition where a permission needs a group of them |
@@ -474,7 +474,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 282 |
 | Adapters | 58 | 2751 |
 | Clients | 12 | 149 |
-| Core | 195 | 4891 |
+| Core | 195 | 4893 |
 | Devtools | 16 | 329 |
 | Invalidators | 14 | 183 |
 | Observability | 3 | 24 |
@@ -482,4 +482,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 148 |
 | Package surface | 13 | 174 |
 | Other | 1 | 4 |
-| **Total** | **364** | **10482** |
+| **Total** | **364** | **10484** |
