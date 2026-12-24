@@ -179,8 +179,8 @@ export class RuleBuilder<
     const w = new When<TAction, TResource, TRole, TScope, TContext, TActiveResource>()
     const group = iamChosenWhen(w, fn(w)).buildAll()
     // SECURITY: an empty `all` group matches every request (`.every` on `[]` is true), so it does not count
-    // as configuring the grant. `whenAny` differs; see there.
-    if (group.all.length > 0) this._grantShapeSet = true
+    // as configuring the grant, and neither does one that holds only such groups. `whenAny` differs; see there.
+    if (!alwaysHolds(group)) this._grantShapeSet = true
     this._addConditions(group)
     return this
   }
@@ -203,9 +203,11 @@ export class RuleBuilder<
   whenAny(fn: WhenGroupFn<TAction, TResource, TRole, TScope, TContext, TActiveResource>): this {
     const w = new When<TAction, TResource, TRole, TScope, TContext, TActiveResource>()
     // NOTE: counted even when empty, unlike `when`: `{any: []}` matches nothing (`.some` on `[]` is false),
-    // so it fails closed, and an `any` list built from an empty collection legitimately means "nobody".
-    this._grantShapeSet = true
-    this._addConditions(iamChosenWhen(w, fn(w)).buildAny())
+    // so it fails closed, and an `any` list built from an empty collection legitimately means "nobody". One that holds
+    // an empty `all` holds for everyone, and is not counted.
+    const group = iamChosenWhen(w, fn(w)).buildAny()
+    if (!alwaysHolds(group)) this._grantShapeSet = true
+    this._addConditions(group)
     return this
   }
 
@@ -250,6 +252,30 @@ export class RuleBuilder<
     if (issues.some((issue) => issue.type === 'error')) throwIamValidationFailed('rule', issues)
     return rule
   }
+}
+
+/** A condition or a group, as the builders emit them. */
+type Item = AccessControl.ICondition | AccessControl.IConditionGroup
+
+/**
+ * Whether a group the builders emitted holds for every request, whatever it holds: `{ all: [] }`, `{ none: [] }`, or
+ * only groups like them, as `w.and(a => a)` builds. A condition never does.
+ * SECURITY: such a group says nothing about who is granted, so it does not count as configuring a rule. Read only one
+ * level deep, `{ all: [{ all: [] }] }` let allow `*` on `*` through `build()`'s refusal.
+ */
+function alwaysHolds(item: Item): boolean {
+  if ('field' in item) return false
+  if (item.all !== undefined) return item.all.every(alwaysHolds)
+  if (item.any !== undefined) return item.any.some(alwaysHolds)
+  return item.none?.every(neverHolds) === true
+}
+
+/** Whether a group the builders emitted holds for no request: `{ any: [] }`, or groups like it. See {@link alwaysHolds}. */
+function neverHolds(item: Item): boolean {
+  if ('field' in item) return false
+  if (item.all !== undefined) return item.all.some(neverHolds)
+  if (item.any !== undefined) return item.any.every(neverHolds)
+  return item.none?.some(alwaysHolds) === true
 }
 
 /**

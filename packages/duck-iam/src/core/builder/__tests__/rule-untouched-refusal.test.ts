@@ -162,3 +162,48 @@ describe('the refusal gates on what the rule became, not on which methods were c
     expect(() => defineRule('r1').forScope('*').build()).not.toThrow()
   })
 })
+
+// A group that holds only empty groups adds no condition either: `{ all: [{ all: [] }] }` holds for every request. A
+// claims list that came out empty one level down let allow `*` on `*` through the refusal above.
+describe('RuleBuilder refuses a rule whose conditions all hold for everyone', () => {
+  const empty = <W>(w: W) => w
+
+  it.each([
+    ['when(w => w.and(a => a))', () => defineRule('r').when((w) => w.and(empty))],
+    ['when(w => w.not(n => n))', () => defineRule('r').when((w) => w.not(empty))],
+    [
+      'when(w => w.and(a => a.not(n => n.or(o => o))))',
+      () => defineRule('r').when((w) => w.and((a) => a.not((n) => n.or(empty)))),
+    ],
+    ['whenAny(w => w.and(a => a))', () => defineRule('r').whenAny((w) => w.and(empty))],
+  ])('%s', (_, rule) => {
+    expect(throwsCode(() => rule().build(), 'IAM_BUILDER_RULE_UNCONFIGURED')).toBe(true)
+  })
+
+  it('still builds a group that holds for nobody, which fails closed', () => {
+    expect(
+      defineRule('r')
+        .when((w) => w.or(empty))
+        .build().conditions,
+    ).toEqual({ all: [{ any: [] }] })
+    expect(
+      defineRule('r')
+        .whenAny((w) => w)
+        .build().conditions,
+    ).toEqual({ any: [] })
+  })
+
+  it('still builds an empty nested group beside a real condition or an explicit shape', () => {
+    expect(() =>
+      defineRule('r')
+        .when((w) => w.and(empty).role('admin'))
+        .build(),
+    ).not.toThrow()
+    expect(() =>
+      defineRule('r')
+        .allow()
+        .when((w) => w.and(empty))
+        .build(),
+    ).not.toThrow()
+  })
+})
