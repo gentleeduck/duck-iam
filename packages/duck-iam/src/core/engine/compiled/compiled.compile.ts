@@ -8,7 +8,6 @@ import {
   indexEntriesOf,
   isAlgorithm,
   isRuleEffect,
-  policyTargetsActionResource,
   ranksByPriority,
   storedPolicyProblem,
   targetsProblem,
@@ -29,6 +28,11 @@ import {
 /** Not a literal string: `'*'`, or an action/resource prefix pattern (`'foo:*'`, `'foo.*'`). */
 function isWildcard(v: string): boolean {
   return v === '*' || v.endsWith(':*') || v.endsWith('.*')
+}
+
+/** A `targets` list as a set, or `undefined` when it is left out or empty and so admits every name. */
+function targetSetOf(list: readonly string[] | undefined): ReadonlySet<string> | undefined {
+  return list?.length ? new Set(list) : undefined
 }
 
 /** `targets.roles`, or `undefined` when the policy applies regardless of role. */
@@ -273,6 +277,11 @@ export function compileTable(
   for (const policy of flatPolicies) {
     // Role-targeted: answer depends on the subject's roles, so it can never be a CONST cell.
     const targetRoles = targetRolesOf(policy)
+    // Literal targets.actions/resources, resolved once here instead of per request as in policyApplies(). A flat
+    // policy's targets hold no wildcard, so `matchesAction` and `matchesResource` are equality there.
+    // PERF: sets, built once a policy. Testing each pair against the lists took seconds for long ones.
+    const targetActions = targetSetOf(policy.targets?.actions)
+    const targetResources = targetSetOf(policy.targets?.resources)
     const policyRules = new Map<number, AccessControl.IRule[]>()
     for (const rule of policy.rules) {
       // SECURITY: wider than "has a condition": a group that never matches, or with unknown keys, is not always true.
@@ -282,10 +291,12 @@ export function compileTable(
         : rule.effect === 'allow'
           ? CellKind.CONST_ALLOW
           : CellKind.CONST_DENY
-      for (const act of rule.actions) {
-        for (const res of rule.resources) {
-          // Literal targets.actions/resources, resolved once here instead of per request as in policyApplies().
-          if (!policyTargetsActionResource(policy, act, res)) continue
+      // PERF: each name once. A repeat filed the rule again in its cell, and its conditions ran once per repeat.
+      const resources = new Set(rule.resources)
+      for (const act of new Set(rule.actions)) {
+        if (targetActions !== undefined && !targetActions.has(act)) continue
+        for (const res of resources) {
+          if (targetResources !== undefined && !targetResources.has(res)) continue
           const idx = actionId.get(act)! * nR + resourceId.get(res)!
           // Allow and deny on one cell: DYNAMIC, so each policy's combiner and then the cross-policy combine decide.
           kind[idx] = kind[idx] === CellKind.NONE || kind[idx] === ruleKind ? ruleKind : CellKind.DYNAMIC

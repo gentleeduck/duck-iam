@@ -70,7 +70,7 @@ A policy is **residual** when any of these is true:
 
 One wildcard rule makes the whole policy residual - the classification is per policy, not per rule.
 
-A **literal** `targets.actions` / `targets.resources` restriction compiles in. It depends only on the `(action, resource)` pair, which is already the cell's key, so it is resolved once at compile time by `policyTargetsActionResource` rather than re-checked on every request. A rule that the literal target excludes never reaches a cell.
+A **literal** `targets.actions` / `targets.resources` restriction compiles in. It depends only on the `(action, resource)` pair, which is already the cell's key, so it is resolved once at compile time, from a set of each list, rather than re-checked on every request. A rule that the literal target excludes never reaches a cell, and a rule that names an action or a resource twice is filed in its cell once, so its conditions run once a check.
 
 A `targets.roles` restriction also compiles in, but it cannot be resolved at compile time - it depends on who is asking. It rides along as `targetRoles` on the cell's policy group and gates that group's vote at request time. Missing the role means "not a voter here", never "deny". See [policy targets](/duck-iam/core/policies/targets).
 

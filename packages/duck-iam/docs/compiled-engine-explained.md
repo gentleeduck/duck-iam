@@ -585,10 +585,13 @@ deny-carrying policy with an unrecognised algorithm would compile to
 `CONST_ALLOW` and grant, while the interpreter throws and denies. Residual
 keeps it on `evaluatePolicyFast`, which rejects it the same way. A
 **literal** target restriction compiles in instead — resolved once at
-compile time
-via `policyTargetsActionResource(policy, action, resource)`
-(`evaluate.libs.ts`), since it depends only on the (action, resource)
-pair, which is already the cell's own key. A role-only target
+compile time, since it depends only on the (action, resource)
+pair, which is already the cell's own key. A flat policy's targets hold
+no wildcard, so `compileTable` reads each list as a set, once a policy,
+and files each distinct action and resource of a rule once. Before 6.0.1
+it ran `policyTargetsActionResource` (`evaluate.libs.ts`) against the
+whole lists for every pair, which took seconds for long ones, and a rule
+that repeated a name was filed, and evaluated, once per repeat. A role-only target
 (`targets.roles`) also compiles in — it can't be resolved at compile
 time (depends on the request's subject), so it rides along as
 `targetRoles` on `DynamicPolicyGroup` instead, gating the vote the same

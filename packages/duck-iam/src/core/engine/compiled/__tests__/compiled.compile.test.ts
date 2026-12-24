@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AccessControl } from '../../../types'
 import { CellKind, compileTable } from '../compiled.compile'
+import { lookup } from '../compiled.lookup'
 import type { CompiledTable } from '../compiled.types'
 
 const roles: AccessControl.IRole[] = [
@@ -365,5 +366,64 @@ describe('compileTable: the size of the grant masks', () => {
     expect(rowOf('read', 'post')).toBe(0)
     expect(rowOf('update', 'org')).toBe(-1) // scoped, so it is in rbacDynamic
     expect(rowOf('read', 'comment')).toBe(-1) // an ABAC policy's, not a role's
+  })
+})
+
+// A rule that named one action or resource twice filed itself twice in the cell, so its conditions ran once per
+// repeat: up to 992 times a check for a stored rule at the size caps.
+describe('a rule that repeats an action or a resource', () => {
+  it('is filed once in its cell, so its conditions run once a check', () => {
+    const repeated: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'p',
+      name: 'P',
+      rules: [
+        {
+          actions: ['read', 'read', 'read'],
+          conditions: { all: [{ field: 'subject.attributes.level', operator: 'gt', value: 1 }] },
+          effect: 'allow',
+          id: 'r',
+          priority: 0,
+          resources: ['post', 'post'],
+        },
+      ],
+    }
+    const t = compileTable([], [repeated], 'and')
+    const groups = t.dynamic[t.actionId.get('read')! * t.nResources + t.resourceId.get('post')!]
+    expect(groups?.map((g) => g.rules.length)).toEqual([1])
+    let reads = 0
+    const attributes = {
+      get level() {
+        reads++
+        return 3
+      },
+    }
+    const req = {
+      action: 'read',
+      resource: { attributes: {}, type: 'post' },
+      subject: { attributes, id: 'u', roles: [] },
+    }
+    expect(lookup(t, 'read', 'post', req)).toBe(true)
+    expect(reads).toBe(1)
+  })
+})
+
+// Each pair of a rule was tested against the whole of targets.actions and targets.resources, so a policy with long
+// lists took seconds to build, and blocked the process while it did.
+describe('a policy with long targets lists', () => {
+  it('builds in time linear in the lists', () => {
+    const names = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => `${prefix}${i}`)
+    const actions = names('a', 20_000)
+    const wide: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'wide',
+      name: 'Wide',
+      rules: [{ actions, conditions: { all: [] }, effect: 'allow', id: 'r', priority: 0, resources: ['post'] }],
+      targets: { actions: [...actions].reverse(), resources: names('r', 20_000).concat('post') },
+    }
+    const start = performance.now()
+    const t = compileTable([], [wide], 'and')
+    expect(performance.now() - start).toBeLessThan(500)
+    expect(t.kind[t.actionId.get('a1')! * t.nResources + t.resourceId.get('post')!]).toBe(CellKind.CONST_ALLOW)
   })
 })

@@ -185,3 +185,41 @@ describe('a policy whose action/resource targets no rule can match is reported',
     expect(reported).toHaveLength(1)
   })
 })
+
+// The report ran on every table build, and tested each pattern of each rule against the whole targets list, then
+// looked each rule up in the list of live ones. Long lists held the process for seconds a rebuild.
+describe('the dead-targets report over long lists', () => {
+  it('runs in time near linear in the lists, and still names the rule they exclude', () => {
+    const names = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => `${prefix}${i}`)
+    const actions = names('a', 20_000)
+    const rules: AccessControl.IRule[] = actions.map((action, i) => ({
+      actions: [action, `${action}:sub:*`],
+      conditions: { all: [] },
+      effect: 'allow',
+      id: `r${i}`,
+      priority: 0,
+      resources: ['post'],
+    }))
+    rules.push({
+      actions: ['never'],
+      conditions: { all: [] },
+      effect: 'deny',
+      id: 'excluded',
+      priority: 0,
+      resources: ['post'],
+    })
+    const policy: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'wide',
+      name: 'Wide',
+      rules,
+      targets: { actions: [...actions].reverse(), resources: ['post'] },
+    }
+    const reports: string[] = []
+    const start = performance.now()
+    reportDeadPolicyTargets([policy], new Set(), (err) => reports.push(err.message))
+    expect(performance.now() - start).toBeLessThan(500)
+    expect(reports).toHaveLength(1)
+    expect(reports[0]).toContain('"excluded"')
+  })
+})

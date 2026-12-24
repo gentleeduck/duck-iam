@@ -735,33 +735,100 @@ export function reportDeadConditionPaths(
 }
 
 /**
- * Whether any concrete action/resource string could match both patterns.
+ * One dimension of a policy's targets, read once so that each pattern of a rule is tested in about the length of the
+ * pattern rather than of the list. `prefixes` and `sorted` keep the text before a wildcard, its separator included.
+ * PERF: the report runs on every table build. Testing each pattern against the whole list held the process for seconds
+ * a rebuild for long lists.
+ */
+interface ITargetVocabulary {
+  /** A target is `'*'`, which every pattern meets. */
+  readonly star: boolean
+  /** A target is text at all, which a rule's `'*'` meets. */
+  readonly some: boolean
+  readonly literals: ReadonlySet<string>
+  /** `literals`, sorted, so the ones that start with a text are found by a binary search. */
+  readonly sortedLiterals: readonly string[]
+  readonly prefixes: ReadonlySet<string>
+  readonly sortedPrefixes: readonly string[]
+}
+
+/**
+ * Whether `pattern` matches every name that starts with what is before its `*`.
  * NOTE: `dimension` decides what counts as a prefix, because the matchers differ: `matchesResource` honours both
  * `:*` and `.*`, `matchesAction` honours only `:*` and reads `.*` as a literal. Reading `post.*` as a prefix here
  * would call a dead `targets.actions` live and report nothing.
  */
-function patternsCanIntersect(a: string, b: string, dimension: 'actions' | 'resources'): boolean {
-  if (a === '*' || b === '*') return true
-  const isPrefix = (p: string) => p.endsWith(':*') || (dimension === 'resources' && p.endsWith('.*'))
-  const aPrefix = isPrefix(a) ? a.slice(0, -1) : null
-  const bPrefix = isPrefix(b) ? b.slice(0, -1) : null
-  if (aPrefix === null && bPrefix === null) return a === b
-  if (aPrefix === null) return bPrefix !== null && a.startsWith(bPrefix)
-  if (bPrefix === null) return b.startsWith(aPrefix)
-  return aPrefix.startsWith(bPrefix) || bPrefix.startsWith(aPrefix)
+function isPrefixPattern(pattern: string, dimension: 'actions' | 'resources'): boolean {
+  return pattern.endsWith(':*') || (dimension === 'resources' && pattern.endsWith('.*'))
+}
+
+function vocabularyOf(targeted: readonly unknown[], dimension: 'actions' | 'resources'): ITargetVocabulary {
+  let star = false
+  const literals = new Set<string>()
+  const prefixes = new Set<string>()
+  for (const target of targeted) {
+    if (typeof target !== 'string') continue
+    if (target === '*') star = true
+    else if (isPrefixPattern(target, dimension)) prefixes.add(target.slice(0, -1))
+    else literals.add(target)
+  }
+  return {
+    literals,
+    some: star || literals.size > 0 || prefixes.size > 0,
+    star,
+    prefixes,
+    sortedLiterals: [...literals].sort(),
+    sortedPrefixes: [...prefixes].sort(),
+  }
+}
+
+/** Whether one of `sorted` starts with `prefix`: they are next to each other, from where `prefix` would go. */
+function holdsOneStartingWith(sorted: readonly string[], prefix: string): boolean {
+  let low = 0
+  let high = sorted.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if ((sorted[mid] as string) < prefix) low = mid + 1
+    else high = mid
+  }
+  return low < sorted.length && (sorted[low] as string).startsWith(prefix)
+}
+
+/** Whether one of `prefixes` is where `text` starts. Each ends with a separator, so only those places are tried. */
+function startsWithOneOf(text: string, prefixes: ReadonlySet<string>): boolean {
+  if (prefixes.size === 0) return false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if ((c === ':' || c === '.') && prefixes.has(text.slice(0, i + 1))) return true
+  }
+  return false
+}
+
+/** Whether any concrete action/resource string could match both `pattern` and one of the targets. */
+function meetsTargets(pattern: string, targets: ITargetVocabulary, dimension: 'actions' | 'resources'): boolean {
+  if (targets.star) return true
+  if (pattern === '*') return targets.some
+  if (!isPrefixPattern(pattern, dimension)) {
+    return targets.literals.has(pattern) || startsWithOneOf(pattern, targets.prefixes)
+  }
+  const prefix = pattern.slice(0, -1)
+  return (
+    holdsOneStartingWith(targets.sortedLiterals, prefix) ||
+    holdsOneStartingWith(targets.sortedPrefixes, prefix) ||
+    startsWithOneOf(prefix, targets.prefixes)
+  )
 }
 
 /** True when a rule names a pattern that could match a request the targets admit. */
 function ruleMatchesTargets(
   rule: AccessControl.IRule,
-  targeted: readonly unknown[],
+  targets: ITargetVocabulary,
   dimension: 'actions' | 'resources',
 ): boolean {
   const patterns = rule?.[dimension]
   if (!Array.isArray(patterns)) return true
   for (const pattern of patterns) {
-    if (typeof pattern !== 'string') continue
-    if (targeted.some((t) => typeof t === 'string' && patternsCanIntersect(t, pattern, dimension))) return true
+    if (typeof pattern === 'string' && meetsTargets(pattern, targets, dimension)) return true
   }
   return false
 }
@@ -785,8 +852,9 @@ export function reportDeadPolicyTargets(
       // and naming the targets here would misdiagnose it.
       const candidates = policy.rules.filter((rule) => !isEmptyList(rule?.[dimension]))
       if (candidates.length === 0) continue
-      const live = candidates.filter((rule) => ruleMatchesTargets(rule, targeted, dimension))
-      if (live.length === 0) {
+      const vocabulary = vocabularyOf(targeted, dimension)
+      const live = new Set(candidates.filter((rule) => ruleMatchesTargets(rule, vocabulary, dimension)))
+      if (live.size === 0) {
         reportOnce(
           seen,
           `${policy.id}\u0000targets.${dimension}`,
@@ -802,7 +870,7 @@ export function reportDeadPolicyTargets(
       // The policy is reachable, so the report above stays quiet - but a rule the targets exclude never fires
       // either, and nothing else would say so.
       for (const rule of candidates) {
-        if (live.includes(rule)) continue
+        if (live.has(rule)) continue
         reportOnce(
           seen,
           `${policy.id}\u0000${rule.id}\u0000rule.${dimension}`,

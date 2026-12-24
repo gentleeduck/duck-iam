@@ -259,6 +259,8 @@ Details that bite:
 - The split between `policyTargetsActionResource` and `policyApplies` exists
   because `compileTable` can resolve the action/resource half at compile time
   (it depends only on the cell's own key) while the role half needs the request.
+  `compileTable` reads the same half from sets of the literal targets, since a
+  flat policy holds no wildcard there.
 
 ### Precedence between allow and deny
 
