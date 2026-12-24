@@ -723,6 +723,14 @@ Both adapters run `iamAssertAttributesParam` first, so a non-object `attrs`
 throws `IAM_ATTRIBUTES_INVALID` before anything is written. Before that guard
 existed, `setSubjectAttributes(id, 'abc')` spread into per-character keys and
 wrote `{0:'a',1:'b',2:'c'}` on the two SQL adapters while the other four threw.
+The guard also refuses a bag the read would refuse or give back as other values:
+one that is not plain data (`'not-plain'`), a value nested deeper than a flat
+record of scalars, `undefined`, a `Date` or a list with a hole (`'not-storable'`),
+and `NaN` or `Infinity` (`'not-finite'`), which JSON keeps as `null`. Up to 6.0.0
+a nested value was written, the next write read the bag as corrupt and merged
+onto `{}`, and a deny attribute written before it, such as `suspended`, was gone.
+Drizzle's `assignRole` and `assignRoleMany` run the same guard on a grant's
+`attributes`.
 
 ### 6.4 Per-grant assignment attributes
 
@@ -829,7 +837,7 @@ SELECT id FROM iam_roles WHERE inherits LIKE '%\ud%' OR permissions LIKE '%\ud%'
 | `iamAssertAssignableScope` | `assignRole`, `revokeRole`, `updateAssignmentScope` (both ends), both batch methods | `''` always; `'*'` on a grant (not on a lookup) |
 | `iamAssertValidAssignWindow` | drizzle `assignRole`, `assignRoleMany` | `startsAt >= expiresAt`, and any `Invalid Date` |
 | `iamAssertNoAssignOptions` | **prisma** `assignRole` | `startsAt`, `expiresAt`, `attributes` |
-| `iamAssertAttributesParam` | `setSubjectAttributes` | a non-plain-object payload, and any payload carrying a `__proto__` key |
+| `iamAssertAttributesParam` | `setSubjectAttributes`, and drizzle `assignRole` and `assignRoleMany` for a grant's `attributes` | a payload that is not a plain object, one carrying a `__proto__` key, and a value no store keeps as it is: nested past a flat record of scalars, `undefined`, a `Date`, a list with a hole, `NaN` or `Infinity` |
 
 `''` is refused because five of the six adapters accepted it and produced five
 different outcomes. `'*'` is refused on a grant because a scoped assignment is

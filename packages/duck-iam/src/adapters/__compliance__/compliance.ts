@@ -465,6 +465,48 @@ export function runAdapterCompliance(
         expect(await a.getSubjectAttributes('user-1')).toEqual({})
       })
 
+      // SECURITY: a bag a write takes must read back as it was written. A value JSON keeps as another, or a nested
+      // one the read refuses as corrupt, made the next write merge onto `{}`, which dropped a deny attribute.
+      it('reads back every bag it takes as it was written, and a later write keeps a deny attribute', async () => {
+        const a = await factory()
+        const bag = {
+          flag: false,
+          list: ['a', 1, true, null, -0.5],
+          nothing: null,
+          number: 2 ** 53 + 2,
+          prefs: { a: 1, b: 'x', c: null },
+          text: 'x\u{1F986}',
+        }
+        await a.setSubjectAttributes('user-1', { suspended: true })
+        await a.setSubjectAttributes('user-1', bag)
+        expect(await a.getSubjectAttributes('user-1')).toEqual({ ...bag, suspended: true })
+        await a.setSubjectAttributes('user-1', { lastSeen: 1 })
+        expect(await a.getSubjectAttributes('user-1')).toEqual({ ...bag, lastSeen: 1, suspended: true })
+      })
+
+      it.each<[string, unknown, string]>([
+        ['Infinity', { lockedUntil: Infinity }, 'not-finite'],
+        ['NaN in a list', { ratios: [1, Number.NaN] }, 'not-finite'],
+        ['a nested value', { teams: [{ id: 't1' }] }, 'not-storable'],
+        ['undefined', { team: undefined }, 'not-storable'],
+        ['a Date', { since: new Date(0) }, 'not-storable'],
+        ['a class instance', new Date(0), 'not-plain'],
+      ])(
+        'refuses a bag holding %s, which no store keeps as it is, and keeps the bag it holds',
+        async (_label, attrs, reason) => {
+          const a = await factory()
+          await a.setSubjectAttributes('user-1', { suspended: true })
+          const refusal = await a.setSubjectAttributes('user-1', attrs as never).then(
+            () => null,
+            (err: unknown) => err,
+          )
+          expect(metaOf(refusal as IamError<'IAM_ATTRIBUTES_INVALID'>, 'IAM_ATTRIBUTES_INVALID')).toMatchObject({
+            reason,
+          })
+          expect(await a.getSubjectAttributes('user-1')).toEqual({ suspended: true })
+        },
+      )
+
       // A malformed row is refused on write, so no adapter has to decide what to do with it on read.
       it('refuses to save a policy whose rules are not an array', async () => {
         const a = await factory()

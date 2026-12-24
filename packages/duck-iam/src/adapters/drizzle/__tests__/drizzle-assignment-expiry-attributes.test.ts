@@ -317,6 +317,34 @@ describe('IamDrizzleAdapter assignment attributes', () => {
     expect(mock.assignments[0]?.attributes).toEqual({ department: 'sales' })
   })
 
+  // SECURITY: written as JSON, `risk: Infinity` reads back as `null`, and a nested value makes the read drop the whole
+  // bag, so a deny on `subject.scopedRoles.0.attributes.risk gte 80` stopped applying to an app calling the adapter.
+  it.each<[string, unknown, string]>([
+    ['Infinity', { risk: Infinity }, 'not-finite'],
+    ['a nested value', { risk: 99, teams: [{ id: 't1' }] }, 'not-storable'],
+  ])(
+    'assignRole and assignRoleMany refuse attributes holding %s, before anything is written',
+    async (_what, attributes, reason) => {
+      const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+      const opts = { attributes } as never
+      const refused = (write: Promise<unknown>) =>
+        write.then(
+          () => null,
+          (err: unknown) => metaOf(err as IamError<'IAM_ATTRIBUTES_INVALID'>, 'IAM_ATTRIBUTES_INVALID'),
+        )
+      expect(await refused(adapter.assignRole('sub-1', 'editor', 'org-1', opts))).toMatchObject({ reason })
+      expect(
+        await refused(
+          adapter.assignRoleMany([
+            { roleId: 'viewer', subjectId: 'sub-2' },
+            { opts, roleId: 'editor', scope: 'org-1', subjectId: 'sub-1' },
+          ]),
+        ),
+      ).toMatchObject({ reason })
+      expect(mock.assignments).toEqual([])
+    },
+  )
+
   it('surfaces an empty object rather than treating it as absent', async () => {
     mock.assignments.push({ id: 'a1', subjectId: 'sub-1', roleId: 'editor', scope: 'org-1', attributes: {} })
     const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)

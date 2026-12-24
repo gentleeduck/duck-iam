@@ -194,7 +194,7 @@ await engine.admin.setAttributes('user-1', { department: 'engineering', level: '
 const attrs = await engine.admin.getAttributes('user-1')
 ```
 
-Shipped adapters shallow-merge rather than replace, so a partial patch keeps untouched keys. Set a key to `null` to blank it. The merge is a read-then-write in the SQL and Redis adapters and is **not** transactional - concurrent writers to the same subject can lose an update. Wrap it yourself when that matters:
+Shipped adapters shallow-merge rather than replace, so a partial patch keeps untouched keys. Set a key to `null` to blank it. A key set to `undefined` is refused, as it is with every value a store cannot keep as it is: JSON drops it, so up to 6.0.0 the SQL, file and Redis adapters removed the key, the HTTP adapter kept the old value, and the memory adapter stored `undefined`. The merge is a read-then-write in the SQL and Redis adapters and is **not** transactional - concurrent writers to the same subject can lose an update. Wrap it yourself when that matters:
 
 ```ts
 await prisma.$transaction(
@@ -226,9 +226,12 @@ Every admin method validates before doing anything. Every guard throws a coded `
 | 1024-character cap | the same | `IAM_ENGINE_PARAM_INVALID` (`meta: { name, reason: 'too-long', length }`) |
 | Optional non-empty string | `scope`, `fromScope`, `toScope`, `actor` | as above, skipped when `undefined` |
 | Not `'*'` | a `scope` or `toScope` to grant | `IAM_SCOPE_INVALID` (`meta: { adapter: 'engine', reason: 'wildcard-on-grant' }`) |
-| Plain object | `attrs` | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'not-object', got }`) |
-| At most 256 own keys | `attrs` | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'too-many-keys', count }`) |
-| Nesting depth at most 16 | `attrs` | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'too-deep', depth }`) |
+| An object | `attrs`, and a grant's `attributes` | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'not-object', got }`) |
+| A plain object: its prototype is `Object.prototype` or none, and every key is enumerable text, so no field is a getter of a class, an entry of a `Map` or hidden | the same | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'not-plain' }`) |
+| No `__proto__` own key | the same | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'forbidden-key' }`) |
+| Each value a scalar, a list of scalars with no hole, or a flat record of scalars: not `undefined`, a `bigint`, a `Date`, a function or anything nested deeper | the same | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'not-storable', key }`) |
+| No `NaN`, `Infinity` or `-Infinity`, alone, in a list or in a record, which JSON keeps as `null` | the same | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'not-finite', key }`) |
+| At most 256 own keys | the same | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'too-many-keys', count }`) |
 | Schema validity | `policy`, `role` | `IAM_VALIDATION_FAILED` (`meta: { kind, issues }`) |
 | Well-formed text, with no half of a surrogate pair on its own | a `subjectId`, `roleId`, `scope` or `toScope` to grant, and the `subjectId` of `setAttributes` and `getAttributes` | `IAM_VALIDATION_FAILED` (`meta: { kind, issues }`), `INVALID_TYPE` at the path |
 | What every store keeps as it is: no half of a surrogate pair on its own and no U+0000 in any text or key, a `version` from 1 to 2147483647, a `name` and a role's `scope` with a character other than white space, and no `NaN` or `Infinity` | a saved or imported `policy` or `role`. Every adapter's own save checks it too | `IAM_VALIDATION_FAILED` (`meta: { kind, issues }`) at the path |

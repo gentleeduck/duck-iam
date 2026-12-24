@@ -486,13 +486,22 @@ export class IamDrizzleAdapter<
     this._assertFits(table.updatedBy, 'actor', actor)
   }
 
-  /** {@link IamDrizzleAdapter._assertFits} for every value a grant writes. */
-  private _assertGrantFits(subjectId: string, roleId: string, scope: string | undefined, actor?: string): void {
+  /**
+   * {@link IamDrizzleAdapter._assertFits} for every value a grant writes, and the attribute guard for its `attributes`.
+   * SECURITY: they are written as JSON, which keeps `Infinity` as `null`, and a nested value makes the read drop them.
+   */
+  private _assertGrantFits(
+    subjectId: string,
+    roleId: string,
+    scope: string | undefined,
+    opts: IamAdapter.IAssignOptions | undefined,
+  ): void {
     const t = this._t.assignments
     this._assertFits(t.subjectId, 'subjectId', subjectId)
     this._assertFits(t.roleId, 'roleId', roleId)
     this._assertFits(t.scope, 'scope', scope)
-    this._assertActorFits(t, actor)
+    this._assertActorFits(t, opts?.actor)
+    if (opts?.attributes != null) iamAssertAttributesParam('drizzle', subjectId, opts.attributes)
   }
 
   /**
@@ -897,7 +906,7 @@ export class IamDrizzleAdapter<
   async assignRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IAssignOptions): Promise<void> {
     iamAssertAssignableScope('drizzle', scope)
     iamAssertValidAssignWindow('drizzle', opts)
-    this._assertGrantFits(subjectId, roleId, scope, opts?.actor)
+    this._assertGrantFits(subjectId, roleId, scope, opts)
     await this._refusingUnknownRole(async () => {
       iamAssertRoleExists('drizzle', await this._roleIsStored(roleId))
       const existing = await this._findAssignment(subjectId, roleId, scope)
@@ -978,7 +987,7 @@ export class IamDrizzleAdapter<
     for (const r of rows) {
       iamAssertAssignableScope('drizzle', r.scope)
       iamAssertValidAssignWindow('drizzle', r.opts)
-      this._assertGrantFits(r.subjectId, r.roleId, r.scope, r.opts?.actor)
+      this._assertGrantFits(r.subjectId, r.roleId, r.scope, r.opts)
     }
     if (rows.length === 0) return []
     const roleIds = new Set<string>(rows.map((r) => r.roleId))

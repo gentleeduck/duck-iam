@@ -2,21 +2,77 @@ import { throwIamError } from '../core/errors'
 import { type IamPrimitives, iamIsAttributeValue } from '../core/types'
 
 /**
- * Adapter-boundary guard for `setSubjectAttributes`: refuses a non-object (a string would spread into per-character
- * keys) and a `__proto__` key, with the same message on every adapter.
+ * Adapter-boundary guard for `setSubjectAttributes`, and for a grant's `attributes` where an adapter stores them: refuses
+ * what {@link iamAttributesProblem} finds, with the same error on every adapter.
  */
 export function iamAssertAttributesParam(
   adapter: string,
   subjectId: string,
   attrs: unknown,
 ): asserts attrs is IamPrimitives.Attributes {
+  const problem = iamAttributesProblem(attrs)
+  if (problem !== undefined) throwIamError('IAM_ATTRIBUTES_INVALID', { adapter, subjectId, ...problem })
+}
+
+/** What is wrong with an attribute bag a write was handed. A value's problem names the key that holds it. */
+export type IamAttributesProblem =
+  | { readonly reason: 'not-object'; readonly got: string }
+  | { readonly reason: 'not-plain' | 'forbidden-key' }
+  | { readonly reason: 'not-storable' | 'not-finite'; readonly key: string }
+
+/**
+ * What stops `attrs` from being stored as it is, or `undefined` when nothing does. The one check of a bag that
+ * `engine.admin` and every adapter run before a write.
+ * SECURITY: a bag a write takes must read back as it was written, or a deny that tests it stops applying:
+ * - Not an object: a string would spread into per-character keys.
+ * - Not plain: every adapter copies own enumerable fields, so a getter of a class, a `Map`'s entries, a field that is
+ *   not enumerable and a symbol key were dropped.
+ * - `__proto__`: assigning it sets the prototype, while `JSON.parse` makes it an own key.
+ * - Not storable, as {@link iamIsAttributeValue} says, or a list with a hole: JSON drops `undefined` and writes a hole
+ *   as `null`, and a value nested past a flat record made the file, SQL and Prisma adapters read the whole bag as
+ *   corrupt, so the next `setAttributes` merged onto `{}` and dropped what the bag held, such as `suspended`.
+ * - Not finite: every store but memory writes `NaN`, `Infinity` and `-Infinity` as `null`.
+ * NOTE: `iamIsScalar` takes any number, as the reads and the conditions do, so the finite check is this guard's own.
+ * PERF: a write only, never a check.
+ */
+export function iamAttributesProblem(attrs: unknown): IamAttributesProblem | undefined {
   if (typeof attrs !== 'object' || attrs === null || Array.isArray(attrs)) {
-    const got = attrs === null ? 'null' : Array.isArray(attrs) ? 'array' : typeof attrs
-    throwIamError('IAM_ATTRIBUTES_INVALID', { adapter, subjectId, reason: 'not-object', got })
+    return { reason: 'not-object', got: attrs === null ? 'null' : Array.isArray(attrs) ? 'array' : typeof attrs }
   }
-  if (hasForbiddenAttributeKey(attrs)) {
-    throwIamError('IAM_ATTRIBUTES_INVALID', { adapter, subjectId, reason: 'forbidden-key' })
+  if (!isPlainRecord(attrs)) return { reason: 'not-plain' }
+  if (hasForbiddenAttributeKey(attrs)) return { reason: 'forbidden-key' }
+  for (const key of Object.keys(attrs)) {
+    const value: unknown = (attrs as Record<string, unknown>)[key]
+    if (!iamIsAttributeValue(value) || !keptAsGiven(value)) return { key, reason: 'not-storable' }
+    if (!finiteThroughout(value)) return { key, reason: 'not-finite' }
   }
+  return undefined
+}
+
+/** Whether `value` is an object whose prototype is `Object.prototype` or none, with only enumerable text keys. */
+function isPlainRecord(value: object): boolean {
+  const proto: unknown = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return false
+  return Reflect.ownKeys(value).length === Object.keys(value).length
+}
+
+/** Whether a value {@link iamIsAttributeValue} takes holds nothing a copy or JSON leaves out: a hole, a hidden key. */
+function keptAsGiven(value: IamPrimitives.AttributeValue): boolean {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) if (!Object.hasOwn(value, i)) return false
+    return true
+  }
+  return typeof value !== 'object' || value === null || isPlainRecord(value)
+}
+
+/** Whether every number in `value`, alone, in a list or in a record, is finite. */
+function finiteThroughout(value: IamPrimitives.AttributeValue): boolean {
+  if (typeof value === 'number') return Number.isFinite(value)
+  if (typeof value !== 'object' || value === null) return true
+  for (const item of Array.isArray(value) ? value : Object.values(value)) {
+    if (typeof item === 'number' && !Number.isFinite(item)) return false
+  }
+  return true
 }
 
 /**

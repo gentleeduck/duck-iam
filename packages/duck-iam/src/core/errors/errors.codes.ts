@@ -22,8 +22,9 @@ export const IAM_ERRORS = {
   IAM_ATTRIBUTES_INVALID: detail<{
     adapter: string
     subjectId: string
-    reason: 'not-object' | 'forbidden-key'
+    reason: 'not-object' | 'not-plain' | 'forbidden-key' | 'not-storable' | 'not-finite'
     got?: string
+    key?: string
   }>(400),
   IAM_UNREADABLE_POLICY: fault<{ adapter: string; policyId: string; detail: string }>(500),
   IAM_UNREADABLE_ROLE: fault<{ adapter: string; roleId: string; detail: string }>(500),
@@ -55,8 +56,10 @@ export const IAM_ERRORS = {
     length?: number
   }>(400),
   IAM_ENGINE_ATTRIBUTES_PARAM_INVALID: detail<{
-    reason: 'not-object' | 'too-many-keys' | 'too-deep'
+    /** `'too-deep'` is no longer raised: a value nested past a flat record is `'not-storable'`. */
+    reason: 'not-object' | 'not-plain' | 'forbidden-key' | 'not-storable' | 'not-finite' | 'too-many-keys' | 'too-deep'
     got?: string
+    key?: string
     count?: number
     depth?: number
   }>(400),

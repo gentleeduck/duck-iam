@@ -131,7 +131,7 @@ There are five attribute bags in the system, and a condition reaches each throug
 The first four bags are reachable from a condition `field`; `metadata` is not - it exists for admin dashboards, audit logs, and your own bookkeeping. Field resolution rules (allowed roots, blocked segments, missing values) are documented on [rule matching](/duck-iam/core/rule-matching).
 
 <Callout tone="warning" title="Attribute bags are bounded on the write path">
-`engine.admin.setAttributes()` rejects a bag with more than 256 own keys or a nesting depth above 16, and rejects anything that is not a plain object. The cap exists because an unbounded bag bloats the adapter row and every subsequent field resolution.
+`engine.admin.setAttributes()` rejects a bag with more than 256 own keys, and rejects anything that is not a plain object. The cap exists because an unbounded bag bloats the adapter row and every subsequent field resolution. It also rejects a value a store cannot keep as it is: one nested deeper than a flat record of scalars, `undefined`, a `Date`, a `bigint`, a list with a hole, and `NaN` or `Infinity`, which JSON keeps as `null`. Every adapter's own `setSubjectAttributes` refuses the same, and so does `assignRole` for a grant's `attributes`, so what a write takes reads back as it was written.
 </Callout>
 
 ## Request side

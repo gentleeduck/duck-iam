@@ -1,3 +1,4 @@
+import { iamAttributesProblem } from '../../shared/attributes'
 import { iamCopyRow, iamLostInCopy, iamLostKeyIssue, iamUnwritableAsJson } from '../../shared/row-copy'
 import { iamAssertAssignableScope } from '../../shared/scope'
 import { assertStorableRow } from '../../shared/storable'
@@ -470,34 +471,25 @@ function assertOptionalNonEmptyStringParam(name: string, value: unknown): assert
   assertNonEmptyStringParam(name, value)
 }
 
+/**
+ * Throws `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` for a bag the adapters' guard refuses, {@link iamAttributesProblem}, and
+ * for one over 256 keys. For `setAttributes` and for a grant's `attributes`.
+ * NOTE: a value is at most a flat record of scalars, so no walk of it can go deeper than two levels.
+ */
 function assertAttributesParam(value: unknown): asserts value is IamPrimitives.Attributes {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    const got = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value
-    throwIamError('IAM_ENGINE_ATTRIBUTES_PARAM_INVALID', { reason: 'not-object', got })
-  }
+  const problem = iamAttributesProblem(value)
+  if (problem !== undefined) throwIamError('IAM_ENGINE_ATTRIBUTES_PARAM_INVALID', problem)
   // SECURITY: capped so a hostile caller cannot store an unbounded bag that every resolve() then walks.
-  const keyCount = Object.keys(value).length
+  const keyCount = Object.keys(value as object).length
   if (keyCount > 256) {
     throwIamError('IAM_ENGINE_ATTRIBUTES_PARAM_INVALID', { reason: 'too-many-keys', count: keyCount })
   }
-  // SECURITY: depth capped so a recursive walker cannot overflow the stack.
-  const depth = _measureDepth(value)
-  if (depth > 16) {
-    throwIamError('IAM_ENGINE_ATTRIBUTES_PARAM_INVALID', { reason: 'too-deep', depth })
-  }
 }
 
-function _measureDepth(node: unknown, current = 0): number {
-  if (current > 32) return current
-  if (typeof node !== 'object' || node === null) return current
-  let max = current
-  const values = Array.isArray(node) ? node : Object.values(node)
-  for (const v of values) {
-    const d = _measureDepth(v, current + 1)
-    if (d > max) max = d
-    if (max > 32) return max
-  }
-  return max
+/** {@link assertAttributesParam} for the `attributes` of a grant, where `null` and `undefined` are none. */
+function assertGrantAttributes(opts: IamAdapter.IAssignOptions | undefined): void {
+  const attributes: unknown = opts?.attributes
+  if (attributes != null) assertAttributesParam(attributes)
 }
 
 function formatErrInterp(value: unknown, maxLen = 64): string {
@@ -1375,6 +1367,7 @@ export function createAdmin<
     for (const r of rows) {
       assertTriple(r.subjectId, r.roleId, r.scope, validateIntent)
       assertOptionalNonEmptyStringParam('actor', r.opts?.actor)
+      if (validateIntent === 'grant') assertGrantAttributes(r.opts)
     }
     // `null` means written, but which rows changed is unknown, as on the loop path (the single write returns void).
     let changed: readonly number[] | null = null
@@ -1460,6 +1453,7 @@ export function createAdmin<
     async assignRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IAssignOptions) {
       assertTriple(subjectId, roleId, scope)
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
+      assertGrantAttributes(opts)
       await writeThenInvalidate(
         () => run(() => adapter.assignRole(subjectId, roleId, scope, opts), 'admin.assignRole'),
         () => engine.cache.invalidateSubject(subjectId),

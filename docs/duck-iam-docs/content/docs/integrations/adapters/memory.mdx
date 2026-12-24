@@ -175,7 +175,7 @@ The adapter implements the thirteen required methods plus two of the seven optio
 | `revokeRole` on an unknown subject | Resolves without doing anything. |
 | `updateAssignmentScope` | Returns `false` when no `(role, fromScope)` entry exists. When the target scope is already granted it drops the source entry instead of creating a duplicate, and returns `true`. |
 | Attribute merge | `setSubjectAttributes` spreads the patch over the existing bag. Keys absent from the patch survive; set a key to `null` to clear it. |
-| Attribute shape guard | A non-plain-object `attrs`, or one carrying a `__proto__` own key, rejects with `IAM_ATTRIBUTES_INVALID` (`meta: { adapter: 'memory', subjectId, reason: 'not-object' \| 'forbidden-key', got? }`) and leaves stored attributes untouched. An empty object is a legal no-op write. |
+| Attribute shape guard | A non-plain-object `attrs`, one carrying a `__proto__` own key, or one holding a value the other adapters cannot keep as it is (`undefined`, a `Date`, a value nested deeper than a flat record of scalars, a list with a hole, `NaN` or `Infinity`), rejects with `IAM_ATTRIBUTES_INVALID` (`meta: { adapter: 'memory', subjectId, reason: 'not-object' \| 'not-plain' \| 'forbidden-key' \| 'not-storable' \| 'not-finite', got?, key? }`) and leaves stored attributes untouched, so this adapter takes what every other one takes. An empty object is a legal no-op write. |
 | `getSubjectAttributes` on an unknown subject | Returns `{}`. |
 | `savePolicy` / `saveRole` | Upsert on `id`. |
 | `deletePolicy` / `deleteRole` | Idempotent; an unknown id resolves. `deleteRole` also removes every grant naming the role, and its id from every other role's `inherits`. |

@@ -466,7 +466,7 @@ A `__proto__` key inside a stored bag is refused rather than read past, and a ro
 
 `setSubjectAttributes` is the one path that tolerates a corrupt blob: it reports it through `onPolicyError` and merges onto `{}`, so an operator can always overwrite a broken key. It tolerates nothing else. When the `GET` fails for another reason, such as a dropped connection, the call rejects with the driver's error and nothing is written, because merging onto `{}` would delete every key the patch does not name.
 
-It also guards its own argument: a non-object `attrs`, or one carrying a `__proto__` own key, throws `IAM_ATTRIBUTES_INVALID` (`meta: { adapter: 'redis', subjectId, reason: 'not-object' | 'forbidden-key', got? }`) rather than spreading a string into per-character keys.
+It also guards its own argument: a non-object `attrs`, one carrying a `__proto__` own key, or one holding a value JSON would give back as another, throws `IAM_ATTRIBUTES_INVALID` (`meta: { adapter: 'redis', subjectId, reason: 'not-object' | 'not-plain' | 'forbidden-key' | 'not-storable' | 'not-finite', got?, key? }`) rather than spreading a string into per-character keys or storing `null` for `Infinity`.
 
 ## Pairing with the engine cache
 

@@ -199,7 +199,13 @@ Engine, builder, server middleware, and client code are unchanged - only the con
       (<code className="rounded bg-muted px-2 py-1">meta: {'{'} adapter, subjectId, reason: 'not-object', got {'}'}</code>),
       before writing anything. A bag carrying a `__proto__` own key is refused the same way, with
       <code className="rounded bg-muted px-2 py-1">reason: 'forbidden-key'</code> - that key cannot survive a JSON
-      round trip intact. Existing attributes are left untouched in both cases. Without this guard a string would
+      round trip intact. So is a class instance or a <code className="rounded bg-muted px-2 py-1">Map</code>
+      (<code className="rounded bg-muted px-2 py-1">'not-plain'</code>), a value nested deeper than a flat record of
+      scalars, <code className="rounded bg-muted px-2 py-1">undefined</code> or a
+      <code className="rounded bg-muted px-2 py-1">Date</code>
+      (<code className="rounded bg-muted px-2 py-1">'not-storable'</code>), and NaN or Infinity
+      (<code className="rounded bg-muted px-2 py-1">'not-finite'</code>), which the JSON stores would give back as
+      something else. Existing attributes are left untouched in every case. Without this guard a string would
       spread into per-character attribute keys.
     </AccordionContent>
   </AccordionItem>

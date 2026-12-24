@@ -112,6 +112,29 @@ describe('engine.admin input validation', () => {
       const after = await adapter.getSubjectRoles('user-1')
       expect(after).toEqual(before)
     })
+
+    // SECURITY: the SQL adapters write a grant's attributes as JSON. `risk: Infinity` became `null`, and a nested value
+    // made the read drop the whole bag, so a deny on `subject.scopedRoles.0.attributes.risk gte 80` stopped applying.
+    it.each<[string, unknown, string]>([
+      ['Infinity', { risk: Infinity }, 'not-finite'],
+      ['a nested value', { risk: 99, teams: [{ id: 't1' }] }, 'not-storable'],
+      ['a class instance', new Date(0), 'not-plain'],
+      ['a list', [1], 'not-object'],
+    ])('refuses grant attributes holding %s on assignRole and assignRoles', async (_what, attributes, reason) => {
+      const { adapter, engine } = buildEngine()
+      const assign = vi.spyOn(adapter, 'assignRole')
+      const opts = { attributes } as never
+      expect(await attributesParamInvalid(engine.admin.assignRole('user-1', 'editor', 'org-1', opts))).toMatchObject({
+        reason,
+      })
+      const rows = [
+        { roleId: 'editor', subjectId: 'user-2' },
+        { opts, roleId: 'editor', scope: 'org-1', subjectId: 'user-1' },
+      ]
+      expect(await attributesParamInvalid(engine.admin.assignRoles(rows))).toMatchObject({ reason })
+      expect(assign).not.toHaveBeenCalled()
+      expect(await adapter.getSubjectRoles('user-2')).toEqual([])
+    })
   })
 
   describe('revokeRole', () => {
@@ -221,26 +244,122 @@ describe('engine.admin input validation', () => {
       expect(Object.keys(await adapter.getSubjectAttributes('user-1'))).toHaveLength(256)
     })
 
-    it('rejects a bag nested more than 16 deep', async () => {
+    // SECURITY: the file, SQL and Prisma adapters read a bag holding such a value back as corrupt, and the next
+    // setAttributes merges onto `{}`, so a deny attribute such as `suspended` written before it is gone.
+    it('rejects a value nested past a flat record, at any depth, under the key that holds it', async () => {
       const { adapter, engine } = buildEngine()
       const nested = (depth: number): IamPrimitives.Attributes => {
         let bag: IamPrimitives.Attributes = { leaf: 1 }
         for (let i = 1; i < depth; i++) bag = { in: bag } as IamPrimitives.Attributes
         return bag
       }
-      const refused = (depth: number) => attributesParamInvalid(engine.admin.setAttributes('user-1', nested(depth)))
-      expect(await refused(17)).toEqual({ depth: 17, reason: 'too-deep' })
+      const refused = (bag: IamPrimitives.Attributes) =>
+        attributesParamInvalid(engine.admin.setAttributes('user-1', bag))
+      expect(await refused(nested(3))).toEqual({ key: 'in', reason: 'not-storable' })
       // Deep enough to overflow a walk that does not stop by itself.
-      expect(await refused(50_000)).toEqual({ depth: 33, reason: 'too-deep' })
-      // Under any key and any list item, not only the first.
-      const buried = { shallow: 1, list: [1, nested(15)] } as IamPrimitives.Attributes
-      expect(await attributesParamInvalid(engine.admin.setAttributes('user-1', buried))).toEqual({
-        depth: 17,
-        reason: 'too-deep',
-      })
+      expect(await refused(nested(50_000))).toEqual({ key: 'in', reason: 'not-storable' })
+      const buried = { list: [1, { teams: 't1' }], shallow: 1 } as unknown as IamPrimitives.Attributes
+      expect(await refused(buried)).toEqual({ key: 'list', reason: 'not-storable' })
+      expect(await adapter.getSubjectAttributes('user-1')).toEqual({})
 
-      await engine.admin.setAttributes('user-1', nested(16))
-      expect(await adapter.getSubjectAttributes('user-1')).toEqual(nested(16))
+      // A flat record of scalars is as deep as a value goes.
+      await engine.admin.setAttributes('user-1', nested(2))
+      expect(await adapter.getSubjectAttributes('user-1')).toEqual(nested(2))
+    })
+
+    // SECURITY: every adapter copies a bag's own enumerable fields, so a getter of a class, a `Map`'s entries and a
+    // field that is not enumerable were dropped, and a deny that tests one stopped applying after the write.
+    it('rejects a bag that is not a plain object, as the adapter would store it without some of its fields', async () => {
+      const { adapter, engine } = buildEngine()
+      class Profile {
+        readonly plan = 'pro'
+        get suspended(): boolean {
+          return true
+        }
+      }
+      const hidden = Object.defineProperty({ plan: 'pro' }, 'suspended', { enumerable: false, value: true })
+      const keyed = { plan: 'pro', [Symbol('suspended')]: true }
+      const set = vi.spyOn(adapter, 'setSubjectAttributes')
+      for (const bag of [
+        new Profile(),
+        new Map([['suspended', true]]),
+        new Date(),
+        Object.create({ suspended: true }),
+      ]) {
+        expect(await attributesParamInvalid(engine.admin.setAttributes('user-1', bag as never))).toEqual({
+          reason: 'not-plain',
+        })
+      }
+      for (const bag of [hidden, keyed]) {
+        expect(await attributesParamInvalid(engine.admin.setAttributes('user-1', bag as never))).toEqual({
+          reason: 'not-plain',
+        })
+      }
+      expect(set).not.toHaveBeenCalled()
+
+      // CONTROL: an object with no prototype is as plain, and a getter of the bag itself is read like a field.
+      const bare = Object.assign(Object.create(null), { plan: 'pro' })
+      await engine.admin.setAttributes('user-1', bare)
+      await engine.admin.setAttributes('user-1', {
+        get suspended() {
+          return true
+        },
+      })
+      expect(await adapter.getSubjectAttributes('user-1')).toEqual({ plan: 'pro', suspended: true })
+    })
+
+    // SECURITY: every store but memory writes a bag as JSON, which writes NaN, Infinity and -Infinity as `null`. A deny
+    // on `lockedUntil gt <now>` with `lockedUntil: Infinity`, "locked forever", then stopped applying.
+    it.each<[string, unknown]>([
+      ['Infinity', Infinity],
+      ['-Infinity', -Infinity],
+      ['NaN', Number.NaN],
+      ['Infinity in a list', [1, Infinity]],
+      ['NaN in a record', { ratio: Number.NaN }],
+    ])('rejects %s, which JSON keeps as null', async (_what, value) => {
+      const { adapter, engine } = buildEngine()
+      const meta = await attributesParamInvalid(engine.admin.setAttributes('user-1', { lockedUntil: value } as never))
+      expect(meta).toEqual({ key: 'lockedUntil', reason: 'not-finite' })
+      expect(await adapter.getSubjectAttributes('user-1')).toEqual({})
+    })
+
+    it.each<[string, unknown]>([
+      ['undefined', undefined],
+      ['a bigint', 10n],
+      ['a Date', new Date(0)],
+      ['a function', () => true],
+      ['a symbol', Symbol('x')],
+      ['a list of records', [{ id: 't1' }]],
+      ['a list with a hole', [1, , 3]],
+      ['a record of a class instance', { at: new Date(0) }],
+      ['a record that is a Map', new Map()],
+    ])('rejects %s as a value, which no store keeps as it is', async (_what, value) => {
+      const { adapter, engine } = buildEngine()
+      const meta = await attributesParamInvalid(engine.admin.setAttributes('user-1', { team: value } as never))
+      expect(meta).toEqual({ key: 'team', reason: 'not-storable' })
+      expect(await adapter.getSubjectAttributes('user-1')).toEqual({})
+    })
+
+    it('rejects a `__proto__` own key, as every adapter does', async () => {
+      const { engine } = buildEngine()
+      const bag = JSON.parse('{"__proto__": {"admin": true}}')
+      expect(await attributesParamInvalid(engine.admin.setAttributes('user-1', bag))).toEqual({
+        reason: 'forbidden-key',
+      })
+    })
+
+    it('CONTROL: takes every value a store keeps as it is', async () => {
+      const { adapter, engine } = buildEngine()
+      const bag = {
+        flag: false,
+        list: ['a', 1, true, null, -0.5],
+        nothing: null,
+        number: -1.5,
+        prefs: { a: 1, b: 'x', c: null },
+        text: 'x\u{1F986}',
+      }
+      await engine.admin.setAttributes('user-1', bag)
+      expect(await adapter.getSubjectAttributes('user-1')).toEqual(bag)
     })
 
     it('accepts a plain object', async () => {
