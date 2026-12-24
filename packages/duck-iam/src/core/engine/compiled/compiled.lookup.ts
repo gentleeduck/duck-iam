@@ -1,11 +1,12 @@
 /** biome-ignore-all lint/style/noNonNullAssertion: hot-path index iteration is guarded by `i < arr.length`. */
 import { evalConditionGroup } from '../../conditions/conditions'
+import { withIamErrorMeta } from '../../errors/errors'
 import { evaluatePolicyFast, type IVoteSource } from '../../evaluate/evaluate'
 import { combiners, policyHasDenyRule, safeErrorReport } from '../../evaluate/evaluate.libs'
 import { IAM_RBAC_CONDITION_DEPTH, rolesToPolicy } from '../../rbac/rbac'
 import type { AccessControl, IamRequest } from '../../types'
 import { scopeCovers } from '../engine.libs'
-import { CellKind, type CompiledTable, type RbacGrantsByRole } from './compiled.types'
+import { CellKind, type CompiledTable, type RbacGrant, type RbacGrantsByRole } from './compiled.types'
 
 type Caches = { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> }
 
@@ -84,7 +85,7 @@ function heldGrantApplies(
 ): boolean {
   const pass = ++passes
   const { roles } = req.subject
-  let conditional: AccessControl.IConditionGroup[] | undefined
+  let conditional: RbacGrant[] | undefined
   for (let i = 0; i < roles.length; i++) {
     const grants = byRole.get(roles[i]!)
     if (!grants) continue
@@ -95,16 +96,18 @@ function heldGrantApplies(
       if (grant.scope !== undefined && !scopeCovers(grant.scope, req.scope, scopeMode)) continue
       if (grant.conditions === undefined) return true
       conditional ??= []
-      conditional.push(grant.conditions)
+      conditional.push(grant)
     }
   }
   if (!conditional) return false
   for (let i = 0; i < conditional.length; i++) {
+    const grant = conditional[i]!
     try {
       // NOTE: not depth `0`: `rolesToPolicy` nests `perm.conditions` one level down, and the limits must match.
-      if (evalConditionGroup(req, conditional[i]!, IAM_RBAC_CONDITION_DEPTH, caches)) return true
+      if (evalConditionGroup(req, grant.conditions!, IAM_RBAC_CONDITION_DEPTH, caches)) return true
     } catch (err) {
-      safeErrorReport(onPolicyError, err, RBAC_POLICY)
+      // The role is named, as the interpreter names it, so the permission to fix can be found among many roles.
+      safeErrorReport(onPolicyError, withIamErrorMeta(err, grant.origin), RBAC_POLICY)
     }
   }
   return false

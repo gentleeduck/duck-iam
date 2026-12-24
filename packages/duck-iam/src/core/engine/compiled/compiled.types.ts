@@ -1,3 +1,4 @@
+import type { IGrantOrigin } from '../../rbac/rbac.libs'
 import type { AccessControl } from '../../types'
 import type { PatternMap } from './compiled.patterns'
 
@@ -34,6 +35,8 @@ export enum CellKind {
 
 /** A role permission that takes more than a bit test, listed under the id of every role that holds it. */
 export interface RbacGrant {
+  /** The role whose permission it is, and that permission, named in what a throw of its conditions reports. */
+  readonly origin: IGrantOrigin
   /** The scope it needs, if any. See `effectiveScopeOf`. */
   readonly scope?: string
   /** The conditions it needs, if any. See `conditionsOf`. */

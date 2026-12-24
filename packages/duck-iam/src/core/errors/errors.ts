@@ -35,6 +35,20 @@ export function asIamError<C extends IamError.Code>(error: unknown, code: C, ...
   return isIamErrorOfAnyCopy(error) ? error : kit.asError(error, code, ...args)
 }
 
+/**
+ * A copy of `err` with `extra` in its `meta` and `err` as its `cause`, when `err` is an `IamError` of any copy of the
+ * package; anything else as it is. The code stays, so a handler that tests for it still matches.
+ * NOTE: a copy, never `err` itself: one error object may be thrown, and reported, by many checks. `meta` keeps what
+ * `err` had under a key `extra` also names.
+ */
+export function withIamErrorMeta(err: unknown, extra: object): unknown {
+  if (!isIamErrorOfAnyCopy(err)) return err
+  // The code is the registry's own (see `isIamErrorOfAnyCopy`); its meta type is not known here.
+  const copy = (kit.fail as (code: IamError.Code, meta: object) => IamError)(err.code, { ...extra, ...err.meta })
+  copy.cause = err
+  return copy
+}
+
 // Real function declarations, not `const throwIamError = kit.throwError`: TypeScript's unreachable-code
 // analysis does not reliably carry a `never` return type through a const-aliased generic object method
 // across files — callers like `readInstant` (shared/assign-options.ts), which rely on the call after this

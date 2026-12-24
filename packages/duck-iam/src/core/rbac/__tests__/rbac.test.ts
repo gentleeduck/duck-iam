@@ -3,6 +3,7 @@ import { type IamError, metaOf } from '../../errors'
 import { evaluate } from '../../evaluate/evaluate'
 import type { AccessControl } from '../../types'
 import { MAX_INHERITANCE_DEPTH, resolveEffectiveRoles, rolesToPolicy } from '../rbac'
+import { grantOriginOf } from '../rbac.libs'
 
 const viewer: AccessControl.IRole = {
   id: 'viewer',
@@ -478,5 +479,41 @@ describe('inheritance-depth bound', () => {
     // a: [b.write, a.read]; b: [a.read, b.write] - four rules, no runaway.
     expect(rules).toHaveLength(4)
     expect(new Set(rules.map((r) => r.id)).size).toBe(4)
+  })
+})
+
+// Each rule rolesToPolicy makes keeps the role whose permission it is, so a throw of its conditions can name that role.
+describe('grantOriginOf', () => {
+  const roles: AccessControl.IRole[] = [
+    { id: 'base', name: 'Base', permissions: [{ action: 'read', resource: 'post' }] },
+    { id: 'editor', inherits: ['base'], name: 'Editor', permissions: [{ action: 'edit', resource: 'post' }] },
+  ]
+
+  it('names the role that lists the permission, an inherited one included', () => {
+    const policy = rolesToPolicy(roles)
+    expect(policy.rules.map(grantOriginOf)).toEqual([
+      { permission: { action: 'read', resource: 'post' }, roleId: 'base' },
+      { permission: { action: 'read', resource: 'post' }, roleId: 'base' },
+      { permission: { action: 'edit', resource: 'post' }, roleId: 'editor' },
+    ])
+  })
+
+  it('is kept where no comparison, spread or JSON sees it', () => {
+    const [rule] = rolesToPolicy(roles).rules
+    expect(Object.keys(rule!)).not.toContain('origin')
+    expect(Object.getOwnPropertySymbols({ ...rule })).toEqual([])
+    expect(grantOriginOf({ ...rule! })).toBeUndefined()
+    expect(grantOriginOf(JSON.parse(JSON.stringify(rule)))).toBeUndefined()
+  })
+
+  it('runs no getter and takes nothing it cannot read', () => {
+    const getter = vi.fn(() => ({ permission: { action: 'a', resource: 'r' }, roleId: 'x' }))
+    const rule = { ...rolesToPolicy(roles).rules[0]! }
+    Object.defineProperty(rule, Symbol.for('@gentleduck/iam:rbac-grant-origin'), { get: getter })
+    expect(grantOriginOf(rule)).toBeUndefined()
+    expect(getter).not.toHaveBeenCalled()
+    const odd = { ...rule }
+    Object.defineProperty(odd, Symbol.for('@gentleduck/iam:rbac-grant-origin'), { value: { roleId: 1 } })
+    expect(grantOriginOf(odd)).toBeUndefined()
   })
 })

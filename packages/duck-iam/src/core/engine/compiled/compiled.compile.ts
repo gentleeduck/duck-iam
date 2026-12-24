@@ -262,7 +262,8 @@ export function compileTable(
         byRole = rbacDynamic[idx] ??= new Map<string, RbacGrant[]>()
       }
 
-      const grant: RbacGrant = { scope, conditions, triedBy: 0 }
+      const origin = { permission: { action: perm.action, resource: perm.resource }, roleId: role.id }
+      const grant: RbacGrant = { conditions, origin, scope, triedBy: 0 }
       for (const holder of holders[i]!) addToBucket(byRole, roles[holder]!.id, grant)
     }
   }

@@ -116,3 +116,42 @@ export function textCondition(
   if (operator !== 'starts_with') return { field, operator: 'in', value: [text] }
   return literalCondition(field, operator, text)
 }
+
+/** The role that lists a permission, and the permission's action and resource. */
+export interface IGrantOrigin {
+  readonly roleId: string
+  readonly permission: { readonly action: string; readonly resource: string }
+}
+
+/**
+ * Where each rule `rolesToPolicy` makes keeps its {@link IGrantOrigin}, so a throw of its conditions can name the
+ * role to fix.
+ * NOTE: `Symbol.for`, so a policy made by another copy of the package is read too. Not enumerable, so no spread, JSON
+ * or comparison sees it: a rule copied or written by hand carries none, and names no role.
+ */
+const GRANT_ORIGIN: unique symbol = Symbol.for('@gentleduck/iam:rbac-grant-origin')
+
+/** Keeps `origin` on `rule`, a rule `rolesToPolicy` is making, under {@link GRANT_ORIGIN}. */
+export function markGrantOrigin(rule: AccessControl.IRule, origin: IGrantOrigin): void {
+  Object.defineProperty(rule, GRANT_ORIGIN, { value: origin })
+}
+
+/**
+ * The {@link IGrantOrigin} `rolesToPolicy` kept on `rule`, or `undefined` when it kept none.
+ * NOTE: it runs while a throw of the rule is reported. So the mark is read from its descriptor, and a getter under its
+ * key never runs; what throws while it is read names no role; and the answer is a copy, so nothing else the rule holds
+ * reaches the report.
+ */
+export function grantOriginOf(rule: AccessControl.IRule): IGrantOrigin | undefined {
+  try {
+    const origin: unknown = Object.getOwnPropertyDescriptor(rule, GRANT_ORIGIN)?.value
+    if (typeof origin !== 'object' || origin === null) return undefined
+    const { roleId, permission } = origin as { roleId?: unknown; permission?: unknown }
+    if (typeof roleId !== 'string' || typeof permission !== 'object' || permission === null) return undefined
+    const { action, resource } = permission as { action?: unknown; resource?: unknown }
+    if (typeof action !== 'string' || typeof resource !== 'string') return undefined
+    return { permission: { action, resource }, roleId }
+  } catch {
+    return undefined
+  }
+}

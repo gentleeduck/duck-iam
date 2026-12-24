@@ -1,7 +1,14 @@
 import { textListProblem } from '../../shared/text-list'
 import { throwIamError } from '../errors'
 import type { AccessControl } from '../types'
-import { effectiveScopeOf, IAM_RBAC_POLICY_ID, MAX_INHERITANCE_DEPTH, roleOutOfReach, textCondition } from './rbac.libs'
+import {
+  effectiveScopeOf,
+  IAM_RBAC_POLICY_ID,
+  MAX_INHERITANCE_DEPTH,
+  markGrantOrigin,
+  roleOutOfReach,
+  textCondition,
+} from './rbac.libs'
 
 export { IAM_RBAC_POLICY_ID, MAX_INHERITANCE_DEPTH }
 
@@ -86,7 +93,7 @@ export function rolesToPolicy(
       const conditions =
         perm.conditions == null ? { all: baseConditions } : { all: [{ all: baseConditions }, perm.conditions] }
 
-      rules.push({
+      const rule: AccessControl.IRule = {
         id: `__rbac__#${ruleSeq++}`,
         effect: 'allow',
         // The `${role.name}: ` prefix identifies the holder and is filtered on;
@@ -99,7 +106,9 @@ export function rolesToPolicy(
         actions: [perm.action],
         resources: [perm.resource],
         conditions,
-      })
+      }
+      markGrantOrigin(rule, { permission: { action: perm.action, resource: perm.resource }, roleId: owner.id })
+      rules.push(rule)
     }
   }
 

@@ -218,6 +218,17 @@ The offending policy stays **applicable** and votes Indeterminate: it denies if 
 
 Role grants are the one deliberate exception. Each is tried on its own, and one that throws skips only itself, reported as `__rbac__`. That is safe because role permissions are allow-only, so there is no deny to lose. Giving up on all of them instead would let one unreadable permission take every other grant with it.
 
+Since `__rbac__` covers every role, the error names the one to fix. When it is an `IamError`, the hook gets a copy with the same `code`, the role that lists the permission in `meta.roleId`, the permission in `meta.permission` (`{ action, resource }`), and the original error on `cause`. A role inherited through another is named as the role that lists the permission, not the one the subject holds.
+
+```ts
+hooks: {
+  onPolicyError: (err, policyId) => {
+    const roleId = policyId === '__rbac__' ? (err as { meta?: { roleId?: string } }).meta?.roleId : undefined
+    log.warn({ code: (err as { code?: string }).code, policyId, roleId }, 'iam: a policy or role cannot be evaluated')
+  },
+}
+```
+
 A compile failure is reported the same way: the coded `IamError` `IAM_POLICY_COMPILE_FAILED` (`meta: { policyId, detail }`) is forwarded here with its `policyId` and then rethrown, and every request is denied until the row is fixed. It comes on every check that meets the row, not once. For a role the id is `__rbac__`, and `meta.detail` names the role. The forward is wrapped in its own try, so a throwing handler cannot replace the compile error. Without the hook, the engine prints one `console.error` with the same id and detail, and prints again only if the table breaks after it has worked.
 
 It also receives reports about rows that load fine and can never do what they say. They decide nothing, and each comes once per engine:

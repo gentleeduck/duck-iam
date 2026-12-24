@@ -2,8 +2,10 @@
 
 import { evalConditionGroup } from '../conditions/conditions'
 import { throwIamError } from '../errors'
+import { withIamErrorMeta } from '../errors/errors'
 import { toErrorText } from '../errors/normalize'
 import { IAM_RBAC_POLICY_ID } from '../rbac/rbac'
+import { grantOriginOf } from '../rbac/rbac.libs'
 import { matchesAction, matchesResource } from '../resolve'
 import type { AccessControl, IamRequest } from '../types'
 import {
@@ -120,7 +122,9 @@ export function evaluatePolicy(
       applies = ruleApplies(rule, request, caches)
     } catch (err) {
       if (!rulesAbstainOnThrow) throw err
-      safeErrorReport(onRuleError, err, policy)
+      // The role is named, as the table names it, so the permission to fix can be found among many roles.
+      const origin = grantOriginOf(rule)
+      safeErrorReport(onRuleError, origin === undefined ? err : withIamErrorMeta(err, origin), policy)
       continue
     }
     if (applies) {

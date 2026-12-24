@@ -254,7 +254,7 @@ interface RbacGrant {
 }
 ```
 
-`policy` on the first gives the combining algorithm, and names the policy when a rotten rule is reported through `onPolicyError`. A rotten role grant is reported under `__rbac__`.
+`policy` on the first gives the combining algorithm, and names the policy when a rotten rule is reported through `onPolicyError`. A rotten role grant is reported under `__rbac__`, and the error names the role in `meta.roleId`.
 
 ### A real table
 

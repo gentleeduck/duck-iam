@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
-import { asIamError, hasIamErrorCode, IamError, metaOf, rethrowIamError, throwIamError } from '../errors'
+import {
+  asIamError,
+  hasIamErrorCode,
+  IamError,
+  metaOf,
+  rethrowIamError,
+  throwIamError,
+  withIamErrorMeta,
+} from '../errors'
 import { IAM_ERRORS } from '../errors.codes'
 import { toError, toErrorMessage, toErrorText } from '../normalize'
 
@@ -207,5 +215,43 @@ describe('toError, toErrorMessage and toErrorText never throw', () => {
     expect(toErrorText(['eq'])).toBe('["eq"]')
     expect(toErrorText(Object.create(null))).toBe('{}')
     expect(toErrorText(10n)).toBe('10')
+  })
+})
+
+// A role grant that throws is reported with the role named. The error a check threw may be one object many checks
+// share, so the report is a copy of it.
+describe('withIamErrorMeta', () => {
+  it('copies an IamError with the extra meta, keeps its code, and leaves the original alone', () => {
+    const original = new IamError('IAM_CONDITION_OPERAND_TYPE', { detail: 'd', field: 'f', operator: 'gt' })
+    const copy = withIamErrorMeta(original, { roleId: 'editor' })
+    expect(copy).not.toBe(original)
+    expect(hasIamErrorCode(copy, 'IAM_CONDITION_OPERAND_TYPE')).toBe(true)
+    expect((copy as IamError).meta).toEqual({ detail: 'd', field: 'f', operator: 'gt', roleId: 'editor' })
+    expect((copy as Error).cause).toBe(original)
+    expect(original.meta).toEqual({ detail: 'd', field: 'f', operator: 'gt' })
+  })
+
+  it('keeps what the error had under a key the extra also names', () => {
+    const original = new IamError('IAM_UNREADABLE_ROLE', { adapter: 'a', detail: 'd', roleId: 'stored' })
+    expect(((withIamErrorMeta(original, { roleId: 'other' }) as IamError).meta as { roleId: string }).roleId).toBe(
+      'stored',
+    )
+  })
+
+  it('copies an IamError of another copy of the package into this one', () => {
+    const foreign = Object.assign(new Error('IAM_CONDITION_OPERAND_TYPE'), {
+      code: 'IAM_CONDITION_OPERAND_TYPE',
+      meta: { field: 'f' },
+      name: 'IamError',
+    })
+    const copy = withIamErrorMeta(foreign, { roleId: 'editor' })
+    expect(copy).toBeInstanceOf(IamError)
+    expect((copy as IamError).meta).toEqual({ field: 'f', roleId: 'editor' })
+  })
+
+  it('hands back anything else as it is', () => {
+    const plain = new TypeError('boom')
+    expect(withIamErrorMeta(plain, { roleId: 'editor' })).toBe(plain)
+    expect(withIamErrorMeta('text', { roleId: 'editor' })).toBe('text')
   })
 })

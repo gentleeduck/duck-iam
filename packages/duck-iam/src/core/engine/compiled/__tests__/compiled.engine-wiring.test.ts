@@ -262,3 +262,51 @@ describe('more roles than one 32-bit word holds', () => {
     expect({ merged: mergedPolicies.misses, rbac: rbacPolicy.misses }).toEqual({ merged: 0, rbac: 0 })
   })
 })
+
+// A role permission that cannot be evaluated was reported under `__rbac__` alone, so with many roles nobody could tell
+// which one to fix. The error now names the role whose permission it is, in both engines, and keeps its own code.
+describe('a role permission that cannot be evaluated', () => {
+  const THROWS = {
+    all: [{ field: 'subject.attributes.level', operator: 'gt', value: 'high' }],
+  } as unknown as AccessControl.IConditionGroup
+  const roles: AccessControl.IRole[] = [
+    { id: 'base', name: 'Base', permissions: [{ action: 'read', conditions: THROWS, resource: 'post' }] },
+    { id: 'editor', inherits: ['base'], name: 'Editor', permissions: [{ action: 'edit', resource: 'post' }] },
+  ]
+
+  it.each([
+    ['the table', 'and'],
+    ['the interpreter', 'first-applicable'],
+  ] as const)('names the role in the error %s reports', async (_, policyCombine) => {
+    const reports: { code: unknown; meta: unknown; policyId: string; cause: unknown }[] = []
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ assignments: { u1: ['editor'] }, roles }),
+      hooks: {
+        onPolicyError: (err, policyId) =>
+          reports.push({
+            cause: err.cause,
+            code: (err as { code?: unknown }).code,
+            meta: (err as { meta?: unknown }).meta,
+            policyId,
+          }),
+      },
+      // The table cannot hold first-applicable, so development mode runs the interpreter alone.
+      mode: policyCombine === 'first-applicable' ? 'development' : 'production',
+      policyCombine,
+    })
+    const subject = { attributes: { level: 3 }, id: 'u1', roles: ['editor'] }
+    const verdict = await engine.authorize({ action: 'read', resource: { attributes: {}, type: 'post' }, subject })
+    // Development mode answers with the decision.
+    expect(typeof verdict === 'boolean' ? verdict : verdict.allowed).toBe(false)
+    // The interpreter reports the permission once for each role that holds it, here Base and Editor through Base.
+    expect(reports).toHaveLength(policyCombine === 'and' ? 1 : 2)
+    for (const report of reports) {
+      expect(report).toMatchObject({
+        code: 'IAM_CONDITION_OPERAND_TYPE',
+        meta: { field: 'subject.attributes.level', permission: { action: 'read', resource: 'post' }, roleId: 'base' },
+        policyId: '__rbac__',
+      })
+      expect(report.cause).toBeInstanceOf(Error)
+    }
+  })
+})

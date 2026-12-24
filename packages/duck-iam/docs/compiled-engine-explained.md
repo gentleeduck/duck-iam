@@ -412,15 +412,16 @@ for (let i = 0; i < roles.length; i++) {
     if (grant.scope !== undefined && !scopeCovers(grant.scope, req.scope, scopeMode)) continue
     if (grant.conditions === undefined) return true
     conditional ??= []
-    conditional.push(grant.conditions)
+    conditional.push(grant)
   }
 }
 if (!conditional) return false
 for (let i = 0; i < conditional.length; i++) {
+  const grant = conditional[i]!
   try {
-    if (evalConditionGroup(req, conditional[i]!, IAM_RBAC_CONDITION_DEPTH, caches)) return true
+    if (evalConditionGroup(req, grant.conditions!, IAM_RBAC_CONDITION_DEPTH, caches)) return true
   } catch (err) {
-    safeErrorReport(onPolicyError, err, RBAC_POLICY)
+    safeErrorReport(onPolicyError, withIamErrorMeta(err, grant.origin), RBAC_POLICY)
   }
 }
 return false
@@ -434,6 +435,12 @@ return false
 - **The `try` is per grant.** They are separate grants, so one condition that
   cannot be evaluated loses only itself. Role permissions only ever allow, so
   skipping one can never skip a deny.
+- **The report names the role.** Each grant keeps `origin`, the role that lists
+  the permission and the permission's action and resource. An `IamError` is
+  reported as a copy with those in `meta.roleId` and `meta.permission`, its code
+  kept and the original on `cause`. The interpreter reads the same from a mark
+  `rolesToPolicy` leaves on each rule. Before 6.0.1 the report said `__rbac__`
+  and nothing else.
 - **`IAM_RBAC_CONDITION_DEPTH`, not 0.** `rolesToPolicy` nests the same
   conditions one level down for the interpreter. Starting at 0 would give the
   table one more level of nesting than development allows.
