@@ -1,10 +1,10 @@
 import { headers } from 'next/headers'
-import { redirect } from 'next/navigation'
+import { notFound, redirect } from 'next/navigation'
 import { DocumentEditor } from '@/components/document/document-editor'
 import { engine } from '@/lib/access'
 import { auth } from '@/lib/auth'
 import { getDocument } from '@/server/actions/document'
-import { getWorkspaceBySlug } from '@/server/actions/workspace'
+import { getWorkspaceBySlug, getWorkspaceMembership } from '@/server/actions/workspace'
 
 interface Props {
   params: Promise<{ slug: string; docId: string }>
@@ -16,10 +16,24 @@ export default async function DocumentPage({ params }: Props) {
   if (!session) redirect('/auth/login')
 
   const workspace = await getWorkspaceBySlug(slug)
-  if (!workspace) redirect('/workspaces')
+  if (!workspace) notFound()
+
+  // SECURITY: the [slug] layout's membership check guards nothing here. Next renders this page alongside the layout
+  // and sends its output even when the layout redirects, and a client navigation skips the layout altogether. So the
+  // page checks membership and read access itself before it loads the document, and a miss is not found.
+  const membership = await getWorkspaceMembership(workspace.id, session.user.id)
+  if (!membership) notFound()
+  const canRead = await engine.can(
+    session.user.id,
+    'read',
+    { type: 'document', attributes: {} },
+    undefined,
+    workspace.id,
+  )
+  if (!canRead) notFound()
 
   const doc = await getDocument(docId)
-  if (!doc || doc.workspaceId !== workspace.id) redirect(`/workspaces/${slug}`)
+  if (!doc || doc.workspaceId !== workspace.id) notFound()
 
   // Check if user can update this document (determines edit vs. read-only)
   const canEdit = await engine.can(
