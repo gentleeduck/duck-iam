@@ -8,9 +8,10 @@ export {
 } from './conditions'
 export {
   clearRegexCache as iamClearRegexCache,
+  // SECURITY: a copy, so a caller cannot rewrite the compiled pattern every check through the cache runs.
+  copyOfCachedRegex as iamGetCachedRegex,
   detectCatastrophicRegex as iamDetectCatastrophicRegex,
   evalCondition as iamEvalCondition,
-  getCachedRegex as iamGetCachedRegex,
   isCondition as iamIsCondition,
   isUserSourcedValue as iamIsUserSourcedValue,
   // The limits the evaluator enforces, for pre-flighting patterns. `./core/validate` keeps its unprefixed exports.

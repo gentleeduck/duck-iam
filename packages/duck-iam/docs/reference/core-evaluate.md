@@ -1425,7 +1425,8 @@ cast `defaultEffect` — still applicable, still not skippable.
   purpose. `ops.eq = () => false` retires every `eq` deny rule in both modes,
   and a mutable shared `regexCache` lets a caller seat a permissive `RegExp`
   under a pattern a deny rule relies on. Use `iamClearRegexCache()` for the one
-  legitimate need.
+  legitimate need. `iamGetCachedRegex` hands out a new `RegExp` on each call, not
+  the cached one, so `compile()` on what it returns changes no check.
 - **Use `evalCondition`, not `evaluateOperator`, anywhere a result is shown to a
   human.** The raw operator table skips the `$`-pattern refusal, so an explain
   trace built on it reports a condition as satisfied that the engine refused.

@@ -61,7 +61,7 @@ reference is handing them the ability to retire a deny rule.
 | Withheld | What a consumer could do with it | Use instead |
 |---|---|---|
 | `ops` | `ops.eq = () => false` retires every `eq` deny rule, in both evaluation modes | `iamEvaluateOperator` |
-| `regexCache` | Seat a permissive `RegExp` under a pattern a deny rule relies on | `iamClearRegexCache()` |
+| `regexCache` | Seat a permissive `RegExp` under a pattern a deny rule relies on. `iamGetCachedRegex` hands out a new `RegExp` on each call for the same reason, so a caller that rewrites one with `compile()` changes no check | `iamClearRegexCache()` |
 | `pathCache` | Seat a bogus segment list under a path a deny rule resolves | `clearPathCache()` |
 | `ALLOWED_ROOTS` | Typed `ReadonlySet`, erases to a live `Set`; `.delete('subject')` makes every `subject.*` path unresolvable, and `pathCache` memoises that so it sticks | — |
 
@@ -490,7 +490,10 @@ const IAM_MAX_CONDITION_DEPTH: number     // 10
 pattern. A refused pattern comes back as `safe: false` with a `reason`.
 
 `iamGetCachedRegex` compiles a `matches` pattern once and stores it in an LRU keyed by the
-pattern string; a hit re-inserts the entry to refresh recency. It returns `null` (rather
+pattern string; a hit re-inserts the entry to refresh recency. It returns a new `RegExp`
+with the source and flags of the cached one, never the cached object, which every check
+through that cache runs: a caller that rewrote it with `compile()` would have changed what a
+deny rule tests, to a pattern the screen never judged. It returns `null` (rather
 than a compiled regex) for any pattern `iamDetectCatastrophicRegex` rejects and for any
 pattern that does not compile, so a pattern the validator refuses is refused here as well,
 however it reached the store. Eviction is least-recently-used, bounded at

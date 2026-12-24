@@ -316,7 +316,7 @@ The cache and the permission-key helpers are the exception: they come from `@gen
 | `iamIsScalar` / `iamIsAttributeValue` | function | Type guards for the two attribute value types |
 | `iamIsCondition` | function | Type guard separating a leaf condition from a group |
 | `iamIsUserSourcedValue` | function | `true` when a value is a `$`-prefixed reference |
-| `iamGetCachedRegex` / `iamClearRegexCache` | function | Compile and memoise a `matches` pattern; drop the shared cache |
+| `iamGetCachedRegex` / `iamClearRegexCache` | function | Compile and memoise a `matches` pattern, and hand out a copy of it; drop the shared cache |
 | `iamDetectCatastrophicRegex` | function | ReDoS screen, also re-exported by `core/validate` as `detectCatastrophicRegex` |
 | `VALID_POLICY_COMBINES` | const | `['and', 'allow-overrides', 'first-applicable']` |
 | `IAM_CRUD_ACTIONS` | const | `['create', 'read', 'update', 'delete']` - what `.grantCRUD()` expands to |

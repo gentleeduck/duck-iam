@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { IamError, metaOf } from '../../errors'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../types'
 import { evalConditionGroup, evaluateOperator as iamEvaluateOperator } from '../conditions'
-import { iamClearRegexCache } from '../index'
+import { iamClearRegexCache, iamGetCachedRegex } from '../index'
 import { parseRegex } from '../regex/regex.parse'
 
 // Lets a test count how often the guard judges a pattern: it parses the pattern each time. Otherwise unchanged.
@@ -540,6 +540,37 @@ describe('a policy with more matches patterns than the cache holds', () => {
     const theirs = { path: new Map<string, string[] | null>(), regex: new Map([['^user-', /^nobody$/]]) }
     expect(evalConditionGroup(makeReq(), { all: [leaf] }, 0, theirs)).toBe(false)
     expect(evalConditionGroup(makeReq(), { all: [leaf] }, 0, mine)).toBe(true)
+  })
+})
+
+// SECURITY: the cached object is the one every check through the process-wide cache runs. Handed out, `compile()`
+// rewrote it in place, so a pattern a deny relies on tested another one, which the guard had never judged.
+describe('iamGetCachedRegex hands out a copy', () => {
+  it('a caller that rewrites what it got changes no check', () => {
+    iamClearRegexCache()
+    try {
+      const pattern = '@evil\\.example$'
+      const handed = iamGetCachedRegex(pattern)
+      expect(handed).not.toBeNull()
+      expect(iamGetCachedRegex(pattern)).not.toBe(handed)
+      handed?.compile('^(a+)+$')
+      const req = makeReq({ subject: { attributes: { email: 'bob@evil.example' }, id: 'u', roles: [] } })
+      const leaf: AccessControl.ICondition = { field: 'subject.attributes.email', operator: 'matches', value: pattern }
+      expect(evalConditionGroup(req, { all: [leaf] })).toBe(true)
+      expect(iamEvaluateOperator('matches', 'bob@evil.example', pattern)).toBe(true)
+    } finally {
+      iamClearRegexCache()
+    }
+  })
+
+  it('the copy has the source and flags of the pattern, and a refused one is still null', () => {
+    const copy = iamGetCachedRegex('^copy-[a-z]+$', new Map())
+    expect({ flags: copy?.flags, source: copy?.source, test: copy?.test('copy-ok') }).toEqual({
+      flags: '',
+      source: '^copy-[a-z]+$',
+      test: true,
+    })
+    expect(iamGetCachedRegex('(a+)+', new Map())).toBeNull()
   })
 })
 

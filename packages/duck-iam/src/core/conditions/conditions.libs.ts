@@ -361,6 +361,16 @@ export function getCachedRegex(pattern: string, cache: Map<string, RegExp> = reg
   }
 }
 
+/**
+ * {@link getCachedRegex} for callers outside the package: a new `RegExp` with the source and flags of the cached one.
+ * SECURITY: the cached object is the one every check through that cache runs. Handed out, `compile()` rewrote it in
+ * place, so a pattern a deny relies on tested another one, which the guard had never judged.
+ */
+export function copyOfCachedRegex(pattern: string, cache?: Map<string, RegExp>): RegExp | null {
+  const re = getCachedRegex(pattern, cache)
+  return re === null ? null : new RegExp(re.source, re.flags)
+}
+
 /** Keeps `pattern` among the refusals while they are fewer than {@link REGEX_CACHE_MAX}; see {@link refusedPatterns}. */
 function refuse(refused: Set<string>, pattern: string): null {
   if (refused.size < REGEX_CACHE_MAX) refused.add(pattern)
