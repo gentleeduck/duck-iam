@@ -743,22 +743,29 @@ export interface IHandedRoles {
   readonly givenScoped: unknown
   /** The roles the hook was handed, closed and merged, as they were before it ran. */
   readonly handed: readonly unknown[]
+  /** The very list of roles the hook was handed, which it may return as it is or written to. */
+  readonly list: unknown
+  /** The scope the request held when the hook was handed it, which the scoped roles were merged at. */
+  readonly scope: unknown
 }
 
 /**
  * `subject` with its roles closed over `inherits` against `allRoles`, the rows the check evaluates, and the scoped
- * roles merged at `scope`: from `given` and `givenScoped`, as the engine closes them before `beforeEvaluate`. With
- * `hooked`, what the hook returned is read against what it was handed: a role it added is closed too, and the roles
- * the engine had added are made again. A role it took away stays away, unless a role still held inherits it. Of the
- * scoped roles given, only those the subject it returned still holds are merged, and none when it returned a subject
- * with another id, whose roles are taken as it returned them. The scoped roles it returns are the ones the check
- * reads. `closeScoped` when the scoped roles are closed with no scope too, as for a subject {@link resolveSubject}
- * made.
+ * roles merged at `scope`: from `given` and `givenScoped`, as the engine closes them before `beforeEvaluate`.
+ * With `hooked`, what the hook returned is read against what it was handed, and what it leaves out is not taken away:
+ * - The roles in `subject.roles` are its own, a role it added included, each with the roles it inherits. A role it
+ *   took away stays away, unless a role still held inherits it.
+ * - The scoped roles given are merged unless it returns a `subject.scopedRoles` list without them. One that list
+ *   leaves out is merged still while its role is in `subject.roles` and the scope is the one it was merged at. A
+ *   `subject.scopedRoles` that is neither a list nor left out is refused.
+ * - For a subject with another id, nothing the engine added for the one handed over stays, unless the hook made a
+ *   new list of roles, and the scoped roles merged are the ones it returns.
+ * `closeScoped` when the scoped roles are closed with no scope too, as for a subject {@link resolveSubject} made.
  * SECURITY: closed before the hook, against the rows read then, the roles kept an `inherits` edge a write removed
  * while the hook ran or the table loaded, a role the hook pushed missed the denies aimed at the roles it inherits, and
  * a scope the hook set was evaluated with the scoped roles of the one the call named. A role held without one it
- * inherits only skips the denies aimed at that one, as its rules carry the permissions of both. And a grant the hook
- * took away is not given back.
+ * inherits only skips the denies aimed at that one, as its rules carry the permissions of both. And a scoped ban a
+ * hook leaves out of a subject it builds again must still apply.
  */
 export function rederivedSubject(
   deps: IClosingDeps,
@@ -774,21 +781,31 @@ export function rederivedSubject(
   let base: readonly string[] = inputs.given as readonly string[]
   let grants = inputs.givenScoped as readonly IamRequest.IScopedRole[] | undefined
   let removed: Set<unknown> | undefined
-  if (hooked && subject.id !== inputs.id) {
-    // Another subject: none of what the engine added to the one handed over is its own.
-    base = held
-    grants = undefined
-  } else if (hooked) {
-    const given = new Set(inputs.given)
-    const handed = new Set(inputs.handed)
-    const kept = new Set<unknown>(held)
-    base = held.filter((role) => given.has(role) || !handed.has(role))
-    for (const role of handed) {
-      if (kept.has(role)) continue
-      removed ??= new Set()
-      removed.add(role)
+  if (hooked) {
+    const returned = subject.scopedRoles
+    if (returned !== undefined && !Array.isArray(returned)) {
+      throwIamError('IAM_VALIDATION_FAILED', {
+        kind: 'request',
+        issues: ['`beforeEvaluate` returned a `subject.scopedRoles` that is not an array'],
+      })
     }
-    grants = grantsStillHeld(grants, subject.scopedRoles)
+    const handed = new Set(inputs.handed)
+    const given = new Set(inputs.given)
+    const engineAdded = (role: string) => handed.has(role) && !given.has(role)
+    if (subject.id !== inputs.id) {
+      // Another subject: none of what the engine added to the one handed over is its own, unless the hook said so.
+      base = held === inputs.list ? held.filter((role) => !engineAdded(role)) : held
+      grants = returned
+    } else {
+      base = held.filter((role) => !engineAdded(role))
+      const kept = new Set<unknown>(held)
+      for (const role of handed) {
+        if (kept.has(role)) continue
+        removed ??= new Set()
+        removed.add(role)
+      }
+      if (returned !== undefined) grants = grantsStillHeld(grants, returned, scope === inputs.scope ? kept : undefined)
+    }
   }
   const roles =
     textListProblem('subject.roles', base) === undefined && holdsAnHeir(byId, base)
@@ -814,18 +831,18 @@ export function rederivedSubject(
 }
 
 /**
- * Of `grants`, the scoped roles given, those `returned`, what `beforeEvaluate` left in `subject.scopedRoles`, still
- * holds, by role and scope. None when it left no list, or an empty one.
+ * Of `grants`, the scoped roles given, those `returned`, the list `beforeEvaluate` left in `subject.scopedRoles`, still
+ * holds by role and scope, and with `held`, those whose role it is.
  */
 function grantsStillHeld(
   grants: readonly IamRequest.IScopedRole[] | undefined,
-  returned: unknown,
+  returned: readonly unknown[],
+  held: ReadonlySet<unknown> | undefined,
 ): readonly IamRequest.IScopedRole[] | undefined {
   if (!Array.isArray(grants) || grants.length === 0) return grants
-  if (!Array.isArray(returned) || returned.length === 0) return []
   const scopesOf = new Map<unknown, Set<unknown>>()
   for (let i = 0; i < returned.length; i++) {
-    const grant = returned[i]
+    const grant = returned[i] as { role?: unknown; scope?: unknown } | null | undefined
     const role: unknown = grant?.role
     let scopes = scopesOf.get(role)
     if (scopes === undefined) {
@@ -834,7 +851,7 @@ function grantsStillHeld(
     }
     scopes.add(grant?.scope)
   }
-  return grants.filter((grant) => scopesOf.get(grant.role)?.has(grant.scope) === true)
+  return grants.filter((grant) => scopesOf.get(grant.role)?.has(grant.scope) === true || held?.has(grant.role) === true)
 }
 
 /** `roles` without those in `removed`, but for each that a role kept inherits; see {@link rederivedSubject}. */

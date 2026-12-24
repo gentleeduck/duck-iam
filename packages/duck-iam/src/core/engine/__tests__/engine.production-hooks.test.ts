@@ -4,7 +4,7 @@ import { IAM_RESERVED_REFUSAL } from '../../../shared/reserved'
 import { definePolicy } from '../../builder/policy'
 import { defineRule } from '../../builder/rule'
 import { hasIamErrorCode } from '../../errors'
-import type { AccessControl, IamPrimitives } from '../../types'
+import type { AccessControl, IamPrimitives, IamRequest } from '../../types'
 import { IamEngine } from '../engine'
 import type { IamEngineTypes } from '../engine.types'
 
@@ -1055,5 +1055,64 @@ describe('a subject the hooks cannot copy', () => {
       [column, reported],
       [column, reported],
     ])
+  })
+
+  // As for a subject that could not be loaded: the cached one is never handed out.
+  it('can() with beforeEvaluate wired denies, and onError gets the id alone', async () => {
+    const seen: unknown[] = []
+    const engine = new IamEngine<string, string, string, string>({
+      adapter: uncopyable(),
+      hooks: { beforeEvaluate: (req) => req, onError: (err, req) => void seen.push([err, req.subject]) },
+      mode: 'production',
+    })
+    expect(await blamed(() => engine.can('u1', 'read', doc))).toEqual({ blamed: [], result: false })
+    expect(seen).toEqual([[column, { attributes: {}, id: 'u1', roles: [] }]])
+  })
+})
+
+// A review's case: the copy a hook gets of the request is made by calls, one a level, so an environment nested deep
+// enough ran out of stack, and in permissions() the report of that failure threw again, out of the fail-closed path.
+describe('a request nested too deep for the hooks to copy', () => {
+  const roles = [{ id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'doc' }] }]
+  const nested = (levels: number): Record<string, unknown> => {
+    let value: Record<string, unknown> = { leaf: true }
+    for (let i = 0; i < levels; i++) value = { next: value }
+    return value
+  }
+  const environment = { deep: nested(20_000) } as unknown as IamRequest.IEnvironment
+
+  it.each(['production', 'development'] as const)('is denied on every path, and reported (%s)', async (mode) => {
+    const seen: unknown[] = []
+    const engine = new IamEngine<string, string, string, string, typeof mode>({
+      adapter: new IamMemoryAdapter<string, string, string, string>({ assignments: { u1: ['viewer'] }, roles }),
+      hooks: { beforeEvaluate: (req) => req, onError: (_err, req) => void seen.push(req.environment) },
+      mode,
+    })
+    const map = await engine.permissions(
+      'u1',
+      [
+        { action: 'read', resource: 'doc' },
+        { action: 'read', resource: 'doc', resourceId: 'd2' },
+      ],
+      environment,
+    )
+    expect(map).toEqual({ 'read:doc': false, 'read:doc:d2': false })
+    // What could not be copied is reported as an empty environment.
+    expect(seen).toEqual([{}, {}])
+    expect(await engine.can('u1', 'read', { attributes: {}, type: 'doc' }, environment)).toBe(false)
+    const subject = { attributes: {}, id: 'u1', roles: ['viewer'] }
+    const answer = await engine.authorize({
+      action: 'read',
+      environment,
+      resource: { attributes: {}, type: 'doc' },
+      subject,
+    })
+    expect(typeof answer === 'boolean' ? answer : answer.allowed).toBe(false)
+    // Control: the same engine allows with an environment it can copy.
+    expect(
+      await engine.can('u1', 'read', { attributes: {}, type: 'doc' }, {
+        deep: nested(10),
+      } as unknown as IamRequest.IEnvironment),
+    ).toBe(true)
   })
 })

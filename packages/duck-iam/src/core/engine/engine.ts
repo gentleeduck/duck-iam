@@ -956,11 +956,15 @@ export class IamEngine<
     const t0 = this._observerT0()
 
     const signals = checkSignals(caller === 'authorize' ? undefined : request.subject)
-    let req = request
+    // NOTE: for a subject this engine loaded, made before the `try`, so a copy that fails is reported by `can()` and
+    // `check()` as for a subject that could not be loaded, with its id alone, and the cached one is handed to no hook.
+    let req = hooked && caller !== 'authorize' ? plainRequest(request, detachedSubject(request.subject)) : request
     let verdict: IVerdict<TAction, TResource, TScope>
     try {
-      if (caller === 'authorize') assertOwnRequest(request)
-      if (hooked) req = plainRequest(request, detachedSubject(request.subject))
+      if (caller === 'authorize') {
+        assertOwnRequest(request)
+        if (hooked) req = plainRequest(request, detachedSubject(request.subject))
+      }
       if (req.subject.roles == null) req = withSubject(req, withRoles(req.subject, []))
       // SECURITY: see closedSubject. One this engine loaded is closed already. The roles are closed over the rows the
       // check evaluates, once they are read; see _evaluated.
@@ -1030,8 +1034,9 @@ export class IamEngine<
       const enriched = enrichSubjectWithScopedRoles(req.subject, req.scope, this._scopeMode, this._scopeCombine)
       if (enriched !== req.subject) req = withSubject(req, enriched)
     }
-    const handed = req.subject.roles
-    signals.handed = { given, givenScoped, handed: Array.isArray(handed) ? [...handed] : [], id: subject.id }
+    const list = req.subject.roles
+    const handed = Array.isArray(list) ? [...list] : []
+    signals.handed = { given, givenScoped, handed, id: subject.id, list, scope: req.scope }
     return req
   }
 
@@ -1090,7 +1095,14 @@ export class IamEngine<
     } else if (signals.loaded !== undefined) {
       const inputs = closureInputsOf(signals.loaded)
       if (inputs === undefined || inputs.over === allRoles) return req
-      const given = { given: inputs.roles, givenScoped: inputs.scopedRoles, handed: [], id: subject.id }
+      const given = {
+        given: inputs.roles,
+        givenScoped: inputs.scopedRoles,
+        handed: [],
+        id: subject.id,
+        list: [],
+        scope,
+      }
       subject = rederivedSubject(deps, subject, allRoles, given, false, scope, true)
     }
     return subject === req.subject && isPlain(req) ? req : requestAt(req, subject, scope)
@@ -1458,7 +1470,7 @@ export class IamEngine<
     // SECURITY: the roles the decision used, closed over the rows it reads and after `beforeEvaluate`, as a check
     // closes them. A trace that showed the roles from before the hook named roles the decision never read.
     const allRoles = rolesMergedInto(allPolicies) ?? (await this._loadRoles())
-    const inputs = signals.handed ?? { ...this._givenOf(loaded), handed: [], id: loaded.id }
+    const inputs = signals.handed ?? { ...this._givenOf(loaded), handed: [], id: loaded.id, list: [], scope }
     const hooked = signals.handed !== undefined
     const deps = this._loaderDeps()
     const unscoped = rederivedSubject(deps, req.subject, allRoles, inputs, hooked, undefined, true)
@@ -1573,15 +1585,18 @@ export class IamEngine<
 
         let req = this._checkRequest(early ? detachedSubject(enrichedSubject) : enrichedSubject, read, environment)
         if (detach) req = plainRequest(req, req.subject)
-        if (early) signals.handed = { ...this._givenOf(subject), handed: [...enrichedSubject.roles], id: subject.id }
+        if (early) {
+          const list = req.subject.roles
+          signals.handed = { ...this._givenOf(subject), handed: [...list], id: subject.id, list, scope }
+        }
         verdict = await this._evaluateOnce(await this._prepare(req, true), onPolicyError, signals)
       } catch (error) {
+        // First, so nothing the report does can leave this check allowed.
+        map[key] = false
         const err = error instanceof Error ? error : new Error(String(error))
-        let errReq = this._checkRequest(detach ? reportableSubject(subject) : subject, read, environment)
-        if (detach) errReq = plainRequest(errReq, errReq.subject)
+        const errReq = this._reportedCheck(subject, read, environment, detach)
         await this._safeHookCall(() => this._hooks.onError?.(err, errReq), 'onError')
         await this._emitUnevaluatedDeny(errReq, 'evaluation', t0, telemetry)
-        map[key] = false
         continue
       }
 
@@ -1594,6 +1609,29 @@ export class IamEngine<
     }
 
     return this._asPermissionMap(map)
+  }
+
+  /**
+   * The request a failed check of `permissions()` is reported with: a copy when a hook is handed it, else the request
+   * as built. SECURITY: never throws, as it runs where the check has failed already. What cannot be copied, such as an
+   * environment nested too deep, is reported empty, as {@link reportableSubject} reports a subject.
+   */
+  private _reportedCheck(
+    subject: IamRequest.ISubject,
+    check: IamClient.IPermissionCheck<TAction, TResource, TScope>,
+    environment: IamRequest.IEnvironment | undefined,
+    detach: boolean,
+  ): IamRequest.IAccessRequest<TAction, TResource, TScope> {
+    if (!detach) return this._checkRequest(subject, check, environment)
+    const reported = reportableSubject(subject)
+    try {
+      const req = this._checkRequest(reported, check, environment)
+      return plainRequest(req, req.subject)
+    } catch {
+      const { action, resource, resourceId, scope } = check
+      const type = resource
+      return { action, environment: {}, resource: { attributes: {}, id: resourceId, type }, scope, subject: reported }
+    }
   }
 
   private _admin?: IamEngineTypes.IAdmin<TAction, TResource, TRole, TScope>

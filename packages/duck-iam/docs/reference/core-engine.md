@@ -366,15 +366,21 @@ as its rules carry the permissions of both. A hook can take any time, so a write
 that landed while it ran applies to the check, published or not, and so does a
 `cacheTTL` that lapsed. The scoped roles given are merged at the scope the hook
 returns, so a hook that sets the scope from the host gets the roles held there,
-and none of those of the scope it was called with. Only those the subject it
-returns still holds in `subject.scopedRoles`, by role and scope, are merged, so
-a grant the hook takes out stays out, and an empty or missing list merges none.
-A subject it returns with another id gets none of them, and its roles are taken
-as the hook returned them, closed over `inherits`. Scoped roles the hook adds to
-`subject.scopedRoles` are not merged, as in 6.0.0. Roles that are not a list of
-text are left for the hook to repair, and closed at `N`. The role list is then
-read before `J`: when it is not cached and the adapter fails, a request with the
-reserved token is denied as an evaluation error, and `onError` gets the failure.
+and none of those of the scope it was called with. What the hook leaves out
+takes nothing away: with no `subject.scopedRoles`, the grants given are merged
+as before, so a scoped ban still applies to a subject the hook builds again
+without them. A list it returns is read as written, by role and scope
+(`grantsStillHeld`): a grant it takes out is merged no more, unless its role is
+still in `subject.roles` and the scope is the one it was merged at. A role it
+takes out of `subject.roles` stays out, whatever the list says. A
+`subject.scopedRoles` that is no list is refused, and grants the hook adds to it
+are not merged, as in 6.0.0. A subject it returns with another id keeps none of
+the roles the engine added for the one it was handed, unless the hook made it a
+new list of roles, and its own `subject.scopedRoles` are closed and merged.
+Roles that are not a list of text are left for the hook to repair, and closed at
+`N`. The role list is then read before `J`: when it is not cached and the
+adapter fails, a request with the reserved token is denied as an evaluation
+error, and `onError` gets the failure.
 
 A subject the engine loaded was closed when it was loaded. At `N` it is closed
 again only when the rows were made from another role list than the one it was
@@ -425,12 +431,17 @@ hands the hook a plain copy of the request (`plainRequest`), with `environment`
 and `resource` copied as the subject is, at any depth. So a role the hook
 pushes, or a flag it sets in the environment or in a list it holds, changes
 neither the caller's objects nor the next check. An object of a class is kept as
-it is. In `permissions()` the checks share one `environment` and may share their
-`attributes`, so each check gets its own copy of both whenever a hook that is
-handed the request is wired, and the request `onError` gets is copied too. What
-the hook returns is read once, field by field (`pinnedRequest`), as `readField`
-reads it, so a getter cannot answer one scope for the merge and another for the
-evaluation. With no hook wired nothing is copied.
+it is. A value nested more than 1,024 levels deep is refused with
+`IAM_VALIDATION_FAILED` (`MAX_COPY_DEPTH`), before the calls that copy it run
+out of stack, and a check of `permissions()` that failed is reported with what
+could be copied, an empty environment otherwise (`_reportedCheck`), so the
+report cannot throw. In `permissions()` the checks share one `environment` and
+may share their `attributes`, so each check gets its own copy of both whenever a
+hook that is handed the request is wired, and the request `onError` gets is
+copied too. What the hook returns is read once, field by field
+(`pinnedRequest`), as `readField` reads it, so a getter cannot answer one scope
+for the merge and another for the evaluation. With no hook wired nothing is
+copied.
 
 The copy is made up front only for `beforeEvaluate`, since what it returns is
 what gets evaluated. `afterEvaluate` and `onDeny` share one copy, made when one

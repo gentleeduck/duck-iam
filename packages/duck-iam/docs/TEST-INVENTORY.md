@@ -183,7 +183,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine-check-invalid-subject.test.ts` | 13 | engine.check() with an invalid subjectId |
 | `core/engine/__tests__/engine-compiled-table-ttl.test.ts` | 17 | how often the table is built |
 | `core/engine/__tests__/engine-config-guards.test.ts` | 14 | single-field config guards throw IAM_ENGINE_INVALID_CONFIG |
-| `core/engine/__tests__/engine-cross-scope-inheritance.test.ts` | 82 | Engine.can() - cross-scope role inheritance |
+| `core/engine/__tests__/engine-cross-scope-inheritance.test.ts` | 88 | Engine.can() - cross-scope role inheritance |
 | `core/engine/__tests__/engine-eval-error-fails-closed.test.ts` | 10 |  |
 | `core/engine/__tests__/engine-hook-timeout.test.ts` | 17 | a hook whose promise never settles does not hold the call open |
 | `core/engine/__tests__/engine-import-error-cap.test.ts` | 9 | engine.admin.import schemaVersion error interpolation cap |
@@ -201,7 +201,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine.lifecycle.test.ts` | 12 | runHealthCheck |
 | `core/engine/__tests__/engine.loaders.test.ts` | 31 | loadPolicies |
 | `core/engine/__tests__/engine.mutation-events.test.ts` | 16 | engine.admin emits a mutation event per write |
-| `core/engine/__tests__/engine.production-hooks.test.ts` | 69 | afterEvaluate / onDeny fire in production too |
+| `core/engine/__tests__/engine.production-hooks.test.ts` | 72 | afterEvaluate / onDeny fire in production too |
 | `core/engine/__tests__/engine.stats.test.ts` | 5 | statsSnapshot |
 | `core/engine/__tests__/engine.test.ts` | 100 | Engine.can() - basic RBAC |
 | `core/engine/__tests__/failopen-metric-parity.test.ts` | 11 | failOpen metric: development and production agree |
@@ -474,7 +474,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 282 |
 | Adapters | 58 | 2751 |
 | Clients | 12 | 149 |
-| Core | 195 | 4882 |
+| Core | 195 | 4891 |
 | Devtools | 16 | 329 |
 | Invalidators | 14 | 183 |
 | Observability | 3 | 24 |
@@ -482,4 +482,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 148 |
 | Package surface | 13 | 174 |
 | Other | 1 | 4 |
-| **Total** | **364** | **10473** |
+| **Total** | **364** | **10482** |

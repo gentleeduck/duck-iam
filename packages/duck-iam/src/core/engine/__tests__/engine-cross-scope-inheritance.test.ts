@@ -1361,55 +1361,161 @@ describe('the roles are closed again after beforeEvaluate, against the rows the 
     expect(allowedOf(await engine.authorize({ action: 'delete', resource: post, subject }))).toBe(true)
   })
 
-  // SECURITY: what a hook takes away is not given back. The scoped roles merged are those the subject it returns
-  // still holds, and none of them when it returns another subject.
+  // SECURITY: what a hook takes away is not given back, and what it leaves out is not taken away. A scoped grant is
+  // merged unless the hook returns a `subject.scopedRoles` list without it, and a role merged at the scope evaluated
+  // stays while the hook leaves it in `subject.roles`.
+  it.each(MODES)('the scoped roles merged after the hook are those it leaves in place (%s)', async (mode) => {
+    const roles: AccessControl.IRole[] = [
+      { id: 'admin', name: 'Admin', permissions: [{ action: 'delete', resource: 'post' }] },
+      { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },
+    ]
+    const adapter = new IamMemoryAdapter({ roles })
+    await adapter.assignRole('bob', 'admin', 'org-1')
+    const subject = { attributes: {}, id: 'bob', roles: [], scopedRoles: [{ role: 'admin', scope: 'org-1' }] }
+    type Hook = NonNullable<IamEngineTypes.IHooks['beforeEvaluate']>
+    const withoutAdmin = (roles: readonly string[]) => roles.filter((role) => role !== 'admin')
+    // Each hook sets the scope to org-1, and is called with no scope, then with org-1, where admin is merged before it.
+    const hooks: [string, Hook, boolean, boolean][] = [
+      [
+        'leaves out the list',
+        (req) => ({ ...req, scope: 'org-1', subject: { ...req.subject, scopedRoles: undefined } }),
+        true,
+        true,
+      ],
+      [
+        'empties the list',
+        (req) => ({ ...req, scope: 'org-1', subject: { ...req.subject, scopedRoles: [] } }),
+        false,
+        true,
+      ],
+      [
+        'keeps another grant only',
+        (req) => ({
+          ...req,
+          scope: 'org-1',
+          subject: { ...req.subject, scopedRoles: [{ role: 'admin', scope: 'org-2' }] },
+        }),
+        false,
+        true,
+      ],
+      [
+        'empties the list and takes the role away',
+        (req) => ({
+          ...req,
+          scope: 'org-1',
+          subject: { ...req.subject, roles: withoutAdmin(req.subject.roles), scopedRoles: [] },
+        }),
+        false,
+        false,
+      ],
+      [
+        'takes the role away and leaves the grant',
+        (req) => ({ ...req, scope: 'org-1', subject: { ...req.subject, roles: withoutAdmin(req.subject.roles) } }),
+        true,
+        false,
+      ],
+      [
+        'replaces the subject',
+        (req) => ({ ...req, scope: 'org-1', subject: { attributes: {}, id: 'mallory', roles: [] } }),
+        false,
+        false,
+      ],
+    ]
+    for (const [label, beforeEvaluate, unscoped, scoped] of hooks) {
+      const engine = new IamEngine({ adapter, hooks: { beforeEvaluate }, mode })
+      for (const [scope, expected] of [
+        [undefined, unscoped],
+        ['org-1', scoped],
+      ] as const) {
+        const at = `${label} @${scope}`
+        expect([at, await engine.can('bob', 'delete', post, undefined, scope)]).toEqual([at, expected])
+        const answer = await engine.authorize({ action: 'delete', resource: post, scope, subject })
+        expect([at, allowedOf(answer)]).toEqual([at, expected])
+      }
+    }
+  })
+
+  // The review's case: a scoped ban merged into the roles, and a hook that builds the subject again without its
+  // scoped roles. Left out, they are not taken away, so the ban applies.
   it.each(MODES)(
-    'the scoped roles a hook takes away, or of a subject it replaces, are not merged (%s)',
+    'a scoped ban applies when the hook builds the subject without its scoped roles (%s)',
     async (mode) => {
       const roles: AccessControl.IRole[] = [
-        { id: 'admin', name: 'Admin', permissions: [{ action: 'delete', resource: 'post' }] },
-        { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },
+        { id: 'member', name: 'Member', permissions: [{ action: 'read', resource: 'post' }] },
+        { id: 'suspended', name: 'Suspended', permissions: [] },
       ]
-      const adapter = new IamMemoryAdapter({ roles })
-      await adapter.assignRole('bob', 'admin', 'org-1')
-      const subject = { attributes: {}, id: 'bob', roles: [], scopedRoles: [{ role: 'admin', scope: 'org-1' }] }
-      const hooks: [string, IamEngineTypes.IHooks['beforeEvaluate']][] = [
-        ['clears them', (req) => ({ ...req, scope: 'org-1', subject: { ...req.subject, scopedRoles: [] } })],
-        [
-          'drops the list',
-          (req) => {
-            const { scopedRoles: _dropped, ...rest } = req.subject
-            return { ...req, scope: 'org-1', subject: rest }
-          },
-        ],
-        [
-          'keeps another grant only',
-          (req) => ({
+      const adapter = new IamMemoryAdapter({ policies: [banOf('suspended')], roles })
+      await adapter.assignRole('bob', 'member')
+      await adapter.assignRole('bob', 'suspended', 'org-1')
+      const engine = new IamEngine({
+        adapter,
+        hooks: {
+          beforeEvaluate: (req) => ({
             ...req,
-            scope: 'org-1',
-            subject: { ...req.subject, scopedRoles: [{ role: 'admin', scope: 'org-2' }] },
+            subject: { attributes: req.subject.attributes, id: req.subject.id, roles: req.subject.roles },
           }),
-        ],
-        [
-          'replaces the subject',
-          (req) => ({ ...req, scope: 'org-1', subject: { attributes: {}, id: 'mallory', roles: [] } }),
-        ],
-      ]
-      for (const [label, beforeEvaluate] of hooks) {
-        const engine = new IamEngine({ adapter, hooks: { beforeEvaluate }, mode })
-        for (const scope of [undefined, 'org-1']) {
-          const at = `${label} @${scope}`
-          expect([at, await engine.can('bob', 'delete', post, undefined, scope)]).toEqual([at, false])
-          const answer = await engine.authorize({ action: 'delete', resource: post, scope, subject })
-          expect([at, allowedOf(answer)]).toEqual([at, false])
-        }
+        },
+        mode,
+      })
+      expect(await engine.can('bob', 'read', post, undefined, 'org-1')).toBe(false)
+      const subject = {
+        attributes: {},
+        id: 'bob',
+        roles: ['member'],
+        scopedRoles: [{ role: 'suspended', scope: 'org-1' }],
       }
-      // Control: a hook that keeps them gets them merged at the scope it sets.
-      const keeps = new IamEngine({ adapter, hooks: { beforeEvaluate: (req) => ({ ...req, scope: 'org-1' }) }, mode })
-      expect(await keeps.can('bob', 'delete', post)).toBe(true)
-      expect(allowedOf(await keeps.authorize({ action: 'delete', resource: post, subject }))).toBe(true)
+      expect(allowedOf(await engine.authorize({ action: 'read', resource: post, scope: 'org-1', subject }))).toBe(false)
+      // Control: in another scope the ban is not held.
+      expect(await engine.can('bob', 'read', post, undefined, 'org-2')).toBe(true)
     },
   )
+
+  // The review's case: a hook that swaps the id and keeps the role list it was handed. What the engine added for the
+  // one it was handed is not the other's.
+  it.each(MODES)('a subject the hook swaps in keeps none of what the engine added for the other (%s)', async (mode) => {
+    const roles: AccessControl.IRole[] = [
+      { id: 'admin', name: 'Admin', permissions: [{ action: 'delete', resource: 'post' }] },
+      { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },
+    ]
+    const adapter = new IamMemoryAdapter({ roles })
+    await adapter.assignRole('bob', 'viewer')
+    await adapter.assignRole('bob', 'admin', 'org-1')
+    const subject = { attributes: {}, id: 'bob', roles: ['viewer'], scopedRoles: [{ role: 'admin', scope: 'org-1' }] }
+    const keeps = new IamEngine({
+      adapter,
+      hooks: {
+        beforeEvaluate: (req) => ({ ...req, subject: { attributes: {}, id: 'mallory', roles: req.subject.roles } }),
+      },
+      mode,
+    })
+    expect(await keeps.can('bob', 'delete', post, undefined, 'org-1')).toBe(false)
+    expect(await keeps.can('bob', 'read', post, undefined, 'org-1')).toBe(true)
+    const request = { action: 'delete', resource: post, scope: 'org-1', subject }
+    expect(allowedOf(await keeps.authorize(request))).toBe(false)
+    // Control: a list the hook makes is the swapped-in subject's own.
+    const makes = new IamEngine({
+      adapter,
+      hooks: { beforeEvaluate: (req) => ({ ...req, subject: { attributes: {}, id: 'mallory', roles: ['admin'] } }) },
+      mode,
+    })
+    expect(await makes.can('bob', 'delete', post, undefined, 'org-1')).toBe(true)
+  })
+
+  it.each(MODES)('a hook that returns scoped roles that are no list is refused (%s)', async (mode) => {
+    const roles: AccessControl.IRole[] = [
+      { id: 'admin', name: 'Admin', permissions: [{ action: 'delete', resource: 'post' }] },
+    ]
+    const adapter = new IamMemoryAdapter({ roles })
+    await adapter.assignRole('bob', 'admin', 'org-1')
+    const engine = new IamEngine({
+      adapter,
+      hooks: {
+        beforeEvaluate: (req) => ({ ...req, subject: { ...req.subject, scopedRoles: 'admin@org-1' as never } }),
+      },
+      mode,
+    })
+    expect(await engine.can('bob', 'delete', post, undefined, 'org-1')).toBe(false)
+  })
 
   // hooks.mdx names a hook that sets the tenant from the host. The roles held in that tenant decide, not those of the
   // scope the call named.

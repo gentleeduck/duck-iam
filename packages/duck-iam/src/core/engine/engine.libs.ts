@@ -299,18 +299,28 @@ function copiesOfStored(roots: readonly (readonly [value: unknown, held: Held])[
   return copied
 }
 
+/** The deepest a value the hooks get a copy of may be nested; see {@link copyPlain}. */
+const MAX_COPY_DEPTH = 1024
+
 /**
  * {@link detachedSubject} of any value. `path` holds what is being copied, and `copies` its copies, so a cycle gets
  * the copy being made.
  * SECURITY: an object without a prototype is copied too. Rows of `node:sqlite` have none, and so does anything made
- * with `Object.create(null)`.
+ * with `Object.create(null)`. A value nested more than {@link MAX_COPY_DEPTH} levels deep is refused with
+ * `IAM_VALIDATION_FAILED`, before the calls run out of stack, which threw a `RangeError` wherever it was caught.
  * PERF: a path rather than a map of everything copied, which made a copy take twice as long. A subject is shallow, and
- * an object two paths share is copied twice, which no reader can tell.
+ * an object two paths share is copied twice, which no reader can tell. The bound keeps the search of the path short.
  */
 function copyPlain(value: unknown, path: object[], copies: unknown[]): unknown {
   if (value === null || typeof value !== 'object') return value
   const at = path.indexOf(value)
   if (at !== -1) return copies[at]
+  if (path.length >= MAX_COPY_DEPTH) {
+    throwIamError('IAM_VALIDATION_FAILED', {
+      kind: 'request',
+      issues: [`a value the hooks are handed is nested more than ${MAX_COPY_DEPTH} levels deep`],
+    })
+  }
   if (Array.isArray(value)) {
     const list: unknown[] = []
     path.push(value)
