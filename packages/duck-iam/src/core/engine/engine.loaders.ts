@@ -8,7 +8,7 @@ import { toErrorMessage } from '../errors/normalize'
 import { assertReadableRows, bagProblem } from '../evaluate/evaluate.libs'
 import { resolveEffectiveRoles, rolesToPolicy } from '../rbac'
 import { namedScope } from '../rbac/rbac.libs'
-import type { AccessControl, IamAdapter, IamRequest } from '../types'
+import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../types'
 import type { IEngineInFlightBag, ISingleFlightSlot } from './engine.invalidation'
 import {
   deepFreezePolicy,
@@ -472,8 +472,8 @@ function storedScopedGrants(scopedRoles: unknown): IamRequest.IScopedRole[] | st
     if (scope == null) return `${at}.scope\` is missing: a grant with no scope belongs in \`getSubjectRoles()\``
     if (typeof scope !== 'string') return `${at}.scope\` is not a string`
     // Its other fields as 6.0.0 kept them, and the three it was checked by as they were read.
-    const plain = { ...grant, role, scope } as IamRequest.IScopedRole & { attributes?: unknown }
-    if (attributes !== undefined) plain.attributes = attributes
+    const plain: { role: string; scope: string; attributes?: IamPrimitives.Attributes } = { ...grant, role, scope }
+    if (attributes !== undefined) plain.attributes = attributes as IamPrimitives.Attributes
     grants.push(plain)
   }
   return grants

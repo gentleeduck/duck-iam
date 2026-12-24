@@ -432,7 +432,7 @@ describe('a refused role list decides nothing', () => {
       resource: post,
       subject: { attributes: {}, id: 'u1', roles: ['staff'] },
     })
-    expect(typeof decision === 'boolean' ? decision : decision.allowed).toBe(false)
+    expect(decision).toBe(false)
   })
 })
 
