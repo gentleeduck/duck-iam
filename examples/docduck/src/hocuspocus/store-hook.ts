@@ -4,6 +4,8 @@ import * as Y from 'yjs'
 import { db } from '../lib/db'
 import { documents } from '../lib/db/schema'
 
+// The rows are read and written by id alone because `onAuthenticate` has already loaded this document and checked the
+// user in the workspace that holds it, and Hocuspocus refuses the writes of a read-only connection.
 export async function onLoadDocument(data: onLoadDocumentPayload) {
   const { documentName, document } = data
 

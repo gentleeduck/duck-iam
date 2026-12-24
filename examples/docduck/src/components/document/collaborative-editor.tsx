@@ -18,7 +18,6 @@ export type ConnectionStatus = 'connecting' | 'connected' | 'syncing' | 'disconn
 
 interface Props {
   docId: string
-  workspaceId: string
   user: { id: string; name: string; email: string }
   editable: boolean
   onWordCountChange?: (count: number) => void
@@ -31,7 +30,6 @@ const COLORS = ['#958DF1', '#F98181', '#FBBC88', '#FAF594', '#70CFF8', '#94FADB'
 
 export function CollaborativeEditor({
   docId,
-  workspaceId,
   user,
   editable,
   onWordCountChange,
@@ -71,7 +69,8 @@ export function CollaborativeEditor({
       url: process.env.NEXT_PUBLIC_HOCUSPOCUS_URL ?? 'ws://localhost:8888',
       name: docId,
       document: ydoc,
-      token: JSON.stringify({ userId: user.id, workspaceId }),
+      // No token: the server takes the user from the session cookie the browser sends with the handshake, and the
+      // workspace from the document. That is why the socket's host must be one the app's cookie is sent to.
       onConnect: () => setStatusDebounced('connected'),
       onDisconnect: () => setStatusDebounced('disconnected'),
       onSynced: () => {
@@ -97,7 +96,7 @@ export function CollaborativeEditor({
       setReady(false)
       setStatus('connecting')
     }
-  }, [docId, workspaceId, user.id, onSynced, setStatusDebounced, onProviderReady])
+  }, [docId, onSynced, setStatusDebounced, onProviderReady])
 
   if (!ready || !ydocRef.current || !providerRef.current) {
     return (

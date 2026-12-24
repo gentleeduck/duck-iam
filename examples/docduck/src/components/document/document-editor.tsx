@@ -245,7 +245,6 @@ export function DocumentEditor({ document: doc, workspace, user, canEdit }: Prop
         <div className="min-h-0 flex-1">
           <CollaborativeEditor
             docId={doc.id}
-            workspaceId={workspace.id}
             user={user}
             editable={canEdit}
             onWordCountChange={handleWordCountChange}
