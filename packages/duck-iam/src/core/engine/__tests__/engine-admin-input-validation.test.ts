@@ -1013,6 +1013,79 @@ describe('an admin write checks the copy it hands the adapter', () => {
     expect(adapter.handed).toEqual([])
   })
 
+  // SECURITY: on Node a copy of a row nested about 2,200 levels deep overflows the stack, and on Bun JSON does at about
+  // 40,000. So a `metadata` that deep, a few kB of JSON, threw a bare RangeError, which a server's admin route answers
+  // with a 500, not a 400. It is refused with a code and the path of the value.
+  const nestedMetadata = (levels: number) => {
+    let value: Record<string, unknown> = { leaf: true }
+    for (let i = 0; i < levels; i++) value = { a: value }
+    return value
+  }
+  const ruleWith = (metadata: unknown) =>
+    ({
+      algorithm: 'deny-overrides',
+      id: 'p1',
+      name: 'P',
+      rules: [
+        {
+          actions: ['edit'],
+          conditions: { all: [] },
+          effect: 'allow',
+          id: 'r1',
+          metadata,
+          priority: 1,
+          resources: ['doc'],
+        },
+      ],
+    }) as never
+  const roleWith = (metadata: unknown) => ({ ...(role({ all: [] }) as object), metadata }) as never
+
+  it.each<[string, string, (admin: Admin, metadata: unknown) => Promise<unknown>]>([
+    ['savePolicy', 'rules[0].metadata', (admin, metadata) => admin.savePolicy(ruleWith(metadata))],
+    ['saveRole', 'metadata', (admin, metadata) => admin.saveRole(roleWith(metadata))],
+    [
+      'import',
+      'rules[0].metadata',
+      (admin, metadata) =>
+        admin.import({ exportedAt: '', policies: [ruleWith(metadata)], roles: [], schemaVersion: 1 }),
+    ],
+  ])('%s refuses metadata nested past what a copy can hold, with a code and the path', async (_name, path, write) => {
+    const adapter = new Keeps()
+    const err = await write(adminOf(adapter), nestedMetadata(100_000)).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')).toBe(true)
+    const { issues } = metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED')
+    expect(issues).toEqual([`LIMIT_EXCEEDED at "${path}"`])
+    expect(adapter.handed).toEqual([])
+  })
+
+  it("the memory adapter's own savePolicy and saveRole refuse it too, and say why", async () => {
+    const adapter = new IamMemoryAdapter<string, string, string, string>()
+    for (const save of [
+      () => adapter.savePolicy(ruleWith(nestedMetadata(100_000))),
+      () => adapter.saveRole(roleWith(nestedMetadata(100_000))),
+    ]) {
+      const err = await save().then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')).toBe(true)
+      const { issues } = metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED')
+      expect(issues).toEqual([
+        expect.stringMatching(/^LIMIT_EXCEEDED at "(rules\[0\]\.)?metadata": is nested too deep /),
+      ])
+    }
+    expect([await adapter.listPolicies(), await adapter.listRoles()]).toEqual([[], []])
+  })
+
+  it('CONTROL: metadata 1,000 levels deep is saved as it is', async () => {
+    const adapter = new Keeps()
+    await adminOf(adapter).savePolicy(ruleWith(nestedMetadata(1_000)))
+    expect(adapter.handed).toHaveLength(1)
+  })
+
   // SECURITY: an adapter that writes JSON writes NaN, Infinity and a hole as `null`, which `eq` and `in` match on a
   // subject that lacks the attribute. The admin write refuses each before the adapter, at the operand.
   const onTeam = (value: unknown) => ({ all: [{ field: 'subject.attributes.team', operator: 'in', value }] })
