@@ -4,10 +4,17 @@
  *
  * These routes expose the whole authorization model - every policy, every
  * role, any subject's attributes - and the subjects panel writes through them.
- * So the gate is two independent conditions, both required:
+ * Whoever passes can make themselves owner of any workspace. So the gate is
+ * three independent conditions, all required:
  *
- *   1. the build is not production, and
- *   2. the caller has a real better-auth session.
+ *   1. the build is not production,
+ *   2. the caller has a real better-auth session, and
+ *   3. that session's user id is listed in `IAM_DEVTOOLS_ADMIN_IDS`.
+ *
+ * A session alone is not enough: registration is open, so it would admit
+ * every account anyone signs up. With the list empty or unset the routes
+ * refuse everyone. `next dev` also binds 127.0.0.1 here (see `package.json`),
+ * since by default it listens on every interface.
  *
  * The devtools component carries its own production guard, but that one runs
  * in the browser and a guard in the browser protects nothing: the routes are
@@ -30,6 +37,16 @@ import { auth } from './auth'
 export const IAM_DEVTOOLS_ENABLED = process.env.NODE_ENV !== 'production'
 
 /**
+ * The user ids the devtools routes admit, from `IAM_DEVTOOLS_ADMIN_IDS`, a
+ * comma-separated list. Ids, not emails: registration does not verify an
+ * email, so anyone could sign up with a listed address nobody holds yet.
+ */
+function devtoolsAdminIds(): Set<string> {
+  const ids = (process.env.IAM_DEVTOOLS_ADMIN_IDS ?? '').split(',').map((id) => id.trim())
+  return new Set(ids.filter((id) => id.length > 0))
+}
+
+/**
  * Returns a boolean rather than the session user, which is what
  * `IamNext.IAdminAuthorize` declares. duck-iam's audit trail would rather have
  * the actor - it warns once that a boolean names nobody - but the published
@@ -38,8 +55,10 @@ export const IAM_DEVTOOLS_ENABLED = process.env.NODE_ENV !== 'production'
  */
 async function authorizeIamAdmin(): Promise<boolean> {
   if (!IAM_DEVTOOLS_ENABLED) return false
+  const admins = devtoolsAdminIds()
+  if (admins.size === 0) return false
   const session = await auth.api.getSession({ headers: await headers() })
-  return Boolean(session?.user)
+  return session?.user ? admins.has(session.user.id) : false
 }
 
 /** The six admin endpoints duck-iam ships for Next. */
