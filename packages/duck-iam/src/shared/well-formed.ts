@@ -25,6 +25,39 @@ export function illFormedRequestText(field: string): string {
   return `\`${field}\` is not well-formed text: ${KEPT_AS_UTF8}, so it may not match what a store keeps for it`
 }
 
+/** Why text that holds U+0000, or starts with U+FEFF or U+FFFE, is refused, worded to follow a sentence that names it. */
+const CUT_BY_A_DRIVER =
+  "Node's node:sqlite reads a text only up to U+0000, which Postgres refuses, and bun:sqlite drops a U+FEFF or U+FFFE " +
+  'at its start'
+
+/**
+ * Whether `text` is an id or a scope every store keeps, and every driver hands back, as it is: well-formed text with no
+ * U+0000 in it, that does not start with U+FEFF or U+FFFE.
+ * SECURITY: a driver that keeps one text as another lets one id read, or be granted, what is kept for another. Node's
+ * node:sqlite binds a text whole and reads it back only up to U+0000, so a grant at `acme\u0000x` reads back as one at
+ * `acme`. bun:sqlite drops a U+FEFF or U+FFFE at the start of a text it binds, U+FFFE swapping the bytes of the rest,
+ * so a check for `\uFEFFbob` reads the grants of `bob`. No real id or scope holds any of them.
+ * NOTE: asked of what a caller hands over, never of a stored row. The walks over stored policies and roles ask
+ * {@link isWellFormedText}, so a row 6.0.0 stored with such text stays readable, and a grant stays revocable.
+ * PERF: a check asks it of its scope and resource id: about 16 ns on Node and 11 ns on Bun for a 36-character id,
+ * against 8 and 4 for {@link isWellFormedText} alone. A U+FEFF or U+FFFE past the start is kept by every driver, so
+ * only the first character is read for them. Looking for them anywhere took 29 and 14 ns.
+ */
+export function isKeepableText(text: string): boolean {
+  if (!isWellFormedText(text) || text.includes('\u0000')) return false
+  const first = text.charCodeAt(0)
+  return first !== 0xfeff && first !== 0xfffe
+}
+
+/**
+ * Why the `field` of a request, holding `text`, is refused. For text {@link isKeepableText} refuses, and built only
+ * then.
+ */
+export function unkeptRequestText(field: string, text: string): string {
+  if (!isWellFormedText(text)) return illFormedRequestText(field)
+  return `\`${field}\` must not hold U+0000 or start with U+FEFF or U+FFFE: ${CUT_BY_A_DRIVER}, so it may not match what a store keeps for it`
+}
+
 /** Every lone half, for {@link asKeptAsUtf8}. */
 const LONE_SURROGATES = new RegExp(LONE_SURROGATE.source, 'gu')
 
@@ -180,19 +213,20 @@ const KEPT_UNDER_ANOTHER = {
 } as const
 
 /**
- * Throws `IAM_VALIDATION_FAILED` for an id or a scope that is not well-formed text. `undefined` is none, so it passes.
- * SECURITY: Postgres, MySQL, SQLite and Redis keep text as UTF-8, where `x\uD800`, `x\uDBFF` and `x\uFFFD` are one text.
- * One of them would read, or be granted under, what is kept for another.
+ * Throws `IAM_VALIDATION_FAILED` for an id or a scope that {@link isKeepableText} refuses. `undefined` is none, so it
+ * passes. For a grant, the target of a move, `setAttributes`, `getAttributes`, and the load of a subject for a check.
+ * SECURITY: Postgres, MySQL, SQLite and Redis keep text as UTF-8, where `x\uD800`, `x\uDBFF` and `x\uFFFD` are one text,
+ * and node:sqlite and bun:sqlite each hand back another text for one with U+0000 or a leading U+FEFF or U+FFFE. One of them would
+ * read, or be granted under, what is kept for another.
+ * NOTE: a revoke, a delete and the scope a move starts from are lookups and skip it, so what 6.0.0 stored can go.
  */
 export function assertWellFormedId(name: keyof typeof KEPT_UNDER_ANOTHER, value: string | undefined): void {
-  if (value === undefined || isWellFormedText(value)) return
+  if (value === undefined || isKeepableText(value)) return
+  const why = isWellFormedText(value)
+    ? `must not hold U+0000 or start with U+FEFF or U+FFFE: ${CUT_BY_A_DRIVER}`
+    : `must be well-formed text: ${KEPT_AS_UTF8}`
   throwIamValidationFailed('request', [
-    {
-      code: 'INVALID_TYPE',
-      message: `"${name}" must be well-formed text: ${KEPT_AS_UTF8}, so ${KEPT_UNDER_ANOTHER[name]}`,
-      path: name,
-      type: 'error',
-    },
+    { code: 'INVALID_TYPE', message: `"${name}" ${why}, so ${KEPT_UNDER_ANOTHER[name]}`, path: name, type: 'error' },
   ])
 }
 

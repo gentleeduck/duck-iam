@@ -69,7 +69,21 @@ function fieldProblem(kind: 'policy' | 'role', row: Record<string, unknown>): IP
       path: 'scope',
     }
   }
-  return undefined
+  return droppedMarkProblem(row.id, 'id') ?? (kind === 'role' ? droppedMarkProblem(row.scope, 'scope') : undefined)
+}
+
+/**
+ * A U+FEFF or U+FFFE at the start of an id or a role's scope, which a SQL store keeps in a column of its own.
+ * SECURITY: bun:sqlite drops one there when it binds the text, so `\uFEFFp` is saved over the policy `p`, a deny among
+ * them. The engine refuses the same in a grant.
+ */
+function droppedMarkProblem(text: unknown, path: 'id' | 'scope'): IProblem | undefined {
+  if (typeof text !== 'string' || (!text.startsWith('\uFEFF') && !text.startsWith('\uFFFE'))) return undefined
+  return {
+    code: 'INVALID_TYPE',
+    message: `"${path}" must not start with U+FEFF or U+FFFE: bun:sqlite drops one there, so the row would be kept as another`,
+    path,
+  }
 }
 
 /** The first text, key or number anywhere in `row` that a store cannot keep. */

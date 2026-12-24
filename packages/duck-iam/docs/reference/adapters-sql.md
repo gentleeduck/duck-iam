@@ -827,6 +827,32 @@ SELECT id FROM iam_policies WHERE targets LIKE '%\ud%' OR rules LIKE '%\ud%';
 SELECT id FROM iam_roles WHERE inherits LIKE '%\ud%' OR permissions LIKE '%\ud%';
 ```
 
+### 6.6 U+0000, and a leading U+FEFF or U+FFFE
+
+Two SQLite drivers hand back another text than they were given. Node's
+`node:sqlite` binds a text whole but reads a text column back only up to its
+first U+0000, so in 6.0.0 a grant at `acme\u0000x` read back as one at `acme`
+and was honored there. `bun:sqlite` drops a U+FEFF or U+FFFE at the start of a
+text it binds, swapping the bytes of the rest for U+FFFE, so a check for
+`\uFEFFbob` read the grants and attributes of `bob` with no write. It keeps
+one past the start. better-sqlite3 keeps all of them, and Postgres refuses
+U+0000.
+
+`assertWellFormedId` (`src/shared/well-formed.ts`) refuses U+0000, and a U+FEFF
+or U+FFFE at the start, in an id or a scope, through `isKeepableText`, with a
+message of its own. It runs for a
+grant, the target of a move, `setAttributes`, `getAttributes` and the load of a
+subject, and the drizzle adapter's `_assertGrantFits` runs it for its own
+`assignRole` and `assignRoleMany`. `assertStorableRow` refuses a U+FEFF or
+U+FFFE at the start of a policy's or role's `id` and a role's `scope`, the text a SQL store
+keeps in a column of its own. Revokes, deletes and the scope a move starts from
+are lookups that skip it, so a grant 6.0.0 stored is revoked by its exact text.
+On `node:sqlite`, read that text with `cast(scope as blob)`:
+
+```sql
+SELECT subject_id, role_id, hex(scope) FROM iam_assignments WHERE instr(cast(scope AS blob), x'00') > 0;
+```
+
 ## 7. Writes
 
 ### 7.1 Guards that run before any SQL

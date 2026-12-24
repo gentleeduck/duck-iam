@@ -687,6 +687,110 @@ describe('engine.admin input validation', () => {
     })
   })
 
+  // SECURITY: bun:sqlite drops a U+FEFF or U+FFFE at the start of a text it binds, so a grant to `\uFEFFbob` was kept as
+  // one to bob. Node's node:sqlite reads a text only up to U+0000, so a grant at `acme\u0000x` was read back as one at
+  // `acme`, and honored there. Postgres refuses U+0000.
+  describe('text holding U+0000, or starting with U+FEFF or U+FFFE', () => {
+    async function refusal(promise: Promise<unknown>) {
+      const err = await promise.then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')).toBe(true)
+      return metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED')
+    }
+    type Admin = ReturnType<typeof buildEngine>['engine']['admin']
+
+    it.each<[string, string, (admin: Admin) => Promise<unknown>]>([
+      ['assignRole', 'subjectId', (admin) => admin.assignRole('\uFEFFbob', 'editor')],
+      ['assignRole', 'roleId', (admin) => admin.assignRole('bob', 'editor\u0000')],
+      ['assignRole', 'scope', (admin) => admin.assignRole('bob', 'editor', 'acme\u0000x')],
+      [
+        'assignRoles',
+        'scope',
+        (admin) => admin.assignRoles([{ roleId: 'editor', scope: '\uFFFEacme', subjectId: 'bob' }]),
+      ],
+      [
+        'updateAssignmentScope',
+        'toScope',
+        (admin) => admin.updateAssignmentScope('bob', 'editor', undefined, 'a\u0000'),
+      ],
+      [
+        'moveRoleScopes',
+        'toScope',
+        (admin) => admin.moveRoleScopes([{ roleId: 'editor', subjectId: 'bob', toScope: '\uFEFFacme' }]),
+      ],
+      ['setAttributes', 'subjectId', (admin) => admin.setAttributes('bob\u0000', { tier: 'gold' })],
+      ['getAttributes', 'subjectId', (admin) => admin.getAttributes('\uFFFEbob')],
+    ])('%s refuses it in a %s with its own message, and does not ask the adapter', async (_method, name, call) => {
+      const { adapter, engine } = buildEngine()
+      const calls = [
+        vi.spyOn(adapter, 'assignRole'),
+        vi.spyOn(adapter, 'getSubjectAttributes'),
+        vi.spyOn(adapter, 'getSubjectScopedRoles'),
+        vi.spyOn(adapter, 'setSubjectAttributes'),
+        vi.spyOn(adapter, 'updateAssignmentScope'),
+      ]
+      const { issues, kind } = await refusal(call(engine.admin))
+      expect(kind).toBe('request')
+      expect(issues).toEqual([
+        expect.stringMatching(
+          new RegExp(
+            `^INVALID_TYPE at "${name}": "${name}" must not hold U\\+0000 or start with U\\+FEFF or U\\+FFFE: Node's node:sqlite reads a text only up to U\\+0000, which Postgres refuses, and bun:sqlite drops a U\\+FEFF or U\\+FFFE at its start, so `,
+          ),
+        ),
+      ])
+      for (const adapterCall of calls) expect(adapterCall).not.toHaveBeenCalled()
+    })
+
+    const policy = { algorithm: 'deny-overrides', id: 'p', name: 'P', rules: [] }
+    const role = { id: 'r', name: 'R', permissions: [{ action: 'read', resource: 'post' }] }
+    it.each<[string, string, string, (admin: Admin) => Promise<unknown>]>([
+      ['savePolicy', 'policy', 'id', (admin) => admin.savePolicy({ ...policy, id: '\uFEFFp' } as never)],
+      ['saveRole', 'role', 'id', (admin) => admin.saveRole({ ...role, id: '\uFFFEr' } as never)],
+      ['saveRole', 'role', 'scope', (admin) => admin.saveRole({ ...role, scope: '\uFEFForg' } as never)],
+    ])(
+      '%s refuses a %s whose %s starts with U+FEFF or U+FFFE, and stores nothing',
+      async (_method, kind, path, write) => {
+        const { adapter, engine } = buildEngine()
+        const before = [await adapter.listPolicies(), await adapter.listRoles()]
+        const refused = await refusal(write(engine.admin))
+        expect(refused.kind).toBe(kind)
+        expect(refused.issues).toEqual([
+          `INVALID_TYPE at "${path}": "${path}" must not start with U+FEFF or U+FFFE: bun:sqlite drops one there, so ` +
+            'the row would be kept as another',
+        ])
+        expect([await adapter.listPolicies(), await adapter.listRoles()]).toEqual(before)
+      },
+    )
+
+    it('revokes and the scope a move starts from are lookups, so what 6.0.0 granted that way can go', async () => {
+      const { adapter, engine } = buildEngine()
+      const revoke = vi.spyOn(adapter, 'revokeRole')
+      const move = vi.spyOn(adapter, 'updateAssignmentScope')
+      await engine.admin.revokeRole('\uFEFFbob', 'editor', 'acme\u0000x')
+      await engine.admin.revokeRoles([{ roleId: 'editor\u0000', subjectId: 'bob', scope: '\uFFFEacme' }])
+      await engine.admin.updateAssignmentScope('bob', 'editor', 'acme\u0000x', 'acme')
+      expect(revoke.mock.calls.map((call) => call.slice(0, 3))).toEqual([
+        ['\uFEFFbob', 'editor', 'acme\u0000x'],
+        ['bob', 'editor\u0000', '\uFFFEacme'],
+      ])
+      expect(move.mock.calls.map((call) => call.slice(0, 4))).toEqual([['bob', 'editor', 'acme\u0000x', 'acme']])
+    })
+
+    // Every driver keeps a U+FEFF or U+FFFE past the start.
+    it('CONTROL: U+FEFF past the start, U+FFFD, U+FEFE and other controls are taken', async () => {
+      const { adapter, engine } = buildEngine()
+      await engine.admin.assignRole('\uFFFDbob', 'editor', 'acme\uFEFE')
+      await engine.admin.assignRole('b\uFEFFob', 'editor', 'ac\uFFFEme')
+      await engine.admin.setAttributes('bob\u0001', { tier: '\uFEFFgold' })
+      await engine.admin.saveRole({ ...role, id: 'r\uFEFF', scope: 'org\uFFFE' } as never)
+      expect(await adapter.getSubjectScopedRoles('\uFFFDbob')).toEqual([{ role: 'editor', scope: 'acme\uFEFE' }])
+      expect(await adapter.getSubjectScopedRoles('b\uFEFFob')).toEqual([{ role: 'editor', scope: 'ac\uFFFEme' }])
+      expect(await adapter.getSubjectAttributes('bob\u0001')).toEqual({ tier: '\uFEFFgold' })
+    })
+  })
+
   // SECURITY: `import` writes row by row. A row the SQL schemas refuse stopped it halfway, with the allows before it
   // written and the denies after it not. A value a store keeps as another can turn a deny into one that never applies.
   // Each is refused before the first write, and only on a write: a row 6.0.0 stored that way is still read.

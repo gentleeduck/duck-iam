@@ -649,9 +649,15 @@ describe('text that is not well-formed, against a real SQLite engine', () => {
           JSON.stringify(row.rules),
           row.targets === undefined ? null : JSON.stringify(row.targets),
         )
+    /** A grant written as 6.0.0 wrote it through the adapter, whose own `assignRole` now refuses such text. */
+    let grants = 0
+    const seedGrant = (subjectId: string, roleId: string, scope?: string) =>
+      raw
+        .prepare('insert into iam_assignments (id, subject_id, role_id, scope) values (?, ?, ?, ?)')
+        .run(`grant-${grants++}`, subjectId, roleId, scope ?? null)
     /** Each role's id and edges, by id. */
     const edges = async () => Object.fromEntries((await adapter.listRoles()).map((r) => [r.id, r.inherits ?? []]))
-    return { adapter, column, edges, engine, errors, seedPolicy, seedRole, told }
+    return { adapter, column, edges, engine, errors, seedGrant, seedPolicy, seedRole, told }
   }
 
   it('x\\uD800 and x\\uDBFF do not read the grants and attributes SQLite keeps for x\\uFFFD', async () => {
@@ -673,13 +679,13 @@ describe('text that is not well-formed, against a real SQLite engine', () => {
   })
 
   it('a deny on a role 6.0.0 saved as r\\uD800 reaches its holder: every check denies, and the row is named', async () => {
-    const { adapter, column, engine, seedPolicy, seedRole, told } = store()
+    const { adapter, column, engine, seedGrant, seedPolicy, seedRole, told } = store()
     // As 6.0.0 wrote it through the adapter: the role and its grant as `r\uFFFD`, the target as an escape.
     await adapter.saveRole(member)
     seedRole({ id: 'r\uD800', name: 'Lone', permissions: [{ action: 'write', resource: 'post' }] })
     seedPolicy(policy('no-lone', [read('deny', 'post')], { roles: ['r\uD800'] }))
     await adapter.assignRole('alice', 'member')
-    await adapter.assignRole('alice', 'r\uD800')
+    seedGrant('alice', 'r\uD800')
     expect(column("select hex(id) from iam_roles where id <> 'member'")).toEqual(['72EFBFBD'])
     expect(column('select targets from iam_policies')).toEqual(['{"roles":["r\\ud800"]}'])
     expect(await adapter.getSubjectRoles('alice')).toEqual(['member', 'r\uFFFD'])
@@ -707,11 +713,11 @@ describe('text that is not well-formed, against a real SQLite engine', () => {
   })
 
   it('revoke and delete still take away what 6.0.0 stored under such an id', async () => {
-    const { adapter, column, engine, seedRole } = store()
+    const { adapter, column, engine, seedGrant, seedRole } = store()
     await adapter.saveRole(admin)
     seedRole({ id: 'r\uDBFF', name: 'Lone', permissions: [] })
-    await adapter.assignRole('y\uD800', 'admin')
-    await adapter.assignRole('y\uD800', 'r\uDBFF', 'org-1')
+    seedGrant('y\uD800', 'admin')
+    seedGrant('y\uD800', 'r\uDBFF', 'org-1')
     expect(column('select hex(subject_id) from iam_assignments')).toEqual(['79EFBFBD', '79EFBFBD'])
 
     await engine.admin.revokeRole('y\uD800', 'admin')
@@ -788,6 +794,57 @@ describe('text that is not well-formed, against a real SQLite engine', () => {
 // SECURITY: deleteRole reads every role once, then writes each one that inherited the deleted role back without that
 // edge. Up to 6.0.0 that write set `inherits` over whatever the row held by then, so an inherit an admin took away
 // meanwhile came back, and with it the permissions of that parent.
+// SECURITY: Node's node:sqlite binds a text whole but reads it back only up to its first U+0000. So in 6.0.0 a grant at
+// `acme\u0000x`, a scope a user could choose, read back as one at `acme`, and every check allowed it there.
+describe('text holding U+0000, against a real SQLite engine on node:sqlite', () => {
+  const post = { attributes: {}, type: 'post' }
+  const admin = { id: 'admin', name: 'Admin', permissions: [{ action: 'delete', resource: 'post' }] }
+
+  function store() {
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db)
+    const engine = new IamEngine({ adapter, cacheTTL: 0, mode: 'production' })
+    const count = () => Object.values(raw.prepare('select count(*) from iam_assignments').get() as object)[0]
+    return { adapter, count, engine, raw }
+  }
+
+  it('a grant at acme\\u0000x is refused by engine.admin and by the adapter, so nothing is granted in acme', async () => {
+    const { adapter, count, engine } = store()
+    await engine.admin.saveRole(admin)
+    const grants = [
+      () => engine.admin.assignRole('mallory', 'admin', 'acme\u0000x'),
+      () => engine.admin.assignRoles([{ roleId: 'admin', scope: 'acme\u0000x', subjectId: 'mallory' }]),
+      () => adapter.assignRole('mallory', 'admin', 'acme\u0000x'),
+      () => adapter.assignRoleMany([{ roleId: 'admin', scope: 'acme\u0000x', subjectId: 'mallory' }]),
+      () => adapter.assignRole('mallory\u0000', 'admin', 'acme'),
+      () => adapter.assignRole('\uFEFFmallory', 'admin', 'acme'),
+    ]
+    for (const grant of grants) {
+      const err = await grant().then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')).toBe(true)
+    }
+    expect(count()).toBe(0)
+    expect(await engine.can('mallory', 'delete', post, undefined, 'acme')).toBe(false)
+  })
+
+  it('CONTROL: a grant 6.0.0 stored that way reads back in acme, and a revoke by its exact text takes it', async () => {
+    const { adapter, count, engine, raw } = store()
+    await engine.admin.saveRole(admin)
+    raw
+      .prepare('insert into iam_assignments (id, subject_id, role_id, scope) values (?, ?, ?, ?)')
+      .run('a1', 'mallory', 'admin', 'acme\u0000x')
+    expect(await adapter.getSubjectScopedRoles('mallory')).toEqual([{ role: 'admin', scope: 'acme' }])
+    await engine.admin.revokeRole('mallory', 'admin', 'acme')
+    expect(count()).toBe(1)
+    await engine.admin.revokeRole('mallory', 'admin', 'acme\u0000x')
+    expect(count()).toBe(0)
+    expect(await engine.can('mallory', 'delete', post, undefined, 'acme')).toBe(false)
+  })
+})
+
 describe('deleteRole takes an inherits edge away without undoing a write made meanwhile, against a real SQLite engine', () => {
   const staff: AccessControl.IRole<string, string, string> = {
     description: '',

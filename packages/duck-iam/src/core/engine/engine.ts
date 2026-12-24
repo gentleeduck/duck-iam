@@ -3,6 +3,7 @@ import { iamBuildPermissionKey } from '../../shared/keys'
 import { iamIsReservedRefusal } from '../../shared/reserved'
 import { iamAsActionLiteral, iamAsResourceLiteral, iamAsRoleLiteral } from '../../shared/tenant-literals'
 import { textListProblem } from '../../shared/text-list'
+import { isKeepableText } from '../../shared/well-formed'
 import { clearRegexCache } from '../conditions/conditions.libs'
 import { hasIamErrorCode, throwIamError } from '../errors'
 import { toErrorMessage } from '../errors/normalize'
@@ -189,8 +190,13 @@ const UNEVALUATED_DENY_REASON = {
   resolution: 'Subject resolution error',
 } as const
 
-/** What failed when the subject or the table could not be loaded. A row that cannot be read is no adapter outage. */
-function failureOf(err: Error): 'evaluation' | 'resolution' {
+/**
+ * What failed when the subject or the table could not be loaded. A row that cannot be read is no adapter outage, and
+ * neither is a subject id the load refused, which the caller passed: 'input', as for an empty id.
+ * PERF: asked only once a load has failed, so a check that passes pays nothing for it.
+ */
+function failureOf(err: Error, subjectId: string): 'input' | 'evaluation' | 'resolution' {
+  if (!isKeepableText(subjectId)) return 'input'
   return hasIamErrorCode(err, 'IAM_POLICY_COMPILE_FAILED') ? 'evaluation' : 'resolution'
 }
 
@@ -1058,9 +1064,9 @@ export class IamEngine<
     error: unknown,
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     t0: number,
-  ): Promise<'evaluation' | 'resolution'> {
+  ): Promise<'input' | 'evaluation' | 'resolution'> {
     const err = error instanceof Error ? error : new Error(String(error))
-    const failure = failureOf(err)
+    const failure = failureOf(err, req.subject.id)
     // Wrapped, so a throwing `onError` cannot escape the deny.
     await this._safeHookCall(() => this._hooks.onError?.(err, req), 'onError')
     await this._emitUnevaluatedDeny(req, failure, t0)
@@ -1415,7 +1421,7 @@ export class IamEngine<
         environment,
       }
       await this._safeHookCall(() => this._hooks.onError?.(err, errReq), 'onError')
-      const failure = failureOf(err)
+      const failure = failureOf(err, subjectId)
       // One observed deny per map entry, as the evaluated path emits, so a batch under an outage is countable.
       const t0 = this._observerT0()
       for (const c of checks) {

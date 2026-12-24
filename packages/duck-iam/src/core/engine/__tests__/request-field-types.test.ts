@@ -636,3 +636,121 @@ describe('a request field that holds text that is not well-formed', () => {
     expect(errors).toEqual([])
   })
 })
+
+// SECURITY: bun:sqlite drops a U+FEFF or U+FFFE at the start of a text it binds, U+FFFE swapping the bytes of the rest,
+// and Node's node:sqlite reads a text only up to U+0000. An app that looks a resource id or a scope from the client up
+// there reads `\uFEFFsecret` and `secret\u0000x` as `secret`, while a deny on `secret` missed them, so the app served
+// the row the deny was for.
+describe('a request field that holds U+0000, or starts with U+FEFF or U+FFFE', () => {
+  const swapped = [...'secret'].map((c) => String.fromCharCode(c.charCodeAt(0) << 8)).join('')
+  const CUT = ['\uFEFFsecret', '\uFFFEsecret', `\uFFFE${swapped}`, 'secret\u0000', 'secret\u0000x']
+  const cutText = (field: string) => ({
+    issues: [
+      expect.stringMatching(
+        new RegExp(
+          `^\`${field.replace(/[.[\]]/g, '\\$&')}\` must not hold U\\+0000 or start with U\\+FEFF or U\\+FFFE: `,
+        ),
+      ),
+    ],
+    kind: 'request',
+  })
+  const secret: Record<string, Partial<AccessControl.IRule>> = {
+    'resource.id': is('resource.id', 'secret'),
+    scope: is('scope', 'secret'),
+    'subject.id': is('subject.id', 'secret'),
+  }
+  // A subject the caller built was never looked up by its id, so its id is checked as the request's text is.
+  const CHECKED = FIELDS.filter(([field]) => field in secret)
+  const CASES = ENGINES.flatMap(([mode, config]) =>
+    CHECKED.flatMap(([field, , request]) =>
+      CUT.map((text) => [mode, field, JSON.stringify(text), { config, request, text }] as const),
+    ),
+  )
+
+  it.each(CASES)('%s: `%s` holding %s denies and says so', async (_mode, field, _text, { config, request, text }) => {
+    const { engine, errors } = build(config, [policyDenying(secret[field] as Partial<AccessControl.IRule>)])
+    expect(allowedOf(await engine.authorize(request(text) as IamRequest.IAccessRequest))).toBe(false)
+    expect(errors).toEqual([cutText(field)])
+  })
+
+  it.each(CHECKED)('CONTROL: the deny on `%s` applies to the text itself', async (field, _denies, request) => {
+    const { engine, errors } = build({ mode: 'production' }, [
+      policyDenying(secret[field] as Partial<AccessControl.IRule>),
+    ])
+    expect(allowedOf(await engine.authorize(request('secret') as IamRequest.IAccessRequest))).toBe(false)
+    expect(allowedOf(await engine.authorize(request('other') as IamRequest.IAccessRequest))).toBe(true)
+    expect(errors).toEqual([])
+  })
+
+  it.each(ENGINES)(
+    '%s: can(), check() and permissions() deny, explain() and getEffectiveRoles() reject',
+    async (_mode, config) => {
+      const { engine, errors } = build(config, [])
+      const post = (id: string) => ({ attributes: {}, id, type: 'post' })
+      expect(await engine.can('u1', 'read', post('\uFEFFsecret'))).toBe(false)
+      expect(allowedOf(await engine.check('u1', 'read', post('secret\u0000x')))).toBe(false)
+      expect(await engine.can('u1', 'read', REQUEST.resource, undefined, '\uFFFEacme')).toBe(false)
+      const answers = await engine.permissions('u1', [
+        { action: 'read', resource: 'post', scope: 'acme\u0000x' },
+        { action: 'read', resource: 'post', resourceId: '\uFEFFsecret' },
+        { action: 'read', resource: 'post', scope: 'org-1' },
+      ])
+      expect(answers).toEqual({
+        '@acme\u0000x:read:post': false,
+        'read:post:\uFEFFsecret': false,
+        '@org-1:read:post': true,
+      })
+      expect(errors).toEqual([
+        cutText('resource.id'),
+        cutText('resource.id'),
+        cutText('scope'),
+        cutText('scope'),
+        cutText('resource.id'),
+      ])
+      if (config.mode === 'development') {
+        const explained = engine.explain('u1', 'read', post('\uFEFFsecret')).catch(problemOf)
+        expect(await explained).toEqual(cutText('resource.id'))
+      }
+      expect(await engine.getEffectiveRoles('u1', '\uFEFFacme').catch(problemOf)).toEqual(cutText('scope'))
+    },
+  )
+
+  it('the evaluators that run without an engine throw', () => {
+    const policy = policyDenying({})
+    for (const [field, request] of [
+      ['resource.id', { ...REQUEST, resource: { ...REQUEST.resource, id: '\uFEFFsecret' } }],
+      ['scope', { ...REQUEST, scope: 'acme\u0000x' }],
+      ['subject.id', { ...REQUEST, subject: { ...REQUEST.subject, id: '\uFFFEu1' } }],
+    ] as const) {
+      for (const evaluate of [
+        () => iamEvaluate([policy], request),
+        () => iamEvaluatePolicy(policy, request),
+        () => iamEvaluatePolicyFast(policy, request),
+      ]) {
+        let error: unknown
+        try {
+          evaluate()
+        } catch (err) {
+          error = err
+        }
+        expect(problemOf(error)).toEqual(cutText(field))
+      }
+    }
+  })
+
+  // Every driver keeps a U+FEFF or U+FFFE past the start, so the text is a resource id like any other.
+  it.each(ENGINES)('CONTROL: %s: U+FEFF past the start, U+FFFD and other text are taken', async (_mode, config) => {
+    const { engine, errors } = build(config, [])
+    for (const text of [
+      'sec\uFEFFret',
+      'secret\uFFFE',
+      '\uFFFDsecret',
+      '\uFEFEsecret',
+      'd\u{1F986}ck',
+      'secret\u0001',
+    ]) {
+      expect(await engine.can('u1', 'read', { attributes: {}, id: text, type: 'post' }, undefined, text)).toBe(true)
+    }
+    expect(errors).toEqual([])
+  })
+})

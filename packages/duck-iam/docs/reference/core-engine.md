@@ -226,12 +226,26 @@ is never cached, so a cached check costs nothing more. The helpers are in
 `src/shared/well-formed.ts`. They use `String.prototype.isWellFormed` where the
 runtime has it, and a regex on Node 18, which lacks it.
 
+It must not hold U+0000 or start with U+FEFF or U+FFFE either, and the refusal
+says so in a message of its own. Node's `node:sqlite` reads a text only up to U+0000, which
+Postgres refuses, and `bun:sqlite` drops a U+FEFF or U+FFFE at the start of a
+text it binds, so on Drizzle over `bun:sqlite` a check for `\uFEFFbob` read the
+grants and attributes of `bob`. `isKeepableText` asks for both. The walks over
+stored policies and roles still ask `isWellFormedText` alone, so a row 6.0.0
+stored with such text stays readable. A check denied for such an id, or for half
+a surrogate pair, says `failure: 'input'`, as for an empty id: `failureOf`
+(`engine.ts`) labels a failed load that way when `isKeepableText` refuses the id,
+so an alert on `'resolution'`, the label of an outage, does not fire for it.
+
 A request's `scope` and `resource.id` must be well-formed too, since an app
 often looks them up in its own store. Dave is banned in `org\uFFFD`: a check in
 `org\uFFFD` is denied, but in 6.0.0 a check in `org\uD800` was allowed, while
 the app's SQL read that scope as `org\uFFFD`. A ban granted in `org\uD800` was
-kept as `org\uFFFD` and missed the same way. `requestProblem`
-(`evaluate.libs.ts`) now refuses such a scope or resource id on every check, so
+kept as `org\uFFFD` and missed the same way. A resource id `\uFEFFsecret` or
+`secret\u0000x` passed a deny on `secret`, while the app's lookup on SQLite read
+the row `secret`. `requestProblem` (`evaluate.libs.ts`) now refuses such a scope
+or resource id, and one that holds U+0000 or starts with U+FEFF or U+FFFE, on
+every check, so
 `can`, `check`, `authorize` and each check of `permissions` deny with
 `IAM_VALIDATION_FAILED` and report it to `onError`. `explain`,
 `getEffectiveRoles` and the evaluators that run without an engine throw it.
@@ -245,14 +259,20 @@ none of the roles held in `org\uFFFD` merged, a ban among them.
 A subject the engine did not load, one handed to `authorize` or to an evaluator
 that runs without an engine, was never looked up by its id. Its `id`, each of
 its `roles`, and the `role` and `scope` of each of its `scopedRoles` must be
-well-formed too. A subject the engine loaded skips these tests, since its id
-was tested before the load.
+well-formed too, and its `id` must not hold U+0000 or start with U+FEFF or
+U+FFFE. Its roles
+are asked only to be well-formed: they are compared with nothing a store keeps.
+A subject the engine loaded skips these tests, since its id was tested before
+the load.
 
 Each test is one `isWellFormed` call, about 8 ns, and allocates nothing. A
 cached `can()` with neither a scope nor a resource id costs the same as
 before; one with both, for a subject holding a role in that scope, costs about
 5% more. The action, the resource type and the attributes are not tested:
-testing the first two as well made a cached check about 6% slower.
+testing the first two as well made a cached check about 6% slower. The test
+for U+0000 and a leading U+FEFF or U+FFFE adds an `includes` and a read of the
+first character, about 8 ns more on Node, so a cached `can()` with both a
+scope and a resource id costs about 25 ns more again, some 4%.
 
 ### 3.1 Which one to call
 
@@ -715,6 +735,7 @@ configuration mistake throws.
 | The subject holds a role that inherits another from more than 32 levels up | `false` for every request of that subject — a role list cut short would lose the denies on the role it misses | `onError` with `IAM_INHERITANCE_TOO_DEEP` |
 | The request holds something else than text in `action`, `resource.type`, `resource.id`, `scope` or `subject.id` — the list a catch-all route gives, a number, an object | `false` — it equals no text, so a deny that names the value would be skipped. An id or a scope that is left out, or `null`, is none | `onError` with `IAM_VALIDATION_FAILED` |
 | The request's `scope` or `resource.id` is not well-formed text: it holds half of a UTF-16 surrogate pair on its own. For a subject the engine did not load, also its `id`, a role, or the role or scope of a scoped role | `false` — a store keeps such text as U+FFFD, so a ban or a deny kept for the scope or the resource would be skipped | `onError` with `IAM_VALIDATION_FAILED` |
+| The request's `scope` or `resource.id`, or the `id` of a subject the engine did not load, holds U+0000 or starts with U+FEFF or U+FFFE | `false` — `node:sqlite` reads such text only up to U+0000 and `bun:sqlite` drops a leading U+FEFF or U+FFFE, so an app's own lookup reads another row than the one a deny names | `onError` with `IAM_VALIDATION_FAILED` |
 | The subject's roles are not a list of text: in `subject.roles`, in `subject.scopedRoles` when the request names a scope, or in what the adapter's `getSubjectRoles` returned | `false` — a deny that targets the role would be skipped | `onError` with `IAM_VALIDATION_FAILED` |
 | `beforeEvaluate` returns such a request, or one without a `subject.roles` list | `false` — read as "no roles", it would skip every deny that targets a role | `onError` with `IAM_VALIDATION_FAILED` |
 

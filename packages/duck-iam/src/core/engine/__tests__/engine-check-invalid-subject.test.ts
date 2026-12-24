@@ -93,4 +93,82 @@ describe('a subject id that is not well-formed text', () => {
     expect(await engine.can('x\uFFFD', 'read', resource)).toBe(true)
     expect(errors).toEqual([])
   })
+
+  // The id the caller passed is what is wrong, not the store, so the deny says 'input', as for an empty id, and an
+  // alert on 'resolution', the label of an outage, does not fire for it.
+  it.each(IDS)('%j is denied as input, not as a resolution failure', async (id) => {
+    const { engine } = build('development')
+    const denied: unknown[] = []
+    const watched = new IamEngine<'read', 'post', 'viewer', 'org', 'development'>({
+      adapter: new IamMemoryAdapter<'read', 'post', 'viewer', 'org'>({ assignments: {}, policies: [], roles: [] }),
+      cacheTTL: 0,
+      hooks: { onDeny: (_req, decision) => void denied.push(decision.failure) },
+      mode: 'development',
+    })
+    expect(await engine.check(id, 'read', resource)).toMatchObject({ failure: 'input', reason: 'invalid subjectId' })
+    await watched.can(id, 'read', resource)
+    await watched.permissions(id, [{ action: 'read', resource: 'post' }])
+    expect(denied).toEqual(['input', 'input'])
+  })
+})
+
+// SECURITY: bun:sqlite drops a U+FEFF or U+FFFE at the start of a text it binds, so on Drizzle over bun:sqlite a check
+// for `\uFEFFbob` read the grants and attributes of `bob`, with no write. Node's node:sqlite reads a text only up to
+// U+0000, and Postgres refuses it. The engine refuses such an id when its cache misses, before it asks the adapter.
+describe('a subject id that holds U+0000, or starts with U+FEFF or U+FFFE', () => {
+  const resource = { type: 'post' as const, attributes: {} }
+  const IDS = ['\uFEFFbob', '\uFFFEbob', '\uFEFF\uFEFFbob', 'bob\u0000', 'bob\u0000x']
+  const REFUSED = [
+    'INVALID_TYPE at "subjectId": "subjectId" must not hold U+0000 or start with U+FEFF or U+FFFE: Node\'s node:sqlite reads a ' +
+      'text only up to U+0000, which Postgres refuses, and bun:sqlite drops a U+FEFF or U+FFFE at its start, so it ' +
+      'would read the grants and attributes of another subject',
+  ]
+
+  function build() {
+    const adapter = new IamMemoryAdapter<'read', 'post', 'viewer', 'org'>({
+      assignments: { bob: ['viewer'] },
+      policies: [],
+      roles: [{ id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] }],
+    })
+    const asked = [
+      vi.spyOn(adapter, 'getSubjectRoles'),
+      vi.spyOn(adapter, 'getSubjectScopedRoles'),
+      vi.spyOn(adapter, 'getSubjectAttributes'),
+    ]
+    const errors: unknown[] = []
+    const failures: unknown[] = []
+    const engine = new IamEngine<'read', 'post', 'viewer', 'org', 'development'>({
+      adapter,
+      cacheTTL: 0,
+      hooks: {
+        onDeny: (_req, decision) => void failures.push(decision.failure),
+        onError: (err) => void errors.push(err),
+      },
+      mode: 'development',
+    })
+    const issuesOf = (err: unknown) => metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED').issues
+    return { asked, engine, errors, failures, issuesOf }
+  }
+
+  it.each(IDS)('%j is refused before the adapter is asked, and denied as input', async (id) => {
+    const { asked, engine, errors, failures, issuesOf } = build()
+    expect(await engine.can(id, 'read', resource)).toBe(false)
+    expect(await engine.check(id, 'read', resource)).toMatchObject({ allowed: false, failure: 'input' })
+    expect(Object.values(await engine.permissions(id, [{ action: 'read', resource: 'post' }]))).toEqual([false])
+    await expect(engine.getEffectiveRoles(id)).rejects.toThrow('IAM_VALIDATION_FAILED')
+    await expect(engine.explain(id, 'read', resource)).rejects.toThrow('IAM_VALIDATION_FAILED')
+    expect(errors.map(issuesOf)).toEqual([REFUSED, REFUSED, REFUSED])
+    expect(failures).toEqual(['input', 'input', 'input'])
+    for (const read of asked) expect(read).not.toHaveBeenCalled()
+  })
+
+  // Every driver keeps a U+FEFF past the start, so `b\uFEFFob` is a subject of its own, and holds nothing here.
+  it('CONTROL: bob, U+FEFF past the start, U+FFFD and other controls are ids like any other', async () => {
+    const { engine, errors } = build()
+    expect(await engine.can('bob', 'read', resource)).toBe(true)
+    expect(await engine.can('b\uFEFFob', 'read', resource)).toBe(false)
+    expect(await engine.can('\uFFFDbob', 'read', resource)).toBe(false)
+    expect(await engine.can('bob\u0001', 'read', resource)).toBe(false)
+    expect(errors).toEqual([])
+  })
 })

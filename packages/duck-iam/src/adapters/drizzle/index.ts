@@ -23,7 +23,7 @@ import {
 } from '../../shared/rows'
 import { iamAssertAssignableScope } from '../../shared/scope'
 import { iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
-import { asKeptAsUtf8 } from '../../shared/well-formed'
+import { asKeptAsUtf8, assertWellFormedId } from '../../shared/well-formed'
 import type { Mysql } from './mysql/mysql.types'
 import type { Pg } from './pg/pg.types'
 import type { Sqlite } from './sqlite/sqlite.types'
@@ -489,6 +489,8 @@ export class IamDrizzleAdapter<
   /**
    * {@link IamDrizzleAdapter._assertFits} for every value a grant writes, and the attribute guard for its `attributes`.
    * SECURITY: they are written as JSON, which keeps `Infinity` as `null`, and a nested value makes the read drop them.
+   * SECURITY: the ids and the scope must be text every driver hands back as it is, as `engine.admin` asks, for an app
+   * that calls the adapter itself. node:sqlite reads `acme\u0000x` back as `acme`, so the grant would hold there.
    */
   private _assertGrantFits(
     subjectId: string,
@@ -496,6 +498,9 @@ export class IamDrizzleAdapter<
     scope: string | undefined,
     opts: IamAdapter.IAssignOptions | undefined,
   ): void {
+    assertWellFormedId('subjectId', subjectId)
+    assertWellFormedId('roleId', roleId)
+    assertWellFormedId('scope', scope)
     const t = this._t.assignments
     this._assertFits(t.subjectId, 'subjectId', subjectId)
     this._assertFits(t.roleId, 'roleId', roleId)

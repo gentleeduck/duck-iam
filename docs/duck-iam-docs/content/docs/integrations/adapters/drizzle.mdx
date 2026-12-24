@@ -405,7 +405,7 @@ node-postgres, mysql2, `node:sqlite` and better-sqlite3 each write half of a UTF
 
 In 6.0.0 that let a check for `x\uD800` read the roles and attributes of `x\uFFFD` and allow what they allow. Saving a policy `p\uDBFF` replaced the policy `p\uD800`, deny or not. On SQLite, a deny that targets the role `r\uD800` reached none of its holders, because the role and its grants were kept as `r\uFFFD`.
 
-The engine now refuses such text for every adapter. A check for such a subject id denies with `IAM_VALIDATION_FAILED`, reported to `onError`, before the adapter is asked. `engine.admin` refuses such an id or scope on a grant, and such a subject id on `setAttributes`. A save, an import and the adapter's own `savePolicy` and `saveRole` refuse such text anywhere in a policy or role, keys included, and U+0000, which Postgres refuses in text and `jsonb`. In 6.0.0 such text in a description stopped an import on Postgres or MySQL at that row, with the allows before it written and the denies after it not. A read still takes a row 6.0.0 stored with such text where nothing compares it. `revokeRole`, `deleteRole` and `deletePolicy` still take such ids, so what 6.0.0 stored can be removed. The database looks the id up as U+FFFD, so `revokeRole('x\uD800', ...)` also revokes that role from `x\uFFFD`, and `deleteRole('r\uD800')` deletes the role kept as `r\uFFFD` with the `inherits` edges that name it in either form. 6.0.0 left those edges, so a role saved again as `r\uFFFD` was inherited again. Calling the adapter directly skips all of this.
+The engine now refuses such text for every adapter. A check for such a subject id denies with `IAM_VALIDATION_FAILED`, reported to `onError`, before the adapter is asked. `engine.admin` refuses such an id or scope on a grant, and such a subject id on `setAttributes`. A save, an import and the adapter's own `savePolicy` and `saveRole` refuse such text anywhere in a policy or role, keys included, and U+0000, which Postgres refuses in text and `jsonb`. In 6.0.0 such text in a description stopped an import on Postgres or MySQL at that row, with the allows before it written and the denies after it not. A read still takes a row 6.0.0 stored with such text where nothing compares it. `revokeRole`, `deleteRole` and `deletePolicy` still take such ids, so what 6.0.0 stored can be removed. The database looks the id up as U+FFFD, so `revokeRole('x\uD800', ...)` also revokes that role from `x\uFFFD`, and `deleteRole('r\uD800')` deletes the role kept as `r\uFFFD` with the `inherits` edges that name it in either form. 6.0.0 left those edges, so a role saved again as `r\uFFFD` was inherited again. Calling the adapter directly skips all of this, except its own `assignRole` and `assignRoleMany`, which refuse such ids and scopes too.
 
 A 6.0.0 store can hold grants and attributes written under such a subject id, which the U+FFFD form of the id now reads, and grants in a scope written that way, which a request in the original scope missed. The engine now refuses such a request. Look for U+FFFD in the id and scope columns:
 
@@ -430,6 +430,32 @@ Run the same test on `iam_subject_attrs`, `iam_policies` and `iam_roles`. A U+FF
 SELECT id FROM iam_policies WHERE targets LIKE '%\ud%' OR rules LIKE '%\ud%';
 SELECT id FROM iam_roles WHERE inherits LIKE '%\ud%' OR permissions LIKE '%\ud%';
 ```
+
+## U+0000, and a leading U+FEFF or U+FFFE
+
+Two SQLite drivers hand back another text than the one they were given:
+
+- Node's `node:sqlite` binds a text whole, but reads a text column back only up to its first U+0000. In 6.0.0 a grant at `acme\u0000x`, a scope a user could choose such as an org slug, read back as a grant at `acme`, and every check honored it there. A revoke at `acme` missed it, with no error.
+- `bun:sqlite` drops a U+FEFF or U+FFFE at the start of a text it binds, and for U+FFFE swaps the bytes of the rest. So a check for `\uFEFFbob` read the grants and attributes of `bob`, with no write at all. It keeps one past the start, as every driver does.
+
+better-sqlite3 keeps all of them, and so does `node:sqlite` under Bun, which is Bun's own. Postgres refuses U+0000 in text. No real id or scope holds any of them.
+
+The engine now refuses such text where it refuses half a surrogate pair. A check for such a subject id is denied with `failure: 'input'`, before the adapter is asked, and so is a request whose `scope` or `resource.id` holds such text, so your own lookup of that id cannot read another row. `engine.admin` refuses it in a grant's subject id, role id or scope, the target of a move, and the subject id of `setAttributes` and `getAttributes`. This adapter's own `assignRole` and `assignRoleMany` refuse it too. `savePolicy` and `saveRole` refuse a U+FEFF or U+FFFE at the start of an id or a role's scope, as they refuse U+0000 anywhere.
+
+Revokes still take such text, and so does the scope a move starts from, so what 6.0.0 stored can go. Revoke a grant by its exact text. On `node:sqlite` read the scope as a blob and decode it as UTF-8, since the driver gives back only the part before U+0000. These find such grants on SQLite:
+
+```sql
+-- A scope that holds U+0000, which node:sqlite reads only up to it
+SELECT subject_id, role_id, hex(scope) FROM iam_assignments WHERE instr(cast(scope AS blob), x'00') > 0;
+
+-- An id or a scope that holds U+0000 or U+FEFF or U+FFFE, which better-sqlite3 and node:sqlite store
+SELECT hex(subject_id), hex(role_id), hex(scope) FROM iam_assignments
+WHERE instr(cast(subject_id || role_id || coalesce(scope, '') AS blob), x'00') > 0
+   OR instr(cast(subject_id || role_id || coalesce(scope, '') AS blob), x'efbbbf') > 0
+   OR instr(cast(subject_id || role_id || coalesce(scope, '') AS blob), x'efbfbe') > 0;
+```
+
+A grant `bun:sqlite` was asked to make at `\uFEFFacme` is stored at `acme`, so neither query finds it: look for grants in your audit log that name such a scope.
 
 ## Migrations
 

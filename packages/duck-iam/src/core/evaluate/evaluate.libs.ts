@@ -1,6 +1,12 @@
 /** biome-ignore-all lint/style/noNonNullAssertion: hot-path index iteration is guarded by `i < arr.length`. */
 import { textListProblem } from '../../shared/text-list'
-import { illFormedComparedTextProblem, illFormedRequestText, isWellFormedText } from '../../shared/well-formed'
+import {
+  illFormedComparedTextProblem,
+  illFormedRequestText,
+  isKeepableText,
+  isWellFormedText,
+  unkeptRequestText,
+} from '../../shared/well-formed'
 import { evalConditionGroup, matchesUnconditionally } from '../conditions/conditions'
 import {
   groupKeyOf,
@@ -61,14 +67,17 @@ function requestProblem(
   if (resource.id != null && typeof resource.id !== 'string') return '`resource.id` is not a string'
   if (scope != null && typeof scope !== 'string') return '`scope` is not a string'
   if (subject.id != null && typeof subject.id !== 'string') return '`subject.id` is not a string'
-  // SECURITY: a store keeps `org\uD800` as `org\uFFFD`. A scope or a resource id from the client that the app looks
-  // up in its own SQL names the second, while a ban or a deny held there misses the first, so such text is refused.
-  // PERF: one call each, about 8 ns, so only these two, which an app looks up in its store.
-  if (resource.id != null && !isWellFormedText(resource.id)) return illFormedRequestText('resource.id')
-  if (scope != null && !isWellFormedText(scope)) return illFormedRequestText('scope')
+  // SECURITY: a store keeps `org\uD800` as `org\uFFFD`, node:sqlite reads `org\u0000x` back as `org`, and bun:sqlite
+  // looks `\uFEFForg` up as `org`. A scope or a resource id from the client that the app looks up in its own SQL names
+  // the second, while a ban or a deny held there misses the first, so such text is refused.
+  // PERF: one call each, about 16 ns on Node, so only these two, which an app looks up in its store.
+  if (resource.id != null && !isKeepableText(resource.id)) return unkeptRequestText('resource.id', resource.id)
+  if (scope != null && !isKeepableText(scope)) return unkeptRequestText('scope', scope)
   // PERF: the engine checked the id of a subject it loaded before the load, and kept the fast path for its roles.
   if (loaded) return undefined
-  if (subject.id != null && !isWellFormedText(subject.id)) return illFormedRequestText('subject.id')
+  if (subject.id != null && !isKeepableText(subject.id)) return unkeptRequestText('subject.id', subject.id)
+  // NOTE: the roles are asked only to be well-formed. They are compared with nothing a store keeps, and no request
+  // scope that holds U+0000, or starts with U+FEFF or U+FFFE, gets this far.
   if (subject.roles != null) {
     const problem = textListProblem('subject.roles', subject.roles)
     if (problem !== undefined) return problem
