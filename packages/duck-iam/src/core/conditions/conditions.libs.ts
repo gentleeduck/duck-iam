@@ -797,6 +797,16 @@ export function evalCondition(
         detail: `operand reference ${JSON.stringify(cond.value)} resolved to nothing`,
       })
     }
+    // SECURITY: a `null` in a list the reference brings is no more the author's than a `null` the reference is. The app
+    // put it there for "none", as Postgres `array_agg` over a LEFT JOIN with no rows gives `{NULL}`, and `in` then
+    // matched every request that lacks the field. A literal list keeps its `null`.
+    if (isUserSourcedValue(cond.value) && Array.isArray(condVal) && condVal.includes(null)) {
+      throwIamError('IAM_CONDITION_OPERAND_TYPE', {
+        field: cond.field,
+        operator: cond.operator,
+        detail: `operand reference ${JSON.stringify(cond.value)} resolved to a list that holds null`,
+      })
+    }
     const expected = OPERAND_TYPES.get(cond.operator)
     if (expected !== undefined && !operandHasType(expected, condVal)) {
       const wanted = expected === 'temporal' ? 'a number or ISO-8601 string' : `a ${expected}`

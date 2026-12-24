@@ -120,8 +120,8 @@ Each leaf goes through the same steps. Knowing them explains every edge case bel
 | `gte` | number | as `gt` | `f >= v` | `false` |
 | `lt` | number | as `gt` | `f < v` | `false` |
 | `lte` | number | as `gt` | `f <= v` | `false` |
-| `in` | array of scalars | a scalar or a list, of a type the operand holds | list field: any element is in `v`; scalar field: `v.includes(f)` | `false`; `true` if `v` contains `null` |
-| `nin` | array of scalars | as `in` | negation of `in` | **`true`** unless `v` contains `null` |
+| `in` | array of scalars | a scalar or a list, of a type the operand holds | list field: any element is in `v`; scalar field: `v.includes(f)` | `false`; `true` if `v` is a literal list that holds `null` |
+| `nin` | array of scalars | as `in` | negation of `in` | **`true`** unless `v` is a literal list that holds `null` |
 | `contains` | scalar | a list that holds the operand's type | `f.includes(v)` - list membership, never substring search | `false` |
 | `not_contains` | scalar | as `contains` | `!f.includes(v)` | **`true`** |
 | `starts_with` | string | a string | `f.startsWith(v)` | `false` |
@@ -158,12 +158,13 @@ Notes per family:
 | The right type | the operator runs |
 | The `value` key absent on a non-valueless operator | coded `IamError` `IAM_CONDITION_OPERAND_TYPE` - detail "requires a `value` and the key is absent" on `meta` |
 | A `$`-reference that resolved to `null` | `IAM_CONDITION_OPERAND_TYPE` - detail "operand reference ... resolved to nothing" on `meta` |
+| A `$`-reference that resolved to a list holding `null` | `IAM_CONDITION_OPERAND_TYPE` - detail "operand reference ... resolved to a list that holds null" on `meta` |
 | Any other type mismatch (`in` with a non-array, `gt` with a string, `matches` with `42`) | `IAM_CONDITION_OPERAND_TYPE`, `meta: { field, operator, detail }` |
 | A number that is not finite (`eq NaN`, `in [Infinity, 'eng']`), or a list with a hole | `IAM_CONDITION_OPERAND_TYPE`, as above. JSON writes each as `null` |
 | A field that is there and of a type the operator cannot compare (`gt` on `'5000'`, `eq true` on `1`, `contains` on a string, any comparison on a `Date`) | `IAM_CONDITION_OPERAND_TYPE`, with a `detail` that starts with "the field" |
 | A `$`-reference on `matches` | `IAM_CONDITION_USER_SOURCED_PATTERN`, refused before resolution |
 
-A literal `value: null` is an author explicitly testing for null and still works; only a `$`-reference resolving to nothing is refused. That distinction is what fixed the canonical multi-tenant guard: `subject.attributes.tenant eq $resource.attributes.tenant` compared `null === null` and allowed a request carrying neither attribute, through the fully validated authoring path, because the validator cannot type a `$`-reference.
+A literal `value: null` is an author explicitly testing for null and still works, and so is a literal list that holds `null`; only a `$`-reference resolving to nothing, or to a list that holds `null`, is refused. That distinction is what fixed the canonical multi-tenant guard: `subject.attributes.tenant eq $resource.attributes.tenant` compared `null === null` and allowed a request carrying neither attribute, through the fully validated authoring path, because the validator cannot type a `$`-reference. The list form had the same hole: an app writes `null` into a list for "none", as Postgres `array_agg` over a LEFT JOIN with no rows gives `{NULL}`, and `resource.attributes.tenant in $subject.attributes.tenants` then let a subject with no tenant read every row that has none.
 
 ### Operand narrowing summary
 

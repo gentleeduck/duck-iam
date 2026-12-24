@@ -140,7 +140,7 @@ The second form is the useful one: with an array on both sides, `in` is an overl
 
 **On the field (left-hand) side, `null` is a match failure.** Most operators answer `false`; the four negated operators (`neq`, `nin`, `not_contains`, `not_exists`) answer `true`. That table is on [conditions](/duck-iam/core/policies/conditions#all-condition-operators). A field that is there but of a type the operator cannot compare is a refusal instead, with the same error as below.
 
-**On the operand (right-hand) side, a `$`-reference that resolves to `null` is a refusal.** `evalCondition` throws the coded `IamError` `IAM_CONDITION_OPERAND_TYPE` (`meta: { field, operator, detail }`) naming the field, the operator, and the reference that resolved to nothing. So does a reference to a value that does not compare: `NaN`, or for `before` and `after` a value that is not a date or a finite number. The engine reports it through `hooks.onPolicyError` and the policy becomes Indeterminate: it still votes, and a policy carrying any deny rule votes `deny`. Under the default `policyCombine: 'and'` that deny is final.
+**On the operand (right-hand) side, a `$`-reference that resolves to `null` is a refusal.** `evalCondition` throws the coded `IamError` `IAM_CONDITION_OPERAND_TYPE` (`meta: { field, operator, detail }`) naming the field, the operator, and the reference that resolved to nothing. So does a reference that resolves to a list holding `null`, since the app put that `null` there for "none" and `in` would match every request that lacks the field: Postgres `array_agg` over a LEFT JOIN with no rows gives `{NULL}`. So does a reference to a value that does not compare: `NaN`, or for `before` and `after` a value that is not a date or a finite number. The engine reports it through `hooks.onPolicyError` and the policy becomes Indeterminate: it still votes, and a policy carrying any deny rule votes `deny`. Under the default `policyCombine: 'and'` that deny is final.
 
 <MermaidDiagram chart={`flowchart TD
     V["condition value"] --> S{"string starting with $?"}
@@ -164,7 +164,7 @@ The second form is the useful one: with an array on both sides, `in` is an overl
     ERRT --> NA["reported via onPolicyError, policy is Indeterminate"]
     REF --> NA`} />
 
-This is what fixed the canonical multi-tenant guard. `subject.attributes.tenant eq $resource.attributes.tenant` used to compare `null === null` and **allow** a request that carried neither attribute - through the fully validated authoring path, since the validator cannot type a `$`-reference and so had nothing to say about it. The refusal is scoped to `$`-references on purpose: a literal `value: null` is an author explicitly testing for null and still works.
+This is what fixed the canonical multi-tenant guard. `subject.attributes.tenant eq $resource.attributes.tenant` used to compare `null === null` and **allow** a request that carried neither attribute - through the fully validated authoring path, since the validator cannot type a `$`-reference and so had nothing to say about it. The refusal is scoped to `$`-references on purpose: a literal `value: null`, or a literal list that holds `null`, is an author explicitly testing for null and still works.
 
 Two consequences worth planning for:
 

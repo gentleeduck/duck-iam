@@ -256,3 +256,78 @@ describe('a field with an empty segment is Indeterminate, as such a reference is
     expect(requests.map((request) => evaluate([policy], request, 'deny').allowed)).toEqual([false, false, false])
   })
 })
+
+// SECURITY: a list a `$`-reference brings can hold `null` where the app meant "none": Postgres `array_agg` over a LEFT
+// JOIN with no rows gives `{NULL}`. `in` then matched a request that lacks the field, so a subject with no tenant read
+// every row that has none. Such a reference is refused, as one that resolves to `null` is.
+describe('a $-reference that resolves to a list holding null has no operand', () => {
+  const at = (subject: IamPrimitives.Attributes, resource: IamPrimitives.Attributes): IamRequest.IAccessRequest => ({
+    ...REQUEST_BASE,
+    resource: { attributes: resource, type: 'post' },
+    subject: { attributes: subject, id: 'u1', roles: [] },
+  })
+  const tenantIn = (operator: 'in' | 'nin'): AccessControl.ICondition => ({
+    field: 'resource.attributes.tenant',
+    operator,
+    value: '$subject.attributes.tenants',
+  })
+  const policyOf = (effect: AccessControl.Effect, condition: AccessControl.ICondition): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id: 'p',
+    name: 'P',
+    rules: [
+      ...(effect === 'deny'
+        ? [
+            {
+              actions: ['read'],
+              conditions: { all: [] },
+              effect: 'allow' as const,
+              id: 'a',
+              priority: 0,
+              resources: ['post'],
+            },
+          ]
+        : []),
+      { actions: ['read'], conditions: { all: [condition] }, effect, id: 'r', priority: 1, resources: ['post'] },
+    ],
+  })
+
+  it.each(['in', 'nin'] as const)('%s throws rather than match a field the request lacks', (operator) => {
+    for (const tenants of [[null], ['acme', null]]) {
+      expect(() => evalCondition(at({ tenants }, {}), tenantIn(operator))).toThrow('IAM_CONDITION_OPERAND_TYPE')
+    }
+  })
+
+  it('the overlap form, with null on both sides, throws', () => {
+    const condition: AccessControl.ICondition = {
+      field: 'subject.attributes.teams',
+      operator: 'in',
+      value: '$resource.attributes.allowedTeams',
+    }
+    expect(() => evalCondition(at({ teams: [null] }, { allowedTeams: [null] }), condition)).toThrow(
+      'IAM_CONDITION_OPERAND_TYPE',
+    )
+  })
+
+  it('an allow written with in denies the row with no tenant, and a deny written with nin denies it too', () => {
+    const request = at({ tenants: [null] }, {})
+    expect({
+      allow: evaluate([policyOf('allow', tenantIn('in'))], request, 'deny').allowed,
+      deny: evaluate([policyOf('deny', tenantIn('nin'))], request, 'deny').allowed,
+    }).toEqual({ allow: false, deny: false })
+  })
+
+  it('CONTROL: a literal null in the list is the author testing for it, and still matches', () => {
+    expect(
+      evalCondition(at({}, {}), { field: 'resource.attributes.tenant', operator: 'in', value: ['acme', null] }),
+    ).toBe(true)
+  })
+
+  it('CONTROL: a reference list without null still compares both ways', () => {
+    expect({
+      member: evalCondition(at({ tenants: ['acme'] }, { tenant: 'acme' }), tenantIn('in')),
+      missing: evalCondition(at({ tenants: ['acme'] }, {}), tenantIn('in')),
+      other: evalCondition(at({ tenants: ['acme'] }, { tenant: 'globex' }), tenantIn('in')),
+    }).toEqual({ member: true, missing: false, other: false })
+  })
+})

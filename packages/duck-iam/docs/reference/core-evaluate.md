@@ -595,13 +595,23 @@ if (isUserSourcedValue(cond.value) && condVal === null) {
     detail: `operand reference ${JSON.stringify(cond.value)} resolved to nothing`,
   })
 }
+if (isUserSourcedValue(cond.value) && Array.isArray(condVal) && condVal.includes(null)) {
+  throwIamError('IAM_CONDITION_OPERAND_TYPE', {
+    field: cond.field,
+    operator: cond.operator,
+    detail: `operand reference ${JSON.stringify(cond.value)} resolved to a list that holds null`,
+  })
+}
 ```
 
 This is the fix for the canonical multi-tenant guard. `subject.attributes.tenant
 eq $resource.attributes.tenant` compared `null === null` and **allowed** a
 request carrying neither attribute, through the fully validated authoring path —
-the validator cannot type a `$`-reference, so it had nothing to say. A literal
-`value: null` is an author explicitly testing for null and still works.
+the validator cannot type a `$`-reference, so it had nothing to say. The list
+form had the same hole: an app writes `null` into a list for "none", as Postgres
+`array_agg` over a LEFT JOIN with no rows gives `{NULL}`, and `in` then matched
+every request that lacks the field. A literal `value: null`, or a literal list
+that holds `null`, is an author explicitly testing for null and still works.
 
 The engine injects `environment.now = Date.now()` (`ensureEnvNow`,
 `engine.libs.ts`) after `beforeEvaluate`, so a hook-pinned clock survives. A
@@ -636,7 +646,7 @@ never by string-matching `err.name`.
 
 | Code | Thrown when |
 |---|---|
-| `IAM_CONDITION_OPERAND_TYPE` | operand absent, wrongly typed, or a `$`-reference that resolved to nothing |
+| `IAM_CONDITION_OPERAND_TYPE` | operand absent, wrongly typed, or a `$`-reference that resolved to nothing or to a list that holds `null` |
 | `IAM_CONDITION_GROUP_INVALID` | group nested past `MAX_CONDITION_DEPTH`, not an object, carrying no recognised key, carrying more than one, or carrying another key beside its one; a leaf that also carries a group key; or an item in a list that is not an object, a hole included |
 | `IAM_CONDITION_ITEMS_NOT_ARRAY` | `all` / `any` / `none`'s value is not an array |
 | `IAM_CONDITION_OPERATOR_UNKNOWN` | the operator is not one of `ops`' own keys — an unknown name, a typo, or anything that is not text, such as the list `['eq']` |
@@ -779,8 +789,8 @@ only ever asked about a field it can compare.
 | `gte` | number | `f >= v` | `false` | throws |
 | `lt` | number | `f < v` | `false` | throws |
 | `lte` | number | `f <= v` | `false` | throws |
-| `in` | array of scalars | array field: any element in `v`; scalar field: `v.includes(f)` | `false` (`true` if `v` contains `null`) | throws, also for a type `v` does not hold |
-| `nin` | array of scalars | negation of `in` | **`true`** (unless `v` contains `null`) | throws, as `in` |
+| `in` | array of scalars | array field: any element in `v`; scalar field: `v.includes(f)` | `false` (`true` if `v` is a literal list that holds `null`) | throws, also for a type `v` does not hold |
+| `nin` | array of scalars | negation of `in` | **`true`** (unless `v` is a literal list that holds `null`) | throws, as `in` |
 | `contains` | scalar | `Array.isArray(f) && f.includes(v)` | `false` | throws, also for a list without `v`'s type |
 | `not_contains` | scalar | `f == null` → `true`; non-array `f` → `false`; else `!f.includes(v)` | **`true`** | throws, as `contains` |
 | `starts_with` | string | `typeof f === 'string' && f.startsWith(v)` | `false` | throws |
