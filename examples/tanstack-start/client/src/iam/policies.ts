@@ -1,14 +1,21 @@
 import { access } from "./config";
 
 /**
- * Per-workspace gate: every action runs only when the requester's workspace
- * matches the resource workspace. Demonstrates `resourceAttr` per-resource
- * narrowing on the post shape.
+ * Per-workspace gate: allows reading, updating, deleting and commenting on a
+ * post of the requester's own workspace. Demonstrates `resourceAttr`
+ * per-resource narrowing on the post shape.
+ *
+ * The rules of this policy are allows under `deny-overrides`, so any one that
+ * matches allows on its own. A rule that left out the workspace would let a
+ * user act on another workspace's posts. So every rule here, publishing and
+ * deleting a comment too, checks the workspace itself, and a request no rule
+ * allows is denied. Creating a post, reading a comment and the user resource
+ * have no rule here, so only the roles decide them.
  */
 const workspaceGate = access
 	.defineRule("workspace-gate")
 	.allow()
-	.on("read", "update", "delete", "publish", "comment")
+	.on("read", "update", "delete", "comment")
 	.of("post")
 	.when((w) =>
 		w.resourceAttr("workspaceId", "eq", "$subject.attributes.workspaceId"),
@@ -34,8 +41,10 @@ const denyDraftRead = access
 	.build();
 
 /**
- * Publishing window: editors can only publish between 09:00 and 23:59
- * (business hours). Admins bypass. Demonstrates env() + or().
+ * Publishing window: editors can only publish a post of their own workspace
+ * between 09:00 and 23:59 (business hours). Admins bypass the hours, not the
+ * workspace. A request with no hour is outside the window. Demonstrates env()
+ * + or().
  */
 const publishWindow = access
 	.defineRule("post.publish-window")
@@ -44,15 +53,17 @@ const publishWindow = access
 	.of("post")
 	.when((w) =>
 		w
-			.env("hour", "gte", 9)
-			.or((o) => o.role("admin").attr("tier", "eq", "pro")),
+			.resourceAttr("workspaceId", "eq", "$subject.attributes.workspaceId")
+			.or((o) => o.env("hour", "gte", 9).role("admin")),
 	)
 	.priority(50)
 	.build();
 
 /**
- * Comments are deletable by owner OR by editor+. Demonstrates nested `or` +
- * role() check.
+ * Comments of the requester's own workspace are deletable by their owner OR
+ * by editor+. The roles decide too, and only editor and admin grant deleting a
+ * comment, so an owner below editor still cannot. A comment's `workspaceId` is
+ * its post's. Demonstrates nested `or` + role() check.
  */
 const commentDelete = access
 	.defineRule("comment.delete")
@@ -60,12 +71,14 @@ const commentDelete = access
 	.on("delete")
 	.of("comment")
 	.when((w) =>
-		w.or((o) =>
-			o
-				.resourceAttr("ownerId", "eq", "$subject.id")
-				.role("editor")
-				.role("admin"),
-		),
+		w
+			.resourceAttr("workspaceId", "eq", "$subject.attributes.workspaceId")
+			.or((o) =>
+				o
+					.resourceAttr("ownerId", "eq", "$subject.id")
+					.role("editor")
+					.role("admin"),
+			),
 	)
 	.build();
 

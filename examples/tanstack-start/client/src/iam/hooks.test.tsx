@@ -243,3 +243,69 @@ describe("the publish button on the posts page", () => {
 		expect(update).not.toHaveBeenCalled();
 	});
 });
+
+// policies.ts promises that the workspace gate holds for every rule, and that
+// an editor publishes only from 09:00 while an admin may at any hour. These
+// check the engine against those promises, as the pages call it.
+describe("the blog policy keeps what its comments promise", () => {
+	const post = (id: string, workspaceId: AppScope, ownerId: string) => ({
+		type: "post" as const,
+		id,
+		attributes: { ownerId, published: false, workspaceId, tagCount: 1 },
+	});
+	const comment = (id: string, workspaceId: AppScope, ownerId: string) => ({
+		type: "comment" as const,
+		id,
+		attributes: { ownerId, postId: "p-1", workspaceId },
+	});
+	const at = (hour: number) => vi.setSystemTime(new Date(2026, 11, 22, hour));
+
+	test("Cara, an editor of workspace-beta, cannot publish a post of workspace-alpha", async () => {
+		at(12);
+		const p2 = post("p-2", "workspace-alpha", "u-bob");
+		expect(
+			await engine.can("u-cara", "publish", p2, undefined, "workspace-alpha"),
+		).toBe(false);
+	});
+
+	test("Cara cannot delete a comment of workspace-alpha", async () => {
+		at(12);
+		const c1 = comment("c-1", "workspace-alpha", "u-bob");
+		expect(
+			await engine.can("u-cara", "delete", c1, undefined, "workspace-alpha"),
+		).toBe(false);
+	});
+
+	test("an editor publishes in her own workspace from 09:00, not at 03:00", async () => {
+		const p3 = post("p-3", "workspace-beta", "u-cara");
+		at(3);
+		expect(
+			await engine.can("u-cara", "publish", p3, undefined, "workspace-beta"),
+		).toBe(false);
+		at(12);
+		expect(
+			await engine.can("u-cara", "publish", p3, undefined, "workspace-beta"),
+		).toBe(true);
+	});
+
+	test("an admin publishes in her own workspace at 03:00, and not in another at noon", async () => {
+		at(3);
+		const p1 = post("p-1", "workspace-alpha", "u-alice");
+		expect(
+			await engine.can("u-alice", "publish", p1, undefined, "workspace-alpha"),
+		).toBe(true);
+		at(12);
+		const p3 = post("p-3", "workspace-beta", "u-cara");
+		expect(
+			await engine.can("u-alice", "publish", p3, undefined, "workspace-beta"),
+		).toBe(false);
+	});
+
+	test("Cara deletes a comment under her own workspace's post", async () => {
+		at(12);
+		const c3 = comment("c-3", "workspace-beta", "u-cara");
+		expect(
+			await engine.can("u-cara", "delete", c3, undefined, "workspace-beta"),
+		).toBe(true);
+	});
+});

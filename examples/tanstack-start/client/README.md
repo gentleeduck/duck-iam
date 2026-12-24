@@ -12,15 +12,17 @@ and persists nothing across reloads.
   and a per-resource attribute map for `post`, `comment`, and `user`.
 - RBAC role tree: `guest → reader → author → editor → admin`.
 - ABAC policy bundle covering:
-  - **Workspace gate** — allows reading, updating, deleting, publishing and
-    commenting on a post of the subject's own workspace. Comments and users
-    have no workspace rule.
+  - **Workspace gate** — allows reading, updating, deleting and commenting
+    on a post of the subject's own workspace. Every rule of the policy checks
+    the workspace, so nothing in it reaches another workspace's posts or
+    comments. Creating a post, reading a comment and users have no rule, so
+    the roles alone decide them.
   - **Draft visibility** — drafts hidden from non-owners unless editor+.
-  - **Publish window** — also allows admins and pro-tier editors to publish
-    from 9am, whatever the post's workspace.
-  - **Comment delete** — names the owner, editors and admins. Only the editor
-    and admin roles grant deleting a comment, though, so an owner below
-    editor cannot.
+  - **Publish window** — editors publish a post of their own workspace from
+    9am to midnight. Admins may at any hour, still in their own workspace.
+  - **Comment delete** — names the owner, editors and admins, for a comment
+    of the subject's own workspace. Only the editor and admin roles grant
+    deleting a comment, though, so an owner below editor cannot.
 - TanStack Query hooks that cache decisions per
   `(subjectId, action, resource, scope)`.
 - `<Authorize>` component for declarative UI gating, plus `useCan` and
