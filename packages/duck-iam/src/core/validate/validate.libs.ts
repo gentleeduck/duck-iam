@@ -178,6 +178,19 @@ const RULE_KEYS: ReadonlySet<string> = new Set([
   'metadata',
 ])
 
+/**
+ * What a `null` in the operand does to a condition whose field reads `null` on every request, to add to its warning,
+ * or `''` when the operand holds none.
+ * SECURITY: `eq null` and `in` on a list that holds `null` are then true for every request, and `neq` and `nin` false,
+ * so an allow written so lets everyone in. Without this the warning reads as a condition that never holds.
+ */
+function nullOperandNote(operator: unknown, value: unknown): string {
+  const holdsNull = value === null || (Array.isArray(value) && value.includes(null))
+  if (!holdsNull || typeof operator !== 'string' || !['eq', 'in', 'neq', 'nin'].includes(operator)) return ''
+  const always = operator === 'eq' || operator === 'in'
+  return `; its operand holds null, so "${operator}" is ${always ? 'true' : 'false'} for every request`
+}
+
 /** Keys `POLICY_JSON_SCHEMA` declares on a leaf condition. */
 const CONDITION_KEYS: ReadonlySet<string> = new Set(['field', 'operator', 'value'])
 
@@ -227,7 +240,8 @@ export function validateConditionItem(input: unknown, path: string, issues: IamV
             'Indeterminate on every request: its policy votes deny if it carries any deny rule, and its default ' +
             'effect otherwise'
           : `Condition field "${obj.field}" does not resolve at evaluation time (expected a subject/resource/` +
-            'environment root or the shorthand action/scope, and no __proto__/constructor/prototype segment)',
+            'environment root or the shorthand action/scope, and no __proto__/constructor/prototype segment)' +
+            nullOperandNote(obj.operator, obj.value),
         path: `${path}.field`,
       })
     }

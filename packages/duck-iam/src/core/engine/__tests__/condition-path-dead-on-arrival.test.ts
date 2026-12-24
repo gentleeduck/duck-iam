@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import type { AccessControl } from '../../types'
+import { validatePolicy } from '../../validate'
 import { IamEngine } from '../engine'
 
 // `resolve` answers `null` for a path whose root is not subject/resource/environment, or whose segments include a
@@ -103,6 +104,36 @@ describe('a condition reading a path that can never resolve is reported', () => 
     const { engine, reported } = await build({ ...guard, rules })
     expect(await engine.can('u1', 'delete', POST)).toBe(true)
     expect(reported[0]).toMatch(/always true with "neq", "nin", "not_contains" or "not_exists"/)
+  })
+
+  // SECURITY: `eq null` and `in` on a list that holds `null` are true where the path reads `null`, so on such a path an
+  // allow lets in everyone. The advisory said "never true with eq or in", the opposite of what happens.
+  it('says that a null in the operand makes eq and in true for every request', async () => {
+    const tier: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'tier',
+      name: 'gold tier may delete',
+      rules: [
+        {
+          actions: ['delete'],
+          conditions: { all: [{ field: 'user.tier', operator: 'in', value: ['gold', null] }] },
+          effect: 'allow',
+          id: 'gold',
+          priority: 0,
+          resources: ['post'],
+        },
+      ],
+    }
+    const { engine, reported } = await build(tier)
+    expect(await engine.can('u1', 'delete', POST)).toBe(true)
+    expect(reported[0]).toMatch(/unless the operand is null or a list that holds null, which turns each answer round/)
+    const { issues } = validatePolicy(tier)
+    expect(issues).toEqual([
+      expect.objectContaining({
+        code: 'UNRESOLVABLE_FIELD',
+        message: expect.stringMatching(/its operand holds null, so "in" is true for every request/),
+      }),
+    ])
   })
 
   it('stays silent for a merely absent attribute, which only the request can know', async () => {
