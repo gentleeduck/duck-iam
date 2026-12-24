@@ -550,9 +550,10 @@ is polite enough not to interrupt a screen-reader user mid-sentence. In v2 the
 empty state carries a standing notice — *"This panel writes"* — before any
 subject is loaded.
 
-This is the panel that motivates the whole guard. `setAttributes` checks the shape
-of the bag it is handed (an object, at most 256 keys and 16 levels, no `__proto__`
-key) but not its values, and that bag came out of a textarea; `assignRole` grants
+This is the panel that motivates the whole guard. `setAttributes` refuses a bag no
+store keeps as written (not a plain object, more than 256 keys, a `__proto__` key,
+or a value that is not a scalar, a list of scalars or a flat record of them), but
+it does not check who may write it, and that bag came out of a textarea; `assignRole` grants
 a role to a subject with no authorization in front of it. Narrowing before the
 adapter is
 not politeness: `iamNarrowAttributes` also refuses a `__proto__` key outright,
