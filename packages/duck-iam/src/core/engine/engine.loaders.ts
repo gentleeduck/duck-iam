@@ -600,8 +600,8 @@ function holdsAnHeir(
  * SECURITY: a policy's `targets.roles` and a condition on `subject.roles` read the role ids the subject holds. Without
  * the inherited ones, a deny that targets one of them is skipped.
  * NOTE: roles that are not a list of text are passed on as they are. `beforeEvaluate` may repair them, and
- * `authorize()` closes what it returns, or refuses them. A role nothing defines is not reported, unlike in
- * {@link resolveSubject}: the ids come from the caller, and a report remembers each one.
+ * `authorize()` closes what it returns, or refuses them. A role nothing defines is reported by
+ * {@link reportUndefinedGiven}.
  */
 export function closedSubject(
   deps: IClosingDeps,
@@ -623,6 +623,31 @@ export function closedSubject(
     return roles === held ? subject : withRoles(subject, roles)
   }
   return withHeldRoles(subject, roles, closedScopedRows(deps, allRoles, byId, assigned) ?? [...assigned])
+}
+
+/**
+ * Reports each of `roles`, and each role of the grants in `scoped`, that no role in `allRoles` defines, as
+ * {@link resolveSubject} reports one a subject it loads holds. For a subject its caller built, as `authorize()` gets it.
+ * Ids that are not text are left to the check, which refuses them.
+ * PERF: a lookup per role, and no allocation while each is defined.
+ */
+export function reportUndefinedGiven(
+  deps: Pick<IIamLoaderDeps<string, string, string, string>, 'reportUndefinedAssignedRole'>,
+  subjectId: string,
+  allRoles: readonly AccessControl.IRole[],
+  roles: readonly unknown[],
+  scoped: unknown,
+): void {
+  const byId = rolesById(allRoles)
+  for (let i = 0; i < roles.length; i++) {
+    const role = roles[i]
+    if (typeof role === 'string' && !byId.has(role)) deps.reportUndefinedAssignedRole(subjectId, role)
+  }
+  if (!Array.isArray(scoped)) return
+  for (let i = 0; i < scoped.length; i++) {
+    const role: unknown = scoped[i]?.role
+    if (typeof role === 'string' && !byId.has(role)) deps.reportUndefinedAssignedRole(subjectId, role)
+  }
 }
 
 /** Whether `refuse` takes `items`. PERF: once per load, not per check, and cheap next to a table build. */

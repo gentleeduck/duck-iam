@@ -239,7 +239,7 @@ It also receives reports about rows that load fine and can never do what they sa
 - a policy whose `targets` let through no request that its own rules match;
 - a rule with an empty action or resource list, or a condition that is false for every request;
 - a condition on a path that never resolves, or on a field with an empty segment, which is Indeterminate on every request;
-- a subject who holds a role nothing defines. Here the second argument is the role's id.
+- a subject who holds a role nothing defines, one the engine loaded or one you handed to `authorize()`. Here the second argument is the role's id. Each id is reported once; past 1,024 ids the engine forgets those it reported and reports each again.
 
 Without the hook, each of these is one `console.warn`.
 

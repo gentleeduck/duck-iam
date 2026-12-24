@@ -149,3 +149,57 @@ describe('a subject holding a role nothing defines is reported, not silent', () 
     expect(await engine.can('u1', 'delete', POST)).toBe(true)
   })
 })
+
+// A subject handed to authorize() holds the roles its caller gave. One no stored role defines confers nothing it
+// inherits, as for a subject the engine loads, so it is reported the same way.
+describe('a subject handed to authorize() that holds a role nothing defines is reported', () => {
+  const given = (roles: string[], scopedRoles?: { role: string; scope: string }[]) => ({
+    action: 'delete',
+    resource: POST,
+    subject: { attributes: {}, id: 'u1', roles, ...(scopedRoles === undefined ? {} : { scopedRoles }) },
+  })
+
+  it.each([
+    ['no hook', {}],
+    ['beforeEvaluate wired', { beforeEvaluate: (req: never) => req }],
+  ])('reports the role, with %s', async (_label, hooks) => {
+    const reported: string[] = []
+    const engine = new IamEngine({
+      adapter: new SplitAdapter([CONTRACTOR, EDITOR], []),
+      hooks: { ...hooks, onPolicyError: (e: Error, id: string) => reported.push(`${id}|${e.message}`) },
+      mode: 'production',
+    })
+    expect(await engine.authorize(given(['staff', 'editor']))).toBe(true)
+    expect(reported).toEqual([
+      'staff|[@gentleduck/iam:engine] subject "u1" holds role "staff", which no stored role defines. The id still ' +
+        'matches a rule naming it, but its `inherits` cannot be walked, so every role it confers is absent - ' +
+        'including one a deny targets. Restore the role or revoke the grant.',
+    ])
+  })
+
+  it('reports a scoped grant of a role nothing defines', async () => {
+    const { engine, reported } = build([CONTRACTOR, EDITOR], [])
+    await engine.authorize({ ...given(['editor'], [{ role: 'staff', scope: 'org-1' }]), scope: 'org-1' })
+    expect(reported).toHaveLength(1)
+    expect(reported[0]).toContain('staff|')
+  })
+
+  it('stays silent when every role is defined', async () => {
+    const { engine, reported } = build([CONTRACTOR, EDITOR, STAFF], [])
+    expect(await engine.authorize(given(['staff', 'editor'], [{ role: 'contractor', scope: 'org-1' }]))).toBe(false)
+    expect(reported).toEqual([])
+  })
+
+  // SECURITY: the ids come from the caller, so what was reported is forgotten past a bound, and a caller that passes
+  // a new id on every call cannot grow the engine's memory without end.
+  it('forgets what it reported past 1024 role ids, and reports again', async () => {
+    const { engine, reported } = build([CONTRACTOR, EDITOR], [])
+    const many = Array.from({ length: 1025 }, (_, i) => `r${i}`)
+    await engine.authorize(given(many))
+    expect(reported).toHaveLength(1025)
+    await engine.authorize(given(['r1024']))
+    expect(reported).toHaveLength(1025)
+    await engine.authorize(given(['r0']))
+    expect(reported).toHaveLength(1026)
+  })
+})

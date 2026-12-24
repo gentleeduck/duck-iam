@@ -338,7 +338,10 @@ their places and the inherited ones are appended, so a condition that reads one
 by its place still finds it. A subject whose roles inherit nothing is passed on
 as it is. Up to 6.0.0 there was no closure here, so a deny whose `targets.roles`
 or `subject.roles` condition names an inherited role was skipped. A role nothing
-defines is not reported here, since the ids come from the caller.
+defines, given or in a scoped role given, is reported to `onPolicyError` as for a
+subject the engine loads (`reportUndefinedGiven`). Up to 6.0.0 it was not. The
+ids come from the caller, so the engine remembers at most 1,024 ids it reported,
+and past that forgets them and reports each again when it is seen.
 
 The roles are closed at `N`, over the role list that the rows the check
 evaluates were made from, after the last read (`_evaluated`). The table is
@@ -769,7 +772,7 @@ configuration mistake throws.
 | A rule's condition reads a path that can never resolve | **not a deny** — `resolve` answers `null` for every request, so the condition has one fixed answer: never true with `eq` or `in`, always true with `neq`, `nin`, `not_contains` and `not_exists`, unless the operand is `null` or a list that holds `null`, which turns each answer round, so an allow lets everyone in | `onPolicyError` once per policy, rule and path, else one `console.warn` |
 | A rule's condition reads a field with an empty segment, such as `resource.attributes.tenant.` | Indeterminate on every request, for every operator: deny if the **policy** carries any deny rule, else the `defaultEffect` vote. `resolve` reads such a path as nothing, even where the request holds a key `''`, as it reads a `$` reference with one, so no request can steer it | at load, `onPolicyError` once per policy, rule and path, else one `console.warn`; at each check, `onPolicyError` as for any policy that throws |
 | A rule is unreachable from its own contents (empty `actions`/`resources`, an empty `any`, `in` against an empty list) | **not a deny** — no request can reach the rule | `onPolicyError` once per policy and rule, else one `console.warn` |
-| A subject holds a role nothing defines | **not a deny** — the id stays an effective role, but its `inherits` are unwalkable, so a deny targeting a role it conferred retires | `onPolicyError` once per role id, else one `console.warn` |
+| A subject holds a role nothing defines, one the engine loads or one handed to `authorize` | **not a deny** — the id stays an effective role, but its `inherits` are unwalkable, so a deny targeting a role it conferred retires | `onPolicyError` once per role id, else one `console.warn`. Past 1,024 ids the engine forgets those it reported and reports each again |
 | A stored policy or role cannot be read, so the compiled table cannot be built | `false` for every request until fixed. `explain()` throws | `onError`, plus `onPolicyError` for `IAM_POLICY_COMPILE_FAILED`. Without that hook, and for anything else, one `console.error` |
 | The stored rows name more than `IAM_MAX_TABLE_PAIRS` (1,000,000) pairs of an action and a resource, each entry in the index of a policy with a wildcard counted as twelve | `false` for every request until fixed, `'first-applicable'` too. `explain()` throws. The admin refuses a write that would get there | `onError` with `IAM_TABLE_TOO_LARGE`, plus one `console.error` |
 | Development table/interpreter disagreement | `false` + `console.error` | `onError` |

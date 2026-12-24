@@ -204,9 +204,10 @@ describe('a subject handed straight to authorize()', () => {
       }
       expect(await allowed('read', ['ghost', 'reader', 'reader'])).toBe(true)
       expect(await allowed('read', ['ghost', 'ghost'])).toBe(false)
-      expect(reported).toEqual([])
+      // The role nothing defines is reported once, as for a subject the engine loads.
+      expect(reported).toEqual(['ghost'])
       expect(await allowed('edit', ['editor', 'ghost', 'editor'])).toBe(false)
-      expect(reported).toEqual(['__rbac__'])
+      expect(reported).toEqual(['ghost', '__rbac__'])
     },
   )
 

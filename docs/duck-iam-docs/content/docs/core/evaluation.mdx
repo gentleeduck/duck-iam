@@ -252,7 +252,7 @@ The table holds any number of roles, and a check costs the same however many the
 | Hook | When | Can it change the decision? |
 | --- | --- | --- |
 | `beforeEvaluate(request)` | before the clock is defaulted and policies are loaded | yes - it returns the request that gets evaluated |
-| `onPolicyError(err, policyId)` | a policy threw or cannot be read, a rule or target can never match, or a subject holds a role nobody defined (the second argument is then the role id) | no - a policy that threw has already voted deny if it carries a deny rule, otherwise `defaultEffect` |
+| `onPolicyError(err, policyId)` | a policy threw or cannot be read, a rule or target can never match, or a subject, loaded or handed to `authorize()`, holds a role nobody defined (the second argument is then the role id) | no - a policy that threw has already voted deny if it carries a deny rule, otherwise `defaultEffect` |
 | `afterEvaluate(request, decision)` | after the decision is final. When the evaluation itself threw, only `permissions()` fires it | no |
 | `onDeny(request, decision)` | as `afterEvaluate`, for a deny | no |
 | `onError(err, request)` | the evaluation threw, or the subject could not be loaded | no - the engine has already failed closed |

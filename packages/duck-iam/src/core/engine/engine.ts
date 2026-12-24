@@ -68,6 +68,7 @@ import {
   mergePolicies,
   rbacPolicyOf,
   rederivedSubject,
+  reportUndefinedGiven,
   resolveSubject,
   rolesMergedInto,
 } from './engine.loaders'
@@ -109,6 +110,9 @@ interface ICheckSignals {
   /** With `beforeEvaluate`: what the subject held before the engine closed it, and what the hook was handed. */
   handed: IHandedRoles | undefined
 }
+
+/** The most role ids no role defines that an engine remembers having reported; see `_reportUndefinedAssignedRole`. */
+const MAX_REPORTED_UNDEFINED_ROLES = 1024
 
 /** What one evaluation answers, and the request it evaluated, which the trailing hooks are handed. */
 interface IVerdict<TAction extends string, TResource extends string, TScope extends string> {
@@ -666,8 +670,12 @@ export class IamEngine<
    * naming it still matches; what is gone is everything it inherits, and with it any deny targeting those.
    */
   private _reportUndefinedAssignedRole(subjectId: string, roleId: string): void {
-    if (this._reportedUndefinedRoles.has(roleId)) return
-    this._reportedUndefinedRoles.add(roleId)
+    const reported = this._reportedUndefinedRoles
+    if (reported.has(roleId)) return
+    // SECURITY: the ids of a subject handed to `authorize()` come from its caller, which may pass a new one on every
+    // call. Past the bound what was reported is forgotten, and reported again when seen, so memory stays bounded.
+    if (reported.size >= MAX_REPORTED_UNDEFINED_ROLES) reported.clear()
+    reported.add(roleId)
     const err = new Error(
       `[@gentleduck/iam:engine] subject ${JSON.stringify(subjectId)} holds role ${JSON.stringify(roleId)}, which no ` +
         'stored role defines. The id still matches a rule naming it, but its `inherits` cannot be walked, so every ' +
@@ -1067,8 +1075,13 @@ export class IamEngine<
     const deps = this._loaderDeps()
     let subject = req.subject
     if (signals.handed !== undefined) {
-      subject = rederivedSubject(deps, subject, allRoles, signals.handed, true, scope, signals.loaded !== undefined)
+      const handed = signals.handed
+      if (signals.loaded === undefined) {
+        reportUndefinedGiven(deps, subject.id, allRoles, handed.given, handed.givenScoped)
+      }
+      subject = rederivedSubject(deps, subject, allRoles, handed, true, scope, signals.loaded !== undefined)
     } else if (signals.close) {
+      reportUndefinedGiven(deps, subject.id, allRoles, subject.roles, subject.scopedRoles)
       subject = closedSubject(deps, subject, allRoles, scope != null)
       // PERF: spares most subjects the call. Only an empty list is passed over: what is no list must be refused.
       if (scope != null && subject.scopedRoles?.length !== 0) {
