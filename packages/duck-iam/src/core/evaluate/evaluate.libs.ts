@@ -304,9 +304,13 @@ const checkedRules = new WeakMap<readonly AccessControl.IRule[], readonly Access
  * which take a policy on every call.
  * SECURITY: they accepted half a surrogate pair, which the engine refuses, so a deny that targets `r\uD800` answered
  * one way through them and another through the engine.
+ * SECURITY: the rule index is cached on the `rules` array, and read again only when its length or the algorithm
+ * changed. A rule swapped for another in place, a splice that kept the length or a reorder left the fast path answering
+ * from the old rules, so the index is dropped here whenever the array holds other rules than at the last call.
  * PERF: the rules are walked again only when the array holds other rules than when it was last walked, so a call costs
- * one comparison per rule. The `id` and the `targets` are read every call. A rule changed in place is not seen, as the
- * rule index does not see it either; see `evaluation.mdx`.
+ * one comparison per rule, in the loop that reads them anyway. The `id` and the `targets` are read every call. A rule
+ * whose own fields change in place is not seen, by this or by the index; see `evaluation.mdx`. The engine copies the
+ * rules it indexes, so it does not pay for this.
  */
 export function assertPolicyAsTheEngine(policy: AccessControl.IPolicy, index = 0): void {
   refuseNonObjectPolicy(policy, index)
@@ -320,6 +324,7 @@ export function assertPolicyAsTheEngine(policy: AccessControl.IPolicy, index = 0
     return
   }
   assertWellFormedPolicyText(policy)
+  indexCache.delete(rules)
   checkedRules.set(rules, rules.slice())
 }
 
@@ -641,7 +646,17 @@ export function indexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRule
   const rules = policy.rules
   const cached = indexCache.get(rules)
   if (cached && cached.length === rules.length && cached.algorithm === policy.algorithm) return cached.index
+  const idx = buildPolicyIndex(policy)
+  indexCache.set(rules, { algorithm: policy.algorithm, index: idx, length: rules.length })
+  return idx
+}
 
+/**
+ * A new {@link Evaluate.IPolicyRuleIndex} for a policy, which no cache holds: `iamIndexPolicy` hands this one out.
+ * SECURITY: it handed out the cached index, whose maps a caller could change, and the fast path then answered from
+ * them: clearing a bucket that held a deny turned it into an allow.
+ */
+export function buildPolicyIndex(policy: AccessControl.IPolicy): Evaluate.IPolicyRuleIndex {
   const byActionResource = new Map<string, Map<string, Evaluate.IIndexedRule[]>>()
   const byActionWildcardResource = new Map<string, Evaluate.IIndexedRule[]>()
   const byResourceWildcardAction = new Map<string, Evaluate.IIndexedRule[]>()
@@ -770,7 +785,7 @@ export function indexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRule
     }
   }
 
-  const idx: Evaluate.IPolicyRuleIndex = {
+  return {
     byActionResource,
     byActionWildcardResource,
     byResourceWildcardAction,
@@ -778,8 +793,6 @@ export function indexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRule
     precomputed,
     mayThrow,
   }
-  indexCache.set(rules, { algorithm: policy.algorithm, index: idx, length: rules.length })
-  return idx
 }
 
 /**

@@ -2,7 +2,8 @@ import { IAM_RESERVED_REFUSAL_REASON, iamIsReservedRefusal } from '../../shared/
 import { ensureEnvNow } from '../engine/engine.libs'
 import type { AccessControl, IamRequest } from '../types'
 import { evaluate, evaluatePolicy, evaluatePolicyFast, type IEvalSignals, type IVoteSource } from './evaluate'
-import { assertFailOpenOptIn, assertPolicyAsTheEngine, assertReadableRequest } from './evaluate.libs'
+import { assertFailOpenOptIn, assertPolicyAsTheEngine, assertReadableRequest, buildPolicyIndex } from './evaluate.libs'
+import type { Evaluate } from './evaluate.types'
 
 type Caches = { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> }
 
@@ -89,4 +90,12 @@ export function iamEvaluatePolicyFast(
   }
   assertPolicyAsTheEngine(policy)
   return evaluatePolicyFast(policy, req, defaultEffect, caches, voteSource, onRuleError)
+}
+
+/**
+ * The rule index the fast path builds for a policy, for the caller to read. A new one each call: the fast path keeps
+ * its own, so nothing done to this one changes what it answers.
+ */
+export function iamIndexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRuleIndex {
+  return buildPolicyIndex(policy)
 }

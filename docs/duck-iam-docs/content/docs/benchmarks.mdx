@@ -233,7 +233,7 @@ const request: IamRequest.IAccessRequest<Action, Resource> = {
 const allowed = iamEvaluatePolicyFast(policy, request) // boolean | null
 ```
 
-`iamEvaluatePolicyFast` returns `null` for NotApplicable (the policy's targets did not match), which is why it is `boolean | null` and not `boolean`. The `iam`-prefixed name is the public one: the raw `evaluatePolicyFast` is deliberately not re-exported, because it carries no `allowFailOpen` gate. `IPolicy.name`, `IRule.priority`, `IRule.conditions`, `ISubject.attributes`, and `IResource.attributes` are all required, and `conditions` must name one of `all` / `any` / `none`; a bare `{}` is a type error. Everything you do not import drops out: `IamEngine`, `explain`, the builder, the config layer, the validator, and every adapter.
+`iamEvaluatePolicyFast` returns `null` for NotApplicable (the policy's targets did not match), which is why it is `boolean | null` and not `boolean`. It keeps the policy's index for as long as its `rules` array holds the same rule objects, so reuse the policy object rather than build one per call, and give it a new rule object rather than edit one in place: an edit inside a rule is not seen. The `iam`-prefixed name is the public one: the raw `evaluatePolicyFast` is deliberately not re-exported, because it carries no `allowFailOpen` gate. `IPolicy.name`, `IRule.priority`, `IRule.conditions`, `ISubject.attributes`, and `IResource.attributes` are all required, and `conditions` must name one of `all` / `any` / `none`; a bare `{}` is a type error. Everything you do not import drops out: `IamEngine`, `explain`, the builder, the config layer, the validator, and every adapter.
 
 ## Why CASL is faster, and when that matters
 

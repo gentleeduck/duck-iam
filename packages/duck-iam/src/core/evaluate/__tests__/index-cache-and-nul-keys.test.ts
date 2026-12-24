@@ -3,6 +3,7 @@ import { tableVerdict } from '../../../test/table-verdict'
 import type { AccessControl, IamRequest } from '../../types'
 import { evaluate, evaluatePolicyFast } from '../evaluate'
 import { indexPolicy } from '../evaluate.libs'
+import { iamEvaluate, iamEvaluatePolicyFast, iamIndexPolicy } from '../index'
 
 /** An embedded NUL, built rather than written so the file stays greppable. */
 const NUL = String.fromCharCode(0)
@@ -81,6 +82,62 @@ describe('indexPolicy memo tracks the rules array, not the policy object', () =>
       rules: [rule('r-allow', 'read', 'post')],
     }
     expect(indexPolicy(policy)).toBe(indexPolicy(policy))
+  })
+})
+
+// The cache saw an append, through `length`, but not a rule swapped for another in place: the public fast path kept
+// answering from the old rules.
+describe('iamEvaluatePolicyFast answers from the rules the array holds now', () => {
+  const allow = rule('r-allow', 'read', 'post')
+  const deny = rule('r-deny', 'read', 'post', 'deny')
+  const other = rule('r-other', 'write', 'post')
+  const req = request('read', 'post')
+
+  it.each([
+    [
+      'a rule replaced by index',
+      (rules: AccessControl.IRule[]) => {
+        rules[0] = deny
+      },
+    ],
+    [
+      'a splice that keeps the length',
+      (rules: AccessControl.IRule[]) => {
+        rules.splice(1, 1, deny)
+      },
+    ],
+    [
+      'a pop and a push',
+      (rules: AccessControl.IRule[]) => {
+        rules.pop()
+        rules.push(deny)
+      },
+    ],
+  ])('after %s', (_, change) => {
+    const rules: AccessControl.IRule[] = [allow, other]
+    const policy: AccessControl.IPolicy = { algorithm: 'deny-overrides', id: 'p', name: 'p', rules }
+    expect(iamEvaluatePolicyFast(policy, req)).toBe(true)
+    change(rules)
+    expect(iamEvaluatePolicyFast(policy, req)).toBe(false)
+    expect(iamEvaluatePolicyFast(policy, req)).toBe(iamEvaluate([policy], req).allowed)
+  })
+
+  it('after a reorder under first-match', () => {
+    const rules: AccessControl.IRule[] = [allow, deny]
+    const policy: AccessControl.IPolicy = { algorithm: 'first-match', id: 'p', name: 'p', rules }
+    expect(iamEvaluatePolicyFast(policy, req)).toBe(true)
+    rules.reverse()
+    expect(iamEvaluatePolicyFast(policy, req)).toBe(false)
+  })
+
+  it('whatever a caller does to the index iamIndexPolicy hands out', () => {
+    const policy: AccessControl.IPolicy = { algorithm: 'deny-overrides', id: 'p', name: 'p', rules: [allow, deny] }
+    expect(iamEvaluatePolicyFast(policy, req)).toBe(false)
+    const index = iamIndexPolicy(policy)
+    index.byActionResource.clear()
+    index.precomputed.clear()
+    index.precomputed.set('read', new Map([['post', true]]))
+    expect(iamEvaluatePolicyFast(policy, req)).toBe(false)
   })
 })
 

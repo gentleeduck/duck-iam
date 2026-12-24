@@ -341,7 +341,7 @@ function iamIndexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRuleInde
 | `iamEvaluate` | `IDecision` | Reference implementation. Throws `IAM_POLICY_COMPILE_FAILED` for a policy that cannot be read; a policy that throws while it is evaluated is Indeterminate and goes to `onPolicyError`. |
 | `iamEvaluatePolicy` | `IDecision` | One policy. `applicable: false` marks NotApplicable. Throws for a bad policy. |
 | `iamEvaluatePolicyFast` | `boolean \| null` | `null` means NotApplicable. Throws for a bad policy. |
-| `iamIndexPolicy` | `Evaluate.IPolicyRuleIndex` | Builds (and `WeakMap`-caches) the rule index the fast path uses. |
+| `iamIndexPolicy` | `Evaluate.IPolicyRuleIndex` | Builds the rule index the fast path uses, for you to read. A new one each call: the fast path keeps its own, so a change to this one does not reach it. |
 
 The first three throw `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` for a `defaultEffect` of `'allow'` unless `allowFailOpen` is `true`, as the engine does. Only the boolean `true` opts in: an `allowFailOpen` that is no boolean, such as the text `'false'`, and a `defaultEffect` other than `'allow'` or `'deny'` throw `IAM_ENGINE_INVALID_CONFIG`. They throw `IAM_VALIDATION_FAILED` for a request that `authorize()` refuses before any policy, as one that holds a list where text belongs, and `IAM_POLICY_COMPILE_FAILED` for a policy the engine's load refuses, including one that holds half of a UTF-16 surrogate pair where a store compares text. They deny the reserved refusal token `'unknown'` before any policy, as the engine does: `iamEvaluate` and `iamEvaluatePolicy` answer the engine's deny, with `failure: 'input'`, and `iamEvaluatePolicyFast` answers `false`. They give a request with no `environment.now`, or a `now` of `null`, the current time, with the engine's own helper. Before 6.0.1 they did none of these three, so a `'*'` grant allowed what `iamDefaultResource` maps to the token, and a deny on `environment.now` read nothing and was skipped.
 
@@ -354,6 +354,8 @@ The optional `signals` parameter is an out-parameter, not a returned value. The 
 | `Evaluate.Combiner` | Signature of a combining-algorithm implementation. |
 | `Evaluate.IIndexedRule` | A rule plus its set of actions, whether it has conditions, and its place in the policy. |
 | `Evaluate.IPolicyRuleIndex` | The four buckets (`byActionResource`, `byActionWildcardResource`, `byResourceWildcardAction`, `wildcardBoth`), the `precomputed` result map, and `mayThrow`: whether a condition of the policy can throw. |
+
+The fast path keeps the index of a policy per `rules` array. Before each call the three wrappers compare the array with the rules it held at their last call, and build the index again when it holds other rules, so replacing a rule by index, a splice, a push or a reorder is seen. A change to the fields of a rule object itself is not: give the policy a new rule object, or a new `rules` array, rather than editing a rule in place. Up to 6.0.0 only a change of length or algorithm was seen.
 
 The index keys literal rules by action and then by resource. A rule with an expansive pattern on one side is bucketed by whichever side is still literal, so a request only scans the rules whose literal side already matches. Rules that are expansive on both sides stay a linear scan. When a policy has no expansive patterns at all, unconditional rules are folded into `precomputed`, giving an O(1) answer with no rule scan.
 

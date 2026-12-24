@@ -307,7 +307,7 @@ The cache and the permission-key helpers are the exception: they come from `@gen
 | `iamChosenWhen` | function | Resolves which builder a condition callback meant - the one it was given or the one it returned - and throws when both carry conditions |
 | `iamEvaluate` | function | Evaluation of a policy set, with the deciding rule and the reason |
 | `iamEvaluatePolicy` / `iamEvaluatePolicyFast` | function | Full and fast-path evaluation of a single policy |
-| `iamIndexPolicy` | function | Builds the `Evaluate.IPolicyRuleIndex` for a policy |
+| `iamIndexPolicy` | function | Builds the `Evaluate.IPolicyRuleIndex` for a policy, a new one each call, apart from the one the fast path keeps |
 | `iamMatchesUnconditionally` | function | `true` when a rule matches without evaluating conditions - the precompute test |
 | `iamEvalConditionGroup` | function | Evaluates a condition tree; fails closed past `IAM_MAX_CONDITION_DEPTH` |
 | `iamEvalCondition` | function | Evaluates one leaf condition |

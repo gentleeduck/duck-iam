@@ -343,7 +343,14 @@ in production, and in development the interpreter answers it alone.
 ## 4. The rule index and the fast path's decision order
 
 `indexPolicy` (`evaluate.libs.ts`) builds a
-`Evaluate.IPolicyRuleIndex` once per rules array and memoizes it in a `WeakMap`.
+`Evaluate.IPolicyRuleIndex` once per rules array and memoizes it in a `WeakMap`,
+read again when the array's length or the algorithm changes. The public wrappers
+also drop it when the array holds other rules than at their last call
+(`assertPolicyAsTheEngine`), so a rule replaced by index, a splice that keeps the
+length or a reorder is seen; a rule object edited in place is not. The engine
+indexes copies of the rules it loaded, so it never meets either. `iamIndexPolicy`
+hands out a new index (`buildPolicyIndex`), never the cached one, so a caller who
+changes it cannot change what the fast path answers.
 The bucket layout, the `O(A + R + B)` cost argument and a worked example are in
 [`../compiled-engine-explained.md`](../compiled-engine-explained.md#4-deep-dive-wildcard-buckets)
 and are not repeated here. What matters at this level:
