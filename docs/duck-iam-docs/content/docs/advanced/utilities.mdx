@@ -241,6 +241,12 @@ A `null` here is indistinguishable from a genuinely-null attribute, which is why
 `validatePolicy` warns with `UNRESOLVABLE_FIELD` at authoring time rather than leaving you
 to debug it at request time. See [validation](/duck-iam/advanced/validation).
 
+`resolve` throws `IAM_VALIDATION_FAILED` (`kind: 'request'`) for a path that reads an
+inherited value, or below a value that is there and is no object. With `meta` sent as the
+text `'{"locked":true}'`, `resolve(request, 'resource.attributes.meta.locked')` throws; up to
+6.0.0 it answered `null`, so a deny on that field never fired. A missing or `null` parent is
+still `null`.
+
 ### `PATH_CACHE_MAX` and `clearPathCache`
 
 ```ts

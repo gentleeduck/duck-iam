@@ -98,7 +98,8 @@ export function readField(node: object, key: string, path: string): unknown {
  * @param path - Dot-path starting with an allowed root, or the `action` / `scope` shorthand.
  * @param caches - Optional per-Engine path-segment cache; falls back to the module-global one.
  * @returns The resolved attribute value, or `null` when the path is invalid, missing or off-contract.
- * @throws `IAM_VALIDATION_FAILED` when the path leads to a value that is inherited.
+ * @throws `IAM_VALIDATION_FAILED` when the path leads to a value that is inherited, or reads below a value that is there
+ * and is no object, such as text.
  */
 export function resolve(
   request: IamRequest.IAccessRequest,
@@ -115,7 +116,8 @@ export function resolve(
  * What the request holds at `path`, whatever it is, or `null` when the path is invalid or missing.
  * SECURITY: for the conditions alone. A `Date` there is present, and reading it as missing let `deletedAt not_exists`
  * allow a deleted row.
- * @throws `IAM_VALIDATION_FAILED` when the path leads to a value that is inherited.
+ * @throws `IAM_VALIDATION_FAILED` when the path leads to a value that is inherited, or reads below a value that is there
+ * and is no object, such as text.
  */
 export function resolveHeld(
   request: IamRequest.IAccessRequest,
@@ -131,11 +133,28 @@ export function resolveHeld(
 
   let node: unknown = request
 
-  for (const seg of segments) {
-    if (node == null || typeof node !== 'object') return null
-    node = readField(node, seg, path)
+  for (let i = 0; i < segments.length; i++) {
+    if (node == null) return null
+    if (typeof node !== 'object') refuseReadBelow(path, segments, i, node)
+    node = readField(node, segments[i] as string, path)
   }
   return node ?? null
+}
+
+/**
+ * Throws `IAM_VALIDATION_FAILED` for a path that reads below `node`, a value that is there and is no object, at
+ * `segments[i - 1]`.
+ * SECURITY: read as missing, a record that arrived as JSON text turned off every deny on a field inside it, and the
+ * request chooses how it sends one. A missing or `null` parent is still missing.
+ */
+function refuseReadBelow(path: string, segments: readonly string[], i: number, node: unknown): never {
+  const kind = typeof node === 'string' ? 'text' : `a ${typeof node}`
+  throwIamError('IAM_VALIDATION_FAILED', {
+    issues: [
+      `\`${path}\` reads below \`${segments.slice(0, i).join('.')}\`, which is ${kind} and not an object; parse it before the check`,
+    ],
+    kind: 'request',
+  })
 }
 
 /**

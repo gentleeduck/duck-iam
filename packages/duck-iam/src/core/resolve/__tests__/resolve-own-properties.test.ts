@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { IamMemoryAdapter } from '../../../adapters/memory'
+import { IamEngine } from '../../engine'
 import { type IamError, metaOf } from '../../errors'
 import { evaluate } from '../../evaluate/evaluate'
 import type { AccessControl, IamRequest } from '../../types'
-import { resolve } from '../resolve'
+import { resolve, resolveHeld } from '../resolve'
 
 // `resolve` reads what an object holds itself, and the getters of its class. `Object.prototype` members never resolve,
 // so `exists` asks whether the request carries the attribute.
@@ -131,6 +133,76 @@ describe('resolve refuses any other inherited value', () => {
       expect(problemOf(`resource.attributes.${field}`)).toEqual({ issues: [inherited], kind: 'request' })
     }
     expect(problemOf('resource.attributes.missing')).toBeNull()
+  })
+})
+
+// SECURITY: a path that reads below a value that is there and is no object, such as a record that arrived as JSON text,
+// read as missing. So a deny on `resource.attributes.meta.locked` never fired for a request that sent `meta` as text,
+// and the request chooses that. It is refused as an inherited value is.
+describe('resolve refuses a path that reads below a value that is no object', () => {
+  const problemOf = (meta: unknown, path = 'resource.attributes.meta.locked'): unknown => {
+    try {
+      return resolveHeld(withAttributes({ meta }), path)
+    } catch (err) {
+      return metaOf(err as IamError, 'IAM_VALIDATION_FAILED')
+    }
+  }
+
+  it.each([
+    ['text', '{"locked":true}', 'text'],
+    ['a number', 7, 'a number'],
+    ['a boolean', true, 'a boolean'],
+    ['a function', () => 1, 'a function'],
+  ])('below %s', (_what, meta, named) => {
+    expect(problemOf(meta)).toEqual({
+      issues: [
+        `\`resource.attributes.meta.locked\` reads below \`resource.attributes.meta\`, which is ${named} and not an object; parse it before the check`,
+      ],
+      kind: 'request',
+    })
+    expect(() => resolve(withAttributes({ meta }), 'resource.attributes.meta.locked')).toThrow('IAM_VALIDATION_FAILED')
+  })
+
+  it('CONTROL: a missing or null parent is still missing, and a value at the end is read', () => {
+    expect(problemOf(undefined)).toBeNull()
+    expect(problemOf(null)).toBeNull()
+    expect(problemOf({ locked: true })).toBe(true)
+    expect(problemOf('{"locked":true}', 'resource.attributes.meta')).toBe('{"locked":true}')
+    expect(problemOf(['a', 'b'], 'resource.attributes.meta.1')).toBe('b')
+    expect(problemOf({}, 'resource.attributes.meta.locked.deeper')).toBeNull()
+  })
+
+  it('a deny on such a path denies, in either mode, residual or not', async () => {
+    const answers = async (meta: unknown) => {
+      const out: boolean[] = []
+      for (const resources of [['post'], ['*']]) {
+        const policy: AccessControl.IPolicy = {
+          algorithm: 'deny-overrides',
+          id: 'p1',
+          name: 'locked posts are closed',
+          rules: [
+            { actions: ['read'], conditions: { all: [] }, effect: 'allow', id: 'open', priority: 0, resources },
+            {
+              actions: ['read'],
+              conditions: { all: [{ field: 'resource.attributes.meta.locked', operator: 'eq', value: true }] },
+              effect: 'deny',
+              id: 'locked',
+              priority: 0,
+              resources,
+            },
+          ],
+        }
+        for (const mode of ['development', 'production'] as const) {
+          const engine = new IamEngine({ adapter: new IamMemoryAdapter({ policies: [policy] }), cacheTTL: 0, mode })
+          out.push(await engine.can('u1', 'read', { attributes: { meta } as never, id: 'p', type: 'post' }))
+        }
+      }
+      return out
+    }
+    expect(await answers('{"locked":true}')).toEqual([false, false, false, false])
+    // CONTROL: the same record as an object is read, so `false` above is the refusal.
+    expect(await answers({ locked: false })).toEqual([true, true, true, true])
+    expect(await answers({ locked: true })).toEqual([false, false, false, false])
   })
 })
 

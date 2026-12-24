@@ -136,7 +136,7 @@ The second form is the useful one: with an array on both sides, `in` is an overl
 
 ## A `$` path that resolves to nothing is refused
 
-`resolve()` never throws: an unknown root, a blocked segment, a typo, or an attribute the request did not carry all produce `null`. What happens next depends on which side of the condition the `null` is on, and the two sides are treated differently on purpose.
+`resolve()` does not throw for a path that finds nothing: an unknown root, a blocked segment, a typo, or an attribute the request did not carry all produce `null`. It throws `IAM_VALIDATION_FAILED` for a path that reads an inherited value, or below a value that is there and is no object, such as a record sent as JSON text, and the condition is then Indeterminate on either side. What happens next depends on which side of the condition the `null` is on, and the two sides are treated differently on purpose.
 
 **On the field (left-hand) side, `null` is a match failure.** Most operators answer `false`; the four negated operators (`neq`, `nin`, `not_contains`, `not_exists`) answer `true`. That table is on [conditions](/duck-iam/core/policies/conditions#all-condition-operators). A field that is there but of a type the operator cannot compare is a refusal instead, with the same error as below.
 

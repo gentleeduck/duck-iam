@@ -563,7 +563,11 @@ Two properties of `resolve` that determine what "missing" means:
    other inherited value throws `IAM_VALIDATION_FAILED`: a request body with a
    `__proto__` key can plant one, so it must not grant, and the app reads it, so
    it must not be missing from a deny. The policy of a condition that meets one is
-   Indeterminate.
+   Indeterminate. A path that reads below a value that is there and is no
+   object, such as a record sent as JSON text, throws the same error
+   (`refuseReadBelow` in `resolve.ts`). Up to 6.0.0 the walk stopped there and
+   answered `null`, so a deny on a field inside such a record never fired. A
+   missing or `null` parent is still missing.
 2. **The result is narrowed, not asserted.** `iamIsAttributeValue` accepts a
    scalar, an array of scalars, or a plain object whose values are all scalars.
    A `Date`, a nested object, a function from a live `getSubjectAttributes` —
