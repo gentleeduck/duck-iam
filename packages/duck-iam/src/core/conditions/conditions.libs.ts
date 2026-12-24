@@ -1024,9 +1024,11 @@ export function evalCondition(
         detail: 'requires a "value" and the key is absent',
       })
     }
+    // PERF: asked once, as every check below that reads it runs on every check.
+    const fromRequest = isUserSourcedValue(cond.value)
     // SECURITY: a `$`-reference that resolved to `null` would let `eq` compare `null === null` and allow.
     // A literal `value: null` is an explicit null test and still works.
-    if (isUserSourcedValue(cond.value) && condVal === null) {
+    if (fromRequest && condVal === null) {
       throwIamError('IAM_CONDITION_OPERAND_TYPE', {
         field: cond.field,
         operator: cond.operator,
@@ -1036,7 +1038,7 @@ export function evalCondition(
     // SECURITY: a `null` in a list the reference brings is no more the author's than a `null` the reference is. The app
     // put it there for "none", as Postgres `array_agg` over a LEFT JOIN with no rows gives `{NULL}`, and `in` then
     // matched every request that lacks the field. A literal list keeps its `null`.
-    if (isUserSourcedValue(cond.value) && Array.isArray(condVal) && condVal.includes(null)) {
+    if (fromRequest && Array.isArray(condVal) && condVal.includes(null)) {
       throwIamError('IAM_CONDITION_OPERAND_TYPE', {
         field: cond.field,
         operator: cond.operator,
@@ -1048,12 +1050,12 @@ export function evalCondition(
       throwIamError('IAM_CONDITION_OPERAND_TYPE', {
         field: cond.field,
         operator: cond.operator,
-        detail: `expects ${OPERAND_WANTED[expected]}; ${isUserSourcedValue(cond.value) ? `operand reference ${JSON.stringify(cond.value)}` : 'the operand'} ${operandProblem(expected, condVal) ?? 'is refused'}`,
+        detail: `expects ${OPERAND_WANTED[expected]}; ${fromRequest ? `operand reference ${JSON.stringify(cond.value)}` : 'the operand'} ${operandProblem(expected, condVal) ?? 'is refused'}`,
       })
     }
     // SECURITY: an operand read from the request must compare as well as a field must. `deny if environment.now after
     // $resource.attributes.expiresAt` answered `false` for an `expiresAt` of `''`.
-    const unread = isUserSourcedValue(cond.value) ? referenceProblem(cond.operator, condVal) : undefined
+    const unread = fromRequest ? referenceProblem(cond.operator, condVal) : undefined
     if (unread !== undefined) {
       throwIamError('IAM_CONDITION_OPERAND_TYPE', {
         field: cond.field,
