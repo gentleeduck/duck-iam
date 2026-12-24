@@ -2,10 +2,15 @@
  * `DELETE /api/iam/subjects/:id/roles/:roleId[?scope=]` - revoke one grant.
  *
  * Written out rather than delegated to `iamAdminHandlers.revokeRole`, which
- * drops the `?scope=` query parameter that `IamHttpAdapter.revokeRole` sends.
- * That matters here more than in most apps: docduck assigns every role with a
- * workspace scope, so a revoke that forgets the scope looks for an unscoped
- * row, finds none, and reports success having changed nothing.
+ * drops the `?scope=` query parameter that `IamHttpAdapter.revokeRole` sends
+ * and revokes with no scope. With no scope the engine removes the role in
+ * every scope, and docduck assigns every role with a workspace scope. So
+ * taking a member's editor role away in one workspace through the shipped
+ * handler would take it away in every workspace they belong to.
+ *
+ * This route passes the scope on, so it removes the role in that workspace
+ * only. A request with no `?scope=` still means every scope, as it does for
+ * the engine, and an empty one is refused.
  */
 import { engine } from '@/lib/access'
 import { iamAdminRoute } from '@/lib/iam-admin'
