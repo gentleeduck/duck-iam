@@ -1,3 +1,4 @@
+import { AuthError } from '@gentleduck/auth'
 import { IamDrizzleAdapter } from '@gentleduck/iam/adapters/drizzle'
 import { and, eq, isNull, or } from 'drizzle-orm'
 import { buildAuth } from '../auth/auth.engine'
@@ -24,8 +25,19 @@ await engine.admin.import(
 )
 console.log(`  synced ${allRoles.length} roles: ${allRoles.map((r) => r.id).join(', ')}`)
 
+/** The identity with this email, or null. `find` throws `AUTH_IDENTITY_NOT_FOUND` for a missing row; other errors
+ *  are real failures and stop the seed. */
+async function findByEmail(email: string) {
+  try {
+    return await authAdapter.identities.find({ email })
+  } catch (error) {
+    if (error instanceof AuthError && error.code === 'AUTH_IDENTITY_NOT_FOUND') return null
+    throw error
+  }
+}
+
 async function upsertUser(email: string, password: string, roleId: 'viewer' | 'editor' | 'admin') {
-  const existing = await authAdapter.identities.find({ email })
+  const existing = await findByEmail(email)
   if (existing) {
     console.log(`  [skip] ${email} already exists`)
     await engine.admin.assignRole(existing.id, roleId)

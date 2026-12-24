@@ -12,7 +12,7 @@ import {
 } from '@gentleduck/auth/server/nestjs'
 import { Body, Controller, Get, Inject, Post, Req, Res, UseFilters, UseGuards } from '@nestjs/common'
 import { CsrfGuard, DuckAuthGuard } from './auth.guard'
-import type { AuthService } from './auth.service'
+import { AuthService } from './auth.service'
 import type { SignUpDto } from './dto/sign-in.dto'
 
 /** Sign-up, sign-in, sign-out and the session over `auth.flows`. Nest runs on Express here, so Express's intents
@@ -23,7 +23,8 @@ import type { SignUpDto } from './dto/sign-in.dto'
 export class AuthController {
   constructor(
     @Inject(DUCK_AUTH_TOKEN) private readonly auth: AuthEngine,
-    private readonly authService: AuthService,
+    // A value import named in `@Inject`, as in `UsersController`: a type-only import gives Nest nothing to inject.
+    @Inject(AuthService) private readonly authService: AuthService,
   ) {}
 
   @Post('signup')

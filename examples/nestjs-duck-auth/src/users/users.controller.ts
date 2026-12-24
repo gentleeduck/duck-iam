@@ -1,17 +1,19 @@
 import type { Identities, Sessions } from '@gentleduck/auth/core'
 import { CurrentIdentity, CurrentSession, NestExceptionFilter } from '@gentleduck/auth/server/nestjs'
-import { Controller, Get, UseFilters, UseGuards } from '@nestjs/common'
+import { Controller, Get, Inject, UseFilters, UseGuards } from '@nestjs/common'
 import { DuckAuthGuard } from '../auth/auth.guard'
 import type { UserProfile } from '../auth/auth.profile'
 import { Authorize } from '../iam/iam.decorators'
 import { IamGuard } from '../iam/iam.guard'
-import type { UsersService } from './users.service'
+import { UsersService } from './users.service'
 
 @Controller('users')
 @UseGuards(DuckAuthGuard)
 @UseFilters(NestExceptionFilter)
 export class UsersController {
-  constructor(private readonly usersService: UsersService) {}
+  // The service is imported as a value and named in `@Inject`: Nest finds a constructor's dependencies at runtime, and
+  // a type-only import leaves it nothing to find, so the app would exit at boot.
+  constructor(@Inject(UsersService) private readonly usersService: UsersService) {}
 
   @Get('me')
   me(@CurrentSession() session: Sessions.Me, @CurrentIdentity() identity: Identities.Me<UserProfile>) {
