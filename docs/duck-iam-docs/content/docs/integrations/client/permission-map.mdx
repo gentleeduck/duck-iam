@@ -199,7 +199,7 @@ The result is keyed exactly by the batch, one key per entry, in the format each 
 }
 ```
 
-Duplicate entries collapse onto the same key, so a batch of ten checks may produce fewer than ten keys.
+Duplicate entries collapse onto the same key, so a batch of ten checks may produce fewer than ten keys. The key leaves out `attributes`, so two checks that differ only in their attributes share a key as well. That key holds `true` only when every check behind it is allowed, whichever comes first.
 
 The static return type depends on engine mode: `production` yields `Record<string, boolean>`, `development` yields the typed `IamClient.PermissionMap`. That is `AccessControl.ModePermissionMap` at work - see [engine modes](/duck-iam/advanced/engine/modes). The runtime object is identical in both modes.
 

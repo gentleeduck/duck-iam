@@ -187,7 +187,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine-eval-error-fails-closed.test.ts` | 10 |  |
 | `core/engine/__tests__/engine-hook-timeout.test.ts` | 17 | a hook whose promise never settles does not hold the call open |
 | `core/engine/__tests__/engine-import-error-cap.test.ts` | 9 | engine.admin.import schemaVersion error interpolation cap |
-| `core/engine/__tests__/engine-permissions-key-collision.test.ts` | 1 | permissions() key collisions |
+| `core/engine/__tests__/engine-permissions-key-collision.test.ts` | 3 | permissions() key collisions |
 | `core/engine/__tests__/engine-priority-nonfinite.test.ts` | 32 |  |
 | `core/engine/__tests__/engine-subject-load-shed.test.ts` | 7 | IamEngine constructor: maxConcurrentSubjectLoads validation |
 | `core/engine/__tests__/engine-subject-roles-type-confusion.test.ts` | 14 | Engine subject.roles type-confusion defense |
@@ -474,7 +474,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 282 |
 | Adapters | 58 | 2751 |
 | Clients | 12 | 149 |
-| Core | 195 | 4864 |
+| Core | 195 | 4866 |
 | Devtools | 16 | 329 |
 | Invalidators | 14 | 183 |
 | Observability | 3 | 24 |
@@ -482,4 +482,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 148 |
 | Package surface | 13 | 174 |
 | Other | 1 | 4 |
-| **Total** | **364** | **10455** |
+| **Total** | **364** | **10457** |

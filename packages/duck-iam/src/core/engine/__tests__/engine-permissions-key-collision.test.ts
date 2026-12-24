@@ -25,3 +25,35 @@ describe('permissions() key collisions', () => {
     expect(Object.keys(map)).toHaveLength(2)
   })
 })
+
+// SECURITY: the key leaves out a check's attributes, so checks that differ only in them share one answer. That answer
+// is an allow only when every one of them is allowed, whichever comes first.
+describe('permissions() checks that share a key', () => {
+  const owner: AccessControl.IRole<A, R, Ro, S> = {
+    id: 'viewer',
+    name: 'Viewer',
+    permissions: [
+      {
+        action: 'read',
+        conditions: { all: [{ field: 'resource.attributes.ownerId', operator: 'eq', value: 'u1' }] },
+        resource: 'post',
+      },
+    ],
+  }
+  it.each([
+    ['the allowed one first', ['u1', 'u2']],
+    ['the denied one first', ['u2', 'u1']],
+  ])('answer false when one of them is denied, %s', async (_order, owners) => {
+    const adapter = new IamMemoryAdapter<A, R, Ro, S>({ roles: [owner], assignments: { u1: ['viewer'] } })
+    const engine = new IamEngine<A, R, Ro, S>({ adapter, cacheTTL: 0 })
+    const map = await engine.permissions(
+      'u1',
+      owners.map((ownerId) => ({ action: 'read', attributes: { ownerId }, resource: 'post' })),
+    )
+    expect(map).toEqual({ 'read:post': false })
+    // Each alone, as a control.
+    expect(
+      await engine.permissions('u1', [{ action: 'read', attributes: { ownerId: 'u1' }, resource: 'post' }]),
+    ).toEqual({ 'read:post': true })
+  })
+})

@@ -1572,7 +1572,9 @@ export class IamEngine<
         continue
       }
 
-      map[key] = verdict.allowed
+      // SECURITY: checks that share a key, as ones that differ only in their attributes do, share one answer. It is an
+      // allow only when each of them is allowed, so none lends another its allow.
+      map[key] = verdict.allowed && map[key] !== false
       // Outside the try, as in authorize(), so a hook throw cannot rewrite the verdict.
       const { allowed, decision = null, request: evaluated } = verdict
       await this._fireTrailingHooks(evaluated, decision, allowed, t0, signals.failOpen === true, telemetry, !early)

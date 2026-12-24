@@ -166,7 +166,7 @@ interface IPermissionCheck<TAction, TResource, TScope> {
 }
 ```
 
-`attributes` are the instance's own, as `can` would get them. Leave them out and the check runs against a resource that has none: a rule conditioned on `resource.attributes.*` cannot fire, so the map may say yes where `can` says no.
+`attributes` are the instance's own, as `can` would get them. Leave them out and the check runs against a resource that has none: a rule conditioned on `resource.attributes.*` cannot fire, so the map may say yes where `can` says no. The key of the map leaves them out, so checks that differ only in their attributes share one key. It holds `true` only when each of those checks is allowed.
 
 ```ts
 const perms = await engine.permissions('user-1', [
