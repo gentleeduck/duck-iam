@@ -601,6 +601,7 @@ export class IamEngine<
         })
       },
       reportPolicyTargetProblems: (policies, roles) => this._reportPolicyTargetProblems(policies, roles),
+      scopeCombine: this._scopeCombine,
       scopeMode: this._scopeMode,
       withTimeout: (fn, label) => this._withTimeout(fn, label),
     }

@@ -832,3 +832,241 @@ describe('Engine.authorize() - roles held through inherits', () => {
     },
   )
 })
+
+// SECURITY: a role held through `inherits` is held at its own declared scope, else at the grant's. Its permissions also
+// reach the scope of every role above it, through that role's rules, and there a deny on it missed: every path agreed
+// on the allow. Each shape below grants the permission at that scope, and the deny must hold there too.
+describe('a deny on an inherited role holds wherever its permissions reach', () => {
+  type Grant = [role: string, scope: string]
+  interface IShape {
+    readonly name: string
+    readonly roles: AccessControl.IRole[]
+    readonly denied: string
+    readonly grant: Grant
+    readonly checks: readonly [action: string, resource: string, scope: string][]
+    readonly config?: { scopeMode?: 'flat' | 'hierarchical'; scopeCombine?: 'union' | 'override' }
+  }
+  const SHAPES: IShape[] = [
+    {
+      // A middle role declares a scope, and the role below it declares none.
+      checks: [['read', 'invoice', 'org-2']],
+      denied: 'billing',
+      grant: ['member', 'org-1'],
+      name: 'a middle role that declares a scope',
+      roles: [
+        { id: 'billing', name: 'Billing', permissions: [{ action: 'read', resource: 'invoice' }] },
+        { id: 'org2-lead', inherits: ['billing'], name: 'Org2 lead', permissions: [], scope: 'org-2' },
+        { id: 'member', inherits: ['org2-lead'], name: 'Member', permissions: [] },
+      ],
+    },
+    {
+      // The role below declares a scope, and one of its permissions is global on purpose.
+      checks: [['read', 'guide', 'org-2']],
+      denied: 'org1-reviewer',
+      grant: ['editor', 'org-2'],
+      name: "a permission scoped '*'",
+      roles: [
+        {
+          id: 'org1-reviewer',
+          name: 'Org1 reviewer',
+          permissions: [
+            { action: 'approve', resource: 'post' },
+            { action: 'read', resource: 'guide', scope: '*' },
+          ],
+          scope: 'org-1',
+        },
+        {
+          id: 'editor',
+          inherits: ['org1-reviewer'],
+          name: 'Editor',
+          permissions: [{ action: 'update', resource: 'post' }],
+        },
+      ],
+    },
+    {
+      checks: [['read', 'ticket', 'org-acme']],
+      denied: 'tier2',
+      grant: ['csm', 'org-acme'],
+      name: 'a permission granted at a scope of its own',
+      roles: [
+        {
+          id: 'tier2',
+          name: 'Tier 2',
+          permissions: [
+            { action: 'update', resource: 'ticket' },
+            { action: 'read', resource: 'ticket', scope: 'org-acme' },
+          ],
+          scope: 'support',
+        },
+        { id: 'csm', inherits: ['tier2'], name: 'CSM', permissions: [{ action: 'read', resource: 'account' }] },
+      ],
+    },
+    ...(['union', 'override'] as const).map(
+      (scopeCombine): IShape => ({
+        checks: [['read', 'ticket', 'org-acme.eu']],
+        config: { scopeCombine, scopeMode: 'hierarchical' },
+        denied: 'tier2',
+        grant: ['csm', 'org-acme'],
+        name: `a permission granted below the grant's scope, hierarchical, ${scopeCombine}`,
+        roles: [
+          {
+            id: 'tier2',
+            name: 'Tier 2',
+            permissions: [{ action: 'read', resource: 'ticket', scope: 'org-acme.eu' }],
+            scope: 'support',
+          },
+          { id: 'csm', inherits: ['tier2'], name: 'CSM', permissions: [{ action: 'read', resource: 'account' }] },
+        ],
+      }),
+    ),
+    {
+      // The diamond scoped.mdx shows: an unscoped inner role reached through an org-a parent and an org-b parent.
+      checks: [
+        ['read', 'post', 'org-a'],
+        ['read', 'post', 'org-b'],
+        ['read', 'post', 'org-x'],
+      ],
+      denied: 'inner',
+      grant: ['top', 'org-x'],
+      name: 'a diamond',
+      roles: [
+        { id: 'inner', name: 'Inner', permissions: [{ action: 'read', resource: 'post' }] },
+        { id: 'a-admin', inherits: ['inner'], name: 'A admin', permissions: [], scope: 'org-a' },
+        { id: 'b-admin', inherits: ['inner'], name: 'B admin', permissions: [], scope: 'org-b' },
+        { id: 'top', inherits: ['a-admin', 'b-admin'], name: 'Top', permissions: [] },
+      ],
+    },
+  ]
+  const deny = (role: string): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id: `suspend-${role}`,
+    name: `Suspend ${role}`,
+    rules: [{ actions: ['*'], conditions: { all: [] }, effect: 'deny', id: 'd', priority: 0, resources: ['*'] }],
+    targets: { roles: [role] },
+  })
+
+  /** What every path answers for each check, `[path, check, answer]`. */
+  async function answers(shape: IShape, policies: AccessControl.IPolicy[]): Promise<[string, string, boolean][]> {
+    const [role, scope] = shape.grant
+    const adapter = new IamMemoryAdapter({ policies, roles: shape.roles })
+    await adapter.assignRole('alice', role, scope)
+    const prod = new IamEngine({ adapter, ...shape.config })
+    const dev = new IamEngine({ adapter, mode: 'development', ...shape.config })
+    const subject = { attributes: {}, id: 'alice', roles: [], scopedRoles: [{ role, scope }] }
+    const out: [string, string, boolean][] = []
+    for (const [action, type, at] of shape.checks) {
+      const resource = { attributes: {}, id: 'x1', type }
+      const check = `${action} ${type} at ${at}`
+      const permissions = await prod.permissions('alice', [{ action, resource: type, resourceId: 'x1', scope: at }])
+      out.push(
+        ['can', check, await prod.can('alice', action, resource, undefined, at)],
+        ['check', check, (await dev.check('alice', action, resource, undefined, at)).allowed],
+        ['permissions', check, Object.values(permissions)[0] === true],
+        ['explain', check, (await dev.explain('alice', action, resource, undefined, at)).decision.allowed],
+        ['authorize', check, await prod.authorize({ action, resource, scope: at, subject })],
+        ['authorize, development', check, (await dev.authorize({ action, resource, scope: at, subject })).allowed],
+      )
+    }
+    return out
+  }
+
+  it.each(SHAPES.map((shape) => [shape.name, shape] as const))('%s', async (_name, shape) => {
+    const denied = await answers(shape, [deny(shape.denied)])
+    expect(denied.filter(([, , allowed]) => allowed)).toEqual([])
+    // Control: without the deny each check is allowed, so the answers above come from the deny.
+    const allowed = await answers(shape, [])
+    expect(allowed.filter(([, , yes]) => !yes)).toEqual([])
+  })
+
+  it('holds the inherited role nowhere its permissions do not reach', async () => {
+    const [shape] = SHAPES
+    const adapter = new IamMemoryAdapter({ policies: [deny('billing')], roles: shape?.roles })
+    await adapter.assignRole('alice', 'member', 'org-1')
+    const engine = new IamEngine({ adapter })
+    expect(await engine.getEffectiveRoles('alice', 'org-3')).toEqual([])
+    expect(await engine.getEffectiveRoles('alice', 'org-2')).toEqual(['org2-lead', 'billing'])
+  })
+})
+
+// can() and authorize() hold a subject's roles laid out alike, so a condition that reads a role or a grant by its
+// place answers alike: the roles given in their places, then what each inherits, row by row for the scoped ones.
+describe('can() and authorize() lay out the roles they close alike', () => {
+  const catalog: AccessControl.IRole[] = [
+    { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },
+    { id: 'reader', name: 'Reader', permissions: [] },
+    { id: 'editor', inherits: ['viewer'], name: 'Editor', permissions: [] },
+    { id: 'auditor', inherits: ['viewer', 'reader'], name: 'Auditor', permissions: [] },
+  ]
+
+  it('in subject.roles and subject.scopedRoles, unsorted', async () => {
+    const seen: unknown[] = []
+    const adapter = new IamMemoryAdapter({ roles: catalog })
+    await adapter.assignRole('alice', 'editor')
+    await adapter.assignRole('alice', 'auditor')
+    await adapter.assignRole('alice', 'editor', 'org-1')
+    await adapter.assignRole('alice', 'auditor', 'org-1')
+    const engine = new IamEngine({
+      adapter,
+      hooks: {
+        beforeEvaluate: (req) => {
+          seen.push({ roles: [...req.subject.roles], scopedRoles: [...(req.subject.scopedRoles ?? [])] })
+          return req
+        },
+      },
+    })
+    const post = { attributes: {}, id: 'p1', type: 'post' }
+    await engine.can('alice', 'read', post, undefined, 'org-2')
+    const subject = {
+      attributes: {},
+      id: 'alice',
+      roles: ['editor', 'auditor'],
+      scopedRoles: [
+        { role: 'editor', scope: 'org-1' },
+        { role: 'auditor', scope: 'org-1' },
+      ],
+    }
+    await engine.authorize({ action: 'read', resource: post, scope: 'org-2', subject })
+    expect(seen[0]).toEqual({
+      roles: ['editor', 'auditor', 'viewer', 'reader'],
+      scopedRoles: [
+        { role: 'editor', scope: 'org-1' },
+        { role: 'auditor', scope: 'org-1' },
+        { role: 'viewer', scope: 'org-1' },
+        { role: 'viewer', scope: 'org-1' },
+        { role: 'reader', scope: 'org-1' },
+      ],
+    })
+    expect(seen[1]).toEqual(seen[0])
+  })
+
+  // The probe of the audit: a deny that reads the second role held answered one way in can() and another in authorize().
+  it('so a condition on subject.roles.1 answers alike', async () => {
+    const secondRole: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'second-role',
+      name: 'Second role',
+      rules: [
+        {
+          actions: ['read'],
+          conditions: { all: [{ field: 'subject.roles.1', operator: 'eq', value: 'viewer' }] },
+          effect: 'deny',
+          id: 'd',
+          priority: 0,
+          resources: ['post'],
+        },
+        { actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'a', priority: 0, resources: ['*'] },
+      ],
+    }
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({
+        assignments: { alice: ['editor', 'auditor'] },
+        policies: [secondRole],
+        roles: catalog,
+      }),
+    })
+    const post = { attributes: {}, id: 'p1', type: 'post' }
+    const subject = { attributes: {}, id: 'alice', roles: ['editor', 'auditor'] }
+    expect(await engine.can('alice', 'read', post)).toBe(true)
+    expect(await engine.authorize({ action: 'read', resource: post, subject })).toBe(true)
+  })
+})

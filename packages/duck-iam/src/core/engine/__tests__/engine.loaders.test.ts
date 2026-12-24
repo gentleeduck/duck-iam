@@ -47,6 +47,7 @@ function makeDeps(overrides: Partial<IIamLoaderDeps<A, R, Ro, S>> = {}): IIamLoa
     refuseBrokenRows: async () => {},
     refuseUnusableRows: async () => {},
     reportPolicyTargetProblems: () => {},
+    scopeCombine: 'union',
     scopeMode: 'flat',
     inFlight: {
       policies: { value: null },

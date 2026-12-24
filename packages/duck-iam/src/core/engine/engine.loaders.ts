@@ -15,6 +15,7 @@ import {
   detachedConditions,
   runSingleFlight,
   runSingleFlightKeyed,
+  scopeCovers,
   withHeldRoles,
   withRoles,
 } from './engine.libs'
@@ -38,6 +39,8 @@ export interface IIamLoaderDeps<
   maxConcurrentSubjectLoads: number
   /** `IConfig.scopeMode`; decides how `rolesToPolicy` gates a role-declared scope. */
   scopeMode: 'flat' | 'hierarchical'
+  /** `IConfig.scopeCombine`; decides at which scope a role held through `inherits` is held, see `inheritedPlaces`. */
+  scopeCombine: 'union' | 'override'
   /**
    * Reports a role a subject holds that no stored role defines. The id stays an effective role, but its
    * `inherits` edges are gone, so a deny targeting a role it conferred stops applying with nothing to show it.
@@ -351,13 +354,172 @@ function heldThenInherited(
   return roles ?? held
 }
 
-/** The scope a role held through `inherits` is held at: its own, as `rolesToPolicy` gates it, else the assignment's. */
+/** The scope a role held through `inherits` is held at first: its own, as `rolesToPolicy` gates it, else the grant's. */
 function inheritedScope(
   byId: ReadonlyMap<string, AccessControl.IRole>,
   role: string,
   assigned: string | undefined,
 ): string | undefined {
   return namedScope(byId.get(role)?.scope) ?? assigned
+}
+
+/** The deps that close a subject's roles. */
+type IClosingDeps = Pick<
+  IIamLoaderDeps<string, string, string, string>,
+  'refuseBrokenRows' | 'scopeCombine' | 'scopeMode'
+>
+
+/** A role held through `inherits`, and the scope it is held at. */
+type InheritedPlace = readonly [role: string, scope: string | undefined]
+
+/**
+ * {@link placesOf}, per role list, per mode, role and scope of the grant.
+ * PERF: `authorize()` closes the subject it is given on every call. Only a role that inherits another gets an entry, so
+ * the list bounds the roles, and {@link MAX_PLACES_PER_ROLE} the scopes, which come from the grants.
+ */
+const placesByList = new WeakMap<
+  readonly AccessControl.IRole[],
+  Map<string, Map<string | undefined, readonly InheritedPlace[]>>
+>()
+
+/** The most scopes {@link placesByList} keeps for one role: past it, they start again. */
+const MAX_PLACES_PER_ROLE = 256
+
+/** {@link placesOf}, kept in {@link placesByList}. Never hand it out. */
+function inheritedPlaces(
+  deps: IClosingDeps,
+  allRoles: readonly AccessControl.IRole[],
+  byId: ReadonlyMap<string, AccessControl.IRole>,
+  role: string,
+  scope: string | undefined,
+): readonly InheritedPlace[] {
+  let byRole = placesByList.get(allRoles)
+  if (byRole === undefined) {
+    byRole = new Map()
+    placesByList.set(allRoles, byRole)
+  }
+  const mode = deps.scopeMode !== 'hierarchical' ? 'f' : deps.scopeCombine === 'override' ? 'o' : 'u'
+  let byScope = byRole.get(mode + role)
+  const known = byScope?.get(scope)
+  if (known !== undefined) return known
+  const places = Object.freeze(placesOf(deps, allRoles, byId, role, scope))
+  if (byScope === undefined || byScope.size >= MAX_PLACES_PER_ROLE) {
+    byScope = new Map()
+    byRole.set(mode + role, byScope)
+  }
+  byScope.set(scope, places)
+  return places
+}
+
+/**
+ * Where a grant of `assigned` at `scope` holds each role it inherits: at the role's own declared scope, else at the
+ * grant's, and also wherever the role's permissions reach through a role above it. Each place once, in the order of
+ * {@link closureOfOne}, the first ones first.
+ * SECURITY: `rolesToPolicy` gives a role every permission of the roles below it, each gated at the scope its own role
+ * declares. So a permission reaches every scope a role above it is held at, where its own role was not held, and a deny
+ * on that role missed there: a middle role that declares a scope, a permission scoped `'*'`, or one granted at a scope of
+ * its own. Through a role held at `at`, a permission gated at `gate` reaches `at` whole when `gate` is none or covers
+ * `at`, and in hierarchical mode the part of `at` that `gate` lies in, where the role is held at `gate`. Under
+ * `scopeCombine: 'override'` it is held at `at` instead, since a narrower grant would take the roles held at `at` from
+ * every request below it.
+ * NOTE: the assigned role keeps the scope it was assigned at, as in 6.0.0.
+ */
+function placesOf(
+  deps: IClosingDeps,
+  allRoles: readonly AccessControl.IRole[],
+  byId: ReadonlyMap<string, AccessControl.IRole>,
+  assigned: string,
+  scope: string | undefined,
+): InheritedPlace[] {
+  const closure = closureOfOne(deps, allRoles, byId, assigned)
+  const mode = deps.scopeMode
+  const override = mode === 'hierarchical' && deps.scopeCombine === 'override'
+  const tags = new Map<string, string | undefined>()
+  for (const role of closure) tags.set(role, role === assigned ? scope : inheritedScope(byId, role, scope))
+  const places: InheritedPlace[] = []
+  const held = new Map<string, Set<string | undefined>>()
+  const hold = (role: string, at: string | undefined): void => {
+    let scopes = held.get(role)
+    if (scopes === undefined) {
+      scopes = new Set()
+      held.set(role, scopes)
+    }
+    if (scopes.has(at)) return
+    scopes.add(at)
+    places.push([role, at])
+  }
+  for (const role of closure) if (role !== assigned) hold(role, tags.get(role))
+  const inClosure = new Set(closure)
+  for (const above of closure) {
+    const at = tags.get(above)
+    // A grant at `''` or at none is held nowhere, so nothing reaches anything through it.
+    if (typeof at !== 'string' || at === '') continue
+    const visited = new Set([above])
+    const next = [...inheritsOf(byId, above)]
+    for (let below = next.pop(); below !== undefined; below = next.pop()) {
+      if (visited.has(below) || !inClosure.has(below)) continue
+      visited.add(below)
+      next.push(...inheritsOf(byId, below))
+      const role = byId.get(below)
+      if (below === assigned || role === undefined || !Array.isArray(role.permissions)) continue
+      const own = tags.get(below)
+      for (const permission of role.permissions as readonly (AccessControl.IPermission | null)[]) {
+        const gate = namedScope(permission?.scope ?? role.scope)
+        if (gate === undefined || scopeCovers(gate, at, mode)) hold(below, at)
+        else if (
+          mode === 'hierarchical' &&
+          scopeCovers(at, gate, mode) &&
+          !(typeof own === 'string' && scopeCovers(own, gate, mode))
+        ) {
+          hold(below, override ? at : gate)
+        }
+      }
+    }
+  }
+  return places
+}
+
+/** The ids `id`'s role inherits, or none when it has no list of them. */
+function inheritsOf(byId: ReadonlyMap<string, AccessControl.IRole>, id: string): readonly string[] {
+  const inherits: unknown = byId.get(id)?.inherits
+  return Array.isArray(inherits) ? (inherits as string[]) : []
+}
+
+/**
+ * `rows` closed over `inherits`, as {@link resolveSubject} and {@link closedSubject} both lay them out: each row in its
+ * place, then, row by row, each role a row inherits at each of its {@link placesOf}, with the row's `attributes`.
+ * `undefined` when no row inherits a role.
+ * SECURITY: one layout for both, so a condition that reads a grant by its place, as `subject.scopedRoles.1.role`,
+ * answers in `can()` as it does in `authorize()`.
+ * PERF: this runs on every `authorize()` of such a subject, so the roles inherited go straight onto one copy of the list,
+ * and no loop takes an iterator. A list made at its size with `new Array(n)` has holes, and the merge of scoped roles,
+ * meeting two kinds of list, would allocate more on every check.
+ */
+function closedScopedRows(
+  deps: IClosingDeps,
+  allRoles: readonly AccessControl.IRole[],
+  byId: ReadonlyMap<string, AccessControl.IRole>,
+  rows: readonly IamRequest.IScopedRole[],
+): IamRequest.IScopedRole[] | undefined {
+  let closed: IamRequest.IScopedRole[] | undefined
+  for (let i = 0; i < rows.length; i++) {
+    const row: unknown = rows[i]
+    if (typeof row !== 'object' || row === null) continue
+    // Read once, through the row, as a copy would lose the getters of a class.
+    const { attributes, role, scope } = row as IamRequest.IScopedRole
+    if (typeof role !== 'string' || !inheritsAny(byId, role)) continue
+    const places = inheritedPlaces(deps, allRoles, byId, role, scope)
+    for (let j = 0; j < places.length; j++) {
+      const place = places[j] as InheritedPlace
+      closed ??= [...rows]
+      closed.push(
+        attributes === undefined
+          ? { role: place[0], scope: place[1] }
+          : { attributes, role: place[0], scope: place[1] },
+      )
+    }
+  }
+  return closed
 }
 
 /** Whether the role `id` names has an `inherits` to walk, or one that cannot be read. */
@@ -392,7 +554,7 @@ function holdsAnHeir(
  * {@link resolveSubject}: the ids come from the caller, and a report remembers each one.
  */
 export function closedSubject(
-  deps: Pick<IIamLoaderDeps<string, string, string, string>, 'refuseBrokenRows'>,
+  deps: IClosingDeps,
   subject: IamRequest.ISubject,
   allRoles: readonly AccessControl.IRole[],
   scoped: boolean,
@@ -410,26 +572,7 @@ export function closedSubject(
   if (!scoped || !Array.isArray(assigned) || !holdsAnHeir(byId, assigned)) {
     return roles === held ? subject : withRoles(subject, roles)
   }
-  // PERF: this runs on every authorize() of such a subject, so the roles inherited go straight onto one copy of the
-  // list, and no loop takes an iterator. A list made at its size with `new Array(n)` has holes, and the merge of scoped
-  // roles, meeting two kinds of list, would allocate more on every check.
-  let scopedRoles: IamRequest.IScopedRole[] | undefined
-  for (let i = 0; i < assigned.length; i++) {
-    const sr: unknown = assigned[i]
-    if (typeof sr !== 'object' || sr === null) continue
-    // Read once, through the assignment, as a copy would lose the getters of a class.
-    const { attributes, role: assignedRole, scope } = sr as IamRequest.IScopedRole
-    if (typeof assignedRole !== 'string' || !inheritsAny(byId, assignedRole)) continue
-    // The role first, then what it inherits, each once.
-    const closure = closureOfOne(deps, allRoles, byId, assignedRole)
-    for (let j = 1; j < closure.length; j++) {
-      const role = closure[j] as string
-      const at = inheritedScope(byId, role, scope)
-      scopedRoles ??= [...assigned]
-      scopedRoles.push(attributes === undefined ? { role, scope: at } : { attributes, role, scope: at })
-    }
-  }
-  return withHeldRoles(subject, roles, scopedRoles ?? [...assigned])
+  return withHeldRoles(subject, roles, closedScopedRows(deps, allRoles, byId, assigned) ?? [...assigned])
 }
 
 /** Whether `refuse` takes `items`. PERF: once per load, not per check, and cheap next to a table build. */
@@ -477,6 +620,24 @@ function storedScopedGrants(scopedRoles: unknown): IamRequest.IScopedRole[] | st
     grants.push(plain)
   }
   return grants
+}
+
+/**
+ * The roles a store grants a subject, laid out as {@link closedSubject} lays out the roles of a subject it is given:
+ * each in its place, once, then what they inherit. `closed` is {@link closureOf} of them, which refused what cannot be
+ * held and reported what nothing defines.
+ */
+function heldThenClosed(
+  deps: IClosingDeps,
+  allRoles: readonly AccessControl.IRole[],
+  byId: ReadonlyMap<string, AccessControl.IRole>,
+  closed: string[],
+  assigned: readonly string[],
+): string[] {
+  if (!holdsAnHeir(byId, assigned)) return closed
+  const held = new Set(assigned).size === assigned.length ? assigned : [...new Set(assigned)]
+  const roles = heldThenInherited(deps, allRoles, byId, held)
+  return roles === assigned ? closed : [...roles]
 }
 
 /** The cached role list, or `undefined` when it has to be loaded. PERF: read without a promise. */
@@ -540,7 +701,13 @@ export async function resolveSubject<
       ])
       const byId = rolesById(allRoles)
       const report = (roleId: string) => deps.reportUndefinedAssignedRole(subjectId, roleId)
-      const roles = closureOf(deps, allRoles, assignedRoles, report)
+      const roles = heldThenClosed(
+        deps,
+        allRoles,
+        byId,
+        closureOf(deps, allRoles, assignedRoles, report),
+        assignedRoles,
+      )
       const scopedRolesFn = deps.adapter.getSubjectScopedRoles
       const assignedScopedRoles = scopedRolesFn
         ? await deps.withTimeout((opts) => scopedRolesFn.call(deps.adapter, subjectId, opts), 'getSubjectScopedRoles')
@@ -552,12 +719,9 @@ export async function resolveSubject<
         (typeof grants === 'string' ? grants : illFormedGrantProblem(assignedRoles, grants))
       if (grantProblem !== undefined || typeof grants === 'string')
         throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [grantProblem ?? String(grants)] })
-      // Scoped assignments close over `inherits` too; the directly assigned role keeps `sr.scope`.
-      const scopedRoles = grants?.flatMap((sr) =>
-        closureOf(deps, allRoles, [sr.role], report).map((role) =>
-          role === sr.role ? { ...sr, role } : { ...sr, role, scope: inheritedScope(byId, role, sr.scope) },
-        ),
-      )
+      // Scoped assignments close over `inherits` too, laid out as `authorize()` lays them out.
+      if (grants !== undefined) for (const { role } of grants) if (!byId.has(role)) report(role)
+      const scopedRoles = grants && (closedScopedRows(deps, allRoles, byId, grants) ?? grants)
       const rolesLapse = expiryOf(allRoles)
       const nextChange = Math.min(grantBoundary ?? Number.POSITIVE_INFINITY, rolesLapse)
       // A boundary that is no moment, such as `NaN`, is ignored; the role list still lapses when it does.

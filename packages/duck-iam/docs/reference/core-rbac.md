@@ -92,7 +92,10 @@ into `roles` for the scope being asked about. Full sequence in §4.
 A subject handed to `authorize()` is closed the same way before anything reads
 it (`closedSubject` in `engine.loaders.ts`): its `roles`, and with a scope each
 of its `scopedRoles`, retagged by the same rule. The roles given keep their
-places and the inherited ones are appended. Up to 6.0.0 it was not, so a
+places and the inherited ones are appended, as `resolveSubject` lays out a
+loaded subject's, so a condition on `subject.roles.1` reads the same role in
+both. Up to 6.0.0 `resolveSubject` put each role's inherited roles right after
+it. Up to 6.0.0 it was not, so a
 `targets.roles` or `subject.roles` condition saw only the ids the caller listed.
 
 ### Inheritance
@@ -527,11 +530,8 @@ stating precisely. Inside `resolveSubject`
 (`src/core/engine/engine.loaders.ts`):
 
 ```typescript
-const scopedRoles = assignedScopedRoles?.flatMap((sr) =>
-  resolveEffectiveRoles([sr.role], byId).map((role) =>
-    role === sr.role ? { ...sr, role } : { ...sr, role, scope: namedScope(byId.get(role)?.scope) ?? sr.scope },
-  ),
-)
+// resolveSubject and closedSubject (authorize()) both lay the rows out this way.
+const scopedRoles = grants && (closedScopedRows(deps, allRoles, byId, grants) ?? grants)
 ```
 
 A scoped assignment is closed over `inherits` too, so a check at the
@@ -541,6 +541,24 @@ retagged with *its own* `IRole.scope`, falling back to the row's scope when it
 declares none. `namedScope` reads `'*'` as none, since both mean every scope. That
 matches how `rolesToPolicy` gates each role's rules, so the interpreter and the
 compiled table agree.
+
+An inherited role is also held wherever its permissions reach through a role
+above it (`placesOf`). For each role `Q` in the row's closure, held at `t`, and
+each role `O` below it, each permission of `O` is gated at
+`g = namedScope(perm.scope ?? O.scope)`. When `g` is none or covers `t`, `O` is
+held at `t`. In hierarchical mode, when `g` lies below `t` and `O`'s own scope
+does not cover it, `O` is held at `g`, or at `t` under `scopeCombine: 'override'`,
+where a level at `g` would take `Q` and the rest away from every request below
+it. So a deny that targets `O` applies wherever its permissions grant. Up to
+6.0.0 `O` was held at its own scope only, and such a deny missed in the scope a
+middle role declares, or in the scope a permission scoped `'*'` or granted at a
+scope of its own carried it to. Each place is listed once per row, and the
+places are kept per role list, mode, role and scope, at most 256 scopes a role.
+
+The rows stay in their places, and the roles each row inherits follow them,
+row by row, in both paths. So `can()` and `authorize()` give a condition that
+reads a grant by its place, as `subject.scopedRoles.1.role`, the same grant. Up
+to 6.0.0 `can()` put each row's inherited roles right after it.
 
 The consequences, each pinned in `e2e-scope-inheritance.e2e.test.ts`:
 
@@ -559,7 +577,8 @@ The consequences, each pinned in `e2e-scope-inheritance.e2e.test.ts`:
   it is not under `org`, because the separator is `.`, not `-`.
 - **Diamonds carry per-path scope.** An unscoped inner role reached through an
   `org-a` parent and an `org-b` parent grants in `org-a`, `org-b` *and* the
-  assignment scope. This is why the flattening in `collectPermissions` cannot be
+  assignment scope, and is held in all three, so a deny on it applies in all
+  three. This is why the flattening in `collectPermissions` cannot be
   removed: one rule keyed on the declaring role could not say it.
 - **A declared scope confines only the permissions the role declares itself.**
   `a-lead` declares `scope: 'org-a'`, carries `write doc`, and inherits the

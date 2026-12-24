@@ -1673,11 +1673,8 @@ inherited-into scope can see them. The retagging rule is precise and easy to get
 backwards:
 
 ```ts
-const scopedRoles = assignedScopedRoles?.flatMap((sr) =>
-  resolveEffectiveRoles([sr.role], byId).map((role) =>
-    role === sr.role ? { ...sr, role } : { ...sr, role, scope: namedScope(byId.get(role)?.scope) ?? sr.scope },
-  ),
-)
+// Each grant read once into a plain one, then the rows in their places and what each inherits after them.
+const scopedRoles = grants && (closedScopedRows(deps, allRoles, byId, grants) ?? grants)
 ```
 
 The **directly assigned** role keeps the scope it was actually assigned at — never
@@ -1685,9 +1682,13 @@ the role's own declared default. Retagging it would silently grant authority at 
 scope the assignment never recorded. Only the roles reached *through*
 inheritance get retagged with their own `IRole.scope`, falling back to the row's
 scope when the inherited role declares none, or `'*'`, which means the same.
-`engine-cross-scope-inheritance.test.ts` pins all four corners of this.
-`closedSubject` applies the same rule (`inheritedScope`) to the scoped roles of a
-subject `authorize()` is given, appending the inherited ones after the list.
+An inherited role is also held wherever its permissions reach through a role
+above it, so a deny that targets it applies there (`placesOf`, and
+core-rbac.md §3.4). `engine-cross-scope-inheritance.test.ts` pins all four
+corners of this. `closedSubject` applies the same rule, through the same
+`closedScopedRows`, to the scoped roles of a subject `authorize()` is given, so
+both paths lay the roles out alike: the rows in their places, then what each
+inherits.
 
 ### 9.2 Load shedding
 
