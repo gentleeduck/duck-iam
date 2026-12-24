@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import type { AccessControl } from '../../types'
 import { IamEngine } from '../engine'
+import type { IamEngineTypes } from '../engine.types'
 
 // Regression coverage for cross-scope role inheritance (see `resolveSubject` in engine.loaders.ts).
 
@@ -1184,6 +1185,13 @@ describe('the roles are closed again after beforeEvaluate, against the rows the 
   const allowedOf = (result: boolean | AccessControl.IDecision): boolean =>
     typeof result === 'boolean' ? result : result.allowed
   const given = () => ({ attributes: {}, id: 'alice', roles: ['editor'] })
+  const banOf = (role: string): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id: `ban-${role}`,
+    name: `Ban ${role}`,
+    rules: [{ actions: ['*'], conditions: { all: [] }, effect: 'deny', id: 'd', priority: 0, resources: ['*'] }],
+    targets: { roles: [role] },
+  })
 
   it.each(MODES.flatMap((mode) => [0, 60].map((cacheTTL) => [mode, cacheTTL] as const)))(
     'an inherits edge removed while the hook runs does not grant (%s, cacheTTL %s)',
@@ -1288,7 +1296,10 @@ describe('the roles are closed again after beforeEvaluate, against the rows the 
     expect(seen[0]).toEqual(['editor', 'viewer'])
   })
 
-  it.each(MODES)('a role the hook takes away stays away, even one the subject inherits (%s)', async (mode) => {
+  // SECURITY: a role held always brings the roles it inherits, as its rules already carry their permissions. Without
+  // them a held role only skips the denies aimed at them, so a hook cannot take away a role that a role still held
+  // inherits.
+  it.each(MODES)('a role the hook takes away comes back when a role still held inherits it (%s)', async (mode) => {
     const engine = new IamEngine({
       adapter: new IamMemoryAdapter({ assignments: { alice: ['editor'] }, roles: ladder() }),
       hooks: {
@@ -1303,17 +1314,102 @@ describe('the roles are closed again after beforeEvaluate, against the rows the 
     // The rules made of a role give it the permissions of the roles it inherits, so `editor` alone still deletes.
     expect(await engine.can('alice', 'delete', post)).toBe(true)
     expect(allowedOf(await engine.authorize({ action: 'delete', resource: post, subject }))).toBe(true)
-    const banAdmins: AccessControl.IPolicy = {
-      algorithm: 'deny-overrides',
-      id: 'ban-admins',
-      name: 'Ban admins',
-      rules: [{ actions: ['*'], conditions: { all: [] }, effect: 'deny', id: 'd', priority: 0, resources: ['*'] }],
-      targets: { roles: ['admin'] },
-    }
-    await engine.admin.savePolicy(banAdmins)
+    await engine.admin.savePolicy(banOf('admin'))
+    expect(await engine.can('alice', 'delete', post)).toBe(false)
+    expect(allowedOf(await engine.authorize({ action: 'delete', resource: post, subject }))).toBe(false)
+  })
+
+  // The review's case: the hook swaps the role given for one that inherits it, and a deny aims at the one given.
+  it.each(MODES)('a role the hook swaps for one that inherits it is held through that one (%s)', async (mode) => {
+    const roles: AccessControl.IRole[] = [
+      { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },
+      { id: 'editor', inherits: ['viewer'], name: 'Editor', permissions: [{ action: 'update', resource: 'post' }] },
+    ]
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ assignments: { alice: ['viewer'] }, policies: [banOf('viewer')], roles }),
+      hooks: { beforeEvaluate: (req) => ({ ...req, subject: { ...req.subject, roles: ['editor'] } }) },
+      mode,
+    })
+    const subject = { attributes: {}, id: 'alice', roles: ['viewer'] }
+    expect(await engine.can('alice', 'update', post)).toBe(false)
+    expect(allowedOf(await engine.authorize({ action: 'update', resource: post, subject }))).toBe(false)
+    expect(Object.values(await engine.permissions('alice', [{ action: 'update', resource: 'post' }]))).toEqual([false])
+  })
+
+  // Control for the two above: a role nothing still held inherits stays away, and so does the deny aimed at it.
+  it.each(MODES)('a role the hook takes away that nothing still held inherits stays away (%s)', async (mode) => {
+    const roles: AccessControl.IRole[] = [
+      ...ladder(),
+      { id: 'auditor', name: 'Auditor', permissions: [{ action: 'read', resource: 'post' }] },
+    ]
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({
+        assignments: { alice: ['editor', 'auditor'] },
+        policies: [banOf('auditor')],
+        roles,
+      }),
+      hooks: {
+        beforeEvaluate: (req) => ({
+          ...req,
+          subject: { ...req.subject, roles: req.subject.roles.filter((role) => role !== 'auditor') },
+        }),
+      },
+      mode,
+    })
+    const subject = { attributes: {}, id: 'alice', roles: ['editor', 'auditor'] }
     expect(await engine.can('alice', 'delete', post)).toBe(true)
     expect(allowedOf(await engine.authorize({ action: 'delete', resource: post, subject }))).toBe(true)
   })
+
+  // SECURITY: what a hook takes away is not given back. The scoped roles merged are those the subject it returns
+  // still holds, and none of them when it returns another subject.
+  it.each(MODES)(
+    'the scoped roles a hook takes away, or of a subject it replaces, are not merged (%s)',
+    async (mode) => {
+      const roles: AccessControl.IRole[] = [
+        { id: 'admin', name: 'Admin', permissions: [{ action: 'delete', resource: 'post' }] },
+        { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] },
+      ]
+      const adapter = new IamMemoryAdapter({ roles })
+      await adapter.assignRole('bob', 'admin', 'org-1')
+      const subject = { attributes: {}, id: 'bob', roles: [], scopedRoles: [{ role: 'admin', scope: 'org-1' }] }
+      const hooks: [string, IamEngineTypes.IHooks['beforeEvaluate']][] = [
+        ['clears them', (req) => ({ ...req, scope: 'org-1', subject: { ...req.subject, scopedRoles: [] } })],
+        [
+          'drops the list',
+          (req) => {
+            const { scopedRoles: _dropped, ...rest } = req.subject
+            return { ...req, scope: 'org-1', subject: rest }
+          },
+        ],
+        [
+          'keeps another grant only',
+          (req) => ({
+            ...req,
+            scope: 'org-1',
+            subject: { ...req.subject, scopedRoles: [{ role: 'admin', scope: 'org-2' }] },
+          }),
+        ],
+        [
+          'replaces the subject',
+          (req) => ({ ...req, scope: 'org-1', subject: { attributes: {}, id: 'mallory', roles: [] } }),
+        ],
+      ]
+      for (const [label, beforeEvaluate] of hooks) {
+        const engine = new IamEngine({ adapter, hooks: { beforeEvaluate }, mode })
+        for (const scope of [undefined, 'org-1']) {
+          const at = `${label} @${scope}`
+          expect([at, await engine.can('bob', 'delete', post, undefined, scope)]).toEqual([at, false])
+          const answer = await engine.authorize({ action: 'delete', resource: post, scope, subject })
+          expect([at, allowedOf(answer)]).toEqual([at, false])
+        }
+      }
+      // Control: a hook that keeps them gets them merged at the scope it sets.
+      const keeps = new IamEngine({ adapter, hooks: { beforeEvaluate: (req) => ({ ...req, scope: 'org-1' }) }, mode })
+      expect(await keeps.can('bob', 'delete', post)).toBe(true)
+      expect(allowedOf(await keeps.authorize({ action: 'delete', resource: post, subject }))).toBe(true)
+    },
+  )
 
   // hooks.mdx names a hook that sets the tenant from the host. The roles held in that tenant decide, not those of the
   // scope the call named.

@@ -1031,7 +1031,7 @@ export class IamEngine<
       if (enriched !== req.subject) req = withSubject(req, enriched)
     }
     const handed = req.subject.roles
-    signals.handed = { given, givenScoped, handed: Array.isArray(handed) ? [...handed] : [] }
+    signals.handed = { given, givenScoped, handed: Array.isArray(handed) ? [...handed] : [], id: subject.id }
     return req
   }
 
@@ -1090,7 +1090,7 @@ export class IamEngine<
     } else if (signals.loaded !== undefined) {
       const inputs = closureInputsOf(signals.loaded)
       if (inputs === undefined || inputs.over === allRoles) return req
-      const given = { given: inputs.roles, givenScoped: inputs.scopedRoles, handed: [] }
+      const given = { given: inputs.roles, givenScoped: inputs.scopedRoles, handed: [], id: subject.id }
       subject = rederivedSubject(deps, subject, allRoles, given, false, scope, true)
     }
     return subject === req.subject && isPlain(req) ? req : requestAt(req, subject, scope)
@@ -1458,7 +1458,7 @@ export class IamEngine<
     // SECURITY: the roles the decision used, closed over the rows it reads and after `beforeEvaluate`, as a check
     // closes them. A trace that showed the roles from before the hook named roles the decision never read.
     const allRoles = rolesMergedInto(allPolicies) ?? (await this._loadRoles())
-    const inputs = signals.handed ?? { ...this._givenOf(loaded), handed: [] }
+    const inputs = signals.handed ?? { ...this._givenOf(loaded), handed: [], id: loaded.id }
     const hooked = signals.handed !== undefined
     const deps = this._loaderDeps()
     const unscoped = rederivedSubject(deps, req.subject, allRoles, inputs, hooked, undefined, true)
@@ -1573,7 +1573,7 @@ export class IamEngine<
 
         let req = this._checkRequest(early ? detachedSubject(enrichedSubject) : enrichedSubject, read, environment)
         if (detach) req = plainRequest(req, req.subject)
-        if (early) signals.handed = { ...this._givenOf(subject), handed: [...enrichedSubject.roles] }
+        if (early) signals.handed = { ...this._givenOf(subject), handed: [...enrichedSubject.roles], id: subject.id }
         verdict = await this._evaluateOnce(await this._prepare(req, true), onPolicyError, signals)
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error))

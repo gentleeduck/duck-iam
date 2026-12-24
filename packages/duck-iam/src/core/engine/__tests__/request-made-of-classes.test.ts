@@ -348,6 +348,44 @@ describe('what beforeEvaluate writes to the request stays in its check', () => {
     expect(map).toEqual({ 'delete:post:p1': false, 'read:post:p1': true })
     expect([environment, attributes]).toEqual([{ now: 5 }, {}])
   })
+
+  // A review's case: the copy was one level deep, so a list inside the environment a batch shares was the same list
+  // in every check.
+  it.each(MODES)('what it writes inside a list or an object of the environment and the resource (%s)', async (mode) => {
+    const adapter = new IamMemoryAdapter({ roles })
+    await adapter.assignRole('u', 'viewer')
+    const seen: number[] = []
+    const engine = new IamEngine({
+      adapter,
+      hooks: {
+        beforeEvaluate: (req) => {
+          const environment = req.environment as { flags: string[]; geo: { tainted?: boolean } }
+          const attributes = req.resource.attributes as { labels: string[] }
+          seen.push(environment.flags.length + attributes.labels.length)
+          environment.flags.push('tainted')
+          environment.geo.tainted = true
+          attributes.labels.push('tainted')
+          return req
+        },
+      },
+      mode,
+    })
+    const environment = { flags: ['a'], geo: { country: 'NL' }, now: 5 }
+    const attributes = { labels: ['x'] }
+    await engine.permissions(
+      'u',
+      [
+        { action: 'read', attributes, resource: 'post', resourceId: 'p1' },
+        { action: 'read', attributes, resource: 'post', resourceId: 'p2' },
+      ],
+      environment,
+    )
+    const resource = { attributes, id: 'p1', type: 'post' }
+    await engine.authorize({ action: 'read', environment, resource, subject: { attributes: {}, id: 'u', roles: [] } })
+    await engine.can('u', 'read', resource, environment)
+    expect(seen).toEqual([2, 2, 2, 2])
+    expect([environment, attributes]).toEqual([{ flags: ['a'], geo: { country: 'NL' }, now: 5 }, { labels: ['x'] }])
+  })
 })
 
 // A request whose scope changes while it is checked, as a class field the caller sets again or a getter over state

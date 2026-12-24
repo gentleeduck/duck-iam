@@ -359,17 +359,22 @@ before `E` as well, against the cached role list or one read then, so the hook
 sees them (`_handOver`). The engine keeps what the subject held before that, and
 what the hook was handed. At `N` it closes the roles again from that, over the
 rows read after the hook (`rederivedSubject`). So a role the hook pushed gets
-what it inherits, an inherited role it took away stays away, and an `inherits`
-edge removed while the hook ran grants nothing. A hook can take any time, so a
-write that landed while it ran applies to the check, published or not, and so
-does a `cacheTTL` that lapsed. The scoped roles given are merged at the scope
-the hook returns, so a hook that sets the scope from the host gets the roles
-held there, and none of those of the scope it was called with. Scoped roles the
-hook adds to `subject.scopedRoles` are not merged, as in 6.0.0. Roles that are
-not a list of text are left for the hook to repair, and closed at `N`. The role
-list is then read before `J`: when it is not cached and the adapter fails, a
-request with the reserved token is denied as an evaluation error, and `onError`
-gets the failure.
+what it inherits, and an `inherits` edge removed while the hook ran grants
+nothing. A role the hook took away stays away, unless a role still held inherits
+it: a role held without one it inherits only skips the denies aimed at that one,
+as its rules carry the permissions of both. A hook can take any time, so a write
+that landed while it ran applies to the check, published or not, and so does a
+`cacheTTL` that lapsed. The scoped roles given are merged at the scope the hook
+returns, so a hook that sets the scope from the host gets the roles held there,
+and none of those of the scope it was called with. Only those the subject it
+returns still holds in `subject.scopedRoles`, by role and scope, are merged, so
+a grant the hook takes out stays out, and an empty or missing list merges none.
+A subject it returns with another id gets none of them, and its roles are taken
+as the hook returned them, closed over `inherits`. Scoped roles the hook adds to
+`subject.scopedRoles` are not merged, as in 6.0.0. Roles that are not a list of
+text are left for the hook to repair, and closed at `N`. The role list is then
+read before `J`: when it is not cached and the adapter fails, a request with the
+reserved token is denied as an evaluation error, and `onError` gets the failure.
 
 A subject the engine loaded was closed when it was loaded. At `N` it is closed
 again only when the rows were made from another role list than the one it was
@@ -416,11 +421,11 @@ subject that could not be loaded.
 
 With `beforeEvaluate` wired, `authorize()` copies the subject it is given as
 well, as its caller may hand that subject to the next check. And every check
-hands the hook a plain copy of the request (`plainRequest`), with copies of
-`environment`, `resource` and `resource.attributes` one level deep. So a role
-the hook pushes, or a flag it sets in the environment, changes neither the
-caller's objects nor the next check. An object of a class is kept as it is. In
-`permissions()` the checks share one `environment` and may share their
+hands the hook a plain copy of the request (`plainRequest`), with `environment`
+and `resource` copied as the subject is, at any depth. So a role the hook
+pushes, or a flag it sets in the environment or in a list it holds, changes
+neither the caller's objects nor the next check. An object of a class is kept as
+it is. In `permissions()` the checks share one `environment` and may share their
 `attributes`, so each check gets its own copy of both whenever a hook that is
 handed the request is wired, and the request `onError` gets is copied too. What
 the hook returns is read once, field by field (`pinnedRequest`), as `readField`
