@@ -42,7 +42,8 @@ and one that meets conditions allocates about 40 percent less.
 **A deeply nested role no longer denies every check in development.** Development mode builds a policy from your roles
 and freezes it. The freeze recursed without a bound, so a role nested about 2,500 groups deep, from an adapter that does
 not validate on read, overflowed the stack. Every check, for every person, then denied. The freeze now stops at the depth
-the evaluator reads, so such a role fails its own grant and nothing else, as it already did in production.
+the evaluator reads, so such a role fails its own grant and nothing else, as it already did in production. A memory
+adapter seed that deep is refused by its constructor instead.
 
 **A refused `matches` pattern costs the guard once.** The engine kept only the patterns it accepted, so a refused one, from
 a row that skipped the validator, went through the whole guard again on every check that met it. The slowest take the

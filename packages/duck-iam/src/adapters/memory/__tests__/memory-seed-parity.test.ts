@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { IamEngine } from '../../../core/engine/engine'
+import { type IamError, metaOf } from '../../../core/errors'
 import { iamLostInCopy } from '../../../shared/row-copy'
 import { IamMemoryAdapter } from '../index'
 
@@ -230,6 +231,57 @@ describe('the memory adapter seed agrees with the equivalent write', () => {
       const broken = { algorithm: 'deny-overrides', id: 'p', name: 'p', rules: [{ id: 'r' }] } as never
       const adapter = new IamMemoryAdapter({ policies: [broken] })
       expect((await adapter.listPolicies()).map((p) => p.id)).toEqual(['p'])
+    })
+  })
+
+  // A seed is not validated, so nothing refused a row nested 30 groups deep before the walk for lost keys, which stops at
+  // 64 steps. The constructor then said the row held a getter. Such a row grants nothing, since a check refuses a group
+  // nested more than 10 deep, and the seed is still refused, now for what is wrong with it.
+  describe('a seeded row nested deeper than the copy check walks', () => {
+    const nested = (groups: number): unknown => {
+      let group: unknown = { all: [{ field: 'subject.id', operator: 'eq', value: 'u1' }] }
+      for (let i = 1; i < groups; i++) group = { all: [group] }
+      return group
+    }
+    const policyNested = (groups: number) =>
+      ({
+        algorithm: 'deny-overrides',
+        id: 'p',
+        name: 'p',
+        rules: [
+          { actions: ['edit'], conditions: nested(groups), effect: 'allow', id: 'r', priority: 1, resources: ['doc'] },
+        ],
+      }) as never
+    const roleNested = (groups: number) =>
+      ({
+        id: 'editor',
+        name: 'Editor',
+        permissions: [{ action: 'edit', conditions: nested(groups), resource: 'doc' }],
+      }) as never
+    const issuesOf = (seed: () => unknown): readonly unknown[] => {
+      try {
+        seed()
+      } catch (err) {
+        return metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED').issues
+      }
+      return []
+    }
+
+    it.each([
+      ['policy', () => new IamMemoryAdapter({ policies: [policyNested(31)] })],
+      ['role', () => new IamMemoryAdapter({ roles: [roleNested(31)] })],
+    ])('a %s 31 groups deep is refused for its depth, not for a getter', (_kind, seed) => {
+      expect(issuesOf(seed)).toEqual([
+        expect.stringMatching(
+          /^LIMIT_EXCEEDED at "(rules|permissions)\[0\]\.conditions(\.all\[0\])+": is nested deeper /,
+        ),
+      ])
+    })
+
+    it('CONTROL: one 29 groups deep is seeded as it is, and grants nothing', async () => {
+      const adapter = new IamMemoryAdapter({ assignments: { u1: ['editor'] }, roles: [roleNested(29)] })
+      const engine = new IamEngine({ adapter, mode: 'production' })
+      expect(await engine.can('u1', 'edit', DOC)).toBe(false)
     })
   })
 })

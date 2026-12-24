@@ -1,5 +1,5 @@
 import { iamAttributesProblem } from '../../shared/attributes'
-import { iamCopyRow, iamLostInCopy, iamLostKeyIssue, iamUnwritableAsJson } from '../../shared/row-copy'
+import { iamCopyLossIssue, iamCopyRow, iamUnwritableAsJson } from '../../shared/row-copy'
 import { iamAssertAssignableScope } from '../../shared/scope'
 import { assertStorableRow } from '../../shared/storable'
 import { iamAsRoleLiteral } from '../../shared/tenant-literals'
@@ -447,8 +447,8 @@ function savableCopy<TRow>(
 ): TRow {
   assertValidOrThrow(kind, validate(row))
   const copy = iamCopyRow(row, (issue) => refuseRow(kind, issue))
-  const lost = iamLostInCopy(row, copy)
-  if (lost !== null) refuseRow(kind, iamLostKeyIssue(lost))
+  const lost = iamCopyLossIssue(row, copy)
+  if (lost !== null) refuseRow(kind, lost)
   assertValidOrThrow(kind, validate(copy))
   const unwritable = iamUnwritableAsJson(copy)
   if (unwritable !== null) refuseRow(kind, unwritable)

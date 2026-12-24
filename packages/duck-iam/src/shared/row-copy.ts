@@ -212,42 +212,59 @@ const MAX_WALK_DEPTH = 64
  */
 export function iamLostInCopy(row: unknown, copy: unknown): string | null {
   const at: Array<string | number> = []
-  return lostIn(row, copy, at) ? pathOf(at) : null
+  return lostIn(row, copy, at) === undefined ? null : pathOf(at)
 }
 
 /**
- * Whether `copy` lost a key `row` shows, leaving in `at` the keys that lead to it.
+ * The issue a save or a seed reports for what {@link iamLostInCopy} finds, or `null` when the copy holds every key: a
+ * key the copy lost, or a row nested deeper than the walk goes, which it cannot tell from one.
+ */
+export function iamCopyLossIssue(row: unknown, copy: unknown): IamValidate.IIssue | null {
+  const at: Array<string | number> = []
+  const loss = lostIn(row, copy, at)
+  if (loss === undefined) return null
+  return loss === 'deep' ? walkTooDeepIssue(pathOf(at)) : iamLostKeyIssue(pathOf(at))
+}
+
+/** What the walk found: a key the copy lost, or a row deeper than {@link MAX_WALK_DEPTH}, where it stopped. */
+type Loss = 'lost' | 'deep'
+
+/**
+ * What `copy` lost of a key `row` shows, if anything, leaving in `at` the keys that lead to it.
  * NOTE: recursion, at most {@link MAX_WALK_DEPTH} deep, so that what is pending is one key a level and not every item of
  * every list met.
  */
-function lostIn(row: unknown, copy: unknown, at: Array<string | number>): boolean {
-  if (typeof row !== 'object' || row === null) return false
-  if (at.length > MAX_WALK_DEPTH || typeof copy !== 'object' || copy === null) return true
+function lostIn(row: unknown, copy: unknown, at: Array<string | number>): Loss | undefined {
+  if (typeof row !== 'object' || row === null) return undefined
+  if (at.length > MAX_WALK_DEPTH) return 'deep'
+  if (typeof copy !== 'object' || copy === null) return 'lost'
   if (Array.isArray(row)) {
     for (let i = 0; i < row.length; i++) {
       const value: unknown = row[i]
       // The first hole: whatever follows it is read only after the hole is, and the hole is refused.
-      if (value === undefined) return false
+      if (value === undefined) return undefined
       at.push(i)
-      if (lostAt(value, Reflect.get(copy, i), at)) return true
+      const loss = lostAt(value, Reflect.get(copy, i), at)
+      if (loss !== undefined) return loss
       at.pop()
     }
-    return false
+    return undefined
   }
   for (const key of READ_KEYS) {
     const value: unknown = Reflect.get(row, key)
     if (value === undefined) continue
     at.push(key)
     const kept: unknown = Reflect.get(copy, key)
-    if (OPAQUE_KEYS.has(key) ? kept === undefined : lostAt(value, kept, at)) return true
+    const loss = OPAQUE_KEYS.has(key) ? (kept === undefined ? 'lost' : undefined) : lostAt(value, kept, at)
+    if (loss !== undefined) return loss
     at.pop()
   }
-  return false
+  return undefined
 }
 
-/** Whether `kept`, the copy of `value`, is missing or lost a key `value` shows. */
-function lostAt(value: unknown, kept: unknown, at: Array<string | number>): boolean {
-  return kept === undefined || lostIn(value, kept, at)
+/** What `kept`, the copy of `value`, lost: all of it when it is missing, or a key `value` shows. */
+function lostAt(value: unknown, kept: unknown, at: Array<string | number>): Loss | undefined {
+  return kept === undefined ? 'lost' : lostIn(value, kept, at)
 }
 
 /** `rules[0].conditions.all[1]` for the keys `['rules', 0, 'conditions', 'all', 1]`. */
@@ -258,6 +275,20 @@ function pathOf(at: readonly (string | number)[]): string {
     else path = path === '' ? step : `${path}.${step}`
   }
   return path
+}
+
+/**
+ * The issue for a row nested deeper than {@link MAX_WALK_DEPTH}, at the path where the walk stopped.
+ * NOTE: a save validates the row first, which refuses a condition group nested more than 10 deep, so only a memory
+ * adapter seed, which is not validated, gets this far. Such a row grants nothing: a check refuses the group.
+ */
+function walkTooDeepIssue(path: string): IamValidate.IIssue {
+  return {
+    type: 'error',
+    code: 'LIMIT_EXCEEDED',
+    message: `is nested deeper than ${MAX_WALK_DEPTH} steps, past any row the validators accept and past what a check reads; write the row with fewer levels`,
+    path,
+  }
 }
 
 /** The issue a save reports for the key {@link iamLostInCopy} found. */

@@ -21,7 +21,8 @@ Now each save copies the row, refuses it when the copy lost a key the row shows,
 that same copy. `engine.admin` hands your adapter the copy it checked, not your object. A refused row throws
 `IAM_VALIDATION_FAILED` with the issue `INVALID_TYPE` at the key the copy lost, and nothing is written. In `replace`
 mode, `import` refuses it before it deletes anything. A memory adapter seed is checked the same way, so a seed whose copy
-would lose a key throws from the constructor. The seed is still not validated otherwise.
+would lose a key throws from the constructor. The seed is still not validated otherwise, except that a row nested deeper
+than that check walks, 64 steps or about 30 condition groups, throws with `LIMIT_EXCEEDED`. No check reads that deep.
 
 **A save refuses an operand that JSON would write as `null`.** This is a security weakness that 6.0.0 has too. The
 validators accepted `NaN`, `Infinity` and `-Infinity` as a condition's operand, alone or in a list, and passed over a

@@ -2,7 +2,7 @@ import { fail, type IamError, throwIamValidationFailed } from '../core/errors'
 import type { AccessControl } from '../core/types'
 import type { IamValidate } from '../core/validate'
 import { validatePolicy, validateRole } from '../core/validate'
-import { iamCopyRow, iamLostInCopy, iamLostKeyIssue, iamUnwritableAsJson } from './row-copy'
+import { iamCopyLossIssue, iamCopyRow, iamUnwritableAsJson } from './row-copy'
 import { assertStorableRow } from './storable'
 
 export { iamCloneRow } from './row-copy'
@@ -48,12 +48,13 @@ export function iamAssertSavableRole(adapter: string, role: unknown): void {
 }
 
 /**
- * Refuses a copy that lost a key its row shows: see {@link iamLostInCopy}.
- * @throws `IAM_VALIDATION_FAILED`, with the issue `INVALID_TYPE` at the first key the copy lost.
+ * Refuses a copy that lost a key its row shows: see {@link iamCopyLossIssue}.
+ * @throws `IAM_VALIDATION_FAILED`, with the issue `INVALID_TYPE` at the first key the copy lost, or `LIMIT_EXCEEDED`
+ *   where the walk stopped for a row nested deeper than it goes.
  */
 export function iamAssertCopyKept(kind: 'policy' | 'role', row: unknown, copy: unknown): void {
-  const lost = iamLostInCopy(row, copy)
-  if (lost !== null) throwIamValidationFailed(kind, [iamLostKeyIssue(lost)])
+  const lost = iamCopyLossIssue(row, copy)
+  if (lost !== null) throwIamValidationFailed(kind, [lost])
 }
 
 /**
