@@ -3,7 +3,7 @@
 import { and, eq } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
-import { engine } from '@/lib/access'
+import { adapter, engine } from '@/lib/access'
 import { db } from '@/lib/db'
 import { iamAssignments, workspaceMembers, workspaces } from '@/lib/db/schema'
 import { createWorkspaceSchema, inviteMemberSchema } from '@/lib/validations'
@@ -35,6 +35,31 @@ export async function getWorkspaceMembership(workspaceId: string, userId: string
     .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId)))
     .limit(1)
   return member ?? null
+}
+
+/**
+ * The membership row `memberId` of `workspaceId`, or null when there is none.
+ *
+ * SECURITY: a member action is authorized in the workspace its caller names, so it must load the row inside that
+ * workspace. Anyone can create a workspace and so hold `manage member` somewhere, and every member can read row ids,
+ * so a row loaded by id alone lets them change any workspace's members.
+ */
+async function getMemberOf(workspaceId: string, memberId: string) {
+  const [member] = await db
+    .select()
+    .from(workspaceMembers)
+    .where(and(eq(workspaceMembers.id, memberId), eq(workspaceMembers.workspaceId, workspaceId)))
+    .limit(1)
+  return member ?? null
+}
+
+/**
+ * Every role `userId` is assigned in `workspaceId`, read from the store: the assignments themselves, not the roles
+ * they inherit. The membership row names one role, but the devtools Subjects panel can assign more.
+ */
+async function grantsIn(userId: string, workspaceId: string): Promise<string[]> {
+  const scoped = await adapter.getSubjectScopedRoles(userId)
+  return scoped.filter((grant) => grant.scope === workspaceId).map((grant) => grant.role)
 }
 
 export async function getWorkspaceMembers(workspaceId: string) {
@@ -139,14 +164,21 @@ export async function updateMemberRole(workspaceId: string, memberId: string, ne
   )
   if (!allowed) throw new Error('Forbidden')
 
-  const [member] = await db.select().from(workspaceMembers).where(eq(workspaceMembers.id, memberId)).limit(1)
+  const member = await getMemberOf(workspaceId, memberId)
   if (!member) throw new Error('Member not found')
 
-  // Revoke old role, assign new one
-  await engine.admin.revokeRole(member.userId, member.role, workspaceId)
-  await engine.admin.assignRole(member.userId, newRole, workspaceId)
+  // Assign first, so a role the store refuses leaves the old one in place. Then revoke every other role the member
+  // holds here, not only the one the row names: one role per member is DocDuck's model.
+  const held = await grantsIn(member.userId, workspaceId)
+  if (!held.includes(newRole)) await engine.admin.assignRole(member.userId, newRole, workspaceId)
+  for (const role of held) {
+    if (role !== newRole) await engine.admin.revokeRole(member.userId, role, workspaceId)
+  }
 
-  await db.update(workspaceMembers).set({ role: newRole }).where(eq(workspaceMembers.id, memberId))
+  await db
+    .update(workspaceMembers)
+    .set({ role: newRole })
+    .where(and(eq(workspaceMembers.id, memberId), eq(workspaceMembers.workspaceId, workspaceId)))
 
   revalidatePath(`/workspaces`)
 }
@@ -163,11 +195,17 @@ export async function removeMember(workspaceId: string, memberId: string) {
   )
   if (!allowed) throw new Error('Forbidden')
 
-  const [member] = await db.select().from(workspaceMembers).where(eq(workspaceMembers.id, memberId)).limit(1)
+  const member = await getMemberOf(workspaceId, memberId)
   if (!member) throw new Error('Member not found')
 
-  await engine.admin.revokeRole(member.userId, member.role, workspaceId)
-  await db.delete(workspaceMembers).where(eq(workspaceMembers.id, memberId))
+  // SECURITY: take away every role the member holds here. The document actions and the Hocuspocus hook ask the
+  // engine, not the membership row, so a grant left behind keeps a removed member editing.
+  for (const role of await grantsIn(member.userId, workspaceId)) {
+    await engine.admin.revokeRole(member.userId, role, workspaceId)
+  }
+  await db
+    .delete(workspaceMembers)
+    .where(and(eq(workspaceMembers.id, memberId), eq(workspaceMembers.workspaceId, workspaceId)))
 
   revalidatePath(`/workspaces`)
 }
