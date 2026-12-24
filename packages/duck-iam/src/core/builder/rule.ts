@@ -1,4 +1,5 @@
 import { throwIamError, throwIamValidationFailed } from '../errors'
+import { textCondition } from '../rbac/rbac.libs'
 import type { AccessControl, DotPath, IamPrimitives } from '../types'
 import type { IamValidate } from '../validate'
 import { validateRuleShape } from '../validate/validate.libs'
@@ -148,11 +149,12 @@ export class RuleBuilder<
     // Counted even for `'*'`: `build()` refuses silence, and `.forScope('*')` is an explicit (if non-narrowing) choice.
     this._grantShapeSet = true
     const nonWild = scopes.filter((s): s is TScope => s !== '*')
-    if (nonWild.length === 0) return this
+    const [only, ...more] = nonWild
+    if (only === undefined) return this
+    // SECURITY: a scope is text, and `textCondition` keeps one that starts with `$` from being read as a reference to
+    // the request. A list item never is, so several scopes are compared as text already.
     this._scopeCondition =
-      nonWild.length === 1
-        ? { field: 'scope', operator: 'eq', value: nonWild[0] }
-        : { field: 'scope', operator: 'in', value: nonWild }
+      more.length === 0 ? textCondition('scope', 'eq', only) : { field: 'scope', operator: 'in', value: nonWild }
     return this
   }
 

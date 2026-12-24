@@ -392,3 +392,45 @@ describe('a nested callback that reaches the builder it is nested in', () => {
     expect(() => shared.role('admin')).not.toThrow()
   })
 })
+
+// A scope or a role id is text. Written as `eq '$scope'`, it was read as a reference to the request's own scope, so a
+// rule for the tenant named `$scope` held in every scope, and `role('$scope')` held for a subject with that scope's role.
+describe('a scope or role id that starts with $', () => {
+  const read = (scope: string, roles: string[] = []): IamRequest.IAccessRequest => ({
+    action: 'read',
+    resource: { attributes: {}, type: 'doc' },
+    scope,
+    subject: { attributes: {}, id: 'u1', roles },
+  })
+  const allow = (fn: (r: ReturnType<typeof defineRule>) => ReturnType<typeof defineRule>) =>
+    fn(defineRule('r').allow().on('read').of('doc')).build()
+
+  it('is compared as text by forScope, When.scope and When.role', () => {
+    const forScope = allow((r) => r.forScope('$scope'))
+    const scope = allow((r) => r.when((w) => w.scope('$scope')))
+    for (const rule of [forScope, scope]) {
+      expect(verdict([rule], read('globex'))).toBe(false)
+      expect(verdict([rule], read('$scope'))).toBe(true)
+    }
+    const role = allow((r) => r.when((w) => w.role('$scope')))
+    expect(verdict([role], read('viewer', ['viewer']))).toBe(false)
+    expect(verdict([role], read('acme', ['$scope']))).toBe(true)
+    const owner = allow((r) => r.when((w) => w.role('$subject.id')))
+    expect(verdict([owner], read('acme', ['u1']))).toBe(false)
+  })
+
+  it('stays text through a JSON copy, as a store keeps it', () => {
+    const rule = JSON.parse(JSON.stringify(allow((r) => r.forScope('$scope')))) as AccessControl.IRule
+    expect(verdict([rule], read('globex'))).toBe(false)
+    expect(verdict([rule], read('$scope'))).toBe(true)
+  })
+
+  it('writes an id without $ as it did', () => {
+    expect(allow((r) => r.forScope('acme')).conditions).toEqual({
+      all: [{ field: 'scope', operator: 'eq', value: 'acme' }],
+    })
+    expect(when().role('admin').buildAll().all).toEqual([
+      { field: 'subject.roles', operator: 'contains', value: 'admin' },
+    ])
+  })
+})

@@ -230,9 +230,9 @@ Every method appends one item and returns `this`. The terminal `buildAll()` /
 | `.contains(field, value)` | `{ operator: 'contains' }` |
 | `.exists(field)` | `{ operator: 'exists' }` — no `value` key |
 | `.matches(field, regex)` | `{ operator: 'matches', value: regex }` |
-| `.role(id)` | `{ field: 'subject.roles', operator: 'contains', value: id }` |
+| `.role(id)` | `{ field: 'subject.roles', operator: 'contains', value: id }`, or `{ operator: 'in', value: [id] }` for an id that starts with `$` |
 | `.roles(...ids)` | `{ field: 'subject.roles', operator: 'in', value: ids }` |
-| `.scope(id)` | `{ field: 'scope', operator: 'eq', value: id }` |
+| `.scope(id)` | `{ field: 'scope', operator: 'eq', value: id }`, or `{ operator: 'in', value: [id] }` for an id that starts with `$` |
 | `.scopes(...ids)` | `{ field: 'scope', operator: 'in', value: ids }` |
 | `.resourceType(...types)` | `{ field: 'resource.type', operator: 'in', value: types }` |
 | `.isOwner(ownerField?)` | `{ field: ownerField ?? 'resource.attributes.ownerId', operator: 'eq', value: '$subject.id' }` |
@@ -248,6 +248,14 @@ arguments — see §4.4. `.check`, `.eq`, `.neq`, `.contains`, `.attr`,
 at evaluation time. `.gt` / `.gte` / `.lt` / `.lte` take a number only, so use
 `.check()` to compare with a path. A `$` path inside the list of `.in()` stays
 plain text, and `matches` refuses one; see §4.7.
+
+`.role()`, `.scope()` and a one-scope `.forScope()` take an id, which is text.
+They write it with `textCondition` (`rbac.libs.ts`), as `rolesToPolicy` does, so
+an id that starts with `$` is written as `in [id]`, which is never resolved, and
+stays text through JSON. Before 6.0.1, `.forScope('$scope')` and
+`.scope('$scope')` compared the request's scope with itself and held in every
+scope, and `.role('$scope')` held for a subject whose roles held the request's
+scope.
 
 `when()` is also usable standalone, to build a group once and hand it to
 several rules. That idiom is the reason `iamChosenWhen` exists (§4.3).

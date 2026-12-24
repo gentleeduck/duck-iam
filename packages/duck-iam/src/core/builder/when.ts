@@ -1,4 +1,5 @@
 import { throwIamError } from '../errors'
+import { textCondition } from '../rbac/rbac.libs'
 import type { AccessControl, DotPath, IamPrimitives } from '../types'
 
 /**
@@ -162,9 +163,14 @@ export class When<
     return this
   }
 
-  /** Asserts the subject holds `roleId`; same as `w.contains('subject.roles', roleId)`. */
+  /**
+   * Asserts the subject holds `roleId`; same as `w.contains('subject.roles', roleId)` for an id without `$`.
+   * SECURITY: the id is text. One that starts with `$` is written as `in [roleId]`, as `rolesToPolicy` writes it, since
+   * a `$` value is read as a reference to the request: `role('$scope')` held for whoever has the role named like the
+   * scope they asked in.
+   */
   role(roleId: TRole): this {
-    this._add({ field: 'subject.roles', operator: 'contains', value: roleId })
+    this._add(textCondition('subject.roles', 'contains', roleId))
     return this
   }
 
@@ -175,9 +181,9 @@ export class When<
     return this
   }
 
-  /** Asserts the request scope is `id`. */
+  /** Asserts the request scope is `id`, compared as text even when it starts with `$`; see {@link When.role}. */
   scope(id: TScope): this {
-    this._add({ field: 'scope', operator: 'eq', value: id })
+    this._add(textCondition('scope', 'eq', id))
     return this
   }
 
