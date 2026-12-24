@@ -6,8 +6,15 @@ Four standalone backends — one per framework — each demonstrating a differen
 the same shape as `examples/duck-auth`). Next.js additionally carries a real React client
 (its own `fetch` calls + `@gentleduck/iam/client/react`) in its `src/app/dashboard`.
 
-All four point at the **same** shared Postgres database, so the same seeded identities, the
-same rows, and the same IAM decisions are visible from whichever framework you hit.
+All four point at the **same** shared Postgres database, so the same seeded identities and the
+same rows are visible from whichever framework you hit. Their IAM decisions match once each
+server has read the same rows, but not at once. Every engine caches roles and policies for 30
+seconds (`cacheTTL: 30` in `buildEngine`), and no cache invalidator is wired, since the only one
+duck-iam ships needs Redis. So a role changed through one framework reaches the others' checks
+within 30 seconds, and until then they may still answer with the old role. Only `setRole` reads
+the stored roles and policies fresh, so a role change itself is always decided on what is stored
+now. To make the others see a change at once, wire an invalidator such as
+`@gentleduck/iam/invalidators/redis` into every engine.
 
 ## Shared package (`examples/duck-iam/shared`)
 
