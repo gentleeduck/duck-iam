@@ -103,6 +103,7 @@ defineRule('emergency-override')
 
 - One scope emits `{ field: 'scope', operator: 'eq', value }`; two or more emit `operator: 'in'` (`SC`). A scope is text: one that starts with `$` is written as `{ operator: 'in', value: [scope] }`, so it is never read as a [`$` reference](/duck-iam/core/policies/dollar-variables) to the request. Before 6.0.1, `forScope('$scope')` held in every scope.
 - `'*'` entries are removed; `forScope('*')` alone is a no-op and `forScope('*', 'org-1')` keeps `org-1`.
+- A scope that is not text, such as `null` or the `undefined` of a row that lacks it, throws `IAM_BUILDER_ARGUMENT_INVALID`. `forScope(null)` used to build `scope eq null`, which holds for every request that names no scope. `When.scope()` and `When.scopes()` refuse it the same way.
 - With `when()`, the scope condition is prepended to the `all` list (`A`). With `whenAny()`, the whole `any` group becomes the second element of a new `all` group (`B`), so the rule reads "scope matches AND (any of ...)".
 - Order independence is pinned by the test "forScope is order-independent relative to when()".
 

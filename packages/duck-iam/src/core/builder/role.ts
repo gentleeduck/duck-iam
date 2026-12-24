@@ -1,6 +1,7 @@
 import { throwIamValidationFailed } from '../errors'
 import type { AccessControl, DotPath, IamPrimitives } from '../types'
 import { validateRole } from '../validate'
+import { assertScopeText } from './builder.libs'
 import { iamChosenWhen, When, type WhenGroupFn } from './when'
 
 /**
@@ -98,6 +99,7 @@ export class RoleBuilder<
    * ```
    */
   scope(s: TScope): this {
+    assertScopeText('RoleBuilder.scope', [s])
     this._scope = s
     return this
   }
@@ -130,6 +132,7 @@ export class RoleBuilder<
    * ```
    */
   grantScoped(scope: TScope, action: TAction | '*', resource: TResource | '*'): this {
+    assertScopeText('RoleBuilder.grantScoped', [scope])
     this._permissions.push({ action, resource, scope })
     return this
   }

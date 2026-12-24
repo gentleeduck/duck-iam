@@ -3,6 +3,7 @@ import { textCondition } from '../rbac/rbac.libs'
 import type { AccessControl, DotPath, IamPrimitives } from '../types'
 import type { IamValidate } from '../validate'
 import { validateRuleShape } from '../validate/validate.libs'
+import { assertScopeText } from './builder.libs'
 import { iamChosenWhen, When, type WhenGroupFn } from './when'
 
 /**
@@ -146,6 +147,7 @@ export class RuleBuilder<
     if (scopes.length === 0) {
       throwIamError('IAM_BUILDER_RULE_SCOPE_EMPTY', { ruleId: this._id })
     }
+    assertScopeText('RuleBuilder.forScope', scopes)
     // Counted even for `'*'`: `build()` refuses silence, and `.forScope('*')` is an explicit (if non-narrowing) choice.
     this._grantShapeSet = true
     const nonWild = scopes.filter((s): s is TScope => s !== '*')

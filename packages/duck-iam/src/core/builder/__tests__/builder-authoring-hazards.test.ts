@@ -434,3 +434,36 @@ describe('a scope or role id that starts with $', () => {
     ])
   })
 })
+
+// A scope read from a row that lacks it is `undefined` or `null`. `RoleBuilder.scope` and `grantScoped` then built a role
+// held in every scope, and `forScope` and `When.scope` a condition `scope eq null`, which holds for an unscoped request.
+describe('a scope that is no text', () => {
+  const row = JSON.parse('{"name":"acme"}') as { slug: string }
+
+  it.each([
+    ['RoleBuilder.scope', () => defineRole('billing').scope(row.slug).grant('delete', 'invoice')],
+    ['RoleBuilder.grantScoped', () => defineRole('billing').grantScoped(row.slug, 'delete', 'invoice')],
+    [
+      'RuleBuilder.forScope',
+      () =>
+        defineRule('r')
+          .allow()
+          .on('read')
+          .of('doc')
+          .forScope(null as never),
+    ],
+    ['RuleBuilder.forScope', () => defineRule('r').allow().on('read').of('doc').forScope('acme', row.slug)],
+    ['When.scope', () => when().scope(null as never)],
+    ['When.scopes', () => when().scopes('acme', row.slug)],
+  ])('is refused by %s when it is called', (method, call) => {
+    const err = thrown(call)
+    expect(hasIamErrorCode(err, 'IAM_BUILDER_ARGUMENT_INVALID')).toBe(true)
+    const meta = metaOf(err as IamError<'IAM_BUILDER_ARGUMENT_INVALID'>, 'IAM_BUILDER_ARGUMENT_INVALID')
+    expect(meta).toMatchObject({ method, reason: 'not-text' })
+  })
+
+  it('leaves grant with no scope global, as documented', () => {
+    const role = defineRole('billing').grant('delete', 'invoice', row.slug).build()
+    expect(role.permissions).toEqual([{ action: 'delete', resource: 'invoice' }])
+  })
+})

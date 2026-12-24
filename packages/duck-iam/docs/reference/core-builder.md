@@ -463,6 +463,7 @@ not narrow it.
 | `defineRule('r').when((w) => w).build()` | same — an empty `all` group is not evidence anything was configured | add at least one condition, or say `.on()` / `.of()` / `.allow()` |
 | `.forScope()` | `IAM_BUILDER_RULE_SCOPE_EMPTY`, meta `{ ruleId: 'r' }` — a scope restriction that names nothing would leave the rule global, the opposite of the intent | `.forScope('*')` for a genuinely global rule |
 | `.forScope(...tenantIds)` where `tenantIds` is empty at runtime | same error | guard the list, or pass `'*'` |
+| `.forScope(row.slug)` where `slug` is `undefined` or `null` | `IAM_BUILDER_ARGUMENT_INVALID`, meta `{ method: 'RuleBuilder.forScope', reason: 'not-text', got: 'undefined' }`. `RoleBuilder.scope`, `RoleBuilder.grantScoped`, `When.scope` and `When.scopes` refuse it too: the role was held in every scope, and `scope eq null` holds for every unscoped request | check the row first |
 
 The `forScope` spread is the one that reaches production. The first cut of this
 guard gated on *which methods were called*: `forScope` set the configured flag

@@ -1,6 +1,7 @@
 import { throwIamError } from '../errors'
 import { textCondition } from '../rbac/rbac.libs'
 import type { AccessControl, DotPath, IamPrimitives } from '../types'
+import { assertScopeText } from './builder.libs'
 
 /**
  * Shape of the callback passed to `When.and`/`.or`/`.not`, `RuleBuilder.when`/`.whenAny` and
@@ -183,6 +184,7 @@ export class When<
 
   /** Asserts the request scope is `id`, compared as text even when it starts with `$`; see {@link When.role}. */
   scope(id: TScope): this {
+    assertScopeText('When.scope', [id])
     this._add(textCondition('scope', 'eq', id))
     return this
   }
@@ -190,6 +192,7 @@ export class When<
   /** Asserts the request scope is one of `ids`. Throws when called with none. */
   scopes(...ids: TScope[]): this {
     assertNonEmptyList('scopes', ids)
+    assertScopeText('When.scopes', ids)
     this._add({ field: 'scope', operator: 'in', value: [...ids] })
     return this
   }
