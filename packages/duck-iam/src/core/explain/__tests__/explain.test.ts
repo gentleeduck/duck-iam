@@ -213,7 +213,7 @@ describe('explainEvaluation()', () => {
   })
 
   it('handles no policies with allow default', () => {
-    const result = explainEvaluation([], makeReq(), 'allow', subjectInfo)
+    const result = explainEvaluation([], makeReq(), 'allow', subjectInfo, 'and', true)
     expect(result.decision.allowed).toBe(true) // defaultEffect=allow is used when no policies exist
   })
 

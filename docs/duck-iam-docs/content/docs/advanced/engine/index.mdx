@@ -147,7 +147,7 @@ Enrichment is additive and never revokes: a role already on `subject.roles` is d
 
 ### Construction guards
 
-Twelve checks run in the constructor body, plus two more inside `IamLRUCache`'s constructor when the caches are built. All are boot-time: a bad config is a failed start, not a surprise on the first request. Every one throws the coded `IamError` `IAM_ENGINE_INVALID_CONFIG` (`meta: { field, got, ... }`) unless the table below names a different code.
+Fourteen checks run in the constructor body, plus two more inside `IamLRUCache`'s constructor when the caches are built. All are boot-time: a bad config is a failed start, not a surprise on the first request. Every one throws the coded `IamError` `IAM_ENGINE_INVALID_CONFIG` (`meta: { field, got, ... }`) unless the table below names a different code.
 
 <Callout tone="warning" title="defaultEffect 'allow' needs an explicit opt-in in every mode">
   `defaultEffect: 'allow'` throws unless `allowFailOpen: true` is also passed - in
@@ -163,6 +163,8 @@ Twelve checks run in the constructor body, plus two more inside `IamLRUCache`'s 
 | `scopeCombine` not `'union'` or `'override'` | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'scopeCombine', got, allowed }` |
 | `policyCombine` not `'and'`, `'allow-overrides'`, or `'first-applicable'` | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'policyCombine', got, allowed }` |
 | `mode: 'production'` with `policyCombine: 'first-applicable'` | `IAM_ENGINE_POLICY_COMBINE_INCOMPATIBLE` | `{ mode, policyCombine }` |
+| `allowFailOpen` present and not a boolean, such as the text `'false'` | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'allowFailOpen', got, allowed }` |
+| `defaultEffect` not `'allow'` or `'deny'` | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'defaultEffect', got, allowed }` |
 | `defaultEffect: 'allow'` without `allowFailOpen: true` | `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` | none |
 | `maxPolicies` non-finite or `< 1` | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'maxPolicies', got, constraint: 'finite number >= 1' }` |
 | `maxRoles` non-finite or `< 1` | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'maxRoles', got, constraint: 'finite number >= 1' }` |
@@ -173,7 +175,7 @@ Twelve checks run in the constructor body, plus two more inside `IamLRUCache`'s 
 | `cacheTTL` non-finite or negative (from `IamLRUCache`) | `IAM_CACHE_CONFIG_INVALID` | `{ field: 'ttlMs', got, constraint: '>= 0' }` |
 | `maxCacheSize` non-finite or `< 1` (from `IamLRUCache`) | `IAM_CACHE_CONFIG_INVALID` | `{ field: 'maxSize', got, constraint: '>= 1' }` |
 
-Every `IamError`'s `message` is just its bare code - read the detail off `meta`, not off the message. The finiteness checks exist because `NaN > x` is always `false`: a `NaN` limit would silently disable the bound it was supposed to enforce rather than failing loudly. The `policyCombine` guard exists because the interpreter would read an unknown value as first-applicable, the most permissive of the three, and the table as `'and'`.
+Every `IamError`'s `message` is just its bare code - read the detail off `meta`, not off the message. The finiteness checks exist because `NaN > x` is always `false`: a `NaN` limit would silently disable the bound it was supposed to enforce rather than failing loudly. The `policyCombine` guard exists because the interpreter would read an unknown value as first-applicable, the most permissive of the three, and the table as `'and'`. The `allowFailOpen` guard exists because the opt-in used to take any truthy value, so the text `'false'` read from an env var turned on the widest allow; only the boolean `true` opts in now, and `undefined` or `null` means `false`.
 
 ### AccessControl.IDecision
 

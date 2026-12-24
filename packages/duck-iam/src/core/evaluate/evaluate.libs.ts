@@ -121,6 +121,27 @@ export function assertReadableRequest(request: IamRequest.IAccessRequest, loaded
   if (problem !== undefined) throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [problem] })
 }
 
+const DEFAULT_EFFECTS: readonly AccessControl.Effect[] = ['allow', 'deny']
+
+/**
+ * Throws `IAM_ENGINE_INVALID_CONFIG` for an `allowFailOpen` that is no boolean or a `defaultEffect` that is neither
+ * `'allow'` nor `'deny'`, and `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` for `'allow'` without `allowFailOpen: true`. Left
+ * out, or `null`, `allowFailOpen` is `false`.
+ * SECURITY: the engine, the public evaluators and `explainEvaluation` all ask this one gate. It took any truthy value,
+ * so the text `'false'` from an env var or a form field turned on the widest allow.
+ */
+export function assertFailOpenOptIn(defaultEffect: unknown, allowFailOpen: unknown): void {
+  if (allowFailOpen != null && typeof allowFailOpen !== 'boolean') {
+    const got = typeof allowFailOpen === 'string' ? JSON.stringify(allowFailOpen) : typeof allowFailOpen
+    throwIamError('IAM_ENGINE_INVALID_CONFIG', { allowed: ['true', 'false'], field: 'allowFailOpen', got })
+  }
+  if (defaultEffect !== 'allow' && defaultEffect !== 'deny') {
+    const got = typeof defaultEffect === 'string' ? defaultEffect : typeof defaultEffect
+    throwIamError('IAM_ENGINE_INVALID_CONFIG', { allowed: DEFAULT_EFFECTS, field: 'defaultEffect', got })
+  }
+  if (defaultEffect === 'allow' && allowFailOpen !== true) throwIamError('IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED')
+}
+
 /** What stops a stored rule from being read, if anything. Worded to follow the name of the rule. */
 function ruleProblem(rule: AccessControl.IRule | undefined): string | undefined {
   if (rule == null || typeof rule !== 'object') return ' is not an object'

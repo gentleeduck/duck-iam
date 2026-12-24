@@ -343,7 +343,7 @@ function iamIndexPolicy(policy: AccessControl.IPolicy): Evaluate.IPolicyRuleInde
 | `iamEvaluatePolicyFast` | `boolean \| null` | `null` means NotApplicable. Throws for a bad policy. |
 | `iamIndexPolicy` | `Evaluate.IPolicyRuleIndex` | Builds (and `WeakMap`-caches) the rule index the fast path uses. |
 
-The first three throw `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` for a `defaultEffect` of `'allow'` unless `allowFailOpen` is `true`, as the engine does. They throw `IAM_VALIDATION_FAILED` for a request that `authorize()` refuses in step 2.
+The first three throw `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` for a `defaultEffect` of `'allow'` unless `allowFailOpen` is `true`, as the engine does. Only the boolean `true` opts in: an `allowFailOpen` that is no boolean, such as the text `'false'`, and a `defaultEffect` other than `'allow'` or `'deny'` throw `IAM_ENGINE_INVALID_CONFIG`. They throw `IAM_VALIDATION_FAILED` for a request that `authorize()` refuses in step 2.
 
 The optional `signals` parameter is an out-parameter, not a returned value. The evaluator sets `signals.failOpen = true` when an allow rests on `defaultEffect`: no policy applied, or one that applied had no matching rule or could not be evaluated. It is never set on a deny. Chart it: it is the signal that a policy set has silently gone missing.
 

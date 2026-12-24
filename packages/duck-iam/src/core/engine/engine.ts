@@ -9,7 +9,12 @@ import { hasIamErrorCode, throwIamError } from '../errors'
 import { toErrorMessage } from '../errors/normalize'
 import { VALID_POLICY_COMBINES } from '../evaluate'
 import { evaluate } from '../evaluate/evaluate'
-import { assertOwnRequest, assertReadableRequest, assertReadableRows } from '../evaluate/evaluate.libs'
+import {
+  assertFailOpenOptIn,
+  assertOwnRequest,
+  assertReadableRequest,
+  assertReadableRows,
+} from '../evaluate/evaluate.libs'
 import type { Explain } from '../explain'
 import { clearPathCache } from '../resolve/resolve'
 import type { AccessControl, IamAdapter, IamClient, IamRequest } from '../types'
@@ -413,10 +418,8 @@ export class IamEngine<
       throwIamError('IAM_ENGINE_POLICY_COMBINE_INCOMPATIBLE', { mode: this._mode, policyCombine: this._policyCombine })
     }
 
-    // `defaultEffect: 'allow'` is a fail-open footgun; require explicit opt-in.
-    if (this._defaultEffect === 'allow' && !config.allowFailOpen) {
-      throwIamError('IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED')
-    }
+    // `defaultEffect: 'allow'` is a fail-open footgun; require explicit opt-in, as the boolean `true`.
+    assertFailOpenOptIn(this._defaultEffect, config.allowFailOpen)
     // Warn even with the opt-in, so a log search for fail-open configs finds it.
     if (this._defaultEffect === 'allow') {
       console.warn(
@@ -1377,6 +1380,7 @@ export class IamEngine<
         this._defaultEffect,
         { subjectId, originalRoles, scopedRolesApplied },
         this._policyCombine,
+        this._config.allowFailOpen === true,
       ),
     )
   }

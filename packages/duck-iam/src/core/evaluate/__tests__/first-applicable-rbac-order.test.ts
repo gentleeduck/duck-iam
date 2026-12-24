@@ -235,7 +235,7 @@ describe('evaluate() and explain() agree under first-applicable', () => {
         subject: { attributes: { tier: pick(rng, ['gold', 'bronze']) }, id: 'u1', roles: ['editor'] },
       }
       const decided = evaluate(policies, request, defaultEffect, 'first-applicable')
-      const traced = explainEvaluation(policies, request, defaultEffect, SUBJECT_INFO, 'first-applicable')
+      const traced = explainEvaluation(policies, request, defaultEffect, SUBJECT_INFO, 'first-applicable', true)
       comparisons++
       if (decided.policy === IAM_RBAC_POLICY_ID) rbacDecided++
       if (decided.allowed !== traced.decision.allowed || decided.policy !== traced.decision.policy) {

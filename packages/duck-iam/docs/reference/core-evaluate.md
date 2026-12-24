@@ -70,12 +70,17 @@ function assertAsTheEngine(
   defaultEffect: AccessControl.Effect,
   allowFailOpen: boolean,
 ): void {
-  if (defaultEffect === 'allow' && !allowFailOpen) {
-    throwIamError('IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED')
-  }
+  assertFailOpenOptIn(defaultEffect, allowFailOpen)
   assertReadableRequest(request)
 }
 ```
+
+`assertFailOpenOptIn` (`evaluate.libs.ts`) is the one gate the engine's constructor,
+these three and `explainEvaluation` ask. Only the boolean `true` opts in; `undefined`
+or `null` is `false`. An `allowFailOpen` that is no boolean, or a `defaultEffect` that
+is neither `'allow'` nor `'deny'`, throws `IAM_ENGINE_INVALID_CONFIG`. Before 6.0.1
+the gate took any truthy value, so the text `'false'` turned on the widest allow, and
+`explainEvaluation` had no gate.
 
 `assertReadableRequest` (`evaluate.libs.ts`) is the engine's own check: it throws
 `IAM_VALIDATION_FAILED` for a request that holds something else than text where text
@@ -84,7 +89,8 @@ belongs, such as the list a catch-all route gives for `resource.id`
 
 The exported names are `iamEvaluate`, `iamEvaluatePolicy` and
 `iamEvaluatePolicyFast`. All three are gated, and
-`fail-open-optin-parity.test.ts` pins them together. The first version of this
+`fail-open-optin-parity.test.ts` pins them together with `explainEvaluation` and
+the engine. The first version of this
 file gated only the multi-policy entry points while `evaluate/index.ts` still
 re-exported the raw single-policy pair, so `iamEvaluatePolicy(policy, req,
 'allow')` off the package root answered `allowed: true` with no opt-in. A

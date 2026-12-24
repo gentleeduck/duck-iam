@@ -1,5 +1,10 @@
 import { iamIsReservedRefusal } from '../../shared/reserved'
-import { assertReadablePolicy, assertReadableRequest, firstApplicableOrder } from '../evaluate/evaluate.libs'
+import {
+  assertFailOpenOptIn,
+  assertReadablePolicy,
+  assertReadableRequest,
+  firstApplicableOrder,
+} from '../evaluate/evaluate.libs'
 import type { AccessControl, IamRequest } from '../types'
 import { tracePolicy } from './explain.libs'
 import type { Explain } from './explain.types'
@@ -10,8 +15,11 @@ import type { Explain } from './explain.types'
  * @param defaultEffect Effect when no rule fires inside any policy.
  * @param subjectInfo   Subject metadata (id, roles, scoped roles applied).
  * @param combine       Cross-policy combine strategy (defaults to `'and'`).
+ * @param allowFailOpen The engine's opt-in to `defaultEffect: 'allow'`, the boolean `true`; the engine passes its own.
  * @returns A full {@link Explain.IResult} describing every policy trace and the final decision.
- * @throws `IAM_VALIDATION_FAILED` for a request that a check refuses, and `IAM_POLICY_COMPILE_FAILED` for a policy that
+ * @throws `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` for `defaultEffect: 'allow'` without the opt-in, as the engine and
+ *   `iamEvaluate` throw, `IAM_ENGINE_INVALID_CONFIG` for an opt-in that is no boolean or another `defaultEffect`,
+ *   `IAM_VALIDATION_FAILED` for a request that a check refuses, and `IAM_POLICY_COMPILE_FAILED` for a policy that
  *   cannot be read.
  */
 export function explainEvaluation(
@@ -20,7 +28,9 @@ export function explainEvaluation(
   defaultEffect: AccessControl.Effect,
   subjectInfo: Explain.ISubjectInfo,
   combine: AccessControl.PolicyCombine = 'and',
+  allowFailOpen = false,
 ): Explain.IResult {
+  assertFailOpenOptIn(defaultEffect, allowFailOpen)
   assertReadableRequest(request)
   policies.forEach(assertReadablePolicy)
   const start = performance.now()

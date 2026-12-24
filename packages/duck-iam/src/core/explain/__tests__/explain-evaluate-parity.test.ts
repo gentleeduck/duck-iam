@@ -69,7 +69,7 @@ const COMBINES: AccessControl.PolicyCombine[] = ['first-applicable', 'and', 'all
 describe.each(COMBINES)('explain and evaluate agree under combine=%s', (combine) => {
   describe.each(SETS)('%s', (_label, policies) => {
     it.each(['deny', 'allow'] as const)('under defaultEffect %s', (defaultEffect) => {
-      const explained = explainEvaluation(policies, request, defaultEffect, subjectInfo, combine)
+      const explained = explainEvaluation(policies, request, defaultEffect, subjectInfo, combine, true)
       const evaluated = evaluate(policies, request, defaultEffect, combine)
       expect(explained.decision.allowed).toBe(evaluated.allowed)
       expect(explained.decision.policy).toBe(evaluated.policy)

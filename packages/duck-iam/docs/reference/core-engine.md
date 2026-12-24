@@ -105,6 +105,7 @@ config is a failed start rather than a surprise on the first request.
 | `mode` not in `VALID_MODES` | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field: 'mode'`) |
 | `policyCombine` not in `VALID_POLICY_COMBINES` | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field: 'policyCombine'`) |
 | `mode: 'production'` + `policyCombine: 'first-applicable'` | `IamError: IAM_ENGINE_POLICY_COMBINE_INCOMPATIBLE` |
+| `allowFailOpen` present and no boolean, or `defaultEffect` not `'allow'`/`'deny'` | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field: 'allowFailOpen'` / `'defaultEffect'`) |
 | `defaultEffect: 'allow'` without `allowFailOpen: true` | `IamError: IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` |
 | `maxPolicies` / `maxRoles` non-finite or `< 1` | `IamError: IAM_ENGINE_INVALID_CONFIG` |
 | `adapterTimeoutMs` non-finite or `< 0` | `IamError: IAM_ENGINE_INVALID_CONFIG` |

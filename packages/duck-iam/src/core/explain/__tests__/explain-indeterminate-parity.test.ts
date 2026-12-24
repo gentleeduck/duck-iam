@@ -46,13 +46,13 @@ describe('explain() absorbs a throwing rule exactly as the decision path does', 
 
         it(`${label}: explain does not throw`, () => {
           const policy = policyWith(conditions, withDenyRule)
-          expect(() => explainEvaluation([policy], REQUEST, defaultEffect, subjectInfo, 'and')).not.toThrow()
+          expect(() => explainEvaluation([policy], REQUEST, defaultEffect, subjectInfo, 'and', true)).not.toThrow()
         })
 
         it(`${label}: explain agrees with evaluate`, () => {
           const policy = policyWith(conditions, withDenyRule)
           const expected = iamEvaluate([policy], REQUEST, defaultEffect, 'and', undefined, undefined, undefined, true)
-          const traced = explainEvaluation([policy], REQUEST, defaultEffect, subjectInfo, 'and')
+          const traced = explainEvaluation([policy], REQUEST, defaultEffect, subjectInfo, 'and', true)
           expect(traced.decision.allowed).toBe(expected.allowed)
           expect(traced.policies[0]).toMatchObject({
             reason: withDenyRule

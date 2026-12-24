@@ -1,7 +1,6 @@
-import { throwIamError } from '../errors'
 import type { AccessControl, IamRequest } from '../types'
 import { evaluate, evaluatePolicy, evaluatePolicyFast, type IEvalSignals, type IVoteSource } from './evaluate'
-import { assertReadablePolicy, assertReadableRequest } from './evaluate.libs'
+import { assertFailOpenOptIn, assertReadablePolicy, assertReadableRequest } from './evaluate.libs'
 
 type Caches = { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> }
 
@@ -15,9 +14,7 @@ function assertAsTheEngine(
   defaultEffect: AccessControl.Effect,
   allowFailOpen: boolean,
 ): void {
-  if (defaultEffect === 'allow' && !allowFailOpen) {
-    throwIamError('IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED')
-  }
+  assertFailOpenOptIn(defaultEffect, allowFailOpen)
   assertReadableRequest(request)
 }
 

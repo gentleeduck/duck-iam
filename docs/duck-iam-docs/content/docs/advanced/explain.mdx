@@ -150,6 +150,7 @@ export function explainEvaluation(
   defaultEffect: AccessControl.Effect,
   subjectInfo: Explain.ISubjectInfo,
   combine: AccessControl.PolicyCombine = 'and',
+  allowFailOpen = false,
 ): Explain.IResult
 ```
 
@@ -160,9 +161,14 @@ export function explainEvaluation(
 | `defaultEffect` | `AccessControl.Effect` | required | Effect recorded when no rule fires inside a policy, and when no policy is applicable. |
 | `subjectInfo` | `Explain.ISubjectInfo` | required | Subject id plus base roles and scope-derived roles, kept separate. |
 | `combine` | `AccessControl.PolicyCombine` | `'and'` | Cross-policy strategy: `'and'`, `'allow-overrides'`, or `'first-applicable'`. |
+| `allowFailOpen` | `boolean` | `false` | The opt-in to `defaultEffect: 'allow'`, as the engine and `iamEvaluate` take it. `engine.explain()` passes the engine's own. |
 
-Returns an `Explain.IResult`. Throws nothing of its own; a malformed policy will surface as
-whatever the underlying matcher throws.
+Returns an `Explain.IResult`. Throws `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` for
+`defaultEffect: 'allow'` without `allowFailOpen: true`, and `IAM_ENGINE_INVALID_CONFIG`
+for an `allowFailOpen` that is not a boolean or a `defaultEffect` that is neither `'allow'`
+nor `'deny'`. Before 6.0.1 it answered under `'allow'` with no opt-in. It also throws
+`IAM_VALIDATION_FAILED` for a request a check refuses and `IAM_POLICY_COMPILE_FAILED` for
+a policy that cannot be read, as `iamEvaluate` does.
 
 `tracePolicy` and `traceRule` are internal: `@gentleduck/iam/core/explain` exports exactly
 `explainEvaluation`, `iamEscapeHtml` and the `Explain` type namespace. To trace one policy,
