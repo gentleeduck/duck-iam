@@ -241,7 +241,7 @@ It also receives reports about rows that load fine and can never do what they sa
 - a condition on a path that never resolves, or on a field with an empty segment, which is Indeterminate on every request;
 - a subject who holds a role nothing defines, one the engine loaded or one you handed to `authorize()`. Here the second argument is the role's id. Each id is reported once; past 1,024 ids the engine forgets those it reported and reports each again.
 
-Without the hook, each of these is one `console.warn`. A policy gets its first five reports of each of the first four kinds in full, and one more that counts the rest, and a report quotes the first five entries of a list and 200 characters of an id. Before 6.0.1 one stored policy with many such rules, each report quoting its whole `targets` list, could write tens of MB for each engine that built a table from it.
+Without the hook, each of these is one `console.warn`. A policy gets its first five reports of each of the first four kinds in full, and one more that counts the rest, and a report quotes the first five entries of a list and 200 characters of any text in it, such as an id, a path or a condition's field. Before 6.0.1 one stored policy with many such rules, each report quoting its whole `targets` list, could write tens of MB for each engine that built a table from it.
 
 <Callout tone="warning" title="An unwired onPolicyError hides broken rows">
   With no handler, a policy that compiles but throws on every request votes

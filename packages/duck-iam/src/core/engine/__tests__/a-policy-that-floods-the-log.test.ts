@@ -84,6 +84,30 @@ describe('a policy with many findings of one kind', () => {
     expect(reported[5]).toContain(`${MANY - 5} more`)
   })
 
+  // The field of a condition that is false for every request went into the report whole.
+  it('quotes a long condition field cut short', async () => {
+    const field = `subject.attributes.${'x'.repeat(3_000_000)}`
+    const conditions = { all: [{ field, operator: 'in' as const, value: [] }] }
+    const { reported } = await reportsFor([policy('p', [rule('r', { conditions })])])
+
+    expect(reported.length).toBeGreaterThan(0)
+    expect(Math.max(...reported.map((m) => m.length))).toBeLessThan(1000)
+  })
+
+  it('quotes a long role id a subject holds, which no stored role defines, cut short', async () => {
+    const reported: string[] = []
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ policies: [], roles: ROLES }),
+      hooks: { onPolicyError: (e: Error) => reported.push(e.message) },
+      mode: 'production',
+    })
+    const roles = ['writer', 'g'.repeat(3_000_000)]
+    await engine.authorize({ action: 'read', resource: POST, subject: { attributes: {}, id: 'u1', roles } })
+
+    expect(reported).toHaveLength(1)
+    expect(reported[0]?.length).toBeLessThan(1000)
+  })
+
   it('quotes a long id cut short', async () => {
     const { reported } = await reportsFor([policy('p', [rule('x'.repeat(5000), { actions: [] })])])
 

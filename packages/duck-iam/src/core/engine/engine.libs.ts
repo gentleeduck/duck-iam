@@ -742,12 +742,13 @@ function isEmptyList(value: unknown): boolean {
 }
 
 /** Why this item is false for every request, decided from the item alone; `undefined` when it is not. */
-function neverMatchesReason(item: object): string | undefined {
+function neverMatchesReason(item: object): Reason | undefined {
   if (isEmptyList(Reflect.get(item, 'any'))) {
-    return 'has an empty "any" condition group, which is false for every request'
+    return () => 'has an empty "any" condition group, which is false for every request'
   }
   if (leafNeverHolds(item)) {
-    return `tests ${JSON.stringify(String(Reflect.get(item, 'field')))} with "in" against an empty list, and nothing is a member of the empty list`
+    const field: unknown = Reflect.get(item, 'field')
+    return () => `tests ${quoted(field)} with "in" against an empty list, and nothing is a member of the empty list`
   }
   return undefined
 }
@@ -763,7 +764,7 @@ function alwaysMatches(item: unknown): boolean {
  * Why the rule's conditions are false for every request. Recurses through `all` chains only: under `any` a false
  * item is a dead disjunct, and under `none` it helps the rule apply, so neither carries the rule's fate.
  */
-function deadConditionReason(node: unknown, depth: number): string | undefined {
+function deadConditionReason(node: unknown, depth: number): Reason | undefined {
   if (depth >= MAX_CONDITION_DEPTH || typeof node !== 'object' || node === null) return undefined
 
   const direct = neverMatchesReason(node)
@@ -780,17 +781,21 @@ function deadConditionReason(node: unknown, depth: number): string | undefined {
 
   const none = Reflect.get(node, 'none')
   if (Array.isArray(none) && none.some(alwaysMatches)) {
-    return 'has a "none" group holding an item that is true for every request, which makes the group false for every request'
+    return () =>
+      'has a "none" group holding an item that is true for every request, which makes the group false for every request'
   }
   return undefined
 }
 
 /** Why this rule can never match, decided from the rule alone; `undefined` when some request could reach it. */
-function unmatchableReason(rule: AccessControl.IRule): string | undefined {
-  if (isEmptyList(rule.actions)) return 'has an empty "actions" list, which matches no action'
-  if (isEmptyList(rule.resources)) return 'has an empty "resources" list, which matches no resource'
+function unmatchableReason(rule: AccessControl.IRule): Reason | undefined {
+  if (isEmptyList(rule.actions)) return () => 'has an empty "actions" list, which matches no action'
+  if (isEmptyList(rule.resources)) return () => 'has an empty "resources" list, which matches no resource'
   return deadConditionReason(rule.conditions, 0)
 }
+
+/** Why a rule is dead, worded only for a report that is written. */
+type Reason = () => string
 
 /**
  * Every rule of `policy` whose own value actually is an object.
@@ -811,10 +816,20 @@ const FINDINGS_IN_FULL = 5
 const QUOTED_ENTRIES = 5
 const QUOTED_CHARS = 200
 
-/** `value` as JSON, a text cut short past {@link QUOTED_CHARS}. */
-function quoted(value: unknown): string {
-  const cut = typeof value === 'string' && value.length > QUOTED_CHARS ? `${value.slice(0, QUOTED_CHARS)}...` : value
-  return JSON.stringify(cut) ?? String(cut)
+/**
+ * `value` as a short text: a text cut short past {@link QUOTED_CHARS}, and a list or an object named, not written out.
+ * NOTE: a stored row crossed an adapter, so an id or an effect typed as text may be anything.
+ */
+function shortText(value: unknown): string {
+  if (typeof value === 'string') return value.length > QUOTED_CHARS ? `${value.slice(0, QUOTED_CHARS)}...` : value
+  if (Array.isArray(value)) return 'a list'
+  if (typeof value === 'object' && value !== null) return 'an object'
+  return String(value)
+}
+
+/** {@link shortText}, in JSON quotes when `value` is a text. Every text a report quotes goes through this. */
+export function quoted(value: unknown): string {
+  return typeof value === 'string' ? JSON.stringify(shortText(value)) : shortText(value)
 }
 
 /** `list` as JSON, its first {@link QUOTED_ENTRIES} entries and a count of the rest. */
@@ -876,7 +891,7 @@ export function reportUnmatchableRules(
       findings.push({
         key: `${policy.id}\u0000${rule.id}\u0000unmatchable`,
         message: () =>
-          `[@gentleduck/iam:engine] policy ${quoted(policy.id)} rule ${quoted(rule.id)} ${reason}. ` +
+          `[@gentleduck/iam:engine] policy ${quoted(policy.id)} rule ${quoted(rule.id)} ${reason()}. ` +
           'No request can reach the rule, so ' +
           `${rule.effect === 'deny' ? 'a deny' : 'an allow'} written this way never fires.`,
       })
@@ -930,7 +945,7 @@ export function reportDeadConditionPaths(
 function deadPathMessage(policy: AccessControl.IPolicy, rule: AccessControl.IRule, path: string): string {
   return (
     `[@gentleduck/iam:engine] policy ${quoted(policy.id)} rule ${quoted(rule.id)} ` +
-    `(${rule.effect}) reads ${quoted(path)}, ` +
+    `(${shortText(rule.effect)}) reads ${quoted(path)}, ` +
     (hasEmptySegment(path)
       ? 'which has an empty segment, so it reads nothing and the condition is Indeterminate on every request: ' +
         'the policy votes deny if it carries any deny rule, and its default effect otherwise. Fix the path.'

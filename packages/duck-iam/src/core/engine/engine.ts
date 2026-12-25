@@ -44,6 +44,7 @@ import {
   ensureEnvNow,
   joinInFlight,
   plainRequest,
+  quoted,
   refusedWrite,
   reportableSubject,
   reportDeadConditionPaths,
@@ -716,7 +717,7 @@ export class IamEngine<
     if (reported.size >= MAX_REPORTED_UNDEFINED_ROLES) reported.clear()
     reported.add(roleId)
     const err = new Error(
-      `[@gentleduck/iam:engine] subject ${JSON.stringify(subjectId)} holds role ${JSON.stringify(roleId)}, which no ` +
+      `[@gentleduck/iam:engine] subject ${quoted(subjectId)} holds role ${quoted(roleId)}, which no ` +
         'stored role defines. The id still matches a rule naming it, but its `inherits` cannot be walked, so every ' +
         'role it confers is absent - including one a deny targets. Restore the role or revoke the grant.',
     )

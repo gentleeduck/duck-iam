@@ -1776,7 +1776,9 @@ kind, the first `FINDINGS_IN_FULL` (5) new findings in full, and one line that
 counts the rest. Every finding's key goes into the engine's set either way, so a
 rebuild from the same rows says nothing again. A message is built only for a
 finding reported in full, and quotes at most `QUOTED_ENTRIES` (5) entries of a
-list and `QUOTED_CHARS` (200) characters of a text. One stored policy with many
+list and `QUOTED_CHARS` (200) characters of a text, through `quoted`: the ids,
+the path, a condition's field and the effect alike. The report of a subject who
+holds a role nothing defines quotes its ids the same way. One stored policy with many
 excluded rules, each report quoting its whole `targets` list, wrote tens of MB a
 build before (`a-policy-that-floods-the-log.test.ts`).
 
