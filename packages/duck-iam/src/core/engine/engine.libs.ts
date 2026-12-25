@@ -471,9 +471,35 @@ const REFUSING_STATUSES: ReadonlySet<number> = new Set([
  * SECURITY: anything else, coded or not, may have written. A timeout, an abort or a lost connection refuses nothing.
  */
 export function refusedWrite(error: unknown): boolean {
-  if (hasIamErrorCode(error, 'IAM_HTTP_RESPONSE_ERROR')) return REFUSING_STATUSES.has(error.meta.status)
-  const code: unknown = error instanceof Error ? Reflect.get(error, 'code') : undefined
-  return typeof code === 'string' && REFUSED_BEFORE_WRITING.has(code)
+  try {
+    if (hasIamErrorCode(error, 'IAM_HTTP_RESPONSE_ERROR')) return REFUSING_STATUSES.has(error.meta.status)
+    const code: unknown = error instanceof Error ? Reflect.get(error, 'code') : undefined
+    return typeof code === 'string' && REFUSED_BEFORE_WRITING.has(code)
+  } catch {
+    // SECURITY: a value that throws when it is read says nothing, so the write may have landed. Thrown from here, in the
+    // handler of an admin write's late clear, it was a rejection nobody handled, which ends Node.
+    return false
+  }
+}
+
+/**
+ * `error` as an `Error` the engine can report, for a check it denies or a hook it tells.
+ * SECURITY: a rejection that throws when it is read, such as a proxy or an error whose `code` is a throwing getter,
+ * threw again where the engine read it, and the check rejected instead of denying. Such a value is reported as
+ * `IAM_ENGINE_REJECTION_UNREADABLE`, which every reader can read. The fields a reader reaches for are read once here,
+ * where a throw is caught.
+ */
+export function readableRejection(error: unknown): Error {
+  try {
+    if (!(error instanceof Error)) return new Error(String(error))
+    void error.name
+    void error.message
+    void Reflect.get(error, 'code')
+    void Reflect.get(error, 'meta')
+    return error
+  } catch {
+    return fail('IAM_ENGINE_REJECTION_UNREADABLE')
+  }
 }
 
 /**

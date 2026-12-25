@@ -162,6 +162,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/a-flush-across-builds.test.ts` | 3 | iamFlushSharedCaches across copies of the package |
 | `core/engine/__tests__/a-load-left-hanging.test.ts` | 9 | a load joined while it is still on time |
 | `core/engine/__tests__/a-policy-that-floods-the-log.test.ts` | 9 | table-build reports capped per policy |
+| `core/engine/__tests__/a-rejection-nobody-can-read.test.ts` | 11 | unreadable rejection denies, never escapes |
 | `core/engine/__tests__/a-saved-id-delete-can-take.test.ts` | 4 | an id over 1,024 characters |
 | `core/engine/__tests__/a-scope-move-without-an-update.test.ts` | 35 | a scope move done as a revoke and a grant |
 | `core/engine/__tests__/a-transaction-and-the-shared-engine.test.ts` | 14 | what a transaction leaves on the shared engine |
@@ -329,7 +330,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 85 | validateRoles() |
-| **Subtotal** | **5007** | |
+| **Subtotal** | **5018** | |
 
 ---
 
@@ -482,7 +483,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 282 |
 | Adapters | 59 | 2852 |
 | Clients | 12 | 149 |
-| Core | 202 | 5007 |
+| Core | 203 | 5018 |
 | Devtools | 16 | 329 |
 | Invalidators | 14 | 183 |
 | Observability | 3 | 24 |
@@ -490,4 +491,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 150 |
 | Package surface | 13 | 174 |
 | Other | 1 | 4 |
-| **Total** | **372** | **10701** |
+| **Total** | **373** | **10712** |

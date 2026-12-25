@@ -76,6 +76,8 @@ export const IAM_ERRORS = {
   IAM_ENGINE_EXPLAIN_UNAVAILABLE: 500,
   IAM_ENGINE_BATCH_TOO_LARGE: detail<{ count: number; limit: number }>(400),
   IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL: 500,
+  /** A call failed with a value that throws when it is read. The check it belongs to is denied. */
+  IAM_ENGINE_REJECTION_UNREADABLE: 500,
   /**
    * A scope move the engine does as a revoke and a grant, for an adapter with no `updateAssignmentScope`, did not
    * happen. `'time-boxed'`: refused, nothing written, as the subject holds a grant with a time window the engine cannot

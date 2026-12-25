@@ -238,6 +238,16 @@ a surrogate pair, says `failure: 'input'`, as for an empty id: `failureOf`
 (`engine.ts`) labels a failed load that way when `isKeepableText` refuses the id,
 so an alert on `'resolution'`, the label of an outage, does not fire for it.
 
+Every place a check denies after a failure turns the failure into an `Error`
+through `readableRejection` (`engine.libs.ts`). It reads the fields a reader
+reaches for (`name`, `message`, `code`, `meta`) once, inside a `try`, and a value
+that throws there, a proxy or an error with a throwing getter, becomes
+`IAM_ENGINE_REJECTION_UNREADABLE`. `failureOf` and `refusedWrite` catch a throw
+of their own as well: `'resolution'`, and "may have written". Before, such a value
+threw again inside the catch, so `can()` rejected, and from the late clear of an
+admin write it was a rejection nobody handled, which ends Node
+(`a-rejection-nobody-can-read.test.ts`).
+
 A request's `scope` and `resource.id` must be well-formed too, since an app
 often looks them up in its own store. Dave is banned in `org\uFFFD`: a check in
 `org\uFFFD` is denied, but in 6.0.0 a check in `org\uD800` was allowed, while

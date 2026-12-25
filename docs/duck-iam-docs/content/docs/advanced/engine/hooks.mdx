@@ -77,6 +77,8 @@ A check the engine denies without evaluating it takes a shorter path:
 
 The metrics event reports `allowed: false` and `failOpen: false` in all five.
 
+`onError` always gets an `Error` it can read. A call that fails with something that throws when it is read, such as a proxy or an error whose `code` is a throwing getter, is reported as `IAM_ENGINE_REJECTION_UNREADABLE` instead, and the check is denied. Before 6.0.1 such a value threw again inside the engine, so the check rejected instead of denying, and an admin write that failed with one left a rejection nobody handled, which ends Node.
+
 ### In permissions()
 
 Each entry in the batch runs the **full** per-check pipeline: its own `beforeEvaluate`, its own `ensureEnvNow`, its own scope enrichment, its own `afterEvaluate` / `onDeny`, its own `onMetrics`, and with a hook that gets the request wired its own copy of the environment and of its attributes. Scope enrichment is memoised per scope inside the batch, so twenty checks sharing one scope rebuild the merged role list once, not twenty times.

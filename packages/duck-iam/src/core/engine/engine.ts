@@ -45,6 +45,7 @@ import {
   joinInFlight,
   plainRequest,
   quoted,
+  readableRejection,
   refusedWrite,
   reportableSubject,
   reportDeadConditionPaths,
@@ -299,7 +300,12 @@ const UNEVALUATED_DENY_REASON = {
  */
 function failureOf(err: Error, subjectId: string): 'input' | 'evaluation' | 'resolution' {
   if (!isKeepableText(subjectId)) return 'input'
-  return hasIamErrorCode(err, 'IAM_POLICY_COMPILE_FAILED') ? 'evaluation' : 'resolution'
+  try {
+    return hasIamErrorCode(err, 'IAM_POLICY_COMPILE_FAILED') ? 'evaluation' : 'resolution'
+  } catch {
+    // A field that throws when it is read: no compile failure says so.
+    return 'resolution'
+  }
 }
 
 /** What a call that timed out is told when it settles after all: whether it failed, and with what. */
@@ -1052,7 +1058,7 @@ export class IamEngine<
         verdict = { ...verdict, decision: detachedDecision(verdict.decision) }
       }
     } catch (error) {
-      const err = error instanceof Error ? error : new Error(String(error))
+      const err = readableRejection(error)
       // Wrapped, so a throwing `onError` cannot escape the fail-closed deny.
       await this._safeHookCall(
         () => this._hooks.onError?.(err, late ? withSubject(req, reportableSubject(req.subject)) : req),
@@ -1253,7 +1259,7 @@ export class IamEngine<
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     t0: number,
   ): Promise<'input' | 'evaluation' | 'resolution'> {
-    const err = error instanceof Error ? error : new Error(String(error))
+    const err = readableRejection(error)
     const failure = failureOf(err, req.subject.id)
     // Wrapped, so a throwing `onError` cannot escape the deny.
     await this._safeHookCall(() => this._hooks.onError?.(err, req), 'onError')
@@ -1424,7 +1430,7 @@ export class IamEngine<
         if (this._mode !== 'production') d = detachedDecision(d)
         copy = detach ? withSubject(req, detachedSubject(req.subject)) : req
       } catch (error) {
-        const err = error instanceof Error ? error : new Error(String(error))
+        const err = readableRejection(error)
         await this._safeHookCall(
           () => this._hooks.onError?.(err, detach ? withSubject(req, reportableSubject(req.subject)) : req),
           'onError',
@@ -1603,7 +1609,7 @@ export class IamEngine<
       // Up front, so a failure denies the whole batch; `_evaluateOnce` reads the warmed cache.
       ;[subject] = await Promise.all([this._resolveSubject(subjectId), this._loadForChecks()])
     } catch (error) {
-      const err = error instanceof Error ? error : new Error(String(error))
+      const err = readableRejection(error)
       const failClosed: Record<string, boolean> = {}
       for (const c of checks) {
         failClosed[iamBuildPermissionKey(c.action, c.resource, c.resourceId, c.scope)] = false
@@ -1672,7 +1678,7 @@ export class IamEngine<
       } catch (error) {
         // First, so nothing the report does can leave this check allowed.
         map[key] = false
-        const err = error instanceof Error ? error : new Error(String(error))
+        const err = readableRejection(error)
         const errReq = this._reportedCheck(subject, read, environment, detach)
         await this._safeHookCall(() => this._hooks.onError?.(err, errReq), 'onError')
         await this._emitUnevaluatedDeny(errReq, 'evaluation', t0, telemetry)
