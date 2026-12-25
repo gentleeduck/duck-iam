@@ -702,3 +702,16 @@ describe('the Nest admin exception filter keeps the status of an HttpException',
     expect(httpAt).toBeLessThan(filter.indexOf('err.statusCode === undefined'))
   })
 })
+
+// The cookbook's shadow-test route read `req.user.id` with no check. On Express 4 one request with no session threw in
+// the async handler, which Express 4 does not catch, and the process stopped.
+describe('the cookbook shadow-test route answers 401 before it reads the session', () => {
+  it('reads req.user?.id and refuses a missing one before either check', () => {
+    const page = read('docs/duck-iam-docs/content/docs/guides/cookbook.mdx')
+    const route = codeBlocks(page).find((code) => code.includes('const shadowAdapter')) ?? ''
+    expect(route).not.toMatch(/req\.user\.id/)
+    const refusedAt = route.indexOf('res.status(401)')
+    expect(refusedAt).toBeGreaterThan(-1)
+    expect(refusedAt).toBeLessThan(route.indexOf('engine.can('))
+  })
+})

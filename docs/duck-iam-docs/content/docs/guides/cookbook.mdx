@@ -438,13 +438,19 @@ const shadowAdapter: typeof adapter = Object.assign(Object.create(adapter), {
 const shadowEngine = access.createEngine({ adapter: shadowAdapter })
 
 app.post('/api/posts/:id', async (req, res) => {
+  // No session, no check. Read before anything else, since a throw here stops an Express 4 process.
+  const userId = req.user?.id
+  if (!userId) {
+    res.status(401).end()
+    return
+  }
   const post = { type: 'post', id: req.params.id, attributes: {} } as const
 
-  const real = await engine.can(req.user.id, 'update', post)
-  const shadow = await shadowEngine.can(req.user.id, 'update', post)
+  const real = await engine.can(userId, 'update', post)
+  const shadow = await shadowEngine.can(userId, 'update', post)
 
   if (real !== shadow) {
-    log.warn({ event: 'iam-shadow-mismatch', subject: req.user.id, action: 'update', real, shadow })
+    log.warn({ event: 'iam-shadow-mismatch', subject: userId, action: 'update', real, shadow })
   }
 
   if (!real) {
@@ -454,6 +460,8 @@ app.post('/api/posts/:id', async (req, res) => {
   // ...
 })
 ```
+
+A session middleware such as passport sets `req.user` only for a signed-in request, so answer 401 before reading it. Express 4 does not catch a promise an async handler rejects: a `req.user.id` on a request with no session stops the whole process. Express 5 answers it with 500. Putting the route behind `iamGuard` answers the 401 for you.
 
 People, roles and attributes come from your real data, so only the candidate can make a difference. Both engines must run the same `policyCombine` and `defaultEffect` or the comparison is meaningless. Promote the candidate with `engine.admin.savePolicy(candidatePolicy)` once the mismatch rate is zero for a full traffic cycle - or ship it through [`admin.export()` / `import()`](/duck-iam/guides/production#snapshot-policies-and-roles-environment-promotion) as part of the normal promotion path.
 
