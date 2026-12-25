@@ -203,6 +203,11 @@ interface IBase {
   readonly stamp: string | null
 }
 
+/** What a read of the file gives: the {@link ISharedStore.gen} it became, or the one it began at when it was too late. */
+interface IRead extends IBase {
+  readonly gen: number
+}
+
 /**
  * What every adapter over one file in one realm shares.
  * SECURITY: up to 6.0.1 each adapter kept its own copy of the file. A Next app holds one adapter per bundle, so a revoke
@@ -215,8 +220,13 @@ interface ISharedStore {
   stamp: string | null
   /** Bumped whenever `state` is replaced, so a read that finishes late does not put back an older state. */
   gen: number
-  /** The read in flight, and the stamp the file had when it began; a caller that sees that stamp joins it. */
-  loading: { readonly stamp: string | null; readonly promise: Promise<IBase> } | null
+  /**
+   * The read in flight, with the stamp the file had and the generation when it began. A caller joins it only at that
+   * stamp and that generation.
+   * SECURITY: a read that began before a write in this realm still holds what the write changed, a revoked grant say.
+   * Joined after the write, without a stamp to tell them apart, it handed that to a write, which put the grant back.
+   */
+  loading: { readonly stamp: string | null; readonly gen: number; readonly promise: Promise<IRead> } | null
   /** Writes in this realm, one at a time, or two writes can rename out of order and leave the older one on disk. */
   chain: Promise<unknown>
 }
@@ -451,7 +461,16 @@ export class IamFileAdapter<
     const known = shared.state
     // Without a stamp nothing can be seen, so each adapter reads the file once and then trusts the shared state.
     const fresh = known !== null && (stamp === null ? this._hasRead : stamp === shared.stamp)
-    const base = fresh && known !== null ? { stamp, state: known } : await this._reload(stamp)
+    let base: IBase
+    if (fresh && known !== null) {
+      base = { stamp, state: known }
+    } else {
+      const read = await this._reload(stamp)
+      // A write or a later read replaced the state while this one read: what it read may predate a write, so take
+      // theirs. A write that starts from it still checks the store's stamp before it renames.
+      const current = shared.state
+      base = read.gen === shared.gen || current === null ? read : { stamp: shared.stamp, state: current }
+    }
     if (this._rootCheckedGen !== shared.gen) {
       // Another adapter read it, maybe with no rootDir or another one: this adapter checks its own before it answers.
       await this._assertWithinRoot()
@@ -461,29 +480,29 @@ export class IamFileAdapter<
     return base
   }
 
-  /** Reads the file, joining a read in flight that began at the same stamp. */
-  private _reload(stamp: string | null): Promise<IBase> {
+  /** Reads the file, joining a read in flight that began at the same stamp and generation. */
+  private _reload(stamp: string | null): Promise<IRead> {
     const shared = this._shared
-    if (shared.loading !== null && shared.loading.stamp === stamp) return shared.loading.promise
+    const inFlight = shared.loading
+    if (inFlight !== null && inFlight.stamp === stamp && inFlight.gen === shared.gen) return inFlight.promise
     const startGen = shared.gen
     let mine: ISharedStore['loading'] = null
-    const promise = (async (): Promise<IBase> => {
+    const promise = (async (): Promise<IRead> => {
       try {
         await this._assertWithinRoot()
         const state = await this._readState()
-        // Only if no write or later read replaced the state meanwhile; this caller still gets what it read.
-        if (shared.gen === startGen) {
-          shared.state = state
-          shared.stamp = stamp
-          shared.gen++
-          this._rootCheckedGen = shared.gen
-        }
-        return { stamp, state }
+        // Only if no write or later read replaced the state meanwhile; then the caller takes theirs (see `_base`).
+        if (shared.gen !== startGen) return { gen: startGen, stamp, state }
+        shared.state = state
+        shared.stamp = stamp
+        shared.gen++
+        this._rootCheckedGen = shared.gen
+        return { gen: shared.gen, stamp, state }
       } finally {
         if (shared.loading === mine) shared.loading = null
       }
     })()
-    mine = { promise, stamp }
+    mine = { gen: startGen, promise, stamp }
     shared.loading = mine
     // No-op catch so an unawaited rejection cannot crash Node; the caller still sees it via `promise`.
     promise.catch(() => undefined)

@@ -277,6 +277,53 @@ describe('adapters over one file in one process', () => {
   })
 })
 
+describe('a read that was in flight when a write in this process landed', () => {
+  it.each([
+    ['a driver with no stamp', false],
+    ['a driver with a stamp', true],
+  ])('is not joined after the write, and its old state is not used, on %s', async (_driver, stamps) => {
+    const disk = makeDisk(seeded)
+    const fs = disk.driver({ stamps })
+    const writer = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    await writer.getSubjectRoles('alice')
+    // The next read of the file waits until released.
+    const readFile = fs.readFile.bind(fs)
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let armed = true
+    fs.readFile = async (path: string, encoding: 'utf8') => {
+      const data = await readFile(path, encoding)
+      if (armed) {
+        armed = false
+        await held
+      }
+      return data
+    }
+    // A new adapter reads the file, slowly: it read alice's grant before the revoke below.
+    const slow = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    if (stamps) disk.put(PATH, JSON.stringify(seeded))
+    const lateRead = slow.getSubjectRoles('alice')
+    await vi.waitFor(() => expect(armed).toBe(false))
+    // With a stamp, another process rewrites the file meanwhile, so the revoke does not wait for the slow read.
+    if (stamps) disk.put(PATH, JSON.stringify(seeded))
+
+    await writer.revokeRole('alice', 'viewer')
+    // Another new adapter writes while the slow read is still in flight.
+    const later = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    const write = later.assignRole('bob', 'viewer')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    release()
+
+    expect(await lateRead).toEqual([])
+    await write
+    expect(disk.read().assignments).toEqual({ alice: [], bob: [{ role: 'viewer' }] })
+    expect(await slow.getSubjectRoles('alice')).toEqual([])
+    expect(await later.getSubjectRoles('alice')).toEqual([])
+  })
+})
+
 describe('a write, until it is on disk', () => {
   it('leaves reads answering from what is on disk, and changes them once the rename is done', async () => {
     const disk = makeDisk(seeded)
