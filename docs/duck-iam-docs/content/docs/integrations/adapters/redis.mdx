@@ -333,7 +333,7 @@ The in-process lock is what keeps every read-modify-write of one subject's assig
 
 With `eval`, the place is given by one script on the master of `${p}policy-order`, so a replica that is behind cannot hand out a place twice, and two writers saving at once each get a place of their own. Without `eval`, or when the server refuses `EVAL`, the adapter reads the places and writes them one at a time, and only its own saves wait for each other: two processes saving new policies at the same moment can take one place, and those two then list in the order `HGETALL` answers. **Under `first-applicable` with more than one writer, give the client `eval`** and the Redis user `+eval`. A client that reads from replicas and has no `eval` is refused before the row is written, as every write that depends on a read is.
 
-Data written by 6.0.0 has no places, and lists in the order `HGETALL` answers, as 6.0.0 listed it. Each save first places every stored policy that has none, in that order, then the new one last. So a policy a 6.0.0 node saved meanwhile goes before it, where it listed until then. `deletePolicy` removes the row, then the place; a place left behind, when the second step fails or a 6.0.0 node deleted the policy, is passed over, and a policy saved again under that id still goes last. To set an order on 6.0.0 data, delete the policies and save them again in the order you mean. Up to 6.0.1 a policy `2024` saved after a deny listed before it, and under first-applicable its allow won.
+Data written by 6.0.0 has no places, and lists in the order `HGETALL` answers, as 6.0.0 listed it. Each save first places every stored policy that has none, in that order, then the new one last. So a policy a 6.0.0 node saved meanwhile goes before it, where it listed until then. `deletePolicy` removes the row, then the place; a place left behind, when the second step fails or a 6.0.0 node deleted the policy, is passed over, and a policy saved again under that id still goes last: a save of a policy that is not stored first drops any place left for its id. A save that fails after the row is written leaves the policy listed last, and the save sent again places it there. To set an order on 6.0.0 data, delete the policies and save them again in the order you mean. Up to 6.0.1 a policy `2024` saved after a deny listed before it, and under first-applicable its allow won.
 
 ## Transactions and consistency
 
@@ -341,7 +341,7 @@ Redis commands are individually atomic; the adapter groups nothing into `MULTI`.
 
 | Operation | Commands | Atomic? |
 | --- | --- | --- |
-| `savePolicy` | `HKEYS`, one `HSET`, then one `EVAL` on `${p}policy-order`, or without `eval` `HGETALL` and an `HSET` per place | no: the row lands first, then its place. The place is atomic with `eval` |
+| `savePolicy` | `HKEYS`, an `HDEL` on `${p}policy-order` when the policy is new, one `HSET`, then one `EVAL` on `${p}policy-order`, or without `eval` `HGETALL` and an `HSET` per place | no: the row lands first, then its place. The place is atomic with `eval` |
 | `saveRole` | one `HSET` | yes |
 | `deletePolicy` | one `HDEL`, then one on `${p}policy-order` | no: the row goes first, then its place |
 | `getPolicy` / `getRole` | one `HGET` | yes |

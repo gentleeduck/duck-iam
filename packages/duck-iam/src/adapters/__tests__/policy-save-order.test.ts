@@ -163,6 +163,12 @@ function redisDouble(opts: { hashTable?: boolean; scripting?: boolean; replicas?
   type Hashes = Map<string, Map<string, string>>
   const hashes: Hashes = new Map()
   let behind: Hashes | null = null
+  let failPlace = false
+  const placeFails = () => {
+    if (!failPlace) return
+    failPlace = false
+    throw new Error('connection lost')
+  }
   const reads = (): Hashes => behind ?? hashes
   const order = (h: Map<string, string>) => {
     const fields = [...h.keys()]
@@ -179,6 +185,7 @@ function redisDouble(opts: { hashTable?: boolean; scripting?: boolean; replicas?
   }
   /** The place script as its Lua reads: ARGV[1] the id, ARGV[2] '1' when the row is new, ARGV[3..] stored ids. */
   const place = (key: string, [id, created, ...listed]: string[]): number => {
+    placeFails()
     const h = hashes.get(key) ?? new Map<string, string>()
     let next = 1
     for (const held of h.values()) {
@@ -216,6 +223,7 @@ function redisDouble(opts: { hashTable?: boolean; scripting?: boolean; replicas?
       return order(reads().get(key) ?? new Map())
     },
     async hset(key: string, field: string, value: string) {
+      if (key === 'policy-order') placeFails()
       return write(key, field, value)
     },
     async hvals(key: string) {
@@ -256,7 +264,11 @@ function redisDouble(opts: { hashTable?: boolean; scripting?: boolean; replicas?
   const sync = () => {
     behind = null
   }
-  return { client, hashes, lag, sync }
+  /** The next write of a place fails, as when the connection drops after the row was written. */
+  const failPlaceOnce = () => {
+    failPlace = true
+  }
+  return { client, failPlaceOnce, hashes, lag, sync }
 }
 
 describe('the Redis adapter lists policies in the order they were saved', () => {
@@ -329,6 +341,26 @@ describe('the Redis adapter lists policies in the order they were saved', () => 
     await adapter.savePolicy(allowFor('a'))
     expect(await ids(adapter)).toEqual(['b', 'a'])
   })
+
+  it.each([
+    ['with eval', true],
+    ['without eval', false],
+  ])(
+    'puts a policy re-created over a place left behind last, when its first save failed at the place, %s',
+    async (_how, scripting) => {
+      const redis = redisDouble({ scripting })
+      const adapter = new IamRedisAdapter({ client: redis.client })
+      await adapter.savePolicy(allowFor('a'))
+      await adapter.savePolicy(allowFor('b'))
+      await redis.client.hdel('policies', 'a')
+      redis.failPlaceOnce()
+      await expect(adapter.savePolicy(allowFor('a'))).rejects.toThrow('connection lost')
+      // Written and not placed, it lists last; the save sent again places it there.
+      expect(await ids(adapter)).toEqual(['b', 'a'])
+      await adapter.savePolicy(allowFor('a'))
+      expect(await ids(adapter)).toEqual(['b', 'a'])
+    },
+  )
 
   it.each([
     ['with eval', true],

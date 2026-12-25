@@ -269,6 +269,9 @@ const STORES: Record<(typeof ADAPTERS)[number], () => Store> = {
       async hkeys() {
         return []
       },
+      async hdel() {
+        return 0
+      },
       async hset(key: string, _field: string, value: string) {
         if (key !== 'policy-order') sent.push(value)
         return 1

@@ -596,10 +596,15 @@ return 1`
     const row = iamSavablePolicyCopy('redis', p)
     // Read before the row is written, from the master, so a client that cannot read there is refused before any write.
     const stored = await this._latestHashKeys(this._policiesKey())
-    const created = (await this._client.hset(this._policiesKey(), row.id, JSON.stringify(row))) > 0
+    const created = !stored.includes(row.id)
+    // SECURITY: a policy created under an id whose place a delete left behind would take that earlier place. Taken
+    // away before the row is written, a save that fails after the row lists the policy last, and one sent again
+    // places it there. Told apart by HSET's reply instead, the save sent again kept the old place.
+    if (created) await this._client.hdel(this._policyOrderKey(), row.id)
+    await this._client.hset(this._policiesKey(), row.id, JSON.stringify(row))
     // The order HGETALL lists them in, which builds an object from the server's order, as 6.0.0 listed them.
     const listed = Object.keys(Object.fromEntries(stored.map((field) => [field, 0])))
-    await this._placePolicy(row.id, created, created ? listed.filter((field) => field !== row.id) : listed)
+    await this._placePolicy(row.id, created, listed)
   }
 
   /** Removes a policy by id. */

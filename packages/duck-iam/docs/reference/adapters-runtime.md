@@ -897,8 +897,10 @@ With `p` = `keyPrefix ?? ''`:
 **Policy order.** A hash keeps no order: ioredis builds the `HGETALL` reply as
 an object, whole-number fields first, and a server answers a hash too large for
 a listpack in hash-table order. So `savePolicy` reads the stored ids (`HKEYS`,
-from the master on a replica-reading `Cluster`), writes the row (`HSET`
-answering 1 says it is new), then places it. With `eval` that is one script on
+from the master on a replica-reading `Cluster`); when the policy is not among
+them it drops any place left for its id, so a save that fails after the row
+lists the policy last and one sent again places it there. Then it writes the
+row and places it. With `eval` that is one script on
 `${p}policy-order` alone, so it runs on a Cluster: every stored policy without
 a place, saved by 6.0.0, gets the next one in the order `HGETALL` lists them,
 the order 6.0.0 listed them in; then the policy takes the next place when it is
