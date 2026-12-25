@@ -290,6 +290,12 @@ It does not cover everything there, so migrate as [Upgrading MySQL to exact ids]
 
 Postgres and SQLite ship `text` columns, which compare exactly, and there the adapter takes each row as the database answers it. A table of your own with a case-insensitive type, such as Postgres `citext` or SQLite `COLLATE NOCASE`, makes `alice` and `ALICE` one subject, for reads, writes and deletes alike, as it did in 6.0.0. Use one only if your app treats them as one person. A write through `engine.admin` to a grant, attributes or a role then clears every cached subject, on every engine, so a revoke typed `ALICE` also ends the checks cached for `alice`. An integer or `uuid` column works the same way: the database decides which id a row belongs to.
 
+### Keep the MySQL connection on utf8mb4
+
+mysql2 sends text in the connection's character set, and its default, utf8mb4, is the one the adapter needs. A `charset` option, `?charset=` in the URL, a server `init_connect` or a `SET NAMES` can change it. On latin1, mysql2 kept the low byte of each UTF-16 code unit, so a grant landed under another id. It always reads a JSON column as UTF-8, so on latin1, gbk or cp1251 every non-ASCII character of a policy, a role or a bag read back as U+FFFD, and a deny on such text stopped applying. utf8mb3, the old mysqljs default, stored a 4-byte character of a JSON value damaged with no error.
+
+So on MySQL the adapter reads `@@character_set_client`, `@@character_set_connection` and `@@character_set_results` before its first statement, and refuses every call with `IAM_DRIZZLE_CHARSET_UNSUPPORTED` unless all three are `utf8mb4`. The error's `meta` names the three it read. The call fails, so the check is denied. It asks once per adapter, and once more for each adapter `withClient` makes, which is one more read per transaction. Leave mysql2's `charset` unset, or set it to `utf8mb4`.
+
 ## Transactions and consistency
 
 The adapter opens **no transactions of its own**. Most methods are one or two statements on the `db` handle you passed. To join a transaction you own, use `withClient` through the engine:

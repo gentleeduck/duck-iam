@@ -300,6 +300,9 @@ function foldCaseAndAccents(value: string): string {
   return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 }
 
+/** What MySQL answers the adapter's question about the connection's character sets, on a utf8mb4 connection. */
+const UTF8MB4_ROW = ['utf8mb4', 'utf8mb4', 'utf8mb4']
+
 /** A drizzle `sql` object, as far as a mock needs to tell one apart. */
 type SqlObject = { readonly queryChunks: readonly unknown[] }
 
@@ -475,6 +478,7 @@ function makeMysqlMock({ collation = 'exact' }: { collation?: 'exact' | 'folding
    */
   const askMysql = (source: SqlObject) => {
     const { params, text } = flattenSql(source)
+    if (text === 'dual') return Promise.resolve([{ client: 'utf8mb4', connection: 'utf8mb4', results: 'utf8mb4' }])
     if (text.includes('information_schema')) {
       const collation = folds ? 'utf8mb4_0900_ai_ci' : 'utf8mb4_0900_bin'
       return { where: () => Promise.resolve([{ charset: 'utf8mb4', collation }]) }
@@ -1602,6 +1606,7 @@ describe('IamDrizzleAdapter', () => {
         return new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>({
           db: mysqlProxy(async (sql, params, method) => {
             log.push(sql)
+            if (sql.includes('@@character_set_client')) return { rows: [UTF8MB4_ROW] }
             if (method === 'execute') {
               granted ||= sql.startsWith('insert into `iam_assignments`')
               return { rows: [{ affectedRows: 1, insertId: 0 }] }
@@ -1624,6 +1629,7 @@ describe('IamDrizzleAdapter', () => {
         const adapter = new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>({
           db: mysqlProxy(async (sql, params) => {
             sent.push({ params, sql })
+            if (sql.includes('@@character_set_client')) return { rows: [UTF8MB4_ROW] }
             if (sql.includes('information_schema')) return { rows: [['utf8mb4', 'utf8mb4_0900_ai_ci']] }
             if (sql.includes('group by')) return { rows: [[1]] }
             return { rows: sql.includes('from `iam_roles`') ? [STORED_ROLE] : [] }
@@ -1655,6 +1661,61 @@ describe('IamDrizzleAdapter', () => {
           ],
           refused: { name: 'subjectId', reason: 'collides' },
           wrote: false,
+        })
+      })
+
+      // SECURITY: mysql2 sends text in the connection's charset. latin1 kept the low byte of each code unit, so a grant
+      // landed under another id, and every non-ASCII character of a JSON column read back as U+FFFD, so a deny on it
+      // stopped applying.
+      describe('the connection charset', () => {
+        const over = (charsets: readonly unknown[], log: string[]) =>
+          new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>({
+            db: mysqlProxy(async (sql) => {
+              log.push(sql)
+              return { rows: sql.includes('@@character_set_client') ? [charsets] : [] }
+            }),
+            dialect: 'mysql',
+            ops: { and, eq, isNull, or },
+            tables: { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles },
+          })
+
+        it.each([
+          ['latin1, set by mysql2 `charset`', ['latin1', 'latin1', 'latin1']],
+          ['utf8mb3, the old mysqljs default', ['utf8mb3', 'utf8mb3', 'utf8mb3']],
+          ['a results charset of NULL', ['utf8mb4', 'utf8mb4', null]],
+          ['a client charset a SET NAMES changed', ['cp1251', 'utf8mb4', 'utf8mb4']],
+        ])('refuses %s before any other statement, on reads and writes', async (_label, charsets) => {
+          const log: string[] = []
+          const adapter = over(charsets, log)
+          const outcomes = [
+            await outcomeOf(adapter.getSubjectRoles('alice')),
+            await outcomeOf(adapter.listPolicies()),
+            await outcomeOf(adapter.assignRole('alice', 'editor')),
+            await outcomeOf(adapter.setSubjectAttributes('alice', { region: 'Z\u00fcrich' })),
+          ]
+          expect({
+            codes: outcomes.map((o) => (o as IamError).code),
+            statements: log.filter((sql) => !sql.includes('@@character_set_client')),
+          }).toEqual({ codes: Array(4).fill('IAM_DRIZZLE_CHARSET_UNSUPPORTED'), statements: [] })
+          expect(
+            metaOf(outcomes[0] as IamError<'IAM_DRIZZLE_CHARSET_UNSUPPORTED'>, 'IAM_DRIZZLE_CHARSET_UNSUPPORTED'),
+          ).toEqual({
+            client: String(charsets[0]),
+            connection: String(charsets[1]),
+            results: String(charsets[2]),
+          })
+        })
+
+        it('asks once on utf8mb4, and once more on a client a transaction rebinds it to', async () => {
+          const log: string[] = []
+          const adapter = over(['utf8mb4', 'utf8mb4', 'utf8mb4'], log)
+          await adapter.getSubjectRoles('alice')
+          await adapter.getSubjectRoles('bob')
+          await adapter.withClient(adapter['_db']).getSubjectRoles('alice')
+          expect(log.filter((sql) => sql.includes('@@character_set_client'))).toEqual([
+            'select @@character_set_client, @@character_set_connection, @@character_set_results from dual',
+            'select @@character_set_client, @@character_set_connection, @@character_set_results from dual',
+          ])
         })
       })
 
@@ -1710,6 +1771,7 @@ describe('IamDrizzleAdapter', () => {
     const dbFor: Record<'mysql' | 'pg' | 'sqlite', (log: Sent[]) => IamDrizzle.AnyDrizzleDb> = {
       mysql: (log) =>
         mysqlProxy(async (sql, params, method) => {
+          if (sql.includes('@@character_set_client')) return { rows: [UTF8MB4_ROW] }
           const sent = { method, params, sql }
           log.push(sent)
           return method === 'execute' ? { rows: [{ affectedRows: 1, insertId: 0 }] } : { rows: answer(sent) }

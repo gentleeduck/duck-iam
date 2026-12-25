@@ -394,6 +394,7 @@ export class IamDrizzleAdapter<
     this._json = config.json ?? 'native'
     this._dialect = config.dialect ?? 'pg'
     this._exactIds = this._dialect === 'mysql'
+    this._charsetOk = this._dialect !== 'mysql'
     this._reportPolicyError = iamRowErrorReporter('drizzle', config.onPolicyError)
     warnMissingOps(config.ops)
   }
@@ -524,6 +525,39 @@ export class IamDrizzleAdapter<
       .where(this._eq(this._t.assignments.subjectId, subjectId))
     if (rows.some((row) => !iamIsExactId(row.subjectId, subjectId))) iamRefuseOtherSpelling('subjectId')
     await this._selectExact(this._t.attrs, 'subjectId', subjectId, 'refuse')
+  }
+
+  /** `true` once a MySQL connection's character sets have read utf8mb4; on Postgres and SQLite from the start. */
+  private _charsetOk: boolean
+  private _charsetCheck: Promise<void> | undefined
+
+  /**
+   * Refuses a MySQL connection whose client, connection or results character set is not utf8mb4, once per adapter
+   * and again after a refusal. A rebound adapter, as `withClient` makes, asks on its own client.
+   * SECURITY: mysql2 sends text in the connection's set. On latin1 it kept the low byte of each code unit, so a grant
+   * landed under another id, and it reads JSON as UTF-8, so every non-ASCII character of a policy or a bag read back as
+   * U+FFFD and a deny on it stopped applying. utf8mb3 damaged a 4-byte character of a JSON value with no error.
+   */
+  private _assertCharset(): Promise<void> {
+    this._charsetCheck ??= (async () => {
+      const found: { client: unknown; connection: unknown; results: unknown }[] = await this._db
+        .select({
+          client: sql`@@character_set_client`,
+          connection: sql`@@character_set_connection`,
+          results: sql`@@character_set_results`,
+        })
+        .from(sql`dual`)
+      const [row] = found
+      const got = { client: String(row?.client), connection: String(row?.connection), results: String(row?.results) }
+      if (got.client !== 'utf8mb4' || got.connection !== 'utf8mb4' || got.results !== 'utf8mb4') {
+        throwIamError('IAM_DRIZZLE_CHARSET_UNSUPPORTED', got)
+      }
+      this._charsetOk = true
+    })().catch((err: unknown) => {
+      this._charsetCheck = undefined
+      throw err
+    })
+    return this._charsetCheck
   }
 
   /** The subject column's character set and collation on MySQL, read once; `null` where the server names none. */
@@ -729,6 +763,7 @@ export class IamDrizzleAdapter<
     // SECURITY: the clock is read before the query, as the roles read beside it reads it. Read after, a grant that
     // ended while the rows came back was live to that read and past to this one, so the load was cached a full TTL.
     const now = Date.now()
+    if (!this._charsetOk) await this._assertCharset()
     const rows = await this._subjectAssignmentRows(subjectId)
     let next: number | null = null
     for (const row of rows) {
@@ -807,6 +842,7 @@ export class IamDrizzleAdapter<
 
   /** Lists every policy; throws if any policy row is unreadable. */
   async listPolicies(_opts?: IamAdapter.IReadOptions): Promise<AccessControl.IPolicy<TAction, TResource, TRole>[]> {
+    if (!this._charsetOk) await this._assertCharset()
     const rows = await this._selectAll<IamDrizzle.PolicyRow>(this._t.policies)
     const out: AccessControl.IPolicy<TAction, TResource, TRole>[] = []
     for (const row of rows) out.push(this._safeParsePolicy(row))
@@ -818,6 +854,7 @@ export class IamDrizzleAdapter<
     id: string,
     _opts?: IamAdapter.IReadOptions,
   ): Promise<AccessControl.IPolicy<TAction, TResource, TRole> | null> {
+    if (!this._charsetOk) await this._assertCharset()
     const row = await this._selectExact<IamDrizzle.PolicyRow, 'id'>(this._t.policies, 'id', id, 'skip')
     return row ? this._safeParsePolicy(row) : null
   }
@@ -832,6 +869,7 @@ export class IamDrizzleAdapter<
     this._assertActorFits(this._t.policies, opts?.actor)
     const data = serializePolicy(row, this._json)
     const who = provenance(opts?.actor)
+    if (!this._charsetOk) await this._assertCharset()
     await this._upsert(this._t.policies, 'id', row.id, { ...data, ...who.insert }, { ...data, ...who.update })
   }
 
@@ -842,12 +880,14 @@ export class IamDrizzleAdapter<
    * {@link IamDrizzleAdapter._selectExact}.
    */
   async deletePolicy(id: string): Promise<void> {
+    if (!this._charsetOk) await this._assertCharset()
     if (this._exactIds) await this._selectExact(this._t.policies, 'id', id, 'refuse')
     await this._db.delete(this._t.policies).where(this._eq(this._t.policies.id, id))
   }
 
   /** Lists every role; throws if any role row is unreadable. */
   async listRoles(_opts?: IamAdapter.IReadOptions): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope>[]> {
+    if (!this._charsetOk) await this._assertCharset()
     const rows = await this._selectAll<IamDrizzle.RoleRow>(this._t.roles)
     const out: AccessControl.IRole<TAction, TResource, TRole, TScope>[] = []
     for (const row of rows) out.push(this._safeParseRole(row))
@@ -859,6 +899,7 @@ export class IamDrizzleAdapter<
     id: string,
     _opts?: IamAdapter.IReadOptions,
   ): Promise<AccessControl.IRole<TAction, TResource, TRole, TScope> | null> {
+    if (!this._charsetOk) await this._assertCharset()
     const row = await this._selectExact<IamDrizzle.RoleRow, 'id'>(this._t.roles, 'id', id, 'skip')
     return row ? this._safeParseRole(row) : null
   }
@@ -874,6 +915,7 @@ export class IamDrizzleAdapter<
     this._assertActorFits(this._t.roles, opts?.actor)
     const data = serializeRole(row, this._json)
     const who = provenance(opts?.actor)
+    if (!this._charsetOk) await this._assertCharset()
     await this._upsert(this._t.roles, 'id', row.id, { ...data, ...who.insert }, { ...data, ...who.update })
   }
 
@@ -890,6 +932,7 @@ export class IamDrizzleAdapter<
    * edges that name it.
    */
   async deleteRole(id: string): Promise<void> {
+    if (!this._charsetOk) await this._assertCharset()
     if (this._exactIds) await this._selectExact(this._t.roles, 'id', id, 'refuse')
     await this._dropGrantsOf(id)
     await this._db.delete(this._t.roles).where(this._eq(this._t.roles.id, id))
@@ -1017,6 +1060,7 @@ export class IamDrizzleAdapter<
   async getSubjectRoles(subjectId: string, _opts?: IamAdapter.IReadOptions): Promise<TRole[]> {
     // Before the query, so a grant is live here only if it was live when `getSubjectGrantBoundary` read the clock.
     const now = Date.now()
+    if (!this._charsetOk) await this._assertCharset()
     const rows = await this._subjectAssignmentRows(subjectId)
     return [
       ...new Set(
@@ -1032,6 +1076,7 @@ export class IamDrizzleAdapter<
   ): Promise<IamRequest.IScopedRole<TRole, TScope>[]> {
     // Before the query, as in `getSubjectRoles`.
     const now = Date.now()
+    if (!this._charsetOk) await this._assertCharset()
     const rows = await this._subjectAssignmentRows(subjectId)
     // Narrow per row: a `filter` predicate does not narrow `r.scope`, and a `null` must never pass as a scope.
     const out: IamRequest.IScopedRole<TRole, TScope>[] = []
@@ -1115,6 +1160,7 @@ export class IamDrizzleAdapter<
     iamAssertAssignableScope('drizzle', scope)
     iamAssertValidAssignWindow('drizzle', opts)
     this._assertGrantFits(subjectId, roleId, scope, opts)
+    if (!this._charsetOk) await this._assertCharset()
     await this._refusingUnknownRole(async () => {
       iamAssertRoleExists('drizzle', await this._roleIsStored(roleId))
       await this._refuseOtherSpellingOfSubject(subjectId)
@@ -1191,6 +1237,7 @@ export class IamDrizzleAdapter<
       this._eq(this._t.assignments.roleId, roleId),
     ]
     if (scope !== undefined) conditions.push(this._eq(this._t.assignments.scope, scope))
+    if (!this._charsetOk) await this._assertCharset()
     await this._db.delete(this._t.assignments).where(this._and(...conditions))
   }
 
@@ -1208,6 +1255,7 @@ export class IamDrizzleAdapter<
     }
     if (rows.length === 0) return []
     const roleIds = new Set<string>(rows.map((r) => r.roleId))
+    if (!this._charsetOk) await this._assertCharset()
     for (const roleId of roleIds) {
       iamAssertRoleExists('drizzle', await this._roleIsStored(roleId))
     }
@@ -1315,6 +1363,7 @@ export class IamDrizzleAdapter<
     const or = this._or
     const wheres = or ? [or(...rows.map(rowCondition))] : rows.map(rowCondition)
 
+    if (!this._charsetOk) await this._assertCharset()
     // INFO: MySQL has no `RETURNING` on `DELETE`.
     if (this._dialect === 'mysql') {
       for (const where of wheres) await this._db.delete(this._t.assignments).where(where)
@@ -1370,6 +1419,7 @@ export class IamDrizzleAdapter<
       this._eq(table.roleId, roleId),
       scopeCondition(fromScope),
     )
+    if (!this._charsetOk) await this._assertCharset()
     const source = await this._grantAt(fromCondition, subjectId, roleId, fromScope, 'fromScope')
     if (source.row === undefined) return false
     if (source.otherSpelling !== undefined) iamRefuseOtherSpelling(source.otherSpelling)
@@ -1455,6 +1505,7 @@ export class IamDrizzleAdapter<
    * SECURITY: a corrupt bag throws, so the engine fails closed.
    */
   async getSubjectAttributes(subjectId: string, _opts?: IamAdapter.IReadOptions): Promise<IamPrimitives.Attributes> {
+    if (!this._charsetOk) await this._assertCharset()
     const stored = await this._readStoredAttributes(subjectId)
     if (!stored.ok) throw stored.error
     return stored.attrs
@@ -1526,6 +1577,7 @@ export class IamDrizzleAdapter<
     this._assertFits(this._t.attrs.subjectId, 'subjectId', subjectId)
     this._assertActorFits(this._t.attrs, opts?.actor)
     // Only a corrupt bag is overwritten; a failed read propagates instead of replacing the bag.
+    if (!this._charsetOk) await this._assertCharset()
     const stored = await this._readStoredAttributes(subjectId)
     if (!stored.ok) this._reportPolicyError(stored.error, subjectId)
     const existing = stored.ok ? stored.attrs : {}

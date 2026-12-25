@@ -169,6 +169,12 @@ export const IAM_ERRORS = {
    * which is China's and US Central's. Set the session's DateStyle to `ISO`. The read fails, so the check is denied.
    */
   IAM_DRIZZLE_TIMESTAMP_UNREADABLE: detail<{ got: string }>(500),
+  /**
+   * A MySQL connection whose client, connection or results character set is not utf8mb4, as mysql2's `charset` option
+   * or a `SET NAMES` makes it. Text in another set lands under another id, and JSON reads back damaged. The call fails,
+   * so the check is denied.
+   */
+  IAM_DRIZZLE_CHARSET_UNSUPPORTED: detail<{ client: string; connection: string; results: string }>(500),
   IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED: detail<{ framework: 'next' | 'express' | 'hono' | 'nest'; fn: string }>(500),
   IAM_SERVER_GET_USER_ID_REQUIRED: detail<{ framework: 'next' }>(500),
 } as const satisfies Record<string, number>

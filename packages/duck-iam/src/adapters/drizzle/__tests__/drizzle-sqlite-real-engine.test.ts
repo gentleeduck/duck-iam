@@ -66,6 +66,9 @@ function makeEngine(log: string[], gates?: IGates, { ddl = DDL, foreignKeys = tr
   const raw = new DatabaseSync(':memory:', { enableForeignKeyConstraints: foreignKeys })
   raw.exec(ddl)
   const db = drizzle(async (sql, params, method) => {
+    // The mysql dialect asks the connection's character sets once, which SQLite cannot answer. Left out of `log`, so
+    // the statements counted are those of the call.
+    if (sql.includes('@@character_set_client')) return { rows: [['utf8mb4', 'utf8mb4', 'utf8mb4']] }
     log.push(sql)
     const answered = gates?.answer?.(sql, params)
     if (answered !== undefined) return { rows: method === 'get' ? (answered[0] ?? []) : answered }
@@ -1455,13 +1458,15 @@ describe('on the mysql dialect, an id with half of a surrogate pair, against a r
     )
 
   /**
-   * The real SQLite of {@link makeEngine}, standing for MySQL. The one statement of the mysql dialect SQLite cannot run,
-   * the role rewrite's cast of `inherits` to `utf8mb4` text, reads the column itself, which SQLite holds as text.
+   * The real SQLite of {@link makeEngine}, standing for MySQL. Of the mysql dialect's statements SQLite cannot run, the
+   * role rewrite's cast of `inherits` to `utf8mb4` text reads the column itself, which SQLite holds as text, and the
+   * question about the connection's character sets is answered as a utf8mb4 connection answers it.
    */
   function mysqlOnSqlite(ddl: string) {
     const raw = new DatabaseSync(':memory:', { enableForeignKeyConstraints: true })
     raw.exec(ddl)
     const db = drizzle(async (sql, params, method) => {
+      if (sql.includes('@@character_set_client')) return { rows: [['utf8mb4', 'utf8mb4', 'utf8mb4']] }
       const stmt = raw.prepare(sql.replaceAll('cast("inherits" as char character set utf8mb4)', '"inherits"'))
       if (method === 'run') {
         stmt.run(...(params as never[]))
