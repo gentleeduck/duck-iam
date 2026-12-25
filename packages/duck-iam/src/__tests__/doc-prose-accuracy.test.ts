@@ -665,3 +665,17 @@ describe('the admin token samples check the token at startup', () => {
     expect(sample).toContain('timingSafeEqual(sent, ADMIN_TOKEN)')
   })
 })
+
+// SECURITY: the Nest page said an inherited decorator decides an overriding handler's request. An override is a new
+// function with no metadata, so one that repeats its route decorator and leaves out @IamAuthorize ran unchecked.
+describe('the Nest docs say an override needs its own @IamAuthorize', () => {
+  it('no doc says the base class decorator decides an override, and the page says to repeat it', () => {
+    const page = read('docs/duck-iam-docs/content/docs/integrations/server/nest.mdx')
+    const reference = read('packages/duck-iam/docs/reference/server.md')
+    for (const text of [page, reference]) {
+      expect(text).not.toMatch(/inherited (decorator|`__accessMeta`) (therefore )?decides/)
+      expect(text).toMatch(/override[^.]*\. [^.]*own `@IamAuthorize`|unless it (carries|has) its own `@IamAuthorize`/)
+    }
+    expect(sectionOf(page, '## Gotchas')).toMatch(/Give every override [^.]*its own `@IamAuthorize`/)
+  })
+})

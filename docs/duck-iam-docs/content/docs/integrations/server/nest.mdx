@@ -160,7 +160,7 @@ Omitting the argument entirely gives `{ infer: true }`, which the test `default 
 
 The decorator writes the metadata twice: through `Reflect.defineMetadata(IAM_ACCESS_METADATA_KEY, meta, descriptor.value)` when `reflect-metadata` is loaded, and as an own `__accessMeta` property on the handler function so the guard also works without that package.
 
-The guard's reading order is `'__accessMeta' in handler` first, then `Reflect.getMetadata`. That `in` test **walks the prototype chain**, so an inherited `__accessMeta` decides the request and shadows the reflect entry entirely.
+The guard's reading order is `'__accessMeta' in handler` first, then `Reflect.getMetadata`. That `in` test walks the prototype chain of the handler function, so a function whose own prototype carries `__accessMeta` is decided by it, and the reflect entry is not read. It does not reach a base class. A subclass method that overrides a decorated one is a new function with no metadata, so it runs unchecked unless it carries its own `@IamAuthorize`. Nest registers a route for an override only when it repeats the route decorator, so that is when it matters: repeat `@IamAuthorize` with it.
 
 ```ts
 @Controller('posts')
@@ -565,7 +565,7 @@ The namespace is type-only and costs nothing at runtime.
 - `infer: true` reads the route's own path, not the URL. Under `app.setGlobalPrefix('api')`, `/api/posts/42` on `@Controller('posts')` is the type `posts`, not `api`.
 - Without `infer`, an omitted `resource` becomes the literal `'unknown'`: the engine's reserved refusal token, which `authorize` refuses before consulting any policy. The route is dead-denied, not merely unmatched. An omitted `action` comes from the HTTP method, so a `DELETE` route is checked for `delete`.
 - A `@IamAuthorize` carrying a bad value (`null`, a string, `{scope: 7}`) denies through `onError` rather than allowing. Only a genuinely absent decorator allows.
-- `__accessMeta` is read with `in`, which walks the prototype chain, so an inherited decorator decides an overriding handler's request.
+- An override of a decorated handler is not checked by the base class's `@IamAuthorize`. It is a new function, and without a decorator of its own it is allowed. Give every override that repeats `@Get`, `@Delete` or another route decorator its own `@IamAuthorize`.
 - Nothing in this module ever answers 404. Every refusal it produces is 400, 401, 403 or 500.
 - `getUserId` here is typed synchronous, unlike the Next.js wrapper's. An async one is awaited; up to 6.0.0 the guard read the promise it returned as no subject, so every request got a 401, and a rejection went unhandled. `getScope`, `getResourceId` and `getEnvironment` are awaited the same way when they answer a promise; up to 6.0.0 the engine took the promise for the value, and a rejection stopped the process. Resolving the session in an earlier guard or middleware, and putting the id on `req.user`, `req.session`, or `req.identity`, keeps the type honest.
 - `reflect-metadata` is optional but recommended: load it once at the application entry point so the metadata is visible to Nest's own tooling as well as to this guard.

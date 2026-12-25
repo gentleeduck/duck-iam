@@ -444,7 +444,7 @@ The decorator writes the metadata **twice**: through `Reflect.defineMetadata(IAM
 | `scope` | `string?` | Wins over the guard's `getScope`. |
 | `infer` | `boolean?` | When `true`, action comes from the HTTP method and resource from the route. |
 
-Reading order in `getHandlerMeta` (`src/server/nest/index.ts`): if `'__accessMeta' in handler` — which **walks the prototype chain** — take that; otherwise consult `Reflect.getMetadata`. An inherited `__accessMeta` therefore decides the request, and shadows the reflect entry entirely.
+Reading order in `getHandlerMeta` (`src/server/nest/index.ts`): if `'__accessMeta' in handler`, which walks the prototype chain of the handler function, take that; otherwise consult `Reflect.getMetadata`. A function whose own prototype carries `__accessMeta` is decided by it, and the reflect entry is not read. The walk does not reach a base class: a subclass method that overrides a decorated one is a new function whose prototype is `Function.prototype`, so it carries no metadata and is allowed unless it has its own `@IamAuthorize`. Nest registers a route for such an override only when it repeats the route decorator, so repeat `@IamAuthorize` there too.
 
 ### 5.3 What happens with no metadata — and with unreadable metadata
 
