@@ -463,7 +463,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `__tests__/shipped-docs-parity.test.ts` | 5 | the docs the README points at are the docs that ship |
 | `__tests__/test-command-partition.test.ts` | 5 | the two test commands partition every test file |
 | `__tests__/test-inventory-freshness.test.ts` | 5 | test inventory stays honest |
-| **Subtotal** | **174** | |
+| `__tests__/workers-module-scope.test.ts` | 3 | a Worker that builds the engine and the Redis invalidator at its top level |
+| **Subtotal** | **177** | |
 
 ---
 
@@ -489,6 +490,6 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Observability | 3 | 24 |
 | Server | 31 | 1547 |
 | Shared | 8 | 150 |
-| Package surface | 13 | 174 |
+| Package surface | 14 | 177 |
 | Other | 1 | 4 |
-| **Total** | **373** | **10712** |
+| **Total** | **374** | **10715** |

@@ -245,6 +245,13 @@ re-published, or fleet traffic would grow with the square of the fleet
 connection issue other commands. The `IPubSubLike` interface is deliberately
 narrow so neither client library becomes a dependency of this package.
 
+The invalidator's instance id is drawn the first time a message goes out or
+comes in, not when it is built. Cloudflare Workers refuses a random value while
+a Worker's top level runs, so up to 6.0.0 a Worker that built the invalidator
+there did not start. For the same reason the engine makes the `AbortSignal` its
+admin facade stands in with on first use (`engine.libs.ts`).
+`src/__tests__/workers-module-scope.test.ts` builds both under those rules.
+
 ### Channel layout
 
 There are no Redis *keys*. The invalidator owns exactly one pub/sub channel and

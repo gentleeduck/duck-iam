@@ -478,6 +478,8 @@ The module touches no Node built-in (no `process`, no `Buffer`, no `crypto` impo
 | Bun | anything, including the Node drivers behind the drizzle and prisma adapters |
 | Vercel Edge | memory, HTTP, or a serverless driver bundled for the edge build |
 
+A Worker can build the engine, its adapter and the Redis invalidator at its top level, outside the `fetch` handler, since 6.0.1. Workers refuse an `AbortController`, a timer or a random value while that code runs, and up to 6.0.0 the engine made an `AbortController` when it was imported and the invalidator drew its id when it was built, so such a Worker did not start.
+
 An isolate is short-lived and may be recycled between requests, so the engine's in-process caches warm per isolate. Pair a shared backend with the [Redis invalidator](/duck-iam/integrations/invalidators/redis) so a policy change reaches every isolate.
 
 ## API reference

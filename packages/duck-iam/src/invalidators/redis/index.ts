@@ -331,7 +331,16 @@ export function createIamRedisInvalidator<TRole extends string = string>(
     }
     channel = `${baseChannel}:tenant:${config.tenantId}`
   }
-  const instanceId = generateInstanceId()
+  /**
+   * This invalidator's id on the bus, drawn the first time a message goes out or comes in.
+   * SECURITY: Cloudflare Workers refuses to draw a random value while a Worker's top level runs, so drawn when the
+   * invalidator was built, as up to 6.0.0, it kept a Worker that built one there from starting.
+   */
+  let instanceId: string | undefined
+  const ownId = (): string => {
+    if (instanceId === undefined) instanceId = generateInstanceId()
+    return instanceId
+  }
   const handlers = new Set<(event: IamEngineTypes.IInvalidateEvent<TRole>) => void>()
   /**
    * Hands `event` to every engine subscribed here, each on its own, so one that throws cannot cost another a revoke.
@@ -451,7 +460,7 @@ export function createIamRedisInvalidator<TRole extends string = string>(
             seenEnvelopes,
           )
           // NOTE: skip our own messages by instance id; `publish` already handed them to every engine here.
-          if (!parsed || parsed.instanceId === instanceId) return
+          if (!parsed || parsed.instanceId === ownId()) return
           deliver(parsed.event)
         }),
       )
@@ -481,12 +490,12 @@ export function createIamRedisInvalidator<TRole extends string = string>(
         // keeps the same event published twice in one millisecond from signing alike: peers refuse a signature they
         // have seen, and would drop the second write's invalidation as a replay.
         const nonce = randomBytes(NONCE_BYTES).toString('hex')
-        const inner = { channel, event, instanceId, nonce, ts: Date.now() }
+        const inner = { channel, event, instanceId: ownId(), nonce, ts: Date.now() }
         const sig = createHmac('sha256', secret).update(signingPreimage(inner)).digest('hex')
         const envelope: SignedEnvelope<TRole> = { payload: inner, sig, v: ENVELOPE_V }
         payload = JSON.stringify(envelope)
       } else {
-        payload = JSON.stringify({ event, instanceId })
+        payload = JSON.stringify({ event, instanceId: ownId() })
       }
       // Non-fatal, but reported so a long outage does not desync nodes unnoticed.
       // SECURITY: and rejected, so a transaction's `flush()` keeps the event for a retry. The rejection is handled

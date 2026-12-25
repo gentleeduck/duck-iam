@@ -20,8 +20,18 @@ import type { IamValidate } from '../validate/validate.types'
 import { IAM_INDEX_ENTRY_COST, IAM_MAX_TABLE_PAIRS } from './compiled/compiled.types'
 import type { IamEngineTypes } from './engine.types'
 
-/** Stands in for the engine's abort signal when an admin facade was built without a timeout. */
-const NEVER_ABORTED: AbortSignal = new AbortController().signal
+/**
+ * Stands in for the engine's abort signal when an admin facade was built without a timeout. Made on first use.
+ * SECURITY: Cloudflare Workers refuses `new AbortController()` while a Worker's top level runs, so made at load, as up
+ * to 6.0.0, it kept every Worker that imported the engine from starting.
+ */
+let neverAborted: AbortSignal | undefined
+
+/** {@link neverAborted}, made the first time it is asked for. */
+function neverAbortedSignal(): AbortSignal {
+  if (neverAborted === undefined) neverAborted = new AbortController().signal
+  return neverAborted
+}
 
 /**
  * `fn` called with `signal`, and a throw before it returns a promise given back as a rejection, as an async method
@@ -1659,7 +1669,7 @@ export function createAdmin<
 ): IamEngineTypes.IAdmin<TAction, TResource, TRole, TScope> {
   /** Runs one adapter call under `adapterTimeoutMs`; unbounded when the caller wired no `withTimeout`. */
   const run = <T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, label: string): Promise<T> =>
-    engine.withTimeout ? engine.withTimeout(fn, label) : callAdapter(fn, NEVER_ABORTED)
+    engine.withTimeout ? engine.withTimeout(fn, label) : callAdapter(fn, neverAbortedSignal())
   const listStored = () =>
     [
       run((o) => adapter.listPolicies(o), 'admin.listPolicies'),
