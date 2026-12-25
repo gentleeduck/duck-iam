@@ -289,14 +289,17 @@ const canActivate = iamNestAccessGuard(engine, {
   getUserId: (req) => req.identity?.id ?? req.user?.id ?? null,
   // The org your auth layer put on the session, not one the request names.
   getScope: (req) => (typeof req.user?.orgId === 'string' ? req.user.orgId : undefined),
-  // `iamResourceIdOf` (`@gentleduck/iam/server/generic`) keeps the checks the guard makes on its own `id`.
-  getResourceId: (req) => iamResourceIdOf(req.params?.postId),
+  // One guard reads every route, so read the parameter each route names: `postId` on the nested routes, `id` on
+  // the rest. `iamResourceIdOf` (`@gentleduck/iam/server/generic`) keeps the checks the guard makes on its own `id`.
+  getResourceId: (req) => iamResourceIdOf(req.params?.postId ?? req.params?.id),
   onError: (err, req) => {
     logger.error({ err, path: req.path }, 'access check failed')
     return false
   },
 })
 ```
+
+These options apply to every route the guard checks. Registered with `APP_GUARD`, a `getResourceId` that reads only `postId` checks every `/posts/:id` route with no id, so a deny on one post, or on the attributes `getResourceAttributes` loads for it, never fires. A `getResourceId` of your own also replaces the default's reading of a wildcard route. Where routes name their id in ways one function cannot follow, give those controllers a guard of their own with `@UseGuards`, and keep the global one on the default.
 
 <Callout tone="warning" title="A scope the request names is only a claim">
 A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it. The guard names the record by its id and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope, in `getResourceAttributes` through its `ctx.scope` and in your handler, and answer 404 when it is not there. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
