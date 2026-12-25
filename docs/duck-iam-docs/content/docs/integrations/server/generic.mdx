@@ -88,33 +88,65 @@ export async function iamRunAccessCheck<TReq>(
 ```
 
 ```ts
-// A Fastify hook: the same gate in a framework without a wrapper.
-app.addHook('preHandler', async (request, reply) => {
-  // The raw path without its query. `new URL()` would resolve a `..` before the helper can refuse it.
-  const path = request.url.split('?', 1)[0]
-  // The path below the prefix of the plugin that holds the route. The prefix may hold a parameter, as
-  // `/orgs/:orgId` does, so its segments are counted, not compared.
-  const depth = request.server.prefix.split('/').filter(Boolean).length
-  const below = `/${path.split('/').filter(Boolean).slice(depth).join('/')}`
-  const result = await iamRunAccessCheck(
-    request,
-    (r) => r.user?.id ?? null,
-    (userId) =>
-      engine.can(
-        userId,
-        iamActionForMethod(request.method),
-        // An ambiguous path is refused as a whole: a `..` in the prefix is no safer than one below it.
-        iamDefaultResource(iamPathIsAmbiguous(path) ? path : below),
-        iamExtractEnvironment(request),
-      ),
-  )
-  if (result.phase === 'unauthorized') return reply.code(401).send({ error: 'Unauthorized' })
-  if (result.phase === 'denied') return reply.code(403).send({ error: 'Forbidden' })
-  if (result.phase === 'error') return reply.code(500).send({ error: 'Internal server error' })
-})
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import {
+  IAM_UNKNOWN_RESOURCE,
+  iamActionForMethod,
+  iamExtractEnvironment,
+  iamResourceIdOf,
+  iamRunAccessCheck,
+} from '@gentleduck/iam/server/generic'
+
+// A Fastify hook: the same gate in a framework without a wrapper. It reads the route Fastify matched, not the URL.
+function iamFastifyGate(instance: FastifyInstance) {
+  // The prefix of the plugin the hook is added on, read once. It may hold a parameter, as `/orgs/:orgId` does,
+  // so its segments are counted, not compared.
+  const depth = instance.prefix.split('/').filter(Boolean).length
+  const refused = { type: IAM_UNKNOWN_RESOURCE, id: undefined, attributes: {} }
+
+  function resourceOf(request: FastifyRequest) {
+    // The pattern the route was registered with. No `?`, `#`, `;`, host, empty segment or letter case the client
+    // sends reaches the type or a literal id.
+    const pattern = request.routeOptions.url
+    if (pattern === undefined) return refused // no route matched
+    const [type = 'root', second] = pattern.split('/').filter(Boolean).slice(depth)
+    if (/[:*]/.test(type)) return refused // a parameter or a wildcard names no type
+    if (second === undefined) return { type, id: undefined, attributes: {} }
+    const params = request.params as Record<string, string | undefined>
+    const name = second === '*' ? '*' : /^:(\w+)$/.exec(second)?.[1]
+    if (name !== undefined) return { type, id: iamResourceIdOf(params[name]), attributes: {} }
+    if (/[:*]/.test(second)) return refused // a regular expression, or two parameters in one segment
+    return { type, id: second, attributes: {} } // a literal, as it was registered
+  }
+
+  return async (request: FastifyRequest, reply: FastifyReply) => {
+    const result = await iamRunAccessCheck(
+      request,
+      (r) => r.user?.id ?? null,
+      // Read inside the check, so an id `iamResourceIdOf` refuses answers 500 and the route never runs.
+      (userId) =>
+        engine.can(userId, iamActionForMethod(request.method), resourceOf(request), iamExtractEnvironment(request)),
+    )
+    if (result.phase === 'unauthorized') return reply.code(401).send({ error: 'Unauthorized' })
+    if (result.phase === 'denied') return reply.code(403).send({ error: 'Forbidden' })
+    if (result.phase === 'error') return reply.code(500).send({ error: 'Internal server error' })
+  }
+}
+
+// Add it inside each plugin that is a mount point, before the routes it guards.
+app.register(
+  async (api) => {
+    api.addHook('preHandler', iamFastifyGate(api))
+    api.get('/admin/:id', readAdmin)
+    api.register(reportRoutes, { prefix: '/reports' })
+  },
+  { prefix: '/api' },
+)
 ```
 
-A hook at the root sees the whole path, prefix included. Read whole, every route of `app.register(routes, { prefix: '/api' })` would be checked as the type `api`, and a deny on `admin` would never fire for `/api/admin/1`. Below the prefix it is `admin`, as Express reads it below `app.use('/api', ...)`.
+Add the hook inside each plugin that is a mount point, as Express mounts `app.use('/api', mw)`. Inside `api` above, `/api/admin/1` is the type `admin` with the id `1`, and `/api/reports/7` is `reports`. A plugin whose prefix names a resource, such as `reportRoutes` here or `app.register(adminRoutes, { prefix: '/admin' })` at the root, is not a mount point: add the hook on the instance that registers it. Added at the root of an app whose routes sit under `/api`, the hook reads every route as the type `api`, and a deny on `admin` never fires for `/api/admin/1`. The hook takes the instance it is added on, because inside a hook `request.server` is the plugin that holds the route, which for `reportRoutes` would cut `reports` off as well.
+
+The type and the id come from the route Fastify matched, never from `request.url`: the type is the first segment of the registered pattern below the mount point, and the id is the second, the value of its parameter or the literal as it was registered. So a target in absolute form (`http://x/api/admin/1`), a `#`, a `;` under `useSemicolonDelimiter`, an empty prefix parameter (`/orgs//admin/1`) and a letter case that `caseSensitive: false` ignores are each checked as the route they reach. A route the hook cannot name, such as one whose type segment is a parameter or whose id segment is a regular expression, is checked as `'unknown'` and denied. Give such a route a check that names its type, such as a `preHandler` of its own.
 
 Call your route after the check, never inside it. An error the route throws is not a failed authorization, and answering it as one hides it from the framework's own error handling.
 
@@ -316,7 +348,7 @@ Three steps, in order:
 
 `id` is the **second** path segment, not the last: `/orgs/o1/members/m2` derives `{ type: 'orgs', id: 'o1' }`.
 
-Pass it the path below the point where your gate is mounted, as Express's `req.path` is. Under a prefix, the whole path is checked as the prefix: `/api/admin/1` is the type `api`. The [Fastify hook](#gate-a-request) above shows one way to cut it.
+Pass it the path below the point where your gate is mounted, as Express's `req.path` is. Under a prefix, the whole path is checked as the prefix: `/api/admin/1` is the type `api`. Where the framework tells you which route matched, read the type and the id from that route instead, as the [Fastify hook](#gate-a-request) above does: a raw URL can end its path where the router does not.
 
 Step 1 refuses rather than resolves, and that is the whole design. A traversal has no safe resolution at this layer because the routers disagree with each other - Express served `/admin` for `/admin/../public` while a resolving helper had authorized `public`, and Nest read `admin` from a raw path that Hono and Next served as `/public`. Authorized as one resource, served as another.
 

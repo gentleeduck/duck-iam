@@ -624,3 +624,25 @@ describe('the Hono docs name the shapes Hono registers alike wherever they state
     expect(row).not.toMatch(/\b(?:One|Two|Three|Four) hono shapes?\b/i)
   })
 })
+
+// SECURITY: the generic page's Fastify hook cut `request.url` at its `?` and below `request.server.prefix`. An
+// absolute-form target, a `#`, a `;`, an empty prefix parameter, a letter case Fastify ignores, or a route in a plugin
+// of its own had the check name another type or id than the route served, and a deny on `admin` never fired.
+describe('the Fastify hook on the generic page reads the route Fastify matched', () => {
+  const page = read('docs/duck-iam-docs/content/docs/integrations/server/generic.mdx')
+
+  it('takes the type and the id from the registered pattern, below the prefix of the instance it is added on', () => {
+    const hook = codeBlocks(page).find((code) => code.includes('function iamFastifyGate'))
+    expect(hook, 'no Fastify hook sample').toBeDefined()
+    expect(hook).toContain('request.routeOptions.url')
+    expect(hook).toContain('instance.prefix')
+    expect(hook).not.toMatch(/request\.url\b|request\.server\.prefix/)
+    expect(hook).toContain("api.addHook('preHandler', iamFastifyGate(api))")
+  })
+
+  it('says to add the hook inside each plugin that is a mount point', () => {
+    const prose = fenced(sectionOf(page, '## Gate a request'), false).join('\n')
+    expect(prose).toMatch(/inside each plugin that is a mount point/)
+    expect(prose).toMatch(/`request\.server` is the plugin that holds the route/)
+  })
+})
