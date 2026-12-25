@@ -62,9 +62,9 @@ function neverSent(err: unknown): boolean {
 /**
  * Settles as `work` does, or rejects with `signal`'s reason once it aborts, whichever comes first. A value that comes
  * after the abort goes to `discard`, so it can be released.
- * SECURITY: the adapter's bounds hold without the help of `fetch`. Node's own fetch, asked for `redirect: 'error'`,
- * loses the link from the signal to the request when a garbage collection runs while the body is read, and the abort
- * then never reached the read, which went on past `timeoutMs` and `adapterTimeoutMs`.
+ * SECURITY: the adapter's bounds hold without the help of `fetch`. Node's own fetch, asked for `redirect: 'error'` as
+ * up to 6.0.0, lost the link from the signal to the request when a garbage collection ran while the body was read, and
+ * the abort then never reached the read, which went on past `timeoutMs` and `adapterTimeoutMs`.
  */
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined, discard?: (late: T) => void): Promise<T> {
   if (signal === undefined) return work
@@ -84,6 +84,28 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined, disc
       },
     )
   })
+}
+
+/**
+ * Whether `res` is a redirect, which the adapter refuses: a 3xx, as Node, Bun and workerd give one under
+ * `redirect: 'manual'`, or the `opaqueredirect` with status 0 a browser gives instead.
+ */
+function isRedirect(res: Response): boolean {
+  return res.type === 'opaqueredirect' || res.status === 0 || (res.status >= 300 && res.status < 400)
+}
+
+/**
+ * Whether this platform's `Request` takes `cache: 'no-store'`. One with no `Request`, under a `fetch` of the caller's,
+ * is sent the field.
+ */
+function platformTakesNoStore(): boolean {
+  if (typeof globalThis.Request !== 'function') return true
+  try {
+    new globalThis.Request('http://127.0.0.1/', { cache: 'no-store' })
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** Releases the connection of a response nobody will read. */
@@ -391,6 +413,8 @@ export class IamHttpAdapter<
   private _cbConsecutiveFailures = 0
   private _cbOpenedAt: number | null = null
   private _cbHalfOpenInFlight = false
+  /** See {@link IamHttpAdapter._sendsNoStore}; `undefined` until the first request asks. */
+  private _noStore: boolean | undefined
   /** See {@link IamHttp.IConfig.storesGrantWindows}: the server's store may keep windows unless told otherwise. */
   readonly storesGrantWindows: boolean
 
@@ -687,9 +711,23 @@ export class IamHttpAdapter<
         throw notSent(err)
       }
       const headers: Record<string, string> = { 'Content-Type': 'application/json', ...own }
-      // SECURITY: `redirect: 'error'` keeps requests on the validated base URL (SSRF).
-      const sent = this._fetch(`${this._baseUrl}${path}`, { ...init, headers, signal, redirect: 'error' })
+      // SECURITY: `redirect: 'manual'`, and the redirect refused below, keep requests on the validated base URL (SSRF).
+      // workerd refuses `redirect: 'error'`, so every request failed on Workers. `cache: 'no-store'` keeps a fetch
+      // cache, such as Next's Data Cache under `fetchCache = 'default-cache'`, from keeping the store's answers, which
+      // kept every revoke from the checks, past restarts.
+      const sent = this._fetch(`${this._baseUrl}${path}`, {
+        ...init,
+        headers,
+        signal,
+        redirect: 'manual',
+        ...(this._sendsNoStore() && { cache: 'no-store' }),
+      })
       const res = await untilAborted(sent, signal, discardResponse)
+      if (isRedirect(res)) {
+        // An answer from the server: it is not sent again, and the breaker counts it as one.
+        discardResponse(res)
+        return { kind: 'error', error: fail('IAM_HTTP_REDIRECT_REFUSED', { status: res.status }) }
+      }
       if (res.status >= 500) {
         const body = await readBodyCapped(res, signal)
         throw makeTransient(fail('IAM_HTTP_RESPONSE_ERROR', { status: res.status, body }))
@@ -703,6 +741,16 @@ export class IamHttpAdapter<
     } finally {
       timeout.clear()
     }
+  }
+
+  /**
+   * Whether requests carry `cache: 'no-store'`: asked once, of a `Request` that is never sent.
+   * NOTE: workerd before compat date 2024-11-11 throws on the field, in `new Request` as in `fetch`, before anything
+   * is sent, so there the field is left out. Nothing is tried again without it: a request either has it or does not.
+   */
+  private _sendsNoStore(): boolean {
+    this._noStore ??= platformTakesNoStore()
+    return this._noStore
   }
 
   /** Per-request timeout signal; `clear` must run once the request and the read of its body settle. */

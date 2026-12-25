@@ -543,11 +543,78 @@ describe('IamHttpAdapter', () => {
       }
     })
 
-    it('passes redirect:"error" to fetch to block redirect-based SSRF', async () => {
+    // `redirect: 'error'` is refused by workerd at every compat date, so every request failed on Workers. With
+    // `'manual'` the adapter sees the redirect and refuses it itself. Without `cache: 'no-store'`, Next's Data Cache
+    // under `fetchCache = 'default-cache'` kept the store's answers, so a revoke never reached the checks.
+    it('sends redirect: manual and cache: no-store on every request, reads and writes', async () => {
       const { fetch, calls } = makeFetch(() => jsonResponse([]))
       const adapter = new IamHttpAdapter<A, R, Ro, S>({ baseUrl: 'https://x', fetch })
       await adapter.listPolicies()
-      expect(calls[0]?.init?.redirect).toBe('error')
+      await adapter.assignRole('alice', 'editor')
+      await adapter.revokeRole('alice', 'editor', 'org-1')
+      expect(calls).toHaveLength(3)
+      for (const call of calls) {
+        expect(call.init?.redirect).toBe('manual')
+        expect(call.init?.cache).toBe('no-store')
+      }
+    })
+
+    it('refuses a 3xx answer without following it or sending it again, read or write', async () => {
+      const { fetch, calls } = makeFetch(
+        () =>
+          ({
+            body: null,
+            headers: new Headers({ location: 'http://169.254.169.254/latest' }),
+            ok: false,
+            status: 302,
+            text: async () => '',
+            type: 'basic',
+          }) as unknown as Response,
+      )
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({ backoffMs: 1, baseUrl: 'https://x', fetch, retries: 2 })
+      const read = await toErr(adapter.getSubjectRoles('alice'))
+      expect(hasIamErrorCode(read, 'IAM_HTTP_REDIRECT_REFUSED') && read.meta.status).toBe(302)
+      const write = await toErr(adapter.assignRole('alice', 'editor'))
+      expect(hasIamErrorCode(write, 'IAM_HTTP_REDIRECT_REFUSED') && write.meta.status).toBe(302)
+      expect(calls.map((c) => c.url)).toEqual(['https://x/subjects/alice/roles', 'https://x/subjects/alice/roles'])
+    })
+
+    it.each([
+      ['an opaqueredirect, which a browser gives a redirect under manual', 'opaqueredirect'],
+      ['a status of 0', 'opaque'],
+    ])('refuses %s', async (_name, type) => {
+      const { fetch } = makeFetch(() => ({ ok: false, status: 0, text: async () => '', type }) as unknown as Response)
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({ baseUrl: 'https://x', fetch, retries: 0 })
+      const err = await toErr(adapter.getSubjectAttributes('alice'))
+      expect(hasIamErrorCode(err, 'IAM_HTTP_REDIRECT_REFUSED') && err.meta.status).toBe(0)
+    })
+
+    // workerd before compat date 2024-11-11 throws on the `cache` field, in `new Request` as in `fetch`, before
+    // anything is sent. The adapter asks once, with a `Request` it never sends, and leaves the field out there.
+    it('leaves cache out where the platform Request refuses the field, and asks only once', async () => {
+      const original = globalThis.Request
+      let built = 0
+      class NoCacheRequest {
+        constructor(_url: string, init?: { cache?: string }) {
+          built++
+          if (init?.cache !== undefined)
+            throw new Error("The 'cache' field on 'RequestInitializerDict' is not implemented.")
+        }
+      }
+      globalThis.Request = NoCacheRequest as unknown as typeof globalThis.Request
+      try {
+        const { fetch, calls } = makeFetch(() => jsonResponse([]))
+        const adapter = new IamHttpAdapter<A, R, Ro, S>({ baseUrl: 'https://x', fetch })
+        await adapter.listPolicies()
+        await adapter.listRoles()
+        expect(calls.map((c) => [c.init?.cache, c.init?.redirect])).toEqual([
+          [undefined, 'manual'],
+          [undefined, 'manual'],
+        ])
+        expect(built).toBe(1)
+      } finally {
+        globalThis.Request = original
+      }
     })
 
     it('uses globalThis.fetch when no fetch supplied', async () => {

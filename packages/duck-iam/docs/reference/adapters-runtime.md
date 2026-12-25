@@ -576,7 +576,14 @@ const adapter = new IamHttpAdapter({
 Paths are appended to `baseUrl` verbatim, so a mount prefix in `baseUrl`
 (`/access` above) carries through. Ids are `encodeURIComponent`-escaped path
 segments. Every request carries `Content-Type: application/json` plus whatever
-`headers` supplies; `redirect: 'error'` is always set.
+`headers` supplies. Every request is sent with `redirect: 'manual'` and, where
+the platform's `Request` takes it, `cache: 'no-store'`, which the adapter asks
+once, of a `Request` it never sends; workerd before compat date 2024-11-11
+throws on that field. A redirect, a 3xx or an `opaqueredirect`'s status 0, is
+refused with `IAM_HTTP_REDIRECT_REFUSED`: not followed and not sent again. Up
+to 6.0.0 the adapter sent `redirect: 'error'`, which workerd refuses, and no
+`cache` field, so Next's Data Cache under `fetchCache = 'default-cache'` kept
+its reads and a revoke never reached the checks.
 
 | Call | Request | Expected response |
 | --- | --- | --- |
@@ -773,9 +780,9 @@ open timestamp.
 timeout signal, so whichever aborts first wins. `_fetchOnce` races the fetch and
 each read of the body against that signal (`untilAborted`) and cancels the body
 once it aborts, rather than relying on `fetch` to end the request: Node's own
-`fetch`, given `redirect: 'error'`, drops the signal of a request whose body is
-being read once a garbage collection runs, and the read then outlived both
-timeouts. A response that arrives after the abort has its body cancelled too.
+`fetch`, given `redirect: 'error'` as 6.0.0 sent it, dropped the signal of a
+request whose body was being read once a garbage collection ran, and the read
+then outlived both timeouts. The race stays, whatever `fetch` does. A response that arrives after the abort has its body cancelled too.
 The timer and the signal are set up before `headers()` is awaited, and that wait
 is raced against them as well, so a token source that never answers ends at
 `timeoutMs`, a half-open probe always has an outcome, and a call whose signal

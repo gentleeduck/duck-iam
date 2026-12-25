@@ -156,6 +156,11 @@ export const IAM_ERRORS = {
     host?: string
   }>(500),
   IAM_HTTP_RESPONSE_ERROR: detail<{ status: number; body: string }>(502),
+  /**
+   * The HTTP adapter's server answered with a redirect, which the adapter neither follows nor sends again: a 3xx, or
+   * the status 0 of an `opaqueredirect`. Point `baseUrl` at the final location.
+   */
+  IAM_HTTP_REDIRECT_REFUSED: detail<{ status: number }>(502),
   IAM_HTTP_CIRCUIT_OPEN: detail<{ state: 'open' | 'half-open-busy' }>(503),
   IAM_HTTP_RETRY_EXHAUSTED: detail<{ path: string }>(500),
   IAM_HTTP_LIST_INVALID: detail<{ path: string; got: string }>(502),

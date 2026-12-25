@@ -74,6 +74,13 @@ const permissions = userId ? await getIamPermissions(engine, userId, checks) : {
 ```
 </Steps>
 
+### Next's own caches
+
+The engine keeps its own caches for `cacheTTL`, and an admin write clears them. Next can keep answers too, and a revoke does not reach those:
+
+- The HTTP adapter sends every request with `cache: 'no-store'`, so Next's Data Cache does not keep the store's answers, under `fetchCache = 'default-cache'` too. Up to 6.0.0 it did, past restarts, and a revoke never reached the checks.
+- `force-cache` as a segment's `fetchCache`, `unstable_cache` and `"use cache"` keep what ran inside them for their cache life, a revoked grant included, whatever the adapter sends. Do not run the engine, `checkIamAccess` or `getIamPermissions` inside them, and do not cache a decision with them. Check on each request; under Cache Components, inside `<Suspense>`, as [the samples below](#checkiamaccess) do.
+
 ## One guarded request
 
 This sequence diagram traces `DELETE /api/posts/42` through both server-side layers: `middleware.ts` first, then the wrapped route handler. Each layer runs its own `getUserId` and its own `engine.can()`.

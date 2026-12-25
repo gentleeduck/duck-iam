@@ -256,8 +256,8 @@ read is caught by the next write, not by the reads in between. Omitting
 ### HTTP adapter `allowedHosts`
 
 Set `allowedHosts` to your IAM API hostname allowlist. Omitting it warns
-once per process and accepts any host. The private/loopback refusal and
-`redirect: 'error'` are on by default, but the private-range check reads
+once per process and accepts any host. The private/loopback refusal and the
+refusal of every redirect (`redirect: 'manual'`, then any 3xx refused) are on by default, but the private-range check reads
 the literal `baseUrl` hostname - DNS is never resolved, so a public name
 pointing at a private address is constrained only by `allowedHosts`.
 
