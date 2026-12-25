@@ -153,6 +153,12 @@ export const IAM_ERRORS = {
     role?: string
     scope?: string
   }>(502),
+  /**
+   * A Postgres `timestamptz` the Drizzle schema cannot read as one instant: text in DateStyle `SQL`, whose day and
+   * month swap places between DMY and MDY, or a zone named by an abbreviation other than UTC or GMT, such as `CST`,
+   * which is China's and US Central's. Set the session's DateStyle to `ISO`. The read fails, so the check is denied.
+   */
+  IAM_DRIZZLE_TIMESTAMP_UNREADABLE: detail<{ got: string }>(500),
   IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED: detail<{ framework: 'next' | 'express' | 'hono' | 'nest'; fn: string }>(500),
   IAM_SERVER_GET_USER_ID_REQUIRED: detail<{ framework: 'next' }>(500),
 } as const satisfies Record<string, number>

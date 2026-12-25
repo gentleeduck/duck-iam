@@ -1,8 +1,11 @@
 // `starts_at`/`expires_at` bound when an assignment is active; `attributes` carries per-grant data onto `IScopedRole`.
 // All three are opt-in: a row with them NULL is an unbounded grant with no attributes.
+import { and, eq } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/pg-proxy'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { IamError, metaOf } from '../../../core/errors'
 import { type IamDrizzle, IamDrizzleAdapter } from '../index'
+import { iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs } from '../pg'
 import { fakeSql } from './fake-sql'
 
 type A = 'read'
@@ -648,5 +651,119 @@ describe('IamDrizzleAdapter refuses a window it could never honour', () => {
       ]),
     ).rejects.toThrow('IAM_ASSIGN_WINDOW_EMPTY')
     expect(mock.assignments, 'a refused batch must not land its good rows either').toEqual([])
+  })
+})
+
+/** Epoch ms of a UTC instant, with years 0 to 99 as they are, which `Date.UTC` reads as 1900 to 1999. */
+function utc(year: number, month: number, day: number, h = 0, min = 0, sec = 0, ms = 0): number {
+  const at = new Date(0)
+  at.setUTCFullYear(year, month - 1, day)
+  at.setUTCHours(h, min, sec, ms)
+  return at.getTime()
+}
+
+describe('the Postgres schema reads a grant bound as the instant it holds', () => {
+  // node-postgres and postgres.js hand a `timestamptz` to drizzle as the text the session prints, in its DateStyle.
+  const read = (value: unknown): unknown => iamAssignments.expiresAt.mapFromDriverValue(value as string)
+  const instant = (value: unknown): number => {
+    const got = read(value)
+    return got instanceof Date ? got.getTime() : (got as number)
+  }
+  const JAN_5 = utc(2027, 1, 5)
+
+  it.each([
+    ['ISO in UTC, as initdb sets it', '2027-01-05 00:00:00+00', JAN_5],
+    ['ISO in Asia/Shanghai', '2027-01-05 08:00:00+08', JAN_5],
+    ['ISO in America/St_Johns', '2027-01-04 20:30:00-03:30', JAN_5],
+    ['ISO with microseconds, of which the milliseconds are kept', '2027-01-05 00:00:00.123456+00', JAN_5 + 123],
+    ['German, which always prints the day first', '05.01.2027 00:00:00 UTC', JAN_5],
+    ['German in Europe/London in winter', '05.01.2027 00:00:00 GMT', JAN_5],
+    ['Postgres, DMY', 'Tue 05 Jan 00:00:00 2027 UTC', JAN_5],
+    ['Postgres, MDY', 'Tue Jan 05 00:00:00 2027 UTC', JAN_5],
+    ['Postgres in a zone whose abbreviation is its offset', 'Tue Jan 05 04:00:00 2027 +04', JAN_5],
+    ['a year from 1 to 99, which new Date reads as another year', '0049-06-01 00:00:00+00', utc(49, 6, 1)],
+    ['year 1', '0001-12-31 00:00:00+00', utc(1, 12, 31)],
+    [
+      'an offset in seconds, as Postgres prints local mean time',
+      '1880-01-01 00:00:00+08:05:43',
+      utc(1879, 12, 31, 15, 54, 17),
+    ],
+    ['a year before Christ', '0044-03-15 00:00:00+00 BC', utc(-43, 3, 15)],
+    ['a year past 9999', '10000-01-01 00:00:00+00', utc(10000, 1, 1)],
+  ])('reads %s', (_label, text, at) => {
+    expect(instant(text)).toBe(at)
+  })
+
+  it.each([
+    ['SQL, DMY, which prints the 5th of January as SQL, MDY prints the 1st of May', '05/01/2027 00:00:00 UTC'],
+    ['SQL, MDY, for the same reason', '01/05/2027 00:00:00 UTC'],
+    ['SQL in Asia/Shanghai, whose CST is also US Central', '01/05/2027 08:00:00 CST'],
+    ['Postgres in Asia/Taipei, for the same reason', 'Tue Jan 05 08:00:00 2027 CST'],
+    ['German in Europe/Berlin, an abbreviation it cannot place', '05.01.2027 01:00:00 CET'],
+    ['SQL in America/New_York', '04/01/2027 19:00:00 EST'],
+    ['text that is no time', 'whenever'],
+    ['a day that does not exist', '2027-02-30 00:00:00+00'],
+  ])('refuses %s, rather than read another instant', (_label, text) => {
+    try {
+      read(text)
+      expect.unreachable()
+    } catch (err) {
+      expect((err as IamError).code).toBe('IAM_DRIZZLE_TIMESTAMP_UNREADABLE')
+    }
+  })
+
+  it('keeps infinity and -infinity, which node-postgres hands over as text', () => {
+    expect(read('infinity')).toBe(Number.POSITIVE_INFINITY)
+    expect(read('-infinity')).toBe(Number.NEGATIVE_INFINITY)
+  })
+
+  it('keeps the Date and the infinities that bun-sql hands over', () => {
+    const at = new Date(JAN_5)
+    expect(read(at)).toBe(at)
+    expect(read(Number.POSITIVE_INFINITY)).toBe(Number.POSITIVE_INFINITY)
+    expect(read(Number.NEGATIVE_INFINITY)).toBe(Number.NEGATIVE_INFINITY)
+  })
+
+  /** A pg-proxy drizzle whose every assignment read answers one grant of `editor` to alice, with `expires` as its end. */
+  function adapterReading(expires: unknown) {
+    const db = drizzle(async (query) => {
+      if (!/from "iam_assignments"/.test(query)) return { rows: [] }
+      const stamp = '2026-12-01 00:00:00+00'
+      return { rows: [['a1', 'alice', 'editor', null, null, expires, null, null, null, stamp, stamp]] }
+    })
+    return new IamDrizzleAdapter({
+      db,
+      dialect: 'pg',
+      ops: { and, eq },
+      tables: { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles },
+    })
+  }
+
+  describe('through the adapter', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.setSystemTime(utc(2027, 2, 1))
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    })
+
+    it('reads a grant that ended on the 5th of January as ended under DateStyle German', async () => {
+      const adapter = adapterReading('05.01.2027 00:00:00 UTC')
+      expect(await adapter.getSubjectRoles('alice')).toEqual([])
+    })
+
+    it('refuses the load under DateStyle SQL, DMY, so the check is denied', async () => {
+      const adapter = adapterReading('05/01/2027 00:00:00 UTC')
+      await expect(adapter.getSubjectRoles('alice')).rejects.toThrow('IAM_DRIZZLE_TIMESTAMP_UNREADABLE')
+      await expect(adapter.getSubjectGrantBoundary('alice')).rejects.toThrow('IAM_DRIZZLE_TIMESTAMP_UNREADABLE')
+    })
+
+    it('reads a grant that never ends as live on bun-sql', async () => {
+      const adapter = adapterReading(Number.POSITIVE_INFINITY)
+      expect(await adapter.getSubjectRoles('alice')).toEqual(['editor'])
+    })
   })
 })

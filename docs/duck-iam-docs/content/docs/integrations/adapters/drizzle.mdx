@@ -254,6 +254,14 @@ Postgres spells "never expires" as `expires_at = 'infinity'`, and node-postgres 
 
 So the pg schema declares a custom column type that keeps `±Infinity` as numbers. The SQL type is unchanged, so this is not a migration, and the comparisons then give all four spellings the right answer with no special case: `now < -Infinity` is false, so a `-infinity` start has always begun; `now >= Infinity` is false, so an `infinity` expiry never lapses. MySQL and SQLite have no infinity value: there, "never expires" is `NULL`, which the same code already handles.
 
+### Keep the session's DateStyle at ISO
+
+node-postgres and postgres.js hand drizzle a `timestamptz` as the text the session prints, in the session's DateStyle. Up to 6.0.0 the schema read that text with `new Date`. That read DateStyle `German`, and `SQL` under DMY, with the day and the month swapped, read `CST` in a China or Taiwan zone as US Central, 14 hours late, and read a year from 1 to 99 as one from 1900 to 2099. A grant that had ended read as live, and one that had not started read as started.
+
+The schema now reads each field itself. It reads `ISO` text, the default, in every zone. It reads `German` and `Postgres` text when the zone prints as UTC, GMT or an offset such as `+04`. It refuses the rest with `IAM_DRIZZLE_TIMESTAMP_UNREADABLE`, so the read fails and the check is denied. `SQL` text cannot be read: under DMY it prints the 5th of January as MDY prints the 1st of May. Nor can a zone abbreviation such as `CST` or `CET`, since one abbreviation can name several zones. initdb always sets `ISO`. If `SHOW DateStyle` says otherwise, look for the `ALTER DATABASE`, `ALTER ROLE`, `postgresql.conf` or connection `options` line that sets it, and set it back to `ISO`.
+
+bun-sql hands over a `Date`, and `Infinity` and `-Infinity` for the two infinities, and the schema keeps them as they are. Up to 6.0.0 a grant that never ends read as ended there.
+
 `dialect` and `json` are independent knobs. `dialect` picks the write API (conflict handling); `json` picks the encoding. MySQL uses `dialect: 'mysql'` with `json: 'native'`; SQLite uses `dialect: 'sqlite'` with `json: 'string'`.
 
 ### MySQL compares ids byte for byte

@@ -13,6 +13,7 @@ import {
   timestamp,
   unique,
 } from 'drizzle-orm/pg-core'
+import { throwIamError } from '../../../core/errors'
 import type { AccessControl, IamPrimitives } from '../../../core/types'
 import { iamUuidV7 as uuidv7 } from '../uuid-v7'
 
@@ -99,6 +100,102 @@ export const iamRoles = pgTable(
   ],
 )
 
+/** `HH:MM:SS` and up to six digits of a second, as Postgres prints the time of a `timestamptz` in every DateStyle. */
+const TIME = String.raw`(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?`
+
+/** An offset as Postgres prints one: `+08`, `-03:30`, `+08:05:43`, or `+0545` as a zone's own abbreviation. */
+const OFFSET = String.raw`[+-]\d{2}(?::?\d{2}(?::?\d{2})?)?`
+
+/** DateStyle `ISO`, the default: `2027-01-05 00:00:00.123+00`, then ` BC` before year 1. */
+const ISO_TEXT = new RegExp(String.raw`^(\d{4,})-(\d{2})-(\d{2}) ${TIME}(${OFFSET})( BC)?$`)
+
+/** DateStyle `German`, always day first: `05.01.2027 00:00:00 UTC`. */
+const GERMAN_TEXT = new RegExp(String.raw`^(\d{2})\.(\d{2})\.(\d{4,}) ${TIME} ?(UTC|GMT|${OFFSET})( BC)?$`)
+
+/** DateStyle `Postgres`, `Tue 05 Jan 00:00:00 2027 UTC` under DMY and `Tue Jan 05 ...` under MDY. */
+const POSTGRES_TEXT = new RegExp(
+  String.raw`^[A-Z][a-z]{2} (?:(\d{2}) ([A-Z][a-z]{2})|([A-Z][a-z]{2}) (\d{2})) ${TIME} (\d{4,}) (UTC|GMT|${OFFSET})( BC)?$`,
+)
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/** Milliseconds east of UTC that `zone` names: `UTC` and `GMT` are none, an offset is its own. */
+function offsetMs(zone: string): number {
+  if (zone === 'UTC' || zone === 'GMT') return 0
+  const digits = zone.slice(1).replaceAll(':', '')
+  const seconds =
+    Number(digits.slice(0, 2)) * 3600 + Number(digits.slice(2, 4) || 0) * 60 + Number(digits.slice(4, 6) || 0)
+  return (zone.startsWith('-') ? -seconds : seconds) * 1000
+}
+
+/**
+ * Epoch ms of a calendar date and time at `zone`, or `undefined` for one that does not exist, such as February 30.
+ * NOTE: `setUTCFullYear`, not `Date.UTC`, which reads a year from 0 to 99 as one from 1900 to 1999.
+ */
+function instantAt(
+  fields: readonly [year: string, month: number, day: string, hour: string, minute: string, second: string],
+  fraction: string | undefined,
+  zone: string,
+  bc: string | undefined,
+): number | undefined {
+  const [yearText, month, dayText, hourText, minuteText, secondText] = fields
+  const year = bc === undefined ? Number(yearText) : 1 - Number(yearText)
+  const day = Number(dayText)
+  const hour = Number(hourText)
+  const minute = Number(minuteText)
+  const second = Number(secondText)
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return undefined
+  const at = new Date(0)
+  at.setUTCFullYear(year, month - 1, day)
+  if (at.getUTCFullYear() !== year || at.getUTCMonth() !== month - 1 || at.getUTCDate() !== day) return undefined
+  // The milliseconds of the fraction, as node-postgres keeps them: `.12` is 120, `.123456` is 123.
+  at.setUTCHours(hour, minute, second, Number((fraction ?? '').padEnd(3, '0').slice(0, 3)))
+  return at.getTime() - offsetMs(zone)
+}
+
+/**
+ * Epoch ms of the one instant a `timestamptz` text names, or `undefined` for text that does not name one.
+ * SECURITY: `new Date` read DateStyle `German`, and `SQL` under DMY, with the day and the month swapped, a China or
+ * Taiwan `CST` as US Central, 14 hours late, and a year from 1 to 99 as one from 1900 to 2099, so a grant that had
+ * ended read as live. Every field is read here instead. `SQL` style is refused: under DMY it prints the 5th of January
+ * as it prints the 1st of May under MDY. So is a zone named by any abbreviation but UTC and GMT, since one such as
+ * `CST` names several zones.
+ */
+function instantOfText(text: string): number | undefined {
+  const iso = ISO_TEXT.exec(text)
+  if (iso !== null) {
+    const [, year = '', month = '', day = '', h = '', min = '', sec = '', fraction, zone = '', bc] = iso
+    return instantAt([year, Number(month), day, h, min, sec], fraction, zone, bc)
+  }
+  const german = GERMAN_TEXT.exec(text)
+  if (german !== null) {
+    const [, day = '', month = '', year = '', h = '', min = '', sec = '', fraction, zone = '', bc] = german
+    return instantAt([year, Number(month), day, h, min, sec], fraction, zone, bc)
+  }
+  const postgres = POSTGRES_TEXT.exec(text)
+  if (postgres === null) return undefined
+  const [, dmyDay, dmyMonth, mdyMonth, mdyDay, h = '', min = '', sec = '', fraction, year = '', zone = '', bc] =
+    postgres
+  const month = MONTHS.indexOf(dmyMonth ?? mdyMonth ?? '') + 1
+  return instantAt([year, month, dmyDay ?? mdyDay ?? '', h, min, sec], fraction, zone, bc)
+}
+
+/**
+ * A grant bound as the driver hands it over: a `Date` (bun-sql), `Infinity` or `-Infinity` (bun-sql, for `infinity`),
+ * or the text the session prints (node-postgres and postgres.js, which drizzle gives the raw text).
+ * SECURITY: anything else throws `IAM_DRIZZLE_TIMESTAMP_UNREADABLE`, so the read fails and the check is denied. As an
+ * Invalid Date the bound made its grant inactive, which takes a ban away as well as an allow.
+ */
+function readTimestamptz(value: unknown): Date | number {
+  if (value instanceof Date || value === Number.POSITIVE_INFINITY || value === Number.NEGATIVE_INFINITY) return value
+  if (value === 'infinity') return Number.POSITIVE_INFINITY
+  if (value === '-infinity') return Number.NEGATIVE_INFINITY
+  const at = typeof value === 'string' ? instantOfText(value) : undefined
+  if (at !== undefined) return new Date(at)
+  const got = typeof value === 'string' ? JSON.stringify(value.slice(0, 64)) : typeof value
+  return throwIamError('IAM_DRIZZLE_TIMESTAMP_UNREADABLE', { got })
+}
+
 /**
  * `timestamptz` that maps Postgres `infinity`/`-infinity` to `Infinity`/`-Infinity`; same SQL type, so no migration.
  * INFO: drizzle's `timestamp()` yields `new Date('infinity')`, an Invalid Date the adapter reads as an inactive bound.
@@ -111,9 +208,7 @@ const timestamptzWithInfinity = customType<{
     return 'timestamp with time zone'
   },
   fromDriver(value: string): Date | number {
-    if (value === 'infinity') return Number.POSITIVE_INFINITY
-    if (value === '-infinity') return Number.NEGATIVE_INFINITY
-    return new Date(value)
+    return readTimestamptz(value)
   },
   toDriver(value: Date | number): string {
     if (value === Number.POSITIVE_INFINITY) return 'infinity'
