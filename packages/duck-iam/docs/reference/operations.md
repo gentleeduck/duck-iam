@@ -290,7 +290,7 @@ cache, the policy cache and the compiled table
 defaults to 60 seconds. A time-boxed grant can expire earlier, because the engine
 caps the cached subject at the grant's own `expiresAt` — but nothing shortens the
 window for an ordinary revoke. Both directions are possible, because a grant publishes
-`{kind:'subject'}` exactly as a revoke does: the deaf replica serves a stale
+an event just as a revoke does: the deaf replica serves a stale
 **allow** for a revoked role, and a stale **deny** for a freshly granted one,
 each until its TTL retires the entry. Stale allow is the one worth alerting on.
 Nothing throws and no request errors.

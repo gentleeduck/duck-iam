@@ -203,11 +203,12 @@ Each admin mutation maps to one event kind:
 | Admin call | Local invalidation | Broadcast event |
 | --- | --- | --- |
 | `savePolicy`, `deletePolicy` | `cache.invalidatePolicies()` | `{ kind: 'policies' }` |
-| `saveRole(role)` | `cache.invalidateRoles(role.id)` | `{ kind: 'roles', roleId }` |
-| `deleteRole(id)` | `cache.invalidateRoles(id)` | `{ kind: 'roles', roleId }` |
-| `assignRole`, `revokeRole`, `updateAssignmentScope`, `setAttributes` | `cache.invalidateSubject(subjectId)` | `{ kind: 'subject', subjectId }` |
-| `assignRoles`, `revokeRoles`, `invalidateSubjects` | `cache.invalidateSubject(subjectId)` per subject | one `{ kind: 'subject', subjectId }` per distinct subject |
-| `moveRoleScopes` | `cache.invalidateSubject(subjectId)` per row | at least one `{ kind: 'subject', subjectId }` per row |
+| `saveRole(role)`, `deleteRole(id)` | `cache.invalidateRoles()` | `{ kind: 'roles' }` |
+| `assignRole`, `setAttributes` | `cache.invalidateSubject(subjectId)` | `{ kind: 'subject', subjectId }` |
+| `revokeRole`, `updateAssignmentScope` | every cached subject | `{ kind: 'roles' }` |
+| `assignRoles`, `invalidateSubjects` | `cache.invalidateSubject(subjectId)` per subject | one `{ kind: 'subject', subjectId }` per distinct subject |
+| `revokeRoles` | every cached subject, once | one `{ kind: 'roles' }` |
+| `moveRoleScopes` | every cached subject, per row | one `{ kind: 'roles' }` per row it reached |
 | `import(snapshot)` | `invalidatePolicies()` then `invalidateRoles()` | two events: `policies`, then `roles` with no `roleId` |
 | `engine.cache.invalidate()` | everything | `{ kind: 'all' }` |
 
@@ -259,7 +260,7 @@ Redis pub/sub is fire-and-forget. There is no acknowledgement, no persistence, a
 
 **A dropped message is silent and self-healing.** If the subscriber connection is down, if the message exceeds a guard limit, or if the signature does not verify, the event is simply gone. That node's caches stay stale until the affected entries expire on their own - at most `cacheTTL` seconds, default `60`, and the TTL covers all of it: the subject cache, the role cache, the policy cache and the compiled table. The next request after expiry re-reads from the adapter and is correct again. The failure mode is bounded staleness, not permanent divergence, which is exactly the pre-invalidator behaviour.
 
-Staleness runs in **both** directions, because a grant publishes `{kind:'subject'}` exactly as a revoke does. A deaf replica serves a stale **allow** for a revoked role and a stale **deny** for a freshly granted one, each until its TTL retires the entry. The stale allow is the one to alert on. A time-boxed grant can expire earlier than the TTL, because the cache caps an entry at the grant's own `expiresAt` - but nothing shortens the window for an ordinary revoke.
+Staleness runs in **both** directions, because a grant publishes an event just as a revoke does. A deaf replica serves a stale **allow** for a revoked role and a stale **deny** for a freshly granted one, each until its TTL retires the entry. The stale allow is the one to alert on. A time-boxed grant can expire earlier than the TTL, because the cache caps an entry at the grant's own `expiresAt` - but nothing shortens the window for an ordinary revoke.
 
 <Callout tone="info" title="cacheTTL is the backstop">
 Because a dropped message degrades to TTL expiry, `cacheTTL` is your worst-case staleness budget even with an invalidator wired. Treat the invalidator as the fast path and the TTL as the correctness floor; do not raise `cacheTTL` to hours on the assumption that pub/sub will always land.

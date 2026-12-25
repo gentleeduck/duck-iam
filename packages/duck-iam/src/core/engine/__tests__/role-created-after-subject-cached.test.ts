@@ -90,7 +90,9 @@ describe('a role created after a subject was cached', () => {
     for (const id of held) expect(await hot.getEffectiveRoles(id), id).toContain('late')
   })
 
-  it('leaves a subject holding an unrelated role cached', async () => {
+  // A store whose id column ignores case rewrites `staff` for a save of `STAFF`, so no subject can be told apart as one
+  // the save does not reach. See a-write-in-another-spelling.test.ts.
+  it('drops a subject holding an unrelated role too, as a role id may be stored in another spelling', async () => {
     class CountingAdapter extends IamMemoryAdapter {
       roleReads = 0
       override async getSubjectRoles(id: string, opts?: Parameters<IamMemoryAdapter['getSubjectRoles']>[1]) {
@@ -107,6 +109,6 @@ describe('a role created after a subject was cached', () => {
     await hot.admin.saveRole(role('unrelated', []))
     const before = adapter.roleReads
     expect(await hot.can('u3', 'read', { attributes: {}, type: 'post' })).toBe(true)
-    expect(adapter.roleReads - before, 'u3 was evicted by a role it does not reach').toBe(0)
+    expect(adapter.roleReads - before, 'u3 was kept').toBe(1)
   })
 })

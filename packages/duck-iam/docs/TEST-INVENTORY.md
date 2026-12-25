@@ -159,6 +159,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/config/__tests__/config.test.ts` | 18 | createIam() |
 | `core/config/__tests__/declared-surface.test.ts` | 17 | createIam().validateRoles checks grants against the declared vocabulary |
 | `core/engine/__tests__/a-load-left-hanging.test.ts` | 9 | a load joined while it is still on time |
+| `core/engine/__tests__/a-write-in-another-spelling.test.ts` | 14 | what a write in another spelling tells the other engines |
 | `core/engine/__tests__/a-zero-that-turns-a-guard-off.test.ts` | 6 | a zero that turns a guard off |
 | `core/engine/__tests__/adapter-interchangeability.test.ts` | 5 | the memory and file adapters |
 | `core/engine/__tests__/admin-actor-provenance.test.ts` | 9 | every admin write tells the adapter who made it |
@@ -322,7 +323,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 85 | validateRoles() |
-| **Subtotal** | **4922** | |
+| **Subtotal** | **4936** | |
 
 ---
 
@@ -475,7 +476,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Core / compiled engine | 13 | 282 |
 | Adapters | 58 | 2753 |
 | Clients | 12 | 149 |
-| Core | 196 | 4922 |
+| Core | 197 | 4936 |
 | Devtools | 16 | 329 |
 | Invalidators | 14 | 183 |
 | Observability | 3 | 24 |
@@ -483,4 +484,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 150 |
 | Package surface | 13 | 174 |
 | Other | 1 | 4 |
-| **Total** | **365** | **10517** |
+| **Total** | **366** | **10531** |

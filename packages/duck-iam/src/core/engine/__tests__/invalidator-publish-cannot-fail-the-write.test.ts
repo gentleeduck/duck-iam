@@ -55,8 +55,9 @@ describe('an invalidator whose publish fails', () => {
     const { engine, seen } = engineWith(() => Promise.reject(new Error('fleet bus down')))
     const unhandled = await unhandledDuring(() => engine.admin.revokeRole('u1', 'writer'))
     expect(unhandled).toBe(0)
-    expect(seen).toEqual(['subject'])
-    expect(warn.mock.calls.map(String).join('\n')).toContain('invalidator.publish("subject") failed')
+    // A revoke drops every cached subject on the peers, through the event they all answer that way.
+    expect(seen).toEqual(['roles'])
+    expect(warn.mock.calls.map(String).join('\n')).toContain('invalidator.publish("roles") failed')
   })
 
   it('does not fail a write whose publish throws synchronously', async () => {
@@ -116,7 +117,7 @@ describe('an invalidator whose publish fails', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const { engine, seen } = engineWith(() => {})
     await engine.admin.revokeRole('u1', 'writer')
-    expect(seen).toEqual(['subject'])
+    expect(seen).toEqual(['roles'])
     expect(warn).not.toHaveBeenCalled()
   })
 })

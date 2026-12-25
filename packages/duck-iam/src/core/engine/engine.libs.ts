@@ -1315,6 +1315,11 @@ export function createAdmin<
       invalidateSubject(subjectId: string): void
     }
     /**
+     * Drops every cached subject, here and on the peers, after a revoke or a scope move. Without it, `invalidateRoles()`
+     * does, which drops the role caches too.
+     */
+    dropEverySubject?(): void
+    /**
      * Bounds each adapter call with `adapterTimeoutMs`, as the decision path is bounded.
      * Omitted by the transaction-bound admin: aborting a call mid-transaction leaves the transaction for the
      * caller to roll back, and the transaction's own lifetime already bounds it.
@@ -1450,6 +1455,23 @@ export function createAdmin<
     for (const subjectId of new Set(rows.map((r) => r.subjectId))) engine.cache.invalidateSubject(subjectId)
   }
   /**
+   * Drops every cached subject, here and on the peers, for a write that may take a grant away.
+   * SECURITY: a store whose id column ignores case removes `alice`'s grant for a revoke typed `ALICE`. Clearing `ALICE`
+   * alone left the allow cached for `alice` until `cacheTTL` ended, on this engine and on every peer.
+   */
+  const dropEverySubject = (): void => {
+    if (engine.dropEverySubject) engine.dropEverySubject()
+    else engine.cache.invalidateRoles()
+  }
+  /** What a batch of each kind clears: a revoke reaches every spelling of an id, a grant only the one given. */
+  const invalidateBatch = (
+    rows: readonly IamEngineTypes.ITripleRow<TRole, TScope>[],
+    type: 'role.assigned' | 'role.revoked',
+  ): void => {
+    if (type === 'role.revoked') dropEverySubject()
+    else invalidateEach(rows)
+  }
+  /**
    * Runs one write and invalidates whether it resolves or throws.
    * SECURITY: a call that timed out or lost its connection may still have landed; a cache kept over an unknown
    * outcome is a revocation that never took effect. Same rule as `settlePartialBatch`, for a single row.
@@ -1470,7 +1492,7 @@ export function createAdmin<
     landed: readonly IActorRow<TRole, TScope>[],
     type: 'role.assigned' | 'role.revoked',
   ): Promise<void> => {
-    invalidateEach(requested)
+    invalidateBatch(requested, type)
     await emitRowEvents(emit, appliedRows(landed, null), type)
   }
   /** Whether the subject actually holds this grant, so a move never invents one. */
@@ -1498,7 +1520,7 @@ export function createAdmin<
       const moved = await writeThenInvalidate(
         () =>
           run(() => update.call(adapter, subjectId, roleId, fromScope, toScope, actor), 'admin.updateAssignmentScope'),
-        () => engine.cache.invalidateSubject(subjectId),
+        dropEverySubject,
       )
       if (!moved) return
     } else {
@@ -1506,7 +1528,7 @@ export function createAdmin<
       if (!(await holdsGrant(subjectId, roleId, fromScope))) return
       await writeThenInvalidate(
         () => run(() => adapter.revokeRole(subjectId, roleId, fromScope, { actor }), 'admin.revokeRole'),
-        () => engine.cache.invalidateSubject(subjectId),
+        dropEverySubject,
       )
       await writeThenInvalidate(
         () => run(() => adapter.assignRole(subjectId, roleId, toScope, { actor }), 'admin.assignRole'),
@@ -1560,7 +1582,7 @@ export function createAdmin<
       await settlePartialBatch(rows, landed, eventType)
       throw err
     }
-    invalidateEach(rows)
+    invalidateBatch(rows, eventType)
     const result = appliedRows(rows, changed)
     await emitRowEvents(emit, result, eventType)
     return result
@@ -1610,9 +1632,11 @@ export function createAdmin<
       assertStorableRow('role', row)
       const [policies, roles] = await storedRowsToCount()
       await assertStoreFits('role', policies, rowsAfterWrite(roles, [row]))
+      // SECURITY: every subject, not only those holding `row.id`: a store whose id column ignores case rewrote the role
+      // stored as `staff` for `STAFF`.
       await writeThenInvalidate(
         () => run(() => adapter.saveRole(row, opts), 'admin.saveRole'),
-        () => engine.cache.invalidateRoles(row.id),
+        () => engine.cache.invalidateRoles(),
       )
       await emit?.({ type: 'role.saved', at: Date.now(), roleId: row.id, ...actorOf(opts) })
     },
@@ -1623,7 +1647,7 @@ export function createAdmin<
       const roleId = iamAsRoleLiteral<TRole>(id)
       await writeThenInvalidate(
         () => run(() => adapter.deleteRole(id), 'admin.deleteRole'),
-        () => engine.cache.invalidateRoles(roleId),
+        () => engine.cache.invalidateRoles(),
       )
       await emit?.({ type: 'role.deleted', at: Date.now(), roleId, ...actorOf(opts) })
     },
@@ -1650,7 +1674,7 @@ export function createAdmin<
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       await writeThenInvalidate(
         () => run(() => adapter.revokeRole(subjectId, roleId, scope, opts), 'admin.revokeRole'),
-        () => engine.cache.invalidateSubject(subjectId),
+        dropEverySubject,
       )
       await emit?.({
         type: 'role.revoked',

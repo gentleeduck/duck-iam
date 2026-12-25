@@ -1170,6 +1170,17 @@ old answer for a full TTL: a grant that did not arrive, and, when the new role i
 what a policy's `targets.roles` names, a deny that did not either
 (`role-created-after-subject-cached.test.ts`).
 
+The admin's own writes do not lean on that narrowing. A store whose id column
+ignores case rewrites the role stored as `staff` for a save of `STAFF`, and a peer
+narrowing on `STAFF` kept `editor` among what `getEffectiveRoles` named for a holder
+of `staff`. So `saveRole` and `deleteRole` call `invalidateRoles()` with no id, and
+a revoke, `revokeRoles` and a scope move call `invalidateEverySubject`: every cached
+subject and subject load in flight go, here, and on the peers through
+`{kind:'roles'}`, the one event every version, 6.0.0 included, answers by dropping
+every subject and no policy. That engine keeps its role caches, as a revoke changes
+no role; the peers read the role list again. A grant and `setAttributes` still clear
+the id they name (`a-write-in-another-spelling.test.ts`).
+
 **`invalidateRoles` clears every subject in-flight slot unconditionally**, even
 in the narrowed branch. The narrowed `subjectCache` sweep can inspect a resolved
 subject and skip it honestly; an in-flight load has no cache entry yet — that is

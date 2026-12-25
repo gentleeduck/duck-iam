@@ -169,18 +169,20 @@ Every `engine.admin` write invalidates before returning.
 | Admin call | Invalidation |
 | --- | --- |
 | `savePolicy` / `deletePolicy` | `invalidatePolicies()` |
-| `saveRole(role)` | `invalidateRoles(role.id)` - selective subject eviction |
-| `deleteRole(id)` | `invalidateRoles(id)` - selective subject eviction |
-| `assignRole` / `revokeRole` | `invalidateSubject(subjectId)` |
-| `assignRoles` / `revokeRoles` | each affected subject once, however many rows named it - and **every requested** subject when the batch throws part-way |
-| `moveRoleScopes` | the subject of each row, row by row - after a throw, only the rows it reached |
+| `saveRole(role)` | `invalidateRoles()` - every subject |
+| `deleteRole(id)` | `invalidateRoles()` - every subject |
+| `assignRole` | `invalidateSubject(subjectId)` |
+| `revokeRole` | every cached subject, published as `{ kind: 'roles' }` |
+| `assignRoles` | each affected subject once, however many rows named it - and **every requested** subject when the batch throws part-way |
+| `revokeRoles` | every cached subject once, published as `{ kind: 'roles' }`, whether the batch lands or throws part-way |
+| `moveRoleScopes` | every cached subject for each row it reached, published as `{ kind: 'roles' }` |
 | `invalidateSubjects(ids)` | those subjects, duplicates collapsed |
-| `updateAssignmentScope` | `invalidateSubject(subjectId)` |
+| `updateAssignmentScope` | every cached subject, published as `{ kind: 'roles' }` |
 | `setAttributes` | `invalidateSubject(subjectId)` |
 | `import(snapshot)` | `invalidatePolicies()` then `invalidateRoles()` - once, after all writes |
 | `export` and every read | nothing |
 
-`saveRole` and `deleteRole` pass the role ID, so they evict only the subjects that hold that role, or every subject when no role list is cached. `import` deliberately invalidates once at the end rather than per row, because a bulk write would otherwise pay per-row invalidation overhead.
+A write that can take a grant away clears every cached subject, not only the id it was given. A store whose id column ignores case, as Prisma on such a column or Drizzle on MySQL before the 6.0.1 migration, removes `alice`'s grant for a revoke typed `ALICE`, and rewrites the role stored as `staff` for a save of `STAFF`. The engine cannot tell under which spelling a subject was cached, so up to 6.0.0, when it cleared `ALICE` alone, the allow cached for `alice` lasted until `cacheTTL` ended, on this engine and on every peer. A revoke or a scope move publishes `{ kind: 'roles' }`, the one event every version, 6.0.0 included, answers by dropping every subject and no policy; this engine keeps its role caches, as a revoke changes no role. The cost: after each revoke, every cached subject is read again on its next check, and each peer reads the role list again and rebuilds its table. A grant and `setAttributes` still clear the subject they name alone, as a store refuses them, or applies them to no one, under another spelling. `import` deliberately invalidates once at the end rather than per row, because a bulk write would otherwise pay per-row invalidation overhead.
 
 A write that takes longer than `adapterTimeoutMs` invalidates as above when it times out. It may still land later, after a check has cached the old answer again, so once it settles, either way, the engine clears every cache again and publishes `{ kind: 'all' }`. A write that fails with no coded refusal, the adapter's own timeout included, may land too, with nothing left to wait for, so the engine clears every cache once more and publishes that twice `adapterTimeoutMs` after the failure. A coded refusal applied nothing and gets no such clear. So in an outage of the store, each admin write that fails drops every cache on every engine once more, and the checks after that read the store again.
 

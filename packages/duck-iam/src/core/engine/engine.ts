@@ -26,6 +26,7 @@ import {
   type IEngineCacheBag,
   type IEngineInFlightBag,
   invalidateAll,
+  invalidateEverySubject,
   invalidatePolicies,
   invalidateRoles,
   invalidateSubject,
@@ -1730,6 +1731,7 @@ export class IamEngine<
   get admin(): IamEngineTypes.IAdmin<TAction, TResource, TRole, TScope> {
     this._admin ??= createAdmin<TAction, TResource, TRole, TScope>(this._adapter, {
       cache: this.cache,
+      dropEverySubject: () => this._invalidateEverySubject(),
       rowCaps: { maxPolicies: this._maxPolicies, maxRoles: this._maxRoles },
       orderedPolicies: this._policyCombine === 'first-applicable',
       withTimeout: (fn, label) => this._adminCall(fn, label),
@@ -1856,6 +1858,11 @@ export class IamEngine<
   /** @internal Clear one subject's cached data. Reached via `cache.invalidateSubject`. */
   private _invalidateSubject(subjectId: string, opts: { broadcast?: boolean } = {}): void {
     invalidateSubject(this._cacheBag(), subjectId, opts)
+  }
+
+  /** @internal Clear every cached subject, published as `{ kind: 'roles' }`. Reached via the admin's revokes. */
+  private _invalidateEverySubject(opts: { broadcast?: boolean } = {}): void {
+    invalidateEverySubject(this._cacheBag(), opts)
   }
 
   /** @internal Clear cached policies. Reached via `cache.invalidatePolicies`. */
