@@ -58,6 +58,7 @@ A string `pattern` in `createIamNextMiddleware` is a plain path prefix. One in N
 `'/admin/*'`, or one without a leading `/` matched no request, and a request that matches no rule goes on to the page
 unchecked. Such a pattern now throws `IAM_SERVER_OPTION_INVALID` when the middleware is built, with `meta.detail`
 naming the rule and what to write instead. A pattern that ends in `/`, such as `'/admin/'`, now also matches `/admin`,
-which Next redirects `/admin/` to, when no other rule matches `/admin`. If your app fails to start after the upgrade,
+which Next redirects `/admin/` to. The rule that matched `/admin` before
+still runs on it too, and both must allow. If your app fails to start after the upgrade,
 write the pattern as a prefix such as `'/admin'`, or as a RegExp. A literal `:` followed by a letter, as in
 `'/v1/things:batchGet'`, needs a RegExp too.

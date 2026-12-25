@@ -288,25 +288,42 @@ describe('next middleware: a rule that ends in a slash covers the path without i
     expect(can).toHaveBeenCalledTimes(1)
   })
 
-  it('takes the /admin/ rule for /admin only when no other rule matches /admin', async () => {
-    // SECURITY: a lax `/x/` rule listed first must not take `/x` from the strict `/x` rule that decided it before.
+  it('a lax /x/ rule listed first does not take /x from the strict /x rule', async () => {
+    // SECURITY: both rules run on `/x`, and both must allow, so the strict rule's deny holds.
     const { can, mw } = makeMiddleware([
       { action: 'read', pattern: '/x/', resource: 'public' },
       { action: 'read', pattern: '/x', resource: 'admin' },
     ])
     expect((await mw(new Request('https://example.com/x')))?.status).toBe(403)
-    expect(can).toHaveBeenCalledTimes(1)
-    expect(can.mock.calls[0]?.[2]).toMatchObject({ type: 'admin' })
+    expect(can.mock.calls.map((c) => (c[2] as { type: string }).type)).toContain('admin')
   })
 
-  it('control: the rule that matched /x before still decides it alone', async () => {
+  it('a broad / rule listed after it does not take /admin from the /admin/ rule', async () => {
     const { can, mw } = makeMiddleware([
-      { action: 'read', pattern: '/x/', resource: 'admin' },
-      { action: 'read', pattern: '/x', resource: 'public' },
+      { action: 'read', pattern: '/admin/', resource: 'admin' },
+      { action: 'read', pattern: '/', resource: 'public' },
     ])
-    expect(await mw(new Request('https://example.com/x'))).toBeNull()
-    expect(can).toHaveBeenCalledTimes(1)
-    expect(can.mock.calls[0]?.[2]).toMatchObject({ type: 'public' })
+    expect((await mw(new Request('https://example.com/admin')))?.status).toBe(403)
+    expect(can.mock.calls.map((c) => (c[2] as { type: string }).type)).toEqual(['admin'])
+  })
+
+  it('the / rule still runs on /admin beside the /admin/ rule, and both must allow', async () => {
+    const { can, mw } = makeMiddleware([
+      { action: 'read', pattern: '/admin/', resource: 'public' },
+      { action: 'read', pattern: '/', resource: 'admin' },
+    ])
+    expect((await mw(new Request('https://example.com/admin')))?.status).toBe(403)
+    expect(can.mock.calls.map((c) => (c[2] as { type: string }).type).sort()).toEqual(['admin', 'public'])
+  })
+
+  it('control: a path with one matching rule is checked once, by that rule', async () => {
+    const { can, mw } = makeMiddleware([
+      { action: 'read', pattern: '/admin/', resource: 'admin' },
+      { action: 'read', pattern: '/', resource: 'public' },
+    ])
+    expect(await mw(new Request('https://example.com/public'))).toBeNull()
+    expect((await mw(new Request('https://example.com/admin/users')))?.status).toBe(403)
+    expect(can.mock.calls.map((c) => (c[2] as { type: string }).type)).toEqual(['public', 'admin'])
   })
 
   it('control: it still checks a path below it, and leaves /administrator alone', async () => {

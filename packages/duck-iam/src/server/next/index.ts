@@ -98,8 +98,8 @@ export namespace IamNext {
     rules: Array<{
       /**
        * A RegExp, or a plain path prefix: `'/admin'` matches `/admin`, `/admin/users` and `/administrator` too. A
-       * prefix that ends in `/`, such as `'/admin/'`, also matches the path without it when no other rule matches that
-       * path. A string in Next's matcher syntax (`'/admin/:path*'`), with a dynamic segment (`'/orgs/[orgId]'`), a glob
+       * prefix that ends in `/`, such as `'/admin/'`, also matches the path without it, beside the rule that matches
+       * that path as a prefix, and both must allow. A string in Next's matcher syntax (`'/admin/:path*'`), with a dynamic segment (`'/orgs/[orgId]'`), a glob
        * (`'/admin/*'`) or without a leading `/` is refused at setup with `IAM_SERVER_OPTION_INVALID`, since it would
        * match no request.
        */
@@ -480,23 +480,30 @@ export function createIamNextMiddleware<
   const basePath = opts.basePath?.split('/').filter(Boolean).join('/')
   const ownBasePath = basePath ? `/${basePath}` : undefined
   // SECURITY: Next answers `/admin/` with a redirect to `/admin`, so a `'/admin/'` rule never saw the admin index page.
-  // Such a rule also matches the path without its last `/`, but only where no rule matches it as before: a `'/x/'` rule
-  // listed first must not take `/x` from the `'/x'` rule that decided it. So it only adds a check where none ran.
+  // Such a rule also matches the path without its last `/`. It runs beside the first rule that matches the path by
+  // prefix or RegExp, and both must allow: taking either alone let a lax rule decide for a strict one, as a `'/x/'`
+  // listed before `'/x'`, or a broad `'/'` listed after `'/admin/'`, would. A path one rule matches is checked as before.
   const bare = rules.map((r) =>
     typeof r.pattern === 'string' && r.pattern.length > 1 && r.pattern.endsWith('/')
       ? r.pattern.slice(0, -1)
       : undefined,
   )
-  const ruleFor = (path: string) => {
-    let byBare: (typeof rules)[number] | undefined
-    for (let i = 0; i < rules.length; i++) {
+  const addRulesFor = (path: string, into: Set<(typeof rules)[number]>): void => {
+    let ordinary = false
+    let byBare = false
+    for (let i = 0; i < rules.length && !(ordinary && byBare); i++) {
       const rule = rules[i]
       if (rule === undefined) continue
       const { pattern } = rule
-      if (typeof pattern === 'string' ? path.startsWith(pattern) : pattern.test(path)) return rule
-      if (byBare === undefined && path === bare[i]) byBare = rule
+      if (!ordinary && (typeof pattern === 'string' ? path.startsWith(pattern) : pattern.test(path))) {
+        into.add(rule)
+        ordinary = true
+      }
+      if (!byBare && path === bare[i]) {
+        into.add(rule)
+        byBare = true
+      }
     }
-    return byBare
   }
 
   return async (req: Request): Promise<Response | null> => {
@@ -525,8 +532,9 @@ export function createIamNextMiddleware<
 
     // SECURITY: where the two paths match different rules, both run and both must allow. 5.x ran the URL path's rule
     // alone, and a rule that never matched there, such as `/settings` under `basePath: '/app'`, must not loosen it.
-    const matchedRules = [...new Set(paths.map(ruleFor))].filter((rule) => rule !== undefined)
-    if (matchedRules.length === 0) return null
+    const matchedRules = new Set<(typeof rules)[number]>()
+    for (const path of paths) addRulesFor(path, matchedRules)
+    if (matchedRules.size === 0) return null
 
     // INFO: `getUserId` runs inside the shared check, like every other extractor, so a throwing `getUserId`
     // reaches `onError`.

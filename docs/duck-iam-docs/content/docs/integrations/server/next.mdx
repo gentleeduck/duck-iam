@@ -385,7 +385,7 @@ Rule fields:
 
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `pattern` | `string \| RegExp` | yes | A string is a `pathname.startsWith(pattern)` prefix test, so `'/admin'` also matches `/administrator`; one that ends in `/` also matches the path without it, when no other rule matches that path. A RegExp is `pattern.test(pathname)`. A string that could match no request is refused when the middleware is built, see below. The `g` and `y` flags are dropped when the middleware is built: such a RegExp remembers where it stopped and would miss every second request. |
+| `pattern` | `string \| RegExp` | yes | A string is a `pathname.startsWith(pattern)` prefix test, so `'/admin'` also matches `/administrator`; one that ends in `/` also matches the path without it, beside the first rule that matches that path as a prefix, and both must allow. A RegExp is `pattern.test(pathname)`. A string that could match no request is refused when the middleware is built, see below. The `g` and `y` flags are dropped when the middleware is built: such a RegExp remembers where it stopped and would miss every second request. |
 | `resource` | `TResource` | yes | Resource type for the check. |
 | `action` | `TAction` | no | Falls back to `iamActionForMethod(req.method)`; an unmapped method yields the reserved refusal token, **not** `'read'`. |
 | `scope` | `TScope` | no | Fixed scope for the rule. Wins over `getScope`. |
@@ -445,7 +445,7 @@ A string `pattern` is a plain path prefix, not Next's matcher syntax and not a g
 | `'/admin//users'`, `'/admin/../public'` | `not-canonical` | `'/admin/users'` |
 | not a string or a RegExp | `not-a-pattern` | a string or a RegExp |
 
-Up to 6.0.0 each of these was taken without a word and matched nothing, so every route under it went on to the page unchecked. A `'/admin/'` rule also matches `/admin` now, when no other rule matches `/admin`: Next answers `/admin/` with a redirect to `/admin`, so such a rule never saw the admin index page. A `'/admin'` rule that matched `/admin` before still decides it, wherever it is listed. A `:` followed by a letter is refused anywhere in a pattern, so a literal path such as `'/v1/things:batchGet'` needs a RegExp. Under `'/admin'`, `/administrator` is checked too; write `'/admin/'` to leave it out, or a RegExp such as `/^\/admin(\/|$)/`.
+Up to 6.0.0 each of these was taken without a word and matched nothing, so every route under it went on to the page unchecked. A `'/admin/'` rule also matches `/admin` now: Next answers `/admin/` with a redirect to `/admin`, so such a rule never saw the admin index page. The rule that matched `/admin` before, such as a `'/'` or `'/admin'` rule, still runs on it as well, and both must allow, so neither decides for the other. A `:` followed by a letter is refused anywhere in a pattern, so a literal path such as `'/v1/things:batchGet'` needs a RegExp. Under `'/admin'`, `/administrator` is checked too; write `'/admin/'` to leave it out, or a RegExp such as `/^\/admin(\/|$)/`.
 
 ### Path refusals, before rule matching
 
