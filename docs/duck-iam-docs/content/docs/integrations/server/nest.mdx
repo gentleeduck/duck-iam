@@ -475,15 +475,21 @@ Every operation runs the CSRF check and `authorize` first, and throws instead of
 Nest's own filter answers these with the status they carry, so you need nothing more. Write a filter only for a different body, and never print the message of an error that carries no status: that one is not from this package and may hold anything.
 
 ```ts
+import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '@nestjs/common'
+
 @Catch()
 export class IamAdminExceptionFilter implements ExceptionFilter {
   catch(err: Error & { statusCode?: number; issues?: readonly string[] }, host: ArgumentsHost) {
     const response = host.switchToHttp().getResponse()
+    // Nest's own errors, such as a throttler's 429, a guard's 403 or a 404, keep their status and body.
+    if (err instanceof HttpException) return response.status(err.getStatus()).json(err.getResponse())
     if (err.statusCode === undefined) return response.status(500).json({ error: 'Internal server error' })
     return response.status(err.statusCode).json({ error: err.message, issues: err.issues })
   }
 }
 ```
+
+An `HttpException` keeps its status in `getStatus()`, not in `statusCode`, so a filter that reads only `statusCode` answers every one of them with 500. Check for it first.
 
 A gate failure happens **before** `iamWithAdminAudit`, so a rejected mutation fires no audit event: the mutation never started. Failures inside the handler do fire one, with `success: false`.
 

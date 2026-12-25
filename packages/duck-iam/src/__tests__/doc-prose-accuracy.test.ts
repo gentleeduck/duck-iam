@@ -690,3 +690,15 @@ describe('the Nest guard options read the id every route names', () => {
     expect(page).toContain('These options apply to every route the guard checks.')
   })
 })
+
+// Nest's HttpException keeps its status in getStatus(), not in statusCode, so the page's admin filter answered a
+// throttler's 429 with 500, and bound globally also the guard's 403 and every 404.
+describe('the Nest admin exception filter keeps the status of an HttpException', () => {
+  it('reads getStatus() before statusCode', () => {
+    const page = read('docs/duck-iam-docs/content/docs/integrations/server/nest.mdx')
+    const filter = codeBlocks(page).find((code) => code.includes('class IamAdminExceptionFilter')) ?? ''
+    const httpAt = filter.indexOf('if (err instanceof HttpException) return response.status(err.getStatus())')
+    expect(httpAt).toBeGreaterThan(-1)
+    expect(httpAt).toBeLessThan(filter.indexOf('err.statusCode === undefined'))
+  })
+})
