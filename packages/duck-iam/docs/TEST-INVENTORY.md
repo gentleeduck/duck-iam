@@ -408,6 +408,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/__tests__/guard-resource-attributes.test.ts` | 17 | a guard and the row it has not loaded |
 | `server/__tests__/guard-resource-id.test.ts` | 34 | a guard and the instance it names |
 | `server/__tests__/guard-scope.test.ts` | 23 | a guard and the scope it runs under |
+| `server/__tests__/guard-wildcard-id.test.ts` | 27 | the Express guard reads the id a wildcard route matched |
 | `server/__tests__/proceed-runs-outside-the-guard.test.ts` | 6 | an error from downstream is the framework’s, not the guard’s |
 | `server/express/__tests__/express-path-bypass.test.ts` | 18 | iamAccessMiddleware refuses a path it cannot map, even for a wildcard admin |
 | `server/express/__tests__/express.test.ts` | 267 | iamAccessMiddleware (express) |
@@ -430,7 +431,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/next/__tests__/next-middleware-environment.test.ts` | 8 | createIamNextMiddleware environment |
 | `server/next/__tests__/next-middleware-rule-matching.test.ts` | 17 | next middleware: a string rule pattern matches as a prefix |
 | `server/next/__tests__/next.test.ts` | 48 | withIamAccess |
-| **Subtotal** | **1557** | |
+| **Subtotal** | **1584** | |
 
 ---
 
@@ -492,8 +493,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Devtools | 16 | 329 |
 | Invalidators | 15 | 191 |
 | Observability | 3 | 24 |
-| Server | 32 | 1557 |
+| Server | 33 | 1584 |
 | Shared | 8 | 150 |
 | Package surface | 14 | 177 |
 | Other | 1 | 4 |
-| **Total** | **378** | **10787** |
+| **Total** | **379** | **10814** |

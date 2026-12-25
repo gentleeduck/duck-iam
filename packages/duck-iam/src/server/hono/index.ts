@@ -430,6 +430,53 @@ function routedResource(c: HonoContext): ReturnType<typeof iamDefaultResource> {
 }
 
 /**
+ * The path the `*` that ends the running route matched, for a guard whose route names no `:id`: `secret.txt` for
+ * `/files/secret.txt` under `app.get('/files/*')`, past the base path and every segment before the `*`. `undefined` for
+ * a route with no `*`, a context that did not come from Hono's router, and a `*` that matched nothing.
+ * SECURITY: Hono hands a `*` over as no parameter, so read only as `c.req.param('id')` such a route was checked with no
+ * id, and a deny on `secret.txt` never fired. A `*` that does not end the route, or one after a segment that covers
+ * another number of segments than one, cannot be laid over the path, so the request is refused, as is a path that
+ * names the file in more than one way.
+ * @throws `IAM_VALIDATION_FAILED` for such a route or path.
+ */
+function wildcardIdOf(c: HonoContext): string | undefined {
+  const req = c.req
+  const path = req.path
+  const routeIndex: unknown = Reflect.get(req, 'routeIndex')
+  if (typeof routeIndex !== 'number' || typeof path !== 'string') return undefined
+  const result = matchResultOf(req, routeIndex)
+  const found: unknown = result ?? readOrUndefined(req, 'matchedRoutes')
+  const matched: readonly unknown[] | undefined = Array.isArray(found) ? found : undefined
+  const route = matched === undefined ? undefined : routeAt(matched, routeIndex, result !== undefined)
+  if (route === undefined || !route.path.includes('*')) return undefined
+  const parts = segmentsOf(route.path)
+  const before = layable(parts.slice(0, -1))
+  if (parts[parts.length - 1] !== '*' || before === null || !liesUnder(path, before)) {
+    throwIamError('IAM_VALIDATION_FAILED', {
+      kind: 'request',
+      issues: [
+        `resource.id: the route ${JSON.stringify(route.path)} matches a path through a * the guard cannot read; ` +
+          'end the route in /*, or name the segment :id, or pass getResourceId',
+      ],
+    })
+  }
+  let at = 0
+  for (let i = 0; i < before.length; i++) {
+    const end = path.indexOf('/', at + 1)
+    at = end === -1 ? path.length : end
+  }
+  const rest = path.slice(at + 1)
+  if (rest === '') return undefined
+  if (rest.includes('%') || iamPathIsAmbiguous(rest)) {
+    throwIamError('IAM_VALIDATION_FAILED', {
+      kind: 'request',
+      issues: ['resource.id: a path still encoded, or with a `.` or `..` segment, is refused'],
+    })
+  }
+  return resourceIdOf(rest)
+}
+
+/**
  * Builds Hono middleware that runs `engine.can(...)` on every request: 401 without a user, 403 on deny.
  * The default `getResource` reads the path below the middleware's mount point: under `app.use('/api/*', ...)`,
  * `app.route('/api', ...)` or `basePath('/api')`, `/api/posts/42` is the type `posts` with the id `42`. On a route of
@@ -791,7 +838,12 @@ export function iamGuard<
     onDenied = forbidden,
     onError = internalError,
     getResourceAttributes,
-    getResourceId = (c: HonoContext) => resourceIdOf(c.req.param('id')),
+    // SECURITY: Hono gives a `*` no parameter, so a route that matches a whole path names the file nowhere but in the
+    // path. See `wildcardIdOf`.
+    getResourceId = (c: HonoContext) => {
+      const id = c.req.param('id')
+      return id !== undefined ? resourceIdOf(id) : wildcardIdOf(c)
+    },
     getScope,
     scope: staticScope,
   } = opts

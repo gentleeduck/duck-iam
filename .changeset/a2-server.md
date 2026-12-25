@@ -105,3 +105,11 @@ still says `%72oot`, and a gate that read the target from the URL let it through
 used the body up, and the write answered 400. `authorize` is now called as `authorize(req, { operation, params })`,
 with the decoded params as a frozen copy, and the handler reads the body from a copy taken before `authorize` runs.
 A one-argument `authorize` keeps working. If your gate checks the target, read it from `params`.
+
+**Every guard reads the id a wildcard route matched.** This is a security weakness that 6.0.0 has. On Express 4's
+`/files/*`, Express 5's `/files/*rest`, Hono's `/files/*` and a Nest `*` mid-path such as `files/*/raw`, the guard
+read only `params.id`, so the check ran with no id and a deny on `secret.txt` never fired. When the route names no
+`:id`, the guards now read its one wildcard, wherever it sits and whatever it is called. A route whose wildcard the
+guard cannot read, such as one with two wildcards, an Express 4 `:rest(*)`, or a Hono `*` that does not end the route,
+is refused through `onError` instead of being checked with no id. If such a route answers 500 after the upgrade, name
+its wildcard `id` or pass `getResourceId`.

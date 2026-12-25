@@ -3,7 +3,7 @@ import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { isThenable } from '../../shared/hook-answer'
-import { resourceIdOf } from '../../shared/resource-id'
+import { resourceIdOf, wildcardIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
   iamAsResourceLiteral,
@@ -346,7 +346,8 @@ export function iamNestAccessGuard<
   const {
     getUserId = (req: NestRequest) => (req.user?.id as string) ?? (req.user?.sub as string) ?? null,
     getEnvironment = (req: NestRequest) => iamExtractEnvironment(req),
-    getResourceId = (req: NestRequest) => resourceIdOf(req.params?.id ?? wildcardOf(req)),
+    getResourceId = (req: NestRequest) =>
+      req.params?.id !== undefined ? resourceIdOf(req.params.id) : wildcardOf(req),
     getResourceAttributes,
     getScope,
     onUnauthorized = () => adminHttpError('Unauthorized', 401),
@@ -445,17 +446,17 @@ export function iamNestAccessGuard<
 /**
  * The path a wildcard route, such as `@Get('files/*')`, matched. The guard reads it when the route names no `:id`, as
  * it reads the list Express 5's `/files/*id` gives. On Fastify it is `params['*']`, and `/files/` itself names no file.
- * On Express, Nest renames the wildcard `/files/{*path}`, the name its own warning recommends, and a trailing `+`
- * `/files/*path`, so it is the list `params.path`, read only where the matched route ends in that wildcard.
- * SECURITY: read only as `params.id`, the check ran with no id, and a deny on `secret.txt` never fired.
+ * On Express, Nest renames a wildcard, `/files/{*path}` at the end, the name its own warning recommends, and
+ * `/files/*path9/raw` in the middle, so it is the one wildcard of the matched route, whatever its name: see
+ * `wildcardIdOf`. On Express 4 it stays unnamed, as `params[0]`.
+ * SECURITY: read only as `params.id`, the check ran with no id, and a deny on `secret.txt` never fired. Read only at
+ * the end of the route, a `*` mid-path was checked with no id the same way. A route with two wildcards is refused.
  */
-function wildcardOf(request: NestRequest): string | string[] | undefined {
+function wildcardOf(request: NestRequest): string | undefined {
   const params = request.params
   const fastify = params?.['*']
-  if (fastify !== undefined) return fastify === '' ? undefined : fastify
-  const template = request.route?.path
-  if (typeof template !== 'string') return undefined
-  return template.endsWith('/{*path}') || template.endsWith('/*path') ? params?.path : undefined
+  if (fastify !== undefined) return fastify === '' ? undefined : resourceIdOf(fastify)
+  return wildcardIdOf(routeTemplate(request), params)
 }
 
 /**

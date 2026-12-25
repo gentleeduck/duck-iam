@@ -192,7 +192,13 @@ describe('nest route templates agree with the shared resource helper', () => {
       const engine = new RecordingEngine()
       await iamNestAccessGuard(engine, { getUserId: () => USER })(
         nestCtx(
-          { method: 'GET', params: {}, path: '/should-not-be-read', route: { path: template } },
+          // Express 4 hands an unnamed `*` over as `params[0]`; the guard refuses a wildcard it cannot read.
+          {
+            method: 'GET',
+            params: /\*(?![A-Za-z_$])/.test(template) ? { 0: 'x' } : {},
+            path: '/should-not-be-read',
+            route: { path: template },
+          },
           inferringHandler(),
         ),
       )

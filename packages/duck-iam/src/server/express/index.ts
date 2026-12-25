@@ -3,7 +3,7 @@ import { hasIamErrorCode, type IamError, throwIamError } from '../../core/errors
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { ignoreRejection, isThenable } from '../../shared/hook-answer'
-import { resourceIdOf } from '../../shared/resource-id'
+import { resourceIdOf, wildcardIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
   iamAsRoleLiteral,
@@ -576,6 +576,12 @@ function canFoldingOnceSettled<
   )
 }
 
+/** The template of the route that matched, as Express sets `req.route.path`, or `undefined` outside a route. */
+function routeTemplateOf(req: Req): unknown {
+  const route: unknown = req.route
+  return typeof route === 'object' && route !== null ? Reflect.get(route, 'path') : undefined
+}
+
 /**
  * Builds global Express middleware that runs `engine.can(...)` on every request: 401 without a user, 403 on deny.
  *
@@ -723,7 +729,9 @@ export function iamGuard<
     // `err.stack` into the response outside production.
     onError = defaultOnError,
     getResourceAttributes,
-    getResourceId = (req: Req) => resourceIdOf(req.params?.id),
+    // SECURITY: a route that matches a whole path names the file in its wildcard. See `wildcardIdOf`.
+    getResourceId = (req: Req) =>
+      req.params?.id !== undefined ? resourceIdOf(req.params.id) : wildcardIdOf(routeTemplateOf(req), req.params),
     getScope,
     scope: staticScope,
   } = opts

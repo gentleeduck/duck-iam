@@ -270,11 +270,24 @@ describe('iamNestAccessGuard', () => {
       expect(await idFor({}, '/files/{*path}')).toBeUndefined()
     })
 
-    // Control: only the wildcard Nest names `path` is the file the route matched.
+    // Control: a parameter that is merely called path is no wildcard.
     it('is not read from a parameter that is merely called path', async () => {
       expect(await idFor({ path: 'secret.txt' }, '/files/:path')).toBeUndefined()
-      expect(await idFor({ path: ['secret.txt'] }, '/files/{*path}/raw')).toBeUndefined()
       expect(await idFor({ path: ['secret.txt'] })).toBeUndefined()
+    })
+
+    // SECURITY: only a trailing wildcard was read, so `@Get('files/*/raw')`, which Nest renames `/files/*path9/raw` or
+    // `/files/{*path}/raw`, was checked with no id and a deny on `secret.txt` never fired.
+    it('is read wherever the one wildcard of the route sits, whatever Nest or the app named it', async () => {
+      expect(await idFor({ path: ['secret.txt'] }, '/files/{*path}/raw')).toBe('secret.txt')
+      expect(await idFor({ path9: ['secret.txt'] }, '/files/a3/*path9/meta')).toBe('secret.txt')
+      expect(await idFor({ rest: ['secret.txt'] }, '/files/*rest')).toBe('secret.txt')
+      // Nest on Express 4 keeps `*` unnamed, as `params[0]`.
+      expect(await idFor({ 0: 'secret.txt' }, '/files/*')).toBe('secret.txt')
+    })
+
+    it('refuses a route with two wildcards, rather than checking it with no id', async () => {
+      expect(await idFor({ a: ['x'], b: ['secret.txt'] }, '/files/*a/v/*b')).toBe('not checked')
     })
 
     it('is refused when it names the file in more than one way', async () => {
