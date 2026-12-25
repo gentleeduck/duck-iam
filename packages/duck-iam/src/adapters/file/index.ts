@@ -152,6 +152,14 @@ function errorCode(err: unknown): unknown {
   return err !== null && err !== undefined ? Reflect.get(Object(err), 'code') : undefined
 }
 
+/**
+ * Whether `rel`, a path from `nodePath.relative(root, target)`, leaves the root.
+ * NOTE: only a whole `..` segment leaves; `..data` is a name inside the root, which a bare `startsWith('..')` refused.
+ */
+function leavesRoot(rel: string): boolean {
+  return rel === '..' || rel.startsWith(`..${nodePath.sep}`) || nodePath.isAbsolute(rel)
+}
+
 /** The permission bits, owner and group of the store file, as far as the driver reports them. */
 interface IStoreOwnership {
   readonly mode: number
@@ -227,8 +235,7 @@ export class IamFileAdapter<
         throwIamError('IAM_FILE_PATH_INVALID', { reason: 'rootdir-not-absolute', rootDir: init.rootDir })
       }
       rootDir = nodePath.resolve(init.rootDir)
-      const rel = nodePath.relative(rootDir, resolved)
-      if (rel.startsWith('..') || nodePath.isAbsolute(rel)) {
+      if (leavesRoot(nodePath.relative(rootDir, resolved))) {
         throwIamError('IAM_FILE_PATH_INVALID', { reason: 'escapes-rootdir', path: resolved, rootDir })
       }
     } else if (!_ROOTDIR_WARNED_FIRED) {
@@ -249,38 +256,48 @@ export class IamFileAdapter<
 
   /**
    * Resolves symlinks via `realpath`, when the driver has one, and re-checks containment under `_rootDir`.
-   * SECURITY: runs before every write but only on cache-miss reads; a later symlink swap fails the next write.
+   * SECURITY: runs before every write, again after the write makes the store's folder, and on every load from disk; a later
+   * symlink swap fails the next write.
    */
   private async _assertWithinRoot(): Promise<void> {
     if (!this._rootDir || !this._fs.realpath) return
-    // The store file may not exist yet (first run); fall back to the parent directory's realpath.
-    let canonical: string
-    try {
-      canonical = await this._fs.realpath(this._path)
-    } catch (err) {
-      // SECURITY: non-ENOENT failures must propagate; hostile symlinks could bypass containment.
-      const code = errorCode(err)
-      if (code && code !== 'ENOENT') throw err
-      try {
-        const canonicalParent = await this._fs.realpath(this._parentDir)
-        canonical = nodePath.join(canonicalParent, nodePath.basename(this._path))
-      } catch (parentErr) {
-        const parentCode = errorCode(parentErr)
-        if (parentCode && parentCode !== 'ENOENT') throw parentErr
-        // Parent missing too: the read path's ENOENT branch handles it and the write path reports it.
-        return
-      }
-    }
+    const canonical = await this._canonicalStorePath(this._fs.realpath)
+    // Two levels missing: the read path's ENOENT branch handles it, and the write's non-recursive mkdir refuses.
+    if (canonical === null) return
     // Compare with the root's own realpath, or a symlinked root (`/var` -> `/private/var`) would contain nothing.
     const canonicalRoot = await this._canonicalRootDir(this._rootDir)
     const rel = nodePath.relative(canonicalRoot, canonical)
-    if (rel.startsWith('..') || nodePath.isAbsolute(rel)) {
+    if (leavesRoot(rel)) {
       throwIamError('IAM_FILE_PATH_INVALID', {
         reason: 'symlink-escapes-rootdir',
         path: canonical,
         rootDir: canonicalRoot,
       })
     }
+  }
+
+  /**
+   * Where the store is or would be, with symlinks resolved: the store's own realpath, else its folder's with the file
+   * name joined on, else the folder above's with both joined on. `null` when none of the three is there.
+   * SECURITY: a write makes the store's folder when only that one is missing. Up to 6.0.1 a missing folder skipped the
+   * check, so a link in `rootDir` that left it took the new folder and the first write outside the root.
+   * Any failure but ENOENT propagates: a containment check that cannot run must not pass.
+   */
+  private async _canonicalStorePath(realpath: (path: string) => Promise<string>): Promise<string | null> {
+    const missing: string[] = []
+    let at = this._path
+    for (let level = 0; level < 3; level++) {
+      try {
+        const real = await realpath.call(this._fs, at)
+        return missing.length === 0 ? real : nodePath.join(real, ...missing)
+      } catch (err) {
+        const code = errorCode(err)
+        if (code && code !== 'ENOENT') throw err
+        missing.unshift(nodePath.basename(at))
+        at = nodePath.dirname(at)
+      }
+    }
+    return null
   }
 
   /**
@@ -475,6 +492,8 @@ export class IamFileAdapter<
         })
       }
     }
+    // SECURITY: again now the folder is there, so a folder swapped for a link meanwhile gets nothing written into it.
+    await this._assertWithinRoot()
     const data = JSON.stringify(this._serializableState(state), null, 2)
     const { chmod, stat } = this._fs
     const keepsOwnership = stat !== undefined && chmod !== undefined

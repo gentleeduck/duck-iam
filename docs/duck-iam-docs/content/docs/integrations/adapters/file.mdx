@@ -320,7 +320,7 @@ The constructor rejects a bad `path` before any I/O happens. Every row below thr
 | A `rootDir` that is not absolute | `'rootdir-not-absolute'` | `rootDir` |
 | A `path` outside `rootDir` | `'escapes-rootdir'` | `path` (resolved), `rootDir` (resolved) |
 
-`..` is checked textually *before* `path.resolve`, because `resolve` would collapse it and hide the intent. At read and write time `_assertWithinRoot` canonicalises through `realpath` (falling back to the parent directory when the file does not exist yet) and throws the same `IAM_FILE_PATH_INVALID` with `meta.reason: 'symlink-escapes-rootdir'` if the canonical path is outside. A non-`ENOENT` `realpath` failure - `ELOOP`, `EACCES` - propagates rather than falling through to the parent, so a hostile link cannot bypass the check by failing.
+`..` is checked textually *before* `path.resolve`, because `resolve` would collapse it and hide the intent. At read and write time `_assertWithinRoot` canonicalises through `realpath` (falling back to the parent directory when the file does not exist yet, and to the folder above when the parent is missing too) and throws the same `IAM_FILE_PATH_INVALID` with `meta.reason: 'symlink-escapes-rootdir'` if the canonical path is outside. A write that makes the parent directory checks again before it writes into it. Up to 6.0.1 a missing parent skipped the check, so a link inside `rootDir` that pointed out of it took the first write outside the root. Only a whole `..` segment leaves the root: since 6.0.1 a folder named `..data` inside it is accepted. A non-`ENOENT` `realpath` failure - `ELOOP`, `EACCES` - propagates rather than falling through to the parent, so a hostile link cannot bypass the check by failing.
 
 Omitting `rootDir` logs once per process:
 

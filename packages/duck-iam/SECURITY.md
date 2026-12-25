@@ -250,8 +250,12 @@ set: a textual check at construction, plus a `realpath` re-check on the
 first read (cache miss) and before every write. The `realpath` half is
 skipped when the filesystem driver does not expose one. A cache hit does
 not re-check, so a file swapped for an escaping symlink after the first
-read is caught by the next write, not by the reads in between. Omitting
-`rootDir` warns once per process and accepts any absolute path.
+read is caught by the next write, not by the reads in between. When the
+store's folder is not there yet, the check resolves the folder above it,
+and runs again once the write has made the folder; up to 6.0.1 it was
+skipped then, so a link in `rootDir` that leaves it took the first write
+outside. Omitting `rootDir` warns once per process and accepts any
+absolute path.
 
 ### HTTP adapter `allowedHosts`
 
