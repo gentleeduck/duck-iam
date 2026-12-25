@@ -560,6 +560,36 @@ describe('IamDrizzleAdapter.getSubjectGrantBoundary', () => {
     expect(await adapter.getSubjectGrantBoundary('sub-1')).toBe(NOW + HOUR)
   })
 
+  it('names the end of a grant that ends while its rows are read, since the roles read counted it live', async () => {
+    const mock = makeMock()
+    mock.assignments.push({
+      expiresAt: new Date(NOW + 10),
+      id: 'a1',
+      roleId: 'editor',
+      scope: null,
+      subjectId: 'sub-1',
+    })
+    const select = mock.config.db.select.bind(mock.config.db)
+    // The read answers once the clock has passed the grant's end.
+    Object.assign(mock.config.db, {
+      select: () => ({
+        from: (table: unknown) => {
+          const query = select().from(table)
+          return {
+            where: (c: unknown) => ({
+              then: (ok: (rows: unknown) => unknown) => {
+                vi.setSystemTime(NOW + 20)
+                return query.where(c).then(ok)
+              },
+            }),
+          }
+        },
+      }),
+    })
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+    expect(await adapter.getSubjectGrantBoundary('sub-1')).toBe(NOW + 10)
+  })
+
   it('is null for a subject id nothing is stored under', async () => {
     const { adapter } = seed([{ expiresAt: new Date(NOW + HOUR), roleId: 'editor' }])
     expect(await adapter.getSubjectGrantBoundary('nobody')).toBeNull()

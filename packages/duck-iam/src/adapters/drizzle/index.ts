@@ -589,8 +589,10 @@ export class IamDrizzleAdapter<
    * See {@link IamAdapter.ISubjectStore.getSubjectGrantBoundary}.
    */
   async getSubjectGrantBoundary(subjectId: string): Promise<number | null> {
-    const rows = await this._subjectAssignmentRows(subjectId)
+    // SECURITY: the clock is read before the query, as the roles read beside it reads it. Read after, a grant that
+    // ended while the rows came back was live to that read and past to this one, so the load was cached a full TTL.
     const now = Date.now()
+    const rows = await this._subjectAssignmentRows(subjectId)
     let next: number | null = null
     for (const row of rows) {
       for (const bound of [epochMs(row.startsAt), epochMs(row.expiresAt)]) {
@@ -876,8 +878,9 @@ export class IamDrizzleAdapter<
 
   /** Deduplicated IDs of the subject's active *unscoped* roles; scoped ones come from `getSubjectScopedRoles`. */
   async getSubjectRoles(subjectId: string, _opts?: IamAdapter.IReadOptions): Promise<TRole[]> {
-    const rows = await this._subjectAssignmentRows(subjectId)
+    // Before the query, so a grant is live here only if it was live when `getSubjectGrantBoundary` read the clock.
     const now = Date.now()
+    const rows = await this._subjectAssignmentRows(subjectId)
     return [
       ...new Set(
         rows.filter((r) => r.scope == null && this._isActive(r, now)).map((r) => iamAsRoleLiteral<TRole>(r.roleId)),
@@ -890,8 +893,9 @@ export class IamDrizzleAdapter<
     subjectId: string,
     _opts?: IamAdapter.IReadOptions,
   ): Promise<IamRequest.IScopedRole<TRole, TScope>[]> {
-    const rows = await this._subjectAssignmentRows(subjectId)
+    // Before the query, as in `getSubjectRoles`.
     const now = Date.now()
+    const rows = await this._subjectAssignmentRows(subjectId)
     // Narrow per row: a `filter` predicate does not narrow `r.scope`, and a `null` must never pass as a scope.
     const out: IamRequest.IScopedRole<TRole, TScope>[] = []
     for (const r of rows) {

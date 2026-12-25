@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { and, eq, gt, inArray, isNull, or } from 'drizzle-orm'
 import { sqliteTable, text } from 'drizzle-orm/sqlite-core'
 import { drizzle } from 'drizzle-orm/sqlite-proxy'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IamEngine } from '../../../core/engine'
 import { hasIamErrorCode, type IamError, metaOf } from '../../../core/errors'
 import type { AccessControl } from '../../../core/types'
@@ -1559,5 +1559,37 @@ describe('on the mysql dialect, a scope move from half of a surrogate pair, agai
         scopes: [to],
       },
     )
+  })
+})
+
+describe('a grant that ends while its subject loads, against a real SQLite engine', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('is cached no longer than its end, though the load read it as live', async () => {
+    const START = Date.UTC(2027, 0, 1)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(START)
+    let armed = false
+    let reads = 0
+    const { db } = makeEngine([], {
+      before: async (sql) => {
+        // The second read of the grants in a load is the boundary's. The grant ends while it runs.
+        if (!armed || !/^select .* from "iam_assignments"/i.test(sql) || ++reads !== 2) return
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        vi.setSystemTime(START + 20)
+      },
+    })
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+    await adapter.assignRole('alice', 'editor', undefined, { expiresAt: new Date(START + 10) })
+    const engine = new IamEngine({ adapter, cacheTTL: 60_000 })
+    const post = { attributes: {}, id: 'p1', type: 'post' }
+    armed = true
+
+    expect(await engine.can('alice', 'read', post), 'the grant was live when the load began').toBe(true)
+    expect(Date.now()).toBe(START + 20)
+    expect(await engine.can('alice', 'read', post), 'the grant ended 10 ms ago').toBe(false)
   })
 })
