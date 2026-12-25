@@ -2,7 +2,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, type IamError, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
-import { canOnceSettled, ignoreRejection, isThenable } from '../../shared/hook-answer'
+import { ignoreRejection, isThenable } from '../../shared/hook-answer'
 import { resourceIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
@@ -500,8 +500,9 @@ function routedResource(req: Req): ReturnType<typeof iamDefaultResource> {
  * an upper-case letter. Both must allow.
  * SECURITY: Express serves a literal route in any case, so `/users/EXPORT` runs the `/users/export` handler, and a deny
  * on the id `export` has to apply there. The middleware runs before the route is matched, so it cannot tell a literal
- * segment from a `:id` one: it checks both spellings, which only adds denies. A rule on a literal id must be written in
- * lower case, as a resource type is.
+ * segment from a `:id` one, nor see how the route spells its literal: it checks the id as sent and in lower case, which
+ * only adds denies. So a rule on a literal id must be written in lower case: one on `Export` is missed by both checks
+ * for `/users/EXPORT`. `iamGuard` on a literal route reads no id from the path, and has no such gap.
  */
 async function canInEitherCase<
   TAction extends string,
@@ -522,10 +523,62 @@ async function canInEitherCase<
 }
 
 /**
+ * The middleware's check, on extractor answers that have settled. With `foldsCase`, which holds while the resource is
+ * the one {@link routedResource} read, an id with an upper-case letter goes through {@link canInEitherCase}.
+ * NOTE: module-level, and handed every value it reads, so the check callback allocates no context for it.
+ */
+function canFolding<TAction extends string, TResource extends string, TRole extends string, TScope extends string>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  userId: string,
+  action: TAction,
+  resource: IamRequest.IResource<TResource>,
+  environment: IamRequest.IEnvironment | undefined,
+  scope: TScope | undefined,
+  foldsCase: boolean,
+): Promise<boolean> {
+  if (foldsCase) {
+    const id = resource.id
+    if (typeof id === 'string' && id !== id.toLowerCase()) {
+      return canInEitherCase(engine, userId, action, resource, id, environment, scope)
+    }
+  }
+  return engine.can(userId, action, resource, environment, scope)
+}
+
+/**
+ * {@link canFolding} once every extractor answer has settled, for a check where one of them answered a promise. It
+ * rejects with the first answer that rejects, and the others are handled, as `Promise.all` handles them.
+ * SECURITY: the same check as the synchronous path, so an async `getScope`, `getEnvironment` or `getAction` does not
+ * skip the lower-case check, which let `/users/EXPORT` past a deny on `export`.
+ */
+function canFoldingOnceSettled<
+  TAction extends string,
+  TResource extends string,
+  TRole extends string,
+  TScope extends string,
+>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  userId: string,
+  action: TAction,
+  resource: IamRequest.IResource<TResource>,
+  environment: IamRequest.IEnvironment,
+  scope: TScope | undefined,
+  foldsCase: boolean,
+): Promise<boolean> {
+  return Promise.all([action, resource, environment, scope]).then(([a, r, e, s]) =>
+    canFolding(engine, userId, a, r, e, s, foldsCase),
+  )
+}
+
+/**
  * Builds global Express middleware that runs `engine.can(...)` on every request: 401 without a user, 403 on deny.
  *
  * SECURITY: a rule reading `resource.attributes.*` sees only what `getResource` puts there, and it is synchronous:
  * attributes an earlier middleware already attached work, loading the row here does not.
+ * SECURITY: Express routes in any case, so with the default `getResource` an id that holds an upper-case letter is
+ * checked as sent and again in lower case, and both must allow. A rule on a literal id, such as the `export` of
+ * `/users/export`, must be written in lower case: the middleware cannot see how the route spells it, so one on `Export`
+ * is missed. Guard a literal route with {@link iamGuard}, which reads no id from the path.
  *
  * @template TAction - Constrains valid action strings.
  * @template TResource - Constrains valid resource strings.
@@ -581,13 +634,9 @@ export function iamAccessMiddleware<
         environment = getEnvironment(req)
         scope = getScope?.(req)
         if (isThenable(action) || isThenable(resource) || isThenable(environment) || isThenable(scope)) {
-          return canOnceSettled(engine, userId, action, resource, environment, scope)
+          return canFoldingOnceSettled(engine, userId, action, resource, environment, scope, foldsCase)
         }
-        const id = resource.id
-        if (foldsCase && typeof id === 'string' && id !== id.toLowerCase()) {
-          return canInEitherCase(engine, userId, action, resource, id, environment, scope)
-        }
-        return engine.can(userId, action, resource, environment, scope)
+        return canFolding(engine, userId, action, resource, environment, scope, foldsCase)
       } catch (err) {
         ignoreRejection(action)
         ignoreRejection(resource)

@@ -39,6 +39,7 @@ it returns a user entity of a class, such as an ORM row, or an object whose id s
 Express serves a literal route such as `/users/export` in any case, so `/users/EXPORT` ran it, but the check read the
 id `EXPORT`, and a deny on `export` did not apply. With the default `getResource`, an id that holds an upper-case
 letter is now checked as sent and again in lower case, and both must allow. Write a rule on a literal id in lower
-case. An allow tied to one mixed-case id, such as `resource.id` equal to a Clerk user id, is now denied under the
+case: the middleware cannot see how the route spells it, so a rule on `Export` is missed. On a literal route, use
+`iamGuard`. An allow tied to one mixed-case id, such as `resource.id` equal to a Clerk user id, is now denied under the
 default middleware: supply `getResource` for those routes, or use `iamGuard`. Hono, Next and Nest are not affected,
 since they route by case or never read a literal segment as the id.

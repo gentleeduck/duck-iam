@@ -198,6 +198,25 @@ describe('iamAccessMiddleware applies a deny on a literal id in whatever case th
     expect(await runExport('/users/42')).toEqual({ called: true, ids: ['42'], status: 0 })
   })
 
+  // SECURITY: an extractor that answers a promise takes the path that awaits the answers first, and the second check
+  // must run there too, or an async `getScope` brings the deny on `export` back to missing.
+  it.each([
+    ['getScope', { getScope: async () => undefined }],
+    ['getEnvironment', { getEnvironment: async () => ({}) }],
+    ['getAction', { getAction: async () => 'read' }],
+  ] as const)('denies /users/EXPORT with an async %s, after a check in each case', async (_label, opts) => {
+    expect(await runExport('/users/EXPORT', opts as never)).toEqual({
+      called: false,
+      ids: ['EXPORT', 'export'],
+      status: 403,
+    })
+  })
+
+  it('control: an async extractor on a lower-case id costs one check', async () => {
+    const opts = { getScope: async () => undefined }
+    expect(await runExport('/users/42', opts as never)).toEqual({ called: true, ids: ['42'], status: 0 })
+  })
+
   it('control: a getResource of the app is checked as it answers, once', async () => {
     const getResource = () => ({ attributes: {}, id: 'Export', type: 'users' })
     expect(await runExport('/users/EXPORT', { getResource })).toEqual({ called: true, ids: ['Export'], status: 0 })
