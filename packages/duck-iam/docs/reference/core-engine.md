@@ -606,14 +606,18 @@ Behaviour worth knowing:
 ### 3.5 `explain`
 
 ```ts
-async explain(
-  this: IamEngine<TAction, TResource, TRole, TScope, 'development'>,
+async explain<TSelf extends IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>>(
+  this: TSelf & (TSelf extends IamEngine<any, any, any, any, 'production'> ? never : unknown),
   subjectId, action, resource, environment?, scope?
 ): Promise<Explain.IResult>
 ```
 
 The `this` parameter is what makes `explain()` a type error on a
-production-typed engine; the runtime check throws as well. `../explain` is
+production-typed engine; the runtime check throws as well. An engine typed with
+both modes, as a `NODE_ENV`-driven one is, may call it. The receiver is generic
+so the type keeps `TMode` out of it: the class declares `out TMode`, which keeps
+the published declaration files from letting an engine of either mode pass
+where a production engine is expected. `../explain` is
 imported lazily so production bundles never pull the explain chunk in.
 
 `explain` applies `beforeEvaluate` (it changes the evaluation) but fires none of

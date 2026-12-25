@@ -954,8 +954,8 @@ output either way.
 
 ### 5.8 Development mode only, and what it costs
 
-`engine.explain()` is typed to `IamEngine<…, 'development'>` and throws in
-production:
+`engine.explain()` refuses an engine typed `'production'` at compile time and
+throws in production mode:
 
 ```
 IamError: IAM_ENGINE_EXPLAIN_UNAVAILABLE

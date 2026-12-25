@@ -28,8 +28,9 @@ instead of stopping at the first answer.
 `explain()` is typed and guarded as a `development`-mode method:
 
 ```ts
-async explain(
-  this: IamEngine<TAction, TResource, TRole, TScope, 'development'>,
+async explain<TSelf extends IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>>(
+  // Any engine not typed production: 'development', or both modes for one whose mode follows NODE_ENV.
+  this: TSelf & (TSelf extends IamEngine<any, any, any, any, 'production'> ? never : unknown),
   subjectId: string,
   action: TAction,
   resource: IamRequest.IResource<TResource>,

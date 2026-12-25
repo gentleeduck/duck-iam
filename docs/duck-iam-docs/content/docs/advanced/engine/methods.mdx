@@ -222,8 +222,9 @@ If the subject or the policies cannot be loaded, or the table cannot be built, i
 ### explain
 
 ```ts
-explain(
-  this: IamEngine<TAction, TResource, TRole, TScope, 'development'>,
+explain<TSelf extends IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>>(
+  // Any engine not typed production: 'development', or both modes for one whose mode follows NODE_ENV.
+  this: TSelf & (TSelf extends IamEngine<any, any, any, any, 'production'> ? never : unknown),
   subjectId: string,
   action: TAction,
   resource: IamRequest.IResource<TResource>,
@@ -244,7 +245,7 @@ const trace = await engine.explain('user-1', 'delete', {
 console.log(trace.summary)
 ```
 
-The `this` parameter pins the method to a development-mode engine, so calling it on an engine declared `IamEngine<..., 'production'>` is a compile error. At runtime it throws regardless of the static type.
+The `this` parameter refuses an engine typed `IamEngine<..., 'production'>` at compile time. An engine typed `'development'`, or `AccessControl.Mode` because its mode follows `NODE_ENV`, may call it. At runtime it throws in production mode regardless of the static type.
 
 | Condition | Throws |
 | --- | --- |

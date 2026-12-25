@@ -368,7 +368,10 @@ export class IamEngine<
   TResource extends string = string,
   TRole extends string = string,
   TScope extends string = string,
-  TMode extends AccessControl.Mode = 'production',
+  // SECURITY: `out` keeps the published types as strict as these sources. A declaration file prints private members
+  // without their types, so TMode is read there only through conditional types, and TypeScript let an engine of
+  // either mode pass where a production engine was expected: a check() typed `boolean` returned a decision object.
+  out TMode extends AccessControl.Mode = 'production',
 > {
   private _adapter: IamAdapter.IAdapter<TAction, TResource, TRole, TScope>
   private _defaultEffect: AccessControl.Effect
@@ -1528,8 +1531,10 @@ export class IamEngine<
    * @throws In production mode, when `subjectId` is not a non-empty string of at most 1024 chars, and when a check would
    * be denied because the request, or a stored policy or role, cannot be read.
    */
-  async explain(
-    this: IamEngine<TAction, TResource, TRole, TScope, 'development'>,
+  async explain<TSelf extends IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>>(
+    // An engine that may run in development, a NODE_ENV-driven one included, may ask; one typed production may not.
+    // At runtime, production mode throws. The receiver is generic so TMode stays out of it, as `out` requires.
+    this: TSelf & (TSelf extends IamEngine<any, any, any, any, 'production'> ? never : unknown),
     subjectId: string,
     action: TAction,
     resource: IamRequest.IResource<TResource>,

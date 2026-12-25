@@ -43,9 +43,9 @@ export namespace Bound {
       environment?: IamRequest.IEnvironment,
       scope?: TScope,
     ): Promise<AccessControl.ModeResult<TMode>>
-    /** Mirrors the unbound `explain`, including its development-mode-only `this` constraint. */
-    explain(
-      this: IamEngine<TAction, TResource, TRole, TScope, 'development'>,
+    /** Mirrors the unbound `explain`, including its constraint that the receiver is not typed production. */
+    explain<TSelf extends IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>>(
+      this: TSelf & (TSelf extends IamEngine<any, any, any, any, 'production'> ? never : unknown),
       subjectId: string,
       action: TAction,
       resource: IamRequest.IResource<TResource>,
@@ -177,7 +177,7 @@ export function buildBoundEngine<
       local.check(subjectId, action, resource, environment, scope),
     engine: local,
     explain(subjectId, action, resource, environment, scope) {
-      // `this` is the development-mode instantiation, as the unbound `explain` requires of its receiver.
+      // `this` is not typed production, as the unbound `explain` requires of its receiver.
       return this.engine.explain(subjectId, action, resource, environment, scope)
     },
     getEffectiveRoles: (subjectId, scope) => local.getEffectiveRoles(subjectId, scope),
