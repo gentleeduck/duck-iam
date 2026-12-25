@@ -406,6 +406,7 @@ The condition engine throws the coded `IamError` for a condition it cannot answe
 | `createIamAccessControl` / `createIamPermissionChecker` | `client/react` | functions |
 | `iamAllowedActions` / `iamHasAnyOn` | `client/{react,vue,vanilla}` | functions, re-exported by all three clients |
 | `createIamVueAccess` / `IAM_ACCESS_INJECTION_KEY` | `client/vue` | function / symbol |
+| `IamVuePermissionSource` | `client/vue` | type: what `provideAccess` takes, a map or a ref, a getter or a reactive object it follows |
 | `IamAccessClient` / `iamAccessClient` | `client/vanilla` | class / factory |
 | `IamDevtools` / `IamDevtoolsInner` | `dt` | React components |
 | `IamDecisionInspector` / `IamFlowPanel` / `IamMetricsPanel` / `IamPoliciesPanel` / `IamRolesPanel` / `IamSubjectsPanel` / `IamTraceTree` | `dt` | React components, one panel each |

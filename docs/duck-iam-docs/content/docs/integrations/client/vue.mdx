@@ -24,7 +24,7 @@ import {
 } from '@gentleduck/iam/client/vue'
 ```
 
-Those are the module's exports; the last three are re-exports of the shared key helpers. `useAccess`, `usePermissions`, `createAccessPlugin`, `provideAccess`, `createAccessState`, `Can`, and `Cannot` all come out of the factory - none of them is importable directly.
+Those are the module's runtime exports; the last three are re-exports of the shared key helpers. The type `IamVuePermissionSource`, what `provideAccess` takes, is exported too. `useAccess`, `usePermissions`, `createAccessPlugin`, `provideAccess`, `createAccessState`, `Can`, and `Cannot` all come out of the factory - none of them is importable directly.
 
 ## Setup
 
@@ -32,7 +32,7 @@ Call the factory once and export the result, so the whole app shares one set of 
 
 ```ts
 // lib/access.ts
-import { defineComponent, inject, provide, ref } from 'vue'
+import { computed, defineComponent, inject, provide, ref } from 'vue'
 import { createIamVueAccess } from '@gentleduck/iam/client/vue'
 
 type Action = 'create' | 'read' | 'update' | 'delete' | 'manage'
@@ -42,8 +42,10 @@ type Scope = 'org-1'
 export const {
   createAccessState, provideAccess, useAccess, usePermissions,
   createAccessPlugin, Can, Cannot, IAM_ACCESS_INJECTION_KEY,
-} = createIamVueAccess<Action, Resource, Scope>({ ref, inject, provide, defineComponent })
+} = createIamVueAccess<Action, Resource, Scope>({ computed, ref, inject, provide, defineComponent })
 ```
+
+`computed` is only needed for `provideAccess` to follow a ref, a getter or a reactive map; see [provideAccess](#provideaccess).
 
 The generics are, in order, `TAction`, `TResource`, `TScope`, all constrained to `string` and defaulting to `string`.
 
@@ -76,7 +78,9 @@ function createIamVueAccess<
   TScope extends string = string,
 >(vue: VueLike): {
   createAccessState: (initialPermissions: IamClient.PartialPermissionMap<TAction, TResource, TScope>) => AccessState
-  provideAccess: (permissions: IamClient.PartialPermissionMap<TAction, TResource, TScope>) => AccessState
+  provideAccess: (
+    source: IamVuePermissionSource<IamClient.PartialPermissionMap<TAction, TResource, TScope>>,
+  ) => AccessState
   useAccess: () => AccessState
   usePermissions: (
     fetchFn: () => Promise<IamClient.PartialPermissionMap<TAction, TResource, TScope>>,
@@ -90,18 +94,18 @@ function createIamVueAccess<
 }
 ```
 
-The `vue` parameter is structurally typed as `VueLike` and must supply four members. Two more are accepted and never called:
+The `vue` parameter is structurally typed as `VueLike` and must supply four members. Two more are accepted: `computed` is called only by `provideAccess` when it follows a source, and `h` is never called:
 
 | Member | Required by the type | Used at runtime |
 | --- | --- | --- |
 | `ref` | yes | yes - holds the permission map |
-| `computed` | no | no |
+| `computed` | no | only when `provideAccess` follows a ref, a getter or a reactive map |
 | `inject` | yes | yes - `useAccess` |
 | `provide` | yes | yes - `provideAccess` |
 | `defineComponent` | yes | yes - `Can` and `Cannot` |
 | `h` | no | no |
 
-Older setups pass `computed` and `h` too. They still compile, and you can drop both.
+Older setups pass `computed` and `h` too. They still compile. You can drop `h`, and drop `computed` if no `provideAccess` call follows a source.
 
 ## createAccessState
 
@@ -185,8 +189,11 @@ app.mount('#app')
 
 ```ts
 function provideAccess(
-  permissions: IamClient.PartialPermissionMap<TAction, TResource, TScope>,
+  source: IamVuePermissionSource<IamClient.PartialPermissionMap<TAction, TResource, TScope>>,
 ): AccessState
+
+// A map, read once; or a ref, a getter or a reactive object, which provideAccess follows.
+type IamVuePermissionSource<M> = M | { readonly value: M } | (() => M)
 ```
 
 The component-tree path. It creates the state, calls Vue's `provide` with `IAM_ACCESS_INJECTION_KEY`, and returns the state so the providing component can use it too.
@@ -196,9 +203,15 @@ The component-tree path. It creates the state, calls Vue's `provide` with `IAM_A
 import { provideAccess } from '@/lib/access'
 
 const props = defineProps<{ permissions: Record<string, boolean> }>()
-const { can, update } = provideAccess(props.permissions)
+// A getter, not `props.permissions`: Vue reuses this component when only the prop changes.
+const { can, update } = provideAccess(() => props.permissions)
 </script>
 ```
+
+What you pass decides whether the subtree follows the map:
+
+- **A ref, a getter or a reactive object is followed.** `() => props.permissions`, `toRef(props, 'permissions')`, a `ref` you replace and a `reactive` map you edit in place all reach every `can()` below. The state rebuilds its frozen copy when the source changes, and only then, through `computed`, so `createIamVueAccess` must be given `computed`. Without it `provideAccess` throws the coded `IamError` `IAM_CLIENT_VUE_COMPUTED_MISSING` rather than read the source once. `update()` answers until the source next changes, and then the source wins. `permissions` is a read-only computed ref here; replace the map with `update()` or through the source.
+- **A plain map is read once.** `provideAccess(props.permissions)` hands over the object the prop holds at setup time. When Vue reuses the component for another subject (a route param, a "view as" switch), the subtree keeps answering from the first subject's map until it remounts. Pass a getter instead, or put `:key="subjectId"` on the component.
 
 It calls `provide` internally, so it must run synchronously inside a component's `setup()`. Calling it from a module body, an event handler, or after an `await` in `setup` has no provider to attach to.
 
@@ -403,7 +416,8 @@ Before hydration the state does not exist, so `useAccess` throws rather than den
 - **`useAccess` throws.** Wrap the risky call site or, better, fix the provider. Do not swallow it - a caught throw becomes an invisible always-denied UI.
 - **There is no `merge`.** Spread into the current map and call `update`.
 - **A boolean captured in `setup()` is a snapshot.** Call `can` in the template, in a `computed`, or in a render function to keep it reactive.
-- **Only four members of Vue are used.** Pass `ref`, `inject`, `provide` and `defineComponent`; `computed` and `h` may be left out.
+- **Four members of Vue are required.** Pass `ref`, `inject`, `provide` and `defineComponent`. Add `computed` when `provideAccess` follows a ref, a getter or a reactive map; `h` may be left out.
+- **`provideAccess(props.permissions)` reads the prop once.** Pass `() => props.permissions` so a reused component follows the next subject's map.
 - **`usePermissions` fires its first fetch synchronously.** Creating the composable starts the request; there is no lifecycle hook to defer or cancel it, which matters under SSR.
 - **`Can` renders nothing when denied without a `fallback` slot.** That is the intended "hide it" behaviour, not a bug.
 

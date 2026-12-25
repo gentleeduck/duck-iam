@@ -408,7 +408,8 @@ export const {
 
 Vue is injected the same way React is (`src/client/vue/index.ts`), and only
 `ref`, `inject`, `provide` and `defineComponent` are needed. `computed` and `h`
-are optional in the `VueLike` interface and never called.
+are optional in the `VueLike` interface. `computed` is called only when
+`provideAccess` follows a source, and `h` is never called.
 
 `IAM_ACCESS_INJECTION_KEY` is `Symbol.for('@gentleduck/iam:access')`
 (`src/client/vue/index.ts`), registry-global rather than a plain `Symbol()`.
@@ -419,8 +420,14 @@ a mixed load would have `provide` and `inject` using different keys and report
 ### `createAccessState` / `provideAccess` / `createAccessPlugin`
 
 `createAccessState(permissions)` returns `{ permissions, can, cannot, update, allowedActions, hasAnyOn }`
-where `permissions` is a `Ref`. `provideAccess(permissions)` builds one and
-registers it via `provide`, returning it. `createAccessPlugin(permissions)`
+where `permissions` is a `Ref`. `provideAccess(source)` builds one and
+registers it via `provide`, returning it. Given a map it reads the map once.
+Given a ref, a getter such as `() => props.permissions`, or a reactive object,
+it follows the source: a `computed` rebuilds the frozen copy when the source
+changes, so `computed` must be passed to `createIamVueAccess`, or it throws
+`IAM_CLIENT_VUE_COMPUTED_MISSING`. `update()` then answers until the source next
+changes. A prop passed as `props.permissions` is read once, so a component Vue
+reuses for another subject would keep the first subject's map. `createAccessPlugin(permissions)`
 returns `{ install(app) }`, which does the same via `app.provide` and also sets
 `app.config.globalProperties.$can` and `$cannot` for direct template use:
 

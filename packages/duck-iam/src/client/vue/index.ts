@@ -33,6 +33,18 @@ interface VueRef<T> {
   value: T
 }
 
+/** What Vue's `computed` returns, and the least a ref passed to `provideAccess` must have. */
+interface VueReadable<T> {
+  readonly value: T
+}
+
+/**
+ * What `provideAccess` takes: a map, read once; or a ref, a getter or a reactive object, which it follows.
+ *
+ * @template M - The permission map type.
+ */
+export type IamVuePermissionSource<M> = M | VueReadable<M> | (() => M)
+
 /** Minimal Vue virtual node type. */
 interface VNode {
   [key: string]: unknown
@@ -44,10 +56,29 @@ interface VueLike {
   inject<T>(key: symbol | string): T | undefined
   provide(key: symbol | string, value: unknown): void
   defineComponent(options: Record<string, unknown>): unknown
-  /** Not called, and free to leave out. */
-  computed?: unknown
+  /** Called only when `provideAccess` is given a ref, a getter or a reactive object to follow. */
+  computed?<T>(getter: () => T): VueReadable<T>
   /** Not called, and free to leave out. */
   h?: unknown
+}
+
+/**
+ * A ref, by the flag Vue's own `isRef` reads. A map from the server holding this key reads as a ref with no value,
+ * which is the empty map: it denies.
+ */
+function isVueRef(value: unknown): value is VueReadable<unknown> {
+  return typeof value === 'object' && value !== null && Reflect.get(value, '__v_isRef') === true
+}
+
+/**
+ * Whether `provideAccess` reads `source` once: anything but a getter, a ref, or a reactive or readonly object, which
+ * it follows. Vue marks the last three with the flags its own `isRef`, `isReactive` and `isReadonly` read.
+ */
+function readsOnce<M>(source: IamVuePermissionSource<M>): source is M {
+  if (typeof source === 'function') return false
+  if (typeof source !== 'object' || source === null) return true
+  if (isVueRef(source)) return false
+  return Reflect.get(source, '__v_isReactive') !== true && Reflect.get(source, '__v_isReadonly') !== true
 }
 
 /** Minimal Vue application instance type. */
@@ -110,11 +141,72 @@ export function createIamVueAccess<
     }
   }
 
-  /** Provide access control state to child components via Vue's provide/inject. */
-  function provideAccess(permissions: IamClient.PartialPermissionMap<TAction, TResource, TScope>) {
-    const state = createAccessState(permissions)
+  /**
+   * Provide access control state to child components via Vue's provide/inject.
+   * A map is read once, as `createAccessState` reads it. A ref, a getter (`() => props.permissions`) or a reactive
+   * object is followed, which needs `computed` in the object passed to `createIamVueAccess`.
+   */
+  function provideAccess(
+    source: IamVuePermissionSource<IamClient.PartialPermissionMap<TAction, TResource, TScope>>,
+  ): ReturnType<typeof createAccessState> {
+    const state = readsOnce(source) ? createAccessState(source) : followedState(source)
     provide(IAM_ACCESS_INJECTION_KEY, state)
     return state
+  }
+
+  /**
+   * The state `provideAccess` builds over a source it follows.
+   * SECURITY: a prop handed to `provideAccess` once was read once, so a component Vue reused for another subject kept
+   * answering for the first. The snapshot is rebuilt by `computed` when the source changes, and only then, so a check
+   * still costs one lookup and the map stays a frozen copy no write can turn into a grant.
+   */
+  function followedState(
+    source: IamVuePermissionSource<IamClient.PartialPermissionMap<TAction, TResource, TScope>>,
+  ): ReturnType<typeof createAccessState> {
+    if (vue.computed === undefined) {
+      throwIamError('IAM_CLIENT_VUE_COMPUTED_MISSING', {
+        detail:
+          '[@gentleduck/iam:vue] provideAccess() was given a ref, a getter or a reactive object, which it can only ' +
+          'follow with computed. Pass computed to createIamVueAccess().',
+      })
+    }
+    type Map = IamClient.PartialPermissionMap<TAction, TResource, TScope>
+    const read = (): unknown => {
+      const value = typeof source === 'function' ? source() : source
+      return isVueRef(value) ? value.value : value
+    }
+    // A map that is not an object, such as a JSON `null`, reads as the empty map, as every client reads it.
+    const fromSource = vue.computed((): Readonly<Map> => {
+      const map = read()
+      return Object.freeze(typeof map === 'object' && map !== null ? { ...map } : {})
+    })
+    // `update()` answers until the source gives another map, and then the source wins again.
+    const updated = ref<Readonly<Map> | null>(null)
+    let updatedOver: Readonly<Map> | undefined
+    const current = vue.computed((): Readonly<Map> => {
+      const map = fromSource.value
+      const local = updated.value
+      return local !== null && updatedOver === map ? local : map
+    })
+    const update = (newPerms: Map): void => {
+      updatedOver = fromSource.value
+      updated.value = Object.freeze({ ...newPerms })
+    }
+    // Vue's own computed ref, so a template unwraps it as it does the ref `createAccessState` holds. It is read-only:
+    // replace the map with `update()`, or change the source.
+    const permissions: VueRef<Readonly<Map>> = current
+    const can = (action: TAction, resource: TResource, resourceId?: string, scope?: TScope): boolean =>
+      iamCan(current.value, action, resource, resourceId, scope)
+
+    return {
+      permissions,
+      can,
+      cannot: (action: TAction, resource: TResource, resourceId?: string, scope?: TScope) =>
+        !can(action, resource, resourceId, scope),
+      update,
+      allowedActions: (resource: TResource) => iamAllowedActions(current.value, resource),
+      hasAnyOn: (resource: TResource) => iamHasAnyOn(current.value, resource),
+    }
   }
 
   /** Composable to access the permission state from a parent provider. */
