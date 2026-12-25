@@ -1006,3 +1006,85 @@ describe('a Nest error builder that is async in plain JavaScript is awaited befo
     expect(thrown).toBe(built)
   })
 })
+
+// SECURITY: on Express, Nest hands the operations Express's request, whose `res` an `authorize` of the app's own can
+// answer through, as a reused `requireAdmin` does. The caller has had their answer then, so no write may follow it.
+describe('the Nest admin operations on Express, once the app answered the request', () => {
+  const POLICY = { algorithm: 'deny-overrides', id: 'p-mallory', name: 'P', rules: [] } as never
+
+  function answeredReq() {
+    const res = { headersSent: false, statusCode: 200 }
+    return { headers: { 'content-type': 'application/json' }, method: 'PUT', path: '/admin/policies', res }
+  }
+  const answering = (req: unknown) => {
+    const res = (req as { res: { headersSent: boolean; statusCode: number } }).res
+    res.statusCode = 403
+    res.headersSent = true
+    return 'mallory'
+  }
+
+  it('run no write after authorize answered and named the caller', async () => {
+    const engine = makeEngine()
+    const h = createIamAdminOperations<Action, ResourceType, RoleId, Scope>(engine, {
+      authorize: answering,
+      csrfCheck: false,
+    })
+    await expect(h.savePolicy(answeredReq() as never, POLICY)).rejects.toBeInstanceOf(Error)
+    expect(await engine.admin.getPolicy('p-mallory')).toBeNull()
+    await expect(h.assignRole(answeredReq() as never, 'mallory', { roleId: 'editor' })).rejects.toBeInstanceOf(Error)
+    expect(await engine.can('mallory', 'delete', { attributes: {}, type: 'post' })).toBe(false)
+  })
+
+  it('run no write after getMutationActor answered', async () => {
+    const engine = makeEngine()
+    const h = createIamAdminOperations<Action, ResourceType, RoleId, Scope>(engine, {
+      authorize: () => 'admin-1',
+      csrfCheck: false,
+      getMutationActor: () => {
+        req.res.headersSent = true
+        return 'admin-1'
+      },
+    })
+    const req = answeredReq()
+    await expect(h.savePolicy(req as never, POLICY)).rejects.toBeInstanceOf(Error)
+    expect(await engine.admin.getPolicy('p-mallory')).toBeNull()
+  })
+
+  it('control: an authorize that only names the caller still writes', async () => {
+    const engine = makeEngine()
+    const h = createIamAdminOperations<Action, ResourceType, RoleId, Scope>(engine, {
+      authorize: () => 'admin-1',
+      csrfCheck: false,
+    })
+    await expect(h.savePolicy(answeredReq() as never, POLICY)).resolves.toEqual({ ok: true })
+  })
+})
+
+describe('the Nest guard on Express, once the app answered the request', () => {
+  const decorated = () => {
+    const handler = () => null
+    IamAuthorize({ action: 'read', resource: 'post' })({} as never, 'h', { value: handler } as PropertyDescriptor)
+    return handler
+  }
+  const contextWith = (request: Record<string, unknown>) => ({
+    getHandler: () => handler,
+    switchToHttp: () => ({ getRequest: () => request as never }),
+  })
+  const handler = decorated()
+
+  it('lets no handler run after an extractor answered and the check allowed', async () => {
+    const request = { method: 'GET', params: {}, path: '/post', res: { headersSent: false } }
+    const guard = iamNestAccessGuard(makeEngine(), {
+      getUserId: (req) => {
+        ;(req as unknown as typeof request).res.headersSent = true
+        return 'user-viewer'
+      },
+    })
+    expect(await guard(contextWith(request))).toBe(false)
+  })
+
+  it('control: an allowed check on a response not yet sent lets the handler run', async () => {
+    const request = { method: 'GET', params: {}, path: '/post', res: { headersSent: false } }
+    expect(await iamNestAccessGuard(makeEngine(), { getUserId: () => 'user-viewer' })(contextWith(request))).toBe(true)
+  })
+})

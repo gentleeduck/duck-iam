@@ -189,6 +189,37 @@ function logHookFailure(message: string, err: Error): void {
   logHook('error', message, err)
 }
 
+/** The notices {@link answeredAlready} has logged, so each is logged once per process. */
+const answeredNoticed = new Set<string>()
+
+/**
+ * Whether the request has been answered already, by code of the app's own: an extractor, a CSRF check, `authorize`,
+ * `getMutationActor`, or a middleware in front of the gate such as a request timeout. Then nothing more is sent, and
+ * nothing more runs. `notice` is logged the first time.
+ * SECURITY: a second answer throws, and on Express 4 nothing catches it, so the process stops. A route or an admin
+ * write run then does what the caller was told was refused, as an `authorize` that answers 403 itself and names the
+ * caller let them replace a policy.
+ * NOTE: `headersSent`, not {@link awaitingAnswer}: a client that left before an allowed check still gets the write it
+ * asked for, as Express gives it.
+ */
+function answeredAlready(res: Res, notice: string): boolean {
+  if (!headersSent(res)) return false
+  if (!answeredNoticed.has(notice)) {
+    answeredNoticed.add(notice)
+    logHook('warn', notice)
+  }
+  return true
+}
+
+/** What the gates log when the request was answered before their check ended. */
+const GATE_ANSWERED =
+  'the request was answered before the access check ended, so the gate sent nothing and did not call next()'
+
+/** What the admin router logs when the request was answered before its operation. */
+const ADMIN_ANSWERED =
+  'the request was answered by csrfCheck, authorize or getMutationActor, so the admin operation did not run. ' +
+  'Refuse by returning false from authorize, and answer the refusal in onUnauthorized.'
+
 /**
  * Makes an answer that comes after the request was answered harmless: a call Node or Express would refuse is dropped,
  * and the first one is logged. Every other call goes through as before.
@@ -424,6 +455,8 @@ async function answerThrough(
 /**
  * Answers the three refusal phases from {@link iamRunAccessCheck}. Shared by {@link iamAccessMiddleware} and
  * {@link iamGuard}.
+ * SECURITY: a request answered already gets neither the 401 nor `onDenied`, whose work is that answer; see
+ * {@link answeredAlready}. `onError` still runs, since it reports the error as well.
  */
 async function respondToRefusal(
   result: Exclude<IamAccessCheckResult, { phase: 'ok' }>,
@@ -432,10 +465,10 @@ async function respondToRefusal(
   onDenied: IamExpress.OnRequestHandler,
   onError: IamExpress.OnErrorHandler,
 ): Promise<void> {
+  if (result.phase === 'error') return answerError(result.error, req, res, onError)
+  if (answeredAlready(res, GATE_ANSWERED)) return
   if (result.phase === 'unauthorized') return unauthorized(res)
-  if (result.phase === 'denied')
-    return answerThrough('onDenied', () => onDenied(req, res), forbidden, req, res, onError)
-  return answerError(result.error, req, res, onError)
+  return answerThrough('onDenied', () => onDenied(req, res), forbidden, req, res, onError)
 }
 
 /**
@@ -521,6 +554,8 @@ export function iamAccessMiddleware<
       }
     })
     if (result.phase !== 'ok') return respondToRefusal(result, req, res, onDenied, onError)
+    // SECURITY: an extractor that answered the request, as a redirect does, must not have the route answer it again.
+    if (answeredAlready(res, GATE_ANSWERED)) return
     // NOTE: outside the check, as in the hono and next guards, so a route's own error reaches Express's error
     // middleware rather than being answered here as an authorization failure.
     next()
@@ -612,6 +647,8 @@ export function iamGuard<
       return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, environment, scope)
     })
     if (result.phase !== 'ok') return respondToRefusal(result, req, res, onDenied, onError)
+    // SECURITY: as in the middleware above.
+    if (answeredAlready(res, GATE_ANSWERED)) return
     // NOTE: outside the check, for the same reason as the middleware above.
     next()
   }
@@ -671,16 +708,20 @@ export function iamAdminRouter<
    */
   const authorizeOrRespond = async (req: Req, res: Res): Promise<IamIAdminAuthzOk | undefined> => {
     const authz = await iamRunAdminAuthz(req, effectiveCsrfCheck, authorize)
+    if (authz.phase === 'error') {
+      await answerError(authz.error, req, res, onError)
+      return undefined
+    }
+    // SECURITY: `csrfCheck` and `authorize` are the app's own, and may answer through `req.res`, as an Express
+    // `requireAdmin` reused here does. The caller has had their answer, so neither the operation nor a second answer
+    // follows it, whatever `authorize` returned. See `answeredAlready`.
+    if (answeredAlready(res, ADMIN_ANSWERED)) return undefined
     if (authz.phase === 'forbidden') {
       onForbidden(res)
       return undefined
     }
     if (authz.phase === 'unauthorized') {
       await answerThrough('onUnauthorized', () => onUnauthorized(req, res), unauthorized, req, res, onError)
-      return undefined
-    }
-    if (authz.phase === 'error') {
-      await answerError(authz.error, req, res, onError)
       return undefined
     }
     return authz
@@ -722,9 +763,15 @@ export function iamAdminRouter<
             onAuditHookError,
             includeErrorMessage,
           },
-          async () => handler(req, res, await iamSettledAdminActorOptions(authz.actor, getMutationActor)),
+          async () => {
+            const who = await iamSettledAdminActorOptions(authz.actor, getMutationActor)
+            // SECURITY: `getMutationActor` is the app's own as well; see `authorizeOrRespond`. Audited as a failure.
+            if (headersSent(res)) throw new Error('the request was answered before the admin write')
+            return handler(req, res, who)
+          },
         )
       } catch (err) {
+        if (answeredAlready(res, ADMIN_ANSWERED)) return
         // A rejected body is the caller's mistake: answer 400, since a 500 invites retrying what can never succeed.
         if (hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')) return onBadRequest(res, err)
         await answerError(toError(err), req, res, onError)

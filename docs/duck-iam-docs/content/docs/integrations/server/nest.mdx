@@ -499,6 +499,8 @@ The default errors have `status`, `statusCode` and a boolean `expose`, the shape
 
 A hook that is `async` in plain JavaScript or through a cast is awaited, and the error it resolves to is thrown. One that fails throws its own error instead, which Nest answers with a 500 unless it is an `HttpException`. Up to 6.0.0 the promise itself was thrown, which Nest answers with a 500 whatever it resolves to, and a promise that rejected went unhandled, which stops the process.
 
+On Express, `authorize`, `csrfCheck` and `getMutationActor` get Express's request, whose `res` they could answer through, as an Express `requireAdmin` reused in `authorize` does. Once one has, the operation does not run, whatever `authorize` returned: it throws `onUnauthorized`'s error, which Nest's filter does not send, since an answer went out already. The first time, it logs a `console.warn`. The guard does the same for an extractor that answered: it returns `false`, so the handler does not run. Up to 6.0.0 an `authorize` that answered 403 and returned the caller's id let the write run. Return `false` to refuse.
+
 `onError` covers the reads and the mutations alike. Its default keeps the original error out of the response, because a driver's message can carry a host name or a credential, and `includeErrorMessage` governs only the *audit* string. Returning the original from a custom `onError` is a deliberate choice.
 
 A document that fails the engine validator is the exception: it throws with `status`/`statusCode` `400` and the validator's `issues` attached, because a malformed document is the caller's mistake and a 500 tells a client to retry a request that can never succeed.

@@ -113,6 +113,8 @@ The other extractors are typed as synchronous, but one that is `async` in plain 
 
 The one call outside it is your route. `next()` runs after the check is over, so an error the route throws reaches Express's own error middleware. It is never answered by `onError` as if the authorization had failed.
 
+An extractor may answer the request itself, as one that redirects does, and so may a middleware in front of the gate, such as a request timeout. Then the gate sends nothing more: no 401, no `onDenied` and no `next()`, so the route does not run either. The first time, it logs a `console.warn`. `onError` still gets an error, since it reports it as well. Up to 6.0.0 the gate wrote its 401 anyway. Node throws on a second answer, and on Express 4 nothing catches that throw, so one such request stopped the process.
+
 ## `iamAccessMiddleware`
 
 Blanket middleware. Derives action and resource from the request, so one `app.use` covers a whole route tree.
@@ -380,6 +382,10 @@ All six routes (the two GETs included) run `iamDefaultCsrfCheck` **before** `aut
 
 <Callout tone="warning" title="Return the actor, not true">
 `authorize` may return an actor (a non-blank string, or an object identifying someone), `true`, or `false`. The first two authorize, but only an actor is recorded as `event.actor`: `true` records `actor: undefined`, plus a one-time `console.warn`. An audit trail that names `true` as the person who changed a policy cannot attribute the mutation to anybody.
+</Callout>
+
+<Callout tone="warning" title="Refuse in onUnauthorized, not in authorize">
+`csrfCheck`, `authorize` and `getMutationActor` must not answer the request themselves. One that does, as an Express `requireAdmin` called from `authorize` with `req.res` does, gets nothing more from the router: the operation does not run, whatever `authorize` returned, and no second answer is sent. The first time, the router logs a `console.warn`. Up to 6.0.0 an `authorize` that answered 403 and returned the caller's id let the write run, so a caller who was told no could still replace a policy. Return `false` to refuse, and answer the refusal in `onUnauthorized`.
 </Callout>
 
 <Callout tone="warning" title="An engine decision is not a yes">

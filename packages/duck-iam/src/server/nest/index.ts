@@ -358,7 +358,16 @@ export function iamNestAccessGuard<
         : {}
       let environment = getEnvironment(request)
       if (isThenable(environment)) environment = await environment
-      return await engine.can(userId, action, { type: resource, id: resourceId, attributes }, environment, scope)
+      const allowed = await engine.can(
+        userId,
+        action,
+        { type: resource, id: resourceId, attributes },
+        environment,
+        scope,
+      )
+      // SECURITY: an extractor that answered through `req.res`, as a redirect does, must not have the handler answer
+      // again. Refused here, Nest's filter sends nothing for a response that went out already.
+      return allowed && !answeredAlready(request, GUARD_ANSWERED)
     } catch (err) {
       return allowsOnError(toError(err), request)
     }
@@ -569,6 +578,38 @@ export function createIamEngineProvider<
   }
 }
 
+/** The notices {@link answeredAlready} has logged, so each is logged once per process. */
+const answeredNoticed = new Set<string>()
+
+/** What the guard logs when the request was answered before its check ended. */
+const GUARD_ANSWERED = 'guard: the request was answered before the access check ended, so the handler did not run'
+
+/** What the admin operations log when the request was answered before the operation. */
+const ADMIN_ANSWERED =
+  'admin operations: the request was answered by csrfCheck, authorize or getMutationActor, so the admin ' +
+  'operation did not run. Refuse by returning false from authorize.'
+
+/**
+ * Whether code of the app's own has answered the request already, logging `notice` the first time. On Express, Nest
+ * hands over Express's request, whose `res` reports it; Fastify's request has no `res`, so there it never has.
+ * SECURITY: an `authorize` or `getMutationActor` that answers through `req.res`, as an Express `requireAdmin` reused
+ * there does, has told the caller the request was refused. The operation must not run after that, whatever it returned,
+ * and neither may a handler after an extractor answered.
+ */
+function answeredAlready(request: NestRequest, notice: string): boolean {
+  const res: unknown = Reflect.get(request, 'res')
+  if (typeof res !== 'object' || res === null || Reflect.get(res, 'headersSent') !== true) return false
+  if (!answeredNoticed.has(notice)) {
+    answeredNoticed.add(notice)
+    try {
+      console.warn(`[@gentleduck/iam:nest] ${notice}`)
+    } catch {
+      // Nothing is left to report to.
+    }
+  }
+  return true
+}
+
 /**
  * Builds an error Nest's base filter answers with `statusCode` and this message.
  * NOTE: up to Nest 11 the filter reads `statusCode` alone; from Nest 12 an `Error` also needs `status` and a boolean
@@ -649,10 +690,12 @@ export function createIamAdminOperations<
     // SECURITY: each builder is awaited before its error is thrown. One that is async in plain JavaScript or through a
     // cast threw its promise, which Nest answers with a 500, and a rejection went unhandled, which stops the process.
     // One that fails throws its own error.
-    if (authz.phase === 'forbidden') throw await onForbidden(req)
-    if (authz.phase === 'unauthorized') throw await onUnauthorized(req)
     // A throwing `authorize` is a server fault, not the caller's: `onError` gives it a status, keeping it as `cause`.
     if (authz.phase === 'error') throw await onError(authz.error, req)
+    if (authz.phase === 'forbidden') throw await onForbidden(req)
+    // SECURITY: refused once the request was answered, whatever `authorize` returned. Nest's filter sends nothing for a
+    // response that went out already, so the error thrown only stops the operation.
+    if (authz.phase === 'unauthorized' || answeredAlready(req, ADMIN_ANSWERED)) throw await onUnauthorized(req)
     return authz.actor
   }
 
@@ -681,7 +724,12 @@ export function createIamAdminOperations<
           onAuditHookError,
           includeErrorMessage,
         },
-        async () => handler(await iamSettledAdminActorOptions(actor, getMutationActor)),
+        async () => {
+          const who = await iamSettledAdminActorOptions(actor, getMutationActor)
+          // SECURITY: `getMutationActor` is the app's own as well; see `gateWithActor`. Audited as a failure.
+          if (answeredAlready(req, ADMIN_ANSWERED)) throw new Error('the request was answered before the admin write')
+          return handler(who)
+        },
       )
     } catch (err) {
       // The wrapper has already audited the failure; `asThrowable` only decides what the framework sees.

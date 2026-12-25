@@ -2228,3 +2228,132 @@ describe('an Express extractor that is async in plain JavaScript is awaited', ()
     expect(next).toHaveBeenCalledOnce()
   })
 })
+
+// SECURITY: an extractor, a CSRF check, `authorize` or `getMutationActor` of the app's own may answer the request
+// itself, as a request timeout in front of the gate or a `requireAdmin` reused from `authorize` does. Nothing may run
+// after that, and nothing may write a second answer: Node throws on one, and on Express 4 nothing catches the throw, so
+// the process stops.
+describe('an Express request the app already answered gets no second answer, and runs nothing more', () => {
+  const answerFirst = (res: ReturnType<typeof makeNodeRes>, status = 302) => res.status(status).json({ moved: true })
+
+  const GATES: [string, (getUserId: (req: { res: ReturnType<typeof makeNodeRes> }) => string | null) => Middleware][] =
+    [
+      ['iamAccessMiddleware', (getUserId) => iamAccessMiddleware(makeEngine(), { getUserId: getUserId as never })],
+      ['iamGuard', (getUserId) => iamGuard(makeEngine(), 'read', 'post', { getUserId: getUserId as never })],
+    ]
+  type Middleware = ReturnType<typeof iamAccessMiddleware>
+
+  describe.each(GATES)('%s', (_name, make) => {
+    const request = (res: ReturnType<typeof makeNodeRes>) => ({
+      method: 'GET',
+      params: { id: '1' },
+      path: '/post/1',
+      res,
+    })
+
+    it('writes no 401 after an extractor answered and named no one', async () => {
+      const res = makeNodeRes()
+      const gate = make((req) => {
+        answerFirst(req.res)
+        return null
+      })
+      expect(await settle(() => gate(request(res) as never, res as never, vi.fn()))).toEqual(CLEAN)
+      expect([res.statusCode, res.body]).toEqual([302, { moved: true }])
+    })
+
+    it('calls no next() after an extractor answered and the check allowed', async () => {
+      const res = makeNodeRes()
+      const next = vi.fn()
+      const gate = make((req) => {
+        answerFirst(req.res)
+        return 'user-viewer'
+      })
+      expect(await settle(() => gate(request(res) as never, res as never, next))).toEqual(CLEAN)
+      expect(next).not.toHaveBeenCalled()
+      expect([res.statusCode, res.body]).toEqual([302, { moved: true }])
+    })
+
+    it('control: a client that left before an allowed check still reaches next()', async () => {
+      const res = Object.assign(makeNodeRes(), { destroyed: true })
+      const next = vi.fn()
+      await make(() => 'user-viewer')(request(res) as never, res as never, next)
+      expect(next).toHaveBeenCalledOnce()
+    })
+  })
+
+  describe('iamAdminRouter', () => {
+    type RouteHandler = (req: never, res: never) => Promise<void> | void
+    const POLICY = { algorithm: 'deny-overrides', id: 'p-mallory', name: 'P', rules: [] }
+
+    function mount(opts: Partial<Parameters<typeof iamAdminRouter>[1]>) {
+      const engine = makeEngine()
+      const handlers: Record<string, RouteHandler> = {}
+      const record = (method: string) => (path: string, h: RouteHandler) => {
+        handlers[`${method} ${path}`] = h
+      }
+      const router = {
+        delete: vi.fn(record('DELETE')),
+        get: vi.fn(record('GET')),
+        post: vi.fn(record('POST')),
+        put: vi.fn(record('PUT')),
+      }
+      iamAdminRouter(engine, { authorize: () => 'admin-1', csrfCheck: false, ...opts })(() => router as never)
+      const call = (key: string, req: object, res: ReturnType<typeof makeNodeRes>) =>
+        settle(() =>
+          handlers[key]?.({ headers: JSON_TYPE, method: key.split(' ')[0], res, ...req } as never, res as never),
+        )
+      return { call, engine }
+    }
+
+    /** `authorize` reusing an Express `requireAdmin`: it answers 403 itself, then hands back who asked. */
+    const answeringAuthorize = (req: { res: ReturnType<typeof makeNodeRes> }) => {
+      answerFirst(req.res, 403)
+      return 'mallory'
+    }
+
+    it('runs no write after authorize answered the request itself', async () => {
+      const { call, engine } = mount({ authorize: answeringAuthorize as never })
+      const res = makeNodeRes()
+      expect(await call('PUT /policies', { body: POLICY }, res)).toEqual(CLEAN)
+      expect([res.statusCode, res.body]).toEqual([403, { moved: true }])
+      expect(await engine.admin.getPolicy('p-mallory')).toBeNull()
+
+      const grant = makeNodeRes()
+      expect(
+        await call('POST /subjects/:id/roles', { body: { roleId: 'editor' }, params: { id: 'mallory' } }, grant),
+      ).toEqual(CLEAN)
+      expect(await engine.can('mallory', 'delete', { attributes: {}, type: 'post' })).toBe(false)
+    })
+
+    it('answers nothing more after a CSRF check of its own answered and refused', async () => {
+      const csrfCheck = (req: unknown) => {
+        answerFirst((req as { res: ReturnType<typeof makeNodeRes> }).res, 403)
+        return false
+      }
+      const { call } = mount({ csrfCheck })
+      const res = makeNodeRes()
+      expect(await call('GET /policies', {}, res)).toEqual(CLEAN)
+      expect([res.statusCode, res.body]).toEqual([403, { moved: true }])
+    })
+
+    it('runs no write after getMutationActor answered the request itself', async () => {
+      const res = makeNodeRes()
+      const getMutationActor = (actor: unknown) => {
+        answerFirst(res, 403)
+        return typeof actor === 'string' ? actor : undefined
+      }
+      const { call, engine } = mount({ getMutationActor: getMutationActor as never })
+      expect(await call('PUT /policies', { body: POLICY }, res)).toEqual(CLEAN)
+      expect([res.statusCode, res.body]).toEqual([403, { moved: true }])
+      expect(await engine.admin.getPolicy('p-mallory')).toBeNull()
+    })
+
+    it('control: an authorize that only names the caller still writes', async () => {
+      const { call, engine } = mount({})
+      const res = makeNodeRes()
+      expect(await call('PUT /policies', { body: POLICY }, res)).toEqual(CLEAN)
+      expect(res.body).toEqual({ ok: true })
+      expect(await engine.admin.getPolicy('p-mallory')).not.toBeNull()
+    })
+  })
+})
