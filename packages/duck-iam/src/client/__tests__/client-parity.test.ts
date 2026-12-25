@@ -224,6 +224,82 @@ describe('a grant is the boolean `true`, never merely truthy', () => {
   })
 })
 
+describe('a map that never arrived, or a segment that is not text, denies on every client', () => {
+  /** What an untyped caller can hand a client: a JSON `null` body, or an integer primary key from JSON. */
+  const nothing = (): IamClient.PartialPermissionMap => JSON.parse('null')
+  const notText = (value: unknown): string => value as string
+
+  /** Every surface that takes a map from the caller, each handed `map`. */
+  function surfacesOver(map: IamClient.PartialPermissionMap) {
+    const { React, providedValue } = makeReact()
+    const { AccessProvider } = createIamAccessControl(React)
+    AccessProvider({ children: null, permissions: map })
+    const vanilla = new IamAccessClient(map)
+    return [
+      { name: 'react checker', ...createIamPermissionChecker(map) },
+      { name: 'react provider', ...providedValue() },
+      { name: 'vue state', ...createIamVueAccess(makeVue()).createAccessState(map) },
+      {
+        allowedActions: (r: string) => vanilla.allowedActions(r),
+        can: (a: string, r: string, id?: string, s?: string) => vanilla.can(a, r, id, s),
+        cannot: (a: string, r: string, id?: string, s?: string) => vanilla.cannot(a, r, id, s),
+        hasAnyOn: (r: string) => vanilla.hasAnyOn(r),
+        name: 'vanilla',
+      },
+    ]
+  }
+
+  const answers = (map: IamClient.PartialPermissionMap, args: [string, string, string?, string?]) =>
+    surfacesOver(map).map((s) => {
+      try {
+        return { can: s.can(...args), cannot: s.cannot(...args), name: s.name }
+      } catch (err) {
+        return { name: s.name, threw: String(err) }
+      }
+    })
+  const denied = (names: string[]) => names.map((name) => ({ can: false, cannot: true, name }))
+  const NAMES = ['react checker', 'react provider', 'vue state', 'vanilla']
+
+  it('a null map denies every check, with no throw', () => {
+    expect(answers(nothing(), ['read', 'post'])).toEqual(denied(NAMES))
+  })
+
+  it('a null map lists no action and no resource', () => {
+    const listed = surfacesOver(nothing()).map((s) => {
+      try {
+        return { actions: s.allowedActions('post'), any: s.hasAnyOn('post'), name: s.name }
+      } catch (err) {
+        return { name: s.name, threw: String(err) }
+      }
+    })
+    expect(listed).toEqual(NAMES.map((name) => ({ actions: [], any: false, name })))
+  })
+
+  it("the react checker's map is empty, not null, when none arrived", () => {
+    expect(createIamPermissionChecker(nothing()).permissions).toEqual({})
+  })
+
+  // Denied, not read as `'42'`: a check whose segment is not text names no key the server built.
+  const GRANTS: IamClient.PartialPermissionMap = { '1:post': true, '@7:read:post': true, 'delete:post:42': true }
+  const CASES: ReadonlyArray<{ args: [string, string, string?, string?]; label: string }> = [
+    { args: ['delete', 'post', notText(42)], label: 'a numeric record id' },
+    { args: ['read', 'post', undefined, notText(7)], label: 'a numeric scope' },
+    { args: [notText(1), 'post'], label: 'a numeric action' },
+    { args: ['delete', notText({ toString: () => 'post' })], label: 'an object resource' },
+  ]
+  for (const { args, label } of CASES) {
+    it(`${label} denies on every client, with no throw`, () => {
+      expect(answers(GRANTS, args)).toEqual(denied(NAMES))
+    })
+  }
+
+  // Control: the same grants answer true with the segments as text, so the denies above are the type test's.
+  it('the same grants allow when every segment is text', () => {
+    expect(answers(GRANTS, ['delete', 'post', '42']).map((a) => a.can)).toEqual([true, true, true, true])
+    expect(answers(GRANTS, ['read', 'post', undefined, '7']).map((a) => a.can)).toEqual([true, true, true, true])
+  })
+})
+
 describe('react reports a missing provider the way vue does', () => {
   const original = process.env.NODE_ENV
 

@@ -322,6 +322,9 @@ building the checker does change what `can()` answers. Hand it a map nothing
 else holds, or hand it the same map you would hand the provider and treat both
 as immutable.
 
+A map that never arrived (`null` or `undefined`) reads as an empty map, as on
+every other client, so every check denies and `permissions` is `{}`.
+
 ## Vanilla
 
 ```ts

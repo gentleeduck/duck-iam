@@ -319,14 +319,18 @@ export function createIamAccessControl<
   }
 }
 
+/** What {@link createIamPermissionChecker} reads when no map arrived. Frozen, so a write through it grants nothing. */
+const NO_PERMISSIONS: IamClient.PartialPermissionMap = Object.freeze({})
+
 /**
  * Builds a standalone permission checker for one-off, outside-provider, or non-React checks.
- * Reads and returns the caller's own map, without the copy `AccessProvider` makes.
+ * Reads and returns the caller's own map, without the copy `AccessProvider` makes. A map that never arrived (a JSON
+ * `null` body, an `undefined` prop) reads as the empty map, as every other client reads it, so each check denies.
  *
  * @template TAction - Constrains valid action strings.
  * @template TResource - Constrains valid resource strings.
  * @template TScope - Constrains valid scope strings.
- * @param permissions - Provides the permission map (typically from `engine.permissions(...)`).
+ * @param map - Provides the permission map (typically from `engine.permissions(...)`).
  * @returns `{ can, cannot, allowedActions, hasAnyOn, permissions }`.
  */
 export function createIamPermissionChecker<
@@ -334,8 +338,11 @@ export function createIamPermissionChecker<
   TResource extends string = string,
   TScope extends string = string,
 >(
-  permissions: IamClient.PartialPermissionMap<TAction, TResource, TScope>,
+  map: IamClient.PartialPermissionMap<TAction, TResource, TScope>,
 ): IamReactClient.IChecker<TAction, TResource, TScope> {
+  // SECURITY: `fetchFn` output and props are unvalidated, so `null` reaches here despite the type.
+  const permissions: IamClient.PartialPermissionMap<TAction, TResource, TScope> =
+    typeof map === 'object' && map !== null ? map : NO_PERMISSIONS
   const can = (action: TAction, resource: TResource, resourceId?: string, scope?: TScope): boolean =>
     iamCan(permissions, action, resource, resourceId, scope)
 

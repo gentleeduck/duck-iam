@@ -38,6 +38,12 @@ describe('iamBuildPermissionKey()', () => {
   it('escapes `\\` in segments to keep the escape sequence unambiguous', () => {
     expect(iamBuildPermissionKey('a\\b', 'c')).toBe('a\\\\b:c')
   })
+
+  // permission-map.mdx says so: no key is built from a number. The clients' can() checks first and denies.
+  it('throws a TypeError for a segment that is not text, rather than build a key from it', () => {
+    expect(() => iamBuildPermissionKey('delete', 'post', 42 as unknown as string)).toThrow(TypeError)
+    expect(() => iamBuildPermissionKey('read', 'post', undefined, 7 as unknown as string)).toThrow(TypeError)
+  })
 })
 
 describe('iamSplitPermissionKey()', () => {

@@ -46,7 +46,7 @@ Every client exposes the same two primitives:
 
 ## Fail-closed lookups
 
-All three clients resolve a key through `iamPermissionGranted`, which requires the map's own `key` to be the literal boolean `true`. Nothing validates the map - it is `JSON.parse` output typed as `PartialPermissionMap`, and the type is erased at runtime - so a truthiness test would read `{"read:post": "false"}` as a grant. A key that is absent, a map that is empty, a map that never arrived, a key present but `false`, and a key present but non-boolean all deny. There is no throw, no `undefined`, and no "unknown" state on the check itself.
+All three clients resolve a key through `iamPermissionGranted`, which requires the map's own `key` to be the literal boolean `true`. Nothing validates the map - it is `JSON.parse` output typed as `PartialPermissionMap`, and the type is erased at runtime - so a truthiness test would read `{"read:post": "false"}` as a grant. A key that is absent, a map that is empty, a map that never arrived, a key present but `false`, a key present but non-boolean, and a check whose action, resource, record id or scope is not a string (an integer id from JSON, say) all deny. There is no throw, no `undefined`, and no "unknown" state on the check itself.
 
 `can()`, `allowedActions()` and `hasAnyOn()` agree on that rule. A stale or truncated map therefore hides UI rather than exposing it - and a typo in an action name silently hides a button, so keep the action, resource, and scope unions typed. See [type-safe checks](#type-safe-checks).
 

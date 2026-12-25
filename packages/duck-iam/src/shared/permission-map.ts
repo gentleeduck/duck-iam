@@ -9,7 +9,8 @@ import { iamBuildPermissionKey, iamParsePermissionKey } from './keys'
  * @returns `true` only when the map has its own `key` set to boolean `true`.
  */
 export function iamPermissionGranted(map: object, key: string): boolean {
-  if (!Object.hasOwn(map, key)) return false
+  // SECURITY: a JSON `null` body, or any value that is not an object, is a map that never arrived: deny, never throw.
+  if (!isMap(map) || !Object.hasOwn(map, key)) return false
   return Reflect.get(map, key) === true
 }
 
@@ -24,7 +25,21 @@ export function iamPermissionGranted(map: object, key: string): boolean {
  * @param scope - Optional scope the grant is confined to.
  */
 export function iamCan(map: object, action: string, resource: string, resourceId?: string, scope?: string): boolean {
+  // SECURITY: a segment that is not text, such as an integer id from JSON or an untyped template, names no key the
+  // server built: deny, rather than throw out of a render or read `42` as `'42'`.
+  if (typeof action !== 'string' || typeof resource !== 'string') return false
+  if (!isOptionalText(resourceId) || !isOptionalText(scope)) return false
   return iamPermissionGranted(map, iamBuildPermissionKey(action, resource, resourceId, scope))
+}
+
+/** Whether `map` can be read as a permission map: any object, as a non-object is a map that never arrived. */
+function isMap(map: unknown): map is object {
+  return typeof map === 'object' && map !== null
+}
+
+/** An optional key segment: absent (`undefined` or `null`, as in a request) or text. */
+function isOptionalText(segment: unknown): boolean {
+  return segment == null || typeof segment === 'string'
 }
 
 /**
@@ -37,6 +52,7 @@ export function iamCan(map: object, action: string, resource: string, resourceId
  */
 export function iamAllowedActions(map: object, resource: string): string[] {
   const actions: string[] = []
+  if (!isMap(map)) return actions
   for (const [key, allowed] of Object.entries(map)) {
     const action = grantedActionForResource(key, allowed, resource)
     // `!== null`, not truthiness: an empty-string action is a real segment that `can()` honours.
@@ -53,6 +69,7 @@ export function iamAllowedActions(map: object, resource: string): string[] {
  * @returns `true` when any granted key targets `resource`.
  */
 export function iamHasAnyOn(map: object, resource: string): boolean {
+  if (!isMap(map)) return false
   return Object.entries(map).some(([key, allowed]) => grantedActionForResource(key, allowed, resource) !== null)
 }
 

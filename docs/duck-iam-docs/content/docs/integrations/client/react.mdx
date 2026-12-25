@@ -357,6 +357,8 @@ checker.permissions // the same object you passed in, by reference
 
 The returned shape matches `IamReactClient.IChecker`. `permissions` is the identical object reference, not a copy, so a later write to your map does change what `can()` answers. `AccessProvider` copies instead.
 
+A map that never arrived, such as a JSON `null` body or an `undefined` prop, reads as an empty map, as it does on every other client. Every check then denies and `permissions` is `{}`.
+
 ## iamBuildPermissionKey, iamAllowedActions, iamHasAnyOn
 
 Re-exported from this entry point so a React-only app needs no second import. Same functions, same escaping - see the [PermissionMap reference](/duck-iam/integrations/client/permission-map#iambuildpermissionkey).
