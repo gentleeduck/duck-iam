@@ -150,6 +150,11 @@ const iamLatency = new Histogram({
 })
 const iamFailOpen = new Counter({ name: 'iam_fail_open_total', help: 'allows from defaultEffect' })
 
+// Label only values from a fixed list. `access` is what createIam returned; any list you keep works.
+const knownActions = new Set<string>(access.actions)
+const knownResources = new Set<string>(access.resources)
+const label = (known: Set<string>, value: string) => (known.has(value) ? value : 'other')
+
 const metrics = iamCreateMetricsAggregator()
 
 const engine = new IamEngine({
@@ -157,7 +162,11 @@ const engine = new IamEngine({
   hooks: {
     onMetrics: (event) => {
       metrics.record(event)
-      iamTotal.inc({ outcome: event.allowed ? 'allow' : 'deny', action: event.action, resource: event.resource })
+      iamTotal.inc({
+        outcome: event.allowed ? 'allow' : 'deny',
+        action: label(knownActions, event.action),
+        resource: label(knownResources, event.resource),
+      })
       iamLatency.observe(event.durationMs)
       if (event.failOpen) iamFailOpen.inc()
     },
@@ -165,7 +174,7 @@ const engine = new IamEngine({
 })
 ```
 
-Keep label cardinality in mind. `action` and `resource` come from the caller's declared unions, so their joint cardinality is `|actions| x |resources|` - fine at tens, expensive at thousands. `subjectId` is unbounded and is a customer identifier heading for a store with long retention; never label with it. The event carries `resource.type` and never `resource.id` for the same reason.
+Keep label cardinality in mind. The event carries `action` and `resource` as the check named them, and a gate that takes the type from the path passes request text there. Behind `iamAccessMiddleware` on Express or Hono, a signed-in user who requests `/api/x1`, `/api/x2` and so on adds one label set per request. So the sample labels only the declared actions and resources, and counts the rest as `other`. The number of label sets is then bounded by the size of the two lists: fine at tens, expensive at thousands. `subjectId` is unbounded and is a customer identifier heading for a store with long retention; never label with it. The event carries `resource.type` and never `resource.id` for the same reason.
 
 The one other label operators reach for is the Redis invalidator's `onMessageDropped` `reason`. Every inbound reason is a fixed string from the module itself, but the outbound `publish failed (<message>)` reason interpolates the driver's own error text and is therefore unbounded. Collapse that row to a constant before it becomes a label:
 

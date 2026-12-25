@@ -979,3 +979,15 @@ describe("the production guide's hook set sends ids only", () => {
     )
   })
 })
+
+// Behind a gate that takes the type from the path, the Prometheus sample added a label set per requested path.
+describe("the metrics page's Prometheus sample labels only declared values", () => {
+  it('maps actions and resources outside the declared lists to other, and says why', () => {
+    const text = read('docs/duck-iam-docs/content/docs/integrations/observability/metrics.mdx')
+    expect(text).not.toContain('action: event.action, resource: event.resource')
+    expect(text).toContain('resource: label(knownResources, event.resource),')
+    expect(text).toContain("(known.has(value) ? value : 'other')")
+    expect(text).not.toContain("come from the caller's declared unions")
+    expect(text).toContain('a gate that takes the type from the path passes request text there')
+  })
+})
