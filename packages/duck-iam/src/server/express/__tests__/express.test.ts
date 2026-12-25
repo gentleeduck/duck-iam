@@ -2098,33 +2098,51 @@ type ExpressGate = ReturnType<typeof iamAccessMiddleware>
  * arguments: `(subject, action, resource, environment, scope)`.
  */
 const ASYNC_EXTRACTORS: [string, (opts: Extractors) => ExpressGate, string, unknown, (args: unknown[]) => unknown][] = [
-  ['iamAccessMiddleware getAction', (o) => iamAccessMiddleware(o.engine as never, o), 'getAction', 'read', (a) => a[1]],
+  [
+    'iamAccessMiddleware getAction',
+    ({ engine, ...o }) => iamAccessMiddleware(engine as never, o),
+    'getAction',
+    'read',
+    (a) => a[1],
+  ],
   [
     'iamAccessMiddleware getResource',
-    (o) => iamAccessMiddleware(o.engine as never, o),
+    ({ engine, ...o }) => iamAccessMiddleware(engine as never, o),
     'getResource',
     { attributes: {}, id: '1', type: 'post' },
     (a) => a[2],
   ],
   [
     'iamAccessMiddleware getEnvironment',
-    (o) => iamAccessMiddleware(o.engine as never, o),
+    ({ engine, ...o }) => iamAccessMiddleware(engine as never, o),
     'getEnvironment',
     { ip: '10.0.0.1' },
     (a) => a[3],
   ],
-  ['iamAccessMiddleware getScope', (o) => iamAccessMiddleware(o.engine as never, o), 'getScope', 'org-1', (a) => a[4]],
-  ['iamGuard getScope', (o) => iamGuard(o.engine as never, 'read', 'post', o), 'getScope', 'org-1', (a) => a[4]],
+  [
+    'iamAccessMiddleware getScope',
+    ({ engine, ...o }) => iamAccessMiddleware(engine as never, o),
+    'getScope',
+    'org-1',
+    (a) => a[4],
+  ],
+  [
+    'iamGuard getScope',
+    ({ engine, ...o }) => iamGuard(engine as never, 'read', 'post', o),
+    'getScope',
+    'org-1',
+    (a) => a[4],
+  ],
   [
     'iamGuard getResourceId',
-    (o) => iamGuard(o.engine as never, 'read', 'post', o),
+    ({ engine, ...o }) => iamGuard(engine as never, 'read', 'post', o),
     'getResourceId',
     '7',
     (a) => (a[2] as { id?: string }).id,
   ],
   [
     'iamGuard getEnvironment',
-    (o) => iamGuard(o.engine as never, 'read', 'post', o),
+    ({ engine, ...o }) => iamGuard(engine as never, 'read', 'post', o),
     'getEnvironment',
     { ip: '10.0.0.1' },
     (a) => a[3],

@@ -31,6 +31,7 @@ import {
 } from '../generic'
 import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 import { iamAdminClientErrorOf } from '../generic/admin-client-error'
+import { type IamKnownOptions, iamAssertKnownOptions } from '../generic/known-options'
 
 /** Next.js route handler context with params. */
 export type RouteContext = { params: Promise<Record<string, string>> | Record<string, string> }
@@ -248,6 +249,7 @@ export function withIamAccess<
   handler: RouteHandler,
   opts: IamNext.IWithAccessOptions<TScope, TAction, TResource> = {},
 ): RouteHandler {
+  iamAssertKnownOptions(opts, ACCESS_OPTIONS, { fn: 'withIamAccess', framework: 'next' })
   // getUserId required; header-derived identity is spoofable.
   if (!opts.getUserId) {
     throwIamError('IAM_SERVER_GET_USER_ID_REQUIRED', { framework: 'next' })
@@ -422,6 +424,13 @@ function patternFault(pattern: unknown): keyof typeof PATTERN_FAULTS | undefined
 /** Refuses, at setup, a rule whose pattern could match no request. See {@link patternFault}. */
 function assertRulePatterns(rules: readonly { pattern: unknown }[]): void {
   for (const [index, rule] of rules.entries()) {
+    // SECURITY: a rule with `actions` for `action` fell back to the action the method implies, which a role may hold.
+    iamAssertKnownOptions(rule, RULE_OPTIONS, {
+      fn: 'createIamNextMiddleware',
+      framework: 'next',
+      option: 'rules',
+      path: `rules[${index}]`,
+    })
     const pattern: unknown = rule.pattern
     const reason = patternFault(pattern)
     if (reason === undefined) continue
@@ -473,6 +482,7 @@ export function createIamNextMiddleware<
   engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   opts: IamNext.IMiddlewareOptions<TAction, TResource, TScope>,
 ) {
+  iamAssertKnownOptions(opts, MIDDLEWARE_OPTIONS, { fn: 'createIamNextMiddleware', framework: 'next' })
   // Same environment default as `withIamAccess`, so environment-conditioned rules behave alike.
   const {
     getEnvironment = (req: Request) =>
@@ -640,6 +650,7 @@ export function createIamAdminHandlers<
   if (!opts || typeof opts.authorize !== 'function') {
     throwIamError('IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED', { framework: 'next', fn: 'createIamAdminHandlers' })
   }
+  iamAssertKnownOptions(opts, ADMIN_OPTIONS, { fn: 'createIamAdminHandlers', framework: 'next' })
   const {
     allowStringActor,
     authorize,
@@ -845,4 +856,47 @@ export function createIamAdminHandlers<
       },
     ),
   }
+}
+
+// SECURITY: the option keys each setup reads, so a key it does not read is refused at setup rather than ignored.
+// The records are checked against the options types, so a key the types gain must be added here. See
+// `iamAssertKnownOptions`.
+const ACCESS_OPTIONS: IamKnownOptions<IamNext.IWithAccessOptions> = {
+  getEnvironment: true,
+  getResourceAttributes: true,
+  getResourceId: true,
+  getScope: true,
+  getUserId: true,
+  onError: true,
+  scope: true,
+}
+const MIDDLEWARE_OPTIONS: IamKnownOptions<IamNext.IMiddlewareOptions> = {
+  basePath: true,
+  getEnvironment: true,
+  getResourceAttributes: true,
+  getResourceId: true,
+  getScope: true,
+  getUserId: true,
+  onDenied: true,
+  onError: true,
+  onUnauthorized: true,
+  rules: true,
+}
+const RULE_OPTIONS: IamKnownOptions<IamNext.IMiddlewareOptions['rules'][number]> = {
+  action: true,
+  pattern: true,
+  resource: true,
+  scope: true,
+}
+const ADMIN_OPTIONS: IamKnownOptions<IamNext.IAdminOptions> = {
+  allowStringActor: true,
+  authorize: true,
+  csrfCheck: true,
+  getMutationActor: true,
+  includeErrorMessage: true,
+  onAdminMutation: true,
+  onAuditHookError: true,
+  onError: true,
+  onUnauthorized: true,
+  redactPath: true,
 }

@@ -146,6 +146,8 @@ The 500 bodies are fixed strings on all three response-writing adapters, so an e
 
 The route runs after the check, so its own errors are never answered as a failed authorization.
 
+Every guard, middleware and admin router refuses an option key it does not read when it is built, with `IAM_SERVER_OPTION_INVALID` (`reason: 'unknown-option'`). `meta.option` names the key, and `meta.detail` the one it was likely meant as, such as `getResourceAttributes` for `getAttributes`. Options that are not an object, such as a scope passed in their place, are refused the same way (`reason: 'not-an-object'`). Up to 6.0.0 such a key was ignored, and the default it left in place could allow: with no attributes loaded, a deny that reads them never fired. TypeScript catches the key only in an object literal written at the call.
+
 `getUserId` is called **inside** the check in all five entry points, so a throwing or rejecting one reaches the adapter's own `onError` rather than the framework boundary. It is the extractor most likely to do I/O - JWT verification, a session lookup, an IdP call - and an Express 4 middleware that returns a rejected promise writes nothing to the socket, so the client hung until it timed out.
 
 ## Guarding a request end to end

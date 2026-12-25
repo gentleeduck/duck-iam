@@ -246,3 +246,47 @@ describe('a handler takes one @IamAuthorize', () => {
     expect(await guard(makeCtx(Child.prototype.route))).toBe(false)
   })
 })
+
+// SECURITY: `{ actions: 'approve', resource: 'invoice' }` read as no action, which falls back to the one the method
+// implies, so a user who may create an invoice approved one. A key one slip away from the four the guard reads is
+// refused. Other keys stay the app's own, as the docs promise.
+describe('a near miss of a key the guard reads is refused', () => {
+  const descriptorOf = () => ({ configurable: true, value: () => null, writable: true })
+
+  it.each([
+    ['actions', 'action', { actions: 'approve', resource: 'invoice' }],
+    ['Action', 'action', { Action: 'approve', resource: 'invoice' }],
+    ['acton', 'action', { acton: 'approve', resource: 'invoice' }],
+    ['resources', 'resource', { action: 'approve', resources: 'invoice' }],
+    ['type', 'resource', { action: 'approve', type: 'invoice' }],
+    ['resourceType', 'resource', { action: 'approve', resourceType: 'invoice' }],
+    ['scopes', 'scope', { action: 'approve', resource: 'invoice', scopes: 'org-1' }],
+    ['Infer', 'infer', { Infer: true }],
+  ])('@IamAuthorize refuses %s when the handler is decorated, naming %s', (key, meant, meta) => {
+    let thrown: unknown
+    try {
+      IamAuthorize(meta as never)({}, 'approve', descriptorOf())
+    } catch (err) {
+      thrown = err
+    }
+    expect(thrown).toMatchObject({
+      code: 'IAM_SERVER_OPTION_INVALID',
+      meta: { fn: 'IamAuthorize', framework: 'nest', option: key, reason: 'unknown-option' },
+    })
+    expect((thrown as { meta: { detail: string } }).meta.detail).toContain(`"${meant}"`)
+  })
+
+  it('the guard denies such metadata set by hand, through onError', async () => {
+    const onError = vi.fn(() => false)
+    const guard = iamNestAccessGuard(makeEngine(), { onError })
+    // Read as no action, GET falls back to `read`, which the viewer holds.
+    expect(await guard(makeCtx(handlerWith({ actions: 'read', resource: 'post' })))).toBe(false)
+    expect(onError).toHaveBeenCalledOnce()
+  })
+
+  it('control: a key of the app’s own is kept, at decoration and in the guard', async () => {
+    const meta = { action: 'read', audit: true, mine: 1, notes: 'x', resource: 'post' }
+    expect(() => IamAuthorize(meta as never)({}, 'read', descriptorOf())).not.toThrow()
+    expect(await iamNestAccessGuard(makeEngine())(makeCtx(handlerWith(meta)))).toBe(true)
+  })
+})

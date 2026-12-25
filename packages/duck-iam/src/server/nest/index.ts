@@ -31,6 +31,7 @@ import {
 } from '../generic'
 import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 import { iamAdminClientErrorOf } from '../generic/admin-client-error'
+import { type IamKnownOptions, iamAssertKnownOptions } from '../generic/known-options'
 
 // Reflect.defineMetadata/getMetadata come from reflect-metadata (used by NestJS)
 declare namespace Reflect {
@@ -226,7 +227,67 @@ function isAuthorizeMeta(value: unknown): value is IamNest.IAuthorizeMeta {
   if (resource !== undefined && typeof resource !== 'string') return false
   if (scope !== undefined && typeof scope !== 'string') return false
   if (infer !== undefined && typeof infer !== 'boolean') return false
+  for (const key in value) {
+    if (Object.hasOwn(value, key) && metaNearMiss(key) !== undefined) return false
+  }
   return true
+}
+
+/** The four keys the guard reads in `@IamAuthorize` metadata. */
+const META_KEYS = ['action', 'resource', 'scope', 'infer'] as const
+
+/**
+ * The key the guard reads that `key` was most likely meant as: one letter away from it in any case (`actions`,
+ * `Action`, `acton`), or a name for the resource type (`type`, `resourceType`). `undefined` for one of the four, and
+ * for a key of the app's own, which the docs promise stays allowed.
+ * SECURITY: `{ actions: 'approve', resource: 'invoice' }` read as no action, which falls back to the one the method
+ * implies, so a user who may create an invoice approved one. Allocation-free, as the guard asks it on every request.
+ */
+function metaNearMiss(key: string): string | undefined {
+  for (let i = 0; i < META_KEYS.length; i++) {
+    if (key === META_KEYS[i]) return undefined
+  }
+  for (let i = 0; i < META_KEYS.length; i++) {
+    const known = META_KEYS[i] as string
+    if (withinOneEdit(key, known)) return known
+  }
+  return sameIgnoringCase(key, 'type') || sameIgnoringCase(key, 'resourceType') ? 'resource' : undefined
+}
+
+/** The char code of an ASCII letter in lower case, any other unchanged. */
+function lowerCode(code: number): number {
+  return code >= 65 && code <= 90 ? code + 32 : code
+}
+
+function sameIgnoringCase(a: string, b: string): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (lowerCode(a.charCodeAt(i)) !== lowerCode(b.charCodeAt(i))) return false
+  }
+  return true
+}
+
+/** Whether `a` becomes `b` by at most one inserted, removed or changed letter, in any case. */
+function withinOneEdit(a: string, b: string): boolean {
+  if (Math.abs(a.length - b.length) > 1) return false
+  let i = 0
+  let j = 0
+  let edits = 0
+  while (i < a.length && j < b.length) {
+    if (lowerCode(a.charCodeAt(i)) === lowerCode(b.charCodeAt(j))) {
+      i++
+      j++
+      continue
+    }
+    if (++edits > 1) return false
+    if (a.length > b.length) i++
+    else if (a.length < b.length) j++
+    else {
+      i++
+      j++
+    }
+  }
+  return edits + (a.length - i) + (b.length - j) <= 1
 }
 
 /**
@@ -270,6 +331,21 @@ export function IamAuthorize<
         option: 'meta',
         reason: 'decorated-twice',
       })
+    }
+    // SECURITY: a near miss of a key the guard reads, such as `actions`, read as no action, and the method's own one
+    // applied. Refused here, so the app does not start with it; the guard denies one set by hand through `onError`.
+    if (typeof meta === 'object' && meta !== null) {
+      for (const key of Object.keys(meta)) {
+        const meant = metaNearMiss(key)
+        if (meant === undefined) continue
+        throwIamError('IAM_SERVER_OPTION_INVALID', {
+          detail: `@IamAuthorize on ${String(propertyKey)} has no key ${JSON.stringify(key)}; did you mean ${JSON.stringify(meant)}?`,
+          fn: 'IamAuthorize',
+          framework: 'nest',
+          option: key,
+          reason: 'unknown-option',
+        })
+      }
     }
     if (Reflect?.defineMetadata) {
       Reflect.defineMetadata(IAM_ACCESS_METADATA_KEY, meta, descriptor.value as object)
@@ -343,6 +419,7 @@ export function iamNestAccessGuard<
       reason: 'not-an-engine',
     })
   }
+  iamAssertKnownOptions(opts, GUARD_OPTIONS, { fn: 'iamNestAccessGuard', framework: 'nest' })
   const {
     getUserId = (req: NestRequest) => (req.user?.id as string) ?? (req.user?.sub as string) ?? null,
     getEnvironment = (req: NestRequest) => iamExtractEnvironment(req),
@@ -731,6 +808,7 @@ export function createIamAdminOperations<
   if (!opts || typeof opts.authorize !== 'function') {
     throwIamError('IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED', { framework: 'nest', fn: 'createIamAdminOperations' })
   }
+  iamAssertKnownOptions(opts, ADMIN_OPTIONS, { fn: 'createIamAdminOperations', framework: 'nest' })
   const {
     allowStringActor,
     authorize,
@@ -884,4 +962,30 @@ export function createIamAdminOperations<
       })
     },
   }
+}
+
+// SECURITY: the option keys each setup reads, so a key it does not read is refused at setup rather than ignored.
+// The records are checked against the options types, so a key the types gain must be added here. See
+// `iamAssertKnownOptions`.
+const GUARD_OPTIONS: IamKnownOptions<IamNest.IGuardOptions> = {
+  getEnvironment: true,
+  getResourceAttributes: true,
+  getResourceId: true,
+  getScope: true,
+  getUserId: true,
+  onError: true,
+  onUnauthorized: true,
+}
+const ADMIN_OPTIONS: IamKnownOptions<IamNest.IAdminOptions> = {
+  allowStringActor: true,
+  authorize: true,
+  csrfCheck: true,
+  getMutationActor: true,
+  includeErrorMessage: true,
+  onAdminMutation: true,
+  onAuditHookError: true,
+  onError: true,
+  onForbidden: true,
+  onUnauthorized: true,
+  redactPath: true,
 }

@@ -34,6 +34,7 @@ import {
 } from '../generic'
 import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 import { iamAdminClientErrorOf } from '../generic/admin-client-error'
+import { type IamKnownOptions, iamAssertKnownOptions } from '../generic/known-options'
 
 /** Minimal Hono context shape. */
 export interface HonoContext {
@@ -601,6 +602,7 @@ export function iamAccessMiddleware<
   engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   opts: IamHono.IOptions<NoInfer<TScope>, NoInfer<TAction>, NoInfer<TResource>> = {},
 ): HonoMiddleware {
+  iamAssertKnownOptions(opts, ACCESS_OPTIONS, { fn: 'iamAccessMiddleware', framework: 'hono' })
   const {
     // Read only from upstream-set `c.get('userId')`; never trust client headers.
     getUserId = (c) => (c.get('userId') as string | undefined) ?? null,
@@ -692,6 +694,7 @@ export function iamBindAdminRouter<
   if (!opts || typeof opts.authorize !== 'function') {
     throwIamError('IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED', { framework: 'hono', fn: 'iamBindAdminRouter' })
   }
+  iamAssertKnownOptions(opts, ADMIN_OPTIONS, { fn: 'iamBindAdminRouter', framework: 'hono' })
   const {
     allowStringActor,
     authorize,
@@ -914,6 +917,7 @@ export function iamGuard<
     ) => Readonly<IamPrimitives.Attributes> | Promise<Readonly<IamPrimitives.Attributes>>
   } = {},
 ): HonoMiddleware {
+  iamAssertKnownOptions(opts, GUARD_OPTIONS, { fn: 'iamGuard', framework: 'hono' })
   const {
     // Read only from upstream-set `c.get('userId')`; never trust client headers.
     getUserId = (c) => (c.get('userId') as string | undefined) ?? null,
@@ -953,4 +957,41 @@ export function iamGuard<
     // NOTE: outside the check, so a route's own error reaches the app's `app.onError`, not this `onError`.
     await next()
   }
+}
+
+// SECURITY: the option keys each setup reads, so a key it does not read is refused at setup rather than ignored.
+// The records are checked against the options types, so a key the types gain must be added here. See
+// `iamAssertKnownOptions`.
+const ACCESS_OPTIONS: IamKnownOptions<IamHono.IOptions> = {
+  getAction: true,
+  getEnvironment: true,
+  getResource: true,
+  getScope: true,
+  getUserId: true,
+  onDenied: true,
+  onError: true,
+  trustCloudflareHeaders: true,
+}
+const GUARD_OPTIONS: IamKnownOptions<NonNullable<Parameters<typeof iamGuard>[3]>> = {
+  getEnvironment: true,
+  getResourceAttributes: true,
+  getResourceId: true,
+  getScope: true,
+  getUserId: true,
+  onDenied: true,
+  onError: true,
+  scope: true,
+  trustCloudflareHeaders: true,
+}
+const ADMIN_OPTIONS: IamKnownOptions<IamHono.IAdminOptions> = {
+  allowStringActor: true,
+  authorize: true,
+  csrfCheck: true,
+  getMutationActor: true,
+  includeErrorMessage: true,
+  onAdminMutation: true,
+  onAuditHookError: true,
+  onError: true,
+  onUnauthorized: true,
+  redactPath: true,
 }

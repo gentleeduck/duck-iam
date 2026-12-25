@@ -32,6 +32,7 @@ import {
 } from '../generic'
 import { iamSettledAdminActorOptions } from '../generic/admin-actor'
 import { iamAdminClientErrorOf } from '../generic/admin-client-error'
+import { type IamKnownOptions, iamAssertKnownOptions } from '../generic/known-options'
 
 /** Minimal Express request shape. */
 export interface Req {
@@ -619,6 +620,7 @@ export function iamAccessMiddleware<
   engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   opts: IamExpress.IOptions<NoInfer<TScope>, NoInfer<TAction>, NoInfer<TResource>> = {},
 ): Middleware {
+  iamAssertKnownOptions(opts, ACCESS_OPTIONS, { fn: 'iamAccessMiddleware', framework: 'express' })
   const {
     getUserId = (req) => req.user?.id ?? null,
     getResource = (req) => iamResourceAtCallerType<TResource>(routedResource(req)),
@@ -725,6 +727,7 @@ export function iamGuard<
     ) => Readonly<IamPrimitives.Attributes> | Promise<Readonly<IamPrimitives.Attributes>>
   } = {},
 ): Middleware {
+  iamAssertKnownOptions(opts, GUARD_OPTIONS, { fn: 'iamGuard', framework: 'express' })
   const {
     getUserId = (req) => req.user?.id ?? null,
     getEnvironment = iamExtractEnvironment,
@@ -803,6 +806,7 @@ export function iamAdminRouter<
   if (!opts || typeof opts.authorize !== 'function') {
     throwIamError('IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED', { framework: 'express', fn: 'iamAdminRouter' })
   }
+  iamAssertKnownOptions(opts, ADMIN_OPTIONS, { fn: 'iamAdminRouter', framework: 'express' })
   const {
     allowStringActor,
     authorize,
@@ -985,4 +989,39 @@ export function iamAdminRouter<
 
     return router
   }
+}
+
+// SECURITY: the option keys each setup reads, so a key it does not read is refused at setup rather than ignored.
+// The records are checked against the options types, so a key the types gain must be added here. See
+// `iamAssertKnownOptions`.
+const ACCESS_OPTIONS: IamKnownOptions<IamExpress.IOptions> = {
+  getAction: true,
+  getEnvironment: true,
+  getResource: true,
+  getScope: true,
+  getUserId: true,
+  onDenied: true,
+  onError: true,
+}
+const GUARD_OPTIONS: IamKnownOptions<NonNullable<Parameters<typeof iamGuard>[3]>> = {
+  getEnvironment: true,
+  getResourceAttributes: true,
+  getResourceId: true,
+  getScope: true,
+  getUserId: true,
+  onDenied: true,
+  onError: true,
+  scope: true,
+}
+const ADMIN_OPTIONS: IamKnownOptions<IamExpress.IAdminRouterOptions> = {
+  allowStringActor: true,
+  authorize: true,
+  csrfCheck: true,
+  getMutationActor: true,
+  includeErrorMessage: true,
+  onAdminMutation: true,
+  onAuditHookError: true,
+  onError: true,
+  onUnauthorized: true,
+  redactPath: true,
 }

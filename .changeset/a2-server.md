@@ -117,3 +117,12 @@ after the upgrade, name its wildcard `id` or pass `getResourceId`. An Express gu
 with parameters, such as `/orgs/:org`, is refused the same way, since the mount's template is not on the request:
 pass `getResourceId` there. A path past a guarded `/*` with an empty, `.` or
 `..` segment, such as a trailing slash, is refused the same way.
+
+**A server setup refuses an option key it does not read.** This is a weakness that 6.0.0 has. A misspelt key, such
+as `getAttributes` for `getResourceAttributes`, or one borrowed from the sister gate, was ignored, and the default it
+left in place could allow: with no attributes loaded, a deny that reads them never fired. TypeScript catches this
+only in an object literal written at the call. Every guard, middleware and admin router, and each Next middleware
+rule, now throws `IAM_SERVER_OPTION_INVALID` (`reason: 'unknown-option'`) when it is built, naming the key and the one
+it was likely meant as. Options that are not an object are refused too. `@IamAuthorize` still keeps keys of your own,
+but refuses a near miss of the four it reads, such as `actions` or `type`, which read as no action and let the method's
+own action apply. If your app fails to start after the upgrade, rename the key the error names.
