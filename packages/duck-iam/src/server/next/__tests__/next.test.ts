@@ -7,6 +7,7 @@ import type { IamAdminAudit } from '../../generic'
 import { iamExtractEnvironment } from '../../generic'
 import {
   checkIamAccess,
+  checkIamAccessWith,
   createIamAdminHandlers,
   createIamNextMiddleware,
   getIamPermissions,
@@ -198,11 +199,11 @@ describe('checkIamAccess', () => {
   })
 
   // SECURITY: the tail was eight positional arguments, so attributes dropped one place into the environment, and a
-  // scope into the id, compiled and lost the deny they carried. The tail can now be named.
-  it('takes its tail by name, and hands each part to the engine where it belongs', async () => {
+  // scope into the id, compiled and lost the deny they carried. `checkIamAccessWith` takes the tail by name.
+  it('checkIamAccessWith takes its tail by name, and hands each part to the engine where it belongs', async () => {
     const engine = makeEngine()
     const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
-    const result = await checkIamAccess(engine, 'user-1', 'update', 'post', {
+    const result = await checkIamAccessWith(engine, 'user-1', 'update', 'post', {
       attributes: { ownerId: 'user-2' },
       environment: { ip: '10.0.0.1' },
       resourceId: 'res-id',
@@ -219,33 +220,44 @@ describe('checkIamAccess', () => {
     can.mockRestore()
   })
 
-  it.each([
-    ['a tail key it does not read', { attrs: { ownerId: 'user-2' } }, [], 'IAM_SERVER_OPTION_INVALID'],
-    ['a named tail beside positional arguments', { resourceId: 'res-id' }, ['org-1'], 'IAM_SERVER_OPTION_INVALID'],
-  ])('refuses %s', async (_label, tail, rest, code) => {
+  it('checkIamAccessWith refuses a tail key it does not read', async () => {
     const engine = makeEngine()
     const can = vi.spyOn(engine, 'can')
-    const call = Reflect.apply(checkIamAccess, undefined, [engine, 'user-1', 'read', 'post', tail, ...rest])
-    await expect(call).rejects.toMatchObject({ code })
+    await expect(
+      checkIamAccessWith(engine, 'user-1', 'read', 'post', { attrs: { ownerId: 'user-2' } } as never),
+    ).rejects.toMatchObject({ code: 'IAM_SERVER_OPTION_INVALID', meta: { option: 'attrs', reason: 'unknown-option' } })
     expect(can).not.toHaveBeenCalled()
   })
 
-  // SECURITY: a scope put in the environment is read by no grant and no rule on `scope`, so the check ran unscoped.
+  // SECURITY: an app that passes a value from the request as the id, as `checkIamAccess(engine, user, 'read', 'post',
+  // body.id)`, must not let the caller pick the scope and the attributes the check runs with.
+  it('checkIamAccess takes an object in the id place as no tail, and the engine refuses it', async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    const fromClient = { attributes: { ownerId: 'user-1' }, resourceId: 'x', scope: 'org-1' }
+    expect(await checkIamAccess(engine, 'user-1', 'read', 'post', fromClient as never)).toBe(false)
+    for (const call of can.mock.calls) {
+      expect(call[2]?.attributes).toEqual({})
+      expect(call[4]).toBeUndefined()
+    }
+    can.mockRestore()
+  })
+
   it.each([
     [
       'positional',
-      (engine: IamEngine) =>
+      (engine: IamEngine<Action, ResourceType, RoleId, Scope>) =>
         checkIamAccess(engine, 'user-1', 'read', 'post', undefined, undefined, { scope: 'org-1' } as never),
     ],
     [
       'named',
-      (engine: IamEngine) =>
-        checkIamAccess(engine, 'user-1', 'read', 'post', { environment: { scope: 'org-1' } as never }),
+      (engine: IamEngine<Action, ResourceType, RoleId, Scope>) =>
+        checkIamAccessWith(engine, 'user-1', 'read', 'post', { environment: { scope: 'org-1' } as never }),
     ],
   ])('refuses a scope inside the environment, %s', async (_label, check) => {
     const engine = makeEngine()
     const can = vi.spyOn(engine, 'can')
-    await expect(check(engine as never)).rejects.toMatchObject({ code: 'IAM_VALIDATION_FAILED' })
+    await expect(check(engine)).rejects.toMatchObject({ code: 'IAM_VALIDATION_FAILED' })
     expect(can).not.toHaveBeenCalled()
   })
 

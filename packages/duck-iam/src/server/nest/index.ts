@@ -2,6 +2,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
+import { refuseScopeInEnvironment } from '../../shared/environment-scope'
 import { isThenable } from '../../shared/hook-answer'
 import { resourceIdOf, wildcardIdOf } from '../../shared/resource-id'
 import {
@@ -499,6 +500,7 @@ export function iamNestAccessGuard<
         : {}
       let environment = getEnvironment(request)
       if (isThenable(environment)) environment = await environment
+      refuseScopeInEnvironment(environment)
       const allowed = await engine.can(
         userId,
         action,

@@ -2,6 +2,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
+import { refuseScopeInEnvironment } from '../../shared/environment-scope'
 import { canOnceSettled, iamHookOr, ignoreRejection, isThenable } from '../../shared/hook-answer'
 import { resourceOfPath } from '../../shared/request-path'
 import { iamPatternMayMatchSlash, resourceIdOf } from '../../shared/resource-id'
@@ -635,6 +636,7 @@ export function iamAccessMiddleware<
         if (isThenable(action) || isThenable(resource) || isThenable(environment) || isThenable(scope)) {
           return canOnceSettled(engine, userId, action, resource, environment, scope)
         }
+        refuseScopeInEnvironment(environment)
         return engine.can(userId, action, resource, environment, scope)
       } catch (err) {
         ignoreRejection(action)
@@ -950,6 +952,7 @@ export function iamGuard<
         : {}
       let environment = getEnvironment(c)
       if (isThenable(environment)) environment = await environment
+      refuseScopeInEnvironment(environment)
       return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, environment, scope)
     })
     const response = await respondToAccessResult(result, c, onDenied, onError)

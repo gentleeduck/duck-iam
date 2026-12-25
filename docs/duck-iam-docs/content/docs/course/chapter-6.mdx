@@ -385,7 +385,7 @@ The other Next.js exports:
 
 | Export | Use |
 | --- | --- |
-| `checkIamAccess(engine, subjectId, action, resourceType, { resourceId?, scope?, environment?, attributes? }?)` | one check inside a Server Component or server action |
+| `checkIamAccess(engine, subjectId, action, resourceType, resourceId?)`, or `checkIamAccessWith(engine, subjectId, action, resourceType, { resourceId?, scope?, environment?, attributes? }?)` past the id | one check inside a Server Component or server action |
 | `getIamPermissions(engine, subjectId, checks, environment?)` | build the permission map in a layout, pass it to the client provider |
 | `createIamNextMiddleware(engine, { rules, getUserId, getEnvironment?, getScope?, getResourceId?, getResourceAttributes?, onDenied?, onUnauthorized?, onError? })` | Edge middleware; returns `null` when the request passes or no rule matches, otherwise a 401/403/500 `Response` |
 | `createIamAdminHandlers(engine, { authorize, ... })` | `{ listPolicies, listRoles, savePolicy, saveRole, assignRole, revokeRole }` route handlers |

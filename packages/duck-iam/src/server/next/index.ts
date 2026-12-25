@@ -6,6 +6,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamClient, IamPrimitives, IamRequest } from '../../core/types'
+import { refuseScopeInEnvironment } from '../../shared/environment-scope'
 import { iamHookOr, isThenable } from '../../shared/hook-answer'
 import { catchAllIdOf, resourceIdOf } from '../../shared/resource-id'
 import { iamAsActionLiteral, iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
@@ -179,8 +180,8 @@ export namespace IamNext {
 
   /** Describes options for {@link createIamAdminHandlers}. `authorize` is required. */
   /**
-   * The optional tail of {@link checkIamAccess}, by name: `checkIamAccess(engine, subjectId, action, resourceType,
-   * { resourceId, scope, environment, attributes })`.
+   * The optional tail of {@link checkIamAccessWith}, by name: `checkIamAccessWith(engine, subjectId, action,
+   * resourceType, { resourceId, scope, environment, attributes })`.
    */
   export interface ICheckOptions<TScope extends string = string> {
     /** The instance the check is about. */
@@ -322,37 +323,18 @@ export function withIamAccess<
 }
 
 /**
- * Whether `subjectId` can perform `(action, resourceType)`, for Server Components and server actions. Name the
- * optional tail: `checkIamAccess(engine, subjectId, 'update', 'post', { resourceId, environment, attributes })`.
+ * Whether `subjectId` can perform `(action, resourceType)`, for Server Components and server actions. Past the id,
+ * use {@link checkIamAccessWith}, which takes the scope, the environment and the attributes by name.
  *
  * SECURITY: `environment` and `attributes` default to absent, so a rule reading `environment.*` or
- * `resource.attributes.*` cannot fire unless this call passes them. A tail key it does not read, and a scope inside
- * the environment, are refused, since each lost the deny it carried.
+ * `resource.attributes.*` cannot fire unless this call passes them. An environment that holds a scope is refused,
+ * since no grant and no rule on `scope` read it there.
  *
  * @template TAction - Constrains valid action strings.
  * @template TResource - Constrains valid resource strings.
  * @template TRole - Constrains valid role strings.
  * @template TScope - Constrains valid scope strings.
- * @throws `IAM_SERVER_OPTION_INVALID` (`reason: 'unknown-option'`) for a tail key it does not read, or a named tail
- *   beside positional arguments; `IAM_VALIDATION_FAILED` for a scope inside the environment. The promise rejects.
- */
-export async function checkIamAccess<
-  TAction extends string = string,
-  TResource extends string = string,
-  TRole extends string = string,
-  TScope extends string = string,
->(
-  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
-  subjectId: string,
-  action: TAction,
-  resourceType: TResource,
-  options?: IamNext.ICheckOptions<NoInfer<TScope>>,
-): Promise<boolean>
-/**
- * The positional form, kept for 6.0.0 callers.
- * @deprecated Name the tail: `checkIamAccess(engine, subjectId, action, resourceType, { resourceId, scope,
- * environment, attributes })`. Positionally, attributes dropped one place into the environment, or a scope put in the
- * id, compile, and the deny they carried is lost.
+ * @throws `IAM_VALIDATION_FAILED` for a scope inside the environment. The promise rejects.
  */
 export async function checkIamAccess<
   TAction extends string = string,
@@ -365,6 +347,24 @@ export async function checkIamAccess<
   action: TAction,
   resourceType: TResource,
   resourceId?: string,
+): Promise<boolean>
+/**
+ * The positional tail, kept for 6.0.0 callers.
+ * @deprecated Past the id, call `checkIamAccessWith(engine, subjectId, action, resourceType, { resourceId, scope,
+ * environment, attributes })`. Positionally, attributes moved one place left land in the environment, and a scope
+ * written in the id's place is taken as the id. Both compile, and the deny they carried is lost.
+ */
+export async function checkIamAccess<
+  TAction extends string = string,
+  TResource extends string = string,
+  TRole extends string = string,
+  TScope extends string = string,
+>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  subjectId: string,
+  action: TAction,
+  resourceType: TResource,
+  resourceId: string | undefined,
   scope?: TScope,
   environment?: IamRequest.IEnvironment,
   attributes?: Readonly<IamPrimitives.Attributes>,
@@ -379,38 +379,20 @@ export async function checkIamAccess<
   subjectId: string,
   action: TAction,
   resourceType: TResource,
-  tail?: string | IamNext.ICheckOptions<TScope>,
-  scopeArg?: TScope,
-  environmentArg?: IamRequest.IEnvironment,
-  attributesArg?: Readonly<IamPrimitives.Attributes>,
+  resourceId?: string,
+  scope?: TScope,
+  environment?: IamRequest.IEnvironment,
+  attributes?: Readonly<IamPrimitives.Attributes>,
 ): Promise<boolean> {
-  let resourceId: unknown = tail
-  let scope = scopeArg
-  let environment = environmentArg
-  let attributes = attributesArg
-  if (typeof tail === 'object' && tail !== null) {
-    if (scopeArg !== undefined || environmentArg !== undefined || attributesArg !== undefined) {
-      throwIamError('IAM_SERVER_OPTION_INVALID', {
-        detail: 'checkIamAccess takes its tail by name or by place, not both: put every part in the object',
-        fn: 'checkIamAccess',
-        framework: 'next',
-        option: 'options',
-        reason: 'named-and-positional',
-      })
-    }
-    iamAssertKnownOptions(tail, CHECK_OPTIONS, { fn: 'checkIamAccess', framework: 'next', path: 'options' })
-    resourceId = tail.resourceId
-    scope = tail.scope
-    environment = tail.environment
-    attributes = tail.attributes
-  }
+  // SECURITY: the id is passed on as it is, so the engine refuses one that is not text. An object there is never read
+  // as a named tail: an app that passes `body.id` must not let the caller pick the scope or the attributes.
   refuseScopeInEnvironment(environment)
   return engine.can(
     subjectId,
     action,
     {
       type: resourceType,
-      id: resourceId as string | undefined,
+      id: resourceId,
       attributes: attributes ?? {},
     },
     environment,
@@ -419,18 +401,37 @@ export async function checkIamAccess<
 }
 
 /**
- * Refuses an environment that names a scope.
- * SECURITY: the scope is its own argument. One put in the environment is read by no grant and no rule on `scope`, so
- * the check ran unscoped, and a deny the scope carried was lost. The type refuses `{ scope }` as an environment too.
- * @throws `IAM_VALIDATION_FAILED`.
+ * {@link checkIamAccess} with its tail by name: `checkIamAccessWith(engine, subjectId, 'update', 'post', { resourceId,
+ * environment, attributes })`.
+ *
+ * SECURITY: a tail key it does not read, such as `attrs`, and an environment that holds a scope are refused, since each
+ * lost the deny it carried. The tail is a function of its own, never an object in the id's place, so an app that
+ * passes a value from the request as the id cannot have the caller name the scope or the attributes.
+ *
+ * @throws `IAM_SERVER_OPTION_INVALID` (`reason: 'unknown-option'`) for a tail key it does not read, and
+ *   `IAM_VALIDATION_FAILED` for a scope inside the environment. The promise rejects.
  */
-function refuseScopeInEnvironment(environment: unknown): void {
-  if (typeof environment === 'object' && environment !== null && Reflect.get(environment, 'scope') !== undefined) {
-    throwIamError('IAM_VALIDATION_FAILED', {
-      kind: 'request',
-      issues: ['environment.scope: the scope is its own argument, not an environment key; pass it as scope'],
-    })
-  }
+export async function checkIamAccessWith<
+  TAction extends string = string,
+  TResource extends string = string,
+  TRole extends string = string,
+  TScope extends string = string,
+>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  subjectId: string,
+  action: TAction,
+  resourceType: TResource,
+  options: IamNext.ICheckOptions<NoInfer<TScope>> = {},
+): Promise<boolean> {
+  iamAssertKnownOptions(options, CHECK_OPTIONS, { fn: 'checkIamAccessWith', framework: 'next', path: 'options' })
+  refuseScopeInEnvironment(options.environment)
+  return engine.can(
+    subjectId,
+    action,
+    { type: resourceType, id: options.resourceId, attributes: options.attributes ?? {} },
+    options.environment,
+    options.scope,
+  )
 }
 
 /**

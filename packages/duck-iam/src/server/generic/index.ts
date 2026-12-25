@@ -2,6 +2,7 @@ import type { IamEngine } from '../../core'
 import { fail, type IamError, throwIamError } from '../../core/errors'
 import { toError, toErrorMessage } from '../../core/errors/normalize'
 import type { AccessControl, IamClient, IamPrimitives, IamRequest } from '../../core/types'
+import { refuseScopeInEnvironment } from '../../shared/environment-scope'
 import { isThenable } from '../../shared/hook-answer'
 import { normalizePathname, pathIsAmbiguous, resourceOfPath } from '../../shared/request-path'
 import { IAM_RESERVED_REFUSAL } from '../../shared/reserved'
@@ -877,6 +878,8 @@ export async function generateIamPermissionMap<
   checks: readonly IamClient.IPermissionCheck<TAction, TResource, TScope>[],
   environment?: IamRequest.IEnvironment,
 ): Promise<AccessControl.ModePermissionMap<TMode, TAction, TResource, TScope>> {
+  // SECURITY: a scope in the environment is read by no check in the map. See `refuseScopeInEnvironment`.
+  refuseScopeInEnvironment(environment)
   return engine.permissions(subjectId, checks, environment)
 }
 
@@ -906,6 +909,8 @@ export function createIamSubjectCan<
   subjectId: string,
   environment?: IamRequest.IEnvironment,
 ) {
+  // SECURITY: a scope in the environment is read by no check made with it. See `refuseScopeInEnvironment`.
+  refuseScopeInEnvironment(environment)
   return (
     action: TAction,
     resourceType: TResource,

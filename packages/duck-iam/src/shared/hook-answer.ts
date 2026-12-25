@@ -1,5 +1,6 @@
 import type { IamEngine } from '../core'
 import type { AccessControl, IamRequest } from '../core/types'
+import { refuseScopeInEnvironment } from './environment-scope'
 
 /**
  * `hook`, answering as `fallback` does when the hook gives no response.
@@ -50,7 +51,10 @@ export function canOnceSettled<
   environment: IamRequest.IEnvironment,
   scope: TScope | undefined,
 ): Promise<boolean> {
-  return Promise.all([action, resource, environment, scope]).then(([a, r, e, s]) => engine.can(userId, a, r, e, s))
+  return Promise.all([action, resource, environment, scope]).then(([a, r, e, s]) => {
+    refuseScopeInEnvironment(e)
+    return engine.can(userId, a, r, e, s)
+  })
 }
 
 /**

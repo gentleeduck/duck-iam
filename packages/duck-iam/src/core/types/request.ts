@@ -68,7 +68,8 @@ export namespace IamRequest {
     /**
      * Not an environment key: the scope is its own argument, as in `engine.can(subject, action, resource, environment,
      * scope)`. SECURITY: a scope put here is read by no grant and no rule on `scope`, so the check runs unscoped and a
-     * deny the scope carried is lost. The server integrations refuse one at run time too.
+     * deny the scope carried is lost. Every server integration refuses one at run time too. The engine does not: a
+     * condition may still read `environment.scope` from an environment that reaches it past this type.
      */
     readonly scope?: never
     readonly [key: string]: IamPrimitives.AttributeValue | undefined

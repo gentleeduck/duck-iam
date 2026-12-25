@@ -77,6 +77,8 @@ No wrapper reads `x-user-id` or any other client-controlled header. Hono used to
 | environment | `iamExtractEnvironment(req)` | `iamExtractEnvironment({ headers, method, url })` | `iamExtractEnvironment(req)` |
 | scope | `getScope(req)`; a guard also takes a fixed `scope`, which wins | `opts.scope` / rule `scope`, else `getScope` | `@IamAuthorize({ scope })`, else `getScope` |
 
+The scope is its own field, never an environment key. Every integration refuses an environment that holds a `scope`, from `getEnvironment` or passed to a helper, with `IAM_VALIDATION_FAILED`, a 500 through `onError` by default, and `IamRequest.IEnvironment` types the key as `never`. Up to 6.0.0 a scope put there was read by no grant and no rule on `scope`, so the check ran unscoped and a deny the scope carried was lost.
+
 Resource types are used verbatim from the path, so `/posts` produces `posts`, not `post`. Either name your resources after your URL segments or supply `getResource` / an explicit `resource`.
 
 The method map is the same everywhere: `GET`, `HEAD`, `OPTIONS` read; `POST` creates; `PUT` and `PATCH` update; `DELETE` deletes. The method is uppercased before the lookup, which is both case-insensitivity and the thing that stops `__proto__`, `constructor` and `toString` reaching an inherited value through the object literal.

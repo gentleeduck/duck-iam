@@ -3,10 +3,17 @@ import { IamMemoryAdapter } from '../../adapters/memory'
 import { IamEngine } from '../../core/engine'
 import type { IamRequest } from '../../core/types'
 import { iamGuard as expressGuard, iamAccessMiddleware as expressMiddleware } from '../express'
-import { IAM_UNKNOWN_RESOURCE, iamActionForMethod, iamDefaultResource, iamIsSubjectId } from '../generic'
+import {
+  createIamSubjectCan,
+  generateIamPermissionMap,
+  IAM_UNKNOWN_RESOURCE,
+  iamActionForMethod,
+  iamDefaultResource,
+  iamIsSubjectId,
+} from '../generic'
 import { iamGuard as honoGuard, iamAccessMiddleware as honoMiddleware } from '../hono'
 import { IamAuthorize, iamNestAccessGuard, type NestRequest } from '../nest'
-import { createIamNextMiddleware, withIamAccess } from '../next'
+import { checkIamAccess, createIamNextMiddleware, getIamPermissions, withIamAccess } from '../next'
 
 // Drives one hostile-request table through all five integrations and compares the (action, resource, environment,
 // scope) tuples they hand a recording engine, so one policy means the same thing behind each.
@@ -240,6 +247,147 @@ describe('every integration passes a defined environment', () => {
     const engines = [express, hono, nest, nextRoute, nextMw]
     expect(engines.map((e) => e.calls.length)).toEqual([1, 1, 1, 1, 1])
     expect(engines.map((e) => e.calls[0]?.hasEnvironment)).toEqual([true, true, true, true, true])
+  })
+})
+
+// SECURITY: the scope is its own argument. One put in the environment is read by no grant and no rule on `scope`, so
+// the check ran unscoped, and a deny the scope carried was lost. Every server path refuses it, from a getEnvironment
+// that answers at once and from one that answers a promise, rather than check without it.
+describe('every integration refuses a scope inside the environment', () => {
+  const scoped = { scope: 'org-1' } as never
+  const ANSWERS: [string, () => unknown][] = [
+    ['at once', () => scoped],
+    ['as a promise', async () => scoped],
+  ]
+
+  /** Each runner answers the status the integration sent, or `'allowed'` when the request went through. */
+  const RUNNERS: [string, (engine: IamEngine, getEnvironment: () => unknown) => Promise<unknown>][] = [
+    [
+      'express iamAccessMiddleware',
+      async (engine, getEnvironment) => {
+        const res = expressRes()
+        let passed = false
+        await expressMiddleware(engine, { getEnvironment: getEnvironment as never, getUserId: () => USER })(
+          { method: 'GET', path: '/posts/42' },
+          res as never,
+          () => {
+            passed = true
+          },
+        )
+        return passed ? 'allowed' : res.statusCode
+      },
+    ],
+    [
+      'express iamGuard',
+      async (engine, getEnvironment) => {
+        const res = expressRes()
+        let passed = false
+        await expressGuard(engine, 'read', 'posts', { getEnvironment: getEnvironment as never, getUserId: () => USER })(
+          { method: 'GET', params: {}, path: '/posts', route: { path: '/posts' } } as never,
+          res as never,
+          () => {
+            passed = true
+          },
+        )
+        return passed ? 'allowed' : res.statusCode
+      },
+    ],
+    [
+      'hono iamAccessMiddleware',
+      async (engine, getEnvironment) => {
+        let passed = false
+        const res = await honoMiddleware(engine, { getEnvironment: getEnvironment as never })(
+          honoCtx('/posts/42', 'GET') as never,
+          async () => {
+            passed = true
+          },
+        )
+        return passed ? 'allowed' : res?.status
+      },
+    ],
+    [
+      'hono iamGuard',
+      async (engine, getEnvironment) => {
+        let passed = false
+        const res = await honoGuard(engine, 'read', 'posts', { getEnvironment: getEnvironment as never })(
+          honoCtx('/posts', 'GET') as never,
+          async () => {
+            passed = true
+          },
+        )
+        return passed ? 'allowed' : res?.status
+      },
+    ],
+    [
+      'nest iamNestAccessGuard',
+      async (engine, getEnvironment) => {
+        const allowed = await iamNestAccessGuard(engine, {
+          getEnvironment: getEnvironment as never,
+          getUserId: () => USER,
+        })(nestCtx({ method: 'GET', params: {}, path: '/posts', route: { path: '/posts' } }, inferringHandler()))
+        return allowed ? 'allowed' : 'refused'
+      },
+    ],
+    [
+      'next withIamAccess',
+      async (engine, getEnvironment) => {
+        const res = await withIamAccess(engine, 'read', 'posts', async () => new Response('ok'), {
+          getEnvironment: getEnvironment as never,
+          getUserId: () => USER,
+        })(new Request('https://example.com/posts'), { params: {} })
+        return res.status === 200 ? 'allowed' : res.status
+      },
+    ],
+    [
+      'next createIamNextMiddleware',
+      async (engine, getEnvironment) => {
+        const res = await createIamNextMiddleware(engine, {
+          getEnvironment: getEnvironment as never,
+          getUserId: () => USER,
+          rules: [{ pattern: '/posts', resource: 'posts' }],
+        })(new Request('https://example.com/posts'))
+        return res === null ? 'allowed' : res.status
+      },
+    ],
+  ]
+
+  for (const [name, run] of RUNNERS) {
+    for (const [answer, getEnvironment] of ANSWERS) {
+      it(`${name} refuses one answered ${answer}, and never checks without it`, async () => {
+        const engine = new RecordingEngine()
+        // A 500 through onError, or for Nest a refusal through its onError.
+        expect(await run(engine, getEnvironment)).toBe(name.startsWith('nest') ? 'refused' : 500)
+        expect(engine.calls).toEqual([])
+      })
+    }
+
+    it(`control: ${name} lets an environment without one through`, async () => {
+      const engine = new RecordingEngine()
+      expect(await run(engine, () => ({ ip: '10.0.0.1' }))).toBe('allowed')
+      expect(engine.calls).toHaveLength(1)
+    })
+  }
+
+  it.each([
+    ['createIamSubjectCan', (engine: IamEngine) => createIamSubjectCan(engine, USER, scoped)('read', 'posts')],
+    [
+      'generateIamPermissionMap',
+      (engine: IamEngine) => generateIamPermissionMap(engine, USER, [{ action: 'read', resource: 'posts' }], scoped),
+    ],
+    [
+      'getIamPermissions',
+      (engine: IamEngine) => getIamPermissions(engine, USER, [{ action: 'read', resource: 'posts' }], scoped),
+    ],
+    [
+      'checkIamAccess',
+      (engine: IamEngine) => checkIamAccess(engine, USER, 'read', 'posts', undefined, undefined, scoped),
+    ],
+  ])('%s refuses one, and never checks without it', async (_name, check) => {
+    const engine = new RecordingEngine()
+    const permissions = vi.spyOn(engine, 'permissions')
+    await expect((async () => check(engine))()).rejects.toMatchObject({ code: 'IAM_VALIDATION_FAILED' })
+    expect(engine.calls).toEqual([])
+    expect(permissions).not.toHaveBeenCalled()
   })
 })
 

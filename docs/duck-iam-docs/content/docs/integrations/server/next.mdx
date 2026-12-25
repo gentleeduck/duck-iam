@@ -13,6 +13,7 @@ section: Integrations
 import {
   withIamAccess,
   checkIamAccess,
+  checkIamAccessWith,
   getIamPermissions,
   createIamNextMiddleware,
   createIamAdminHandlers,
@@ -20,7 +21,7 @@ import {
 import type { IamNext } from '@gentleduck/iam/server/next'
 ```
 
-All five runtime exports carry the `iam` prefix since 5.0.0. `withAccess`, `checkAccess`, `getPermissions`, `createNextMiddleware`, and `createAdminHandlers` no longer resolve.
+All the runtime exports carry the `iam` prefix since 5.0.0. `withAccess`, `checkAccess`, `getPermissions`, `createNextMiddleware`, and `createAdminHandlers` no longer resolve.
 
 ## Pick a layer
 
@@ -28,7 +29,7 @@ All five runtime exports carry the `iam` prefix since 5.0.0. `withAccess`, `chec
 | --- | --- | --- | --- | --- |
 | `createIamNextMiddleware` | `middleware.ts`, before routing | path prefix or regex | only what `getResourceId` reads from the URL | from the request |
 | `withIamAccess` | route handler | route plus resource id | `params.id`, or `getResourceId` | from the request |
-| `checkIamAccess` | server component, server action | one explicit check | you pass it | you pass it |
+| `checkIamAccess`, `checkIamAccessWith` | server component, server action | one explicit check | you pass it | you pass it |
 | `getIamPermissions` | layout, server component | batch for client hydration | per check | you pass it |
 
 All four call `engine.can()` or `engine.permissions()`, so all four resolve the subject through the adapter. None of them is free: the middleware is the earliest gate, not a cheaper one.
@@ -221,25 +222,25 @@ The client writes the `[orgId]` in the path, as it writes every header, the quer
 
 The wrapper calls `handler(req, ctx)` after its check is over, so an error from your handler, thrown or rejected, is **not** routed through `onError`; it propagates to Next.js and becomes the framework's error response. `onError` covers only the wrapper's own work: `getUserId`, awaiting `ctx.params`, the other extractors, and `engine.can()`.
 
-## `checkIamAccess`
+## `checkIamAccess` and `checkIamAccessWith`
 
-A positional wrapper over `engine.can()` for server components and server actions.
+Wrappers over `engine.can()` for server components and server actions. `checkIamAccess` takes the id by place; `checkIamAccessWith` takes everything past the resource type by name.
 
 ```ts
-export async function checkIamAccess<
-  TAction extends string = string,
-  TResource extends string = string,
-  TRole extends string = string,
-  TScope extends string = string,
->(
+export async function checkIamAccess<TAction, TResource, TRole, TScope>(
   engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   subjectId: string,
   action: TAction,
   resourceType: TResource,
   resourceId?: string,
-  scope?: TScope,
-  environment?: IamRequest.IEnvironment,
-  attributes?: Readonly<IamPrimitives.Attributes>,
+): Promise<boolean>
+
+export async function checkIamAccessWith<TAction, TResource, TRole, TScope>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  subjectId: string,
+  action: TAction,
+  resourceType: TResource,
+  options?: { resourceId?: string; scope?: TScope; environment?: IamRequest.IEnvironment; attributes?: Readonly<IamPrimitives.Attributes> },
 ): Promise<boolean>
 ```
 
@@ -256,8 +257,8 @@ async function PostActions({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
   const userId = (await auth())?.user?.id ?? ''
   const [canEdit, canDelete] = await Promise.all([
-    checkIamAccess(engine, userId, 'update', 'post', { resourceId: id }),
-    checkIamAccess(engine, userId, 'delete', 'post', { resourceId: id }),
+    checkIamAccess(engine, userId, 'update', 'post', id),
+    checkIamAccess(engine, userId, 'delete', 'post', id),
   ])
 
   return (
@@ -283,18 +284,19 @@ When a rule reads the request or the record, pass both:
 
 ```ts
 import { headers } from 'next/headers'
+import { checkIamAccessWith } from '@gentleduck/iam/server/next'
 
 const environment = { userAgent: (await headers()).get('user-agent') ?? undefined }
-const canEdit = await checkIamAccess(engine, userId, 'update', 'post', {
+const canEdit = await checkIamAccessWith(engine, userId, 'update', 'post', {
   attributes: { ownerId: post.ownerId },
   environment,
   resourceId: post.id,
 })
 ```
 
-Name the tail, `{ resourceId, scope, environment, attributes }`, rather than passing it by place. The positional form, `checkIamAccess(engine, userId, 'update', 'post', post.id, undefined, environment, attributes)`, still works but is deprecated: a page with no environment that moves the attributes one place left puts them in the environment, and a scope written where the id goes is taken as the id. Both compile, and the deny they carried is lost. A key the named tail does not read, such as `attrs`, and a named tail beside positional arguments throw `IAM_SERVER_OPTION_INVALID`.
+Past the id, use `checkIamAccessWith` and name the tail: `{ resourceId, scope, environment, attributes }`. The positional tail of `checkIamAccess`, `checkIamAccess(engine, userId, 'update', 'post', post.id, undefined, environment, attributes)`, still works but is deprecated: a page with no environment that moves the attributes one place left puts them in the environment, and a scope written where the id goes is taken as the id. Both compile, and the deny they carried is lost. `checkIamAccessWith` refuses a key it does not read, such as `attrs`, with `IAM_SERVER_OPTION_INVALID`. The named tail is a function of its own on purpose: `checkIamAccess` passes whatever sits in the id's place on as the id, so an app that hands it `body.id` cannot have the caller name a scope or attributes in an object, and the engine refuses an id that is not text.
 
-The scope is never an environment key. `{ scope: 'org-1' }` as an environment no longer compiles, and `checkIamAccess`, `getIamPermissions`, `withIamAccess` and `createIamNextMiddleware` refuse an environment that holds a `scope` with `IAM_VALIDATION_FAILED`: up to 6.0.0 such a scope was read by no grant and no rule on `scope`, so the check ran unscoped.
+The scope is never an environment key. `{ scope: 'org-1' }` as an environment no longer compiles, and every server integration refuses an environment that holds a `scope` with `IAM_VALIDATION_FAILED`, here `checkIamAccess`, `checkIamAccessWith`, `getIamPermissions`, `withIamAccess` and `createIamNextMiddleware`: up to 6.0.0 such a scope was read by no grant and no rule on `scope`, so the check ran unscoped.
 
 An empty `userId` returns `false` rather than throwing, because `engine.can()` rejects a subject id that is not a string, is empty, or exceeds 1024 characters.
 
@@ -622,7 +624,7 @@ Rate limiting is out of scope; put it in `middleware.ts` in front of `/api/admin
 | Export | Kind | Purpose |
 | --- | --- | --- |
 | `withIamAccess(engine, action, resourceType, handler, opts?)` | function | Route-handler wrapper; `getUserId` required |
-| `checkIamAccess(engine, subjectId, action, resourceType, { resourceId?, scope?, environment?, attributes? }?)` | function | Boolean check for server components and actions |
+| `checkIamAccess(engine, subjectId, action, resourceType, resourceId?)` and `checkIamAccessWith(engine, subjectId, action, resourceType, { resourceId?, scope?, environment?, attributes? }?)` | function | Boolean check for server components and actions |
 | `getIamPermissions(engine, subjectId, checks, environment?)` | function | Permission map for client hydration |
 | `createIamNextMiddleware(engine, opts)` | function | `(req) => Response \| null` for `middleware.ts` |
 | `createIamAdminHandlers(engine, opts)` | function | Six pre-bound admin route handlers |

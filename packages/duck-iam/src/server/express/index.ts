@@ -2,6 +2,7 @@ import type { IamEngine } from '../../core'
 import { hasIamErrorCode, type IamError, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
+import { refuseScopeInEnvironment } from '../../shared/environment-scope'
 import { ignoreRejection, isThenable } from '../../shared/hook-answer'
 import { resourceIdOf, wildcardIdOf } from '../../shared/resource-id'
 import {
@@ -543,6 +544,7 @@ function canFolding<TAction extends string, TResource extends string, TRole exte
   scope: TScope | undefined,
   foldsCase: boolean,
 ): Promise<boolean> {
+  refuseScopeInEnvironment(environment)
   if (foldsCase) {
     const id = resource.id
     if (typeof id === 'string' && id !== id.toLowerCase()) {
@@ -757,6 +759,7 @@ export function iamGuard<
         : {}
       let environment = getEnvironment(req)
       if (isThenable(environment)) environment = await environment
+      refuseScopeInEnvironment(environment)
       return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, environment, scope)
     })
     if (result.phase !== 'ok') return respondToRefusal(result, req, res, onDenied, onError)
