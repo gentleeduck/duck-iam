@@ -155,6 +155,7 @@ describe('iamNestAccessGuard refuses at setup what is not an engine', () => {
     }
     expect(hasIamErrorCode(thrown, 'IAM_SERVER_OPTION_INVALID')).toBe(true)
     expect((thrown as { meta?: unknown }).meta).toEqual({
+      detail: expect.stringContaining('expected an IamEngine'),
       fn: 'iamNestAccessGuard',
       framework: 'nest',
       option: 'engine',

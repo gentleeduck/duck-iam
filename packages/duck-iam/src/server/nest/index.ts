@@ -303,6 +303,7 @@ export function iamNestAccessGuard<
   // in place of the engine. It would answer a function, which Nest takes as a yes. Refused here, the request gets a 500.
   if (typeof engine !== 'object' || engine === null || typeof Reflect.get(engine, 'can') !== 'function') {
     throwIamError('IAM_SERVER_OPTION_INVALID', {
+      detail: `expected an IamEngine, got ${engine === null ? 'null' : `a ${typeof engine}`}: call iamNestAccessGuard(engine)`,
       fn: 'iamNestAccessGuard',
       framework: 'nest',
       option: 'engine',

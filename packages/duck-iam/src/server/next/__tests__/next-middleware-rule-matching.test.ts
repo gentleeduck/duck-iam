@@ -203,3 +203,90 @@ describe('next middleware: the basePath option', () => {
     expect(can.mock.calls[0]?.[2]).toMatchObject({ type: 'admin' })
   })
 })
+
+// SECURITY: a string pattern is a plain path prefix. One written in Next's matcher syntax, as a glob or without a
+// leading `/` matched no request, so every route under it went on to the page unchecked, with no notice.
+describe('next middleware: a string rule that can match nothing is refused at setup', () => {
+  function setupError(pattern: unknown): unknown {
+    try {
+      makeMiddleware([{ action: 'read', pattern: pattern as string, resource: 'admin' }])
+    } catch (err) {
+      return err
+    }
+    return undefined
+  }
+
+  it.each([
+    ['matcher syntax', '/admin/:path*', 'matcher-syntax'],
+    ['a named segment', '/orgs/:org/admin', 'matcher-syntax'],
+    ['a regex group', '/admin/(.*)', 'matcher-syntax'],
+    ['an optional group', '/admin{/:id}', 'matcher-syntax'],
+    ['a glob', '/admin/*', 'glob'],
+    ['a double glob', '/admin/**', 'glob'],
+    ['no leading slash', 'admin', 'no-leading-slash'],
+    ['an empty string', '', 'no-leading-slash'],
+    ['a query', '/admin?tab=1', 'not-in-a-pathname'],
+    ['a fragment', '/admin#top', 'not-in-a-pathname'],
+    ['a percent sign', '/%61dmin', 'not-in-a-pathname'],
+    ['a backslash', '/admin\\users', 'not-in-a-pathname'],
+    ['a double slash', '/admin//users', 'not-canonical'],
+    ['a dot segment', '/admin/../public', 'not-canonical'],
+  ])('refuses %s', (_label, pattern, reason) => {
+    const err = setupError(pattern)
+    expect(err).toMatchObject({ code: 'IAM_SERVER_OPTION_INVALID' })
+    expect((err as { meta: object }).meta).toMatchObject({
+      fn: 'createIamNextMiddleware',
+      framework: 'next',
+      option: 'rules',
+      reason,
+    })
+    expect((err as { meta: { detail: string } }).meta.detail).toContain(JSON.stringify(pattern))
+  })
+
+  it.each([
+    ['a number', 42],
+    ['nothing', undefined],
+    ['an object', { source: '/admin' }],
+  ])('refuses a pattern that is %s', (_label, pattern) => {
+    expect(setupError(pattern)).toMatchObject({ code: 'IAM_SERVER_OPTION_INVALID', meta: { reason: 'not-a-pattern' } })
+  })
+
+  it.each([
+    ['/'],
+    ['/admin'],
+    ['/admin/'],
+    ['/admin/users'],
+    ['/api/v1.2/reports'],
+    ['/@me'],
+    ['/a+b'],
+    ['/my admin'],
+    ['/caf\u00e9'],
+  ])('control: still takes the plain prefix %s', (pattern) => {
+    expect(setupError(pattern)).toBeUndefined()
+  })
+
+  it('control: still takes a RegExp, whatever it holds', () => {
+    expect(() =>
+      createIamNextMiddleware(new IamEngine({ adapter: new IamMemoryAdapter(), cacheTTL: 0 }), {
+        getUserId: () => 'u1',
+        rules: [{ pattern: /^\/admin(\/.*)?$/, resource: 'admin' }],
+      }),
+    ).not.toThrow()
+  })
+})
+
+// SECURITY: Next answers `/admin/` with a redirect to `/admin`, so a `'/admin/'` rule never saw the admin index page.
+describe('next middleware: a rule that ends in a slash covers the path without it', () => {
+  it('checks /admin under a /admin/ rule', async () => {
+    const { can, mw } = makeMiddleware([{ action: 'read', pattern: '/admin/', resource: 'admin' }])
+    expect((await mw(new Request('https://example.com/admin')))?.status).toBe(403)
+    expect(can).toHaveBeenCalledTimes(1)
+  })
+
+  it('control: it still checks a path below it, and leaves /administrator alone', async () => {
+    const { can, mw } = makeMiddleware([{ action: 'read', pattern: '/admin/', resource: 'admin' }])
+    expect((await mw(new Request('https://example.com/admin/users')))?.status).toBe(403)
+    expect(await mw(new Request('https://example.com/administrator'))).toBeNull()
+    expect(can).toHaveBeenCalledTimes(1)
+  })
+})

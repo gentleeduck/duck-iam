@@ -96,7 +96,12 @@ export namespace IamNext {
   > {
     /** Maps URL patterns to required permissions. */
     rules: Array<{
-      /** Specifies the regex or string prefix used to match the path. */
+      /**
+       * A RegExp, or a plain path prefix: `'/admin'` matches `/admin`, `/admin/users` and `/administrator` too. A
+       * prefix that ends in `/`, such as `'/admin/'`, also matches the path without it. A string in Next's matcher
+       * syntax (`'/admin/:path*'`), a glob (`'/admin/*'`) or one without a leading `/` is refused at setup with
+       * `IAM_SERVER_OPTION_INVALID`, since it would match no request.
+       */
       pattern: string | RegExp
       /** Specifies the required action; inferred from HTTP method when omitted. */
       action?: TAction
@@ -360,6 +365,52 @@ function routedPathname(req: Request, basePath: string | undefined): string | un
   return rest.slice(first.length + 1) || '/'
 }
 
+/** What a string rule pattern is refused for, and what to write instead. */
+const PATTERN_FAULTS = {
+  'not-a-pattern': 'expected a string path prefix such as "/admin", or a RegExp',
+  'no-leading-slash': 'a string pattern is a path prefix and starts with "/", such as "/admin"',
+  'matcher-syntax':
+    'a string pattern is a plain path prefix, not Next matcher syntax: write "/admin" for "/admin/:path*", or pass a RegExp',
+  glob: 'a string pattern is a plain path prefix and holds no glob: write "/admin" for "/admin/*", or pass a RegExp',
+  'not-in-a-pathname':
+    'the path a pattern is matched against never holds "?", "#", "%" or "\\": write the path decoded, with no query or fragment',
+  'not-canonical': 'the path a pattern is matched against has no empty or dot segments',
+} as const
+
+/**
+ * Why a rule's string pattern could match no request, or `undefined` when it is a RegExp or a plain path prefix.
+ * SECURITY: a request that matches no rule goes on to the page unchecked, so a pattern in another syntax, such as Next's
+ * own `'/admin/:path*'` from the `config.matcher` next to it, left every route under it open, with no notice.
+ */
+function patternFault(pattern: unknown): keyof typeof PATTERN_FAULTS | undefined {
+  if (pattern instanceof RegExp) return undefined
+  if (typeof pattern !== 'string') return 'not-a-pattern'
+  if (!pattern.startsWith('/')) return 'no-leading-slash'
+  if (/[(){}]|\/:/.test(pattern)) return 'matcher-syntax'
+  if (pattern.includes('*')) return 'glob'
+  if (/[?#%\\]/.test(pattern)) return 'not-in-a-pathname'
+  // The path is matched in the form `iamNormalizePathname` gives it: no `//`, `.` or `..` segment.
+  if (iamNormalizePathname(pattern) !== pattern) return 'not-canonical'
+  return undefined
+}
+
+/** Refuses, at setup, a rule whose pattern could match no request. See {@link patternFault}. */
+function assertRulePatterns(rules: readonly { pattern: unknown }[]): void {
+  for (const [index, rule] of rules.entries()) {
+    const pattern: unknown = rule.pattern
+    const reason = patternFault(pattern)
+    if (reason === undefined) continue
+    const shown = typeof pattern === 'string' ? JSON.stringify(pattern) : `a ${typeof pattern}`
+    throwIamError('IAM_SERVER_OPTION_INVALID', {
+      detail: `rules[${index}].pattern ${shown}: ${PATTERN_FAULTS[reason]}`,
+      fn: 'createIamNextMiddleware',
+      framework: 'next',
+      option: 'rules',
+      reason,
+    })
+  }
+}
+
 /**
  * Builds a Next.js Middleware check from pattern-keyed rules: `null` when the request passes or no rule matches,
  * else a 401/403/500 `Response`.
@@ -414,6 +465,7 @@ export function createIamNextMiddleware<
   const answerUnauthorized = iamHookOr(onUnauthorized, unauthorized)
   const answerError = iamHookOr(onError, internalError)
 
+  assertRulePatterns(opts.rules)
   // SECURITY: a caller's /g or /y RegExp keeps `lastIndex` between calls, so every second request would match no
   // rule and pass unchecked. Strip the stateful flags once, here.
   const rules = opts.rules.map((r) =>
@@ -425,8 +477,22 @@ export function createIamNextMiddleware<
   // `app`, `/app` and `/app/` all name the basePath `/app`.
   const basePath = opts.basePath?.split('/').filter(Boolean).join('/')
   const ownBasePath = basePath ? `/${basePath}` : undefined
-  const ruleFor = (path: string) =>
-    rules.find((r) => (typeof r.pattern === 'string' ? path.startsWith(r.pattern) : r.pattern.test(path)))
+  // SECURITY: Next answers `/admin/` with a redirect to `/admin`, so a `'/admin/'` rule never saw the admin index page.
+  // Such a rule also matches the path without its last `/`, which only adds checks.
+  const bare = rules.map((r) =>
+    typeof r.pattern === 'string' && r.pattern.length > 1 && r.pattern.endsWith('/')
+      ? r.pattern.slice(0, -1)
+      : undefined,
+  )
+  const ruleFor = (path: string) => {
+    for (let i = 0; i < rules.length; i++) {
+      const rule = rules[i]
+      if (rule === undefined) continue
+      const { pattern } = rule
+      if (typeof pattern === 'string' ? path.startsWith(pattern) || path === bare[i] : pattern.test(path)) return rule
+    }
+    return undefined
+  }
 
   return async (req: Request): Promise<Response | null> => {
     // SECURITY: Next routes on `req.nextUrl.pathname`, which leaves out the basePath and the locale, so `/fr/admin` is

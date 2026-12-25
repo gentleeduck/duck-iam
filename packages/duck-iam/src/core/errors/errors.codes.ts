@@ -208,5 +208,7 @@ export const IAM_ERRORS = {
     fn: string
     option: string
     reason: string
+    /** What was given, and what form is expected. */
+    detail: string
   }>(500),
 } as const satisfies Record<string, number>

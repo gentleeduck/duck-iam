@@ -385,7 +385,7 @@ Rule fields:
 
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `pattern` | `string \| RegExp` | yes | A string is a `pathname.startsWith(pattern)` prefix test; a RegExp is `pattern.test(pathname)`. The `g` and `y` flags are dropped when the middleware is built: such a RegExp remembers where it stopped and would miss every second request. |
+| `pattern` | `string \| RegExp` | yes | A string is a `pathname.startsWith(pattern)` prefix test, so `'/admin'` also matches `/administrator`; one that ends in `/` also matches the path without it. A RegExp is `pattern.test(pathname)`. A string that could match no request is refused when the middleware is built, see below. The `g` and `y` flags are dropped when the middleware is built: such a RegExp remembers where it stopped and would miss every second request. |
 | `resource` | `TResource` | yes | Resource type for the check. |
 | `action` | `TAction` | no | Falls back to `iamActionForMethod(req.method)`; an unmapped method yields the reserved refusal token, **not** `'read'`. |
 | `scope` | `TScope` | no | Fixed scope for the rule. Wins over `getScope`. |
@@ -432,6 +432,19 @@ Middleware runs before the rewrites in `next.config`, so a rule sees the path th
 Order matters, because `rules.find()` stops at the first hit. A broad `'/api'` rule placed first shadows every narrower rule after it.
 
 A string `pattern` is a **prefix** test (`path.startsWith`), not a substring test. Under substring matching `/admin/public-report` would match a `/public` rule listed first and be authorized as `public`. The consequence of prefix matching is that a path merely *containing* a pattern mid-string (`/notes/admin-draft` against `/admin`) matches nothing, and no rule means `return null`: the request passes through with no authorization call at all. A rule list is opt-in.
+
+A string `pattern` is a plain path prefix, not Next's matcher syntax and not a glob. Since a request that matches no rule passes unchecked, `createIamNextMiddleware` throws `IAM_SERVER_OPTION_INVALID` (`option: 'rules'`) when it is built with a string that could match no request, and `meta.detail` says which rule and what to write instead:
+
+| Pattern | `meta.reason` | Write instead |
+| --- | --- | --- |
+| `'/admin/:path*'`, `'/orgs/:org'`, `'/admin/(.*)'` | `matcher-syntax` | `'/admin'`, or a RegExp |
+| `'/admin/*'`, `'/admin/**'` | `glob` | `'/admin'`, or a RegExp |
+| `'admin'`, `''` | `no-leading-slash` | `'/admin'` |
+| `'/admin?tab=1'`, `'/%61dmin'`, `'/a\\b'` | `not-in-a-pathname` | the path decoded, with no query or fragment |
+| `'/admin//users'`, `'/admin/../public'` | `not-canonical` | `'/admin/users'` |
+| not a string or a RegExp | `not-a-pattern` | a string or a RegExp |
+
+Up to 6.0.0 each of these was taken without a word and matched nothing, so every route under it went on to the page unchecked. A `'/admin/'` rule also matches `/admin` now: Next answers `/admin/` with a redirect to `/admin`, so such a rule never saw the admin index page. Under `'/admin'`, `/administrator` is checked too; write `'/admin/'` to leave it out, or a RegExp such as `/^\/admin(\/|$)/`.
 
 ### Path refusals, before rule matching
 
