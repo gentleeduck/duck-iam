@@ -21,7 +21,7 @@ A sixth, the compiled table, is a plain field rather than an LRU. It expires wit
 
 The RBAC and merged-policy caches are for `explain()` and `policyCombine: 'first-applicable'`, so production never fills them. The table is built from the roles and the raw policies. In development the interpreter checks the table against those same rows, which the engine keeps beside it.
 
-The "Expires at" column is the invariant several separate bugs converged on: **what is built from a cached list never outlives that list.** So a change that another process makes to your store is seen within one `cacheTTL`, whichever of the caches was filled last. The TTL runs from when the load began, not from when the answer came, so a store that answers late, or a process frozen while it waits, does not stretch it. Up to 6.0.0 it ran from the answer, and the bound stretched by up to `adapterTimeoutMs`. `IamLRUCache.set` takes an optional `notAfter` that only ever *shortens* an entry: a non-finite value is ignored, and a value already in the past stores nothing at all.
+The "Expires at" column is the invariant several separate bugs converged on: **what is built from a cached list never outlives that list.** So a change that another process makes to your store is seen within one `cacheTTL`, whichever of the caches was filled last. That holds for the file adapter since 6.0.1, with a driver whose `stat` reports `size` and `mtimeMs`, as `node:fs/promises` does: up to 6.0.1 it read the file once, and another process's change never reached it. The TTL runs from when the load began, not from when the answer came, so a store that answers late, or a process frozen while it waits, does not stretch it. Up to 6.0.0 it ran from the answer, and the bound stretched by up to `adapterTimeoutMs`. `IamLRUCache.set` takes an optional `notAfter` that only ever *shortens* an entry: a non-finite value is ignored, and a value already in the past stores nothing at all.
 
 The engine remembers the expiry of each list by the list itself, not by asking the cache again later. While one list is being read another can lapse, and the cache would then know nothing about the old one. Until 6.0.0 that read as "fresh", and what was built from the lapsed list lasted a second full `cacheTTL`.
 
@@ -198,7 +198,7 @@ So an invalidation always wins over the build it raced. `invalidate-roles-inflig
 
 ## Multi-instance deployments
 
-Every cache is per process. In a multi-node deployment, one node's `engine.admin` write leaves the other nodes serving stale decisions until their TTL expires. Three ways out, in increasing order of effort.
+Every cache is per engine. Two engines in one process keep their own, and a write through one leaves the other serving stale decisions until its TTL expires. A Next app makes that easy to miss: it bundles the module that builds the engine once for each of the proxy, the Pages Router and the App Router, and under Turbopack again for server components and actions, so each gets an engine of its own. Keep one engine per process on `globalThis`, as the [Next setup](/duck-iam/integrations/server/next#setup) shows. In a multi-node deployment, one node's `engine.admin` write leaves the other nodes serving stale decisions until their TTL expires. Three ways out, in increasing order of effort.
 
 <Callout tone="info" title="Short TTL is the zero-configuration answer">
   `cacheTTL: 5` bounds staleness to five seconds at the cost of more adapter

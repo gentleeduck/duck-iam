@@ -84,11 +84,20 @@ export namespace IamFile {
     rename?(oldPath: string, newPath: string): Promise<void>
     /**
      * Optional, used with `chmod`: reads a file's mode, and its owner and group when the driver knows them, so a write
-     * keeps the store's.
+     * keeps the store's. Its `ino`, `size` and `mtimeMs` tell the adapter that the file changed since it was read.
      * WARN: without both, the temp file renamed over the store gets the driver's default mode, which the umask sets.
      * Without `gid`, a write clears the store's group bits, since nothing says the temp file is in the store's group.
+     * Without `size` and `mtimeMs`, or without `stat`, the adapter cannot see a write made through another adapter or
+     * another process: it reads the file once and answers from that, as up to 6.0.1.
      */
-    stat?(path: string): Promise<{ mode: number; uid?: number; gid?: number }>
+    stat?(path: string): Promise<{
+      mode: number
+      uid?: number
+      gid?: number
+      ino?: number
+      size?: number
+      mtimeMs?: number
+    }>
     /** Optional, used with `stat`: sets a file's mode. The adapter sets the temp file's before the rename. */
     chmod?(path: string, mode: number): Promise<void>
     /**
@@ -97,6 +106,11 @@ export namespace IamFile {
      * get loses its group bits, rather than become readable by another group.
      */
     chown?(path: string, uid: number, gid: number): Promise<void>
+    /**
+     * Optional: removes a file. The adapter removes its temp file with it when the store changed while that file was
+     * written, and writes again on top of the change. Without it, the adapter looks for a change only before it writes.
+     */
+    unlink?(path: string): Promise<void>
   }
 
   /** Describes initialization options for {@link IamFileAdapter}. */
@@ -180,6 +194,144 @@ interface IStoreOwnership {
   readonly gid?: number
 }
 
+/** The parsed store, typed loosely: adapters over one file may differ in their type parameters, never in their data. */
+type IAnyState = IamFile.IState<string, string, string, string>
+
+/** What a read or a write starts from: a state, and the stamp of the file it came from. */
+interface IBase {
+  readonly state: IAnyState
+  readonly stamp: string | null
+}
+
+/**
+ * What every adapter over one file in one realm shares.
+ * SECURITY: up to 6.0.1 each adapter kept its own copy of the file. A Next app holds one adapter per bundle, so a revoke
+ * through one was honored through the others with no time limit, and a write through another put it back on disk.
+ */
+interface ISharedStore {
+  /** The last state read from the file or written to it; `null` before the first read. */
+  state: IAnyState | null
+  /** The file's stamp when `state` was read or written: see {@link stampOf}. */
+  stamp: string | null
+  /** Bumped whenever `state` is replaced, so a read that finishes late does not put back an older state. */
+  gen: number
+  /** The read in flight, and the stamp the file had when it began; a caller that sees that stamp joins it. */
+  loading: { readonly stamp: string | null; readonly promise: Promise<IBase> } | null
+  /** Writes in this realm, one at a time, or two writes can rename out of order and leave the older one on disk. */
+  chain: Promise<unknown>
+}
+
+/**
+ * The registry's key on `globalThis`. `Symbol.for`, so every copy of the package in the realm (each Next bundle, the
+ * ESM and the CommonJS build) finds the same one.
+ * WARN: versioned, since another release may share the realm; change the suffix whenever {@link ISharedStore} changes.
+ */
+const SHARED_STORES = Symbol.for('@gentleduck/iam/file-store/v1')
+
+/**
+ * A shared store as the registry holds it: weakly where the runtime can, so a store no adapter uses any more, such as
+ * one tenant's file among many, is collected with its state rather than kept for the life of the process.
+ */
+interface IStoreRef {
+  deref(): ISharedStore | undefined
+}
+
+/** The registry: by driver, then by path. */
+type IStoreRegistry = WeakMap<object, Map<string, IStoreRef>>
+
+/** The module's own registry, used when `globalThis` cannot take one. */
+let _localStores: IStoreRegistry | undefined
+
+/** Drops a path's entry once its store is collected, so the registry does not keep one key per path ever opened. */
+const _forgetStore =
+  typeof FinalizationRegistry === 'function'
+    ? new FinalizationRegistry<{ byPath: Map<string, IStoreRef>; path: string }>(({ byPath, path }) => {
+        if (byPath.get(path)?.deref() === undefined) byPath.delete(path)
+      })
+    : undefined
+
+/** `store` as the registry holds it: a `WeakRef`, or the store itself on a runtime without one. */
+function refTo(store: ISharedStore): IStoreRef {
+  return typeof WeakRef === 'function' ? new WeakRef(store) : { deref: () => store }
+}
+
+/** The registry of shared stores in this realm. */
+function sharedStores(): IStoreRegistry {
+  const found: unknown = Reflect.get(globalThis, SHARED_STORES)
+  if (found instanceof WeakMap) return found
+  if (_localStores !== undefined) return _localStores
+  const made: IStoreRegistry = new WeakMap()
+  try {
+    Object.defineProperty(globalThis, SHARED_STORES, { configurable: false, enumerable: false, value: made })
+  } catch {
+    // A frozen global: this copy of the package shares within itself only.
+    _localStores = made
+  }
+  return made
+}
+
+/**
+ * The object that names a driver: the CommonJS exports behind a module namespace, so an adapter given
+ * `await import('node:fs/promises')` and one given `require('node:fs/promises')` share. Any other driver names itself.
+ */
+function driverIdentity(fs: object): object {
+  const inner: unknown = Reflect.get(fs, 'default')
+  if (typeof inner !== 'object' || inner === null) return fs
+  return Reflect.get(inner, 'readFile') === Reflect.get(fs, 'readFile') ? inner : fs
+}
+
+/** The shared store for `path` read through `fs`, made on first use. */
+function sharedStoreFor(fs: object, path: string): ISharedStore {
+  const registry = sharedStores()
+  const driver = driverIdentity(fs)
+  let byPath = registry.get(driver)
+  if (byPath === undefined) {
+    byPath = new Map()
+    registry.set(driver, byPath)
+  }
+  const kept = byPath.get(path)?.deref()
+  if (kept !== undefined) return kept
+  const store: ISharedStore = { chain: Promise.resolve(), gen: 0, loading: null, stamp: null, state: null }
+  byPath.set(path, refTo(store))
+  _forgetStore?.register(store, { byPath, path })
+  return store
+}
+
+/** The stamp of a store file that is not there. */
+const ABSENT = 'absent'
+
+/**
+ * A file's stamp: its inode, size and mtime, which change at every write; `null` when the driver reports neither size
+ * nor mtime, so a change cannot be seen.
+ * NOTE: every write of this adapter renames a new file into place, so the inode changes each time. A write in place by
+ * another program that keeps the size, within the mtime's resolution, is not seen until the next change.
+ */
+function stampOf(stats: { ino?: number; size?: number; mtimeMs?: number }): string | null {
+  if (stats.size === undefined && stats.mtimeMs === undefined) return null
+  return `${stats.ino ?? ''}:${stats.size ?? ''}:${stats.mtimeMs ?? ''}`
+}
+
+/** What {@link IamFileAdapter._writeState} answers when the store changed since its base was read. */
+const STORE_CHANGED: unique symbol = Symbol('store changed')
+
+/** How many times a write starts again on a store that keeps changing under it before it is refused. */
+const MAX_WRITE_ATTEMPTS = 5
+
+/**
+ * A copy of `state` that a write may change without touching it: new records and maps over the same rows.
+ * NOTE: rows and assignment arrays are shared with `state`, so a write replaces them and never edits one in place.
+ */
+function draftOf(state: IAnyState): IAnyState {
+  return {
+    assignments: Object.assign(Object.create(null), state.assignments),
+    attributes: Object.assign(Object.create(null), state.attributes),
+    corruptAssignments: new Map(state.corruptAssignments ?? []),
+    corruptAttributes: new Map(state.corruptAttributes ?? []),
+    policies: Object.assign(Object.create(null), state.policies),
+    roles: Object.assign(Object.create(null), state.roles),
+  }
+}
+
 /**
  * The issue of a valid policy or role row stored under a key that is not its id.
  * SECURITY: reads go by key and the engine goes by id, keeping one role per id, so a role copied under a new key that
@@ -224,8 +376,12 @@ export class IamFileAdapter<
   private _canonicalRoot: string | null = null
   private readonly _fs: TFS
   private readonly _reportPolicyError: (err: Error, rowId: string) => void
-  private _cache: IamFile.IState<TAction, TResource, TRole, TScope> | null = null
-  private _loadInFlight: Promise<IamFile.IState<TAction, TResource, TRole, TScope>> | null = null
+  /** What this adapter shares with every other over the same file in this realm. */
+  private readonly _shared: ISharedStore
+  /** The {@link ISharedStore.gen} whose state this adapter checked `rootDir` for; another adapter may have read it. */
+  private _rootCheckedGen = -1
+  /** Whether this adapter has read the file, or used what another read; without a stamp, its first call reads it. */
+  private _hasRead = false
 
   /** Creates the adapter; synchronously validates `init.path` for absoluteness, `..`, and `rootDir` containment. */
   constructor(init: IamFile.IInit<TFS>) {
@@ -265,6 +421,111 @@ export class IamFileAdapter<
     this._rootDir = rootDir
     this._fs = init.fs
     this._reportPolicyError = iamRowErrorReporter('file', init.onPolicyError)
+    this._shared = sharedStoreFor(init.fs, resolved)
+  }
+
+  /**
+   * The store file's stamp now: {@link ABSENT} when it is not there, `null` when the driver cannot tell.
+   * NOTE: taken by every call, never shared with one in flight: a stat that began before a write another process
+   * finished, and announced, would miss it.
+   */
+  private async _stampNow(): Promise<string | null> {
+    const stat = this._fs.stat
+    if (!stat) return null
+    try {
+      return stampOf(await stat.call(this._fs, this._path))
+    } catch (err) {
+      const code = errorCode(err)
+      if (code === 'ENOENT') return ABSENT
+      throwIamError('IAM_FILE_READ_FAILED', {
+        code: typeof code === 'string' ? code : 'unknown',
+        detail: toErrorMessage(err),
+      })
+    }
+  }
+
+  /** The state as it is on disk now, read again when the file changed, with `rootDir` checked for this adapter. */
+  private async _base(): Promise<IBase> {
+    const shared = this._shared
+    const stamp = await this._stampNow()
+    const known = shared.state
+    // Without a stamp nothing can be seen, so each adapter reads the file once and then trusts the shared state.
+    const fresh = known !== null && (stamp === null ? this._hasRead : stamp === shared.stamp)
+    const base = fresh && known !== null ? { stamp, state: known } : await this._reload(stamp)
+    if (this._rootCheckedGen !== shared.gen) {
+      // Another adapter read it, maybe with no rootDir or another one: this adapter checks its own before it answers.
+      await this._assertWithinRoot()
+      this._rootCheckedGen = shared.gen
+    }
+    this._hasRead = true
+    return base
+  }
+
+  /** Reads the file, joining a read in flight that began at the same stamp. */
+  private _reload(stamp: string | null): Promise<IBase> {
+    const shared = this._shared
+    if (shared.loading !== null && shared.loading.stamp === stamp) return shared.loading.promise
+    const startGen = shared.gen
+    let mine: ISharedStore['loading'] = null
+    const promise = (async (): Promise<IBase> => {
+      try {
+        await this._assertWithinRoot()
+        const state = await this._readState()
+        // Only if no write or later read replaced the state meanwhile; this caller still gets what it read.
+        if (shared.gen === startGen) {
+          shared.state = state
+          shared.stamp = stamp
+          shared.gen++
+          this._rootCheckedGen = shared.gen
+        }
+        return { stamp, state }
+      } finally {
+        if (shared.loading === mine) shared.loading = null
+      }
+    })()
+    mine = { promise, stamp }
+    shared.loading = mine
+    // No-op catch so an unawaited rejection cannot crash Node; the caller still sees it via `promise`.
+    promise.catch(() => undefined)
+    return promise
+  }
+
+  /** The state to answer a read from. */
+  private async _loadState(): Promise<IamFile.IState<TAction, TResource, TRole, TScope>> {
+    return (await this._base()).state as IamFile.IState<TAction, TResource, TRole, TScope>
+  }
+
+  /**
+   * Runs `apply` on a copy of the state as it is on disk, writes the copy, and only then makes it the state reads see.
+   * `apply` answers whether it changed anything; when it did not, nothing is written.
+   * SECURITY: up to 6.0.1 a write changed the state first and wrote after, so a read in between answered from a write
+   * that could still fail. And it wrote its own copy of the whole file, read maybe long before, so a write from a copy
+   * read before another process's revoke put the revoked grant back. Now a write starts from the file as it is, and
+   * starts again when the file changed before its rename, up to {@link MAX_WRITE_ATTEMPTS} times.
+   */
+  private _mutate(apply: (draft: IamFile.IState<TAction, TResource, TRole, TScope>) => boolean): Promise<boolean> {
+    const shared = this._shared
+    const run = async (): Promise<boolean> => {
+      for (let attempt = 1; ; attempt++) {
+        const base = await this._base()
+        const draft = draftOf(base.state) as IamFile.IState<TAction, TResource, TRole, TScope>
+        if (!apply(draft)) return false
+        const stamp = await this._writeState(draft, base.stamp)
+        if (stamp === STORE_CHANGED) {
+          if (attempt < MAX_WRITE_ATTEMPTS) continue
+          throwIamError('IAM_FILE_STORE_CHANGED', { attempts: attempt, path: this._path })
+        }
+        shared.state = draft
+        shared.stamp = stamp
+        shared.gen++
+        this._rootCheckedGen = shared.gen
+        return true
+      }
+    }
+    const next = shared.chain.then(run, run)
+    // The chain copy swallows rejections so one failed write does not hold up later ones; the caller still gets `next`.
+    shared.chain = next.catch(() => undefined)
+    return next
   }
 
   /**
@@ -382,121 +643,91 @@ export class IamFileAdapter<
     throwIamError('IAM_FILE_STORE_FIELD_INVALID', { field: name, got: Array.isArray(v) ? 'array' : typeof v })
   }
 
-  private async _loadState(): Promise<IamFile.IState<TAction, TResource, TRole, TScope>> {
-    if (this._cache) return this._cache
-    if (this._loadInFlight) return this._loadInFlight
-    // Clear in-flight on ANY throw, or a stuck rejected promise pins the adapter in failure until restart.
-    const pending = (async () => {
-      try {
-        await this._assertWithinRoot()
-        let raw: string
-        try {
-          raw = await this._fs.readFile(this._path, 'utf8')
-        } catch (err) {
-          // Only ENOENT is recoverable; anything else must surface.
-          const code = errorCode(err)
-          if (code !== 'ENOENT') {
-            throwIamError('IAM_FILE_READ_FAILED', {
-              code: typeof code === 'string' ? code : 'unknown',
-              detail: toErrorMessage(err),
-            })
-          }
-          // SECURITY: null-prototype dicts, so ids like `__proto__` cannot read or pollute the prototype chain.
-          const empty: IamFile.IState<TAction, TResource, TRole, TScope> = {
-            policies: Object.create(null),
-            roles: Object.create(null),
-            assignments: Object.create(null),
-            attributes: Object.create(null),
-          }
-          this._cache = empty
-          return empty
-        }
-        let parsedRaw: unknown
-        try {
-          parsedRaw = JSON.parse(raw)
-        } catch (err) {
-          // WARN: throw, never set _cache to {}; a later _flush would erase a recoverable file.
-          this._reportPolicyError(toError(err), this._path)
-          throwIamError('IAM_FILE_STORE_CORRUPT', { path: this._path, reason: 'parse-failed' })
-        }
-
-        if (!isPlainObject(parsedRaw)) {
-          const got = parsedRaw === null ? 'null' : Array.isArray(parsedRaw) ? 'array' : typeof parsedRaw
-          this._reportPolicyError(new Error(`store root: expected object, got ${got}`), this._path)
-          throwIamError('IAM_FILE_STORE_CORRUPT', { path: this._path, reason: 'not-object', got })
-        }
-        const parsed = parsedRaw
-
-        // Validate rows: a bad policy or role throws, and so does one whose id is not its key. Null-proto dicts block
-        // prototype pollution.
-        const policies: Record<string, AccessControl.IPolicy<TAction, TResource, TRole>> = Object.create(null)
-        const policiesRaw = this._rootField(parsed, 'policies')
-        for (const [rowId, p] of Object.entries(policiesRaw)) {
-          const policy = parsePolicyRow<TAction, TResource, TRole>(p)
-          if (policy !== null && policy.id === rowId) {
-            policies[rowId] = policy
-          } else {
-            const issues =
-              policy === null
-                ? validatePolicy(p)
-                    .issues.map((i) => i.message)
-                    .join('; ')
-                : idIsNotKey(policy.id)
-            this._reportPolicyError(new Error(`Invalid policy "${rowId}": ${issues}`), rowId)
-            throw iamUnreadablePolicy('file', rowId, issues)
-          }
-        }
-        const roles: Record<string, AccessControl.IRole<TAction, TResource, TRole, TScope>> = Object.create(null)
-        const rolesRaw = this._rootField(parsed, 'roles')
-        for (const [rowId, r] of Object.entries(rolesRaw)) {
-          const role = parseRoleRow<TAction, TResource, TRole, TScope>(r)
-          if (role !== null && role.id === rowId) {
-            roles[rowId] = role
-          } else {
-            const issues =
-              role === null
-                ? validateRole(r)
-                    .issues.map((i) => i.message)
-                    .join('; ')
-                : idIsNotKey(role.id)
-            this._reportPolicyError(new Error(`Invalid role "${rowId}": ${issues}`), rowId)
-            throw iamUnreadableRole('file', rowId, issues)
-          }
-        }
-
-        const state: IamFile.IState<TAction, TResource, TRole, TScope> = {
-          policies,
-          roles,
-          ...parseFileAssignments<TRole, TScope>(this._rootField(parsed, 'assignments'), (rowId, reason) =>
-            this._reportPolicyError(new Error(`assignments[${rowId}]: ${reason}`), rowId),
-          ),
-          ...parseFileAttributes(this._rootField(parsed, 'attributes'), (rowId, reason) =>
-            this._reportPolicyError(new Error(`attributes[${rowId}]: ${reason}`), rowId),
-          ),
-        }
-        this._cache = state
-        return state
-      } finally {
-        this._loadInFlight = null
+  /** Reads and parses the store file; a missing file is an empty store. */
+  private async _readState(): Promise<IAnyState> {
+    let raw: string
+    try {
+      raw = await this._fs.readFile(this._path, 'utf8')
+    } catch (err) {
+      // Only ENOENT is recoverable; anything else must surface.
+      const code = errorCode(err)
+      if (code !== 'ENOENT') {
+        throwIamError('IAM_FILE_READ_FAILED', {
+          code: typeof code === 'string' ? code : 'unknown',
+          detail: toErrorMessage(err),
+        })
       }
-    })()
-    this._loadInFlight = pending
-    // No-op catch so an unawaited rejection cannot crash Node; the caller still sees it via `pending`.
-    pending.catch(() => undefined)
-    return pending
-  }
+      // SECURITY: null-prototype dicts, so ids like `__proto__` cannot read or pollute the prototype chain.
+      return {
+        assignments: Object.create(null),
+        attributes: Object.create(null),
+        policies: Object.create(null),
+        roles: Object.create(null),
+      }
+    }
+    let parsedRaw: unknown
+    try {
+      parsedRaw = JSON.parse(raw)
+    } catch (err) {
+      // WARN: throw, never answer an empty store; a later write would erase a recoverable file.
+      this._reportPolicyError(toError(err), this._path)
+      throwIamError('IAM_FILE_STORE_CORRUPT', { path: this._path, reason: 'parse-failed' })
+    }
 
-  /** NOTE: serialises flushes, or two writes can rename out of order and leave the older snapshot on disk. */
-  private _flushChain: Promise<void> = Promise.resolve()
+    if (!isPlainObject(parsedRaw)) {
+      const got = parsedRaw === null ? 'null' : Array.isArray(parsedRaw) ? 'array' : typeof parsedRaw
+      this._reportPolicyError(new Error(`store root: expected object, got ${got}`), this._path)
+      throwIamError('IAM_FILE_STORE_CORRUPT', { path: this._path, reason: 'not-object', got })
+    }
+    const parsed = parsedRaw
 
-  private _flush(): Promise<void> {
-    const next = this._flushChain.then(
-      () => this._flushNow(),
-      () => this._flushNow(),
-    )
-    // The chain copy swallows rejections so one failed write does not poison later ones; the caller still gets `next`.
-    this._flushChain = next.catch(() => {})
-    return next
+    // Validate rows: a bad policy or role throws, and so does one whose id is not its key. Null-proto dicts block
+    // prototype pollution.
+    const policies: Record<string, AccessControl.IPolicy<string, string, string>> = Object.create(null)
+    const policiesRaw = this._rootField(parsed, 'policies')
+    for (const [rowId, p] of Object.entries(policiesRaw)) {
+      const policy = parsePolicyRow<string, string, string>(p)
+      if (policy !== null && policy.id === rowId) {
+        policies[rowId] = policy
+      } else {
+        const issues =
+          policy === null
+            ? validatePolicy(p)
+                .issues.map((i) => i.message)
+                .join('; ')
+            : idIsNotKey(policy.id)
+        this._reportPolicyError(new Error(`Invalid policy "${rowId}": ${issues}`), rowId)
+        throw iamUnreadablePolicy('file', rowId, issues)
+      }
+    }
+    const roles: Record<string, AccessControl.IRole<string, string, string, string>> = Object.create(null)
+    const rolesRaw = this._rootField(parsed, 'roles')
+    for (const [rowId, r] of Object.entries(rolesRaw)) {
+      const role = parseRoleRow<string, string, string, string>(r)
+      if (role !== null && role.id === rowId) {
+        roles[rowId] = role
+      } else {
+        const issues =
+          role === null
+            ? validateRole(r)
+                .issues.map((i) => i.message)
+                .join('; ')
+            : idIsNotKey(role.id)
+        this._reportPolicyError(new Error(`Invalid role "${rowId}": ${issues}`), rowId)
+        throw iamUnreadableRole('file', rowId, issues)
+      }
+    }
+
+    return {
+      policies,
+      roles,
+      ...parseFileAssignments<string, string>(this._rootField(parsed, 'assignments'), (rowId, reason) =>
+        this._reportPolicyError(new Error(`assignments[${rowId}]: ${reason}`), rowId),
+      ),
+      ...parseFileAttributes(this._rootField(parsed, 'attributes'), (rowId, reason) =>
+        this._reportPolicyError(new Error(`attributes[${rowId}]: ${reason}`), rowId),
+      ),
+    }
   }
 
   /** The on-disk shape: corrupt rows go back out verbatim, and the `corrupt*` markers never do. */
@@ -510,26 +741,28 @@ export class IamFileAdapter<
   }
 
   /**
-   * Flushes, and drops the cache if the flush fails so the next read reloads from disk.
-   * WARN: writes mutate `_cache` before flushing; a kept cache would serve a refused write and persist it later.
+   * Whether the store is no longer the file `baseStamp` was taken from: another adapter or process wrote it since.
+   * Never, when the driver cannot tell.
    */
-  private async _flushNow(): Promise<void> {
-    const state = this._cache
-    if (!state) {
-      // NOTE: not a defensive no-op. A null cache means an earlier flush in this chain failed and discarded the
-      // state this caller mutated, so its write is lost.
-      throwIamError('IAM_FILE_STATE_DISCARDED')
-    }
-    try {
-      await this._writeState(state)
-    } catch (err) {
-      // Only if nobody reloaded meanwhile; clobbering a fresh cache would force a reload on every later reader.
-      if (this._cache === state) this._cache = null
-      throw err
-    }
+  private async _changedSince(baseStamp: string | null): Promise<boolean> {
+    if (baseStamp === null) return false
+    return (await this._stampNow()) !== baseStamp
   }
 
-  private async _writeState(state: IamFile.IState<TAction, TResource, TRole, TScope>): Promise<void> {
+  /** The stamp of a file this write just made, which the store has once it is renamed into place. */
+  private async _stampOfWritten(path: string): Promise<string | null> {
+    const stat = this._fs.stat
+    return stat ? stampOf(await stat.call(this._fs, path)) : null
+  }
+
+  /**
+   * Writes `state` to the store, unless the store changed since `baseStamp`: then nothing is written and the answer is
+   * {@link STORE_CHANGED}. Otherwise the answer is the new store's stamp.
+   */
+  private async _writeState(
+    state: IamFile.IState<TAction, TResource, TRole, TScope>,
+    baseStamp: string | null,
+  ): Promise<string | null | typeof STORE_CHANGED> {
     await this._assertWithinRoot()
     // NOTE: non-recursive mkdir of the immediate parent only, so a typo'd `init.path` cannot build a deep tree.
     try {
@@ -549,6 +782,7 @@ export class IamFileAdapter<
     const data = JSON.stringify(this._serializableState(state), null, 2)
     const { chmod, stat } = this._fs
     const keepsOwnership = stat !== undefined && chmod !== undefined
+    if (await this._changedSince(baseStamp)) return STORE_CHANGED
     if (!this._fs.rename) {
       // WARN: no rename (test fake, browser shim) means an in-place write, which a crash can truncate. A write in place
       // keeps the mode, owner and group of a store that is there; only a new one is given its mode.
@@ -567,15 +801,16 @@ export class IamFileAdapter<
           throw err
         }
         if (keepsOwnership) await chmod.call(this._fs, this._path, 0o600)
-        return
+        return this._stampOfWritten(this._path)
       }
       if (keepsOwnership && (await this._storeOwnership()) === null) {
         await this._fs.writeFile(this._path, data, { encoding: 'utf8', mode: 0o600 })
         await chmod.call(this._fs, this._path, 0o600)
-        return
+        return this._stampOfWritten(this._path)
       }
       await this._fs.writeFile(this._path, data, 'utf8')
-      return
+      // WARN: another write between this one and the stat is taken for this one; writing in place cannot tell them apart.
+      return this._stampOfWritten(this._path)
     }
     // WARN: temp file then rename, so a crash mid-write leaves the old store, not a truncated one with no denies.
     const tmpPath = `${this._path}.${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}.tmp`
@@ -590,7 +825,15 @@ export class IamFileAdapter<
     } else {
       await this._fs.writeFile(tmpPath, data, 'utf8')
     }
+    const stamp = await this._stampOfWritten(tmpPath)
+    // Once more, as close to the rename as it gets, when the temp file can be taken away again.
+    const unlink = this._fs.unlink
+    if (unlink && (await this._changedSince(baseStamp))) {
+      await unlink.call(this._fs, tmpPath)
+      return STORE_CHANGED
+    }
     await this._fs.rename(tmpPath, this._path)
+    return stamp
   }
 
   /**
@@ -658,16 +901,18 @@ export class IamFileAdapter<
   /** Stores or overwrites a policy and flushes to disk. */
   async savePolicy(p: AccessControl.IPolicy<TAction, TResource, TRole>): Promise<void> {
     const row = iamSavablePolicyCopy('file', p)
-    const s = await this._loadState()
-    s.policies[row.id] = row
-    await this._flush()
+    await this._mutate((s) => {
+      s.policies[row.id] = row
+      return true
+    })
   }
 
   /** Removes a policy by ID and flushes to disk. */
   async deletePolicy(id: string): Promise<void> {
-    const s = await this._loadState()
-    delete s.policies[id]
-    await this._flush()
+    await this._mutate((s) => {
+      delete s.policies[id]
+      return true
+    })
   }
 
   /** Lists every role persisted on disk. */
@@ -688,9 +933,10 @@ export class IamFileAdapter<
   /** Stores or overwrites a role and flushes to disk. */
   async saveRole(r: AccessControl.IRole<TAction, TResource, TRole, TScope>): Promise<void> {
     const row = iamSavableRoleCopy('file', r)
-    const s = await this._loadState()
-    s.roles[row.id] = row
-    await this._flush()
+    await this._mutate((s) => {
+      s.roles[row.id] = row
+      return true
+    })
   }
 
   /**
@@ -698,7 +944,11 @@ export class IamFileAdapter<
    * NOTE: mirrors the SQL `ON DELETE CASCADE`; a kept orphan would re-grant a role later recreated under that id.
    */
   async deleteRole(id: string): Promise<void> {
-    const s = await this._loadState()
+    await this._mutate((s) => this._deleteRoleFrom(s, id))
+  }
+
+  /** {@link IamFileAdapter.deleteRole} on a draft. */
+  private _deleteRoleFrom(s: IamFile.IState<TAction, TResource, TRole, TScope>, id: string): boolean {
     delete s.roles[id]
     for (const [roleId, role] of Object.entries(s.roles)) {
       const stripped = iamRoleWithoutInherit(role, id)
@@ -717,7 +967,7 @@ export class IamFileAdapter<
       if (kept.length === 0) delete s.assignments[subjectId]
       else s.assignments[subjectId] = kept
     }
-    await this._flush()
+    return true
   }
 
   /** Throws when the subject's assignments row is corrupt; a partial role set is what makes a deny stop applying. */
@@ -751,16 +1001,15 @@ export class IamFileAdapter<
   async assignRole(id: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IAssignOptions): Promise<void> {
     iamAssertAssignableScope('file', scope)
     iamAssertNoAssignOptions('file', opts)
-    const s = await this._loadState()
-    this._assertReadableAssignments(s, id)
-    iamAssertRoleExists('file', Object.hasOwn(s.roles, roleId))
-    let entries = s.assignments[id]
-    if (!entries) {
-      entries = []
+    await this._mutate((s) => {
+      this._assertReadableAssignments(s, id)
+      iamAssertRoleExists('file', Object.hasOwn(s.roles, roleId))
+      // A copy, since the array is the state reads see until this write is on disk.
+      const entries = [...(s.assignments[id] ?? [])]
+      iamAddAssignmentIfAbsent(entries, roleId, scope)
       s.assignments[id] = entries
-    }
-    iamAddAssignmentIfAbsent(entries, roleId, scope)
-    await this._flush()
+      return true
+    })
   }
 
   /**
@@ -769,12 +1018,13 @@ export class IamFileAdapter<
    */
   async revokeRole(id: string, roleId: TRole, scope?: TScope): Promise<void> {
     iamAssertAssignableScope('file', scope, 'lookup')
-    const s = await this._loadState()
-    this._assertReadableAssignments(s, id)
-    const entries = s.assignments[id]
-    if (!entries) return
-    s.assignments[id] = iamFilterOutRoleAssignment(entries, roleId, scope)
-    await this._flush()
+    await this._mutate((s) => {
+      this._assertReadableAssignments(s, id)
+      const entries = s.assignments[id]
+      if (!entries) return false
+      s.assignments[id] = iamFilterOutRoleAssignment(entries, roleId, scope)
+      return true
+    })
   }
 
   /**
@@ -785,19 +1035,17 @@ export class IamFileAdapter<
   async updateAssignmentScope(id: string, roleId: TRole, fromScope?: TScope, toScope?: TScope): Promise<boolean> {
     iamAssertAssignableScope('file', fromScope, 'lookup')
     iamAssertAssignableScope('file', toScope)
-    const s = await this._loadState()
-    this._assertReadableAssignments(s, id)
-    const entries = s.assignments[id]
-    const entry = entries?.find((e) => e.role === roleId && e.scope === fromScope)
-    if (!entry) return false
-    // The target scope may already be granted; drop the source rather than duplicate it.
-    if (entries?.some((e) => e !== entry && e.role === roleId && e.scope === toScope)) {
-      s.assignments[id] = (entries ?? []).filter((e) => e !== entry)
-    } else {
-      entry.scope = toScope
-    }
-    await this._flush()
-    return true
+    return this._mutate((s) => {
+      this._assertReadableAssignments(s, id)
+      const entries = s.assignments[id] ?? []
+      const entry = entries.find((e) => e.role === roleId && e.scope === fromScope)
+      if (!entry) return false
+      // The target scope may already be granted; drop the source rather than duplicate it.
+      s.assignments[id] = entries.some((e) => e !== entry && e.role === roleId && e.scope === toScope)
+        ? entries.filter((e) => e !== entry)
+        : entries.map((e) => (e === entry ? withScope(e, toScope) : e))
+      return true
+    })
   }
 
   /** Fetches a subject's attribute bag, or `{}` when none is recorded; throws on a corrupt row. */
@@ -815,11 +1063,13 @@ export class IamFileAdapter<
   /** Shallow-merges an attribute patch into the subject's bag and flushes; replaces a corrupt row. */
   async setSubjectAttributes(id: string, attrs: IamPrimitives.Attributes): Promise<void> {
     iamAssertAttributesParam('file', id, attrs)
-    const s = await this._loadState()
-    s.corruptAttributes?.delete(id)
-    // NOTE: copy the patch too; `Object.assign` is shallow, so nested caller arrays would ride out on a later flush.
-    s.attributes[id] = Object.assign(Object.create(null), s.attributes[id] ?? {}, iamCopyAttributes(attrs))
-    await this._flush()
+    // NOTE: copy the patch too; `Object.assign` is shallow, so nested caller arrays would ride out on a later write.
+    const patch = iamCopyAttributes(attrs)
+    await this._mutate((s) => {
+      s.corruptAttributes?.delete(id)
+      s.attributes[id] = Object.assign(Object.create(null), s.attributes[id] ?? {}, patch)
+      return true
+    })
   }
 }
 
@@ -895,6 +1145,14 @@ function parseFileAttributes(
     out[rowId] = attrs
   }
   return { attributes: out, corruptAttributes }
+}
+
+/** `entry` moved to `scope`, as a new entry: the old one belongs to the state reads see until the write is on disk. */
+function withScope<TRole extends string, TScope extends string>(
+  entry: { role: TRole; scope?: TScope },
+  scope: TScope | undefined,
+): { role: TRole; scope?: TScope } {
+  return scope === undefined ? { role: entry.role } : { role: entry.role, scope }
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {

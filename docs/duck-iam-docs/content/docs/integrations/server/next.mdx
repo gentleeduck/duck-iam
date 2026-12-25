@@ -36,15 +36,24 @@ All four call `engine.can()` or `engine.permissions()`, so all four resolve the 
 ## Setup
 
 <Steps>
-<Step>Build the engine in a module the runtime can share</Step>
+<Step>Build one engine per process, on `globalThis`</Step>
 
 ```ts
 // lib/engine.ts
 import { IamEngine } from '@gentleduck/iam/core'
 import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
 
-export const engine = new IamEngine({ adapter: new IamMemoryAdapter() })
+// Next bundles this module once for each of the proxy, the Pages Router and the App Router, and under Turbopack
+// again for server components and actions. Kept on globalThis, every copy in the process uses the same engine.
+const shared = globalThis as typeof globalThis & { duckIamEngine?: IamEngine }
+shared.duckIamEngine ??= new IamEngine({ adapter: new IamMemoryAdapter() })
+
+export const engine: IamEngine = shared.duckIamEngine
 ```
+
+A module-scope `export const engine = new IamEngine(...)` gives each bundle an engine of its own, with its own caches. An `engine.admin` write clears only its own, so a revoke through the admin handlers stays granted in the proxy and the server components until their `cacheTTL` runs out, 60 seconds by default. Over the memory adapter each copy even has its own store, and over the [file adapter](/duck-iam/integrations/adapters/file) up to 6.0.1 each kept its own copy of the file. Up to 6.0.1 this page showed the module-scope engine.
+
+That covers everything on the nodejs runtime: the proxy (`proxy.ts` in Next 16, or a middleware with `runtime: 'nodejs'`), route handlers, server components, server actions and the Pages Router. Edge middleware runs in a realm of its own and cannot share it. Give the engine there a short `cacheTTL`, such as 5 seconds, or an [invalidator](/duck-iam/integrations/invalidators/redis) whose bus reaches it, so a write made on the nodejs side reaches the gate.
 
 <Step>Write one `getUserId` and reuse it</Step>
 

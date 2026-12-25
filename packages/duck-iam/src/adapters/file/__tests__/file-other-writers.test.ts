@@ -1,0 +1,354 @@
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { IamEngine } from '../../../core/engine'
+import { hasIamErrorCode } from '../../../core/errors'
+import { type IamFile, IamFileAdapter } from '../index'
+
+// A file store read by more than one adapter. Up to 6.0.1 each adapter read the file once and then answered from its
+// own copy until the process ended: a revoke made by another process, or by another adapter over the same file in this
+// one (a Next app holds one per bundle), was honored with no time limit, through cacheTTL, an invalidator and
+// engine.cache.invalidate(). A write from such a copy then put the revoked grant back on disk. And a write changed
+// the copy before it was on disk, so a read in between answered from a write that could still fail.
+
+const PATH = '/data/iam.json'
+const ROOT = '/data'
+
+const viewer = { id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] }
+const POST = { attributes: {}, type: 'post' as const }
+
+/** One disk, which several drivers can share, as several processes share one filesystem. */
+function makeDisk(store: Record<string, unknown>) {
+  const files = new Map<string, { data: string; ino: number; mtimeMs: number }>()
+  let ino = 1
+  let clock = 1_000
+  const put = (path: string, data: string) => files.set(path, { data, ino: ino++, mtimeMs: clock++ })
+  put(PATH, JSON.stringify(store))
+  const missing = (): never => {
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+  }
+  /** A driver over this disk; `stamps: false` reports no inode, size or mtime, as many test fakes. */
+  const driver = (opts: { stamps?: boolean } = {}): IamFile.IFS & { reads: number } => {
+    const fs = {
+      async mkdir() {
+        throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' })
+      },
+      reads: 0,
+      async readFile(path: string) {
+        fs.reads++
+        return (files.get(path) ?? missing()).data
+      },
+      async rename(from: string, to: string) {
+        const file = files.get(from) ?? missing()
+        files.delete(from)
+        files.set(to, file)
+      },
+      async writeFile(path: string, data: string) {
+        put(path, data)
+      },
+      ...(opts.stamps !== false && {
+        async stat(path: string) {
+          const file = files.get(path) ?? missing()
+          return { ino: file.ino, mode: 0o600, mtimeMs: file.mtimeMs, size: file.data.length }
+        },
+      }),
+    }
+    return fs
+  }
+  const read = () => JSON.parse((files.get(PATH) ?? missing()).data)
+  return { driver, files, put, read }
+}
+
+const seeded = {
+  assignments: { alice: [{ role: 'viewer' }] },
+  attributes: {},
+  policies: {},
+  roles: { viewer },
+}
+
+let warn: ReturnType<typeof vi.spyOn>
+beforeEach(() => {
+  warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+})
+afterEach(() => {
+  warn.mockRestore()
+})
+
+describe('a file store another process writes', () => {
+  it('a reader sees the revoke at its next adapter call', async () => {
+    const disk = makeDisk(seeded)
+    const writer = new IamFileAdapter({ fs: disk.driver(), path: PATH, rootDir: ROOT })
+    const reader = new IamFileAdapter({ fs: disk.driver(), path: PATH, rootDir: ROOT })
+    expect(await reader.getSubjectRoles('alice')).toEqual(['viewer'])
+
+    await writer.revokeRole('alice', 'viewer')
+
+    expect(await reader.getSubjectRoles('alice')).toEqual([])
+  })
+
+  it('a reader engine sees it once its cache entry goes, by engine.cache.invalidate() or cacheTTL', async () => {
+    const disk = makeDisk(seeded)
+    const writer = new IamEngine({ adapter: new IamFileAdapter({ fs: disk.driver(), path: PATH, rootDir: ROOT }) })
+    const reader = new IamEngine({ adapter: new IamFileAdapter({ fs: disk.driver(), path: PATH, rootDir: ROOT }) })
+    expect(await reader.can('alice', 'read', POST)).toBe(true)
+
+    await writer.admin.revokeRole('alice', 'viewer')
+    reader.cache.invalidate()
+
+    expect(await reader.can('alice', 'read', POST)).toBe(false)
+  })
+
+  it('a write from a process that read before the revoke does not put the grant back', async () => {
+    const disk = makeDisk(seeded)
+    const writer = new IamFileAdapter({ fs: disk.driver(), path: PATH, rootDir: ROOT })
+    const stale = new IamFileAdapter({ fs: disk.driver(), path: PATH, rootDir: ROOT })
+    expect(await stale.getSubjectRoles('alice')).toEqual(['viewer'])
+
+    await writer.revokeRole('alice', 'viewer')
+    await stale.assignRole('bob', 'viewer')
+
+    expect(disk.read().assignments).toEqual({ alice: [], bob: [{ role: 'viewer' }] })
+  })
+
+  it.each([
+    ['while it makes the folder, before its temp file', 'mkdir', false],
+    ['while it writes its temp file, before the rename', 'temp', true],
+  ])('a write that another process races %s writes again on top of it', async (_when, at, unlinks) => {
+    const disk = makeDisk(seeded)
+    const other = new IamFileAdapter({ fs: disk.driver(), path: PATH, rootDir: ROOT })
+    const fs = disk.driver()
+    if (unlinks) {
+      fs.unlink = async (path: string) => void disk.files.delete(path)
+    }
+    let raced = false
+    const race = async () => {
+      if (raced) return
+      raced = true
+      await other.revokeRole('alice', 'viewer')
+    }
+    const { mkdir, writeFile } = fs
+    fs.mkdir = async (path: string) => {
+      if (at === 'mkdir') await race()
+      return mkdir.call(fs, path)
+    }
+    fs.writeFile = async (path, data, options) => {
+      await writeFile.call(fs, path, data, options)
+      if (at === 'temp' && path.endsWith('.tmp')) await race()
+    }
+    const adapter = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    await adapter.getSubjectRoles('alice')
+
+    await adapter.assignRole('bob', 'viewer')
+
+    expect(raced).toBe(true)
+    expect(disk.read().assignments).toEqual({ alice: [], bob: [{ role: 'viewer' }] })
+    expect([...disk.files.keys()]).toEqual([PATH])
+  })
+
+  it('refuses a write while the file keeps changing under it, and writes nothing', async () => {
+    const disk = makeDisk(seeded)
+    const fs = disk.driver()
+    const unlinked: string[] = []
+    fs.unlink = async (path: string) => {
+      unlinked.push(path)
+      disk.files.delete(path)
+    }
+    // Someone rewrites the store, unchanged, while every temp file is written.
+    const writeFile = fs.writeFile
+    fs.writeFile = async (path, data, options) => {
+      await writeFile.call(fs, path, data, options)
+      if (path.endsWith('.tmp')) disk.put(PATH, JSON.stringify(seeded))
+    }
+    const adapter = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+
+    const err = await adapter.assignRole('bob', 'viewer').then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+
+    expect(hasIamErrorCode(err, 'IAM_FILE_STORE_CHANGED')).toBe(true)
+    expect(disk.read().assignments).toEqual(seeded.assignments)
+    expect([...disk.files.keys()]).toEqual([PATH])
+    expect(unlinked).toHaveLength(5)
+  })
+
+  it('re-runs the write on what is on disk, so it refuses a role deleted meanwhile', async () => {
+    const disk = makeDisk(seeded)
+    const writer = new IamFileAdapter({ fs: disk.driver(), path: PATH, rootDir: ROOT })
+    const stale = new IamFileAdapter({ fs: disk.driver(), path: PATH, rootDir: ROOT })
+    await stale.listRoles()
+
+    await writer.deleteRole('viewer')
+    const err = await stale.assignRole('bob', 'viewer').then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+
+    expect(hasIamErrorCode(err, 'IAM_ROLE_NOT_FOUND')).toBe(true)
+    expect(disk.read().roles).toEqual({})
+  })
+
+  it('a driver that reports no inode, size or mtime reads once per adapter, as up to 6.0.1', async () => {
+    const disk = makeDisk(seeded)
+    const fs = disk.driver({ stamps: false })
+    const adapter = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    await adapter.getSubjectRoles('alice')
+    await adapter.getSubjectRoles('alice')
+    expect(fs.reads).toBe(1)
+    // A new adapter still reads the file, so a hand edit is picked up by the next one.
+    disk.put(PATH, JSON.stringify({ ...seeded, assignments: {} }))
+    expect(await new IamFileAdapter({ fs, path: PATH, rootDir: ROOT }).getSubjectRoles('alice')).toEqual([])
+  })
+
+  it('reads the file again only when it changed', async () => {
+    const disk = makeDisk(seeded)
+    const fs = disk.driver()
+    const adapter = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    await Promise.all([adapter.getSubjectRoles('alice'), adapter.listRoles(), adapter.listPolicies()])
+    await adapter.getSubjectRoles('alice')
+    expect(fs.reads).toBe(1)
+  })
+})
+
+describe('adapters over one file in one process', () => {
+  // A driver with no inode or mtime, so only the shared state can make them agree.
+  it('share what they read and write', async () => {
+    const disk = makeDisk(seeded)
+    const fs = disk.driver({ stamps: false })
+    const a = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    const b = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    expect(await b.getSubjectRoles('alice')).toEqual(['viewer'])
+
+    await a.revokeRole('alice', 'viewer')
+
+    expect(await b.getSubjectRoles('alice')).toEqual([])
+  })
+
+  it('a write through one does not put back a revoke made through the other', async () => {
+    const disk = makeDisk(seeded)
+    const fs = disk.driver({ stamps: false })
+    const a = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    const b = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    await b.getSubjectRoles('alice')
+
+    await a.revokeRole('alice', 'viewer')
+    await b.assignRole('bob', 'viewer')
+
+    expect(disk.read().assignments).toEqual({ alice: [], bob: [{ role: 'viewer' }] })
+  })
+
+  it('two writes at once, one through each, both land', async () => {
+    const disk = makeDisk(seeded)
+    const fs = disk.driver({ stamps: false })
+    const a = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    const b = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+
+    await Promise.all([a.assignRole('bob', 'viewer'), b.assignRole('carol', 'viewer')])
+
+    expect(Object.keys(disk.read().assignments).sort()).toEqual(['alice', 'bob', 'carol'])
+  })
+
+  it('share it whether given the module namespace of node:fs/promises or its CommonJS exports', async () => {
+    const disk = makeDisk(seeded)
+    const exportsObject = disk.driver({ stamps: false })
+    const namespace = { ...exportsObject, default: exportsObject }
+    const a = new IamFileAdapter({ fs: namespace, path: PATH, rootDir: ROOT })
+    const b = new IamFileAdapter({ fs: exportsObject, path: PATH, rootDir: ROOT })
+    await b.getSubjectRoles('alice')
+
+    await a.revokeRole('alice', 'viewer')
+
+    expect(await b.getSubjectRoles('alice')).toEqual([])
+  })
+
+  it('each checks its own rootDir before it answers from what another read', async () => {
+    const disk = makeDisk(seeded)
+    const fs = disk.driver()
+    fs.realpath = async (path: string) => (path === ROOT ? ROOT : '/elsewhere/iam.json')
+    const open = new IamFileAdapter({ fs, path: PATH })
+    const rooted = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    expect(await open.getSubjectRoles('alice')).toEqual(['viewer'])
+
+    const err = await rooted.getSubjectRoles('alice').then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+
+    expect(hasIamErrorCode(err, 'IAM_FILE_PATH_INVALID')).toBe(true)
+  })
+})
+
+describe('a write, until it is on disk', () => {
+  it('leaves reads answering from what is on disk, and changes them once the rename is done', async () => {
+    const disk = makeDisk(seeded)
+    const fs = disk.driver()
+    const rename = fs.rename?.bind(fs)
+    let renaming: () => void = () => {}
+    const atRename = new Promise<void>((reached) => {
+      fs.rename = (from: string, to: string) =>
+        new Promise<void>((done) => {
+          reached()
+          renaming = () => void rename?.(from, to).then(done)
+        })
+    })
+    const adapter = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    await adapter.getSubjectRoles('alice')
+
+    const revoke = adapter.revokeRole('alice', 'viewer')
+    await atRename
+    expect(await adapter.getSubjectRoles('alice')).toEqual(['viewer'])
+
+    renaming()
+    await revoke
+    expect(await adapter.getSubjectRoles('alice')).toEqual([])
+  })
+
+  it('that fails leaves nothing behind in memory', async () => {
+    const disk = makeDisk(seeded)
+    const fs = disk.driver({ stamps: false })
+    fs.rename = async () => {
+      throw new Error('disk full')
+    }
+    const adapter = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    await adapter.getSubjectRoles('alice')
+
+    await expect(adapter.revokeRole('alice', 'viewer')).rejects.toThrow('disk full')
+
+    expect(await adapter.getSubjectRoles('alice')).toEqual(['viewer'])
+  })
+})
+
+describe('the real node:fs/promises', () => {
+  it('two processes on one file: a revoke reaches the other, and its write keeps it', async () => {
+    const nodeFs = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const dir = await nodeFs.mkdtemp(join(tmpdir(), 'duck-iam-file-writers-'))
+    try {
+      const path = join(dir, 'iam.json')
+      await nodeFs.writeFile(path, JSON.stringify(seeded))
+      // Two drivers that are not the same object, as two processes have two copies of the module.
+      const driver = (): IamFile.IFS => ({
+        chmod: nodeFs.chmod,
+        mkdir: nodeFs.mkdir,
+        readFile: nodeFs.readFile,
+        realpath: nodeFs.realpath,
+        rename: nodeFs.rename,
+        stat: nodeFs.stat,
+        unlink: nodeFs.unlink,
+        writeFile: nodeFs.writeFile,
+      })
+      const writer = new IamFileAdapter({ fs: driver(), path, rootDir: dir })
+      const reader = new IamFileAdapter({ fs: driver(), path, rootDir: dir })
+      expect(await reader.getSubjectRoles('alice')).toEqual(['viewer'])
+
+      await writer.revokeRole('alice', 'viewer')
+      expect(await reader.getSubjectRoles('alice')).toEqual([])
+      await reader.assignRole('bob', 'viewer')
+
+      const onDisk = JSON.parse(await nodeFs.readFile(path, 'utf8'))
+      expect(onDisk.assignments).toEqual({ alice: [], bob: [{ role: 'viewer' }] })
+      expect(await nodeFs.readdir(dir)).toEqual(['iam.json'])
+    } finally {
+      await nodeFs.rm(dir, { force: true, recursive: true })
+    }
+  })
+})

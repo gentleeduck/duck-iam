@@ -409,7 +409,7 @@ const adapter = new IamFileAdapter({
 | `onPolicyError` | no | `(err, { adapter: 'file', rowId }) => void`. Called for every malformed row. Without it the row is named through `console.warn`. |
 
 `IamFile.IFS` (`src/adapters/file/index.ts`) needs `readFile`, `writeFile`
-and `mkdir`; `realpath`, `lstat`, `rename`, `stat`, `chmod` and `chown` are optional and
+and `mkdir`; `realpath`, `lstat`, `rename`, `stat`, `chmod`, `chown` and `unlink` are optional and
 each disables a protection when absent. With `realpath` and `rootDir`, `lstat`
 tells a link whose target is not there yet from nothing at all, and the adapter
 refuses such a link with `IAM_FILE_PATH_INVALID` `reason: 'dangling-symlink'`;
@@ -436,15 +436,27 @@ is a global grant; `scope` must be a non-empty string when present.
 
 ### Load-time behaviour
 
-`_loadState` (`src/adapters/file/index.ts`) dedupes concurrent loads through
-`_loadInFlight` and clears that latch on **any** throw, so a symlink-escape or a
-read error cannot pin the adapter in permanent failure until restart.
+Every call goes through `_base` (`src/adapters/file/index.ts`). It stats the
+store and reads it again when its stamp, the inode, size and `mtimeMs`, differs
+from the one the state was read at. Every adapter over one path and one driver
+in the realm shares that state, the read in flight and the write chain, through
+a registry on `globalThis` under `Symbol.for('@gentleduck/iam/file-store/v1')`,
+held weakly so a path no adapter uses any more is collected. A module namespace
+and the CommonJS exports behind it count as one driver. Reads that find the
+same stamp share one `readFile`; a failed read is not kept, so a
+symlink-escape or a read error cannot pin the adapter in permanent failure.
+Each adapter runs its own `rootDir` check before it answers from a state
+another one read. A driver whose `stat` reports neither `size` nor `mtimeMs`,
+or that has no `stat`, gives no stamp: then each adapter reads the file once,
+as up to 6.0.1, when the adapter read the file once with every driver and a
+process never saw another's write, invalidator and `engine.cache.invalidate()`
+included.
 
 | On disk | Result |
 | --- | --- |
 | File absent (`ENOENT`) | Empty null-prototype state, cached. |
 | Any other read error | Throws `IAM_FILE_READ_FAILED` (`{ code, detail }`). |
-| Not JSON | Throws `IAM_FILE_STORE_CORRUPT` (`{ path, reason: 'parse-failed' }`). Restore the file from a backup. The cache is never set to `{}` — a later flush would erase a recoverable file. |
+| Not JSON | Throws `IAM_FILE_STORE_CORRUPT` (`{ path, reason: 'parse-failed' }`). Restore the file from a backup. The cache is never set to `{}` — a later write would erase a recoverable file. A write starts from the file, so it throws too. |
 | Root is an array/null/scalar | Throws `IAM_FILE_STORE_CORRUPT` (`{ path, reason: 'not-object', got }`). |
 | `policies`, `roles`, `assignments` or `attributes` field is not an object | Throws `IAM_FILE_STORE_FIELD_INVALID` (`{ field, got }`). Treating a corrupt `policies` field as `{}` would report zero policies, which reads as "no denies exist"; a corrupt `assignments` or `attributes` would take away what those denies look at. |
 | One malformed policy row | Reported, then throws `IAM_UNREADABLE_POLICY`. |
@@ -463,7 +475,7 @@ makes `getSubjectRoles` and `getSubjectScopedRoles` throw, and `assignRole`,
 back a row missing the entry nobody could read. Repair that one by editing the
 file — the raw row is still there.
 
-The raw corrupt value is written back out verbatim on every flush
+The raw corrupt value is written back out verbatim on every write
 (`_serializableState`, `src/adapters/file/index.ts`) and the marker itself
 never reaches the file — otherwise an unrelated write would quietly repair a
 store the adapter had refused to read, and the `Map` would serialise as `{}` (it
@@ -475,10 +487,9 @@ swept them.
 
 `getSubjectAttributes` (`src/adapters/file/index.ts`) returns
 `iamCopyAttributes(s.attributes[id])`, not the cached object itself. That
-matters more here than on any other adapter: `_loadState` caches parsed state
-for the process's lifetime, so the bag in `_cache` *is* the store, and every
-flush serialises the whole cache — an edit to a returned bag would have reached
-disk on the next write of any kind, for any subject. The copy is the same
+matters more here than on any other adapter: the shared state *is* the store,
+and every write serialises the whole of it — an edit to a returned bag would
+have reached disk on the next write of any kind, for any subject. The copy is the same
 one-level-into-each-value rebuild described in §3, so nothing mutable is shared.
 Measured: pushing to a returned `groups` array and reassigning a returned scalar
 both leave the stored bag intact.
@@ -491,15 +502,17 @@ so an array you pass in and then mutate does not follow into the store.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Loaded: _loadState
-    Loaded --> Mutated: write method mutates _cache
-    Mutated --> Queued: _flush chains onto _flushChain
-    Queued --> Writing: _flushNow
-    Writing --> Loaded: writeFile tmp + rename ok
-    Writing --> Discarded: driver threw
-    Discarded --> Loaded: next read reloads from disk
-    Discarded --> Rejected: a flush already queued behind this one
-    Rejected --> [*]: throws IAM_FILE_STATE_DISCARDED
+    [*] --> Queued: _mutate chains onto the shared chain
+    Queued --> Based: _base stats, rereads a changed file
+    Based --> Drafted: apply on draftOf(state)
+    Drafted --> Writing: _writeState
+    Writing --> Based: store changed since the base, attempt under 5
+    Writing --> Refused: store changed, fifth attempt
+    Writing --> Swapped: writeFile tmp + rename ok
+    Writing --> Failed: driver threw
+    Swapped --> [*]: the draft becomes the shared state
+    Failed --> [*]: the shared state is as it was
+    Refused --> [*]: throws IAM_FILE_STORE_CHANGED
 ```
 
 With `rename` available, `_writeState` (`src/adapters/file/index.ts`) writes
@@ -531,34 +544,34 @@ are not copied. Without `rename`, a write in place keeps an existing store's
 mode, owner and group, and a new store is created `0600` when the driver has
 the pair.
 
-A **failed** flush discards `_cache` (`_flushNow`,
-`src/adapters/file/index.ts`). Before that, a rejected write left its
-mutation in memory: the caller was told the write failed, with the driver's
-`ENOSPC` on the rejection, and the adapter then answered every later read as
-though it had succeeded. Worse, the next successful write of any kind
-serialises the whole cache, so an unrelated `assignRole` for another subject
-committed the refused grant to disk permanently. Measured: after a failed
-`assignRole('u2')` and a later successful `assignRole('u3')`, the file held u1,
-u2 and u3.
-
-The cost of that fix is one behaviour worth knowing. A write already **queued**
-behind a failing one mutated the cache that was discarded, so it is neither on
-disk nor replayable — it rejects with `IAM_FILE_STATE_DISCARDED`. Issue it again.
-
-Reporting success there would be the lie. A write *issued* after the failure
-reloads from disk and succeeds normally.
+A write builds its change on a copy (`draftOf`, `_mutate`,
+`src/adapters/file/index.ts`) and makes the copy the shared state only after
+the rename, so a read in between answers from what is on disk, and a **failed**
+write leaves nothing in memory. Up to 6.0.1 a write changed the cache first:
+a read in between answered from a write that could still fail, and a failed
+write discarded the cache, so a write queued behind it rejected with
+`IAM_FILE_STATE_DISCARDED`. That code is no longer thrown by the file
+adapter; a queued write now starts from the file and lands. Before the discard
+was added, a rejected write even stayed in memory and an unrelated later write
+committed it to disk.
 
 ### Concurrency
 
-`_flushChain` serialises flushes so one write/rename pair completes before the
-next begins, and at most one `.tmp` file exists at a time. It does **not** make
-two concurrent writes independent: `_flushNow` serialises the live `_cache` at
-flush time, not at issue time, so both concurrent writers' mutations are in both
-payloads. Asserting on final file contents cannot detect a deleted flush chain;
-what serialisation buys is that a reader never observes the store mid-swap.
+The shared chain serialises writes in the realm, so one write/rename pair
+completes before the next begins, and at most one `.tmp` file exists at a time.
+Each write starts from `_base`, so writes through two adapters over one file in
+one process both land.
 
-Across processes there is no coordination at all. Two `IamFileAdapter`s on one
-path will each rewrite the whole file from their own cache.
+Across processes there is no lock. A write stats the store before it writes its
+temp file, and again before the rename when the driver has `unlink`; when the
+store's stamp is not its base's, it removes the temp file and starts over from
+the file as it is, up to `MAX_WRITE_ATTEMPTS` (5), then throws
+`IAM_FILE_STORE_CHANGED` (`{ path, attempts }`, 409) and writes nothing. So a
+write from a process that read the file before another's revoke does not put
+the grant back. A write that lands between the last stat and the rename can
+still be lost, and a write in place by another program that keeps the size
+within the mtime's resolution is not seen. Up to 6.0.1 two adapters on one path
+each rewrote the whole file from their own copy.
 
 ---
 

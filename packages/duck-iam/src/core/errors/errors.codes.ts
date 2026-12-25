@@ -142,6 +142,7 @@ export const IAM_ERRORS = {
   IAM_FILE_READ_FAILED: fault<{ code: string; detail: string }>(500),
   IAM_FILE_STORE_CORRUPT: detail<{ path: string; reason: 'parse-failed' | 'not-object'; got?: string }>(500),
   IAM_FILE_STATE_DISCARDED: 500,
+  IAM_FILE_STORE_CHANGED: detail<{ path: string; attempts: number }>(409),
   IAM_FILE_MKDIR_FAILED: detail<{ path: string; code: string }>(500),
   IAM_FILE_ASSIGNMENTS_CORRUPT: detail<{ subjectId: string }>(500),
   IAM_HTTP_ID_INVALID: detail<{

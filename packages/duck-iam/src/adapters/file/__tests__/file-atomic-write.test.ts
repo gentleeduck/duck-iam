@@ -1,7 +1,6 @@
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { hasIamErrorCode } from '../../../core/errors'
 import { type IamFile, IamFileAdapter } from '../index'
 
 const ROOT = '/store'
@@ -431,21 +430,21 @@ describe('concurrent flushes are serialised', () => {
     }
   }
 
-  // Both writes share one cache object, so the queued flush must not carry the failed write's mutation to disk.
-  it('a write queued behind a failed one is refused rather than handed the failed state', async () => {
+  // Each write builds its own copy, so the queued one must not carry the failed write's change to disk.
+  it('a write queued behind a failed one lands without the failed one in it', async () => {
     const { files, fs } = fakeFs(true)
     const adapter = new IamFileAdapter({ fs: flakyOnce(fs), path: PATH, rootDir: ROOT })
-    // Issued together, so the second flush is queued on the chain behind the failing one.
+    // Issued together, so the second write is queued on the chain behind the failing one.
     const [doomed, queued] = await Promise.allSettled([
       adapter.savePolicy({ ...policy, id: 'doomed' }),
       adapter.savePolicy({ ...policy, id: 'queued' }),
     ])
     expect(doomed.status).toBe('rejected')
     expect(doomed.status === 'rejected' && String(doomed.reason)).toContain('transient')
-    // Its mutation lives in the discarded state, so it must not report success.
-    expect(queued.status).toBe('rejected')
-    expect(queued.status === 'rejected' && hasIamErrorCode(queued.reason, 'IAM_FILE_STATE_DISCARDED')).toBe(true)
-    expect(files.get(PATH)).toBeUndefined()
+    // Up to 6.0.1 both shared one changed state, so the queued write was refused with IAM_FILE_STATE_DISCARDED.
+    expect(queued.status).toBe('fulfilled')
+    expect(Object.keys(JSON.parse(files.get(PATH) ?? '{}').policies)).toEqual(['queued'])
+    expect(await adapter.getPolicy('doomed')).toBeNull()
   })
 
   it('a write issued after a failure succeeds, and the refused write is not in it', async () => {

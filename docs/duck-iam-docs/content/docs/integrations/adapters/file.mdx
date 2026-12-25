@@ -4,7 +4,7 @@ description: Single-JSON-file adapter for CLIs, dev fixtures, and single-process
 section: Integrations
 ---
 
-`IamFileAdapter` persists the whole authorization store as one human-editable JSON file. It reads through an in-memory cache and rewrites the entire document on every mutation, which makes it ideal for a CLI that ships pre-baked policies or a fixture committed to a repo, and unsuitable for anything with two writers.
+`IamFileAdapter` persists the whole authorization store as one human-editable JSON file. It reads through an in-memory copy, which it reads again whenever the file changed, and rewrites the entire document on every mutation. That makes it ideal for a CLI that ships pre-baked policies or a fixture committed to a repo, and a poor fit for anything that writes often from more than one process.
 
 ## Install
 
@@ -106,12 +106,17 @@ export interface IFS {
   lstat?(path: string): Promise<{ isSymbolicLink(): boolean }>
   /** Optional. Its absence turns the tmp-file-plus-rename write into an in-place overwrite. */
   rename?(from: string, to: string): Promise<void>
-  /** Optional, used with chmod. Without both, a write gives the store the driver's default mode. */
-  stat?(path: string): Promise<{ mode: number; uid?: number; gid?: number }>
+  /**
+   * Optional, used with chmod. Without both, a write gives the store the driver's default mode.
+   * `ino`, `size` and `mtimeMs` tell the adapter that the file changed since it read it.
+   */
+  stat?(path: string): Promise<{ mode: number; uid?: number; gid?: number; ino?: number; size?: number; mtimeMs?: number }>
   /** Optional, used with stat. Sets the temp file's mode before the rename. */
   chmod?(path: string, mode: number): Promise<void>
   /** Optional, used with stat and chmod. Gives the temp file the store's owner and group before the rename. */
   chown?(path: string, uid: number, gid: number): Promise<void>
+  /** Optional. Removes the temp file when the store changed while it was written, so the write can start again. */
+  unlink?(path: string): Promise<void>
 }
 ```
 
@@ -120,7 +125,8 @@ Each optional member disables a protection when absent, which is the reason to p
 A driver that adds `stat` and `chmod` takes on a few things with them:
 
 - **`writeFile` gets an options object** for a file it creates, `{ encoding: 'utf8', mode }`, instead of `'utf8'`, so it has to accept both.
-- **Errors fail the write.** An error from `stat` other than `ENOENT`, or from `chmod`, rejects the admin call, and the adapter discards its cache as for any failed write. A refused `chown` does not: the store loses its group bits instead.
+- **Errors fail the write.** An error from `stat` other than `ENOENT`, or from `chmod`, rejects the admin call, and as for any failed write nothing of it stays in memory. An error from `stat` fails a read too, with `IAM_FILE_READ_FAILED`, since the adapter stats the store on every call. A refused `chown` does not fail the write: the store loses its group bits instead.
+- **`stat` should report `size` and `mtimeMs`,** as `node:fs/promises` does, and `ino` too. Without them the adapter cannot see that another process or another adapter wrote the file, and reads it once, as up to 6.0.1.
 - **The temp file is only as narrow as the driver makes it.** The adapter creates it with the owner's bits alone and widens it to the store's mode after `chown`, but a `writeFile` that ignores `mode` leaves it at the driver's default until the `chmod`.
 - **`stat` should report `uid` and `gid`.** Without `gid` the adapter cannot tell whether the temp file is in the store's group, so the store loses its group bits at every write.
 
@@ -213,7 +219,7 @@ Points that matter when you edit it by hand:
 - **`policies` and `roles` are keyed by id**, and the adapter reads rows back by their *map key*, not by the `id` field inside the row. Keep them the same: a row whose `id` is not its key is refused like a broken row, so the file does not load and every check is denied until you fix it. It used to load, and a role block copied under a new key that kept the old `id` replaced the original for everyone who held it.
 - **Assignments carry the scope inline.** An entry with no `scope` is a global grant and surfaces through `getSubjectRoles`; an entry with a `scope` surfaces only through `getSubjectScopedRoles`. A `scope` must be a non-empty string when present.
 - **Missing top-level keys are fine.** `{}` is a valid store; every map that is absent or `null` defaults to empty with no warning.
-- **A hand edit is picked up on the next load, not immediately.** Once the adapter has read the file it serves from its in-memory cache until the process restarts, and the next write overwrites your edit with the cached state. Edit while the process is stopped.
+- **A hand edit is picked up at the next adapter call.** The adapter stats the file on every call and reads it again when its inode, size or modification time changed, and a write starts from the file as it is, so it keeps your edit. The engine's caches still answer until their entries expire after `cacheTTL`, or until `engine.cache.invalidate()`. With a driver that has no `stat`, or whose `stat` reports no `size` or `mtimeMs`, the adapter reads the file once and the next write overwrites your edit: edit while the process is stopped. Up to 6.0.1 that was so with every driver.
 - **A damaged attributes or assignments row is written back verbatim.** The `corruptAttributes` and `corruptAssignments` markers are runtime-only and never reach the file; the raw value stays exactly as it was on every flush. Otherwise an unrelated write would quietly repair a store the adapter had refused to read.
 
 ## Loading and validation
@@ -237,7 +243,7 @@ Every read goes through `_loadState`, which is where the adapter decides what to
     ROWS -- "all good" --> PARSE["parse assignments and attributes, mark the subject of a bad row"]
     PARSE --> CACHE["cache the state"]`} />
 
-Reading the branches from the top: the containment check runs first, so a hostile symlink is rejected before any bytes are read. `ENOENT` is the only recoverable read error - a genuinely missing file becomes an empty store. Any other errno (`EACCES`, `EISDIR`, `EIO`) throws `IAM_FILE_READ_FAILED` (`meta: { code, detail }`) rather than presenting an empty store, because an empty store means "deny everything" under `defaultEffect: 'deny'` and "allow everything" under `'allow'`. A file that exists but is not parseable JSON, or whose root is not an object, throws `IAM_FILE_STORE_CORRUPT` (`meta: { path, reason: 'parse-failed' | 'not-object', got? }`) and - crucially - does **not** populate the cache, so a later `_flush` cannot overwrite a recoverable file. A bad policy or role row throws the same way, with the cache left empty.
+Reading the branches from the top: the containment check runs first, so a hostile symlink is rejected before any bytes are read. `ENOENT` is the only recoverable read error - a genuinely missing file becomes an empty store. Any other errno (`EACCES`, `EISDIR`, `EIO`) throws `IAM_FILE_READ_FAILED` (`meta: { code, detail }`) rather than presenting an empty store, because an empty store means "deny everything" under `defaultEffect: 'deny'` and "allow everything" under `'allow'`. A file that exists but is not parseable JSON, or whose root is not an object, throws `IAM_FILE_STORE_CORRUPT` (`meta: { path, reason: 'parse-failed' | 'not-object', got? }`) and - crucially - does **not** populate the cache, so a later write cannot overwrite a recoverable file: a write starts from the file, so it throws too. A bad policy or role row throws the same way, with the cache left empty.
 
 ### What happens to bad data
 
@@ -274,17 +280,20 @@ Every mutation is a full read-modify-write of the entire document.
     participant C as "in-memory cache"
     participant F as "fs driver"
     E->>A: "savePolicy(policy)"
-    A->>C: "_loadState()"
-    C-->>A: "cached state, or read from disk"
-    A->>C: "state.policies[id] = policy"
+    A->>F: "stat(path)"
+    A->>C: "the state, read again if the file changed"
+    C-->>A: "the state as it is on disk"
+    A->>A: "copy of the state, with the policy"
     A->>A: "_assertWithinRoot() via realpath"
     A->>F: "mkdir(parentDir) - non recursive"
     F-->>A: "EEXIST is the happy path"
-    A->>F: "writeFile(path + .tmp, JSON.stringify(state, null, 2))"
+    A->>F: "writeFile(path + .tmp, JSON.stringify(copy, null, 2))"
+    A->>F: "stat(path) - changed? unlink the tmp and start again"
     A->>F: "rename(tmp, path) - when the driver has it"
     F-->>A: "ok"
+    A->>C: "the copy becomes the state"
     A-->>E: "resolved"
-    Note over A,C: "a rejected flush discards the cache instead of serving it"`} />
+    Note over A,C: "a rejected write leaves the state as it was"`} />
 
 When the driver exposes `rename`, the write is not an overwrite: the adapter writes `${path}.<base36-time>-<random>.tmp` and renames it over the store, so a crash mid-write leaves the previous file intact rather than a truncated one that would load as zero policies - that is, as if every deny had been deleted. Without `rename` it writes in place, which a crash can truncate. That is the reason to pass the real `node:fs/promises`.
 
@@ -296,23 +305,31 @@ Three consequences either way:
 
 - **Write cost is proportional to the whole store, not the change.** Assigning one role serialises every policy, role, assignment, and attribute. A store with thousands of policies pays that on every admin call.
 - **The realpath containment check runs on every write**, not only the first, so a file swapped for a symlink after startup cannot steer later writes outside `rootDir`.
-- **A failed flush discards the cache.** Every mutating method - `savePolicy`, `deletePolicy`, `saveRole`, `deleteRole`, `assignRole`, `revokeRole`, `updateAssignmentScope`, `setSubjectAttributes` - rejects with the driver's errno, and the adapter throws its in-memory state away rather than serving it. It used to keep the mutation: the caller was told the write failed, and the adapter then answered every later read as though it had succeeded, until an unrelated `assignRole` for a different subject serialised the whole cache and committed the refused grant to disk permanently.
+- **A write is seen only once it is on disk.** Every mutating method - `savePolicy`, `deletePolicy`, `saveRole`, `deleteRole`, `assignRole`, `revokeRole`, `updateAssignmentScope`, `setSubjectAttributes` - builds its change on a copy of the state and makes the copy the state reads see only after the rename. A failed write rejects with the driver's errno and leaves nothing behind. Up to 6.0.1 a write changed the state first, so a read in between answered from a write that could still fail, and a failed write discarded the whole state.
 
-The cost of discarding is one behaviour worth knowing. A write already **queued** behind a failing one mutated the cache that was discarded, so it is neither on disk nor replayable, and it rejects with `IAM_FILE_STATE_DISCARDED`. Issue it again. A write *issued* after the failure reloads from disk and succeeds normally.
+A write queued behind a failing one starts from the file as it is and lands normally. Up to 6.0.1 it rejected with `IAM_FILE_STATE_DISCARDED`, which the file adapter no longer throws.
 
 ### Attribute reads are copies
 
-`getSubjectAttributes` returns a copy of the cached bag, and `setSubjectAttributes` copies the patch you pass in. That matters more here than on the other adapters: the cache *is* the store, and every flush writes the whole of it to disk, so an edit to a shared bag would reach the file on the next write of any kind, for any subject. Editing what you got back changes nothing in the adapter.
+`getSubjectAttributes` returns a copy of the cached bag, and `setSubjectAttributes` copies the patch you pass in. That matters more here than on the other adapters: the cache *is* the store, and every write puts the whole of it on disk, so an edit to a shared bag would reach the file on the next write of any kind, for any subject. Editing what you got back changes nothing in the adapter.
 
 ## Concurrency
 
-**Single writer.** The adapter holds the store in memory and rewrites it whole; two processes pointed at the same file will each write their own view and the later write wins outright. There is no file locking, no compare-and-swap, and no detection - the loser's changes are gone.
+**Readers in other processes see a write at their next adapter call.** Every adapter call stats the file, and the adapter reads it again when its inode, size or modification time changed. Every write renames a new file into place, so its inode changes each time. A reader's next adapter call comes when its engine's cache entry expires after `cacheTTL`, when an [invalidator](/duck-iam/integrations/invalidators/redis) message arrives, or after `engine.cache.invalidate()`. Up to 6.0.1 the adapter read the file once and answered from that copy until the process ended, so a revoke made by another process was honored there with no time limit, invalidator and `engine.cache.invalidate()` included.
 
-Within one process the picture is better:
+**A write starts from the file as it is.** The adapter applies its one change to the store as it is on disk, and checks again just before it renames its temp file into place. When another write landed meanwhile, it removes its temp file and starts over, up to five times, and then refuses with `IAM_FILE_STORE_CHANGED` (`meta: { path, attempts }`) and writes nothing. So a write from a process that read the file before another process's revoke no longer puts the grant back. There is still no lock: a write that lands in the instant between that last check and the rename can be lost, and a driver without `unlink` checks only before it writes its temp file. Several processes that write often belong on a database adapter.
 
-- **Concurrent first reads are coalesced.** A single-flight latch means a burst of cold reads produces exactly one `readFile`; the tests assert this. It is cleared on **any** throw, including a symlink-escape rejection, so a transient failure cannot pin the adapter in a permanently broken state - a later read retries from scratch.
-- **Flushes are serialised, writes are not independent.** A flush chain makes one write/rename pair complete before the next begins, so at most one `.tmp` file is being written at a time and a reader never observes the store mid-swap. It does not make two concurrent writers independent: the cache is serialised at flush time, not at issue time, so both writers' mutations end up in both payloads.
-- **The engine adds its own coalescing on top.** Cold subject loads for the same subject collapse into one adapter call, so the file is read far less often than requests arrive.
+**Adapters over one file in one process share one state.** They share what they read, the read in flight and the order of their writes, through a registry on `globalThis`, so every copy of the package in the process finds it: each Next bundle, and the ESM and the CommonJS build. A write through one is seen by the others at once, and their writes do not race. They share when they are given the same driver: `await import('node:fs/promises')` and `require('node:fs/promises')` count as one, a driver object of your own as another. Each still checks its own `rootDir` before it answers. A Next app holds one adapter per bundle, and up to 6.0.1 each was a separate copy of the file: a revoke through one was honored through the others with no time limit, and a write through another put the grant back on disk.
+
+**What needs `stat`.** A driver whose `stat` reports `size` and `mtimeMs`, as `node:fs/promises` does, sees every change. Without them, or without `stat`, each adapter reads the file once, as up to 6.0.1; adapters over one file in one process still share what they read and write.
+
+Within one process:
+
+- **Concurrent reads are coalesced.** Reads that find the file at the same stamp share one `readFile`; the tests assert this. A failed read is not kept, so a transient failure, a symlink-escape rejection included, cannot pin the adapter in a broken state - a later read retries from scratch.
+- **Writes are serialised and independent.** One write finishes its rename before the next begins, so at most one `.tmp` file is being written at a time. Each builds its own copy of the state, and readers keep answering from what is on disk until the rename is done.
+- **The engine adds its own coalescing on top.** Cold subject loads for the same subject collapse into one adapter call. Each adapter call costs one `stat`, and a read of the file only when it changed.
+
+**Next.js.** The file adapter fits a Next app only when the app keeps one engine on `globalThis`, as the [Next setup](/duck-iam/integrations/server/next#setup) shows. The adapters in the bundles share one state, but each bundle's engine has its own caches, so without it a revoke stays granted in the other bundles until their `cacheTTL` runs out. The adapter cannot run in Edge middleware at all, since it needs `node:fs`.
 
 If you need concurrent writers, the answer is a different adapter, not a lock file:
 
@@ -354,7 +371,8 @@ Good fits:
 
 Bad fits:
 
-- Multi-process or multi-instance servers - writes clobber each other
+- Multi-process or multi-instance servers that write often - a write that keeps meeting another's is refused with `IAM_FILE_STORE_CHANGED`, and there is no lock
+- A Next app that builds an engine per bundle - keep one on `globalThis` instead, as the Next setup shows
 - Write-heavy workloads - every mutation serialises the whole document
 - Anything needing transactional updates across policies, roles, and assignments - there is no `withClient` here, so `engine.withTransaction` throws the coded `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL`
 - Anywhere the store must survive a crash on a driver with no `rename`
@@ -362,8 +380,9 @@ Bad fits:
 ## Gotchas
 
 - **The parent directory is not created recursively.** This is the most common first-run failure; create it in your deploy step.
-- **A hand edit made while the process is running is lost** on the next write, because the cache wins.
-- **A failed write discards the cache,** and a write already queued behind it is rejected as unreachable. Reload and retry it.
+- **A hand edit made while the process is running is kept** with a driver whose `stat` reports `size` and `mtimeMs`. With any other driver the next write overwrites it.
+- **A failed write leaves nothing behind,** and a write queued behind it starts from the file and lands.
+- **`IAM_FILE_STORE_CHANGED` means the file kept changing under a write.** Nothing was written; issue the write again, or move the writers to a database adapter.
 - **`assignRole` refuses a role that is not stored,** and refuses `scope: ''` and `scope: '*'` on a grant.
 - **`deleteRole` takes the subject grants with it,** and its id out of every other role's `inherits`.
 - **`revokeRole` without a scope removes every grant of that role**, scoped and unscoped, matching the cross-adapter contract.

@@ -242,7 +242,7 @@ Three concrete reasons, beyond "it does not persist":
 - Any multi-process or multi-instance deployment, including serverless
 - Anywhere authorization state must survive a restart or be audited
 
-For production, move to [Prisma](/duck-iam/integrations/adapters/prisma), [Drizzle](/duck-iam/integrations/adapters/drizzle), or [Redis](/duck-iam/integrations/adapters/redis). If you only need state to survive a restart in a single process, the [File adapter](/duck-iam/integrations/adapters/file) is the smallest step up.
+For production, move to [Prisma](/duck-iam/integrations/adapters/prisma), [Drizzle](/duck-iam/integrations/adapters/drizzle), or [Redis](/duck-iam/integrations/adapters/redis). If you only need state to survive a restart in a single process, the [File adapter](/duck-iam/integrations/adapters/file) is the smallest step up. In a Next app keep one engine on `globalThis` either way, as the [Next setup](/duck-iam/integrations/server/next#setup) shows: each bundle builds its own engine otherwise, and with this adapter each would have its own store.
 
 ## Gotchas
 
