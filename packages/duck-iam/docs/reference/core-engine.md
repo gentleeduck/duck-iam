@@ -1032,13 +1032,17 @@ Whatever is built from a cached value asks `expiryOf` (`engine.loaders.ts`) when
 that value lapses, and passes the answer on:
 
 ```ts
-/** When each cached value lapses. See {@link expiryOf}. */
+/** When each cached value lapses, in epoch ms and on {@link iamSteadyNow}. See {@link expiryOf}. */
 const expiries = new WeakMap<object, number>()
+const lapses = new WeakMap<object, number>()
 
-export function expiryOf(...sources: readonly object[]): number {
-  return Math.min(...sources.map((source) => expiries.get(source) ?? 0))
+export function expiryOf(source: object, other: object = source): number {
+  return Math.min(expiries.get(source) ?? 0, expiries.get(other) ?? 0)
 }
 ```
+
+It takes two values, not a list, so a build allocates nothing to ask. `lapseOf` is
+the same on `lapses`, with `-Infinity` for a value never cached.
 
 The compiled table is a plain field and not a cache entry, so it keeps the same
 two numbers as `expiresAt` and `lapsesAt`, and `_getCompiledTable` compares each with

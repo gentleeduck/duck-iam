@@ -83,26 +83,32 @@ const expiries = new WeakMap<object, number>()
 const lapses = new WeakMap<object, number>()
 
 /**
- * Epoch ms at which the first of `sources` lapses; `0` when one was never cached. What is built from them lapses then.
+ * Epoch ms at which the first of the two lapses; `0` when one was never cached. What is built from them lapses then.
  * SECURITY: asked of the value, not of the cache. While one list is read another can lapse or be replaced, and the
  * cache then knows no expiry or a later one, so what was built from the old list would last a second full `cacheTTL`.
  */
-export function expiryOf(...sources: readonly object[]): number {
-  return Math.min(...sources.map((source) => expiries.get(source) ?? 0))
+export function expiryOf(source: object, other: object = source): number {
+  // PERF: two arguments, not a list, so a build allocates nothing to ask.
+  return Math.min(expiries.get(source) ?? 0, expiries.get(other) ?? 0)
 }
 
 /**
  * {@link expiryOf} on {@link iamSteadyNow}, which a wall clock set back does not move; `-Infinity` when one of
- * `sources` was never cached. What is built from them lapses at the first of the two.
+ * the two was never cached. What is built from them lapses at the first of the two.
  */
-export function lapseOf(...sources: readonly object[]): number {
-  return Math.min(...sources.map((source) => lapses.get(source) ?? Number.NEGATIVE_INFINITY))
+export function lapseOf(source: object, other: object = source): number {
+  return Math.min(lapses.get(source) ?? Number.NEGATIVE_INFINITY, lapses.get(other) ?? Number.NEGATIVE_INFINITY)
 }
 
-/** Records when `value`, just cached under `key`, lapses, for {@link expiryOf} and {@link lapseOf}. */
+/**
+ * Records when `value`, just cached under `key`, lapses, for {@link expiryOf} and {@link lapseOf}.
+ * PERF: nothing for a value the cache did not keep, as at `cacheTTL: 0`, which both read as lapsed already.
+ */
 function noteLapse(cache: IamLRUCache<object>, key: string, value: object): void {
+  const lapsesAt = cache.lapsesAt(key)
+  if (lapsesAt === undefined) return
   expiries.set(value, cache.expiresAt(key) ?? 0)
-  lapses.set(value, cache.lapsesAt(key) ?? Number.NEGATIVE_INFINITY)
+  lapses.set(value, lapsesAt)
 }
 
 /**
