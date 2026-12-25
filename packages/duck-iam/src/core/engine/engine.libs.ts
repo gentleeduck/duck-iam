@@ -1444,8 +1444,9 @@ function checkedAt<T>(place: string, check: () => T): T {
 
 /**
  * Asks the adapter, before the first write of an import, whether it can write each row: its id, by
- * {@link IamAdapter.IAdapter.assertWritableId}, and the row, by {@link IamAdapter.IAdapter.assertWritableRow}. Both
- * are awaited. `list` names the rows for a refusal; the stored rows an import deletes are asked about their ids only.
+ * {@link IamAdapter.IAdapter.assertWritableId}, and the row with the import's actor, by
+ * {@link IamAdapter.IAdapter.assertWritableRow}. Both are awaited. `list` names the rows for a refusal; the stored rows
+ * an import deletes are asked about their ids only.
  * SECURITY: unawaited, an async refusal came after the writes it was to stop.
  */
 async function assertWritableRows(
@@ -1453,6 +1454,7 @@ async function assertWritableRows(
   policies: readonly AccessControl.IPolicy[],
   roles: readonly AccessControl.IRole[],
   list: 'snapshot' | 'stored',
+  opts?: IamAdapter.IActorOptions,
 ): Promise<void> {
   if (adapter.assertWritableId === undefined && adapter.assertWritableRow === undefined) return
   const rows = [
@@ -1462,7 +1464,7 @@ async function assertWritableRows(
   for (const { kind, place, row } of rows) {
     try {
       await adapter.assertWritableId?.(kind, row.id)
-      if (list === 'snapshot') await adapter.assertWritableRow?.(kind, row)
+      if (list === 'snapshot') await adapter.assertWritableRow?.(kind, row, opts)
     } catch (err) {
       throw list === 'snapshot' ? namedAt(place, err) : err
     }
@@ -2118,7 +2120,7 @@ export function createAdmin<
       for (const [i, r] of incomingRoles.entries()) checkedAt(`roles[${i}]`, () => assertStorableRow('role', r))
       // SECURITY: and every id and row the adapter cannot write, such as `team/a` in a URL or a name longer than its
       // MySQL column. In replace mode the import had deleted a deny by the time it reached such a row.
-      await assertWritableRows(adapter, incomingPolicies, incomingRoles, 'snapshot')
+      await assertWritableRows(adapter, incomingPolicies, incomingRoles, 'snapshot', opts)
       // SECURITY: 6.0.0 wrote the rows in the snapshot's order, so of two rows with one id the last one stayed. The
       // writes below are reordered, so each id is written once, as its last row; a deny after an allow is not lost.
       const policies = lastOfEachId(incomingPolicies)

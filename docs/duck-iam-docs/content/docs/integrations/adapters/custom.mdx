@@ -85,7 +85,11 @@ export namespace IamAdapter {
     /** Throw for an id this adapter cannot write. `import` asks it of every id before its first write. */
     assertWritableId?(kind: 'policy' | 'role', id: string): void | Promise<void>
     /** Throw for a row this adapter cannot keep as it is. `import` asks it of every row before its first write. */
-    assertWritableRow?(kind: 'policy' | 'role', row: AccessControl.IPolicy | AccessControl.IRole): void | Promise<void>
+    assertWritableRow?(
+      kind: 'policy' | 'role',
+      row: AccessControl.IPolicy | AccessControl.IRole,
+      opts?: IActorOptions,
+    ): void | Promise<void>
   }
 }
 ```
@@ -115,7 +119,7 @@ export namespace IamAdapter {
 | `storesGrantWindows?` | optional | `boolean` | A property, not a method. `false` declares that no grant your store holds has a `startsAt` or `expiresAt`. With no `updateAssignmentScope` and no `getSubjectGrantBoundary`, the engine moves a grant only when this is `false`, as a revoke and a grant would drop a window. | none |
 | `withClient?(client)` | optional | `IAdapter` | Re-make this adapter against an opaque driver handle, keeping every other config field. Return a **new** adapter; a `return this` still commits inside a rolled-back transaction. Absent means `engine.withTransaction` throws `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL`. | — |
 | `assertWritableId?(kind, id)` | optional | `void`, or a promise of it | Throw, as your writes would, for a policy or role id your store cannot write, such as one with a `/` for a REST path. `engine.admin.import` asks it of every id it would save or delete before its first write, and awaits it, so such an id cannot stop the import halfway. Leave it out when your store writes any id the validator takes. | The error your writes throw for that id. |
-| `assertWritableRow?(kind, row)` | optional | `void`, or a promise of it | Throw, as your writes would, for a policy or role your store cannot keep as it is, such as a name longer than its column. `engine.admin.import` asks it of every row it would save before its first write, and awaits it. Leave it out when your store keeps every row the validator takes. | The error your writes throw for that row. |
+| `assertWritableRow?(kind, row, opts?)` | optional | `void`, or a promise of it | Throw, as your save would with `opts`, for a policy or role your store cannot keep as it is, such as a name or an actor longer than its column, or JSON nested deeper than it keeps. `engine.admin.import` asks it of every row it would save before its first write, with the import's actor, and awaits it. Leave it out when your store keeps every row the validator takes. | The error your writes throw for that row. |
 | `getSubjectAttributes(subjectId, opts?)` | yes | `Attributes` | `{}` for an unknown subject. Return a fresh object, the engine may hold on to it. An answer that is not an object, such as `null`, text, a list or a `Map`, is refused with `IAM_VALIDATION_FAILED`, and the subject's checks deny. | Backend failure, or a corrupt stored blob (built-ins throw rather than return `{}` so a bad row does not silently widen access). |
 | `setSubjectAttributes(subjectId, attrs, opts?)` | yes | `void` | **Merge**, do not replace: keys absent from `attrs` survive, keys present are overwritten. A `null` value clears that key from the policy's point of view. | Backend failure, or an `attrs` that is not an object. |
 

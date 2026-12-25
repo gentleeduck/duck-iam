@@ -204,13 +204,15 @@ export namespace IamAdapter {
      */
     assertWritableId?(kind: 'policy' | 'role', id: string): void | Promise<void>
     /**
-     * Throws, as `savePolicy` or `saveRole` would, for a row this adapter cannot keep as it is, such as a name longer
-     * than its column. `engine.admin.import` asks it of every row it would write, before its first write, and awaits
-     * it. An adapter that can keep every row the validator takes omits it.
+     * Throws, as `savePolicy` or `saveRole` would with `opts`, for a row this adapter cannot keep as it is, such as a
+     * name or an actor longer than its column. `engine.admin.import` asks it of every row it would write, with the
+     * import's actor, before its first write, and awaits it. An adapter that can keep every row the validator takes
+     * omits it.
      */
     assertWritableRow?(
       kind: 'policy' | 'role',
       row: AccessControl.IPolicy<TAction, TResource, TRole> | AccessControl.IRole<TAction, TResource, TRole, TScope>,
+      opts?: IActorOptions,
     ): void | Promise<void>
   }
 }

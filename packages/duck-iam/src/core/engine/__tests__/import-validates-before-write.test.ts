@@ -969,6 +969,33 @@ describe('admin.import asks the adapter about every row before its first write',
     })
   })
 
+  // The import's actor goes to every row it saves. Too long for the store's column, it stopped the import at the first
+  // save, after replace mode's first deletes.
+  it('hands assertWritableRow the actor, so an actor the store refuses writes nothing', async () => {
+    const { adapter, engine } = engineWith([goodPolicy('existing')])
+    const actors: unknown[] = []
+    Object.assign(adapter, {
+      assertWritableRow: (_kind: string, _row: unknown, opts?: { actor?: string }) => {
+        actors.push(opts?.actor)
+        if ((opts?.actor?.length ?? 0) > 10) tooLong('actor')
+      },
+    })
+    const before = await stored(adapter)
+    const err = await refusal(
+      engine.admin.import(
+        snapshot([goodPolicy('p1')], [goodRole('r1')]),
+        { mode: 'replace' },
+        { actor: 'a'.repeat(11) },
+      ),
+    )
+    expect(hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') && err.meta).toEqual({
+      name: 'policies[0].actor',
+      reason: 'too-long',
+    })
+    expect(actors).toEqual(['a'.repeat(11)])
+    expect(await stored(adapter)).toBe(before)
+  })
+
   it('saveRole refuses a description that is not text too, under the field alone', async () => {
     const { engine } = engineWith([])
     const err = await refusal(engine.admin.saveRole({ ...goodRole('r1'), description: 5 } as never))

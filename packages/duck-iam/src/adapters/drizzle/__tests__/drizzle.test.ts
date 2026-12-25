@@ -1951,6 +1951,52 @@ describe('assertWritableId and assertWritableRow refuse what the writes would', 
     })
   })
 
+  // A role's scope has an index on Postgres too, idx_iam_roles_scope, with the same key limit.
+  it('on Postgres, a role scope over 2,692 UTF-8 bytes', () => {
+    const a = adapterOn('pg')
+    expect([
+      refusal(() => a.assertWritableRow('role', role({ scope: `${'\u4e00'.repeat(897)}x` }))),
+      refusal(() => a.assertWritableRow('role', role({ scope: '\u4e00'.repeat(898) }))),
+    ]).toEqual(['ok', { length: 2694, name: 'scope', reason: 'too-long' }])
+  })
+
+  // The actor goes to created_by and updated_by, varchar(191) on MySQL.
+  it('on MySQL, an actor longer than its column', () => {
+    const a = adapterOn('mysql')
+    expect([
+      refusal(() => a.assertWritableRow('policy', policy({}), { actor: 'a'.repeat(191) })),
+      refusal(() => a.assertWritableRow('role', role({}), { actor: 'a'.repeat(192) })),
+    ]).toEqual(['ok', { length: 192, name: 'actor', reason: 'too-long' }])
+  })
+
+  // MySQL refuses a JSON document nested deeper than 100, counting the scalar inside.
+  const deeper = (field: string) => `"${field}" is nested deeper than the 100 levels MySQL keeps in a JSON column`
+  it('on MySQL, a JSON column nested deeper than 100', () => {
+    const nested = (depth: number): unknown => {
+      let value: unknown = 1
+      for (let i = 1; i < depth; i++) value = { n: value }
+      return value
+    }
+    const a = adapterOn('mysql')
+    // `permissions` is a list (1) of permissions (2) whose `conditions` start at 3.
+    const permission = (depth: number) => [{ action: 'read', conditions: nested(depth), resource: 'post' }]
+    expect({
+      fits: refusal(() => a.assertWritableRow('role', role({ metadata: nested(100) as never }))),
+      metadata: refusal(() => a.assertWritableRow('role', role({ metadata: nested(101) as never }))),
+      permissions: refusal(() => a.assertWritableRow('role', role({ permissions: permission(99) as never }))),
+      pg: refusal(() => adapterOn('pg').assertWritableRow('role', role({ metadata: nested(101) as never }))),
+    }).toEqual({
+      fits: 'ok',
+      metadata: expect.objectContaining({
+        meta: { issues: [`LIMIT_EXCEEDED at "metadata": ${deeper('metadata')}`], kind: 'role' },
+      }),
+      permissions: expect.objectContaining({
+        meta: { issues: [`LIMIT_EXCEEDED at "permissions": ${deeper('permissions')}`], kind: 'role' },
+      }),
+      pg: 'ok',
+    })
+  })
+
   it('on SQLite, every id and row the validator takes', () => {
     const a = adapterOn('sqlite')
     expect(

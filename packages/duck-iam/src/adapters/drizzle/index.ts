@@ -12,7 +12,6 @@ import { iamAssertValidAssignWindow } from '../../shared/assign-options'
 import { iamAssertRoleExists, iamIsForeignKeyViolation, iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
 import { iamIsExactId, iamIsSameStoredId, iamRefuseOtherSpelling } from '../../shared/exact-id'
-import { iamAssertPgKeyFits } from '../../shared/key-size'
 import { type IamRowReportKind, iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
   iamOmitNullishField,
@@ -23,6 +22,7 @@ import {
   iamUnreadableRole,
 } from '../../shared/rows'
 import { iamAssertAssignableScope } from '../../shared/scope'
+import { iamAssertMysqlJsonDepth, iamAssertPgKeyFits } from '../../shared/store-limits'
 import { iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
 import { asKeptAsUtf8, assertWellFormedId } from '../../shared/well-formed'
 import type { Mysql } from './mysql/mysql.types'
@@ -232,6 +232,17 @@ function declaredLength(column: unknown): number | undefined {
   const length = typeof type === 'string' ? /^(?:var)?char\((\d+)\)/i.exec(type)?.[1] : undefined
   return length === undefined ? undefined : Number(length)
 }
+
+/** Whether a Drizzle column is a native `json` one, which MySQL parses and holds to its depth limit. */
+function isJsonColumn(column: unknown): boolean {
+  if (typeof column !== 'object' || column === null) return false
+  const getSQLType: unknown = Reflect.get(column, 'getSQLType')
+  return typeof getSQLType === 'function' && /^json$/i.test(String(Reflect.apply(getSQLType, column, [])))
+}
+
+/** The columns of a policy and a role that hold JSON. */
+const POLICY_JSON_FIELDS = ['rules', 'targets'] as const
+const ROLE_JSON_FIELDS = ['permissions', 'inherits', 'metadata'] as const
 
 /** More than `limit` characters as MySQL and Postgres count them, one per code point; `length` counts UTF-16 units. */
 function longerThan(value: string, limit: number): boolean {
@@ -672,18 +683,31 @@ export class IamDrizzleAdapter<
 
   /**
    * Throws, as `savePolicy` or `saveRole` would, for a row this adapter cannot keep as it is: an id as
-   * {@link IamDrizzleAdapter.assertWritableId} says, or a name, description or role scope longer than its column, as
-   * MySQL's `varchar(191)` name. `engine.admin.import` asks it of every row before its first write.
+   * {@link IamDrizzleAdapter.assertWritableId} says, a name, description, role scope or `opts.actor` longer than its
+   * column, as MySQL's `varchar(191)` name, a role scope over the Postgres key limit (`idx_iam_roles_scope`), or on
+   * MySQL a `JSON` column nested deeper than it keeps. `engine.admin.import` asks it of every row before its first
+   * write, with the import's actor.
    */
   assertWritableRow(
     kind: 'policy' | 'role',
     row: AccessControl.IPolicy<TAction, TResource, TRole> | AccessControl.IRole<TAction, TResource, TRole, TScope>,
+    opts?: IamAdapter.IActorOptions,
   ): void {
     const table = kind === 'policy' ? this._t.policies : this._t.roles
     this._assertIdFits(table.id, row.id)
     this._assertFits(table.name, 'name', row.name)
     this._assertFits(table.description, 'description', typeof row.description === 'string' ? row.description : null)
-    if ('scope' in row) this._assertFits(table.scope, 'scope', row.scope)
+    const scope: unknown = kind === 'role' ? Reflect.get(row, 'scope') : undefined
+    if (typeof scope === 'string') {
+      this._assertFits(table.scope, 'scope', scope)
+      if (this._dialect === 'pg') iamAssertPgKeyFits('scope', scope)
+    }
+    this._assertActorFits(table, opts?.actor)
+    if (this._dialect !== 'mysql') return
+    for (const field of kind === 'policy' ? POLICY_JSON_FIELDS : ROLE_JSON_FIELDS) {
+      const value: unknown = Reflect.get(row, field)
+      if (value !== undefined && isJsonColumn(Reflect.get(table, field))) iamAssertMysqlJsonDepth(kind, field, value)
+    }
   }
 
   /** {@link IamDrizzleAdapter._assertFits} for an actor, which goes to `created_by` or `updated_by`. */
@@ -900,8 +924,7 @@ export class IamDrizzleAdapter<
     opts?: IamAdapter.IActorOptions,
   ): Promise<void> {
     const row = iamSavablePolicyCopy('drizzle', p)
-    this.assertWritableRow('policy', row)
-    this._assertActorFits(this._t.policies, opts?.actor)
+    this.assertWritableRow('policy', row, opts)
     const data = serializePolicy(row, this._json)
     const who = provenance(opts?.actor)
     if (!this._charsetOk) await this._assertCharset()
@@ -945,8 +968,7 @@ export class IamDrizzleAdapter<
     opts?: IamAdapter.IActorOptions,
   ): Promise<void> {
     const row = iamSavableRoleCopy('drizzle', r)
-    this.assertWritableRow('role', row)
-    this._assertActorFits(this._t.roles, opts?.actor)
+    this.assertWritableRow('role', row, opts)
     const data = serializeRole(row, this._json)
     const who = provenance(opts?.actor)
     if (!this._charsetOk) await this._assertCharset()

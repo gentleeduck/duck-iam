@@ -553,7 +553,8 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
   (`_assertFits`, `index.ts`). It counts code points, as MySQL does, and reads
   the limit from the column's SQL type, so `text` columns, which pg and sqlite
   ship, have none. On pg a policy or role id over 2,692 bytes of UTF-8, the
-  largest btree key, is refused too (`shared/key-size.ts`). `assertWritableId`
+  largest btree key, is refused too, and so is a role scope, which `idx_iam_roles_scope` indexes
+  (`shared/store-limits.ts`). `assertWritableId`
   and `assertWritableRow` run the same checks for `import`, before its first
   write.
   Before 6.0.1 the grant insert was `INSERT IGNORE`, which kept the first 191
@@ -786,11 +787,12 @@ That check does not know a schema's column sizes. The Drizzle adapter's own
 `_assertFits` refuses an id, a scope, an actor, a name or a description longer
 than its column, 191 characters on MySQL and 1,024 for a description, with
 `reason: 'too-long'` before a save, a grant, a scope move or
-`setSubjectAttributes` writes. Prisma refuses an id, a name, a description or a
-role scope over 191 characters on MySQL, or on a provider its client does not
-name, in `assertWritableRow`, which `import` asks before its first write; its own
-saves leave that to MySQL. JSON nested deeper than 100 still fails at the write,
-in MySQL's default strict mode.
+`setSubjectAttributes` writes. On MySQL a save also refuses a `JSON` column
+nested deeper than the 100 levels MySQL keeps, with `LIMIT_EXCEEDED` at the
+column. Prisma refuses the same on MySQL, or on a provider its client does not
+name, with 191 characters for every text value, in `assertWritableRow`, which
+`import` asks before its first write with the import's actor; its own saves
+leave that to MySQL.
 Revokes and deletes still take such ids. The
 database looks them up as U+FFFD, so `revokeRole('x\uD800', ...)` also takes the
 grant away from `x\uFFFD`. `deleteRole('r\uD800')` deletes the role kept as

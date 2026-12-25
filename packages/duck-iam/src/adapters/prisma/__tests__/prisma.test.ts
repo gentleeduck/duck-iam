@@ -1467,6 +1467,7 @@ describe('assertWritableId and assertWritableRow, on the provider the client nam
       check()
       return 'ok'
     } catch (err) {
+      if (hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')) return err.meta.issues
       return hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : String(err)
     }
   }
@@ -1511,12 +1512,39 @@ describe('assertWritableId and assertWritableRow, on the provider the client nam
     ]).toEqual(['ok', 'ok'])
   })
 
-  // The largest key a Postgres btree index entry holds, as on the Drizzle tables.
-  it.each(['postgresql', 'cockroachdb'])('refuses on %s an id over 2,692 UTF-8 bytes', (provider) => {
+  // The largest key a Postgres btree index entry holds, as on the Drizzle tables. A role's scope has
+  // `@@index([scope])`, so it has the limit too.
+  it.each(['postgresql', 'cockroachdb'])('refuses on %s an id or a role scope over 2,692 UTF-8 bytes', (provider) => {
     const a = on(provider)
+    const role = (scope: string) => ({ id: 'r', name: 'R', permissions: [], scope })
     expect([
       refusal(() => a.assertWritableId('role', `${'\u4e00'.repeat(897)}x`)),
       refusal(() => a.assertWritableId('role', '\u4e00'.repeat(898))),
-    ]).toEqual(['ok', { length: 2694, name: 'id', reason: 'too-long' }])
+      refusal(() => a.assertWritableRow('role', role(`${'\u4e00'.repeat(897)}x`))),
+      refusal(() => a.assertWritableRow('role', role('\u4e00'.repeat(898)))),
+    ]).toEqual([
+      'ok',
+      { length: 2694, name: 'id', reason: 'too-long' },
+      'ok',
+      { length: 2694, name: 'scope', reason: 'too-long' },
+    ])
+  })
+
+  it('refuses on MySQL an actor over 191 characters, and JSON nested deeper than 100', () => {
+    const a = on('mysql')
+    let deep: unknown = 1
+    for (let i = 1; i < 101; i++) deep = { n: deep }
+    const role = { id: 'r', name: 'R', permissions: [] }
+    expect([
+      refusal(() => a.assertWritableRow('role', role, { actor: 'a'.repeat(191) })),
+      refusal(() => a.assertWritableRow('role', role, { actor: 'a'.repeat(192) })),
+      refusal(() => a.assertWritableRow('role', { ...role, metadata: deep as never })),
+      refusal(() => on('postgresql').assertWritableRow('role', { ...role, metadata: deep as never }, { actor: long })),
+    ]).toEqual([
+      'ok',
+      { length: 192, name: 'actor', reason: 'too-long' },
+      ['LIMIT_EXCEEDED at "metadata": "metadata" is nested deeper than the 100 levels MySQL keeps in a JSON column'],
+      'ok',
+    ])
   })
 })

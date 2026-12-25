@@ -5,7 +5,6 @@ import { iamAssertNoAssignOptions } from '../../shared/assign-options'
 import { iamAssertRoleExists, iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
 import { iamIsExactId, iamIsSameStoredId, iamRefuseOtherSpelling } from '../../shared/exact-id'
-import { iamAssertPgKeyFits } from '../../shared/key-size'
 import {
   iamOmitNullishField,
   iamRoleWithoutInherit,
@@ -15,6 +14,7 @@ import {
   iamUnreadableRole,
 } from '../../shared/rows'
 import { iamAssertAssignableScope } from '../../shared/scope'
+import { iamAssertMysqlJsonDepth, iamAssertPgKeyFits } from '../../shared/store-limits'
 import { iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
 import { asKeptAsUtf8 } from '../../shared/well-formed'
 
@@ -285,26 +285,42 @@ export class IamPrismaAdapter<
 
   /**
    * Throws, as `savePolicy` or `saveRole` would, for a row this adapter's tables cannot keep. On MySQL, where every
-   * Prisma `String` is `varchar(191)`, that is an id, name, description or role scope over 191 characters; on Postgres
-   * and CockroachDB, an id over the bytes a btree key holds. A provider the client does not name gets the MySQL limit.
-   * `engine.admin.import` asks it of every row before its first write.
+   * Prisma `String` is `varchar(191)`, that is an id, name, description, role scope or `opts.actor` over 191
+   * characters, or a `Json` field nested deeper than MySQL keeps; on Postgres and CockroachDB, an id or a role scope
+   * (`@@index([scope])`) over the bytes a btree key holds. A provider the client does not name gets the MySQL limits.
+   * `engine.admin.import` asks it of every row before its first write, with the import's actor.
    */
   assertWritableRow(
-    _kind: 'policy' | 'role',
+    kind: 'policy' | 'role',
     row: AccessControl.IPolicy<TAction, TResource, TRole> | AccessControl.IRole<TAction, TResource, TRole, TScope>,
+    opts?: IamAdapter.IActorOptions,
   ): void {
     this._assertFits('id', row.id, true)
     this._assertFits('name', row.name, false)
     if (typeof row.description === 'string') this._assertFits('description', row.description, false)
-    if ('scope' in row && typeof row.scope === 'string') this._assertFits('scope', row.scope, false)
+    const scope: unknown = kind === 'role' ? Reflect.get(row, 'scope') : undefined
+    if (typeof scope === 'string') this._assertFits('scope', scope, true)
+    if (opts?.actor !== undefined) this._assertFits('actor', opts.actor, false)
+    if (!this._hasMysqlLimits()) return
+    for (const field of kind === 'policy' ? ['rules', 'targets'] : ['permissions', 'inherits', 'metadata']) {
+      const value: unknown = Reflect.get(row, field)
+      if (value !== undefined) iamAssertMysqlJsonDepth(kind, field, value)
+    }
   }
 
-  /** The column-size check behind {@link IamPrismaAdapter.assertWritableRow}; `key` is true for a primary key. */
-  private _assertFits(name: string, value: string, key: boolean): void {
+  /** Whether the client's provider may be MySQL, or one with tighter limits: any provider but these three. */
+  private _hasMysqlLimits(): boolean {
     const provider = this._provider()
-    if (provider === 'sqlite') return
-    if (provider === 'postgresql' || provider === 'cockroachdb') {
-      if (key) iamAssertPgKeyFits(name, value)
+    return provider !== 'sqlite' && provider !== 'postgresql' && provider !== 'cockroachdb'
+  }
+
+  /**
+   * The column-size check behind {@link IamPrismaAdapter.assertWritableRow}. `indexed` is true for a column with an
+   * index, a primary key or `@@index`, which on Postgres holds a value to the bytes a btree key holds.
+   */
+  private _assertFits(name: string, value: string, indexed: boolean): void {
+    if (!this._hasMysqlLimits()) {
+      if (indexed && this._provider() !== 'sqlite') iamAssertPgKeyFits(name, value)
       return
     }
     if (value.length > 191)
