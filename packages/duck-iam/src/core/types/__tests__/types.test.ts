@@ -91,6 +91,52 @@ type ResCtx = { resourceAttributes: { post: { ownerId: string }; comment: { flag
 type _ResolvedNarrow = Expect<Equal<DotPath.ResolvedResourceAttrPaths<ResCtx, 'post'>, 'ownerId'>>
 type _ResolvedWildcard = Expect<Equal<DotPath.ResolvedResourceAttrPaths<ResCtx, '*'>, 'ownerId' | 'flagged'>>
 
+// A `resourceAttributes` map types `resourceAttr()`. No request has a `resourceAttributes` root, so context-wide
+// paths offer its keys under `resource.attributes`, where the engine reads them, and never the phantom root.
+type MapCtx = {
+  subject: { id: string; attributes: { tier: 'free' | 'pro' } }
+  resourceAttributes: { post: { ownerId: string; status: 'draft' | 'published' }; invoice: { amount: number } }
+}
+type _MapNoPhantomPath = Expect<
+  Equal<Extends<'resourceAttributes.post.status', DotPath.FlexibleDotPaths<MapCtx>>, false>
+>
+type _MapNoPhantomRef = Expect<Equal<Extends<'$resourceAttributes.post.ownerId', DotPath.DollarPaths<MapCtx>>, false>>
+type _MapRequestPaths = Expect<
+  Extends<
+    'resource.attributes.status' | 'resource.attributes.amount' | 'subject.attributes.tier',
+    DotPath.FlexibleDotPaths<MapCtx>
+  >
+>
+type _MapRequestRef = Expect<Extends<'$resource.attributes.ownerId', DotPath.DollarPaths<MapCtx>>>
+type _MapRequestValue = Expect<
+  Equal<
+    Extract<DotPath.FieldValue<MapCtx, 'resource.attributes.status'>, 'draft' | 'published' | number>,
+    'draft' | 'published'
+  >
+>
+// A declared `resource` keeps its own keys, and a key in both gets either value type.
+type DeclaredResourceCtx = {
+  resource: { type: 'post'; attributes: { title: string; status: 'archived' } }
+  resourceAttributes: { post: { status: 'draft' } }
+}
+type _DeclaredKeepsKeys = Expect<
+  Extends<'resource.type' | 'resource.attributes.title', DotPath.FlexibleDotPaths<DeclaredResourceCtx>>
+>
+type _DeclaredMergesValue = Expect<
+  Equal<
+    Extract<DotPath.FieldValue<DeclaredResourceCtx, 'resource.attributes.status'>, 'draft' | 'archived'>,
+    'draft' | 'archived'
+  >
+>
+function _resourceAttributesBuilder(w: When<string, string, string, string, MapCtx>): void {
+  w.check('resource.attributes.status', 'eq', 'published').check('resource.attributes.ownerId', 'eq', '$subject.id')
+  // @ts-expect-error - no request carries a `resourceAttributes` root, so a deny on it would never fire
+  w.check('resourceAttributes.post.status', 'eq', 'published')
+  // @ts-expect-error - a number is not one of the declared statuses
+  w.check('resource.attributes.status', 'eq', 5)
+}
+void _resourceAttributesBuilder
+
 // AccessControl.IConditionGroup holds exactly one of `all`, `any` and `none`, as the engine reads it.
 type Items = readonly AccessControl.ICondition[]
 type _GroupOneKey = Expect<Extends<{ readonly none: Items }, AccessControl.IConditionGroup>>

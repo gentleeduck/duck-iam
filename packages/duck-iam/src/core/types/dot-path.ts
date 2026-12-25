@@ -49,7 +49,8 @@ export namespace DotPath {
       : never
 
   /**
-   * Context-wide path: typed paths only when closed; accepts `string` when an open attribute bag is present.
+   * Context-wide path: typed paths only when closed; accepts `string` when an open attribute bag is present. Paths
+   * follow what a request carries: a `resourceAttributes` map's keys are offered under `resource.attributes`.
    *
    * @template T - The context type to extract paths from.
    *
@@ -62,7 +63,10 @@ export namespace DotPath {
    * type Paths2 = DotPath.FlexibleDotPaths<OpenCtx>       // accepts any string too
    * ```
    */
-  export type FlexibleDotPaths<T> = true extends HasOpenIndex<T> ? DotPaths<T> | (string & {}) : DotPaths<T>
+  export type FlexibleDotPaths<T> =
+    true extends HasOpenIndex<RequestContext<T>>
+      ? DotPaths<RequestContext<T>> | (string & {})
+      : DotPaths<RequestContext<T>>
 
   /**
    * `$`-prefixed context paths for cross-references; e.g. `'$subject.id'`.
@@ -76,7 +80,7 @@ export namespace DotPath {
    * // = '$subject' | '$subject.id' | '$subject.roles'
    * ```
    */
-  export type DollarPaths<TContext> = `$${DotPaths<TContext>}`
+  export type DollarPaths<TContext> = `$${DotPaths<RequestContext<TContext>>}`
 
   /**
    * {@link DollarPaths} with autocomplete that still accepts any string.
@@ -106,8 +110,8 @@ export namespace DotPath {
    * @template P        - A dot-separated path string.
    */
   export type FieldValue<TContext, P extends string> =
-    PathValue<TContext, P> extends IamPrimitives.AttributeValue
-      ? ConditionValue<TContext, PathValue<TContext, P>>
+    PathValue<RequestContext<TContext>, P> extends IamPrimitives.AttributeValue
+      ? ConditionValue<TContext, PathValue<RequestContext<TContext>, P>>
       : ConditionValue<TContext, IamPrimitives.AttributeValue>
 
   // Attribute bag shape extractors
@@ -341,4 +345,32 @@ export namespace DotPath {
 
   /** All per-resource attributes merged into one shape, for the `'*'` case of {@link ResolvedResourceAttrs}. */
   type MergedResourceAttrs<M> = { [K in AllResourceKeys<M>]: ResourceKeyValue<M, K> }
+
+  /**
+   * The context as a request carries it, for context-wide paths.
+   * SECURITY: a `resourceAttributes` map only types `resourceAttr()`. No request has a `resourceAttributes` root, so
+   * a condition on `resourceAttributes.post.status` never matches and a deny written on it never fires. The root is
+   * dropped, and the map's keys are offered under `resource.attributes`, where the engine reads them.
+   */
+  type RequestContext<TContext> = TContext extends { resourceAttributes: infer M extends Record<string, any> }
+    ? Omit<TContext, 'resource' | 'resourceAttributes'> & { resource: RequestResource<TContext, M> }
+    : TContext
+
+  /** A declared `resource`, if any, with the map's keys added to its `attributes`; a key in both takes either type. */
+  type RequestResource<TContext, M> = 'resource' extends keyof TContext
+    ? Omit<NonNullable<TContext['resource' & keyof TContext]>, 'attributes'> & {
+        attributes: MergedBags<
+          DeclaredAttrs<NonNullable<TContext['resource' & keyof TContext]>>,
+          MergedResourceAttrs<M>
+        >
+      }
+    : { attributes: MergedResourceAttrs<M> }
+
+  /** A declared resource's own attribute bag; none when it declares no `attributes`. */
+  type DeclaredAttrs<R> = R extends { attributes: infer A } ? A : Record<never, never>
+
+  /** Every key of `A` and `B`, each with the value types either gives it. */
+  type MergedBags<A, B> = {
+    [K in keyof A | keyof B]: (K extends keyof A ? A[K] : never) | (K extends keyof B ? B[K] : never)
+  }
 }

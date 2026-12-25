@@ -202,6 +202,8 @@ access
 
 Without a `resourceAttributes` map, `resourceAttr()` falls back to `DotPath.ResourceAttrShape` - the plain `resource.attributes` type from your context - for every resource.
 
+`resourceAttributes` is a type-only map: no request carries a `resourceAttributes` root, so `check()`, `eq()` and the other context-wide helpers never offer `resourceAttributes.post.status`. They offer the map's keys where a request carries them, under `resource.attributes`, so `w.check('resource.attributes.status', 'eq', 'published')` compiles and is checked against every declared status. A key declared on several resources takes any of their value types. Before 6.0.1 the types offered the `resourceAttributes.*` path, a condition the engine never matches, so a deny written on it never fired; it now fails to compile. Write `resourceAttr('status', ...)` or `check('resource.attributes.status', ...)` instead.
+
 ## How TContext reaches the condition builder
 
 <MermaidDiagram chart={`flowchart LR
@@ -224,11 +226,11 @@ A `When` created directly by `access.when()` has no active resource, so it sees 
 | Type | Purpose |
 |---|---|
 | `DotPath.DotPaths<T>` | Every literal path through `T`; arrays are leaves, functions skipped, index signatures give `never` |
-| `DotPath.FlexibleDotPaths<T>` | `DotPaths<T>` for closed contexts; adds `(string & {})` when any branch has an open bag |
+| `DotPath.FlexibleDotPaths<T>` | `DotPaths<T>` for closed contexts; adds `(string & {})` when any branch has an open bag. A `resourceAttributes` map's keys appear under `resource.attributes`, never under a `resourceAttributes` root |
 | `DotPath.PathValue<T, P>` | The value type at path `P`, or `never` |
 | `DotPath.FieldValue<T, P>` | `PathValue` wrapped in `ConditionValue`: `never` on a miss, `AttributeValue` when the type at `P` is not an attribute value |
 | `DotPath.ConditionValue<T, V>` | Passes non-string values through unchanged; adds `$`-paths to the string-capable half |
-| `DotPath.DollarPaths<T>` | Every literal path through `T` with a `$` in front |
+| `DotPath.DollarPaths<T>` | Every literal path a request carries, with a `$` in front; read through `T` as `FlexibleDotPaths` reads it |
 | `DotPath.FlexibleDollarPaths<T>` | `DollarPaths<T> \| (string & {})`, spliced into each method signature so the IDE lists the literals |
 | `DotPath.SubjectAttrShape<T>` | `T['subject']['attributes']` |
 | `DotPath.ResourceAttrShape<T>` | `T['resource']['attributes']` |
