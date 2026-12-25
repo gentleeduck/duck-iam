@@ -62,6 +62,45 @@ describe('iamDefaultCsrfCheck', () => {
     expect(post({ origin: 'https://admin.example.com' })).toBe(false)
   })
 
+  // SECURITY: Node 18.0 to 18.16, which the package supports, has no `URL.canParse`. The check threw a TypeError there,
+  // so every browser request without Sec-Fetch-Site was refused with 403, even from the app's own origin.
+  describe('on a runtime with no URL.canParse, as Node 18.0 to 18.16', () => {
+    const post = (headers: Record<string, string>) => iamDefaultCsrfCheck(express('POST', { ...JSON_TYPE, ...headers }))
+    const withoutCanParse = <T>(run: () => T): T => {
+      const saved = Object.getOwnPropertyDescriptor(URL, 'canParse')
+      Reflect.deleteProperty(URL, 'canParse')
+      try {
+        return run()
+      } finally {
+        if (saved) Object.defineProperty(URL, 'canParse', saved)
+      }
+    }
+
+    it('admits an origin that is the host, and refuses one that is not', () => {
+      withoutCanParse(() => {
+        expect(post({ host: 'admin.example.com', origin: 'https://admin.example.com' })).toBe(true)
+        expect(
+          post({ host: 'app:3000', origin: 'https://admin.example.com', 'x-forwarded-host': 'admin.example.com' }),
+        ).toBe(true)
+        expect(post({ host: 'admin.example.com', origin: 'https://evil.example.com' })).toBe(false)
+        expect(post({ host: 'exa mple.com', origin: 'https://admin.example.com' })).toBe(false)
+      })
+    })
+
+    it('reads the host from an absolute request URL', () => {
+      withoutCanParse(() => {
+        const req = { headers: { ...JSON_TYPE, origin: 'https://admin.example.com' }, method: 'POST' }
+        expect(iamDefaultCsrfCheck({ ...req, url: 'https://admin.example.com/admin/roles' })).toBe(true)
+        expect(iamDefaultCsrfCheck({ ...req, url: 'https://evil.example.com/admin/roles' })).toBe(false)
+        expect(iamDefaultCsrfCheck({ ...req, url: '/admin/roles' })).toBe(false)
+      })
+    })
+
+    it('control: the runtime in this test has URL.canParse back afterwards', () => {
+      expect(typeof URL.canParse).toBe('function')
+    })
+  })
+
   // A browser cannot send X-Forwarded-Host to another site without a CORS preflight, so only a proxy sets it.
   it('without sec-fetch-site, takes the host a proxy forwarded as well', () => {
     const post = (headers: Record<string, string>) => iamDefaultCsrfCheck(express('POST', { ...JSON_TYPE, ...headers }))

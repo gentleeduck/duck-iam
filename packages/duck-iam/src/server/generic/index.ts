@@ -196,22 +196,25 @@ function readRequestField(req: unknown, field: 'method' | 'url'): string | undef
  * SECURITY: a browser cannot send `X-Forwarded-Host` to another site without a CORS preflight, so only a proxy sets it.
  */
 function originIsHost(req: unknown, origin: string): boolean {
-  let url: URL
-  try {
-    url = new URL(origin)
-  } catch {
-    return false // `null`, as a sandboxed frame or a redirect sends, or no URL at all
-  }
+  const url = parsedUrl(origin)
+  if (url === undefined) return false // `null`, as a sandboxed frame or a redirect sends, or no URL at all
   const requestUrl = readRequestField(req, 'url')
   const hosts = [readHeader(req, 'host'), readHeader(req, 'x-forwarded-host')?.split(',', 1)[0]?.trim()]
-  if (hosts[0] === undefined && requestUrl !== undefined && URL.canParse(requestUrl))
-    hosts[0] = new URL(requestUrl).host
-  return hosts.some(
-    (host) =>
-      host !== undefined &&
-      URL.canParse(`${url.protocol}//${host}`) &&
-      new URL(`${url.protocol}//${host}`).host === url.host,
-  )
+  if (hosts[0] === undefined && requestUrl !== undefined) hosts[0] = parsedUrl(requestUrl)?.host
+  return hosts.some((host) => host !== undefined && parsedUrl(`${url.protocol}//${host}`)?.host === url.host)
+}
+
+/**
+ * `new URL(text)`, or `undefined` for text that is no URL.
+ * NOTE: not `URL.canParse`, which Node has only from 18.17 and the package supports 18.0. There it threw a TypeError,
+ * and the CSRF check refused every browser request that sent no `Sec-Fetch-Site`, the app's own included.
+ */
+function parsedUrl(text: string): URL | undefined {
+  try {
+    return new URL(text)
+  } catch {
+    return undefined
+  }
 }
 
 /** The methods whose body a request carries in; an HTML form can send a POST to any site. */

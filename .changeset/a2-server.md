@@ -70,3 +70,8 @@ status with `{ error, code }`, such as `404 { error: 'Not found', code: 'IAM_ROL
 error carries that `statusCode` and `code`. It skips `onError`, as a validation failure does, and the audit event
 still records it. A read keeps `onError` for every error. If you watched `onError` for these codes, read the audit
 event or the response instead.
+
+**The admin CSRF check works on Node 18.0 to 18.16.** It called `URL.canParse`, which Node has only from 18.17,
+though the package supports 18.0. There the check threw, and every browser request to an admin route that sent no
+`Sec-Fetch-Site` header was refused with 403, the app's own included. It now parses with `new URL` inside a `try`,
+and text that is no URL still fails the check.
