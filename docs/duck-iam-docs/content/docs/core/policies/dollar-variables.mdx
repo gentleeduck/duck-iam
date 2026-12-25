@@ -101,8 +101,9 @@ Resolution rules:
 In `check()`, `eq()`, `neq()`, `contains()`, and the attribute shorthands `attr()`, `resourceAttr()`, `env()`. `in()` takes a list and `gt`/`gte`/`lt`/`lte` take a number, so write `check(field, 'gte', '$...')` there. The builder does not treat a `$` value specially - it stores the string, and the evaluator resolves it.
 
 ```ts
-// Resource owner must not be the subject (four-eyes review)
-.when((w) => w.resourceAttr('ownerId', 'neq', '$subject.id'))
+// Resource owner must not be the subject (four-eyes review). `neq` is true when ownerId is missing,
+// so require it first: a check that does not pass the record would let the owner approve.
+.when((w) => w.exists('resource.attributes.ownerId').resourceAttr('ownerId', 'neq', '$subject.id'))
 
 // Subject and resource must share a department
 .when((w) => w.check('resource.attributes.department', 'eq', '$subject.attributes.department'))

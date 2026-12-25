@@ -147,7 +147,7 @@ Both are one-line delegations to the engine, kept for terseness inside handlers.
 
 ### 2.6 A guard and the row it has not loaded
 
-A guard runs before the handler has loaded anything, so unless the call site supplies them the resource is built from the route alone: `{ type, id, attributes: {} }`. A rule conditioned on `resource.attributes.*` is then evaluated against an instance that has none and cannot fire — a deny reading `resource.attributes.archived` does not stop `DELETE /posts/42`, while the same `can()` inside the handler, with the row in hand, refuses it.
+A guard runs before the handler has loaded anything, so unless the call site supplies them the resource is built from the route alone: `{ type, id, attributes: {} }`. A rule conditioned on `resource.attributes.*` is then evaluated against an instance that has none. A condition that needs a value is false, so a deny reading `resource.attributes.archived` does not stop `DELETE /posts/42`, while the same `can()` inside the handler, with the row in hand, refuses it. A negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true on a missing field and does fire, so an allow on `ownerId neq $subject.id` lets the owner through. Pair it with `exists`.
 
 Every surface can be told. *How* differs, and the difference is the part worth reading:
 
@@ -186,7 +186,7 @@ Three things follow from that table.
 
 On a nested route the default names the wrong row. `/orgs/:id/posts/:postId` guarded with `iamGuard(engine, 'read', 'post')` sends the **org's** id as `resource.id`, so a rule like "deny reading post `42`" is answered about an org that happens to be numbered differently, and an ownership rule comparing `resource.id` to something the subject owns compares the wrong two things. Name the param: `{ getResourceId: (req) => req.params.postId }`.
 
-In Next.js middleware there is no id at all unless you extract one. `createIamNextMiddleware` matches a path prefix and knows the rule's `resource`, not which instance the path names, so a rule reading `resource.id` silently cannot fire — the same fail-open shape as an attribute rule with no `getResourceAttributes`. It has no default because only the rule's own path shape says which segment is the id.
+In Next.js middleware there is no id at all unless you extract one. `createIamNextMiddleware` matches a path prefix and knows the rule's `resource`, not which instance the path names, so a rule reading `resource.id` silently sees none, the same fail-open shape as an attribute rule with no `getResourceAttributes`. It has no default because only the rule's own path shape says which segment is the id.
 
 A catch-all route, `/files/*id` in Express 5 or `[...id]` in Next, hands over the list of path segments it matched, whatever the types say. The default of `getResourceId` joins it with `/` (`resourceIdOf`, `src/shared/resource-id.ts`), so `resource.id` is the path the route matched, such as `2026/plan.txt`. Passed on as a list it would equal no text, and a deny on `resource.id` would never fire; the engine refuses a request like that ([`core-engine.md`](./core-engine.md) §5.1).
 

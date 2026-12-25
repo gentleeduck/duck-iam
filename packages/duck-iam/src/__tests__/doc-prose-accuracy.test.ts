@@ -748,3 +748,39 @@ describe('the business-hours samples read the hour on a named clock', () => {
     expect(hooks).toContain("hourCycle: 'h23'")
   })
 })
+
+// The four-eyes sample allowed the owner to approve when a guard passed no attributes, since neq is true on a
+// missing field, and the server pages said a rule on resource.attributes cannot fire without them.
+describe('a negated condition fires on a missing attribute', () => {
+  it('the four-eyes sample requires ownerId before its neq', () => {
+    const page = read('docs/duck-iam-docs/content/docs/core/policies/dollar-variables.mdx')
+    const line = page.split('\n').find((l) => l.includes("resourceAttr('ownerId', 'neq', '$subject.id')")) ?? ''
+    expect(line).toContain("w.exists('resource.attributes.ownerId').resourceAttr('ownerId', 'neq', '$subject.id')")
+  })
+
+  it('no page or server comment says a rule on resource.attributes, scope or resource.id cannot fire', () => {
+    const files = [
+      'docs/duck-iam-docs/content/docs/integrations/server/express.mdx',
+      'docs/duck-iam-docs/content/docs/integrations/server/generic.mdx',
+      'docs/duck-iam-docs/content/docs/integrations/server/hono.mdx',
+      'docs/duck-iam-docs/content/docs/integrations/server/index.mdx',
+      'docs/duck-iam-docs/content/docs/integrations/server/nest.mdx',
+      'docs/duck-iam-docs/content/docs/integrations/server/next.mdx',
+      'docs/duck-iam-docs/content/docs/integrations/client/permission-map.mdx',
+      'docs/duck-iam-docs/content/docs/advanced/engine/methods.mdx',
+      'docs/duck-iam-docs/content/docs/course/chapter-4.mdx',
+      'packages/duck-iam/docs/reference/server.md',
+      'packages/duck-iam/src/server/express/index.ts',
+      'packages/duck-iam/src/server/generic/index.ts',
+      'packages/duck-iam/src/server/hono/index.ts',
+      'packages/duck-iam/src/server/nest/index.ts',
+      'packages/duck-iam/src/server/next/index.ts',
+      'packages/duck-iam/src/core/types/client.ts',
+    ]
+    const bad = files.filter((f) => /cannot\s+(\*\s+)?fire/.test(read(f)))
+    expect(bad).toEqual([])
+    expect(read('docs/duck-iam-docs/content/docs/integrations/server/express.mdx')).toContain(
+      'A negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true on a missing field',
+    )
+  })
+})

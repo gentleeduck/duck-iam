@@ -47,7 +47,7 @@ export namespace IamClient {
     readonly resource: TResource
     readonly resourceId?: string
     readonly scope?: TScope
-    /** The instance's own attributes. Without them a rule on `resource.attributes.*` cannot fire for this check. */
+    /** The instance's own attributes. Without them a condition on `resource.attributes.*` finds nothing; a negated one is true. */
     readonly attributes?: IamPrimitives.Attributes
   }
 }

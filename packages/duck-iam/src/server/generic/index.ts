@@ -886,8 +886,8 @@ export async function generateIamPermissionMap<
 /**
  * Builds a typed `(action, resourceType, resourceId?, scope?) => Promise<boolean>` checker bound to one subject.
  *
- * SECURITY: a rule reading `resource.attributes.*` sees only the attributes passed to the returned checker;
- * without them the resource is a type and an id, and such a rule cannot fire.
+ * SECURITY: a rule reading `resource.attributes.*` sees only the attributes passed to the returned checker. Without
+ * them a condition that needs a value is false, and a negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true.
  *
  * @template TAction - Valid action strings.
  * @template TResource - Valid resource strings.

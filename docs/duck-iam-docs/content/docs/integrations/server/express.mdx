@@ -211,7 +211,7 @@ export function iamGuard<
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `scope` | `TScope` | none | Fixed scope for the route. Wins over `getScope`. |
-| `getScope` | `(req) => TScope \| undefined` | none: `scope` stays `undefined` | The scope the request names, such as `:orgId`, which is only a claim: the record must belong to it, see [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from). Without either, a scoped grant does not apply and a rule reading `scope` cannot fire. |
+| `getScope` | `(req) => TScope \| undefined` | none: `scope` stays `undefined` | The scope the request names, such as `:orgId`, which is only a claim: the record must belong to it, see [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from). Without either, a scoped grant does not apply and a rule reading `scope` sees none. |
 | `getResourceId` | `(req) => string \| undefined` | `req.params?.id`, else the path the route's one wildcard matched | Which instance the check is about. By default the list that a wildcard such as `/files/*id` gives is joined with `/`. When the route names no `:id`, the default reads its one wildcard: Express 4's `*` as `params[0]`, or Express 5's `/files/*rest`. A route whose wildcard it cannot read, such as one with two, is refused through `onError`; see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). A path with an empty, `.` or `..` segment, or with a `\`, is refused. Read your own through `iamResourceIdOf` from `@gentleduck/iam/server/generic` to keep that refusal. What you return yourself has to be text, see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). |
 | `getResourceAttributes` | `(req, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | The record's own attributes. May be async, so this is where a guard can load the row. Use `null` for a value that is absent, never `undefined`. |
 
@@ -261,7 +261,7 @@ app.delete(
 ```
 
 <Callout tone="info" title="Ownership and status rules need the record">
-Without `getResourceAttributes` the guard checks the type, the id and the scope against an empty attribute bag, so a rule on `resource.attributes.*` cannot fire there, a deny included. Either hand the guard the attributes as above, or keep it as the cheap gate and call `engine.can()` again in the handler with the loaded record's real `resource.attributes`. Both calls hit the same subject and policy caches.
+Without `getResourceAttributes` the guard checks the type, the id and the scope against an empty attribute bag. A condition on `resource.attributes.*` then finds nothing. One that needs a value, such as `eq`, is false, so a deny written with it does not stop the request. A negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true on a missing field, so it fires: an allow written with `ownerId neq $subject.id` lets the owner through too. Pair a negated condition with `exists`. Either hand the guard the attributes as above, or keep it as the cheap gate and call `engine.can()` again in the handler with the loaded record's real `resource.attributes`. Both calls hit the same subject and policy caches.
 </Callout>
 
 ## Subject, scope, and environment

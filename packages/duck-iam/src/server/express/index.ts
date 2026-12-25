@@ -104,7 +104,7 @@ export namespace IamExpress {
     /** Extracts environment context (IP, user-agent, etc.) from the request. */
     getEnvironment?: (req: Req) => IamRequest.IEnvironment
     /**
-     * The scope this check runs under. Without one, a scoped grant does not apply and a rule reading `scope` cannot fire.
+     * The scope this check runs under. Without one, a scoped grant does not apply and a rule reading `scope` sees none.
      * SECURITY: a scope the request names, in a header, the path, the query or the body, is only a claim, and the
      * middleware never loads the record. Take it from the session, or look the record up inside this scope, or deny in
      * a policy when its own scope differs from `$scope` (`SECURITY.md`, Scope sourcing).
@@ -691,8 +691,8 @@ export function iamAccessMiddleware<
  * Builds per-route middleware that checks `(action, resourceType)` for the
  * current user, pulling the resource ID from `req.params.id` unless `opts.getResourceId` names another source.
  *
- * SECURITY: a rule reading `resource.attributes.*` sees only what `getResourceAttributes` returns; without it the
- * resource is the route's type and id alone, and such a rule cannot fire.
+ * SECURITY: a rule reading `resource.attributes.*` sees only what `getResourceAttributes` returns. Without it a
+ * condition that needs a value is false, and a negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true.
  *
  * @template TAction - Constrains valid action strings.
  * @template TResource - Constrains valid resource strings.
@@ -722,7 +722,7 @@ export function iamGuard<
     scope?: TScope
     /**
      * The scope this check runs under, when the route names it (`/orgs/:orgId/...`). Consulted only when the static
-     * `scope` is absent; without either, a scoped grant does not apply and a rule reading `scope` cannot fire.
+     * `scope` is absent; without either, a scoped grant does not apply and a rule reading `scope` sees none.
      * SECURITY: a scope the request names is only a claim, and the guard never loads the record. Look the record up
      * inside this scope, or deny in a policy when its own scope differs from `$scope` (`SECURITY.md`, Scope sourcing).
      */

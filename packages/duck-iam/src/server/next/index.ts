@@ -66,7 +66,7 @@ export namespace IamNext {
     scope?: TScope
     /**
      * The scope this check runs under, when the route names it (`/orgs/[orgId]/...`). Consulted only when the static
-     * `scope` is absent; without either, a scoped grant does not apply and a rule reading `scope` cannot fire.
+     * `scope` is absent; without either, a scoped grant does not apply and a rule reading `scope` sees none.
      * SECURITY: a scope the request names is only a claim, and the wrapper never loads the record. Look the record up
      * inside this scope, or deny in a policy when its own scope differs from `$scope` (`SECURITY.md`, Scope sourcing).
      */
@@ -127,7 +127,7 @@ export namespace IamNext {
     getEnvironment?: (req: Request) => IamRequest.IEnvironment
     /**
      * The instance a matched rule is about. Middleware sees only the URL, so there is no default: without this the
-     * check names a type and no row, and a rule reading `resource.id` cannot fire.
+     * check names a type and no row, and a rule reading `resource.id` sees none.
      */
     getResourceId?: (
       req: Request,
@@ -135,7 +135,7 @@ export namespace IamNext {
     ) => string | undefined
     /**
      * The scope a matched rule runs under, when the URL names it (`/orgs/[orgId]/...`). Consulted only when the rule
-     * declares no `scope`; without either, a scoped grant does not apply and a rule reading `scope` cannot fire.
+     * declares no `scope`; without either, a scoped grant does not apply and a rule reading `scope` sees none.
      * SECURITY: a scope the request names is only a claim, and the middleware loads no record. Look the record up
      * inside this scope, or deny in a policy when its own scope differs from `$scope` (`SECURITY.md`, Scope sourcing).
      */
@@ -326,8 +326,9 @@ export function withIamAccess<
  * Whether `subjectId` can perform `(action, resourceType)`, for Server Components and server actions. Past the id,
  * use {@link checkIamAccessWith}, which takes the scope, the environment and the attributes by name.
  *
- * SECURITY: `environment` and `attributes` default to absent, so a rule reading `environment.*` or
- * `resource.attributes.*` cannot fire unless this call passes them. An environment that holds a scope is refused,
+ * SECURITY: `environment` and `attributes` default to absent. Unless this call passes them, a condition on
+ * `environment.*` or `resource.attributes.*` that needs a value is false, and a negated one (`neq`, `nin`,
+ * `not_contains`, `not_exists`) is true. An environment that holds a scope is refused,
  * since no grant and no rule on `scope` read it there.
  *
  * @template TAction - Constrains valid action strings.
@@ -541,7 +542,8 @@ function assertRulePatterns(rules: readonly { pattern: unknown }[]): void {
  * else a 401/403/500 `Response`.
  *
  * SECURITY: a rule reading `resource.attributes.*` or `resource.id` sees only what `getResourceAttributes` and
- * `getResourceId` return; without them the resource is the matched rule's type alone, and such a rule cannot fire.
+ * `getResourceId` return. Without them the resource is the matched rule's type alone, so a condition that needs a
+ * value is false, and a negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true.
  *
  * @template TAction - Constrains valid action strings.
  * @template TResource - Constrains valid resource strings.

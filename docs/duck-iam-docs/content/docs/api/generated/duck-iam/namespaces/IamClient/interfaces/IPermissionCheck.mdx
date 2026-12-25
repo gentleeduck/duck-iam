@@ -43,11 +43,12 @@ The action to check.
 
 > `readonly` `optional` **attributes?**: [`Attributes`](../../IamPrimitives/type-aliases/Attributes)
 
-Defined in: [packages/duck-iam/src/core/types/client.ts:76](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/client.ts#L76)
+Defined in: [packages/duck-iam/src/core/types/client.ts:77](https://github.com/gentleeduck/duck-iam/blob/main/packages/duck-iam/src/core/types/client.ts#L77)
 
 The instance's own attributes, as `can()` would receive them.
-SECURITY: omitting them evaluates the check against a resource that has none, so a rule conditioned on
-`resource.attributes.*` cannot fire and the map may be more permissive than `can()`.
+SECURITY: omitting them evaluates the check against a resource that has none. A condition on
+`resource.attributes.*` that needs a value is then false, and a negated one (`neq`, `nin`, `not_contains`,
+`not_exists`) is true, so the map may differ from `can()` either way.
 
 ***
 

@@ -137,7 +137,7 @@ export namespace IamNest {
     getResourceId?: (request: NestRequest) => string | undefined
     /**
      * The scope this check runs under, consulted only when the decorator carries no `scope`. Without either, a scoped
-     * grant does not apply and a rule reading `scope` cannot fire.
+     * grant does not apply and a rule reading `scope` sees none.
      * SECURITY: a scope the request names, in a header, the path, the query or the body, is only a claim, and the guard
      * never loads the record. Take it from the session, or look the record up inside this scope, or deny in a policy
      * when its own scope differs from `$scope` (`SECURITY.md`, Scope sourcing).
@@ -380,8 +380,8 @@ function getHandlerMeta(handler: object): IHandlerMeta {
  * Builds a NestJS `canActivate` that reads {@link IamAuthorize} metadata off the handler and runs `engine.can(...)`.
  * Handlers without metadata are allowed.
  *
- * SECURITY: a rule reading `resource.attributes.*` sees only what `getResourceAttributes` returns; without it the
- * resource is the route's type and id alone, and such a rule cannot fire.
+ * SECURITY: a rule reading `resource.attributes.*` sees only what `getResourceAttributes` returns. Without it a
+ * condition that needs a value is false, and a negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true.
  *
  * @template TAction - Constrains valid action strings.
  * @template TResource - Constrains valid resource strings.

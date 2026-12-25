@@ -192,7 +192,7 @@ if (await can('update', 'post', post.id, undefined, { ownerId: post.ownerId })) 
 }
 ```
 
-The third argument becomes `resource.id` and the fifth `resource.attributes`. Without the fifth, the resource is a type and an id, and a rule on `resource.attributes.*` cannot fire, a deny included.
+The third argument becomes `resource.id` and the fifth `resource.attributes`. Without the fifth, the resource is a type and an id. A condition on `resource.attributes.*` that needs a value is then false, so a deny written with it does not fire. A negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true on a missing field and does fire, so pair it with `exists`.
 
 ## Generate a permission map
 

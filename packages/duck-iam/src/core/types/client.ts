@@ -70,8 +70,9 @@ export namespace IamClient {
     readonly scope?: TScope
     /**
      * The instance's own attributes, as `can()` would receive them.
-     * SECURITY: omitting them evaluates the check against a resource that has none, so a rule conditioned on
-     * `resource.attributes.*` cannot fire and the map may be more permissive than `can()`.
+     * SECURITY: omitting them evaluates the check against a resource that has none. A condition on
+     * `resource.attributes.*` that needs a value is then false, and a negated one (`neq`, `nin`, `not_contains`,
+     * `not_exists`) is true, so the map may differ from `can()` either way.
      */
     readonly attributes?: IamPrimitives.Attributes
   }

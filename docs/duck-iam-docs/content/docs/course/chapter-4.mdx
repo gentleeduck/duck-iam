@@ -286,7 +286,7 @@ interface IPermissionCheck {
 }
 ```
 
-Pass `attributes` when a rule reads `resource.attributes.*`. Without them that rule cannot fire, a deny included, and the map may allow what `can()` refuses.
+Pass `attributes` when a rule reads `resource.attributes.*`. Without them a condition that needs a value is false and a negated one (`neq`, `nin`, `not_contains`, `not_exists`) is true, so the map may differ from `can()` either way.
 
 | Key shape | Produced when |
 | --- | --- |
