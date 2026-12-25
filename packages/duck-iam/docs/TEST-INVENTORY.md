@@ -46,6 +46,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/__tests__/e2e-adapter-prisma-pg.e2e.test.ts` | 96 | E2E harness reachability (prisma/pg) |
 | `adapters/__tests__/e2e-adapter-redis.e2e.test.ts` | 206 | E2E harness reachability (redis) |
 | `adapters/__tests__/optional-method-matrix.test.ts` | 8 | the optional-method support matrix is what the adapters actually implement |
+| `adapters/__tests__/policy-save-order.test.ts` | 16 | the file and Redis adapters list policies in the order they were saved |
 | `adapters/__tests__/role-id-reuse-resurrection.test.ts` | 12 |  |
 | `adapters/__tests__/rows-caller-isolation.test.ts` | 14 | memory: a seeded row is not the caller object either |
 | `adapters/__tests__/save-time-validation.test.ts` | 223 | every adapter refuses to save a row its reads would drop |
@@ -100,7 +101,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 10 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
 | `adapters/redis/__tests__/redis.test.ts` | 257 | IamRedisAdapter |
-| **Subtotal** | **2872** | |
+| **Subtotal** | **2888** | |
 
 ---
 
@@ -484,7 +485,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Area | Files | Tests |
 |---|---|---|
 | Core / compiled engine | 13 | 282 |
-| Adapters | 60 | 2872 |
+| Adapters | 61 | 2888 |
 | Clients | 12 | 149 |
 | Core | 203 | 5018 |
 | Devtools | 16 | 329 |
@@ -494,4 +495,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 150 |
 | Package surface | 14 | 177 |
 | Other | 1 | 4 |
-| **Total** | **376** | **10743** |
+| **Total** | **377** | **10759** |

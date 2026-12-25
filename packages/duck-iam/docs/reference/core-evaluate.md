@@ -351,8 +351,10 @@ the RBAC policy's `defaultEffect` deny and never reached the ABAC allow.
 `firstApplicableOrder` (`evaluate.libs.ts`) moves it to the end, and both
 `evaluate` and `explain`'s `decideFinal` call it so the trace cannot name a
 different policy than the decision. The remaining order is the stored policies'
-own, which is the adapter's row order — the same guarantee rule order carries,
-and no adapter orders `listPolicies`.
+own, which is the adapter's row order — the same guarantee rule order carries.
+The memory, file and Redis adapters list policies in the order they were saved,
+a policy saved again keeping its place (file and Redis since 6.0.1: before, a
+whole-number id such as `2024` listed first); the SQL adapters order nothing.
 
 The compiled table implements `'and'` and `'allow-overrides'` only; anything else
 would be answered as `'and'`. So the engine constructor refuses `first-applicable`

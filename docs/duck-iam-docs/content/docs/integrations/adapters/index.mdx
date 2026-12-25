@@ -75,7 +75,7 @@ Every read method takes an optional `IamAdapter.IReadOptions` - currently just `
 
 | Method | Required | Returns | Contract |
 |---|---|---|---|
-| `listPolicies(opts?)` | yes | `IPolicy[]` | Every stored policy, any order. Also the liveness probe behind `engine.healthCheck()`. |
+| `listPolicies(opts?)` | yes | `IPolicy[]` | Every stored policy. Under `first-applicable` the first that applies decides; the memory, file and Redis adapters list them in the order they were saved. Also the liveness probe behind `engine.healthCheck()`. |
 | `getPolicy(id, opts?)` | yes | `IPolicy` or `null` | `null` on a miss - never `undefined`, never a throw. |
 | `savePolicy(policy, opts?)` | yes | `void` | Upsert on `policy.id`. The engine invalidates its policy cache afterwards. |
 | `deletePolicy(id)` | yes | `void` | Idempotent; an unknown id resolves. |

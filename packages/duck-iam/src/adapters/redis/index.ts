@@ -136,8 +136,9 @@ function assertKeepableSubjectId(subjectId: string): void {
 
 /**
  * Redis-backed adapter using hashes and sets.
- * INFO: keys are `${p}policies` (hash), `${p}roles` (hash), `${p}assignments:${id}` (set of `roleId\x00scope`)
- * and `${p}attrs:${id}` (JSON string), where `p` is `keyPrefix`.
+ * INFO: keys are `${p}policies` (hash), `${p}policy-order` (hash of each policy's place in the order saved, since
+ * 6.0.1), `${p}roles` (hash), `${p}assignments:${id}` (set of `roleId\x00scope`) and `${p}attrs:${id}` (JSON string),
+ * where `p` is `keyPrefix`.
  *
  * @template TAction - Constrains valid action strings.
  * @template TResource - Constrains valid resource strings.
@@ -248,6 +249,42 @@ export class IamRedisAdapter<
 
   private _policiesKey(): string {
     return `${this._prefix}policies`
+  }
+
+  /**
+   * The hash of each policy's place in the order it was saved: field the policy id, value its place from 1.
+   * SECURITY: under `policyCombine: 'first-applicable'` the first policy that applies decides. ioredis builds the
+   * HGETALL reply as an object, which lists whole-number fields first, and a real server answers a hash too large for
+   * a listpack in hash-table order. So a policy `2024` saved after a deny was listed before it, and its allow won.
+   */
+  private _policyOrderKey(): string {
+    return `${this._prefix}policy-order`
+  }
+
+  /**
+   * Gives a policy just saved its place: the next one, unless it has one. The first save over policies that have none,
+   * saved before 6.0.1, first places those in the order they list in, so they keep it; `created` says whether the
+   * policy is new, which goes last, or one of them, which keeps its place.
+   */
+  private async _placePolicy(id: string, created: boolean): Promise<void> {
+    const orderKey = this._policyOrderKey()
+    if ((await this._client.hget(orderKey, id)) !== null) return
+    const places = await this._client.hgetall(orderKey)
+    let next = 1
+    for (const place of Object.values(places)) {
+      const at = Number(place)
+      if (Number.isSafeInteger(at) && at >= next) next = at + 1
+    }
+    if (Object.keys(places).length === 0) {
+      // The order HGETALL lists them in, which builds an object from the server's order, as 6.0.0 listed them.
+      const listed = Object.keys(Object.fromEntries((await this._client.hkeys(this._policiesKey())).map((f) => [f, 0])))
+      for (const legacy of listed) {
+        if (created && legacy === id) continue
+        await this._client.hset(orderKey, legacy, String(next++))
+      }
+      if (!created) return
+    }
+    await this._client.hset(orderKey, id, String(next))
   }
   private _rolesKey(): string {
     return `${this._prefix}roles`
@@ -467,11 +504,36 @@ export class IamRedisAdapter<
   }
 
   /** Lists every stored policy; throws if any row is unreadable. */
+  /**
+   * Lists every stored policy in the order it was saved; throws if any row, or its place, is unreadable.
+   * NOTE: policies with no place, all of them when only 6.0.0 wrote the store, list after the placed ones in the order
+   * HGETALL answers, which is how 6.0.0 listed them.
+   */
   async listPolicies(_opts?: IamAdapter.IReadOptions): Promise<AccessControl.IPolicy<TAction, TResource, TRole>[]> {
-    const entries = await this._client.hgetall(this._policiesKey())
-    const out: AccessControl.IPolicy<TAction, TResource, TRole>[] = []
-    for (const [rowId, raw] of Object.entries(entries)) out.push(this._policyAt(rowId, raw))
-    return out
+    const [entries, places] = await Promise.all([
+      this._client.hgetall(this._policiesKey()),
+      this._client.hgetall(this._policyOrderKey()),
+    ])
+    const placed: Array<{ at: number; rowId: string; raw: string }> = []
+    const unplaced: Array<{ rowId: string; raw: string }> = []
+    for (const [rowId, raw] of Object.entries(entries)) {
+      const place = Object.hasOwn(places, rowId) ? places[rowId] : undefined
+      if (place === undefined) {
+        unplaced.push({ raw, rowId })
+        continue
+      }
+      const at = Number(place)
+      if (!Number.isSafeInteger(at) || at < 1 || String(at) !== place) {
+        // SECURITY: the order decides under first-applicable, so a place that cannot be read is not guessed at.
+        const detail = `its place in the policy order is ${JSON.stringify(place)}, not a whole number from 1`
+        this._reportPolicyError(new Error(`Invalid policy "${rowId}": ${detail}`), rowId)
+        throw iamUnreadablePolicy('redis', rowId, detail)
+      }
+      placed.push({ at, raw, rowId })
+    }
+    // A stable sort, so two policies given one place by saves at the same moment keep HGETALL's order.
+    placed.sort((a, b) => a.at - b.at)
+    return [...placed, ...unplaced].map(({ raw, rowId }) => this._policyAt(rowId, raw))
   }
 
   /** Fetches a policy by id, or `null` when absent; throws if the row is unreadable. */
@@ -489,12 +551,15 @@ export class IamRedisAdapter<
   /** Stores or overwrites a policy under its id. Refuses text that is not well-formed, which Redis cannot keep. */
   async savePolicy(p: AccessControl.IPolicy<TAction, TResource, TRole>): Promise<void> {
     const row = iamSavablePolicyCopy('redis', p)
-    await this._client.hset(this._policiesKey(), row.id, JSON.stringify(row))
+    const created = (await this._client.hset(this._policiesKey(), row.id, JSON.stringify(row))) > 0
+    await this._placePolicy(row.id, created)
   }
 
   /** Removes a policy by id. */
   async deletePolicy(id: string): Promise<void> {
     await this._client.hdel(this._policiesKey(), id)
+    // Saved again, it goes last.
+    await this._client.hdel(this._policyOrderKey(), id)
   }
 
   /** Lists every stored role; throws if any row is unreadable. */

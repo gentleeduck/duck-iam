@@ -42,7 +42,7 @@ compatibility and name the parameter `_opts` to say so.
 
 | Method | Signature | Required | Contract |
 | --- | --- | --- | --- |
-| `listPolicies` | `(opts?) => Promise<IPolicy[]>` | yes | Every stored policy. `[]` on an empty store, never `null`. The engine refuses an answer that is not a list, and caches no list it refuses. |
+| `listPolicies` | `(opts?) => Promise<IPolicy[]>` | yes | Every stored policy. `[]` on an empty store, never `null`. The engine refuses an answer that is not a list, and caches no list it refuses. Under `first-applicable` the order decides; memory, file and Redis list in the order saved. |
 | `getPolicy` | `(id, opts?) => Promise<IPolicy \| null>` | yes | `null` on a miss — a miss is not an error. |
 | `savePolicy` | `(policy, opts?: IActorOptions) => Promise<void>` | yes | Upsert by `id`. Validates before writing; refuses an unknown field. |
 | `deletePolicy` | `(id) => Promise<void>` | yes | No-op when absent. |
@@ -434,6 +434,18 @@ missing grandparent throws `IAM_FILE_MKDIR_FAILED` (`{ path, code }`).
 Written with `JSON.stringify(state, null, 2)`. An assignment with no `scope` key
 is a global grant; `scope` must be a non-empty string when present.
 
+**Policy order.** `listPolicies` lists policies in the order they were saved: a
+new one last, one saved again in its place, one deleted and saved again last.
+Under `first-applicable` that order decides, and an object, `JSON.parse`'s
+included, lists whole-number keys such as `"2024"` first. So when the keys
+alone would not keep the order, the file carries a top-level
+`"policyOrder": ["<policyId>", ...]`. On load an id it names that is not stored,
+or names twice, is skipped, and a policy it leaves out goes after the rest in
+key order; a `policyOrder` that is not a list of strings throws
+`IAM_FILE_STORE_FIELD_INVALID` with `field: 'policyOrder'`. A file without one,
+as 6.0.0 wrote them, lists in key order, as 6.0.0 did. Up to 6.0.1 a policy
+`2024` saved after a deny listed before it.
+
 ### Load-time behaviour
 
 Every call goes through `_base` (`src/adapters/file/index.ts`). It stats the
@@ -464,6 +476,7 @@ included.
 | Any other read error | Throws `IAM_FILE_READ_FAILED` (`{ code, detail }`). |
 | Not JSON | Throws `IAM_FILE_STORE_CORRUPT` (`{ path, reason: 'parse-failed' }`). Restore the file from a backup. The cache is never set to `{}` — a later write would erase a recoverable file. A write starts from the file, so it throws too. |
 | Root is an array/null/scalar | Throws `IAM_FILE_STORE_CORRUPT` (`{ path, reason: 'not-object', got }`). |
+| `policyOrder` is not a list of strings | Throws `IAM_FILE_STORE_FIELD_INVALID` with `field: 'policyOrder'`: under `first-applicable` the order decides, so it is not guessed. |
 | `policies`, `roles`, `assignments` or `attributes` field is not an object | Throws `IAM_FILE_STORE_FIELD_INVALID` (`{ field, got }`). Treating a corrupt `policies` field as `{}` would report zero policies, which reads as "no denies exist"; a corrupt `assignments` or `attributes` would take away what those denies look at. |
 | One malformed policy row | Reported, then throws `IAM_UNREADABLE_POLICY`. |
 | One malformed role row | Reported, then throws `IAM_UNREADABLE_ROLE`. No part of the catalog loads. |
@@ -876,9 +889,23 @@ With `p` = `keyPrefix ?? ''`:
 | Key | Type | Contents |
 | --- | --- | --- |
 | `${p}policies` | hash | field = policy id, value = JSON policy |
+| `${p}policy-order` | hash | field = policy id, value = its place in the order saved, from `1` (since 6.0.1) |
 | `${p}roles` | hash | field = role id, value = JSON role |
 | `${p}assignments:${subjectId}` | set | members are `roleId` + `NUL` + `scope` |
 | `${p}attrs:${subjectId}` | string | JSON attribute bag |
+
+**Policy order.** A hash keeps no order: ioredis builds the `HGETALL` reply as
+an object, whole-number fields first, and a server answers a hash too large for
+a listpack in hash-table order. So `savePolicy` writes the row, then gives a
+policy with no place the next one (`HSET` answering 1 says the row is new); the
+first save over 6.0.0 data, which has no places, first places those policies in
+the order `HGETALL` lists them, the order 6.0.0 listed them in. `deletePolicy`
+drops the place with the row, so a policy saved again goes last.
+`listPolicies` reads both hashes together and sorts by place, policies without
+one (saved by a 6.0.0 node) after, in `HGETALL`'s order; a place that is not a
+whole number from 1 throws `IAM_UNREADABLE_POLICY`. Two new policies
+saved at once from two processes can share a place, and then keep `HGETALL`'s
+order between them.
 
 **No key is ever given a TTL.** The adapter issues no `EXPIRE`, `PEXPIRE` or
 `SETEX`; everything it writes is permanent until revoked or deleted. Cache

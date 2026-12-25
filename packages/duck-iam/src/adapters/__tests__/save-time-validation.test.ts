@@ -259,8 +259,18 @@ const STORES: Record<(typeof ADAPTERS)[number], () => Store> = {
   redis: () => {
     const sent: string[] = []
     const client = {
-      async hset(_key: string, _field: string, value: string) {
-        sent.push(value)
+      // Nothing is stored, so a new policy finds no place in the saved order yet.
+      async hget() {
+        return null
+      },
+      async hgetall() {
+        return {}
+      },
+      async hkeys() {
+        return []
+      },
+      async hset(key: string, _field: string, value: string) {
+        if (key !== 'policy-order') sent.push(value)
         return 1
       },
     }

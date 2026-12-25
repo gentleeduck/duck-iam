@@ -227,17 +227,18 @@ Twelve required methods and two optional. `hset` must answer as Redis does, 1 on
 
 ## Key layout
 
-Four key shapes. `${p}` is `keyPrefix`.
+Five key shapes. `${p}` is `keyPrefix`.
 
 | Key | Type | Field / member | Value |
 | --- | --- | --- | --- |
 | `${p}policies` | Hash | policy `id` | `JSON.stringify(policy)`: the whole `AccessControl.IPolicy` |
+| `${p}policy-order` | Hash | policy `id` | its place in the order policies were saved, a whole number from `1`. Since 6.0.1 |
 | `${p}roles` | Hash | role `id` | `JSON.stringify(role)`: the whole `AccessControl.IRole` |
 | `${p}assignments:${subjectId}` | Set | `roleId` + `0x00` + `scope` (scope is the empty string when unscoped) | n/a, the member *is* the data |
 | `${p}attrs:${subjectId}` | String | n/a | `JSON.stringify(attributes)` |
 
 <MermaidDiagram chart={`flowchart LR
-    subgraph Global["Two global keys"]
+    subgraph Global["Global keys"]
       P["HASH prefix+policies"] --> P1["field p-1 -> policy JSON"]
       P --> P2["field p-2 -> policy JSON"]
       R["HASH prefix+roles"] --> R1["field admin -> role JSON"]
@@ -248,9 +249,9 @@ Four key shapes. `${p}` is `keyPrefix`.
       T["STRING prefix+attrs:alice"] --> T1["attributes JSON"]
     end`} />
 
-The two global keys grow with the size of your policy and role set; the per-subject keys grow with your user count, two keys each. Nothing is ever expired by the adapter (no `EXPIRE` is issued on any key), so persistence is entirely your Redis configuration's problem. Turn on AOF or RDB snapshots if you do not want the store to vanish on restart.
+The global keys grow with the size of your policy and role set; the per-subject keys grow with your user count, two keys each. Nothing is ever expired by the adapter (no `EXPIRE` is issued on any key), so persistence is entirely your Redis configuration's problem. Turn on AOF or RDB snapshots if you do not want the store to vanish on restart.
 
-`listPolicies` is a single `HGETALL` on `${p}policies`, so the whole policy set crosses the wire on every cold read. That is fine at the scale the engine caps you at (`maxPolicies` / `maxRoles`, both default `10_000`) and is the reason to pair this adapter with the engine's in-process LRU rather than reading through to Redis on every check.
+`listPolicies` is an `HGETALL` on `${p}policies` and one on `${p}policy-order`, sent together, so the whole policy set crosses the wire on every cold read. That is fine at the scale the engine caps you at (`maxPolicies` / `maxRoles`, both default `10_000`) and is the reason to pair this adapter with the engine's in-process LRU rather than reading through to Redis on every check.
 
 ### Assignment member encoding
 
@@ -326,16 +327,24 @@ The in-process lock is what keeps every read-modify-write of one subject's assig
 
 `revokeRole` with a scope defends against a partially migrated set by `SREM`ing both encodings in one call: the NUL form and the legacy `"<role> <scope>"` form.
 
+### Policy order
+
+`listPolicies` lists policies in the order they were saved. A new policy goes last, and a policy saved again keeps its place; one deleted and saved again goes last. That order matters under `policyCombine: 'first-applicable'`, where the first policy that applies decides. A Redis hash keeps no order of its own: ioredis builds the `HGETALL` reply as an object, which lists whole-number fields such as `2024` first, and a server answers a hash too large for a listpack in hash-table order. So `savePolicy` gives each policy a place in `${p}policy-order`, and `listPolicies` sorts by it. A place that is not a whole number from `1` is refused like a malformed row, so every request is denied until you fix it.
+
+Data written by 6.0.0 has no places, and lists in the order `HGETALL` answers, as 6.0.0 listed it. The first save over it places those policies in that order, then the new one last. A policy saved by a 6.0.0 node after that has no place, and lists after the placed ones. Two saves of new policies at the same moment from two processes can take one place, and then list in the order `HGETALL` answers. To set an order on 6.0.0 data, delete the policies and save them again in the order you mean. Up to 6.0.1 a policy `2024` saved after a deny listed before it, and under first-applicable its allow won.
+
 ## Transactions and consistency
 
 Redis commands are individually atomic; the adapter groups nothing into `MULTI`.
 
 | Operation | Commands | Atomic? |
 | --- | --- | --- |
-| `savePolicy` / `saveRole` | one `HSET` | yes |
-| `deletePolicy` | one `HDEL` | yes |
+| `savePolicy` | one `HSET`, then `HGET` on `${p}policy-order`, and `HGETALL` + `HSET` when the policy has no place | no: the row lands first, then its place |
+| `saveRole` | one `HSET` | yes |
+| `deletePolicy` | one `HDEL`, then one on `${p}policy-order` | no: the row goes first, then its place |
 | `getPolicy` / `getRole` | one `HGET` | yes |
-| `listPolicies` / `listRoles` | one `HGETALL` | yes, a point-in-time snapshot |
+| `listPolicies` | two `HGETALL`s, sent together | each is a point-in-time snapshot, the two not of one moment |
+| `listRoles` | one `HGETALL` | yes, a point-in-time snapshot |
 | `assignRole` | `HGET` on the role, one `SADD`, then `HGET` again, and `SREM` when the role went meanwhile | no, but idempotent, and a grant does not outlive a role deleted meanwhile |
 | `revokeRole` with a scope | one `SREM` covering both encodings | yes |
 | `revokeRole` without a scope | `SMEMBERS`, filter, then `SREM`, serialised per key | in this process only: a writer in another process can land between the two |

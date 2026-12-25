@@ -152,6 +152,14 @@ export namespace IamFile {
     TScope extends string,
   > {
     policies: Record<string, AccessControl.IPolicy<TAction, TResource, TRole>>
+    /**
+     * Policy ids in the order they were saved, which `listPolicies` keeps. Optional in the type only: the adapter always
+     * sets it. Without it, the order of `policies`' keys.
+     * SECURITY: under `policyCombine: 'first-applicable'` the first policy that applies decides, and an object lists
+     * whole-number keys first, JSON.parse too. So a policy `2024` saved after a deny was listed before it, and its allow
+     * won. The file keeps the order as `policyOrder` whenever the keys alone would not.
+     */
+    policyOrder?: string[]
     roles: Record<string, AccessControl.IRole<TAction, TResource, TRole, TScope>>
     assignments: Record<string, Array<{ role: TRole; scope?: TScope }>>
     attributes: Record<string, IamPrimitives.Attributes>
@@ -333,8 +341,31 @@ function draftOf(state: IAnyState): IAnyState {
     corruptAssignments: new Map(state.corruptAssignments ?? []),
     corruptAttributes: new Map(state.corruptAttributes ?? []),
     policies: Object.assign(Object.create(null), state.policies),
+    policyOrder: [...policyIdsOf(state)],
     roles: Object.assign(Object.create(null), state.roles),
   }
+}
+
+/** The ids of `state`'s policies in the order they were saved. */
+function policyIdsOf(state: IAnyState): readonly string[] {
+  return state.policyOrder ?? Object.keys(state.policies)
+}
+
+/**
+ * The saved order of `stored`'s ids: those `listed` names, once each and only when stored, then the rest in key order.
+ * Without `listed`, as a store written before 6.0.1 has, the key order, which is how such a store was listed.
+ */
+function savedOrder(stored: Record<string, unknown>, listed: readonly string[] | undefined): string[] {
+  const keys = Object.keys(stored)
+  if (listed === undefined) return keys
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const id of [...listed, ...keys]) {
+    if (seen.has(id) || !Object.hasOwn(stored, id)) continue
+    seen.add(id)
+    out.push(id)
+  }
+  return out
 }
 
 /**
@@ -662,6 +693,20 @@ export class IamFileAdapter<
   }
 
   /** Reads and parses the store file; a missing file is an empty store. */
+  /**
+   * The top-level `policyOrder`: missing is none, anything but a list of strings throws.
+   * SECURITY: under first-applicable the order decides, so an order that cannot be read is not guessed at.
+   */
+  private _policyOrderField(parsed: Record<string, unknown>): string[] | undefined {
+    const v = parsed.policyOrder
+    if (v === undefined || v === null) return undefined
+    if (Array.isArray(v) && v.every((id) => typeof id === 'string')) return v
+    throwIamError('IAM_FILE_STORE_FIELD_INVALID', {
+      field: 'policyOrder',
+      got: Array.isArray(v) ? 'array of other than strings' : typeof v,
+    })
+  }
+
   private async _readState(): Promise<IAnyState> {
     let raw: string
     try {
@@ -680,6 +725,7 @@ export class IamFileAdapter<
         assignments: Object.create(null),
         attributes: Object.create(null),
         policies: Object.create(null),
+        policyOrder: [],
         roles: Object.create(null),
       }
     }
@@ -738,6 +784,7 @@ export class IamFileAdapter<
 
     return {
       policies,
+      policyOrder: savedOrder(policies, this._policyOrderField(parsed)),
       roles,
       ...parseFileAssignments<string, string>(this._rootField(parsed, 'assignments'), (rowId, reason) =>
         this._reportPolicyError(new Error(`assignments[${rowId}]: ${reason}`), rowId),
@@ -755,7 +802,18 @@ export class IamFileAdapter<
     for (const [id, raw] of state.corruptAttributes ?? []) attributes[id] = raw
     const assignments: Record<string, unknown> = Object.assign(Object.create(null), state.assignments)
     for (const [id, raw] of state.corruptAssignments ?? []) assignments[id] = raw
-    return { assignments, attributes, policies: state.policies, roles: state.roles }
+    // In the order they were saved; the keys alone cannot keep it when an id is a whole number, so then it is written.
+    const order = policyIdsOf(state)
+    const policies: Record<string, unknown> = Object.create(null)
+    for (const id of order) policies[id] = state.policies[id]
+    const keysKeepIt = Object.keys(policies).every((id, i) => id === order[i])
+    return {
+      assignments,
+      attributes,
+      policies,
+      ...(!keysKeepIt && { policyOrder: [...order] }),
+      roles: state.roles,
+    }
   }
 
   /**
@@ -904,7 +962,10 @@ export class IamFileAdapter<
   /** Lists every policy persisted on disk. */
   async listPolicies(_opts?: IamAdapter.IReadOptions): Promise<AccessControl.IPolicy<TAction, TResource, TRole>[]> {
     const s = await this._loadState()
-    return listRows(s.policies)
+    return policyIdsOf(s).flatMap((id) => {
+      const row = s.policies[id]
+      return row === undefined ? [] : [iamCloneRow(row)]
+    })
   }
 
   /** Fetches a policy by ID, or `null` when absent. */
@@ -920,6 +981,8 @@ export class IamFileAdapter<
   async savePolicy(p: AccessControl.IPolicy<TAction, TResource, TRole>): Promise<void> {
     const row = iamSavablePolicyCopy('file', p)
     await this._mutate((s) => {
+      // A new id goes last; a policy saved again keeps its place.
+      if (!Object.hasOwn(s.policies, row.id)) s.policyOrder?.push(row.id)
       s.policies[row.id] = row
       return true
     })
@@ -928,6 +991,7 @@ export class IamFileAdapter<
   /** Removes a policy by ID and flushes to disk. */
   async deletePolicy(id: string): Promise<void> {
     await this._mutate((s) => {
+      if (Object.hasOwn(s.policies, id)) s.policyOrder = s.policyOrder?.filter((kept) => kept !== id)
       delete s.policies[id]
       return true
     })
