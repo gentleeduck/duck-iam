@@ -227,7 +227,7 @@ Every admin method validates before doing anything. Every guard throws a coded `
 | Guard | Applies to | Code and meta |
 | --- | --- | --- |
 | Non-empty string | `id`, `subjectId`, `roleId` | `IAM_ENGINE_PARAM_INVALID` (`meta: { name, reason: 'empty', got }`) |
-| 1024-character cap | the same | `IAM_ENGINE_PARAM_INVALID` (`meta: { name, reason: 'too-long', length }`) |
+| 1024-character cap | the same, and the `id` of a row `savePolicy`, `saveRole` or `import` writes (`name: 'id'`), so every saved row can be deleted | `IAM_ENGINE_PARAM_INVALID` (`meta: { name, reason: 'too-long', length }`) |
 | Optional non-empty string | `scope`, `fromScope`, `toScope`, `actor` | as above, skipped when `undefined` |
 | Not `'*'` | a `scope` or `toScope` to grant | `IAM_SCOPE_INVALID` (`meta: { adapter: 'engine', reason: 'wildcard-on-grant' }`) |
 | An object | `attrs`, and a grant's `attributes` | `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID` (`meta: { reason: 'not-object', got }`) |

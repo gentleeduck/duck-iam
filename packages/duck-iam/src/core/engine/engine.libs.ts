@@ -582,6 +582,9 @@ function savableCopy<TRow>(
   assertValidOrThrow(kind, validate(copy))
   const unwritable = iamUnwritableAsJson(copy)
   if (unwritable !== null) refuseRow(kind, unwritable)
+  // SECURITY: the bound `deletePolicy` and `deleteRole` hold an id to. A row saved with a longer one could never be
+  // deleted through the engine. On the write paths only: what a store already holds still reads.
+  assertNonEmptyStringParam('id', (copy as { id?: unknown }).id)
   return copy
 }
 
