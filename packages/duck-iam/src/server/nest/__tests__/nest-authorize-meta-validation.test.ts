@@ -63,6 +63,21 @@ describe('a handler decorated with unreadable metadata is denied, not allowed', 
     expect(String(onError.mock.calls[0]?.[0])).toContain('@gentleduck/iam:nest')
   })
 
+  // SECURITY: an array is an object, and passed the field checks as `{}` would, so it was checked as `read` on
+  // `unknown` and denied without a word, where the docs promise `onError`.
+  it.each([
+    ['an empty array', []],
+    ['an array of actions', ['read']],
+    ['an array carrying action and resource fields', Object.assign(['x'], { action: 'read', resource: 'post' })],
+  ])('%s reaches onError, and the engine is never consulted', async (_label, value) => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    const onError = vi.fn((_err: Error, _request: unknown) => false)
+    expect(await iamNestAccessGuard(engine, { onError })(makeCtx(handlerWith(value)))).toBe(false)
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(can).not.toHaveBeenCalled()
+  })
+
   it('onError cannot be used to turn the refusal back into a pass by accident', async () => {
     // Passing is the operator's explicit choice via `onError`, not the default.
     const guard = iamNestAccessGuard(makeEngine(), { onError: () => true })

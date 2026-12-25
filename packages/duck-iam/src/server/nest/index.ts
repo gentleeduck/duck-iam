@@ -209,7 +209,9 @@ interface IHandlerMeta {
  * reads (`action`, `resource`, `scope`, `infer`) may have the wrong type, since each one steers the decision.
  */
 function isAuthorizeMeta(value: unknown): value is IamNest.IAuthorizeMeta {
-  if (value === null || typeof value !== 'object') return false
+  // SECURITY: an array passed the field checks below as `{}` does, or as the object its own fields make it, so
+  // `Object.assign(['x'], { action, resource })` was checked as that object and `[]` was denied without `onError`.
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
   const action = Reflect.get(value, 'action')
   const resource = Reflect.get(value, 'resource')
   const scope = Reflect.get(value, 'scope')

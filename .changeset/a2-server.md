@@ -75,3 +75,7 @@ event or the response instead.
 though the package supports 18.0. There the check threw, and every browser request to an admin route that sent no
 `Sec-Fetch-Site` header was refused with 403, the app's own included. It now parses with `new URL` inside a `try`,
 and text that is no URL still fails the check.
+
+**Nest refuses an array as `@IamAuthorize` metadata through `onError`.** An array passed the metadata check as an
+object. `[]` was denied without reaching `onError`, and an array carrying `action` and `resource` fields was checked
+as that object. It is now refused through `onError`, as the docs said.

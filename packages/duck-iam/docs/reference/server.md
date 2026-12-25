@@ -460,6 +460,8 @@ if (meta === undefined) return onError(new Error('...not readable...; denying.')
 - **`undefined` counts as absent.** That is what an unset reflect key answers, and it is indistinguishable from no decorator.
 - **Present but unreadable → deny, through `onError`.** `null`, `false`, `0`, `''`, a string, a number, an array, `{action: 1}`, `{resource: {}}`, `{scope: 7}`, `{infer: 'true'}` and `{infer: 1}` are all refused, and the engine is never consulted. Previously the guard's `if (!meta) return true` could not tell "no decorator" from "decorator carrying `null`", so a broken decorator opened the route instead of closing it; and a `scope` arriving as a number went straight into `engine.can` as the tenant to answer for. The refusal is routed through `onError` so an operator sees which handler is broken rather than hunting a silent 403 — the message contains `@gentleduck/iam:nest`. `src/server/nest/__tests__/nest-authorize-meta-validation.test.ts` is the whole table.
 
+  Up to 6.0.0 `isAuthorizeMeta` took an array for an object: `[]` read as `{}` and was denied without `onError`, and `Object.assign(['x'], { action, resource })` was checked as that object. It now refuses `Array.isArray` first.
+
 `isAuthorizeMeta` is deliberately permissive about *extra* keys — a caller adding their own annotation is not refused — and strict about the four the guard reads.
 
 **`@IamAuthorize({})` always denies.** Every field is optional, so `{}` is readable; with `infer` unset, `resource` falls back to the literal `'unknown'`, which is the engine's reserved refusal token. Same for `@IamAuthorize({ action: 'read' })` with no `resource`. If you mean "check with the defaults", write `@IamAuthorize()` — the default argument is `{ infer: true }`.

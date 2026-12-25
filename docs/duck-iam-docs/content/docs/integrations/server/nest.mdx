@@ -123,6 +123,8 @@ if (meta === undefined) return onError(new Error('...not readable...; denying.')
 - **No decorator → the guard returns `true`.** An undecorated controller method is not this package's business, and `undefined` counts as absent: that is what an unset reflect key answers, and it is indistinguishable from no decorator.
 - **Present but unreadable → deny, through `onError`.** `null`, `false`, `0`, `''`, a string, a number, an array, `{action: 1}`, `{resource: {}}`, `{scope: 7}`, `{infer: 'true'}` and `{infer: 1}` are all refused and the engine is never consulted. The guard's old `if (!meta) return true` could not tell "no decorator" from "decorator carrying `null`", so a broken decorator opened the route instead of closing it, and a `scope` arriving as a number went straight into `engine.can` as the tenant to answer for. The refusal routes through `onError` so an operator sees which handler is broken rather than hunting a silent 403; the message contains `@gentleduck/iam:nest`.
 
+Up to 6.0.0 an array passed as an object: `[]` was checked as `read` on `unknown` and denied without `onError`, and an array carrying `action` and `resource` fields was checked as that object.
+
 The validator is deliberately permissive about *extra* keys (your own annotation alongside these four is not refused) and strict about the four the guard reads.
 
 <Callout tone="warning" title="A handler with no decorator is allowed">
