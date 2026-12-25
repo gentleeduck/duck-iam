@@ -184,6 +184,10 @@ async function loadAllCapped<T>(opts: {
   return items
 }
 
+/** {@link loadAllCapped}'s `refuse` for each list. PERF: made once, where nothing cached loads the lists on every check. */
+const refusePolicyRows = (policies: AccessControl.IPolicy[]): void => assertReadableRows(policies, [])
+const refuseRoleRows = (roles: AccessControl.IRole[]): void => assertReadableRows([], roles)
+
 /**
  * The lists {@link loadAllCapped} loaded and the checks refuse, with whether one caller has reported it yet. Never
  * cached, and handed only to `preload()`.
@@ -207,7 +211,7 @@ export async function loadPolicies<
     cap: deps.maxPolicies,
     capField: 'maxPolicies',
     noun: 'policies',
-    refuse: (policies) => assertReadableRows(policies, []),
+    refuse: refusePolicyRows,
     refuseAndReport: (policies) => deps.refuseBrokenRows(policies, []),
     raw,
   })
@@ -254,7 +258,7 @@ export async function loadRoles<
     cap: deps.maxRoles,
     capField: 'maxRoles',
     noun: 'roles',
-    refuse: (roles) => assertReadableRows([], roles),
+    refuse: refuseRoleRows,
     refuseAndReport: (roles) => deps.refuseBrokenRows([], roles),
     raw,
   })
@@ -432,6 +436,12 @@ function placesOf(
   scope: string | undefined,
 ): InheritedPlace[] {
   const closure = closureOfOne(deps, allRoles, byId, assigned)
+  // PERF: see namesAScope. What the walk below finds then, each role at the grant's scope, in the same order.
+  if (!namesAScope(byId, closure)) {
+    const atGrant: InheritedPlace[] = []
+    for (const role of closure) if (role !== assigned) atGrant.push([role, scope])
+    return atGrant
+  }
   const mode = deps.scopeMode
   const override = mode === 'hierarchical' && deps.scopeCombine === 'override'
   const tags = new Map<string, string | undefined>()
@@ -480,6 +490,26 @@ function placesOf(
     }
   }
   return places
+}
+
+/**
+ * Whether a role of `closure`, or a permission of one, names a scope, as {@link inheritedScope} and {@link gatesBelow}
+ * read them. With none, every role a grant holds through `inherits` is held at the grant's scope, and every permission
+ * is gated nowhere, so it reaches only where it is held already.
+ * PERF: so {@link placesOf} walks nothing for a role set with no scopes, which matters where nothing is cached, as at
+ * `cacheTTL: 0`, when every check has a new role list.
+ */
+function namesAScope(byId: ReadonlyMap<string, AccessControl.IRole>, closure: readonly string[]): boolean {
+  for (const id of closure) {
+    const role = byId.get(id)
+    if (role === undefined) continue
+    if (namedScope(role.scope) !== undefined) return true
+    if (!Array.isArray(role.permissions)) continue
+    for (const permission of role.permissions as readonly (AccessControl.IPermission | null)[]) {
+      if (namedScope(permission?.scope ?? role.scope) !== undefined) return true
+    }
+  }
+  return false
 }
 
 /**

@@ -1169,6 +1169,46 @@ describe('can() and authorize() lay out the roles they close alike', () => {
     expect(await engine.can('alice', 'read', post)).toBe(true)
     expect(await engine.authorize({ action: 'read', resource: post, subject })).toBe(true)
   })
+
+  // PERF: a role set that names no scope is not walked for the places a permission reaches. It must hold what the walk
+  // holds: here, a set whose permissions name the grant's own scope, which is walked and reaches no other.
+  it('for a role set that names no scope, as the walk for one that names the grant scope', async () => {
+    const graph = (scope: string | undefined): AccessControl.IRole[] => {
+      const grant = (action: string): AccessControl.IPermission =>
+        scope === undefined ? { action, resource: 'post' } : { action, resource: 'post', scope }
+      return [
+        { id: 'top', inherits: ['left', 'right'], name: 'Top', permissions: [grant('publish')] },
+        { id: 'left', inherits: ['base'], name: 'Left', permissions: [grant('update')] },
+        { id: 'right', inherits: ['base', 'top'], name: 'Right', permissions: [grant('delete')] },
+        { id: 'base', name: 'Base', permissions: [grant('read')] },
+      ]
+    }
+    const post = { attributes: {}, id: 'p1', type: 'post' }
+    const seen = async (roles: AccessControl.IRole[], scopeMode: 'flat' | 'hierarchical') => {
+      const subjects: unknown[] = []
+      const engine = new IamEngine({
+        adapter: new IamMemoryAdapter({ roles }),
+        hooks: { afterEvaluate: (req) => void subjects.push(req.subject) },
+        scopeMode,
+      })
+      const subject = { attributes: {}, id: 'u', roles: [], scopedRoles: [{ role: 'top', scope: 'org-1' }] }
+      const allowed = await engine.authorize({ action: 'read', resource: post, scope: 'org-1', subject })
+      return { allowed, subjects }
+    }
+    for (const scopeMode of ['flat', 'hierarchical'] as const) {
+      const walked = await seen(graph('org-1'), scopeMode)
+      expect(walked.subjects[0], scopeMode).toMatchObject({
+        roles: ['top', 'left', 'base', 'right'],
+        scopedRoles: [
+          { role: 'top', scope: 'org-1' },
+          { role: 'left', scope: 'org-1' },
+          { role: 'base', scope: 'org-1' },
+          { role: 'right', scope: 'org-1' },
+        ],
+      })
+      expect(await seen(graph(undefined), scopeMode), scopeMode).toEqual(walked)
+    }
+  })
 })
 
 // The roles a check evaluates are closed over `inherits` against the rows it evaluates, after `beforeEvaluate`, from

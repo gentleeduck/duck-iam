@@ -96,16 +96,23 @@ interface IBuiltTable {
 }
 
 /**
- * What one check hands from step to step. The evaluation sets `failOpen`. The rest says how {@link IamEngine._evaluated}
- * closes the subject's roles over the rows the check evaluates, once they are read.
+ * What one check hands from step to step. The evaluation sets `failOpen` and `evaluated`. The rest says how
+ * {@link IamEngine._evaluated} closes the subject's roles over the rows the check evaluates, once they are read.
  * PERF: carried here, as an argument or a local more makes the frame of every check bigger, `can()`'s too. Each check
- * makes it with every field, so setting one later allocates nothing.
+ * makes it with every field, so setting one later allocates nothing, and four fields take what an empty object does.
  */
-interface ICheckSignals {
+interface ICheckSignals<
+  TAction extends string = string,
+  TResource extends string = string,
+  TScope extends string = string,
+> {
+  /** The request the evaluation read, which the trailing hooks are handed. Set before every verdict. */
+  evaluated: IamRequest.IAccessRequest<TAction, TResource, TScope> | undefined
   failOpen: boolean | undefined
-  /** A subject its caller built, with no `beforeEvaluate`: closed and its scoped roles merged once the rows are read. */
-  close: boolean
-  /** A subject this engine loaded, closed again only when the rows are not those it was closed over. */
+  /**
+   * A subject this engine loaded, closed again only when the rows are not those it was closed over. With none, and no
+   * `beforeEvaluate`, the subject its caller built is closed and its scoped roles merged once the rows are read.
+   */
   loaded: IamRequest.ISubject | undefined
   /** With `beforeEvaluate`: what the subject held before the engine closed it, and what the hook was handed. */
   handed: IHandedRoles | undefined
@@ -114,16 +121,20 @@ interface ICheckSignals {
 /** The most role ids no role defines that an engine remembers having reported; see `_reportUndefinedAssignedRole`. */
 const MAX_REPORTED_UNDEFINED_ROLES = 1024
 
-/** What one evaluation answers, and the request it evaluated, which the trailing hooks are handed. */
-interface IVerdict<TAction extends string, TResource extends string, TScope extends string> {
+/**
+ * What one evaluation answers. The request it evaluated is on the check's {@link ICheckSignals}.
+ * PERF: a production verdict is one field, as in 6.0.0, since every check allocates one.
+ */
+interface IVerdict {
   readonly allowed: boolean
   readonly decision?: AccessControl.IDecision
-  readonly request: IamRequest.IAccessRequest<TAction, TResource, TScope>
 }
 
 /** {@link ICheckSignals} for a check of `loaded`, a subject this engine loaded, or of one its caller built. */
-function checkSignals(loaded: IamRequest.ISubject | undefined): ICheckSignals {
-  return { close: loaded === undefined, failOpen: undefined, handed: undefined, loaded }
+function checkSignals<TAction extends string, TResource extends string, TScope extends string>(
+  loaded: IamRequest.ISubject | undefined,
+): ICheckSignals<TAction, TResource, TScope> {
+  return { evaluated: undefined, failOpen: undefined, handed: undefined, loaded }
 }
 
 /**
@@ -769,36 +780,38 @@ export class IamEngine<
   private async _evaluateOnce(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     onPolicyError: ((err: Error, policy: AccessControl.IPolicy) => void) | undefined,
-    signals: ICheckSignals,
-  ): Promise<IVerdict<TAction, TResource, TScope>> {
+    signals: ICheckSignals<TAction, TResource, TScope>,
+  ): Promise<IVerdict> {
     if (iamIsReservedRefusal(req.action) || iamIsReservedRefusal(req.resource?.type)) {
-      const decision = this._syntheticDenyDecision('input', IAM_RESERVED_REFUSAL_REASON)
-      return { allowed: false, decision, request: req }
+      signals.evaluated = req
+      return { allowed: false, decision: this._syntheticDenyDecision('input', IAM_RESERVED_REFUSAL_REASON) }
     }
 
+    // PERF: what follows the reads is in methods of their own, so their locals do not make the frame of every check
+    // bigger: an async function keeps all of its locals for each await.
+    const built = await this._getCompiledTable()
+    if (built === null) return this._interpretedOnce(req, onPolicyError, signals)
     // SECURITY: the subject's roles are closed over the rows read, after the last read, so the merge of the scoped roles
-    // and the evaluation read one scope with no await between. A drop of the table since the rows were read, as on a
-    // revoke published meanwhile, means newer rows: they are read once more, so the revoke applies to the check.
-    const drops = this._tableDrops
-    let built = await this._getCompiledTable()
-    if (built === null) {
-      // `'first-applicable'` has no table. Its interpreter reads the merged policies, made from these roles.
-      let policies = await this._loadAllPolicies()
-      let request = this._evaluated(req, rolesMergedInto(policies) ?? (await this._loadRoles()), signals)
-      if (drops !== this._tableDrops) {
-        policies = await this._loadAllPolicies()
-        request = this._evaluated(req, rolesMergedInto(policies) ?? (await this._loadRoles()), signals)
-      }
-      const decision = this._interpret(policies, request, onPolicyError, signals)
-      return { allowed: decision.allowed, decision, request }
-    }
-    let evaluated = this._evaluated(req, built.roles, signals)
-    if (built.drops !== this._tableDrops) {
-      built = (await this._getCompiledTable()) ?? built
-      evaluated = this._evaluated(req, built.roles, signals)
-    }
-    req = evaluated
+    // and the evaluation read one scope with no await between. A drop of the table since it was built, as on a revoke
+    // published while it was read or while the subject was, by a getter of its caller, means newer rows: they are read
+    // once more, so the revoke applies to the check.
+    const evaluated = this._evaluated(req, built.roles, signals)
+    if (built.drops === this._tableDrops) return this._tableVerdict(built, evaluated, onPolicyError, signals)
+    const newer = (await this._getCompiledTable()) ?? built
+    return this._tableVerdict(newer, this._evaluated(req, newer.roles, signals), onPolicyError, signals)
+  }
 
+  /**
+   * The verdict of `built` for `req`, as the check evaluates it: the table's, and in development the interpreter's too,
+   * which must agree. Sets `signals.evaluated`.
+   */
+  private _tableVerdict(
+    built: IBuiltTable,
+    req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+    onPolicyError: ((err: Error, policy: AccessControl.IPolicy) => void) | undefined,
+    signals: ICheckSignals<TAction, TResource, TScope>,
+  ): IVerdict {
+    signals.evaluated = req
     const compiled = lookup(
       built.table,
       req.action,
@@ -810,7 +823,7 @@ export class IamEngine<
       this._caches,
     )
 
-    if (this._mode === 'production') return { allowed: compiled, request: req }
+    if (this._mode === 'production') return { allowed: compiled }
 
     // The explanatory run is silent: no `onPolicyError` (the table run already reported; the handler never changes
     // the verdict) and its own `signals`.
@@ -834,7 +847,29 @@ export class IamEngine<
 
     // Report the interpreter's decision for its provenance; a fail-open seen by either run counts.
     if (interpreterSignals.failOpen === true) signals.failOpen = true
-    return { allowed: compiled, decision, request: req }
+    return { allowed: compiled, decision }
+  }
+
+  /**
+   * {@link _evaluateOnce} under `'first-applicable'`, which has no table: the interpreter reads the merged policies,
+   * made from the roles the subject is closed over. SECURITY: as there, a drop since the rows were read means newer
+   * rows, read once more.
+   */
+  private async _interpretedOnce(
+    req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+    onPolicyError: ((err: Error, policy: AccessControl.IPolicy) => void) | undefined,
+    signals: ICheckSignals<TAction, TResource, TScope>,
+  ): Promise<IVerdict> {
+    const drops = this._tableDrops
+    let policies = await this._loadAllPolicies()
+    let evaluated = this._evaluated(req, rolesMergedInto(policies) ?? (await this._loadRoles()), signals)
+    if (drops !== this._tableDrops) {
+      policies = await this._loadAllPolicies()
+      evaluated = this._evaluated(req, rolesMergedInto(policies) ?? (await this._loadRoles()), signals)
+    }
+    signals.evaluated = evaluated
+    const decision = this._interpret(policies, evaluated, onPolicyError, signals)
+    return { allowed: decision.allowed, decision }
   }
 
   /** The interpreter path, shared by every caller so the two can never drift. */
@@ -955,11 +990,11 @@ export class IamEngine<
     // Also for `afterEvaluate`/`onDeny`, whose production decision needs a real `duration`.
     const t0 = this._observerT0()
 
-    const signals = checkSignals(caller === 'authorize' ? undefined : request.subject)
+    const signals = checkSignals<TAction, TResource, TScope>(caller === 'authorize' ? undefined : request.subject)
     // NOTE: for a subject this engine loaded, made before the `try`, so a copy that fails is reported by `can()` and
     // `check()` as for a subject that could not be loaded, with its id alone, and the cached one is handed to no hook.
     let req = hooked && caller !== 'authorize' ? plainRequest(request, detachedSubject(request.subject)) : request
-    let verdict: IVerdict<TAction, TResource, TScope>
+    let verdict: IVerdict
     try {
       if (caller === 'authorize') {
         assertOwnRequest(request)
@@ -997,10 +1032,18 @@ export class IamEngine<
 
     // Outside the evaluation try, each hook wrapped, so a hook throw cannot rewrite the decision or skip the others.
     // Production has no `IDecision`, so one is built from the verdict.
-    const { allowed, decision = null, request: evaluated } = verdict
+    const { allowed, decision = null } = verdict
     // PERF: called only when it has a hook to fire. As a call the optimizer did not fold in, it costs a promise.
     if (this._hooks.afterEvaluate || this._hooks.onDeny || this._hooks.onMetrics) {
-      await this._fireTrailingHooks(evaluated, decision, allowed, t0, signals.failOpen === true, true, late)
+      await this._fireTrailingHooks(
+        signals.evaluated ?? req,
+        decision,
+        allowed,
+        t0,
+        signals.failOpen === true,
+        true,
+        late,
+      )
     }
     // NOTE: the caller's own copy, except for `can()`, which gets the decision the engine holds and does not return it.
     return this._asResult(this._mode === 'production' || decision === null ? allowed : decision)
@@ -1013,7 +1056,7 @@ export class IamEngine<
    */
   private async _handOver(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
-    signals: ICheckSignals,
+    signals: ICheckSignals<TAction, TResource, TScope>,
   ): Promise<IamRequest.IAccessRequest<TAction, TResource, TScope>> {
     const subject = req.subject
     let given: readonly unknown[]
@@ -1074,7 +1117,7 @@ export class IamEngine<
   private _evaluated(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     allRoles: readonly AccessControl.IRole[],
-    signals: ICheckSignals,
+    signals: ICheckSignals<TAction, TResource, TScope>,
   ): IamRequest.IAccessRequest<TAction, TResource, TScope> {
     const scope = req.scope
     const deps = this._loaderDeps()
@@ -1085,7 +1128,7 @@ export class IamEngine<
         reportUndefinedGiven(deps, subject.id, allRoles, handed.given, handed.givenScoped)
       }
       subject = rederivedSubject(deps, subject, allRoles, handed, true, scope, signals.loaded !== undefined)
-    } else if (signals.close) {
+    } else if (signals.loaded === undefined) {
       reportUndefinedGiven(deps, subject.id, allRoles, subject.roles, subject.scopedRoles)
       subject = closedSubject(deps, subject, allRoles, scope != null)
       // PERF: spares most subjects the call. Only an empty list is passed over: what is no list must be refused.
@@ -1460,7 +1503,7 @@ export class IamEngine<
     const loaded = await this._resolveSubject(subjectId)
     // SECURITY: the trace hands the subject's attributes to the caller, and `beforeEvaluate` gets them too.
     let req = plainRequest({ action, environment, resource, scope, subject: loaded }, detachedSubject(loaded))
-    const signals = checkSignals(loaded)
+    const signals = checkSignals<TAction, TResource, TScope>(loaded)
     if (this._hooks.beforeEvaluate !== undefined) req = await this._handOver(req, signals)
     else if (scope != null)
       req = withSubject(req, enrichSubjectWithScopedRoles(req.subject, scope, this._scopeMode, this._scopeCombine))
@@ -1568,8 +1611,9 @@ export class IamEngine<
       const t0 =
         (telemetry && this._hooks.onMetrics) || this._hooks.afterEvaluate || this._hooks.onDeny ? performance.now() : 0
 
-      const signals = checkSignals(subject)
-      let verdict: IVerdict<TAction, TResource, TScope>
+      const signals = checkSignals<TAction, TResource, TScope>(subject)
+      let req: IamRequest.IAccessRequest<TAction, TResource, TScope>
+      let verdict: IVerdict
 
       try {
         let enrichedSubject = subject
@@ -1583,13 +1627,14 @@ export class IamEngine<
           }
         }
 
-        let req = this._checkRequest(early ? detachedSubject(enrichedSubject) : enrichedSubject, read, environment)
+        req = this._checkRequest(early ? detachedSubject(enrichedSubject) : enrichedSubject, read, environment)
         if (detach) req = plainRequest(req, req.subject)
         if (early) {
           const list = req.subject.roles
           signals.handed = { ...this._givenOf(subject), handed: [...list], id: subject.id, list, scope }
         }
-        verdict = await this._evaluateOnce(await this._prepare(req, true), onPolicyError, signals)
+        req = await this._prepare(req, true)
+        verdict = await this._evaluateOnce(req, onPolicyError, signals)
       } catch (error) {
         // First, so nothing the report does can leave this check allowed.
         map[key] = false
@@ -1604,8 +1649,16 @@ export class IamEngine<
       // allow only when each of them is allowed, so none lends another its allow.
       map[key] = verdict.allowed && map[key] !== false
       // Outside the try, as in authorize(), so a hook throw cannot rewrite the verdict.
-      const { allowed, decision = null, request: evaluated } = verdict
-      await this._fireTrailingHooks(evaluated, decision, allowed, t0, signals.failOpen === true, telemetry, !early)
+      const { allowed, decision = null } = verdict
+      await this._fireTrailingHooks(
+        signals.evaluated ?? req,
+        decision,
+        allowed,
+        t0,
+        signals.failOpen === true,
+        telemetry,
+        !early,
+      )
     }
 
     return this._asPermissionMap(map)
