@@ -1432,22 +1432,29 @@ export class IamDrizzleAdapter<
 
   /**
    * The grant `(subjectId, roleId, scope?)` as {@link IamDrizzleAdapter._asListed} reaches it; no `scope`, any scope.
+   * With `at`, the grant at one scope of a move, so no `scope` is the unscoped grant, and `at` names the scope.
    * Refuses one that reaches two stored forms of an id: see {@link IamDrizzleAdapter._assertOneForm}.
    */
-  private async _grantAsListed(subjectId: string, roleId: string, scope: string | undefined): Promise<SQLWrapper> {
+  private async _grantAsListed(
+    subjectId: string,
+    roleId: string,
+    scope: string | undefined,
+    at?: 'fromScope' | 'toScope',
+  ): Promise<SQLWrapper> {
     const table = this._t.assignments
-    const asked: [ListedKey, string][] = [
-      ['subjectId', subjectId],
-      ['roleId', roleId],
+    const asked: [ListedKey, string, string][] = [
+      ['subjectId', subjectId, 'subjectId'],
+      ['roleId', roleId, 'roleId'],
     ]
-    if (scope !== undefined) asked.push(['scope', scope])
+    if (scope !== undefined) asked.push(['scope', scope, at ?? 'scope'])
     const conditions: SQLWrapper[] = []
     const loose: [ListedKey, string][] = []
-    for (const [key, text] of asked) {
+    for (const [key, text, name] of asked) {
       const match = await this._asListed(table, key, text)
       conditions.push(match.where)
-      if (match.loose) loose.push([key, key])
+      if (match.loose) loose.push([key, name])
     }
+    if (scope === undefined && at !== undefined && this._isNull) conditions.push(this._isNull(table.scope))
     const where = this._and(...conditions) as SQLWrapper
     await this._assertOneForm(table, where, loose)
     return where
@@ -1618,17 +1625,10 @@ export class IamDrizzleAdapter<
     this._assertFits(this._t.assignments.scope, 'toScope', toScope)
     this._assertFits(this._t.assignments.updatedBy, 'actor', actor)
     if (!this._isNull) return false
-    const table = this._t.assignments
-    const isNull = this._isNull
-    const scopeCondition = (scope: TScope | undefined): SQLWrapper =>
-      scope === undefined ? isNull(table.scope) : this._eq(table.scope, scope)
-
-    const fromCondition = this._and(
-      this._eq(table.subjectId, subjectId),
-      this._eq(table.roleId, roleId),
-      scopeCondition(fromScope),
-    )
     if (!this._charsetOk) await this._assertCharset()
+    // SECURITY: on SQLite the ids and scopes reach what a revoke reaches, the rows bun:sqlite wrote in 6.0.0 for half of
+    // a surrogate pair too, and two stored forms of one are refused before any write. See `_asListed`.
+    const fromCondition = await this._grantAsListed(subjectId, roleId, fromScope, 'fromScope')
     const source = await this._grantAt(fromCondition, subjectId, roleId, fromScope, 'fromScope')
     if (source.row === undefined) return false
     if (source.otherSpelling !== undefined) iamRefuseOtherSpelling(source.otherSpelling)
@@ -1638,11 +1638,7 @@ export class IamDrizzleAdapter<
     // `citext`, `collate nocase` or a MySQL table not yet migrated, also answers a move from `org-1` to `ORG-1` with the
     // source row, so the rows at the target are told from it by the grant they store, not by the two scopes asked for.
     if (fromScope !== toScope) {
-      const toCondition = this._and(
-        this._eq(table.subjectId, subjectId),
-        this._eq(table.roleId, roleId),
-        scopeCondition(toScope),
-      )
+      const toCondition = await this._grantAsListed(subjectId, roleId, toScope, 'toScope')
       const target = await this._grantAt(toCondition, subjectId, roleId, toScope, 'toScope', source.row)
       if (target.otherSpelling !== undefined) iamRefuseOtherSpelling(target.otherSpelling)
       // With the source row there, the column takes the two scopes for one: every row it finds there moves below.

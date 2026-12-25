@@ -2049,6 +2049,57 @@ describe('rows bun:sqlite wrote with half a surrogate pair, against a real SQLit
     expect((await adapter.listPolicies()).map((p) => p.id)).toEqual([`p${LISTED}`])
   })
 
+  // SECURITY: a move reaches the rows a revoke reaches. By the ids as the store lists them it matched nothing, so it
+  // reported no grant to move, and the engine's revoke-then-assign fallback is not taken for an adapter that moves.
+  it('updateAssignmentScope by the ids as listed, or by the half of its scope, moves the grant bun:sqlite wrote', async () => {
+    const { adapter, grants, raw } = store()
+    raw.exec(
+      `insert into iam_assignments (id, subject_id, role_id, scope) values ('a4', 'dan', 'editor', ${text('org')})`,
+    )
+    const scopes = () =>
+      raw
+        .prepare('select id, hex(scope) as scope from iam_assignments where scope is not null order by id')
+        .all()
+        .map((r) => [r.id, r.scope])
+    expect({
+      byHalf: await adapter.updateAssignmentScope('dan', 'editor', 'org\uD800', 'org-3'),
+      byListedScope: await adapter.updateAssignmentScope('eve', 'editor', `org${LISTED}`, 'org-2'),
+      byListedSubject: await adapter.updateAssignmentScope(`gil${LISTED}`, 'editor', undefined, 'org-1'),
+    }).toEqual({ byHalf: true, byListedScope: true, byListedSubject: true })
+    expect(grants()).toEqual(['a1', 'a2', 'a3', 'a4'])
+    expect(scopes()).toEqual([
+      ['a2', Buffer.from('org-1').toString('hex').toUpperCase()],
+      ['a3', Buffer.from('org-2').toString('hex').toUpperCase()],
+      ['a4', Buffer.from('org-3').toString('hex').toUpperCase()],
+    ])
+    expect(await adapter.getSubjectScopedRoles?.('eve')).toEqual([{ role: 'editor', scope: 'org-2' }])
+  })
+
+  it('updateAssignmentScope refuses a move whose scope names two stored forms, before any write', async () => {
+    const { adapter, raw } = store()
+    raw.exec(
+      "insert into iam_assignments (id, subject_id, role_id, scope) values ('a4', 'eve', 'editor', 'org' || char(65533, 65533, 65533))",
+    )
+    const before = raw.prepare('select id, hex(scope) as scope from iam_assignments order by id').all()
+    const err = await adapter.updateAssignmentScope('eve', 'editor', `org${LISTED}`, 'org-2').catch((e: unknown) => e)
+    expect(hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') && err.meta).toEqual({
+      name: 'fromScope',
+      reason: 'collides',
+    })
+    expect(raw.prepare('select id, hex(scope) as scope from iam_assignments order by id').all()).toEqual(before)
+    // Each form can be named on its own: the half names the row bun:sqlite wrote.
+    expect(await adapter.updateAssignmentScope('eve', 'editor', 'org\uD800', 'org-2')).toBe(true)
+    expect(await adapter.updateAssignmentScope('eve', 'editor', `org${LISTED}`, 'org-1')).toBe(true)
+  })
+
+  it('updateAssignmentScope onto a scope bun:sqlite wrote takes that grant as the one at the target', async () => {
+    const { adapter, grants, raw } = store()
+    raw.exec("insert into iam_assignments (id, subject_id, role_id, scope) values ('a4', 'eve', 'editor', 'org-1')")
+    // The active grant at the target, kept as bun:sqlite wrote it, stays; the moved one goes, as for any target.
+    expect(await adapter.updateAssignmentScope('eve', 'editor', 'org-1', `org${LISTED}`)).toBe(true)
+    expect(grants()).toEqual(['a1', 'a2', 'a3'])
+  })
+
   // SECURITY: a store that keeps the half as U+FFFD removes the grant of `gil\uFFFD` for a revoke by `gil\uD800`.
   // `RETURNING` hands back `gil\uFFFD`, which is not the id asked, so the row reported `changed: false` and the audit
   // log missed the revoke.

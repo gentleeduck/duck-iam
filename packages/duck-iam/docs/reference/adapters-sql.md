@@ -811,8 +811,8 @@ grant away from `x\uFFFD`. `deleteRole('r\uD800')` deletes the role kept as
 `r\uFFFD`, and the `inherits` edges that name it in either form go with it, as
 `deleteRole('r\uFFFD')` takes an edge 6.0.0 kept as `r\ud800` in SQLite's JSON.
 6.0.0 left those edges, so a role saved again as `r\uFFFD` was inherited again.
-On SQLite `revokeRole`, `revokeRoleMany`, `deleteRole` and `deletePolicy` by an
-id that holds U+FFFD or is not well-formed also reach each row whose bytes read
+On SQLite `revokeRole`, `revokeRoleMany`, `deleteRole`, `deletePolicy` and
+`updateAssignmentScope` (both scopes) by an id that holds U+FFFD or is not well-formed also reach each row whose bytes read
 back as that id, or were written from it (`_asListed`, `wtf8.ts`): one more
 read of `hex()` of the column, only for such an id. A call whose `WHERE` then
 reaches two stored forms of one id is refused before it writes

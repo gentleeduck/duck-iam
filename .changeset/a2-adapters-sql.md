@@ -75,7 +75,7 @@ bag it writes back too, naming the stored key to correct. Round such values to 1
 **A row bun:sqlite wrote with half a surrogate pair can be revoked and deleted.** This is a security weakness that
 6.0.0 has. bun:sqlite wrote such a half as three bytes that are not UTF-8, which every SQLite driver reads back as
 three U+FFFD, so a revoke or a delete by the id the store lists matched nothing and reported success. On SQLite,
-`revokeRole`, `revokeRoles`, `deleteRole` and `deletePolicy` by that id, or by the half itself, now reach the row, and
+`revokeRole`, `revokeRoles`, `deleteRole`, `deletePolicy` and a scope move by that id, or by the half itself, now reach the row, and
 `deleteRole` takes the `inherits` edges that name it. Where one id reaches two stored rows, the call is refused with
 `IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'` before it writes. Such an id costs one more read. `revokeRoles`
 now reports `changed: true` for a grant it removed that the store kept as U+FFFD, so an audit log no longer misses it.
