@@ -510,6 +510,50 @@ export class IamDrizzleAdapter<
   }
 
   /**
+   * On MySQL, refuses a grant to `subjectId` while a grant or a bag is stored under another spelling of it, as `ALICE`
+   * for `alice`.
+   * SECURITY: a table that still folds keeps the grant under the spelling asked, and the reads compare the subject
+   * exactly, so a check of the stored spelling never read it. A ban so granted did nothing, and the call reported
+   * success. Postgres and SQLite read what the column answers, so a grant there reaches every spelling it folds to.
+   */
+  private async _refuseOtherSpellingOfSubject(subjectId: string): Promise<void> {
+    if (!this._exactIds) return
+    const rows: IamDrizzle.AssignmentRow[] = await this._db
+      .select()
+      .from(this._t.assignments)
+      .where(this._eq(this._t.assignments.subjectId, subjectId))
+    if (rows.some((row) => !iamIsExactId(row.subjectId, subjectId))) iamRefuseOtherSpelling('subjectId')
+    await this._selectExact(this._t.attrs, 'subjectId', subjectId, 'refuse')
+  }
+
+  /**
+   * After an insert, checks the grant it was to store. On MySQL a grant missing then was skipped for another spelling
+   * of it at the same key, as `ORG-1` for `org-1`, and is refused with the id spelled otherwise.
+   */
+  private async _checkStoredGrant(
+    subjectId: string,
+    roleId: string,
+    scope: string | undefined,
+    opts: IamAdapter.IAssignOptions | undefined,
+    now: number,
+    index?: number,
+  ): Promise<void> {
+    const rows: IamDrizzle.AssignmentRow[] = await this._db
+      .select()
+      .from(this._t.assignments)
+      .where(
+        this._and(this._eq(this._t.assignments.subjectId, subjectId), this._eq(this._t.assignments.roleId, roleId)),
+      )
+    const stored = rows.find((r) =>
+      this._exactIds ? isGrantAt(r, subjectId, roleId, scope) : (r.scope ?? undefined) === scope,
+    )
+    if (stored) return this._refuseHeldOtherwise(stored, opts, now, index)
+    if (!this._exactIds) return
+    const spelled = rows.map((r) => grantSpelledOtherIn(r, subjectId, roleId, scope, 'scope'))
+    iamRefuseOtherSpelling(spelled.find((name) => name !== 'scope') ?? spelled[0] ?? 'subjectId')
+  }
+
+  /**
    * Refuses a value longer than the column it is written to, before anything is written.
    * SECURITY: MySQL stores the first 191 characters instead under `INSERT IGNORE` or outside strict mode, and cuts
    * trailing spaces in strict mode too, so the row would hold another id or scope than the one asked for.
@@ -1021,6 +1065,7 @@ export class IamDrizzleAdapter<
     this._assertGrantFits(subjectId, roleId, scope, opts)
     await this._refusingUnknownRole(async () => {
       iamAssertRoleExists('drizzle', await this._roleIsStored(roleId))
+      await this._refuseOtherSpellingOfSubject(subjectId)
       const now = Date.now()
       const existing = await this._findAssignment(subjectId, roleId, scope)
       if (existing && this._isActive(existing, now)) {
@@ -1041,8 +1086,7 @@ export class IamDrizzleAdapter<
         ...(opts?.actor !== undefined && { createdBy: opts.actor }),
       })
       // SECURITY: a writer that stored this grant after the read above made the insert skip. Read once more.
-      const stored = await this._findAssignment(subjectId, roleId, scope)
-      if (stored) this._refuseHeldOtherwise(stored, opts, now)
+      await this._checkStoredGrant(subjectId, roleId, scope, opts, now)
     })
     await this._refuseIfRoleGone([roleId])
   }
@@ -1115,6 +1159,7 @@ export class IamDrizzleAdapter<
     for (const roleId of roleIds) {
       iamAssertRoleExists('drizzle', await this._roleIsStored(roleId))
     }
+    for (const subjectId of new Set(rows.map((r) => r.subjectId))) await this._refuseOtherSpellingOfSubject(subjectId)
     const now = Date.now()
     const firstOf = new Map<string, IamAdapter.IAssignRow<TRole, TScope>>()
     for (const [index, r] of rows.entries()) {
@@ -1193,8 +1238,7 @@ export class IamDrizzleAdapter<
     for (const [index, r] of rows.entries()) {
       const before = existing[index]
       if (landed.has(index) || (before && this._isActive(before, now))) continue
-      const stored = await this._findAssignment(r.subjectId, r.roleId, r.scope)
-      if (stored) this._refuseHeldOtherwise(stored, r.opts, now, index)
+      await this._checkStoredGrant(r.subjectId, r.roleId, r.scope, r.opts, now, index)
     }
   }
 

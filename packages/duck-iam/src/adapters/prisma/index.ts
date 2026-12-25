@@ -538,23 +538,32 @@ export class IamPrismaAdapter<
     // `relationMode = "prisma"` checks no foreign key on a create, so the role is looked up first, also before a stored
     // grant counts as done: one left by a deleted role is not a grant.
     iamAssertRoleExists('prisma', await this._roleIsStored(roleId))
+    await this._refuseOtherSpellingOfSubject(subjectId)
     // Read-then-write, not `upsert`: `upsert` cannot address a composite key with a `NULL` part.
     // WARN: the read is not atomic; racing unscoped grants need the `NULLS NOT DISTINCT` index from `schema.prisma`.
-    const existing = await this._prisma.accessAssignment.findMany({
-      take: 1,
-      where: { roleId, scope: scope ?? null, subjectId },
-    })
-    // A grant of another spelling is not this one. Where the key folds, the create collides with it and is skipped.
-    if (grantsOf(existing, subjectId, roleId, scope ?? null, 'scope').exact) return
+    const key = { roleId, scope: scope ?? null, subjectId }
+    // A grant of another spelling is not this one. Where the key folds, the create collides with it: see below.
+    if (
+      grantsOf(await this._prisma.accessAssignment.findMany({ where: key }), subjectId, roleId, key.scope, 'scope')
+        .exact
+    )
+      return
     try {
-      await this._prisma.accessAssignment.create({
-        data: { roleId, scope: scope ?? null, subjectId, ...provenance(opts?.actor).create },
-      })
+      await this._prisma.accessAssignment.create({ data: { ...key, ...provenance(opts?.actor).create } })
     } catch (err) {
       // Unknown role: translate so the refusal reads the same on every adapter (driver error kept as `cause`).
       if (isForeignKeyViolation(err)) throw iamUnknownRoleError('prisma', err)
-      // A racing writer inserted the same grant first; the row exists, so this is success.
       if (!isUniqueConstraintViolation(err)) throw err
+      // A racing writer stored the grant first. Success when it is this grant; where the key folds it can be another
+      // spelling of it, which no read counts as this one, so the grant asked for would not be stored.
+      const held = grantsOf(
+        await this._prisma.accessAssignment.findMany({ where: key }),
+        subjectId,
+        roleId,
+        key.scope,
+        'scope',
+      )
+      if (!held.exact) iamRefuseOtherSpelling(held.other ?? 'subjectId')
     }
     // SECURITY: a role deleted between the lookup and the create leaves a grant without a role where no key refuses it,
     // and the grant goes to its holder again with a role created later under that id. Read after the create, the role
@@ -562,6 +571,19 @@ export class IamPrismaAdapter<
     if (await this._roleIsStored(roleId)) return
     await this._prisma.accessAssignment.deleteMany({ where: { roleId } })
     throw iamUnknownRoleError('prisma')
+  }
+
+  /**
+   * Refuses a grant to `subjectId` while a grant or a bag is stored under another spelling of it, as `ERIN` for `erin`.
+   * SECURITY: a column that folds, as on the MySQL tables Prisma makes or a `citext` one, keeps the grant under the
+   * spelling asked, and every read compares the subject exactly, so a check of the stored spelling never read it. A ban
+   * so granted did nothing, and the call reported success. See {@link IamPrismaAdapter._findExact}.
+   */
+  private async _refuseOtherSpellingOfSubject(subjectId: string): Promise<void> {
+    const rows = await this._prisma.accessAssignment.findMany({ where: { subjectId } })
+    if (rows.some((row) => !iamIsExactId(row.subjectId, subjectId))) iamRefuseOtherSpelling('subjectId')
+    // Throws for a bag of another spelling.
+    await this._readStoredAttributes(subjectId)
   }
 
   /** Whether a role is stored under exactly `id`. */

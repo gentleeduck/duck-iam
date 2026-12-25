@@ -1353,6 +1353,50 @@ describe('IamDrizzleAdapter', () => {
         })
       })
 
+      // SECURITY: a ban granted under `ALICE` while alice's own rows are stored. The reads skip it as another spelling,
+      // so the ban never applied, and the call reported success.
+      it('refuses a grant under another spelling of a subject whose rows are stored, and writes nothing', async () => {
+        const attempt = async (
+          subject: string,
+          seed: (
+            adapter: IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>,
+          ) => Promise<unknown>,
+          grant: 'one' | 'many' = 'one',
+        ) => {
+          const { adapter, mock } = await setup()
+          await adapter.saveRole({ id: 'banned', name: 'Banned', permissions: [] })
+          await seed(adapter)
+          const before = structuredClone(mock.tables)
+          const outcome = await outcomeOf(
+            grant === 'one'
+              ? adapter.assignRole(subject, 'banned')
+              : adapter.assignRoleMany([
+                  { roleId: 'editor', subjectId: 'bob' },
+                  { roleId: 'banned', subjectId: subject },
+                ]),
+          )
+          return { outcome: paramInvalid(outcome), unchanged: JSON.stringify(mock.tables) === JSON.stringify(before) }
+        }
+        const refused = { outcome: { name: 'subjectId', reason: 'collides' }, unchanged: true }
+        expect({
+          bag: await attempt('Alice', (a) => a.setSubjectAttributes('alice', { plan: 'pro' })),
+          batch: await attempt('ALICE', (a) => a.assignRole('alice', 'editor'), 'many'),
+          grants: await attempt('ALICE', (a) => a.assignRole('alice', 'editor', 'org-1')),
+        }).toEqual({ bag: refused, batch: refused, grants: refused })
+      })
+
+      // The key folds, so the insert skips the grant asked for when another spelling of it is stored at that key.
+      it('refuses a grant the insert skipped for another spelling of its role or scope', async () => {
+        const { adapter, mock } = await setup()
+        mock.tables.assignments.push({ roleId: 'editor', scope: 'ORG-1', subjectId: 'alice' })
+        const before = structuredClone(mock.tables)
+        expect(paramInvalid(await outcomeOf(adapter.assignRole('alice', 'editor', 'org-1')))).toEqual({
+          name: 'scope',
+          reason: 'collides',
+        })
+        expect(mock.tables).toEqual(before)
+      })
+
       it('refuses to grant a role that is stored under another spelling', async () => {
         const { adapter, mock } = await setup()
         await expect(adapter.assignRole('bob', 'EDITOR')).rejects.toThrow('IAM_ROLE_NOT_FOUND')
@@ -1511,11 +1555,19 @@ describe('IamDrizzleAdapter', () => {
         '2026-01-01 00:00:00.000',
         '2026-01-01 00:00:00.000',
       ]
-      const adapterOver = (log: string[]) =>
-        new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>({
+      const adapterOver = (log: string[]) => {
+        let granted = false
+        return new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>({
           db: mysqlProxy(async (sql, params, method) => {
             log.push(sql)
-            if (method === 'execute') return { rows: [{ affectedRows: 1, insertId: 0 }] }
+            if (method === 'execute') {
+              granted ||= sql.startsWith('insert into `iam_assignments`')
+              return { rows: [{ affectedRows: 1, insertId: 0 }] }
+            }
+            // The grant the insert wrote, as the read after it finds it.
+            if (granted && sql.includes('from `iam_assignments`')) {
+              return { rows: [['a1', 'alice', 'editor', null, null, null, null, null, null, null, null]] }
+            }
             // `editor` is the one stored role; every other read finds nothing.
             return { rows: sql.includes('from `iam_roles`') && params.includes('editor') ? [STORED_ROLE] : [] }
           }),
@@ -1523,6 +1575,7 @@ describe('IamDrizzleAdapter', () => {
           ops: { and, eq, isNull, or },
           tables: { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles },
         })
+      }
 
       it('writes a grant with an ON DUPLICATE KEY UPDATE that changes nothing, not INSERT IGNORE', async () => {
         const log: string[] = []

@@ -1202,6 +1202,60 @@ describe('on a database that compares ids without case or accents, as the MySQL 
       (err: unknown) => (hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : { threw: String(err) }),
     )
 
+  // SECURITY: a ban granted under `ERIN` while erin's own rows are stored. Reads skip it as another spelling, so the
+  // ban never applied, and the call reported success.
+  it('refuses a grant under another spelling of a subject whose rows are stored, and writes nothing', async () => {
+    const banned: AccessControl.IRole = { id: 'banned', name: 'Banned', permissions: [] }
+    const attempt = async (subject: string, seed: (adapter: IamPrismaAdapter) => Promise<void>) => {
+      const mock = makePrismaMock({ folds: true })
+      const adapter = new IamPrismaAdapter(mock)
+      await adapter.saveRole(editor)
+      await adapter.saveRole(banned)
+      await seed(adapter)
+      const before = JSON.stringify(await mock.accessAssignment.findMany({ where: { subjectId: 'erin' } }))
+      const outcome = await refusal(adapter.assignRole(subject, 'banned'))
+      const after = JSON.stringify(await mock.accessAssignment.findMany({ where: { subjectId: 'erin' } }))
+      return { outcome, unchanged: before === after }
+    }
+    expect({
+      grants: await attempt('ERIN', (a) => a.assignRole('erin', 'editor', 'org-1')),
+      bag: await attempt('Erin', (a) => a.setSubjectAttributes('erin', { plan: 'pro' })),
+      sameKey: await attempt('ERIN', (a) => a.assignRole('erin', 'banned')),
+    }).toEqual({
+      grants: { outcome: { name: 'subjectId', reason: 'collides' }, unchanged: true },
+      bag: { outcome: { name: 'subjectId', reason: 'collides' }, unchanged: true },
+      sameKey: { outcome: { name: 'subjectId', reason: 'collides' }, unchanged: true },
+    })
+  })
+
+  // A writer that stores `ERIN`'s grant after the reads makes the create collide with it, which read as success.
+  it('refuses a grant whose create collides with another spelling stored meanwhile', async () => {
+    const mock = makePrismaMock({ folds: true })
+    const adapter = new IamPrismaAdapter(mock)
+    await adapter.saveRole(editor)
+    const create = mock.accessAssignment.create.getMockImplementation()!
+    mock.accessAssignment.create.mockImplementationOnce(async (args) => {
+      await create({ data: { roleId: 'editor', scope: 'org-1', subjectId: 'ERIN' } })
+      return create(args)
+    })
+    expect(await refusal(adapter.assignRole('erin', 'editor', 'org-1'))).toEqual({
+      name: 'subjectId',
+      reason: 'collides',
+    })
+  })
+
+  it('CONTROL: a racing writer that stores the same grant first is still success', async () => {
+    const mock = makePrismaMock({ folds: true })
+    const adapter = new IamPrismaAdapter(mock)
+    await adapter.saveRole(editor)
+    const create = mock.accessAssignment.create.getMockImplementation()!
+    mock.accessAssignment.create.mockImplementationOnce(async (args) => {
+      await create({ data: { roleId: 'editor', scope: 'org-1', subjectId: 'erin' } })
+      return create(args)
+    })
+    expect(await refusal(adapter.assignRole('erin', 'editor', 'org-1'))).toEqual({ resolved: undefined })
+  })
+
   it('reads no grant, role or policy stored under another spelling', async () => {
     const { adapter } = await setup()
     expect({
@@ -1268,7 +1322,8 @@ describe('on a database that compares ids without case or accents, as the MySQL 
 
   it('does not move a grant of another spelling, nor drop one in the way of a move', async () => {
     const { adapter, mock } = await setup()
-    await adapter.assignRole('ERIN', 'editor', 'org-2')
+    // As a 6.0.0 writer stored it: `assignRole` refuses it now.
+    await mock.accessAssignment.create({ data: { roleId: 'editor', scope: 'org-2', subjectId: 'ERIN' } })
     const before = await stored(mock)
     expect({
       intoOther: await refusal(adapter.updateAssignmentScope('erin', 'editor', 'org-1', 'org-2')),

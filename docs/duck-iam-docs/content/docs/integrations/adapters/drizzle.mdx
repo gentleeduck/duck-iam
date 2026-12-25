@@ -276,11 +276,12 @@ On MySQL the adapter also checks every row it reads, and keeps only the rows who
 - Saving a policy, a role or attributes while another spelling of that id is stored, where 6.0.0 overwrote the stored row.
 - Deleting a policy or a role while another spelling of that id is stored. The delete would take the role of `admin` for `ADMIN`, and leave the `inherits` edges that name `admin`, so a role made again as `admin` would go to the holders of every role that inherits it. Half of a surrogate pair is not another spelling: MySQL keeps it as U+FFFD, so a delete by either form takes that row.
 - Moving a grant to another scope while a grant of another spelling sits at either scope, see [Moving an assignment between scopes](#moving-an-assignment-between-scopes).
+- Granting a role to a subject while a grant or attributes are stored under another spelling of it, and a grant the insert skips because a grant of another spelling sits at the same key. The grant would be stored under the spelling asked, which no check of the stored spelling reads, so a ban granted to `ALICE` did nothing for `alice`, and 6.0.1 reported success.
 
 It does not cover everything there, so migrate as [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids) says. Until then:
 
 - `revokeRole` and `revokeRoleMany` still remove the grants of every spelling. They only take access away.
-- A grant to `ALICE` while `alice` holds the same role in the same scope is skipped as a duplicate.
+- A grant stored only under another spelling, as 6.0.0 could write it, reads as no grant. That can widen access as well as narrow it: a deny that targets the role, such as a `banned` role, stops applying. The last query in step 1 of [Upgrading MySQL to exact ids](#upgrading-mysql-to-exact-ids) finds such grants.
 - A subject whose attributes are stored only under another spelling is denied every check, as above, even a check that only tests roles. Its own `setSubjectAttributes` is refused too.
 
 <Callout tone="warning" title="Until the migration runs, someone else can lock a user out">
@@ -534,9 +535,15 @@ A consumer table that declares a secondary unique index of its own is the case t
     SELECT DISTINCT a.subject_id, s.subject_id AS attributes_stored_as
       FROM iam_assignments a JOIN iam_subject_attrs s ON s.subject_id = a.subject_id
       WHERE CAST(a.subject_id AS BINARY) <> CAST(s.subject_id AS BINARY);
+
+    -- Grants stored under another spelling of the id your app passes. Put your own table of users and its id column
+    -- in place of users and id.
+    SELECT a.subject_id, u.id AS app_id, a.role_id, a.scope
+      FROM iam_assignments a JOIN users u ON a.subject_id = u.id
+      WHERE CAST(a.subject_id AS BINARY) <> CAST(u.id AS BINARY);
     ```
 
-    Each row they return is one user or role stored under two spellings, or two users whose ids differ only in case or accents. Rewrite the rows of one user or role to the spelling your app passes, or delete them. Leave the rows of two users until the migration, as the next paragraph says. Rewriting the grants of `ALICE` to `alice` would give `alice` the roles of another person. Check the spelling your app passes as well, before you upgrade. If it sends `Alice` and the rows say `alice`, that subject has no grants as soon as 6.0.1 runs, and every check for it is denied while its attributes are stored as `alice`. After the migration it has no attributes either. Missing attributes can widen access, because a deny that tests `subject.attributes.suspended` stops matching. A grant from the second query that you leave alone points at a role that no longer exists, since MySQL does not check the foreign key again.
+    Each row they return is one user or role stored under two spellings, or two users whose ids differ only in case or accents. Rewrite the rows of one user or role to the spelling your app passes, or delete them. Leave the rows of two users until the migration, as the next paragraph says. Rewriting the grants of `ALICE` to `alice` would give `alice` the roles of another person. Check the spelling your app passes as well, before you upgrade: the last query does that against your own table of users, and it finds a user whose only grant is a ban under another spelling, which the first three miss. If your app sends `Alice` and the rows say `alice`, that subject has no grants as soon as 6.0.1 runs, and every check for it is denied while its attributes are stored as `alice`. No grants can widen access too, because a deny that targets a role, such as `banned`, stops applying. After the migration it has no attributes either. Missing attributes can widen access, because a deny that tests `subject.attributes.suspended` stops matching. A grant from the second query that you leave alone points at a role that no longer exists, since MySQL does not check the foreign key again.
 
     The rows of two users whose ids differ only in case or accents, or in trailing spaces on a table that ignores them, as can happen when people choose their ids, need more care. The table cannot hold them apart until the migration, so leave them until then, but do not take them as each user's own. 6.0.0 read and wrote the two ids as one subject. The attributes stored under one spelling may hold what your app set for the other user, a `suspended` among them, and a grant stored under one spelling may be one your app made or moved for the other. After the migration each id reads only what is stored under exactly that id. If an admin suspended `alice` while the bag was stored as `ALICE`, then after the migration `alice` is no longer suspended, and `ALICE` is. So right after the migration, set the attributes of both users again from your app's own records, deny attributes such as `suspended` first, and check their grants against those records too. The third query finds only subjects that hold grants, so look for such pairs in your own list of users as well.
   </Step>
