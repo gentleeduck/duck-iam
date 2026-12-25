@@ -1010,3 +1010,41 @@ describe("the course's Express middleware reads the path as Express routes it", 
     expect(getResource({ path: '/' }).type).toBe('team')
   })
 })
+
+// SECURITY: chapter 6's create handler stored `req.body.status`, and its PATCH samples the body's status, after a check
+// of create or update. Bob, an editor, archived his own document, which chapter 2 grants to admins alone, and no one
+// could change or delete it after. A status that was not text made every check of the document deny, and a body that
+// was not JSON gave 500.
+describe('the course samples check the status a body sets', () => {
+  const blocks = codeBlocks(read('docs/duck-iam-docs/content/docs/course/chapter-6.mdx'))
+  const writers = blocks.filter((code) => /\b(createDocument|setDocumentStatus|updateDocument)\(/.test(code))
+
+  it('reads the status through bodyStatus, and answers 400 before storing one it does not know', () => {
+    for (const code of writers) {
+      expect(code).not.toMatch(/req\.body\.status|const \{ status \} = await/)
+      expect(code).toMatch(/const status = bodyStatus\(/)
+      expect(code).toMatch(/if \(!status\b[^)]*\) /)
+    }
+    const helper = blocks.find((code) => code.includes('export function bodyStatus(')) ?? ''
+    expect(helper).toContain("typeof body === 'object' && body !== null")
+    expect(helper).toContain('allowed.find((known) => known === status) ?? null')
+    expect(writers.length).toBe(3)
+  })
+
+  it('checks archive wherever a body may set archived, and creates no archived document', () => {
+    for (const code of writers) {
+      const lists = [...code.matchAll(/bodyStatus\([^\n]*?, \[([^\]]*)\]\)/g)].map((m) => m[1])
+      expect(lists.length).toBeGreaterThan(0)
+      if (lists.some((list) => list?.includes("'archived'"))) expect(code).toMatch(/'archive', 'document'/)
+    }
+    const create = writers.find((code) => code.includes("app.post('/teams/:team/documents'")) ?? ''
+    expect(create).toContain("bodyStatus(req.body, ['draft', 'published'])")
+    expect(create.indexOf('bodyStatus(req.body')).toBeLessThan(create.indexOf("can('create'"))
+  })
+
+  it('answers 400 to a body that is not JSON on Hono and Next', () => {
+    const readers = writers.filter((c) => /\breq\.json\(\)/.test(c))
+    expect(readers.length).toBe(2)
+    for (const code of readers) expect(code).toContain('req.json().catch(() => null)')
+  })
+})

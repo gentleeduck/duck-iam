@@ -8,7 +8,7 @@ Everything so far ran in `src/main.ts`. This chapter puts DocDuck behind an HTTP
 
 ## What you should already have
 
-After chapter 5, `src/access.ts` exports `adapter`, `engine` (with `scopeMode: 'hierarchical'`) and the `seeded` promise; `src/policies.ts` exports `policies`, now including `tenantIsolation`; `src/documents.ts` exports `findDocument` and `documentAttributes`; and `src/access.ts` already carries the `beforeEvaluate` hook from chapter 4. This chapter adds one new file, `src/server.ts`.
+After chapter 5, `src/access.ts` exports `adapter`, `engine` (with `scopeMode: 'hierarchical'`) and the `seeded` promise; `src/policies.ts` exports `policies`, now including `tenantIsolation`; `src/documents.ts` exports `findDocument` and `documentAttributes`; and `src/access.ts` already carries the `beforeEvaluate` hook from chapter 4. This chapter adds one new file, `src/server.ts`, and one helper to `src/documents.ts`.
 
 ## Learning goals
 
@@ -213,14 +213,34 @@ Write `deny when environment.ip in BLOCKLIST` on a default wiring and it never f
     E --> I
     H --> J["you write the response"]`} />
 
-Every wrapper accepts `getScope(request)`, so a team in the path or the session is no reason to leave the guard. The guards also take a static `scope`, one value fixed at mount time. Drop into the handler when the check depends on the body, or on something the handler loads first:
+Every wrapper accepts `getScope(request)`, so a team in the path or the session is no reason to leave the guard. The guards also take a static `scope`, one value fixed at mount time. Drop into the handler when the check depends on the body, or on something the handler loads first.
+
+The body sets the status, and the status is what chapter 3's lifecycle policy reads. Setting it to `archived` archives the document, which chapter 2 grants to admins alone, and freezes it for everyone. So the handler reads the status first, and answers 400 for anything but a text value the app knows, before its own checks and before it stores anything. A number or a list stored as the status would make every later check of that document throw, and deny. Add the helper to `src/documents.ts`:
+
+```ts title="src/documents.ts"
+/** The status a request body sets, or null when the body is not a JSON object or its status is not one of `allowed`. */
+export function bodyStatus(body: unknown, allowed: readonly Document['status'][]): Document['status'] | null {
+  const status = typeof body === 'object' && body !== null ? (body as { status?: unknown }).status : undefined
+  return allowed.find((known) => known === status) ?? null
+}
+```
+
+The create route takes a draft or a published document, and the PATCH route's handler checks `archive` before it archives:
 
 ```ts title="src/server.ts"
+import type { Request, Response } from 'express'
 import { createIamSubjectCan } from '@gentleduck/iam/server/generic'
+import { bodyStatus } from './documents'
 
 app.post('/teams/:team/documents', async (req, res) => {
   if (!req.user) {
     res.status(401).json({ error: 'Unauthorized' })
+    return
+  }
+  // express.json() leaves req.body undefined when the body is not JSON. Archiving is a step of its own.
+  const status = bodyStatus(req.body, ['draft', 'published'])
+  if (!status) {
+    res.status(400).json({ error: 'Bad request' })
     return
   }
   const can = createIamSubjectCan(engine, req.user.id)
@@ -229,9 +249,30 @@ app.post('/teams/:team/documents', async (req, res) => {
     return
   }
   // In the team the check ran in and owned by the caller, whatever the body says. The body gives the status alone.
-  res.json(await createDocument({ teamId: req.params.team, ownerId: req.user.id, status: req.body.status }))
+  res.json(await createDocument({ teamId: req.params.team, ownerId: req.user.id, status }))
 })
+
+// The PATCH route's handler. documentGuard('update') checked the update against the document as it is stored.
+async function updateDocument(req: Request<{ team: string; id: string }>, res: Response) {
+  if (!req.user) {
+    res.status(401).json({ error: 'Unauthorized' })
+    return
+  }
+  const status = bodyStatus(req.body, ['draft', 'published', 'archived'])
+  if (!status) {
+    res.status(400).json({ error: 'Bad request' })
+    return
+  }
+  const can = createIamSubjectCan(engine, req.user.id)
+  if (status === 'archived' && !(await can('archive', 'document', req.params.id, req.params.team))) {
+    res.status(403).json({ error: 'Forbidden' })
+    return
+  }
+  res.json(await setDocumentStatus(req.params.id, status))
+}
 ```
+
+Bob may update his own `doc-1`, so the guard lets his PATCH through, and the handler refuses `{ "status": "archived" }` with 403. Carol's passes. There is no way back through the app: the update guard refuses every PATCH to an archived document, as `deny-archived-writes` says.
 
 `createIamSubjectCan(engine, subjectId, environment?)` returns `(action, resourceType, resourceId?, scope?, attributes?) => Promise<boolean>` - the terse form for handler-level checks. `generateIamPermissionMap(engine, subjectId, checks, environment?)` is the other generic helper; it is a thin pass-through to `engine.permissions()`. Both refuse an environment that holds a `scope` with `IAM_VALIDATION_FAILED`: pass the scope as its own argument, or a check made with it runs unscoped.
 
@@ -335,7 +376,9 @@ Every wrapper is built on the same generic helpers, so the concepts above transf
 
 ```ts title="src/server.ts"
 import { Hono } from 'hono'
+import { createIamSubjectCan } from '@gentleduck/iam/server/generic'
 import { iamBindAdminRouter, iamGuard } from '@gentleduck/iam/server/hono'
+import { bodyStatus } from './documents'
 
 const app = new Hono<{ Variables: { userId: string } }>()
 
@@ -349,7 +392,17 @@ app.use('*', async (c, next) => {
 app.patch(
   '/teams/:team/documents/:id',
   iamGuard(engine, 'update', 'document', { getScope: (c) => c.req.param('team') }),
-  updateDocument,
+  // As on Express: a 400 for a body that is not JSON or a status the app does not take, and archive to archive.
+  async (c) => {
+    const status = bodyStatus(await c.req.json().catch(() => null), ['draft', 'published', 'archived'])
+    if (!status) return c.json({ error: 'Bad request' }, 400)
+    const { team, id } = c.req.param()
+    const can = createIamSubjectCan(engine, c.get('userId'))
+    if (status === 'archived' && !(await can('archive', 'document', id, team))) {
+      return c.json({ error: 'Forbidden' }, 403)
+    }
+    return c.json(await setDocumentStatus(id, status))
+  },
 )
 
 const admin = new Hono()
@@ -369,24 +422,36 @@ app.route('/api/iam-admin', admin)
 ### Next.js App Router
 
 ```ts title="app/api/teams/[team]/documents/[id]/route.ts"
-import { withIamAccess } from '@gentleduck/iam/server/next'
+import { checkIamAccessWith, withIamAccess } from '@gentleduck/iam/server/next'
 import { engine } from '@/lib/access'
+import { bodyStatus } from '@/lib/documents'
+
+const userIdOf = async (req: Request) => (await getSession(req))?.user.id ?? null
 
 export const PATCH = withIamAccess(engine, 'update', 'document',
   async (req, ctx) => {
     const params = await ctx.params
-    // The body changes the status alone: the team and the owner stay as the check saw them.
-    const { status } = await req.json()
-    return Response.json(await updateDocument(params?.id, { status }))
+    // The body changes the status alone: the team and the owner stay as the check saw them. A body that is not
+    // JSON, or a status the app does not take, is a 400.
+    const status = bodyStatus(await req.json().catch(() => null), ['draft', 'published', 'archived'])
+    if (!status || !params.id) return Response.json({ error: 'Bad request' }, { status: 400 })
+    if (status === 'archived') {
+      const userId = await userIdOf(req)
+      const scope = params.team
+      if (!userId || !(await checkIamAccessWith(engine, userId, 'archive', 'document', { resourceId: params.id, scope }))) {
+        return Response.json({ error: 'Forbidden' }, { status: 403 })
+      }
+    }
+    return Response.json(await setDocumentStatus(params.id, status))
   },
   {
-    getUserId: async (req) => (await getSession(req))?.user.id ?? null,
+    getUserId: userIdOf,
     getScope: (_req, params) => params?.team,
   },
 )
 ```
 
-`getUserId` is **required** - `withIamAccess` throws at construction without it. The wrapper awaits `ctx.params` (Next 15 makes it a promise) and uses `params.id` as the resource id.
+`getUserId` is **required** - `withIamAccess` throws at construction without it. The wrapper awaits `ctx.params` (Next 15 makes it a promise) and uses `params.id` as the resource id. It checks one action, so the handler checks `archive` itself before it archives.
 
 The other Next.js exports:
 
@@ -448,6 +513,7 @@ The deny path is uniform: no subject gives 401 and a `false` decision gives 403.
 3. Call `/api/permissions?team=acme.design&docs=doc-1` as Bob and check the returned keys carry the `@acme.design:` prefix.
 4. Mount the admin router with `authorize: () => false` and confirm every route replies 401, including `GET /policies`.
 5. Wire `onAdminMutation` to `console.log`, then `PUT /policies` and inspect the event: `action`, `target`, `targetId`, `success`, and a `path` you have redacted.
+6. As Bob, `PATCH /teams/acme.design/documents/doc-1` with `{ "status": "archived" }` and confirm 403, then send it as Carol and confirm 200. Send `{ "status": 7 }`, and a body that is not JSON, and confirm both get 400.
 
 ## See also
 
