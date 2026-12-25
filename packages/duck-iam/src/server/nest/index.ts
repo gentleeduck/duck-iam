@@ -232,6 +232,7 @@ function isAuthorizeMeta(value: unknown): value is IamNest.IAuthorizeMeta {
  * @template TScope - Constrains valid scope strings.
  * @param meta - Configures the access metadata; defaults to `{ infer: true }`.
  * @returns A NestJS `MethodDecorator`.
+ * @throws `IAM_SERVER_OPTION_INVALID` (`reason: 'decorated-twice'`) for a second `@IamAuthorize` on one handler.
  */
 export function IamAuthorize<
   TAction extends string = string,
@@ -244,7 +245,21 @@ export function IamAuthorize<
     TScope
   >,
 ): MethodDecorator {
-  return (_target, _propertyKey, descriptor) => {
+  return (_target, propertyKey, descriptor) => {
+    // SECURITY: TypeScript applies stacked decorators to the one descriptor, and each wrote over the last, so only the
+    // top `@IamAuthorize` was checked and the other requirement was dropped without a word. The second is refused here,
+    // when the class is defined, so the app does not start with it.
+    if (descriptor.value != null && Object.hasOwn(descriptor.value, '__accessMeta')) {
+      throwIamError('IAM_SERVER_OPTION_INVALID', {
+        detail:
+          `${String(propertyKey)} carries @IamAuthorize already: a handler takes one. Ask for the other permission ` +
+          'with engine.can in the handler, or guard the route with a second guard',
+        fn: 'IamAuthorize',
+        framework: 'nest',
+        option: 'meta',
+        reason: 'decorated-twice',
+      })
+    }
     if (Reflect?.defineMetadata) {
       Reflect.defineMetadata(IAM_ACCESS_METADATA_KEY, meta, descriptor.value as object)
     }

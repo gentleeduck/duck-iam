@@ -164,3 +164,66 @@ describe('the pass-through and readable cases are untouched', () => {
     expect(await guard(makeCtx(fn))).toBe(false)
   })
 })
+
+// SECURITY: two `@IamAuthorize` on one handler kept only the one applied last, the top one, and the other requirement
+// was dropped without a word. The second is refused when the class is defined, so the app does not start with it.
+describe('a handler takes one @IamAuthorize', () => {
+  const descriptorOf = (fn: () => null) => ({ configurable: true, value: fn, writable: true })
+
+  it('refuses a second one on the same handler, naming it', () => {
+    const fn = () => null
+    const descriptor = descriptorOf(fn)
+    IamAuthorize({ action: 'read', resource: 'post' })({}, 'route', descriptor)
+    let thrown: unknown
+    try {
+      IamAuthorize({ action: 'delete', resource: 'post' })({}, 'route', descriptor)
+    } catch (err) {
+      thrown = err
+    }
+    expect(thrown).toMatchObject({
+      code: 'IAM_SERVER_OPTION_INVALID',
+      meta: { fn: 'IamAuthorize', framework: 'nest', option: 'meta', reason: 'decorated-twice' },
+    })
+    expect((thrown as { meta: { detail: string } }).meta.detail).toContain('route')
+  })
+
+  it('refuses it as TypeScript applies stacked decorators, to the one descriptor, the bottom one first', () => {
+    // What `__decorate` does for `@IamAuthorize(a) @IamAuthorize(b) route() {}` on a class.
+    class Controller {
+      route() {
+        return null
+      }
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(Controller.prototype, 'route') as PropertyDescriptor
+    const stacked = [
+      IamAuthorize({ action: 'delete', resource: 'post' }),
+      IamAuthorize({ action: 'read', resource: 'post' }),
+    ]
+    expect(() => {
+      for (const decorate of stacked.reverse()) decorate(Controller.prototype, 'route', descriptor)
+    }).toThrow(expect.objectContaining({ code: 'IAM_SERVER_OPTION_INVALID' }))
+  })
+
+  it('control: one on each of two handlers, and one on an override, are each kept', async () => {
+    class Base {
+      route() {
+        return null
+      }
+    }
+    class Child extends Base {
+      override route() {
+        return null
+      }
+    }
+    for (const [cls, action] of [
+      [Base, 'read'],
+      [Child, 'delete'],
+    ] as const) {
+      const descriptor = Object.getOwnPropertyDescriptor(cls.prototype, 'route') as PropertyDescriptor
+      IamAuthorize({ action, resource: 'post' })(cls.prototype, 'route', descriptor)
+    }
+    const guard = iamNestAccessGuard(makeEngine())
+    expect(await guard(makeCtx(Base.prototype.route))).toBe(true)
+    expect(await guard(makeCtx(Child.prototype.route))).toBe(false)
+  })
+})

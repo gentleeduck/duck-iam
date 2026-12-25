@@ -79,3 +79,7 @@ and text that is no URL still fails the check.
 **Nest refuses an array as `@IamAuthorize` metadata through `onError`.** An array passed the metadata check as an
 object. `[]` was denied without reaching `onError`, and an array carrying `action` and `resource` fields was checked
 as that object. It is now refused through `onError`, as the docs said.
+
+**Nest refuses a second `@IamAuthorize` on one handler.** Two on one handler kept only the top one, and the other
+requirement was dropped without a word. The second now throws `IAM_SERVER_OPTION_INVALID` when the class is defined,
+so the app does not start. Keep one decorator, and check the other permission with `engine.can` in the handler.
