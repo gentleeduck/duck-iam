@@ -301,7 +301,8 @@ export function createIamAccessControl<
       return run.fn().then(
         (perms: IamClient.PartialPermissionMap<TAction, TResource, TScope>) => {
           if (stale()) return
-          // `fetchFn` is a trust boundary: a JSON `null` body would reach `iamPermissionGranted` and throw.
+          // `fetchFn` is a trust boundary: a copy keeps a later write to its body from granting, and a JSON
+          // `null` body copies to the empty map.
           setPermissions(Object.freeze({ ...perms }))
           setLoading(false)
         },

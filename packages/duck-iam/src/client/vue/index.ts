@@ -15,7 +15,7 @@ import { throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { IamClient } from '../../core/types'
 import { iamBuildPermissionKey } from '../../shared/keys'
-import { iamAllowedActions, iamCan, iamHasAnyOn } from '../../shared/permission-map'
+import { iamAllowedActions, iamCan, iamHasAnyOn, iamPermissionGranted } from '../../shared/permission-map'
 
 /** Re-exported so consumers get key escaping and introspection instead of splitting keys on `':'`. */
 export { iamAllowedActions, iamBuildPermissionKey, iamHasAnyOn }
@@ -68,6 +68,27 @@ interface VueLike {
  */
 function isVueRef(value: unknown): value is VueReadable<unknown> {
   return typeof value === 'object' && value !== null && Reflect.get(value, '__v_isRef') === true
+}
+
+/** Whether `map` has exactly the own entries of `copy`, compared by value, without allocating. */
+function sameEntries(copy: object, map: object): boolean {
+  let count = 0
+  for (const key in map) {
+    if (!Object.hasOwn(map, key)) continue
+    if (!Object.hasOwn(copy, key) || Reflect.get(copy, key) !== Reflect.get(map, key)) return false
+    count++
+  }
+  for (const key in copy) if (Object.hasOwn(copy, key)) count--
+  return count === 0
+}
+
+/** A frozen map granting only the keys both `a` and `b` grant with the literal `true`. */
+function bothGrant<M extends object>(a: Readonly<M>, b: Readonly<M>): Readonly<M> {
+  const out: Record<string, true> = {}
+  for (const key in a) {
+    if (iamPermissionGranted(a, key) && iamPermissionGranted(b, key)) out[key] = true
+  }
+  return Object.freeze(out) as Readonly<M>
 }
 
 /**
@@ -175,22 +196,39 @@ export function createIamVueAccess<
       const value = typeof source === 'function' ? source() : source
       return isVueRef(value) ? value.value : value
     }
-    // A map that is not an object, such as a JSON `null`, reads as the empty map, as every client reads it.
+    // A map that is not an object, such as a JSON `null`, reads as the empty map, as every client reads it. Vue does
+    // not cache a computed while it renders on the server, so this runs on every read there: while the source yields
+    // the same object with the same entries, it keeps the copy it made, so `update()` can tell nothing changed.
+    let lastRaw: object | undefined
+    let lastCopy: Readonly<Map> = Object.freeze({})
     const fromSource = vue.computed((): Readonly<Map> => {
-      const map = read()
-      return Object.freeze(typeof map === 'object' && map !== null ? { ...map } : {})
+      const raw = read()
+      const map = typeof raw === 'object' && raw !== null ? raw : undefined
+      if (map !== undefined && map === lastRaw && sameEntries(lastCopy, map)) return lastCopy
+      lastRaw = map
+      lastCopy = Object.freeze(map === undefined ? {} : { ...map })
+      return lastCopy
     })
-    // `update()` answers until the source gives another map, and then the source wins again.
-    const updated = ref<Readonly<Map> | null>(null)
-    let updatedOver: Readonly<Map> | undefined
+    // `update()` answers while the source yields the copy it yielded then. Once the source yields other entries, the
+    // source answers and the update is dropped.
+    // SECURITY: another object with the same entries is either a getter that builds its map on every read or a
+    // subject whose map is equal to the last one, and the two cannot be told apart. Only what both the update and
+    // the source grant is granted then, so neither a revoke made through `update()` nor a grant made for the last
+    // subject reaches the screen by mistake.
+    let held: { readonly map: Readonly<Map>; readonly over: Readonly<Map> } | null = null
+    const updates = ref(0)
     const current = vue.computed((): Readonly<Map> => {
+      void updates.value
       const map = fromSource.value
-      const local = updated.value
-      return local !== null && updatedOver === map ? local : map
+      if (held === null) return map
+      if (held.over === map) return held.map
+      if (sameEntries(held.over, map)) return bothGrant(held.map, map)
+      held = null
+      return map
     })
     const update = (newPerms: Map): void => {
-      updatedOver = fromSource.value
-      updated.value = Object.freeze({ ...newPerms })
+      held = { map: Object.freeze({ ...newPerms }), over: fromSource.value }
+      updates.value++
     }
     // Vue's own computed ref, so a template unwraps it as it does the ref `createAccessState` holds. It is read-only:
     // replace the map with `update()`, or change the source.
@@ -249,7 +287,8 @@ export function createIamVueAccess<
       return fetchFn().then(
         (perms) => {
           if (run !== latestRun) return
-          // `fetchFn` is a trust boundary: a JSON `null` body would reach `iamPermissionGranted` and throw.
+          // `fetchFn` is a trust boundary: a copy keeps a later write to its body from granting, and a JSON
+          // `null` body copies to the empty map.
           permissions.value = Object.freeze({ ...perms })
           loading.value = false
         },

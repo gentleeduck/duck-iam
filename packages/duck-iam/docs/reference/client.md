@@ -425,8 +425,12 @@ registers it via `provide`, returning it. Given a map it reads the map once.
 Given a ref, a getter such as `() => props.permissions`, or a reactive object,
 it follows the source: a `computed` rebuilds the frozen copy when the source
 changes, so `computed` must be passed to `createIamVueAccess`, or it throws
-`IAM_CLIENT_VUE_COMPUTED_MISSING`. `update()` then answers until the source next
-changes. A prop passed as `props.permissions` is read once, so a component Vue
+`IAM_CLIENT_VUE_COMPUTED_MISSING`. `update()` then answers while the source
+yields the same map. When its entries change, the source wins and the update is
+dropped. Another object with the same entries cannot be told apart from a new
+subject with an equal map, so only what both grant is granted then. Vue
+rebuilds a getter's map on every read during a server render, where this
+matters. A prop passed as `props.permissions` is read once, so a component Vue
 reuses for another subject would keep the first subject's map. `createAccessPlugin(permissions)`
 returns `{ install(app) }`, which does the same via `app.provide` and also sets
 `app.config.globalProperties.$can` and `$cannot` for direct template use:
