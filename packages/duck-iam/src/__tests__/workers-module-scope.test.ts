@@ -46,10 +46,10 @@ beforeAll(() => {
     return real.setInterval(...args)
   }) as typeof setInterval)
   vi.stubGlobal('crypto', {
-    getRandomValues: <T extends ArrayBufferView | null>(array: T): T => {
+    getRandomValues: ((array: Parameters<Crypto['getRandomValues']>[0]) => {
       if (scope.global) refuse('crypto.getRandomValues')
       return real.crypto.getRandomValues(array)
-    },
+    }) as Crypto['getRandomValues'],
     randomUUID: (): string => {
       if (scope.global) refuse('crypto.randomUUID')
       return real.crypto.randomUUID()
@@ -73,7 +73,7 @@ async function atTopLevel<T>(build: () => Promise<T>): Promise<T> {
   }
 }
 
-const POST = { attributes: {}, type: 'post' }
+const POST = { attributes: {}, type: 'post' as const }
 
 describe('a Worker that builds the engine and the Redis invalidator at its top level', () => {
   it('starts, and serves a check and a revoke in a request', async () => {
