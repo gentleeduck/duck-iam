@@ -758,6 +758,9 @@ node-postgres, mysql2, `node:sqlite` and better-sqlite3 each write half of a
 UTF-16 surrogate pair on its own, such as `'\uD800'`, to a text column as U+FFFD
 (bytes `EF BF BD`), and send a lookup by such text the same way. So `x\uD800`, `x\uDBFF` and `x\uFFFD` are one `subject_id`, one `role_id`
 or one `scope` to the database, and each reads what was written for the others.
+`bun:sqlite` writes such a half as its three WTF-8 bytes, `ED A0 80` to
+`ED BF BF`, which every SQLite driver reads back as three U+FFFD, so a row 6.0.0
+wrote through it lists under an id no bind of that id reaches.
 A JSON column is another matter: Postgres `jsonb` refuses the escape
 `JSON.stringify` writes (`22P02`), MySQL `JSON` refuses it
 (`ER_INVALID_JSON_TEXT`), and SQLite keeps it in its text.
@@ -808,6 +811,13 @@ grant away from `x\uFFFD`. `deleteRole('r\uD800')` deletes the role kept as
 `r\uFFFD`, and the `inherits` edges that name it in either form go with it, as
 `deleteRole('r\uFFFD')` takes an edge 6.0.0 kept as `r\ud800` in SQLite's JSON.
 6.0.0 left those edges, so a role saved again as `r\uFFFD` was inherited again.
+On SQLite `revokeRole`, `revokeRoleMany`, `deleteRole` and `deletePolicy` by an
+id that holds U+FFFD also reach each row whose bytes read back as that id
+(`_asListed`, `wtf8.ts`): one more read of `hex()` of the column, only for such
+an id. `deleteRole` sweeps the `inherits` edges by the half each such row was
+written with too. `revokeRoleMany` credits a returned row whose ids read back
+as the asked ones would (`readsBackAs`), so a grant kept as U+FFFD, or as
+`bun:sqlite` wrote it, reports `changed: true`.
 Calling the adapter directly skips these checks.
 
 A 6.0.0 store can hold grants and attributes written under such a subject id,

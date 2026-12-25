@@ -33,6 +33,7 @@ import { asKeptAsUtf8, assertWellFormedId } from '../../shared/well-formed'
 import type { Mysql } from './mysql/mysql.types'
 import type { Pg } from './pg/pg.types'
 import type { Sqlite } from './sqlite/sqlite.types'
+import { HALF_IN_HEX_GLOB, readBackFromHex, readBackFromWtf8, writtenFromHex } from './wtf8'
 
 /** IamDrizzle adapter integration types. Type-only namespace - zero bundle cost. */
 export namespace IamDrizzle {
@@ -326,6 +327,15 @@ type ReturnedTriple = { roleId: string; scope: string | null; subjectId: string 
  * Reads the identifying columns out of untyped `RETURNING` rows.
  * A row without string ids is dropped, so an odd driver loses `changed` detail rather than corrupting the outcome list.
  */
+/**
+ * Whether `got`, read back from a row a delete by `asked` removed, is that row. A store that keeps half of a surrogate
+ * pair as U+FFFD hands back `gil\uFFFD` for `gil\uD800`, and one bun:sqlite wrote three U+FFFD, so a removed grant
+ * reported `changed: false` and an audit log that trusts it missed the revoke.
+ */
+function readsBackAs(got: string, asked: string): boolean {
+  return got === asked || got === asKeptAsUtf8(asked) || got === readBackFromWtf8(asked)
+}
+
 function returnedTriples(returned: unknown): ReturnedTriple[] {
   const rows: unknown[] = Array.isArray(returned) ? returned : []
   const triples: ReturnedTriple[] = []
@@ -957,7 +967,41 @@ export class IamDrizzleAdapter<
   async deletePolicy(id: string): Promise<void> {
     if (!this._charsetOk) await this._assertCharset()
     if (this._exactIds) await this._selectExact(this._t.policies, 'id', id, 'refuse')
-    await this._db.delete(this._t.policies).where(this._eq(this._t.policies.id, id))
+    await this._db.delete(this._t.policies).where(await this._asListed(this._t.policies, 'id', id))
+  }
+
+  /**
+   * `key = text`, and on SQLite also each row whose bytes read back as `text` though they are not its UTF-8: what
+   * bun:sqlite wrote in 6.0.0 for half of a surrogate pair. `written` gets the text each such row was written with.
+   * SECURITY: a revoke or a delete by the id the store lists for such a row matched nothing and reported success, so the
+   * holder kept the role. Only text that holds U+FFFD can be such an id, and nothing else reaches the row by it.
+   * PERF: one more read of the column, only for such text.
+   */
+  private async _asListed(
+    table: IamDrizzle.DrizzleTable,
+    key: 'id' | 'subjectId' | 'roleId' | 'scope',
+    text: string,
+    written?: Set<string>,
+  ): Promise<SQLWrapper> {
+    const column = table[key]
+    const exact = this._eq(column, text)
+    if (this._dialect !== 'sqlite' || !text.includes('\uFFFD')) return exact
+    const found: { hex: unknown }[] = await this._db
+      .select({ hex: sql`hex(${column})` })
+      .from(table)
+      .where(sql`hex(${column}) glob ${HALF_IN_HEX_GLOB}`)
+    const forms = new Set<string>()
+    for (const { hex } of found) {
+      if (typeof hex !== 'string' || readBackFromHex(hex) !== text) continue
+      forms.add(hex)
+      written?.add(writtenFromHex(hex))
+    }
+    if (forms.size === 0) return exact
+    const listed = sql.join(
+      [...forms].map((hex) => sql`${hex}`),
+      sql`, `,
+    )
+    return sql`(${exact} or hex(${column}) in (${listed}))`
   }
 
   /** Lists every role; throws if any role row is unreadable. */
@@ -1007,10 +1051,12 @@ export class IamDrizzleAdapter<
   async deleteRole(id: string): Promise<void> {
     if (!this._charsetOk) await this._assertCharset()
     if (this._exactIds) await this._selectExact(this._t.roles, 'id', id, 'refuse')
-    await this._dropGrantsOf(id)
-    await this._db.delete(this._t.roles).where(this._eq(this._t.roles.id, id))
-    await this._dropGrantsOf(id)
-    await this._disinheritEverywhere(id)
+    // A role bun:sqlite wrote under half a surrogate pair is named so in the `inherits` JSON, which keeps the half.
+    const written = new Set<string>()
+    await this._dropGrantsOf(id, written)
+    await this._db.delete(this._t.roles).where(await this._asListed(this._t.roles, 'id', id, written))
+    await this._dropGrantsOf(id, written)
+    for (const deleted of [id, ...written]) await this._disinheritEverywhere(deleted)
   }
 
   /**
@@ -1267,9 +1313,11 @@ export class IamDrizzleAdapter<
     return (await this._selectExact(this._t.roles, 'id', id, 'skip')) !== undefined
   }
 
-  /** Deletes every grant of `roleId`, in every scope and for every subject. */
-  private async _dropGrantsOf(roleId: string): Promise<void> {
-    await this._db.delete(this._t.assignments).where(this._eq(this._t.assignments.roleId, roleId))
+  /** Deletes every grant of `roleId`, in every scope and for every subject; see {@link IamDrizzleAdapter._asListed}. */
+  private async _dropGrantsOf(roleId: string, written?: Set<string>): Promise<void> {
+    await this._db
+      .delete(this._t.assignments)
+      .where(await this._asListed(this._t.assignments, 'roleId', roleId, written))
   }
 
   /**
@@ -1305,13 +1353,19 @@ export class IamDrizzleAdapter<
   /** Removes the subject's assignment of `roleId`; with no `scope`, removes it in every scope. */
   async revokeRole(subjectId: string, roleId: TRole, scope?: TScope): Promise<void> {
     iamAssertAssignableScope('drizzle', scope, 'lookup')
-    const conditions = [
-      this._eq(this._t.assignments.subjectId, subjectId),
-      this._eq(this._t.assignments.roleId, roleId),
-    ]
-    if (scope !== undefined) conditions.push(this._eq(this._t.assignments.scope, scope))
     if (!this._charsetOk) await this._assertCharset()
-    await this._db.delete(this._t.assignments).where(this._and(...conditions))
+    await this._db.delete(this._t.assignments).where(await this._grantAsListed(subjectId, roleId, scope))
+  }
+
+  /** The grant `(subjectId, roleId, scope?)` as {@link IamDrizzleAdapter._asListed} reaches it; no `scope`, any scope. */
+  private async _grantAsListed(subjectId: string, roleId: string, scope: string | undefined): Promise<SQLWrapper> {
+    const table = this._t.assignments
+    const conditions = [
+      await this._asListed(table, 'subjectId', subjectId),
+      await this._asListed(table, 'roleId', roleId),
+    ]
+    if (scope !== undefined) conditions.push(await this._asListed(table, 'scope', scope))
+    return this._and(...conditions) as SQLWrapper
   }
 
   /**
@@ -1425,18 +1479,12 @@ export class IamDrizzleAdapter<
   async revokeRoleMany(rows: readonly IamAdapter.ITripleRow<TRole, TScope>[]): Promise<readonly number[] | null> {
     for (const r of rows) iamAssertAssignableScope('drizzle', r.scope, 'lookup')
     if (rows.length === 0) return []
-    const rowCondition = (r: IamAdapter.ITripleRow<TRole, TScope>): SQLWrapper | undefined => {
-      const conditions: (SQLWrapper | undefined)[] = [
-        this._eq(this._t.assignments.subjectId, r.subjectId),
-        this._eq(this._t.assignments.roleId, r.roleId),
-      ]
-      if (r.scope !== undefined) conditions.push(this._eq(this._t.assignments.scope, r.scope))
-      return this._and(...conditions)
-    }
-    const or = this._or
-    const wheres = or ? [or(...rows.map(rowCondition))] : rows.map(rowCondition)
-
     if (!this._charsetOk) await this._assertCharset()
+    const conditions: SQLWrapper[] = []
+    for (const r of rows) conditions.push(await this._grantAsListed(r.subjectId, r.roleId, r.scope))
+    const or = this._or
+    const wheres = or ? [or(...conditions)] : conditions
+
     // INFO: MySQL has no `RETURNING` on `DELETE`.
     if (this._dialect === 'mysql') {
       for (const where of wheres) await this._db.delete(this._t.assignments).where(where)
@@ -1451,7 +1499,10 @@ export class IamDrizzleAdapter<
     return creditWrites(
       rows,
       gone,
-      (r, t) => r.subjectId === t.subjectId && r.roleId === t.roleId && (r.scope === undefined || r.scope === t.scope),
+      (r, t) =>
+        readsBackAs(t.subjectId, r.subjectId) &&
+        readsBackAs(t.roleId, r.roleId) &&
+        (r.scope === undefined || (t.scope !== null && readsBackAs(t.scope, r.scope))),
     )
   }
 

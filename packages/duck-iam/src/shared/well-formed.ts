@@ -64,7 +64,8 @@ const LONE_SURROGATES = new RegExp(LONE_SURROGATE.source, 'gu')
 /**
  * `text` as a store that keeps it as UTF-8 gives it back: each half of a surrogate pair without the other half becomes
  * U+FFFD, as `Buffer.from(text, 'utf8').toString('utf8')` does. Postgres, MySQL and SQLite keep a text column so, and
- * Redis a key, a hash field and a set member. A JSON value can keep the half, as a `\u` escape.
+ * Redis a key, a hash field and a set member. A JSON value can keep the half, as a `\u` escape. `bun:sqlite` writes the
+ * half as its three WTF-8 bytes instead, read back as three U+FFFD; the Drizzle adapter's `wtf8.ts` reaches those.
  */
 export function asKeptAsUtf8(text: string): string {
   return text.replace(LONE_SURROGATES, '\uFFFD')

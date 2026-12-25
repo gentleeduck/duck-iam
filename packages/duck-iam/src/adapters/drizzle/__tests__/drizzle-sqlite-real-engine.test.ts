@@ -1873,3 +1873,102 @@ describe('a batch of two spellings of one subject, on the mysql dialect over a c
     expect(log.filter((sql) => sql.includes('information_schema') || sql.includes('group by'))).toEqual([])
   })
 })
+
+// SECURITY: bun:sqlite binds half of a surrogate pair as the three bytes `ED A0 80` to `ED BF BF`, not as U+FFFD, and
+// every SQLite driver reads them back as three U+FFFD. So a role 6.0.0 saved as `r\uD800` on bun:sqlite lists as
+// `r\uFFFD\uFFFD\uFFFD`, its grants work, and a revoke or a delete by that id, or by `r\uFFFD`, matched nothing and
+// reported success while the holder kept the role. The rows are written here with those bytes, as bun:sqlite wrote them.
+describe('rows bun:sqlite wrote with half a surrogate pair, against a real SQLite engine', () => {
+  const HALF = 'ED A0 80'.replaceAll(' ', '')
+  const LISTED = '\uFFFD\uFFFD\uFFFD'
+  const text = (prefix: string) => `cast(x'${Buffer.from(prefix, 'utf8').toString('hex')}${HALF}' as text)`
+  function store() {
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db)
+    raw.exec(`
+      insert into iam_roles (id, name, permissions) values (${text('r')}, 'Lone', '[{"action":"delete","resource":"post"}]');
+      insert into iam_roles (id, name, permissions, inherits) values ('manager', 'Manager', '[]', '["r\\ud800"]');
+      insert into iam_roles (id, name, permissions) values ('editor', 'Editor', '[{"action":"read","resource":"post"}]');
+      insert into iam_policies (id, name, rules) values (${text('p')}, 'Lone', '[]');
+      insert into iam_assignments (id, subject_id, role_id) values ('a1', 'dan', ${text('r')});
+      insert into iam_assignments (id, subject_id, role_id) values ('a2', ${text('gil')}, 'editor');
+      insert into iam_assignments (id, subject_id, role_id, scope) values ('a3', 'eve', 'editor', ${text('org')});
+    `)
+    const grants = () =>
+      raw
+        .prepare('select id from iam_assignments order by id')
+        .all()
+        .map((r) => r.id)
+    return { adapter, grants, raw }
+  }
+
+  it('CONTROL: the store lists them as three U+FFFD, and the grant reads back under that id', async () => {
+    const { adapter } = store()
+    expect((await adapter.listRoles()).map((r) => r.id)).toContain(`r${LISTED}`)
+    expect((await adapter.listPolicies()).map((p) => p.id)).toEqual([`p${LISTED}`])
+    expect(await adapter.getSubjectRoles('dan')).toEqual([`r${LISTED}`])
+  })
+
+  it('revokeRole by the role id as listed revokes the grant', async () => {
+    const { adapter, grants } = store()
+    await adapter.revokeRole('dan', `r${LISTED}`)
+    expect([grants(), await adapter.getSubjectRoles('dan')]).toEqual([['a2', 'a3'], []])
+  })
+
+  it('revokeRole by the subject id and the scope as listed revokes those grants', async () => {
+    const { adapter, grants } = store()
+    await adapter.revokeRole(`gil${LISTED}`, 'editor')
+    await adapter.revokeRole('eve', 'editor', `org${LISTED}`)
+    expect(grants()).toEqual(['a1'])
+  })
+
+  it('revokeRoleMany by the ids as listed revokes them and credits each', async () => {
+    const { adapter, grants } = store()
+    expect(
+      await adapter.revokeRoleMany([
+        { roleId: `r${LISTED}`, subjectId: 'dan' },
+        { roleId: 'editor', subjectId: `gil${LISTED}` },
+        { roleId: 'editor', scope: `org${LISTED}`, subjectId: 'eve' },
+      ]),
+    ).toEqual([0, 1, 2])
+    expect(grants()).toEqual([])
+  })
+
+  it('deleteRole by the id as listed deletes the role, its grants and the inherits edges that name it', async () => {
+    const { adapter, grants, raw } = store()
+    await adapter.deleteRole(`r${LISTED}`)
+    expect({
+      grants: grants(),
+      manager: raw.prepare("select inherits from iam_roles where id = 'manager'").get()?.inherits,
+      roles: (await adapter.listRoles()).map((r) => r.id),
+    }).toEqual({ grants: ['a2', 'a3'], manager: '[]', roles: ['manager', 'editor'] })
+  })
+
+  it('deletePolicy by the id as listed deletes the policy', async () => {
+    const { adapter } = store()
+    await adapter.deletePolicy(`p${LISTED}`)
+    expect(await adapter.listPolicies()).toEqual([])
+  })
+
+  it('CONTROL: a revoke by another id that holds U+FFFD reaches none of them', async () => {
+    const { adapter, grants } = store()
+    await adapter.revokeRole('dan', `r${LISTED}x`)
+    await adapter.revokeRole('dan', 'r\uFFFD')
+    await adapter.deleteRole(`q${LISTED}`)
+    expect([grants(), (await adapter.listRoles()).length]).toEqual([['a1', 'a2', 'a3'], 3])
+  })
+
+  // SECURITY: a store that keeps the half as U+FFFD removes the grant of `gil\uFFFD` for a revoke by `gil\uD800`.
+  // `RETURNING` hands back `gil\uFFFD`, which is not the id asked, so the row reported `changed: false` and the audit
+  // log missed the revoke.
+  it('revokeRoleMany by half a surrogate pair credits the row kept as U+FFFD that it removed', async () => {
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db)
+    raw.exec(`
+      insert into iam_roles (id, name, permissions) values ('editor', 'Editor', '[]');
+      insert into iam_assignments (id, subject_id, role_id) values ('a1', 'gil' || char(65533), 'editor');
+    `)
+    expect(await adapter.revokeRoleMany([{ roleId: 'editor', subjectId: 'gil\uD800' }])).toEqual([0])
+    expect(raw.prepare('select count(*) as n from iam_assignments').get()?.n).toBe(0)
+  })
+})
