@@ -428,7 +428,7 @@ Not-applicable policies are skipped under all three. When nothing was applicable
 ## Try it
 
 1. Delete `allow-owner-write` and rerun the matrix. Every write, including Bob's own, becomes `false`. Put it back.
-2. Add a suspension rule to `document-ownership`: deny every write when `subject.attributes.status` is `'suspended'`. Seed the adapter with `attributes: { bob: { status: 'suspended' } }` and confirm Bob loses write access to his own document.
+2. Add a suspension rule to `document-lifecycle`: `r.deny().on('create', 'update', 'delete', 'share', 'archive').of('document').when((w) => w.attr('status', 'eq', 'suspended'))`. Seed the adapter with `attributes: { bob: { status: 'suspended' } }` and confirm Bob can no longer update his own document, nor create one. Put the rule in `document-ownership` instead and Bob still creates: that policy targets `update`, `delete` and `share`, so it never sees a `create` or an `archive`, whatever its rules name. `document-lifecycle` targets every action on `document` and already carries the allow that lets the rest through. An action you add later stays open until you list it here.
 3. Add an expiry rule: deny `read` when `resource.attributes.expiresAt` is `before` `'$environment.now'`. Pass an explicit `environment` of `{ now: Date.parse('2030-01-01') }` and watch the same document flip.
 4. Switch `document-lifecycle` to `algorithm('highest-priority')` and give `allow-otherwise` a priority of `100`. The deny rules stop mattering - that is the algorithm doing exactly what it says.
 

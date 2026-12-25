@@ -1048,3 +1048,16 @@ describe('the course samples check the status a body sets', () => {
     for (const code of readers) expect(code).toContain('req.json().catch(() => null)')
   })
 })
+
+// Chapter 3's suspension exercise put the rule in `document-ownership`, whose target is update, delete and share. So
+// the rule never saw a create or an archive, whatever it named, and a suspended user still created documents.
+describe("the course's suspension exercise reaches every write", () => {
+  it('puts the rule in document-lifecycle, on every write, and checks create too', () => {
+    const page = read('docs/duck-iam-docs/content/docs/course/chapter-3.mdx')
+    const exercise = fenced(sectionOf(page, '## Try it'), false).find((line) => line.startsWith('2. ')) ?? ''
+    expect(exercise).not.toContain('Add a suspension rule to `document-ownership`')
+    expect(exercise).toContain("r.deny().on('create', 'update', 'delete', 'share', 'archive').of('document')")
+    expect(exercise).toMatch(/to `document-lifecycle`/)
+    expect(exercise).toMatch(/nor create one/)
+  })
+})
