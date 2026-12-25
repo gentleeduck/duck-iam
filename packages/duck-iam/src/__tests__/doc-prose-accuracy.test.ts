@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { glob } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { IAM_UNKNOWN_ACTION, IAM_UNKNOWN_RESOURCE } from '../server/generic'
+import { IAM_UNKNOWN_ACTION, IAM_UNKNOWN_RESOURCE, iamDefaultCsrfCheck } from '../server/generic'
 
 // Pins doc prose to the code it describes, so drift fails a test instead of shipping.
 
@@ -273,6 +273,24 @@ function sectionOf(text: string, heading: string): string {
   const end = text.slice(start + heading.length).search(new RegExp(`\\n#{1,${level}} `))
   return end === -1 ? text.slice(start) : text.slice(start, start + heading.length + end)
 }
+
+describe('the docs say what the admin CSRF check admits', () => {
+  // The check admits `Sec-Fetch-Site: none` as well as `same-origin`: a request the user started from the address bar
+  // or a bookmark, which no page sent. Two pages said it must be `same-origin`.
+  it('every doc that names the Sec-Fetch-Site the check wants names each value it admits', async () => {
+    const csrf = (site: string) => iamDefaultCsrfCheck({ headers: { 'sec-fetch-site': site }, method: 'GET' })
+    const admitted = ['same-origin', 'same-site', 'cross-site', 'none'].filter(csrf)
+    expect(admitted).toEqual(['same-origin', 'none'])
+    const bad: string[] = []
+    for (const doc of await readerDocs()) {
+      for (const line of fenced(read(doc), false)) {
+        if (!/Sec-Fetch-Site[^.]*must be `same-origin`/.test(line)) continue
+        if (admitted.some((site) => !line.includes(`\`${site}\``))) bad.push(`${doc}: ${line.slice(0, 100)}`)
+      }
+    }
+    expect(bad).toEqual([])
+  })
+})
 
 describe('the docs say which request data is only a claim', () => {
   // A member of one org named that org in a header, and the gate allowed her on another org's record.
