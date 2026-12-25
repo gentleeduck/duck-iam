@@ -115,7 +115,7 @@ await engine.admin.revokeRole('user-1', 'admin')              // every scope
 
 Omitting `scope` on `revokeRole` removes the assignment across **all** scopes, in every shipped adapter. That asymmetry with `assignRole` (where omitting `scope` creates one unscoped grant) is deliberate and contractual.
 
-`updateAssignmentScope` moves a grant between scopes. When the adapter implements the optional `updateAssignmentScope`, the engine calls that. Otherwise it checks that the grant is held, then calls `revokeRole(fromScope)` and `assignRole(toScope)`. A grant that is not held at `fromScope` is left alone either way: nothing is written and no event is sent.
+`updateAssignmentScope` moves a grant between scopes. When the adapter implements the optional `updateAssignmentScope`, the engine calls that. Otherwise it checks that the grant is held, then calls `revokeRole(fromScope)` and `assignRole(toScope)`. A grant that is not held at `fromScope` is left alone either way: nothing is written and no event is sent. The Redis adapter's own move needs `eval`, and is refused without it, with nothing written; see [Redis](/duck-iam/integrations/adapters/redis#scope).
 
 The revoke-and-assign path keeps what it can of the grant, and never leaves the subject with access it did not have, nor without a ban it had. The role list it reads must be a list of ids, matched exactly; a list answered as text is refused with `IAM_VALIDATION_FAILED`, where before a role list `'editor-in-chief'` counted as holding `editor`, and the move granted it. The grant's attributes, as `getSubjectScopedRoles` answers them, go with it.
 

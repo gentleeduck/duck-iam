@@ -1,4 +1,4 @@
-import { hasIamErrorCode, throwIamError, throwIamValidationFailed } from '../../core/errors'
+import { fail, hasIamErrorCode, throwIamError, throwIamValidationFailed } from '../../core/errors'
 import { toError, toErrorMessage } from '../../core/errors/normalize'
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../../core/types'
 import { parsePolicyRow, parseRoleRow, validatePolicy, validateRole } from '../../core/validate'
@@ -164,8 +164,6 @@ export class IamRedisAdapter<
   private _migrateLegacyAssignments: boolean
   /** Whether this adapter has said that the server refuses `EVAL`; it says so once. */
   private _evalRefusedWarned = false
-  /** The same, for {@link IamRedisAdapter.updateAssignmentScope}. */
-  private _moveEvalRefusedWarned = false
   /** No grant here has a window: a member holds a role and a scope only, and `assignRole` refuses the rest. */
   readonly storesGrantWindows: boolean = false
 
@@ -937,13 +935,16 @@ export class IamRedisAdapter<
   }
 
   /**
-   * Moves the subject's grant of `roleId` at `fromScope` to `toScope`, and only that grant. Answers `false`, writing
-   * nothing, when the subject holds no such grant.
+   * Moves the subject's grant of `roleId` at `fromScope` to `toScope`, and only that grant, in one Lua script on the
+   * master. Answers `false`, writing nothing, when the subject holds no such grant.
    * SECURITY: the engine moved a grant here as a revoke and a grant, after reads that follow `scaleReads`. With no
    * scope the revoke took the role at every scope, so a scoped ban a replica had not seen yet went with it. Here the
-   * grant is taken away by its own members, and whether it was there is what that removal answers, from the master.
-   * With `eval` the two writes are one script; without it, or when the server refuses it, a failure between them
-   * leaves the subject with neither grant.
+   * grant is taken away by its own members, in the script that adds the moved one.
+   * SECURITY: without `eval`, or when the server refuses it, the move is refused with nothing written
+   * (`IAM_ENGINE_SCOPE_MOVE_FAILED`, `reason: 'no-eval'`). In separate commands no order is safe: removed first, a
+   * failed add lifted a ban with nothing to say so; added first, taking the add back once the old grant had gone could
+   * remove the same grant another writer made meanwhile, and leaving it widens an allow. The caller revokes and grants
+   * instead, and sees each step.
    */
   async updateAssignmentScope(
     subjectId: string,
@@ -967,10 +968,12 @@ export class IamRedisAdapter<
         return decoded.role === roleId && decoded.scope === fromScope
       },
     )
+    const evalFn = this._client.eval
+    if (evalFn === undefined) moveFailed('no-eval')
     iamAssertRoleExists('redis', await this._roleStored(roleId))
     const key = this._assignmentsKey(subjectId)
     const moved = await this._runSerialised(key, async () => {
-      if (!(await this._moveMember(key, target, sources))) return false
+      if (!(await this._moveMember(evalFn, key, target, sources))) return false
       // SECURITY: as in `assignRole`, a grant added while its role is deleted would outlive it.
       if (await this._roleStored(roleId)) return true
       await this._client.srem(key, target)
@@ -980,55 +983,54 @@ export class IamRedisAdapter<
     return moved === true
   }
 
-  /** Removes `sources` from the set at `key` and, when one was there, adds `target`; answers whether it did. */
-  private async _moveMember(key: string, target: string, sources: readonly string[]): Promise<boolean> {
-    const evalFn = this._client.eval
-    if (evalFn !== undefined) {
-      let reply: unknown
-      try {
-        reply = await evalFn.call(this._client, IamRedisAdapter._MOVE_MEMBER_LUA, 1, key, target, ...sources)
-      } catch (error) {
-        // Up to 6.0.0 a move sent no EVAL, so a server that refuses it gets the two commands a client without one gets.
-        if (!isEvalRefused(error)) throw error
-        this._warnMoveEvalRefused(error)
-        return this._moveMemberInTwo(key, target, sources)
-      }
-      if (reply === 0 || reply === 1) return reply === 1
-      throw unreadableReply('EVAL')
+  /** Adds `target` to the set at `key` and takes `sources` away, when one of them is there; answers whether it did. */
+  private async _moveMember(
+    evalFn: NonNullable<IamRedis.ILike['eval']>,
+    key: string,
+    target: string,
+    sources: readonly string[],
+  ): Promise<boolean> {
+    let reply: unknown
+    try {
+      reply = await evalFn.call(this._client, IamRedisAdapter._MOVE_MEMBER_LUA, 1, key, target, ...sources)
+    } catch (error) {
+      // Refused, the script ran nothing.
+      if (isEvalRefused(error)) moveFailed('no-eval', error)
+      throw error
     }
-    return this._moveMemberInTwo(key, target, sources)
-  }
-
-  /** {@link _moveMember} without `eval`: the `SREM` answers whether the grant was there, then the `SADD` adds it. */
-  private async _moveMemberInTwo(key: string, target: string, sources: readonly string[]): Promise<boolean> {
-    if ((await this._client.srem(key, ...sources)) === 0) return false
-    await this._client.sadd(key, target)
-    return true
-  }
-
-  private _warnMoveEvalRefused(error: unknown): void {
-    if (this._moveEvalRefusedWarned) return
-    this._moveEvalRefusedWarned = true
-    console.warn(
-      `[@gentleduck/iam:redis] the server refused EVAL (${serverWords(error)}), so updateAssignmentScope removes the ` +
-        'grant and adds the moved one in two commands. A failure between them leaves the subject with neither. Grant ' +
-        'the Redis user +eval to make the move one script.',
-    )
+    if (reply === 0 || reply === 1) return reply === 1
+    // SECURITY: only 0 or 1 says what the script did. It ran whole or not at all, so the subject holds one of the two.
+    return moveFailed('unread', unreadableReply('EVAL'))
   }
 
   /**
-   * `SREM KEYS[1] ARGV[2..]`, then `SADD KEYS[1] ARGV[1]` only when that removed a member; answers 1 when it moved, 0
-   * when there was nothing to move.
+   * When one of `ARGV[2..]` is in `KEYS[1]`: `SADD KEYS[1] ARGV[1]`, then `SREM` of the others. Answers 1 when it moved,
+   * 0 when there was nothing to move. A grant already where it moves is left as it is.
+   * SECURITY: the add comes first, so an error inside the script, which keeps what it wrote, cannot leave neither grant.
    */
   private static readonly _MOVE_MEMBER_LUA = `
-    local removed = 0
+    local held = false
+    local stays = false
     for i = 2, #ARGV do
-      removed = removed + redis.call('SREM', KEYS[1], ARGV[i])
+      if redis.call('SISMEMBER', KEYS[1], ARGV[i]) == 1 then
+        held = true
+        if ARGV[i] == ARGV[1] then
+          stays = true
+        end
+      end
     end
-    if removed == 0 then
+    if not held then
       return 0
     end
+    if stays then
+      return 1
+    end
     redis.call('SADD', KEYS[1], ARGV[1])
+    for i = 2, #ARGV do
+      if ARGV[i] ~= ARGV[1] then
+        redis.call('SREM', KEYS[1], ARGV[i])
+      end
+    end
     return 1
   `
 
@@ -1139,6 +1141,16 @@ function isStringList(reply: unknown): reply is string[] {
 }
 
 /** A read from the master that answered in a shape no Redis answers with, so the write that needed it does not run. */
+/**
+ * Throws `IAM_ENGINE_SCOPE_MOVE_FAILED`, with `cause` under it. `'no-eval'`: the move needs `eval`, and nothing was
+ * written. `'unread'`: the move script's reply could not be read; the subject holds the old grant or the new one.
+ */
+function moveFailed(reason: 'no-eval' | 'unread', cause?: unknown): never {
+  const error = fail('IAM_ENGINE_SCOPE_MOVE_FAILED', { reason })
+  if (cause !== undefined) error.cause = cause
+  throw error
+}
+
 function unreadableReply(command: string): Error {
   return new Error(`IamRedisAdapter: ${command} on the master answered in a shape this adapter does not read`)
 }

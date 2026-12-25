@@ -84,9 +84,12 @@ export const IAM_ERRORS = {
    * would take the role at every scope too. `'restored'`: the store refused the grant,
    * and the old grant was put back. `'lost'`: putting it back failed too. `'unsettled'`: the grant failed in a way that
    * may still land, so the old one was not put back. The subject may hold neither until it does.
+   * The Redis adapter moves a grant itself, in one Lua script. `'no-eval'`: refused, nothing written, as the client has
+   * no `eval` or the server refuses it. `'unread'`: the script's reply could not be read; the subject holds the old
+   * grant or the new one.
    */
   IAM_ENGINE_SCOPE_MOVE_FAILED: detail<{
-    reason: 'time-boxed' | 'window-unknown' | 'unscoped' | 'restored' | 'lost' | 'unsettled'
+    reason: 'time-boxed' | 'window-unknown' | 'unscoped' | 'restored' | 'lost' | 'unsettled' | 'no-eval' | 'unread'
   }>(500),
   IAM_CACHE_CONFIG_INVALID: detail<{ field: 'maxSize' | 'ttlMs'; got: number; constraint: string }>(500),
   IAM_DT_FLOW_BUFFER_SIZE_INVALID: detail<{ got: number }>(500),

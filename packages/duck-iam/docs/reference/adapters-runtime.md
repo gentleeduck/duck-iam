@@ -1174,14 +1174,21 @@ replaces. On a replica that is behind, a check can find a grant revoked a moment
 ago, and the engine caches that answer until `cacheTTL`. The adapter cannot tell
 those reads from a check's, so keep `scaleReads` at `'master'`.
 
-`updateAssignmentScope` (since 6.0.1) sends one Lua script with `eval`: `SREM`
-of every member the adapter reads as the grant, the NUL form and the older forms
-it still decodes, then `SADD` of the moved one only when the `SREM` removed one.
-`EVAL` goes to the master, so a replica that is behind plays no part, and the
-script is atomic across processes. Without `eval`, or when the server refuses it
-(warned once), the same two commands run one after the other, serialised in the
-process with the legacy migration. The role is checked before and after, as in
-`assignRole`. Before, the engine moved the grant itself, after reads that followed
+`updateAssignmentScope` (since 6.0.1) sends one Lua script with `eval`: when one
+of the members the adapter reads as the grant is there (the NUL form and the
+older forms it still decodes), `SADD` of the moved one, then `SREM` of the others;
+a grant already at the target is left alone. `EVAL` goes to the master, so a
+replica that is behind plays no part, and the script is atomic across processes.
+The add comes first so that an error inside the script, which keeps what it
+wrote, cannot leave neither grant. Without `eval`, or when the server refuses it,
+the move throws `IAM_ENGINE_SCOPE_MOVE_FAILED` with `'no-eval'` before writing,
+and a reply other than 0 or 1 throws it with `'unread'`. Separate commands are
+not safe in any order: removed first, a failed `SADD` lifts a ban; added first,
+taking the add back when the old grant went meanwhile can remove the same grant
+another process just made, and leaving it widens an allow. A per-subject
+lock would need `SET NX PX` and a compare-and-delete, which `IamRedis.ILike` does
+not have without `eval`, and every grant write would have to take it. The role is
+checked before and after, as in `assignRole` (`a-scope-move-without-eval.test.ts`). Before, the engine moved the grant itself, after reads that followed
 `scaleReads`, and with no scope its revoke took the role's scoped grants too, one a
 replica had not seen included.
 

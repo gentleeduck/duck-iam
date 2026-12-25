@@ -92,13 +92,14 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/prisma/__tests__/prisma-update-assignment-scope.test.ts` | 12 | IamPrismaAdapter.updateAssignmentScope |
 | `adapters/prisma/__tests__/prisma-with-client.test.ts` | 4 | IamPrismaAdapter.withClient rebinds writes onto the given client |
 | `adapters/prisma/__tests__/prisma.test.ts` | 321 | IamPrismaAdapter |
+| `adapters/redis/__tests__/a-scope-move-without-eval.test.ts` | 11 | Redis scope move needs eval |
 | `adapters/redis/__tests__/redis-attributes-merge.test.ts` | 6 | redis setSubjectAttributes distinguishes corruption from a failed read |
 | `adapters/redis/__tests__/redis-input-shape.test.ts` | 5 | IamRedisAdapter direct-call input shape |
 | `adapters/redis/__tests__/redis-io-failure.test.ts` | 8 | IamRedisAdapter connection failure |
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 10 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
-| `adapters/redis/__tests__/redis.test.ts` | 259 | IamRedisAdapter |
-| **Subtotal** | **2843** | |
+| `adapters/redis/__tests__/redis.test.ts` | 257 | IamRedisAdapter |
+| **Subtotal** | **2852** | |
 
 ---
 
@@ -479,7 +480,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Area | Files | Tests |
 |---|---|---|
 | Core / compiled engine | 13 | 282 |
-| Adapters | 58 | 2843 |
+| Adapters | 59 | 2852 |
 | Clients | 12 | 149 |
 | Core | 202 | 5007 |
 | Devtools | 16 | 329 |
@@ -489,4 +490,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 150 |
 | Package surface | 13 | 174 |
 | Other | 1 | 4 |
-| **Total** | **371** | **10692** |
+| **Total** | **372** | **10701** |

@@ -239,6 +239,54 @@ function slotOf(key: string): number {
  * Each master has a replica. With `scaleReads` other than `'master'`, a read-only command goes to the replica, which
  * answers from an old copy while `lagReplicas()` holds it back, and `EVAL`, which is not read-only, goes to the master.
  */
+/**
+ * `EVAL` of one of the adapter's scripts on `KEYS[1]`, `k` on `server`, answered the way Lua answers it: `HGETALL` as a
+ * flat list of fields and values.
+ */
+async function runScript(
+  server: AuthFakeRedis,
+  script: string,
+  numkeys: number,
+  k: string,
+  args: string[],
+): Promise<unknown> {
+  // The inherits rewrite's compare-and-set: the field becomes ARGV[3] only while it holds ARGV[2], and the answer
+  // is 1 when it did, else what it holds.
+  if (numkeys === 1 && script.includes("redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])")) {
+    const [field, expected, next] = args as [string, string, string]
+    const held = await server.hget(k, field)
+    if (held !== expected) return held
+    await server.hset(k, field, next)
+    return 1
+  }
+  // The scope move: when one of ARGV[2..] is there, ARGV[1] is added and then the others taken away, and the answer
+  // says whether it moved. A grant already where it moves stays as it is.
+  if (numkeys === 1 && script.includes("redis.call('SADD', KEYS[1], ARGV[1])")) {
+    const [target, ...sources] = args as [string, ...string[]]
+    const held = new Set(await server.smembers(k))
+    if (!sources.some((member) => held.has(member))) return 0
+    if (sources.includes(target) && held.has(target)) return 1
+    await server.sadd(k, target)
+    const others = sources.filter((member) => member !== target)
+    if (others.length > 0) await server.srem(k, ...others)
+    return 1
+  }
+  const call = /^\s*return redis\.call\('(\w+)', KEYS\[1\](, ARGV\[1\])?\)\s*$/.exec(script)
+  if (call === null || numkeys !== 1) throw new Error(`this fake runs one-call scripts only: ${script}`)
+  if (call[1] === 'GET') return server.get(k)
+  if (call[1] === 'HGET') return server.hget(k, args[0]!)
+  if (call[1] === 'HGETALL') return Object.entries(await server.hgetall(k)).flat()
+  if (call[1] === 'SMEMBERS') return server.smembers(k)
+  throw new Error(`this fake does not run ${call[1]}`)
+}
+
+/** {@link AuthFakeRedis} with `eval`, which runs the adapter's scripts as {@link runScript} does. */
+class ScriptingFakeRedis extends AuthFakeRedis {
+  eval(script: string, numkeys: number, ...keysAndArgs: string[]): Promise<unknown> {
+    return runScript(this, script, numkeys, keysAndArgs[0]!, keysAndArgs.slice(1))
+  }
+}
+
 class FakeCluster implements IamRedis.ILike {
   readonly isCluster = true
   readonly options: { keyPrefix?: string; scaleReads?: unknown }
@@ -299,32 +347,8 @@ class FakeCluster implements IamRedis.ILike {
    */
   async eval(script: string, numkeys: number, ...keysAndArgs: string[]): Promise<unknown> {
     this.evals.push(script)
-    // The inherits rewrite's compare-and-set: the field becomes ARGV[3] only while it holds ARGV[2], and the answer
-    // is 1 when it did, else what it holds.
-    if (numkeys === 1 && script.includes("redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])")) {
-      const [key, field, expected, next] = keysAndArgs as [string, string, string, string]
-      const { server, k } = this.at(key)
-      const held = await server.hget(k, field)
-      if (held !== expected) return held
-      await server.hset(k, field, next)
-      return 1
-    }
-    // The scope move: ARGV[1] is added only when one of ARGV[2..] was there to remove, and the answer says which.
-    if (numkeys === 1 && script.includes("redis.call('SADD', KEYS[1], ARGV[1])")) {
-      const [key, target, ...sources] = keysAndArgs as [string, string, ...string[]]
-      const { server, k } = this.at(key)
-      if ((await server.srem(k, ...sources)) === 0) return 0
-      await server.sadd(k, target)
-      return 1
-    }
-    const call = /^\s*return redis\.call\('(\w+)', KEYS\[1\](, ARGV\[1\])?\)\s*$/.exec(script)
-    if (call === null || numkeys !== 1) throw new Error(`this fake runs one-call scripts only: ${script}`)
     const { server, k } = this.at(keysAndArgs[0]!)
-    if (call[1] === 'GET') return server.get(k)
-    if (call[1] === 'HGET') return server.hget(k, keysAndArgs[1]!)
-    if (call[1] === 'HGETALL') return Object.entries(await server.hgetall(k)).flat()
-    if (call[1] === 'SMEMBERS') return server.smembers(k)
-    throw new Error(`this fake does not run ${call[1]}`)
+    return runScript(server, script, numkeys, k, keysAndArgs.slice(1))
   }
   get(key: string) {
     const { server, k } = this.readAt(key)
@@ -423,12 +447,12 @@ class Utf8FakeRedis extends AuthFakeRedis {
 }
 
 // IamAdapter compliance - fresh AuthFakeRedis per call.
-runAdapterCompliance('IamRedisAdapter', () => new IamRedisAdapter({ client: new AuthFakeRedis() }), {
+// With `eval`, which a scope move needs: the adapter refuses one without it.
+runAdapterCompliance('IamRedisAdapter', () => new IamRedisAdapter({ client: new ScriptingFakeRedis() }), {
   supports: OPTIONAL_SUPPORT.IamRedisAdapter,
 })
 
-// No in-place update here, so every scope move runs the engine's fallback.
-runEngineCapabilityCompliance('IamRedisAdapter', () => new IamRedisAdapter({ client: new AuthFakeRedis() }))
+runEngineCapabilityCompliance('IamRedisAdapter', () => new IamRedisAdapter({ client: new ScriptingFakeRedis() }))
 
 describe('IamRedisAdapter', () => {
   let redis: AuthFakeRedis
@@ -2700,30 +2724,24 @@ describe('iamRedisAdapter factory', () => {
   })
 })
 
-// The adapter moves a grant itself: it takes away exactly the grant named, so a scoped grant of the role stays when an
-// unscoped one moves, and it learns whether the grant was there from that removal, not from a read.
+// The adapter moves a grant itself, in one script: it takes away exactly the grant named, so a scoped grant of the role
+// stays when an unscoped one moves, and it learns whether the grant was there on the master.
 describe('updateAssignmentScope moves exactly the grant it names', () => {
   it.each([
-    ['a client without eval', () => new AuthFakeRedis()],
-    ['a client with eval, in one script', () => new FakeCluster()],
-    ['a server that refuses EVAL', () => refusingEval()],
+    ['a client with eval', () => new ScriptingFakeRedis()],
+    ['a cluster, in one script on the master', () => new FakeCluster()],
   ] as const)('%s: an unscoped grant moves, and the scoped grants of the role stay', async (_label, client) => {
     const { adapter } = setup(client())
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      await adapter.saveRole(ADMIN)
-      await adapter.assignRole('user-0', 'admin')
-      await adapter.assignRole('user-0', 'admin', 'org-1')
+    await adapter.saveRole(ADMIN)
+    await adapter.assignRole('user-0', 'admin')
+    await adapter.assignRole('user-0', 'admin', 'org-1')
 
-      expect(await adapter.updateAssignmentScope('user-0', 'admin', undefined, 'org-2')).toBe(true)
+    expect(await adapter.updateAssignmentScope('user-0', 'admin', undefined, 'org-2')).toBe(true)
 
-      expect(await adapter.getSubjectRoles('user-0')).toEqual([])
-      expect((await adapter.getSubjectScopedRoles('user-0')).map((g) => g.scope).sort()).toEqual(['org-1', 'org-2'])
-      expect(await adapter.updateAssignmentScope('user-0', 'admin', undefined, 'org-3')).toBe(false)
-      expect((await adapter.getSubjectScopedRoles('user-0')).map((g) => g.scope).sort()).toEqual(['org-1', 'org-2'])
-    } finally {
-      warn.mockRestore()
-    }
+    expect(await adapter.getSubjectRoles('user-0')).toEqual([])
+    expect((await adapter.getSubjectScopedRoles('user-0')).map((g) => g.scope).sort()).toEqual(['org-1', 'org-2'])
+    expect(await adapter.updateAssignmentScope('user-0', 'admin', undefined, 'org-3')).toBe(false)
+    expect((await adapter.getSubjectScopedRoles('user-0')).map((g) => g.scope).sort()).toEqual(['org-1', 'org-2'])
   })
 
   it('with eval, the move is one script', async () => {
@@ -2738,24 +2756,8 @@ describe('updateAssignmentScope moves exactly the grant it names', () => {
     expect(await adapter.getSubjectScopedRoles('user-0')).toEqual([{ role: 'admin', scope: 'org-2' }])
   })
 
-  it('a server that refuses EVAL still moves the grant, and the adapter warns once', async () => {
-    const { adapter } = setup(refusingEval())
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      await adapter.saveRole(ADMIN)
-      await adapter.assignRole('user-0', 'admin', 'org-1')
-      await adapter.updateAssignmentScope('user-0', 'admin', 'org-1', 'org-2')
-      await adapter.updateAssignmentScope('user-0', 'admin', 'org-2', 'org-3')
-
-      expect(await adapter.getSubjectScopedRoles('user-0')).toEqual([{ role: 'admin', scope: 'org-3' }])
-      expect(warn.mock.calls.filter((args) => String(args[0]).includes('updateAssignmentScope'))).toHaveLength(1)
-    } finally {
-      warn.mockRestore()
-    }
-  })
-
   it('refuses a role that is not stored, and writes nothing', async () => {
-    const redis = new AuthFakeRedis()
+    const redis = new ScriptingFakeRedis()
     const { adapter } = setup(redis)
     await adapter.saveRole(ADMIN)
     await adapter.assignRole('user-0', 'admin', 'org-1')
