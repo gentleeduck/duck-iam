@@ -793,40 +793,68 @@ function unmatchableReason(rule: AccessControl.IRule): string | undefined {
 }
 
 /**
- * Every rule in `policies` whose own value actually is an object, policy by policy.
+ * Every rule of `policy` whose own value actually is an object.
  * NOTE: `policy.rules`/`rule` are typed as arrays/objects, but a stored row crossed an adapter this package does not
  * control - a hostile or buggy one can return anything, so both guards are runtime, not just for TypeScript.
  * Shared by {@link reportUnmatchableRules} and {@link reportDeadConditionPaths}, which differ only in what counts
  * as dead and how the report is worded; {@link reportDeadPolicyTargets} walks targets against all rules at once
  * instead of one rule at a time, so it does not fit this shape.
  */
-function eachStoredRule(
-  policies: readonly AccessControl.IPolicy[],
-  visit: (policy: AccessControl.IPolicy, rule: AccessControl.IRule) => void,
-): void {
-  for (const policy of policies) {
-    if (!Array.isArray(policy.rules)) continue
-    for (const rule of policy.rules) {
-      if (typeof rule !== 'object' || rule === null) continue
-      visit(policy, rule)
-    }
-  }
+function storedRulesOf(policy: AccessControl.IPolicy): AccessControl.IRule[] {
+  if (!Array.isArray(policy.rules)) return []
+  return policy.rules.filter((rule): rule is AccessControl.IRule => typeof rule === 'object' && rule !== null)
+}
+
+/** How many findings of one kind a policy gets in full per table build; one more line counts the rest. */
+const FINDINGS_IN_FULL = 5
+/** How many entries of a list a finding quotes, and how many characters of one text. */
+const QUOTED_ENTRIES = 5
+const QUOTED_CHARS = 200
+
+/** `value` as JSON, a text cut short past {@link QUOTED_CHARS}. */
+function quoted(value: unknown): string {
+  const cut = typeof value === 'string' && value.length > QUOTED_CHARS ? `${value.slice(0, QUOTED_CHARS)}...` : value
+  return JSON.stringify(cut) ?? String(cut)
+}
+
+/** `list` as JSON, its first {@link QUOTED_ENTRIES} entries and a count of the rest. */
+function quotedList(list: unknown): string {
+  if (!Array.isArray(list)) return quoted(list)
+  const shown = list.slice(0, QUOTED_ENTRIES).map(quoted).join(', ')
+  return list.length > QUOTED_ENTRIES ? `[${shown}, and ${list.length - QUOTED_ENTRIES} more]` : `[${shown}]`
+}
+
+/** One thing a report found, by the key it is reported once under. */
+interface IFinding {
+  readonly key: string
+  readonly message: () => string
 }
 
 /**
- * Reports `message` under `policyId`, once per `key` across the lifetime of `seen`. Shared by every `report*`
- * function below, which differ only in what `key` and `message` they compute - never in the dedupe or report step.
+ * Reports each of `findings` once across the lifetime of `seen`, all of one policy and one kind: the first
+ * {@link FINDINGS_IN_FULL} new ones in full, and one line that counts the rest, which `more` words. Shared by every
+ * `report*` function below, which differ only in what they find and how they word it.
+ * SECURITY: one stored policy with many findings, each quoting a long list, wrote tens of MB for each engine that built
+ * a table from it. A message is built only for a finding reported in full.
  */
-function reportOnce(
+function reportFew(
   seen: Set<string>,
-  key: string,
   policyId: string,
-  message: string,
+  findings: readonly IFinding[],
+  more: (count: number) => string,
   report: (err: Error, policyId: string) => void,
 ): void {
-  if (seen.has(key)) return
-  seen.add(key)
-  report(new Error(message), policyId)
+  let shown = 0
+  let hidden = 0
+  for (const finding of findings) {
+    if (seen.has(finding.key)) continue
+    seen.add(finding.key)
+    if (shown < FINDINGS_IN_FULL) {
+      shown++
+      report(new Error(finding.message()), policyId)
+    } else hidden++
+  }
+  if (hidden > 0) report(new Error(more(hidden)), policyId)
 }
 
 /**
@@ -840,19 +868,28 @@ export function reportUnmatchableRules(
   seen: Set<string>,
   report: (err: Error, policyId: string) => void,
 ): void {
-  eachStoredRule(policies, (policy, rule) => {
-    const reason = unmatchableReason(rule)
-    if (reason === undefined) return
-    reportOnce(
+  for (const policy of policies) {
+    const findings: IFinding[] = []
+    for (const rule of storedRulesOf(policy)) {
+      const reason = unmatchableReason(rule)
+      if (reason === undefined) continue
+      findings.push({
+        key: `${policy.id}\u0000${rule.id}\u0000unmatchable`,
+        message: () =>
+          `[@gentleduck/iam:engine] policy ${quoted(policy.id)} rule ${quoted(rule.id)} ${reason}. ` +
+          'No request can reach the rule, so ' +
+          `${rule.effect === 'deny' ? 'a deny' : 'an allow'} written this way never fires.`,
+      })
+    }
+    reportFew(
       seen,
-      `${policy.id}\u0000${rule.id}\u0000unmatchable`,
       policy.id,
-      `[@gentleduck/iam:engine] policy ${JSON.stringify(policy.id)} rule ${JSON.stringify(rule.id)} ${reason}. ` +
-        'No request can reach the rule, so ' +
-        `${rule.effect === 'deny' ? 'a deny' : 'an allow'} written this way never fires.`,
+      findings,
+      (count) =>
+        `[@gentleduck/iam:engine] policy ${quoted(policy.id)} has ${count} more rules no request can reach, not listed.`,
       report,
     )
-  })
+  }
 }
 
 /**
@@ -866,27 +903,43 @@ export function reportDeadConditionPaths(
   seen: Set<string>,
   report: (err: Error, policyId: string) => void,
 ): void {
-  eachStoredRule(policies, (policy, rule) => {
-    eachConditionPath(rule.conditions, 0, (path) => {
-      if (isResolvablePath(path)) return
-      reportOnce(
-        seen,
-        `${policy.id}\u0000${rule.id}\u0000${path}`,
-        policy.id,
-        `[@gentleduck/iam:engine] policy ${JSON.stringify(policy.id)} rule ${JSON.stringify(rule.id)} ` +
-          `(${rule.effect}) reads ${JSON.stringify(path)}, ` +
-          (hasEmptySegment(path)
-            ? 'which has an empty segment, so it reads nothing and the condition is Indeterminate on every request: ' +
-              'the policy votes deny if it carries any deny rule, and its default effect otherwise. Fix the path.'
-            : 'which resolves to null on every request - the root must be "subject", "resource" or "environment", ' +
-              'and no segment may be a prototype key. So the condition gives every request the same answer: never ' +
-              'true with "eq" or "in", always true with "neq", "nin", "not_contains" or "not_exists" - unless the ' +
-              'operand is null or a list that holds null, which turns each answer round, so an allow lets everyone ' +
-              'in. Fix the path.'),
-        report,
-      )
-    })
-  })
+  for (const policy of policies) {
+    const findings: IFinding[] = []
+    for (const rule of storedRulesOf(policy)) {
+      eachConditionPath(rule.conditions, 0, (path) => {
+        if (isResolvablePath(path)) return
+        findings.push({
+          key: `${policy.id}\u0000${rule.id}\u0000${path}`,
+          message: () => deadPathMessage(policy, rule, path),
+        })
+      })
+    }
+    reportFew(
+      seen,
+      policy.id,
+      findings,
+      (count) =>
+        `[@gentleduck/iam:engine] policy ${quoted(policy.id)} has ${count} more conditions that read a path no ` +
+        'request resolves, not listed.',
+      report,
+    )
+  }
+}
+
+/** The report of a condition in `rule` that reads `path`, which never resolves. */
+function deadPathMessage(policy: AccessControl.IPolicy, rule: AccessControl.IRule, path: string): string {
+  return (
+    `[@gentleduck/iam:engine] policy ${quoted(policy.id)} rule ${quoted(rule.id)} ` +
+    `(${rule.effect}) reads ${quoted(path)}, ` +
+    (hasEmptySegment(path)
+      ? 'which has an empty segment, so it reads nothing and the condition is Indeterminate on every request: ' +
+        'the policy votes deny if it carries any deny rule, and its default effect otherwise. Fix the path.'
+      : 'which resolves to null on every request - the root must be "subject", "resource" or "environment", ' +
+        'and no segment may be a prototype key. So the condition gives every request the same answer: never ' +
+        'true with "eq" or "in", always true with "neq", "nin", "not_contains" or "not_exists" - unless the ' +
+        'operand is null or a list that holds null, which turns each answer round, so an allow lets everyone ' +
+        'in. Fix the path.')
+  )
 }
 
 /**
@@ -1010,33 +1063,38 @@ export function reportDeadPolicyTargets(
       const vocabulary = vocabularyOf(targeted, dimension)
       const live = new Set(candidates.filter((rule) => ruleMatchesTargets(rule, vocabulary, dimension)))
       if (live.size === 0) {
-        reportOnce(
-          seen,
-          `${policy.id}\u0000targets.${dimension}`,
-          policy.id,
-          `[@gentleduck/iam:engine] policy ${JSON.stringify(policy.id)} has targets.${dimension} ` +
-            `${JSON.stringify(targeted)}, which no rule in the policy can match. ` +
+        const finding: IFinding = {
+          key: `${policy.id}\u0000targets.${dimension}`,
+          message: () =>
+            `[@gentleduck/iam:engine] policy ${quoted(policy.id)} has targets.${dimension} ` +
+            `${quotedList(targeted)}, which no rule in the policy can match. ` +
             'The policy is NotApplicable for every request - a deny written this way never fires. ' +
             `Check for a typo, or widen targets.${dimension}.`,
-          report,
-        )
+        }
+        reportFew(seen, policy.id, [finding], () => '', report)
         continue
       }
       // The policy is reachable, so the report above stays quiet - but a rule the targets exclude never fires
       // either, and nothing else would say so.
-      for (const rule of candidates) {
-        if (live.has(rule)) continue
-        reportOnce(
-          seen,
-          `${policy.id}\u0000${rule.id}\u0000rule.${dimension}`,
-          policy.id,
-          `[@gentleduck/iam:engine] policy ${JSON.stringify(policy.id)} rule ${JSON.stringify(rule.id)} has ` +
-            `${dimension} ${JSON.stringify(rule[dimension])}, which the policy's targets.${dimension} ` +
-            `${JSON.stringify(targeted)} never admits. The rule cannot fire, though other rules in the policy ` +
+      const findings: IFinding[] = candidates
+        .filter((rule) => !live.has(rule))
+        .map((rule) => ({
+          key: `${policy.id}\u0000${rule.id}\u0000rule.${dimension}`,
+          message: () =>
+            `[@gentleduck/iam:engine] policy ${quoted(policy.id)} rule ${quoted(rule.id)} has ` +
+            `${dimension} ${quotedList(rule[dimension])}, which the policy's targets.${dimension} ` +
+            `${quotedList(targeted)} never admits. The rule cannot fire, though other rules in the policy ` +
             `can - so ${rule.effect === 'deny' ? 'a deny' : 'an allow'} written this way is dead on its own.`,
-          report,
-        )
-      }
+        }))
+      reportFew(
+        seen,
+        policy.id,
+        findings,
+        (count) =>
+          `[@gentleduck/iam:engine] policy ${quoted(policy.id)} has ${count} more rules its targets.${dimension} ` +
+          'never admits, not listed.',
+        report,
+      )
     }
   }
 }
@@ -1056,19 +1114,27 @@ export function reportUnreachableRoleTargets(
   for (const policy of policies) {
     const targeted = policy.targets?.roles
     if (!Array.isArray(targeted)) continue
+    const findings: IFinding[] = []
     for (const roleId of targeted) {
       if (typeof roleId !== 'string' || stored.has(roleId)) continue
-      reportOnce(
-        seen,
-        `${policy.id}\u0000${roleId}`,
-        policy.id,
-        `[@gentleduck/iam:engine] policy ${JSON.stringify(policy.id)} targets role ${JSON.stringify(roleId)}, ` +
+      findings.push({
+        key: `${policy.id}\u0000${roleId}`,
+        message: () =>
+          `[@gentleduck/iam:engine] policy ${quoted(policy.id)} targets role ${quoted(roleId)}, ` +
           'which no stored role defines. Targets are matched by equality, so the entry reaches only a subject ' +
           'assigned that very id, and a policy that targets nothing else is skipped for everyone else. ' +
           'Fix the id or drop the target.',
-        report,
-      )
+      })
     }
+    reportFew(
+      seen,
+      policy.id,
+      findings,
+      (count) =>
+        `[@gentleduck/iam:engine] policy ${quoted(policy.id)} targets ${count} more roles no stored role defines, ` +
+        'not listed.',
+      report,
+    )
   }
 }
 

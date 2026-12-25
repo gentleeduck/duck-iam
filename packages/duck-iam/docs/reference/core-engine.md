@@ -1771,6 +1771,15 @@ reported by the check above, which named the targets — a misdiagnosis, since t
 rule is dead whatever the targets say; that case now belongs to this check
 alone, and is reported once.
 
+All four checks report through `reportFew` (`engine.libs.ts`): per policy and
+kind, the first `FINDINGS_IN_FULL` (5) new findings in full, and one line that
+counts the rest. Every finding's key goes into the engine's set either way, so a
+rebuild from the same rows says nothing again. A message is built only for a
+finding reported in full, and quotes at most `QUOTED_ENTRIES` (5) entries of a
+list and `QUOTED_CHARS` (200) characters of a text. One stored policy with many
+excluded rules, each report quoting its whole `targets` list, wrote tens of MB a
+build before (`a-policy-that-floods-the-log.test.ts`).
+
 `onMutation` is the audit seam, and the only evidence a revocation happened —
 the assignment row is hard-deleted. It fires after the adapter write resolves and
 after invalidation, so an event is never emitted for a write that threw. Under
