@@ -823,7 +823,12 @@ subject and scope, or it does not implement `getSubjectScopedRoles()`.
 Compare `expected` and `actual` on the failing leaf. An `actual` of `null` almost always
 means the dot-path does not resolve: either the root is wrong (only `subject`, `resource`,
 `environment` and the `action` / `scope` shorthands resolve) or the attribute name differs.
-`validatePolicy` warns about this at authoring time with `UNRESOLVABLE_FIELD`.
+`validatePolicy` warns about the root at authoring time with `UNRESOLVABLE_FIELD`, and
+about a blocked or empty segment, such as `__proto__` or `subject..id`. It does not check a
+name below the root: `subject.attribute.suspended` and a misspelled attribute both validate
+clean, because a field that an `authorize()` caller or a `beforeEvaluate` hook puts on the
+request is read the same way. A [typed context](/duck-iam/advanced/config/context) from
+`createIam` catches such a typo at compile time.
 
 ## Gotchas
 

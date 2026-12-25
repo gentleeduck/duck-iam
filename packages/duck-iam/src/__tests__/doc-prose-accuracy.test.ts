@@ -1317,3 +1317,37 @@ describe('the clearance sample denies every read the clearance does not reach', 
     expect(await canRead({ clearance: '5' })).toBe(false)
   })
 })
+
+// The explain page said validatePolicy warns with UNRESOLVABLE_FIELD when the root is wrong "or the attribute name
+// differs". It checks only the root and blocked or empty segments, by design, so a reader trusted it to catch a typo
+// that it never reports.
+describe('the explain page says validatePolicy checks the root of a path, not its names', () => {
+  const issuesOf = (field: string) =>
+    validatePolicy({
+      id: 'p',
+      name: 'p',
+      algorithm: 'deny-overrides',
+      rules: [
+        {
+          id: 'r',
+          effect: 'deny',
+          priority: 10,
+          actions: ['read'],
+          resources: ['post'],
+          conditions: { all: [{ field, operator: 'eq', value: true }] },
+        },
+      ],
+    }).issues.map((issue) => issue.code)
+
+  it('matches what the validator reports', () => {
+    expect(issuesOf('user.attributes.suspended')).toContain('UNRESOLVABLE_FIELD')
+    expect(issuesOf('subject.attribute.suspended')).toEqual([])
+    expect(issuesOf('subject.attributes.suspnded')).toEqual([])
+    const section = sectionOf(
+      read('docs/duck-iam-docs/content/docs/advanced/explain.mdx'),
+      '### My condition points at the wrong field',
+    )
+    expect(section).not.toMatch(/`validatePolicy` warns about this at authoring time/)
+    expect(section).toMatch(/It does not check a\s+name below the root/)
+  })
+})
