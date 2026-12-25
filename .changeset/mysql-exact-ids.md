@@ -20,8 +20,8 @@ soon as you upgrade. Where the row of another spelling cannot safely read as no 
 subject throws, so every check for that subject is denied. Saving a role, a policy or attributes, and deleting a role
 or a policy, throw while another spelling of the id is stored.
 On Prisma and Drizzle, half of a surrogate pair is not another spelling: the database keeps it as U+FFFD, so a delete
-or a scope move by either form reaches that row. Redis has no scope move of its own, and the engine's move compares
-the scope as Redis gives it back, so there a move from such a scope moves nothing: move from the U+FFFD form instead.
+or a scope move by either form reaches that row. So does a scope move on Redis, which moves a grant in one script that
+names the grant as given, and Redis keeps that as U+FFFD too. Without `eval` Redis refuses the move.
 Moving a grant to another scope throws while a grant of another spelling sits at either scope, and returns `false`
 when only another spelling holds the grant. Revokes still reach every spelling, and a grant that collides with another
 spelling is skipped, so migrate.

@@ -27,8 +27,8 @@ the `inherits` rewrite and `setSubjectAttributes` could write an older version b
 could leave a grant given just before it. Nothing was reported. These reads now go to the master as a one-line Lua
 script through `EVAL`, so such a client needs `eval` and the Redis user needs `+eval`. If `deleteRole` rejected with
 `NOPERM` there, grant `+eval` and call `deleteRole` again. Checks and the engine's admin reads still follow
-`scaleReads`. Keep it at `'master'` unless stale reads there are acceptable: `updateAssignmentScope`, for one, can give
-a grant revoked a moment ago again in the new scope.
+`scaleReads`. Keep it at `'master'` unless stale reads there are acceptable: a check can still allow, until the replica
+catches up, a grant revoked a moment ago. `updateAssignmentScope` runs on the master, as one script.
 
 **A role row that cannot be read no longer keeps a deleted role's grants on Redis.** This is a weakness of 6.0.0.
 `deleteRole` removed the role, then rewrote the `inherits` of the other roles, and only then swept the grants. The
