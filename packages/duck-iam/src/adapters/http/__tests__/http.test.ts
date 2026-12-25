@@ -921,7 +921,7 @@ describe('a user and password in baseUrl', () => {
     )
     const reported: unknown[] = []
     const engine = new IamEngine({ adapter, hooks: { onError: (err) => void reported.push(err) } })
-    expect(await engine.can('alice', 'read', 'post')).toBe(false)
+    expect(await engine.can('alice', 'read', { attributes: {}, type: 'post' })).toBe(false)
     const health = await engine.healthCheck()
     expect(reported.length).toBeGreaterThan(0)
     for (const text of [everyText(direct), ...reported.map((e) => everyText(e)), String(health.lastError)]) {
@@ -972,7 +972,7 @@ describe('a user and password in baseUrl', () => {
     })
     const reported: unknown[] = []
     const engine = new IamEngine({ adapter, hooks: { onError: (err) => void reported.push(err) } })
-    expect(await engine.can('alice', 'read', 'post')).toBe(false)
+    expect(await engine.can('alice', 'read', { attributes: {}, type: 'post' })).toBe(false)
     const health = await engine.healthCheck()
     expect(reported.length).toBeGreaterThan(0)
     for (const text of [...reported.map((e) => everyText(e)), String(health.lastError)]) {
@@ -1013,7 +1013,7 @@ describe('a user and password in baseUrl', () => {
       const adapter = new IamHttpAdapter({ allowedHosts: ['api.example.com'], baseUrl, fetch, retries: 0 })
       const reported: unknown[] = []
       const engine = new IamEngine({ adapter, hooks: { onError: (err) => void reported.push(err) } })
-      expect(await engine.can('alice', 'read', 'post')).toBe(false)
+      expect(await engine.can('alice', 'read', { attributes: {}, type: 'post' })).toBe(false)
       const health = await engine.healthCheck()
       expect(reported.length).toBeGreaterThan(0)
       for (const text of [...reported.map((e) => everyText(e)), String(health.lastError)]) {
