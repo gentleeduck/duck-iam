@@ -4,7 +4,7 @@ import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { canOnceSettled, iamHookOr, ignoreRejection, isThenable } from '../../shared/hook-answer'
 import { resourceOfPath } from '../../shared/request-path'
-import { resourceIdOf } from '../../shared/resource-id'
+import { iamPatternMayMatchSlash, resourceIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
   iamAsRoleLiteral,
@@ -430,13 +430,59 @@ function routedResource(c: HonoContext): ReturnType<typeof iamDefaultResource> {
 }
 
 /**
- * The path the `*` that ends the running route matched, for a guard whose route names no `:id`: `secret.txt` for
- * `/files/secret.txt` under `app.get('/files/*')`, past the base path and every segment before the `*`. `undefined` for
- * a route with no `*`, a context that did not come from Hono's router, and a `*` that matched nothing.
+ * How a Hono route hands over the path that one of its parts matched across segments: the name of a parameter whose
+ * own pattern spans segments (`/files/:path{.+}`), the segments before a trailing `*` (`/files/*`, which Hono hands
+ * over as no parameter), `null` when no part of the route spans segments, or `false` when the guard cannot read it.
+ */
+type HonoWildcard = string | readonly string[] | null | false
+
+/** How each route path seen reads, worked out once: a route path is one of the app's own routes. */
+const honoWildcards = new Map<string, HonoWildcard>()
+
+/** Past this many route paths a reading is no longer kept, so a stream of odd routes cannot grow the cache. */
+const MAX_HONO_WILDCARDS = 1024
+
+function readHonoWildcard(routePath: string): HonoWildcard {
+  let spanning: string | null = null
+  let spans = 0
+  // Hono reads a pattern from its `{` to the first `}`, as `splitRoutingPath` does.
+  for (const match of routePath.matchAll(/:([^/{}:?]+)\{([^}]*)\}/g)) {
+    if (iamPatternMayMatchSlash(match[2] as string)) {
+      spans++
+      spanning = match[1] as string
+    }
+  }
+  const bare = routePath.replace(/\{[^}]*\}/g, '')
+  const stars = bare.split('*').length - 1
+  if (spans + stars > 1) return false
+  if (spanning !== null) return spanning
+  if (stars === 0) return null
+  const parts = segmentsOf(bare)
+  return parts[parts.length - 1] === '*' ? (layable(parts.slice(0, -1)) ?? false) : false
+}
+
+function honoWildcardOf(routePath: string): HonoWildcard {
+  let reading = honoWildcards.get(routePath)
+  if (reading === undefined) {
+    reading = readHonoWildcard(routePath)
+    if (honoWildcards.size < MAX_HONO_WILDCARDS) honoWildcards.set(routePath, reading)
+  }
+  return reading
+}
+
+function unreadableId(issue: string): never {
+  return throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [`resource.id: ${issue}`] })
+}
+
+/**
+ * The path the part of the running route that spans segments matched, for a guard whose route names no `:id`:
+ * `secret.txt` for `/files/secret.txt` under `app.get('/files/*')`, past the base path and every segment before the
+ * `*`, or under `app.get('/files/:path{.+}')`, the parameter. `undefined` for a route where nothing spans segments, a
+ * context that did not come from Hono's router, and a `*` that matched nothing.
  * SECURITY: Hono hands a `*` over as no parameter, so read only as `c.req.param('id')` such a route was checked with no
- * id, and a deny on `secret.txt` never fired. A `*` that does not end the route, or one after a segment that covers
- * another number of segments than one, cannot be laid over the path, so the request is refused, as is a path that
- * names the file in more than one way.
+ * id, and a deny on `secret.txt` never fired. A route the guard cannot find, two parts that span segments, a `*` that
+ * does not end the route, or one after a segment that covers another number of segments than one, cannot be read, so
+ * the request is refused, as is a path that names the file in more than one way.
  * @throws `IAM_VALIDATION_FAILED` for such a route or path.
  */
 function wildcardIdOf(c: HonoContext): string | undefined {
@@ -448,30 +494,29 @@ function wildcardIdOf(c: HonoContext): string | undefined {
   const found: unknown = result ?? readOrUndefined(req, 'matchedRoutes')
   const matched: readonly unknown[] | undefined = Array.isArray(found) ? found : undefined
   const route = matched === undefined ? undefined : routeAt(matched, routeIndex, result !== undefined)
-  if (route === undefined || !route.path.includes('*')) return undefined
-  const parts = segmentsOf(route.path)
-  const before = layable(parts.slice(0, -1))
-  if (parts[parts.length - 1] !== '*' || before === null || !liesUnder(path, before)) {
-    throwIamError('IAM_VALIDATION_FAILED', {
-      kind: 'request',
-      issues: [
-        `resource.id: the route ${JSON.stringify(route.path)} matches a path through a * the guard cannot read; ` +
-          'end the route in /*, or name the segment :id, or pass getResourceId',
-      ],
-    })
+  if (route === undefined) unreadableId('the guard cannot find the route it runs on; pass getResourceId')
+  const reading = honoWildcardOf(route.path)
+  if (reading === null) return undefined
+  if (reading === false) {
+    unreadableId(
+      `the route ${JSON.stringify(route.path)} matches a path the guard cannot read the id from; ` +
+        'end the route in /*, or name the segment :id, or pass getResourceId',
+    )
   }
+  if (typeof reading === 'string') {
+    const value = req.param(reading)
+    return value === undefined || value === '' ? undefined : resourceIdOf(value)
+  }
+  if (!liesUnder(path, reading)) unreadableId('the path does not lie under the route the guard runs on')
   let at = 0
-  for (let i = 0; i < before.length; i++) {
+  for (let i = 0; i < reading.length; i++) {
     const end = path.indexOf('/', at + 1)
     at = end === -1 ? path.length : end
   }
   const rest = path.slice(at + 1)
   if (rest === '') return undefined
   if (rest.includes('%') || iamPathIsAmbiguous(rest)) {
-    throwIamError('IAM_VALIDATION_FAILED', {
-      kind: 'request',
-      issues: ['resource.id: a path still encoded, or with a `.` or `..` segment, is refused'],
-    })
+    unreadableId('a path still encoded, or with a `.` or `..` segment, is refused')
   }
   return resourceIdOf(rest)
 }

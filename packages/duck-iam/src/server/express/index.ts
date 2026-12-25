@@ -576,10 +576,14 @@ function canFoldingOnceSettled<
   )
 }
 
-/** The template of the route that matched, as Express sets `req.route.path`, or `undefined` outside a route. */
+/**
+ * The template of the route that matched, as Express sets `req.route.path`: text, a list or a RegExp. `undefined`
+ * outside a route, as `app.use` gives, and `null` for a route whose template cannot be read, which refuses the request.
+ */
 function routeTemplateOf(req: Req): unknown {
   const route: unknown = req.route
-  return typeof route === 'object' && route !== null ? Reflect.get(route, 'path') : undefined
+  if (route === undefined) return undefined
+  return typeof route === 'object' && route !== null ? (Reflect.get(route, 'path') ?? null) : null
 }
 
 /**

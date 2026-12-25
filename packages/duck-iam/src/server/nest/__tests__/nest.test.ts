@@ -273,7 +273,19 @@ describe('iamNestAccessGuard', () => {
     // Control: a parameter that is merely called path is no wildcard.
     it('is not read from a parameter that is merely called path', async () => {
       expect(await idFor({ path: 'secret.txt' }, '/files/:path')).toBeUndefined()
-      expect(await idFor({ path: ['secret.txt'] })).toBeUndefined()
+      expect(await idFor({ path: 'secret.txt' })).toBeUndefined()
+    })
+
+    // SECURITY: a list is what only a wildcard hands over, and a parameter whose pattern spans segments covers a path
+    // as one does, so both were checked with no id.
+    it('is read from a list with no route template, and from a parameter whose pattern spans segments', async () => {
+      expect(await idFor({ path: ['secret.txt'] })).toBe('secret.txt')
+      expect(await idFor({ path: 'secret.txt' }, '/files/:path(.+)')).toBe('secret.txt')
+    })
+
+    it('refuses a wildcard with text attached, rather than checking it with no id', async () => {
+      expect(await idFor({ 0: 'secret.txt' }, '/files/report-*')).toBe('not checked')
+      expect(await idFor({ rest: ['secret.txt'] }, '/files/report-*rest')).toBe('not checked')
     })
 
     // SECURITY: only a trailing wildcard was read, so `@Get('files/*/raw')`, which Nest renames `/files/*path9/raw` or

@@ -2,8 +2,10 @@ import { Hono } from 'hono'
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../adapters/memory'
 import { IamEngine } from '../../core/engine'
+import { iamPatternMayMatchSlash } from '../../shared/resource-id'
 import { iamGuard as expressGuard, type Req } from '../express'
 import { iamGuard as honoGuard } from '../hono'
+import { withIamAccess } from '../next'
 
 // SECURITY: a route that matches a whole path, such as `/files/*`, names the file in its wildcard. The Express and Hono
 // guards read only `params.id`, so on Express 4's `/files/*`, Express 5's `/files/*rest` and Hono's `/files/*` the check
@@ -116,10 +118,63 @@ describe('the Express guard reads the id a wildcard route matched', () => {
   it.each([
     ['a route that names `:id`', { id: 'secret.txt', rest: 'x' }, '/files/:id/:rest'],
     ['a route with no wildcard', {}, '/files'],
-    ['no route, as `app.use` gives', { 0: 'x' }, undefined],
+    ['a RegExp route that names its group `id`', { id: 'secret.txt' }, /^\/files\/(?<id>.*)$/],
+    ['an Express 4 parameter whose pattern stays in one segment', { name: '12' }, '/files/:name(\\d+)'],
+    ['an Express 4 unnamed group that stays in one segment', { 0: 'v1' }, '/(v\\d+)/posts'],
+    ['no route, as `app.use` gives', {}, undefined],
   ])('control: %s reads as before', async (_label, params, path) => {
     const { ids } = await viaExpress({ params: params as never, ...(path === undefined ? {} : { route: { path } }) })
     expect(ids).toEqual([(params as { id?: string }).id])
+  })
+
+  // SECURITY: a route given as a list or a RegExp, or a parameter whose pattern spans segments, was read as a route
+  // with no wildcard, so it was checked with no id and a deny on `secret.txt` never fired.
+  it.each([
+    ['a list of routes with one wildcard name', { rest: ['secret.txt'] }, ['/files/*rest', '/docs/*rest']],
+    ['an Express 4 parameter whose pattern spans segments', { path: 'secret.txt' }, '/files/:path(.+)'],
+  ])('%s meets a deny on the file', async (_label, params, path) => {
+    expect(await viaExpress({ params: params as never, route: { path } })).toEqual({ ids: ['secret.txt'], status: 403 })
+  })
+
+  it('a wildcard mounted with `app.use`, which Express 5 hands over as a list, meets a deny on the file', async () => {
+    expect(await viaExpress({ params: { rest: ['secret.txt'] } as never })).toEqual({
+      ids: ['secret.txt'],
+      status: 403,
+    })
+  })
+
+  it.each([
+    ['a list of routes whose wildcards differ', { rest: ['secret.txt'] }, ['/files/*rest', '/docs/*other']],
+    ['a list of routes only one of which has a wildcard', { rest: ['secret.txt'] }, ['/files/*rest', '/docs']],
+    [
+      'an Express 4 list of routes, which numbers its wildcards across them',
+      { 0: 'secret.txt', 1: undefined },
+      ['/files/*', '/docs/*'],
+    ],
+    ['a RegExp route', { 0: 'secret.txt' }, /^\/files\/(.*)$/],
+    ['an Express 4 wildcard with text before it', { 0: 'secret.txt' }, '/files/report-*'],
+    ['an Express 4 wildcard with text after it', { 0: 'secret' }, '/files/*.txt'],
+    ['an Express 5 wildcard with text before it', { rest: ['secret.txt'] }, '/files/report-*rest'],
+    ['an Express 4 parameter with a wildcard after it', { path: 'secret.txt' }, '/files/:path*'],
+    ['an Express 4 unnamed group that spans segments', { 0: 'secret.txt' }, '/files/(.+)'],
+    ['two Express 4 parameters whose patterns span segments', { a: 'x', b: 'secret.txt' }, '/files/:a(.+)/v/:b(.+)'],
+    ['a matched route whose path is not text', { rest: ['secret.txt'] }, 42],
+  ])('refuses %s, and never checks it with no id', async (_label, params, path) => {
+    expect(await viaExpress({ params: params as never, route: { path } as never })).toEqual({ ids: [], status: 500 })
+  })
+
+  it('refuses a matched route with no path, and never checks it with no id', async () => {
+    expect(await viaExpress({ params: { rest: ['secret.txt'] } as never, route: {} as never })).toEqual({
+      ids: [],
+      status: 500,
+    })
+  })
+
+  it.each([
+    ['an Express 4 wildcard mounted with `app.use`', { 0: 'secret.txt' }],
+    ['two lists with no route to tell them apart', { a: ['x'], b: ['secret.txt'] }],
+  ])('refuses %s, and never checks it with no id', async (_label, params) => {
+    expect(await viaExpress({ params: params as never })).toEqual({ ids: [], status: 500 })
   })
 })
 
@@ -196,7 +251,110 @@ describe('the Hono guard reads the id a wildcard route matched, as Hono gives `*
   it.each([
     ['a route that names `:id`', '/files/:id', '/files/secret.txt', 'secret.txt'],
     ['a route with no wildcard', '/files', '/files', undefined],
+    ['a parameter whose pattern stays in one segment', '/files/:name{[a-z.]+}', '/files/secret.txt', undefined],
   ])('control: %s reads as before', async (_label, route, path, id) => {
     expect((await viaHono((app, g) => app.get(route, g, ok), path)).ids).toEqual([id])
   })
+
+  // SECURITY: a parameter whose pattern matches a `/` covers a path as `*` does, so it was checked with no id.
+  it('a parameter whose pattern spans segments meets a deny on the file', async () => {
+    const build = (app: Hono, g: ReturnType<typeof honoGuard>) => app.get('/files/:path{.+}', g, ok)
+    expect(await viaHono(build, '/files/secret.txt')).toEqual({ ids: ['secret.txt'], status: 403 })
+    expect(await viaHono(build, '/files/docs/plan.txt')).toEqual({ ids: ['docs/plan.txt'], status: 200 })
+  })
+
+  it.each([
+    ['two parameters whose patterns span segments', '/two/:a{.+}/v/:b{.+}', '/two/x/v/secret.txt'],
+    ['a wildcard with text before it', '/files/report-*', '/files/report-secret.txt'],
+    ['a wildcard beside a parameter whose pattern spans segments', '/files/:dir{.+}/*', '/files/a/secret.txt'],
+  ])('refuses %s, and never checks it with no id', async (_label, route, path) => {
+    expect(await viaHono((app, g) => app.get(route, g, ok), path)).toEqual({ ids: [], status: 500 })
+  })
+
+  // SECURITY: a route the guard could not find was read as one with no wildcard, so it was checked with no id.
+  it('refuses a request whose running route it cannot find, and never checks it with no id', async () => {
+    const build = (app: Hono, g: ReturnType<typeof honoGuard>) =>
+      app.get(
+        '/files/*',
+        (c, next) => {
+          c.req.routeIndex = 99
+          return g(c, next)
+        },
+        ok,
+      )
+    expect(await viaHono(build, '/files/secret.txt')).toEqual({ ids: [], status: 500 })
+  })
+})
+
+/** The status a Next route handler answers for the params Next hands over, and the ids its guard checked. */
+async function viaNext(params: Record<string, unknown>): Promise<{ status: number; ids: unknown[] }> {
+  const engine = secretEngine()
+  const can = vi.spyOn(engine, 'can')
+  let ran = false
+  const handler = withIamAccess(
+    engine,
+    'read',
+    'file',
+    async () => {
+      ran = true
+      return Response.json({})
+    },
+    { getUserId: () => 'u' },
+  )
+  const res = await handler(new Request('https://x.test/files/secret.txt'), { params } as never)
+  return { ids: can.mock.calls.map((c) => c[2]?.id), status: ran ? 200 : res.status }
+}
+
+// SECURITY: Next hands a catch-all segment over as a list under the folder's own name, `[...path]` as `params.path`.
+// Read only as `params.id`, it was checked with no id, and a deny on `secret.txt` never fired.
+describe('Next withIamAccess reads the id a catch-all route of any name matched', () => {
+  it('`[...path]` meets a deny on the file', async () => {
+    expect(await viaNext({ path: ['secret.txt'] })).toEqual({ ids: ['secret.txt'], status: 403 })
+  })
+
+  it('control: another file under the same route is allowed, checked as itself', async () => {
+    expect(await viaNext({ path: ['docs', 'plan.txt'] })).toEqual({ ids: ['docs/plan.txt'], status: 200 })
+  })
+
+  it.each([
+    ['the bare directory under `[[...path]]`', {}],
+    ['a segment that is not a catch-all', { slug: 'secret.txt' }],
+  ])('control: %s names no file', async (_label, params) => {
+    expect(await viaNext(params)).toEqual({ ids: [undefined], status: 200 })
+  })
+
+  it('refuses two lists, and never checks it with no id', async () => {
+    expect(await viaNext({ a: ['x'], b: ['secret.txt'] })).toEqual({ ids: [], status: 500 })
+  })
+})
+
+// A parameter's own pattern decides whether it covers a path as a wildcard does. The reader errs towards yes.
+describe('a parameter pattern that can match a `/` spans segments', () => {
+  it.each([
+    '.+',
+    '.*',
+    '[^]+',
+    '[\\s\\S]+',
+    '[^.]+',
+    '[!-~]+',
+    '[\\.-z]+',
+    'a/b',
+    '[a-z/]+',
+    '\\/',
+    '\\D+',
+    '[\\D]+',
+    '[^\\D]+',
+    '\\x2f',
+    '[\\u002f]',
+    '\\57',
+  ])('%s spans', (pattern) => {
+    expect(iamPatternMayMatchSlash(pattern)).toBe(true)
+  })
+
+  it.each(['\\d+', '[0-9]+', '[a-z.-]+', '[\\w.-]+', '[^/]+', '[^/.]+', 'v\\d+', '(json|xml)', '[0-9a-f]{24}', '\\.'])(
+    'control: %s stays in one segment',
+    (pattern) => {
+      expect(iamPatternMayMatchSlash(pattern)).toBe(false)
+    },
+  )
 })

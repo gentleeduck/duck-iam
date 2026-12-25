@@ -107,9 +107,11 @@ with the decoded params as a frozen copy, and the handler reads the body from a 
 A one-argument `authorize` keeps working. If your gate checks the target, read it from `params`.
 
 **Every guard reads the id a wildcard route matched.** This is a security weakness that 6.0.0 has. On Express 4's
-`/files/*`, Express 5's `/files/*rest`, Hono's `/files/*` and a Nest `*` mid-path such as `files/*/raw`, the guard
-read only `params.id`, so the check ran with no id and a deny on `secret.txt` never fired. When the route names no
-`:id`, the guards now read its one wildcard, wherever it sits and whatever it is called. A route whose wildcard the
-guard cannot read, such as one with two wildcards, an Express 4 `:rest(*)`, or a Hono `*` that does not end the route,
-is refused through `onError` instead of being checked with no id. If such a route answers 500 after the upgrade, name
-its wildcard `id` or pass `getResourceId`.
+`/files/*`, Express 5's `/files/*rest`, Hono's `/files/*` and `/files/:path{.+}`, a Next `[...path]`, and a Nest `*`
+mid-path such as `files/*/raw`, the guard read only `params.id`, so the check ran with no id and a deny on
+`secret.txt` never fired. When the route names no `:id`, the guards now read the one part of it that spans segments,
+wherever it sits and whatever it is called. A route whose id the guard cannot read is refused through `onError`
+instead of being checked with no id: two wildcards, a wildcard with text attached such as `/files/report-*`, a RegExp
+route, a list of routes that read differently, or a Hono `*` that does not end the route. If such a route answers 500
+after the upgrade, name its wildcard `id` or pass `getResourceId`. A path past a guarded `/*` with an empty, `.` or
+`..` segment, such as a trailing slash, is refused the same way.

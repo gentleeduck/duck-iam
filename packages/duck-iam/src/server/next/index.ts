@@ -7,7 +7,7 @@ import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamClient, IamPrimitives, IamRequest } from '../../core/types'
 import { iamHookOr, isThenable } from '../../shared/hook-answer'
-import { resourceIdOf } from '../../shared/resource-id'
+import { catchAllIdOf, resourceIdOf } from '../../shared/resource-id'
 import { iamAsActionLiteral, iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
 import {
   generateIamPermissionMap,
@@ -259,7 +259,10 @@ export function withIamAccess<
     scope: staticScope,
     onError = internalError,
     getResourceAttributes,
-    getResourceId = (_req: Request, params: Record<string, string> | undefined) => resourceIdOf(params?.id),
+    // SECURITY: Next hands `[...path]` over as `params.path`, so a catch-all of any name names the file. See
+    // `catchAllIdOf`.
+    getResourceId = (_req: Request, params: Record<string, string> | undefined) =>
+      params?.id !== undefined ? resourceIdOf(params.id) : catchAllIdOf(params),
   } = opts
   // SECURITY: see iamHookOr. A hook that answers nothing gets the default response.
   const answerError = iamHookOr(onError, internalError)

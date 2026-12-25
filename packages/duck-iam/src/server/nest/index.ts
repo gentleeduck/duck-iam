@@ -456,7 +456,10 @@ function wildcardOf(request: NestRequest): string | undefined {
   const params = request.params
   const fastify = params?.['*']
   if (fastify !== undefined) return fastify === '' ? undefined : resourceIdOf(fastify)
-  return wildcardIdOf(routeTemplate(request), params)
+  // A route whose template cannot be read refuses the request: `null` is no template `wildcardIdOf` reads.
+  const route = request.route
+  const template = route !== undefined ? (route?.path ?? null) : request.routeOptions?.url
+  return wildcardIdOf(template, params)
 }
 
 /**
