@@ -1656,6 +1656,8 @@ export class IamDrizzleAdapter<
     if (!stored.ok) this._reportPolicyError(stored.error, subjectId)
     const existing = stored.ok ? stored.attrs : {}
     const mergedObj = { ...existing, ...attrs }
+    // A stored number MySQL keeps as another is written again here, so the merged bag is checked too.
+    if (this._keepsMysqlJson(this._t.attrs.data)) iamAssertAttributeNumbersKept('drizzle', subjectId, mergedObj)
     const merged = this._json === 'string' ? JSON.stringify(mergedObj) : mergedObj
     const who = provenance(opts?.actor)
     await this._upsert(

@@ -1572,6 +1572,29 @@ describe('a Json number the query engine would keep as another is refused before
     'INVALID_TYPE at "rules[0].conditions.all[0].value": "rules[0].conditions.all[0].value" has more than 15 ' +
     "significant digits, which Prisma's query engine keeps as another number"
 
+  it('setSubjectAttributes refuses a merged bag whose stored number the engine would change, naming its key', async () => {
+    const mock = makePrismaMock()
+    await mock.accessSubjectAttr.upsert({
+      create: { data: { score: inexact }, subjectId: 'alice' },
+      update: {},
+      where: { subjectId: 'alice' },
+    })
+    const adapter = new IamPrismaAdapter(mock)
+    const refused = await adapter.setSubjectAttributes('alice', { suspended: true }).then(
+      () => 'written',
+      (err: unknown) => (hasIamErrorCode(err, 'IAM_ATTRIBUTES_INVALID') ? err.meta : String(err)),
+    )
+    expect({
+      refused,
+      stored: (await mock.accessSubjectAttr.findUnique({ where: { subjectId: 'alice' } }))?.data,
+    }).toEqual({
+      refused: { adapter: 'prisma', key: 'score', reason: 'not-storable', subjectId: 'alice' },
+      stored: { score: inexact },
+    })
+    await adapter.setSubjectAttributes('alice', { score: 0.3, suspended: true })
+    expect(await adapter.getSubjectAttributes('alice')).toEqual({ score: 0.3, suspended: true })
+  })
+
   it.each(['postgresql', 'sqlite', 'mysql', undefined])(
     'on %s, in savePolicy, saveRole, setSubjectAttributes and assertWritableRow',
     async (provider) => {

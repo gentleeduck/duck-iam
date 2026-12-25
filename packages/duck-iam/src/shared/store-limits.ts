@@ -47,16 +47,25 @@ export function iamAssertMysqlJsonDepth(kind: 'policy' | 'role', name: string, v
 /** The most significant digits of a number every SQL store's JSON keeps as it is, as MySQL's parser does. */
 export const IAM_EXACT_JSON_DIGITS = 15
 
+/** The largest power of ten a double holds exactly, so a parse of `d * 10^e` within it is one correctly rounded step. */
+export const IAM_EXACT_JSON_EXPONENT = 22
+
 /**
- * Whether a JSON parser that is exact to {@link IAM_EXACT_JSON_DIGITS} significant digits reads `n` back as `n`: a whole
- * number below 2^63, which MySQL and Prisma's query engine keep as a 64-bit integer, or one whose shortest decimal
- * form has no more digits.
+ * Whether a JSON parser reads `n` back as `n` where it is shown to: a whole number below 2^63, which MySQL and Prisma's
+ * query engine keep as a 64-bit integer, or `d * 10^e` with `d` of at most {@link IAM_EXACT_JSON_DIGITS} digits and `e`
+ * within {@link IAM_EXACT_JSON_EXPONENT} either way, where a double parse is exact.
+ * SECURITY: fails closed. A number such as 1.5e-30 or 5e-324 may well be kept, but no run has shown it, so it is refused.
  */
 export function iamKeepsJsonNumber(n: number): boolean {
   if (Number.isInteger(n) && Math.abs(n) < 2 ** 63) return true
-  const mantissa = String(Math.abs(n)).split('e')[0] ?? ''
-  const digits = mantissa.replace('.', '').replace(/^0+/, '').replace(/0+$/, '')
-  return digits.length <= IAM_EXACT_JSON_DIGITS
+  const [mantissa = '', exponent = '0'] = String(Math.abs(n)).split('e')
+  const [whole = '', fraction = ''] = mantissa.split('.')
+  const digits = `${whole}${fraction}`.replace(/^0+/, '')
+  const significand = digits.replace(/0+$/, '')
+  const scale = Number(exponent) - fraction.length + (digits.length - significand.length)
+  return (
+    significand.length <= IAM_EXACT_JSON_DIGITS && scale >= -IAM_EXACT_JSON_EXPONENT && scale <= IAM_EXACT_JSON_EXPONENT
+  )
 }
 
 /**
@@ -109,7 +118,8 @@ export function iamAssertJsonNumbersKept(
 
 /**
  * Throws `IAM_ATTRIBUTES_INVALID` (`not-storable`, with the key) for a number in an attribute bag that `store` would
- * keep as another; see {@link iamAssertJsonNumbersKept}.
+ * keep as another; see {@link iamAssertJsonNumbersKept}. A merge checks the bag it writes too, since a stored number
+ * the store read back as another is written again; the key names the one to correct.
  */
 export function iamAssertAttributeNumbersKept(adapter: string, subjectId: string, attrs: object): void {
   for (const [key, value] of Object.entries(attrs)) {

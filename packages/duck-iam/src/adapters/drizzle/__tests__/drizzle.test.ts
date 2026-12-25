@@ -2082,14 +2082,57 @@ describe('on MySQL, a JSON number its parser would keep as another is refused be
 
   it('in a condition of a policy, and keeps a number of 15 digits and a whole number', () => {
     const { adapter } = over('mysql')
-    // A whole number below 2^63 is kept as a 64-bit integer; from 2^63 MySQL parses it as a double.
+    // A whole number below 2^63 is kept as a 64-bit integer; from 2^63 MySQL parses it as a double. A double parse is
+    // shown exact only for at most 15 digits times a power of ten from 10^-22 to 10^22.
+    const row = (value: number) => issues(() => adapter.assertWritableRow('policy', lt(value)))
     expect({
-      fifteen: issues(() => adapter.assertWritableRow('policy', lt(0.123456789012345))),
-      inexact: issues(() => adapter.assertWritableRow('policy', lt(inexact))),
-      over64: issues(() => adapter.assertWritableRow('policy', lt(2 ** 63))),
-      tiny: issues(() => adapter.assertWritableRow('policy', lt(1.5e-300))),
-      whole: issues(() => adapter.assertWritableRow('policy', lt(2 ** 53 + 2))),
-    }).toEqual({ fifteen: 'ok', inexact: [MESSAGE], over64: [MESSAGE], tiny: 'ok', whole: 'ok' })
+      e21: row(1e21),
+      eMinus22: row(1.5e-21),
+      fifteen: row(0.123456789012345),
+      huge: row(1.5e300),
+      inexact: row(inexact),
+      over64: row(2 ** 63),
+      smallest: row(5e-324),
+      tiny: row(1.5e-30),
+      whole: row(2 ** 53 + 2),
+    }).toEqual({
+      e21: 'ok',
+      eMinus22: 'ok',
+      fifteen: 'ok',
+      huge: [MESSAGE],
+      inexact: [MESSAGE],
+      over64: [MESSAGE],
+      smallest: [MESSAGE],
+      tiny: [MESSAGE],
+      whole: 'ok',
+    })
+  })
+
+  // A stored number MySQL read back as another is written again with the merged bag, so it is checked there too, and
+  // the refusal names the stored key to correct.
+  it('setSubjectAttributes refuses a merged bag whose stored number MySQL would change, naming its key', async () => {
+    const log: string[] = []
+    const db = mysqlProxy(async (sql) => {
+      log.push(sql)
+      if (sql.includes('@@character_set_client')) return { rows: [UTF8MB4_ROW] }
+      if (/^select/i.test(sql) && sql.includes('iam_subject_attrs')) {
+        return { rows: [['alice', JSON.stringify({ score: 0.30000000000000004 }), null, null, null, null]] }
+      }
+      return { rows: [] }
+    })
+    const adapter = new IamDrizzleAdapter({ db, dialect: 'mysql', ops: { and, eq, isNull, or }, tables } as never)
+    const outcome = await outcomeOf(adapter.setSubjectAttributes('alice', { suspended: true }))
+    expect({
+      refused: hasIamErrorCode(outcome, 'IAM_ATTRIBUTES_INVALID') ? outcome.meta : outcome,
+      writes: log.filter((sql) => !/^select/i.test(sql)),
+    }).toEqual({
+      refused: { adapter: 'drizzle', key: 'score', reason: 'not-storable', subjectId: 'alice' },
+      writes: [],
+    })
+    // Corrected in the same call, it is written.
+    expect(await outcomeOf(adapter.setSubjectAttributes('alice', { score: 0.3, suspended: true }))).not.toSatisfy(
+      (err: unknown) => hasIamErrorCode(err, 'IAM_ATTRIBUTES_INVALID'),
+    )
   })
 
   it('CONTROL: Postgres jsonb keeps every double, so nothing is refused there', () => {

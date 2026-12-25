@@ -795,6 +795,8 @@ export class IamPrismaAdapter<
     }
     const existing = stored.ok ? stored.attrs : {}
     const merged = { ...existing, ...attrs }
+    // A stored number is written again here, and the query engine can keep it as another, so the merge is checked too.
+    iamAssertAttributeNumbersKept('prisma', subjectId, merged)
     const who = provenance(opts?.actor)
     await this._prisma.accessSubjectAttr.upsert({
       where: { subjectId },

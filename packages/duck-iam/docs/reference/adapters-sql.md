@@ -790,8 +790,12 @@ than its column, 191 characters on MySQL and 1,024 for a description, with
 `setSubjectAttributes` writes. On MySQL a save also refuses a `JSON` column
 nested deeper than the 100 levels MySQL keeps, with `LIMIT_EXCEEDED` at the
 column, and a save, a grant's `attributes` and `setSubjectAttributes` refuse a
-number with more than 15 significant digits that is not a whole number below
-2^63 (`iamKeepsJsonNumber`, `shared/store-limits.ts`): MySQL's JSON parser kept
+number with more than 15 significant digits, or one that needs a power of ten
+past 10^22 either way, unless it is a whole number below 2^63
+(`iamKeepsJsonNumber`, `shared/store-limits.ts`). Within those bounds a double
+parse is one correctly rounded step; past them no run has shown MySQL or
+Prisma keep the number, so it fails closed. `setSubjectAttributes` checks the
+merged bag too, since it writes stored numbers again. MySQL's JSON parser kept
 1 - 2^-53 as 1, so a deny on `lt 1` let the subject through. Prisma refuses the
 same numbers on every provider, since its query engine parses `Json` before the
 database and rounds some 17-digit doubles to a neighbour. Prisma refuses the same on MySQL, or on a provider its client does not
