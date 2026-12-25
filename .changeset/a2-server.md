@@ -113,5 +113,7 @@ mid-path such as `files/*/raw`, the guard read only `params.id`, so the check ra
 wherever it sits and whatever it is called. A route whose id the guard cannot read is refused through `onError`
 instead of being checked with no id: two wildcards, a wildcard with text attached such as `/files/report-*`, a RegExp
 route, a list of routes that read differently, or a Hono `*` that does not end the route. If such a route answers 500
-after the upgrade, name its wildcard `id` or pass `getResourceId`. A path past a guarded `/*` with an empty, `.` or
+after the upgrade, name its wildcard `id` or pass `getResourceId`. An Express guard mounted with `app.use` on a path
+with parameters, such as `/orgs/:org`, is refused the same way, since the mount's template is not on the request:
+pass `getResourceId` there. A path past a guarded `/*` with an empty, `.` or
 `..` segment, such as a trailing slash, is refused the same way.

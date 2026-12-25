@@ -273,7 +273,10 @@ describe('iamNestAccessGuard', () => {
     // Control: a parameter that is merely called path is no wildcard.
     it('is not read from a parameter that is merely called path', async () => {
       expect(await idFor({ path: 'secret.txt' }, '/files/:path')).toBeUndefined()
-      expect(await idFor({ path: 'secret.txt' })).toBeUndefined()
+    })
+
+    it('refuses a parameter it cannot place when the request names no route template', async () => {
+      expect(await idFor({ path: 'secret.txt' })).toBe('not checked')
     })
 
     // SECURITY: a list is what only a wildcard hands over, and a parameter whose pattern spans segments covers a path

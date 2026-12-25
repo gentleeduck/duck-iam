@@ -63,7 +63,20 @@ function nestCtx(params: Record<string, unknown>) {
   })
   return {
     getHandler: () => handler,
-    switchToHttp: () => ({ getRequest: () => ({ headers: {}, method: 'GET', params, user: { id: 'u1' } }) }),
+    // The route the params came from: with no template, a guard cannot tell which parameter covers the path.
+    switchToHttp: () => ({
+      getRequest: () => ({
+        headers: {},
+        method: 'GET',
+        params,
+        route: {
+          path: `/posts/${Object.keys(params)
+            .map((key) => `:${key}`)
+            .join('/')}`,
+        },
+        user: { id: 'u1' },
+      }),
+    }),
   }
 }
 
@@ -91,9 +104,13 @@ const GUARDS: { name: string; run: (engine: IamEngine, d: Drive) => Promise<bool
         },
         getResourceId: d.override ? (req) => req.params?.postId : undefined,
         getUserId: () => 'u1',
-      })({ headers: {}, params: { [d.param]: d.value ?? '42' } } as never, res() as never, () => {
-        nexted = true
-      })
+      })(
+        { headers: {}, params: { [d.param]: d.value ?? '42' }, route: { path: `/posts/:${d.param}` } } as never,
+        res() as never,
+        () => {
+          nexted = true
+        },
+      )
       return nexted
     },
   },

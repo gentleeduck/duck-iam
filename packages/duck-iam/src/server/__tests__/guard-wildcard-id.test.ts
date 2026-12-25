@@ -170,9 +170,14 @@ describe('the Express guard reads the id a wildcard route matched', () => {
     })
   })
 
+  // SECURITY: outside a route there is no template to tell `app.use('/orgs/:org')` from `app.use('/files/:path(.+)')`
+  // or a RegExp mount with a named group, which cover the file's path, so such a parameter cannot be placed.
   it.each([
     ['an Express 4 wildcard mounted with `app.use`', { 0: 'secret.txt' }],
     ['two lists with no route to tell them apart', { a: ['x'], b: ['secret.txt'] }],
+    ['an Express 4 `app.use(/files/:path(.+))`', { path: 'secret.txt' }],
+    ['a RegExp mount with a named group', { path: 'docs/secret.txt' }],
+    ['a list beside a named parameter', { org: 'acme', rest: ['secret.txt'] }],
   ])('refuses %s, and never checks it with no id', async (_label, params) => {
     expect(await viaExpress({ params: params as never })).toEqual({ ids: [], status: 500 })
   })
@@ -261,6 +266,14 @@ describe('the Hono guard reads the id a wildcard route matched, as Hono gives `*
     const build = (app: Hono, g: ReturnType<typeof honoGuard>) => app.get('/files/:path{.+}', g, ok)
     expect(await viaHono(build, '/files/secret.txt')).toEqual({ ids: ['secret.txt'], status: 403 })
     expect(await viaHono(build, '/files/docs/plan.txt')).toEqual({ ids: ['docs/plan.txt'], status: 200 })
+  })
+
+  // Hono reads a pattern from its first `{` to its last `}`, so a quantifier such as `{2}` stays inside it.
+  it('a parameter whose pattern holds braces is read as Hono reads it', async () => {
+    const spanning = (app: Hono, g: ReturnType<typeof honoGuard>) => app.get('/files/:path{[a-z]{2}.+}', g, ok)
+    expect(await viaHono(spanning, '/files/secret.txt')).toEqual({ ids: ['secret.txt'], status: 403 })
+    const oneSegment = (app: Hono, g: ReturnType<typeof honoGuard>) => app.get('/files/:name{[a-z]{2}}', g, ok)
+    expect(await viaHono(oneSegment, '/files/ab')).toEqual({ ids: [undefined], status: 200 })
   })
 
   it.each([

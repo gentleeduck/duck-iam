@@ -258,7 +258,9 @@ function wildcardValueId(value: unknown): string | undefined {
  * and Nest's named wildcard (`/files/*rest`, `/files/{*path}`, `/files/*path9/meta`), Express 4's unnamed `*`
  * (`params[0]`), or a parameter whose own pattern spans segments (Express 4's or Fastify's `/files/:path(.+)`).
  * `undefined` for a route where nothing spans segments, and for a wildcard that matched nothing, as `/files/` gives.
- * With no route, as `app.use` gives, it reads the one list, which only a wildcard hands over.
+ * With no route, as `app.use` gives, it reads a lone list, which only a wildcard hands over, and refuses any other
+ * parameter: with no template, `app.use('/orgs/:org')` cannot be told from `app.use('/files/:path(.+)')` or a RegExp
+ * mount with a named group, which cover the file's path.
  * SECURITY: read only as `params.id`, such a route was checked with no id, so a deny on `secret.txt` never fired. A
  * route whose id cannot be read is refused rather than checked with no id: two parts that span segments, a wildcard
  * with text attached, an unnamed group that spans segments, a list of routes that hand the path over in different
@@ -278,8 +280,8 @@ export function wildcardIdOf(
   let list: string | undefined
   if (params !== undefined) {
     for (const key in params) {
-      if (!Object.hasOwn(params, key) || key === reading?.key) continue
-      if (isNumbered(key) ? reading?.numbered !== 'groups' : Array.isArray(params[key]) && !takesList(reading, list)) {
+      if (!Object.hasOwn(params, key) || key === reading?.key || params[key] === undefined) continue
+      if (!placeable(reading, key, Array.isArray(params[key]), list)) {
         unreadable(`the route hands over ${JSON.stringify(key)}, which the guard cannot place; ${HINT}`)
       }
       if (Array.isArray(params[key])) list = key
@@ -293,9 +295,19 @@ export function wildcardIdOf(
 
 const HINT = 'name the parameter id, or pass getResourceId'
 
-/** With no route, the first list is the wildcard's; a second, or one beside a route's reading, cannot be placed. */
-function takesList(reading: ITemplateReading | undefined, list: string | undefined): boolean {
-  return reading === undefined && list === undefined
+/**
+ * Whether a parameter other than the one the reading names can be left unread. On a route, a named parameter that is
+ * not a list stays in one segment, and a numbered one is an unnamed group that does too. With no route, only a first
+ * list can: it is the wildcard's, and the one {@link wildcardIdOf} reads.
+ */
+function placeable(
+  reading: ITemplateReading | undefined,
+  key: string,
+  isList: boolean,
+  list: string | undefined,
+): boolean {
+  if (reading === undefined) return isList && list === undefined
+  return isNumbered(key) ? reading.numbered === 'groups' : !isList
 }
 
 /**

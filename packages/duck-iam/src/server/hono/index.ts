@@ -445,20 +445,52 @@ const MAX_HONO_WILDCARDS = 1024
 function readHonoWildcard(routePath: string): HonoWildcard {
   let spanning: string | null = null
   let spans = 0
-  // Hono reads a pattern from its `{` to the first `}`, as `splitRoutingPath` does.
-  for (const match of routePath.matchAll(/:([^/{}:?]+)\{([^}]*)\}/g)) {
-    if (iamPatternMayMatchSlash(match[2] as string)) {
-      spans++
-      spanning = match[1] as string
+  let stars = 0
+  const labels = honoLabelsOf(routePath)
+  for (let i = 0; i < labels.length; i++) {
+    const label = labels[i] as string
+    // Hono's own reading of a label: the pattern runs from the first `{` to the last `}`, so `{[a-z]{2}.+}` is whole.
+    const param = /^:([^{}]+)(?:\{(.+)\})?$/.exec(label)
+    if (param !== null) {
+      if (param[2] !== undefined && iamPatternMayMatchSlash(param[2])) {
+        spans++
+        spanning = param[1] as string
+      }
+      labels[i] = `:${param[1]}`
+    } else if (label.includes('{') || label.includes('}')) {
+      return false
+    } else {
+      stars += label.split('*').length - 1
     }
   }
-  const bare = routePath.replace(/\{[^}]*\}/g, '')
-  const stars = bare.split('*').length - 1
   if (spans + stars > 1) return false
   if (spanning !== null) return spanning
   if (stars === 0) return null
-  const parts = segmentsOf(bare)
-  return parts[parts.length - 1] === '*' ? (layable(parts.slice(0, -1)) ?? false) : false
+  return labels[labels.length - 1] === '*' ? (layable(labels.slice(0, -1)) ?? false) : false
+}
+
+/**
+ * The labels of a Hono route path, split as Hono's `splitRoutingPath` splits them: a `{...}` group is set aside
+ * first, so a `/` inside a pattern does not split it.
+ */
+function honoLabelsOf(routePath: string): string[] {
+  const groups: [string, string][] = []
+  const marked = routePath.replace(/\{[^}]+\}/g, (group, index: number) => {
+    const mark = `@${index}`
+    groups.push([mark, group])
+    return mark
+  })
+  const labels = segmentsOf(marked)
+  for (let i = groups.length - 1; i >= 0; i--) {
+    const [mark, group] = groups[i] as [string, string]
+    for (let j = labels.length - 1; j >= 0; j--) {
+      if ((labels[j] as string).includes(mark)) {
+        labels[j] = (labels[j] as string).replace(mark, group)
+        break
+      }
+    }
+  }
+  return labels
 }
 
 function honoWildcardOf(routePath: string): HonoWildcard {
