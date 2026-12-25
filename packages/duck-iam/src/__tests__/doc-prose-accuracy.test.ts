@@ -919,3 +919,17 @@ describe('a row looked up inside a claimed scope must have that org exactly', ()
     expect(bridge).not.toContain('    scope: orgId,\n')
   })
 })
+
+// Worked example A's ways out (targets, a narrowed shape, allow-overrides) let the same read through in another tenant
+// too, since targets and shapes cannot read attributes. The page now shows the guard as an allow under 'and'.
+describe("core-evaluate.md's worked example A keeps the tenant guard", () => {
+  it('shows the guard as an allow on the granted pairs, and says the old ways out remove it', () => {
+    const text = read('packages/duck-iam/docs/reference/core-evaluate.md')
+    expect(text).not.toContain('- give it `targets` that exclude the request, or')
+    expect(text).toContain('The ways to\nmake it so each remove the guard.')
+    expect(text).toMatch(
+      /effect: 'allow',\n {6}priority: 10,\n {6}actions: \['read'\],\n {6}resources: \['post'\],\n {6}conditions: \{\n {8}all: \[\{ field: 'subject\.attributes\.tenant', operator: 'eq', value: '\$resource\.attributes\.tenant' \}\]/,
+    )
+    expect(text).toContain('so `*`/`*` here would allow every request inside a tenant')
+  })
+})

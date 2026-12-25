@@ -1346,14 +1346,42 @@ Request: `u1` (tenant `acme`) reads `post` owned by `u1` in tenant `acme`.
 That is the trap. The tenancy policy is written as an all-purpose deny, but
 under `combine: 'and'` a policy that fails to match still votes `defaultEffect`,
 and `defaultEffect` is `deny`. A deny-only policy that is meant to be silent
-when it does not fire has to be NotApplicable, not merely unmatched. Two ways to
-get that:
+when it does not fire has to be NotApplicable, not merely unmatched. The ways to
+make it so each remove the guard. Targets and rule shapes cannot read
+attributes: `targets` that leave out this read, or a shape narrowed until
+`ruleTargetsMatch` fails, leave out the same read in another tenant too, so the
+guard never runs. Change `combine` to `'allow-overrides'` and `ownership`
+returns `true` first and the scan stops, for an owner's post in another tenant
+as well.
 
-- give it `targets` that exclude the request, or
-- narrow its rule shape so `ruleTargetsMatch` fails (drop the `*`/`*`).
+Write the guard as the condition that lets a request in, an allow under `'and'`,
+on the pairs the other policies grant:
 
-Change `combine` to `'allow-overrides'` and the same set allows: `ownership`
-returns `true` first and the scan stops.
+```ts
+const tenancy: AccessControl.IPolicy = {
+  id: 'tenancy',
+  name: 'Never cross a tenant boundary',
+  algorithm: 'deny-overrides',
+  rules: [
+    {
+      id: 'same-tenant',
+      effect: 'allow',
+      priority: 10,
+      actions: ['read'],
+      resources: ['post'],
+      conditions: {
+        all: [{ field: 'subject.attributes.tenant', operator: 'eq', value: '$resource.attributes.tenant' }],
+      },
+    },
+  ],
+}
+```
+
+The read in `acme` is allowed by both policies, and the same read in another
+tenant is denied by `tenancy`. Keep its actions and resources to the pairs
+something else grants. On a pair only `tenancy` covers, its allow is the only
+vote, so `*`/`*` here would allow every request inside a tenant, a `delete`
+included.
 
 ### B. Denylist and timeout, showing the absent-attribute trap
 
