@@ -15,14 +15,22 @@ router then ran the write, so a caller who was told no could still replace a pol
 operations and guard on Express, now refuse once the response went out, whatever `authorize` returned. Refuse by
 returning `false` from `authorize`, and answer the refusal in `onUnauthorized`.
 
-**An admin `authorize` must name the caller to let them in.** This is a security weakness that 6.0.0 has. The gate
-told an answer from an actor by its shape, so text that carries a claim, such as `'false'` or `'0'`, let a caller in
-whom the claim refused. So did a role id, as `authorize: (req) => req.user.role` answers, and an object of a class
-that holds no one, such as a `pg` query result with no rows, a `Map` or a `Set`. The rule is now an allowlist: `true`,
-a plain object that names the caller, a string that is not a claim and not a role id the store holds, or an object of
-a class that `getMutationActor` names someone in. `'1'` is still accepted, since it is often the first user's id.
+**An admin `authorize` must say who acts to let the caller in.** This is a security weakness that 6.0.0 has. Any
+truthy answer let the caller in, so text that carries a claim, such as `'false'` or `'denied'`, admitted a caller whom
+the claim refused. So did a role id, as `authorize: (req) => req.user.role` answers, a plain object such as
+`{ error: 'forbidden' }`, and an object of a class that holds no one, such as a `pg` query result with no rows, a `Map`
+or a `Set`. The rule is now an allowlist. The caller gets in only on `true`, on a plain object with an own `id`, `sub`
+or `userId` that names someone, or on an object that `getMutationActor` names someone in. When `getMutationActor` is
+set, it decides for every object, so it now runs at the gate on reads too. Text that reads as a claim, such as
+`'false'` or `'0'`, never names anyone. No row in the store takes part, so a role saved under an admin's id cannot lock
+that admin out.
 
-After the upgrade, check your admin `authorize`. If it returns a user entity of a class, such as an ORM row, set
-`getMutationActor` to pick its id, or return the id. If your subject ids can equal a role id, return another field
-that names the caller. Each admin request that answers a string now reads the role from the store once, and a read
-that fails is answered with 500.
+A bare string is now refused by default, a subject id included, since nothing in it shows it names someone. This
+changes what 6.0.0 documented: its samples returned `req.user.id`. Such an app now gets 401 on every admin route until
+it changes. Return `{ id: req.user.id }` instead, which names the caller in the audit event and on the write. Or set
+the new `allowStringActor: true` on the router, if `authorize` returns the subject id and never anything else. Without
+`getMutationActor`, a plain object is now named on the write by its `id`, `sub` or `userId`.
+
+After the upgrade, check your admin `authorize`. If it returns a string, return `{ id }` or set `allowStringActor`. If
+it returns a user entity of a class, such as an ORM row, or an object whose id sits in another field, set
+`getMutationActor` to pick the id, or return `{ id }`.

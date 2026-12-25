@@ -10,7 +10,7 @@ Condition semantics for anything the environment feeds are in [`core-evaluate.md
 
 | Entry point | Exports |
 | --- | --- |
-| `@gentleduck/iam/server/generic` | request derivation (`iamActionForMethod`, `iamDefaultResource`, `iamNormalizePathname`, `iamPathIsAmbiguous`, `iamIsSubjectId`), environment (`iamExtractEnvironment`), the access gate (`iamRunAccessCheck`), the admin gate (`iamRunAdminAuthz`, `iamAdminAuthzOptionsFor`, `iamResolveCsrfCheck`, `iamDefaultCsrfCheck`, `iamWithAdminAudit`, `iamFireAdminMutation`, `iamAuditIdOf`, `iamAdminActorOptions`), the edge validators (`iamRequireStringField`, `iamOptionalStringField`, `iamRequirePathParam`, `iamReadJsonBody`), and two subject helpers (`generateIamPermissionMap`, `createIamSubjectCan`) |
+| `@gentleduck/iam/server/generic` | request derivation (`iamActionForMethod`, `iamDefaultResource`, `iamNormalizePathname`, `iamPathIsAmbiguous`, `iamIsSubjectId`), environment (`iamExtractEnvironment`), the access gate (`iamRunAccessCheck`), the admin gate (`iamRunAdminAuthz`, `iamResolveCsrfCheck`, `iamDefaultCsrfCheck`, `iamWithAdminAudit`, `iamFireAdminMutation`, `iamAuditIdOf`, `iamAdminActorOptions`), the edge validators (`iamRequireStringField`, `iamOptionalStringField`, `iamRequirePathParam`, `iamReadJsonBody`), and two subject helpers (`generateIamPermissionMap`, `createIamSubjectCan`) |
 | `.../server/express` | `iamAccessMiddleware`, `iamGuard`, `iamAdminRouter`, namespace `IamExpress` |
 | `.../server/hono` | `iamAccessMiddleware`, `iamGuard`, `iamBindAdminRouter`, namespace `IamHono` |
 | `.../server/nest` | `iamNestAccessGuard`, `IamAuthorize`, `IAM_ACCESS_METADATA_KEY`, `createIamAdminOperations`, `createIamEngineProvider`, `IAM_ACCESS_ENGINE_TOKEN`, `NestRequest`, namespace `IamNest` |
@@ -262,7 +262,7 @@ app.post('/admin/users', iamGuard(engine, 'manage', 'user', { scope: 'admin' }),
 
 // C) The admin API. `authorize` is mandatory; construction throws without it.
 app.use('/api/access-admin', iamAdminRouter(engine, {
-  authorize: (req) => req.user?.role === 'admin' ? req.user : false,
+  authorize: (req) => (req.user?.role === 'admin' ? { id: req.user.id } : false),
   onAdminMutation: (e) => auditLog.write(e),
 })(Router))
 ```
@@ -315,7 +315,10 @@ app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), deletePost)
 
 const admin = new Hono()
 iamBindAdminRouter(admin, engine, {
-  authorize: (c) => c.get('adminUser') ?? false,
+  authorize: (c) => {
+    const user = c.get('adminUser')
+    return user ? { id: user.id } : false
+  },
   onAdminMutation: (e) => auditLog.write(e),
 })
 app.route('/admin', admin)
@@ -397,7 +400,7 @@ The admin API is a record of handlers rather than a router, because Nest owns ro
 @Controller('admin')
 class IamAdminController {
   private h = createIamAdminOperations(engine, {
-    authorize: (req) => (req.user?.role === 'admin' ? req.user : false),
+    authorize: (req) => (req.user?.role === 'admin' ? { id: req.user.id } : false),
     onAdminMutation: (e) => auditLog.write(e),
   })
 
@@ -676,9 +679,9 @@ flowchart TD
 
 On first admin-router construction with no `csrfCheck` supplied, one `console.info` fires per process saying what the default refuses. Passing any `csrfCheck` — including `false` — suppresses it.
 
-**The actor.** `authorize` may return an `IamAdminActor` (a string that names someone, or an object identifying someone), `true`, or `false`. An actor and `true` authorize, but only the actor is recorded as `event.actor`: `true` records `actor: undefined`, plus a one-time `console.warn` telling the operator to return the actor itself. An audit trail that names `true` as the person who changed a policy cannot attribute the mutation to anybody, and attribution is the whole reason the event exists.
+**The actor.** `authorize` may return an `IamAdminActor` (an object that says who acts, such as `{ id }`, or with `allowStringActor: true` a subject id as a string), `true`, or `false`. An actor and `true` authorize, but only the actor is recorded as `event.actor`: `true` records `actor: undefined`, plus a one-time `console.warn` telling the operator to return the actor itself. An audit trail that names `true` as the person who changed a policy cannot attribute the mutation to anybody, and attribution is the whole reason the event exists.
 
-**Only `true` or an actor says yes.** Everything else refuses with 401: `false`, `0`, `''`, `null`, `undefined` and `NaN`, and, after 6.0.0, a truthy value that names no one, such as `42`, `'   '`, a symbol, a function, or an object that answers rather than names someone. `iamIsNameableActor` (`answerShape` in `src/server/generic/index.ts`) refuses an array; an `Error`, by `instanceof` or by its `Object.prototype.toString` tag, so one from another realm too, which covers a returned Nest `UnauthorizedException`; a boxed primitive (`new Boolean(false)` and the like, by tag); an object with an `allowed`, `ok`, `success` or `decision` field that is not `undefined`, read through the prototype, which covers a decision, a fetch `Response` whatever its status, a `{ ok: false }` result and an `explain()` result; and a plain object, one whose prototype is a realm's `Object.prototype` or `null`, that has no own keys or only boolean values, which covers a `permissions()` map. Each of these is an object even when it denies, so each authorized up to 6.0.0. It is an allowlist. A string must name someone: a blank one is refused, and so is text that reads as a claim (`CLAIM_TOKENS`: `'true'`, `'false'`, `'yes'`, `'no'`, `'on'`, `'off'`, `'null'`, `'undefined'`, `'NaN'` and `'0'`, trimmed, in any case), which an IdP attribute or a form field sends; `'1'` is kept, as the first row's id. An object must be a plain one, so a `Map`, a `Set`, a `Date`, a `pg` result with no rows and a user entity are refused. `iamRunAdminAuthz` takes two more checks in its `options`, which `iamAdminAuthzOptionsFor(engine, getMutationActor)` builds for each router once at setup (`refusedActor`). A string that is a role id the store holds is refused, as `req.user.role` answers: `engine.admin.getRole` is read once for each admin request that answers a string, and a read that fails is a 500. An object of a class is admitted when `getMutationActor` names someone in it by the same string rules, so it is called twice for a write. The cost is that an app's own user object with one of those fields, or one holding only booleans, is refused too, and so is a user entity without `getMutationActor`, and a subject id that is also a role id; each must return the id, or another field that names the caller. Up to 6.0.0 any non-blank string and any class instance said yes, so `'false'`, `'0'`, a role id and an empty `pg` result let the caller in. Up to 6.0.0 any truthy answer authorized, and a development-mode engine's `check()` answers an `IDecision`, so `authorize: (req) => engine.check(...)` let every caller in, a deny included (see [core-engine.md](./core-engine.md)). The first truthy refusal logs a one-time `console.warn` naming the shape and the fix: return `engine.can(...)`, which is a boolean in both modes, or the decision's `.allowed`. `src/server/__tests__/admin-cross-adapter.test.ts` puts a development engine's decision to all four routers.
+**Only `true` or an answer that says who acts says yes.** Everything else refuses with 401: `false`, `0`, `''`, `null`, `undefined` and `NaN`, and, after 6.0.0, every truthy value that does not say who acts. The rule is an allowlist (`refusedActor` in `src/server/generic/index.ts`). With `getMutationActor` set, an object is admitted only when it names someone in it, plain objects included, so it runs at the gate on reads too and once more before a write. Without it, only a plain object, one whose prototype is a realm's `Object.prototype` or `null`, with an own `id`, `sub` or `userId` that names someone (`actorIdOf`; the first present and not `null` decides, and own fields only, so a polluted `Object.prototype.id` admits nothing). A string is admitted only with `allowStringActor: true`, since `'denied'`, a role id and a claim sent as text cannot be told from a subject id. A name must be a non-blank string or a finite number judged as its text, and text that reads as a claim (`CLAIM_TOKENS`: `'true'`, `'false'`, `'yes'`, `'no'`, `'on'`, `'off'`, `'null'`, `'undefined'`, `'NaN'` and `'0'`, trimmed, in any case) is refused everywhere; `'1'` is kept, as the first row's id. Whatever its fields, `answerShape` refuses an array; an `Error`, by `instanceof` or by its `Object.prototype.toString` tag, so one from another realm too, which covers a returned Nest `UnauthorizedException`; a boxed primitive (`new Boolean(false)` and the like, by tag); and an object with an `allowed`, `ok`, `success` or `decision` field that is not `undefined`, read through the prototype, which covers a decision, a fetch `Response` whatever its status, a `{ ok: false }` result and an `explain()` result. No store row takes part: an earlier draft refused a string that matched a role id, which let anyone who can save a role lock an admin out. The cost is that an answer that named the caller another way is refused: a bare subject id needs `allowStringActor: true` or `{ id }`, a user entity of a class or an object whose id sits in another field needs `getMutationActor`. Up to 6.0.0 any truthy answer authorized, and a development-mode engine's `check()` answers an `IDecision`, so `authorize: (req) => engine.check(...)` let every caller in, a deny included (see [core-engine.md](./core-engine.md)). The first truthy refusal logs a one-time `console.warn` naming the shape and the fix: return `{ id }`, `engine.can(...)`, which is a boolean in both modes, or the decision's `.allowed`. `src/server/__tests__/admin-cross-adapter.test.ts` puts each refused answer to all four routers.
 
 ### 7.4 Status codes
 
@@ -766,12 +769,14 @@ The routers bridge the two:
 
 | `authorize` returns | Router audit event | `engine.admin` / `created_by` |
 | --- | --- | --- |
-| `'alice'` | `'alice'` | `'alice'` |
-| `{ sub: 'alice' }` | the object | nothing, unless `getMutationActor` picks a field |
-| `{ sub: 'alice' }` + `getMutationActor: (a) => a.sub` | the object | `'alice'` |
+| `{ id: 'alice' }` | the object | `'alice'` |
+| `{ sub: 'alice' }` | the object | `'alice'` |
+| `{ email: 'a@b.c', uid: 'alice' }` + `getMutationActor: (a) => a.uid` | the object | `'alice'` |
+| `'alice'` with `allowStringActor: true` | `'alice'` | `'alice'` |
+| `'alice'` without it | refused, 401 | nothing |
 | `true` | `undefined` | nothing |
 
-`getMutationActor` exists because the engine's actor is a string and picking a field out of a claims object would be a guess. A value it returns that names no one — a blank string, a non-string — is discarded rather than written (`iamAdminActorOptions`, `src/server/generic/index.ts`). The routers go through `iamSettledAdminActorOptions` (`src/server/generic/admin-actor.ts`, not exported), which awaits an answer that is a promise first: up to 6.0.0 an `async` `getMutationActor`, from plain JavaScript or a cast, named no one, so every write was recorded as nobody's, and a rejection went unhandled. It runs inside the audited handler, so one that throws or rejects refuses the write, audited with `success: false`. All four routers are pinned together by `src/server/__tests__/admin-actor-parity.test.ts`, and every engine-side write, `admin.import` included, by `src/core/engine/__tests__/admin-actor-provenance.test.ts`.
+`getMutationActor` exists because the engine's actor is a string. Without it a plain object is named by the `id`, `sub` or `userId` that let it through the gate, which is no guess, since the gate read that field; any other field needs `getMutationActor`. A value it returns that names no one — a blank string, a non-string — is discarded rather than written (`iamAdminActorOptions`, `src/server/generic/index.ts`), and at the gate refuses an object answer. The routers go through `iamSettledAdminActorOptions` (`src/server/generic/admin-actor.ts`, not exported), which awaits an answer that is a promise first: up to 6.0.0 an `async` `getMutationActor`, from plain JavaScript or a cast, named no one, so every write was recorded as nobody's, and a rejection went unhandled. It runs inside the audited handler, so one that throws or rejects refuses the write, audited with `success: false`. All four routers are pinned together by `src/server/__tests__/admin-actor-parity.test.ts`, and every engine-side write, `admin.import` included, by `src/core/engine/__tests__/admin-actor-provenance.test.ts`.
 
 Rate limiting is out of scope. Compose it at the mount point: `express-rate-limit` before the router, a hono middleware before the sub-app, `@nestjs/throttler` on the controller, or a `middleware.ts` check on `/api/admin/`.
 

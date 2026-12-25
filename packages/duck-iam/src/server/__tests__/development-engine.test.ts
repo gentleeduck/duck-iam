@@ -125,7 +125,7 @@ describe.each(GATES)('%s with an engine in development mode', (_name, letsThroug
 })
 
 describe('the admin helpers with an engine in development mode', () => {
-  const options = { authorize: () => 'root', csrfCheck: false } as const
+  const options = { authorize: () => ({ id: 'root' }), csrfCheck: false } as const
 
   it('mount on express and hono', () => {
     const router = { delete: vi.fn(), get: vi.fn(), post: vi.fn(), put: vi.fn() }

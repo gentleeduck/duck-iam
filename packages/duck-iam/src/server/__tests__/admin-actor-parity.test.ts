@@ -51,6 +51,7 @@ interface Run {
 }
 
 type Opts = {
+  allowStringActor?: boolean
   authorize: () => IamAdminAuthzAnswer
   getMutationActor?: (actor: IamAdminActor) => string | undefined
 }
@@ -199,10 +200,22 @@ const SURFACES: { name: string; run: (opts: Opts) => Promise<Run> }[] = [
 
 describe('the actor an admin router authenticated', () => {
   it.each(SURFACES)('$name forwards a string actor to the adapter and to onMutation', async ({ run }) => {
-    const out = await run({ authorize: () => 'alice' })
+    const out = await run({ allowStringActor: true, authorize: () => 'alice' })
     expect(out.adapter).toEqual(['alice', 'alice'])
     expect(out.engine).toEqual(['alice', 'alice'])
     expect(out.audit).toEqual(['alice', 'alice'])
+  })
+
+  // SECURITY: a bare string cannot show it names someone, so it is taken only when the app opts in.
+  it.each(SURFACES)('$name refuses a bare string without allowStringActor, and writes nothing', async ({ run }) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const out = await run({ authorize: () => 'alice' })
+      expect(out.adapter).toEqual([])
+      expect(out.audit).toEqual([])
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   // Control: the recorders report `null`, so the assertions above cannot pass by accident.
@@ -213,23 +226,37 @@ describe('the actor an admin router authenticated', () => {
     expect(out.audit).toEqual([null, null])
   })
 
-  // An object actor is the audit hook's business; the engine takes a string, and guessing a field would be wrong.
-  it.each(SURFACES)('$name leaves an object actor to getMutationActor', async ({ run }) => {
-    const claims = { sub: 'alice' }
-    const without = await run({ authorize: () => claims })
-    expect(without.adapter).toEqual([null, null])
-    expect(without.audit).toEqual([claims, claims])
+  // The `id`, `sub` or `userId` that let an object through the gate names its write; `getMutationActor` overrides it.
+  it.each(SURFACES)(
+    '$name names an object actor by the field that admitted it, or by getMutationActor',
+    async ({ run }) => {
+      const claims = { sub: 'alice' }
+      const without = await run({ authorize: () => claims })
+      expect(without.adapter).toEqual(['alice', 'alice'])
+      expect(without.audit).toEqual([claims, claims])
 
-    const mapped = await run({ authorize: () => claims, getMutationActor: subOf })
-    expect(mapped.adapter).toEqual(['alice', 'alice'])
-    expect(mapped.engine).toEqual(['alice', 'alice'])
-    expect(mapped.audit).toEqual([claims, claims])
-  })
+      const mapped = await run({ authorize: () => ({ id: 'row-7', sub: 'alice' }), getMutationActor: subOf })
+      expect(mapped.adapter).toEqual(['alice', 'alice'])
+      expect(mapped.engine).toEqual(['alice', 'alice'])
+    },
+  )
 
-  it.each(SURFACES)('$name ignores a getMutationActor that names no one', async ({ run }) => {
-    const out = await run({ authorize: () => 'alice', getMutationActor: () => '   ' })
+  it.each(SURFACES)('$name ignores a getMutationActor that names no one in a string actor', async ({ run }) => {
+    const out = await run({ allowStringActor: true, authorize: () => 'alice', getMutationActor: () => '   ' })
     expect(out.adapter).toEqual([null, null])
     expect(out.audit).toEqual(['alice', 'alice'])
+  })
+
+  // SECURITY: set, `getMutationActor` decides for every object: one it names no one in is refused at the gate.
+  it.each(SURFACES)('$name refuses an object getMutationActor names no one in, and writes nothing', async ({ run }) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const out = await run({ authorize: () => ({ sub: 'alice' }), getMutationActor: () => '   ' })
+      expect(out.adapter).toEqual([])
+      expect(out.audit).toEqual([])
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   // SECURITY: `getMutationActor` was read without being awaited. An async one, from plain JavaScript or a cast, named no
@@ -243,7 +270,7 @@ describe('the actor an admin router authenticated', () => {
     expect(out.audit).toEqual([claims, claims])
   })
 
-  it.each(SURFACES)('$name refuses the write when getMutationActor rejects, as when it throws', async ({ run }) => {
+  it.each(SURFACES)('$name refuses the request when getMutationActor rejects, as when it throws', async ({ run }) => {
     const claims = { sub: 'alice' }
     const rejecting = async () => {
       await Promise.resolve()
@@ -259,14 +286,15 @@ describe('the actor an admin router authenticated', () => {
       await new Promise((resolve) => setTimeout(resolve, 5))
       expect(unhandled).toEqual([])
       expect(out.adapter).toEqual([])
-      expect(out.audit).toEqual([claims, claims])
+      // Refused at the gate, which asks `getMutationActor` before any write, so no audit event fires.
+      expect(out.audit).toEqual([])
     } finally {
       process.off('unhandledRejection', record)
     }
   })
 
   // Control: a `getMutationActor` that throws already refused the write, which the rejecting one now matches.
-  it.each(SURFACES)('$name refuses the write when getMutationActor throws', async ({ run }) => {
+  it.each(SURFACES)('$name refuses the request when getMutationActor throws', async ({ run }) => {
     const throwing = () => {
       throw new Error('directory down')
     }

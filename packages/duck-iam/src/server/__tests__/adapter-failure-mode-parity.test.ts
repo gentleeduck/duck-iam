@@ -264,13 +264,13 @@ describe('nest answers a thrown refusal with the status it carries', () => {
   })
 
   it('403 when an admin call fails the CSRF check', async () => {
-    const ops = createIamAdminOperations(engine(), { authorize: () => 'root', csrfCheck: () => false })
+    const ops = createIamAdminOperations(engine(), { authorize: () => ({ id: 'root' }), csrfCheck: () => false })
     const thrown = await rejection(ops.listPolicies({ method: 'GET' }))
     expect(nestAnswerTo(thrown)).toMatchObject({ body: { statusCode: 403 }, status: 403 })
   })
 
   it('400 when an admin call carries a malformed document', async () => {
-    const ops = createIamAdminOperations(engine(), { authorize: () => 'root', csrfCheck: false })
+    const ops = createIamAdminOperations(engine(), { authorize: () => ({ id: 'root' }), csrfCheck: false })
     const thrown = await rejection(ops.savePolicy({ method: 'PUT' }, { id: 'p1' } as never))
     expect(nestAnswerTo(thrown)).toEqual({ body: { message: 'Invalid policy', statusCode: 400 }, status: 400 })
   })
@@ -283,7 +283,7 @@ describe('nest answers a thrown refusal with the status it carries', () => {
 
   // Control: an authorized call still resolves, so the cases above do not pass because every call throws.
   it('resolves when authorize passes', async () => {
-    const allowed = createIamAdminOperations(engine(), { authorize: () => 'root', csrfCheck: false })
+    const allowed = createIamAdminOperations(engine(), { authorize: () => ({ id: 'root' }), csrfCheck: false })
     await expect(allowed.listPolicies({ method: 'GET' })).resolves.toBeDefined()
   })
 })
@@ -301,7 +301,7 @@ describe('nest maps a failed admin read like the other adapters', () => {
   it.each(['listPolicies', 'listRoles'] as const)(
     '%s answers a fixed 500 and keeps the original as cause',
     async (read) => {
-      const ops = createIamAdminOperations(brokenEngine(), { authorize: () => 'root', csrfCheck: false })
+      const ops = createIamAdminOperations(brokenEngine(), { authorize: () => ({ id: 'root' }), csrfCheck: false })
       const thrown = await ops[read]({ method: 'GET' }).catch((err: unknown) => err)
       expect(thrown).toMatchObject({ cause: failure, message: 'Internal server error', statusCode: 500 })
     },
@@ -309,7 +309,11 @@ describe('nest maps a failed admin read like the other adapters', () => {
 
   it.each(['listPolicies', 'listRoles'] as const)('%s hands the failure to a custom onError', async (read) => {
     const onError = vi.fn(() => new Error('mapped'))
-    const ops = createIamAdminOperations(brokenEngine(), { authorize: () => 'root', csrfCheck: false, onError })
+    const ops = createIamAdminOperations(brokenEngine(), {
+      authorize: () => ({ id: 'root' }),
+      csrfCheck: false,
+      onError,
+    })
     const request = { method: 'GET' }
     await expect(ops[read](request)).rejects.toThrow('mapped')
     expect(onError).toHaveBeenCalledExactlyOnceWith(failure, request)

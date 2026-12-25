@@ -179,7 +179,7 @@ describe('the admin gate records an actor only when it has one', () => {
     },
   )
 
-  it.each([['admin-1'], [{ id: 'admin-1' }], [{ id: 'admin-1', email: 'a@b.c' }]])(
+  it.each([[{ id: 'admin-1' }], [{ id: 'admin-1', email: 'a@b.c' }], [{ sub: 'admin-1' }], [{ userId: 'admin-1' }]])(
     'keeps %s, which does name someone',
     async (actor) => {
       const result = await iamRunAdminAuthz({}, null, returning(actor))
@@ -189,10 +189,11 @@ describe('the admin gate records an actor only when it has one', () => {
   )
 
   it('classifies actors the same way it records them', () => {
-    for (const nameable of ['admin-1', { id: 'a' }]) expect(iamIsNameableActor(nameable)).toBe(true)
-    for (const not of [true, 42, [], '', '  ', null, undefined, decision(true), decision(false)]) {
+    for (const nameable of [{ id: 'a' }, { sub: 'a' }, { userId: 7 }]) expect(iamIsNameableActor(nameable)).toBe(true)
+    for (const not of [true, 42, [], '', '  ', 'admin-1', null, undefined, decision(true), decision(false)]) {
       expect(iamIsNameableActor(not)).toBe(false)
     }
+    expect(iamIsNameableActor('admin-1', { allowStringActor: true })).toBe(true)
     for (const [, answer] of ANSWERS_THAT_NAME_NO_ONE) expect(iamIsNameableActor(answer)).toBe(false)
   })
 
@@ -245,111 +246,149 @@ class PgResult {
 }
 
 // SECURITY: the gate used to tell an answer from an actor by its shape, so anything that matched no refused shape got
-// in. A string carrying a claim as text, `'false'` or `'0'`, let a caller in who the claim refused, and so did a role
-// id, which says what the caller is, not who. So did a class instance that holds no one, such as a `pg` result with no
-// rows. Only `true`, a plain object, a string that names someone, or an object `getMutationActor` names says yes now.
-describe('the admin gate admits only an actor it can name', () => {
+// in: a string carrying a claim as text (`'false'`, `'denied'`), a role id, a plain object such as
+// `{ error: 'forbidden' }`, and a class instance that holds no one, such as a `pg` result with no rows. It is an
+// allowlist now. An answer gets in only when it says who acts: `true`, a plain object with an `id`, `sub` or `userId`,
+// an object `getMutationActor` names someone in, or a string when the app opts in with `allowStringActor`. No row the
+// store holds can admit or refuse a caller.
+describe('the admin gate admits only an answer that says who acts', () => {
   const quiet = () => vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+  async function phaseOf(answer: unknown, options?: Parameters<typeof iamRunAdminAuthz>[3]) {
+    const warn = quiet()
+    try {
+      return (await iamRunAdminAuthz({}, null, returning(answer), options)).phase
+    } finally {
+      warn.mockRestore()
+    }
+  }
+
+  it.each([
+    ['an object whose allowed is false', { allowed: false }],
+    ['an empty object', {}],
+    ['an object that carries an error', { error: 'forbidden' }],
+    ['an object with an empty id', { id: '' }],
+    ['an object with a blank id', { id: '   ' }],
+    ['an object whose id is a claim as text', { id: 'false' }],
+    ['an object whose id is zero', { id: 0 }],
+    ['an object whose id is not finite', { id: Number.NaN }],
+    ['an object whose id is an object', { id: { value: 'admin-1' } }],
+    ['an object that names its caller under another field', { name: 'Alice', email: 'a@b.c' }],
+    ['an object whose id comes from its prototype only', Object.create({ id: 'admin-1' })],
+    ['an object with an id beside an ok field', { id: 'admin-1', ok: false }],
+  ])('refuses %s', async (_label, answer) => {
+    expect(await phaseOf(answer)).toBe('unauthorized')
+    expect(iamIsNameableActor(answer)).toBe(false)
+  })
+
+  it('refuses a plain object with an id that the prototype chain would hand it', async () => {
+    // A polluted `Object.prototype.id` must not turn `{}` into an actor.
+    Object.defineProperty(Object.prototype, 'id', { configurable: true, value: 'admin-1' })
+    try {
+      expect(await phaseOf({})).toBe('unauthorized')
+    } finally {
+      Reflect.deleteProperty(Object.prototype, 'id')
+    }
+  })
+
+  it.each([
+    ["'denied'", 'denied'],
+    ["'false'", 'false'],
+    ["'0'", '0'],
+    ['a role id', 'member'],
+    ['a role id in another case', 'Member'],
+    ['a role id with spaces around it', ' member '],
+    ['a subject id', 'admin-1'],
+  ])('refuses the bare string %s by default', async (_label, answer) => {
+    expect(await phaseOf(answer)).toBe('unauthorized')
+    expect(iamIsNameableActor(answer)).toBe(false)
+  })
+
+  it.each([['admin-1'], ['1'], ['user_7f3a'], ['alice@example.com']])(
+    'admits the string %s when the app opts in with allowStringActor',
+    async (answer) => {
+      expect(await phaseOf(answer, { allowStringActor: true })).toBe('ok')
+    },
+  )
 
   it.each([
     ["'false'", 'false'],
-    ["'FALSE' with spaces", ' FALSE '],
     ["'0'", '0'],
-    ["'true'", 'true'],
-    ["'no'", 'no'],
-    ["'off'", 'Off'],
-    ["'null'", 'null'],
-    ["'undefined'", 'undefined'],
     ["'NaN'", 'NaN'],
-  ])('refuses the text %s, which reads as a claim, not a name', async (_label, answer) => {
-    const warn = quiet()
-    try {
-      expect((await iamRunAdminAuthz({}, null, returning(answer))).phase).toBe('unauthorized')
-      expect(iamIsNameableActor(answer)).toBe(false)
-    } finally {
-      warn.mockRestore()
-    }
+    ['a blank string', '  '],
+  ])('refuses %s even with allowStringActor', async (_label, answer) => {
+    expect(await phaseOf(answer, { allowStringActor: true })).toBe('unauthorized')
   })
 
-  it('refuses a role id the store holds, as `req.user.role` answers', async () => {
-    const warn = quiet()
-    try {
-      const isRoleId = async (id: string) => id === 'member'
-      expect((await iamRunAdminAuthz({}, null, returning('member'), { isRoleId })).phase).toBe('unauthorized')
-    } finally {
-      warn.mockRestore()
-    }
-  })
+  it.each([['true'], [1], ['yes']])(
+    'admits a string only when allowStringActor is exactly true, not %s',
+    async (on) => {
+      expect(await phaseOf('admin-1', { allowStringActor: on as never })).toBe('unauthorized')
+    },
+  )
 
-  it('refuses when the role lookup fails, as a server fault', async () => {
-    const isRoleId = async () => {
-      throw new Error('store down')
-    }
-    expect((await iamRunAdminAuthz({}, null, returning('admin-1'), { isRoleId })).phase).toBe('error')
+  it.each([
+    ['an id', { id: 'u1' }],
+    ['a numeric id', { id: 42 }],
+    ['a sub', { sub: 'u1' }],
+    ['a userId', { userId: 'u1' }],
+    ['a null id beside a sub', { id: null, sub: 'u1' }],
+    ['an id and other fields', { active: true, id: 'u1', roles: ['admin'] }],
+  ])('admits a plain object with %s', async (_label, answer) => {
+    expect(await phaseOf(answer)).toBe('ok')
+    expect(iamIsNameableActor(answer)).toBe(true)
   })
 
   it.each([
     ['a pg result with no rows', new PgResult([])],
     ['a pg result with a row', new PgResult([{ id: 'admin-1' }])],
-    ['a Map', new Map()],
-    ['a Set', new Set()],
-    ['a class instance', new User('admin-1')],
+    ['a Map', new Map([['id', 'admin-1']])],
+    ['a Set', new Set(['admin-1'])],
+    ['a class instance with an id', new User('admin-1')],
     ['a Date', new Date(0)],
-    ['an object whose prototype is its own', Object.assign(Object.create({ kind: 'base' }), { id: 'admin-1' })],
   ])('refuses %s when getMutationActor is not set', async (_label, answer) => {
-    const warn = quiet()
-    try {
-      expect((await iamRunAdminAuthz({}, null, returning(answer))).phase).toBe('unauthorized')
-      expect(iamIsNameableActor(answer)).toBe(false)
-    } finally {
-      warn.mockRestore()
-    }
+    expect(await phaseOf(answer)).toBe('unauthorized')
+    expect(iamIsNameableActor(answer)).toBe(false)
   })
 
-  it('refuses a pg result with no rows that getMutationActor names no one in', async () => {
-    const warn = quiet()
-    try {
-      const getMutationActor = (r: IamAdminActor) => ((r as PgResult).rows.length > 0 ? 'admin-1' : undefined)
-      const result = await iamRunAdminAuthz({}, null, returning(new PgResult([])), { getMutationActor })
-      expect(result.phase).toBe('unauthorized')
-    } finally {
-      warn.mockRestore()
-    }
+  describe('with getMutationActor set, it decides for every object', () => {
+    const byId = (a: IamAdminActor) => Reflect.get(Object(a), 'id') as string | undefined
+
+    it.each([
+      ['a class instance', new User('admin-1')],
+      ['a plain object', { id: 'admin-1' }],
+    ])('admits %s it names someone in', async (_label, answer) => {
+      expect(await phaseOf(answer, { getMutationActor: byId })).toBe('ok')
+    })
+
+    it.each([
+      ['a pg result with no rows', new PgResult([])],
+      ['a plain object with an id it does not read', { sub: 'admin-1' }],
+      ['a plain object it names a claim in', { id: 'false' }],
+    ])('refuses %s it names no one in', async (_label, answer) => {
+      expect(await phaseOf(answer, { getMutationActor: byId })).toBe('unauthorized')
+    })
+
+    it('refuses an object it names with a blank string', async () => {
+      expect(await phaseOf({ id: 'admin-1' }, { getMutationActor: () => '  ' })).toBe('unauthorized')
+    })
+
+    it('awaits an async getMutationActor', async () => {
+      const getMutationActor = (async (u: IamAdminActor) => (u as User).id) as unknown as (a: IamAdminActor) => string
+      expect(await phaseOf(new User('admin-1'), { getMutationActor })).toBe('ok')
+    })
+
+    it('answers a throwing getMutationActor as a server fault', async () => {
+      const getMutationActor = () => {
+        throw new Error('boom')
+      }
+      expect(await phaseOf(new User('x'), { getMutationActor })).toBe('error')
+    })
   })
 
-  it('refuses a class instance that getMutationActor names with a claim as text', async () => {
-    const warn = quiet()
-    try {
-      const getMutationActor = () => 'false'
-      expect((await iamRunAdminAuthz({}, null, returning(new User('x')), { getMutationActor })).phase).toBe(
-        'unauthorized',
-      )
-    } finally {
-      warn.mockRestore()
-    }
+  it('still admits true, the explicit yes that names no one', async () => {
+    expect(await phaseOf(true)).toBe('ok')
   })
-
-  it('awaits an async getMutationActor before it admits a class instance', async () => {
-    const getMutationActor = (async (u: IamAdminActor) => (u as User).id) as unknown as (a: IamAdminActor) => string
-    const result = await iamRunAdminAuthz({}, null, returning(new User('admin-1')), { getMutationActor })
-    expect(result.phase).toBe('ok')
-  })
-
-  it('answers a throwing getMutationActor as a server fault', async () => {
-    const getMutationActor = () => {
-      throw new Error('boom')
-    }
-    expect((await iamRunAdminAuthz({}, null, returning(new User('x')), { getMutationActor })).phase).toBe('error')
-  })
-
-  it.each([['admin-1'], ['1'], ['42'], ['user_7f3a'], ['alice@example.com']])(
-    'control: still admits %s, which names someone and is no role id',
-    async (answer) => {
-      const isRoleId = async (id: string) => id === 'member'
-      const result = await iamRunAdminAuthz({}, null, returning(answer), { isRoleId })
-      expect(result).toEqual({ actor: answer, phase: 'ok' })
-    },
-  )
 })
 
 /** A Nest `HttpException` extends `Error`, as this stand-in does. */

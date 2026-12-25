@@ -933,7 +933,12 @@ async function thrownBy(run: () => Promise<unknown>): Promise<{ thrown: unknown;
 /** The admin operations' error builders, and options under which a read reaches each. */
 const ADMIN_BUILDERS: [string, 'onError' | 'onForbidden' | 'onUnauthorized', object, number][] = [
   ['onUnauthorized, for a refused caller', 'onUnauthorized', { authorize: () => false, csrfCheck: false }, 401],
-  ['onForbidden, for a failed CSRF check', 'onForbidden', { authorize: () => 'root', csrfCheck: () => false }, 403],
+  [
+    'onForbidden, for a failed CSRF check',
+    'onForbidden',
+    { authorize: () => ({ id: 'root' }), csrfCheck: () => false },
+    403,
+  ],
   [
     'onError, for an authorize that throws',
     'onError',
@@ -986,7 +991,7 @@ describe('a Nest error builder that is async in plain JavaScript is awaited befo
     const engine = makeEngine()
     vi.spyOn(engine.admin, 'listPolicies').mockRejectedValue(new Error('store down'))
     const ops = createIamAdminOperations(engine, {
-      authorize: () => 'root',
+      authorize: () => ({ id: 'root' }),
       csrfCheck: false,
       onError: buildsLater(503) as never,
     })
@@ -1020,7 +1025,7 @@ describe('the Nest admin operations on Express, once the app answered the reques
     const res = (req as { res: { headersSent: boolean; statusCode: number } }).res
     res.statusCode = 403
     res.headersSent = true
-    return 'mallory'
+    return { id: 'mallory' }
   }
 
   it('run no write after authorize answered and named the caller', async () => {
@@ -1037,23 +1042,27 @@ describe('the Nest admin operations on Express, once the app answered the reques
 
   it('run no write after getMutationActor answered', async () => {
     const engine = makeEngine()
+    // The gate asks `getMutationActor` first; it answers on its second call, the one before the write.
+    let calls = 0
     const h = createIamAdminOperations<Action, ResourceType, RoleId, Scope>(engine, {
-      authorize: () => 'admin-1',
+      authorize: () => ({ id: 'admin-1' }),
       csrfCheck: false,
       getMutationActor: () => {
-        req.res.headersSent = true
+        calls += 1
+        if (calls === 2) req.res.headersSent = true
         return 'admin-1'
       },
     })
     const req = answeredReq()
     await expect(h.savePolicy(req as never, POLICY)).rejects.toBeInstanceOf(Error)
+    expect(calls).toBe(2)
     expect(await engine.admin.getPolicy('p-mallory')).toBeNull()
   })
 
   it('control: an authorize that only names the caller still writes', async () => {
     const engine = makeEngine()
     const h = createIamAdminOperations<Action, ResourceType, RoleId, Scope>(engine, {
-      authorize: () => 'admin-1',
+      authorize: () => ({ id: 'admin-1' }),
       csrfCheck: false,
     })
     await expect(h.savePolicy(answeredReq() as never, POLICY)).resolves.toEqual({ ok: true })

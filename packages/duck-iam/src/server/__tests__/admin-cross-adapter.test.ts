@@ -32,6 +32,7 @@ interface IRunOpts {
   authorize?: (req: never) => unknown
   csrfCheck?: ((req: never) => boolean) | false
   getMutationActor?: (actor: object) => string | undefined
+  allowStringActor?: boolean
 }
 
 const POLICY = { algorithm: 'deny-overrides', id: 'p-audit', name: 'P', rules: [] }
@@ -56,6 +57,7 @@ function makeHarness(opts: IRunOpts) {
     authorize: opts.authorize ?? (() => true),
     csrfCheck: opts.csrfCheck ?? false,
     ...(opts.getMutationActor ? { getMutationActor: opts.getMutationActor } : {}),
+    ...(opts.allowStringActor !== undefined ? { allowStringActor: opts.allowStringActor } : {}),
     onAdminMutation: (e: IamAdminAudit.IEvent) => {
       events.push(e)
     },
@@ -326,9 +328,9 @@ describe.each(RUNNERS.map((r) => [r.name, r] as const))('admin parity: %s', (_na
     })
   })
 
-  // SECURITY: an answer that names no one must not let the caller in, whatever its shape. A claim as text, a role id
-  // (`editor` is one this store holds) and a class instance that holds no one each used to grant the role.
-  describe('authorize admits only an actor it can name', () => {
+  // SECURITY: an answer must say who acts to let the caller in. A claim as text, a role id (`editor` is one this store
+  // holds), a plain object with no id and a class instance that holds no one each used to grant the role.
+  describe('authorize admits only an answer that says who acts', () => {
     class PgResult {
       readonly command = 'SELECT'
       readonly rowCount = 0
@@ -336,8 +338,14 @@ describe.each(RUNNERS.map((r) => [r.name, r] as const))('admin parity: %s', (_na
     }
     const REFUSED: [string, unknown][] = [
       ["the text 'false'", 'false'],
+      ["the text 'denied'", 'denied'],
       ["the text '0'", '0'],
       ['a role id the store holds', 'editor'],
+      ['a role id in another case', 'Editor'],
+      ['a subject id as a bare string', 'admin-1'],
+      ['an object whose allowed is false', { allowed: false }],
+      ['an empty object', {}],
+      ['an object that carries an error', { error: 'forbidden' }],
       ['a pg result with no rows', new PgResult()],
       ['a Map', new Map()],
       ['a Set', new Set()],
@@ -370,6 +378,28 @@ describe.each(RUNNERS.map((r) => [r.name, r] as const))('admin parity: %s', (_na
       }
     })
 
+    it('control: { id } grants, and the write names that actor', async () => {
+      const out = await runner.assignRole({ authorize: () => ({ id: 'u1' }) }, { id: 'user-1' }, { roleId: 'editor' })
+      expect(out.assigned).toHaveLength(1)
+      expect(out.assigned[0]).toContainEqual({ actor: 'u1' })
+    })
+
+    it('control: a role saved under an actor id does not lock that actor out', async () => {
+      // `editor` is a role this store holds. No row the admin API writes may admit or refuse a caller.
+      const named = await runner.assignRole(
+        { authorize: () => ({ id: 'editor' }) },
+        { id: 'user-1' },
+        { roleId: 'editor' },
+      )
+      expect(named.assigned).toHaveLength(1)
+      const bare = await runner.assignRole(
+        { allowStringActor: true, authorize: () => 'editor' },
+        { id: 'user-1' },
+        { roleId: 'editor' },
+      )
+      expect(bare.assigned).toHaveLength(1)
+    })
+
     it('control: a class instance that getMutationActor names does grant, as that actor', async () => {
       class Admin {
         constructor(readonly id: string) {}
@@ -383,9 +413,14 @@ describe.each(RUNNERS.map((r) => [r.name, r] as const))('admin parity: %s', (_na
       expect(out.events[0]?.success).toBe(true)
     })
 
-    it("control: a subject id such as '1' still grants", async () => {
-      const out = await runner.assignRole({ authorize: () => '1' }, { id: 'user-1' }, { roleId: 'editor' })
+    it("control: a subject id such as '1' grants when the app opts in with allowStringActor", async () => {
+      const out = await runner.assignRole(
+        { allowStringActor: true, authorize: () => '1' },
+        { id: 'user-1' },
+        { roleId: 'editor' },
+      )
       expect(out.assigned).toHaveLength(1)
+      expect(out.assigned[0]).toContainEqual({ actor: '1' })
     })
   })
 
@@ -517,12 +552,12 @@ function developmentExplain(subject: string): () => Promise<unknown> {
 class UnauthorizedException extends Error {}
 
 describe.each(CALLERS)('admin parity on the other routes: %s', (_name, request) => {
-  const root = { authorize: () => 'root', csrfCheck: false }
+  const root = { authorize: () => ({ id: 'root' }), csrfCheck: false }
   const boom = () => {
     throw new Error('boom')
   }
   const refusals = [
-    ['a failed CSRF check', { authorize: () => 'root', csrfCheck: () => false }, 403],
+    ['a failed CSRF check', { authorize: () => ({ id: 'root' }), csrfCheck: () => false }, 403],
     ['a refused caller', { authorize: () => false, csrfCheck: false }, 401],
     ['an authorize that throws', { authorize: boom, csrfCheck: false }, 500],
     // SECURITY: a decision is an object, so it used to authorize even when it denied.

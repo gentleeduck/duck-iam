@@ -403,8 +403,8 @@ import { Hono } from 'hono'
 const admin = new Hono()
 
 iamBindAdminRouter(admin, engine, {
-  // Return who it is, not `true`: a string names the caller in the audit event and on the write itself.
-  authorize: (c) => (c.req.header('x-admin-token') === ADMIN_TOKEN ? 'admin-token' : false),
+  // Return who it is, not `true`: `{ id }` names the caller in the audit event and on the write itself.
+  authorize: (c) => (c.req.header('x-admin-token') === ADMIN_TOKEN ? { id: 'admin-token' } : false),
   csrfCheck: false, // bearer-token API, no browser involved
   onAdminMutation: (event) => auditLog.write(event),
 })
@@ -443,12 +443,13 @@ The refusal happens inside the audited handler, so `onAdminMutation` fires with 
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `authorize` | `(c) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every endpoint, read and write. Only `true` or an actor admits. Anything else is 401: a falsy return, and a truthy one that names no one, such as a number, a blank string, an engine decision, an `Error`, or a `Response`, a 403 one included. Text that reads as a claim, such as `'false'` or `'0'`, and the id of a role the store holds are refused too, and so is an object of a class, such as a `Map` or a `pg` result, unless `getMutationActor` names someone in it. A throw is 500. The [generic helpers page](/duck-iam/integrations/server/generic#iamrunadminauthz) lists the exact rule; a user object of yours with an `allowed`, `ok`, `success` or `decision` field is refused too. Return the actor itself, or `engine.can(...)`, never `engine.check(...)`, whose development-mode decision is an object. `true` authorizes and records `actor: undefined` with a one-time `console.warn`. |
+| `authorize` | `(c) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every endpoint, read and write. Only `true` or an actor admits. Anything else is 401: a falsy return, and a truthy one that names no one, such as a number, a blank string, an engine decision, an `Error`, or a `Response`, a 403 one included. It must say who acts: `{ id }`, `{ sub }` or `{ userId }`, or an object `getMutationActor` names someone in. A bare string, a subject id included, is refused unless `allowStringActor` is `true`, and so are `{}`, `{ error: 'forbidden' }` and an object of a class such as a `Map` or a `pg` result. A throw is 500. The [generic helpers page](/duck-iam/integrations/server/generic#iamrunadminauthz) lists the exact rule; a user object of yours with an `allowed`, `ok`, `success` or `decision` field is refused too. Return the actor itself, or `engine.can(...)`, never `engine.check(...)`, whose development-mode decision is an object. `true` authorizes and records `actor: undefined` with a one-time `console.warn`. |
 | `csrfCheck` | `((c) => boolean \| Promise<boolean>) \| false` | `iamDefaultCsrfCheck` | Runs on **every** admin request, reads included. `false` disables the phase. |
 | `onUnauthorized` | `(c) => Response` | `c.json({ error: 'Unauthorized' }, 401)` | Replaces the response to a refused `authorize`. |
 | `onError` | `(err, c) => Response` | `c.json({ error: 'Internal server error' }, 500)` | Wraps a throwing `authorize` or handler. |
 | `onAdminMutation` | `IamAdminAudit.Hook` | none | Fire-and-forget, fires on success and failure, never on GET. |
-| `getMutationActor` | `(actor: IamAdminActor) => string \| undefined` | none | Names the caller for `engine.admin`, which the adapters store as `created_by` / `updated_by`. A string from `authorize` is used without it; an object names nobody until this picks the field. An object of a class from `authorize`, such as a user entity, is admitted only when this names someone in it, so it is called once more to admit it. An async one is awaited, and one that throws or rejects refuses the write. |
+| `getMutationActor` | `(actor: IamAdminActor) => string \| undefined` | none | Names the caller for `engine.admin`, which the adapters store as `created_by` / `updated_by`. Without it a plain object is named by its `id`, `sub` or `userId`, and a string, where `allowStringActor` lets one in, by itself. Set, it decides for every object `authorize` answers: one it names no one in is refused with 401. So it runs at the gate, on reads too, and once more before a write. An async one is awaited, and one that throws or rejects refuses the write. |
+| `allowStringActor` | `boolean` | `false` | Lets `authorize` answer a bare string, taken as the caller's subject id. Only `true` turns it on. Off, every string is refused, since `'denied'`, a role id and a claim sent as text look like a subject id. Text that reads as a claim, such as `'false'` or `'0'`, is refused even when it is on. |
 | `redactPath` | `(path: string) => string` | identity | Rewrites `event.path` before the hook. |
 | `onAuditHookError` | `(err, event) => void` | `console.error` | Sink for a throwing hook. |
 | `includeErrorMessage` | `boolean` | `false` | `event.error` becomes `err.message` instead of the class name. |
@@ -502,7 +503,7 @@ const opts: IamHono.IOptions = {
 }
 
 const adminAuth: IamHono.IAdminAuthorize = (c) =>
-  c.req.header('x-admin-token') === ADMIN_TOKEN ? 'admin-token' : false
+  c.req.header('x-admin-token') === ADMIN_TOKEN ? { id: 'admin-token' } : false
 ```
 
 The namespace is type-only and costs nothing at runtime.

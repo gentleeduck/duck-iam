@@ -53,7 +53,7 @@ const ADAPTERS: readonly (readonly [string, (body: unknown) => Promise<unknown>]
       }
       const events: { targetId?: unknown }[] = []
       iamAdminRouter(makeEngine(), {
-        authorize: () => 'admin-1',
+        authorize: () => ({ id: 'admin-1' }),
         onAdminMutation: (e) => {
           events.push(e)
         },
@@ -82,7 +82,7 @@ const ADAPTERS: readonly (readonly [string, (body: unknown) => Promise<unknown>]
       }
       const events: { targetId?: unknown }[] = []
       iamBindAdminRouter(router as never, makeEngine(), {
-        authorize: () => 'admin-1',
+        authorize: () => ({ id: 'admin-1' }),
         csrfCheck: false,
         onAdminMutation: (e) => {
           events.push(e)
@@ -109,7 +109,7 @@ const ADAPTERS: readonly (readonly [string, (body: unknown) => Promise<unknown>]
     async (body) => {
       const events: { targetId?: unknown }[] = []
       const h = createIamAdminHandlers(makeEngine(), {
-        authorize: () => 'admin-1',
+        authorize: () => ({ id: 'admin-1' }),
         onAdminMutation: (e) => {
           events.push(e)
         },
@@ -133,7 +133,7 @@ const ADAPTERS: readonly (readonly [string, (body: unknown) => Promise<unknown>]
     async (body) => {
       const events: { targetId?: unknown }[] = []
       const ops = createIamAdminOperations(makeEngine(), {
-        authorize: () => 'admin-1',
+        authorize: () => ({ id: 'admin-1' }),
         onAdminMutation: (e) => {
           events.push(e)
         },

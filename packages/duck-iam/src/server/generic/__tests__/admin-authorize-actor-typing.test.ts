@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { IamExpress } from '../../express'
 import type { IamHono } from '../../hono'
 import type { IamNest } from '../../nest'
@@ -62,8 +62,20 @@ describe('an admin authorize may return the actor, in the type as well as at run
     expect(result).toEqual({ phase: 'ok', actor: { id: 'admin-7', role: 'admin' } })
   })
 
-  it('a subject id is an actor', async () => {
-    expect(await iamRunAdminAuthz(WITH_USER, null, expressSubjectId)).toEqual({ phase: 'ok', actor: 'admin-7' })
+  it('a subject id is an actor when the router opts in with allowStringActor', async () => {
+    expect(await iamRunAdminAuthz(WITH_USER, null, expressSubjectId, { allowStringActor: true })).toEqual({
+      phase: 'ok',
+      actor: 'admin-7',
+    })
+  })
+
+  it('a bare subject id is refused by default, since a string cannot show it names someone', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      expect(await iamRunAdminAuthz(WITH_USER, null, expressSubjectId)).toEqual({ phase: 'unauthorized' })
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('an async gate is an actor', async () => {
@@ -80,8 +92,11 @@ describe('an admin authorize may return the actor, in the type as well as at run
 
   it('the type and the runtime predicate agree on what names someone', () => {
     // `iamIsNameableActor` is the runtime half of `IamAdminActor`, so the two must agree.
-    const nameable: IamAdminAuthzAnswer[] = ['admin-7', { id: 'admin-7' }]
+    const nameable: IamAdminAuthzAnswer[] = [{ id: 'admin-7' }, { sub: 'admin-7' }]
     for (const value of nameable) expect(iamIsNameableActor(value), `${String(value)} should name someone`).toBe(true)
+    // A string satisfies the type, and names someone only where the router opts in.
+    expect(iamIsNameableActor('admin-7')).toBe(false)
+    expect(iamIsNameableActor('admin-7', { allowStringActor: true })).toBe(true)
     // An array satisfies `object` but names no one; the type cannot express that exclusion.
     expect(iamIsNameableActor([])).toBe(false)
     for (const value of [true, false, null, undefined, '', '   '] as IamAdminAuthzAnswer[]) {

@@ -294,7 +294,7 @@ If the subject or the policies fail to load, the whole map comes back all-`false
 import { type ExpressRouterLike, iamAdminRouter } from '@gentleduck/iam/server/express'
 
 const createAdmin = iamAdminRouter(engine, {
-  authorize: (req) => (req.user?.isPlatformAdmin === true ? req.user.id : false),
+  authorize: (req) => (req.user?.isPlatformAdmin === true ? { id: req.user.id } : false),
   onAdminMutation: (event) => auditLog.write(event),
   redactPath: (path) => path.replace(/(\/subjects\/)[^/]+/, '$1:id'),
 })
@@ -346,7 +346,12 @@ app.patch(
 )
 
 const admin = new Hono()
-iamBindAdminRouter(admin, engine, { authorize: (c) => platformAdminId(c) })
+iamBindAdminRouter(admin, engine, {
+  authorize: (c) => {
+    const id = platformAdminId(c)
+    return id ? { id } : false
+  },
+})
 app.route('/api/iam-admin', admin)
 ```
 

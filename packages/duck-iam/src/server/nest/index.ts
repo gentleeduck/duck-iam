@@ -17,7 +17,6 @@ import {
   type IamAdminAuthzAnswer,
   type IamResourceAttributesContext,
   iamActionForMethod,
-  iamAdminAuthzOptionsFor,
   iamAuditIdOf,
   iamDefaultResource,
   iamExtractEnvironment,
@@ -145,11 +144,11 @@ export namespace IamNest {
   }
 
   /**
-   * Required admin gate. `true` or an actor (a subject id, or an object that names the caller) lets the operation
+   * Required admin gate. `true` or an actor (an object that names the caller, such as `{ id }`) lets the operation
    * proceed; anything else refuses it through `onUnauthorized` (401), a decision or a returned `UnauthorizedException`
    * included, and a throw goes to `onError` (500).
-   * Prefer returning the actor over `true`, so the audit event and the write itself record who acted; a string
-   * answer also reaches `engine.admin`. See {@link IamAdminAuthzAnswer}, `iamIsNameableActor` and `getMutationActor`.
+   * Prefer returning the actor over `true`, so the audit event and the write itself record who acted. A bare
+   * string is refused unless `allowStringActor` is `true`. See `iamIsNameableActor` and `getMutationActor`.
    */
   export type IAdminAuthorize = (request: NestRequest) => IamAdminAuthzAnswer | Promise<IamAdminAuthzAnswer>
 
@@ -162,10 +161,17 @@ export namespace IamNest {
     /**
      * Names the caller for `engine.admin`, which reaches the adapter's `created_by` / `updated_by`.
      * A string `authorize` answer is forwarded without this; an object one names no one until this picks the field.
-     * SECURITY: an object of a class, such as a user entity, is admitted only when this names someone in it, so it is
-     * called once more for that. One it names no one in, such as a `pg` result with no rows, is refused with 401.
+     * SECURITY: when set, it decides for every object `authorize` answers: one it names no one in, such as a `pg`
+     * result with no rows, is refused with 401. So it is called once more for that, before the write.
      */
     getMutationActor?: (actor: IamAdminActor) => string | undefined
+    /**
+     * Lets `authorize` answer a bare string, taken as the caller's subject id. Only `true` turns it on.
+     * SECURITY: off by default, since a string cannot show it names someone: `'denied'`, a role id and a claim sent as
+     * text look like a subject id. Turn it on only when `authorize` returns the subject id and never anything else.
+     * Text that reads as a claim, such as `'false'` or `'0'`, is refused even then.
+     */
+    allowStringActor?: boolean
     /** Defaults to a 401. */
     onUnauthorized?: RequestErrorBuilder
     /** Defaults to a 403. */
@@ -662,10 +668,18 @@ export function createIamAdminOperations<
   if (!opts || typeof opts.authorize !== 'function') {
     throwIamError('IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED', { framework: 'nest', fn: 'createIamAdminOperations' })
   }
-  const { authorize, onAdminMutation, getMutationActor, redactPath, onAuditHookError, includeErrorMessage, csrfCheck } =
-    opts
+  const {
+    allowStringActor,
+    authorize,
+    onAdminMutation,
+    getMutationActor,
+    redactPath,
+    onAuditHookError,
+    includeErrorMessage,
+    csrfCheck,
+  } = opts
   const effectiveCsrfCheck = iamResolveCsrfCheck(csrfCheck)
-  const authzOptions = iamAdminAuthzOptionsFor(engine, getMutationActor)
+  const authzOptions = { allowStringActor: allowStringActor === true, getMutationActor }
 
   const onUnauthorized = opts.onUnauthorized ?? (() => adminHttpError('Unauthorized', 401))
   const onForbidden = opts.onForbidden ?? (() => adminHttpError('Forbidden (CSRF check failed)', 403))

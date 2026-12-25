@@ -70,7 +70,9 @@ import { type ExpressRouterLike, iamAdminRouter, iamGuard } from '@gentleduck/ia
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post') as unknown as RequestHandler, deletePostHandler)
 
 // The admin router takes it twice: for the router it fills, and for the one it returns.
-const createAdmin = iamAdminRouter(engine, { authorize: (req) => (req.user?.role === 'platform-admin' ? req.user.id : false) })
+const createAdmin = iamAdminRouter(engine, {
+  authorize: (req) => (req.user?.role === 'platform-admin' ? { id: req.user.id } : false),
+})
 app.use('/api/access-admin', createAdmin(() => express.Router() as unknown as ExpressRouterLike) as unknown as Router)
 ```
 
@@ -333,8 +335,8 @@ app.use(
   '/api/access-admin',
   adminLimiter,
   iamAdminRouter(engine, {
-    // Return who it is, not `true`: a string names the caller in the audit event and on the write itself.
-    authorize: (req) => (req.user?.role === 'platform-admin' ? req.user.id : false),
+    // Return who it is, not `true`: `{ id }` names the caller in the audit event and on the write itself.
+    authorize: (req) => (req.user?.role === 'platform-admin' ? { id: req.user.id } : false),
     onAdminMutation: (event) => auditLog.write(event),
     redactPath: (p) => p.replace(/(\/subjects\/)[^/]+/, '$1:id'),
   })(Router),
@@ -356,12 +358,13 @@ Mutations write `req.method` and `req.path ?? req.url ?? ''` into the audit even
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `authorize` | `(req) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every endpoint, read and write. Only `true` or an actor admits. Anything else is 401: a falsy return, and a truthy one that names no one, such as a number, a blank string, an engine decision, an `Error` or an object with an `ok` field. Text that reads as a claim, such as `'false'` or `'0'`, and the id of a role the store holds are refused too, and so is an object of a class, such as a `Map` or a `pg` result, unless `getMutationActor` names someone in it. A throw is 500. Return the actor itself, not `true`; see below. |
+| `authorize` | `(req) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every endpoint, read and write. Only `true` or an actor admits. Anything else is 401: a falsy return, and a truthy one that names no one, such as a number, a blank string, an engine decision, an `Error` or an object with an `ok` field. It must say who acts: `{ id }`, `{ sub }` or `{ userId }`, or an object `getMutationActor` names someone in. A bare string, a subject id included, is refused unless `allowStringActor` is `true`, and so are `{}`, `{ error: 'forbidden' }` and an object of a class such as a `Map` or a `pg` result. A throw is 500. Return the actor itself, not `true`; see below. |
 | `csrfCheck` | `((req) => boolean \| Promise<boolean>) \| false` | `iamDefaultCsrfCheck` | Runs on **every** admin request, reads included. `false` disables the phase. |
 | `onUnauthorized` | `(req, res) => void` | `401 { error: 'Unauthorized' }` | Replaces the response to a refused `authorize`. One that has sent nothing a second after it returns gets the default 401; one that throws or rejects hands its error to `onError`. |
 | `onError` | `(err, req, res) => void` | `500 { error: 'Internal server error' }` | Same three-argument shape as the gates, and the same rules: one that has sent nothing a second after it returns gets the default 500, and so does one that fails, whose error is logged. |
 | `onAdminMutation` | `IamAdminAudit.Hook` | none | Fire-and-forget, fires on success and failure, never on GET. |
-| `getMutationActor` | `(actor: IamAdminActor) => string \| undefined` | none | Names the caller for `engine.admin`, which the adapters store as `created_by` / `updated_by`. A string from `authorize` is used without it; an object names nobody until this picks the field. An object of a class from `authorize`, such as a user entity, is admitted only when this names someone in it, so it is called once more to admit it. An async one is awaited, and one that throws or rejects refuses the write. |
+| `getMutationActor` | `(actor: IamAdminActor) => string \| undefined` | none | Names the caller for `engine.admin`, which the adapters store as `created_by` / `updated_by`. Without it a plain object is named by its `id`, `sub` or `userId`, and a string, where `allowStringActor` lets one in, by itself. Set, it decides for every object `authorize` answers: one it names no one in is refused with 401. So it runs at the gate, on reads too, and once more before a write. An async one is awaited, and one that throws or rejects refuses the write. |
+| `allowStringActor` | `boolean` | `false` | Lets `authorize` answer a bare string, taken as the caller's subject id. Only `true` turns it on. Off, every string is refused, since `'denied'`, a role id and a claim sent as text look like a subject id. Text that reads as a claim, such as `'false'` or `'0'`, is refused even when it is on. |
 | `redactPath` | `(path: string) => string` | identity | Rewrites `event.path` before the hook. |
 | `onAuditHookError` | `(err, event) => void` | `console.error` | Sink for a throwing hook. |
 | `includeErrorMessage` | `boolean` | `false` | `event.error` becomes `err.message` instead of the class name. |
@@ -381,7 +384,7 @@ All six routes (the two GETs included) run `iamDefaultCsrfCheck` **before** `aut
 </Callout>
 
 <Callout tone="warning" title="Return the actor, not true">
-`authorize` may return an actor (a non-blank string, or an object identifying someone), `true`, or `false`. The first two authorize, but only an actor is recorded as `event.actor`: `true` records `actor: undefined`, plus a one-time `console.warn`. An audit trail that names `true` as the person who changed a policy cannot attribute the mutation to anybody.
+`authorize` may return an actor (an object that says who acts, such as `{ id: req.user.id }`, or a subject id as a string when `allowStringActor` is `true`), `true`, or `false`. The first two authorize, but only an actor is recorded as `event.actor`: `true` records `actor: undefined`, plus a one-time `console.warn`. An audit trail that names `true` as the person who changed a policy cannot attribute the mutation to anybody.
 </Callout>
 
 <Callout tone="warning" title="Refuse in onUnauthorized, not in authorize">
@@ -389,7 +392,7 @@ All six routes (the two GETs included) run `iamDefaultCsrfCheck` **before** `aut
 </Callout>
 
 <Callout tone="warning" title="An engine decision is not a yes">
-Anything other than `true` or an actor is refused with 401, and the first such answer logs a one-time `console.warn` that names the shape and the fix. That covers `42`, `[]`, `'   '`, text that reads as a claim such as `'false'` or `'0'`, and the id of a role the store holds, as `req.user.role` answers, which authorized up to 6.0.0 because they are truthy, and every object that answers rather than names someone: an engine decision, an `explain()` result, a `permissions()` map, an `Error`, `new Boolean(false)`, and any object with an `allowed`, `ok`, `success` or `decision` field. The [generic helpers page](/duck-iam/integrations/server/generic#iamrunadminauthz) lists the exact rule. A development-mode engine's `check()` answers a decision even when it denies, so `authorize: (req) => engine.check(...)` let every caller in. Return `engine.can(...)`, which is a boolean in both modes, or the subject id when it allows, so the audit event names the caller. An object of a class, such as a `Map`, a `pg` query result or a user entity, is refused unless `getMutationActor` names someone in it. A user object of your own with one of those fields is refused too: return its id.
+Anything other than `true` or an actor is refused with 401, and the first such answer logs a one-time `console.warn` that names the shape and the fix. That covers `42`, `[]`, a bare string unless `allowStringActor` is `true` (so `'false'`, `'denied'` and the role `req.user.role` answers), `{}` and `{ error: 'forbidden' }`, which authorized up to 6.0.0 because they are truthy, and every object that answers rather than names someone: an engine decision, an `explain()` result, a `permissions()` map, an `Error`, `new Boolean(false)`, and any object with an `allowed`, `ok`, `success` or `decision` field. The [generic helpers page](/duck-iam/integrations/server/generic#iamrunadminauthz) lists the exact rule. A development-mode engine's `check()` answers a decision even when it denies, so `authorize: (req) => engine.check(...)` let every caller in. Return `engine.can(...)`, which is a boolean in both modes, or `{ id }` when it allows, so the audit event names the caller. An object of a class, such as a `Map`, a `pg` query result or a user entity, is refused unless `getMutationActor` names someone in it. A user object of your own with one of those fields is refused too: return `{ id }`.
 </Callout>
 
 ## API reference
@@ -411,7 +414,8 @@ const opts: IamExpress.IOptions<'org-acme' | 'org-globex'> = {
   getScope: (req) => (req.params?.org === 'acme' ? 'org-acme' : undefined),
 }
 
-const adminAuth: IamExpress.IAdminAuthorize = (req) => (req.user?.role === 'platform-admin' ? req.user.id : false)
+const adminAuth: IamExpress.IAdminAuthorize = (req) =>
+  req.user?.role === 'platform-admin' ? { id: req.user.id } : false
 ```
 
 The namespace is type-only and costs nothing at runtime.

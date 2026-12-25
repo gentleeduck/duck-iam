@@ -1308,12 +1308,12 @@ describe('a failing Express hook neither stops the process nor leaves the reques
       async (_kind, onError) => {
         const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
         try {
-          const { call, engine, res } = mount({ authorize: () => 'root', onError })
+          const { call, engine, res } = mount({ authorize: () => ({ id: 'root' }), onError })
           vi.spyOn(engine.admin, 'listPolicies').mockRejectedValue(new Error('db down'))
           expect(await call('GET /policies')).toEqual(CLEAN)
           expect([res.statusCode, res.body]).toEqual([500, { error: 'Internal server error' }])
 
-          const write = mount({ authorize: () => 'root', onError })
+          const write = mount({ authorize: () => ({ id: 'root' }), onError })
           vi.spyOn(write.engine.admin, 'assignRole').mockRejectedValue(new Error('db down'))
           const grant = { body: { roleId: 'editor' }, params: { id: 'user-1' } }
           expect(await write.call('POST /subjects/:id/roles', grant)).toEqual(CLEAN)
@@ -1468,7 +1468,7 @@ describe('an Express hook that answers nothing still answers the request', () =>
     it.each(SILENT)(
       '%s onError that answers nothing when the store throws gets the default 500',
       async (_k, onError) => {
-        const res = await call({ authorize: () => 'root', onError }, 'GET /policies')
+        const res = await call({ authorize: () => ({ id: 'root' }), onError }, 'GET /policies')
         expect([res.statusCode, res.body]).toEqual([500, { error: 'Internal server error' }])
       },
     )
@@ -2297,7 +2297,7 @@ describe('an Express request the app already answered gets no second answer, and
         post: vi.fn(record('POST')),
         put: vi.fn(record('PUT')),
       }
-      iamAdminRouter(engine, { authorize: () => 'admin-1', csrfCheck: false, ...opts })(() => router as never)
+      iamAdminRouter(engine, { authorize: () => ({ id: 'admin-1' }), csrfCheck: false, ...opts })(() => router as never)
       const call = (key: string, req: object, res: ReturnType<typeof makeNodeRes>) =>
         settle(() =>
           handlers[key]?.({ headers: JSON_TYPE, method: key.split(' ')[0], res, ...req } as never, res as never),
@@ -2308,7 +2308,7 @@ describe('an Express request the app already answered gets no second answer, and
     /** `authorize` reusing an Express `requireAdmin`: it answers 403 itself, then hands back who asked. */
     const answeringAuthorize = (req: { res: ReturnType<typeof makeNodeRes> }) => {
       answerFirst(req.res, 403)
-      return 'mallory'
+      return { id: 'mallory' }
     }
 
     it('runs no write after authorize answered the request itself', async () => {
@@ -2338,12 +2338,16 @@ describe('an Express request the app already answered gets no second answer, and
 
     it('runs no write after getMutationActor answered the request itself', async () => {
       const res = makeNodeRes()
-      const getMutationActor = (actor: unknown) => {
-        answerFirst(res, 403)
-        return typeof actor === 'string' ? actor : undefined
+      // The gate asks `getMutationActor` first; it answers on its second call, the one before the write.
+      let calls = 0
+      const getMutationActor = () => {
+        calls += 1
+        if (calls === 2) answerFirst(res, 403)
+        return 'admin-1'
       }
-      const { call, engine } = mount({ getMutationActor: getMutationActor as never })
+      const { call, engine } = mount({ getMutationActor })
       expect(await call('PUT /policies', { body: POLICY }, res)).toEqual(CLEAN)
+      expect(calls).toBe(2)
       expect([res.statusCode, res.body]).toEqual([403, { moved: true }])
       expect(await engine.admin.getPolicy('p-mallory')).toBeNull()
     })
