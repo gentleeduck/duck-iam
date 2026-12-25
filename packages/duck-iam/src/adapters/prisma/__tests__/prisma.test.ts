@@ -1555,6 +1555,28 @@ describe('a grant batch on a database that compares ids without case or accents'
     expect(grants()).toEqual([])
   })
 
+  // SECURITY: without the key nothing takes a deleted role's grants away. The check after the writes threw at the first
+  // role it found gone, so the grants of a second one stayed, and came back with a role saved later under that id.
+  it('takes away the grants of every role of the batch deleted while it wrote, then refuses it', async () => {
+    const mock = withTransactions(makePrismaMock({ foreignKeys: false }))
+    const adapter = new IamPrismaAdapter(mock)
+    for (const id of ['editor', 'viewer']) await adapter.saveRole(role(id))
+    const create = mock.accessAssignment.create.getMockImplementation()!
+    mock.accessAssignment.create.mockImplementation(async (args) => {
+      const row = await create(args)
+      if (row.subjectId === 'bob')
+        for (const id of ['editor', 'viewer']) await mock.accessRole.deleteMany({ where: { id } })
+      return row
+    })
+    const err = await adapter
+      .assignRoleMany([
+        { roleId: 'editor', subjectId: 'alice' },
+        { roleId: 'viewer', subjectId: 'bob' },
+      ])
+      .catch((e: unknown) => e)
+    expect([hasIamErrorCode(err, 'IAM_ROLE_NOT_FOUND'), mock.grantRows.read()]).toEqual([true, []])
+  })
+
   it('CONTROL: grants a batch of distinct subjects in one transaction, and reports the rows it wrote', async () => {
     const { adapter, engine, grants, transactions } = await setup()
     await adapter.assignRole('carol', 'viewer')

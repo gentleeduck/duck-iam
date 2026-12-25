@@ -682,12 +682,15 @@ export class IamPrismaAdapter<
     for (const subjectId of subjectIds) await this._refuseOtherSpellingOfSubject(subjectId)
     const created = await this._inTransaction((adapter) => adapter._createGrants(rows, subjectIds.length > 1))
     // SECURITY: as in `assignRole`, read after the writes are committed. A role deleted since its lookup leaves grants
-    // without a role where no key refuses them, and they go to their holders again with a role created later.
+    // without a role where no key refuses them, and they go to their holders again with a role created later. Every
+    // role is read before the refusal, so the grants of each one gone are taken away, not only the first one's.
+    let gone = false
     for (const roleId of roleIds) {
       if (await this._roleIsStored(roleId)) continue
       await this._prisma.accessAssignment.deleteMany({ where: { roleId } })
-      throw iamUnknownRoleError('prisma')
+      gone = true
     }
+    if (gone) throw iamUnknownRoleError('prisma')
     return created
   }
 
