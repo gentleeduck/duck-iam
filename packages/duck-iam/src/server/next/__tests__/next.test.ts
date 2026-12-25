@@ -743,3 +743,98 @@ describe('a Next extractor that is async in plain JavaScript is awaited', () => 
     },
   )
 })
+
+// SECURITY: Next decodes the params a handler acts on, `%72oot` to `root`, and leaves `req.url` encoded. `authorize` saw
+// only the Request, so a gate that read the target from the URL let `/subjects/%72oot/...` act on `root`. A gate that
+// read `req.json()` used the body up, and the write then answered 400 MALFORMED_JSON.
+describe('the Next admin authorize sees what the handler acts on', () => {
+  const URL_BASE = 'https://example.com/api/admin'
+  function jsonReq(method: string, path: string, body?: unknown): Request {
+    const init: RequestInit = { method }
+    if (body !== undefined) {
+      init.headers = { 'content-type': 'application/json' }
+      init.body = JSON.stringify(body)
+    }
+    return new Request(`${URL_BASE}${path}`, init)
+  }
+
+  it('passes the decoded params and the operation, so a gate on the target holds', async () => {
+    const engine = makeEngine()
+    const revoke = vi.spyOn(engine.admin, 'revokeRole').mockResolvedValue(undefined)
+    const authorize = vi.fn((_req: Request, ctx: { operation: string; params: Record<string, unknown> }) =>
+      ctx.params.id === 'root' ? false : { id: 'alice' },
+    )
+    const h = createIamAdminHandlers(engine, { authorize, csrfCheck: false })
+    const res = await h.revokeRole(jsonReq('DELETE', '/subjects/%72oot/roles/platform-admin'), {
+      params: Promise.resolve({ id: 'root', roleId: 'platform-admin' }),
+    })
+    expect(res.status).toBe(401)
+    expect(revoke).not.toHaveBeenCalled()
+    expect(authorize.mock.calls[0]?.[1]).toEqual({
+      operation: 'revokeRole',
+      params: { id: 'root', roleId: 'platform-admin' },
+    })
+  })
+
+  it('names each operation', async () => {
+    const engine = makeEngine()
+    vi.spyOn(engine.admin, 'revokeRole').mockResolvedValue(undefined)
+    vi.spyOn(engine.admin, 'assignRole').mockResolvedValue(undefined)
+    const seen: string[] = []
+    const h = createIamAdminHandlers(engine, {
+      authorize: (_req, ctx) => {
+        seen.push(ctx.operation)
+        return { id: 'alice' }
+      },
+      csrfCheck: false,
+    })
+    await h.listPolicies(jsonReq('GET', '/policies'), { params: {} })
+    await h.listRoles(jsonReq('GET', '/roles'), { params: {} })
+    await h.savePolicy(jsonReq('PUT', '/policies', { algorithm: 'deny-overrides', id: 'p', name: 'P', rules: [] }), {
+      params: {},
+    })
+    await h.saveRole(jsonReq('PUT', '/roles', { id: 'r', name: 'R', permissions: [] }), { params: {} })
+    await h.assignRole(jsonReq('POST', '/subjects/u/roles', { roleId: 'viewer' }), { params: { id: 'u' } })
+    await h.revokeRole(jsonReq('DELETE', '/subjects/u/roles/viewer'), { params: { id: 'u', roleId: 'viewer' } })
+    expect(seen).toEqual(['listPolicies', 'listRoles', 'savePolicy', 'saveRole', 'assignRole', 'revokeRole'])
+  })
+
+  it('a gate that reads req.json() leaves the body for the write', async () => {
+    const engine = makeEngine()
+    const assign = vi.spyOn(engine.admin, 'assignRole').mockResolvedValue(undefined)
+    const h = createIamAdminHandlers(engine, {
+      authorize: async (req) => ((await req.json()) as { roleId?: string }).roleId === 'viewer' && { id: 'alice' },
+      csrfCheck: false,
+    })
+    const res = await h.assignRole(jsonReq('POST', '/subjects/u/roles', { roleId: 'viewer' }), { params: { id: 'u' } })
+    expect(res.status).toBe(200)
+    expect(assign).toHaveBeenCalledWith('u', 'viewer', undefined, { actor: 'alice' })
+  })
+
+  it('the write acts on the params the gate saw, not on ones the gate changed', async () => {
+    const engine = makeEngine()
+    const revoke = vi.spyOn(engine.admin, 'revokeRole').mockResolvedValue(undefined)
+    const h = createIamAdminHandlers(engine, {
+      authorize: (_req, ctx) => {
+        Reflect.set(ctx.params, 'id', 'someone-else')
+        return { id: 'alice' }
+      },
+      csrfCheck: false,
+    })
+    await h.revokeRole(jsonReq('DELETE', '/subjects/u/roles/viewer'), { params: { id: 'u', roleId: 'viewer' } })
+    expect(revoke.mock.calls.every((c) => c[0] === 'u')).toBe(true)
+  })
+
+  it('params that reject reach onError before authorize runs, and nothing is written', async () => {
+    const engine = makeEngine()
+    const revoke = vi.spyOn(engine.admin, 'revokeRole').mockResolvedValue(undefined)
+    const authorize = vi.fn(() => ({ id: 'alice' }))
+    const h = createIamAdminHandlers(engine, { authorize, csrfCheck: false })
+    const res = await h.revokeRole(jsonReq('DELETE', '/subjects/u/roles/viewer'), {
+      params: Promise.reject(new Error('params failed')),
+    })
+    expect(res.status).toBe(500)
+    expect(authorize).not.toHaveBeenCalled()
+    expect(revoke).not.toHaveBeenCalled()
+  })
+})

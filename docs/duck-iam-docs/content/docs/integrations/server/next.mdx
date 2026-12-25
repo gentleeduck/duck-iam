@@ -576,7 +576,7 @@ export const DELETE = h.revokeRole
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `authorize` | `(req) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every handler, read and write. Only `true` or an actor admits. Anything else is 401: a falsy return, and a truthy one that names no one, such as a number, a blank string, an engine decision, an `Error`, or a `Response`, a 403 one included. It must say who acts: `{ id }`, `{ sub }` or `{ userId }`, or an object `getMutationActor` names someone in. A bare string, a subject id included, is refused unless `allowStringActor` is `true`, and so are `{}`, `{ error: 'forbidden' }` and an object of a class such as a `Map` or a `pg` result. A throw is 500. The [generic helpers page](/duck-iam/integrations/server/generic#iamrunadminauthz) lists the exact rule; a user object of yours with an `allowed`, `ok`, `success` or `decision` field is refused too. Return the actor itself, or `engine.can(...)`, never `engine.check(...)`, whose development-mode decision is an object. `true` authorizes and records `actor: undefined` with a one-time `console.warn`. |
+| `authorize` | `(req, { operation, params }) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>` | **required** | Runs on every handler, read and write. `operation` names the handler, such as `'revokeRole'`, and `params` is a frozen copy of the route params as Next decoded them: read the target from there, not from `req.url`, which Next leaves encoded. The handler reads the body from a copy taken before `authorize` runs, so `authorize` may read `req.json()`. Only `true` or an actor admits. Anything else is 401: a falsy return, and a truthy one that names no one, such as a number, a blank string, an engine decision, an `Error`, or a `Response`, a 403 one included. It must say who acts: `{ id }`, `{ sub }` or `{ userId }`, or an object `getMutationActor` names someone in. A bare string, a subject id included, is refused unless `allowStringActor` is `true`, and so are `{}`, `{ error: 'forbidden' }` and an object of a class such as a `Map` or a `pg` result. A throw is 500. The [generic helpers page](/duck-iam/integrations/server/generic#iamrunadminauthz) lists the exact rule; a user object of yours with an `allowed`, `ok`, `success` or `decision` field is refused too. Return the actor itself, or `engine.can(...)`, never `engine.check(...)`, whose development-mode decision is an object. `true` authorizes and records `actor: undefined` with a one-time `console.warn`. |
 | `csrfCheck` | `((req) => boolean \| Promise<boolean>) \| false` | `iamDefaultCsrfCheck` | Runs on **every** admin request, reads included. `false` disables the phase. Only `false` turns it off: any other value that is neither a function nor a boolean, such as `''`, `0` or `null`, throws `IAM_SERVER_OPTION_INVALID` when the router is built, and `true` is the default check. Up to 6.0.0 `''`, `0` and `NaN` turned it off. |
 | `onUnauthorized` | `(req) => Response` | `401 { error: 'Unauthorized' }` | Replaces the response to a refused `authorize`. |
 | `onError` | `(err, req) => Response` | `500 { error: 'Internal server error' }` | Wraps a throwing `authorize`, param resolution, or handler. |
@@ -586,6 +586,8 @@ export const DELETE = h.revokeRole
 | `redactPath` | `(path: string) => string` | identity | Rewrites `event.path` before the hook. |
 | `onAuditHookError` | `(err, event) => void` | `console.error` | Sink for a throwing hook. |
 | `includeErrorMessage` | `boolean` | `false` | `event.error` becomes `err.message` instead of the class name. |
+
+Up to 6.0.0 `authorize` got only the Request, before the params were read. Next decodes the params a handler acts on, so for `DELETE /api/admin/subjects/%72oot/roles/platform-admin` the write acts on `root` while `req.url` still says `%72oot`, and a gate that read the target from the URL let it through. A gate that read `req.json()` used the body up, and the write then answered `400` with `MALFORMED_JSON`. Params that reject now reach `onError` before `authorize` runs.
 
 `csrfCheck`, `redactPath`, `onAuditHookError` and `includeErrorMessage` are the shared `IamAdminAudit.IOptions`; their exact semantics, the event shape, and the CSRF predicate are documented once on the [generic helpers page](/duck-iam/integrations/server/generic).
 
@@ -620,7 +622,8 @@ Rate limiting is out of scope; put it in `middleware.ts` in front of `/api/admin
 | `createIamAdminHandlers(engine, opts)` | function | Six pre-bound admin route handlers |
 | `IamNext.IWithAccessOptions<TScope, TAction, TResource>` | interface | `getUserId`, `getEnvironment`, `scope`, `getScope`, `getResourceId`, `getResourceAttributes`, `onError` |
 | `IamNext.IMiddlewareOptions<TAction, TResource, TScope>` | interface | `rules`, `getUserId`, `getEnvironment`, `getResourceId`, `getScope`, `getResourceAttributes`, `onDenied`, `onUnauthorized`, `onError` |
-| `IamNext.IAdminAuthorize` | type | `(req) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>`: an actor, a boolean, or nothing |
+| `IamNext.IAdminAuthorize` | type | `(req, ctx) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>`: an actor, a boolean, or nothing |
+| `IamNext.IAdminAuthorizeContext` | interface | `{ operation, params }`, what the handler is about to do |
 | `IamNext.IAdminOptions` | interface | `authorize` plus `onUnauthorized`, `onError`, `onAdminMutation`, `getMutationActor`, and `IamAdminAudit.IOptions` |
 
 ```ts

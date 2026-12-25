@@ -156,8 +156,25 @@ export namespace IamNext {
    * proceed; anything else refuses it with 401, a decision, a `Response` or an `Error` included, and a throw is a 500.
    * Prefer returning the actor over `true`, so the audit event and the write itself record who acted. A bare
    * string is refused unless `allowStringActor` is `true`. See `iamIsNameableActor` and `getMutationActor`.
+   * SECURITY: read the target from `ctx.params`, which Next decoded, not from `req.url`, which it did not: a gate
+   * that reads `/subjects/%72oot/...` from the URL sees `%72oot`, while the write acts on `root`. The handler reads the
+   * body from a copy taken before this runs, so `authorize` may read `req.json()`.
    */
-  export type IAdminAuthorize = (req: Request) => IamAdminAuthzAnswer | Promise<IamAdminAuthzAnswer>
+  export type IAdminAuthorize = (
+    req: Request,
+    ctx: IAdminAuthorizeContext,
+  ) => IamAdminAuthzAnswer | Promise<IamAdminAuthzAnswer>
+
+  /** What an admin handler is about to do, for {@link IAdminAuthorize}. */
+  export interface IAdminAuthorizeContext {
+    /** The handler `authorize` runs for. */
+    readonly operation: 'listPolicies' | 'listRoles' | 'savePolicy' | 'saveRole' | 'assignRole' | 'revokeRole'
+    /**
+     * The route params the handler acts on, as Next decoded them, such as `{ id, roleId }`. A frozen copy: changing it
+     * changes nothing the handler does.
+     */
+    readonly params: Readonly<Record<string, string | string[] | undefined>>
+  }
 
   /** Describes options for {@link createIamAdminHandlers}. `authorize` is required. */
   export interface IAdminOptions extends IamAdminAudit.IOptions {
@@ -642,8 +659,9 @@ export function createIamAdminHandlers<
    */
   const authorizeOrRespond = async (
     req: Request,
+    ctx: IamNext.IAdminAuthorizeContext,
   ): Promise<{ ok: true; actor: IamAdminActor | undefined } | { ok: false; response: Response }> => {
-    const authz = await iamRunAdminAuthz(req, effectiveCsrfCheck, authorize, authzOptions)
+    const authz = await iamRunAdminAuthz(req, effectiveCsrfCheck, (r: Request) => authorize(r, ctx), authzOptions)
     if (authz.phase === 'forbidden') {
       return { ok: false, response: Response.json({ error: 'Forbidden (CSRF check failed)' }, { status: 403 }) }
     }
@@ -652,14 +670,34 @@ export function createIamAdminHandlers<
     return { ok: true, actor: authz.actor }
   }
 
+  /**
+   * The route params, settled, and the frozen copy `authorize` gets. A `ctx` with no params, as a direct call of a read
+   * handler gives, is `{}`. One that rejects throws, for the caller's `onError`.
+   * SECURITY: settled before `authorize`, so the gate sees the target the write acts on, as Express and Hono do.
+   */
+  const settledParams = async <P>(
+    ctx: { params?: Promise<P> | P } | undefined,
+  ): Promise<{ params: P; seen: IamNext.IAdminAuthorizeContext['params'] }> => {
+    const raw = ctx?.params
+    const params = ((isThenable(raw) ? await raw : raw) ?? {}) as P
+    const seen = Object.freeze({ ...(params as object) }) as IamNext.IAdminAuthorizeContext['params']
+    return { params, seen }
+  }
+
   /** Read gate: the same CSRF and `authorize` phase as {@link mutate}, with no audit event. */
   const gate =
-    <P>(fn: (req: Request, ctx: { params: Promise<P> | P }) => Promise<Response>) =>
-    async (req: Request, ctx: { params: Promise<P> | P }): Promise<Response> => {
-      const authz = await authorizeOrRespond(req)
+    (operation: IamNext.IAdminAuthorizeContext['operation'], fn: () => Promise<Response>) =>
+    async (req: Request, ctx?: { params: Promise<unknown> | unknown }): Promise<Response> => {
+      let seen: IamNext.IAdminAuthorizeContext['params']
+      try {
+        ;({ seen } = await settledParams(ctx as { params?: unknown }))
+      } catch (err) {
+        return onError(toError(err), req)
+      }
+      const authz = await authorizeOrRespond(req, { operation, params: seen })
       if (!authz.ok) return authz.response
       try {
-        return await fn(req, ctx)
+        return await fn()
       } catch (err) {
         return onError(toError(err), req)
       }
@@ -668,25 +706,35 @@ export function createIamAdminHandlers<
   /** Mutation gate: the CSRF and `authorize` phase, then an `onAdminMutation` event on success or failure. */
   const mutate =
     <P>(
+      operation: IamNext.IAdminAuthorizeContext['operation'],
       action: IamAdminAudit.Action,
       target: IamAdminAudit.Target,
       getTargetId: ((req: Request, params: P) => string | undefined) | undefined,
       fn: (
         req: Request,
-        ctx: { params: Promise<P> | P },
+        params: P,
         setTargetId: (id: string | undefined) => void,
         who: { actor?: string },
       ) => Promise<Response>,
+      readsBody = false,
     ) =>
     async (req: Request, ctx: { params: Promise<P> | P }): Promise<Response> => {
-      const authz = await authorizeOrRespond(req)
-      if (!authz.ok) return authz.response
-      let resolvedParams: P | undefined
+      let resolvedParams: P
+      let seen: IamNext.IAdminAuthorizeContext['params']
       try {
-        resolvedParams = (isThenable(ctx.params) ? await ctx.params : ctx.params) as P
+        ;({ params: resolvedParams, seen } = await settledParams(ctx))
       } catch (err) {
         return onError(toError(err), req)
       }
+      // SECURITY: the body is read from a copy taken before `authorize`, which may read `req.json()` itself. That used
+      // the body up, and the write answered 400 MALFORMED_JSON. A body something read before this cannot be copied,
+      // and the write reads it as before, refused as unreadable.
+      let bodySource = req
+      if (readsBody && typeof req.clone === 'function' && req.body != null && req.bodyUsed === false) {
+        bodySource = req.clone()
+      }
+      const authz = await authorizeOrRespond(req, { operation, params: seen })
+      if (!authz.ok) return authz.response
       let path = ''
       try {
         path = new URL(req.url).pathname
@@ -699,7 +747,7 @@ export function createIamAdminHandlers<
         actor: authz.actor,
         action,
         target,
-        targetId: resolvedParams !== undefined ? getTargetId?.(req, resolvedParams) : undefined,
+        targetId: getTargetId?.(req, resolvedParams),
         method: req.method,
         path,
         onAdminMutation,
@@ -710,8 +758,8 @@ export function createIamAdminHandlers<
       try {
         return await iamWithAdminAudit(auditCtx, async () =>
           fn(
-            req,
-            { params: resolvedParams as P },
+            bodySource,
+            resolvedParams,
             (id) => {
               auditCtx.targetId = id
             },
@@ -731,27 +779,41 @@ export function createIamAdminHandlers<
     }
 
   return {
-    listPolicies: gate(async () => Response.json(await engine.admin.listPolicies())),
-    listRoles: gate(async () => Response.json(await engine.admin.listRoles())),
-    savePolicy: mutate<Record<string, string>>('replace', 'policy', undefined, async (req, _ctx, setTargetId, who) => {
-      const body = (await iamReadJsonBody(() => req.json())) as AccessControl.IPolicy<TAction, TResource, TRole>
-      setTargetId(iamAuditIdOf(body))
-      await engine.admin.savePolicy(body, who)
-      return Response.json({ ok: true })
-    }),
-    saveRole: mutate<Record<string, string>>('replace', 'role', undefined, async (req, _ctx, setTargetId, who) => {
-      const body = (await iamReadJsonBody(() => req.json())) as AccessControl.IRole<TAction, TResource, TRole, TScope>
-      setTargetId(iamAuditIdOf(body))
-      await engine.admin.saveRole(body, who)
-      return Response.json({ ok: true })
-    }),
+    listPolicies: gate('listPolicies', async () => Response.json(await engine.admin.listPolicies())),
+    listRoles: gate('listRoles', async () => Response.json(await engine.admin.listRoles())),
+    savePolicy: mutate<Record<string, string>>(
+      'savePolicy',
+      'replace',
+      'policy',
+      undefined,
+      async (req, _params, setTargetId, who) => {
+        const body = (await iamReadJsonBody(() => req.json())) as AccessControl.IPolicy<TAction, TResource, TRole>
+        setTargetId(iamAuditIdOf(body))
+        await engine.admin.savePolicy(body, who)
+        return Response.json({ ok: true })
+      },
+      true,
+    ),
+    saveRole: mutate<Record<string, string>>(
+      'saveRole',
+      'replace',
+      'role',
+      undefined,
+      async (req, _params, setTargetId, who) => {
+        const body = (await iamReadJsonBody(() => req.json())) as AccessControl.IRole<TAction, TResource, TRole, TScope>
+        setTargetId(iamAuditIdOf(body))
+        await engine.admin.saveRole(body, who)
+        return Response.json({ ok: true })
+      },
+      true,
+    ),
     assignRole: mutate<{ id: string }>(
+      'assignRole',
       'create',
       'role-assignment',
       (_req, params) => params.id,
-      async (req, ctx, _setTargetId, who) => {
+      async (req, params, _setTargetId, who) => {
         // Validated at the edge, like the other adapters, so the refusal does not depend on the storage adapter.
-        const params = isThenable(ctx.params) ? await ctx.params : ctx.params
         const body: unknown = await iamReadJsonBody(() => req.json())
         const scope = iamOptionalStringField(body, 'scope')
         await engine.admin.assignRole(
@@ -762,13 +824,14 @@ export function createIamAdminHandlers<
         )
         return Response.json({ ok: true })
       },
+      true,
     ),
     revokeRole: mutate<{ id: string; roleId: string }>(
+      'revokeRole',
       'delete',
       'role-assignment',
       (_req, params) => params.id,
-      async (_req, ctx, _setTargetId, who) => {
-        const params = isThenable(ctx.params) ? await ctx.params : ctx.params
+      async (_req, params, _setTargetId, who) => {
         await engine.admin.revokeRole(
           iamRequirePathParam(params?.id, 'id'),
           iamAsRoleLiteral<TRole>(iamRequirePathParam(params?.roleId, 'roleId')),

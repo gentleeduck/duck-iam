@@ -98,3 +98,10 @@ router is built, so the app does not start with it. If your app fails to start a
 when it was this realm's `Promise`. Params from another realm or a polyfill were read as the params themselves, so
 `withIamAccess` checked the request with no id, and a deny keyed on the id did not apply. No supported Next sends
 such params, so this is hardening. Any thenable is now awaited, and one that rejects reaches `onError`.
+
+**The Next admin `authorize` sees the target the handler acts on.** It got only the Request, before the route params
+were read. Next decodes the params, so `DELETE /subjects/%72oot/roles/platform-admin` acts on `root` while `req.url`
+still says `%72oot`, and a gate that read the target from the URL let it through. A gate that read `req.json()` also
+used the body up, and the write answered 400. `authorize` is now called as `authorize(req, { operation, params })`,
+with the decoded params as a frozen copy, and the handler reads the body from a copy taken before `authorize` runs.
+A one-argument `authorize` keeps working. If your gate checks the target, read it from `params`.
