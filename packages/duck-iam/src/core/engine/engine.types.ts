@@ -321,7 +321,14 @@ export namespace IamEngineTypes {
    * @example
    * ```ts
    * const hooks: IamEngineTypes.IHooks = {
-   *   beforeEvaluate: req => ({ ...req, environment: { ...req.environment, hour: new Date().getHours() } }),
+   *   // The hour on the business's clock: the engine knows no time zone, and getHours() reads the server's.
+   *   beforeEvaluate: req => ({
+   *     ...req,
+   *     environment: {
+   *       ...req.environment,
+   *       hour: Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Berlin', hour: 'numeric', hourCycle: 'h23' }).format()),
+   *     },
+   *   }),
    *   onDeny: (req, decision) => console.warn('denied', req, decision.reason),
    * }
    * ```

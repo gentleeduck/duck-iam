@@ -125,17 +125,23 @@ Everything else is wrapped. A throwing `afterEvaluate` cannot rewrite an allow i
 Receives a copy of the request after role normalisation and scope enrichment, and returns the request to evaluate. The engine then closes its roles over `inherits` and merges the scoped roles at its scope again, as the ordering facts above say. Use it for context you cannot trust the caller to supply.
 
 ```ts
+// The hour on the business's clock. `getHours()` reads the server's zone, and `getUTCHours()` UTC.
+const businessHour = (timeZone: string, at = new Date()): number =>
+  Number(new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', hourCycle: 'h23' }).format(at))
+
 const hooks: IamEngineTypes.IHooks = {
   beforeEvaluate: (request) => ({
     ...request,
     environment: {
       ...request.environment,
-      hour: new Date().getHours(),
+      hour: businessHour('Europe/Berlin'),
       country: geoip.lookup(request.environment?.ip)?.country,
     },
   }),
 }
 ```
+
+The engine knows no time zone. A condition on `environment.hour` compares the number you put there, so read it in the zone the policy means, as above. `new Date().getHours()` gives the hour where the server runs, which changes when the app moves to another region or a container runs in UTC.
 
 A spread copies only an object's own fields. If an object you spread is an instance of a class, the getters of that class are not in the copy, and a condition on one of them finds nothing.
 

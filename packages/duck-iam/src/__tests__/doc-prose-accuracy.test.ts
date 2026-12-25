@@ -728,3 +728,23 @@ describe('the cookbook suspension recipe denies every action', () => {
     )
   })
 })
+
+// The hooks page and the IHooks example read the hour with getHours(), in the server's zone, and the cookbook with
+// getUTCHours(). On a server in New York, 20:30 in Berlin passed a 09:00 to 18:00 rule as 14.
+describe('the business-hours samples read the hour on a named clock', () => {
+  it('no sample passes the hour of the server zone or of UTC as environment.hour', async () => {
+    const bad: string[] = []
+    for (const doc of await readerDocs()) {
+      for (const line of fenced(read(doc), true)) {
+        if (/hour:\s*new Date\(\)\.get(UTC)?Hours\(\)/.test(line)) bad.push(`${doc}: ${line.trim()}`)
+      }
+    }
+    for (const line of read('packages/duck-iam/src/core/engine/engine.types.ts').split('\n')) {
+      if (/hour:\s*new Date\(\)\.get(UTC)?Hours\(\)/.test(line)) bad.push(`engine.types.ts: ${line.trim()}`)
+    }
+    expect(bad).toEqual([])
+    const hooks = read('docs/duck-iam-docs/content/docs/advanced/engine/hooks.mdx')
+    expect(hooks).toContain('The engine knows no time zone.')
+    expect(hooks).toContain("hourCycle: 'h23'")
+  })
+})

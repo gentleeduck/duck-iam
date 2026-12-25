@@ -191,7 +191,7 @@ import { access } from './access'
 export const businessHoursPolicy = access
   .definePolicy('business-hours')
   .name('Business hours only')
-  .desc('Allow write operations from 09:00 to 18:00 UTC only')
+  .desc('Allow write operations from 09:00 to 18:00 on the business clock only')
   .rule('allow-in-hours', (r) =>
     r
       .allow()
@@ -214,7 +214,7 @@ await engine.can(
 // -> false, and true at { hour: 12 }
 ```
 
-`when` is AND: both comparisons must hold (`whenAny` is OR). `env('hour', ...)` is shorthand for the dot-path `environment.hour`, read from the `environment` object, the fourth argument to `can()`.
+`when` is AND: both comparisons must hold (`whenAny` is OR). `env('hour', ...)` is shorthand for the dot-path `environment.hour`, read from the `environment` object, the fourth argument to `can()`. The engine knows no time zone, so `hour` is the number you pass: read it on the business's clock, as the [`beforeEvaluate` hook](/duck-iam/advanced/engine/hooks#beforeevaluate) does.
 
 There is no deny rule, and none is needed. A policy that covers a request and allows nothing denies it, so the policy refuses writes at night, and also a check that forgets to pass `hour`. Bob still needs a role that grants the write: the policy can only take away from it. Keep the rule to pairs your roles grant, as here. On a pair no role grants, an allow rule is [a grant to everyone](/duck-iam/core/policies/combining-algorithms#when-no-rule-matched).
 

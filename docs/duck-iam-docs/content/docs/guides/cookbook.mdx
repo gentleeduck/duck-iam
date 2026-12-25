@@ -205,7 +205,11 @@ export const businessHours = access
   )
   .build()
 
-await engine.can('user-bob', 'export', { type: 'report', attributes: {} }, { hour: new Date().getUTCHours() })
+// The hour on the business's clock: the engine knows no time zone, so pass the one the policy means.
+const businessHour = (timeZone: string, at = new Date()): number =>
+  Number(new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', hourCycle: 'h23' }).format(at))
+
+await engine.can('user-bob', 'export', { type: 'report', attributes: {} }, { hour: businessHour('Europe/Berlin') })
 ```
 
 Write a gate as the condition that lets people in, not as the one that keeps them out. A check that forgets `hour` is refused here. With a deny rule for the night and an allow rule for the rest, it would get through.
