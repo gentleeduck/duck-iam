@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { OPTIONAL_METHODS } from '../adapters/__compliance__/optional-support'
 import { IamMemoryAdapter } from '../adapters/memory'
 import { createIam, definePolicy, defineRole, defineRule, IamEngine } from '../core'
-import type { AccessControl } from '../core/types'
+import type { AccessControl, IamPrimitives } from '../core/types'
 import { validatePolicy } from '../core/validate'
 
 type AccessPolicy = AccessControl.IPolicy<string, string, string>
@@ -1279,7 +1279,11 @@ describe('the 6.0.0 changelog says an undefined in subject.roles is denied', () 
       const engine = new IamEngine({
         mode,
         adapter: new IamMemoryAdapter({ roles: [reader] }),
-        hooks: { onError: (err) => codes.push((err as { code?: string }).code ?? '') },
+        hooks: {
+          onError: (err) => {
+            codes.push((err as { code?: string }).code ?? '')
+          },
+        },
       })
       const subject = { id: 'u', roles: [undefined, 'reader'] as never, attributes: {} }
       const decision = await engine.authorize({ subject, action: 'read', resource: { type: 'doc', attributes: {} } })
@@ -1302,7 +1306,7 @@ describe('the clearance sample denies every read the clearance does not reach', 
       `return definePolicy('clearance').name('Clearance')\n${code}\n.build()`,
     )(definePolicy)
     const reader = defineRole('reader').grant('read', 'document').build()
-    const canRead = async (attributes: Record<string, unknown>) => {
+    const canRead = async (attributes: IamPrimitives.Attributes) => {
       const engine = new IamEngine({
         adapter: new IamMemoryAdapter({
           roles: [reader],
@@ -1509,14 +1513,14 @@ describe("the skill's weekend policy denies only the weekend", () => {
       roles: ['editor'],
     })
     const [writes] = new Function('access', `${code}\nreturn [weekdayWrites]`)(access) as [AccessPolicy]
-    const engine = access.createEngine({
+    const engine = new IamEngine({
       adapter: new IamMemoryAdapter({
-        roles: [access.defineRole('editor').grant('create', 'post').build()],
+        roles: [defineRole('editor').grant('create', 'post').build()],
         policies: [writes],
         assignments: { 'user-1': ['editor'] },
       }),
     })
-    const create = (environment: Record<string, unknown>) =>
+    const create = (environment: { dayOfWeek?: number }) =>
       engine.can('user-1', 'create', { type: 'post', attributes: {} }, environment)
     expect(await create({ dayOfWeek: 1 })).toBe(true)
     expect(await create({ dayOfWeek: 5 })).toBe(true)
