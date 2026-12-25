@@ -221,6 +221,10 @@ describe('next middleware: a string rule that can match nothing is refused at se
     ['a named segment', '/orgs/:org/admin', 'matcher-syntax'],
     ['a regex group', '/admin/(.*)', 'matcher-syntax'],
     ['an optional group', '/admin{/:id}', 'matcher-syntax'],
+    ['a Next dynamic segment', '/orgs/[orgId]/admin', 'matcher-syntax'],
+    ['a Next catch-all segment', '/files/[...path]', 'matcher-syntax'],
+    ['a Next optional catch-all segment', '/docs/[[...slug]]', 'matcher-syntax'],
+    ['a named segment inside a segment', '/user-:id', 'matcher-syntax'],
     ['a glob', '/admin/*', 'glob'],
     ['a double glob', '/admin/**', 'glob'],
     ['no leading slash', 'admin', 'no-leading-slash'],
@@ -261,6 +265,7 @@ describe('next middleware: a string rule that can match nothing is refused at se
     ['/a+b'],
     ['/my admin'],
     ['/caf\u00e9'],
+    ['/at/12:30'],
   ])('control: still takes the plain prefix %s', (pattern) => {
     expect(setupError(pattern)).toBeUndefined()
   })
@@ -281,6 +286,27 @@ describe('next middleware: a rule that ends in a slash covers the path without i
     const { can, mw } = makeMiddleware([{ action: 'read', pattern: '/admin/', resource: 'admin' }])
     expect((await mw(new Request('https://example.com/admin')))?.status).toBe(403)
     expect(can).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes the /admin/ rule for /admin only when no other rule matches /admin', async () => {
+    // SECURITY: a lax `/x/` rule listed first must not take `/x` from the strict `/x` rule that decided it before.
+    const { can, mw } = makeMiddleware([
+      { action: 'read', pattern: '/x/', resource: 'public' },
+      { action: 'read', pattern: '/x', resource: 'admin' },
+    ])
+    expect((await mw(new Request('https://example.com/x')))?.status).toBe(403)
+    expect(can).toHaveBeenCalledTimes(1)
+    expect(can.mock.calls[0]?.[2]).toMatchObject({ type: 'admin' })
+  })
+
+  it('control: the rule that matched /x before still decides it alone', async () => {
+    const { can, mw } = makeMiddleware([
+      { action: 'read', pattern: '/x/', resource: 'admin' },
+      { action: 'read', pattern: '/x', resource: 'public' },
+    ])
+    expect(await mw(new Request('https://example.com/x'))).toBeNull()
+    expect(can).toHaveBeenCalledTimes(1)
+    expect(can.mock.calls[0]?.[2]).toMatchObject({ type: 'public' })
   })
 
   it('control: it still checks a path below it, and leaves /administrator alone', async () => {

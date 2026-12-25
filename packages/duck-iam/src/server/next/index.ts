@@ -98,9 +98,10 @@ export namespace IamNext {
     rules: Array<{
       /**
        * A RegExp, or a plain path prefix: `'/admin'` matches `/admin`, `/admin/users` and `/administrator` too. A
-       * prefix that ends in `/`, such as `'/admin/'`, also matches the path without it. A string in Next's matcher
-       * syntax (`'/admin/:path*'`), a glob (`'/admin/*'`) or one without a leading `/` is refused at setup with
-       * `IAM_SERVER_OPTION_INVALID`, since it would match no request.
+       * prefix that ends in `/`, such as `'/admin/'`, also matches the path without it when no other rule matches that
+       * path. A string in Next's matcher syntax (`'/admin/:path*'`), with a dynamic segment (`'/orgs/[orgId]'`), a glob
+       * (`'/admin/*'`) or without a leading `/` is refused at setup with `IAM_SERVER_OPTION_INVALID`, since it would
+       * match no request.
        */
       pattern: string | RegExp
       /** Specifies the required action; inferred from HTTP method when omitted. */
@@ -370,7 +371,7 @@ const PATTERN_FAULTS = {
   'not-a-pattern': 'expected a string path prefix such as "/admin", or a RegExp',
   'no-leading-slash': 'a string pattern is a path prefix and starts with "/", such as "/admin"',
   'matcher-syntax':
-    'a string pattern is a plain path prefix, not Next matcher syntax: write "/admin" for "/admin/:path*", or pass a RegExp',
+    'a string pattern is a plain path prefix, not Next matcher syntax or a dynamic segment: write "/admin" for "/admin/:path*", and pass a RegExp for a segment such as [orgId] or :id',
   glob: 'a string pattern is a plain path prefix and holds no glob: write "/admin" for "/admin/*", or pass a RegExp',
   'not-in-a-pathname':
     'the path a pattern is matched against never holds "?", "#", "%" or "\\": write the path decoded, with no query or fragment',
@@ -386,7 +387,8 @@ function patternFault(pattern: unknown): keyof typeof PATTERN_FAULTS | undefined
   if (pattern instanceof RegExp) return undefined
   if (typeof pattern !== 'string') return 'not-a-pattern'
   if (!pattern.startsWith('/')) return 'no-leading-slash'
-  if (/[(){}]|\/:/.test(pattern)) return 'matcher-syntax'
+  // `:id`, `user-:id`, `[orgId]`, `[...path]` and `[[...slug]]` all name a dynamic segment, which a prefix cannot.
+  if (/[(){}[\]]|:[A-Za-z_]/.test(pattern)) return 'matcher-syntax'
   if (pattern.includes('*')) return 'glob'
   if (/[?#%\\]/.test(pattern)) return 'not-in-a-pathname'
   // The path is matched in the form `iamNormalizePathname` gives it: no `//`, `.` or `..` segment.
@@ -478,20 +480,23 @@ export function createIamNextMiddleware<
   const basePath = opts.basePath?.split('/').filter(Boolean).join('/')
   const ownBasePath = basePath ? `/${basePath}` : undefined
   // SECURITY: Next answers `/admin/` with a redirect to `/admin`, so a `'/admin/'` rule never saw the admin index page.
-  // Such a rule also matches the path without its last `/`, which only adds checks.
+  // Such a rule also matches the path without its last `/`, but only where no rule matches it as before: a `'/x/'` rule
+  // listed first must not take `/x` from the `'/x'` rule that decided it. So it only adds a check where none ran.
   const bare = rules.map((r) =>
     typeof r.pattern === 'string' && r.pattern.length > 1 && r.pattern.endsWith('/')
       ? r.pattern.slice(0, -1)
       : undefined,
   )
   const ruleFor = (path: string) => {
+    let byBare: (typeof rules)[number] | undefined
     for (let i = 0; i < rules.length; i++) {
       const rule = rules[i]
       if (rule === undefined) continue
       const { pattern } = rule
-      if (typeof pattern === 'string' ? path.startsWith(pattern) || path === bare[i] : pattern.test(path)) return rule
+      if (typeof pattern === 'string' ? path.startsWith(pattern) : pattern.test(path)) return rule
+      if (byBare === undefined && path === bare[i]) byBare = rule
     }
-    return undefined
+    return byBare
   }
 
   return async (req: Request): Promise<Response | null> => {

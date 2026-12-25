@@ -54,8 +54,10 @@ that writes `canActivate = iamNestAccessGuard` without the call answers 500 inst
 
 **A Next middleware rule that could match nothing is refused at setup.** This is a security weakness that 6.0.0 has.
 A string `pattern` in `createIamNextMiddleware` is a plain path prefix. One in Next's matcher syntax, such as
-`'/admin/:path*'`, a glob such as `'/admin/*'`, or one without a leading `/` matched no request, and a request that
-matches no rule goes on to the page unchecked. Such a pattern now throws `IAM_SERVER_OPTION_INVALID` when the
-middleware is built, with `meta.detail` naming the rule and what to write instead. A pattern that ends in `/`, such
-as `'/admin/'`, now also matches `/admin`, which Next redirects `/admin/` to. If your app fails to start after the
-upgrade, write the pattern as a prefix such as `'/admin'`, or as a RegExp.
+`'/admin/:path*'`, one with a dynamic segment, such as `'/orgs/[orgId]'` or `'/user-:id'`, a glob such as
+`'/admin/*'`, or one without a leading `/` matched no request, and a request that matches no rule goes on to the page
+unchecked. Such a pattern now throws `IAM_SERVER_OPTION_INVALID` when the middleware is built, with `meta.detail`
+naming the rule and what to write instead. A pattern that ends in `/`, such as `'/admin/'`, now also matches `/admin`,
+which Next redirects `/admin/` to, when no other rule matches `/admin`. If your app fails to start after the upgrade,
+write the pattern as a prefix such as `'/admin'`, or as a RegExp. A literal `:` followed by a letter, as in
+`'/v1/things:batchGet'`, needs a RegExp too.
