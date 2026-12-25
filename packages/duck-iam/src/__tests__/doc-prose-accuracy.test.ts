@@ -1394,3 +1394,33 @@ describe('the typed-config pages say a typo in a deny allows', () => {
     expect(access.validatePolicy(policy).issues.map((i) => i.code)).toEqual(['UNREACHABLE_TARGET'])
   })
 })
+
+// SECURITY: the "Mixing the two" sample validated the admin UI's policy and then saved only the app's own, so the
+// admin's restriction never reached the engine. Saved as it was, a root the admin misspelled passed `valid`, since
+// UNRESOLVABLE_FIELD is a warning, and its deny never fired.
+describe('the mixing sample saves the policy it validated and refuses a field that resolves to nothing', () => {
+  it('saves raw, filters the two warnings, and the warning is what the page says', () => {
+    const page = read('docs/duck-iam-docs/content/docs/advanced/config/comparison.mdx')
+    const code = codeBlocks(page).find((c) => c.includes('await loadPolicyFromAdminUi()')) ?? ''
+    expect(code).toMatch(/await engine\.admin\.savePolicy\(raw as AccessControl\.IPolicy<[^>]*>\)/)
+    expect(code).toContain("i.type === 'error' || i.code === 'UNRESOLVABLE_FIELD' || i.code === 'UNRESOLVABLE_VALUE'")
+    expect(code).not.toContain('if (!check.valid)')
+    const typo = validatePolicy({
+      id: 'suspension',
+      name: 'Suspension',
+      algorithm: 'deny-overrides',
+      rules: [
+        {
+          id: 'suspended-nothing',
+          effect: 'deny',
+          priority: 100,
+          actions: ['read'],
+          resources: ['post'],
+          conditions: { all: [{ field: 'subjct.attributes.suspended', operator: 'eq', value: true }] },
+        },
+      ],
+    })
+    expect(typo.valid).toBe(true)
+    expect(typo.issues.map((i) => `${i.type} ${i.code}`)).toEqual(['warning UNRESOLVABLE_FIELD'])
+  })
+})

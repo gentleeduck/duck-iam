@@ -173,7 +173,7 @@ Expect the first compile after the switch to surface real typos. Widen the vocab
 Static policies typed, dynamic policies untyped and validated, both handed to the same engine:
 
 ```ts
-import { createIam } from '@gentleduck/iam'
+import { type AccessControl, createIam } from '@gentleduck/iam'
 
 const access = createIam({
   actions: ['read', 'update'] as const,
@@ -191,12 +191,17 @@ const myPolicy = access
 
 const raw: unknown = await loadPolicyFromAdminUi()
 const check = access.validatePolicy(raw)
-if (!check.valid) throw new Error(check.issues.map((i) => i.message).join('; '))
+// `valid` ignores warnings. A field or a value that resolves to nothing is one, so refuse those here too.
+const refused = check.issues.filter(
+  (i) => i.type === 'error' || i.code === 'UNRESOLVABLE_FIELD' || i.code === 'UNRESOLVABLE_VALUE',
+)
+if (refused.length > 0) throw new Error(refused.map((i) => i.message).join('; '))
 
 await engine.admin.savePolicy(myPolicy)
+await engine.admin.savePolicy(raw as AccessControl.IPolicy<'read' | 'update', 'post'>)
 ```
 
-The typed and untyped builders produce the same `AccessControl.IPolicy` object, so the engine cannot tell them apart. `validatePolicy()` is the boundary that has to hold for the untyped half. Reaching it without `createIam` means importing from `@gentleduck/iam/core/validate`; the root entry point does not re-export the validators.
+The typed and untyped builders produce the same `AccessControl.IPolicy` object, so the engine cannot tell them apart. `validatePolicy()` is the boundary that has to hold for the untyped half, so save the object it checked. Its `valid` is `true` when the only issues are warnings, and a misspelled root such as `subjct.attributes.suspended` is the warning `UNRESOLVABLE_FIELD`: a deny on it never fires. The sample refuses that at the boundary. Reaching it without `createIam` means importing from `@gentleduck/iam/core/validate`; the root entry point does not re-export the validators.
 
 ## Gotchas
 
