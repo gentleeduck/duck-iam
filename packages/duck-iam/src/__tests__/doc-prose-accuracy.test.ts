@@ -646,3 +646,22 @@ describe('the Fastify hook on the generic page reads the route Fastify matched',
     expect(prose).toMatch(/`request\.server` is the plugin that holds the route/)
   })
 })
+
+// SECURITY: the Hono admin sample compared the header with `=== ADMIN_TOKEN`. Unset, the token matched every request
+// that sent no header, and empty, an empty header, so anyone could write policies.
+describe('the admin token samples check the token at startup', () => {
+  it('no sample compares a header with a token through ===, and the Hono sample refuses a short token', async () => {
+    const bad: string[] = []
+    for (const doc of await readerDocs()) {
+      for (const line of fenced(read(doc), true)) {
+        if (/header\([^)]*\)\s*[!=]==|[!=]==\s*\w*TOKEN\b/.test(line)) bad.push(`${doc}: ${line.trim()}`)
+      }
+    }
+    expect(bad).toEqual([])
+    const sample = codeBlocks(read('docs/duck-iam-docs/content/docs/integrations/server/hono.mdx')).find((code) =>
+      code.includes('iamBindAdminRouter(admin, engine, {'),
+    )
+    expect(sample).toMatch(/if \(ADMIN_TOKEN\.length < \d+\) throw/)
+    expect(sample).toContain('timingSafeEqual(sent, ADMIN_TOKEN)')
+  })
+})

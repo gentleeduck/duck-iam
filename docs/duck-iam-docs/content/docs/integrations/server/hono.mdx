@@ -399,12 +399,20 @@ export function iamBindAdminRouter<
 
 ```ts
 import { Hono } from 'hono'
+import { timingSafeEqual } from 'hono/utils/buffer'
+
+// Read once, at startup. Unset or empty, the token would match a request that sends none or an empty one.
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN ?? ''
+if (ADMIN_TOKEN.length < 32) throw new Error('Set ADMIN_TOKEN to a random value of at least 32 characters')
 
 const admin = new Hono()
 
 iamBindAdminRouter(admin, engine, {
   // Return who it is, not `true`: `{ id }` names the caller in the audit event and on the write itself.
-  authorize: (c) => (c.req.header('x-admin-token') === ADMIN_TOKEN ? { id: 'admin-token' } : false),
+  authorize: async (c) => {
+    const sent = c.req.header('x-admin-token')
+    return sent !== undefined && (await timingSafeEqual(sent, ADMIN_TOKEN)) ? { id: 'admin-token' } : false
+  },
   csrfCheck: false, // bearer-token API, no browser involved
   onAdminMutation: (event) => auditLog.write(event),
 })
@@ -412,6 +420,8 @@ iamBindAdminRouter(admin, engine, {
 app.use('/api/access-admin/*', rateLimiter({ windowMs: 60_000, limit: 30 }))
 app.route('/api/access-admin', admin)
 ```
+
+Check the token before the app serves anything. Compared with `===`, an unset `ADMIN_TOKEN` matches every request that sends no header, and an empty one matches an empty header, so anyone could write policies. `timingSafeEqual` takes as long whatever part of the token a guess gets right.
 
 | Endpoint | Engine call | Audit `action` / `target` | `targetId` |
 | --- | --- | --- | --- |
@@ -499,13 +509,17 @@ An isolate is short-lived and may be recycled between requests, so the engine's 
 
 ```ts
 import type { IamHono } from '@gentleduck/iam/server/hono'
+import { timingSafeEqual } from 'hono/utils/buffer'
 
 const opts: IamHono.IOptions = {
   getUserId: (c) => (c.get('userId') as string | undefined) ?? null,
 }
 
-const adminAuth: IamHono.IAdminAuthorize = (c) =>
-  c.req.header('x-admin-token') === ADMIN_TOKEN ? { id: 'admin-token' } : false
+// ADMIN_TOKEN checked at startup, as in the admin router sample above.
+const adminAuth: IamHono.IAdminAuthorize = async (c) => {
+  const sent = c.req.header('x-admin-token')
+  return sent !== undefined && (await timingSafeEqual(sent, ADMIN_TOKEN)) ? { id: 'admin-token' } : false
+}
 ```
 
 The namespace is type-only and costs nothing at runtime.

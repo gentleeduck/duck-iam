@@ -456,7 +456,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | File | Tests | Covers |
 |---|---|---|
-| `__tests__/doc-prose-accuracy.test.ts` | 41 | JSDoc names third-party frameworks correctly |
+| `__tests__/doc-prose-accuracy.test.ts` | 42 | JSDoc names third-party frameworks correctly |
 | `__tests__/docs-import-parity.test.ts` | 8 | documented imports resolve |
 | `__tests__/entrypoint-naming.test.ts` | 25 | every subpath entrypoint is Iam-namespaced |
 | `__tests__/evaluator-fail-open-gate.test.ts` | 9 | the evaluator applies the same fail-open opt-in as the engine |
@@ -470,7 +470,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `__tests__/test-command-partition.test.ts` | 5 | the two test commands partition every test file |
 | `__tests__/test-inventory-freshness.test.ts` | 5 | test inventory stays honest |
 | `__tests__/workers-module-scope.test.ts` | 3 | a Worker that builds the engine and the Redis invalidator at its top level |
-| **Subtotal** | **181** | |
+| **Subtotal** | **182** | |
 
 ---
 
@@ -496,6 +496,6 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Observability | 3 | 24 |
 | Server | 34 | 1677 |
 | Shared | 8 | 150 |
-| Package surface | 14 | 181 |
+| Package surface | 14 | 182 |
 | Other | 1 | 4 |
-| **Total** | **380** | **10911** |
+| **Total** | **380** | **10912** |
