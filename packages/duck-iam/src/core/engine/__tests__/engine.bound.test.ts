@@ -41,7 +41,7 @@ describe('IamEngine.withTransaction', () => {
   })
 
   it('buffers invalidation instead of applying it to the shared cache', async () => {
-    const spy = vi.spyOn(engine.cache, 'invalidateSubject')
+    const spy = vi.spyOn(engine.cache, 'invalidateRoles')
     const perms = engine.withTransaction({})
     await perms.admin.assignRole('u1', 'admin')
 
@@ -49,11 +49,11 @@ describe('IamEngine.withTransaction', () => {
     expect(perms.pending.size).toBe(1)
 
     await perms.pending.flush()
-    expect(spy).toHaveBeenCalledWith('u1')
+    expect(spy).toHaveBeenCalledWith(undefined)
   })
 
   it('discard drops buffered invalidation, leaving the shared cache untouched', async () => {
-    const spy = vi.spyOn(engine.cache, 'invalidateSubject')
+    const spy = vi.spyOn(engine.cache, 'invalidateRoles')
     const perms = engine.withTransaction({})
     await perms.admin.assignRole('u1', 'admin')
     perms.pending.discard()
@@ -75,10 +75,10 @@ describe('IamEngine.withTransaction', () => {
   })
 
   it('the unbound engine.admin still invalidates immediately', async () => {
-    const spy = vi.spyOn(engine.cache, 'invalidateSubject')
+    expect(await engine.getEffectiveRoles('u1')).toEqual([])
     await engine.admin.assignRole('u1', 'admin')
 
-    expect(spy).toHaveBeenCalledTimes(1)
+    expect(await engine.getEffectiveRoles('u1')).toContain('admin')
   })
 
   it('the bound admin validates its input exactly as the unbound one does', async () => {
@@ -156,7 +156,7 @@ describe('the bound facade exposes one write surface', () => {
   })
 
   it('a write through engine.admin buffers instead of touching the shared cache', async () => {
-    const spy = vi.spyOn(engine.cache, 'invalidateSubject')
+    const spy = vi.spyOn(engine.cache, 'invalidateRoles')
     const perms = engine.withTransaction({})
     await perms.engine.admin.assignRole('u1', 'admin')
 
@@ -164,7 +164,7 @@ describe('the bound facade exposes one write surface', () => {
     expect(perms.pending.size).toBe(1)
 
     await perms.pending.flush()
-    expect(spy).toHaveBeenCalledWith('u1')
+    expect(spy).toHaveBeenCalledWith(undefined)
   })
 
   it('a revoke through engine.admin stops answering on the shared engine once flushed', async () => {

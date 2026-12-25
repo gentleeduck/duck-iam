@@ -189,7 +189,7 @@ describe('IAdmin batch writes', () => {
 
   it('bound batch writes buffer their invalidations', async () => {
     const e = new IamEngine({ adapter: bindable(new IamMemoryAdapter({ roles: GRANTABLE })) })
-    const spy = vi.spyOn(e.cache, 'invalidateSubject')
+    const spy = vi.spyOn(e.cache, 'invalidateRoles')
 
     const perms = e.withTransaction({})
     await perms.admin.assignRoles([
@@ -198,10 +198,10 @@ describe('IAdmin batch writes', () => {
     ])
 
     expect(spy).not.toHaveBeenCalled()
-    expect(perms.pending.size).toBe(2)
+    // One entry for the batch: a grant drops every cached subject, as the store may hold the id in another spelling.
+    expect(perms.pending.peek()).toEqual([{ kind: 'roles' }])
 
     await perms.pending.flush()
-    expect(spy).toHaveBeenCalledWith('u1')
-    expect(spy).toHaveBeenCalledWith('u2')
+    expect(spy).toHaveBeenCalledExactlyOnceWith(undefined)
   })
 })

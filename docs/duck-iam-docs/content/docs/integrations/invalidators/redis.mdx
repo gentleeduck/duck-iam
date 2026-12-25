@@ -204,10 +204,9 @@ Each admin mutation maps to one event kind:
 | --- | --- | --- |
 | `savePolicy`, `deletePolicy` | `cache.invalidatePolicies()` | `{ kind: 'policies' }` |
 | `saveRole(role)`, `deleteRole(id)` | `cache.invalidateRoles()` | `{ kind: 'roles' }` |
-| `assignRole`, `setAttributes` | `cache.invalidateSubject(subjectId)` | `{ kind: 'subject', subjectId }` |
-| `revokeRole`, `updateAssignmentScope` | every cached subject | `{ kind: 'roles' }` |
-| `assignRoles`, `invalidateSubjects` | `cache.invalidateSubject(subjectId)` per subject | one `{ kind: 'subject', subjectId }` per distinct subject |
-| `revokeRoles` | every cached subject, once | one `{ kind: 'roles' }` |
+| `assignRole`, `revokeRole`, `updateAssignmentScope`, `setAttributes` | every cached subject | `{ kind: 'roles' }` |
+| `assignRoles`, `revokeRoles` | every cached subject, once | one `{ kind: 'roles' }` |
+| `invalidateSubjects` | `cache.invalidateSubject(subjectId)` per subject | one `{ kind: 'subject', subjectId }` per distinct subject |
 | `moveRoleScopes` | every cached subject, per row | one `{ kind: 'roles' }` per row it reached |
 | `import(snapshot)` | `invalidatePolicies()` then `invalidateRoles()` | two events: `policies`, then `roles` with no `roleId` |
 | `engine.cache.invalidate()` | everything | `{ kind: 'all' }` |
@@ -242,7 +241,9 @@ This is the full path of a revoke on node A becoming a cache eviction on node B.
 
 Three details in that sequence are load-bearing.
 
-**The local invalidation happens first.** `cache.invalidateSubject` clears node A's own caches and *then* calls `invalidator.publish`. Node A is already correct before the broadcast leaves the process, which is why a publish failure is survivable.
+The diagram shows one subject. Since 6.0.1 a revoke clears every subject node A has cached and publishes `{ kind: 'roles' }`, and node B drops every subject, since a store whose id column ignores case may have taken the grant from another spelling of `u-1`.
+
+**The local invalidation happens first.** The engine clears node A's own caches and *then* calls `invalidator.publish`. Node A is already correct before the broadcast leaves the process, which is why a publish failure is survivable.
 
 **Node A ignores its own message.** Redis delivers a published message to every subscriber on the channel, including the publisher's own subscriber connection. Without the `instanceId` filter, every local mutation would echo back and clear caches the process had already rebuilt - under write load that becomes an invalidation storm. The subscriber compares `payload.instanceId` against its own `instanceId` and returns early on a match. `redis-invalidator.test.ts` loops a published message straight back to its own bus and asserts it adds nothing.
 

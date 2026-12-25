@@ -101,11 +101,12 @@ export function invalidateSubject<TRole extends string>(
 
 /**
  * Drops every cached subject and every subject load in flight, and tells the peers to as well.
- * SECURITY: for a revoke or a scope move. A store whose id column ignores case removes `alice`'s grant for a revoke typed
- * `ALICE`, and the engine cannot know under which spelling the subject was cached, so no narrower clear is complete.
+ * SECURITY: for a write to a subject's grants or attributes. A store whose id column ignores case applies a revoke typed
+ * `ALICE` to `alice`, and the engine cannot know under which spelling the subject was cached, so no narrower clear is
+ * complete.
  * NOTE: publishes `{ kind: 'roles' }`, the one event every version, 6.0.0 included, answers by dropping every subject
- * and no policy. The peers read the role list again with it. Here the role caches are left alone, as a revoke changes
- * no role.
+ * and no policy. The peers read the role list again with it. Here the role caches are left alone, as such a write
+ * changes no role.
  */
 export function invalidateEverySubject<TRole extends string>(
   bag: IEngineCacheBag<TRole>,

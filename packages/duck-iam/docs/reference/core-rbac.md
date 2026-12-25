@@ -1045,7 +1045,7 @@ The answer does not depend on the order the driver returned its rows in.
 | every row validated before any is written | yes — a pre-pass |
 | all rows land or none, standalone | **no**, except where the adapter has a set-based form |
 | all rows land or none, inside your transaction | yes — a throw aborts your transaction |
-| each affected subject invalidated once | yes, however many rows named it |
+| the subject caches cleared once | yes: every cached subject, once a batch, however many rows it has |
 
 Every failure is **hard**: a constraint violation or driver error throws. iam has
 no optimistic-lock miss to soften, so an error means the write genuinely failed
@@ -1101,8 +1101,10 @@ to the single-row move, which uses `adapter.updateAssignmentScope` when present
 and emulates it with revoke + assign otherwise. The emulation checks the grant
 actually exists first (`holdsGrant`) — falling through on a `false` return
 created the grant for a subject who held nothing. If the revoke lands and the
-re-grant throws, the subject's cache is invalidated before the error propagates,
-so the failed move does not also leave a stale allow.
+re-grant throws, every cached subject is dropped before the error propagates,
+so the failed move does not also leave a stale allow. Each half drops every cached
+subject, as a store whose id column ignores case may hold the grant under another
+spelling of the id, and a check between the halves caches the subject anew.
 
 ### Events
 

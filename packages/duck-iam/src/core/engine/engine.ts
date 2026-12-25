@@ -1860,7 +1860,7 @@ export class IamEngine<
     invalidateSubject(this._cacheBag(), subjectId, opts)
   }
 
-  /** @internal Clear every cached subject, published as `{ kind: 'roles' }`. Reached via the admin's revokes. */
+  /** @internal Clear every cached subject, published as `{ kind: 'roles' }`. Reached via the admin's subject writes. */
   private _invalidateEverySubject(opts: { broadcast?: boolean } = {}): void {
     invalidateEverySubject(this._cacheBag(), opts)
   }

@@ -118,10 +118,10 @@ describe('a hook whose promise never settles does not hold the call open', () =>
     const engine = engineWith({ onMutation: never }, { adapter: bindable(adapter()) })
     const perms = engine.withTransaction({})
     await perms.admin.assignRole('u2', 'viewer')
-    const spy = vi.spyOn(engine.cache, 'invalidateSubject')
+    const spy = vi.spyOn(engine.cache, 'invalidateRoles')
 
     expect(await within(perms.pending.flush(), 1_000)).toBeUndefined()
-    expect(spy).toHaveBeenCalledWith('u2')
+    expect(spy).toHaveBeenCalledWith(undefined)
   })
 
   it('a rejection arriving after the window is still logged', async () => {

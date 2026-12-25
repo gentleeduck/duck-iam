@@ -1315,8 +1315,8 @@ export function createAdmin<
       invalidateSubject(subjectId: string): void
     }
     /**
-     * Drops every cached subject, here and on the peers, after a revoke or a scope move. Without it, `invalidateRoles()`
-     * does, which drops the role caches too.
+     * Drops every cached subject, here and on the peers, after a write to a subject's grants or attributes. Without it,
+     * `invalidateRoles()` does, which drops the role caches too.
      */
     dropEverySubject?(): void
     /**
@@ -1450,26 +1450,16 @@ export function createAdmin<
           // The sink swallows throws, so a hook bug cannot fail the write.
           await sink.emit(event)
         }
-  /** One invalidation per subject, however many rows of the batch named it. */
-  const invalidateEach = (rows: readonly IamEngineTypes.ITripleRow<TRole, TScope>[]): void => {
-    for (const subjectId of new Set(rows.map((r) => r.subjectId))) engine.cache.invalidateSubject(subjectId)
-  }
   /**
-   * Drops every cached subject, here and on the peers, for a write that may take a grant away.
-   * SECURITY: a store whose id column ignores case removes `alice`'s grant for a revoke typed `ALICE`. Clearing `ALICE`
-   * alone left the allow cached for `alice` until `cacheTTL` ended, on this engine and on every peer.
+   * Drops every cached subject, here and on the peers, after any write to a subject's grants or attributes.
+   * SECURITY: a store whose id column ignores case applies a write typed `ALICE` to the subject stored as `alice`.
+   * Clearing `ALICE` alone left `alice`'s cached answer until `cacheTTL` ended, on this engine and on every peer. That
+   * is an allow a revoke took away, and an allow a grant took away too, of a role a deny targets, or attributes a
+   * policy reads. The engine cannot tell how the store compares ids, so no narrower clear is complete.
    */
   const dropEverySubject = (): void => {
     if (engine.dropEverySubject) engine.dropEverySubject()
     else engine.cache.invalidateRoles()
-  }
-  /** What a batch of each kind clears: a revoke reaches every spelling of an id, a grant only the one given. */
-  const invalidateBatch = (
-    rows: readonly IamEngineTypes.ITripleRow<TRole, TScope>[],
-    type: 'role.assigned' | 'role.revoked',
-  ): void => {
-    if (type === 'role.revoked') dropEverySubject()
-    else invalidateEach(rows)
   }
   /**
    * Runs one write and invalidates whether it resolves or throws.
@@ -1484,15 +1474,14 @@ export function createAdmin<
     }
   }
   /**
-   * After a batch throws part-way, invalidates every requested row but emits only rows known to have landed.
+   * After a batch throws part-way, drops every cached subject but emits only rows known to have landed.
    * SECURITY: earlier rows are already stored, so skipping this leaves a revoked grant cached until the TTL expires.
    */
   const settlePartialBatch = async (
-    requested: readonly IamEngineTypes.ITripleRow<TRole, TScope>[],
     landed: readonly IActorRow<TRole, TScope>[],
     type: 'role.assigned' | 'role.revoked',
   ): Promise<void> => {
-    invalidateBatch(requested, type)
+    dropEverySubject()
     await emitRowEvents(emit, appliedRows(landed, null), type)
   }
   /** Whether the subject actually holds this grant, so a move never invents one. */
@@ -1530,9 +1519,10 @@ export function createAdmin<
         () => run(() => adapter.revokeRole(subjectId, roleId, fromScope, { actor }), 'admin.revokeRole'),
         dropEverySubject,
       )
+      // SECURITY: every subject again. A check between the two writes cached the subject with neither grant.
       await writeThenInvalidate(
         () => run(() => adapter.assignRole(subjectId, roleId, toScope, { actor }), 'admin.assignRole'),
-        () => engine.cache.invalidateSubject(subjectId),
+        dropEverySubject,
       )
     }
     // One `role.scope-changed` on either path, reached only when a row moved.
@@ -1579,10 +1569,10 @@ export function createAdmin<
           landed.push(r)
         }
     } catch (err) {
-      await settlePartialBatch(rows, landed, eventType)
+      await settlePartialBatch(landed, eventType)
       throw err
     }
-    invalidateBatch(rows, eventType)
+    dropEverySubject()
     const result = appliedRows(rows, changed)
     await emitRowEvents(emit, result, eventType)
     return result
@@ -1657,7 +1647,7 @@ export function createAdmin<
       assertGrantAttributes(opts)
       await writeThenInvalidate(
         () => run(() => adapter.assignRole(subjectId, roleId, scope, opts), 'admin.assignRole'),
-        () => engine.cache.invalidateSubject(subjectId),
+        dropEverySubject,
       )
       await emit?.({
         type: 'role.assigned',
@@ -1753,7 +1743,7 @@ export function createAdmin<
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       await writeThenInvalidate(
         () => run(() => adapter.setSubjectAttributes(subjectId, attrs, opts), 'admin.setSubjectAttributes'),
-        () => engine.cache.invalidateSubject(subjectId),
+        dropEverySubject,
       )
       // SECURITY: key names only, so the event cannot carry personal data into a durable log.
       await emit?.({ type: 'attributes.set', at: Date.now(), subjectId, keys: Object.keys(attrs), ...actorOf(opts) })
