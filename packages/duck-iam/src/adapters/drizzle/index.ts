@@ -178,6 +178,47 @@ function readJsonColumn(value: unknown): unknown {
   return typeof value === 'string' ? JSON.parse(value) : value
 }
 
+/** A field in which a held grant and the grant a call asks for differ. */
+type GrantField = 'startsAt' | 'expiresAt' | 'attributes'
+
+/** A bag a stored grant holds that cannot be read, so it is the same as no bag a call asks for. */
+const UNREADABLE_BAG = Symbol('unreadable bag')
+
+/**
+ * A grant as it bears on the moment it is compared at: a start already past is no start, as is `-Infinity`, and
+ * `Infinity` is no end. An empty bag is no bag.
+ */
+interface IGrantTerms {
+  readonly attributes: unknown
+  readonly expiresAt: number | null
+  readonly startsAt: number | null
+}
+
+/** Whether two JSON values are equal, whatever order their keys are in. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a) !== Array.isArray(b)) return false
+  const keys = Object.keys(a)
+  if (keys.length !== Object.keys(b).length) return false
+  return keys.every((k) => Object.hasOwn(b, k) && sameJson(Reflect.get(a, k), Reflect.get(b, k)))
+}
+
+/**
+ * Milliseconds a stored bound may sit from the one written, for a column that keeps less than milliseconds: MySQL
+ * `datetime` with no fraction, `timestamp(0)`, or SQLite's `integer` in `timestamp` mode. The shipped schemas keep
+ * milliseconds, so 1.
+ */
+function boundUnitMs(column: unknown, dialect: string): number {
+  if (typeof column !== 'object' || column === null) return 1
+  if (Reflect.get(column, 'mode') === 'timestamp') return 1000
+  const getSQLType: unknown = Reflect.get(column, 'getSQLType')
+  const type = typeof getSQLType === 'function' ? String(getSQLType.call(column)) : ''
+  const fraction = /^(?:datetime|timestamp)\s*\((\d)\)/i.exec(type)?.[1]
+  if (fraction !== undefined) return 10 ** Math.max(0, 3 - Number(fraction))
+  return dialect === 'mysql' && /^(?:datetime|timestamp)\b/i.test(type) ? 1000 : 1
+}
+
 /**
  * How many characters a column holds when its SQL type says so, as `varchar(191)` does.
  * `undefined` for a type without a length, such as `text`, and for anything that is not a drizzle column.
@@ -910,16 +951,83 @@ export class IamDrizzleAdapter<
     return out
   }
 
-  /** Grants a role, optionally scoped, time-bounded and attributed. An active duplicate `(subject, role, scope)` is
-   * a no-op; an elapsed one is cleared first, so the grant is not silently blocked by its own expired predecessor. */
+  /** The terms of the grant a call asks for, at `now`. */
+  private _askedTerms(opts: IamAdapter.IAssignOptions | undefined, now: number): IGrantTerms {
+    const startsAt = opts?.startsAt?.getTime() ?? null
+    const attributes = opts?.attributes === undefined ? {} : JSON.parse(JSON.stringify(opts.attributes))
+    return { attributes, expiresAt: opts?.expiresAt?.getTime() ?? null, startsAt: this._startAt(startsAt, now) }
+  }
+
+  /** The terms of a stored grant, at `now`. A bag it cannot read is {@link UNREADABLE_BAG}. */
+  private _storedTerms(row: IamDrizzle.AssignmentRow, now: number): IGrantTerms {
+    const expiresAt = epochMs(row.expiresAt)
+    let attributes: unknown = {}
+    if (row.attributes !== null && row.attributes !== undefined) {
+      try {
+        attributes = iamNarrowAttributes(readJsonColumn(row.attributes)) ?? UNREADABLE_BAG
+      } catch {
+        attributes = UNREADABLE_BAG
+      }
+    }
+    return {
+      attributes,
+      expiresAt: expiresAt === Number.POSITIVE_INFINITY ? null : expiresAt,
+      startsAt: this._startAt(epochMs(row.startsAt), now),
+    }
+  }
+
+  /** A start as it bears on `now`: one already reached, `-Infinity` among them, is no start. */
+  private _startAt(startsAt: number | null, now: number): number | null {
+    return startsAt === null || startsAt <= now ? null : startsAt
+  }
+
+  /** The fields in which two grants differ. A bound is compared to what its column keeps: see {@link boundUnitMs}. */
+  private _termsDiffer(a: IGrantTerms, b: IGrantTerms): GrantField[] {
+    const fields: GrantField[] = []
+    const same = (x: number | null, y: number | null, column: unknown) =>
+      x === y || (x !== null && y !== null && Math.abs(x - y) < boundUnitMs(column, this._dialect))
+    if (!same(a.startsAt, b.startsAt, this._t.assignments.startsAt)) fields.push('startsAt')
+    if (!same(a.expiresAt, b.expiresAt, this._t.assignments.expiresAt)) fields.push('expiresAt')
+    if (!sameJson(a.attributes, b.attributes)) fields.push('attributes')
+    return fields
+  }
+
+  /**
+   * Throws `IAM_ASSIGN_GRANT_HELD` when `row`, the grant stored at the call's `(subject, role, scope)`, is not the grant
+   * `opts` asks for. An option the call leaves out asks for none: no start, no end, no bag.
+   * SECURITY: the insert skips a held grant, so its window and bag were dropped and the call reported success. A grant
+   * cut short kept granting, and a ban made permanent still lapsed.
+   */
+  private _refuseHeldOtherwise(
+    row: IamDrizzle.AssignmentRow,
+    opts: IamAdapter.IAssignOptions | undefined,
+    now: number,
+    index?: number,
+  ): void {
+    const fields = this._termsDiffer(this._storedTerms(row, now), this._askedTerms(opts, now))
+    if (fields.length > 0) {
+      throwIamError('IAM_ASSIGN_GRANT_HELD', { adapter: 'drizzle', fields, ...(index !== undefined && { index }) })
+    }
+  }
+
+  /**
+   * Grants a role, optionally scoped, time-bounded and attributed. An exact repeat of an active grant is a no-op; one
+   * that asks for another window or other attributes throws `IAM_ASSIGN_GRANT_HELD` and writes nothing. An elapsed grant
+   * is cleared first, so the grant is not silently blocked by its own expired predecessor.
+   */
   async assignRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IAssignOptions): Promise<void> {
     iamAssertAssignableScope('drizzle', scope)
     iamAssertValidAssignWindow('drizzle', opts)
     this._assertGrantFits(subjectId, roleId, scope, opts)
     await this._refusingUnknownRole(async () => {
       iamAssertRoleExists('drizzle', await this._roleIsStored(roleId))
+      const now = Date.now()
       const existing = await this._findAssignment(subjectId, roleId, scope)
-      if (existing && !this._isActive(existing, Date.now())) {
+      if (existing && this._isActive(existing, now)) {
+        this._refuseHeldOtherwise(existing, opts, now)
+        return
+      }
+      if (existing) {
         await this._db.delete(this._t.assignments).where(this._eq(this._t.assignments.id, existing.id))
       }
       await this._insertOrSkip(this._t.assignments, {
@@ -932,6 +1040,9 @@ export class IamDrizzleAdapter<
         // Spread rather than written as null, so a table without the column is untouched unless an actor is named.
         ...(opts?.actor !== undefined && { createdBy: opts.actor }),
       })
+      // SECURITY: a writer that stored this grant after the read above made the insert skip. Read once more.
+      const stored = await this._findAssignment(subjectId, roleId, scope)
+      if (stored) this._refuseHeldOtherwise(stored, opts, now)
     })
     await this._refuseIfRoleGone([roleId])
   }
@@ -988,8 +1099,9 @@ export class IamDrizzleAdapter<
   }
 
   /**
-   * Grants every row in one multi-row insert; an active duplicate is skipped and an elapsed one is cleared first,
-   * like {@link IamDrizzleAdapter.assignRole}.
+   * Grants every row in one multi-row insert; an exact repeat of an active grant is skipped and an elapsed one is
+   * cleared first, like {@link IamDrizzleAdapter.assignRole}. A row that asks for another window or other attributes
+   * than its held grant, or than an earlier row of the same grant, throws `IAM_ASSIGN_GRANT_HELD` before any write.
    * @returns Indices of rows this call inserted (read via `RETURNING`), or `null` on MySQL.
    */
   async assignRoleMany(rows: readonly IamAdapter.IAssignRow<TRole, TScope>[]): Promise<readonly number[] | null> {
@@ -1004,11 +1116,28 @@ export class IamDrizzleAdapter<
       iamAssertRoleExists('drizzle', await this._roleIsStored(roleId))
     }
     const now = Date.now()
-    for (const r of rows) {
-      const existing = await this._findAssignment(r.subjectId, r.roleId, r.scope)
-      if (existing && !this._isActive(existing, now)) {
-        await this._db.delete(this._t.assignments).where(this._eq(this._t.assignments.id, existing.id))
+    const firstOf = new Map<string, IamAdapter.IAssignRow<TRole, TScope>>()
+    for (const [index, r] of rows.entries()) {
+      const key = JSON.stringify([r.subjectId, r.roleId, r.scope ?? null])
+      const first = firstOf.get(key)
+      if (first === undefined) firstOf.set(key, r)
+      else {
+        const fields = this._termsDiffer(this._askedTerms(first.opts, now), this._askedTerms(r.opts, now))
+        if (fields.length > 0) throwIamError('IAM_ASSIGN_GRANT_HELD', { adapter: 'drizzle', fields, index })
       }
+    }
+    // Every row is read and checked before the first write, so a refusal leaves the batch unwritten.
+    const existing: (IamDrizzle.AssignmentRow | undefined)[] = []
+    for (const [index, r] of rows.entries()) {
+      const row = await this._findAssignment(r.subjectId, r.roleId, r.scope)
+      if (row && this._isActive(row, now)) this._refuseHeldOtherwise(row, r.opts, now, index)
+      existing.push(row)
+    }
+    const cleared = new Set<unknown>()
+    for (const row of existing) {
+      if (!row || this._isActive(row, now) || cleared.has(row.id)) continue
+      cleared.add(row.id)
+      await this._db.delete(this._t.assignments).where(this._eq(this._t.assignments.id, row.id))
     }
     // A multi-row insert takes its column list from the value objects, so if any row names an actor, every row
     // carries `createdBy` (null where it has none).
@@ -1029,17 +1158,44 @@ export class IamDrizzleAdapter<
     if (this._dialect === 'mysql') {
       await this._refusingUnknownRole(() => Promise.resolve(statement))
       await this._refuseIfRoleGone(roleIds)
+      await this._refuseRacedGrants(rows, existing, null, now)
       return null
     }
-    const returned = returnedTriples(await this._refusingUnknownRole(() => statement.returning()))
+    // Only the ids: a time column the driver hands over as text this schema cannot read would fail the call after
+    // the write landed.
+    const { roleId, scope, subjectId } = this._t.assignments
+    const returning = await this._refusingUnknownRole(() => statement.returning({ roleId, scope, subjectId }))
+    const returned = returnedTriples(returning)
     // NOTE: a refusal here leaves the rows of the other roles stored, as a failed batch may; the engine invalidates all.
     await this._refuseIfRoleGone(roleIds)
     // `r.scope ?? null` matches the stored column, keeping an unscoped row distinct from the `''` scope.
-    return creditWrites(
+    const written = creditWrites(
       rows,
       returned,
       (r, t) => r.subjectId === t.subjectId && r.roleId === t.roleId && (r.scope ?? null) === t.scope,
     )
+    await this._refuseRacedGrants(rows, existing, written, now)
+    return written
+  }
+
+  /**
+   * Reads once more each row the insert skipped where no active grant was held before it, and refuses one now held
+   * otherwise. `written` are the rows `RETURNING` named; `null`, as on MySQL, reads every such row.
+   * SECURITY: a writer that stored the grant after the reads before the insert made the insert skip it.
+   */
+  private async _refuseRacedGrants(
+    rows: readonly IamAdapter.IAssignRow<TRole, TScope>[],
+    existing: readonly (IamDrizzle.AssignmentRow | undefined)[],
+    written: readonly number[] | null,
+    now: number,
+  ): Promise<void> {
+    const landed = new Set(written)
+    for (const [index, r] of rows.entries()) {
+      const before = existing[index]
+      if (landed.has(index) || (before && this._isActive(before, now))) continue
+      const stored = await this._findAssignment(r.subjectId, r.roleId, r.scope)
+      if (stored) this._refuseHeldOtherwise(stored, r.opts, now, index)
+    }
   }
 
   /**

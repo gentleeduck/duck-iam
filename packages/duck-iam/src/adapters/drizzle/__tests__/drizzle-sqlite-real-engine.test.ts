@@ -226,18 +226,23 @@ describe('drizzle sqlite dialect: an elapsed assignment does not block its own r
     expect(await adapter.getSubjectRoles('sub-1')).toEqual(['editor'])
   })
 
-  it('CONTROL: assignRole is still a no-op for an active duplicate', async () => {
+  it('CONTROL: assignRole is still a no-op for an exact repeat of an active grant', async () => {
     const { db, raw } = makeEngine([])
     const adapter = adapterFor('sqlite', db)
     await adapter.saveRole(role('editor', 'Editor'))
-    await adapter.assignRole('sub-1', 'editor', undefined, { expiresAt: new Date(Date.now() + HOUR) })
+    const expiresAt = new Date(Date.now() + HOUR)
+    await adapter.assignRole('sub-1', 'editor', 'org-1', { attributes: { tier: 'gold' }, expiresAt })
 
-    await adapter.assignRole('sub-1', 'editor', undefined, { attributes: { should: 'not-apply' } })
+    await adapter.assignRole('sub-1', 'editor', 'org-1', {
+      // A start already past, the same end and the same bag in another key order: the grant it asks for is held.
+      attributes: { tier: 'gold' },
+      expiresAt: new Date(expiresAt.getTime()),
+      startsAt: new Date(Date.now() - HOUR),
+    })
 
-    const row = raw
-      .prepare('select attributes from iam_assignments where subject_id = ? and role_id = ?')
-      .get('sub-1', 'editor')
-    expect(row).toEqual({ attributes: null })
+    expect(raw.prepare('select starts_at, expires_at, attributes from iam_assignments').all()).toEqual([
+      { attributes: '{"tier":"gold"}', expires_at: expiresAt.getTime(), starts_at: null },
+    ])
   })
 
   it('assignRoleMany revives an elapsed assignment for one row without disturbing an active sibling', async () => {
@@ -246,11 +251,12 @@ describe('drizzle sqlite dialect: an elapsed assignment does not block its own r
     await adapter.saveRole(role('editor', 'Editor'))
     await adapter.saveRole(role('viewer', 'Viewer'))
     await adapter.assignRole('sub-1', 'editor', undefined, { expiresAt: new Date(Date.now() - 1000) })
-    await adapter.assignRole('sub-1', 'viewer', undefined, { expiresAt: new Date(Date.now() + HOUR) })
+    const viewerEnds = new Date(Date.now() + HOUR)
+    await adapter.assignRole('sub-1', 'viewer', undefined, { expiresAt: viewerEnds })
 
     await adapter.assignRoleMany([
       { roleId: 'editor', subjectId: 'sub-1' },
-      { roleId: 'viewer', subjectId: 'sub-1' },
+      { opts: { expiresAt: viewerEnds }, roleId: 'viewer', subjectId: 'sub-1' },
     ])
 
     const rolesAfter = await adapter.getSubjectRoles('sub-1')
@@ -259,13 +265,14 @@ describe('drizzle sqlite dialect: an elapsed assignment does not block its own r
     expect(rolesAfter).toHaveLength(2)
   })
 
-  it('CONTROL: assignRoleMany is still a no-op for an active duplicate', async () => {
+  it('CONTROL: assignRoleMany is still a no-op for an exact repeat of an active grant', async () => {
     const { db, raw } = makeEngine([])
     const adapter = adapterFor('sqlite', db)
     await adapter.saveRole(role('editor', 'Editor'))
-    await adapter.assignRole('sub-1', 'editor', undefined, { expiresAt: new Date(Date.now() + HOUR) })
+    const expiresAt = new Date(Date.now() + HOUR)
+    await adapter.assignRole('sub-1', 'editor', undefined, { expiresAt })
 
-    const changed = await adapter.assignRoleMany([{ roleId: 'editor', subjectId: 'sub-1' }])
+    const changed = await adapter.assignRoleMany([{ opts: { expiresAt }, roleId: 'editor', subjectId: 'sub-1' }])
 
     expect(changed).toEqual([])
     const row = raw
@@ -1591,5 +1598,146 @@ describe('a grant that ends while its subject loads, against a real SQLite engin
     expect(await engine.can('alice', 'read', post), 'the grant was live when the load began').toBe(true)
     expect(Date.now()).toBe(START + 20)
     expect(await engine.can('alice', 'read', post), 'the grant ended 10 ms ago').toBe(false)
+  })
+})
+
+describe('re-assigning a held grant with another window or other attributes, against a real SQLite engine', () => {
+  const held = (err: unknown) => {
+    expect((err as IamError).code).toBe('IAM_ASSIGN_GRANT_HELD')
+    return metaOf(err as IamError<'IAM_ASSIGN_GRANT_HELD'>, 'IAM_ASSIGN_GRANT_HELD').fields
+  }
+  const stored = (raw: DatabaseSync) =>
+    raw.prepare('select subject_id, role_id, scope, starts_at, expires_at, attributes from iam_assignments').all()
+
+  it.each([
+    ['an end, on a grant that has none', {}, { expiresAt: new Date(Date.now() + HOUR) }, ['expiresAt']],
+    ['no end, on a grant that has one', { expiresAt: new Date(Date.now() + HOUR) }, {}, ['expiresAt']],
+    [
+      'another end',
+      { expiresAt: new Date(Date.now() + 2 * HOUR) },
+      { expiresAt: new Date(Date.now() + HOUR) },
+      ['expiresAt'],
+    ],
+    ['a start ahead, on a grant already live', {}, { startsAt: new Date(Date.now() + HOUR) }, ['startsAt']],
+    [
+      'other attributes',
+      { attributes: { department: 'sales' } },
+      { attributes: { department: 'eng' } },
+      ['attributes'],
+    ],
+    ['no attributes, on a grant that has some', { attributes: { department: 'sales' } }, {}, ['attributes']],
+  ])('assignRole refuses %s and keeps the grant as it was', async (_label, first, again, fields) => {
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+    await adapter.assignRole('sub-1', 'editor', 'org-1', first)
+    const before = stored(raw)
+
+    const err = await adapter.assignRole('sub-1', 'editor', 'org-1', again).catch((e: unknown) => e)
+
+    expect(held(err)).toEqual(fields)
+    expect(stored(raw)).toEqual(before)
+  })
+
+  it('assignRoleMany refuses before it writes any row of the batch', async () => {
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+    await adapter.saveRole(role('viewer', 'Viewer'))
+    await adapter.assignRole('bob', 'editor')
+    await adapter.assignRole('carol', 'editor', undefined, { expiresAt: new Date(Date.now() - 1000) })
+    const before = stored(raw)
+
+    const err = await adapter
+      .assignRoleMany([
+        { roleId: 'viewer', subjectId: 'alice' },
+        { roleId: 'editor', subjectId: 'carol' },
+        { opts: { expiresAt: new Date(Date.now() + HOUR) }, roleId: 'editor', subjectId: 'bob' },
+      ])
+      .catch((e: unknown) => e)
+
+    expect(held(err)).toEqual(['expiresAt'])
+    // Not alice's grant, nor carol's elapsed one cleared.
+    expect(stored(raw)).toEqual(before)
+  })
+
+  it('assignRoleMany refuses two rows of one grant that ask for different windows', async () => {
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+
+    const err = await adapter
+      .assignRoleMany([
+        { roleId: 'editor', subjectId: 'bob' },
+        { opts: { expiresAt: new Date(Date.now() + HOUR) }, roleId: 'editor', subjectId: 'bob' },
+      ])
+      .catch((e: unknown) => e)
+
+    expect(held(err)).toEqual(['expiresAt'])
+    expect(stored(raw)).toEqual([])
+  })
+
+  it('refuses a grant another writer stored with another end after the read, though the row was written', async () => {
+    let armed = false
+    const { db, raw } = makeEngine([], {
+      before: (sql) => {
+        if (!armed || !/^insert into "iam_assignments"/i.test(sql)) return
+        armed = false
+        raw
+          .prepare(
+            'insert into iam_assignments (id, subject_id, role_id, expires_at, created_at, updated_at) values (?, ?, ?, ?, 0, 0)',
+          )
+          .run('racer', 'bob', 'editor', Date.now() + 2 * HOUR)
+      },
+    })
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+    armed = true
+
+    const err = await adapter
+      .assignRole('bob', 'editor', undefined, { expiresAt: new Date(Date.now() + HOUR) })
+      .catch((e: unknown) => e)
+
+    expect(held(err)).toEqual(['expiresAt'])
+  })
+
+  it('refuses the same race in a batch, for the row RETURNING did not name', async () => {
+    let armed = false
+    const { db, raw } = makeEngine([], {
+      before: (sql) => {
+        if (!armed || !/^insert into "iam_assignments"/i.test(sql)) return
+        armed = false
+        raw
+          .prepare(
+            'insert into iam_assignments (id, subject_id, role_id, expires_at, created_at, updated_at) values (?, ?, ?, ?, 0, 0)',
+          )
+          .run('racer', 'bob', 'editor', Date.now() + 2 * HOUR)
+      },
+    })
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+    armed = true
+
+    const err = await adapter
+      .assignRoleMany([
+        { roleId: 'editor', subjectId: 'alice' },
+        { opts: { expiresAt: new Date(Date.now() + HOUR) }, roleId: 'editor', subjectId: 'bob' },
+      ])
+      .catch((e: unknown) => e)
+
+    expect(held(err)).toEqual(['expiresAt'])
+  })
+
+  it('takes a new window once the grant is revoked, inside a transaction', async () => {
+    const { db } = makeEngine([])
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+    await adapter.assignRole('bob', 'editor')
+    const engine = new IamEngine({ adapter, cacheTTL: 0 })
+
+    await engine.admin.revokeRole('bob', 'editor')
+    await engine.admin.assignRole('bob', 'editor', undefined, { expiresAt: new Date(Date.now() - 1000) })
+
+    expect(await adapter.getSubjectRoles('bob')).toEqual([])
   })
 })

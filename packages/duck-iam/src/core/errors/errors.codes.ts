@@ -33,6 +33,16 @@ export const IAM_ERRORS = {
   IAM_ASSIGN_OPTIONS_UNSUPPORTED: detail<{ adapter: string; fields: readonly string[] }>(400),
   IAM_ASSIGN_WINDOW_EMPTY: detail<{ adapter: string }>(400),
   IAM_ASSIGN_WINDOW_INVALID_DATE: detail<{ adapter: string; field: 'startsAt' | 'expiresAt' }>(400),
+  /**
+   * The subject holds the grant already, with another window or other attributes than the call asks for. Nothing of
+   * the call is written: revoke the grant, then assign it again, in one `withTransaction` where the driver has one.
+   * `index` is the row of a batch.
+   */
+  IAM_ASSIGN_GRANT_HELD: detail<{
+    adapter: string
+    fields: readonly ('startsAt' | 'expiresAt' | 'attributes')[]
+    index?: number
+  }>(409),
   IAM_ATTRIBUTES_CORRUPT: fault<{ adapter: string; subjectId: string; reason: 'parse-failed' | 'not-object' }>(500),
   IAM_ENGINE_INVALID_CONFIG: detail<{
     field: string

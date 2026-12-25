@@ -4,7 +4,7 @@ import { drizzle as pgProxy } from 'drizzle-orm/pg-proxy'
 import { drizzle as sqliteProxy } from 'drizzle-orm/sqlite-proxy'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IamConfig } from '../../../core/config'
-import { hasIamErrorCode } from '../../../core/errors'
+import { hasIamErrorCode, type IamError, metaOf } from '../../../core/errors'
 import type { AccessControl, IamAdapter } from '../../../core/types'
 import { runAdapterCompliance } from '../../__compliance__/compliance'
 import { runEngineCapabilityCompliance } from '../../__compliance__/engine-capability'
@@ -1034,6 +1034,38 @@ describe('IamDrizzleAdapter', () => {
   describe('mysql dialect', () => {
     // INFO: MySQL has no `ON CONFLICT` and `onDuplicateKeyUpdate` fires on any unique index, so upserts read first.
     // The mock implements only MySQL's real chains, so a regression to `onConflictDo*` fails loudly.
+
+    it('refuses a grant another writer stored with another end during a batch, with no RETURNING to say so', async () => {
+      const mock = makeMysqlMock()
+      const adapter = new IamDrizzleAdapter<A, R, Ro, S, IamDrizzle.AnyDrizzleDb, 'mysql'>(mock.config)
+      await adapter.saveRole({ id: 'editor' as Ro, name: 'Editor', permissions: [] })
+      const insert = mock.config.db.insert
+      let raced = false
+      // The racer's row lands between the reads and the insert, which skips it on the unique key.
+      Object.assign(mock.config.db, {
+        insert: (ref: unknown) => {
+          if (ref === mock.config.tables.assignments && !raced) {
+            raced = true
+            mock.tables.assignments.push({
+              expiresAt: new Date(Date.now() + 7_200_000),
+              roleId: 'editor',
+              subjectId: 'bob',
+            })
+          }
+          return (insert as (r: unknown) => unknown)(ref)
+        },
+      })
+
+      const err = await adapter
+        .assignRoleMany([
+          { roleId: 'editor' as Ro, subjectId: 'alice' },
+          { opts: { expiresAt: new Date(Date.now() + 3_600_000) }, roleId: 'editor' as Ro, subjectId: 'bob' },
+        ])
+        .catch((e: unknown) => e)
+
+      expect((err as IamError).code).toBe('IAM_ASSIGN_GRANT_HELD')
+      expect(metaOf(err as IamError<'IAM_ASSIGN_GRANT_HELD'>, 'IAM_ASSIGN_GRANT_HELD')).toMatchObject({ index: 1 })
+    })
 
     it('savePolicy inserts a new row via select-then-insert, not onConflictDoUpdate', async () => {
       const mock = makeMysqlMock()

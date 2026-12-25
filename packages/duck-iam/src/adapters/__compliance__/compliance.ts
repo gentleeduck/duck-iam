@@ -453,6 +453,47 @@ export function runAdapterCompliance(
         expect(await a.getSubjectRoles('user-1')).toEqual(['editor'])
       })
 
+      // SECURITY: a re-assign that asks for another window or other attributes is refused or applied, never accepted
+      // and dropped. Drizzle kept the old grant and reported success, so a grant cut short kept granting.
+      it('re-assigning a held grant with another end is refused, or the grant ends then', async () => {
+        const a = await seeded(factory)
+        await a.assignRole('user-1', 'editor')
+        const past = new Date(Date.now() - 60_000)
+        const refused = await a.assignRole('user-1', 'editor', undefined, { expiresAt: past }).then(
+          () => false,
+          (err: unknown) => err instanceof IamError,
+        )
+        expect(await a.getSubjectRoles('user-1')).toEqual(refused ? ['editor'] : [])
+      })
+
+      it('re-assigning a held grant with other attributes is refused, or the grant takes them', async () => {
+        if (!supports.getSubjectScopedRoles) return
+        const a = await seeded(factory)
+        await a.assignRole('user-1', 'editor', 'org-1')
+        const refused = await a.assignRole('user-1', 'editor', 'org-1', { attributes: { tier: 'gold' } }).then(
+          () => false,
+          (err: unknown) => err instanceof IamError,
+        )
+        const held = await requireScoped(a)('user-1')
+        expect(held).toEqual([
+          refused
+            ? { role: 'editor', scope: 'org-1' }
+            : { attributes: { tier: 'gold' }, role: 'editor', scope: 'org-1' },
+        ])
+      })
+
+      it('re-assigning a held grant exactly as it was is no write and no refusal, so a retry is safe', async () => {
+        const a = await seeded(factory)
+        const expiresAt = new Date(Date.now() + 3_600_000)
+        const stored = await a.assignRole('user-1', 'editor', undefined, { expiresAt }).then(
+          () => true,
+          () => false,
+        )
+        if (!stored) return
+        await a.assignRole('user-1', 'editor', undefined, { expiresAt: new Date(expiresAt.getTime()) })
+        expect(await a.getSubjectRoles('user-1')).toEqual(['editor'])
+      })
+
       // A non-object `attrs` is refused everywhere, never spread into per-character keys.
       it.each([
         ['a string', '"abc"'],

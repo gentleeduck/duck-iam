@@ -311,7 +311,7 @@ Within a single statement, what is and is not atomic:
 | --- | --- | --- |
 | `savePolicy` / `saveRole` on pg/sqlite | one `INSERT … ON CONFLICT DO UPDATE` | yes |
 | the same two on MySQL | `SELECT` then `UPDATE` or `INSERT` | **no**: two round trips |
-| `assignRole` | `SELECT`, a `DELETE` when the stored grant is not active, then one insert-or-skip | **no**, but idempotent |
+| `assignRole` | `SELECT`, a `DELETE` when the stored grant is not active, one insert-or-skip, then a `SELECT` that checks what is stored | **no**, but idempotent |
 | `revokeRole` | one `DELETE` | yes |
 | `deletePolicy` | one `DELETE`; on MySQL a `SELECT` of the id first | the `DELETE` is; the MySQL read only looks for another spelling |
 | `deleteRole` | on MySQL a `SELECT` of the id first; then a `DELETE` of its grants, the `DELETE` of the role, its grants again, a `SELECT` of all roles, and per role that inherited it an `UPDATE` of `inherits` where it still holds what was read, then a `SELECT` of that row | **no** |
@@ -341,7 +341,7 @@ On the shipped schemas that collision cannot arise: `iam_policies` and `iam_role
 
 So on MySQL the adapter checks for the row by `id` first and issues a plain `UPDATE` or `INSERT`. That `SELECT` reads every row the id matches, without `LIMIT 1`, and only a row holding exactly that id counts as existing. When the table holds another spelling of the id, the save is refused with `IAM_ENGINE_PARAM_INVALID` and `reason: 'collides'`, see [MySQL compares ids byte for byte](#mysql-compares-ids-byte-for-byte). A genuine secondary-unique collision then surfaces as a thrown duplicate-entry error from the `INSERT`, matching the fail-closed behaviour of the other two dialects instead of corrupting a neighbouring row. The cost is the extra `SELECT` and the loss of atomicity noted in the table above: two concurrent `saveRole` calls for the same new id can both see nothing and both insert. The primary key rejects the loser, loudly, which is the right failure, but it is a failure a pg or sqlite deployment does not see.
 
-`assignRole` takes the same shape at a smaller scale: `insert().values().onConflictDoNothing()` on pg and sqlite, and on MySQL `insert().values().onDuplicateKeyUpdate()` with a `set` that writes `id` and `updated_at` back as they are. Either way a repeated `(subject, role, scope)` is a no-op, which is the idempotency the compliance suite requires, and every other error throws. Before 6.0.1 MySQL used `INSERT IGNORE`, which turns errors into warnings. It stored the first 191 characters of a longer id, and skipped a grant that a CHECK or the foreign key refused. A row whose time window is not open, because it has ended or has not started, does not count as a repeat: it is deleted first, so the new grant takes its place.
+`assignRole` takes the same shape at a smaller scale: `insert().values().onConflictDoNothing()` on pg and sqlite, and on MySQL `insert().values().onDuplicateKeyUpdate()` with a `set` that writes `id` and `updated_at` back as they are. Either way an exact repeat of a held `(subject, role, scope)` is a no-op, which is the idempotency the compliance suite requires, and every other error throws. Before 6.0.1 MySQL used `INSERT IGNORE`, which turns errors into warnings. It stored the first 191 characters of a longer id, and skipped a grant that a CHECK or the foreign key refused. A row whose time window is not open, because it has ended or has not started, does not count as a repeat: it is deleted first, so the new grant takes its place.
 
 ## Scope
 
@@ -388,6 +388,24 @@ await adapter.assignRole('alice', 'editor', 'org-1', {
 The three values go to `starts_at`, `expires_at`, and `attributes`. Both reads then filter on the half-open window `[startsAt, expiresAt)`: the tests pin that a grant is active at the exact instant `startsAt` is reached, active one millisecond before `expiresAt`, and inactive at `expiresAt` itself. A row with both bounds NULL is always active, which is exactly how every assignment written before these columns existed behaves.
 
 `attributes` surfaces on the scoped role as `IamRequest.IScopedRole.attributes`, readable from a policy condition only by position, as in `subject.scopedRoles.0.attributes.department`, and distinct from the subject's own global attribute bag. The key is omitted entirely, rather than set to `null`, when the column is empty; an empty object is preserved as `{}` rather than treated as absent. A corrupt value (invalid JSON, a JSON `null`, a number, a boolean, an array) drops just that field, reports through `onPolicyError`, and leaves the assignment itself intact, because a bad per-grant blob should not remove a role. So `assignRole` and `assignRoleMany` refuse `attributes` that would come back that way, before anything is written, with `IAM_ATTRIBUTES_INVALID` as `setSubjectAttributes` does: a value nested deeper than a flat record of scalars, which made the read drop the whole blob, and `NaN` or `Infinity`, which JSON keeps as `null`. Either way a deny on `subject.scopedRoles.0.attributes.risk gte 80` stopped applying. `engine.admin` refuses them first, with `IAM_ENGINE_ATTRIBUTES_PARAM_INVALID`. Drizzle is the only adapter that implements `IAssignOptions`; the other five throw and name the option rather than dropping it.
+
+#### Changing a grant's window or attributes
+
+A grant the subject holds keeps its window and its attributes. `assignRole` with the same `(subject, role, scope)` and the same `startsAt`, `expiresAt` and `attributes` is a no-op, so a retry is safe. One that asks for anything else throws `IAM_ASSIGN_GRANT_HELD`, names the fields in `meta.fields`, and writes nothing. An option the call leaves out asks for none, so a call with no `expiresAt` on a grant that has an end is refused too. A start already past counts as no start. `assignRoleMany` checks every row before its first write, so a refusal leaves the batch unwritten, and two rows of one grant that ask for different windows are refused the same way. Up to 6.0.0 the insert skipped the held row and the call reported success, so a grant cut short kept granting and an end added to a permanent grant was dropped.
+
+To change a window, revoke the grant and assign it again. On a driver that holds a transaction, do both in one, so no check runs between them:
+
+```ts
+const pending = await db.transaction(async (tx) => {
+  const perms = engine.withTransaction(tx)
+  await perms.admin.revokeRole('alice', 'editor', 'org-1')
+  await perms.admin.assignRole('alice', 'editor', 'org-1', { expiresAt: new Date('2026-04-01T00:00:00Z') })
+  return perms.pending
+})
+await pending.flush()
+```
+
+better-sqlite3 and `bun:sqlite` cannot hold that transaction (see [transactions and consistency](#transactions-and-consistency)). There a check between the two writes sees no grant. For a role that grants access, that denies. For a role that bans, it lets the subject in, so assign the ban's new window under a second ban role first, then revoke the first one.
 
 `getSubjectGrantBoundary` exists here for the same reason: it answers the earliest *future* `starts_at` or `expires_at` across a subject's grants so the engine can cap its cache entry there, instead of serving a grant that lapsed thirty seconds into a sixty-second TTL.
 
@@ -560,7 +578,7 @@ A consumer table that declares a secondary unique index of its own is the case t
 
 ## Gotchas
 
-- **`assignRole` is idempotent, `savePolicy` is an upsert, `revokeRole` is a no-op on an unknown grant.** All three tolerate repetition. `admin.import({ mode: 'merge' })` relies on the upserts.
+- **`assignRole` is idempotent, `savePolicy` is an upsert, `revokeRole` is a no-op on an unknown grant.** All three tolerate repetition. A repeat of `assignRole` with another window or other attributes throws `IAM_ASSIGN_GRANT_HELD`; revoke first. `admin.import({ mode: 'merge' })` relies on the upserts.
 - **The engine, not the adapter, applies `adapterTimeoutMs`.** `IReadOptions.signal` is accepted for interface compatibility and ignored (Drizzle's builders take no signal) so a slow query keeps running in the background after the engine has already timed out and failed closed. Keep these queries fast, and set statement timeouts at the database.
 - **`listPolicies` and `listRoles` select the whole table.** The engine refuses result sets over `maxPolicies` / `maxRoles` (both default `10_000`). Raise the caps rather than paginating inside the adapter.
 - **A deleted role takes its assignments with it.** The adapter deletes them itself rather than leave them to the FK cascade, because SQLite checks a foreign key only on a connection that runs `PRAGMA foreign_keys = ON`, and `bun:sqlite` and the `sqlite3` shell do not. For the same reason `assignRole` and `assignRoleMany` look the role up before they write, and again after: a role deleted in between is refused with `IAM_ROLE_NOT_FOUND`, and its grants go. `deleteRole` deletes the grants before the role and again after it, so a grant made while it runs goes too. Inside a transaction of your own, other connections still see the role until it commits, so without the foreign key, delete roles outside one. Deleting a *policy* affects nothing else.

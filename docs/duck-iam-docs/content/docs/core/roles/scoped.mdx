@@ -124,6 +124,8 @@ All three invalidate the subject's cache entry. `updateAssignmentScope` moves an
 
 <Callout tone="warning" title="Only drizzle stores the temporal bounds">
 `iamAssertNoAssignOptions` **throws** when `startsAt`, `expiresAt` or `attributes` is passed to an adapter with no columns for them. The other five used to take the argument and drop it, so a break-glass grant issued with `expiresAt` was permanent and `admin.assignRoles` still reported `ok: true, applied: 1`. `actor` is deliberately exempt: dropping it changes nothing about a future decision, because the engine emits it on the `role.assigned` / `role.revoked` mutation event whether or not a column exists.
+
+On Drizzle, a grant the subject already holds keeps its window and attributes. Assigning it again with others throws `IAM_ASSIGN_GRANT_HELD` and writes nothing, since up to 6.0.0 the call kept the old grant and reported success. To change them, revoke the grant and assign it again, in one `withTransaction` where the driver holds one.
 </Callout>
 
 <Callout tone="warning" title="revokeRole without a scope removes every scope">
