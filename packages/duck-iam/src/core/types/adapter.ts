@@ -156,6 +156,12 @@ export namespace IamAdapter {
     /** Set-based revoke. See {@link IamAdapter.ISubjectStore.assignRoleMany}. */
     revokeRoleMany?(rows: readonly IRevokeRow<TRole, TScope>[]): Promise<readonly number[] | null>
     /**
+     * `false` declares that no grant this store holds has a `startsAt` or an `expiresAt`. With no
+     * `updateAssignmentScope`, the engine moves a grant as a revoke and a grant, which would drop a window, so it moves
+     * one only when `getSubjectGrantBoundary` answers none ahead, or, with no such method, when this is `false`.
+     */
+    readonly storesGrantWindows?: boolean
+    /**
      * Epoch ms of the earliest future `startsAt` / `expiresAt` among the subject's grants, or `null` when none.
      * SECURITY: the engine caps the subject's cache entry there, so a grant stops granting when it expires.
      */

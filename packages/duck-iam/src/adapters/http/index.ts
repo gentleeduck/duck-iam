@@ -156,6 +156,12 @@ export namespace IamHttp {
      * INFO: DNS names are not resolved (that would need sync I/O), so only `allowedHosts` constrains them.
      */
     allowPrivateHosts?: boolean
+    /**
+     * `false` tells the engine that the server's store keeps no grant windows. This adapter reads no window, and with
+     * no in-place scope update the engine moves a grant as a `DELETE` and a `POST`, which would drop one.
+     * SECURITY: unset, `engine.admin.updateAssignmentScope` and `moveRoleScopes` refuse to move a grant here.
+     */
+    storesGrantWindows?: boolean
   }
 }
 
@@ -385,9 +391,20 @@ export class IamHttpAdapter<
   private _cbConsecutiveFailures = 0
   private _cbOpenedAt: number | null = null
   private _cbHalfOpenInFlight = false
+  /** See {@link IamHttp.IConfig.storesGrantWindows}: the server's store may keep windows unless told otherwise. */
+  readonly storesGrantWindows: boolean
 
   /** Creates a new HTTP adapter; throws on an invalid `baseUrl` or tuning option. */
   constructor(config: IamHttp.IConfig) {
+    const windows: unknown = config.storesGrantWindows
+    if (windows !== undefined && typeof windows !== 'boolean') {
+      throwIamError('IAM_HTTP_OPTION_INVALID', {
+        constraint: 'boolean',
+        field: 'storesGrantWindows',
+        got: typeof windows,
+      })
+    }
+    this.storesGrantWindows = windows !== false
     this._baseUrl = IamHttpAdapter._validateBaseUrl(config)
     this._fetch = config.fetch ?? globalThis.fetch.bind(globalThis)
     this._headers = config.headers

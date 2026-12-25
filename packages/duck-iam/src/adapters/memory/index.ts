@@ -77,6 +77,8 @@ export class IamMemoryAdapter<
   private _roles = new Map<string, AccessControl.IRole<TAction, TResource, TRole, TScope>>()
   private _assignments = new Map<string, Array<{ role: TRole; scope?: TScope }>>()
   private _attributes = new Map<string, IamPrimitives.Attributes>()
+  /** No grant here has a window: `assignRole` refuses `startsAt` and `expiresAt`. */
+  readonly storesGrantWindows: boolean = false
 
   /** Creates a new in-memory adapter, optionally seeded with initial data. */
   constructor(init?: IamMemory.IInit<TAction, TResource, TRole, TScope>) {

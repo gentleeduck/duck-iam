@@ -96,7 +96,9 @@ other three have no fallback:
   stores a scope has to read it back.
 - Without `getSubjectGrantBoundary` a grant with a time window can be served from
   the cache for up to one `cacheTTL` after it ends. An adapter that stores no
-  window has nothing to report.
+  window has nothing to report, and declares `storesGrantWindows: false` instead,
+  as memory and Redis do, so the revoke-then-assign scope move may run. Without
+  either, that move is refused.
 - Without `withClient`, `engine.withTransaction` throws.
 
 ### 1.3 Rules that hold across every method
@@ -637,6 +639,11 @@ next tick, so every request aborts before it can answer — and
 | `backoffMs` | `100` | `>= 0` | no |
 | `circuitBreakerThreshold` | `5` | `>= 1` | yes |
 | `circuitBreakerCooldownMs` | `30_000` | `>= 0` | no |
+
+`storesGrantWindows` is the one boolean option: `false` tells the engine the
+server keeps no grant windows, so the revoke-then-assign scope move may run.
+Unset, the engine refuses that move, since this adapter reads no window. A value
+that is not a boolean throws the same `IAM_HTTP_OPTION_INVALID`.
 
 `undefined` takes the default; anything else must be a number the adapter can
 act on. The throw is at construction, beside the base-URL validation, because

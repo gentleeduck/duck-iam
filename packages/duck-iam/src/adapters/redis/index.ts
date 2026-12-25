@@ -164,6 +164,8 @@ export class IamRedisAdapter<
   private _migrateLegacyAssignments: boolean
   /** Whether this adapter has said that the server refuses `EVAL`; it says so once. */
   private _evalRefusedWarned = false
+  /** No grant here has a window: a member holds a role and a scope only, and `assignRole` refuses the rest. */
+  readonly storesGrantWindows: boolean = false
 
   constructor(config: IamRedis.IConfig<TClient>) {
     this._client = config.client

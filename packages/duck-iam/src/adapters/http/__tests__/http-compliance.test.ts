@@ -139,7 +139,8 @@ runAdapterCompliance(
   { delegatesRoleExistence: true, supports: OPTIONAL_SUPPORT.IamHttpAdapter },
 )
 
-// No optional writes, so every clause runs the engine's fallback over the mandatory interface only.
+// No optional writes, so every clause runs the engine's fallback over the mandatory interface only. The reference
+// server keeps no grant windows, and says so, or the engine refuses every move.
 runEngineCapabilityCompliance(
   'IamHttpAdapter',
   () =>
@@ -147,6 +148,7 @@ runEngineCapabilityCompliance(
       allowedHosts: ['iam.example.com'],
       baseUrl: 'https://iam.example.com/access',
       fetch: makeReferenceServer(),
+      storesGrantWindows: false,
       timeoutMs: 0,
     }),
 )

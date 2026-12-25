@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { IamHttpAdapter } from '../../../adapters/http'
 import { IamMemoryAdapter } from '../../../adapters/memory'
+import { withoutInPlaceUpdate } from '../../../test/adapter-capabilities'
 import { fail } from '../../errors'
 import type { AccessControl, IamAdapter, IamPrimitives } from '../../types'
 import { IamEngine } from '../engine'
@@ -8,27 +10,50 @@ import type { IamEngineTypes } from '../engine.types'
 // An adapter with no `updateAssignmentScope` has its scope moves done by the engine, as a revoke and then a grant.
 // That move dropped a grant's time window and attributes, took a role list answered as text for one that holds the
 // role, and lost the grant with no event when the grant half failed. A move must never leave a subject with access
-// it did not have.
+// it did not have, nor make a ban disappear.
 
 const EDITOR: AccessControl.IRole = { id: 'editor', name: 'E', permissions: [{ action: 'edit', resource: 'post' }] }
+const BANNED: AccessControl.IRole = { id: 'banned', name: 'B', permissions: [] }
+/** Denies an edit to a holder of `banned`. */
+const BAN: AccessControl.IPolicy = {
+  algorithm: 'deny-overrides',
+  id: 'p-ban',
+  name: 'p-ban',
+  rules: [
+    {
+      actions: ['edit'],
+      conditions: { all: [{ field: 'action', operator: 'eq', value: 'edit' }] },
+      effect: 'deny',
+      id: 'ban',
+      priority: 100,
+      resources: ['post'],
+    },
+  ],
+  targets: { roles: ['banned'] },
+}
+const POST = { attributes: {}, type: 'post' }
 const HOUR = 3_600_000
 
 const key = (subjectId: string, roleId: string, scope?: string): string => `${subjectId}|${roleId}|${scope ?? ''}`
 
 /** A store of its own that keeps grant windows and attributes, and has no in-place scope update. */
 class WindowedStore extends IamMemoryAdapter {
+  override readonly storesGrantWindows = true
   readonly extras = new Map<string, IamAdapter.IAssignOptions>()
+  now = (): number => Date.now()
   /** `'refuse'` throws a coded refusal, which wrote nothing; `'throw'` a lost connection, which may yet land. */
   failAssign: (scope?: string) => 'none' | 'refuse' | 'throw' = () => 'none'
+  /** An error to throw after the grant was written, as a response lost after the store took the write. */
+  failAfterWriting: (scope?: string) => Error | undefined = () => undefined
 
-  constructor() {
-    super({ roles: [EDITOR] })
+  constructor(seed: ConstructorParameters<typeof IamMemoryAdapter>[0] = { roles: [EDITOR] }) {
+    super(seed)
     Object.defineProperty(this, 'updateAssignmentScope', { value: undefined })
   }
 
   private live(subjectId: string, roleId: string, scope?: string): boolean {
     const extra = this.extras.get(key(subjectId, roleId, scope))
-    const now = Date.now()
+    const now = this.now()
     return (
       !(extra?.startsAt && extra.startsAt.getTime() > now) && !(extra?.expiresAt && extra.expiresAt.getTime() <= now)
     )
@@ -42,6 +67,8 @@ class WindowedStore extends IamMemoryAdapter {
     const { attributes, expiresAt, startsAt } = opts ?? {}
     if (attributes || expiresAt || startsAt)
       this.extras.set(key(id, roleId, scope), { attributes, expiresAt, startsAt })
+    const late = this.failAfterWriting(scope)
+    if (late) throw late
   }
 
   override async revokeRole(id: string, roleId: string, scope?: string) {
@@ -63,7 +90,7 @@ class WindowedStore extends IamMemoryAdapter {
   }
 
   async getSubjectGrantBoundary(id: string): Promise<number | null> {
-    const now = Date.now()
+    const now = this.now()
     let next: number | null = null
     for (const [k, extra] of this.extras) {
       if (!k.startsWith(`${id}|`)) continue
@@ -88,14 +115,47 @@ function engineOver(adapter: IamAdapter.IAdapter) {
 const moves = [
   [
     'moveRoleScopes',
-    (e: IamEngine, from?: string, to?: string) =>
-      e.admin.moveRoleScopes([{ fromScope: from, roleId: 'editor', subjectId: 'alice', toScope: to }]),
+    (e: IamEngine, from?: string, to?: string, roleId = 'editor') =>
+      e.admin.moveRoleScopes([{ fromScope: from, roleId, subjectId: 'alice', toScope: to }]),
   ],
   [
     'updateAssignmentScope',
-    (e: IamEngine, from?: string, to?: string) => e.admin.updateAssignmentScope('alice', 'editor', from, to),
+    (e: IamEngine, from?: string, to?: string, roleId = 'editor') =>
+      e.admin.updateAssignmentScope('alice', roleId, from, to),
   ],
 ] as const
+
+/** An HTTP adapter over a server that answers `alice` holding `editor` at `org-1`, and the writes it was sent. */
+function overHttp(config: { storesGrantWindows?: boolean } = {}) {
+  const writes: string[] = []
+  const json = (body: unknown, status = 200): Response =>
+    ({
+      json: async () => body,
+      ok: status < 300,
+      status,
+      text: async () => JSON.stringify(body),
+    }) as unknown as Response
+  const fetch = (async (input: string, init?: RequestInit) => {
+    const { pathname } = new URL(input)
+    if ((init?.method ?? 'GET') !== 'GET') {
+      writes.push(`${init?.method} ${pathname}`)
+      return json({})
+    }
+    if (pathname === '/subjects/alice/scoped-roles') return json([{ role: 'editor', scope: 'org-1' }])
+    if (pathname === '/roles') return json([EDITOR])
+    if (pathname === '/policies' || pathname === '/subjects/alice/roles') return json([])
+    if (pathname === '/subjects/alice/attributes') return json({})
+    return json({ error: 'not found' }, 404)
+  }) as unknown as typeof globalThis.fetch
+  const adapter = new IamHttpAdapter({
+    allowedHosts: ['iam.example.com'],
+    baseUrl: 'https://iam.example.com',
+    fetch,
+    timeoutMs: 0,
+    ...config,
+  })
+  return { adapter, writes }
+}
 
 describe.each(moves)('%s, done as a revoke and a grant', (_name, move) => {
   it('refuses to move a grant while the subject holds one with a time window, and writes nothing', async () => {
@@ -109,6 +169,72 @@ describe.each(moves)('%s, done as a revoke and a grant', (_name, move) => {
     })
     expect(await store.getSubjectScopedRoles('alice')).toEqual([{ role: 'editor', scope: 'org-1' }])
     expect(store.extras.get(key('alice', 'editor', 'org-2'))).toBeUndefined()
+  })
+
+  // The window is read first: a grant that ends between the two reads reads as held, and then as holding no window.
+  it('reads the window before the grant, so a grant that ends between the reads does not come back permanent', async () => {
+    const store = new WindowedStore()
+    const { engine } = engineOver(store)
+    const ends = Date.now() + HOUR
+    await engine.admin.assignRole('alice', 'editor', 'org-1', { expiresAt: new Date(ends) })
+    const read = store.getSubjectScopedRoles.bind(store)
+    store.getSubjectScopedRoles = async (id: string) => {
+      const rows = await read(id)
+      store.now = () => ends + 1
+      return rows
+    }
+
+    await expect(move(engine, 'org-1', 'org-2')).rejects.toMatchObject({ meta: { reason: 'time-boxed' } })
+    expect(await read('alice')).toEqual([])
+  })
+
+  it('refuses while the adapter cannot say whether a grant has a time window, and writes nothing', async () => {
+    const store = new WindowedStore()
+    await store.assignRole('alice', 'editor', 'org-1', { expiresAt: new Date(Date.now() + HOUR) })
+    Object.defineProperty(store, 'getSubjectGrantBoundary', { value: undefined })
+    const { engine, events } = engineOver(store)
+
+    await expect(move(engine, 'org-1', 'org-2')).rejects.toMatchObject({
+      code: 'IAM_ENGINE_SCOPE_MOVE_FAILED',
+      meta: { reason: 'window-unknown' },
+    })
+    expect(await store.getSubjectScopedRoles('alice')).toEqual([{ role: 'editor', scope: 'org-1' }])
+    expect(store.extras.get(key('alice', 'editor', 'org-1'))?.expiresAt).toBeInstanceOf(Date)
+    expect(events).toEqual([])
+  })
+
+  // A revoke with no scope takes the role at every scope, and only the unscoped grant would be granted again.
+  it('refuses to move an unscoped grant while the subject holds the role at a scope too, so a ban there stays', async () => {
+    const store = new WindowedStore({ policies: [BAN], roles: [EDITOR, BANNED] })
+    const { engine, events } = engineOver(store)
+    await engine.admin.assignRole('alice', 'editor')
+    await engine.admin.assignRole('alice', 'banned')
+    await engine.admin.assignRole('alice', 'banned', 'org-x')
+    events.length = 0
+
+    await expect(move(engine, undefined, 'org-2', 'banned')).rejects.toMatchObject({
+      code: 'IAM_ENGINE_SCOPE_MOVE_FAILED',
+      meta: { reason: 'also-scoped' },
+    })
+    expect((await store.getSubjectRoles('alice')).sort()).toEqual(['banned', 'editor'])
+    expect(await store.getSubjectScopedRoles('alice')).toEqual([{ role: 'banned', scope: 'org-x' }])
+    expect(events).toEqual([])
+    expect(await engine.can('alice', 'edit', POST, undefined, 'org-x')).toBe(false)
+  })
+
+  it('moves an unscoped grant the subject holds at no scope', async () => {
+    const store = new WindowedStore({ policies: [BAN], roles: [EDITOR, BANNED] })
+    const { engine } = engineOver(store)
+    await engine.admin.assignRole('alice', 'banned')
+    await engine.admin.assignRole('alice', 'editor', 'org-x')
+
+    await move(engine, undefined, 'org-2', 'banned')
+
+    expect(await store.getSubjectRoles('alice')).toEqual([])
+    expect(await store.getSubjectScopedRoles('alice')).toEqual([
+      { role: 'editor', scope: 'org-x' },
+      { role: 'banned', scope: 'org-2' },
+    ])
   })
 
   it('keeps the attributes of the grant it moves', async () => {
@@ -173,6 +299,25 @@ describe.each(moves)('%s, done as a revoke and a grant', (_name, move) => {
     expect(await engine.can('alice', 'edit', { attributes: {}, type: 'post' }, undefined, 'org-1')).toBe(false)
   })
 
+  // A coded error is no proof that nothing was written: a response too large to read, or a 408 or 499 from a proxy,
+  // comes after the request may have reached the store.
+  it.each([
+    ['a response too large to read', fail('IAM_HTTP_RESPONSE_TOO_LARGE', { capBytes: 1 })],
+    ['a 408', fail('IAM_HTTP_RESPONSE_ERROR', { body: '', status: 408 })],
+    ['a 499', fail('IAM_HTTP_RESPONSE_ERROR', { body: '', status: 499 })],
+  ])('puts nothing back after %s, which may follow a grant that landed', async (_what, error) => {
+    const store = new WindowedStore()
+    const { engine, events } = engineOver(store)
+    await engine.admin.assignRole('alice', 'editor', 'org-1')
+    events.length = 0
+    store.failAfterWriting = (scope) => (scope === 'org-2' ? error : undefined)
+
+    await expect(move(engine, 'org-1', 'org-2')).rejects.toMatchObject({ cause: error, meta: { reason: 'unsettled' } })
+    expect(await store.getSubjectScopedRoles('alice')).toEqual([{ role: 'editor', scope: 'org-2' }])
+    expect(events).toMatchObject([{ type: 'role.revoked' }])
+    expect(await engine.can('alice', 'edit', POST, undefined, 'org-1')).toBe(false)
+  })
+
   it('throws and reports the grant lost when putting it back fails too', async () => {
     const store = new WindowedStore()
     const { engine, events } = engineOver(store)
@@ -187,5 +332,47 @@ describe.each(moves)('%s, done as a revoke and a grant', (_name, move) => {
     expect(await store.getSubjectScopedRoles('alice')).toEqual([])
     expect(events).toMatchObject([{ roleId: 'editor', scope: 'org-1', subjectId: 'alice', type: 'role.revoked' }])
     expect(await engine.can('alice', 'edit', { attributes: {}, type: 'post' }, undefined, 'org-1')).toBe(false)
+  })
+})
+
+describe.each(moves)('%s over a shipped adapter with no in-place update', (_name, move) => {
+  // The HTTP adapter reads no grant window, and the server behind it may keep them.
+  it('is refused over HTTP unless the adapter is told the server keeps no grant windows', async () => {
+    const { adapter, writes } = overHttp()
+
+    await expect(move(new IamEngine({ adapter }), 'org-1', 'org-2')).rejects.toMatchObject({
+      code: 'IAM_ENGINE_SCOPE_MOVE_FAILED',
+      meta: { reason: 'window-unknown' },
+    })
+    expect(writes).toEqual([])
+  })
+
+  it('moves over HTTP when the adapter is told the server keeps no grant windows', async () => {
+    const { adapter, writes } = overHttp({ storesGrantWindows: false })
+
+    await move(new IamEngine({ adapter }), 'org-1', 'org-2')
+
+    expect(writes).toEqual(['DELETE /subjects/alice/roles/editor', 'POST /subjects/alice/roles'])
+  })
+
+  it('moves over the memory adapter, which keeps no grant windows', async () => {
+    const adapter = withoutInPlaceUpdate(new IamMemoryAdapter({ roles: [EDITOR] }))
+    await adapter.assignRole('alice', 'editor', 'org-1')
+
+    await move(new IamEngine({ adapter }), 'org-1', 'org-2')
+
+    expect(await adapter.getSubjectScopedRoles('alice')).toEqual([{ role: 'editor', scope: 'org-2' }])
+  })
+})
+
+describe("the HTTP adapter's storesGrantWindows option", () => {
+  it('refuses a value that is not a boolean', () => {
+    let error: unknown
+    try {
+      overHttp({ storesGrantWindows: 'no' as unknown as boolean })
+    } catch (err) {
+      error = err
+    }
+    expect(error).toMatchObject({ code: 'IAM_HTTP_OPTION_INVALID', meta: { field: 'storesGrantWindows' } })
   })
 })

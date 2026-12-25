@@ -1114,12 +1114,16 @@ re-grant throws, every cached subject is dropped before the error propagates,
 so the failed move does not also leave a stale allow. The emulation reads the role
 list as a list of ids, matched exactly, and refuses one answered as text; carries
 the grant's attributes from `getSubjectScopedRoles`; and refuses with
-`IAM_ENGINE_SCOPE_MOVE_FAILED` `reason: 'time-boxed'`, before writing, while
-`getSubjectGrantBoundary` reports a window ahead, since no read answers which
-grant has it. A failed re-grant throws the same code with the failure as `cause`
-after a `role.revoked` event: a coded refusal gets the old grant put back
-(`'restored'`, or `'lost'`), and a failure with no refusal, which may still land,
-does not (`'unsettled'`) (`a-scope-move-without-an-update.test.ts`). Each half drops every cached
+`IAM_ENGINE_SCOPE_MOVE_FAILED` before writing: `'time-boxed'` while
+`getSubjectGrantBoundary`, read before the grant, reports a window ahead, since
+no read answers which grant has it; `'window-unknown'` with no such method unless
+the adapter declares `storesGrantWindows: false`; `'also-scoped'` for an unscoped
+grant whose role the subject holds at a scope too, which the unscoped revoke would
+take. A failed re-grant throws the same code with the failure as `cause` after a
+`role.revoked` event. A refusal raised before any write (`refusedWrite`, a list
+of codes and of HTTP statuses) gets the old grant put back (`'restored'`, or
+`'lost'`). Any other failure may still land, so nothing is put back
+(`'unsettled'`) (`a-scope-move-without-an-update.test.ts`). Each half drops every cached
 subject, as a store whose id column ignores case may hold the grant under another
 spelling of the id, and a check between the halves caches the subject anew.
 

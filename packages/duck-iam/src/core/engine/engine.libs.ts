@@ -440,15 +440,40 @@ export function joinInFlight<T>(p: Promise<T>, withinMs: number, label: string):
 }
 
 /**
- * Whether a failed adapter call refused its write, so that none of it can land later: a coded error, but for the HTTP
- * adapter's answer to a server error, whose write the server may still apply. A timeout, an abort or a lost connection
- * refuses nothing.
+ * Codes an adapter raises before it writes anything: an argument, scope, role or option it refuses, or a circuit that
+ * sent nothing. A code alone proves nothing: the HTTP adapter's `IAM_HTTP_RESPONSE_TOO_LARGE` comes after a 2xx.
+ */
+const REFUSED_BEFORE_WRITING: ReadonlySet<string> = new Set([
+  'IAM_ASSIGN_OPTIONS_UNSUPPORTED',
+  'IAM_ASSIGN_WINDOW_EMPTY',
+  'IAM_ASSIGN_WINDOW_INVALID_DATE',
+  'IAM_ATTRIBUTES_INVALID',
+  'IAM_ENGINE_PARAM_INVALID',
+  'IAM_HTTP_CIRCUIT_OPEN',
+  'IAM_HTTP_ID_INVALID',
+  'IAM_REDIS_ASSIGNMENT_ENCODING_INVALID',
+  'IAM_ROLE_NOT_FOUND',
+  'IAM_SCOPE_INVALID',
+  'IAM_VALIDATION_FAILED',
+])
+
+/**
+ * Statuses with which a server says it did not apply a request. Not 408 or 499, which a proxy sends while the request
+ * may already be in a handler, nor any status not named here.
+ */
+const REFUSING_STATUSES: ReadonlySet<number> = new Set([
+  400, 401, 403, 404, 405, 409, 410, 412, 413, 415, 422, 428, 429,
+])
+
+/**
+ * Whether a failed adapter call refused its write, so that none of it can land later: one of the codes raised before
+ * writing, or an HTTP status that says the server applied nothing.
+ * SECURITY: anything else, coded or not, may have written. A timeout, an abort or a lost connection refuses nothing.
  */
 export function refusedWrite(error: unknown): boolean {
-  if (hasIamErrorCode(error, 'IAM_HTTP_RESPONSE_ERROR')) return error.meta.status < 500
-  if (hasIamErrorCode(error, 'IAM_HTTP_RETRY_EXHAUSTED')) return false
+  if (hasIamErrorCode(error, 'IAM_HTTP_RESPONSE_ERROR')) return REFUSING_STATUSES.has(error.meta.status)
   const code: unknown = error instanceof Error ? Reflect.get(error, 'code') : undefined
-  return typeof code === 'string' && code.startsWith('IAM_')
+  return typeof code === 'string' && REFUSED_BEFORE_WRITING.has(code)
 }
 
 /**
@@ -1528,7 +1553,7 @@ export function createAdmin<
   }
   /**
    * The grant the subject holds, with the attributes the adapter answers for it, or `null`, so a move never invents
-   * one.
+   * one. `alsoScoped` says an unscoped grant's role is held at a scope too.
    * SECURITY: a role list must be a list of ids, matched exactly. `'editor-in-chief'.includes('editor')` is a substring
    * test, so a role list answered as text moved, by granting it, a role the subject never held.
    */
@@ -1536,25 +1561,33 @@ export function createAdmin<
     subjectId: string,
     roleId: TRole,
     fromScope?: TScope,
-  ): Promise<{ attributes?: IamPrimitives.Attributes } | null> => {
-    const matches = (r: IamRequest.IScopedRole<TRole, TScope> | null | undefined): boolean =>
-      typeof r === 'object' && r !== null && r.role === roleId && r.scope === fromScope
+  ): Promise<{ attributes?: IamPrimitives.Attributes; alsoScoped: boolean } | null> => {
+    const ofRole = (
+      r: IamRequest.IScopedRole<TRole, TScope> | null | undefined,
+    ): r is IamRequest.IScopedRole<TRole, TScope> => typeof r === 'object' && r !== null && r.role === roleId
+    const asHeld = (rows: readonly IamRequest.IScopedRole<TRole, TScope>[] | null, alsoScoped: boolean) => {
+      const attributes = rows?.find((r) => ofRole(r) && r.scope === fromScope)?.attributes
+      return { alsoScoped, ...(attributes !== undefined && { attributes }) }
+    }
     if (fromScope === undefined) {
       const held: unknown = await run((o) => adapter.getSubjectRoles(subjectId, o), 'admin.getSubjectRoles')
       const problem = textListProblem('getSubjectRoles', held)
       if (problem !== undefined) throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [problem] })
       if (!(held as readonly string[]).some((id) => id === roleId)) return null
       // An adapter may answer an unscoped grant's attributes among its scoped rows.
-      const row = (await scopedRowsOf(subjectId))?.find(matches)
-      return row?.attributes === undefined ? {} : { attributes: row.attributes }
+      const rows = await scopedRowsOf(subjectId)
+      return asHeld(rows, rows?.some((r) => ofRole(r) && typeof r.scope === 'string') === true)
     }
     // Unknowable without the scoped rows; guess "not held", since "held" would write a grant.
-    const row = (await scopedRowsOf(subjectId))?.find(matches)
-    if (row === undefined) return null
-    return row.attributes === undefined ? {} : { attributes: row.attributes }
+    const rows = await scopedRowsOf(subjectId)
+    if (!rows?.some((r) => ofRole(r) && r.scope === fromScope)) return null
+    return asHeld(rows, false)
   }
   /** A move failed in a way the caller has to hear, with what went wrong under it. */
-  const moveFailed = (reason: 'time-boxed' | 'restored' | 'lost' | 'unsettled', cause?: unknown): never => {
+  const moveFailed = (
+    reason: 'time-boxed' | 'window-unknown' | 'also-scoped' | 'restored' | 'lost' | 'unsettled',
+    cause?: unknown,
+  ): never => {
     const error = fail('IAM_ENGINE_SCOPE_MOVE_FAILED', { reason })
     if (cause !== undefined) error.cause = cause
     throw error
@@ -1578,16 +1611,25 @@ export function createAdmin<
       if (!moved) return
     } else {
       // Emulate the update for a grant that exists, with the actor on both halves.
+      // SECURITY: the adapter answers no grant's time window, and a revoke and a grant would drop it, so a time-boxed
+      // grant came back permanent. While the subject holds any grant with a window ahead, nothing is written. The
+      // window is read first: a grant that ends between the two reads reads as held, and then as holding no window.
+      const boundary = adapter.getSubjectGrantBoundary
+      const windowAhead = boundary
+        ? (await run((o) => boundary.call(adapter, subjectId, o), 'admin.getSubjectGrantBoundary')) !== null
+        : undefined
       const held = await heldGrant(subjectId, roleId, fromScope)
       if (held === null) return
-      // SECURITY: the adapter answers no grant's time window, and a revoke and a grant would drop it, so a time-boxed
-      // grant came back permanent. While the subject holds any grant with a window ahead, nothing is written.
-      const boundary = adapter.getSubjectGrantBoundary
-      if (boundary) {
-        const next = await run((o) => boundary.call(adapter, subjectId, o), 'admin.getSubjectGrantBoundary')
-        if (next !== null) moveFailed('time-boxed')
+      if (windowAhead === true) moveFailed('time-boxed')
+      // SECURITY: with no boundary to read, only an adapter that declares it keeps no windows says there is none.
+      if (windowAhead === undefined && adapter.storesGrantWindows !== false) moveFailed('window-unknown')
+      // SECURITY: a revoke with no scope takes the role at every scope, and only the unscoped grant is granted again,
+      // so a ban held at a scope too would be gone.
+      if (held.alsoScoped) moveFailed('also-scoped')
+      const grant = {
+        ...(actor !== undefined && { actor }),
+        ...(held.attributes !== undefined && { attributes: held.attributes }),
       }
-      const grant = { ...(actor !== undefined && { actor }), ...held }
       await writeThenInvalidate(
         () => run(() => adapter.revokeRole(subjectId, roleId, fromScope, { actor }), 'admin.revokeRole'),
         dropEverySubject,

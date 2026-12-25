@@ -903,17 +903,20 @@ refused connection, a name that does not resolve), and never after a timeout or
 an answer, so it gives up on a write `timeoutMs` after the try that may have
 reached the server. The
 engine then sees a plain failure, waits for nothing, and the server may still
-apply the write. So a write that fails with no coded refusal, or that settles
+apply the write. So a write that fails with no refusal, or that settles
 late with one, is followed by one more clear, published, `lateWriteGraceMs`
 later: twice `adapterTimeoutMs`, or 10 seconds when it is `0`. When the adapter
 gives up first, the write went out at most `adapterTimeoutMs` before, so a store
 still working on it may take three times what the operator allows one call. A
 longer window would keep a write that did land in that time stale for longer,
-and past `cacheTTL` a clear changes nothing. `refusedWrite` decides what
-refused: a coded error, but for the HTTP adapter's `IAM_HTTP_RESPONSE_ERROR`
-with a status of 500 or more and `IAM_HTTP_RETRY_EXHAUSTED`, whose write the
-server may still apply. A timeout, an abort or a lost connection refuses
-nothing. Each failure sets a timer of its own, unref'd, so it keeps no process
+and past `cacheTTL` a clear changes nothing. `refusedWrite` (`engine.libs.ts`)
+decides what refused, from two lists: the codes an adapter raises before it
+writes anything (`IAM_SCOPE_INVALID`, `IAM_ROLE_NOT_FOUND`, the assign-option and
+id refusals, `IAM_HTTP_CIRCUIT_OPEN`), and the HTTP statuses that say the server
+applied nothing (400, 401, 403, 404, 405, 409, 410, 412, 413, 415, 422, 428,
+429). Anything else may have written: a timeout, an abort, a lost connection, a
+5xx, a 408 or 499 from a proxy, or `IAM_HTTP_RESPONSE_TOO_LARGE` after a 2xx.
+Each failure sets a timer of its own, unref'd, so it keeps no process
 alive, and notes in `_lateClears` when it is due on `iamSteadyNow()`. Cloudflare
 Workers drop a timer with the request that set it, so `_loaderDeps()` and
 `_getCompiledTable()` call `_clearIfLate()`, which does the clear of every due

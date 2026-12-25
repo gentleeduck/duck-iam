@@ -110,7 +110,7 @@ The root entry re-exports everything in `@gentleduck/iam/core`, so `AccessContro
 | `IamAdapter.IAssignOptions` | interface | `startsAt`, `expiresAt`, `attributes` and `actor` extras for `assignRole` |
 | `IamAdapter.IPolicyStore` | interface | `listPolicies`, `getPolicy`, `savePolicy`, `deletePolicy` |
 | `IamAdapter.IRoleStore` | interface | `listRoles`, `getRole`, `saveRole`, `deleteRole` |
-| `IamAdapter.ISubjectStore` | interface | Role assignments and attributes. Optional: `getSubjectScopedRoles`, `updateAssignmentScope`, `assignRoleMany`, `revokeRoleMany`, `getSubjectGrantBoundary` |
+| `IamAdapter.ISubjectStore` | interface | Role assignments and attributes. Optional: `getSubjectScopedRoles`, `updateAssignmentScope`, `assignRoleMany`, `revokeRoleMany`, `getSubjectGrantBoundary`, and the `storesGrantWindows` property |
 | `IamAdapter.IAdapter` | interface | The three stores combined, plus an optional `withClient` for transactions and an optional `assertWritableId` that `import` asks before its first write - what `IamEngineTypes.IConfig.adapter` expects |
 | `IamAdapter.RowErrorHandler` | type | Callback that hears about a stored row an adapter could not read |
 | `IamAdapter.ITripleRow` | interface | The `(subjectId, roleId, scope)` triple shared by the batch assignment shapes |
