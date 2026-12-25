@@ -816,7 +816,8 @@ On SQLite `revokeRole`, `revokeRoleMany`, `deleteRole`, `deletePolicy` and
 back as that id, or were written from it (`_asListed`, `wtf8.ts`): one more
 read of `hex()` of the column, only for such an id. A call whose `WHERE` then
 reaches two stored forms of one id is refused before it writes
-(`_assertOneForm`, `iamRefuseOtherSpelling`). `deleteRole` also takes an
+(`_assertOneForm`, `iamRefuseOtherSpelling`); for a move, over the rows at both
+scopes together. `deleteRole` also takes an
 `inherits` edge holding a half that reads back as the id, while no role is
 stored under that edge's bytes (`_edgeKeptAs`), so a run after a failed sweep
 takes it and an edge to another role bun:sqlite wrote stays. `revokeRoleMany` credits a returned row whose ids read back

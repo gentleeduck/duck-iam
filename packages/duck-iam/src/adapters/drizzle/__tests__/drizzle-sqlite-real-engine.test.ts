@@ -2092,6 +2092,33 @@ describe('rows bun:sqlite wrote with half a surrogate pair, against a real SQLit
     expect(await adapter.updateAssignmentScope('eve', 'editor', `org${LISTED}`, 'org-1')).toBe(true)
   })
 
+  // SECURITY: each scope alone held one stored form, so the move took the grant at the target as this one, dropped the
+  // source and reported a move. The grant left was another stored form's, which a check of the id may never read.
+  it('updateAssignmentScope refuses a move whose two scopes hold two stored forms of the subject or the role', async () => {
+    const { adapter, raw } = store()
+    raw.exec(`
+      insert into iam_roles (id, name, permissions) values ('r' || char(65533, 65533, 65533), 'Kept', '[]');
+      insert into iam_assignments (id, subject_id, role_id, scope) values ('a5', 'gil' || char(65533, 65533, 65533), 'editor', 'org-1');
+      insert into iam_assignments (id, subject_id, role_id, scope) values ('a6', 'dan', 'r' || char(65533, 65533, 65533), 'org-1');
+    `)
+    const rows = () =>
+      raw.prepare('select id, hex(subject_id) as s, hex(role_id) as r, scope from iam_assignments order by id').all()
+    const before = rows()
+    const meta = (call: Promise<unknown>) =>
+      call.then(
+        (value) => ({ resolved: value }),
+        (err: unknown) => (hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : { threw: String(err) }),
+      )
+    expect({
+      role: await meta(adapter.updateAssignmentScope('dan', `r${LISTED}`, undefined, 'org-1')),
+      subject: await meta(adapter.updateAssignmentScope(`gil${LISTED}`, 'editor', undefined, 'org-1')),
+    }).toEqual({
+      role: { name: 'roleId', reason: 'collides' },
+      subject: { name: 'subjectId', reason: 'collides' },
+    })
+    expect(rows()).toEqual(before)
+  })
+
   it('updateAssignmentScope onto a scope bun:sqlite wrote takes that grant as the one at the target', async () => {
     const { adapter, grants, raw } = store()
     raw.exec("insert into iam_assignments (id, subject_id, role_id, scope) values ('a4', 'eve', 'editor', 'org-1')")

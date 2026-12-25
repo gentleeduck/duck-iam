@@ -991,9 +991,7 @@ export class IamDrizzleAdapter<
   ): Promise<{ readonly where: SQLWrapper; readonly loose: boolean }> {
     const column = table[key]
     const exact: SQLWrapper = this._eq(column, text)
-    if (this._dialect !== 'sqlite' || (isWellFormedText(text) && !text.includes('\uFFFD'))) {
-      return { loose: false, where: exact }
-    }
+    if (!this._mayBeListed(text)) return { loose: false, where: exact }
     const found: { hex: unknown }[] = await this._db
       .select({ hex: sql`hex(${column})` })
       .from(table)
@@ -1010,8 +1008,13 @@ export class IamDrizzleAdapter<
     return { loose: true, where: sql`(${exact} or hex(${column}) in (${listed}))` }
   }
 
+  /** Whether `text` can name a row bun:sqlite wrote for half of a surrogate pair: see `_asListed`. */
+  private _mayBeListed(text: string): boolean {
+    return this._dialect === 'sqlite' && (!isWellFormedText(text) || text.includes('\uFFFD'))
+  }
+
   /**
-   * Refuses, before any write, a delete by `where` that reaches more than one stored form of a column its id was
+   * Refuses, before any write, a delete or a move by `where` that reaches more than one stored form of a column its id was
    * matched in loosely, with `IAM_ENGINE_PARAM_INVALID` (`reason: 'collides'`) naming the parameter.
    * SECURITY: two rows that read back as one id are two ids, and one call removed both, one of them maybe a deny another
    * policy relies on. Each can still be named on its own: the half names the row bun:sqlite wrote for it.
@@ -1639,6 +1642,13 @@ export class IamDrizzleAdapter<
     // source row, so the rows at the target are told from it by the grant they store, not by the two scopes asked for.
     if (fromScope !== toScope) {
       const toCondition = await this._grantAsListed(subjectId, roleId, toScope, 'toScope')
+      // SECURITY: each scope can hold one stored form of the subject or the role and the other scope another, as a row
+      // bun:sqlite wrote and one kept as U+FFFD. The move would then take the target's grant as this one and drop the
+      // source, leaving a grant of another stored form, which a check of the id may never read. Refused before any write.
+      const listed: [ListedKey, string][] = []
+      if (this._mayBeListed(subjectId)) listed.push(['subjectId', 'subjectId'])
+      if (this._mayBeListed(roleId)) listed.push(['roleId', 'roleId'])
+      await this._assertOneForm(this._t.assignments, sql`(${fromCondition}) or (${toCondition})`, listed)
       const target = await this._grantAt(toCondition, subjectId, roleId, toScope, 'toScope', source.row)
       if (target.otherSpelling !== undefined) iamRefuseOtherSpelling(target.otherSpelling)
       // With the source row there, the column takes the two scopes for one: every row it finds there moves below.
