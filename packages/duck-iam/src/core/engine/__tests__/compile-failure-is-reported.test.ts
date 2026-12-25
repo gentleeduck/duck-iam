@@ -539,7 +539,11 @@ describe('a broken row is refused as well where no table is built', () => {
     const engine = new IamEngine({ adapter, mode: 'development', policyCombine: 'first-applicable' })
     const [mine] = policy([rule('deny')], { id: '__rbac__' }) as AccessControl.IPolicy[]
     const snapshot = { exportedAt: new Date(0).toISOString(), policies: [mine!], roles: [], schemaVersion: 1 as const }
-    for (const write of [() => engine.admin.savePolicy(mine!), () => engine.admin.import(snapshot)]) {
+    // An import names the row by its place in the snapshot.
+    for (const [write, path] of [
+      [() => engine.admin.savePolicy(mine!), 'id'],
+      [() => engine.admin.import(snapshot), 'policies[0].id'],
+    ] as const) {
       let refused: unknown
       try {
         await write()
@@ -547,7 +551,7 @@ describe('a broken row is refused as well where no table is built', () => {
         refused = err
       }
       expect(metaOf(refused as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED').issues).toEqual([
-        'RESERVED_ID at "id"',
+        `RESERVED_ID at "${path}"`,
       ])
     }
     expect(await adapter.listPolicies()).toEqual([])

@@ -1407,18 +1407,65 @@ function grantsAlike(a: AccessControl.IRole, b: AccessControl.IRole): boolean {
   return canonicalJson(grants(a)) === canonicalJson(grants(b))
 }
 
+/** `issue`, a formatted validation issue, with its path set under `place`: `name` at `policies[3]` is `policies[3].name`. */
+function issueAt(place: string, issue: string): string {
+  const parsed = /^(\w+)(?: at "([^"]*)")?(:[\s\S]*)?$/.exec(issue)
+  if (parsed === null) return `${place}: ${issue}`
+  const [, code, path, rest = ''] = parsed
+  return `${code} at "${path === undefined || path === '' ? place : `${place}.${path}`}"${rest}`
+}
+
 /**
- * Asks the adapter whether it can write each id, before the first write of an import. An adapter that writes any id
- * has no {@link IamAdapter.IAdapter.assertWritableId}.
+ * `err` with the field it names set under `place`, the row's place in the snapshot, such as `roles[3]`.
+ * NOTE: by place, not id, so a refusal never echoes the snapshot's text.
  */
-function assertWritableIds(
+function namedAt(place: string, err: unknown): unknown {
+  if (hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')) {
+    return fail('IAM_VALIDATION_FAILED', { ...err.meta, issues: err.meta.issues.map((i) => issueAt(place, i)) })
+  }
+  if (hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID')) {
+    return fail('IAM_ENGINE_PARAM_INVALID', { ...err.meta, name: `${place}.${err.meta.name}` })
+  }
+  if (hasIamErrorCode(err, 'IAM_HTTP_ID_INVALID')) {
+    return fail('IAM_HTTP_ID_INVALID', { ...err.meta, field: `${place}.${err.meta.field}` })
+  }
+  return err
+}
+
+/** Runs a check of the snapshot row at `place`, and names that row in what it throws. */
+function checkedAt<T>(place: string, check: () => T): T {
+  try {
+    return check()
+  } catch (err) {
+    throw namedAt(place, err)
+  }
+}
+
+/**
+ * Asks the adapter, before the first write of an import, whether it can write each row: its id, by
+ * {@link IamAdapter.IAdapter.assertWritableId}, and the row, by {@link IamAdapter.IAdapter.assertWritableRow}. Both
+ * are awaited. `list` names the rows for a refusal; the stored rows an import deletes are asked about their ids only.
+ * SECURITY: unawaited, an async refusal came after the writes it was to stop.
+ */
+async function assertWritableRows(
   adapter: IamAdapter.IAdapter,
-  policies: readonly { readonly id: string }[],
-  roles: readonly { readonly id: string }[],
-): void {
-  if (adapter.assertWritableId === undefined) return
-  for (const p of policies) adapter.assertWritableId('policy', p.id)
-  for (const r of roles) adapter.assertWritableId('role', r.id)
+  policies: readonly AccessControl.IPolicy[],
+  roles: readonly AccessControl.IRole[],
+  list: 'snapshot' | 'stored',
+): Promise<void> {
+  if (adapter.assertWritableId === undefined && adapter.assertWritableRow === undefined) return
+  const rows = [
+    ...policies.map((row, i) => ({ kind: 'policy' as const, place: `policies[${i}]`, row })),
+    ...roles.map((row, i) => ({ kind: 'role' as const, place: `roles[${i}]`, row })),
+  ]
+  for (const { kind, place, row } of rows) {
+    try {
+      await adapter.assertWritableId?.(kind, row.id)
+      if (list === 'snapshot') await adapter.assertWritableRow?.(kind, row)
+    } catch (err) {
+      throw list === 'snapshot' ? namedAt(place, err) : err
+    }
+  }
 }
 
 /** An actor as an event spread, so an unattributed event has no `actor` key rather than `undefined`. */
@@ -2028,15 +2075,20 @@ export function createAdmin<
       }
       // SECURITY: validate all before writing; in `replace` mode a late bad row would leave deny policies deleted. The
       // copies are what is checked and what is written, as in `savePolicy` and `saveRole`.
+      // A refusal names the row by its place, as `policies[37]`, since a snapshot can hold hundreds.
       const { validatePolicy, validateRole } = await _getValidate()
-      const incomingPolicies = snapshot.policies.map((p) => savableCopy('policy', p, validatePolicy))
-      const incomingRoles = snapshot.roles.map((r) => savableCopy('role', r, validateRole))
+      const incomingPolicies = snapshot.policies.map((p, i) =>
+        checkedAt(`policies[${i}]`, () => savableCopy('policy', p, validatePolicy)),
+      )
+      const incomingRoles = snapshot.roles.map((r, i) =>
+        checkedAt(`roles[${i}]`, () => savableCopy('role', r, validateRole)),
+      )
       // SECURITY: and every value a store would refuse, which would stop the import at that row.
-      for (const p of incomingPolicies) assertStorableRow('policy', p)
-      for (const r of incomingRoles) assertStorableRow('role', r)
-      // SECURITY: and every id the adapter cannot write, such as `team/a` in a URL. In replace mode the import had
-      // deleted a deny by the time it reached such an id.
-      assertWritableIds(adapter, incomingPolicies, incomingRoles)
+      for (const [i, p] of incomingPolicies.entries()) checkedAt(`policies[${i}]`, () => assertStorableRow('policy', p))
+      for (const [i, r] of incomingRoles.entries()) checkedAt(`roles[${i}]`, () => assertStorableRow('role', r))
+      // SECURITY: and every id and row the adapter cannot write, such as `team/a` in a URL or a name longer than its
+      // MySQL column. In replace mode the import had deleted a deny by the time it reached such a row.
+      await assertWritableRows(adapter, incomingPolicies, incomingRoles, 'snapshot')
       // SECURITY: 6.0.0 wrote the rows in the snapshot's order, so of two rows with one id the last one stayed. The
       // writes below are reordered, so each id is written once, as its last row; a deny after an allow is not lost.
       const policies = lastOfEachId(incomingPolicies)
@@ -2057,7 +2109,7 @@ export function createAdmin<
       const incomingRoleIds = new Set(roles.map((r) => r.id))
       const stalePolicies = mode === 'replace' ? existingPolicies.filter((p) => !incomingPolicyIds.has(p.id)) : []
       const staleRoles = mode === 'replace' ? existingRoles.filter((r) => !incomingRoleIds.has(r.id)) : []
-      assertWritableIds(adapter, stalePolicies, staleRoles)
+      await assertWritableRows(adapter, stalePolicies, staleRoles, 'stored')
       let policiesDeleted = 0
       let rolesDeleted = 0
       // Emitted only after every write lands, so a failed import records no partial history.

@@ -1876,3 +1876,103 @@ describe('IamDrizzleAdapter', () => {
     })
   })
 })
+
+// SECURITY: `import` asks these of every row before its first write. Without them a row the store refused at its write
+// stopped the import there, after replace mode had deleted a stored deny.
+describe('assertWritableId and assertWritableRow refuse what the writes would', () => {
+  const adapterOn = (dialect: 'mysql' | 'pg' | 'sqlite') => {
+    const tables = {
+      mysql: { iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs },
+      pg: pgTables,
+      sqlite: sqliteTables,
+    }[dialect]
+    return new IamDrizzleAdapter({
+      db: {} as IamDrizzle.AnyDrizzleDb,
+      dialect,
+      ops: { and, eq, isNull, or },
+      tables: {
+        assignments: tables.iamAssignments,
+        attrs: tables.iamSubjectAttrs,
+        policies: tables.iamPolicies,
+        roles: tables.iamRoles,
+      },
+    } as never)
+  }
+  const refusal = (check: () => unknown) => {
+    try {
+      check()
+      return 'ok'
+    } catch (err) {
+      return paramInvalid(err)
+    }
+  }
+  const role = (fields: Partial<AccessControl.IRole>): AccessControl.IRole => ({
+    id: 'r1',
+    name: 'Role',
+    permissions: [],
+    ...fields,
+  })
+  const policy = (fields: Partial<AccessControl.IPolicy>): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id: 'p1',
+    name: 'Policy',
+    rules: [],
+    ...fields,
+  })
+
+  it('on MySQL, an id, a name, a description or a scope longer than its column', () => {
+    const a = adapterOn('mysql')
+    expect({
+      description: refusal(() => a.assertWritableRow('policy', policy({ description: 'd'.repeat(1025) }))),
+      fits: refusal(() => a.assertWritableRow('role', role({ description: 'd'.repeat(1024), name: 'n'.repeat(191) }))),
+      id: refusal(() => a.assertWritableId('role', 'r'.repeat(192))),
+      name: refusal(() => a.assertWritableRow('role', role({ name: 'n'.repeat(192) }))),
+      scope: refusal(() => a.assertWritableRow('role', role({ scope: 's'.repeat(192) }))),
+    }).toEqual({
+      description: { length: 1025, name: 'description', reason: 'too-long' },
+      fits: 'ok',
+      id: { length: 192, name: 'id', reason: 'too-long' },
+      name: { length: 192, name: 'name', reason: 'too-long' },
+      scope: { length: 192, name: 'scope', reason: 'too-long' },
+    })
+  })
+
+  // Postgres refused a 1,000-character CJK id at the write: "index row size 3016 exceeds btree version 4 maximum 2704".
+  it('on Postgres, an id over 2,692 UTF-8 bytes, the largest key its btree index holds', () => {
+    const a = adapterOn('pg')
+    expect({
+      at: refusal(() => a.assertWritableId('policy', `${'\u4e00'.repeat(897)}x`)),
+      over: refusal(() => a.assertWritableRow('role', role({ id: '\u4e00'.repeat(898) }))),
+      text: refusal(() => a.assertWritableRow('role', role({ description: 'd'.repeat(5000), name: 'n'.repeat(5000) }))),
+    }).toEqual({
+      at: 'ok',
+      over: { length: 2694, name: 'id', reason: 'too-long' },
+      text: 'ok',
+    })
+  })
+
+  it('on SQLite, every id and row the validator takes', () => {
+    const a = adapterOn('sqlite')
+    expect(
+      refusal(() => a.assertWritableRow('role', role({ id: '\u4e00'.repeat(1000), name: 'n'.repeat(5000) }))),
+    ).toBe('ok')
+  })
+
+  it('saveRole refuses the same, before it sends a statement', async () => {
+    const log: string[] = []
+    const adapter = new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>({
+      db: mysqlProxy(async (sql) => {
+        log.push(sql)
+        return { rows: sql.includes('@@character_set_client') ? [UTF8MB4_ROW] : [] }
+      }),
+      dialect: 'mysql',
+      ops: { and, eq, isNull, or },
+      tables: { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles },
+    })
+    const outcome = await outcomeOf(adapter.saveRole({ id: 'r1', name: 'n'.repeat(192), permissions: [] }))
+    expect({ log, refused: paramInvalid(outcome) }).toEqual({
+      log: [],
+      refused: { length: 192, name: 'name', reason: 'too-long' },
+    })
+  })
+})

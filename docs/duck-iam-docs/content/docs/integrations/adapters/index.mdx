@@ -4,7 +4,7 @@ description: The storage layer for duck-iam - the IamAdapter.IAdapter contract m
 section: Integrations
 ---
 
-An adapter is the only thing `IamEngine` requires. It is a plain object implementing `IamAdapter.IAdapter`: twenty methods, thirteen required and seven optional, that read and write policies, roles, role assignments, and subject attributes. Evaluation, caching, role inheritance, scope resolution, explain traces, and timeouts all live in the engine, so an adapter never decides anything - it only stores and returns rows.
+An adapter is the only thing `IamEngine` requires. It is a plain object implementing `IamAdapter.IAdapter`: twenty-one methods, thirteen required and eight optional, that read and write policies, roles, role assignments, and subject attributes. Evaluation, caching, role inheritance, scope resolution, explain traces, and timeouts all live in the engine, so an adapter never decides anything - it only stores and returns rows.
 
 ## The three stores
 
@@ -58,7 +58,8 @@ export interface IAdapter<
     IRoleStore<TAction, TResource, TRole, TScope>,
     ISubjectStore<TRole, TScope> {
   withClient?(client: unknown): IAdapter<TAction, TResource, TRole, TScope>
-  assertWritableId?(kind: 'policy' | 'role', id: string): void
+  assertWritableId?(kind: 'policy' | 'role', id: string): void | Promise<void>
+  assertWritableRow?(kind: 'policy' | 'role', row: AccessControl.IPolicy | AccessControl.IRole): void | Promise<void>
 }
 ```
 
@@ -85,7 +86,8 @@ Every read method takes an optional `IamAdapter.IReadOptions` - currently just `
 | `revokeRoleMany?(rows)` | optional | `number[]` or `null` | Set-based revoke, same reporting rule. |
 | `getSubjectGrantBoundary?(subjectId, opts?)` | optional | `number` or `null` | Earliest future `startsAt` / `expiresAt` across the subject's grants, epoch ms, so the engine can cap its cache entry there. `null` when nothing is time-boxed. |
 | `withClient?(client)` | optional | `IAdapter` | Re-bind to a driver handle, typically a transaction. Returns a **new** adapter; the original keeps writing to its own client. |
-| `assertWritableId?(kind, id)` | optional | `void` | Throws for a policy or role id the adapter cannot write. `import` asks it of every id before its first write. Only the HTTP adapter has one. |
+| `assertWritableId?(kind, id)` | optional | `void`, or a promise of it | Throws for a policy or role id the adapter cannot write. `import` asks it of every id before its first write, and awaits it. The HTTP, Drizzle and Prisma adapters have one. |
+| `assertWritableRow?(kind, row)` | optional | `void`, or a promise of it | Throws for a policy or role the adapter cannot keep as it is, such as a MySQL name over 191 characters. `import` asks it of every row before its first write, and awaits it. The Drizzle and Prisma adapters have one. |
 | `getSubjectAttributes(subjectId, opts?)` | yes | `IamPrimitives.Attributes` | `{}` for an unknown subject. Throw on a corrupt stored blob rather than returning `{}`. |
 | `setSubjectAttributes(subjectId, attrs, opts?)` | yes | `void` | **Merge**, never replace. Keys absent from `attrs` survive. |
 

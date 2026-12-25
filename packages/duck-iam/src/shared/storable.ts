@@ -62,6 +62,14 @@ function fieldProblem(kind: 'policy' | 'role', row: Record<string, unknown>): IP
       path: 'name',
     }
   }
+  // A text column on every SQL store: Postgres and Prisma refuse anything else at the write, which stopped an import.
+  if (row.description !== undefined && row.description !== null && typeof row.description !== 'string') {
+    return {
+      code: 'INVALID_TYPE',
+      message: '"description" must be text if given, which the SQL stores keep',
+      path: 'description',
+    }
+  }
   if (kind === 'role' && typeof row.scope === 'string' && BLANK.test(row.scope)) {
     return {
       code: 'INVALID_TYPE',

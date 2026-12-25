@@ -5,6 +5,7 @@ import { iamAssertNoAssignOptions } from '../../shared/assign-options'
 import { iamAssertRoleExists, iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
 import { iamIsExactId, iamIsSameStoredId, iamRefuseOtherSpelling } from '../../shared/exact-id'
+import { iamAssertPgKeyFits } from '../../shared/key-size'
 import {
   iamOmitNullishField,
   iamRoleWithoutInherit,
@@ -264,6 +265,50 @@ export class IamPrismaAdapter<
   /** @param prisma - A Prisma client or transaction handle with the {@link IamPrisma.ILike} models. */
   constructor(prisma: TPrisma) {
     this._prisma = prisma
+  }
+
+  /**
+   * The provider the client was generated for, from Prisma's own `_activeProvider`, which a transaction client and an
+   * extended one pass through. `undefined` when the client does not say.
+   */
+  private _provider(): unknown {
+    return (this._prisma as { _activeProvider?: unknown })._activeProvider
+  }
+
+  /**
+   * Throws, as `savePolicy`, `saveRole`, `deletePolicy` or `deleteRole` would, for an id this adapter cannot write:
+   * see {@link IamPrismaAdapter.assertWritableRow}. `engine.admin.import` asks it of every id before its first write.
+   */
+  assertWritableId(_kind: 'policy' | 'role', id: string): void {
+    this._assertFits('id', id, true)
+  }
+
+  /**
+   * Throws, as `savePolicy` or `saveRole` would, for a row this adapter's tables cannot keep. On MySQL, where every
+   * Prisma `String` is `varchar(191)`, that is an id, name, description or role scope over 191 characters; on Postgres
+   * and CockroachDB, an id over the bytes a btree key holds. A provider the client does not name gets the MySQL limit.
+   * `engine.admin.import` asks it of every row before its first write.
+   */
+  assertWritableRow(
+    _kind: 'policy' | 'role',
+    row: AccessControl.IPolicy<TAction, TResource, TRole> | AccessControl.IRole<TAction, TResource, TRole, TScope>,
+  ): void {
+    this._assertFits('id', row.id, true)
+    this._assertFits('name', row.name, false)
+    if (typeof row.description === 'string') this._assertFits('description', row.description, false)
+    if ('scope' in row && typeof row.scope === 'string') this._assertFits('scope', row.scope, false)
+  }
+
+  /** The column-size check behind {@link IamPrismaAdapter.assertWritableRow}; `key` is true for a primary key. */
+  private _assertFits(name: string, value: string, key: boolean): void {
+    const provider = this._provider()
+    if (provider === 'sqlite') return
+    if (provider === 'postgresql' || provider === 'cockroachdb') {
+      if (key) iamAssertPgKeyFits(name, value)
+      return
+    }
+    if (value.length > 191)
+      throwIamError('IAM_ENGINE_PARAM_INVALID', { name, reason: 'too-long', length: value.length })
   }
 
   /** Re-creates this adapter on `client`, e.g. the `tx` from `$transaction(async (tx) => ...)`. */

@@ -121,7 +121,8 @@ export namespace IamEngineTypes {
     export(): Promise<ISnapshot<TAction, TResource, TRole, TScope>>
     /**
      * Imports a snapshot: `'merge'` (default) upserts; `'replace'` also deletes policies and roles not in it.
-     * The version, every row, and every id the adapter's `assertWritableId` refuses are checked before any write, and
+     * The version, every row, and every id and row the adapter's `assertWritableId` and `assertWritableRow` refuse are
+     * checked before any write, a refusal naming the row by its place, such as `policies[37]`, and
      * a stored policy the adapter cannot read stops either mode there, as a stored role does in `'replace'`. A
      * store that fails partway keeps the rows before. What can only take access away is written first and what can
      * only add it last, so when at most one write can do both, what is left allows nothing that neither the old rows

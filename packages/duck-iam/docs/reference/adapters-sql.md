@@ -548,10 +548,14 @@ MySQL and SQLite have no infinity value. On those dialects, "never expires" is
 ### 5.5 What a MySQL deployment must do differently
 
 - Every identifier column is `varchar(191)`. The adapter refuses a subject id,
-  role id, policy id, scope or actor longer than its column before it writes,
-  with `IAM_ENGINE_PARAM_INVALID` and `reason: 'too-long'` (`_assertFits`,
-  `index.ts`). It counts code points, as MySQL does, and reads the limit from the
-  column's SQL type, so `text` columns, which pg and sqlite ship, have none.
+  role id, policy id, scope, actor, name or description longer than its column
+  before it writes, with `IAM_ENGINE_PARAM_INVALID` and `reason: 'too-long'`
+  (`_assertFits`, `index.ts`). It counts code points, as MySQL does, and reads
+  the limit from the column's SQL type, so `text` columns, which pg and sqlite
+  ship, have none. On pg a policy or role id over 2,692 bytes of UTF-8, the
+  largest btree key, is refused too (`shared/key-size.ts`). `assertWritableId`
+  and `assertWritableRow` run the same checks for `import`, before its first
+  write.
   Before 6.0.1 the grant insert was `INSERT IGNORE`, which kept the first 191
   characters instead, and MySQL cuts trailing spaces past the limit even in
   strict mode. 191 is the usual `utf8mb4` index-length ceiling; widen it only if
@@ -778,12 +782,15 @@ and each adapter's own `savePolicy` and `saveRole`, through
 it written and the denies after it not. The same check refuses a `version`
 outside an `integer` column or below 1, a blank `name` or role `scope`, which the
 schemas' checks refuse, and `NaN` or `Infinity`, which JSON keeps as `null`.
-That check does not know MySQL's column sizes. The Drizzle adapter's own
-`_assertFits` refuses an id, a scope or an actor longer than its column, 191
-characters on MySQL, with `reason: 'too-long'` before a save, a grant, a scope
-move or `setSubjectAttributes` writes. A name over 191 characters, a
-description over 1,024, JSON nested deeper than 100, and on Prisma any value
-longer than its column still fail at the write, in MySQL's default strict mode.
+That check does not know a schema's column sizes. The Drizzle adapter's own
+`_assertFits` refuses an id, a scope, an actor, a name or a description longer
+than its column, 191 characters on MySQL and 1,024 for a description, with
+`reason: 'too-long'` before a save, a grant, a scope move or
+`setSubjectAttributes` writes. Prisma refuses an id, a name, a description or a
+role scope over 191 characters on MySQL, or on a provider its client does not
+name, in `assertWritableRow`, which `import` asks before its first write; its own
+saves leave that to MySQL. JSON nested deeper than 100 still fails at the write,
+in MySQL's default strict mode.
 Revokes and deletes still take such ids. The
 database looks them up as U+FFFD, so `revokeRole('x\uD800', ...)` also takes the
 grant away from `x\uFFFD`. `deleteRole('r\uD800')` deletes the role kept as

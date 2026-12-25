@@ -1956,11 +1956,14 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   them. `updateAssignmentScope` therefore checks `fromScope` as `'lookup'` and
   `toScope` as `'grant'`.
 - **`import` checks the whole snapshot before its first write.** Every row goes
-  through the validator and `assertStorableRow`, every id through the adapter's
-  `assertWritableId` where it has one (the HTTP adapter's refuses an id it
-  cannot put in a URL), the stale ids too in `replace` mode, and the result
+  through the validator and `assertStorableRow`, every id and row through the
+  adapter's `assertWritableId` and `assertWritableRow` where it has them, each
+  awaited (the HTTP adapter's refuses an id it cannot put in a URL; drizzle and
+  prisma refuse a value longer than its column), the stale ids too in `replace`
+  mode, and the result
   through `assertStoreFits`. A snapshot any of them refuses leaves the store as
-  it was. Interleaving meant an invalid row halfway through left the store
+  it was. A refusal names the row by its place, as `policies[37].name`.
+  Interleaving meant an invalid row halfway through left the store
   half-applied, and in `replace` mode the deletions had already landed, so deny
   policies could be gone with nothing written back.
 - **`import` orders its writes so a store that fails partway allows no more

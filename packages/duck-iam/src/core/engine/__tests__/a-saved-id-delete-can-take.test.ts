@@ -34,7 +34,11 @@ describe('an id over 1,024 characters', () => {
       roles: [role(TOO_LONG)],
       schemaVersion: 1 as const,
     }
-    await expect(e.admin.import(snapshot)).rejects.toMatchObject(refusal)
+    // The refusal names the row by its place in the snapshot.
+    await expect(e.admin.import(snapshot)).rejects.toMatchObject({
+      ...refusal,
+      meta: { ...refusal.meta, name: 'roles[0].id' },
+    })
     expect(await e.admin.listRoles()).toEqual([])
   })
 })

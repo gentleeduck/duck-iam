@@ -199,9 +199,18 @@ export namespace IamAdapter {
     withClient?(client: unknown): IAdapter<TAction, TResource, TRole, TScope>
     /**
      * Throws, as `savePolicy`, `saveRole`, `deletePolicy` or `deleteRole` would, for an id this adapter cannot write.
-     * `engine.admin.import` asks it of every id it would write or delete, before its first write, so such an id cannot
-     * stop the import halfway. An adapter that can write any id the validator takes omits it.
+     * `engine.admin.import` asks it of every id it would write or delete, before its first write, and awaits it, so
+     * such an id cannot stop the import halfway. An adapter that can write any id the validator takes omits it.
      */
-    assertWritableId?(kind: 'policy' | 'role', id: string): void
+    assertWritableId?(kind: 'policy' | 'role', id: string): void | Promise<void>
+    /**
+     * Throws, as `savePolicy` or `saveRole` would, for a row this adapter cannot keep as it is, such as a name longer
+     * than its column. `engine.admin.import` asks it of every row it would write, before its first write, and awaits
+     * it. An adapter that can keep every row the validator takes omits it.
+     */
+    assertWritableRow?(
+      kind: 'policy' | 'role',
+      row: AccessControl.IPolicy<TAction, TResource, TRole> | AccessControl.IRole<TAction, TResource, TRole, TScope>,
+    ): void | Promise<void>
   }
 }

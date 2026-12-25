@@ -882,3 +882,98 @@ describe('admin.import that fails partway leaves no wider allow', () => {
     expect(http.calls.every((call) => call.startsWith('GET '))).toBe(true)
   })
 })
+
+// SECURITY: import writes row by row, so a row the store refuses at its write stops it there, with the rows before it
+// written. In replace mode that had deleted a stored deny. Every row is asked about first.
+describe('admin.import asks the adapter about every row before its first write', () => {
+  const stored = async (adapter: IamMemoryAdapter) =>
+    JSON.stringify([await adapter.listPolicies(), await adapter.listRoles()])
+  const refusal = (promise: Promise<unknown>) =>
+    promise.then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+  const tooLong = (name: string) => throwIamError('IAM_ENGINE_PARAM_INVALID', { name, reason: 'too-long' })
+
+  it.each(['merge', 'replace'] as const)(
+    'in %s mode, an assertWritableId that rejects stops it, which an unawaited one did not',
+    async (mode) => {
+      const { adapter, engine } = engineWith([goodPolicy('existing')])
+      Object.assign(adapter, {
+        assertWritableId: async (_kind: string, id: string) => {
+          if (id === 'r2') tooLong('id')
+        },
+      })
+      const before = await stored(adapter)
+      const err = await refusal(
+        engine.admin.import(snapshot([goodPolicy('p1')], [goodRole('r1'), goodRole('r2')]), { mode }),
+      )
+      expect(hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') && err.meta).toEqual({
+        name: 'roles[1].id',
+        reason: 'too-long',
+      })
+      expect(await stored(adapter)).toBe(before)
+    },
+  )
+
+  it('asks assertWritableRow of every row, awaits it, and names the row it refuses', async () => {
+    const { adapter, engine } = engineWith([goodPolicy('existing')])
+    const asked: string[] = []
+    Object.assign(adapter, {
+      assertWritableRow: async (kind: string, row: { id: string; name: string }) => {
+        asked.push(`${kind} ${row.id}`)
+        if (row.name.length > 10) tooLong('name')
+      },
+    })
+    const before = await stored(adapter)
+    const err = await refusal(
+      engine.admin.import(
+        snapshot([goodPolicy('p1'), { ...goodPolicy('p2'), name: 'a name too long' }], [goodRole('r1')]),
+        { mode: 'replace' },
+      ),
+    )
+    expect(hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') && err.meta).toEqual({
+      name: 'policies[1].name',
+      reason: 'too-long',
+    })
+    expect(asked).toEqual(['policy p1', 'policy p2'])
+    expect(await stored(adapter)).toBe(before)
+  })
+
+  // A role's `description` went to the store unchecked. Prisma and Postgres refuse one that is not text, at its write.
+  it.each([
+    ['a number', 5],
+    ['an object', { en: 'Readers' }],
+  ])('refuses a role whose description is %s, before any write', async (_label, description) => {
+    const { adapter, engine } = engineWith([goodPolicy('existing')])
+    const before = await stored(adapter)
+    const err = await refusal(
+      engine.admin.import(snapshot([goodPolicy('p1')], [goodRole('r1'), { ...goodRole('r2'), description }]), {
+        mode: 'replace',
+      }),
+    )
+    expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') && err.meta.issues).toEqual([
+      expect.stringMatching(/^INVALID_TYPE at "roles\[1\]\.description": /),
+    ])
+    expect(await stored(adapter)).toBe(before)
+  })
+
+  it('names the row of a snapshot that 6.0.1 refuses, by its place, not its text', async () => {
+    const { engine } = engineWith([])
+    const policies = Array.from({ length: 50 }, (_, i) => goodPolicy(`p${i}`))
+    policies[37] = { ...goodPolicy('p37'), name: 'bad\u0000name' }
+    const err = await refusal(engine.admin.import(snapshot(policies)))
+    expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') && err.meta).toEqual({
+      issues: [expect.stringMatching(/^INVALID_TYPE at "policies\[37\]\.name": /)],
+      kind: 'policy',
+    })
+  })
+
+  it('saveRole refuses a description that is not text too, under the field alone', async () => {
+    const { engine } = engineWith([])
+    const err = await refusal(engine.admin.saveRole({ ...goodRole('r1'), description: 5 } as never))
+    expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') && err.meta.issues).toEqual([
+      expect.stringMatching(/^INVALID_TYPE at "description": /),
+    ])
+  })
+})

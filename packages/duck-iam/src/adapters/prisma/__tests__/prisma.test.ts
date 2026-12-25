@@ -1456,3 +1456,67 @@ describe('on a database that compares ids without case or accents, as the MySQL 
     }).toEqual({ Erin: false, erin: false, errors: [{ name: 'subjectId', reason: 'collides' }] })
   })
 })
+
+// SECURITY: `import` asks these of every row before its first write. On the MySQL tables Prisma makes, every `String`
+// is `varchar(191)`, so a longer id, name, description or scope stopped the import at its write.
+describe('assertWritableId and assertWritableRow, on the provider the client names', () => {
+  const on = (provider: string | undefined) =>
+    new IamPrismaAdapter(Object.assign(makePrismaMock(), provider === undefined ? {} : { _activeProvider: provider }))
+  const refusal = (check: () => unknown) => {
+    try {
+      check()
+      return 'ok'
+    } catch (err) {
+      return hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : String(err)
+    }
+  }
+  const long = 'x'.repeat(192)
+
+  // An unknown provider, as a client that hides it, gets the strictest limit.
+  it.each(['mysql', 'sqlserver', undefined])(
+    'refuses on %s a value longer than 191 characters, and takes 191',
+    (provider) => {
+      const a = on(provider)
+      expect({
+        description: refusal(() =>
+          a.assertWritableRow('policy', {
+            algorithm: 'deny-overrides',
+            description: long,
+            id: 'p',
+            name: 'P',
+            rules: [],
+          }),
+        ),
+        fits: refusal(() =>
+          a.assertWritableRow('role', { id: 'x'.repeat(191), name: 'x'.repeat(191), permissions: [] }),
+        ),
+        id: refusal(() => a.assertWritableId('policy', long)),
+        name: refusal(() => a.assertWritableRow('role', { id: 'r', name: long, permissions: [] })),
+        scope: refusal(() => a.assertWritableRow('role', { id: 'r', name: 'R', permissions: [], scope: long })),
+      }).toEqual({
+        description: { length: 192, name: 'description', reason: 'too-long' },
+        fits: 'ok',
+        id: { length: 192, name: 'id', reason: 'too-long' },
+        name: { length: 192, name: 'name', reason: 'too-long' },
+        scope: { length: 192, name: 'scope', reason: 'too-long' },
+      })
+    },
+  )
+
+  it.each(['postgresql', 'cockroachdb', 'sqlite'])('takes them on %s, whose String columns are text', (provider) => {
+    const a = on(provider)
+    expect([
+      refusal(() => a.assertWritableId('policy', long)),
+      refusal(() => a.assertWritableRow('role', { description: long, id: long, name: long, permissions: [] })),
+    ]).toEqual(['ok', 'ok'])
+  })
+
+  // The largest key a Postgres btree index entry holds, as on the Drizzle tables.
+  it.each(['postgresql', 'cockroachdb'])('refuses on %s an id over 2,692 UTF-8 bytes', (provider) => {
+    const a = on(provider)
+    expect([
+      refusal(() => a.assertWritableId('role', `${'\u4e00'.repeat(897)}x`)),
+      refusal(() => a.assertWritableId('role', '\u4e00'.repeat(898))),
+    ]).toEqual(['ok', { length: 2694, name: 'id', reason: 'too-long' }])
+  })
+})

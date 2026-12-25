@@ -187,7 +187,7 @@ describe('engine.admin input validation', () => {
         (admin) => admin.import({ exportedAt: '', policies: [badPolicy], roles: [], schemaVersion: 1 } as never),
         validatePolicy(badPolicy),
       ],
-    ])('%s says what is wrong and where, never what was sent', async (_name, write, found) => {
+    ])('%s says what is wrong and where, never what was sent', async (name, write, found) => {
       const said = (found as IamValidate.IResult).issues.filter((issue) => issue.type === 'error')
       expect(said.filter((issue) => issue.message.includes(SENT)).length).toBeGreaterThan(2)
 
@@ -197,7 +197,9 @@ describe('engine.admin input validation', () => {
       )
       expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')).toBe(true)
       const { issues } = metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED')
-      expect(issues).toEqual(said.map((issue) => `${issue.code} at "${issue.path}"`))
+      // An import names the row by its place in the snapshot.
+      const at = name === 'import' ? 'policies[0].' : ''
+      expect(issues).toEqual(said.map((issue) => `${issue.code} at "${at}${issue.path}"`))
     })
   })
 
@@ -544,7 +546,7 @@ describe('engine.admin input validation', () => {
       [
         'import',
         'role',
-        'id',
+        'roles[0].id',
         (admin) =>
           admin.import({
             exportedAt: '',
@@ -558,8 +560,10 @@ describe('engine.admin input validation', () => {
       const before = [await adapter.listPolicies(), await adapter.listRoles()]
       const refused = await refusal(write(engine.admin))
       expect(refused.kind).toBe(kind)
+      // An import names the row by its place in the snapshot, in the path, and not in the message.
+      const field = path.replace(/^roles\[0\]\./, '')
       expect(refused.issues).toEqual([
-        `INVALID_TYPE at "${path}": "${path}" must be well-formed text: a store keeps text as UTF-8, where half of a ` +
+        `INVALID_TYPE at "${path}": "${field}" must be well-formed text: a store keeps text as UTF-8, where half of a ` +
           'surrogate pair becomes U+FFFD or is refused',
       ])
       expect([await adapter.listPolicies(), await adapter.listRoles()]).toEqual(before)
@@ -582,7 +586,9 @@ describe('engine.admin input validation', () => {
             { mode },
           ),
         )
-        expect(refused.issues).toEqual([expect.stringMatching(/^INVALID_TYPE at "targets\.roles\[0\]": /)])
+        expect(refused.issues).toEqual([
+          expect.stringMatching(/^INVALID_TYPE at "policies\[1\]\.targets\.roles\[0\]": /),
+        ])
         expect(save).not.toHaveBeenCalled()
         expect([await adapter.listPolicies(), await adapter.listRoles()]).toEqual(before)
       },
@@ -896,8 +902,10 @@ describe('engine.admin input validation', () => {
           () => undefined,
           (e: unknown) => e,
         )
+        // An import names the row by its place in the snapshot: the second policy or role.
+        const at = kind === 'policy' ? 'policies[1]' : 'roles[1]'
         expect(metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED')).toEqual({
-          issues: [issue],
+          issues: [issue.replace(/ at "([^"]*)"/, ` at "${at}.$1"`)],
           kind,
         })
         for (const write of writes) expect(write).not.toHaveBeenCalled()
@@ -1009,7 +1017,9 @@ describe('an admin write checks the copy it hands the adapter', () => {
     )
     expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')).toBe(true)
     const { issues } = metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED')
-    expect(issues[0]).toMatch(/^INVALID_TYPE at "(rules|permissions)\[0\]\.conditions\.all\[0\]\.field"$/)
+    expect(issues[0]).toMatch(
+      /^INVALID_TYPE at "(policies\[0\]\.)?(rules|permissions)\[0\]\.conditions\.all\[0\]\.field"$/,
+    )
     expect(adapter.handed).toEqual([])
   })
 
@@ -1045,7 +1055,7 @@ describe('an admin write checks the copy it hands the adapter', () => {
     ['saveRole', 'metadata', (admin, metadata) => admin.saveRole(roleWith(metadata))],
     [
       'import',
-      'rules[0].metadata',
+      'policies[0].rules[0].metadata',
       (admin, metadata) =>
         admin.import({ exportedAt: '', policies: [ruleWith(metadata)], roles: [], schemaVersion: 1 }),
     ],
@@ -1116,7 +1126,9 @@ describe('an admin write checks the copy it hands the adapter', () => {
     )
     expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')).toBe(true)
     const { issues } = metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED')
-    expect(issues[0]).toMatch(/^OPERAND_TYPE_MISMATCH at "(rules|permissions)\[0\]\.conditions\.all\[0\]\.value"$/)
+    expect(issues[0]).toMatch(
+      /^OPERAND_TYPE_MISMATCH at "((policies|roles)\[0\]\.)?(rules|permissions)\[0\]\.conditions\.all\[0\]\.value"$/,
+    )
     expect(adapter.handed).toEqual([])
   })
 
@@ -1143,7 +1155,7 @@ describe('an admin write checks the copy it hands the adapter', () => {
           roles: [],
           schemaVersion: 1,
         }),
-      'INVALID_TYPE at "rules[0].conditions.all[0]"',
+      'INVALID_TYPE at "policies[0].rules[0].conditions.all[0]"',
     ],
   ])('%s refuses a row no copy can be made of with its code, before the adapter', async (_name, write, issue) => {
     const adapter = new Keeps()

@@ -12,6 +12,7 @@ import { iamAssertValidAssignWindow } from '../../shared/assign-options'
 import { iamAssertRoleExists, iamIsForeignKeyViolation, iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAssertAttributesParam, iamNarrowAttributes } from '../../shared/attributes'
 import { iamIsExactId, iamIsSameStoredId, iamRefuseOtherSpelling } from '../../shared/exact-id'
+import { iamAssertPgKeyFits } from '../../shared/key-size'
 import { type IamRowReportKind, iamRowErrorReporter } from '../../shared/row-error-reporter'
 import {
   iamOmitNullishField,
@@ -651,6 +652,40 @@ export class IamDrizzleAdapter<
     throwIamError('IAM_ENGINE_PARAM_INVALID', { name, reason: 'too-long', length: value.length })
   }
 
+  /**
+   * {@link IamDrizzleAdapter._assertFits} for the id of a policy or a role, which is its table's primary key. On
+   * Postgres it refuses one its btree index cannot hold too: Postgres refused a 1,000-character CJK id at the write,
+   * with a raw driver error. See {@link iamAssertPgKeyFits}.
+   */
+  private _assertIdFits(column: unknown, value: string): void {
+    this._assertFits(column, 'id', value)
+    if (this._dialect === 'pg') iamAssertPgKeyFits('id', value)
+  }
+
+  /**
+   * Throws, as `savePolicy` would, for a policy or role id this adapter cannot write: see
+   * {@link IamDrizzleAdapter._assertIdFits}. `engine.admin.import` asks it of every id before its first write.
+   */
+  assertWritableId(kind: 'policy' | 'role', id: string): void {
+    this._assertIdFits(kind === 'policy' ? this._t.policies.id : this._t.roles.id, id)
+  }
+
+  /**
+   * Throws, as `savePolicy` or `saveRole` would, for a row this adapter cannot keep as it is: an id as
+   * {@link IamDrizzleAdapter.assertWritableId} says, or a name, description or role scope longer than its column, as
+   * MySQL's `varchar(191)` name. `engine.admin.import` asks it of every row before its first write.
+   */
+  assertWritableRow(
+    kind: 'policy' | 'role',
+    row: AccessControl.IPolicy<TAction, TResource, TRole> | AccessControl.IRole<TAction, TResource, TRole, TScope>,
+  ): void {
+    const table = kind === 'policy' ? this._t.policies : this._t.roles
+    this._assertIdFits(table.id, row.id)
+    this._assertFits(table.name, 'name', row.name)
+    this._assertFits(table.description, 'description', typeof row.description === 'string' ? row.description : null)
+    if ('scope' in row) this._assertFits(table.scope, 'scope', row.scope)
+  }
+
   /** {@link IamDrizzleAdapter._assertFits} for an actor, which goes to `created_by` or `updated_by`. */
   private _assertActorFits(table: IamDrizzle.DrizzleTable, actor: string | undefined): void {
     this._assertFits(table.createdBy, 'actor', actor)
@@ -865,7 +900,7 @@ export class IamDrizzleAdapter<
     opts?: IamAdapter.IActorOptions,
   ): Promise<void> {
     const row = iamSavablePolicyCopy('drizzle', p)
-    this._assertFits(this._t.policies.id, 'id', row.id)
+    this.assertWritableRow('policy', row)
     this._assertActorFits(this._t.policies, opts?.actor)
     const data = serializePolicy(row, this._json)
     const who = provenance(opts?.actor)
@@ -910,8 +945,7 @@ export class IamDrizzleAdapter<
     opts?: IamAdapter.IActorOptions,
   ): Promise<void> {
     const row = iamSavableRoleCopy('drizzle', r)
-    this._assertFits(this._t.roles.id, 'id', row.id)
-    this._assertFits(this._t.roles.scope, 'scope', row.scope)
+    this.assertWritableRow('role', row)
     this._assertActorFits(this._t.roles, opts?.actor)
     const data = serializeRole(row, this._json)
     const who = provenance(opts?.actor)
