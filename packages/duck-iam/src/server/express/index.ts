@@ -547,11 +547,24 @@ function canFolding<TAction extends string, TResource extends string, TRole exte
   refuseScopeInEnvironment(environment)
   if (foldsCase) {
     const id = resource.id
-    if (typeof id === 'string' && id !== id.toLowerCase()) {
+    if (typeof id === 'string' && foldsToOther(id)) {
       return canInEitherCase(engine, userId, action, resource, id, environment, scope)
     }
   }
   return engine.can(userId, action, resource, environment, scope)
+}
+
+/**
+ * Whether `id` reads otherwise in lower case. An ASCII id is scanned in place, since `toLowerCase` allocates a copy on
+ * every call, even one that changes nothing; an id with any other character is asked the slow way.
+ */
+function foldsToOther(id: string): boolean {
+  for (let i = 0; i < id.length; i++) {
+    const code = id.charCodeAt(i)
+    if (code >= 65 && code <= 90) return true
+    if (code > 127) return id !== id.toLowerCase()
+  }
+  return false
 }
 
 /**

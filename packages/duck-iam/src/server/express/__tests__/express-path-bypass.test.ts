@@ -198,6 +198,20 @@ describe('iamAccessMiddleware applies a deny on a literal id in whatever case th
     expect(await runExport('/users/42')).toEqual({ called: true, ids: ['42'], status: 0 })
   })
 
+  // NOTE: an ASCII id is scanned for an upper-case letter in place, so a lower-case one allocates no copy. An id with
+  // any other character is compared with its lower case, as every letter outside ASCII has its own rules.
+  it.each([
+    ['/users/\u00c4bc', ['\u00c4bc', '\u00e4bc']],
+    ['/users/a\u00c4bc', ['a\u00c4bc', 'a\u00e4bc']],
+    ['/users/\u00e9XPORT', ['\u00e9XPORT', '\u00e9xport']],
+  ])('checks %s in each case, as an upper-case letter outside ASCII reads', async (path, ids) => {
+    expect(await runExport(path)).toEqual({ called: true, ids, status: 0 })
+  })
+
+  it('control: a lower-case id outside ASCII costs one check', async () => {
+    expect(await runExport('/users/\u00e4bc')).toEqual({ called: true, ids: ['\u00e4bc'], status: 0 })
+  })
+
   // SECURITY: an extractor that answers a promise takes the path that awaits the answers first, and the second check
   // must run there too, or an async `getScope` brings the deny on `export` back to missing.
   it.each([
