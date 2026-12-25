@@ -1527,3 +1527,14 @@ describe("the skill's weekend policy denies only the weekend", () => {
     expect(skill).toMatch(/interface AppContext extends DotPath\.IDefaultContext/)
   })
 })
+
+// The Express nested route passed the guard to Express uncast, so it did not type-check: Express's Request is not the
+// package's, and the handler's req.params had no orgId or postId.
+describe("the Express nested route types its handler's parameters", () => {
+  it('casts the guard with the route parameters, and the callout says so', () => {
+    const page = read('docs/duck-iam-docs/content/docs/integrations/server/express.mdx')
+    const code = codeBlocks(page).find((c) => c.includes("'/orgs/:orgId/posts/:postId'")) ?? ''
+    expect(code).toContain('}) as unknown as RequestHandler<{ orgId: string; postId: string }>,')
+    expect(page).not.toContain('The examples on this page leave the cast out. It changes nothing at runtime.')
+  })
+})
