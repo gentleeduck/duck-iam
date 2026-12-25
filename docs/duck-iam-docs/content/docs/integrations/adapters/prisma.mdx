@@ -184,7 +184,7 @@ From 6.0.1 the adapter checks the id of every row it reads, on every database, a
 - `getSubjectRoles` and `getSubjectScopedRoles` skip the grants of another spelling, and `getRole` and `getPolicy` read a row of another spelling as none.
 - Reading attributes stored under another spelling throws `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'`. Every check for `ALICE` is then denied while the attributes of `alice` are stored, even a check that only tests roles, since read as none they would pass a deny on her `suspended`. `setSubjectAttributes` for `ALICE` is refused too.
 - `savePolicy`, `saveRole`, `setSubjectAttributes`, `deletePolicy` and `deleteRole` under another spelling of a stored id throw the same refusal before they write. A delete under another spelling would remove that role and its grants, and leave the `inherits` edges that name it, so a role made again under that id would go to the holders of every role that inherits it. Half of a surrogate pair is not another spelling: a database that keeps text as UTF-8 keeps it as U+FFFD, so a delete by either form takes that row.
-- `assignRole` throws it too while a grant or attributes are stored under another spelling of the subject, and when the create collides with a grant of another spelling at the same key. The grant would be stored under the spelling asked, which no read of the stored spelling counts, so a ban granted to `ALICE` did nothing for `alice`, and 6.0.1 reported success.
+- `assignRole` throws it too while a grant or attributes are stored under another spelling of the subject, and when the create collides with a grant of another spelling at the same key. The grant would be stored under the spelling asked, which no read of the stored spelling counts, so a ban granted to `ALICE` would do nothing for `alice` while the call reported success.
 - `updateAssignmentScope` throws it too when a grant of another spelling sits at either scope, since its `deleteMany` and `updateMany` would reach that grant. That is another spelling of the subject, the role or the scope: a column that folds answers `editor` at `org-1` with a grant of `EDITOR`, or one at `ORG-1`. With only another spelling's grant to move, it returns `false`. Half of a surrogate pair in `fromScope` is not another spelling: a database that keeps text as UTF-8 keeps it as U+FFFD, so a move from `org\uD800` moves the grant kept at `org\uFFFD`.
 
 Until the columns compare exactly:
@@ -315,7 +315,7 @@ The unique index over `subjectId`, `roleId` and `scope` is what `updateAssignmen
 | `saveRole(r)` | `findUnique`, refused when it answers another spelling, then `accessRole.upsert({ where: { id }, create, update })` |
 | `getSubjectRoles(id)` | `accessAssignment.findMany({ where: { subjectId, scope: null } })`, other spellings skipped, deduplicated |
 | `getSubjectScopedRoles(id)` | `accessAssignment.findMany({ where: { subjectId } })`, then the rows with a `scope` and exactly this `subjectId` |
-| `assignRole(id, role, scope?)` | `findMany` for an existing row, then `create` when there is none; a `P2002` from a racing writer is treated as success |
+| `assignRole(id, role, scope?)` | `findMany` for the subject's rows, refusing a grant while another spelling of the id is stored, then `findMany` for an existing row and `create` when there is none; a `P2002` from a racing writer is success only when a read then finds this exact grant |
 | `revokeRole(id, role, scope?)` | `accessAssignment.deleteMany({ where: { subjectId, roleId, ...(scope !== undefined && { scope }) } })` |
 | `updateAssignmentScope(…)` | `findMany` for each scope + `deleteMany` + `updateMany`: see [below](#moving-an-assignment-between-scopes) |
 | `getSubjectAttributes(id)` | `accessSubjectAttr.findUnique({ where: { subjectId } })`, refused when it answers another spelling |
@@ -341,7 +341,7 @@ Otherwise every call is independent:
 | `updateAssignmentScope` | `findMany` for each scope, `deleteMany`, `updateMany` | **no**: four statements |
 
 <Callout tone="warning" title="The read is a fast path, not the guarantee">
-  `assignRole` reads first and creates only when it finds nothing, and treats the `P2002` a racing writer causes as success: the row the caller asked for exists, which is the whole of what `assignRole` promises. What makes that safe under concurrency is the unique index, which you have to install by hand for the unscoped case. Do not replace the read-then-write with a bare `create`: without the read, every repeat grant costs a round trip and a caught error.
+  `assignRole` reads first and creates only when it finds nothing. On the `P2002` a racing writer causes it reads again, and succeeds only when the exact grant asked for is stored, which is the whole of what `assignRole` promises. Where the key folds, the row in the way can be another spelling of the id, which no read counts as this grant, so that is refused with `IAM_ENGINE_PARAM_INVALID` (`reason: 'collides'`). What makes that safe under concurrency is the unique index, which you have to install by hand for the unscoped case. Do not replace the read-then-write with a bare `create`: without the read, every repeat grant costs a round trip and a caught error.
 </Callout>
 
 <Callout tone="warning" title="Temporal grants and per-grant attributes are refused">

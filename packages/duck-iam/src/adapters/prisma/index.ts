@@ -110,7 +110,8 @@ export namespace IamPrisma {
 
 /**
  * Is this Prisma's `P2002` (unique constraint failed)?
- * NOTE: `assignRole` reads then writes, so a concurrent identical grant can win; its `P2002` means the row exists.
+ * NOTE: `assignRole` reads then writes, so a concurrent grant can win. Its `P2002` means a row is in the way, which is
+ * this grant only when a read finds it exactly; where the key folds it can be another spelling.
  */
 /** The fields of a policy or a role that go to a `Json` column, on MySQL `inherits` too. */
 function jsonFieldsOf(kind: 'policy' | 'role'): readonly string[] {
