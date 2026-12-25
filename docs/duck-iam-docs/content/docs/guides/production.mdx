@@ -233,9 +233,22 @@ const engine = new IamEngine({
   adapter,
   mode: 'production',
   hooks: {
-    onError: (err, req) => sentry.captureException(err, { extra: { req } }),
+    // Ids only. `req` also holds the subject's stored attributes and the environment, such as the IP address.
+    onError: (err, req) =>
+      sentry.captureException(err, {
+        user: { id: req.subject.id },
+        tags: { action: req.action, resource: req.resource.type },
+      }),
     onPolicyError: (err, policyId) => sentry.captureException(err, { extra: { policyId } }),
-    onDeny: (req, decision) => auditLog.write({ kind: 'deny', req, decision }),
+    onDeny: (req, decision) =>
+      auditLog.write({
+        kind: 'deny',
+        subjectId: req.subject.id,
+        action: req.action,
+        resource: { type: req.resource.type, id: req.resource.id },
+        scope: req.scope,
+        reason: decision.reason,
+      }),
     onMetrics: (event) => metrics.record(event),
     afterEvaluate: (req, decision) => {
       if (process.env.NODE_ENV !== 'production') console.debug('iam', req.action, decision.allowed)
@@ -260,9 +273,11 @@ Only `beforeEvaluate` can change a decision: it may rewrite the request, and whe
 `onDeny` and `afterEvaluate` both fire in production mode - the engine synthesises a verdict-only
 `IDecision` (`allowed`, `effect`, `reason`, `duration`, `timestamp`; no `policy` or `rule`) rather
 than skipping the hook. `failure` says when nothing was evaluated at all: `'input'` for a bad
-subject id, `'resolution'` for a person who could not be loaded. The request itself (`subjectId`, `action`, `resource`,
-`scope`) is still the real one passed to the hook alongside it, so `onDeny` and `onError` together
-are enough for an audit trail - they just cannot name which policy or rule denied. `onError` is
+subject id, `'resolution'` for a person who could not be loaded. The request itself is still the real one passed to the hook alongside it, so `onDeny` and
+`onError` together are enough for an audit trail - they just cannot name which policy or rule denied.
+It holds the subject with its stored attributes, the resource with its attributes, and the
+environment, which carries the IP address and the user agent. Copy out the ids you need, as the
+hook set above does, rather than writing the whole request to a log or an error tracker. `onError` is
 needed for the checks denied because the policies could not be loaded or a `beforeEvaluate` hook
 threw: those never reach `onDeny`. Add `onMetrics` if you also want
 `durationMs`/`mode`/`failOpen` on the same event, or run the audited surface in development mode

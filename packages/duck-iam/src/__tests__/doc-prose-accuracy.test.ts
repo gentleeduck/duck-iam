@@ -963,3 +963,19 @@ describe("adapters-runtime.md's compliance sample names every optional method", 
     expect([...keys].sort()).toEqual([...OPTIONAL_METHODS].sort())
   })
 })
+
+// The production guide's recommended hooks wrote the whole request to the audit log and Sentry, and the request holds
+// the subject's stored attributes and the environment's IP address.
+describe("the production guide's hook set sends ids only", () => {
+  it('copies ids out of the request in onDeny and onError, and says what the request holds', () => {
+    const text = read('docs/duck-iam-docs/content/docs/guides/production.mdx')
+    const i = text.indexOf('## Recommended hook set')
+    const block = text.slice(text.indexOf('```ts', i), text.indexOf('```\n', text.indexOf('```ts', i) + 5))
+    expect(block).not.toMatch(/extra: \{ req \}|kind: 'deny', req,/)
+    expect(block).toContain('subjectId: req.subject.id,')
+    expect(block).toContain('tags: { action: req.action, resource: req.resource.type },')
+    expect(text).toContain(
+      'It holds the subject with its stored attributes, the resource with its attributes, and the\nenvironment',
+    )
+  })
+})
