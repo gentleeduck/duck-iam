@@ -306,6 +306,48 @@ describe("usePermissions with React itself: a commit never shows another subject
     expect(commits.at(-1)).toBe('bob: loading=false delete=false')
   })
 
+  // With `deps: []` the hook cannot see the user change, so the app calls refetch() itself. Child effects and every
+  // layout effect run before the hook's own passive effect, so the fetcher must already be stored when they run.
+  for (const where of ['a child passive effect', 'a child layout effect'] as const) {
+    it(`a refetch() from ${where} on a user change loads the new user's map`, async () => {
+      const { usePermissions } = createIamAccessControl<A, R, S>(RealReact)
+      const served: Record<string, Record<string, boolean>> = { alice: { 'delete:post': true }, bob: {} }
+      const fetches: string[] = []
+      const fetchFor = (user: string) => async () => {
+        fetches.push(user)
+        return perms(served[user] ?? {})
+      }
+      const commits: string[] = []
+      const useWhere = where === 'a child layout effect' ? RealReact.useLayoutEffect : RealReact.useEffect
+      function Reload({ user, refetch }: { user: string; refetch: () => Promise<void> }) {
+        const [first] = RealReact.useState(user)
+        useWhere(() => {
+          if (user !== first) void refetch()
+        }, [user])
+        return null
+      }
+      function Screen({ user }: { user: string }) {
+        const { can, loading, refetch } = usePermissions(fetchFor(user), [])
+        RealReact.useLayoutEffect(() => {
+          commits.push(`${user}: ${loading ? 'loading' : `delete=${can('delete', 'post')}`}`)
+        })
+        return h(Reload, { refetch, user })
+      }
+
+      const { rerender } = render(h(Screen, { user: 'alice' }))
+      await settle()
+      expect(commits.at(-1)).toBe('alice: delete=true')
+
+      commits.length = 0
+      await act(async () => rerender(h(Screen, { user: 'bob' })))
+      await settle()
+      expect(fetches, "the refetch ran bob's fetcher").toEqual(['alice', 'bob'])
+      // The first commit for bob is the render before any refetch: `deps: []` gives the hook no sign of the change.
+      expect(commits.slice(1), "no commit after the refetch shows alice's grant").not.toContain('bob: delete=true')
+      expect(commits.at(-1)).toBe('bob: delete=false')
+    })
+  }
+
   it("a refetch() during a pending account switch reloads the committed account's map", async () => {
     const { usePermissions } = createIamAccessControl<A, R, S>(RealReact)
     const served: Record<string, Record<string, boolean>> = {

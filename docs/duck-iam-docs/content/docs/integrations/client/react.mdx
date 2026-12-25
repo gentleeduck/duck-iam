@@ -105,7 +105,7 @@ function createIamAccessControl<
 }
 ```
 
-The `React` parameter is structurally typed as `ReactLike`, so anything providing these seven members satisfies it - the real React module, a preact/compat shim, or a test double:
+The `React` parameter is structurally typed as `ReactLike`, so anything providing these seven members satisfies it, with two more taken when present - the real React module, a preact/compat shim, or a test double:
 
 | Member | Used for |
 | --- | --- |
@@ -116,6 +116,8 @@ The `React` parameter is structurally typed as `ReactLike`, so anything providin
 | `createElement` | Rendering the context provider element |
 | `useState` | `usePermissions` state |
 | `useEffect` | `usePermissions` fetch effect |
+| `useInsertionEffect` (optional) | Storing `usePermissions`' fetcher and `deps` at commit, before any layout or child effect runs |
+| `useLayoutEffect` (optional) | The fallback for that when `useInsertionEffect` is missing; a shim with neither uses `useEffect` |
 
 Returns six members; there are no others.
 
@@ -310,7 +312,7 @@ Notes on its exact behaviour:
 - **A `deps` change denies from the first render.** The reload starts in an effect, after React commits, so the hook remembers which `deps` its state was loaded for. A render whose `deps` differ returns the empty map with `loading: true` and `error: null` until the new load starts. The commit made for the new user never shows the previous user's map, and no child effect runs with it.
 - **Consumers that want the old UI to persist across a refresh must gate on `loading`, not on the permissions.**
 - **Supersession is a monotonic run id, not a boolean.** `refetch` makes overlapping loads reachable with no effect teardown between them, so a `cancelled` flag cannot express the case where two loads are in flight and the *earlier* one resolves last. The id is captured per call and compared on settle; a separate `unmounted` flag, set by the effect cleanup, covers teardown. Neither covers the other.
-- **`deps` decides when a reload happens by itself, not what is fetched.** `refetch` always runs the `fetchFn` of the latest committed render. The hook stores the fetcher and its `deps` together at commit, so a render React throws away, such as an account switch in a transition that is still suspended, cannot hand the old screen's `refetch()` the next account's fetcher. With `deps` left at `[]`, an inline fetcher does not reload when its state changes, but a `refetch()` call loads the current state. List whatever the fetcher closes over.
+- **`deps` decides when a reload happens by itself, not what is fetched.** `refetch` always runs the `fetchFn` of the latest committed render. The hook stores the fetcher and its `deps` together at commit, in an insertion effect that runs before any layout or child effect, so a layout or child effect that calls `refetch()` on a user change gets that user's fetcher. A render React throws away, such as an account switch in a transition that is still suspended, cannot hand the old screen's `refetch()` the next account's fetcher. With `deps` left at `[]`, an inline fetcher does not reload when its state changes, but a `refetch()` call loads the current state. List whatever the fetcher closes over.
 - **It does not abort** the in-flight request; it only ignores the late result. For real cancellation, thread an `AbortController` through your own `fetchFn` and key it on `deps`.
 - **`error` is normalised** to `err instanceof Error ? err : new Error(String(err))`, or to an `Error` that reads `a value that cannot be turned into text` when that throws, as `String()` does for an object with no prototype. A rejected fetch chain can carry a string or a `Response`, and the state is declared `Error | null`.
 

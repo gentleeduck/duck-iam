@@ -117,7 +117,8 @@ export const { AccessContext, AccessProvider, useAccess, usePermissions, Can, Ca
 React is injected rather than imported (`src/client/react/index.ts`). The
 module never bundles its own copy, and the injected object only has to satisfy
 `ReactLike` — `createContext`, `useContext`, `useMemo`, `useCallback`,
-`createElement`, `useState`, `useEffect`. Call the factory once and export the
+`createElement`, `useState`, `useEffect`, with `useInsertionEffect` and
+`useLayoutEffect` taken when present. Call the factory once and export the
 result; calling it twice creates two contexts, and a provider from one will not
 feed a hook from the other.
 
@@ -541,8 +542,12 @@ React's stale check is `run.unmounted || id !== run.latest`
 `unmounted` flag covers teardown, and neither covers the other. The `run` box is
 a lazily-initialised `useState` object rather than a `useRef` on purpose:
 `ReactLike` is a shim consumers hand-build, and adding `useRef` to it would
-break every existing one. The same box carries `fn`, the latest `fetchFn`,
-which is how `refetch` escapes the loader's `deps`-pinned closure.
+break every existing one. The same box carries `fn`, the `fetchFn` of the latest committed render,
+which is how `refetch` escapes the loader's `deps`-pinned closure. It is written
+in an insertion effect (falling back to a layout effect, then a passive one, for
+a shim without them), so a layout or child effect that calls `refetch()` on a
+user change already gets that user's fetcher, and a render React throws away
+never writes it.
 
 ```mermaid
 stateDiagram-v2

@@ -43,6 +43,10 @@ interface ReactLike {
   createElement(type: unknown, props: Record<string, unknown> | null, ...children: ReactNode[]): ReactNode
   useState<T>(initialState: T | (() => T)): [T, (value: T | ((prev: T) => T)) => void]
   useEffect(effect: () => undefined | (() => void), deps?: readonly unknown[]): void
+  /** Optional, for hand-built shims: React's runs in the commit's mutation phase, before every layout effect. */
+  useInsertionEffect?(effect: () => undefined | (() => void), deps?: readonly unknown[]): void
+  /** Optional, for hand-built shims: the fallback when `useInsertionEffect` is missing. */
+  useLayoutEffect?(effect: () => undefined | (() => void), deps?: readonly unknown[]): void
 }
 
 /** React client types (type-only). Named `IamReactClient` to avoid clashing with the `React` namespace. */
@@ -155,6 +159,10 @@ export function createIamAccessControl<
   TScope extends string = string,
 >(React: ReactLike) {
   const { createContext, useContext, useMemo, useCallback } = React
+  // The hook `usePermissions` stores its fetcher with, picked once so every render calls the same hook. React's
+  // insertion effect runs in the mutation phase, before any layout effect and any child's passive effect, so one that
+  // calls `refetch()` on a user change already gets that user's fetcher. A shim with neither gets `useEffect`'s timing.
+  const useCommitEffect = (React.useInsertionEffect ?? React.useLayoutEffect ?? React.useEffect).bind(React)
 
   // SECURITY: outside a provider every member fails closed, and throws in development so the wiring bug shows.
   const outsideProvider = (): never => {
@@ -271,8 +279,9 @@ export function createIamAccessControl<
     }))
     // SECURITY: the fetcher and its deps are stored together at commit, never in render. A render React throws away,
     // such as an account switch in a transition that suspends, must not hand the committed screen's `refetch()` the
-    // next account's fetcher. Declared before the load effect, so a deps change loads the fetcher that changed them.
-    React.useEffect(() => {
+    // next account's fetcher. Stored before every effect of the commit, so a deps change loads the fetcher that changed
+    // them, and a layout or child effect that calls `refetch()` runs the committed one.
+    useCommitEffect(() => {
       run.fn = fetchFn
       run.deps = deps
       return undefined
