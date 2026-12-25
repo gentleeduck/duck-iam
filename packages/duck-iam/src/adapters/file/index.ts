@@ -455,6 +455,11 @@ export class IamFileAdapter<
     this._path = resolved
     this._parentDir = nodePath.dirname(resolved)
     this._rootDir = rootDir
+    // NOTE: the type requires it, but a caller without types can leave it out. 6.0.0 then failed every check; the
+    // shared registry is keyed by the driver, so it is named here instead.
+    if (typeof init.fs !== 'object' || init.fs === null) {
+      throw new TypeError("IamFileAdapter: `fs` is required: pass `await import('node:fs/promises')` or an IamFile.IFS")
+    }
     this._fs = init.fs
     this._reportPolicyError = iamRowErrorReporter('file', init.onPolicyError)
     this._shared = sharedStoreFor(init.fs, resolved)

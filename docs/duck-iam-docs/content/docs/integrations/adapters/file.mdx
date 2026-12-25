@@ -75,7 +75,7 @@ The constructor is synchronous and does no I/O, but it does validate `init.path`
 |---|---|---|---|
 | `path` | `string` | required | **Absolute** path of the JSON store. Rejected if it is not absolute, or if any segment is `..`, or if `rootDir` is set and it escapes it. The file is created on first write. |
 | `rootDir` | `string` | `undefined` | Absolute containment root. When set, `path` must resolve inside it, re-checked through `realpath` on every write, and on a read that goes to disk. When omitted the adapter accepts any absolute path and logs one `console.warn` per process. |
-| `fs` | `IamFile.IFS` | required | The filesystem driver. Pass `await import('node:fs/promises')` in Node or Bun, or any object with the same shape. |
+| `fs` | `IamFile.IFS` | required | The filesystem driver. Pass `await import('node:fs/promises')` in Node or Bun, or any object with the same shape. Left out, the constructor throws a `TypeError`; up to 6.0.1 the adapter was built and every check failed. |
 | `onPolicyError` | `(err: Error, ctx: { adapter: 'file'; rowId: string }) => void` | `undefined` | Called for every malformed row found at load time. Without it the adapter falls back to `console.warn` with the message ``[@gentleduck/iam:file] malformed row "<id>": <reason>``. |
 
 <Callout tone="info" title="Set rootDir whenever the path is derived from input">

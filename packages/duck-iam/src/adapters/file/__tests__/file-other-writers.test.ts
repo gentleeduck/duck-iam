@@ -360,6 +360,18 @@ describe('two reads of the file at different stamps', () => {
   })
 })
 
+describe('an adapter given no fs driver', () => {
+  it.each([
+    ['none', undefined],
+    ['null', null],
+  ])('says so when it is built, given %s', (_given, fs) => {
+    // A caller without types can leave the required driver out; the shared registry needs an object to key it by.
+    expect(() => new IamFileAdapter({ fs: fs as never, path: PATH, rootDir: ROOT })).toThrow(
+      /IamFileAdapter: `fs` is required/,
+    )
+  })
+})
+
 describe('a write, until it is on disk', () => {
   it('leaves reads answering from what is on disk, and changes them once the rename is done', async () => {
     const disk = makeDisk(seeded)
