@@ -164,7 +164,7 @@ import type { IamPrisma } from '@gentleduck/iam/adapters/prisma'
 
 Tables made from these models before 6.0.1 compare ids the way `utf8mb4_unicode_ci` does. To make them exact:
 
-1. Run the four queries under [Upgrading MySQL to exact ids](/duck-iam/integrations/adapters/drizzle#upgrading-mysql-to-exact-ids) on the Drizzle page. The tables and columns have the same names here. Fix the rows of one user or role stored under two spellings first, and leave those of two users until the migration, as that page says. Check the spelling your app passes too, with the last query, which finds a user whose only grant is a ban under another spelling. These tables also take `alice ` for `alice`, so a trailing space is one more way for two ids to collide.
+1. Run the four queries under [Upgrading MySQL to exact ids](/duck-iam/integrations/adapters/drizzle#upgrading-mysql-to-exact-ids) on the Drizzle page. The tables and columns have the same names here. Fix the rows of one user or role stored under two spellings first, with the SQL `UPDATE` that page gives, not through `engine.admin`, and leave those of two users until the migration, as that page says. Check the spelling your app passes too, with the last query, which finds a user whose only grant is a ban under another spelling. These tables also take `alice ` for `alice`, so a trailing space is one more way for two ids to collide.
 2. Run `bunx prisma migrate dev --create-only --name iam-exact-ids`, which makes an empty migration. Put the `SET` and `ALTER TABLE` lines from the MySQL part of the Setup step in it, then make the unique index again, since it keeps the old collation until it is rebuilt:
 
    ```sql
@@ -189,7 +189,7 @@ From 6.0.1 the adapter checks the id of every row it reads, on every database, a
 
 Until the columns compare exactly:
 
-- `revokeRole` removes the grants of every spelling. It only takes access away.
+- `revokeRole` removes the grants of every spelling. A revoke of a role that a deny targets, such as `banned`, gives access, so revoking the ban of `ALICE` lifts the ban of `alice` too.
 - A grant stored only under another spelling, as 6.0.0 could write it, reads as no grant. That can widen access as well as narrow it: a deny that targets the role, such as a `banned` role, stops applying. Step 1 above finds such grants.
 
 <Callout tone="warning" title="Until the migration runs, someone else can lock a user out">
