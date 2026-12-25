@@ -1226,3 +1226,16 @@ describe("the nesting page's in-hours rule closes at the end of the hours", () =
     ])
   })
 })
+
+// The scoped roles page said to derive the scope from "a verified path parameter". The path is the client's to write,
+// so a member of one org named it and deleted a post of another. The server pages call such a scope only a claim.
+describe('the scoped roles page calls a scope the request names only a claim', () => {
+  it('drops the verified path parameter and says the record must belong to the scope', () => {
+    const page = read('docs/duck-iam-docs/content/docs/core/roles/scoped.mdx')
+    const gotcha = fenced(page, false).find((line) => line.startsWith('- **Scope is not authentication.**')) ?? ''
+    expect(gotcha).not.toContain('verified path parameter')
+    expect(gotcha).toContain('the path, the query or the body, is only a claim')
+    expect(gotcha).toContain('the record must belong to it')
+    expect(gotcha).toContain('(/duck-iam/integrations/server#where-the-scope-comes-from)')
+  })
+})
