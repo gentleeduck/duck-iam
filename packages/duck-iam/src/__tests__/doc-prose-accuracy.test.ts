@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { OPTIONAL_METHODS } from '../adapters/__compliance__/optional-support'
 import { IamMemoryAdapter } from '../adapters/memory'
 import { createIam, definePolicy, defineRole, defineRule, IamEngine } from '../core'
+import { validatePolicy } from '../core/validate'
 import { IAM_UNKNOWN_ACTION, IAM_UNKNOWN_RESOURCE, iamDefaultCsrfCheck } from '../server/generic'
 
 // Pins doc prose to the code it describes, so drift fails a test instead of shipping.
@@ -1237,5 +1238,23 @@ describe('the scoped roles page calls a scope the request names only a claim', (
     expect(gotcha).toContain('the path, the query or the body, is only a claim')
     expect(gotcha).toContain('the record must belong to it')
     expect(gotcha).toContain('(/duck-iam/integrations/server#where-the-scope-comes-from)')
+  })
+})
+
+// core-schema.md said the validator does not reserve '__rbac__', that savePolicy stores a policy under it and that both
+// are evaluated. Since 6.0.0 the validator answers RESERVED_ID, savePolicy refuses it, and a stored row denies every
+// check. A reader who trusted the page would keep a row that locks everyone out.
+describe('core-schema.md says what the engine does with a policy under the id __rbac__', () => {
+  it('calls the id refused by the validator, the save and the loader', () => {
+    const page = read('packages/duck-iam/docs/reference/core-schema.md')
+    const reserved = sectionOf(page, "### 6.2 `'__rbac__'`")
+    expect(validatePolicy({ id: '__rbac__', name: 'x', rules: [] }).issues.map((i) => i.code)).toContain('RESERVED_ID')
+    expect(page).not.toMatch(/validator does\s+not reserve it/)
+    expect(page).not.toMatch(/\| The reserved policy id `'__rbac__'` \| `validatePolicy` \| Accepted/)
+    expect(page).not.toContain('Neither is enforced by the validator')
+    expect(page).not.toMatch(/`'__rbac__'`\. Both validate clean/)
+    expect(reserved).toContain('answers\n`RESERVED_ID`')
+    expect(reserved).toContain('`IAM_POLICY_COMPILE_FAILED`')
+    expect(reserved).toContain('every check is denied')
   })
 })

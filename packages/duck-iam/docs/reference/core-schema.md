@@ -631,7 +631,6 @@ one names what to do instead.
 | Control chars in a **policy** `id` or `name`, or a **rule** `id` | `validatePolicy` / `validateRuleShape` | Accepted. The check (`hasControlChar`) is applied to a rule's `actions` and `resources` (`validate.libs.ts`), every entry of `targets.actions` / `.resources` / `.roles`, a role `id` (`validate.ts`) and a permission's `action` / `resource` (`validate.ts`), and nowhere else. `POLICY_JSON_SCHEMA` agrees on the policy side: its `NO_CONTROL_CHARS` pattern (`schema.ts`) is on rule `actions` / `resources` items only, and the schema describes policies only — there is no published role schema | Screen ids in your admin form. A control char is invisible in a UI, so the id reads as a different id than it is |
 | Unknown keys on a **role** or a **permission** | `validateRole` | Accepted. `checkKnownKeys` is called on the policy, its `targets`, each rule, each leaf condition and each condition group — never on a role or a permission object. `{ id, name, permissions: [], typo: 1 }` returns `valid: true` with no issues, where the same stray key on a policy is an `UNKNOWN_FIELD` error | Watch for misspelled `scope` / `conditions` on a permission — the engine ignores the key and the grant is not the one you wrote |
 | The reserved refusal token `'unknown'` | every validator | A rule with `actions: ['unknown']`, or a permission `{ action: 'unknown', resource: 'unknown' }`, validates clean and stores clean. The engine refuses any request naming it before consulting a policy, so nothing ever asks the question that grant answers — see §6.1 | Do not use `'unknown'` as an action or resource name. If your vocabulary needs the word, rename it (`unspecified`, `other`) |
-| The reserved policy id `'__rbac__'` | `validatePolicy` | Accepted — see §6.2 for what an authored policy under that id does | Pick a different id |
 
 ---
 
@@ -879,7 +878,7 @@ iterated its characters rather than throwing, which fails quieter than a
 
 ## 6. Reserved names and refusals
 
-Two names are reserved. Neither is enforced by the validator.
+Two names are reserved. The validator refuses only the second, `'__rbac__'`.
 
 ### 6.1 `'unknown'` — the reserved refusal token
 
@@ -956,19 +955,19 @@ and nothing else — in an allow-only union a skipped rule can only cost a subje
 a grant, never suppress a denial. An authored policy still fails closed at
 whole-policy scope.
 
-The id is exported precisely because it is not just a label. The validator does
-not reserve it: `validatePolicy({ id: '__rbac__', … })` returns `valid: true`
-with no issues, and `savePolicy` stores it. Nothing is overwritten —
-`loadAllPolicies` (`engine.loaders.ts`) prepends the generated RBAC policy
-to the list of explicit ones, so both are evaluated, and both report themselves
-as `policy: '__rbac__'` in a decision and in `explain()` output.
+The id is exported precisely because it is not just a label, so no authored
+policy may take it. `validatePolicy({ id: '__rbac__', … })` answers
+`RESERVED_ID`, an error, and `savePolicy` refuses the policy with
+`IAM_VALIDATION_FAILED` (`meta.issues: ['RESERVED_ID at "id"']`). A row already
+stored under the id, by a seed, a direct write or a release before 6.0.0, is
+refused when the engine loads it (`storedPolicyProblem` in `evaluate.libs.ts`),
+like any row it cannot read: `onError` gets `IAM_POLICY_COMPILE_FAILED` and
+every check is denied, in both modes, until the row is deleted.
 
-The one behavioural difference is the branch above: an authored policy under
-this id that carries no `deny` rule gets `rulesAbstainOnThrow`, so a rule of
-yours that throws is skipped rather than failing the whole policy closed. In an
-allow-only policy that can only cost a subject a grant, but it is not the
-whole-policy fail-closed you get under any other id. Give your own policies
-their own ids; the traces are unreadable otherwise.
+Only the `iamEvaluate` functions, which take their policies from the caller and
+read no store, still evaluate a policy under this id. There it gets the branch
+above: one with no `deny` rule skips a rule that throws, rather than failing the
+whole policy closed. Give your own policies their own ids.
 
 ### 6.3 Other refusals that are not about names
 
@@ -1144,8 +1143,10 @@ if (policy === null) {
 - `validateRoles` accepts untyped data. It shape-checks each row first and
   reports a malformed one as an `INVALID_TYPE` issue rather than throwing, then
   runs the cross-role passes over the well-formed remainder.
-- Do not name an action or resource `'unknown'`, and do not give a policy the id
-  `'__rbac__'`. Both validate clean; both are reserved at runtime. See §3.7.
+- Do not name an action or resource `'unknown'`. It validates clean, and the
+  engine refuses every request that names it. See §3.7 and §6.1.
+- Do not give a policy the id `'__rbac__'`. `validatePolicy` answers
+  `RESERVED_ID`, and a stored row under it denies every check. See §6.2.
 - Do not rely on the validator for `role.name`. It does not check it (§3.7), so
   a role assembled from untyped JSON can reach a store without one.
 - Do not spell "global" as `''`. Omit the field. Both `''` and, on an
