@@ -48,7 +48,7 @@ Every client exposes the same two primitives:
 
 All three clients resolve a key through `iamPermissionGranted`, which requires the map's own `key` to be the literal boolean `true`. Nothing validates the map - it is `JSON.parse` output typed as `PartialPermissionMap`, and the type is erased at runtime - so a truthiness test would read `{"read:post": "false"}` as a grant. A key that is absent, a map that is empty, a map that never arrived, a key present but `false`, a key present but non-boolean, and a check whose action, resource, record id or scope is not a string (an integer id from JSON, say) all deny. There is no throw, no `undefined`, and no "unknown" state on the check itself.
 
-`can()`, `allowedActions()` and `hasAnyOn()` agree on that rule. A stale or truncated map therefore hides UI rather than exposing it - and a typo in an action name silently hides a button, so keep the action, resource, and scope unions typed. See [type-safe checks](#type-safe-checks).
+`can()`, `allowedActions()` and `hasAnyOn()` agree on that rule. A truncated map, or one missing a key, therefore hides UI rather than exposing it. A stale map does not: it keeps the values it was built with, so after a revoke `can()` still returns `true` and the control stays visible until the map is refreshed. See [staleness and refresh](#staleness-and-refresh). Either way the client only draws the UI; the server decides every request. A typo in an action name silently hides a button, so keep the action, resource, and scope unions typed. See [type-safe checks](#type-safe-checks).
 
 ## Pick a client
 
@@ -241,7 +241,7 @@ Framework specifics: [React SSR and hydration](/duck-iam/integrations/client/rea
   <AccordionItem value="missing-key-deny">
     <AccordionTrigger>What happens when the map is stale or missing a key?</AccordionTrigger>
     <AccordionContent className="text-muted-foreground">
-      Every client returns `false`. That is the right default for a render gate, and it is why a role change must be followed by a refresh - otherwise a newly granted capability stays invisible until the next full load.
+      The two are different. For a missing key every client denies: `can()` returns `false` and `cannot()` returns `true` on React's hooks, `Can` and `createIamPermissionChecker`, on Vue's composables, `Can` and `$can`, and on `IamAccessClient`, and `allowedActions()` and `hasAnyOn()` leave the key out. A capability granted after the map was built stays hidden until a refresh. A stale key keeps the value it was built with, on every client, so a grant revoked since then still answers `true` and its control stays visible until the next refresh. Refresh after a role, scope, policy or attribute change, as [staleness and refresh](#staleness-and-refresh) shows. The map only draws the UI: the server checks every request and refuses the revoked one.
     </AccordionContent>
   </AccordionItem>
 

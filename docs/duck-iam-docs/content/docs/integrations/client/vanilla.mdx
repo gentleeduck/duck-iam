@@ -203,22 +203,28 @@ export const can = (action: string, resource: string) => () => {
 
 ```ts
 class AccessGate extends HTMLElement {
+  static observedAttributes = ['action', 'resource']
   private unsub?: () => void
 
-  connectedCallback() {
-    const action = this.getAttribute('action') ?? ''
-    const resource = this.getAttribute('resource') ?? ''
-
-    const render = () => {
-      this.hidden = !client.can(action, resource)
-    }
-
-    render()
-    this.unsub = client.subscribe(render)
+  // Reads the attributes on every render, so a gate whose attributes change is checked again.
+  private render = (): void => {
+    const action = this.getAttribute('action')
+    const resource = this.getAttribute('resource')
+    this.hidden = action === null || resource === null || !client.can(action, resource)
   }
 
-  disconnectedCallback() {
+  connectedCallback(): void {
+    this.render()
+    this.unsub = client.subscribe(this.render)
+  }
+
+  attributeChangedCallback(): void {
+    this.render()
+  }
+
+  disconnectedCallback(): void {
     this.unsub?.()
+    this.unsub = undefined
   }
 }
 
@@ -226,10 +232,20 @@ customElements.define('access-gate', AccessGate)
 ```
 
 ```html
+<style>
+  /* Hidden until the module defines the element, and for good if it never loads. */
+  access-gate:not(:defined),
+  access-gate[hidden] {
+    display: none !important;
+  }
+</style>
+
 <access-gate action="delete" resource="post">
   <button>Delete</button>
 </access-gate>
 ```
+
+Three things keep the gate closed when it should be. The style hides it until `customElements.define` runs, so the button does not show while the module loads, or at all if the module fails. `!important` keeps an app style that sets `display` on the element from beating `[hidden]`. And `observedAttributes` with `attributeChangedCallback` checks again when a framework reuses the element and changes its `action` or `resource`; a gate that read them once in `connectedCallback` kept the old answer. A missing attribute denies. This only hides the button: the server still checks the request it sends.
 
 ## API reference
 
