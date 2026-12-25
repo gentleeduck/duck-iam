@@ -84,7 +84,7 @@ Fourteen endpoints, all relative to `baseUrl`. Every path segment interpolated f
 
 The answer to a write is not used, but its body has to be empty or valid JSON. A `200` with the text `OK` makes the call reject although your server stored the change.
 
-There is no endpoint for `updateAssignmentScope`; the adapter does not implement it, so `engine.admin.updateAssignmentScope` reads the grant, then sends `DELETE` and `POST` on `/subjects/{id}/roles`. Moving an unscoped grant also removes the subject's scoped grants of that role, because a `DELETE` without `?scope=` removes them all. The adapter has no `withClient` either, so `engine.withTransaction` throws the coded `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL` against this adapter.
+There is no endpoint for `updateAssignmentScope`; the adapter does not implement it, so `engine.admin.updateAssignmentScope` reads the grant, then sends `DELETE` and `POST` on `/subjects/{id}/roles`. Moving an unscoped grant also removes the subject's scoped grants of that role, because a `DELETE` without `?scope=` removes them all. A `POST` that fails after the `DELETE` throws `IAM_ENGINE_SCOPE_MOVE_FAILED`, and a role list the server answers as text is refused; see [the admin page](/docs/advanced/engine/admin). The adapter has no `withClient` either, so `engine.withTransaction` throws the coded `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL` against this adapter.
 
 Two of these obligations are the reason the compliance suite gives this adapter a flag of its own. The operator's server owns the role catalog, so the adapter cannot phrase the unstored-role refusal itself; `delegatesRoleExistence` waives the *wording* of that refusal and nothing else. The refusal itself is still asserted, and so is the `deleteRole` cascade.
 

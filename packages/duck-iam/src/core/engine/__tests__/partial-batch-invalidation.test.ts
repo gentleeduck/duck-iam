@@ -141,9 +141,12 @@ describe('a batch that fails part-way still settles the rows that landed', () =>
     expect(await engine.can('u1', 'read', POST, undefined, 'org-1')).toBe(true)
 
     adapter.failAssignOn = adapter.assignCalls + 1
-    await expect(engine.admin.updateAssignmentScope('u1', 'admin', 'org-1', 'org-2')).rejects.toThrow(
-      'connection reset',
-    )
+    // A failure with no refusal may still land, so the old grant is not put back next to it.
+    await expect(engine.admin.updateAssignmentScope('u1', 'admin', 'org-1', 'org-2')).rejects.toMatchObject({
+      cause: { message: expect.stringContaining('connection reset') },
+      code: 'IAM_ENGINE_SCOPE_MOVE_FAILED',
+      meta: { reason: 'unsettled' },
+    })
 
     expect(await adapter.getSubjectRoles('u1'), 'the revoke half did not land').toEqual([])
     expect(await engine.can('u1', 'read', POST, undefined, 'org-1')).toBe(false)

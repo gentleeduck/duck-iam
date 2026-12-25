@@ -44,6 +44,7 @@ import {
   ensureEnvNow,
   joinInFlight,
   plainRequest,
+  refusedWrite,
   reportableSubject,
   reportDeadConditionPaths,
   reportDeadPolicyTargets,
@@ -321,18 +322,6 @@ function whenSettledLate(raced: Promise<unknown>, call: unknown, signal: AbortSi
 /** Whether an admin call only reads, by the label `createAdmin` gives it: `admin.get*` and `admin.list*`. */
 function adminReadOnly(label: string): boolean {
   return label.startsWith('admin.get') || label.startsWith('admin.list')
-}
-
-/**
- * Whether a failed adapter call refused its write, so that none of it can land later: a coded error, but for the HTTP
- * adapter's answer to a server error, whose write the server may still apply. A timeout, an abort or a lost connection
- * refuses nothing.
- */
-function refusedWrite(error: unknown): boolean {
-  if (hasIamErrorCode(error, 'IAM_HTTP_RESPONSE_ERROR')) return error.meta.status < 500
-  if (hasIamErrorCode(error, 'IAM_HTTP_RETRY_EXHAUSTED')) return false
-  const code: unknown = error instanceof Error ? Reflect.get(error, 'code') : undefined
-  return typeof code === 'string' && code.startsWith('IAM_')
 }
 
 /**

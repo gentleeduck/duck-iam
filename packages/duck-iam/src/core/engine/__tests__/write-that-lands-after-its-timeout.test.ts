@@ -197,8 +197,9 @@ describe('a write that lands after its own timeout', () => {
     expect(await engine.can('u1', 'delete', POST, undefined, 'org-1')).toBe(true)
     readDuringMove = () => engine.can('u1', 'delete', POST, undefined, 'org-2')
 
-    expect(await timeOutOn(() => engine.admin.updateAssignmentScope('u1', 'writer', 'org-1', 'org-2'))).toContain(
-      'timed out',
+    expect(await timeOutOn(() => engine.admin.updateAssignmentScope('u1', 'writer', 'org-1', 'org-2'))).toBe(
+      // The assign timed out and may land, so the old grant is not put back next to it.
+      'IAM_ENGINE_SCOPE_MOVE_FAILED',
     )
     expect(await adapter.getSubjectScopedRoles?.('u1')).toEqual([{ role: 'writer', scope: 'org-2' }])
     expect(await engine.can('u1', 'delete', POST, undefined, 'org-2')).toBe(true)
@@ -241,7 +242,8 @@ describe('a write that lands after its own timeout', () => {
     expect(await engine.can('u1', 'delete', POST, undefined, 'org-1')).toBe(true)
 
     const message = await timeOutOn(() => engine.admin.updateAssignmentScope('u1', 'writer', 'org-1', 'org-2'))
-    expect(message).toContain('timed out')
+    // The assign timed out and may land, so the old grant is not put back next to it.
+    expect(message).toBe('IAM_ENGINE_SCOPE_MOVE_FAILED')
     expect(await adapter.getSubjectScopedRoles?.('u1')).toEqual([{ role: 'writer', scope: 'org-2' }])
     expect(await engine.can('u1', 'delete', POST, undefined, 'org-1')).toBe(false)
     expect(await engine.can('u1', 'delete', POST, undefined, 'org-2')).toBe(true)

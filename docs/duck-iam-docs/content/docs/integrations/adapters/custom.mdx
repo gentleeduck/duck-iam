@@ -180,7 +180,7 @@ Writes go through `engine.admin` and are followed by an invalidation the adapter
 | `savePolicy` / `deletePolicy` | `savePolicy` / `deletePolicy` | policy cache |
 | `saveRole` / `deleteRole` | `saveRole` / `deleteRole` | role cache + subjects holding that role or one that inherits it |
 | `assignRole` / `revokeRole` | `assignRole(id, role, scope)` / `revokeRole` | that subject |
-| `updateAssignmentScope` | `updateAssignmentScope` if defined, else `revokeRole` + `assignRole` for a grant the subject holds | that subject |
+| `updateAssignmentScope` | `updateAssignmentScope` if defined, else `revokeRole` + `assignRole` for a grant the subject holds, refused while `getSubjectGrantBoundary` reports a window ahead | that subject |
 | `setAttributes` | `setSubjectAttributes` | that subject |
 
 The admin API validates policies and roles (`validatePolicy` / `validateRole`) on a copy of the row, which is what it hands you, and checks that `attrs`, and a grant's `attributes`, are plain objects that hold only values every store keeps as they are, before calling you - but it is not the only way into your write methods. A direct adapter call bypasses it, so run your own guard rather than trusting the caller. See [Admin API](/duck-iam/advanced/engine/admin) and [Caching](/duck-iam/advanced/engine/caching).
