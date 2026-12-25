@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { hasIamErrorCode } from '../../errors'
 import { IamEngine } from '../engine'
+import type { IamEngineTypes } from '../engine.types'
 
 /**
  * Memory adapter with `withClient`; the copy shares the original's Maps, like a transaction over the same rows.
@@ -15,11 +16,20 @@ function bindable(adapter: IamMemoryAdapter): IamMemoryAdapter {
 /** `assignRole` refuses unknown role ids, so the adapters below hold the role these cases grant. */
 const GRANTABLE = [{ id: 'admin', name: 'Admin', permissions: [] }]
 
+/** What the engine told its peers. */
+let published: IamEngineTypes.IInvalidateEvent[] = []
+const recording = (adapter: IamMemoryAdapter): IamEngine =>
+  new IamEngine({
+    adapter: bindable(adapter),
+    invalidator: { publish: (event) => void published.push(event), subscribe: () => () => {} },
+  })
+
 describe('IamEngine.withTransaction', () => {
   let engine: IamEngine
 
   beforeEach(() => {
-    engine = new IamEngine({ adapter: bindable(new IamMemoryAdapter({ roles: GRANTABLE })) })
+    published = []
+    engine = recording(new IamMemoryAdapter({ roles: GRANTABLE }))
   })
 
   it('throws when the adapter cannot join a transaction', () => {
@@ -41,25 +51,27 @@ describe('IamEngine.withTransaction', () => {
   })
 
   it('buffers invalidation instead of applying it to the shared cache', async () => {
-    const spy = vi.spyOn(engine.cache, 'invalidateRoles')
+    expect(await engine.getEffectiveRoles('u1')).toEqual([])
     const perms = engine.withTransaction({})
     await perms.admin.assignRole('u1', 'admin')
 
-    expect(spy).not.toHaveBeenCalled()
+    expect(await engine.getEffectiveRoles('u1')).toEqual([])
+    expect(published).toEqual([])
     expect(perms.pending.size).toBe(1)
 
     await perms.pending.flush()
-    expect(spy).toHaveBeenCalledWith(undefined)
+    expect(await engine.getEffectiveRoles('u1')).toContain('admin')
+    expect(published).toEqual([{ kind: 'roles' }])
   })
 
-  it('discard drops buffered invalidation, leaving the shared cache untouched', async () => {
-    const spy = vi.spyOn(engine.cache, 'invalidateRoles')
+  it('discard drops buffered invalidation and tells no peer', async () => {
     const perms = engine.withTransaction({})
     await perms.admin.assignRole('u1', 'admin')
     perms.pending.discard()
     await perms.pending.flush()
 
-    expect(spy).not.toHaveBeenCalled()
+    expect(perms.pending.size).toBe(0)
+    expect(published).toEqual([])
   })
 
   it('the bound facade reads through its own caches, never polluting the shared ones', async () => {
@@ -88,7 +100,6 @@ describe('IamEngine.withTransaction', () => {
   })
 
   it('policy writes buffer their invalidation too', async () => {
-    const spy = vi.spyOn(engine.cache, 'invalidatePolicies')
     const perms = engine.withTransaction({})
     await perms.admin.savePolicy({
       algorithm: 'deny-overrides',
@@ -97,11 +108,11 @@ describe('IamEngine.withTransaction', () => {
       rules: [],
     })
 
-    expect(spy).not.toHaveBeenCalled()
+    expect(published).toEqual([])
     expect(perms.pending.size).toBe(1)
 
     await perms.pending.flush()
-    expect(spy).toHaveBeenCalledTimes(1)
+    expect(published).toEqual([{ kind: 'policies' }])
   })
 
   it('two bound facades over the same engine keep separate buffers', async () => {
@@ -146,7 +157,8 @@ describe('the bound facade exposes one write surface', () => {
   let engine: IamEngine
 
   beforeEach(() => {
-    engine = new IamEngine({ adapter: bindable(new IamMemoryAdapter({ roles: GRANTABLE })) })
+    published = []
+    engine = recording(new IamMemoryAdapter({ roles: GRANTABLE }))
   })
 
   it('engine.admin is the buffered admin', () => {
@@ -156,15 +168,14 @@ describe('the bound facade exposes one write surface', () => {
   })
 
   it('a write through engine.admin buffers instead of touching the shared cache', async () => {
-    const spy = vi.spyOn(engine.cache, 'invalidateRoles')
     const perms = engine.withTransaction({})
     await perms.engine.admin.assignRole('u1', 'admin')
 
-    expect(spy).not.toHaveBeenCalled()
+    expect(published).toEqual([])
     expect(perms.pending.size).toBe(1)
 
     await perms.pending.flush()
-    expect(spy).toHaveBeenCalledWith(undefined)
+    expect(published).toEqual([{ kind: 'roles' }])
   })
 
   it('a revoke through engine.admin stops answering on the shared engine once flushed', async () => {

@@ -1236,7 +1236,10 @@ in full. Three points it makes that this layer is responsible for:
    `config.invalidator` fleet broadcast. They buffer in `pending`, de-duplicated,
    and fire on `flush()`. A rolled-back grant therefore never evicts another
    node's cache for a write that did not happen. `pending.discard()` drops the
-   buffer explicitly.
+   buffer explicitly. On one SQLite connection the shared engine reads on the
+   transaction's connection too, so it may cache a row the rollback undid; call
+   `discard()` on rollback there, which also clears that engine's caches for what
+   the transaction wrote, and tells no peer.
 
 What the adapter layer adds:
 

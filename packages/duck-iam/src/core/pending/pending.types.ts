@@ -29,14 +29,18 @@ export namespace Pending {
     readonly mutationSize: number
     /**
      * Applies buffered invalidations in record order, then emits buffered mutation events; a no-op when empty.
-     * Failed invalidations stay buffered behind an `AggregateError` for retry; a throwing `onMutation` is only logged.
+     * Failed invalidations, a failed broadcast included, stay buffered behind an `AggregateError` for retry; a throwing
+     * `onMutation` is only logged.
      */
     flush(): Promise<void>
-    /** Drops everything buffered - invalidations and mutation events - for an explicit rollback path. */
+    /**
+     * Drops everything buffered - invalidations and mutation events - for an explicit rollback path. Also clears, on
+     * the shared engine alone, what the invalidations named, for an engine that read on the transaction's connection.
+     */
     discard(): void
-    /** Inspects the invalidation buffer without draining it. */
+    /** Inspects the invalidation buffer without draining it: a copy of each entry. */
     peek(): readonly Invalidation<TRole>[]
-    /** Inspects the mutation-event buffer without draining it. */
+    /** Inspects the mutation-event buffer without draining it: a copy of each event. */
     peekMutations(): readonly IamEngineTypes.IMutationEvent<TRole, TScope>[]
   }
 }

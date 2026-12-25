@@ -2047,7 +2047,26 @@ with `tx` itself after a read is not seen. The
 invalidator is dropped from the bound config: a bound engine must never broadcast
 mid-transaction, and must not subscribe either, or a facade built per transaction
 leaks a subscription each time. A rollback needs no cleanup — drop the facade, or
-call `pending.discard()` to say so explicitly.
+call `pending.discard()` to say so explicitly — unless the shared engine reads on
+the transaction's connection, as on one SQLite connection. There it may have cached
+a row the rollback undid, so call `discard()`: it clears, on this engine alone,
+what the transaction's writes touched (`ISharedTarget.rolledBack` in
+`engine.bound.ts`). `flush()` goes through `ISharedTarget.committed`, which clears
+and publishes and resolves once every publish has; a publish that throws or
+rejects fails the entry, so `flush()` keeps it for a retry.
+
+A nested transaction, `perms.engine.withTransaction(sp)`, is built over the same
+shared engine, not over `perms.engine`. Each of its writes also reaches the outer
+admin's sink, clearing the outer view and recording into the outer `pending`, so
+the outer flush after the commit covers the nested writes whether or not the
+nested `pending` was flushed. Before 6.0.1 the nested writes cleared only
+`perms.engine` and never reached the shared engine or its peers.
+
+The constructor copies its config once (`{ ...input }`) and reads every field from
+the copy, and `withTransaction` builds from that copy, so a field changed on the
+caller's object afterwards, `mode` say, reaches neither. The `hooks` object is
+shared by reference, as the engine reads it in place
+(`a-transaction-and-the-shared-engine.test.ts`).
 
 ### `preload(opts?)`
 

@@ -116,12 +116,12 @@ describe('a hook whose promise never settles does not hold the call open', () =>
 
   it('onMutation draining on a transaction flush, and the invalidation still applies', async () => {
     const engine = engineWith({ onMutation: never }, { adapter: bindable(adapter()) })
+    expect(await engine.can('u2', 'read', post)).toBe(false)
     const perms = engine.withTransaction({})
     await perms.admin.assignRole('u2', 'viewer')
-    const spy = vi.spyOn(engine.cache, 'invalidateRoles')
 
     expect(await within(perms.pending.flush(), 1_000)).toBeUndefined()
-    expect(spy).toHaveBeenCalledWith(undefined)
+    expect(await engine.can('u2', 'read', post)).toBe(true)
   })
 
   it('a rejection arriving after the window is still logged', async () => {

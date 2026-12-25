@@ -1,5 +1,7 @@
+import { throwIamError } from '../errors'
 import type { Explain } from '../explain'
 import { createPending, type Pending } from '../pending'
+import type { IFlushTarget } from '../pending/pending'
 import type { AccessControl, IamAdapter, IamClient, IamRequest } from '../types'
 import type { IamEngine as IamEngineImpl } from './engine'
 import { DEFAULT_HOOK_TIMEOUT_MS, safeHookCall } from './engine.hooks'
@@ -60,9 +62,39 @@ export namespace Bound {
   }
 }
 
+/** What a transaction's invalidations do to the shared engine it came from. */
+export interface ISharedTarget<TRole extends string = string> {
+  /** After the commit: clear and tell the peers, resolving once every publish has, and rejecting when one failed. */
+  readonly committed: IFlushTarget<TRole>
+  /** After a rollback: clear in this process alone, as no peer read on the transaction's connection. */
+  readonly rolledBack: Pending.ICacheSink<TRole>
+}
+
+/** One sink that calls `a`, then `b`. */
+function bothSinks<TRole extends string>(
+  a: Pending.ICacheSink<TRole>,
+  b: Pending.ICacheSink<TRole>,
+): Pending.ICacheSink<TRole> {
+  return {
+    invalidatePolicies: () => {
+      a.invalidatePolicies()
+      b.invalidatePolicies()
+    },
+    invalidateRoles: (roleId) => {
+      a.invalidateRoles(roleId)
+      b.invalidateRoles(roleId)
+    },
+    invalidateSubject: (subjectId) => {
+      a.invalidateSubject(subjectId)
+      b.invalidateSubject(subjectId)
+    },
+  }
+}
+
 /**
  * Builds the bound view over a private engine with the transaction-bound adapter and fresh caches.
  * NOTE: caches of its own, so what it reads of the uncommitted writes never enters the shared ones.
+ * `enclosing` is the write sink of the transaction this one is nested in, which each write here also reaches.
  */
 export function buildBoundEngine<
   TAction extends string,
@@ -71,12 +103,13 @@ export function buildBoundEngine<
   TScope extends string,
   TMode extends AccessControl.Mode,
 >(
-  parent: IamEngineImpl<TAction, TResource, TRole, TScope, TMode>,
+  shared: ISharedTarget<TRole>,
   boundAdapter: IamAdapter.IAdapter<TAction, TResource, TRole, TScope>,
   config: IamEngineTypes.IConfig<TAction, TResource, TRole, TScope, TMode>,
   makeEngine: (
     cfg: IamEngineTypes.IConfig<TAction, TResource, TRole, TScope, TMode>,
   ) => IamEngineImpl<TAction, TResource, TRole, TScope, TMode>,
+  enclosing?: Pending.ICacheSink<TRole>,
 ): Bound.IamEngine<TAction, TResource, TRole, TScope, TMode> {
   // Drop the invalidator: never broadcast mid-transaction, nor leak a subscription per transaction.
   // Buffered invalidations broadcast through the parent on flush, after commit.
@@ -87,39 +120,52 @@ export function buildBoundEngine<
   const onMutation = config.hooks?.onMutation
   const hookTimeoutMs = config.hookTimeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS
   const { cache, mutations, pending } = createPending<TRole, TScope>(
-    {
-      invalidatePolicies: () => parent.cache.invalidatePolicies(),
-      invalidateRoles: (roleId) => parent.cache.invalidateRoles(roleId),
-      invalidateSubject: (subjectId) => parent.cache.invalidateSubject(subjectId),
-    },
+    shared.committed,
     onMutation === undefined
       ? undefined
       : (event) => safeHookCall(() => onMutation(event), 'onMutation', hookTimeoutMs),
+    // SECURITY: a nested transaction's rollback also clears the outer view, which may have read its rows.
+    enclosing === undefined ? shared.rolledBack : bothSinks(shared.rolledBack, enclosing),
   )
 
   // Two sinks per write: local caches drop at once for read-after-write; shared caches learn on flush.
   // `broadcast: false` states the intent, though the local engine has no invalidator anyway.
-  const admin = createAdmin<TAction, TResource, TRole, TScope>(boundAdapter, {
-    cache: {
-      invalidatePolicies: () => {
-        local.cache.invalidatePolicies({ broadcast: false })
-        cache.invalidatePolicies()
-      },
-      invalidateRoles: (roleId?: TRole) => {
-        local.cache.invalidateRoles(roleId, { broadcast: false })
-        cache.invalidateRoles(roleId)
-      },
-      invalidateSubject: (subjectId: string) => {
-        local.cache.invalidateSubject(subjectId, { broadcast: false })
-        cache.invalidateSubject(subjectId)
-      },
+  // SECURITY: a nested transaction's write also reaches the outer one, its view and its buffer, so the outer flush
+  // after the commit clears the shared caches for it, whether or not the nested one was flushed.
+  const sink: Pending.ICacheSink<TRole> = {
+    invalidatePolicies: () => {
+      local.cache.invalidatePolicies({ broadcast: false })
+      cache.invalidatePolicies()
+      enclosing?.invalidatePolicies()
     },
+    invalidateRoles: (roleId?: TRole) => {
+      local.cache.invalidateRoles(roleId, { broadcast: false })
+      cache.invalidateRoles(roleId)
+      enclosing?.invalidateRoles(roleId)
+    },
+    invalidateSubject: (subjectId: string) => {
+      local.cache.invalidateSubject(subjectId, { broadcast: false })
+      cache.invalidateSubject(subjectId)
+      enclosing?.invalidateSubject(subjectId)
+    },
+  }
+  const admin = createAdmin<TAction, TResource, TRole, TScope>(boundAdapter, {
+    cache: sink,
     mutations,
     orderedPolicies: config.policyCombine === 'first-applicable',
     rowCaps: rowCapsOf(config),
   })
   // `local.admin` would write through the transaction but invalidate and emit outside `pending`.
   Object.defineProperty(local, 'admin', { value: admin })
+  // SECURITY: `local.withTransaction` would nest over `local`, so a write in the nested transaction cleared only
+  // `local`'s caches and never reached the shared engine or its peers.
+  Object.defineProperty(local, 'withTransaction', {
+    value: (client: unknown): Bound.IamEngine<TAction, TResource, TRole, TScope, TMode> => {
+      const bind = boundAdapter.withClient
+      if (!bind) throwIamError('IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL')
+      return buildBoundEngine(shared, bind.call(boundAdapter, client), config, makeEngine, sink)
+    },
+  })
 
   return {
     admin,

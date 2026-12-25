@@ -19,12 +19,13 @@ import { clearPathCache, isPlain, readField } from '../resolve/resolve'
 import type { AccessControl, IamAdapter, IamClient, IamRequest } from '../types'
 import { lookup } from './compiled/compiled.lookup'
 import type { CompiledTable } from './compiled/compiled.types'
-import { type Bound, buildBoundEngine } from './engine.bound'
+import { type Bound, buildBoundEngine, type ISharedTarget } from './engine.bound'
 import { DEFAULT_HOOK_TIMEOUT_MS, emitMetrics, isThenable, safeHookCall } from './engine.hooks'
 import {
   applyInvalidateEvent,
   type IEngineCacheBag,
   type IEngineInFlightBag,
+  type IInvalidateOptions,
   invalidateAll,
   invalidateEverySubject,
   invalidatePolicies,
@@ -389,7 +390,7 @@ export class IamEngine<
   private _hookTimeoutMs: number
   private _maxConcurrentSubjectLoads: number
   private _invalidator?: IamEngineTypes.IInvalidator<TRole>
-  /** Retained whole so {@link IamEngine.withTransaction} can re-make this engine with only the adapter swapped. */
+  /** A copy taken at construction, so {@link IamEngine.withTransaction} re-makes this engine with only the adapter swapped. */
   private readonly _config: IamEngineTypes.IConfig<TAction, TResource, TRole, TScope, TMode>
   private _invalidatorUnsub: (() => void) | null = null
   /** One-shot: a broken `status()` is warned about once, not once per probe. */
@@ -454,7 +455,11 @@ export class IamEngine<
   }
 
   /** Throws on an invalid config, such as an unknown `policyCombine` or `defaultEffect: 'allow'` without opt-in. */
-  constructor(config: IamEngineTypes.IConfig<TAction, TResource, TRole, TScope, TMode>) {
+  constructor(input: IamEngineTypes.IConfig<TAction, TResource, TRole, TScope, TMode>) {
+    // SECURITY: read once. `withTransaction` built each transaction's engine from the caller's object as it stood
+    // then, so a field changed after construction, `mode: 'development'` say, reached those engines and not this one.
+    // The hooks object stays shared, as this engine reads it in place, so the two agree.
+    const config = { ...input }
     this._config = config
     this._adapter = config.adapter
     this._defaultEffect = config.defaultEffect ?? 'deny'
@@ -1815,7 +1820,9 @@ export class IamEngine<
    * await pending.flush() // invalidate and broadcast only after the commit
    * ```
    *
-   * A rollback needs no cleanup; `pending.discard()` says so explicitly.
+   * A rollback needs no cleanup, unless this engine reads on the transaction's connection, as on one SQLite
+   * connection: then call `pending.discard()`, which clears here what the transaction wrote, as this engine may have
+   * read it. A nested `perms.engine.withTransaction(sp)` writes into the outer transaction too.
    *
    * @param client - Opaque driver handle, passed straight to the adapter.
    * @throws When the adapter has no `withClient`, rather than writing outside the transaction.
@@ -1825,7 +1832,39 @@ export class IamEngine<
     if (!bind) {
       throwIamError('IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL')
     }
-    return buildBoundEngine(this, bind.call(this._adapter, client), this._config, (cfg) => new IamEngine(cfg))
+    return buildBoundEngine(
+      this._sharedTarget(),
+      bind.call(this._adapter, client),
+      this._config,
+      (cfg) => new IamEngine(cfg),
+    )
+  }
+
+  /**
+   * @internal What a transaction's invalidations do to this engine: after its commit, clear and publish, resolving
+   * once every publish has; after its rollback, clear here alone.
+   * SECURITY: `flush()` swallowed a failed broadcast, so it resolved and kept nothing to retry, and the peers kept
+   * the old answer until their TTL ended.
+   */
+  private _sharedTarget(): ISharedTarget<TRole> {
+    const sent = (clear: (opts: IInvalidateOptions) => void): Promise<void> | undefined => {
+      const publishes: Promise<unknown>[] = []
+      clear({ sent: publishes })
+      return publishes.length === 0 ? undefined : Promise.all(publishes).then(() => undefined)
+    }
+    const here = { broadcast: false }
+    return {
+      committed: {
+        invalidatePolicies: () => sent((opts) => this._invalidatePolicies(opts)),
+        invalidateRoles: (roleId) => sent((opts) => this._invalidateRoles(roleId, opts)),
+        invalidateSubject: (subjectId) => sent((opts) => this._invalidateSubject(subjectId, opts)),
+      },
+      rolledBack: {
+        invalidatePolicies: () => this._invalidatePolicies(here),
+        invalidateRoles: (roleId) => this._invalidateRoles(roleId, here),
+        invalidateSubject: (subjectId) => this._invalidateSubject(subjectId, here),
+      },
+    }
   }
 
   /** @internal The engine's five LRU caches, shared by the stats helper and spread into `_cacheBag`/`_loaderDeps`. */
@@ -1850,29 +1889,29 @@ export class IamEngine<
   }
 
   /** @internal Clear all caches + in-flight resolvers. Reached via `cache.invalidate`. */
-  private _invalidateAll(opts: { broadcast?: boolean } = {}): void {
+  private _invalidateAll(opts: IInvalidateOptions = {}): void {
     invalidateAll(this._cacheBag(), opts)
     this._dropCompiledTable()
   }
 
   /** @internal Clear one subject's cached data. Reached via `cache.invalidateSubject`. */
-  private _invalidateSubject(subjectId: string, opts: { broadcast?: boolean } = {}): void {
+  private _invalidateSubject(subjectId: string, opts: IInvalidateOptions = {}): void {
     invalidateSubject(this._cacheBag(), subjectId, opts)
   }
 
   /** @internal Clear every cached subject, published as `{ kind: 'roles' }`. Reached via the admin's subject writes. */
-  private _invalidateEverySubject(opts: { broadcast?: boolean } = {}): void {
+  private _invalidateEverySubject(opts: IInvalidateOptions = {}): void {
     invalidateEverySubject(this._cacheBag(), opts)
   }
 
   /** @internal Clear cached policies. Reached via `cache.invalidatePolicies`. */
-  private _invalidatePolicies(opts: { broadcast?: boolean } = {}): void {
+  private _invalidatePolicies(opts: IInvalidateOptions = {}): void {
     invalidatePolicies(this._cacheBag(), opts)
     this._dropCompiledTable()
   }
 
   /** @internal Clear cached roles + selectively drop affected subjects. Reached via `cache.invalidateRoles`. */
-  private _invalidateRoles(roleId?: TRole, opts: { broadcast?: boolean } = {}): void {
+  private _invalidateRoles(roleId?: TRole, opts: IInvalidateOptions = {}): void {
     invalidateRoles(this._cacheBag(), roleId, opts)
     this._dropCompiledTable()
   }

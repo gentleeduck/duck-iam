@@ -9,12 +9,43 @@ function sameEntry<TRole extends string>(a: Pending.Invalidation<TRole>, b: Pend
 }
 
 /**
+ * Where `flush()` sends each entry. A call may return the broadcast: a rejection, as a throw, keeps the entry for the
+ * next flush.
+ */
+export interface IFlushTarget<TRole extends string = string> {
+  invalidatePolicies(): unknown
+  invalidateRoles(roleId?: TRole): unknown
+  invalidateSubject(subjectId: string): unknown
+}
+
+/** Sends one entry to `sink`, returning what the call returned. */
+function sendTo<TRole extends string>(sink: IFlushTarget<TRole>, entry: Pending.Invalidation<TRole>): unknown {
+  if (entry.kind === 'subject') return sink.invalidateSubject(entry.subjectId)
+  if (entry.kind === 'policies') return sink.invalidatePolicies()
+  return sink.invalidateRoles(entry.roleId)
+}
+
+/** A copy a caller can change without changing the entry the flush applies. */
+function entryCopy<TRole extends string>(entry: Pending.Invalidation<TRole>): Pending.Invalidation<TRole> {
+  return { ...entry }
+}
+
+/** A copy a caller can change without changing the event `onMutation` receives. */
+function eventCopy<TRole extends string, TScope extends string>(
+  event: IamEngineTypes.IMutationEvent<TRole, TScope>,
+): IamEngineTypes.IMutationEvent<TRole, TScope> {
+  return event.type === 'attributes.set' ? { ...event, keys: [...event.keys] } : { ...event }
+}
+
+/**
  * Buffering `cache` and `mutations` sinks for `createAdmin`, plus the {@link Pending.Effects} to flush after commit.
  * Invalidations de-duplicate; mutation events do not, since each write is a distinct history entry.
+ * `forget`, when given, gets each entry `discard()` drops: the caches in this process to clear after a rollback.
  */
 export function createPending<TRole extends string = string, TScope extends string = string>(
-  target: Pending.ICacheSink<TRole>,
+  target: IFlushTarget<TRole>,
   onMutation?: (event: IamEngineTypes.IMutationEvent<TRole, TScope>) => void | Promise<void>,
+  forget?: Pending.ICacheSink<TRole>,
 ): {
   cache: Pending.ICacheSink<TRole>
   mutations: Pending.IMutationSink<TRole, TScope>
@@ -41,8 +72,23 @@ export function createPending<TRole extends string = string, TScope extends stri
     },
     pending: {
       discard: () => {
+        const dropped = buffer
         buffer = []
         mutationBuffer = []
+        // SECURITY: an engine that read on the transaction's connection, as on one SQLite connection, cached the
+        // rows rolled back, such as a grant that never happened.
+        if (forget === undefined) return
+        for (const entry of dropped) {
+          try {
+            sendTo(forget, entry)
+          } catch (err) {
+            try {
+              console.error('[@gentleduck/iam:pending] a cache clear on discard() threw', err)
+            } catch {
+              /* last-resort: give up logging */
+            }
+          }
+        }
       },
       flush: async () => {
         // Swap the buffer out first, so an invalidation recorded during the drain lands in the next batch.
@@ -52,12 +98,10 @@ export function createPending<TRole extends string = string, TScope extends stri
         const errors: unknown[] = []
         for (const entry of draining) {
           try {
-            if (entry.kind === 'subject') target.invalidateSubject(entry.subjectId)
-            else if (entry.kind === 'policies') target.invalidatePolicies()
-            else target.invalidateRoles(entry.roleId)
+            await sendTo(target, entry)
           } catch (err) {
             // SECURITY: the transaction already committed, so a dropped entry leaves every node's cache on
-            // pre-commit state. Keep it and apply the rest.
+            // pre-commit state. Keep it and apply the rest. A broadcast that failed lands here too.
             failed.push(entry)
             errors.push(err)
           }
@@ -91,9 +135,10 @@ export function createPending<TRole extends string = string, TScope extends stri
       get mutationSize() {
         return mutationBuffer.length
       },
-      // A copy: `readonly` erases at runtime, so a caller could otherwise mutate the live buffer.
-      peek: () => [...buffer],
-      peekMutations: () => [...mutationBuffer],
+      // SECURITY: copies of each entry, not of the list alone. `readonly` erases at runtime, and an entry edited in
+      // place changed what the flush cleared, which could leave a revoked role cached.
+      peek: () => buffer.map(entryCopy),
+      peekMutations: () => mutationBuffer.map(eventCopy),
       get size() {
         return buffer.length
       },

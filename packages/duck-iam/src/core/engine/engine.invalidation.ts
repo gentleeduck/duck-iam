@@ -9,6 +9,16 @@ import { isThenable } from './engine.hooks'
 import type { IIamCachesForStats } from './engine.stats'
 import type { IamEngineTypes } from './engine.types'
 
+/**
+ * How an invalidation tells the peers. `broadcast: false` applies a received event without republishing it.
+ * `sent`, when given, collects each publish as a promise that rejects when it failed, in place of reporting it, so a
+ * transaction's `flush()` can keep the entry for a retry.
+ */
+export interface IInvalidateOptions {
+  broadcast?: boolean
+  sent?: Promise<unknown>[]
+}
+
 /** Every cache one engine owns, passed explicitly so each function here is testable on its own. */
 export interface IEngineCacheBag<TRole extends string = string> extends IIamCachesForStats {
   inFlight: IEngineInFlightBag
@@ -25,13 +35,26 @@ export interface IEngineCacheBag<TRole extends string = string> extends IIamCach
 function publishQuietly<TRole extends string>(
   bag: IEngineCacheBag<TRole>,
   event: IamEngineTypes.IInvalidateEvent<TRole>,
+  sent?: Promise<unknown>[],
 ): void {
+  if (sent) {
+    sent.push(publishOrReject(bag, event))
+    return
+  }
   try {
     const result = bag.invalidator?.publish(event)
     if (isThenable(result)) result.then(undefined, (err: unknown) => reportPublishFailure(event, err))
   } catch (err) {
     reportPublishFailure(event, err)
   }
+}
+
+/** One publish as a promise, a synchronous throw included, so its caller decides what a failure means. */
+async function publishOrReject<TRole extends string>(
+  bag: IEngineCacheBag<TRole>,
+  event: IamEngineTypes.IInvalidateEvent<TRole>,
+): Promise<unknown> {
+  return bag.invalidator?.publish(event)
 }
 
 /** Never silent: every peer that missed the event serves the old answer until its own TTL expires. */
@@ -68,7 +91,7 @@ export interface IEngineInFlightBag {
  * Drops every cache and its in-flight slot.
  * `broadcast: false` applies a received event without republishing it, so two engines never bounce it forever.
  */
-export function invalidateAll<TRole extends string>(bag: IEngineCacheBag<TRole>, opts: { broadcast?: boolean }): void {
+export function invalidateAll<TRole extends string>(bag: IEngineCacheBag<TRole>, opts: IInvalidateOptions): void {
   bag.policyCache.clear()
   bag.roleCache.clear()
   bag.rbacPolicyCache.clear()
@@ -79,7 +102,7 @@ export function invalidateAll<TRole extends string>(bag: IEngineCacheBag<TRole>,
   bag.mergedPolicyCache.clear()
   bag.inFlight.subjects.clear()
   if (opts.broadcast !== false && bag.invalidator) {
-    publishQuietly(bag, { kind: 'all' })
+    publishQuietly(bag, { kind: 'all' }, opts.sent)
   }
 }
 
@@ -92,7 +115,7 @@ export function invalidateAll<TRole extends string>(bag: IEngineCacheBag<TRole>,
 export function invalidateSubject<TRole extends string>(
   bag: IEngineCacheBag<TRole>,
   subjectId: string,
-  opts: { broadcast?: boolean },
+  opts: IInvalidateOptions,
 ): void {
   if (typeof subjectId !== 'string' || subjectId.length === 0 || subjectId.length > 1024) return
   dropSubject(bag, subjectId, opts)
@@ -110,24 +133,24 @@ export function invalidateSubject<TRole extends string>(
  */
 export function invalidateEverySubject<TRole extends string>(
   bag: IEngineCacheBag<TRole>,
-  opts: { broadcast?: boolean },
+  opts: IInvalidateOptions,
 ): void {
   bag.subjectCache.clear()
   bag.inFlight.subjects.clear()
   if (opts.broadcast !== false && bag.invalidator) {
-    publishQuietly(bag, { kind: 'roles' })
+    publishQuietly(bag, { kind: 'roles' }, opts.sent)
   }
 }
 
 function dropSubject<TRole extends string>(
   bag: IEngineCacheBag<TRole>,
   subjectId: string,
-  opts: { broadcast?: boolean },
+  opts: IInvalidateOptions,
 ): void {
   bag.subjectCache.delete(subjectId)
   bag.inFlight.subjects.delete(subjectId)
   if (opts.broadcast !== false && bag.invalidator) {
-    publishQuietly(bag, { kind: 'subject', subjectId })
+    publishQuietly(bag, { kind: 'subject', subjectId }, opts.sent)
   }
 }
 
@@ -135,16 +158,13 @@ function dropSubject<TRole extends string>(
  * Drops the policy caches and the merged view.
  * NOTE: merged is derived from policies plus RBAC; clearing policies without it would keep serving the old set.
  */
-export function invalidatePolicies<TRole extends string>(
-  bag: IEngineCacheBag<TRole>,
-  opts: { broadcast?: boolean },
-): void {
+export function invalidatePolicies<TRole extends string>(bag: IEngineCacheBag<TRole>, opts: IInvalidateOptions): void {
   bag.policyCache.clear()
   bag.inFlight.policies.value = null
   bag.inFlight.merged.value = null
   bag.mergedPolicyCache.clear()
   if (opts.broadcast !== false && bag.invalidator) {
-    publishQuietly(bag, { kind: 'policies' })
+    publishQuietly(bag, { kind: 'policies' }, opts.sent)
   }
 }
 
@@ -177,7 +197,7 @@ function rolesReaching(roles: readonly AccessControl.IRole[], roleId: string): S
 export function invalidateRoles<TRole extends string>(
   bag: IEngineCacheBag<TRole>,
   roleIdInput: TRole | undefined,
-  opts: { broadcast?: boolean },
+  opts: IInvalidateOptions,
 ): void {
   let roleId = roleIdInput
   if (roleId !== undefined && (typeof roleId !== 'string' || roleId.length === 0 || roleId.length > 1024)) {
@@ -208,9 +228,9 @@ export function invalidateRoles<TRole extends string>(
     }
   }
   if (opts.broadcast !== false && bag.invalidator) {
-    publishQuietly(bag, { kind: 'roles', roleId })
+    publishQuietly(bag, { kind: 'roles', roleId }, opts.sent)
     if (roleId !== undefined && LONE_SURROGATE.test(roleId)) {
-      publishQuietly(bag, { kind: 'roles', roleId: iamAsRoleLiteral<TRole>(asKeptAsUtf8(roleId)) })
+      publishQuietly(bag, { kind: 'roles', roleId: iamAsRoleLiteral<TRole>(asKeptAsUtf8(roleId)) }, opts.sent)
     }
   }
 }

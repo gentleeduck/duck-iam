@@ -251,7 +251,9 @@ policy row you write with `tx` itself, after the view has already read it, is no
 **Cache invalidations do not fire inside a transaction** - including the `config.invalidator`
 fleet broadcast. They buffer in `pending`, de-duplicated, and fire on `flush()`. A
 rolled-back grant therefore never evicts another node's cache for a write that did not
-happen. `pending.discard()` drops the buffer for an explicit rollback path.
+happen. `pending.discard()` drops the buffer for an explicit rollback path. Call it on
+rollback when the shared engine reads on the transaction's connection, as on one SQLite
+connection: it also clears that engine's caches for what the transaction wrote.
 
 `withTransaction` needs an adapter that implements `withClient`. The drizzle and prisma
 adapters do; memory, file, redis and http do not - they have no transaction to join - and

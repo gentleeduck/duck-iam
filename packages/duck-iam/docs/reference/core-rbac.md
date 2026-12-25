@@ -866,7 +866,10 @@ await pending.flush()   // invalidate, broadcast and emit only after the commit
 
 Why: a rollback must not evict every node's cache for a write that did not
 happen, and must not emit `role.assigned` for a grant the database threw away.
-`pending.discard()` is the explicit rollback path.
+`pending.discard()` is the explicit rollback path. It also clears, on the shared
+engine alone and with no broadcast, what the buffered entries name, for a shared
+engine that read on the transaction's connection, as on one SQLite connection,
+and cached a row the rollback undid. Call it on rollback in that setup.
 
 Reads on the bound view still see the transaction's own uncommitted writes,
 because `buildBoundEngine` gives the local engine *fresh, empty* caches
@@ -900,13 +903,14 @@ a real engine with no change to `createAdmin`.
 | `size` | distinct buffered invalidations |
 | `mutationSize` | buffered mutation events |
 | `flush(): Promise<void>` | applies in record order; idempotent; see below |
-| `discard(): void` | drops both buffers |
-| `peek()` | a **copy** of the invalidation buffer |
-| `peekMutations()` | a **copy** of the mutation buffer |
+| `discard(): void` | drops both buffers, and clears on the shared engine alone what they named |
+| `peek()` | a **copy** of each buffered invalidation |
+| `peekMutations()` | a **copy** of each buffered mutation event |
 
-`peek` returns a fresh array each read. The declared `readonly` erases at
-runtime, and the live array is about to be flushed — a caller could otherwise
-inject or reorder entries in it.
+`peek` returns a fresh array of fresh entries each read. The declared `readonly`
+erases at runtime, and the live array is about to be flushed — a caller could
+otherwise inject or reorder entries in it, or, before 6.0.1, edit an entry in
+place, so the flush cleared the wrong cache and left a revoked role cached.
 
 ### De-duplication is asymmetric
 
@@ -926,9 +930,12 @@ happened.
    triggered *during* the drain lands in the next batch rather than appending to
    this one — otherwise a re-entrant target either loses the entry or loops
    forever.
-2. Each entry is applied to `target` in record order. A throwing entry is
-   collected, not abandoned: the loop continues. The target fans out to the fleet
-   invalidator, so a throw is a network failure, and the entries belong to a
+2. Each entry is applied to `target` in record order, and the flush waits for its
+   broadcast. An entry whose broadcast throws or rejects is collected, not
+   abandoned: the loop continues. Before 6.0.1 the engine swallowed a failed
+   broadcast, so the flush resolved and kept nothing to retry. The target fans out
+   to the fleet invalidator, so a failure is a network failure, and the entries
+   belong to a
    transaction that has **already committed** — dropping one leaves every node's
    cache answering from pre-commit state, which is a stale allow after a revoke.
 3. Mutation events drain **after** the invalidations, so a consumer reacting to
