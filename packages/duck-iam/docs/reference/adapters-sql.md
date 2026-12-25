@@ -1189,7 +1189,8 @@ without changing its constructor.
 | | Drizzle | Prisma |
 | --- | --- | --- |
 | `getSubjectGrantBoundary` | yes | **no** |
-| `assignRoleMany` / `revokeRoleMany` | yes | **no** (engine loops) |
+| `assignRoleMany` | yes, one insert | yes, per row in one `$transaction` |
+| `revokeRoleMany` | yes | **no** (engine loops) |
 | `updateAssignmentScope` | yes (needs `ops.isNull`) | yes |
 | `withClient` | yes | yes |
 | Temporal grants (`startsAt`/`expiresAt`) | stored and enforced | **refused at the write** |

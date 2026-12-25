@@ -30,7 +30,7 @@ under `ALICE`, which no read for `alice` takes. A ban granted that way did nothi
 `assignRole` on Prisma, and `assignRole` and `assignRoleMany` on Drizzle with MySQL, now throw
 `IAM_ENGINE_PARAM_INVALID` with `reason: 'collides'` before they write. A Drizzle batch that grants to `alice` and
 `ALICE` together is refused too: it reads the subject column's collation from `information_schema` once, and asks
-the database to compare the batch's ids. `mysql-exact-ids` says grants of another spelling are skipped on read; they
+the database to compare the batch's ids. On Prisma the engine wrote a batch row by row, so the rows before a refused one stayed. Prisma now has `assignRoleMany`, which `assignRoles` uses: it checks every row before its first write, writes the batch in one `$transaction`, and reads each subject again there, after the rows before it, so a batch to `alice` and `ALICE` is refused and writes nothing. `assignRoles` on Prisma now reports `changed` for each row. Prisma ends an interactive transaction after 5 seconds by default, so split a batch that takes longer. `mysql-exact-ids` says grants of another spelling are skipped on read; they
 are now refused on write as well. Each grant costs two more reads, of the subject's grants and of its attributes. The upgrade queries on the
 Drizzle and Prisma pages now also find a user whose only grant is a ban under another spelling.
 

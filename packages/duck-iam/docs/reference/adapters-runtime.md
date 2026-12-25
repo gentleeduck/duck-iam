@@ -77,7 +77,7 @@ matrix. It is *declared*, not derived from the instances:
 | `getSubjectScopedRoles` | yes | yes | yes | yes | yes | yes |
 | `updateAssignmentScope` | yes | yes | — | yes | yes | yes |
 | `getSubjectGrantBoundary` | — | — | — | — | yes | — |
-| `assignRoleMany` | — | — | — | — | yes | — |
+| `assignRoleMany` | — | — | — | — | yes | yes |
 | `revokeRoleMany` | — | — | — | — | yes | — |
 | `withClient` | — | — | — | — | yes | yes |
 | `assertWritableId` | — | — | yes | — | yes | yes |

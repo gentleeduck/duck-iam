@@ -316,6 +316,7 @@ The unique index over `subjectId`, `roleId` and `scope` is what `updateAssignmen
 | `getSubjectRoles(id)` | `accessAssignment.findMany({ where: { subjectId, scope: null } })`, other spellings skipped, deduplicated |
 | `getSubjectScopedRoles(id)` | `accessAssignment.findMany({ where: { subjectId } })`, then the rows with a `scope` and exactly this `subjectId` |
 | `assignRole(id, role, scope?)` | `findMany` for the subject's rows, refusing a grant while another spelling of the id is stored, then `findMany` for an existing row and `create` when there is none; a `P2002` from a racing writer is success only when a read then finds this exact grant |
+| `assignRoleMany(rows)` | `findUnique` for each role and the reads `assignRole` makes for each subject, refusing the batch before its first write; then, in one `prisma.$transaction`, `findMany` and `create` per row as `assignRole` does, reading each subject after the first again. Returns the indices of the rows it created. See [below](#transactions-and-consistency) |
 | `revokeRole(id, role, scope?)` | `accessAssignment.deleteMany({ where: { subjectId, roleId, ...(scope !== undefined && { scope }) } })` |
 | `updateAssignmentScope(…)` | `findMany` for each scope + `deleteMany` + `updateMany`: see [below](#moving-an-assignment-between-scopes) |
 | `getSubjectAttributes(id)` | `accessSubjectAttr.findUnique({ where: { subjectId } })`, refused when it answers another spelling |
@@ -326,7 +327,7 @@ The unique index over `subjectId`, `roleId` and `scope` is what `updateAssignmen
 
 ## Transactions and consistency
 
-The adapter opens no transactions and never calls `prisma.$transaction`. It does implement `withClient`, so `engine.withTransaction(tx)` re-binds it to your interactive-transaction handle: a `tx` exposes the same delegates as the base client minus `$transaction` itself, which is why the structural typing pays off here. `withClient` returns a **new** adapter; the original keeps writing to its own client. Cache invalidations buffer in `pending` and fire on `flush()` after the commit, so a rolled-back grant never evicts another node's cache.
+The adapter opens one transaction, for `assignRoleMany`, which `engine.admin.assignRoles` calls. Two spellings of one subject in a batch, as `alice` and `ALICE` with nothing stored for either, pass every read of the stored rows, and only a column that folds can tell they are one id. So the batch reads each subject again inside the transaction, after the rows before it, and a refusal there rolls them back: a refused batch writes nothing. Before, the engine wrote the batch row by row, and the rows before a refused one stayed. Prisma ends an interactive transaction after 5 seconds by default, so a batch that takes longer fails whole, and a grant another writer stores meanwhile fails it with `P2002`; run it again. A `tx` has no `$transaction`, so inside `engine.withTransaction` the batch writes on your transaction, and your rollback undoes it. It does implement `withClient`, so `engine.withTransaction(tx)` re-binds it to your interactive-transaction handle: a `tx` exposes the same delegates as the base client minus `$transaction` itself, which is why the structural typing pays off here. `withClient` returns a **new** adapter; the original keeps writing to its own client. Cache invalidations buffer in `pending` and fire on `flush()` after the commit, so a rolled-back grant never evicts another node's cache.
 
 Otherwise every call is independent:
 
@@ -334,6 +335,7 @@ Otherwise every call is independent:
 | --- | --- | --- |
 | `savePolicy` / `saveRole` | `findUnique`, then one `upsert` | the `upsert` is; the read only looks for another spelling |
 | `assignRole` | `findMany`, then `create` when absent | idempotent; atomicity comes from the unique index, not the read |
+| `assignRoleMany` | the reads above, then `findMany` and `create` per row in one `$transaction` | yes, where the client has `$transaction` |
 | `revokeRole` | one `deleteMany` | yes |
 | `deletePolicy` | `findUnique`, then one `deleteMany` | the `deleteMany` is; the read only looks for another spelling |
 | `deleteRole` | `findUnique`, `deleteMany`, `findMany`, then per role that inherited it one `updateMany`, and a `findUnique` when that row changed | **no**: only the role and its grants go together |

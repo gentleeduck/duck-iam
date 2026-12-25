@@ -657,6 +657,81 @@ export class IamPrismaAdapter<
   }
 
   /**
+   * Grants every row as {@link IamPrismaAdapter.assignRole} would, and refuses the batch before its first write where a
+   * row would be refused: an option other than `actor`, a role that is not stored, or a subject holding a grant or a bag
+   * under another spelling. The rows are written in one `$transaction`, where the client has one.
+   * SECURITY: the engine wrote a Prisma batch row by row, so a row refused for another spelling threw after the rows
+   * before it had landed. Two spellings of one subject, as `alice` and `ALICE` with nothing stored for either, pass
+   * every check of the stored rows: only the column can tell that it takes them for one. So each subject is read again
+   * inside the transaction, after the rows before it, which a column that folds answers it with, and the refusal rolls
+   * them back. A client without `$transaction`, as the `tx` of a transaction of yours, writes on it, and your rollback
+   * undoes them.
+   * WARN: Prisma ends an interactive transaction after 5 seconds by default, so a batch that takes longer fails whole.
+   * A grant another writer stores meanwhile fails it with Prisma's `P2002`, where `assignRole` takes it as success.
+   * @returns Indices of the rows this call created.
+   */
+  async assignRoleMany(rows: readonly IamAdapter.IAssignRow<TRole, TScope>[]): Promise<readonly number[] | null> {
+    for (const r of rows) {
+      iamAssertAssignableScope('prisma', r.scope)
+      iamAssertNoAssignOptions('prisma', r.opts)
+    }
+    if (rows.length === 0) return []
+    const roleIds = [...new Set<string>(rows.map((r) => r.roleId))]
+    for (const roleId of roleIds) iamAssertRoleExists('prisma', await this._roleIsStored(roleId))
+    const subjectIds = [...new Set<string>(rows.map((r) => r.subjectId))]
+    for (const subjectId of subjectIds) await this._refuseOtherSpellingOfSubject(subjectId)
+    const created = await this._inTransaction((adapter) => adapter._createGrants(rows, subjectIds.length > 1))
+    // SECURITY: as in `assignRole`, read after the writes are committed. A role deleted since its lookup leaves grants
+    // without a role where no key refuses them, and they go to their holders again with a role created later.
+    for (const roleId of roleIds) {
+      if (await this._roleIsStored(roleId)) continue
+      await this._prisma.accessAssignment.deleteMany({ where: { roleId } })
+      throw iamUnknownRoleError('prisma')
+    }
+    return created
+  }
+
+  /** Runs `write` in one `$transaction` of this client, or on the client where it has none, as a `tx` has not. */
+  private async _inTransaction<T>(
+    write: (adapter: IamPrismaAdapter<TAction, TResource, TRole, TScope, TPrisma>) => Promise<T>,
+  ): Promise<T> {
+    const begin: unknown = Reflect.get(this._prisma, '$transaction')
+    if (typeof begin !== 'function') return write(this)
+    return (await begin.call(this._prisma, (tx: unknown) => write(this.withClient(tx)))) as T
+  }
+
+  /**
+   * Creates, in order, each grant of `rows` not stored yet, and returns the indices of those it created. With `recheck`,
+   * each subject after the first is read again before its first row: see {@link IamPrismaAdapter.assignRoleMany}.
+   */
+  private async _createGrants(
+    rows: readonly IamAdapter.IAssignRow<TRole, TScope>[],
+    recheck: boolean,
+  ): Promise<number[]> {
+    const created: number[] = []
+    const seen = new Set<string>()
+    for (const [index, r] of rows.entries()) {
+      if (recheck && index > 0 && !seen.has(r.subjectId)) await this._refuseOtherSpellingOfSubject(r.subjectId)
+      seen.add(r.subjectId)
+      const key = { roleId: r.roleId, scope: r.scope ?? null, subjectId: r.subjectId }
+      const stored = await this._prisma.accessAssignment.findMany({ where: key })
+      const held = grantsOf(stored, r.subjectId, r.roleId, key.scope, 'scope')
+      if (held.exact) continue
+      try {
+        await this._prisma.accessAssignment.create({ data: { ...key, ...provenance(r.opts?.actor).create } })
+      } catch (err) {
+        if (isForeignKeyViolation(err)) throw iamUnknownRoleError('prisma', err)
+        // A grant of another spelling holds the key, as an earlier row's can: refused, and the transaction rolls back.
+        // NOTE: the read before the create says which, since Postgres reads nothing more in a transaction after this.
+        if (isUniqueConstraintViolation(err) && held.other !== undefined) iamRefuseOtherSpelling(held.other)
+        throw err
+      }
+      created.push(index)
+    }
+    return created
+  }
+
+  /**
    * Refuses a grant to `subjectId` while a grant or a bag is stored under another spelling of it, as `ERIN` for `erin`.
    * SECURITY: a column that folds, as on the MySQL tables Prisma makes or a `citext` one, keeps the grant under the
    * spelling asked, and every read compares the subject exactly, so a check of the stored spelling never read it. A ban

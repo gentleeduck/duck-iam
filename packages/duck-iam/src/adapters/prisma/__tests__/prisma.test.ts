@@ -249,6 +249,13 @@ function makePrismaMock({
         },
       ),
     },
+    /** Every grant row as stored, for a test to read or put back. */
+    grantRows: {
+      read: (): AssignmentRow[] => assignments.map((a) => ({ ...a })),
+      restore(rows: readonly AssignmentRow[]): void {
+        assignments.splice(0, assignments.length, ...rows.map((a) => ({ ...a })))
+      },
+    },
     /** With `jsonAsText`, stores the `inherits` of role `id` as `text`, as another writer may have spelled it. */
     spellInherits(id: string, text: string): void {
       inheritsText.set(keyOf(id), text)
@@ -1454,6 +1461,110 @@ describe('on a database that compares ids without case or accents, as the MySQL 
         hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : String(err),
       ),
     }).toEqual({ Erin: false, erin: false, errors: [{ name: 'subjectId', reason: 'collides' }] })
+  })
+})
+
+/**
+ * A client with `$transaction(fn)`, as Prisma's: `fn` runs on the same models, and a throw puts the grant rows, the only
+ * table a batch writes, back as they were when it began.
+ */
+function withTransactions(mock: ReturnType<typeof makePrismaMock>) {
+  return Object.assign(mock, {
+    $transaction: vi.fn(async (run: (tx: unknown) => Promise<unknown>) => {
+      const before = mock.grantRows.read()
+      try {
+        return await run(mock)
+      } catch (err) {
+        mock.grantRows.restore(before)
+        throw err
+      }
+    }),
+  })
+}
+
+// SECURITY: the engine wrote a Prisma batch row by row, so a row refused for another spelling of its subject threw after
+// the rows before it had landed, and the error said nothing of them. Nothing stored for either spelling, a batch to
+// `alice` and `ALICE` stored the first and refused the second, the shape L33 closed for an unknown role.
+describe('a grant batch on a database that compares ids without case or accents', () => {
+  const role = (id: string): AccessControl.IRole => ({ id, name: id, permissions: [] })
+  async function setup({ inTransaction = true } = {}) {
+    const base = makePrismaMock({ folds: true })
+    const mock = inTransaction ? withTransactions(base) : base
+    const adapter = new IamPrismaAdapter(mock)
+    for (const id of ['editor', 'viewer', 'banned']) await adapter.saveRole(role(id))
+    const engine = new IamEngine({ adapter })
+    const grants = () =>
+      mock.grantRows
+        .read()
+        .map((g) => `${g.subjectId}/${g.roleId}${g.scope === null ? '' : `@${g.scope}`}`)
+        .sort()
+    const begun = (mock as Partial<ReturnType<typeof withTransactions>>).$transaction
+    const transactions = () => begun?.mock.calls.length ?? 0
+    return { adapter, engine, grants, mock, transactions }
+  }
+  const meta = (call: Promise<unknown>) =>
+    call.then(
+      (value) => ({ resolved: value }),
+      (err: unknown) => (hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : { threw: String(err) }),
+    )
+
+  it('refuses a batch whose second row is a subject stored under another spelling, and writes no row', async () => {
+    const { adapter, engine, grants, mock } = await setup({ inTransaction: false })
+    await adapter.assignRole('erin', 'viewer')
+    mock.accessAssignment.create.mockClear()
+    const batch = [
+      { roleId: 'editor', subjectId: 'bob' },
+      { roleId: 'banned', subjectId: 'ERIN' },
+    ]
+    expect({
+      adapter: await meta(adapter.assignRoleMany(batch)),
+      engine: await meta(engine.admin.assignRoles(batch)),
+    }).toEqual({
+      adapter: { name: 'subjectId', reason: 'collides' },
+      engine: { name: 'subjectId', reason: 'collides' },
+    })
+    expect([grants(), mock.accessAssignment.create.mock.calls.length]).toEqual([['erin/viewer'], 0])
+  })
+
+  it('refuses a batch to two spellings of one subject, nothing stored for either, and writes no row', async () => {
+    const { adapter, engine, grants, transactions } = await setup()
+    const batch = [
+      { roleId: 'editor', subjectId: 'alice' },
+      { roleId: 'banned', subjectId: 'ALICE' },
+    ]
+    expect({
+      adapter: await meta(adapter.assignRoleMany(batch)),
+      engine: await meta(engine.admin.assignRoles(batch)),
+    }).toEqual({
+      adapter: { name: 'subjectId', reason: 'collides' },
+      engine: { name: 'subjectId', reason: 'collides' },
+    })
+    expect([grants(), transactions()]).toEqual([[], 2])
+  })
+
+  it('refuses a batch to two spellings of one scope, and writes no row', async () => {
+    const { adapter, grants } = await setup()
+    expect(
+      await meta(
+        adapter.assignRoleMany([
+          { roleId: 'editor', scope: 'org-1', subjectId: 'alice' },
+          { roleId: 'editor', scope: 'ORG-1', subjectId: 'alice' },
+        ]),
+      ),
+    ).toEqual({ name: 'scope', reason: 'collides' })
+    expect(grants()).toEqual([])
+  })
+
+  it('CONTROL: grants a batch of distinct subjects in one transaction, and reports the rows it wrote', async () => {
+    const { adapter, engine, grants, transactions } = await setup()
+    await adapter.assignRole('carol', 'viewer')
+    const result = await engine.admin.assignRoles([
+      { roleId: 'editor', subjectId: 'alice' },
+      { roleId: 'viewer', subjectId: 'carol' },
+      { roleId: 'editor', subjectId: 'bob' },
+    ])
+    expect(result.outcomes.map((o) => o.value.changed)).toEqual([true, false, true])
+    expect([grants(), transactions()]).toEqual([['alice/editor', 'bob/editor', 'carol/viewer'], 1])
   })
 })
 
