@@ -1,9 +1,9 @@
 import { IamLRUCache, iamSteadyNow } from '../../shared/cache'
 import { iamBuildPermissionKey } from '../../shared/keys'
 import { IAM_RESERVED_REFUSAL_REASON, iamIsReservedRefusal } from '../../shared/reserved'
+import { iamClearSharedCaches } from '../../shared/shared-caches'
 import { iamAsActionLiteral, iamAsResourceLiteral, iamAsRoleLiteral } from '../../shared/tenant-literals'
 import { isKeepableText } from '../../shared/well-formed'
-import { clearRegexCache } from '../conditions/conditions.libs'
 import { hasIamErrorCode, throwIamError } from '../errors'
 import { toErrorMessage } from '../errors/normalize'
 import { VALID_POLICY_COMBINES } from '../evaluate'
@@ -15,7 +15,7 @@ import {
   assertReadableRows,
 } from '../evaluate/evaluate.libs'
 import type { Explain } from '../explain'
-import { clearPathCache, isPlain, readField } from '../resolve/resolve'
+import { isPlain, readField } from '../resolve/resolve'
 import type { AccessControl, IamAdapter, IamClient, IamRequest } from '../types'
 import { lookup } from './compiled/compiled.lookup'
 import type { CompiledTable } from './compiled/compiled.types'
@@ -188,12 +188,12 @@ function pinnedRequest<TAction extends string, TResource extends string, TScope 
 const DEFAULT_MAX_CONCURRENT_SUBJECT_LOADS = 512
 
 /**
- * Clears the process-global regex and dot-path caches used by direct `evaluate()` calls and `explain()`.
+ * Clears the process-global regex and dot-path caches used by direct `evaluate()` calls and `explain()`, of every copy
+ * of this package the process loaded, such as the ESM and the CommonJS build.
  * NOTE: engine checks use per-instance caches this does not touch, so it is not a multi-tenancy measure.
  */
 export function iamFlushSharedCaches(): void {
-  clearRegexCache()
-  clearPathCache()
+  iamClearSharedCaches()
 }
 
 /** Latched per process: a static configuration fact needs one findable log line, not one per engine built. */

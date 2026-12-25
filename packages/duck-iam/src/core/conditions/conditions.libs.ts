@@ -1,3 +1,4 @@
+import { iamRegisterSharedCache } from '../../shared/shared-caches'
 import { throwIamError } from '../errors'
 import { toErrorText } from '../errors/normalize'
 import { resolve } from '../resolve'
@@ -168,6 +169,7 @@ export function clearRegexCache(): void {
   refusedPatterns.get(regexCache)?.clear()
   regexGeneration++
 }
+iamRegisterSharedCache(clearRegexCache)
 
 /** Max unbounded quantifiers (`+`, `*`, `{n,}`) in one `matches` pattern before it is refused. */
 export const MAX_UNBOUNDED_QUANTIFIERS = 4

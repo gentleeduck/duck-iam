@@ -46,7 +46,7 @@ The engine remembers the expiry of each list by the list itself, not by asking t
 | Single-flight subject map | Per engine, keyed by subject ID | `invalidateSubject`, `invalidateRoles`, `invalidate` |
 | Compiled table, and the build in flight | Per engine, **both** modes | Every `invalidate*` except `invalidateSubject` |
 | Regex + dot-path `Map`s | **Per engine instance** | Nothing; they hold at most 256 patterns and 10,000 paths, and drop the oldest first |
-| Process-wide regex + dot-path caches | Per process, shared by every engine | `iamFlushSharedCaches()`; the same limits apply |
+| Process-wide regex + dot-path caches | Per process, shared by every engine; one set for each copy of the package loaded | `iamFlushSharedCaches()`, which clears every copy's; the same limits apply |
 | Rule index | A `WeakMap` keyed on a policy's `rules` array | Garbage collection, once the table that uses it is replaced |
 
 The per-instance regex and path caches are a multi-tenant safety property: one engine per tenant means a hostile tenant flooding patterns cannot evict another tenant's compiled regexes. The rule index needs no invalidation at all - each build of the table hands it a new copy of the rules, which gets a fresh entry while the old one is collected. So a policy your adapter edits in place is read again too.
@@ -289,7 +289,7 @@ If memory is tight, lower `maxCacheSize` and let LRU eviction keep the hot subje
 - **`invalidateSubject` with a bad ID is a silent no-op.** It does not throw and does not fall back to clearing everything. `invalidateRoles` with a bad role ID does the opposite: it clears everything. Both are soft on purpose - this is a cache eviction, and the id may have arrived from another process over the invalidator, where refusing it loudly would be worse than doing nothing.
 - **`cache.invalidateSubject` does not rebuild the compiled table.** It does not need to; but if you were relying on a subject invalidation to pick up a *policy* change, it will not.
 - **`clear()` does not reset stats.** A cache hit rate that looks impossibly high after a flush is counters carried over from before it.
-- **`iamFlushSharedCaches()` is not `engine.cache.invalidate()`.** It clears the process-global regex and dot-path caches, and the patterns the regex cache refused - the fallbacks used by direct `iamEvaluate()` / `iamEvaluateOperator()` calls and by `explain()`. Every `can()` path uses the engine's own per-instance maps, which it does not touch, so it is **not** a multi-tenancy mitigation and needs no periodic schedule.
+- **`iamFlushSharedCaches()` is not `engine.cache.invalidate()`.** It clears the process-global regex and dot-path caches, and the patterns the regex cache refused - the fallbacks used by direct `iamEvaluate()` / `iamEvaluateOperator()` calls and by `explain()`. Every `can()` path uses the engine's own per-instance maps, which it does not touch, so it is **not** a multi-tenancy mitigation and needs no periodic schedule. A process that loads the package twice, as the ESM and the CommonJS build or as two versions, has a set of these caches for each copy. Since 6.0.1 the call clears them all, through a registry each copy joins on `globalThis`; before, it cleared only the copy it came from. A copy older than 6.0.1 does not join, and keeps its caches.
 - **A mid-flight invalidation keeps the in-flight result out of the cache.** The checks already waiting for it still get it, as they would have a moment earlier. The next one pays a fresh load.
 
 ## See also

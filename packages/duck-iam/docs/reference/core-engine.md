@@ -1369,12 +1369,19 @@ settled, and every later check and `healthCheck()` in the isolate hung on it.
 
 ```ts
 export function iamFlushSharedCaches(): void {
-  clearRegexCache()
-  clearPathCache()
+  iamClearSharedCaches()
 }
 ```
 
-Clears the **process-global** regex and dot-path caches — the fallbacks used by
+Clears the **process-global** regex and dot-path caches of every copy of the
+package the process loaded: the ESM and the CommonJS build each have their own,
+and so does a second version. `conditions.libs.ts` and `resolve.ts` register
+their clear with `iamRegisterSharedCache` (`src/shared/shared-caches.ts`), which
+keeps one `Set` on `globalThis` under `Symbol.for('@gentleduck/iam:shared-caches')`.
+A clear that throws is reported with `console.error`, and the rest still run.
+Should that key hold something that is not a `Set`, a copy keeps its own and the
+flush reaches that copy alone. A copy from before 6.0.1 does not register
+(`a-flush-across-builds.test.ts`). These caches are the fallbacks used by
 direct `evaluate()` / operator calls and by `explain()`. Every `can()` path uses
 the engine's own per-instance `_caches` (`engine.ts`), which this does not
 touch. It is therefore **not** a multi-tenancy mitigation and needs no periodic

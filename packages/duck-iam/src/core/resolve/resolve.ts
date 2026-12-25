@@ -1,3 +1,4 @@
+import { iamRegisterSharedCache } from '../../shared/shared-caches'
 import { throwIamError } from '../errors'
 import { type IamPrimitives, type IamRequest, iamIsAttributeValue } from '../types'
 
@@ -23,6 +24,7 @@ export const pathCache = new Map<string, string[] | null>()
 export function clearPathCache(): void {
   pathCache.clear()
 }
+iamRegisterSharedCache(clearPathCache)
 
 function rememberPath(cache: Map<string, string[] | null>, path: string, value: string[] | null): string[] | null {
   if (cache.size >= PATH_CACHE_MAX) {
