@@ -183,7 +183,7 @@ Writes go through `engine.admin` and are followed by an invalidation the adapter
 | `savePolicy` / `deletePolicy` | `savePolicy` / `deletePolicy` | policy cache |
 | `saveRole` / `deleteRole` | `saveRole` / `deleteRole` | role cache + subjects holding that role or one that inherits it |
 | `assignRole` / `revokeRole` | `assignRole(id, role, scope)` / `revokeRole` | that subject |
-| `updateAssignmentScope` | `updateAssignmentScope` if defined, else `revokeRole` + `assignRole` for a grant the subject holds, refused while `getSubjectGrantBoundary` reports a window ahead, with no such method unless `storesGrantWindows` is `false`, and for an unscoped grant whose role the subject holds at a scope too | that subject |
+| `updateAssignmentScope` | `updateAssignmentScope` if defined, else `revokeRole` + `assignRole` for a grant the subject holds, refused while `getSubjectGrantBoundary` reports a window ahead, with no such method unless `storesGrantWindows` is `false`, and for an unscoped grant | that subject |
 | `setAttributes` | `setSubjectAttributes` | that subject |
 
 The admin API validates policies and roles (`validatePolicy` / `validateRole`) on a copy of the row, which is what it hands you, and checks that `attrs`, and a grant's `attributes`, are plain objects that hold only values every store keeps as they are, before calling you - but it is not the only way into your write methods. A direct adapter call bypasses it, so run your own guard rather than trusting the caller. See [Admin API](/duck-iam/advanced/engine/admin) and [Caching](/duck-iam/advanced/engine/caching).
@@ -407,7 +407,7 @@ runAdapterCompliance('DynamoAdapter', () => new DynamoAdapter(makeLocalDoc(), 'i
 runEngineCapabilityCompliance('DynamoAdapter', () => new DynamoAdapter(makeLocalDoc(), 'iam-test'))
 ```
 
-`supports` decides which clauses are *registered*, and it is declared rather than probed. Declaring `true` for a method you do not implement fails in that method's clauses; declaring `false` for one you do implement leaves it untested. No clause covers `getSubjectGrantBoundary`, `withClient` or `assertWritableId`, so test those three yourself. The second suite wraps your adapter in an `IamEngine` and asserts `admin.updateAssignmentScope`, `moveRoleScopes`, `assignRoles` and `revokeRoles` - every clause runs on every adapter, because the engine falls back for the three optional writes.
+`supports` decides which clauses are *registered*, and it is declared rather than probed. Declaring `true` for a method you do not implement fails in that method's clauses; declaring `false` for one you do implement leaves it untested. No clause covers `getSubjectGrantBoundary`, `withClient` or `assertWritableId`, so test those three yourself. The second suite wraps your adapter in an `IamEngine` and asserts `admin.updateAssignmentScope`, `moveRoleScopes`, `assignRoles` and `revokeRoles` - every clause runs on every adapter, because the engine falls back for the three optional writes. Without `updateAssignmentScope` the engine refuses to move an unscoped grant, so pass `{ movesUnscopedGrants: false }` as its third argument, and those clauses assert the refusal.
 
 The suite asserts the contracts above with a real sequence of calls:
 
@@ -422,7 +422,7 @@ The HTTP adapter's compliance test is worth reading if you are building a remote
 
 <Steps>
   <Step>
-    **Implement the thirteen required methods** and decide which of the seven optional ones you want. `getSubjectScopedRoles` if you use scoped roles at all; `updateAssignmentScope` if your store can move a grant in one write, because without it the engine refuses to move an unscoped grant whose role the subject holds at a scope too, and refuses every move unless `getSubjectGrantBoundary` or `storesGrantWindows: false` says no window would be dropped; `withClient` if your backend has a transaction handle worth joining, since without it `engine.withTransaction` throws `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL`.
+    **Implement the thirteen required methods** and decide which of the seven optional ones you want. `getSubjectScopedRoles` if you use scoped roles at all; `updateAssignmentScope` if your store can move a grant in one write, because without it the engine refuses to move an unscoped grant, and refuses every move unless `getSubjectGrantBoundary` or `storesGrantWindows: false` says no window would be dropped; `withClient` if your backend has a transaction handle worth joining, since without it `engine.withTransaction` throws `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL`.
   </Step>
   <Step>
     **Make writes idempotent.** `savePolicy` / `saveRole` upsert on `id`; `assignRole` tolerates duplicates; `deletePolicy` / `deleteRole` / `revokeRole` resolve on unknown ids.

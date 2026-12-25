@@ -204,7 +204,7 @@ describe.each(moves)('%s, done as a revoke and a grant', (_name, move) => {
   })
 
   // A revoke with no scope takes the role at every scope, and only the unscoped grant would be granted again.
-  it('refuses to move an unscoped grant while the subject holds the role at a scope too, so a ban there stays', async () => {
+  it('refuses to move an unscoped grant, so a ban the subject holds at a scope stays', async () => {
     const store = new WindowedStore({ policies: [BAN], roles: [EDITOR, BANNED] })
     const { engine, events } = engineOver(store)
     await engine.admin.assignRole('alice', 'editor')
@@ -214,7 +214,7 @@ describe.each(moves)('%s, done as a revoke and a grant', (_name, move) => {
 
     await expect(move(engine, undefined, 'org-2', 'banned')).rejects.toMatchObject({
       code: 'IAM_ENGINE_SCOPE_MOVE_FAILED',
-      meta: { reason: 'also-scoped' },
+      meta: { reason: 'unscoped' },
     })
     expect((await store.getSubjectRoles('alice')).sort()).toEqual(['banned', 'editor'])
     expect(await store.getSubjectScopedRoles('alice')).toEqual([{ role: 'banned', scope: 'org-x' }])
@@ -222,19 +222,35 @@ describe.each(moves)('%s, done as a revoke and a grant', (_name, move) => {
     expect(await engine.can('alice', 'edit', POST, undefined, 'org-x')).toBe(false)
   })
 
-  it('moves an unscoped grant the subject holds at no scope', async () => {
+  // No read can show there is no such scoped grant: one from a replica that is behind misses a ban granted a moment
+  // ago, and one granted after the read is taken all the same.
+  it('refuses to move an unscoped grant when the read of scoped grants misses a ban', async () => {
+    const store = new WindowedStore({ policies: [BAN], roles: [EDITOR, BANNED] })
+    const { engine, events } = engineOver(store)
+    await engine.admin.assignRole('alice', 'editor')
+    await engine.admin.assignRole('alice', 'banned')
+    await engine.admin.assignRole('alice', 'banned', 'org-x')
+    const read = store.getSubjectScopedRoles.bind(store)
+    store.getSubjectScopedRoles = async () => []
+    events.length = 0
+
+    await expect(move(engine, undefined, 'org-2', 'banned')).rejects.toMatchObject({ meta: { reason: 'unscoped' } })
+    expect(await read('alice')).toEqual([{ role: 'banned', scope: 'org-x' }])
+    expect(events).toEqual([])
+    store.getSubjectScopedRoles = read
+    expect(await engine.can('alice', 'edit', POST, undefined, 'org-x')).toBe(false)
+  })
+
+  it('moves a scoped grant to no scope, which revokes only that scope', async () => {
     const store = new WindowedStore({ policies: [BAN], roles: [EDITOR, BANNED] })
     const { engine } = engineOver(store)
-    await engine.admin.assignRole('alice', 'banned')
-    await engine.admin.assignRole('alice', 'editor', 'org-x')
+    await engine.admin.assignRole('alice', 'banned', 'org-x')
+    await engine.admin.assignRole('alice', 'banned', 'org-y')
 
-    await move(engine, undefined, 'org-2', 'banned')
+    await move(engine, 'org-x', undefined, 'banned')
 
-    expect(await store.getSubjectRoles('alice')).toEqual([])
-    expect(await store.getSubjectScopedRoles('alice')).toEqual([
-      { role: 'editor', scope: 'org-x' },
-      { role: 'banned', scope: 'org-2' },
-    ])
+    expect(await store.getSubjectRoles('alice')).toEqual(['banned'])
+    expect(await store.getSubjectScopedRoles('alice')).toEqual([{ role: 'banned', scope: 'org-y' }])
   })
 
   it('keeps the attributes of the grant it moves', async () => {

@@ -39,7 +39,7 @@ Three of the six exist on Drizzle alone, because only its schema carries `starts
 
 Notes on the sharp bits:
 
-- **One missing method changes a result.** Without `updateAssignmentScope` (Redis, HTTP) the engine moves a grant by revoking and assigning it. It refuses to move an unscoped grant while the subject holds the role at a scope too, and over HTTP it refuses every move unless the config sets `storesGrantWindows: false`. `assignRoleMany` and `revokeRoleMany` only cost speed: the engine loops per row.
+- **One missing method changes a result.** Without `updateAssignmentScope` (HTTP) the engine moves a grant by revoking and assigning it. It refuses to move an unscoped grant, and it refuses every move unless the config sets `storesGrantWindows: false`. Redis has its own `updateAssignmentScope` since 6.0.1. `assignRoleMany` and `revokeRoleMany` only cost speed: the engine loops per row.
 - **Without `withClient` there is no transaction to join.** `engine.withTransaction` throws the coded `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL` rather than writing outside yours, so only Drizzle and Prisma can join one.
 - **`IAssignOptions` is refused, not dropped.** Only Drizzle stores `startsAt` / `expiresAt` / `attributes`. The other five throw and name the option rather than accepting the grant and discarding the expiry, which used to make a break-glass grant permanent while the batch API still reported `applied: 1`.
 - **Memory and Prisma have no `onPolicyError` hook.** Memory checks only that every seeded assignment names a seeded role. Prisma has no options object to wire a handler into, so it reports an unreadable row with `console.warn`, and then the read throws.

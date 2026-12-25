@@ -73,7 +73,7 @@ matrix. It is *declared*, not derived from the instances:
 | Optional method | memory | file | http | redis | drizzle | prisma |
 | --- | :-: | :-: | :-: | :-: | :-: | :-: |
 | `getSubjectScopedRoles` | yes | yes | yes | yes | yes | yes |
-| `updateAssignmentScope` | yes | yes | — | — | yes | yes |
+| `updateAssignmentScope` | yes | yes | — | yes | yes | yes |
 | `getSubjectGrantBoundary` | — | — | — | — | yes | — |
 | `assignRoleMany` | — | — | — | — | yes | — |
 | `revokeRoleMany` | — | — | — | — | yes | — |
@@ -211,7 +211,7 @@ would have turned five asserting tests into five silent ones and made the run
 moved one step further: there is no `ctx.skip()` left in `compliance.ts` at all,
 and no probe either. Clauses for an unsupported method are not registered, so
 they do not appear in the run as passes *or* as skips. Two `updateAssignmentScope`
-clauses are the exception: they return early, so http and redis pass them without
+clauses are the exception: they return early, so http passes them without
 asserting anything. Drift is caught entirely by the matrix test, which reads the
 six adapter prototypes and asserts them against `OPTIONAL_SUPPORT`.
 
@@ -235,6 +235,7 @@ the boundary, `drizzle/__tests__/with-client` and
 export function runEngineCapabilityCompliance(
   adapterName: string,
   factory: () => AnyAdapter | Promise<AnyAdapter>,
+  options?: { movesUnscopedGrants?: boolean },
 ): void
 ```
 
@@ -242,7 +243,10 @@ export function runEngineCapabilityCompliance(
 adapter in an `IamEngine` with an `onMutation` hook and asserts
 `engine.admin.updateAssignmentScope`, `moveRoleScopes`, `assignRoles` and
 `revokeRoles`. Because the engine falls back for the three optional writes,
-every clause runs on every adapter — nothing is conditional. It requires
+every clause runs on every adapter. One thing differs: with no
+`updateAssignmentScope` the engine refuses to move an unscoped grant, so an adapter
+like that passes `{ movesUnscopedGrants: false }`, and those clauses assert the
+refusal and that nothing was written. Only http does. It requires
 `getSubjectScopedRoles`; all six shipped adapters have it.
 
 That layer is also where a bug lived that no adapter-level clause could see:
@@ -1165,12 +1169,21 @@ again. With `scaleReads` at `'master'` or unset nothing changes: the adapter
 sends the plain commands, and no `EVAL`.
 
 The reads behind a check still follow `scaleReads`, and so do the engine's admin
-reads: the row counts before `savePolicy` and `saveRole`, `holdsGrant` before the
-`updateAssignmentScope` fallback, and the rows `import` replaces. On a replica
-that is behind, a check can find a grant revoked a moment ago, and the engine
-caches that answer until `cacheTTL`. The `updateAssignmentScope` fallback can
-find such a grant too, and give it again in the new scope. The adapter cannot
-tell those reads from a check's, so keep `scaleReads` at `'master'`.
+reads: the row counts before `savePolicy` and `saveRole`, and the rows `import`
+replaces. On a replica that is behind, a check can find a grant revoked a moment
+ago, and the engine caches that answer until `cacheTTL`. The adapter cannot tell
+those reads from a check's, so keep `scaleReads` at `'master'`.
+
+`updateAssignmentScope` (since 6.0.1) sends one Lua script with `eval`: `SREM`
+of every member the adapter reads as the grant, the NUL form and the older forms
+it still decodes, then `SADD` of the moved one only when the `SREM` removed one.
+`EVAL` goes to the master, so a replica that is behind plays no part, and the
+script is atomic across processes. Without `eval`, or when the server refuses it
+(warned once), the same two commands run one after the other, serialised in the
+process with the legacy migration. The role is checked before and after, as in
+`assignRole`. Before, the engine moved the grant itself, after reads that followed
+`scaleReads`, and with no scope its revoke took the role's scoped grants too, one a
+replica had not seen included.
 
 ---
 

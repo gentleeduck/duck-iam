@@ -140,7 +140,8 @@ runAdapterCompliance(
 )
 
 // No optional writes, so every clause runs the engine's fallback over the mandatory interface only. The reference
-// server keeps no grant windows, and says so, or the engine refuses every move.
+// server keeps no grant windows, and says so, or the engine refuses every move. A `DELETE` with no scope takes the role
+// at every scope, so the engine refuses to move an unscoped grant here.
 runEngineCapabilityCompliance(
   'IamHttpAdapter',
   () =>
@@ -151,4 +152,5 @@ runEngineCapabilityCompliance(
       storesGrantWindows: false,
       timeoutMs: 0,
     }),
+  { movesUnscopedGrants: false },
 )

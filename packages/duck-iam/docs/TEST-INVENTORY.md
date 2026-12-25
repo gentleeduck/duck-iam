@@ -54,7 +54,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/drizzle/__tests__/drizzle-native-attr-shape.test.ts` | 13 | IamDrizzleAdapter native JSONB shape validation |
 | `adapters/drizzle/__tests__/drizzle-sqlite-real-engine.test.ts` | 229 | drizzle sqlite dialect, against a real SQLite engine |
 | `adapters/drizzle/__tests__/drizzle-update-assignment-scope.test.ts` | 8 | IamDrizzleAdapter.updateAssignmentScope |
-| `adapters/drizzle/__tests__/drizzle.test.ts` | 279 | IamDrizzleAdapter |
+| `adapters/drizzle/__tests__/drizzle.test.ts` | 295 | IamDrizzleAdapter |
 | `adapters/drizzle/__tests__/ops-wiring-types.test.ts` | 3 | drizzle-orm operators satisfy the adapter ops bundle as-is |
 | `adapters/drizzle/__tests__/schema-parity.test.ts` | 51 | the dialect-only allow-list stays honest |
 | `adapters/drizzle/__tests__/with-client.test.ts` | 5 | IamAdapter.withClient |
@@ -67,8 +67,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/file/__tests__/file-io-failure.test.ts` | 5 | IamFileAdapter I/O failure handling |
 | `adapters/file/__tests__/file-malformed-payload.test.ts` | 24 | IamFileAdapter malformed assignments/attributes |
 | `adapters/file/__tests__/file-rootdir-warn.test.ts` | 5 | the missing-rootDir warning, against a module whose latch has not fired |
-| `adapters/file/__tests__/file.test.ts` | 118 | IamFileAdapter |
-| `adapters/http/__tests__/http-compliance.test.ts` | 76 |  |
+| `adapters/file/__tests__/file.test.ts` | 126 | IamFileAdapter |
+| `adapters/http/__tests__/http-compliance.test.ts` | 84 |  |
 | `adapters/http/__tests__/http-config-numbers.test.ts` | 15 | a numeric option that would disable what it configures is refused |
 | `adapters/http/__tests__/http-empty-body.test.ts` | 9 | a bodiless success is not a parse error |
 | `adapters/http/__tests__/http-error-body-cap.test.ts` | 6 | IamHttpAdapter error body cap |
@@ -82,7 +82,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/http/__tests__/http.test.ts` | 71 | IamHttpAdapter |
 | `adapters/memory/__tests__/memory-input-shape.test.ts` | 8 | IamMemoryAdapter direct-call input shape |
 | `adapters/memory/__tests__/memory-seed-parity.test.ts` | 20 | the memory adapter seed agrees with the equivalent write |
-| `adapters/memory/__tests__/memory.test.ts` | 110 | IamMemoryAdapter |
+| `adapters/memory/__tests__/memory.test.ts` | 118 | IamMemoryAdapter |
 | `adapters/prisma/__tests__/prisma-actor-provenance.test.ts` | 3 | prisma definition writes record their author |
 | `adapters/prisma/__tests__/prisma-attribute-corruption.test.ts` | 18 | IamPrismaAdapter attribute corruption defense |
 | `adapters/prisma/__tests__/prisma-client-type.test.ts` | 3 | IamPrismaAdapter takes the client prisma generates |
@@ -91,14 +91,14 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/prisma/__tests__/prisma-unreadable-role.test.ts` | 6 | prisma names a role row it cannot read |
 | `adapters/prisma/__tests__/prisma-update-assignment-scope.test.ts` | 12 | IamPrismaAdapter.updateAssignmentScope |
 | `adapters/prisma/__tests__/prisma-with-client.test.ts` | 4 | IamPrismaAdapter.withClient rebinds writes onto the given client |
-| `adapters/prisma/__tests__/prisma.test.ts` | 299 | IamPrismaAdapter |
+| `adapters/prisma/__tests__/prisma.test.ts` | 321 | IamPrismaAdapter |
 | `adapters/redis/__tests__/redis-attributes-merge.test.ts` | 6 | redis setSubjectAttributes distinguishes corruption from a failed read |
 | `adapters/redis/__tests__/redis-input-shape.test.ts` | 5 | IamRedisAdapter direct-call input shape |
 | `adapters/redis/__tests__/redis-io-failure.test.ts` | 8 | IamRedisAdapter connection failure |
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 10 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
-| `adapters/redis/__tests__/redis.test.ts` | 231 | IamRedisAdapter |
-| **Subtotal** | **2753** | |
+| `adapters/redis/__tests__/redis.test.ts` | 259 | IamRedisAdapter |
+| **Subtotal** | **2843** | |
 
 ---
 
@@ -161,7 +161,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/a-flush-across-builds.test.ts` | 3 | iamFlushSharedCaches across copies of the package |
 | `core/engine/__tests__/a-load-left-hanging.test.ts` | 9 | a load joined while it is still on time |
 | `core/engine/__tests__/a-saved-id-delete-can-take.test.ts` | 4 | an id over 1,024 characters |
-| `core/engine/__tests__/a-scope-move-without-an-update.test.ts` | 33 | a scope move done as a revoke and a grant |
+| `core/engine/__tests__/a-scope-move-without-an-update.test.ts` | 35 | a scope move done as a revoke and a grant |
 | `core/engine/__tests__/a-transaction-and-the-shared-engine.test.ts` | 14 | what a transaction leaves on the shared engine |
 | `core/engine/__tests__/a-write-in-another-spelling.test.ts` | 20 | what a write in another spelling tells the other engines |
 | `core/engine/__tests__/a-zero-that-turns-a-guard-off.test.ts` | 6 | a zero that turns a guard off |
@@ -327,7 +327,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 85 | validateRoles() |
-| **Subtotal** | **4996** | |
+| **Subtotal** | **4998** | |
 
 ---
 
@@ -478,9 +478,9 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Area | Files | Tests |
 |---|---|---|
 | Core / compiled engine | 13 | 282 |
-| Adapters | 58 | 2753 |
+| Adapters | 58 | 2843 |
 | Clients | 12 | 149 |
-| Core | 201 | 4996 |
+| Core | 201 | 4998 |
 | Devtools | 16 | 329 |
 | Invalidators | 14 | 183 |
 | Observability | 3 | 24 |
@@ -488,4 +488,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 150 |
 | Package surface | 13 | 174 |
 | Other | 1 | 4 |
-| **Total** | **370** | **10591** |
+| **Total** | **370** | **10683** |

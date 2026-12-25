@@ -41,7 +41,7 @@ export const OPTIONAL_SUPPORT = {
     updateAssignmentScope: true,
     withClient: false,
   },
-  // http and redis have no `updateAssignmentScope`; the engine falls back to revoke-then-assign. Only http refuses ids
+  // http has no `updateAssignmentScope`; the engine falls back to revoke-then-assign. Only http refuses ids
   // the validator takes, which `import` asks `assertWritableId` about before its first write.
   IamHttpAdapter: {
     assertWritableId: true,
@@ -76,7 +76,7 @@ export const OPTIONAL_SUPPORT = {
     getSubjectGrantBoundary: false,
     getSubjectScopedRoles: true,
     revokeRoleMany: false,
-    updateAssignmentScope: false,
+    updateAssignmentScope: true,
     withClient: false,
   },
 } as const satisfies Record<string, OptionalSupport>

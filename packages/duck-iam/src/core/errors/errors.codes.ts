@@ -80,13 +80,13 @@ export const IAM_ERRORS = {
    * A scope move the engine does as a revoke and a grant, for an adapter with no `updateAssignmentScope`, did not
    * happen. `'time-boxed'`: refused, nothing written, as the subject holds a grant with a time window the engine cannot
    * read and would drop. `'window-unknown'`: refused, as the adapter has no `getSubjectGrantBoundary` and does not
-   * declare `storesGrantWindows: false`. `'also-scoped'`: refused, as the grant is unscoped and the subject holds the
-   * role at a scope too, which a revoke with no scope would take as well. `'restored'`: the store refused the grant,
+   * declare `storesGrantWindows: false`. `'unscoped'`: refused, as the grant is unscoped, and a revoke with no scope
+   * would take the role at every scope too. `'restored'`: the store refused the grant,
    * and the old grant was put back. `'lost'`: putting it back failed too. `'unsettled'`: the grant failed in a way that
    * may still land, so the old one was not put back. The subject may hold neither until it does.
    */
   IAM_ENGINE_SCOPE_MOVE_FAILED: detail<{
-    reason: 'time-boxed' | 'window-unknown' | 'also-scoped' | 'restored' | 'lost' | 'unsettled'
+    reason: 'time-boxed' | 'window-unknown' | 'unscoped' | 'restored' | 'lost' | 'unsettled'
   }>(500),
   IAM_CACHE_CONFIG_INVALID: detail<{ field: 'maxSize' | 'ttlMs'; got: number; constraint: string }>(500),
   IAM_DT_FLOW_BUFFER_SIZE_INVALID: detail<{ got: number }>(500),

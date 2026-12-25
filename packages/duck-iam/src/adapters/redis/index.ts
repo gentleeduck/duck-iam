@@ -164,6 +164,8 @@ export class IamRedisAdapter<
   private _migrateLegacyAssignments: boolean
   /** Whether this adapter has said that the server refuses `EVAL`; it says so once. */
   private _evalRefusedWarned = false
+  /** The same, for {@link IamRedisAdapter.updateAssignmentScope}. */
+  private _moveEvalRefusedWarned = false
   /** No grant here has a window: a member holds a role and a scope only, and `assignRole` refuses the rest. */
   readonly storesGrantWindows: boolean = false
 
@@ -933,6 +935,102 @@ export class IamRedisAdapter<
       }
     })
   }
+
+  /**
+   * Moves the subject's grant of `roleId` at `fromScope` to `toScope`, and only that grant. Answers `false`, writing
+   * nothing, when the subject holds no such grant.
+   * SECURITY: the engine moved a grant here as a revoke and a grant, after reads that follow `scaleReads`. With no
+   * scope the revoke took the role at every scope, so a scoped ban a replica had not seen yet went with it. Here the
+   * grant is taken away by its own members, and whether it was there is what that removal answers, from the master.
+   * With `eval` the two writes are one script; without it, or when the server refuses it, a failure between them
+   * leaves the subject with neither grant.
+   */
+  async updateAssignmentScope(
+    subjectId: string,
+    roleId: TRole,
+    fromScope: TScope | undefined,
+    toScope: TScope | undefined,
+  ): Promise<boolean> {
+    iamAssertAssignableScope('redis', fromScope, 'lookup')
+    iamAssertAssignableScope('redis', toScope)
+    // As `assignRole`: Redis would keep the grant under another role or scope than the one named.
+    if (LONE_SURROGATE.test(roleId)) throwIamError('IAM_REDIS_ASSIGNMENT_ENCODING_INVALID', { field: 'role' })
+    if (toScope != null && LONE_SURROGATE.test(toScope)) {
+      throwIamError('IAM_REDIS_ASSIGNMENT_ENCODING_INVALID', { field: 'scope' })
+    }
+    const target = this._encodeAssignment(roleId, toScope)
+    // Every member this adapter reads as the grant: the current form, and the older ones it still decodes as it.
+    const sources = [this._encodeAssignment(roleId, fromScope), roleId, `${roleId} ${fromScope ?? ''}`].filter(
+      (member, i, all) => {
+        if (all.indexOf(member) !== i) return false
+        const decoded = this._decodeAssignment(member)
+        return decoded.role === roleId && decoded.scope === fromScope
+      },
+    )
+    iamAssertRoleExists('redis', await this._roleStored(roleId))
+    const key = this._assignmentsKey(subjectId)
+    const moved = await this._runSerialised(key, async () => {
+      if (!(await this._moveMember(key, target, sources))) return false
+      // SECURITY: as in `assignRole`, a grant added while its role is deleted would outlive it.
+      if (await this._roleStored(roleId)) return true
+      await this._client.srem(key, target)
+      return null
+    })
+    if (moved === null) iamAssertRoleExists('redis', false)
+    return moved === true
+  }
+
+  /** Removes `sources` from the set at `key` and, when one was there, adds `target`; answers whether it did. */
+  private async _moveMember(key: string, target: string, sources: readonly string[]): Promise<boolean> {
+    const evalFn = this._client.eval
+    if (evalFn !== undefined) {
+      let reply: unknown
+      try {
+        reply = await evalFn.call(this._client, IamRedisAdapter._MOVE_MEMBER_LUA, 1, key, target, ...sources)
+      } catch (error) {
+        // Up to 6.0.0 a move sent no EVAL, so a server that refuses it gets the two commands a client without one gets.
+        if (!isEvalRefused(error)) throw error
+        this._warnMoveEvalRefused(error)
+        return this._moveMemberInTwo(key, target, sources)
+      }
+      if (reply === 0 || reply === 1) return reply === 1
+      throw unreadableReply('EVAL')
+    }
+    return this._moveMemberInTwo(key, target, sources)
+  }
+
+  /** {@link _moveMember} without `eval`: the `SREM` answers whether the grant was there, then the `SADD` adds it. */
+  private async _moveMemberInTwo(key: string, target: string, sources: readonly string[]): Promise<boolean> {
+    if ((await this._client.srem(key, ...sources)) === 0) return false
+    await this._client.sadd(key, target)
+    return true
+  }
+
+  private _warnMoveEvalRefused(error: unknown): void {
+    if (this._moveEvalRefusedWarned) return
+    this._moveEvalRefusedWarned = true
+    console.warn(
+      `[@gentleduck/iam:redis] the server refused EVAL (${serverWords(error)}), so updateAssignmentScope removes the ` +
+        'grant and adds the moved one in two commands. A failure between them leaves the subject with neither. Grant ' +
+        'the Redis user +eval to make the move one script.',
+    )
+  }
+
+  /**
+   * `SREM KEYS[1] ARGV[2..]`, then `SADD KEYS[1] ARGV[1]` only when that removed a member; answers 1 when it moved, 0
+   * when there was nothing to move.
+   */
+  private static readonly _MOVE_MEMBER_LUA = `
+    local removed = 0
+    for i = 2, #ARGV do
+      removed = removed + redis.call('SREM', KEYS[1], ARGV[i])
+    end
+    if removed == 0 then
+      return 0
+    end
+    redis.call('SADD', KEYS[1], ARGV[1])
+    return 1
+  `
 
   /** Reads the subject's attributes, or `{}` when none are stored; throws on a corrupt blob. */
   async getSubjectAttributes(subjectId: string, _opts?: IamAdapter.IReadOptions): Promise<IamPrimitives.Attributes> {

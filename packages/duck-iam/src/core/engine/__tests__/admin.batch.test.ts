@@ -136,31 +136,45 @@ describe('IAdmin batch writes', () => {
   })
 
   // An adapter that cannot move a grant has it revoked and assigned again, so it must be one the subject holds.
-  it.each([
-    ['in a scope', 'org-1'],
-    ['in no scope', undefined],
-  ])('without `updateAssignmentScope`, moves a grant %s only when it is held', async (_name, fromScope) => {
-    const viewer = { id: 'viewer', name: 'Viewer', permissions: [] }
-    const full = new IamMemoryAdapter({ roles: [viewer, ...GRANTABLE] })
+  it.each([['in a scope', 'org-1']])(
+    'without `updateAssignmentScope`, moves a grant %s only when it is held',
+    async (_name, fromScope) => {
+      const viewer = { id: 'viewer', name: 'Viewer', permissions: [] }
+      const full = new IamMemoryAdapter({ roles: [viewer, ...GRANTABLE] })
+      const adapter: IamMemoryAdapter = Object.assign(Object.create(full), { updateAssignmentScope: undefined })
+      // One of them stays, and of those that move one stands in the middle of the list and one at its end.
+      for (const role of ['viewer', 'admin', 'editor']) await full.assignRole('u1', role, fromScope)
+      const result = await new IamEngine({ adapter }).admin.moveRoleScopes([
+        { fromScope, roleId: 'admin', subjectId: 'u1', toScope: 'org-2' },
+        { fromScope, roleId: 'editor', subjectId: 'u1', toScope: 'org-2' },
+        { fromScope, roleId: 'admin', subjectId: 'u2', toScope: 'org-2' },
+      ])
+      expect(result.applied).toBe(3)
+      const held = async (id: string) => [
+        ...(await full.getSubjectRoles(id)).map((role) => ({ role, scope: undefined })),
+        ...(await full.getSubjectScopedRoles(id)),
+      ]
+      expect(await held('u1')).toEqual([
+        { role: 'viewer', scope: fromScope },
+        { role: 'admin', scope: 'org-2' },
+        { role: 'editor', scope: 'org-2' },
+      ])
+      expect(await held('u2')).toEqual([])
+    },
+  )
+
+  // A revoke with no scope would take the role at every scope, so a grant in no scope is not moved that way.
+  it('without `updateAssignmentScope`, refuses to move a grant in no scope, and writes nothing', async () => {
+    const full = new IamMemoryAdapter({ roles: [...GRANTABLE] })
     const adapter: IamMemoryAdapter = Object.assign(Object.create(full), { updateAssignmentScope: undefined })
-    // One of them stays, and of those that move one stands in the middle of the list and one at its end.
-    for (const role of ['viewer', 'admin', 'editor']) await full.assignRole('u1', role, fromScope)
-    const result = await new IamEngine({ adapter }).admin.moveRoleScopes([
-      { fromScope, roleId: 'admin', subjectId: 'u1', toScope: 'org-2' },
-      { fromScope, roleId: 'editor', subjectId: 'u1', toScope: 'org-2' },
-      { fromScope, roleId: 'admin', subjectId: 'u2', toScope: 'org-2' },
-    ])
-    expect(result.applied).toBe(3)
-    const held = async (id: string) => [
-      ...(await full.getSubjectRoles(id)).map((role) => ({ role, scope: undefined })),
-      ...(await full.getSubjectScopedRoles(id)),
-    ]
-    expect(await held('u1')).toEqual([
-      { role: 'viewer', scope: fromScope },
-      { role: 'admin', scope: 'org-2' },
-      { role: 'editor', scope: 'org-2' },
-    ])
-    expect(await held('u2')).toEqual([])
+    await full.assignRole('u1', 'admin')
+    await full.assignRole('u1', 'admin', 'org-1')
+
+    await expect(
+      new IamEngine({ adapter }).admin.moveRoleScopes([{ roleId: 'admin', subjectId: 'u1', toScope: 'org-2' }]),
+    ).rejects.toMatchObject({ code: 'IAM_ENGINE_SCOPE_MOVE_FAILED', meta: { reason: 'unscoped' } })
+    expect(await full.getSubjectRoles('u1')).toEqual(['admin'])
+    expect(await full.getSubjectScopedRoles('u1')).toEqual([{ role: 'admin', scope: 'org-1' }])
   })
 
   it.each([

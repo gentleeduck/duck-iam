@@ -1117,9 +1117,9 @@ the grant's attributes from `getSubjectScopedRoles`; and refuses with
 `IAM_ENGINE_SCOPE_MOVE_FAILED` before writing: `'time-boxed'` while
 `getSubjectGrantBoundary`, read before the grant, reports a window ahead, since
 no read answers which grant has it; `'window-unknown'` with no such method unless
-the adapter declares `storesGrantWindows: false`; `'also-scoped'` for an unscoped
-grant whose role the subject holds at a scope too, which the unscoped revoke would
-take. A failed re-grant throws the same code with the failure as `cause` after a
+the adapter declares `storesGrantWindows: false`; `'unscoped'` for any unscoped grant,
+as the revoke with no scope would take the role at every scope, and no read can
+show there is no scoped grant to lose. A failed re-grant throws the same code with the failure as `cause` after a
 `role.revoked` event. A refusal raised before any write (`refusedWrite`, a list
 of codes and of HTTP statuses) gets the old grant put back (`'restored'`, or
 `'lost'`). Any other failure may still land, so nothing is put back

@@ -47,12 +47,22 @@ async function holdings(a: AnyAdapter, subjectId: string) {
   return { global: (await a.getSubjectRoles(subjectId)).slice().sort(), scoped: await scopedRows(a, subjectId) }
 }
 
+/** What the engine can do over an adapter, where that differs between them. */
+export interface IEngineCapabilityOptions {
+  /**
+   * `false` for an adapter with no `updateAssignmentScope`: the engine refuses to move an unscoped grant there, as the
+   * revoke with no scope would take the role at every scope. Defaults to `true`.
+   */
+  readonly movesUnscopedGrants?: boolean
+}
+
 /**
  * Registers the engine-level capability suite for one adapter.
  * NOTE: the adapter must implement `getSubjectScopedRoles`; every scope assertion reads back through it.
  *
  * @param adapterName - Name used in describe blocks.
  * @param factory - Returns a fresh, empty adapter per call.
+ * @param options - What differs for this adapter; see {@link IEngineCapabilityOptions}.
  * @example
  * ```ts
  * runEngineCapabilityCompliance('MyAdapter', () => new MyAdapter({ ... }))
@@ -61,7 +71,20 @@ async function holdings(a: AnyAdapter, subjectId: string) {
 export function runEngineCapabilityCompliance(
   adapterName: string,
   factory: () => AnyAdapter | Promise<AnyAdapter>,
+  options: IEngineCapabilityOptions = {},
 ): void {
+  const movesUnscoped = options.movesUnscopedGrants !== false
+  /** Runs `move`, which moves an unscoped grant, or checks that the engine refuses it where it cannot. */
+  const unscopedMove = async (move: () => Promise<unknown>): Promise<void> => {
+    if (movesUnscoped) {
+      await move()
+      return
+    }
+    await expect(move()).rejects.toMatchObject({
+      code: 'IAM_ENGINE_SCOPE_MOVE_FAILED',
+      meta: { reason: 'unscoped' },
+    })
+  }
   describe(`IamEngine capability compliance: ${adapterName}`, () => {
     describe('admin.updateAssignmentScope', () => {
       it('moves a scoped assignment, leaving exactly one row', async () => {
@@ -150,9 +173,30 @@ export function runEngineCapabilityCompliance(
         const { adapter, engine } = await harness(factory)
         await adapter.assignRole('user-1', 'editor')
 
-        await engine.admin.updateAssignmentScope('user-1', 'editor', undefined, 'org-1')
+        await unscopedMove(() => engine.admin.updateAssignmentScope('user-1', 'editor', undefined, 'org-1'))
 
-        expect(await holdings(adapter, 'user-1')).toEqual({ global: [], scoped: [{ role: 'editor', scope: 'org-1' }] })
+        expect(await holdings(adapter, 'user-1')).toEqual(
+          movesUnscoped
+            ? { global: [], scoped: [{ role: 'editor', scope: 'org-1' }] }
+            : { global: ['editor'], scoped: [] },
+        )
+      })
+
+      it('narrowing a global grant keeps the scoped grants of that role', async () => {
+        const { adapter, engine } = await harness(factory)
+        await adapter.assignRole('user-1', 'editor')
+        await adapter.assignRole('user-1', 'editor', 'org-9')
+
+        await unscopedMove(() => engine.admin.updateAssignmentScope('user-1', 'editor', undefined, 'org-1'))
+
+        expect(await scopedRows(adapter, 'user-1')).toEqual(
+          movesUnscoped
+            ? [
+                { role: 'editor', scope: 'org-1' },
+                { role: 'editor', scope: 'org-9' },
+              ]
+            : [{ role: 'editor', scope: 'org-9' }],
+        )
       })
 
       it('an unscoped row is not what a scoped move is looking for', async () => {
@@ -181,7 +225,7 @@ export function runEngineCapabilityCompliance(
         await adapter.assignRole('user-1', 'viewer')
 
         await engine.admin.updateAssignmentScope('user-1', 'editor', 'org-1', 'org-1')
-        await engine.admin.updateAssignmentScope('user-1', 'viewer', undefined, undefined)
+        await unscopedMove(() => engine.admin.updateAssignmentScope('user-1', 'viewer', undefined, undefined))
 
         expect(await holdings(adapter, 'user-1')).toEqual({
           global: ['viewer'],

@@ -1553,7 +1553,7 @@ export function createAdmin<
   }
   /**
    * The grant the subject holds, with the attributes the adapter answers for it, or `null`, so a move never invents
-   * one. `alsoScoped` says an unscoped grant's role is held at a scope too.
+   * one.
    * SECURITY: a role list must be a list of ids, matched exactly. `'editor-in-chief'.includes('editor')` is a substring
    * test, so a role list answered as text moved, by granting it, a role the subject never held.
    */
@@ -1561,31 +1561,24 @@ export function createAdmin<
     subjectId: string,
     roleId: TRole,
     fromScope?: TScope,
-  ): Promise<{ attributes?: IamPrimitives.Attributes; alsoScoped: boolean } | null> => {
-    const ofRole = (
-      r: IamRequest.IScopedRole<TRole, TScope> | null | undefined,
-    ): r is IamRequest.IScopedRole<TRole, TScope> => typeof r === 'object' && r !== null && r.role === roleId
-    const asHeld = (rows: readonly IamRequest.IScopedRole<TRole, TScope>[] | null, alsoScoped: boolean) => {
-      const attributes = rows?.find((r) => ofRole(r) && r.scope === fromScope)?.attributes
-      return { alsoScoped, ...(attributes !== undefined && { attributes }) }
-    }
+  ): Promise<{ attributes?: IamPrimitives.Attributes } | null> => {
     if (fromScope === undefined) {
       const held: unknown = await run((o) => adapter.getSubjectRoles(subjectId, o), 'admin.getSubjectRoles')
       const problem = textListProblem('getSubjectRoles', held)
       if (problem !== undefined) throwIamError('IAM_VALIDATION_FAILED', { kind: 'request', issues: [problem] })
-      if (!(held as readonly string[]).some((id) => id === roleId)) return null
-      // An adapter may answer an unscoped grant's attributes among its scoped rows.
-      const rows = await scopedRowsOf(subjectId)
-      return asHeld(rows, rows?.some((r) => ofRole(r) && typeof r.scope === 'string') === true)
+      return (held as readonly string[]).some((id) => id === roleId) ? {} : null
     }
     // Unknowable without the scoped rows; guess "not held", since "held" would write a grant.
-    const rows = await scopedRowsOf(subjectId)
-    if (!rows?.some((r) => ofRole(r) && r.scope === fromScope)) return null
-    return asHeld(rows, false)
+    const row = (await scopedRowsOf(subjectId))?.find(
+      (r: IamRequest.IScopedRole<TRole, TScope> | null | undefined) =>
+        typeof r === 'object' && r !== null && r.role === roleId && r.scope === fromScope,
+    )
+    if (row === undefined) return null
+    return row.attributes === undefined ? {} : { attributes: row.attributes }
   }
   /** A move failed in a way the caller has to hear, with what went wrong under it. */
   const moveFailed = (
-    reason: 'time-boxed' | 'window-unknown' | 'also-scoped' | 'restored' | 'lost' | 'unsettled',
+    reason: 'time-boxed' | 'window-unknown' | 'unscoped' | 'restored' | 'lost' | 'unsettled',
     cause?: unknown,
   ): never => {
     const error = fail('IAM_ENGINE_SCOPE_MOVE_FAILED', { reason })
@@ -1620,12 +1613,13 @@ export function createAdmin<
         : undefined
       const held = await heldGrant(subjectId, roleId, fromScope)
       if (held === null) return
+      // SECURITY: a revoke with no scope takes the role at every scope, and only the unscoped grant is granted again,
+      // so a ban held at a scope too would be gone. No read can rule that out: one from a replica that is behind
+      // misses a ban granted a moment ago, and one granted after the read goes all the same.
+      if (fromScope === undefined) moveFailed('unscoped')
       if (windowAhead === true) moveFailed('time-boxed')
       // SECURITY: with no boundary to read, only an adapter that declares it keeps no windows says there is none.
       if (windowAhead === undefined && adapter.storesGrantWindows !== false) moveFailed('window-unknown')
-      // SECURITY: a revoke with no scope takes the role at every scope, and only the unscoped grant is granted again,
-      // so a ban held at a scope too would be gone.
-      if (held.alsoScoped) moveFailed('also-scoped')
       const grant = {
         ...(actor !== undefined && { actor }),
         ...(held.attributes !== undefined && { attributes: held.attributes }),

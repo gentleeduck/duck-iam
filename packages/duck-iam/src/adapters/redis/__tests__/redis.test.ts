@@ -309,6 +309,14 @@ class FakeCluster implements IamRedis.ILike {
       await server.hset(k, field, next)
       return 1
     }
+    // The scope move: ARGV[1] is added only when one of ARGV[2..] was there to remove, and the answer says which.
+    if (numkeys === 1 && script.includes("redis.call('SADD', KEYS[1], ARGV[1])")) {
+      const [key, target, ...sources] = keysAndArgs as [string, string, ...string[]]
+      const { server, k } = this.at(key)
+      if ((await server.srem(k, ...sources)) === 0) return 0
+      await server.sadd(k, target)
+      return 1
+    }
     const call = /^\s*return redis\.call\('(\w+)', KEYS\[1\](, ARGV\[1\])?\)\s*$/.exec(script)
     if (call === null || numkeys !== 1) throw new Error(`this fake runs one-call scripts only: ${script}`)
     const { server, k } = this.at(keysAndArgs[0]!)
@@ -2533,6 +2541,29 @@ describe('on a Cluster that reads from replicas, a read that a write depends on 
     expect(await adapter.getSubjectScopedRoles('user-0')).toEqual([])
   })
 
+  // SECURITY: with no in-place move, the engine read the grants through the cluster, from a replica that had not seen a
+  // scoped grant made a moment ago, and then revoked the role with no scope, which took that grant too.
+  it('a scope move of an unscoped grant keeps a scoped grant of the role the replicas have not seen', async () => {
+    const cluster = replicaReading('slave')
+    const { adapter } = setup(cluster)
+    await adapter.saveRole(ADMIN)
+    await adapter.assignRole('user-0', 'admin')
+    cluster.lagReplicas()
+    await adapter.assignRole('user-0', 'admin', 'org-1')
+    const { IamEngine } = await import('../../../core/engine')
+
+    await new IamEngine({ adapter }).admin.updateAssignmentScope('user-0', 'admin', undefined, 'org-2')
+
+    cluster.syncReplicas()
+    expect(await adapter.getSubjectRoles('user-0')).toEqual([])
+    expect(await adapter.getSubjectScopedRoles('user-0')).toEqual(
+      expect.arrayContaining([
+        { role: 'admin', scope: 'org-1' },
+        { role: 'admin', scope: 'org-2' },
+      ]),
+    )
+  })
+
   it('setSubjectAttributes merges into the attributes as last written, not a replica copy', async () => {
     const cluster = replicaReading('slave')
     const { adapter } = setup(cluster)
@@ -2666,5 +2697,80 @@ describe('iamRedisAdapter factory', () => {
     await adapter.saveRole({ id: 'viewer', name: 'Viewer', permissions: [] })
     await adapter.assignRole('user-1', 'viewer')
     expect(await adapter.getSubjectRoles('user-1')).toEqual(['viewer'])
+  })
+})
+
+// The adapter moves a grant itself: it takes away exactly the grant named, so a scoped grant of the role stays when an
+// unscoped one moves, and it learns whether the grant was there from that removal, not from a read.
+describe('updateAssignmentScope moves exactly the grant it names', () => {
+  it.each([
+    ['a client without eval', () => new AuthFakeRedis()],
+    ['a client with eval, in one script', () => new FakeCluster()],
+    ['a server that refuses EVAL', () => refusingEval()],
+  ] as const)('%s: an unscoped grant moves, and the scoped grants of the role stay', async (_label, client) => {
+    const { adapter } = setup(client())
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await adapter.saveRole(ADMIN)
+      await adapter.assignRole('user-0', 'admin')
+      await adapter.assignRole('user-0', 'admin', 'org-1')
+
+      expect(await adapter.updateAssignmentScope('user-0', 'admin', undefined, 'org-2')).toBe(true)
+
+      expect(await adapter.getSubjectRoles('user-0')).toEqual([])
+      expect((await adapter.getSubjectScopedRoles('user-0')).map((g) => g.scope).sort()).toEqual(['org-1', 'org-2'])
+      expect(await adapter.updateAssignmentScope('user-0', 'admin', undefined, 'org-3')).toBe(false)
+      expect((await adapter.getSubjectScopedRoles('user-0')).map((g) => g.scope).sort()).toEqual(['org-1', 'org-2'])
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('with eval, the move is one script', async () => {
+    const cluster = new FakeCluster()
+    const { adapter } = setup(cluster)
+    await adapter.saveRole(ADMIN)
+    await adapter.assignRole('user-0', 'admin', 'org-1')
+
+    await adapter.updateAssignmentScope('user-0', 'admin', 'org-1', 'org-2')
+
+    expect(cluster.evals.filter((s) => s.includes("redis.call('SADD', KEYS[1], ARGV[1])"))).toHaveLength(1)
+    expect(await adapter.getSubjectScopedRoles('user-0')).toEqual([{ role: 'admin', scope: 'org-2' }])
+  })
+
+  it('a server that refuses EVAL still moves the grant, and the adapter warns once', async () => {
+    const { adapter } = setup(refusingEval())
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await adapter.saveRole(ADMIN)
+      await adapter.assignRole('user-0', 'admin', 'org-1')
+      await adapter.updateAssignmentScope('user-0', 'admin', 'org-1', 'org-2')
+      await adapter.updateAssignmentScope('user-0', 'admin', 'org-2', 'org-3')
+
+      expect(await adapter.getSubjectScopedRoles('user-0')).toEqual([{ role: 'admin', scope: 'org-3' }])
+      expect(warn.mock.calls.filter((args) => String(args[0]).includes('updateAssignmentScope'))).toHaveLength(1)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('refuses a role that is not stored, and writes nothing', async () => {
+    const redis = new AuthFakeRedis()
+    const { adapter } = setup(redis)
+    await adapter.saveRole(ADMIN)
+    await adapter.assignRole('user-0', 'admin', 'org-1')
+    await redis.hdel('iam:roles', 'admin')
+
+    await expect(adapter.updateAssignmentScope('user-0', 'admin', 'org-1', 'org-2')).rejects.toThrow(
+      'IAM_ROLE_NOT_FOUND',
+    )
+    expect(await redis.smembers('iam:assignments:user-0')).toEqual(['admin\0org-1'])
+  })
+
+  it('refuses a role id with half of a surrogate pair, which would land on another role', async () => {
+    const { adapter } = setup(new AuthFakeRedis())
+    await expect(adapter.updateAssignmentScope('user-0', 'admin\uD800', 'org-1', 'org-2')).rejects.toThrow(
+      'IAM_REDIS_ASSIGNMENT_ENCODING_INVALID',
+    )
   })
 })
