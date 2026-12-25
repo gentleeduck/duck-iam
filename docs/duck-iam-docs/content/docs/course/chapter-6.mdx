@@ -151,17 +151,24 @@ Write `deny when environment.ip in BLOCKLIST` on a default wiring and it never f
 
     ```ts title="src/server.ts"
     import { iamAccessMiddleware } from '@gentleduck/iam/server/express'
+    import { IAM_UNKNOWN_RESOURCE } from '@gentleduck/iam/server/generic'
 
     app.use('/teams/:team', iamAccessMiddleware(engine, {
       getUserId: (req) => req.user?.id ?? null,
       getResource: (req) => {
         const parts = (req.path ?? '/').split('/').filter(Boolean)
-        return { type: parts[0] === 'documents' ? 'document' : 'team', id: parts[1], attributes: {} }
+        // Express matches routes in any case, so compare the segment in lower case. One no route here serves is
+        // checked as the token the engine refuses, never as the team.
+        const segment = parts[0]?.toLowerCase()
+        const type = segment === undefined ? 'team' : segment === 'documents' ? 'document' : IAM_UNKNOWN_RESOURCE
+        return { type, id: parts[1], attributes: {} }
       },
       getScope: (req) => req.params?.team,
       onDenied: (_req, res) => res.status(403).json({ error: 'Forbidden' }),
     }) as unknown as RequestHandler)
     ```
+
+    Express serves `/teams/acme.eng/DOCUMENTS/doc-3` from the documents routes. A `getResource` that compared the segment as written would check that request as the team, and no document policy would run: Bob would read Alice's draft. A segment the app has no route for, such as `members`, is checked as `unknown`, which the engine always refuses, so a route you add later is closed until you name it here.
   </Step>
 
   <Step>
