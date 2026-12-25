@@ -251,7 +251,9 @@ export function withIamAccess<
     // INFO: `getUserId` runs inside the shared check, like every other extractor, so a throwing `getUserId`
     // reaches `onError`.
     const result = await iamRunAccessCheck(req, getUserId, async (userId) => {
-      const params = ctx.params instanceof Promise ? await ctx.params : ctx.params
+      // SECURITY: any thenable, not only this realm's Promise: params from another realm or a polyfill was taken as the
+      // params themselves, so the check ran with no id and a deny keyed on the id missed it.
+      const params = isThenable(ctx.params) ? await ctx.params : ctx.params
       // SECURITY: an extractor typed as synchronous may still be async, in plain JavaScript or through a cast. The
       // engine took its promise for the scope, id or environment, and a rejection went unhandled, which stops the
       // process. Each answer is awaited when it is a promise, and at once, so a rejection reaches `onError`.
@@ -681,7 +683,7 @@ export function createIamAdminHandlers<
       if (!authz.ok) return authz.response
       let resolvedParams: P | undefined
       try {
-        resolvedParams = (ctx.params instanceof Promise ? await ctx.params : ctx.params) as P
+        resolvedParams = (isThenable(ctx.params) ? await ctx.params : ctx.params) as P
       } catch (err) {
         return onError(toError(err), req)
       }
@@ -749,7 +751,7 @@ export function createIamAdminHandlers<
       (_req, params) => params.id,
       async (req, ctx, _setTargetId, who) => {
         // Validated at the edge, like the other adapters, so the refusal does not depend on the storage adapter.
-        const params = ctx.params instanceof Promise ? await ctx.params : ctx.params
+        const params = isThenable(ctx.params) ? await ctx.params : ctx.params
         const body: unknown = await iamReadJsonBody(() => req.json())
         const scope = iamOptionalStringField(body, 'scope')
         await engine.admin.assignRole(
@@ -766,7 +768,7 @@ export function createIamAdminHandlers<
       'role-assignment',
       (_req, params) => params.id,
       async (_req, ctx, _setTargetId, who) => {
-        const params = ctx.params instanceof Promise ? await ctx.params : ctx.params
+        const params = isThenable(ctx.params) ? await ctx.params : ctx.params
         await engine.admin.revokeRole(
           iamRequirePathParam(params?.id, 'id'),
           iamAsRoleLiteral<TRole>(iamRequirePathParam(params?.roleId, 'roleId')),

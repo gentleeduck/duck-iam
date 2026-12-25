@@ -545,7 +545,7 @@ export const DELETE = withIamAccess(
 )
 ```
 
-`opts.getUserId` is **required** and the constructor throws without it: identity is never derived from request headers, because a header is caller-controlled. The resource id comes from `ctx.params.id` (awaited when it is a promise). 401 for no user, 403 for a denial, `onError` (default 500) for a throw.
+`opts.getUserId` is **required** and the constructor throws without it: identity is never derived from request headers, because a header is caller-controlled. The resource id comes from `ctx.params.id` (awaited when it is a thenable, not only when it is this realm's `Promise`: up to 6.0.0 params from another realm or a polyfill was read as the params themselves, and the check ran with no id; the admin handlers read their params the same way). 401 for no user, 403 for a denial, `onError` (default 500) for a throw.
 
 `getScope`, `getResourceId` and `getEnvironment` are typed as synchronous, here and in `createIamNextMiddleware`, but one can be `async` in plain JavaScript or through a cast. Each answer is checked with `isThenable` and awaited at once when it is a promise, as on Express and Hono. Up to 6.0.0 the engine took the promise for the scope, the id or the environment, and a rejection went unhandled, which stops the process.
 

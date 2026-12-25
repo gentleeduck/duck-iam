@@ -3,6 +3,7 @@ import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamEngine } from '../../../core/engine'
 import { hasIamErrorCode } from '../../../core/errors'
 import type { AccessControl } from '../../../core/types'
+import type { IamAdminAudit } from '../../generic'
 import { iamExtractEnvironment } from '../../generic'
 import {
   checkIamAccess,
@@ -97,6 +98,29 @@ describe('withIamAccess', () => {
     await wrapped(makeRequest({ method: 'DELETE' }), { params: Promise.resolve({ id: '99' }) })
     expect(can.mock.calls[0]?.[2]?.id).toBe('99')
     can.mockRestore()
+  })
+
+  // SECURITY: params from another realm or a polyfill is a thenable, not this realm's Promise. It was taken as the
+  // params themselves, so the check ran with no id and a deny keyed on the id missed it.
+  it('awaits params that are a thenable but not a native Promise', async () => {
+    const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+    const handler = vi.fn(async (_req: Request, _ctx: unknown) => Response.json({ ok: true }))
+    const wrapped = withIamAccess(engine, 'delete', 'post', handler, { getUserId: () => 'u' })
+    const thenable = { then: (resolve: (p: { id: string }) => void) => resolve({ id: '99' }) }
+    await wrapped(makeRequest({ method: 'DELETE' }), { params: thenable as never })
+    expect(can.mock.calls[0]?.[2]?.id).toBe('99')
+    can.mockRestore()
+  })
+
+  it('a thenable params that rejects reaches onError, and the handler does not run', async () => {
+    const handler = vi.fn(async () => Response.json({ ok: true }))
+    const onError = vi.fn(() => Response.json({ error: 'x' }, { status: 500 }))
+    const wrapped = withIamAccess(engine, 'delete', 'post', handler, { getUserId: () => 'user-editor', onError })
+    const thenable = { then: (_resolve: unknown, reject: (e: Error) => void) => reject(new Error('params failed')) }
+    const res = await wrapped(makeRequest({ method: 'DELETE' }), { params: thenable as never })
+    expect(res.status).toBe(500)
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(handler).not.toHaveBeenCalled()
   })
 
   it('passes scope option', async () => {
@@ -296,6 +320,30 @@ describe('createIamAdminHandlers onAdminMutation', () => {
         expect(err.meta).toEqual({ framework: 'next', fn: 'createIamAdminHandlers' })
       }
     }
+  })
+
+  it('awaits params that are a thenable but not a native Promise, for the write and its audit event', async () => {
+    const engine = makeEngine()
+    const revoke = vi.spyOn(engine.admin, 'revokeRole').mockResolvedValue(undefined)
+    const events: IamAdminAudit.IEvent[] = []
+    const h = createIamAdminHandlers(engine, {
+      authorize: () => true,
+      csrfCheck: false,
+      onAdminMutation: (e) => {
+        events.push(e)
+      },
+    })
+    const thenable = { then: (resolve: (p: object) => void) => resolve({ id: 'user-viewer', roleId: 'viewer' }) }
+    const res = await h.revokeRole(
+      makeAdminReq({ method: 'DELETE', url: 'https://example.com/api/admin/subjects/user-viewer/roles/viewer' }),
+      {
+        params: thenable as never,
+      },
+    )
+    await flushMicrotasks()
+    expect(res.status).toBe(200)
+    expect(revoke).toHaveBeenCalledWith('user-viewer', 'viewer', undefined, {})
+    expect(events.map((e) => e.targetId)).toEqual(['user-viewer'])
   })
 
   it('csrfCheck rejecting blocks mutation with 403, authorize never called', async () => {

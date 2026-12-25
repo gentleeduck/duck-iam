@@ -93,3 +93,8 @@ it off with no notice, and `true` refused every request. Now a function is the c
 leaving it out or passing `true` gives the default. Any other value throws `IAM_SERVER_OPTION_INVALID` when the
 router is built, so the app does not start with it. If your app fails to start after the upgrade, pass a function or
 `false`.
+
+**Next awaits route params that are any thenable.** `withIamAccess` and the admin handlers awaited `ctx.params` only
+when it was this realm's `Promise`. Params from another realm or a polyfill were read as the params themselves, so
+`withIamAccess` checked the request with no id, and a deny keyed on the id did not apply. No supported Next sends
+such params, so this is hardening. Any thenable is now awaited, and one that rejects reaches `onError`.
