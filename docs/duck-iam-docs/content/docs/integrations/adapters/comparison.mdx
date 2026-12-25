@@ -36,8 +36,9 @@ This table is `src/adapters/__compliance__/optional-support.ts`, which is declar
 | `withClient` | no | no | yes | yes | no | no |
 | `assertWritableId` | no | no | yes | yes | no | yes |
 | `assertWritableRow` | no | no | yes | yes | no | no |
+| `idsKeptAsOne` | no | no | yes | yes | no | no |
 
-Three of the six exist on Drizzle alone, because only its schema carries `starts_at` / `expires_at` and only it writes a batch as one statement.
+Two exist on Drizzle alone: `getSubjectGrantBoundary`, because only its schema carries `starts_at` / `expires_at`, and `revokeRoleMany`, since only it revokes a batch as one statement.
 
 Notes on the sharp bits:
 
@@ -118,15 +119,16 @@ Engine, builder, server middleware, and client code are unchanged - only the con
   <AccordionItem value="how-many-methods">
     <AccordionTrigger>How many methods does an adapter have to implement?</AccordionTrigger>
     <AccordionContent className="text-muted-foreground">
-      Twenty-one exist; thirteen are required. The eight optional ones are
+      Twenty-two exist; thirteen are required. The nine optional ones are
       <code className="rounded bg-muted px-2 py-1">getSubjectScopedRoles</code>,
       <code className="rounded bg-muted px-2 py-1">updateAssignmentScope</code>,
       <code className="rounded bg-muted px-2 py-1">getSubjectGrantBoundary</code>,
       <code className="rounded bg-muted px-2 py-1">assignRoleMany</code>,
       <code className="rounded bg-muted px-2 py-1">revokeRoleMany</code>,
       <code className="rounded bg-muted px-2 py-1">withClient</code>,
-      <code className="rounded bg-muted px-2 py-1">assertWritableId</code> and
-      <code className="rounded bg-muted px-2 py-1">assertWritableRow</code>.
+      <code className="rounded bg-muted px-2 py-1">assertWritableId</code>,
+      <code className="rounded bg-muted px-2 py-1">assertWritableRow</code> and
+      <code className="rounded bg-muted px-2 py-1">idsKeptAsOne</code>.
     </AccordionContent>
   </AccordionItem>
 

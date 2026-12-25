@@ -28,6 +28,7 @@ export interface IAdapter<TAction, TResource, TRole, TScope>
   withClient?(client: unknown): IAdapter<TAction, TResource, TRole, TScope>
   assertWritableId?(kind: 'policy' | 'role', id: string): void | Promise<void>
   assertWritableRow?(kind: 'policy' | 'role', row: IPolicy | IRole, opts?: IActorOptions): void | Promise<void>
+  idsKeptAsOne?(kind: 'policy' | 'role', ids: readonly string[]): Promise<IIdsKeptAsOne | undefined>
 }
 ```
 
@@ -61,6 +62,7 @@ compatibility and name the parameter `_opts` to say so.
 | `withClient` | `(client: unknown) => IAdapter` | optional | Re-binds to a driver handle, typically a transaction. Absent means `IamEngine.withTransaction` throws rather than silently writing outside the caller's transaction. |
 | `assertWritableId` | `(kind: 'policy' \| 'role', id: string) => void \| Promise<void>` | optional | Throws, as the writes would, for an id the adapter cannot write. `engine.admin.import` asks it of every id it would save or delete before its first write, and awaits it (`assertWritableRows`), so such an id cannot stop an import halfway. `IamHttpAdapter` refuses what `segment` refuses; drizzle and prisma refuse an id longer than its column, or on Postgres over the 2,692 bytes a btree key holds (`shared/store-limits.ts`). |
 | `assertWritableRow` | `(kind: 'policy' \| 'role', row, opts?: IActorOptions) => void \| Promise<void>` | optional | Throws, as the save would with `opts`, for a row the adapter cannot keep as it is. `import` asks it of every row it would save, before its first write, with the import's actor, and awaits it. drizzle runs `_assertFits` on the id, name, description, role scope and actor, the Postgres key limit on a role scope (`idx_iam_roles_scope`), and on MySQL the 100-level `JSON` depth (`shared/store-limits.ts`); prisma refuses on MySQL, or a provider the client does not name, any of those text values over 191 characters and the same depth, and on Postgres the key limit on an id or a role scope. |
+| `idsKeptAsOne` | `(kind: 'policy' \| 'role', ids: readonly string[]) => Promise<IIdsKeptAsOne \| undefined>` | optional | The first of the ids an import writes that the store keeps as one with an earlier one (`with`: its index) or with a row of another spelling (`with: 'stored'`). `engine.admin.import` asks it before its first write and refuses with `IAM_ENGINE_PARAM_INVALID`, `reason: 'collides'`, naming both rows. |
 
 Indices rather than rows from `assignRoleMany` so two rows asking for the same
 write stay distinguishable; `core/batch`'s `creditWrites` credits a write to the
@@ -82,9 +84,10 @@ matrix. It is *declared*, not derived from the instances:
 | `withClient` | — | — | — | — | yes | yes |
 | `assertWritableId` | — | — | yes | — | yes | yes |
 | `assertWritableRow` | — | — | — | — | yes | yes |
+| `idsKeptAsOne` | — | — | — | — | yes | yes |
 
-Three of the seven exist on drizzle alone, because only its schema carries
-`starts_at` / `expires_at` and only it has batch writes.
+Two exist on drizzle alone: `getSubjectGrantBoundary`, because only its schema
+carries `starts_at` / `expires_at`, and `revokeRoleMany`.
 
 `updateAssignmentScope`, `assignRoleMany` and `revokeRoleMany` are optimisations
 the engine falls back for — revoke-then-assign, and a per-row loop — so the
@@ -226,11 +229,11 @@ read-back does run, `requireScoped(a)` throws loudly if a declared
 `getSubjectScopedRoles` is absent, rather than letting the assertion evaporate —
 the same drift, one level down.
 
-`getSubjectGrantBoundary`, `withClient`, `assertWritableId` and
-`assertWritableRow` are in `OPTIONAL_METHODS` but gated by no clause in either
-suite; the matrix test asserts that exclusion explicitly. The last two are
-covered by `import-validates-before-write`, `http-path-segments` and the drizzle
-and prisma suites.
+`getSubjectGrantBoundary`, `withClient`, `assertWritableId`,
+`assertWritableRow` and `idsKeptAsOne` are in `OPTIONAL_METHODS` but gated by no
+clause in either suite; the matrix test asserts that exclusion explicitly. The
+last three are covered by `import-validates-before-write`, `http-path-segments`
+and the drizzle and prisma suites.
 They are covered elsewhere — `grant-expiry-vs-cache` and the drizzle suites for
 the boundary, `drizzle/__tests__/with-client` and
 `prisma/__tests__/prisma-with-client` for the client re-bind.
@@ -282,6 +285,9 @@ runAdapterCompliance('MyAdapter', () => new MyAdapter({ /* fresh store */ }), {
     assignRoleMany: false,
     revokeRoleMany: false,
     withClient: false,
+    assertWritableId: false,
+    assertWritableRow: false,
+    idsKeptAsOne: false,
   },
 })
 

@@ -56,6 +56,15 @@ export namespace IamAdapter {
    * Names who is performing a write; fills `created_by` / `updated_by` where the schema has them.
    * Adapters without those columns ignore it, since the mutation event carries the actor anyway.
    */
+  /**
+   * Of the ids handed to {@link IAdapter.idsKeptAsOne}, the first one the store keeps as one with another: `with` is the
+   * index of an earlier one of them, or `'stored'` for a row stored under another spelling of it.
+   */
+  export interface IIdsKeptAsOne {
+    readonly index: number
+    readonly with: number | 'stored'
+  }
+
   export interface IActorOptions {
     readonly actor?: string
   }
@@ -214,5 +223,14 @@ export namespace IamAdapter {
       row: AccessControl.IPolicy<TAction, TResource, TRole> | AccessControl.IRole<TAction, TResource, TRole, TScope>,
       opts?: IActorOptions,
     ): void | Promise<void>
+    /**
+     * Of `ids`, the policy or role ids an import writes, each once, the first the store keeps as one with another, as
+     * `admin` and `ADMIN` on a column that ignores case: an earlier one of `ids`, or a row stored under another spelling.
+     * `undefined` when it keeps each apart. A save refuses such an id, so the import stopped there with the rows before
+     * it written. `engine.admin.import` asks it of the policies and then the roles before its first write, and refuses
+     * with `IAM_ENGINE_PARAM_INVALID` (`reason: 'collides'`) naming both rows. An adapter whose ids compare exactly
+     * omits it.
+     */
+    idsKeptAsOne?(kind: 'policy' | 'role', ids: readonly string[]): Promise<IIdsKeptAsOne | undefined>
   }
 }

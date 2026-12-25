@@ -1664,6 +1664,43 @@ describe('IamDrizzleAdapter', () => {
         })
       })
 
+      it('asks MySQL to compare the ids of an import, and the stored ids, under the id column collation', async () => {
+        const sent: { params: unknown[]; sql: string }[] = []
+        const adapter = new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>({
+          db: mysqlProxy(async (sql, params) => {
+            if (sql.includes('@@character_set_client')) return { rows: [UTF8MB4_ROW] }
+            sent.push({ params, sql })
+            if (sql.includes('information_schema')) return { rows: [['utf8mb4', 'utf8mb4_bin']] }
+            if (sql.includes('inner join'))
+              return {
+                rows: [
+                  [0, 'viewer'],
+                  [1, 'Editor '],
+                ],
+              }
+            return { rows: [] }
+          }),
+          dialect: 'mysql',
+          ops: { and, eq, isNull, or },
+          tables: { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles },
+        })
+        expect(await adapter.idsKeptAsOne('role', ['viewer', 'editor'])).toEqual({ index: 1, with: 'stored' })
+        expect(sent).toEqual([
+          {
+            params: ['iam_roles', 'id'],
+            sql: 'select character_set_name, collation_name from information_schema.columns where table_schema = database() and table_name = ? and column_name = ?',
+          },
+          {
+            params: ['viewer', 0, 'editor', 1, 1],
+            sql: 'select min(i), max(i) from (select ? as v, ? as i union all select ?, ?) as t group by convert(v using utf8mb4) collate utf8mb4_bin having count(*) > 1 limit ?',
+          },
+          {
+            params: ['viewer', 0, 'editor', 1],
+            sql: 'select t.i, `iam_roles`.`id` from (select ? as v, ? as i union all select ?, ?) as t inner join `iam_roles` on `iam_roles`.`id` = convert(t.v using utf8mb4) collate utf8mb4_bin',
+          },
+        ])
+      })
+
       // SECURITY: mysql2 sends text in the connection's charset. latin1 kept the low byte of each code unit, so a grant
       // landed under another id, and every non-ASCII character of a JSON column read back as U+FFFD, so a deny on it
       // stopped applying.

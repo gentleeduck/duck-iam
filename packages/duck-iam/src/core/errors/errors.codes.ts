@@ -67,6 +67,11 @@ export const IAM_ERRORS = {
     reason: 'empty' | 'too-long' | 'collides'
     got?: string
     length?: number
+    /**
+     * For an import's `'collides'`, the other row the store keeps as one with `name`: its place in the snapshot, as
+     * `policies[0].id`, or `'stored'` for a row stored under another spelling. Never the id itself.
+     */
+    with?: string
   }>(400),
   IAM_ENGINE_ATTRIBUTES_PARAM_INVALID: detail<{
     /** `'too-deep'` is no longer raised: a value nested past a flat record is `'not-storable'`. */

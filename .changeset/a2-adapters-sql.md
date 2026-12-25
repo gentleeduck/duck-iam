@@ -50,6 +50,17 @@ implement both. A Postgres `text` id is no longer quite free of a length limit: 
 UTF-8 is refused. A refused row is named by its place, such as `policies[37].name`, so `IAM_ENGINE_PARAM_INVALID`
 names `roles[3].id` where it named `id`. Every save refuses a role or policy `description` that is not text.
 
+**An import refuses ids the store keeps as one before it writes.** A save on Drizzle with MySQL, and on Prisma, refuses an
+id while another spelling of it is stored. So an import that brought `p1` and `P1`, or `EDITOR` where `editor` was
+stored, stopped at that save with the rows before it written, and in replace mode after its first deletes. Adapters
+gain an optional `idsKeptAsOne`, which the import asks before its first write, and it refuses with
+`IAM_ENGINE_PARAM_INVALID`, `reason: 'collides'`, `name` the row and `with` the other row's place or `'stored'`. Drizzle
+on MySQL asks the database for both cases, under the column's collation, in two statements a kind. Prisma asks only
+for a stored row, one `findUnique` an id, so two ids of one snapshot that fold together still stop the import at the
+second save; run such an import in `withTransaction`. Drizzle on Postgres and SQLite, and the other adapters, compare
+ids exactly and do not ask. In replace mode a stored row of another spelling is refused even when the import would
+delete it first: delete it, then import.
+
 **A batch grant with an unknown role writes nothing.** This is a security weakness that 6.0.0 has. On every adapter
 but Drizzle the engine writes `assignRoles` row by row, so a row whose role was not stored threw after the rows
 before it had landed. The engine now asks `getRole` once per role of the batch and refuses with `IAM_ROLE_NOT_FOUND`

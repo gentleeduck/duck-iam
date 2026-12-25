@@ -347,6 +347,24 @@ export class IamPrismaAdapter<
       throwIamError('IAM_ENGINE_PARAM_INVALID', { name, reason: 'too-long', length: value.length })
   }
 
+  /**
+   * The first of `ids` stored under another spelling, as `editor` for `EDITOR` on a column that folds: the database
+   * compares each, as `findUnique` does for a save. Two of `ids` that fold together are not found here, since nothing
+   * of either is stored: the second save refuses its id, and only a transaction undoes the rows before it.
+   * SECURITY: a save refuses an id while another spelling of it is stored, so an import that brought such an id stopped
+   * at that save, with the rows before it written. `engine.admin.import` asks it before its first write.
+   * PERF: one `findUnique` an id, on every provider, since a `citext` column folds on Postgres too.
+   */
+  async idsKeptAsOne(kind: 'policy' | 'role', ids: readonly string[]): Promise<IamAdapter.IIdsKeptAsOne | undefined> {
+    const model: IamPrisma.IModelOps<{ readonly id: string }> =
+      kind === 'policy' ? this._prisma.accessPolicy : this._prisma.accessRole
+    for (const [index, id] of ids.entries()) {
+      const row = await model.findUnique({ where: { id } })
+      if (row !== null && !iamIsSameStoredId(row.id, id)) return { index, with: 'stored' }
+    }
+    return undefined
+  }
+
   /** Re-creates this adapter on `client`, e.g. the `tx` from `$transaction(async (tx) => ...)`. */
   withClient(client: unknown): IamPrismaAdapter<TAction, TResource, TRole, TScope, TPrisma> {
     return new IamPrismaAdapter<TAction, TResource, TRole, TScope, TPrisma>(client as TPrisma)

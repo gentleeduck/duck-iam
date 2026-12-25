@@ -1962,7 +1962,10 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   prisma refuse a value longer than its column), the stale ids too in `replace`
   mode, and the result
   through `assertStoreFits`. A snapshot any of them refuses leaves the store as
-  it was. A refusal names the row by its place, as `policies[37].name`.
+  it was. A refusal names the row by its place, as `policies[37].name`. Then
+  `assertIdsApart` asks the adapter's `idsKeptAsOne`, once a kind with each id at
+  its last row, and refuses ids the store keeps as one with `IAM_ENGINE_PARAM_INVALID`
+  (`reason: 'collides'`, `with` the other row's place or `'stored'`).
   Interleaving meant an invalid row halfway through left the store
   half-applied, and in `replace` mode the deletions had already landed, so deny
   policies could be gone with nothing written back.

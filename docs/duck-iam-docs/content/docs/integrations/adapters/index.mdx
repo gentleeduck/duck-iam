@@ -64,6 +64,7 @@ export interface IAdapter<
     row: AccessControl.IPolicy | AccessControl.IRole,
     opts?: IActorOptions,
   ): void | Promise<void>
+  idsKeptAsOne?(kind: 'policy' | 'role', ids: readonly string[]): Promise<IIdsKeptAsOne | undefined>
 }
 ```
 
@@ -92,6 +93,7 @@ Every read method takes an optional `IamAdapter.IReadOptions` - currently just `
 | `withClient?(client)` | optional | `IAdapter` | Re-bind to a driver handle, typically a transaction. Returns a **new** adapter; the original keeps writing to its own client. |
 | `assertWritableId?(kind, id)` | optional | `void`, or a promise of it | Throws for a policy or role id the adapter cannot write. `import` asks it of every id before its first write, and awaits it. The HTTP, Drizzle and Prisma adapters have one. |
 | `assertWritableRow?(kind, row, opts?)` | optional | `void`, or a promise of it | Throws for a policy or role the adapter cannot keep as it is, such as a MySQL name or actor over 191 characters. `import` asks it of every row before its first write, with the import's actor, and awaits it. The Drizzle and Prisma adapters have one. |
+| `idsKeptAsOne?(kind, ids)` | optional | `{ index, with }`, or `undefined` | The first of the ids an import writes that the store keeps as one with an earlier one or with a row of another spelling, as `admin` and `ADMIN` on a column that ignores case. `import` asks it before its first write. The Drizzle and Prisma adapters have one. |
 | `getSubjectAttributes(subjectId, opts?)` | yes | `IamPrimitives.Attributes` | `{}` for an unknown subject. Throw on a corrupt stored blob rather than returning `{}`. |
 | `setSubjectAttributes(subjectId, attrs, opts?)` | yes | `void` | **Merge**, never replace. Keys absent from `attrs` survive. |
 

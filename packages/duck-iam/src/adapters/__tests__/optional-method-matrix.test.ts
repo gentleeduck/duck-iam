@@ -44,12 +44,12 @@ describe('the optional-method support matrix is what the adapters actually imple
     const src = (await read('compliance.ts')) + (await read('engine-capability.ts'))
     const gated = new Set([...src.matchAll(/supports\.([A-Za-z]+)\)/g)].map((m) => m[1]))
     const fallbacks = ['updateAssignmentScope', 'assignRoleMany', 'revokeRoleMany']
-    const ungated = ['getSubjectGrantBoundary', 'withClient', 'assertWritableId', 'assertWritableRow']
+    const ungated = ['getSubjectGrantBoundary', 'withClient', 'assertWritableId', 'assertWritableRow', 'idsKeptAsOne']
     expect([...gated].sort()).toEqual([...OPTIONAL].filter((m) => !ungated.includes(m)).sort())
     // `getSubjectGrantBoundary` (see `grant-expiry-vs-cache`, drizzle suites) and `withClient` (see the
     // `with-client` tests) have no engine fallback, so no compliance clause gates on them. Nor do `assertWritableId`
     // and `assertWritableRow`, which `import-validates-before-write`, `http-path-segments` and the drizzle and prisma
-    // suites test.
+    // suites test, nor `idsKeptAsOne`, which `import-validates-before-write` and the drizzle and prisma suites test.
     expect(fallbacks.every((m) => gated.has(m))).toBe(true)
   })
 })

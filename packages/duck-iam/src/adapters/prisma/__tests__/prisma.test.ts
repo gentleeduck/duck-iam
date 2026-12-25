@@ -1590,6 +1590,36 @@ describe('a grant batch on a database that compares ids without case or accents'
   })
 })
 
+// SECURITY: a save refuses an id while another spelling of it is stored, on a column that folds. An import that brought
+// `EDITOR` where `editor` was stored stopped at that save, with the policies before it written.
+describe('an import of an id stored under another spelling, on a database that compares ids without case', () => {
+  it.each(['merge', 'replace'] as const)('in %s mode, is refused before any write, naming the row', async (mode) => {
+    const mock = makePrismaMock({ folds: true })
+    const adapter = new IamPrismaAdapter(mock)
+    await adapter.saveRole({ id: 'editor', name: 'Editor', permissions: [] })
+    await adapter.savePolicy({ algorithm: 'deny-overrides', id: 'kept', name: 'Kept', rules: [] })
+    const engine = new IamEngine({ adapter })
+    const before = JSON.stringify([await mock.accessPolicy.findMany(), await mock.accessRole.findMany()])
+    const err = await engine.admin
+      .import(
+        {
+          policies: [{ algorithm: 'deny-overrides', id: 'p1', name: 'P1', rules: [] }],
+          exportedAt: '2026-12-25T00:00:00.000Z',
+          roles: [{ id: 'EDITOR', name: 'Editor', permissions: [] }],
+          schemaVersion: 1,
+        },
+        { mode },
+      )
+      .catch((e: unknown) => e)
+    expect(hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') && err.meta).toEqual({
+      name: 'roles[0].id',
+      reason: 'collides',
+      with: 'stored',
+    })
+    expect(JSON.stringify([await mock.accessPolicy.findMany(), await mock.accessRole.findMany()])).toBe(before)
+  })
+})
+
 // SECURITY: `import` asks these of every row before its first write. On the MySQL tables Prisma makes, every `String`
 // is `varchar(191)`, so a longer id, name, description or scope stopped the import at its write.
 describe('assertWritableId and assertWritableRow, on the provider the client names', () => {

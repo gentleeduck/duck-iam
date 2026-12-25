@@ -90,6 +90,8 @@ export namespace IamAdapter {
       row: AccessControl.IPolicy | AccessControl.IRole,
       opts?: IActorOptions,
     ): void | Promise<void>
+    /** The first of `ids` your store keeps as one with another. `import` asks it before its first write. */
+    idsKeptAsOne?(kind: 'policy' | 'role', ids: readonly string[]): Promise<IIdsKeptAsOne | undefined>
   }
 }
 ```
@@ -120,6 +122,7 @@ export namespace IamAdapter {
 | `withClient?(client)` | optional | `IAdapter` | Re-make this adapter against an opaque driver handle, keeping every other config field. Return a **new** adapter; a `return this` still commits inside a rolled-back transaction. Absent means `engine.withTransaction` throws `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL`. | — |
 | `assertWritableId?(kind, id)` | optional | `void`, or a promise of it | Throw, as your writes would, for a policy or role id your store cannot write, such as one with a `/` for a REST path. `engine.admin.import` asks it of every id it would save or delete before its first write, and awaits it, so such an id cannot stop the import halfway. Leave it out when your store writes any id the validator takes. | The error your writes throw for that id. |
 | `assertWritableRow?(kind, row, opts?)` | optional | `void`, or a promise of it | Throw, as your save would with `opts`, for a policy or role your store cannot keep as it is, such as a name or an actor longer than its column, or JSON nested deeper than it keeps. `engine.admin.import` asks it of every row it would save before its first write, with the import's actor, and awaits it. Leave it out when your store keeps every row the validator takes. | The error your writes throw for that row. |
+| `idsKeptAsOne?(kind, ids)` | optional | `{ index, with }`, or `undefined` | For a store whose ids compare as one, as `admin` and `ADMIN` on a column that ignores case: of `ids`, each policy or role id an import writes, the first one the store keeps as one with an earlier one of `ids` (`with` is its index) or with a row stored under another spelling (`with: 'stored'`). `engine.admin.import` asks it before its first write and refuses with `IAM_ENGINE_PARAM_INVALID` (`reason: 'collides'`) naming both rows. Omit it when your ids compare exactly. | Backend failure. |
 | `getSubjectAttributes(subjectId, opts?)` | yes | `Attributes` | `{}` for an unknown subject. Return a fresh object, the engine may hold on to it. An answer that is not an object, such as `null`, text, a list or a `Map`, is refused with `IAM_VALIDATION_FAILED`, and the subject's checks deny. | Backend failure, or a corrupt stored blob (built-ins throw rather than return `{}` so a bad row does not silently widen access). |
 | `setSubjectAttributes(subjectId, attrs, opts?)` | yes | `void` | **Merge**, do not replace: keys absent from `attrs` survive, keys present are overwritten. A `null` value clears that key from the policy's point of view. | Backend failure, or an `attrs` that is not an object. |
 
@@ -409,13 +412,14 @@ runAdapterCompliance('DynamoAdapter', () => new DynamoAdapter(makeLocalDoc(), 'i
     withClient: false,
     assertWritableId: false,
     assertWritableRow: false,
+    idsKeptAsOne: false,
   },
 })
 
 runEngineCapabilityCompliance('DynamoAdapter', () => new DynamoAdapter(makeLocalDoc(), 'iam-test'))
 ```
 
-`supports` decides which clauses are *registered*, and it is declared rather than probed. Declaring `true` for a method you do not implement fails in that method's clauses; declaring `false` for one you do implement leaves it untested. No clause covers `getSubjectGrantBoundary`, `withClient`, `assertWritableId` or `assertWritableRow`, so test those four yourself. The second suite wraps your adapter in an `IamEngine` and asserts `admin.updateAssignmentScope`, `moveRoleScopes`, `assignRoles` and `revokeRoles` - every clause runs on every adapter, because the engine falls back for the three optional writes. Without `updateAssignmentScope` the engine refuses to move an unscoped grant, so pass `{ movesUnscopedGrants: false }` as its third argument, and those clauses assert the refusal.
+`supports` decides which clauses are *registered*, and it is declared rather than probed. Declaring `true` for a method you do not implement fails in that method's clauses; declaring `false` for one you do implement leaves it untested. No clause covers `getSubjectGrantBoundary`, `withClient`, `assertWritableId`, `assertWritableRow` or `idsKeptAsOne`, so test those five yourself. The second suite wraps your adapter in an `IamEngine` and asserts `admin.updateAssignmentScope`, `moveRoleScopes`, `assignRoles` and `revokeRoles` - every clause runs on every adapter, because the engine falls back for the three optional writes. Without `updateAssignmentScope` the engine refuses to move an unscoped grant, so pass `{ movesUnscopedGrants: false }` as its third argument, and those clauses assert the refusal.
 
 The suite asserts the contracts above with a real sequence of calls:
 

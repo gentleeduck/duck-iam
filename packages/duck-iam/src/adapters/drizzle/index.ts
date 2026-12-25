@@ -590,19 +590,28 @@ export class IamDrizzleAdapter<
     return this._charsetCheck
   }
 
-  /** The subject column's character set and collation on MySQL, read once; `null` where the server names none. */
-  private _subjectCollation: Promise<{ charset: string; collation: string } | null> | undefined
+  /** Each column's character set and collation on MySQL, read once; `null` where the server names none. */
+  private readonly _collations = new Map<string, Promise<{ charset: string; collation: string } | null>>()
 
-  /** Reads {@link IamDrizzleAdapter._subjectCollation} from `information_schema`, again after a failed read. */
-  private _readSubjectCollation(): Promise<{ charset: string; collation: string } | null> {
-    this._subjectCollation ??= (async () => {
-      const table = this._t.assignments
+  /**
+   * Reads the character set and collation of `key`'s column of `table` from `information_schema`, once per column, and
+   * again after a failed read. See {@link IamDrizzleAdapter._collations}.
+   */
+  private _readCollation(
+    table: IamDrizzle.DrizzleTable,
+    key: 'id' | 'subjectId',
+  ): Promise<{ charset: string; collation: string } | null> {
+    const column: { name: string } = table[key]
+    const at = `${getTableName(table)}.${column.name}`
+    const known = this._collations.get(at)
+    if (known !== undefined) return known
+    const reading = (async () => {
       const schema: unknown = Reflect.get(table, Symbol.for('drizzle:Schema'))
       const found: { charset: unknown; collation: unknown }[] = await this._db
         .select({ charset: sql`character_set_name`, collation: sql`collation_name` })
         .from(sql`information_schema.columns`)
         .where(
-          sql`table_schema = ${typeof schema === 'string' ? schema : sql`database()`} and table_name = ${getTableName(table)} and column_name = ${table.subjectId.name}`,
+          sql`table_schema = ${typeof schema === 'string' ? schema : sql`database()`} and table_name = ${getTableName(table)} and column_name = ${column.name}`,
         )
       const [row] = found
       const name = /^\w+$/
@@ -611,10 +620,61 @@ export class IamDrizzleAdapter<
         ? { charset: row.charset, collation: row.collation }
         : null
     })().catch((err: unknown) => {
-      this._subjectCollation = undefined
+      this._collations.delete(at)
       throw err
     })
-    return this._subjectCollation
+    this._collations.set(at, reading)
+    return reading
+  }
+
+  /** `ids` as a derived table of `v`, the id, and `i`, its index, for MySQL to compare. */
+  private _idsAsRows(ids: readonly string[]): SQL {
+    return sql.join(
+      ids.map((id, i) => (i === 0 ? sql`select ${id} as v, ${i} as i` : sql`select ${id}, ${i}`)),
+      sql` union all `,
+    )
+  }
+
+  /**
+   * On MySQL, the first of `ids` the id column of `kind`'s table keeps as one with another: an earlier one of `ids`,
+   * or a row stored under another spelling. The database compares them, under the column's own collation, which is
+   * read once from `information_schema`. A column whose collation the server does not name is refused.
+   * SECURITY: a save refuses an id while another spelling of it is stored, so an import that brought `p1` and `P1`, or
+   * `EDITOR` where `editor` was stored, stopped at that save with the rows before it written. `engine.admin.import`
+   * asks it before its first write.
+   * PERF: two statements a kind, only on MySQL. Postgres and SQLite compare ids as their column does, exactly in the
+   * shipped schema.
+   */
+  async idsKeptAsOne(kind: 'policy' | 'role', ids: readonly string[]): Promise<IamAdapter.IIdsKeptAsOne | undefined> {
+    if (!this._exactIds || ids.length === 0) return undefined
+    if (!this._charsetOk) await this._assertCharset()
+    const table = kind === 'policy' ? this._t.policies : this._t.roles
+    const column = await this._readCollation(table, 'id')
+    if (column === null) return iamRefuseOtherSpelling('id')
+    const folded = (value: SQL): SQL =>
+      sql`convert(${value} using ${sql.raw(column.charset)}) collate ${sql.raw(column.collation)}`
+    if (ids.length > 1) {
+      const together: { first: unknown; last: unknown }[] = await this._db
+        .select({ first: sql`min(i)`, last: sql`max(i)` })
+        .from(sql`(${this._idsAsRows(ids)}) as t`)
+        .groupBy(folded(sql`v`))
+        .having(sql`count(*) > 1`)
+        .limit(1)
+      const [pair] = together
+      if (pair !== undefined) return { index: Number(pair.last), with: Number(pair.first) }
+    }
+    const stored: { i: unknown; id: unknown }[] = await this._db
+      .select({ i: sql`t.i`, id: table.id })
+      .from(sql`(${this._idsAsRows(ids)}) as t`)
+      .innerJoin(table, sql`${table.id} = ${folded(sql`t.v`)}`)
+    let first: number | undefined
+    for (const row of stored) {
+      const index = Number(row.i)
+      const asked = ids[index]
+      if (asked === undefined || iamIsSameStoredId(row.id, asked)) continue
+      if (first === undefined || index < first) first = index
+    }
+    return first === undefined ? undefined : { index: first, with: 'stored' }
   }
 
   /**
@@ -626,7 +686,7 @@ export class IamDrizzleAdapter<
    */
   private async _refuseFoldedTogether(subjectIds: readonly string[]): Promise<void> {
     if (!this._exactIds || subjectIds.length < 2) return
-    const column = await this._readSubjectCollation()
+    const column = await this._readCollation(this._t.assignments, 'subjectId')
     if (column === null) return iamRefuseOtherSpelling('subjectId')
     const ids = sql.join(
       subjectIds.map((id, i) => (i === 0 ? sql`select ${id} as v` : sql`select ${id}`)),

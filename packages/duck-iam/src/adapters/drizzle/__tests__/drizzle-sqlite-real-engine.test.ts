@@ -1874,6 +1874,74 @@ describe('a batch of two spellings of one subject, on the mysql dialect over a c
   })
 })
 
+// SECURITY: a save on the mysql dialect refuses an id while another spelling of it is stored, on a table that still
+// folds. An import that brought `p1` and `P1`, or `EDITOR` where `editor` was stored, stopped at that save, with the
+// rows before it written, and in replace mode after its first deletes.
+describe('an import of ids the column takes for one, on the mysql dialect over a column that folds, against a real SQLite engine', () => {
+  // `collate nocase` stands in for MySQL's `utf8mb4_0900_ai_ci`, as for the batch above.
+  const NOCASE_IDS_DDL = DDL.replace(
+    'create table iam_policies (\n  id text primary key not null,',
+    'create table iam_policies (\n  id text primary key not null collate nocase,',
+  ).replace(
+    'create table iam_roles (\n  id text primary key not null,',
+    'create table iam_roles (\n  id text primary key not null collate nocase,',
+  )
+  const folding: IGates = {
+    answer: (sql) => (sql.includes('information_schema') ? [['utf8mb4', 'utf8mb4_0900_ai_ci']] : undefined),
+    rewrite: (sql) =>
+      sql
+        .replaceAll(/convert\((.+?) using utf8mb4\) collate utf8mb4_0900_ai_ci/g, '$1 collate nocase')
+        .replaceAll('cast("inherits" as char character set utf8mb4)', '"inherits"'),
+  }
+  const policy = (id: string): AccessControl.IPolicy<string, string, string> => ({
+    algorithm: 'deny-overrides',
+    id,
+    name: id,
+    rules: [],
+  })
+  const role = (id: string): AccessControl.IRole<string, string, string> => ({ id, name: id, permissions: [] })
+  const snapshot = (policies: unknown[], roles: unknown[]) => ({ policies, roles, schemaVersion: 1 }) as never
+  const meta = (call: Promise<unknown>) =>
+    call.then(
+      () => 'resolved',
+      (err: unknown) => (hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : String(err)),
+    )
+
+  it.each(['merge', 'replace'] as const)(
+    'in %s mode, refuses two ids of the snapshot, or one and a stored id, before any write',
+    async (mode) => {
+      const { db, raw } = makeEngine([], folding, { ddl: NOCASE_IDS_DDL })
+      const adapter = adapterFor('mysql', db)
+      await adapter.saveRole(role('editor'))
+      await adapter.savePolicy(policy('kept'))
+      const engine = new IamEngine({ adapter })
+      const rows = () =>
+        raw.prepare("select 'policy ' || id as id from iam_policies union all select id from iam_roles").all()
+      const before = rows()
+      expect({
+        inSnapshot: await meta(engine.admin.import(snapshot([policy('p1'), policy('P1')], [role('editor')]), { mode })),
+        stored: await meta(engine.admin.import(snapshot([policy('p2')], [role('EDITOR')]), { mode })),
+      }).toEqual({
+        inSnapshot: { name: 'policies[1].id', reason: 'collides', with: 'policies[0].id' },
+        stored: { name: 'roles[0].id', reason: 'collides', with: 'stored' },
+      })
+      expect(rows()).toEqual(before)
+    },
+  )
+
+  it('CONTROL: imports the same ids on the sqlite dialect, whose column compares them exactly', async () => {
+    const { db, raw } = makeEngine([])
+    const engine = new IamEngine({ adapter: adapterFor('sqlite', db) })
+    await engine.admin.import(snapshot([policy('p1'), policy('P1')], []))
+    expect(
+      raw
+        .prepare('select id from iam_policies order by id')
+        .all()
+        .map((r) => r.id),
+    ).toEqual(['P1', 'p1'])
+  })
+})
+
 // SECURITY: bun:sqlite binds half of a surrogate pair as the three bytes `ED A0 80` to `ED BF BF`, not as U+FFFD, and
 // every SQLite driver reads them back as three U+FFFD. So a role 6.0.0 saved as `r\uD800` on bun:sqlite lists as
 // `r\uFFFD\uFFFD\uFFFD`, its grants work, and a revoke or a delete by that id, or by `r\uFFFD`, matched nothing and

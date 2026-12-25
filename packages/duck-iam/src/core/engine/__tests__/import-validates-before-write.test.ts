@@ -1212,6 +1212,53 @@ describe('admin.import asks the adapter about every row before its first write',
     },
   )
 
+  // SECURITY: a store whose id column ignores case refuses a save while another spelling of its id is stored. An import
+  // that brought `p1` and `P1`, or `EDITOR` where `editor` was stored, stopped at that save, with the rows before it
+  // written, and in replace mode after its first deletes.
+  it.each(['merge', 'replace'] as const)(
+    'in %s mode, refuses ids the store keeps as one, naming both, before any write',
+    async (mode) => {
+      const { adapter, engine } = engineWith([goodPolicy('existing')], [goodRole('editor')])
+      const asked: unknown[] = []
+      Object.assign(adapter, {
+        idsKeptAsOne: async (kind: string, ids: readonly string[]) => {
+          asked.push([kind, ...ids])
+          const kept = (kind === 'policy' ? await adapter.listPolicies() : await adapter.listRoles()).map((r) => r.id)
+          const fold = (id: string) => id.toLowerCase()
+          for (const [index, id] of ids.entries()) {
+            const earlier = ids.findIndex((other) => fold(other) === fold(id))
+            if (earlier < index) return { index, with: earlier }
+            if (kept.some((other) => other !== id && fold(other) === fold(id))) return { index, with: 'stored' }
+          }
+          return undefined
+        },
+      })
+      const before = await stored(adapter)
+      const twoInSnapshot = await refusal(
+        engine.admin.import(snapshot([goodPolicy('p1'), goodPolicy('p2'), goodPolicy('P1')], [goodRole('r1')]), {
+          mode,
+        }),
+      )
+      const oneStored = await refusal(
+        engine.admin.import(snapshot([goodPolicy('p1')], [goodRole('r1'), goodRole('EDITOR')]), { mode }),
+      )
+      expect(
+        [twoInSnapshot, oneStored].map((err) => hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') && err.meta),
+      ).toEqual([
+        { name: 'policies[2].id', reason: 'collides', with: 'policies[0].id' },
+        { name: 'roles[1].id', reason: 'collides', with: 'stored' },
+      ])
+      expect(await stored(adapter)).toBe(before)
+      // Each id once, as the import writes it: the last of the rows that hold it.
+      asked.length = 0
+      await engine.admin.import(snapshot([goodPolicy('p1'), goodPolicy('p1')], [goodRole('editor')]), { mode })
+      expect(asked).toEqual([
+        ['policy', 'p1'],
+        ['role', 'editor'],
+      ])
+    },
+  )
+
   it('asks assertWritableRow of every row, awaits it, and names the row it refuses', async () => {
     const { adapter, engine } = engineWith([goodPolicy('existing')])
     const asked: string[] = []

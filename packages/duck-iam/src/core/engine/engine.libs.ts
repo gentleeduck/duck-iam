@@ -1532,6 +1532,40 @@ async function assertWritableRows(
   }
 }
 
+/**
+ * Asks the adapter, before the first write of an import, whether its store keeps two of the ids it writes as one, or
+ * one of them as one with a row of another spelling, by {@link IamAdapter.IAdapter.idsKeptAsOne}, and refuses the import
+ * with `IAM_ENGINE_PARAM_INVALID` (`reason: 'collides'`) naming both rows. Each id is asked once, at its last row, the
+ * one the import writes.
+ * SECURITY: a save refuses an id while another spelling of it is stored, so such an import stopped at that save, with
+ * the rows before it written, and in replace mode after its first deletes.
+ */
+async function assertIdsApart(
+  adapter: IamAdapter.IAdapter,
+  policies: readonly AccessControl.IPolicy[],
+  roles: readonly AccessControl.IRole[],
+): Promise<void> {
+  if (adapter.idsKeptAsOne === undefined) return
+  const lists = [
+    ['policy', 'policies', policies],
+    ['role', 'roles', roles],
+  ] as const
+  for (const [kind, list, rows] of lists) {
+    const lastAt = new Map<string, number>()
+    for (const [i, row] of rows.entries()) lastAt.set(row.id, i)
+    if (lastAt.size === 0) continue
+    const places = [...lastAt.values()]
+    const found = await adapter.idsKeptAsOne(kind, [...lastAt.keys()])
+    if (found === undefined) continue
+    const place = (index: number): string => `${list}[${places[index] ?? index}].id`
+    throwIamError('IAM_ENGINE_PARAM_INVALID', {
+      name: place(found.index),
+      reason: 'collides',
+      with: found.with === 'stored' ? 'stored' : place(found.with),
+    })
+  }
+}
+
 /** The grant options that need a store which keeps a validity window. */
 const WINDOW_FIELDS = ['startsAt', 'expiresAt'] as const
 
@@ -2187,6 +2221,8 @@ export function createAdmin<
       // SECURITY: and every id and row the adapter cannot write, such as `team/a` in a URL or a name longer than its
       // MySQL column. In replace mode the import had deleted a deny by the time it reached such a row.
       await assertWritableRows(adapter, incomingPolicies, incomingRoles, 'snapshot', opts)
+      // SECURITY: and ids the store keeps as one, which a save refuses as another spelling of a stored id.
+      await assertIdsApart(adapter, incomingPolicies, incomingRoles)
       // SECURITY: 6.0.0 wrote the rows in the snapshot's order, so of two rows with one id the last one stayed. The
       // writes below are reordered, so each id is written once, as its last row; a deny after an allow is not lost.
       const policies = lastOfEachId(incomingPolicies)
