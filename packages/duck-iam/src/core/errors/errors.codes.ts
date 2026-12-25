@@ -198,4 +198,15 @@ export const IAM_ERRORS = {
   IAM_DRIZZLE_CHARSET_UNSUPPORTED: detail<{ client: string; connection: string; results: string }>(500),
   IAM_SERVER_ADMIN_AUTHORIZE_REQUIRED: detail<{ framework: 'next' | 'express' | 'hono' | 'nest'; fn: string }>(500),
   IAM_SERVER_GET_USER_ID_REQUIRED: detail<{ framework: 'next' }>(500),
+  /**
+   * A server integration was set up with an option it cannot use: not an engine, an option key it does not know, a
+   * `csrfCheck` that is neither a function nor `false`, or a Next rule in a form it does not match. Thrown at setup, so
+   * the app fails to start rather than serve routes unchecked. `option` names the option, `reason` what is wrong.
+   */
+  IAM_SERVER_OPTION_INVALID: detail<{
+    framework: 'next' | 'express' | 'hono' | 'nest' | 'generic'
+    fn: string
+    option: string
+    reason: string
+  }>(500),
 } as const satisfies Record<string, number>

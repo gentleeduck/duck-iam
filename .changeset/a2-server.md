@@ -43,3 +43,11 @@ case: the middleware cannot see how the route spells it, so a rule on `Export` i
 `iamGuard`. An allow tied to one mixed-case id, such as `resource.id` equal to a Clerk user id, is now denied under the
 default middleware: supply `getResource` for those routes, or use `iamGuard`. Hono, Next and Nest are not affected,
 since they route by case or never read a literal segment as the id.
+
+**The Nest guard works when it is registered as it is.** This is a security weakness that 6.0.0 has. Nest keeps a
+guard only when it has a `name` or a `canActivate`, and drops any other without a word. The function
+`iamNestAccessGuard(engine)` returns had neither, so `APP_GUARD` with `useFactory` or `useValue`, and
+`app.useGlobalGuards`, registered nothing, and every `@IamAuthorize` route ran unchecked. The function now carries a
+`canActivate` that is itself, so each of those forms checks every route, and its type, `IamNest.AccessGuard`, is a
+Nest `CanActivate`. A first argument that is not an engine now throws `IAM_SERVER_OPTION_INVALID`, so a guard class
+that writes `canActivate = iamNestAccessGuard` without the call answers 500 instead of letting every request in.

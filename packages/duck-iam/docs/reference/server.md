@@ -394,6 +394,8 @@ class PostsController {
 }
 ```
 
+**The guard body is a guard itself.** `iamNestAccessGuard` returns `Object.assign(guard, { canActivate: guard })`, typed `IamNest.AccessGuard`, so it can also be registered as it is: `APP_GUARD` with `useFactory` or `useValue`, `app.useGlobalGuards`, `@UseGuards`. Nest's `GuardsContextCreator.createConcreteContext` keeps a guard only when it has a `name` or a `canActivate` and drops any other without a word; up to 6.0.0 the body was an anonymous arrow with neither, so registered as it is it was dropped and every `@IamAuthorize` route ran unchecked. The factory also throws `IAM_SERVER_OPTION_INVALID` (`option: 'engine'`, `reason: 'not-an-engine'`) when its first argument has no `can` method, which turns `canActivate = iamNestAccessGuard`, written without the call, from an allow on every request (Nest called the factory with the context, got a function, and took it as a yes) into a 500. A `canActivate()` method that returns the body is still a yes; `implements CanActivate` refuses that one at compile time. `nest-guard-registration.test.ts` boots a real Nest app for each form.
+
 The admin API is a record of handlers rather than a router, because Nest owns routing:
 
 ```ts

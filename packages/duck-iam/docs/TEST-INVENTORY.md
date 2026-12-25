@@ -423,13 +423,14 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `server/generic/__tests__/method-action-and-path.test.ts` | 27 | iamActionForMethod |
 | `server/hono/__tests__/hono.test.ts` | 87 | iamAccessMiddleware (hono) |
 | `server/nest/__tests__/nest-authorize-meta-validation.test.ts` | 24 | a handler decorated with unreadable metadata is denied, not allowed |
+| `server/nest/__tests__/nest-guard-registration.test.ts` | 10 | the Nest guard body registered as it is still checks every route |
 | `server/nest/__tests__/nest-infer-resource-parity.test.ts` | 59 | no route template: agrees with iamDefaultResource |
 | `server/nest/__tests__/nest.test.ts` | 69 | @IamAuthorize decorator |
 | `server/next/__tests__/next-middleware-encoded-path.test.ts` | 6 | next middleware: a path with encoding residue |
 | `server/next/__tests__/next-middleware-environment.test.ts` | 8 | createIamNextMiddleware environment |
 | `server/next/__tests__/next-middleware-rule-matching.test.ts` | 17 | next middleware: a string rule pattern matches as a prefix |
 | `server/next/__tests__/next.test.ts` | 48 | withIamAccess |
-| **Subtotal** | **1547** | |
+| **Subtotal** | **1557** | |
 
 ---
 
@@ -491,8 +492,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Devtools | 16 | 329 |
 | Invalidators | 15 | 191 |
 | Observability | 3 | 24 |
-| Server | 31 | 1547 |
+| Server | 32 | 1557 |
 | Shared | 8 | 150 |
 | Package surface | 14 | 177 |
 | Other | 1 | 4 |
-| **Total** | **377** | **10777** |
+| **Total** | **378** | **10787** |

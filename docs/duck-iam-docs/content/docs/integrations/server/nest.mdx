@@ -45,7 +45,7 @@ export class AccessModule {}
 
 <Step>Install the guard</Step>
 
-`iamNestAccessGuard` returns a `canActivate` body, not a class. Wrap it in an `@Injectable()` guard or register it globally with `APP_GUARD`.
+`iamNestAccessGuard` returns a `canActivate` body that is a guard itself as well: it carries a `canActivate` that is itself. Assign it to a guard class's `canActivate`, or register it as it is, with `APP_GUARD`, `app.useGlobalGuards` or `@UseGuards`. Up to 6.0.0 it had no `canActivate`, and Nest drops a guard with neither a `name` nor a `canActivate` without a word, so `useFactory: (engine) => iamNestAccessGuard(engine)`, `useValue: iamNestAccessGuard(engine)` and `useGlobalGuards(iamNestAccessGuard(engine))` let every `@IamAuthorize` route run unchecked. A first argument that is not an engine throws `IAM_SERVER_OPTION_INVALID` (`option: 'engine'`): a class that writes `canActivate = iamNestAccessGuard`, without the call, now answers every request with a 500 instead of letting it through.
 
 ```ts
 import { APP_GUARD } from '@nestjs/core'
@@ -53,7 +53,7 @@ import { iamNestAccessGuard, IAM_ACCESS_ENGINE_TOKEN } from '@gentleduck/iam/ser
 
 {
   provide: APP_GUARD,
-  useFactory: (engine) => ({ canActivate: iamNestAccessGuard(engine) }),
+  useFactory: (engine) => iamNestAccessGuard(engine),
   inject: [IAM_ACCESS_ENGINE_TOKEN],
 }
 ```
@@ -262,7 +262,12 @@ export function iamNestAccessGuard<
 >(
   engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   opts?: IamNest.IGuardOptions<TScope, TAction, TResource>,
-): (context: NestExecutionContext) => Promise<boolean>
+): IamNest.AccessGuard
+
+// The body, which is a Nest `CanActivate` as well.
+type AccessGuard = ((context: NestExecutionContext) => Promise<boolean>) & {
+  readonly canActivate: (context: NestExecutionContext) => Promise<boolean>
+}
 ```
 
 | Option | Type | Default | Meaning |
@@ -525,13 +530,14 @@ A document that fails the engine validator is the exception: it throws with `sta
 | Export | Kind | Purpose |
 | --- | --- | --- |
 | `IamAuthorize(meta?)` | function | `MethodDecorator` stamping the access requirement |
-| `iamNestAccessGuard(engine, opts?)` | function | `(context) => Promise<boolean>` for `canActivate` |
+| `iamNestAccessGuard(engine, opts?)` | function | `(context) => Promise<boolean>` for `canActivate`, and a guard itself through its own `canActivate` |
 | `createIamEngineProvider(factory)` | function | `{ provide: IAM_ACCESS_ENGINE_TOKEN, useFactory }` |
 | `createIamAdminOperations(engine, opts)` | function | Six gated admin operations |
 | `IAM_ACCESS_ENGINE_TOKEN` | `string`: `'ACCESS_ENGINE'` | DI token for the engine |
 | `IAM_ACCESS_METADATA_KEY` | `string`: `'duck-iam:authorize'` | `reflect-metadata` key for the decorator |
 | `NestRequest` | interface | The request shape the guard reads |
 | `IamNest.IAuthorizeMeta<TAction, TResource, TScope>` | interface | `action`, `resource`, `scope`, `infer` |
+| `IamNest.AccessGuard` | type | What `iamNestAccessGuard` returns: the body, with a `canActivate` that is itself |
 | `IamNest.IGuardOptions<TScope, TAction, TResource>` | interface | Guard extractors, `onUnauthorized` and `onError` |
 | `IamNest.IAdminAuthorize` | type | `(req) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>`: an actor, a boolean, or nothing |
 | `IamNest.IAdminOptions` | interface | `authorize` plus `onUnauthorized`, `onForbidden`, `onError`, `onAdminMutation`, `getMutationActor`, and `IamAdminAudit.IOptions` |

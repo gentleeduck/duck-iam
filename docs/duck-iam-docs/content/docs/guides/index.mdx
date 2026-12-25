@@ -342,10 +342,10 @@ import { Controller, Delete, Get, Param, UseGuards } from '@nestjs/common'
 import { IamAuthorize, iamNestAccessGuard } from '@gentleduck/iam/server/nest'
 import { engine } from '../lib/engine'
 
-const canActivate = iamNestAccessGuard(engine, { getUserId: (req) => req.user?.sub ?? null })
+const accessGuard = iamNestAccessGuard(engine, { getUserId: (req) => req.user?.sub ?? null })
 
 @Controller('posts')
-@UseGuards({ canActivate } as never)
+@UseGuards(accessGuard)
 export class PostsController {
   @Get()
   @IamAuthorize({ action: 'read', resource: 'post' })
@@ -361,7 +361,7 @@ export class PostsController {
 }
 ```
 
-`iamNestAccessGuard` returns a `canActivate` body; handlers with no `IamAuthorize` metadata pass through.
+`iamNestAccessGuard` returns a `canActivate` body that is a guard itself as well, so `@UseGuards` takes it with no cast; handlers with no `IamAuthorize` metadata pass through.
 
 ### Next.js
 

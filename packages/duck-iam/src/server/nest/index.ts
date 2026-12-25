@@ -107,6 +107,14 @@ export namespace IamNest {
   }
 
   /**
+   * The guard {@link iamNestAccessGuard} builds: a `canActivate` body, which is a Nest `CanActivate` itself as well, so
+   * it may be registered as it is, with `APP_GUARD`, `useGlobalGuards` or `@UseGuards`.
+   */
+  export type AccessGuard = ((context: NestExecutionContext) => Promise<boolean>) & {
+    readonly canActivate: (context: NestExecutionContext) => Promise<boolean>
+  }
+
+  /**
    * Options for {@link iamNestAccessGuard}; every extractor has a default.
    *
    * @template TScope - Constrains valid scope strings.
@@ -271,13 +279,15 @@ function getHandlerMeta(handler: object): IHandlerMeta {
  * @template TScope - Constrains valid scope strings.
  * @param engine - Provides the access engine to consult.
  * @param opts - Configures optional extractors and error handler.
- * @returns A function suitable as a NestJS guard's `canActivate` body.
+ * @returns The guard: a function for a guard's `canActivate`, which is a guard itself too, through its own `canActivate`.
  * @example
  * ```ts
  * @Injectable()
  * class AccessGuard implements CanActivate {
  *   canActivate = iamNestAccessGuard(engine)
  * }
+ * // Or register it as it is:
+ * providers: [{ provide: APP_GUARD, useFactory: (engine) => iamNestAccessGuard(engine), inject: [ENGINE] }]
  * ```
  */
 export function iamNestAccessGuard<
@@ -288,7 +298,17 @@ export function iamNestAccessGuard<
 >(
   engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
   opts: IamNest.IGuardOptions<TScope, TAction, TResource> = {},
-) {
+): IamNest.AccessGuard {
+  // SECURITY: a class that names the factory itself as its `canActivate` has Nest call it with the request's context
+  // in place of the engine. It would answer a function, which Nest takes as a yes. Refused here, the request gets a 500.
+  if (typeof engine !== 'object' || engine === null || typeof Reflect.get(engine, 'can') !== 'function') {
+    throwIamError('IAM_SERVER_OPTION_INVALID', {
+      fn: 'iamNestAccessGuard',
+      framework: 'nest',
+      option: 'engine',
+      reason: 'not-an-engine',
+    })
+  }
   const {
     getUserId = (req: NestRequest) => (req.user?.id as string) ?? (req.user?.sub as string) ?? null,
     getEnvironment = (req: NestRequest) => iamExtractEnvironment(req),
@@ -306,7 +326,7 @@ export function iamNestAccessGuard<
   const allowsOnError = async (err: Error, request: NestRequest): Promise<boolean> =>
     (await onError(err, request)) === true
 
-  return async (context: NestExecutionContext): Promise<boolean> => {
+  const guard = async (context: NestExecutionContext): Promise<boolean> => {
     const request = context.switchToHttp().getRequest()
     const handler = context.getHandler()
 
@@ -381,6 +401,11 @@ export function iamNestAccessGuard<
       return allowsOnError(toError(err), request)
     }
   }
+  // SECURITY: Nest keeps a guard only when it has a `name` or a `canActivate`, and drops any other without a word. An
+  // anonymous function registered as it is, through `APP_GUARD` or `useGlobalGuards`, was dropped, so every
+  // `@IamAuthorize` route ran unchecked. With a `canActivate` that is itself, it is a guard in every one of those places,
+  // and still the body a guard class assigns to its own `canActivate`.
+  return Object.assign(guard, { canActivate: guard })
 }
 
 /**
