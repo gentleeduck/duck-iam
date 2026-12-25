@@ -19,6 +19,7 @@ import {
   type IamAdminAuthzAnswer,
   type IamResourceAttributesContext,
   iamActionForMethod,
+  iamAdminAuthzOptionsFor,
   iamAuditIdOf,
   iamDefaultResource,
   iamExtractEnvironment,
@@ -122,6 +123,8 @@ export namespace IamHono {
     /**
      * Names the caller for `engine.admin`, which reaches the adapter's `created_by` / `updated_by`.
      * A string `authorize` answer is forwarded without this; an object one names no one until this picks the field.
+     * SECURITY: an object of a class, such as a user entity, is admitted only when this names someone in it, so it is
+     * called once more for that. One it names no one in, such as a `pg` result with no rows, is refused with 401.
      */
     getMutationActor?: (actor: IamAdminActor) => string | undefined
   }
@@ -549,6 +552,7 @@ export function iamBindAdminRouter<
   const { authorize, onAdminMutation, getMutationActor, redactPath, onAuditHookError, includeErrorMessage, csrfCheck } =
     opts
   const effectiveCsrfCheck = iamResolveCsrfCheck(csrfCheck)
+  const authzOptions = iamAdminAuthzOptionsFor(engine, getMutationActor)
   // SECURITY: see iamHookOr. A hook that answers nothing gets the default response.
   const onUnauthorized = iamHookOr(opts.onUnauthorized ?? unauthorized, unauthorized)
   const onError = iamHookOr(opts.onError ?? internalError, internalError)
@@ -561,7 +565,7 @@ export function iamBindAdminRouter<
   const authorizeOrRespond = async (
     c: HonoAdminContext,
   ): Promise<{ ok: true; actor: IamAdminActor | undefined } | { ok: false; response: Response }> => {
-    const authz = await iamRunAdminAuthz(c, effectiveCsrfCheck, authorize)
+    const authz = await iamRunAdminAuthz(c, effectiveCsrfCheck, authorize, authzOptions)
     if (authz.phase === 'forbidden') {
       return { ok: false, response: c.json({ error: 'Forbidden (CSRF check failed)' }, 403) }
     }

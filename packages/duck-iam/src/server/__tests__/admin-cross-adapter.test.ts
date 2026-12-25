@@ -31,6 +31,7 @@ interface IAdminRunner {
 interface IRunOpts {
   authorize?: (req: never) => unknown
   csrfCheck?: ((req: never) => boolean) | false
+  getMutationActor?: (actor: object) => string | undefined
 }
 
 const POLICY = { algorithm: 'deny-overrides', id: 'p-audit', name: 'P', rules: [] }
@@ -54,6 +55,7 @@ function makeHarness(opts: IRunOpts) {
   const adminOpts = {
     authorize: opts.authorize ?? (() => true),
     csrfCheck: opts.csrfCheck ?? false,
+    ...(opts.getMutationActor ? { getMutationActor: opts.getMutationActor } : {}),
     onAdminMutation: (e: IamAdminAudit.IEvent) => {
       events.push(e)
     },
@@ -321,6 +323,69 @@ describe.each(RUNNERS.map((r) => [r.name, r] as const))('admin parity: %s', (_na
     it('a grant records the subject it was for', async () => {
       const out = await runner.assignRole({}, { id: 'user-1' }, { roleId: 'editor' })
       for (const e of out.events) expect(e.targetId).toBe('user-1')
+    })
+  })
+
+  // SECURITY: an answer that names no one must not let the caller in, whatever its shape. A claim as text, a role id
+  // (`editor` is one this store holds) and a class instance that holds no one each used to grant the role.
+  describe('authorize admits only an actor it can name', () => {
+    class PgResult {
+      readonly command = 'SELECT'
+      readonly rowCount = 0
+      readonly rows: unknown[] = []
+    }
+    const REFUSED: [string, unknown][] = [
+      ["the text 'false'", 'false'],
+      ["the text '0'", '0'],
+      ['a role id the store holds', 'editor'],
+      ['a pg result with no rows', new PgResult()],
+      ['a Map', new Map()],
+      ['a Set', new Set()],
+    ]
+
+    it.each(REFUSED)('%s grants nothing and is answered 401', async (_label, answer) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      try {
+        const out = await runner.assignRole({ authorize: () => answer }, { id: 'user-1' }, { roleId: 'editor' })
+        expect(wasRefused(out)).toBe(true)
+        expect(statusOf(out)).toBe(401)
+        expect(out.events).toEqual([])
+      } finally {
+        warn.mockRestore()
+      }
+    })
+
+    it('a pg result that getMutationActor names no one in grants nothing', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      try {
+        const getMutationActor = (r: object) => ((r as PgResult).rows.length > 0 ? 'admin-1' : undefined)
+        const out = await runner.assignRole(
+          { authorize: () => new PgResult(), getMutationActor },
+          { id: 'user-1' },
+          { roleId: 'editor' },
+        )
+        expect(wasRefused(out)).toBe(true)
+      } finally {
+        warn.mockRestore()
+      }
+    })
+
+    it('control: a class instance that getMutationActor names does grant, as that actor', async () => {
+      class Admin {
+        constructor(readonly id: string) {}
+      }
+      const out = await runner.assignRole(
+        { authorize: () => new Admin('admin-1'), getMutationActor: (a) => (a as Admin).id },
+        { id: 'user-1' },
+        { roleId: 'editor' },
+      )
+      expect(out.assigned).toHaveLength(1)
+      expect(out.events[0]?.success).toBe(true)
+    })
+
+    it("control: a subject id such as '1' still grants", async () => {
+      const out = await runner.assignRole({ authorize: () => '1' }, { id: 'user-1' }, { roleId: 'editor' })
+      expect(out.assigned).toHaveLength(1)
     })
   })
 

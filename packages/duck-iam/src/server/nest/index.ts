@@ -17,6 +17,7 @@ import {
   type IamAdminAuthzAnswer,
   type IamResourceAttributesContext,
   iamActionForMethod,
+  iamAdminAuthzOptionsFor,
   iamAuditIdOf,
   iamDefaultResource,
   iamExtractEnvironment,
@@ -161,6 +162,8 @@ export namespace IamNest {
     /**
      * Names the caller for `engine.admin`, which reaches the adapter's `created_by` / `updated_by`.
      * A string `authorize` answer is forwarded without this; an object one names no one until this picks the field.
+     * SECURITY: an object of a class, such as a user entity, is admitted only when this names someone in it, so it is
+     * called once more for that. One it names no one in, such as a `pg` result with no rows, is refused with 401.
      */
     getMutationActor?: (actor: IamAdminActor) => string | undefined
     /** Defaults to a 401. */
@@ -662,6 +665,7 @@ export function createIamAdminOperations<
   const { authorize, onAdminMutation, getMutationActor, redactPath, onAuditHookError, includeErrorMessage, csrfCheck } =
     opts
   const effectiveCsrfCheck = iamResolveCsrfCheck(csrfCheck)
+  const authzOptions = iamAdminAuthzOptionsFor(engine, getMutationActor)
 
   const onUnauthorized = opts.onUnauthorized ?? (() => adminHttpError('Unauthorized', 401))
   const onForbidden = opts.onForbidden ?? (() => adminHttpError('Forbidden (CSRF check failed)', 403))
@@ -686,7 +690,7 @@ export function createIamAdminOperations<
    */
   const gateWithActor = async (req: NestRequest): Promise<IamAdminActor | undefined> => {
     // SECURITY: CSRF runs before authorize, so a cookie-based authorize cannot be ridden by a cross-origin POST.
-    const authz = await iamRunAdminAuthz(req, effectiveCsrfCheck, authorize)
+    const authz = await iamRunAdminAuthz(req, effectiveCsrfCheck, authorize, authzOptions)
     // SECURITY: each builder is awaited before its error is thrown. One that is async in plain JavaScript or through a
     // cast threw its promise, which Nest answers with a 500, and a rejection went unhandled, which stops the process.
     // One that fails throws its own error.

@@ -8,6 +8,7 @@ import { IamEngine, type IamEngineTypes } from '../../../core/engine'
 import {
   IAM_UNKNOWN_ACTION,
   IAM_UNKNOWN_RESOURCE,
+  type IamAdminActor,
   type IamAdminAuthzAnswer,
   iamActionForMethod,
   iamDefaultCsrfCheck,
@@ -197,21 +198,6 @@ describe('the admin gate records an actor only when it has one', () => {
 
   // Control: the refusals below must not lock out an actor of a shape an app may already return.
   it.each([
-    [
-      'a class instance',
-      new (class User {
-        constructor(readonly id: string) {}
-      })('admin-1'),
-    ],
-    [
-      'a class instance that keeps its id behind a getter',
-      new (class User {
-        readonly #id = 'admin-1'
-        get id(): string {
-          return this.#id
-        }
-      })(),
-    ],
     ['an object with a numeric id', { id: 42 }],
     ['an object with a boolean flag beside its id', { active: true, id: 'admin-1' }],
     ['an object with no prototype', Object.assign(Object.create(null), { id: 'admin-1' })],
@@ -221,6 +207,149 @@ describe('the admin gate records an actor only when it has one', () => {
     expect(result.phase).toBe('ok')
     if (result.phase === 'ok') expect(result.actor).toBe(actor)
   })
+
+  // A class instance names its caller only through `getMutationActor`; see the allowlist below.
+  it.each([
+    ['a class instance', new User('admin-1')],
+    ['a class instance that keeps its id behind a getter', new GetterUser()],
+  ])('admits %s that getMutationActor names', async (_label, actor) => {
+    const getMutationActor = (a: IamAdminActor) => Reflect.get(Object(a), 'id') as string
+    const result = await iamRunAdminAuthz({}, null, returning(actor), { getMutationActor })
+    expect(result.phase).toBe('ok')
+    if (result.phase === 'ok') expect(result.actor).toBe(actor)
+  })
+})
+
+/** An app's own user class. */
+class User {
+  constructor(readonly id: string) {}
+}
+
+/** A user class that keeps its id behind a getter. */
+class GetterUser {
+  readonly #id = 'admin-1'
+  get id(): string {
+    return this.#id
+  }
+}
+
+/** The shape `pg` resolves `pool.query` with: a class instance with none of the answer fields. */
+class PgResult {
+  readonly command = 'SELECT'
+  readonly fields: unknown[] = []
+  readonly oid = null
+  readonly rowCount: number
+  constructor(readonly rows: unknown[]) {
+    this.rowCount = rows.length
+  }
+}
+
+// SECURITY: the gate used to tell an answer from an actor by its shape, so anything that matched no refused shape got
+// in. A string carrying a claim as text, `'false'` or `'0'`, let a caller in who the claim refused, and so did a role
+// id, which says what the caller is, not who. So did a class instance that holds no one, such as a `pg` result with no
+// rows. Only `true`, a plain object, a string that names someone, or an object `getMutationActor` names says yes now.
+describe('the admin gate admits only an actor it can name', () => {
+  const quiet = () => vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+  it.each([
+    ["'false'", 'false'],
+    ["'FALSE' with spaces", ' FALSE '],
+    ["'0'", '0'],
+    ["'true'", 'true'],
+    ["'no'", 'no'],
+    ["'off'", 'Off'],
+    ["'null'", 'null'],
+    ["'undefined'", 'undefined'],
+    ["'NaN'", 'NaN'],
+  ])('refuses the text %s, which reads as a claim, not a name', async (_label, answer) => {
+    const warn = quiet()
+    try {
+      expect((await iamRunAdminAuthz({}, null, returning(answer))).phase).toBe('unauthorized')
+      expect(iamIsNameableActor(answer)).toBe(false)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('refuses a role id the store holds, as `req.user.role` answers', async () => {
+    const warn = quiet()
+    try {
+      const isRoleId = async (id: string) => id === 'member'
+      expect((await iamRunAdminAuthz({}, null, returning('member'), { isRoleId })).phase).toBe('unauthorized')
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('refuses when the role lookup fails, as a server fault', async () => {
+    const isRoleId = async () => {
+      throw new Error('store down')
+    }
+    expect((await iamRunAdminAuthz({}, null, returning('admin-1'), { isRoleId })).phase).toBe('error')
+  })
+
+  it.each([
+    ['a pg result with no rows', new PgResult([])],
+    ['a pg result with a row', new PgResult([{ id: 'admin-1' }])],
+    ['a Map', new Map()],
+    ['a Set', new Set()],
+    ['a class instance', new User('admin-1')],
+    ['a Date', new Date(0)],
+    ['an object whose prototype is its own', Object.assign(Object.create({ kind: 'base' }), { id: 'admin-1' })],
+  ])('refuses %s when getMutationActor is not set', async (_label, answer) => {
+    const warn = quiet()
+    try {
+      expect((await iamRunAdminAuthz({}, null, returning(answer))).phase).toBe('unauthorized')
+      expect(iamIsNameableActor(answer)).toBe(false)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('refuses a pg result with no rows that getMutationActor names no one in', async () => {
+    const warn = quiet()
+    try {
+      const getMutationActor = (r: IamAdminActor) => ((r as PgResult).rows.length > 0 ? 'admin-1' : undefined)
+      const result = await iamRunAdminAuthz({}, null, returning(new PgResult([])), { getMutationActor })
+      expect(result.phase).toBe('unauthorized')
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('refuses a class instance that getMutationActor names with a claim as text', async () => {
+    const warn = quiet()
+    try {
+      const getMutationActor = () => 'false'
+      expect((await iamRunAdminAuthz({}, null, returning(new User('x')), { getMutationActor })).phase).toBe(
+        'unauthorized',
+      )
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('awaits an async getMutationActor before it admits a class instance', async () => {
+    const getMutationActor = (async (u: IamAdminActor) => (u as User).id) as unknown as (a: IamAdminActor) => string
+    const result = await iamRunAdminAuthz({}, null, returning(new User('admin-1')), { getMutationActor })
+    expect(result.phase).toBe('ok')
+  })
+
+  it('answers a throwing getMutationActor as a server fault', async () => {
+    const getMutationActor = () => {
+      throw new Error('boom')
+    }
+    expect((await iamRunAdminAuthz({}, null, returning(new User('x')), { getMutationActor })).phase).toBe('error')
+  })
+
+  it.each([['admin-1'], ['1'], ['42'], ['user_7f3a'], ['alice@example.com']])(
+    'control: still admits %s, which names someone and is no role id',
+    async (answer) => {
+      const isRoleId = async (id: string) => id === 'member'
+      const result = await iamRunAdminAuthz({}, null, returning(answer), { isRoleId })
+      expect(result).toEqual({ actor: answer, phase: 'ok' })
+    },
+  )
 })
 
 /** A Nest `HttpException` extends `Error`, as this stand-in does. */

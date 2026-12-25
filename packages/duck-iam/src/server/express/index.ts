@@ -19,6 +19,7 @@ import {
   type IamIAdminAuthzOk,
   type IamResourceAttributesContext,
   iamActionForMethod,
+  iamAdminAuthzOptionsFor,
   iamAuditIdOf,
   iamDefaultResource,
   iamExtractEnvironment,
@@ -129,6 +130,8 @@ export namespace IamExpress {
     /**
      * Names the caller for `engine.admin`, which reaches the adapter's `created_by` / `updated_by`.
      * A string `authorize` answer is forwarded without this; an object one names no one until this picks the field.
+     * SECURITY: an object of a class, such as a user entity, is admitted only when this names someone in it, so it is
+     * called once more for that. One it names no one in, such as a `pg` result with no rows, is refused with 401.
      */
     getMutationActor?: (actor: IamAdminActor) => string | undefined
   }
@@ -701,13 +704,14 @@ export function iamAdminRouter<
   const onBadRequest = (res: Res, err: Error & { meta: IamError.Meta<'IAM_VALIDATION_FAILED'> }) =>
     res.status(400).json({ error: `Invalid ${err.meta.kind}`, issues: err.meta.issues })
   const effectiveCsrfCheck = iamResolveCsrfCheck(csrfCheck)
+  const authzOptions = iamAdminAuthzOptionsFor(engine, getMutationActor)
 
   /**
    * CSRF + authorize phase shared by {@link gate} and {@link mutate}: answers the response itself and returns
    * `undefined` for any non-'ok' phase, else the authorized result.
    */
   const authorizeOrRespond = async (req: Req, res: Res): Promise<IamIAdminAuthzOk | undefined> => {
-    const authz = await iamRunAdminAuthz(req, effectiveCsrfCheck, authorize)
+    const authz = await iamRunAdminAuthz(req, effectiveCsrfCheck, authorize, authzOptions)
     if (authz.phase === 'error') {
       await answerError(authz.error, req, res, onError)
       return undefined

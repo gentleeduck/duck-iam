@@ -50,6 +50,7 @@ import {
   iamResolveCsrfCheck,
   iamDefaultCsrfCheck,
   iamRunAdminAuthz,
+  iamAdminAuthzOptionsFor,
   iamWithAdminAudit,
   iamFireAdminMutation,
   iamErrorToAuditString,
@@ -67,6 +68,7 @@ import type {
   IamAdminActor,
   IamAdminAudit,
   IamAdminAuthzAnswer,
+  IamIAdminAuthzOptions,
   IamIAdminAuthzResult,
   IamResourceAttributesContext,
 } from '@gentleduck/iam/server/generic'
@@ -409,7 +411,7 @@ Values of `IEvent` per endpoint:
 
 `ts` is `Date.now()`. GET handlers never fire the hook at all.
 
-`actor` is **not** simply whatever `authorize` returned. `authorize` may return an `IamAdminActor` (a non-blank string, or an object identifying someone), `true`, or `false`. An actor and `true` authorize, but only the actor is recorded: `true` records `actor: undefined`, plus a one-time `console.warn` naming the shape - never the value - and telling the operator to return the actor itself. An audit trail that names `true` as the person who changed a policy cannot attribute the mutation to anybody, which is the whole reason the event exists. `iamIsNameableActor` is exported if you want the same test.
+`actor` is **not** simply whatever `authorize` returned. `authorize` may return an `IamAdminActor` (a string that names someone, or an object identifying someone; see [`iamRunAdminAuthz`](#iamrunadminauthz) for the exact rule), `true`, or `false`. An actor and `true` authorize, but only the actor is recorded: `true` records `actor: undefined`, plus a one-time `console.warn` naming the shape - never the value - and telling the operator to return the actor itself. An audit trail that names `true` as the person who changed a policy cannot attribute the mutation to anybody, which is the whole reason the event exists. `iamIsNameableActor` is exported if you want the same test.
 
 The write itself is recorded separately. `engine.admin` takes an `actor` that is a **string**, which the adapters store as `created_by` / `updated_by`. A string answer from `authorize` is forwarded as it is; for an object, every admin option bag has `getMutationActor: (actor) => string | undefined` to pick the field, and without it the write names nobody. `iamAdminActorOptions(actor, getMutationActor)` is that rule, for a custom integration. The routers call `getMutationActor` inside the audited handler and await it when it answers a promise, as an `async` one does in plain JavaScript or through a cast; one that throws or rejects refuses the write, which is audited as a failure and answered by `onError`. Up to 6.0.0 an async one named no one, so every write was recorded as nobody's, and a rejection stopped the process. `iamAdminActorOptions` itself stays synchronous.
 
@@ -455,7 +457,13 @@ export async function iamRunAdminAuthz<TReq>(
   req: TReq,
   csrfCheck: ((req: TReq) => boolean | Promise<boolean>) | null,
   authorize: (req: TReq) => IamAdminAuthzAnswer | Promise<IamAdminAuthzAnswer>,
+  options?: IamIAdminAuthzOptions,
 ): Promise<IamIAdminAuthzResult>
+
+export interface IamIAdminAuthzOptions {
+  getMutationActor?: (actor: IamAdminActor) => string | undefined
+  isRoleId?: (id: string) => boolean | Promise<boolean>
+}
 
 export type IamIAdminAuthzResult =
   | { phase: 'forbidden' }
@@ -469,15 +477,19 @@ export type IamAdminAuthzAnswer = IamAdminActor | boolean | null | undefined
 
 Order is fixed: CSRF first - `authorize` is never called when it fails, and no audit event fires - then `authorize`. Only `true` or a value `iamIsNameableActor` accepts authorizes; anything else is `unauthorized`. That covers a falsy return and a truthy one that names no one: a number, a blank string, a symbol, a function, and an object that answers rather than names someone. Up to 6.0.0 any truthy return authorized, and a development-mode engine's `check()` answers a decision even when it denies, so `authorize: (req) => engine.check(...)` let every caller in.
 
-`iamIsNameableActor` accepts a non-blank string, or an object that may name the caller. It refuses these objects, whatever they hold:
+`iamIsNameableActor` is an allowlist. It accepts a string that names someone, or a plain object that may name the caller, one whose prototype is a realm's `Object.prototype` or `null`. It refuses:
 
+- a blank string, and text that reads as a claim: `'true'`, `'false'`, `'yes'`, `'no'`, `'on'`, `'off'`, `'null'`, `'undefined'`, `'NaN'` and `'0'`, in any case and trimmed. An IdP custom attribute or a form field sends a claim as text, and `'false'` is truthy. `'1'` is accepted, since it is the first row's id in most databases;
+- an object of a class: a `Map`, a `Set`, a `Date`, a `pg` query result, a user entity;
 - an array;
 - an `Error`, Nest's `UnauthorizedException` included;
 - a boxed primitive, such as `new Boolean(false)`;
 - an object with an `allowed`, `ok`, `success` or `decision` field, read through its prototype: a decision, a fetch `Response` (a 403 one included), a result object such as `{ ok: false }`, and an `explain()` result;
 - a plain object that is empty or holds only booleans, as a `permissions()` map does.
 
-A class instance is judged by those fields alone, so one that keeps its id behind a getter still names its caller. A user object of your own with an `allowed`, `ok`, `success` or `decision` field, or one holding only booleans, is refused too, since it cannot be told from an answer: return its id instead. The first truthy refusal logs a one-time `console.warn` naming the shape, never the value, and the fix: return `engine.can(...)`, which is a boolean in both modes, or the decision's `.allowed`. A throw is wrapped into `{ phase: 'error' }` with a real `Error` even when a non-Error was thrown; a *CSRF predicate* that throws is `forbidden` instead, because a predicate that cannot answer has not said yes.
+`iamRunAdminAuthz` goes two steps further with its `options`, which every router passes. A string that is the id of a role the store holds is refused, because it is what `req.user.role` answers: it says what the caller is, not who. The routers look it up with `engine.admin.getRole`, once for each admin request that answers a string, and a lookup that fails is a server fault, so the request is refused with 500. An object of a class is accepted when `getMutationActor` names someone in it with a string the same rules accept, so a user entity works once you say which field names it. One it names no one in, such as a `pg` result with no rows, is refused. `getMutationActor` is then called twice for a write: once here and once for the write. Up to 6.0.0 any non-blank string and any class instance authorized, so `'false'`, `'0'`, a role id, a `pg` result with no rows, a `Map` and a `Set` let the caller in.
+
+A user object of your own with an `allowed`, `ok`, `success` or `decision` field, or one holding only booleans, is refused too, since it cannot be told from an answer: return its id instead. A subject id that is also a role id is refused as well: return another field that names the caller. The first truthy refusal logs a one-time `console.warn` naming the shape, never the value, and the fix: return `engine.can(...)`, which is a boolean in both modes, or the decision's `.allowed`. A throw is wrapped into `{ phase: 'error' }` with a real `Error` even when a non-Error was thrown; a *CSRF predicate* that throws is `forbidden` instead, because a predicate that cannot answer has not said yes.
 
 Express, Hono and Next write 403, 401 and 500 for the three phases. Nest throws instead, and the error has `status`, `statusCode` and a boolean `expose`, the shape of an `http-errors` error. Nest's base filter reads `statusCode` alone up to Nest 11 and all three from Nest 12; an error without them is answered with a 500.
 
@@ -579,7 +591,7 @@ An `IamError`, such as the one a refused document raises, is recorded as `'IamEr
 | `iamReadJsonBody(read)` | function | Parses a body, raising a `MALFORMED_JSON` validation error |
 | `iamRequireStringField`, `iamOptionalStringField`, `iamRequirePathParam` | functions | The shared admin edge validators |
 | `IAM_MAX_ADMIN_FIELD_LENGTH` | `1024` | The engine's own cap, applied at the edge so nothing the engine accepts is refused earlier |
-| `iamIsNameableActor(value)` | type guard | Whether an `authorize` return value can be recorded as `event.actor`: a non-blank string, or an object that may name the caller. An array, an `Error`, a boxed primitive, an object with an `allowed`, `ok`, `success` or `decision` field, and a plain object that is empty or holds only booleans are refused. See [`iamRunAdminAuthz`](#iamrunadminauthz). |
+| `iamIsNameableActor(value)` | type guard | Whether an `authorize` return value can be recorded as `event.actor` on its own: a string that names someone, or a plain object that may name the caller. A blank string, text such as `'false'` or `'0'`, an object of a class, an array, an `Error`, a boxed primitive, an object with an `allowed`, `ok`, `success` or `decision` field, and a plain object that is empty or holds only booleans are refused. See [`iamRunAdminAuthz`](#iamrunadminauthz). |
 | `iamRunAccessCheck(req, getUserId, check)` | function | The gate of the Express, Hono and Next.js wrappers; discriminated result |
 | `createIamSubjectCan(engine, subjectId, environment?)` | function | Subject-bound `can(action, resource, resourceId?, scope?, attributes?)` |
 | `generateIamPermissionMap(engine, subjectId, checks, environment?)` | function | Wraps `engine.permissions()` |
@@ -587,7 +599,8 @@ An `IamError`, such as the one a refused document raises, is recorded as `'IamEr
 | `iamDefaultCsrfCheck(req)` | function | The default CSRF predicate: same origin only, writes as JSON |
 | `iamResolveCsrfCheck(csrfCheck)` | function | The predicate an option stands for, or `null` for `false`; prints the one-time notice |
 | `iamNoticeCsrfDefaultIfNeeded(passed)` | function | One-time console notice |
-| `iamRunAdminAuthz(req, csrfCheck, authorize)` | function | CSRF then authorize; discriminated result |
+| `iamRunAdminAuthz(req, csrfCheck, authorize, options?)` | function | CSRF then authorize; discriminated result |
+| `iamAdminAuthzOptionsFor(engine, getMutationActor)` | function | The `options` the routers pass `iamRunAdminAuthz`: `getMutationActor`, and a role lookup through `engine.admin.getRole` |
 | `iamWithAdminAudit(ctx, handler)` | function | try/catch/finally audit wrapper |
 | `iamFireAdminMutation(hook, event, opts?)` | function | Fire-and-forget hook invoker |
 | `iamErrorToAuditString(err, includeMessage?)` | function | Safe error string for audit sinks |
@@ -595,6 +608,7 @@ An `IamError`, such as the one a refused document raises, is recorded as `'IamEr
 | `iamAdminActorOptions(actor, map?)` | function | `{ actor }` for `engine.admin`, or `{}` when the actor names nobody |
 | `IamAdminAudit` | namespace | `Action`, `Target`, `IEvent`, `Hook`, `IOptions` |
 | `IamIAdminAuthzForbidden`, `IamIAdminAuthzUnauthorized`, `IamIAdminAuthzError`, `IamIAdminAuthzOk`, `IamIAdminAuthzResult` | types | Phases of `iamRunAdminAuthz` |
+| `IamIAdminAuthzOptions` | type | `getMutationActor` and `isRoleId`, the two checks `iamRunAdminAuthz` runs beyond `iamIsNameableActor` |
 | `IamAccessCheckUnauthorized`, `IamAccessCheckDenied`, `IamAccessCheckError`, `IamAccessCheckOk`, `IamAccessCheckResult` | types | Phases of `iamRunAccessCheck` |
 | `IamAdminActor`, `IamAdminAuthzAnswer` | types | What names an admin, and what `authorize` may return |
 | `IamResourceAttributesContext` | interface | The `{ action, resource, resourceId, scope }` a guard hands `getResourceAttributes` |

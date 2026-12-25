@@ -323,8 +323,8 @@ export async function iamWithAdminAudit<T>(
 
 /**
  * A value that names who made an admin mutation: a non-empty string (subject id) or an identifying object.
- * NOTE: some objects satisfy this type but are answers that name no one, as a decision, a fetch `Response` and an
- * `Error` are, so {@link iamIsNameableActor} refuses them at runtime.
+ * NOTE: some values satisfy this type but name no one, as a decision, a fetch `Response`, an `Error`, a `Map`, the
+ * text `'false'` and a role id do, so {@link iamIsNameableActor} and {@link iamRunAdminAuthz} refuse them at runtime.
  */
 export type IamAdminActor = string | object
 
@@ -367,12 +367,46 @@ export type IamIAdminAuthzResult =
   | IamIAdminAuthzError
   | IamIAdminAuthzOk
 
-/** Runs the CSRF and authorize phases shared by every admin route; each adapter maps the result to its own response. */
+/** What {@link iamRunAdminAuthz} needs beyond `authorize` to tell an actor from an answer that names no one. */
+export interface IamIAdminAuthzOptions {
+  /**
+   * `getMutationActor`, from the router's options. An object of a class, such as a user entity, is an actor only when
+   * this names someone in it; one it names no one in, such as a `pg` result with no rows, is refused.
+   */
+  readonly getMutationActor?: ((actor: IamAdminActor) => string | undefined) | undefined
+  /**
+   * Whether the store holds a role with this id. A string `authorize` answers that is one is the caller's role, as
+   * `req.user.role` is, not the caller, so it is refused. The routers pass a lookup through `engine.admin.getRole`.
+   */
+  readonly isRoleId?: ((id: string) => boolean | Promise<boolean>) | undefined
+}
+
+/**
+ * The options every router passes {@link iamRunAdminAuthz}: its `getMutationActor`, and a role lookup on `engine`.
+ * SECURITY: a lookup that fails throws, which the gate answers as a server fault, so a store that is down refuses.
+ */
+export function iamAdminAuthzOptionsFor(
+  engine: { readonly admin: { getRole(id: string): Promise<unknown> } },
+  getMutationActor: ((actor: IamAdminActor) => string | undefined) | undefined,
+): IamIAdminAuthzOptions {
+  return {
+    getMutationActor,
+    isRoleId: async (id) => (await engine.admin.getRole(id)) != null,
+  }
+}
+
+/**
+ * Runs the CSRF and authorize phases shared by every admin route; each adapter maps the result to its own response.
+ *
+ * @param options - How to tell an actor from an answer that names no one; see {@link IamIAdminAuthzOptions}. Without
+ *   it, an object of a class is refused and a string is not checked against the store's roles.
+ */
 export async function iamRunAdminAuthz<TReq>(
   req: TReq,
   csrfCheck: ((req: TReq) => boolean | Promise<boolean>) | null,
   // NOTE: not `unknown | Promise<unknown>`, which collapses to `unknown` and types nothing.
   authorize: (req: TReq) => IamAdminAuthzAnswer | Promise<IamAdminAuthzAnswer>,
+  options?: IamIAdminAuthzOptions,
 ): Promise<IamIAdminAuthzResult> {
   if (csrfCheck) {
     // SECURITY: a predicate that throws (sync or async) has not said yes, so it refuses. Awaited, not just
@@ -389,9 +423,11 @@ export async function iamRunAdminAuthz<TReq>(
   let shape: string
   try {
     actor = await authorize(req)
-    // INFO: inside the try, since telling an answer from an actor reads its fields, which may be getters that throw.
-    if (iamIsNameableActor(actor)) return { phase: 'ok', actor }
-    shape = describeAnswer(actor)
+    // INFO: inside the try, since telling an answer from an actor reads its fields, which may be getters that throw,
+    // and asks the app's `getMutationActor` and the store, either of which may fail.
+    const refused = await refusedActor(actor, options)
+    if (refused === undefined) return { phase: 'ok', actor: actor as IamAdminActor }
+    shape = refused
   } catch (err) {
     return { phase: 'error', error: toError(err) }
   }
@@ -507,11 +543,58 @@ function noticeRefusedAnswer(shape: string): void {
   )
 }
 
-/** Names the shape an answer that names no one arrived in, for the notices above. Never the value itself. */
-function describeAnswer(answer: unknown): string {
-  if (typeof answer === 'string') return 'a blank string'
-  if (typeof answer === 'object' && answer !== null) return answerShape(answer) ?? 'an object'
-  return `a ${typeof answer}`
+/** What the notices call an object of a class that names no one. */
+const CLASS_SHAPE = 'an object of a class that `getMutationActor` names no one in, such as a Map or a query result'
+
+/**
+ * Why `answer` is not an actor, as the shape the notices name (never the value itself), or `undefined` when it is one.
+ * SECURITY: an allowlist. A string must name someone, which a claim as text or a role id does not; an object must be a
+ * plain one that does not answer, or one `getMutationActor` names someone in. Anything else is refused.
+ */
+async function refusedActor(answer: unknown, options: IamIAdminAuthzOptions | undefined): Promise<string | undefined> {
+  if (typeof answer === 'string') {
+    const shape = stringShape(answer)
+    if (shape !== undefined) return shape
+    return options?.isRoleId && (await options.isRoleId(answer)) ? 'a role id the store holds' : undefined
+  }
+  if (typeof answer !== 'object' || answer === null) return `a ${typeof answer}`
+  const shape = answerShape(answer)
+  if (shape !== undefined) return shape
+  if (isPlainObject(answer)) return undefined
+  const named = options?.getMutationActor ? await options.getMutationActor(answer) : undefined
+  if (typeof named !== 'string' || stringShape(named) !== undefined) return CLASS_SHAPE
+  return options?.isRoleId && (await options.isRoleId(named)) ? 'a role id the store holds' : undefined
+}
+
+/**
+ * Text that reads as a yes, a no, a null or zero, compared trimmed and in lower case. An app that sends a claim as
+ * text, as an IdP custom attribute or a form field does, answers one of these, and `'false'` and `'0'` refuse.
+ * NOTE: not `'1'`, which is the first row's id in most databases, and often the first admin's.
+ */
+const CLAIM_TOKENS: ReadonlySet<string> = new Set([
+  'true',
+  'false',
+  'yes',
+  'no',
+  'on',
+  'off',
+  'null',
+  'undefined',
+  'nan',
+  '0',
+])
+
+/** Why the string `value` names no one, or `undefined` when it may. */
+function stringShape(value: string): string | undefined {
+  const text = value.trim()
+  if (text.length === 0) return 'a blank string'
+  return CLAIM_TOKENS.has(text.toLowerCase()) ? 'a string that reads as a claim, such as `false` or `0`' : undefined
+}
+
+/** Whether `value`'s prototype is a realm's `Object.prototype`, whose own prototype is `null`, or `null` itself. */
+function isPlainObject(value: object): boolean {
+  const proto: unknown = Object.getPrototypeOf(value)
+  return proto === null || Object.getPrototypeOf(proto) === null
 }
 
 /** `Object.prototype.toString` tags of the boxed primitives, as `new Boolean(false)` is. */
@@ -535,7 +618,8 @@ const ANSWER_FIELDS: readonly (readonly [field: string, shape: string])[] = [
  * The shape of an object that answers rather than names someone, or `undefined` when it may name the caller.
  * SECURITY: each shape here is truthy, and says whether, or that something failed, without naming anyone, so each
  * used to authorize, the denying ones included. A field is read through the prototype, as a `Response`'s `ok` is.
- * NOTE: only a plain object is judged by its values, so a class instance that keeps its id behind a getter still names.
+ * NOTE: only a plain object is judged by its values. An object of a class is refused unless `getMutationActor` names
+ * someone in it; see {@link refusedActor}.
  */
 function answerShape(value: object): string | undefined {
   if (Array.isArray(value)) return 'an array'
@@ -546,9 +630,7 @@ function answerShape(value: object): string | undefined {
   for (const [field, shape] of ANSWER_FIELDS) {
     if (Reflect.get(value, field) !== undefined) return shape
   }
-  const proto: unknown = Object.getPrototypeOf(value)
-  // A plain object's prototype is `Object.prototype`, of this realm or another, whose own prototype is `null`.
-  if (proto !== null && Object.getPrototypeOf(proto) !== null) return undefined
+  if (!isPlainObject(value)) return undefined
   const keys = Reflect.ownKeys(value)
   if (keys.length === 0) return 'an empty object'
   for (const key of keys) {
@@ -575,17 +657,22 @@ export function iamAdminActorOptions(
 }
 
 /**
- * Whether a value can be recorded as an admin mutation's actor: a non-blank string, or an object that may name the
- * caller. The admin-path counterpart of {@link iamIsSubjectId}.
- * SECURITY: an object that answers rather than names someone is refused, even when it allows: an array, an `Error`, a
- * boxed primitive such as `new Boolean(false)`, an object with an `allowed`, `ok`, `success` or `decision` field (a
- * decision, a fetch `Response`, a result object, an `explain()` result), and a plain object that is empty or holds
- * only booleans (a `permissions()` map). An app's user object with one of those fields is refused too: return its id.
+ * Whether a value can be recorded as an admin mutation's actor, on its own: a string that names someone, or a plain
+ * object that may name the caller. The admin-path counterpart of {@link iamIsSubjectId}.
+ * SECURITY: an allowlist. A blank string is refused, and so is text that reads as a claim (`'true'`, `'false'`,
+ * `'yes'`, `'no'`, `'on'`, `'off'`, `'null'`, `'undefined'`, `'NaN'` or `'0'`, in any case, trimmed). An object must be
+ * a plain one, so a `Map`, a `Set`, a `pg` result and a user entity of a class are refused. A plain object that answers
+ * rather than names someone is refused as well, even when it allows: an array, an `Error`, a boxed primitive such as
+ * `new Boolean(false)`, an object with an `allowed`, `ok`, `success` or `decision` field (a decision, a fetch
+ * `Response`, a result object, an `explain()` result), and one that is empty or holds only booleans (a `permissions()`
+ * map). An app's user object with one of those fields is refused too: return its id.
+ * NOTE: {@link iamRunAdminAuthz} admits two more with its options: an object of a class that `getMutationActor` names
+ * someone in, and it refuses a string that is a role id the store holds.
  */
 export function iamIsNameableActor(value: unknown): value is IamAdminActor {
-  if (typeof value === 'string') return value.trim().length > 0
+  if (typeof value === 'string') return stringShape(value) === undefined
   if (typeof value !== 'object' || value === null) return false
-  return answerShape(value) === undefined
+  return answerShape(value) === undefined && isPlainObject(value)
 }
 
 /**
