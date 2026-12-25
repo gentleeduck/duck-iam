@@ -309,18 +309,54 @@ describe('a read that was in flight when a write in this process landed', () => 
     // With a stamp, another process rewrites the file meanwhile, so the revoke does not wait for the slow read.
     if (stamps) disk.put(PATH, JSON.stringify(seeded))
 
-    await writer.revokeRole('alice', 'viewer')
-    // Another new adapter writes while the slow read is still in flight.
+    // The revoke, and another new adapter's write, issued while the slow read is still in flight.
+    const revoke = writer.revokeRole('alice', 'viewer')
     const later = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
     const write = later.assignRole('bob', 'viewer')
     await new Promise((resolve) => setTimeout(resolve, 5))
     release()
 
-    expect(await lateRead).toEqual([])
+    // The read began before the revoke, so it may answer from before it; the writes may not.
+    expect(await lateRead).toEqual(['viewer'])
+    await revoke
     await write
     expect(disk.read().assignments).toEqual({ alice: [], bob: [{ role: 'viewer' }] })
     expect(await slow.getSubjectRoles('alice')).toEqual([])
     expect(await later.getSubjectRoles('alice')).toEqual([])
+  })
+})
+
+describe('two reads of the file at different stamps', () => {
+  it('where the older one finishes first leave the newer state, and a write after them keeps the revoke', async () => {
+    const disk = makeDisk(seeded)
+    const fs = disk.driver()
+    // Each read takes the file as it is when it starts, and waits until released.
+    const readFile = fs.readFile.bind(fs)
+    const gates: Array<() => void> = []
+    let holding = true
+    fs.readFile = async (path: string, encoding: 'utf8') => {
+      const data = await readFile(path, encoding)
+      if (holding) await new Promise<void>((resolve) => gates.push(resolve))
+      return data
+    }
+    const first = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    const second = new IamFileAdapter({ fs, path: PATH, rootDir: ROOT })
+    const other = new IamFileAdapter({ fs: disk.driver(), path: PATH, rootDir: ROOT })
+
+    const older = first.getSubjectRoles('alice')
+    await vi.waitFor(() => expect(gates).toHaveLength(1))
+    await other.revokeRole('alice', 'viewer')
+    const newer = second.getSubjectRoles('alice')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    gates[0]?.()
+    await older
+    holding = false
+    for (const release of gates) release()
+
+    expect(await newer).toEqual([])
+    expect(await first.getSubjectRoles('alice')).toEqual([])
+    await first.assignRole('bob', 'viewer')
+    expect(disk.read().assignments).toEqual({ alice: [], bob: [{ role: 'viewer' }] })
   })
 })
 

@@ -66,7 +66,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/file/__tests__/file-input-shape.test.ts` | 3 | IamFileAdapter direct-call input shape |
 | `adapters/file/__tests__/file-io-failure.test.ts` | 5 | IamFileAdapter I/O failure handling |
 | `adapters/file/__tests__/file-malformed-payload.test.ts` | 24 | IamFileAdapter malformed assignments/attributes |
-| `adapters/file/__tests__/file-other-writers.test.ts` | 19 | a file store another process writes, and adapters over one file in one process |
+| `adapters/file/__tests__/file-other-writers.test.ts` | 20 | a file store another process writes, and adapters over one file in one process |
 | `adapters/file/__tests__/file-rootdir-warn.test.ts` | 5 | the missing-rootDir warning, against a module whose latch has not fired |
 | `adapters/file/__tests__/file.test.ts` | 126 | IamFileAdapter |
 | `adapters/http/__tests__/http-compliance.test.ts` | 84 |  |
@@ -100,7 +100,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 10 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
 | `adapters/redis/__tests__/redis.test.ts` | 257 | IamRedisAdapter |
-| **Subtotal** | **2871** | |
+| **Subtotal** | **2872** | |
 
 ---
 
@@ -484,7 +484,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Area | Files | Tests |
 |---|---|---|
 | Core / compiled engine | 13 | 282 |
-| Adapters | 60 | 2871 |
+| Adapters | 60 | 2872 |
 | Clients | 12 | 149 |
 | Core | 203 | 5018 |
 | Devtools | 16 | 329 |
@@ -494,4 +494,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 8 | 150 |
 | Package surface | 14 | 177 |
 | Other | 1 | 4 |
-| **Total** | **376** | **10742** |
+| **Total** | **376** | **10743** |

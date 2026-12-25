@@ -203,11 +203,6 @@ interface IBase {
   readonly stamp: string | null
 }
 
-/** What a read of the file gives: the {@link ISharedStore.gen} it became, or the one it began at when it was too late. */
-interface IRead extends IBase {
-  readonly gen: number
-}
-
 /**
  * What every adapter over one file in one realm shares.
  * SECURITY: up to 6.0.1 each adapter kept its own copy of the file. A Next app holds one adapter per bundle, so a revoke
@@ -218,17 +213,17 @@ interface ISharedStore {
   state: IAnyState | null
   /** The file's stamp when `state` was read or written: see {@link stampOf}. */
   stamp: string | null
-  /** Bumped whenever `state` is replaced, so a read that finishes late does not put back an older state. */
+  /** Bumped whenever `state` is replaced. */
   gen: number
   /**
-   * The read in flight, with the stamp the file had and the generation when it began. A caller joins it only at that
-   * stamp and that generation.
-   * SECURITY: a read that began before a write in this realm still holds what the write changed, a revoked grant say.
-   * Joined after the write, without a stamp to tell them apart, it handed that to a write, which put the grant back.
+   * Every read of the file and every write, one at a time, in the order they came. A read answered from `state`
+   * without reading the file does not wait in it.
+   * SECURITY: reads and writes that overlapped published out of order. An older read that finished after a newer one,
+   * or after a write in this realm, put back a state from before another process's revoke, or from before this one's,
+   * and a write that started from it put the grant back on disk. In the queue the file only gets newer from one to the
+   * next, so each publishes what it read or wrote.
    */
-  loading: { readonly stamp: string | null; readonly gen: number; readonly promise: Promise<IRead> } | null
-  /** Writes in this realm, one at a time, or two writes can rename out of order and leave the older one on disk. */
-  chain: Promise<unknown>
+  queue: Promise<unknown>
 }
 
 /**
@@ -301,7 +296,7 @@ function sharedStoreFor(fs: object, path: string): ISharedStore {
   }
   const kept = byPath.get(path)?.deref()
   if (kept !== undefined) return kept
-  const store: ISharedStore = { chain: Promise.resolve(), gen: 0, loading: null, stamp: null, state: null }
+  const store: ISharedStore = { gen: 0, queue: Promise.resolve(), stamp: null, state: null }
   byPath.set(path, refTo(store))
   _forgetStore?.register(store, { byPath, path })
   return store
@@ -454,59 +449,69 @@ export class IamFileAdapter<
     }
   }
 
-  /** The state as it is on disk now, read again when the file changed, with `rootDir` checked for this adapter. */
+  /**
+   * The state to answer from: the shared one when the file has not changed since it was read, else the file read again
+   * in the queue. `rootDir` is checked for this adapter either way.
+   */
   private async _base(): Promise<IBase> {
     const shared = this._shared
     const stamp = await this._stampNow()
     const known = shared.state
     // Without a stamp nothing can be seen, so each adapter reads the file once and then trusts the shared state.
-    const fresh = known !== null && (stamp === null ? this._hasRead : stamp === shared.stamp)
-    let base: IBase
-    if (fresh && known !== null) {
-      base = { stamp, state: known }
-    } else {
-      const read = await this._reload(stamp)
-      // A write or a later read replaced the state while this one read: what it read may predate a write, so take
-      // theirs. A write that starts from it still checks the store's stamp before it renames.
-      const current = shared.state
-      base = read.gen === shared.gen || current === null ? read : { stamp: shared.stamp, state: current }
-    }
-    if (this._rootCheckedGen !== shared.gen) {
-      // Another adapter read it, maybe with no rootDir or another one: this adapter checks its own before it answers.
-      await this._assertWithinRoot()
-      this._rootCheckedGen = shared.gen
-    }
-    this._hasRead = true
+    const base =
+      known !== null && (stamp === null ? this._hasRead : stamp === shared.stamp)
+        ? { stamp, state: known }
+        : await this._inQueue(this._fresh(shared.gen))
+    await this._checkedFor()
     return base
   }
 
-  /** Reads the file, joining a read in flight that began at the same stamp and generation. */
-  private _reload(stamp: string | null): Promise<IRead> {
+  /** Runs `op` in the shared queue, after every read and write already in it. */
+  private _inQueue<T>(op: () => Promise<T>): Promise<T> {
     const shared = this._shared
-    const inFlight = shared.loading
-    if (inFlight !== null && inFlight.stamp === stamp && inFlight.gen === shared.gen) return inFlight.promise
-    const startGen = shared.gen
-    let mine: ISharedStore['loading'] = null
-    const promise = (async (): Promise<IRead> => {
-      try {
-        await this._assertWithinRoot()
-        const state = await this._readState()
-        // Only if no write or later read replaced the state meanwhile; then the caller takes theirs (see `_base`).
-        if (shared.gen !== startGen) return { gen: startGen, stamp, state }
-        shared.state = state
-        shared.stamp = stamp
-        shared.gen++
-        this._rootCheckedGen = shared.gen
-        return { gen: shared.gen, stamp, state }
-      } finally {
-        if (shared.loading === mine) shared.loading = null
+    const next = shared.queue.then(op, op)
+    // The queue's copy swallows rejections so one failure does not hold up later ones; the caller still gets `next`.
+    shared.queue = next.catch(() => undefined)
+    return next
+  }
+
+  /**
+   * For the queue: the state as it is on disk now. The shared one when the file still has its stamp, or, without a
+   * stamp, when this adapter has read before or another read or write published since `arrivedGen`; else the file
+   * read and published.
+   */
+  private _fresh(arrivedGen: number): () => Promise<IBase> {
+    return async () => {
+      const shared = this._shared
+      const stamp = await this._stampNow()
+      const known = shared.state
+      if (known !== null && (stamp === null ? this._hasRead || shared.gen !== arrivedGen : stamp === shared.stamp)) {
+        return { stamp, state: known }
       }
-    })()
-    mine = { gen: startGen, promise, stamp }
-    shared.loading = mine
-    // No-op catch so an unawaited rejection cannot crash Node; the caller still sees it via `promise`.
-    promise.catch(() => undefined)
-    return promise
+      await this._assertWithinRoot()
+      const state = await this._readState()
+      this._publish(state, stamp)
+      return { stamp, state }
+    }
+  }
+
+  /** Makes `state`, read or written at `stamp`, the one every adapter over the file answers from. */
+  private _publish(state: IAnyState, stamp: string | null): void {
+    const shared = this._shared
+    shared.state = state
+    shared.stamp = stamp
+    shared.gen++
+    this._rootCheckedGen = shared.gen
+  }
+
+  /** Checks `rootDir` for this adapter when another read or wrote the state it answers from. */
+  private async _checkedFor(): Promise<void> {
+    if (this._rootCheckedGen !== this._shared.gen) {
+      // Another adapter read it, maybe with no rootDir or another one: this adapter checks its own before it answers.
+      await this._assertWithinRoot()
+      this._rootCheckedGen = this._shared.gen
+    }
+    this._hasRead = true
   }
 
   /** The state to answer a read from. */
@@ -519,14 +524,15 @@ export class IamFileAdapter<
    * `apply` answers whether it changed anything; when it did not, nothing is written.
    * SECURITY: up to 6.0.1 a write changed the state first and wrote after, so a read in between answered from a write
    * that could still fail. And it wrote its own copy of the whole file, read maybe long before, so a write from a copy
-   * read before another process's revoke put the revoked grant back. Now a write starts from the file as it is, and
-   * starts again when the file changed before its rename, up to {@link MAX_WRITE_ATTEMPTS} times.
+   * read before another process's revoke put the revoked grant back. Now a write runs in the queue, starts from the
+   * file as it is, and starts again when the file changed before its rename, up to {@link MAX_WRITE_ATTEMPTS} times.
    */
   private _mutate(apply: (draft: IamFile.IState<TAction, TResource, TRole, TScope>) => boolean): Promise<boolean> {
-    const shared = this._shared
-    const run = async (): Promise<boolean> => {
+    const fresh = this._fresh(this._shared.gen)
+    return this._inQueue(async () => {
       for (let attempt = 1; ; attempt++) {
-        const base = await this._base()
+        const base = await fresh()
+        await this._checkedFor()
         const draft = draftOf(base.state) as IamFile.IState<TAction, TResource, TRole, TScope>
         if (!apply(draft)) return false
         const stamp = await this._writeState(draft, base.stamp)
@@ -534,17 +540,10 @@ export class IamFileAdapter<
           if (attempt < MAX_WRITE_ATTEMPTS) continue
           throwIamError('IAM_FILE_STORE_CHANGED', { attempts: attempt, path: this._path })
         }
-        shared.state = draft
-        shared.stamp = stamp
-        shared.gen++
-        this._rootCheckedGen = shared.gen
+        this._publish(draft, stamp)
         return true
       }
-    }
-    const next = shared.chain.then(run, run)
-    // The chain copy swallows rejections so one failed write does not hold up later ones; the caller still gets `next`.
-    shared.chain = next.catch(() => undefined)
-    return next
+    })
   }
 
   /**

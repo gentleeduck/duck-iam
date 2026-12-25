@@ -439,12 +439,18 @@ is a global grant; `scope` must be a non-empty string when present.
 Every call goes through `_base` (`src/adapters/file/index.ts`). It stats the
 store and reads it again when its stamp, the inode, size and `mtimeMs`, differs
 from the one the state was read at. Every adapter over one path and one driver
-in the realm shares that state, the read in flight and the write chain, through
-a registry on `globalThis` under `Symbol.for('@gentleduck/iam/file-store/v1')`,
+in the realm shares that state and one queue, which every read of the file and
+every write goes through in the order they came, through a registry on
+`globalThis` under `Symbol.for('@gentleduck/iam/file-store/v1')`,
 held weakly so a path no adapter uses any more is collected. A module namespace
-and the CommonJS exports behind it count as one driver. Reads that find the
-same stamp share one `readFile`; a failed read is not kept, so a
-symlink-escape or a read error cannot pin the adapter in permanent failure.
+and the CommonJS exports behind it count as one driver. A read that finds the
+stamp unchanged answers from the shared state without waiting; one that must
+read the file waits in the queue, and finds it read when a read ahead of it
+did. In the queue the file only gets newer from one operation to the next, so
+an older read cannot publish over a newer one or over a write; the cost is
+that reads of the file and writes wait for each other. A failed read is not
+kept, so a symlink-escape or a read error cannot pin the adapter in permanent
+failure.
 Each adapter runs its own `rootDir` check before it answers from a state
 another one read. A driver whose `stat` reports neither `size` nor `mtimeMs`,
 or that has no `stat`, gives no stamp: then each adapter reads the file once,
@@ -557,7 +563,7 @@ committed it to disk.
 
 ### Concurrency
 
-The shared chain serialises writes in the realm, so one write/rename pair
+The shared queue serialises writes in the realm, so one write/rename pair
 completes before the next begins, and at most one `.tmp` file exists at a time.
 Each write starts from `_base`, so writes through two adapters over one file in
 one process both land.
