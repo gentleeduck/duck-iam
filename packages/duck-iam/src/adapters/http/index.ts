@@ -86,12 +86,22 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined, disc
   })
 }
 
-/** `text`, a URL that cannot be parsed, with everything from `//` to its last `@` taken out, a user and password too. */
+/**
+ * `text`, a URL that cannot be parsed, with everything before its last `@` taken out but an `http:` or `https:` and the
+ * slashes after it. Where the user and password begin cannot be told in such a text, so all of it goes.
+ */
 function withoutUserinfo(text: string): string {
-  const start = text.indexOf('//')
   const at = text.lastIndexOf('@')
-  return start !== -1 && at > start ? `${text.slice(0, start + 2)}${text.slice(at + 1)}` : text
+  if (at === -1) return text
+  const scheme = /^\s*https?:[/\\]*/i.exec(text)?.[0] ?? ''
+  return `${scheme.trim()}${text.slice(at + 1)}`
 }
+
+/**
+ * The user and password of every URL in a text, as WHATWG reads one: after a scheme and any slashes or backslashes, up
+ * to the last `@` before the path, query or fragment.
+ */
+const URL_USERINFO = /([a-z][a-z\d+.-]*:[/\\]*)[^/\\?#\s]*@/gi
 
 /** Bytes of `text` in UTF-8. */
 function utf8Length(text: string): number {
@@ -131,41 +141,64 @@ function userinfoRedactor(baseUrl: string): ((text: string) => string) | null {
   return (text) => {
     let out = text
     for (const form of forms) out = out.split(form).join('')
+    out = out.replace(URL_USERINFO, '$1')
     for (const secret of secrets) out = out.split(secret).join('***')
     return out
   }
 }
 
+/** How many objects down {@link scrubbed} copies; what lies deeper becomes {@link TOO_DEEP}. */
+const MAX_SCRUB_DEPTH = 8
+
+/** What stands for a value {@link scrubbed} did not reach, so it is never handed on as it was. */
+const TOO_DEEP = '[redacted: too deep]'
+
 /**
- * `value` with `redact` run over every text it carries, own fields, symbol-keyed ones and causes included, as a copy
- * with the same prototype; `value` itself when nothing changes. A `code` and a `name` stay as they are, since callers
- * and the engine tell errors apart by them.
+ * `value` with `redact` run over every text it carries, own fields, symbol-keyed ones, causes and arrays included, as a
+ * copy with the same prototype. A `name`, `message` and `stack` read off a prototype, as a `DOMException` keeps them,
+ * become own fields of the copy. A `code` and a `name` stay as they are, since callers and the engine tell errors apart
+ * by them.
+ * SECURITY: fails closed. An object past {@link MAX_SCRUB_DEPTH} becomes {@link TOO_DEEP}, and one met again, as in a
+ * cycle, is its copy, so no part of the original is handed on.
  */
-function scrubbed(value: unknown, redact: (text: string) => string, depth: number): unknown {
+function scrubbed(
+  value: unknown,
+  redact: (text: string) => string,
+  depth: number,
+  seen: WeakMap<object, unknown> = new WeakMap(),
+): unknown {
   if (typeof value === 'string') return redact(value)
-  if (typeof value !== 'object' || value === null || depth > 4) return value
-  let changed = false
-  const fields: Array<[PropertyKey, PropertyDescriptor]> = []
-  for (const key of Reflect.ownKeys(value)) {
-    const field = Object.getOwnPropertyDescriptor(value, key)
-    if (field === undefined) continue
-    if (key === 'code' || key === 'name') {
-      fields.push([key, field])
-      continue
-    }
+  if (typeof value !== 'object' || value === null) return value
+  const met = seen.get(value)
+  if (met !== undefined) return met
+  if (depth >= MAX_SCRUB_DEPTH) return TOO_DEEP
+  if (Array.isArray(value)) {
+    const items: unknown[] = []
+    seen.set(value, items)
+    for (const item of value) items.push(scrubbed(item, redact, depth + 1, seen))
+    return items
+  }
+  const copy: object = Object.create(Object.getPrototypeOf(value))
+  seen.set(value, copy)
+  const keys: PropertyKey[] = Reflect.ownKeys(value)
+  for (const key of ['name', 'message', 'stack']) if (!keys.includes(key)) keys.push(key)
+  for (const key of keys) {
+    const own = Object.getOwnPropertyDescriptor(value, key)
     let given: unknown
     try {
-      given = 'value' in field ? field.value : Reflect.get(value, key)
+      given = own !== undefined && 'value' in own ? own.value : Reflect.get(value, key)
     } catch {
       given = undefined
     }
-    const kept = scrubbed(given, redact, depth + 1)
-    if (kept !== given) changed = true
-    fields.push([key, { configurable: true, enumerable: field.enumerable ?? false, value: kept, writable: true }])
+    if (own === undefined && typeof given !== 'string') continue
+    const kept = key === 'code' || key === 'name' ? given : scrubbed(given, redact, depth + 1, seen)
+    Object.defineProperty(copy, key, {
+      configurable: true,
+      enumerable: own?.enumerable ?? false,
+      value: kept,
+      writable: true,
+    })
   }
-  if (!changed) return value
-  const copy: object = Object.create(Object.getPrototypeOf(value))
-  for (const [key, field] of fields) Object.defineProperty(copy, key, field)
   return copy
 }
 
@@ -995,7 +1028,8 @@ export class IamHttpAdapter<
     const query = scope !== undefined ? `?scope=${inUrl(scope, 'scope')}` : ''
     const path = `/subjects/${segment(subjectId, 'subject id')}/roles/${segment(roleId, 'role id')}${query}`
     // Everything after the base is percent-encoded, so it is one byte a character.
-    const length = (this._baseUrlBytes ??= utf8Length(this._baseUrl)) + path.length
+    if (this._baseUrlBytes === undefined) this._baseUrlBytes = utf8Length(this._baseUrl)
+    const length = this._baseUrlBytes + path.length
     if (length > MAX_REVOKE_URL_BYTES) {
       throwIamError('IAM_HTTP_ID_INVALID', {
         field: 'revoke url',

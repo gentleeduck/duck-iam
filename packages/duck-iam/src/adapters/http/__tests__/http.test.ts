@@ -890,14 +890,16 @@ describe('IamHttpAdapter', () => {
 })
 
 /** Every text an error carries: its message, stack, own fields, meta and causes, as a logger or Sentry would send. */
-function everyText(value: unknown, depth = 0): string {
-  if (depth > 5 || value === null || value === undefined) return ''
+function everyText(value: unknown, seen = new WeakSet<object>()): string {
+  if (value === null || value === undefined) return ''
   if (typeof value !== 'object') return String(value)
+  if (seen.has(value)) return ''
+  seen.add(value)
   const parts: string[] = []
   if (value instanceof Error) parts.push(value.name, value.message, value.stack ?? '')
   for (const key of Object.getOwnPropertyNames(value)) {
     const field: unknown = Reflect.get(value, key)
-    if (key !== 'stack' && key !== 'message') parts.push(key, everyText(field, depth + 1))
+    if (key !== 'stack' && key !== 'message') parts.push(key, everyText(field, seen))
   }
   return parts.join(' ')
 }
@@ -953,6 +955,81 @@ describe('a user and password in baseUrl', () => {
     })
     const err = await toErr(adapter.listPolicies())
     expect(hasIamErrorCode(err, 'IAM_HTTP_RESPONSE_ERROR') && err.meta.status).toBe(418)
+  })
+
+  // Review: a baseUrl written with one slash or none after the scheme holds no `//` to find the user and password by.
+  it.each([
+    ['one slash', 'https:/svc:S3cr3t-pw@api.example.com/iam'],
+    ['no slash', 'https:svc:S3cr3t-pw@api.example.com/iam'],
+    ['a backslash', 'https:\\\\svc:S3cr3t-pw@api.example.com/iam'],
+    ['a leading space', ' https://svc:S3cr3t-pw@api.example.com/iam'],
+  ])('are quoted in no error when baseUrl has %s after the scheme', async (_name, given) => {
+    const adapter = new IamHttpAdapter({
+      allowedHosts: ['api.example.com'],
+      baseUrl: given,
+      fetch: nodeFetch,
+      retries: 0,
+    })
+    const reported: unknown[] = []
+    const engine = new IamEngine({ adapter, hooks: { onError: (err) => void reported.push(err) } })
+    expect(await engine.can('alice', 'read', 'post')).toBe(false)
+    const health = await engine.healthCheck()
+    expect(reported.length).toBeGreaterThan(0)
+    for (const text of [...reported.map((e) => everyText(e)), String(health.lastError)]) {
+      expect(text).not.toContain('S3cr3t-pw')
+    }
+  })
+
+  it.each([
+    ['one slash', 'https:/svc:S3cr3t-pw@exa mple.com/iam'],
+    ['no slash', 'https:svc:S3cr3t-pw@exa mple.com/iam'],
+    ['no scheme', 'svc:S3cr3t-pw@exa mple.com/iam'],
+    ['a second @ in the password', 'https://svc:S3cr@t-pw@exa mple.com/iam'],
+  ])('are not quoted when baseUrl cannot be used and has %s', (_name, given) => {
+    let caught: unknown
+    try {
+      new IamHttpAdapter({ baseUrl: given })
+    } catch (err) {
+      caught = err
+    }
+    expect(hasIamErrorCode(caught, 'IAM_HTTP_BASE_URL_INVALID')).toBe(true)
+    expect(everyText(caught)).not.toMatch(/S3cr|t-pw/)
+  })
+
+  // Review: the scrub stopped four levels down and handed back what lay below as it was.
+  it('are quoted in no cause five deep, nor in an error that is its own cause', async () => {
+    const url = 'https://svc:S3cr3t-pw@api.example.com/iam/policies'
+    const deep = vi.fn(async () => {
+      let err: Error = new Error(`connect ECONNREFUSED ${url}`)
+      for (let i = 0; i < 5; i++) err = new Error(`level ${i}`, { cause: err })
+      throw new TypeError('fetch failed', { cause: err })
+    }) as unknown as typeof globalThis.fetch
+    const looped = vi.fn(async () => {
+      const err = new TypeError(`fetch failed for ${url}`)
+      Object.assign(err, { cause: err, errors: [err, { url }] })
+      throw err
+    }) as unknown as typeof globalThis.fetch
+    for (const fetch of [deep, looped]) {
+      const adapter = new IamHttpAdapter({ allowedHosts: ['api.example.com'], baseUrl, fetch, retries: 0 })
+      const reported: unknown[] = []
+      const engine = new IamEngine({ adapter, hooks: { onError: (err) => void reported.push(err) } })
+      expect(await engine.can('alice', 'read', 'post')).toBe(false)
+      const health = await engine.healthCheck()
+      expect(reported.length).toBeGreaterThan(0)
+      for (const text of [...reported.map((e) => everyText(e)), String(health.lastError)]) {
+        expect(text).not.toContain('S3cr3t-pw')
+      }
+    }
+  })
+
+  it('keep the name and message of an abort the platform gives, read off its prototype', async () => {
+    const fetch = vi.fn(async (url: string) => {
+      throw new DOMException(`The operation was aborted: ${url}`, 'AbortError')
+    }) as unknown as typeof globalThis.fetch
+    const adapter = new IamHttpAdapter({ allowedHosts: ['api.example.com'], baseUrl, fetch, retries: 0 })
+    const err = (await toErr(adapter.listPolicies())) as Error
+    expect(err.name).toBe('AbortError')
+    expect(err.message).toBe('The operation was aborted: https://api.example.com/iam/policies')
   })
 
   it('are not quoted when baseUrl cannot be parsed', () => {

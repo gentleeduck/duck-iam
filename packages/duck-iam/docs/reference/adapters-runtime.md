@@ -706,9 +706,13 @@ A user or password in `baseUrl` is sent as given, and warned about once: Node
 and workerd refuse such a URL, so every request fails there. `_safe` takes both
 out of every error the adapter throws, its message, own fields and causes, as a
 copy with the same prototype, code and transient mark, so `onError` and
-`healthCheck().lastError` never quote them. The retry rules read the error
-before it is copied. An unparseable `baseUrl` is quoted in `meta.baseUrl` with
-everything from `//` to its last `@` taken out.
+`healthCheck().lastError` never quote them. It also strips the user and password
+of any URL in those texts, however many slashes follow its scheme. It fails
+closed: an object more than eight levels down becomes `'[redacted: too
+deep]'`, and one met twice, as in a cycle, is its copy. The retry rules read
+the error before it is copied. An unparseable `baseUrl` is quoted in
+`meta.baseUrl` with everything before its last `@` taken out but an `http:` or
+`https:`.
 
 `assignRole` also refuses, before any request, a scope over 1024 units and a
 grant whose revoke URL, `baseUrl` included, would pass `MAX_REVOKE_URL_BYTES =
