@@ -146,7 +146,7 @@ hit ? json(hit) : json({ error: 'not found' }, 404)
 Note that it mounts under a path prefix (`baseUrl` ends in `/access`) and strips that prefix before routing: the adapter appends its paths to whatever `baseUrl` you give, so mounting the API at a subpath is supported.
 
 <Callout tone="info" title="The built-in admin router is not a drop-in server">
-  `iamAdminRouter` and friends cover part of the admin surface but not this contract: they lack the single-item lookups and deletes, both subject role reads, and the subject-attribute endpoints, and their revoke route ignores `?scope=` and removes the role in every scope. To serve `IamHttpAdapter`, implement the full set above or extend the admin router with what is missing. See [Server integrations](/duck-iam/integrations/server).
+  `iamAdminRouter` and friends cover part of the admin surface but not this contract: they lack the single-item lookups and deletes, both subject role reads, the subject-attribute endpoints, and the scope move, `PATCH /subjects/{id}/roles/{roleId}`, and their revoke route ignores `?scope=` and removes the role in every scope. An adapter pointed at one of them throws `IAM_HTTP_RESPONSE_ERROR` on a scope move, with nothing written, since the request reaches no route and the app answers 404 or 405. To serve `IamHttpAdapter`, implement the full set above or extend the admin router with what is missing. See [Server integrations](/duck-iam/integrations/server).
 </Callout>
 
 ## Authentication
