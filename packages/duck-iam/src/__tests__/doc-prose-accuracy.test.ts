@@ -1284,3 +1284,36 @@ describe('the 6.0.0 changelog says an undefined in subject.roles is denied', () 
     }
   })
 })
+
+// SECURITY: the dollar-variables page denied a read when `clearance lt level`, and said a non-numeric clearance is a
+// field-side miss, so the deny does not fire. A missing clearance did miss, and with the trailing allow a subject with
+// no clearance read every classified document. A text clearance throws instead, so the policy denies.
+describe('the clearance sample denies every read the clearance does not reach', () => {
+  it('denies a missing, null or text clearance, and allows one that reaches the level', async () => {
+    const page = read('docs/duck-iam-docs/content/docs/core/policies/dollar-variables.mdx')
+    expect(page).not.toContain('A missing or non-numeric `subject.attributes.clearance` is a field-side match failure')
+    const code = codeBlocks(page).find((c) => c.includes(".rule('insufficient-clearance'")) ?? ''
+    const policy = new Function(
+      'definePolicy',
+      `return definePolicy('clearance').name('Clearance')\n${code}\n.build()`,
+    )(definePolicy)
+    const reader = defineRole('reader').grant('read', 'document').build()
+    const canRead = async (attributes: Record<string, unknown>) => {
+      const engine = new IamEngine({
+        adapter: new IamMemoryAdapter({
+          roles: [reader],
+          policies: [policy],
+          assignments: { u: ['reader'] },
+          attributes: { u: attributes },
+        }),
+        hooks: { onPolicyError: () => {} },
+      })
+      return engine.can('u', 'read', { type: 'document', attributes: { classificationLevel: 3 } })
+    }
+    expect(await canRead({ clearance: 5 })).toBe(true)
+    expect(await canRead({ clearance: 1 })).toBe(false)
+    expect(await canRead({})).toBe(false)
+    expect(await canRead({ clearance: null })).toBe(false)
+    expect(await canRead({ clearance: '5' })).toBe(false)
+  })
+})

@@ -295,13 +295,16 @@ The second rule is needed. When the deny does not fire and no other rule of the 
     .on('read')
     .of('document')
     .when((w) =>
-      w.check('subject.attributes.clearance', 'lt', '$resource.attributes.classificationLevel'),
+      w.not((n) => n.check('subject.attributes.clearance', 'gte', '$resource.attributes.classificationLevel')),
     ),
 )
 .rule('allow-cleared', (r) => r.allow().on('read').of('document'))
 ```
 
-The two sides fail differently. A missing or non-numeric `subject.attributes.clearance` is a field-side match failure, so the deny does not fire. A missing `resource.attributes.classificationLevel` is an operand-side refusal: `lt` requires a number, the condition throws, and this policy - which carries a deny rule - votes `deny` as Indeterminate. Put `exists` guards ahead of the comparison if you want the rule to decline rather than refuse.
+The deny fires unless the clearance reaches the level, so every way the comparison can fail denies the read:
+
+- A missing or `null` `subject.attributes.clearance` is a field-side match failure. `gte` is false, so the `not` is true and the deny fires. Written as `clearance lt level`, the deny would not fire there, and a subject with no clearance would read every classified document.
+- A clearance that is present but not a number, such as `'5'`, makes `gte` throw, and so does a missing `resource.attributes.classificationLevel` on the operand side. This policy carries a deny rule, so it votes `deny` as Indeterminate. An `exists` guard would not change that for a clearance of the wrong type, since the field exists.
 
 ### Grant window still open
 
