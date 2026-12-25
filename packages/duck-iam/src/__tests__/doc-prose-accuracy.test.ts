@@ -342,6 +342,23 @@ describe('the docs say which request data is only a claim', () => {
     expect(bad).toEqual([])
   })
 
+  // The trust-boundaries changeset says every `getScope` comment the editor shows warns that a scope the request names is
+  // only a claim. Three said only "Determines the scope used for the access check".
+  it('every getScope comment on every server says the scope the request names is only a claim', () => {
+    const silent: string[] = []
+    let seen = 0
+    for (const file of ['express', 'hono', 'nest', 'next'].map((f) => `packages/duck-iam/src/server/${f}/index.ts`)) {
+      for (const m of read(file).matchAll(/(\/\*\*(?:(?!\*\/)[\s\S])*\*\/)?\s*getScope\?:/g)) {
+        seen++
+        const comment = m[1] ?? ''
+        if (!/SECURITY: a scope the request names[^]*is only a claim/.test(comment))
+          silent.push(`${file}: ${comment.trim().slice(0, 80) || '(no comment)'}`)
+      }
+    }
+    expect(seen).toBeGreaterThanOrEqual(7)
+    expect(silent).toEqual([])
+  })
+
   // The check saw a document in its own team, and a body that carried `teamId` then moved it into another team.
   it('no course sample writes the request body into a document whole', () => {
     const code = fenced(read('docs/duck-iam-docs/content/docs/course/chapter-6.mdx'), true).join('\n')

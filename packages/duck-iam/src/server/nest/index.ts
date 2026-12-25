@@ -133,7 +133,13 @@ export namespace IamNest {
     getEnvironment?: (request: NestRequest) => IamRequest.IEnvironment
     /** Extracts the resource ID from the request. */
     getResourceId?: (request: NestRequest) => string | undefined
-    /** Determines the scope used for the access check. */
+    /**
+     * The scope this check runs under, consulted only when the decorator carries no `scope`. Without either, a scoped
+     * grant does not apply and a rule reading `scope` cannot fire.
+     * SECURITY: a scope the request names, in a header, the path, the query or the body, is only a claim, and the guard
+     * never loads the record. Take it from the session, or look the record up inside this scope, or deny in a policy
+     * when its own scope differs from `$scope` (`SECURITY.md`, Scope sourcing).
+     */
     getScope?: (request: NestRequest) => TScope | undefined
     /**
      * Extra `resource.attributes` merged in before `engine.can()`; receives the resolved action, resource and scope.

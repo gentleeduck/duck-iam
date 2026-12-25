@@ -89,7 +89,12 @@ export namespace IamHono {
     getAction?: (c: HonoContext) => TAction
     /** Extracts environment context (IP, user-agent, etc.) from the context. */
     getEnvironment?: (c: HonoContext) => IamRequest.IEnvironment
-    /** Determines the scope used for the access check. */
+    /**
+     * The scope this check runs under. Without one, a scoped grant does not apply and a rule reading `scope` cannot fire.
+     * SECURITY: a scope the request names, in a header, the path, the query or the body, is only a claim, and the
+     * middleware never loads the record. Take it from the session, or look the record up inside this scope, or deny in
+     * a policy when its own scope differs from `$scope` (`SECURITY.md`, Scope sourcing).
+     */
     getScope?: (c: HonoContext) => TScope | undefined
     /** Handles a denied request (defaults to 403 JSON). */
     onDenied?: OnRequestHandler

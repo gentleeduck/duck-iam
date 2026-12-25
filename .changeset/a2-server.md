@@ -83,3 +83,7 @@ as that object. It is now refused through `onError`, as the docs said.
 **Nest refuses a second `@IamAuthorize` on one handler.** Two on one handler kept only the top one, and the other
 requirement was dropped without a word. The second now throws `IAM_SERVER_OPTION_INVALID` when the class is defined,
 so the app does not start. Keep one decorator, and check the other permission with `engine.can` in the handler.
+
+**Every `getScope` comment warns that a scope the request names is only a claim.** The release notes for the trust
+boundaries said they all did, but the Express and Hono middleware and the Nest guard kept a one-line comment. Your
+editor now shows the warning on those three too. No code changes.
