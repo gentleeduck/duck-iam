@@ -1,4 +1,4 @@
-import { type BinaryOperator, type SQL, type SQLWrapper, sql } from 'drizzle-orm'
+import { type BinaryOperator, getTableName, type SQL, type SQLWrapper, sql } from 'drizzle-orm'
 import type { MySqlTableWithColumns } from 'drizzle-orm/mysql-core/table'
 import type { PgTableWithColumns } from 'drizzle-orm/pg-core/table'
 import type { SQLiteTableWithColumns } from 'drizzle-orm/sqlite-core/table'
@@ -524,6 +524,58 @@ export class IamDrizzleAdapter<
       .where(this._eq(this._t.assignments.subjectId, subjectId))
     if (rows.some((row) => !iamIsExactId(row.subjectId, subjectId))) iamRefuseOtherSpelling('subjectId')
     await this._selectExact(this._t.attrs, 'subjectId', subjectId, 'refuse')
+  }
+
+  /** The subject column's character set and collation on MySQL, read once; `null` where the server names none. */
+  private _subjectCollation: Promise<{ charset: string; collation: string } | null> | undefined
+
+  /** Reads {@link IamDrizzleAdapter._subjectCollation} from `information_schema`, again after a failed read. */
+  private _readSubjectCollation(): Promise<{ charset: string; collation: string } | null> {
+    this._subjectCollation ??= (async () => {
+      const table = this._t.assignments
+      const schema: unknown = Reflect.get(table, Symbol.for('drizzle:Schema'))
+      const found: { charset: unknown; collation: unknown }[] = await this._db
+        .select({ charset: sql`character_set_name`, collation: sql`collation_name` })
+        .from(sql`information_schema.columns`)
+        .where(
+          sql`table_schema = ${typeof schema === 'string' ? schema : sql`database()`} and table_name = ${getTableName(table)} and column_name = ${table.subjectId.name}`,
+        )
+      const [row] = found
+      const name = /^\w+$/
+      if (row === undefined || typeof row.charset !== 'string' || typeof row.collation !== 'string') return null
+      return name.test(row.charset) && name.test(row.collation)
+        ? { charset: row.charset, collation: row.collation }
+        : null
+    })().catch((err: unknown) => {
+      this._subjectCollation = undefined
+      throw err
+    })
+    return this._subjectCollation
+  }
+
+  /**
+   * On MySQL, refuses a batch that grants to two subject ids the subject column takes for one, as `alice` and `ALICE`,
+   * before anything is written. The database compares them, under the column's own collation.
+   * SECURITY: with nothing stored for either, the check of stored rows passes both, and the grant of one is stored
+   * under a spelling no read of the other takes. A ban so granted never applied. A column whose collation the server
+   * does not name is refused too.
+   */
+  private async _refuseFoldedTogether(subjectIds: readonly string[]): Promise<void> {
+    if (!this._exactIds || subjectIds.length < 2) return
+    const column = await this._readSubjectCollation()
+    if (column === null) return iamRefuseOtherSpelling('subjectId')
+    const ids = sql.join(
+      subjectIds.map((id, i) => (i === 0 ? sql`select ${id} as v` : sql`select ${id}`)),
+      sql` union all `,
+    )
+    const folded = sql`convert(v using ${sql.raw(column.charset)}) collate ${sql.raw(column.collation)}`
+    const together: unknown[] = await this._db
+      .select({ one: sql`1` })
+      .from(sql`(${ids}) as t`)
+      .groupBy(folded)
+      .having(sql`count(*) > 1`)
+      .limit(1)
+    if (together.length > 0) iamRefuseOtherSpelling('subjectId')
   }
 
   /**
@@ -1159,7 +1211,9 @@ export class IamDrizzleAdapter<
     for (const roleId of roleIds) {
       iamAssertRoleExists('drizzle', await this._roleIsStored(roleId))
     }
-    for (const subjectId of new Set(rows.map((r) => r.subjectId))) await this._refuseOtherSpellingOfSubject(subjectId)
+    const subjectIds = [...new Set(rows.map((r) => r.subjectId))]
+    for (const subjectId of subjectIds) await this._refuseOtherSpellingOfSubject(subjectId)
+    await this._refuseFoldedTogether(subjectIds)
     const now = Date.now()
     const firstOf = new Map<string, IamAdapter.IAssignRow<TRole, TScope>>()
     for (const [index, r] of rows.entries()) {

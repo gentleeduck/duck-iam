@@ -48,6 +48,10 @@ create table iam_subject_attrs (
 `
 
 interface IGates {
+  /** Rows for a statement SQLite cannot run, such as one of MySQL's own, handed back without running it. */
+  answer?: (sql: string, params: readonly unknown[]) => unknown[][] | undefined
+  /** The statement SQLite runs in place of this one. */
+  rewrite?: (sql: string) => string
   /** Awaited before the statement executes. */
   before?: (sql: string, params: readonly unknown[]) => Promise<void> | void
   /** Awaited after it executes, before its rows are handed back to drizzle. */
@@ -63,8 +67,10 @@ function makeEngine(log: string[], gates?: IGates, { ddl = DDL, foreignKeys = tr
   raw.exec(ddl)
   const db = drizzle(async (sql, params, method) => {
     log.push(sql)
+    const answered = gates?.answer?.(sql, params)
+    if (answered !== undefined) return { rows: method === 'get' ? (answered[0] ?? []) : answered }
     await gates?.before?.(sql, params)
-    const stmt = raw.prepare(sql)
+    const stmt = raw.prepare(gates?.rewrite?.(sql) ?? sql)
     if (method === 'run') {
       stmt.run(...(params as never[]))
       await gates?.after?.(sql, params)
@@ -1739,5 +1745,50 @@ describe('re-assigning a held grant with another window or other attributes, aga
     await engine.admin.assignRole('bob', 'editor', undefined, { expiresAt: new Date(Date.now() - 1000) })
 
     expect(await adapter.getSubjectRoles('bob')).toEqual([])
+  })
+})
+
+describe('a batch of two spellings of one subject, on the mysql dialect over a column that folds, against a real SQLite engine', () => {
+  // `collate nocase` stands in for MySQL's `utf8mb4_0900_ai_ci`. MySQL's own questions are answered as MySQL would.
+  const folding: IGates = {
+    answer: (sql) => (sql.includes('information_schema') ? [['utf8mb4', 'utf8mb4_0900_ai_ci']] : undefined),
+    rewrite: (sql) => sql.replaceAll(/convert\((.+?) using utf8mb4\) collate utf8mb4_0900_ai_ci/g, '$1 collate nocase'),
+  }
+  const rows = (raw: DatabaseSync) => raw.prepare('select subject_id, role_id from iam_assignments').all()
+
+  // SECURITY: nothing is stored for either spelling, so the check of stored rows passes both. The batch wrote the ban
+  // under `ALICE`, which no read for `alice` takes, so it never applied.
+  it('refuses it before any write, though nothing of either is stored', async () => {
+    const { db, raw } = makeEngine([], folding, { ddl: NOCASE_SUBJECTS_DDL })
+    const adapter = adapterFor('mysql', db)
+    await raw.exec(
+      "insert into iam_roles (id, name, permissions) values ('editor', 'Editor', '[]'), ('banned', 'Banned', '[]')",
+    )
+
+    const err = await adapter
+      .assignRoleMany([
+        { roleId: 'editor', subjectId: 'alice' },
+        { roleId: 'banned', subjectId: 'ALICE' },
+      ])
+      .catch((e: unknown) => e)
+
+    expect(hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') && err.meta).toEqual({
+      name: 'subjectId',
+      reason: 'collides',
+    })
+    expect(rows(raw)).toEqual([])
+  })
+
+  it('CONTROL: asks nothing more of a batch of one subject', async () => {
+    const log: string[] = []
+    const { db } = makeEngine(log, folding, { ddl: NOCASE_SUBJECTS_DDL })
+    const adapter = adapterFor('mysql', db)
+    await adapter
+      .assignRoleMany([
+        { roleId: 'editor', subjectId: 'alice' },
+        { roleId: 'banned', subjectId: 'alice' },
+      ])
+      .catch(() => undefined)
+    expect(log.filter((sql) => sql.includes('information_schema') || sql.includes('group by'))).toEqual([])
   })
 })

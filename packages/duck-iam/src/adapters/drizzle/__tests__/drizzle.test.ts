@@ -300,6 +300,28 @@ function foldCaseAndAccents(value: string): string {
   return value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 }
 
+/** A drizzle `sql` object, as far as a mock needs to tell one apart. */
+type SqlObject = { readonly queryChunks: readonly unknown[] }
+
+function isSqlObject(value: unknown): value is SqlObject {
+  return typeof value === 'object' && value !== null && 'queryChunks' in value && Array.isArray(value.queryChunks)
+}
+
+/** The text and the parameters of a drizzle `sql` object, nested ones included. */
+function flattenSql(source: SqlObject): { params: string[]; text: string } {
+  const params: string[] = []
+  let text = ''
+  const walk = (chunk: unknown): void => {
+    if (isSqlObject(chunk)) for (const inner of chunk.queryChunks) walk(inner)
+    else if (typeof chunk === 'string') params.push(chunk)
+    else if (typeof chunk === 'object' && chunk !== null && 'value' in chunk && Array.isArray(chunk.value)) {
+      text += chunk.value.join('')
+    }
+  }
+  walk(source)
+  return { params, text }
+}
+
 /** Whether a `set` value is `sql\`${column}\``, which sets the column to itself. */
 function isColumnItself(value: unknown, column: unknown): boolean {
   if (typeof value !== 'object' || value === null || !('queryChunks' in value)) return false
@@ -447,6 +469,25 @@ function makeMysqlMock({ collation = 'exact' }: { collation?: 'exact' | 'folding
     return chain
   }
 
+  /**
+   * MySQL's own questions, from a `select` whose source is SQL: the subject column's collation, and which of a batch's
+   * subject ids it takes for one, compared as the mock's ids are.
+   */
+  const askMysql = (source: SqlObject) => {
+    const { params, text } = flattenSql(source)
+    if (text.includes('information_schema')) {
+      const collation = folds ? 'utf8mb4_0900_ai_ci' : 'utf8mb4_0900_bin'
+      return { where: () => Promise.resolve([{ charset: 'utf8mb4', collation }]) }
+    }
+    const together = new Set(params.map(keyOf)).size < params.length
+    const chain = {
+      groupBy: () => chain,
+      having: () => chain,
+      limit: () => Promise.resolve(together ? [{ one: 1 }] : []),
+    }
+    return chain
+  }
+
   const config: MysqlTestConfig = {
     db: {
       delete: vi.fn((tableRef: unknown) => {
@@ -486,7 +527,8 @@ function makeMysqlMock({ collation = 'exact' }: { collation?: 'exact' | 'folding
         }
       }) as unknown as MysqlTestConfig['db']['insert'],
       select: vi.fn((fields?: Record<string, unknown>) => ({
-        from: (tableRef: unknown) => buildSelect(tableForRef(tableRef), fields, tableRef),
+        from: (tableRef: unknown) =>
+          isSqlObject(tableRef) ? askMysql(tableRef) : buildSelect(tableForRef(tableRef), fields, tableRef),
       })) as unknown as MysqlTestConfig['db']['select'],
       update: vi.fn((tableRef: unknown) => {
         const table = tableForRef(tableRef)
@@ -1576,6 +1618,45 @@ describe('IamDrizzleAdapter', () => {
           tables: { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles },
         })
       }
+
+      it('asks MySQL to compare the subject ids of a batch under the subject column collation', async () => {
+        const sent: { params: unknown[]; sql: string }[] = []
+        const adapter = new IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>({
+          db: mysqlProxy(async (sql, params) => {
+            sent.push({ params, sql })
+            if (sql.includes('information_schema')) return { rows: [['utf8mb4', 'utf8mb4_0900_ai_ci']] }
+            if (sql.includes('group by')) return { rows: [[1]] }
+            return { rows: sql.includes('from `iam_roles`') ? [STORED_ROLE] : [] }
+          }),
+          dialect: 'mysql',
+          ops: { and, eq, isNull, or },
+          tables: { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles },
+        })
+        const outcome = await outcomeOf(
+          adapter.assignRoleMany([
+            { roleId: 'editor', subjectId: 'alice' },
+            { roleId: 'editor', subjectId: 'ALICE' },
+          ]),
+        )
+        expect({
+          asked: sent.filter((s) => s.sql.includes('information_schema') || s.sql.includes('group by')),
+          refused: paramInvalid(outcome),
+          wrote: sent.some((s) => s.sql.startsWith('insert')),
+        }).toEqual({
+          asked: [
+            {
+              params: ['iam_assignments', 'subject_id'],
+              sql: 'select character_set_name, collation_name from information_schema.columns where table_schema = database() and table_name = ? and column_name = ?',
+            },
+            {
+              params: ['alice', 'ALICE', 1],
+              sql: 'select 1 from (select ? as v union all select ?) as t group by convert(v using utf8mb4) collate utf8mb4_0900_ai_ci having count(*) > 1 limit ?',
+            },
+          ],
+          refused: { name: 'subjectId', reason: 'collides' },
+          wrote: false,
+        })
+      })
 
       it('writes a grant with an ON DUPLICATE KEY UPDATE that changes nothing, not INSERT IGNORE', async () => {
         const log: string[] = []
