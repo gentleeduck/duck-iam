@@ -812,10 +812,14 @@ grant away from `x\uFFFD`. `deleteRole('r\uD800')` deletes the role kept as
 `deleteRole('r\uFFFD')` takes an edge 6.0.0 kept as `r\ud800` in SQLite's JSON.
 6.0.0 left those edges, so a role saved again as `r\uFFFD` was inherited again.
 On SQLite `revokeRole`, `revokeRoleMany`, `deleteRole` and `deletePolicy` by an
-id that holds U+FFFD also reach each row whose bytes read back as that id
-(`_asListed`, `wtf8.ts`): one more read of `hex()` of the column, only for such
-an id. `deleteRole` sweeps the `inherits` edges by the half each such row was
-written with too. `revokeRoleMany` credits a returned row whose ids read back
+id that holds U+FFFD or is not well-formed also reach each row whose bytes read
+back as that id, or were written from it (`_asListed`, `wtf8.ts`): one more
+read of `hex()` of the column, only for such an id. A call whose `WHERE` then
+reaches two stored forms of one id is refused before it writes
+(`_assertOneForm`, `iamRefuseOtherSpelling`). `deleteRole` also takes an
+`inherits` edge holding a half that reads back as the id, while no role is
+stored under that edge's bytes (`_edgeKeptAs`), so a run after a failed sweep
+takes it and an edge to another role bun:sqlite wrote stays. `revokeRoleMany` credits a returned row whose ids read back
 as the asked ones would (`readsBackAs`), so a grant kept as U+FFFD, or as
 `bun:sqlite` wrote it, reports `changed: true`.
 Calling the adapter directly skips these checks.

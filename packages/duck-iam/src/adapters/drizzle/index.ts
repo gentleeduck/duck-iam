@@ -29,11 +29,11 @@ import {
   iamAssertPgKeyFits,
 } from '../../shared/store-limits'
 import { iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
-import { asKeptAsUtf8, assertWellFormedId } from '../../shared/well-formed'
+import { asKeptAsUtf8, assertWellFormedId, isWellFormedText } from '../../shared/well-formed'
 import type { Mysql } from './mysql/mysql.types'
 import type { Pg } from './pg/pg.types'
 import type { Sqlite } from './sqlite/sqlite.types'
-import { HALF_IN_HEX_GLOB, readBackFromHex, readBackFromWtf8, writtenFromHex } from './wtf8'
+import { HALF_IN_HEX_GLOB, readBackFromHex, readBackFromWtf8, writtenFromHex, wtf8HexOf } from './wtf8'
 
 /** IamDrizzle adapter integration types. Type-only namespace - zero bundle cost. */
 export namespace IamDrizzle {
@@ -332,6 +332,9 @@ type ReturnedTriple = { roleId: string; scope: string | null; subjectId: string 
  * pair as U+FFFD hands back `gil\uFFFD` for `gil\uD800`, and one bun:sqlite wrote three U+FFFD, so a removed grant
  * reported `changed: false` and an audit log that trusts it missed the revoke.
  */
+/** A column a revoke or a delete can match loosely; see `IamDrizzleAdapter._asListed`. */
+type ListedKey = 'id' | 'subjectId' | 'roleId' | 'scope'
+
 function readsBackAs(got: string, asked: string): boolean {
   return got === asked || got === asKeptAsUtf8(asked) || got === readBackFromWtf8(asked)
 }
@@ -967,41 +970,65 @@ export class IamDrizzleAdapter<
   async deletePolicy(id: string): Promise<void> {
     if (!this._charsetOk) await this._assertCharset()
     if (this._exactIds) await this._selectExact(this._t.policies, 'id', id, 'refuse')
-    await this._db.delete(this._t.policies).where(await this._asListed(this._t.policies, 'id', id))
+    const policy = await this._asListed(this._t.policies, 'id', id)
+    if (policy.loose) await this._assertOneForm(this._t.policies, policy.where, [['id', 'id']])
+    await this._db.delete(this._t.policies).where(policy.where)
   }
 
   /**
-   * `key = text`, and on SQLite also each row whose bytes read back as `text` though they are not its UTF-8: what
-   * bun:sqlite wrote in 6.0.0 for half of a surrogate pair. `written` gets the text each such row was written with.
-   * SECURITY: a revoke or a delete by the id the store lists for such a row matched nothing and reported success, so the
-   * holder kept the role. Only text that holds U+FFFD can be such an id, and nothing else reaches the row by it.
+   * `key = text`, and on SQLite also each row bun:sqlite wrote in 6.0.0 for half of a surrogate pair that `text` names:
+   * one whose bytes read back as `text`, three U+FFFD for the half, or one written from `text` itself. `loose` says
+   * whether such a row was found.
+   * SECURITY: a revoke or a delete by the id the store lists for such a row, or by the half on a driver that binds it
+   * as U+FFFD, matched nothing and reported success, so the holder kept the role. Only text that holds U+FFFD or is not
+   * well-formed can name such a row. The caller refuses a call that reaches two stored forms: see `_assertOneForm`.
    * PERF: one more read of the column, only for such text.
    */
   private async _asListed(
     table: IamDrizzle.DrizzleTable,
-    key: 'id' | 'subjectId' | 'roleId' | 'scope',
+    key: ListedKey,
     text: string,
-    written?: Set<string>,
-  ): Promise<SQLWrapper> {
+  ): Promise<{ readonly where: SQLWrapper; readonly loose: boolean }> {
     const column = table[key]
-    const exact = this._eq(column, text)
-    if (this._dialect !== 'sqlite' || !text.includes('\uFFFD')) return exact
+    const exact: SQLWrapper = this._eq(column, text)
+    if (this._dialect !== 'sqlite' || (isWellFormedText(text) && !text.includes('\uFFFD'))) {
+      return { loose: false, where: exact }
+    }
     const found: { hex: unknown }[] = await this._db
       .select({ hex: sql`hex(${column})` })
       .from(table)
       .where(sql`hex(${column}) glob ${HALF_IN_HEX_GLOB}`)
     const forms = new Set<string>()
     for (const { hex } of found) {
-      if (typeof hex !== 'string' || readBackFromHex(hex) !== text) continue
-      forms.add(hex)
-      written?.add(writtenFromHex(hex))
+      if (typeof hex === 'string' && (readBackFromHex(hex) === text || writtenFromHex(hex) === text)) forms.add(hex)
     }
-    if (forms.size === 0) return exact
+    if (forms.size === 0) return { loose: false, where: exact }
     const listed = sql.join(
       [...forms].map((hex) => sql`${hex}`),
       sql`, `,
     )
-    return sql`(${exact} or hex(${column}) in (${listed}))`
+    return { loose: true, where: sql`(${exact} or hex(${column}) in (${listed}))` }
+  }
+
+  /**
+   * Refuses, before any write, a delete by `where` that reaches more than one stored form of a column its id was
+   * matched in loosely, with `IAM_ENGINE_PARAM_INVALID` (`reason: 'collides'`) naming the parameter.
+   * SECURITY: two rows that read back as one id are two ids, and one call removed both, one of them maybe a deny another
+   * policy relies on. Each can still be named on its own: the half names the row bun:sqlite wrote for it.
+   */
+  private async _assertOneForm(
+    table: IamDrizzle.DrizzleTable,
+    where: SQLWrapper,
+    keys: readonly (readonly [key: ListedKey, name: string])[],
+  ): Promise<void> {
+    if (keys.length === 0) return
+    const rows: Record<string, unknown>[] = await this._db
+      .select(Object.fromEntries(keys.map(([key]) => [key, sql`hex(${table[key]})`])))
+      .from(table)
+      .where(where)
+    for (const [key, name] of keys) {
+      if (new Set(rows.map((row) => row[key])).size > 1) iamRefuseOtherSpelling(name)
+    }
   }
 
   /** Lists every role; throws if any role row is unreadable. */
@@ -1051,12 +1078,14 @@ export class IamDrizzleAdapter<
   async deleteRole(id: string): Promise<void> {
     if (!this._charsetOk) await this._assertCharset()
     if (this._exactIds) await this._selectExact(this._t.roles, 'id', id, 'refuse')
-    // A role bun:sqlite wrote under half a surrogate pair is named so in the `inherits` JSON, which keeps the half.
-    const written = new Set<string>()
-    await this._dropGrantsOf(id, written)
-    await this._db.delete(this._t.roles).where(await this._asListed(this._t.roles, 'id', id, written))
-    await this._dropGrantsOf(id, written)
-    for (const deleted of [id, ...written]) await this._disinheritEverywhere(deleted)
+    const role = await this._asListed(this._t.roles, 'id', id)
+    const grants = await this._asListed(this._t.assignments, 'roleId', id)
+    if (role.loose) await this._assertOneForm(this._t.roles, role.where, [['id', 'id']])
+    if (grants.loose) await this._assertOneForm(this._t.assignments, grants.where, [['roleId', 'id']])
+    await this._dropGrantsOf(id, grants.where)
+    await this._db.delete(this._t.roles).where(role.where)
+    await this._dropGrantsOf(id, grants.where)
+    await this._disinheritEverywhere(id)
   }
 
   /**
@@ -1065,14 +1094,60 @@ export class IamDrizzleAdapter<
    */
   private async _disinheritEverywhere(deletedId: string): Promise<void> {
     let failure: { error: unknown } | undefined
-    for (const read of await this._readRolesForRewrite()) {
+    const reads = await this._readRolesForRewrite()
+    const keptAs = await this._edgeKeptAs(reads, deletedId)
+    for (const read of reads) {
       try {
-        await this._disinherit(read, deletedId)
+        await this._disinherit(read, asKeptAsUtf8(deletedId), keptAs)
       } catch (error) {
         failure ??= { error }
       }
     }
     if (failure !== undefined) throw failure.error
+  }
+
+  /**
+   * How the sweep of `deletedId` compares an `inherits` edge with it: as a store that keeps text as UTF-8 keeps it, so
+   * `r\uD800` and `r\uFFFD` are one id. On SQLite an edge that holds half of a surrogate pair also names `deletedId`
+   * when it reads back as `deletedId` once bun:sqlite wrote it, three U+FFFD for the half.
+   * SECURITY: such an edge is taken only while no role is stored under the bytes bun:sqlite writes for it. `r\uD800` and
+   * `r\uDBFF` are two roles bun:sqlite wrote, and deleting one took the edge to the other. The rule asks nothing of the
+   * deleted rows, so a call run again after a sweep that failed, which finds no role row, still takes the edge.
+   */
+  private async _edgeKeptAs(reads: readonly IRoleRead[], deletedId: string): Promise<(id: string) => string> {
+    if (this._dialect !== 'sqlite') return asKeptAsUtf8
+    const gone = asKeptAsUtf8(deletedId)
+    const halves = new Set<string>()
+    for (const { row } of reads) {
+      const inherits: unknown = Reflect.get(row, 'inherits')
+      let edges: unknown
+      try {
+        edges = typeof inherits === 'string' ? JSON.parse(inherits) : inherits
+      } catch {
+        continue
+      }
+      if (!Array.isArray(edges)) continue
+      for (const edge of edges) {
+        if (typeof edge !== 'string' || isWellFormedText(edge)) continue
+        if (asKeptAsUtf8(edge) === gone || readBackFromWtf8(edge) === deletedId) halves.add(edge)
+      }
+    }
+    if (halves.size === 0) return asKeptAsUtf8
+    const column = this._t.roles.id
+    const hexes = [...halves].map(wtf8HexOf)
+    const found: { hex: unknown }[] = await this._db
+      .select({ hex: sql`hex(${column})` })
+      .from(this._t.roles)
+      .where(
+        sql`hex(${column}) in (${sql.join(
+          hexes.map((hex) => sql`${hex}`),
+          sql`, `,
+        )})`,
+      )
+    const stored = new Set(found.map(({ hex }) => hex))
+    const taken = new Set([...halves].filter((edge) => !stored.has(wtf8HexOf(edge))))
+    // An edge of a role that stays maps to text no id keeps as `gone`.
+    return (edge) => (isWellFormedText(edge) ? asKeptAsUtf8(edge) : taken.has(edge) ? gone : `\u0000${edge}`)
   }
 
   /**
@@ -1087,14 +1162,14 @@ export class IamDrizzleAdapter<
    * to what the row holds. A SQLite text holding a byte that is not UTF-8 does that: the driver reads U+FFFD in its
    * place. Writing again cannot help, so the row is reported at once.
    */
-  private async _disinherit(read: IRoleRead, deletedId: string): Promise<void> {
+  private async _disinherit(read: IRoleRead, deletedId: string, keptAs: (id: string) => string): Promise<void> {
     const roles = this._t.roles
     let current: IRoleRead | undefined = read
     let compared: unknown
     for (let tries = 0; current !== undefined; tries++) {
       const { row, text }: IRoleRead = current
       // The store found the role by the form it keeps, so an edge in either form names it.
-      const stripped = iamRoleWithoutInherit(this._safeParseRole(row), deletedId, asKeptAsUtf8)
+      const stripped = iamRoleWithoutInherit(this._safeParseRole(row), deletedId, keptAs)
       if (stripped === null) return
       if (tries > 0 && isSameText(text, compared)) {
         this._reportPolicyError(
@@ -1313,11 +1388,9 @@ export class IamDrizzleAdapter<
     return (await this._selectExact(this._t.roles, 'id', id, 'skip')) !== undefined
   }
 
-  /** Deletes every grant of `roleId`, in every scope and for every subject; see {@link IamDrizzleAdapter._asListed}. */
-  private async _dropGrantsOf(roleId: string, written?: Set<string>): Promise<void> {
-    await this._db
-      .delete(this._t.assignments)
-      .where(await this._asListed(this._t.assignments, 'roleId', roleId, written))
+  /** Deletes every grant of `roleId`, in every scope and for every subject, or those `where` names. */
+  private async _dropGrantsOf(roleId: string, where?: SQLWrapper): Promise<void> {
+    await this._db.delete(this._t.assignments).where(where ?? this._eq(this._t.assignments.roleId, roleId))
   }
 
   /**
@@ -1357,15 +1430,27 @@ export class IamDrizzleAdapter<
     await this._db.delete(this._t.assignments).where(await this._grantAsListed(subjectId, roleId, scope))
   }
 
-  /** The grant `(subjectId, roleId, scope?)` as {@link IamDrizzleAdapter._asListed} reaches it; no `scope`, any scope. */
+  /**
+   * The grant `(subjectId, roleId, scope?)` as {@link IamDrizzleAdapter._asListed} reaches it; no `scope`, any scope.
+   * Refuses one that reaches two stored forms of an id: see {@link IamDrizzleAdapter._assertOneForm}.
+   */
   private async _grantAsListed(subjectId: string, roleId: string, scope: string | undefined): Promise<SQLWrapper> {
     const table = this._t.assignments
-    const conditions = [
-      await this._asListed(table, 'subjectId', subjectId),
-      await this._asListed(table, 'roleId', roleId),
+    const asked: [ListedKey, string][] = [
+      ['subjectId', subjectId],
+      ['roleId', roleId],
     ]
-    if (scope !== undefined) conditions.push(await this._asListed(table, 'scope', scope))
-    return this._and(...conditions) as SQLWrapper
+    if (scope !== undefined) asked.push(['scope', scope])
+    const conditions: SQLWrapper[] = []
+    const loose: [ListedKey, string][] = []
+    for (const [key, text] of asked) {
+      const match = await this._asListed(table, key, text)
+      conditions.push(match.where)
+      if (match.loose) loose.push([key, key])
+    }
+    const where = this._and(...conditions) as SQLWrapper
+    await this._assertOneForm(table, where, loose)
+    return where
   }
 
   /**

@@ -1958,6 +1958,97 @@ describe('rows bun:sqlite wrote with half a surrogate pair, against a real SQLit
     expect([grants(), (await adapter.listRoles()).length]).toEqual([['a1', 'a2', 'a3'], 3])
   })
 
+  // A driver that binds the half as U+FFFD, as node:sqlite and better-sqlite3 do, reached none of them by it either.
+  it('a revoke and a delete by the half itself reach the rows bun:sqlite wrote for it', async () => {
+    const { adapter, grants } = store()
+    await adapter.revokeRole('dan', 'r\uD800')
+    await adapter.revokeRole('gil\uD800', 'editor')
+    await adapter.revokeRole('eve', 'editor', 'org\uD800')
+    expect(grants()).toEqual([])
+    await adapter.deletePolicy('p\uD800')
+    await adapter.deleteRole('r\uD800')
+    expect([await adapter.listPolicies(), (await adapter.listRoles()).map((r) => r.id)]).toEqual([
+      [],
+      ['manager', 'editor'],
+    ])
+  })
+
+  // SECURITY: `r\uD800` and `r\uDBFF` both read back as `r` and three U+FFFD, and both are kept as U+FFFD where a store
+  // keeps text as UTF-8. Deleting one took the `inherits` edge to the other, which bun:sqlite keeps as a role of its own.
+  it('deleteRole leaves an edge to another role whose bytes are stored', async () => {
+    const { adapter, raw } = store()
+    raw.exec(`
+      insert into iam_roles (id, name, permissions) values (cast(x'72EDAFBF' as text), 'Other', '[]');
+      insert into iam_roles (id, name, permissions, inherits) values ('keeper', 'Keeper', '[]', '["r\\udbff"]');
+    `)
+    await adapter.deleteRole('r\uD800')
+    const inherits = (id: string) => raw.prepare('select inherits from iam_roles where id = ?').get(id)?.inherits
+    expect({
+      keeper: inherits('keeper'),
+      manager: inherits('manager'),
+      roles: raw
+        .prepare('select hex(id) as h from iam_roles order by h')
+        .all()
+        .map((r) => r.h),
+    }).toEqual({
+      keeper: '["r\\udbff"]',
+      manager: '[]',
+      roles: ['656469746F72', '6B6565706572', '6D616E61676572', '72EDAFBF'],
+    })
+  })
+
+  // SECURITY: the first call deletes the role, then its edges. When the sweep stops partway, a second call finds no role
+  // row to learn the edge's form from, and left the edge.
+  it('a deleteRole run again after its sweep failed still takes the edge', async () => {
+    const { adapter, raw } = store()
+    raw.exec(
+      "create trigger busy before update on iam_roles when old.id = 'manager' begin select raise(abort, 'busy'); end",
+    )
+    await expect(adapter.deleteRole(`r${LISTED}`)).rejects.toThrow()
+    raw.exec('drop trigger busy')
+    await adapter.deleteRole(`r${LISTED}`)
+    expect(raw.prepare("select inherits from iam_roles where id = 'manager'").get()?.inherits).toBe('[]')
+  })
+
+  // SECURITY: a delete reaches every row its id names. Where two stored forms read back as one id, one call removed
+  // both, and one of them may be a deny another policy relies on. It is refused, and each form can be named on its own.
+  it('refuses a delete or a revoke whose id names two stored forms, before any write', async () => {
+    const { adapter, grants, raw } = store()
+    raw.exec(`
+      insert into iam_roles (id, name, permissions) values ('r' || char(65533, 65533, 65533), 'Kept', '[]');
+      insert into iam_policies (id, name, rules) values ('p' || char(65533, 65533, 65533), 'Kept', '[]');
+      insert into iam_assignments (id, subject_id, role_id) values ('a4', 'dan', 'r' || char(65533, 65533, 65533));
+    `)
+    const refused = async (call: Promise<unknown>) =>
+      call.then(
+        () => 'done',
+        (err: unknown) => (hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : String(err)),
+      )
+    expect({
+      deletePolicy: await refused(adapter.deletePolicy(`p${LISTED}`)),
+      deleteRole: await refused(adapter.deleteRole(`r${LISTED}`)),
+      revokeRole: await refused(adapter.revokeRole('dan', `r${LISTED}`)),
+      revokeRoleMany: await refused(adapter.revokeRoleMany([{ roleId: `r${LISTED}`, subjectId: 'dan' }])),
+    }).toEqual({
+      deletePolicy: { name: 'id', reason: 'collides' },
+      deleteRole: { name: 'id', reason: 'collides' },
+      revokeRole: { name: 'roleId', reason: 'collides' },
+      revokeRoleMany: { name: 'roleId', reason: 'collides' },
+    })
+    expect([grants(), (await adapter.listPolicies()).length, (await adapter.listRoles()).length]).toEqual([
+      ['a1', 'a2', 'a3', 'a4'],
+      2,
+      4,
+    ])
+    // The half names the row bun:sqlite wrote, and the id as stored names the other.
+    await adapter.revokeRole('dan', 'r\uD800')
+    expect(grants()).toEqual(['a2', 'a3', 'a4'])
+    await adapter.revokeRole('dan', `r${LISTED}`)
+    expect(grants()).toEqual(['a2', 'a3'])
+    await adapter.deletePolicy('p\uD800')
+    expect((await adapter.listPolicies()).map((p) => p.id)).toEqual([`p${LISTED}`])
+  })
+
   // SECURITY: a store that keeps the half as U+FFFD removes the grant of `gil\uFFFD` for a revoke by `gil\uD800`.
   // `RETURNING` hands back `gil\uFFFD`, which is not the id asked, so the row reported `changed: false` and the audit
   // log missed the revoke.

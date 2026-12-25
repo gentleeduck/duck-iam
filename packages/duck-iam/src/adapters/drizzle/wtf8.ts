@@ -38,6 +38,22 @@ export function writtenFromHex(hex: string): string {
   return out + decoder.decode(bytes.subarray(from))
 }
 
+const encoder = new TextEncoder()
+
+/** The `hex()` SQLite gives for `text` as bun:sqlite writes it: UTF-8, with each lone half as its WTF-8 bytes. */
+export function wtf8HexOf(text: string): string {
+  let hex = ''
+  for (const ch of text) {
+    const unit = ch.charCodeAt(0)
+    const bytes =
+      ch.length === 1 && unit >= 0xd800 && unit <= 0xdfff
+        ? [0xed, 0x80 | ((unit >> 6) & 0x3f), 0x80 | (unit & 0x3f)]
+        : encoder.encode(ch)
+    for (const byte of bytes) hex += byte.toString(16).toUpperCase().padStart(2, '0')
+  }
+  return hex
+}
+
 /** `text` as a SQLite driver reads it back after bun:sqlite wrote it: each lone half as three U+FFFD. */
 export function readBackFromWtf8(text: string): string {
   return text.replace(LONE_HALF, '\uFFFD\uFFFD\uFFFD')
