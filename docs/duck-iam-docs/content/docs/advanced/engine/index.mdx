@@ -118,8 +118,8 @@ const engine = iamEngine({ adapter })
 | `maxPolicies` | `number` | `10000` | Hard ceiling on policies read from the adapter. `admin.savePolicy` and `admin.import` refuse a write past it. |
 | `maxRoles` | `number` | `10000` | Hard ceiling on roles read from the adapter. `admin.saveRole` and `admin.import` refuse a write past it. |
 | `allowFailOpen` | `boolean` | `false` | Required acknowledgement for `defaultEffect: 'allow'` |
-| `adapterTimeoutMs` | `number` | `5000` | Per-adapter-call timeout; `0` disables it and logs a warning |
-| `hookTimeoutMs` | `number` | `5000` | How long `beforeEvaluate`, `afterEvaluate`, `onDeny`, `onError` and `onMutation` are waited for; `0` waits forever and logs a warning |
+| `adapterTimeoutMs` | `number` | `5000` | Per-adapter-call timeout, at most `1_073_741_823`; `0` disables it and logs a warning |
+| `hookTimeoutMs` | `number` | `5000` | How long `beforeEvaluate`, `afterEvaluate`, `onDeny`, `onError` and `onMutation` are waited for, at most `2_147_483_647`; `0` waits forever and logs a warning |
 | `maxConcurrentSubjectLoads` | `number` | `512` | Cap on concurrent distinct-subject loads; `0` removes it and logs a warning |
 | `invalidator` | `IamEngineTypes.IInvalidator` | none | Cross-instance cache-invalidation broadcaster |
 | `scopeMode` | `'flat' \| 'hierarchical'` | `'flat'` | Whether a scoped grant matches only its exact scope or every descendant |
@@ -168,8 +168,8 @@ Fourteen checks run in the constructor body, plus two more inside `IamLRUCache`'
 | `defaultEffect: 'allow'` without `allowFailOpen: true` | `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` | none |
 | `maxPolicies` non-finite or `< 1` | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'maxPolicies', got, constraint: 'finite number >= 1' }` |
 | `maxRoles` non-finite or `< 1` | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'maxRoles', got, constraint: 'finite number >= 1' }` |
-| `adapterTimeoutMs` non-finite or `< 0` | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'adapterTimeoutMs', got, constraint: 'finite number >= 0' }` |
-| `hookTimeoutMs` non-finite or `< 0` | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'hookTimeoutMs', got, constraint: 'finite number >= 0' }` |
+| `adapterTimeoutMs` non-finite, `< 0` or `> 1_073_741_823` | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'adapterTimeoutMs', got, constraint: 'finite number >= 0 and <= 1073741823' }` |
+| `hookTimeoutMs` non-finite, `< 0` or `> 2_147_483_647` | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'hookTimeoutMs', got, constraint: 'finite number >= 0 and <= 2147483647' }` |
 | `maxConcurrentSubjectLoads` non-finite, or neither `0` nor `>= 1` | `IAM_ENGINE_INVALID_CONFIG` | `{ field: 'maxConcurrentSubjectLoads', got, constraint: '0 (unbounded) or a finite number >= 1' }` |
 | `invalidator` without callable `publish` and `subscribe` | `IAM_ENGINE_INVALIDATOR_SHAPE_INVALID` | none |
 | `cacheTTL` non-finite or negative (from `IamLRUCache`) | `IAM_CACHE_CONFIG_INVALID` | `{ field: 'ttlMs', got, constraint: '>= 0' }` |

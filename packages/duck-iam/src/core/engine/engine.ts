@@ -249,12 +249,35 @@ function readInvalidatorSubscribed(
   return { ok: true, subscribed: reported.subscribed }
 }
 
-/** Throws `IAM_ENGINE_INVALID_CONFIG` unless `value` is finite and `>= min`; shared by the engine's numeric options. */
-function assertFiniteAtLeast(field: string, value: number, min: number, constraint: string): void {
-  if (!Number.isFinite(value) || value < min) {
+/**
+ * Throws `IAM_ENGINE_INVALID_CONFIG` unless `value` is finite, `>= min` and `<= max`; shared by the engine's numeric
+ * options.
+ */
+function assertFiniteAtLeast(
+  field: string,
+  value: number,
+  min: number,
+  constraint: string,
+  max: number = Number.POSITIVE_INFINITY,
+): void {
+  if (!Number.isFinite(value) || value < min || value > max) {
     throwIamError('IAM_ENGINE_INVALID_CONFIG', { field, got: value, constraint })
   }
 }
+
+/**
+ * The longest delay `setTimeout` waits for as asked. Past it Node, browsers and Workers run the timer after 1 ms.
+ * SECURITY: a timeout that runs at once fails every call, and a late clear that runs at once clears before the store
+ * has applied the write.
+ */
+const MAX_TIMER_MS = 2_147_483_647
+
+/** The largest `adapterTimeoutMs`: twice it, the late clear's delay, still fits {@link MAX_TIMER_MS}. */
+const MAX_ADAPTER_TIMEOUT_MS = 1_073_741_823
+
+/** What `adapterTimeoutMs` and `hookTimeoutMs` may be, as a refusal of either says. */
+const ADAPTER_TIMEOUT_RANGE = `finite number >= 0 and <= ${MAX_ADAPTER_TIMEOUT_MS}`
+const HOOK_TIMEOUT_RANGE = `finite number >= 0 and <= ${MAX_TIMER_MS}`
 
 /** The reason on a deny the engine returned without evaluating; `IDecision.failure` carries the same three names. */
 const UNEVALUATED_DENY_REASON = {
@@ -318,7 +341,7 @@ function refusedWrite(error: unknown): boolean {
  * same window from when it comes.
  */
 function lateWriteGraceMs(adapterTimeoutMs: number): number {
-  return 2 * (adapterTimeoutMs > 0 ? adapterTimeoutMs : 5_000)
+  return Math.min(2 * (adapterTimeoutMs > 0 ? adapterTimeoutMs : 5_000), MAX_TIMER_MS)
 }
 
 /**
@@ -505,8 +528,11 @@ export class IamEngine<
     // SECURITY: reject non-finite caps; `NaN > x` is always false, so a NaN limit disables the bound.
     assertFiniteAtLeast('maxPolicies', this._maxPolicies, 1, 'finite number >= 1')
     assertFiniteAtLeast('maxRoles', this._maxRoles, 1, 'finite number >= 1')
-    assertFiniteAtLeast('adapterTimeoutMs', this._adapterTimeoutMs, 0, 'finite number >= 0')
-    assertFiniteAtLeast('hookTimeoutMs', this._hookTimeoutMs, 0, 'finite number >= 0')
+    // SECURITY: past what `setTimeout` takes, a timer runs after 1 ms, so every call would time out at once.
+    const adapterMs = this._adapterTimeoutMs
+    const hookMs = this._hookTimeoutMs
+    assertFiniteAtLeast('adapterTimeoutMs', adapterMs, 0, ADAPTER_TIMEOUT_RANGE, MAX_ADAPTER_TIMEOUT_MS)
+    assertFiniteAtLeast('hookTimeoutMs', hookMs, 0, HOOK_TIMEOUT_RANGE, MAX_TIMER_MS)
     // 0 means unbounded, the same convention `adapterTimeoutMs` and `hookTimeoutMs` use; anything else is a cap.
     if (
       !Number.isFinite(this._maxConcurrentSubjectLoads) ||
@@ -646,6 +672,7 @@ export class IamEngine<
    * elsewhere, so this stays small: the optimizer inlines it into every check, and its closures would cost each call.
    */
   private _loaderDeps(): IIamLoaderDeps<TAction, TResource, TRole, TScope> {
+    if (this._lateClears.length !== 0) this._clearIfLate()
     return this._deps ?? this._buildLoaderDeps()
   }
 
@@ -769,6 +796,7 @@ export class IamEngine<
     // `lookup()` would fold 'first-applicable' as 'and', and development takes the table as authoritative,
     // so the interpreter takes the whole combine.
     if (this._policyCombine === 'first-applicable') return null
+    if (this._lateClears.length !== 0) this._clearIfLate()
     const built = this._compiledTable
     if (built !== null && Date.now() < built.expiresAt && iamSteadyNow() < built.lapsesAt) return built
     return this._rebuildCompiledTable()
@@ -1730,15 +1758,39 @@ export class IamEngine<
     return raced
   }
 
+  /**
+   * `iamSteadyNow()` instants at which a clear of {@link _clearAgainLater} is due, soonest first.
+   * SECURITY: Workers drop a timer with the request that set it, so the next read past one clears in its place.
+   */
+  private _lateClears: number[] = []
+
   /** Clears every cache, published, {@link lateWriteGraceMs} from now, unless `error` refused the write. */
   private _clearAgainLater(error: unknown): void {
     if (refusedWrite(error)) return
-    const timer: { unref?: () => void } | number = setTimeout(
-      () => this._invalidateAll({}),
-      lateWriteGraceMs(this._adapterTimeoutMs),
-    )
+    const delay = lateWriteGraceMs(this._adapterTimeoutMs)
+    const due = iamSteadyNow() + delay
+    let at = this._lateClears.length
+    while (at > 0 && (this._lateClears[at - 1] as number) > due) at--
+    this._lateClears.splice(at, 0, due)
+    const timer: { unref?: () => void } | number = setTimeout(() => {
+      // Not when a read past it has cleared already.
+      const index = this._lateClears.indexOf(due)
+      if (index === -1) return
+      this._lateClears.splice(index, 1)
+      this._invalidateAll({})
+    }, delay)
     // No reason for the process to stay up.
     if (typeof timer === 'object') timer.unref?.()
+  }
+
+  /** Clears every cache, published, when a clear of {@link _clearAgainLater} is due, as its timer would. */
+  private _clearIfLate(): void {
+    const now = iamSteadyNow()
+    let due = 0
+    while (due < this._lateClears.length && (this._lateClears[due] as number) <= now) due++
+    if (due === 0) return
+    this._lateClears.splice(0, due)
+    this._invalidateAll({})
   }
 
   /**

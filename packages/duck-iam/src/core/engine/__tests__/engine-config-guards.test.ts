@@ -32,6 +32,10 @@ describe('single-field config guards throw IAM_ENGINE_INVALID_CONFIG', () => {
     ['adapterTimeoutMs', { adapterTimeoutMs: -5 }],
     ['hookTimeoutMs', { hookTimeoutMs: Number.POSITIVE_INFINITY }],
     ['maxConcurrentSubjectLoads', { maxConcurrentSubjectLoads: -1 }],
+    // Past what `setTimeout` takes, a timer runs after 1 ms. Twice `adapterTimeoutMs` is the late cache clear's delay.
+    ['adapterTimeoutMs', { adapterTimeoutMs: 2 ** 30 }],
+    ['adapterTimeoutMs', { adapterTimeoutMs: 1e12 }],
+    ['hookTimeoutMs', { hookTimeoutMs: 2 ** 31 }],
   ])('numeric field %s', (field, override) => {
     try {
       new IamEngine({ ...base, ...override })
@@ -41,6 +45,12 @@ describe('single-field config guards throw IAM_ENGINE_INVALID_CONFIG', () => {
       expect(meta.field).toBe(field)
       expect(meta.got).toBe(override[field as keyof typeof override])
     }
+  })
+})
+
+describe('the longest timeouts setTimeout runs as asked', () => {
+  it('are accepted', () => {
+    expect(() => new IamEngine({ ...base, adapterTimeoutMs: 2 ** 30 - 1, hookTimeoutMs: 2 ** 31 - 1 })).not.toThrow()
   })
 })
 

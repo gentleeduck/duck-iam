@@ -548,6 +548,91 @@ describe('a write the store applies after the adapter gave up on it', () => {
   })
 })
 
+// SECURITY: on Workers a timer is dropped with the request that set it, so the clear twice `adapterTimeoutMs` after a
+// failed write never ran there, and the revoked grant stayed cached until `cacheTTL` ended. The next read of the caches
+// past that moment clears them as the timer would.
+describe('the clear after a failed write, when its timer never runs', () => {
+  const T = 40
+  const ASKS = {
+    can: (engine: IamEngine) => engine.can('u1', 'delete', POST),
+    check: async (engine: IamEngine) => (await engine.check('u1', 'delete', POST)) === true,
+    getEffectiveRoles: async (engine: IamEngine) => (await engine.getEffectiveRoles('u1')).includes('writer'),
+    permissions: async (engine: IamEngine) =>
+      Object.values(await engine.permissions('u1', [{ action: 'delete', resource: 'post' }])).every(Boolean),
+  }
+
+  it.each(Object.keys(ASKS) as (keyof typeof ASKS)[])(
+    'happens at the next read past it, and goes to the peers: %s',
+    async (ask) => {
+      vi.useFakeTimers()
+      try {
+        const store = new IamMemoryAdapter({ assignments: { u1: ['writer'] }, roles: ROLES })
+        // The store applies the revoke, but the adapter has given up on it: the write fails with no coded refusal.
+        const adapter = new Proxy(store, {
+          get: (target, prop, receiver) =>
+            prop === 'revokeRole'
+              ? async () => {
+                  throw new Error('socket hang up')
+                }
+              : Reflect.get(target, prop, receiver),
+        })
+        const { invalidator, published } = bus()
+        const engine = new IamEngine({
+          adapter,
+          adapterTimeoutMs: T,
+          cacheTTL: 60_000,
+          invalidator: invalidator(),
+          mode: 'production',
+        })
+        expect(await ASKS[ask](engine)).toBe(true)
+        await expect(engine.admin.revokeRole('u1', 'writer')).rejects.toThrow('socket hang up')
+        // Dropped with the request, as on Workers.
+        vi.clearAllTimers()
+        await vi.advanceTimersByTimeAsync(T)
+        // Read again and cached before the store applies the revoke.
+        expect(await ASKS[ask](engine)).toBe(true)
+        await store.revokeRole('u1', 'writer')
+        const before = published.length
+        await vi.advanceTimersByTimeAsync(T + 1)
+        expect(await ASKS[ask](engine)).toBe(false)
+        expect(published.slice(before)).toEqual([{ kind: 'all' }])
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  // Past what `setTimeout` takes, a timer runs after 1 ms, so the clear came before the store could apply the write.
+  it.each([2 ** 30 - 1, 2 ** 30, 2 ** 31 - 1])(
+    'with adapterTimeoutMs %d, is refused or asks setTimeout for no more than it takes',
+    async (adapterTimeoutMs) => {
+      let engine: IamEngine
+      try {
+        engine = new IamEngine({
+          adapter: revokeFailsWith(() => new Error('socket hang up'), null),
+          adapterTimeoutMs,
+          mode: 'production',
+        })
+      } catch (error) {
+        expect(error).toMatchObject({ code: 'IAM_ENGINE_INVALID_CONFIG', meta: { field: 'adapterTimeoutMs' } })
+        return
+      }
+      const delays: number[] = []
+      const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((_run: () => void, ms?: number) => {
+        delays.push(ms ?? 0)
+        return { unref: () => {} }
+      }) as unknown as typeof setTimeout)
+      try {
+        await engine.admin.revokeRole('u1', 'writer').catch(() => {})
+      } finally {
+        spy.mockRestore()
+      }
+      expect(delays).toContain(2 * adapterTimeoutMs)
+      expect(Math.max(...delays)).toBeLessThanOrEqual(2 ** 31 - 1)
+    },
+  )
+})
+
 /** The coded error an adapter throws, as the HTTP and SQL adapters make it. */
 function coded(code: 'IAM_HTTP_RETRY_EXHAUSTED' | 'IAM_ENGINE_PARAM_INVALID'): unknown {
   try {

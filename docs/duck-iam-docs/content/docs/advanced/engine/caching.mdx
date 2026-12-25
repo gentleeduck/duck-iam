@@ -184,6 +184,8 @@ Every `engine.admin` write invalidates before returning.
 
 A write that takes longer than `adapterTimeoutMs` invalidates as above when it times out. It may still land later, after a check has cached the old answer again, so once it settles, either way, the engine clears every cache again and publishes `{ kind: 'all' }`. A write that fails with no coded refusal, the adapter's own timeout included, may land too, with nothing left to wait for, so the engine clears every cache once more and publishes that twice `adapterTimeoutMs` after the failure. A coded refusal applied nothing and gets no such clear. So in an outage of the store, each admin write that fails drops every cache on every engine once more, and the checks after that read the store again.
 
+That last clear runs on a timer, and the engine also notes when it is due. Cloudflare Workers drop a timer with the request that set it, so there the next check, or any other read of the caches, past that moment clears them and publishes in its place. On Workers, pass the admin write to `ctx.waitUntil()` so the request lives until the write settles, and the clear once it settles runs too.
+
 You need manual invalidation only when authorization data changes outside `engine.admin`: another service writing the shared database directly, an IdP or SCIM webhook, or a test that wants a guaranteed fresh load.
 
 ### An invalidation during a table build

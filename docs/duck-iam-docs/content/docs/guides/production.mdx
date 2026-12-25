@@ -65,7 +65,7 @@ Every option that matters in production, with its real default.
 | `scopeCombine` | `'union'` \| `'override'` | `'union'` | How multiple matching ancestor levels combine. Ignored under `'flat'` |
 | `hooks` | `IHooks` | `{}` | `beforeEvaluate`, `afterEvaluate`, `onDeny`, `onError`, `onPolicyError`, `onMetrics`, `onMutation` |
 
-`maxPolicies`, `maxRoles`, `adapterTimeoutMs`, `hookTimeoutMs`, and `maxConcurrentSubjectLoads` are all range-checked at construction and throw the coded `IamError` `IAM_ENGINE_INVALID_CONFIG` on a non-finite or out-of-range value - a `NaN` limit would otherwise silently disable the bound, because `NaN > x` is always false. Full option reference: [engine configuration](/duck-iam/advanced/config).
+`maxPolicies`, `maxRoles`, `adapterTimeoutMs`, `hookTimeoutMs`, and `maxConcurrentSubjectLoads` are all range-checked at construction and throw the coded `IamError` `IAM_ENGINE_INVALID_CONFIG` on a non-finite or out-of-range value - a `NaN` limit would otherwise silently disable the bound, because `NaN > x` is always false. `hookTimeoutMs` is at most `2_147_483_647`, the longest delay `setTimeout` waits for, and `adapterTimeoutMs` at most half of it, as the engine waits twice that before a last cache clear after a failed write. A longer timer runs after 1 ms. Full option reference: [engine configuration](/duck-iam/advanced/config).
 
 ## Set `mode: 'production'`
 

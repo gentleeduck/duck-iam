@@ -391,7 +391,8 @@ export class IamHttpAdapter<
     this._baseUrl = IamHttpAdapter._validateBaseUrl(config)
     this._fetch = config.fetch ?? globalThis.fetch.bind(globalThis)
     this._headers = config.headers
-    this._timeoutMs = IamHttpAdapter._number('timeoutMs', config.timeoutMs, 5_000, { min: 0 })
+    // SECURITY: past what `setTimeout` takes, the timer runs after 1 ms and every request times out at once.
+    this._timeoutMs = IamHttpAdapter._number('timeoutMs', config.timeoutMs, 5_000, { max: 2_147_483_647, min: 0 })
     this._retries = IamHttpAdapter._number('retries', config.retries, 2, { integer: true, min: 0 })
     this._backoffMs = IamHttpAdapter._number('backoffMs', config.backoffMs, 100, { min: 0 })
     // NOTE: `min: 1` refuses a value that would disable the breaker; the `<= 0` branches in `_circuitState` and
@@ -407,26 +408,29 @@ export class IamHttpAdapter<
   }
 
   /**
-   * Reads a numeric option: `undefined` takes `fallback`; otherwise it must be finite, >= `min`, and integral if asked.
+   * Reads a numeric option: `undefined` takes `fallback`; otherwise it must be finite, >= `min`, <= `max` when given, and
+   * integral if asked.
    * SECURITY: `retries: NaN` would send no request and `timeoutMs: NaN` would abort every one, so both throw here.
    */
   private static _number(
     name: string,
     value: number | undefined,
     fallback: number,
-    bounds: { min: number; integer?: boolean },
+    bounds: { min: number; max?: number; integer?: boolean },
   ): number {
     if (value === undefined) return fallback
     const ok =
       typeof value === 'number' &&
       Number.isFinite(value) &&
       value >= bounds.min &&
+      (bounds.max === undefined || value <= bounds.max) &&
       (bounds.integer !== true || Number.isInteger(value))
     if (!ok) {
+      const most = bounds.max === undefined ? '' : ` and <= ${bounds.max}`
       throwIamError('IAM_HTTP_OPTION_INVALID', {
         field: name,
         got: JSON.stringify(value),
-        constraint: `finite ${bounds.integer === true ? 'integer' : 'number'} >= ${bounds.min}`,
+        constraint: `finite ${bounds.integer === true ? 'integer' : 'number'} >= ${bounds.min}${most}`,
       })
     }
     return value

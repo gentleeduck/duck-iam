@@ -29,6 +29,8 @@ describe('a numeric option that would disable what it configures is refused', ()
     ['retries', 1.5],
     ['timeoutMs', Number.NaN],
     ['timeoutMs', -1],
+    // Past what `setTimeout` takes, the timer runs after 1 ms and every request times out at once.
+    ['timeoutMs', 2 ** 31],
     ['backoffMs', Number.NaN],
     ['circuitBreakerThreshold', 0],
     ['circuitBreakerThreshold', Number.NaN],
@@ -56,6 +58,10 @@ describe('a numeric option that would disable what it configures is refused', ()
           }),
         ),
     ).not.toThrow()
+  })
+
+  it('accepts the longest timeout setTimeout runs as asked', () => {
+    expect(() => new IamHttpAdapter(config({ timeoutMs: 2 ** 31 - 1 }))).not.toThrow()
   })
 
   it('omitting them all still works', () => {

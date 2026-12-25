@@ -108,8 +108,8 @@ config is a failed start rather than a surprise on the first request.
 | `allowFailOpen` present and no boolean, or `defaultEffect` not `'allow'`/`'deny'` | `IamError: IAM_ENGINE_INVALID_CONFIG` (`field: 'allowFailOpen'` / `'defaultEffect'`) |
 | `defaultEffect: 'allow'` without `allowFailOpen: true` | `IamError: IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` |
 | `maxPolicies` / `maxRoles` non-finite or `< 1` | `IamError: IAM_ENGINE_INVALID_CONFIG` |
-| `adapterTimeoutMs` non-finite or `< 0` | `IamError: IAM_ENGINE_INVALID_CONFIG` |
-| `hookTimeoutMs` non-finite or `< 0` | `IamError: IAM_ENGINE_INVALID_CONFIG` |
+| `adapterTimeoutMs` non-finite, `< 0` or `> 1_073_741_823` | `IamError: IAM_ENGINE_INVALID_CONFIG` |
+| `hookTimeoutMs` non-finite, `< 0` or `> 2_147_483_647` | `IamError: IAM_ENGINE_INVALID_CONFIG` |
 | `maxConcurrentSubjectLoads` non-finite, or neither `0` nor `>= 1` | `IamError: IAM_ENGINE_INVALID_CONFIG` |
 | `cacheTTL` non-finite or negative | `IamError: IAM_CACHE_CONFIG_INVALID` (`field: 'ttlMs'`), from `IamLRUCache` |
 | `maxCacheSize` non-finite or `< 1` | `IamError: IAM_CACHE_CONFIG_INVALID` (`field: 'maxSize'`), from `IamLRUCache` |
@@ -914,7 +914,12 @@ refused: a coded error, but for the HTTP adapter's `IAM_HTTP_RESPONSE_ERROR`
 with a status of 500 or more and `IAM_HTTP_RETRY_EXHAUSTED`, whose write the
 server may still apply. A timeout, an abort or a lost connection refuses
 nothing. Each failure sets a timer of its own, unref'd, so it keeps no process
-alive. So in an outage of the store each admin write that fails drops every
+alive, and notes in `_lateClears` when it is due on `iamSteadyNow()`. Cloudflare
+Workers drop a timer with the request that set it, so `_loaderDeps()` and
+`_getCompiledTable()` call `_clearIfLate()`, which does the clear of every due
+timer in its place, and the timer then finds its moment gone and does nothing.
+`lateWriteGraceMs` is capped at 2,147,483,647, the longest delay `setTimeout`
+waits for, and the constructor refuses an `adapterTimeoutMs` above half of it. So in an outage of the store each admin write that fails drops every
 cache on every engine once more, and the checks after that read the store again,
 denying while it is down. The HTTP adapter does not send a write again after a
 timeout, whatever `retries` says, so its `timeoutMs` should exceed
