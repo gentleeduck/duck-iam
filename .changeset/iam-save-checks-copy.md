@@ -46,7 +46,7 @@ nothing is written: `engine.admin` refuses it before it calls the adapter. The m
 write too, so that it stores what the others store, and a memory adapter seed that no copy can be made of throws
 `IAM_VALIDATION_FAILED` from the constructor.
 
-**Check after you upgrade.** A save that passed before can now be refused, if the row held getters, inherited keys or
+**Check after you upgrade.** Stop every 6.0.0 process that writes to the store first, an admin API, an import or a script among them, and check once all of them run this version: a 6.0.0 process still writes the rows below, and the upgraded ones answer from them. A save that passed before can now be refused, if the row held getters, inherited keys or
 keys that are not enumerable, an operand JSON would write as `null`, or a value that is not plain data, as above. Write
 such rows as plain objects; a class whose fields are its own is fine. Rows already stored by 6.0.0 were stored as
 copies, so the lost data is not in them. Look for a condition group that is `{}`, and for a grant or a policy that lost
