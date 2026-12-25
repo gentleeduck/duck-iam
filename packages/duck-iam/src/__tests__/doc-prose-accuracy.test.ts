@@ -715,3 +715,16 @@ describe('the cookbook shadow-test route answers 401 before it reads the session
     expect(refusedAt).toBeLessThan(route.indexOf('engine.can('))
   })
 })
+
+// The suspension recipe, titled "regardless of role", denied only create, update and delete, so a suspended admin
+// could still export, approve and manage.
+describe('the cookbook suspension recipe denies every action', () => {
+  it('denies on every action of every type, and names the cost of a read-only ban', () => {
+    const page = read('docs/duck-iam-docs/content/docs/guides/cookbook.mdx')
+    const recipe = codeBlocks(page).find((code) => code.includes("definePolicy('suspension')")) ?? ''
+    expect(recipe).toContain("r.deny().on('*').of('*')")
+    expect(sectionOf(page, '## Deny a suspended subject regardless of role')).toMatch(
+      /An action you add to the config later then stays open/,
+    )
+  })
+})
