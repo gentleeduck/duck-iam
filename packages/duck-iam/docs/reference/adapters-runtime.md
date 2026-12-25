@@ -294,6 +294,7 @@ runAdapterCompliance('MyAdapter', () => new MyAdapter({ /* fresh store */ }), {
     withClient: false,
     assertWritableId: false,
     assertWritableRow: false,
+    assertWritableGrant: false,
     idsKeptAsOne: false,
   },
 })

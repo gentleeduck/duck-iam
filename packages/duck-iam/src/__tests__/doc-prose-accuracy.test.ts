@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { glob } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { OPTIONAL_METHODS } from '../adapters/__compliance__/optional-support'
 import { IAM_UNKNOWN_ACTION, IAM_UNKNOWN_RESOURCE, iamDefaultCsrfCheck } from '../server/generic'
 
 // Pins doc prose to the code it describes, so drift fails a test instead of shipping.
@@ -948,5 +949,17 @@ describe('every doc reads the invalidator secret from one variable', () => {
     expect(read('packages/duck-iam/docs/reference/core-engine.md')).toContain(
       'createIamRedisInvalidator({ client: redis, secret: process.env.IAM_INVALIDATE_SECRET })',
     )
+  })
+})
+
+// The compliance sample's supports literal lacked a key OptionalSupport requires, so it no longer type-checked.
+describe("adapters-runtime.md's compliance sample names every optional method", () => {
+  it('lists exactly the keys of OPTIONAL_METHODS in its supports literal', () => {
+    const text = read('packages/duck-iam/docs/reference/adapters-runtime.md')
+    const start = text.indexOf("runAdapterCompliance('MyAdapter'")
+    expect(start).toBeGreaterThan(-1)
+    const literal = text.slice(text.indexOf('supports: {', start), text.indexOf('\n  },', start))
+    const keys = [...literal.matchAll(/^ {4}(\w+): (?:true|false),$/gm)].map((m) => m[1])
+    expect([...keys].sort()).toEqual([...OPTIONAL_METHODS].sort())
   })
 })
