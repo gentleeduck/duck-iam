@@ -1197,3 +1197,32 @@ describe('the ranked and deny samples abstain on requests they are not about', (
     })
   }
 })
+
+// The nesting page labelled `scoped-update` as in hours, but its rule checked only `hour gte 9`, so it allowed at 23:00.
+describe("the nesting page's in-hours rule closes at the end of the hours", () => {
+  it('scoped-update allows from 9:00 to 17:00 only', async () => {
+    const code = codeBlocks(read('docs/duck-iam-docs/content/docs/core/policies/nesting.mdx')).find((c) =>
+      c.includes("defineRule('scoped-update')"),
+    )
+    const src = (code ?? '').slice((code ?? '').indexOf("defineRule('scoped-update')"))
+    const rule = new Function('defineRule', `return ${src.slice(0, src.indexOf('.build()') + '.build()'.length)}`)(
+      defineRule,
+    )
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({
+        roles: [defineRole('editor').grant('update', 'post').build()],
+        policies: [definePolicy('hours').addRule(rule).build()],
+        assignments: { e: ['editor'] },
+      }),
+    })
+    const own = { type: 'post', attributes: { ownerId: 'e' } }
+    const at = (hour: number) => engine.can('e', 'update', own, { hour })
+    expect([await at(8), await at(9), await at(16), await at(17), await at(23)]).toEqual([
+      false,
+      true,
+      true,
+      false,
+      false,
+    ])
+  })
+})

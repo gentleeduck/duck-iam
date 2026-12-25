@@ -136,14 +136,14 @@ defineRule('flexible-read')
   .build()
 // conditions: { any: [ ... ] }
 
-// Root is AND with one OR branch: in-hours AND (admin OR owner).
+// Root is AND with one OR branch: from 9:00 to 17:00 AND (admin OR owner).
 defineRule('scoped-update')
   .allow()
   .on('update')
   .of('post')
-  .when((w) => w.env('hour', 'gte', 9).or((o) => o.role('admin').isOwner()))
+  .when((w) => w.env('hour', 'gte', 9).env('hour', 'lt', 17).or((o) => o.role('admin').isOwner()))
   .build()
-// conditions: { all: [ envLeaf, { any: [ ... ] } ] }
+// conditions: { all: [ hourFrom, hourTo, { any: [ ... ] } ] }
 ```
 
 `when()` and `whenAny()` **accumulate**: a second call wraps the existing group and the new one in `{ all: [previous, next] }`, so the two are ANDed rather than replaced. That costs one level of depth per extra call. When a rule needs both a hard requirement and an alternation, prefer one `when()` with a nested `or()`, as in `scoped-update` - it reads better and stays one level shallower.
