@@ -517,6 +517,52 @@ describe('an admin write repairs a row the adapter cannot read, against a real S
   })
 })
 
+// SECURITY: under first-applicable the first policy that applies decides. An upsert keeps a stored row's place, so a
+// replace import into a store that wrote the same ids in another order left it deciding by the old order.
+describe('a replace import under first-applicable, against a real SQLite engine', () => {
+  const rule = (effect: 'allow' | 'deny', resource: string) => ({
+    actions: ['*'],
+    conditions: { all: [] },
+    effect,
+    id: `${effect}-${resource}`,
+    priority: 1,
+    resources: [resource],
+  })
+  const staff: AccessControl.IPolicy = {
+    algorithm: 'deny-overrides',
+    id: 'staff',
+    name: 'Staff',
+    rules: [rule('allow', '*')],
+  }
+  const denyDrafts: AccessControl.IPolicy = {
+    algorithm: 'deny-overrides',
+    id: 'deny-drafts',
+    name: 'Deny drafts',
+    rules: [rule('deny', 'draft')],
+  }
+  const member: AccessControl.IRole = { id: 'member', name: 'Member', permissions: [] }
+
+  it('leaves the policies in the snapshot order, so a draft is denied as staging denies it', async () => {
+    const { db } = makeEngine([])
+    const adapter = adapterFor('sqlite', db)
+    for (const p of [staff, denyDrafts]) await adapter.savePolicy(p)
+    await adapter.saveRole(member)
+    await adapter.assignRole('bob', 'member')
+    const engine = new IamEngine({ adapter, cacheTTL: 0, mode: 'development', policyCombine: 'first-applicable' })
+    const draft = { attributes: {}, type: 'draft' }
+    expect(await engine.can('bob', 'read', draft)).toBe(true)
+
+    await engine.admin.import(
+      { exportedAt: '', policies: [denyDrafts, staff], roles: [member], schemaVersion: 1 },
+      { mode: 'replace' },
+    )
+    expect([(await adapter.listPolicies()).map((p) => p.id), await engine.can('bob', 'read', draft)]).toEqual([
+      ['deny-drafts', 'staff'],
+      false,
+    ])
+  })
+})
+
 // SECURITY: where the database checks no foreign key, the adapter alone keeps a grant from outliving its role, also when
 // the grant and the delete of the role run at once. Otherwise a role created later under that id goes to its holder
 // again. With the key, `ON DELETE CASCADE` covers it, which the control pins.

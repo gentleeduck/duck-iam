@@ -2009,7 +2009,11 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   `policyCombine: 'first-applicable'` the engine passes `orderedPolicies`, and
   every policy save goes in the snapshot's order at one step, since there the
   order of the policy list decides and an adapter like memory lists rows in the
-  order they were written.
+  order they were written. `keepOrder: true` asks for the same under any
+  combine. In `replace` mode such an import deletes each stored policy that
+  stands out of the snapshot's order just before it saves it again
+  (`outOfPlace`), since a save keeps a stored row's place. The longest start of
+  the snapshot already stored in order stays put.
 - **Text that is not well-formed is refused where a store would keep it as other
   text.** `assignRole`, `assignRoles`, `updateAssignmentScope` and
   `moveRoleScopes` refuse such a subject id, role id or scope to grant, and

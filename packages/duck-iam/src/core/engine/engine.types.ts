@@ -162,6 +162,14 @@ export namespace IamEngineTypes {
   /** Options for {@link IAdmin.import}. */
   export interface IImportOptions {
     readonly mode?: 'merge' | 'replace'
+    /**
+     * `true` saves the policies in the snapshot's order, as an engine with `policyCombine: 'first-applicable'` always
+     * does, for a store a first-applicable engine reads. In `'replace'` mode a stored policy out of that order is deleted
+     * and saved again, so it takes its place, on a store that lists rows in the order they were written. Otherwise the
+     * importing engine's `policyCombine` decides the write order, and what can only take access away goes first.
+     * WARN: the order this gives up is what keeps a failed import from allowing more; run it in `withTransaction`.
+     */
+    readonly keepOrder?: boolean
   }
 
   /**

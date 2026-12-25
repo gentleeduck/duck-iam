@@ -300,7 +300,7 @@ A **configuration** snapshot: policies and roles, and deliberately nothing else.
 ```ts
 import(
   snapshot: IamEngineTypes.ISnapshot<TAction, TResource, TRole, TScope>,
-  options?: { mode?: 'merge' | 'replace' },
+  options?: { mode?: 'merge' | 'replace'; keepOrder?: boolean },
   opts?: { actor?: string },
 ): Promise<IamEngineTypes.IImportResult>
 
@@ -337,7 +337,9 @@ A store can still fail partway, on a lost connection or a timeout, and the rows 
 4. Deleting the stale roles, then the stale policies that can both allow and deny.
 5. What can only add access: saving a policy that only allows, then deleting a stale policy that only denies.
 
-Under `policyCombine: 'first-applicable'` the order of the policy list decides, and most adapters list rows in the order they were written, so there the import saves every policy at step 2, in the snapshot's order.
+Under `policyCombine: 'first-applicable'` the order of the policy list decides, so there the import saves every policy at step 2, in the snapshot's order. A save over a stored policy keeps its place, so in `'replace'` mode the import also deletes each stored policy that stands out of the snapshot's order just before it saves it again, which puts it in its place. `'merge'` leaves a stored policy where it is. Otherwise the importing engine's `policyCombine` decides the write order: under the default combine what can only take access away goes first, so a store that a first-applicable engine also reads gets the denies first, which fails closed. To keep the snapshot's order there too, pass `keepOrder: true`, which writes as first-applicable does.
+
+Both give up the order above that keeps a failed import from allowing more, and a moved policy is missing between its delete and its save. So run such an import in a transaction, as below. The order holds only on a store that lists policies in the order they were written, such as the memory adapter and Drizzle on SQLite. Postgres lists rows in no set order and MySQL lists them by id, so no import sets the order there.
 
 What can only take access away goes before every other write, and what can only add it goes after them. So when at most one write falls in steps 2 to 4, a failure up to it leaves at most what the old rows allowed, and a failure after it at most what the snapshot allows. With two or more, a failure between two of them can let through what both sides deny, as it could in 6.0.0. A role save or delete can carry the replacement of a deny that a policy rewrite drops. Take a merge that moves a policy's deny on reading `secret` into a permission of the role `reader`: it saves the policy at step 2 and the role at step 3, so a failure at the role save lets users without `reader` read the secret. Moving a permission from one role to another is the same: between the two role saves no role holds it, so a policy that allows it to everyone lets everyone do it. So do two policy rewrites that each drop a deny the other brings.
 

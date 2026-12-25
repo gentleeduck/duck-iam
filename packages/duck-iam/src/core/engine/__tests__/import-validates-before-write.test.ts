@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { IamHttpAdapter } from '../../../adapters/http'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { hasIamErrorCode, type IamError, metaOf, throwIamError } from '../../errors'
@@ -800,6 +800,90 @@ describe('admin.import that fails partway leaves no wider allow', () => {
     )
     expect((await adapter.listPolicies()).map((p) => p.id)).toEqual(order)
     expect(await engine.can('bob', 'delete', { attributes: {}, type: 'post' })).toBe(bobDeletes)
+  })
+
+  // SECURITY: a save over a stored policy keeps its place. A promotion from staging, which writes `deny-drafts` before
+  // `staff`, into a prod that wrote them the other way round left prod allowing what staging denies.
+  describe('in the snapshot order', () => {
+    const staff = policy('staff', [rule('allow', ['*'], ['*'])])
+    const denyDrafts = policy('deny-drafts', [rule('deny', ['*'], ['draft'])])
+    const prod = (first: Row[]) => {
+      const adapter = new IamMemoryAdapter({
+        assignments: { bob: ['member'] },
+        policies: first,
+        roles: [role('member')],
+      })
+      return { adapter, ids: async () => (await adapter.listPolicies()).map((p) => p.id) }
+    }
+    const staging = (policies: Row[]) =>
+      ({ exportedAt: '', policies, roles: [role('member')], schemaVersion: 1 }) as never
+    const readsDraft = (adapter: IamMemoryAdapter) =>
+      new IamEngine({ adapter, cacheTTL: 0, mode: 'development', policyCombine: 'first-applicable' }).can(
+        'bob',
+        'read',
+        { attributes: {}, type: 'draft' },
+      )
+
+    it('replace mode under first-applicable moves a stored policy to its place in the snapshot', async () => {
+      const { adapter, ids } = prod([staff, denyDrafts])
+      expect(await readsDraft(adapter)).toBe(true)
+      const engine = new IamEngine({ adapter, cacheTTL: 0, mode: 'development', policyCombine: 'first-applicable' })
+      const result = await engine.admin.import(staging([denyDrafts, staff]), { mode: 'replace' })
+      expect([await ids(), await readsDraft(adapter), result.policiesDeleted]).toEqual([
+        ['deny-drafts', 'staff'],
+        false,
+        0,
+      ])
+    })
+
+    it('moves only what is out of place, and reports a move as a save', async () => {
+      const a = policy('a', [rule('deny', ['delete'], ['*'])])
+      const { adapter, ids } = prod([a, staff, denyDrafts])
+      const deletes = vi.spyOn(adapter, 'deletePolicy')
+      const events: string[] = []
+      const engine = new IamEngine({
+        adapter,
+        cacheTTL: 0,
+        hooks: { onMutation: (e) => void events.push(`${e.type} ${'policyId' in e ? e.policyId : ''}`) },
+        mode: 'development',
+        policyCombine: 'first-applicable',
+      })
+      await engine.admin.import(staging([a, denyDrafts, staff]), { mode: 'replace' })
+      expect(await ids()).toEqual(['a', 'deny-drafts', 'staff'])
+      expect(deletes.mock.calls.map(([id]) => id)).toEqual(['staff'])
+      expect(events.filter((e) => e.startsWith('policy.'))).toEqual([
+        'policy.saved a',
+        'policy.saved deny-drafts',
+        'policy.saved staff',
+      ])
+    })
+
+    // Under the default combine the import writes what only denies first. A first-applicable engine reading the same
+    // store then decides by that order, not the snapshot's.
+    it('keepOrder writes the snapshot order under the default combine, and replace mode moves stored policies', async () => {
+      const { adapter, ids } = prod([staff, denyDrafts])
+      const engine = new IamEngine({ adapter, cacheTTL: 0 })
+      await engine.admin.import(staging([denyDrafts, staff]), { keepOrder: true, mode: 'replace' })
+      expect([await ids(), await readsDraft(adapter)]).toEqual([['deny-drafts', 'staff'], false])
+      const fresh = prod([])
+      await new IamEngine({ adapter: fresh.adapter, cacheTTL: 0 }).admin.import(staging([staff, denyDrafts]), {
+        keepOrder: true,
+      })
+      expect(await fresh.ids()).toEqual(['staff', 'deny-drafts'])
+    })
+
+    it('CONTROL: without keepOrder the default combine writes what only denies first', async () => {
+      const fresh = prod([])
+      await new IamEngine({ adapter: fresh.adapter, cacheTTL: 0 }).admin.import(staging([staff, denyDrafts]))
+      expect(await fresh.ids()).toEqual(['deny-drafts', 'staff'])
+    })
+
+    it('CONTROL: merge mode leaves a stored policy at its place', async () => {
+      const { adapter, ids } = prod([staff, denyDrafts])
+      const engine = new IamEngine({ adapter, cacheTTL: 0, mode: 'development', policyCombine: 'first-applicable' })
+      await engine.admin.import(staging([denyDrafts, staff]), { mode: 'merge' })
+      expect(await ids()).toEqual(['staff', 'deny-drafts'])
+    })
   })
 
   /** An HTTP adapter over a fake server holding `policies` and `roles`, which records every call. */

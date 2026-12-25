@@ -584,6 +584,33 @@ function lastOfEachId<TRow extends { readonly id: string }>(rows: readonly TRow[
   return [...new Map(rows.map((row) => [row.id, row])).values()]
 }
 
+/**
+ * The ids of the stored policies a replace import keeps that are out of the snapshot's order. A save over a stored row
+ * keeps its place, on every shipped adapter, and a new row goes last. So the longest start of the snapshot whose rows
+ * are all stored, in the stored order, stays where it is, and every other stored row the snapshot keeps is deleted just
+ * before it is saved again, which puts it after the rows saved before it.
+ * SECURITY: under `first-applicable` the first policy that applies decides. A promotion into a store that wrote the same
+ * ids in another order left it allowing what the snapshot denies.
+ * NOTE: only on a store that lists rows in the order they were written; one that lists them by id or at random keeps
+ * no order an import can set.
+ */
+function outOfPlace(
+  stored: readonly { readonly id: string }[],
+  snapshot: readonly { readonly id: string }[],
+): Set<string> {
+  const place = new Map(stored.map((row, i) => [row.id, i]))
+  const staying = new Set<string>()
+  let last = -1
+  for (const row of snapshot) {
+    const at = place.get(row.id)
+    if (at === undefined || at < last) break
+    staying.add(row.id)
+    last = at
+  }
+  const snapshotIds = new Set(snapshot.map((row) => row.id))
+  return new Set(stored.filter((row) => snapshotIds.has(row.id) && !staying.has(row.id)).map((row) => row.id))
+}
+
 /** The rows a store holds once `written` are saved over `stored`: the last row of each id. */
 function rowsAfterWrite<TRow extends { readonly id: string }>(
   stored: readonly TRow[],
@@ -2152,6 +2179,9 @@ export function createAdmin<
       // Planned before the first write, so a plan that throws leaves the store as it was.
       const storedPolicies = new Map(existingPolicies.map((p) => [p.id, p]))
       const storedRoles = new Map(existingRoles.map((r) => [r.id, r]))
+      // Under `first-applicable`, or when asked, the policies are saved in the snapshot's order, all at one step.
+      const ordered = engine.orderedPolicies === true || options.keepOrder === true
+      const moved = ordered && mode === 'replace' ? outOfPlace(existingPolicies, policies) : new Set<string>()
       const steps: { readonly step: number; readonly write: () => Promise<void> }[] = []
       for (const p of stalePolicies) {
         steps.push({
@@ -2166,7 +2196,7 @@ export function createAdmin<
       for (const p of policies) {
         const stored = storedPolicies.get(p.id)
         steps.push({
-          step: engine.orderedPolicies
+          step: ordered
             ? IMPORT_STEP.both
             : stored === undefined
               ? policyWriteStep('none', votesOf(p), 'save')
@@ -2174,6 +2204,8 @@ export function createAdmin<
                 ? IMPORT_STEP.narrows
                 : policyWriteStep(votesOf(stored), votesOf(p), 'save', keepsWhatItDenied(stored, p)),
           write: async () => {
+            // WARN: until the save lands the policy is missing, so a failure here leaves it out; see `outOfPlace`.
+            if (moved.has(p.id)) await run(() => adapter.deletePolicy(p.id), 'admin.deletePolicy')
             await run(() => adapter.savePolicy(p, opts), 'admin.savePolicy')
             if (emit) imported.push({ type: 'policy.saved', at, policyId: p.id, ...actorOf(opts) })
           },

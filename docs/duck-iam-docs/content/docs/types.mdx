@@ -165,7 +165,7 @@ The root entry re-exports everything in `@gentleduck/iam/core`, so `AccessContro
 | `IamEngineTypes.IMetricsEvent` | interface | Primitive-only event: `subjectId`, `action`, `resource`, `allowed`, `durationMs`, `mode`, `failOpen` |
 | `IamEngineTypes.IAdmin` | interface | The `engine.admin` surface - policy, role, assignment, attribute, export and import methods |
 | `IamEngineTypes.ISnapshot` | interface | Schema-versioned config snapshot: `schemaVersion`, `exportedAt`, `policies`, `roles` |
-| `IamEngineTypes.IImportOptions` | interface | `{ mode?: 'merge' \| 'replace' }` |
+| `IamEngineTypes.IImportOptions` | interface | `{ mode?: 'merge' \| 'replace'; keepOrder?: boolean }` |
 | `IamEngineTypes.IImportResult` | interface | `policiesAdded`, `policiesDeleted`, `rolesAdded`, `rolesDeleted` |
 | `IamEngineTypes.IInvalidator` | interface | Cross-instance invalidation contract - `publish`, `subscribe`, and an optional `status` that `healthCheck()` reads |
 | `IamEngineTypes.IInvalidateAll` | interface | `{ kind: 'all' }` |
