@@ -298,9 +298,9 @@ iamDefaultCsrfCheck(req) || ADMIN_ORIGINS.has(origin)`.
   is not an array, the check is denied and `onError` gets `IAM_VALIDATION_FAILED`. Some of these used to count as
   holding no roles, which skipped every deny that targets a role. `explain()` throws the same error.
 
-  **An `undefined` in `subject.roles` no longer hides the other roles.** Production skips it, or an object in its place,
-  and the rest of the list counts. Wildcard grants, and with more than 32 roles every grant, used to be lost with it.
-  Development still refuses the check, with `IAM_ENGINE_INTERPRETER_DISAGREEMENT`.
+  **An `undefined` in `subject.roles` is refused.** A role list that holds anything but text, an `undefined` or an
+  object included, denies the check in both modes, and `onError` gets `IAM_VALIDATION_FAILED`, as for the other fields
+  of a request. Wildcard grants, and with more than 32 roles every grant, used to be lost with it.
 
   **With more than 32 roles, look at how many actions and resources you have.** The table takes 21 bytes for every
   action paired with every resource. 200 actions and 500 resources take 2 MB. Roles that each bring their own action and

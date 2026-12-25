@@ -1258,3 +1258,29 @@ describe('core-schema.md says what the engine does with a policy under the id __
     expect(reserved).toContain('every check is denied')
   })
 })
+
+// The 6.0.0 changelog said production skips an undefined in subject.roles and counts the rest, and development refuses
+// with IAM_ENGINE_INTERPRETER_DISAGREEMENT. 6.0.0 denies it in both modes with IAM_VALIDATION_FAILED, as the same
+// section says for the other request fields.
+describe('the 6.0.0 changelog says an undefined in subject.roles is denied', () => {
+  it('in both files, and the engine agrees', async () => {
+    for (const file of ['docs/duck-iam-docs/content/docs/changelog.mdx', 'packages/duck-iam/CHANGELOG.md']) {
+      const text = read(file)
+      expect(text, file).not.toContain('Production skips it, or an object in its place')
+      expect(text, file).toContain('denies the check in both modes, and `onError` gets `IAM_VALIDATION_FAILED`')
+    }
+    const reader = defineRole('reader').grant('read', 'doc').build()
+    for (const mode of ['production', 'development'] as const) {
+      const codes: string[] = []
+      const engine = new IamEngine({
+        mode,
+        adapter: new IamMemoryAdapter({ roles: [reader] }),
+        hooks: { onError: (err) => codes.push((err as { code?: string }).code ?? '') },
+      })
+      const subject = { id: 'u', roles: [undefined, 'reader'] as never, attributes: {} }
+      const decision = await engine.authorize({ subject, action: 'read', resource: { type: 'doc', attributes: {} } })
+      expect(typeof decision === 'boolean' ? decision : decision.allowed, mode).toBe(false)
+      expect(codes, mode).toEqual(['IAM_VALIDATION_FAILED'])
+    }
+  })
+})
