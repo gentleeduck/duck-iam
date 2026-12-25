@@ -552,14 +552,44 @@ describe('a replace import under first-applicable, against a real SQLite engine'
     const draft = { attributes: {}, type: 'draft' }
     expect(await engine.can('bob', 'read', draft)).toBe(true)
 
-    await engine.admin.import(
-      { exportedAt: '', policies: [denyDrafts, staff], roles: [member], schemaVersion: 1 },
-      { mode: 'replace' },
+    const snapshot = { exportedAt: '', policies: [denyDrafts, staff], roles: [member], schemaVersion: 1 as const }
+    // Outside a transaction the move is refused, since `staff` would be missing between its delete and its save.
+    await expect(engine.admin.import(snapshot, { mode: 'replace' })).rejects.toSatisfy((err: unknown) =>
+      hasIamErrorCode(err, 'IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION'),
     )
+    await db.transaction(async (tx) => {
+      const bound = engine.withTransaction(tx)
+      await bound.admin.import(snapshot, { mode: 'replace' })
+    })
     expect([(await adapter.listPolicies()).map((p) => p.id), await engine.can('bob', 'read', draft)]).toEqual([
       ['deny-drafts', 'staff'],
       false,
     ])
+  })
+
+  it('rolls a failed move back, so the stored order and its deny stay', async () => {
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db)
+    for (const p of [denyDrafts, staff]) await adapter.savePolicy(p)
+    await adapter.saveRole(member)
+    await adapter.assignRole('bob', 'member')
+    const engine = new IamEngine({ adapter, cacheTTL: 0, mode: 'development', policyCombine: 'first-applicable' })
+    const snapshot = { exportedAt: '', policies: [staff, denyDrafts], roles: [member], schemaVersion: 1 as const }
+    // The save after `deny-drafts` is deleted to move it fails, as a lost connection would.
+    raw.exec(
+      "create trigger fail_save before insert on iam_policies when new.id = 'deny-drafts' begin select raise(abort, 'connection lost'); end",
+    )
+    const err = await db
+      .transaction(async (tx) => {
+        await engine.withTransaction(tx).admin.import(snapshot, { mode: 'replace' })
+      })
+      .then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+    const lost = (e: unknown): boolean => e instanceof Error && (e.message.includes('connection lost') || lost(e.cause))
+    expect([lost(err), (await adapter.listPolicies()).map((p) => p.id)]).toEqual([true, ['deny-drafts', 'staff']])
+    expect(await engine.can('bob', 'read', { attributes: {}, type: 'draft' })).toBe(false)
   })
 })
 

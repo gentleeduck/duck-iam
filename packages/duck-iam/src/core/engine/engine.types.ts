@@ -164,10 +164,12 @@ export namespace IamEngineTypes {
     readonly mode?: 'merge' | 'replace'
     /**
      * `true` saves the policies in the snapshot's order, as an engine with `policyCombine: 'first-applicable'` always
-     * does, for a store a first-applicable engine reads. In `'replace'` mode a stored policy out of that order is deleted
-     * and saved again, so it takes its place, on a store that lists rows in the order they were written. Otherwise the
-     * importing engine's `policyCombine` decides the write order, and what can only take access away goes first.
-     * WARN: the order this gives up is what keeps a failed import from allowing more; run it in `withTransaction`.
+     * does, for a store a first-applicable engine reads, on a store that lists rows in the order they were written.
+     * Otherwise the importing engine's `policyCombine` decides the write order, and what can only take access away goes
+     * first. Outside `withTransaction` the writes keep that order, and a snapshot it cannot keep is refused before any
+     * write with `IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION`: one listing a new allow before a new deny, or, in
+     * `'replace'` mode, one that would move a stored policy, which a first-applicable engine refuses there too. In
+     * `withTransaction` the policies go in the snapshot's order, a stored one out of place deleted and saved again.
      */
     readonly keepOrder?: boolean
   }

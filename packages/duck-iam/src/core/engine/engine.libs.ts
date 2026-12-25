@@ -588,7 +588,7 @@ function lastOfEachId<TRow extends { readonly id: string }>(rows: readonly TRow[
  * The ids of the stored policies a replace import keeps that are out of the snapshot's order. A save over a stored row
  * keeps its place, on every shipped adapter, and a new row goes last. So the longest start of the snapshot whose rows
  * are all stored, in the stored order, stays where it is, and every other stored row the snapshot keeps is deleted just
- * before it is saved again, which puts it after the rows saved before it.
+ * before it is saved again, which puts it after the rows saved before it. Only in a transaction; see `assertOrderKept`.
  * SECURITY: under `first-applicable` the first policy that applies decides. A promotion into a store that wrote the same
  * ids in another order left it allowing what the snapshot denies.
  * NOTE: only on a store that lists rows in the order they were written; one that lists them by id or at random keeps
@@ -609,6 +609,40 @@ function outOfPlace(
   }
   const snapshotIds = new Set(snapshot.map((row) => row.id))
   return new Set(stored.filter((row) => snapshotIds.has(row.id) && !staying.has(row.id)).map((row) => row.id))
+}
+
+/**
+ * Throws `IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION`, before any write, when an import outside a transaction could set
+ * the snapshot's policy order only by steps a failure could stop at with access wider than both sides allow.
+ * SECURITY: a stored policy out of place is deleted and saved again, and between the two it is missing. Under
+ * `first-applicable` the synthetic RBAC policy and every later allow then decide what it denied, and no order of
+ * deletes and saves avoids that: with `[deny, other]` stored and `[other, deny]` brought, either one is deleted first.
+ * Under the default combine `keepOrder` also gives up the safe order, so a new allow listed before a new deny would
+ * land first; `appendStep` gives the safe step of each new policy, and they must come in the snapshot's order.
+ * @param snapshot - The rows as the snapshot lists them, to name a refused one by its place.
+ */
+function assertOrderKept(
+  snapshot: readonly { readonly id: string }[],
+  policies: readonly AccessControl.IPolicy[],
+  moved: ReadonlySet<string>,
+  appendsInSafeOrder: boolean,
+  appendStep: (p: AccessControl.IPolicy) => number | undefined,
+): void {
+  let highest = Number.NEGATIVE_INFINITY
+  for (const p of policies) {
+    let out = moved.has(p.id)
+    if (!out && appendsInSafeOrder) {
+      const step = appendStep(p)
+      if (step !== undefined) {
+        out = step < highest
+        highest = Math.max(highest, step)
+      }
+    }
+    if (out) {
+      const place = `policies[${snapshot.findIndex((row) => row.id === p.id)}]`
+      throwIamError('IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION', { place, policyId: p.id })
+    }
+  }
 }
 
 /** The rows a store holds once `written` are saved over `stored`: the last row of each id. */
@@ -1579,9 +1613,14 @@ export function createAdmin<
     /**
      * `true` when the engine's `policyCombine` is `'first-applicable'`, where the order of the policy list decides. An
      * import then saves the policies in the snapshot's order, as an adapter that lists rows in the order they were
-     * written keeps it.
+     * written keeps it, and moves a stored policy only when {@link transactional}; see `assertOrderKept`.
      */
     orderedPolicies?: boolean
+    /**
+     * `true` for the admin of `withTransaction`, whose writes the caller's transaction commits or rolls back together.
+     * Only there does an import delete a stored policy to move it, or write the policies out of the safe order.
+     */
+    transactional?: boolean
   },
 ): IamEngineTypes.IAdmin<TAction, TResource, TRole, TScope> {
   /** Runs one adapter call under `adapterTimeoutMs`; unbounded when the caller wired no `withTimeout`. */
@@ -2179,9 +2218,25 @@ export function createAdmin<
       // Planned before the first write, so a plan that throws leaves the store as it was.
       const storedPolicies = new Map(existingPolicies.map((p) => [p.id, p]))
       const storedRoles = new Map(existingRoles.map((r) => [r.id, r]))
-      // Under `first-applicable`, or when asked, the policies are saved in the snapshot's order, all at one step.
-      const ordered = engine.orderedPolicies === true || options.keepOrder === true
-      const moved = ordered && mode === 'replace' ? outOfPlace(existingPolicies, policies) : new Set<string>()
+      // Under `first-applicable`, or when asked, the policies go in the snapshot's order; see `assertOrderKept`.
+      const firstApplicable = engine.orderedPolicies === true
+      const keepOrder = options.keepOrder === true
+      const moved =
+        (firstApplicable || keepOrder) && mode === 'replace'
+          ? outOfPlace(existingPolicies, policies)
+          : new Set<string>()
+      const safeStep = (p: AccessControl.IPolicy): number => {
+        const stored = storedPolicies.get(p.id)
+        if (stored === undefined) return policyWriteStep('none', votesOf(p), 'save')
+        if (votesAlike(stored, p)) return IMPORT_STEP.narrows
+        return policyWriteStep(votesOf(stored), votesOf(p), 'save', keepsWhatItDenied(stored, p))
+      }
+      const ordered = firstApplicable || (keepOrder && engine.transactional === true)
+      if (engine.transactional !== true) {
+        assertOrderKept(incomingPolicies, policies, moved, keepOrder && !firstApplicable, (p) =>
+          storedPolicies.has(p.id) ? undefined : safeStep(p),
+        )
+      }
       const steps: { readonly step: number; readonly write: () => Promise<void> }[] = []
       for (const p of stalePolicies) {
         steps.push({
@@ -2194,17 +2249,10 @@ export function createAdmin<
         })
       }
       for (const p of policies) {
-        const stored = storedPolicies.get(p.id)
         steps.push({
-          step: ordered
-            ? IMPORT_STEP.both
-            : stored === undefined
-              ? policyWriteStep('none', votesOf(p), 'save')
-              : votesAlike(stored, p)
-                ? IMPORT_STEP.narrows
-                : policyWriteStep(votesOf(stored), votesOf(p), 'save', keepsWhatItDenied(stored, p)),
+          step: ordered ? IMPORT_STEP.both : safeStep(p),
           write: async () => {
-            // WARN: until the save lands the policy is missing, so a failure here leaves it out; see `outOfPlace`.
+            // SECURITY: only in a transaction, since until the save lands the policy is missing; see `assertOrderKept`.
             if (moved.has(p.id)) await run(() => adapter.deletePolicy(p.id), 'admin.deletePolicy')
             await run(() => adapter.savePolicy(p, opts), 'admin.savePolicy')
             if (emit) imported.push({ type: 'policy.saved', at, policyId: p.id, ...actorOf(opts) })

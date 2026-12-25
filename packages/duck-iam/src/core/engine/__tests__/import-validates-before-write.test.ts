@@ -4,6 +4,7 @@ import { IamMemoryAdapter } from '../../../adapters/memory'
 import { hasIamErrorCode, type IamError, metaOf, throwIamError } from '../../errors'
 import type { AccessControl } from '../../types'
 import { IamEngine } from '../engine'
+import type { IamEngineTypes } from '../engine.types'
 
 const goodPolicy = (id: string): AccessControl.IPolicy => ({
   id,
@@ -207,9 +208,13 @@ describe('admin.import that fails partway leaves no wider allow', () => {
   const ACTIONS = ['read', 'write', 'delete']
   const RESOURCES = ['post', 'secret']
   /** Every check of the grid the store allows, each on an engine of its own, so nothing is cached. */
-  async function allowed(adapter: FailsOnWrite): Promise<Set<string>> {
+  async function allowed(adapter: FailsOnWrite, policyCombine?: 'first-applicable'): Promise<Set<string>> {
     adapter.failAt = Number.POSITIVE_INFINITY
-    const engine = new IamEngine({ adapter, cacheTTL: 0, mode: 'production' })
+    const engine = new IamEngine(
+      policyCombine === undefined
+        ? { adapter, cacheTTL: 0, mode: 'production' }
+        : { adapter, cacheTTL: 0, mode: 'development', policyCombine },
+    )
     const out = new Set<string>()
     for (const subject of SUBJECTS) {
       for (const action of ACTIONS) {
@@ -230,6 +235,8 @@ describe('admin.import that fails partway leaves no wider allow', () => {
     readonly snapshot: { policies: Row[]; roles: AccessControl.IRole[] }
     /** The list the import cannot read when it plans its writes. */
     readonly unreadable?: 'policies' | 'roles'
+    /** The importing engine's combine, which the checks use too. */
+    readonly policyCombine?: 'first-applicable'
   }
   const SCENARIOS: [name: string, scenario: IScenario][] = [
     [
@@ -459,9 +466,10 @@ describe('admin.import that fails partway leaves no wider allow', () => {
       policies: structuredClone(policies),
       roles: structuredClone(roles),
     })
-  const run = (adapter: FailsOnWrite, { mode, snapshot, unreadable }: IScenario) => {
+  const run = (adapter: FailsOnWrite, { mode, policyCombine, snapshot, unreadable }: IScenario) => {
     adapter.unreadableNext = unreadable
-    return new IamEngine({ adapter, cacheTTL: 0 }).admin.import(
+    const config = policyCombine === undefined ? {} : { mode: 'development' as const, policyCombine }
+    return new IamEngine({ adapter, cacheTTL: 0, ...config }).admin.import(
       { exportedAt: '', schemaVersion: 1, ...structuredClone(snapshot) } as never,
       { mode },
     )
@@ -469,17 +477,17 @@ describe('admin.import that fails partway leaves no wider allow', () => {
 
   /** Each check that a store the import stopped at some write allows, and neither the old rows nor the snapshot do. */
   async function widerPrefixes(scenario: IScenario): Promise<string[]> {
-    const before = await allowed(seed(scenario))
+    const before = await allowed(seed(scenario), scenario.policyCombine)
     const whole = seed(scenario)
     await run(whole, scenario)
-    const after = await allowed(whole)
+    const after = await allowed(whole, scenario.policyCombine)
     const total = whole.writes
     const wider: string[] = []
     for (let n = 1; n <= total; n++) {
       const adapter = seed(scenario)
       adapter.failAt = n
       await expect(run(adapter, scenario)).rejects.toThrow('connection lost')
-      for (const check of await allowed(adapter)) {
+      for (const check of await allowed(adapter, scenario.policyCombine)) {
         if (!before.has(check) && !after.has(check)) wider.push(`write ${n} failed: ${check}`)
       }
     }
@@ -488,6 +496,102 @@ describe('admin.import that fails partway leaves no wider allow', () => {
 
   it.each(SCENARIOS)('%s: no prefix allows what neither side allows', async (_name, scenario) => {
     expect(await widerPrefixes(scenario)).toEqual([])
+  })
+
+  // SECURITY: under first-applicable a stored policy out of the snapshot's order is deleted and saved again, and between
+  // the two the synthetic RBAC policy and every later allow decide what it denied. No order of the writes avoids it, so
+  // outside a transaction such an import is refused before any write.
+  describe('under first-applicable, a replace import that would move stored policies', () => {
+    const denyFirst = policy('q1', [rule('deny', ['delete'], ['secret']), rule('allow', ['read'], ['post'])])
+    const allowAfter = policy('q2', [rule('allow', ['delete'], ['*']), rule('deny', ['write'], ['secret'])])
+    const other = policy('z', [rule('allow', ['read'], ['secret'])])
+    const MOVES: [string, Row[], Row[], AccessControl.IRole[], string][] = [
+      // Deleting q1 first left q2 deciding `delete secret`.
+      [
+        'two policies that both allow and deny',
+        [denyFirst, allowAfter, other],
+        [other, denyFirst, allowAfter],
+        [],
+        'q1',
+      ],
+      // Either delete comes first, and with `d` gone the role decides `delete secret`.
+      [
+        'a deny moved behind a policy it has nothing to do with, over a role that grants what it denies',
+        [policy('d', [rule('deny', ['delete'], ['secret'])]), policy('x', [rule('allow', ['read'], ['post'])])],
+        [policy('x', [rule('allow', ['read'], ['post'])]), policy('d', [rule('deny', ['delete'], ['secret'])])],
+        [role('member', [['delete', '*']])],
+        'd',
+      ],
+    ]
+    const scenarioOf = (stored: Row[], brought: Row[], roles: AccessControl.IRole[]): IScenario => ({
+      assignments: { alice: ['member'], bob: ['member'] },
+      mode: 'replace',
+      policies: stored,
+      policyCombine: 'first-applicable',
+      roles: roles.length === 0 ? [role('member')] : roles,
+      snapshot: { policies: brought, roles: roles.length === 0 ? [role('member')] : roles },
+    })
+
+    it.each(MOVES)('%s: refused before any write', async (_name, stored, brought, roles, first) => {
+      const scenario = scenarioOf(stored, brought, roles)
+      const adapter = seed(scenario)
+      const err = await run(adapter, scenario).then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(hasIamErrorCode(err, 'IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION') && err.meta).toEqual({
+        place: `policies[${brought.findIndex((p) => p.id === first)}]`,
+        policyId: first,
+      })
+      expect([adapter.writes, (await adapter.listPolicies()).map((p) => p.id)]).toEqual([0, stored.map((p) => p.id)])
+    })
+
+    // The same policies in another order: an import that needs no move runs, and no failure in it allows more.
+    it('over stored orders drawn at random, refused before any write or no prefix allows what neither side allows', async () => {
+      const TEMPLATES = [
+        (id: string) => policy(id, [rule('deny', ['delete'], ['*'])]),
+        (id: string) => policy(id, [rule('deny', ['*'], ['secret'])]),
+        (id: string) => policy(id, [rule('allow', ['*'], ['*'])]),
+        (id: string) => policy(id, [rule('allow', ['read'], ['post'])]),
+        (id: string) => gate(id),
+        (id: string) => policy(id, [rule('allow', ['read', 'delete'], ['*']), rule('deny', ['delete'], ['secret'])]),
+        (id: string) => policy(id, [rule('deny', ['read'], ['post']), rule('allow', ['*'], ['secret'])]),
+      ]
+      let seedNo = 7
+      const next = () => {
+        seedNo = (seedNo * 1103515245 + 12345) % 2147483648
+        return seedNo / 2147483648
+      }
+      const shuffled = <T>(rows: T[]) =>
+        rows
+          .map((row) => [next(), row] as const)
+          .sort((a, b) => a[0] - b[0])
+          .map(([, row]) => row)
+      const failures: string[] = []
+      let ran = 0
+      for (let n = 0; n < 60; n++) {
+        const rows = ['p1', 'p2', 'p3'].map((id) =>
+          (TEMPLATES[Math.floor(next() * TEMPLATES.length)] as (id: string) => Row)(id),
+        )
+        // Every fourth case keeps the stored order, so some imports run.
+        const stored = shuffled(rows)
+        const scenario = scenarioOf(stored, n % 4 === 0 ? stored : shuffled(rows), [role('member', [['delete', '*']])])
+        const probe = seed(scenario)
+        const refused = await run(probe, scenario).then(
+          () => false,
+          (e: unknown) => hasIamErrorCode(e, 'IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION'),
+        )
+        if (refused) {
+          if (probe.writes !== 0) failures.push(`case ${n}: refused after ${probe.writes} writes`)
+          continue
+        }
+        ran++
+        const wider = await widerPrefixes(scenario)
+        if (wider.length > 0) failures.push(`case ${n}: ${wider.join('; ')}`)
+      }
+      expect(failures).toEqual([])
+      expect(ran).toBeGreaterThan(10)
+    }, 60_000)
   })
 
   // Every write can only take access away, can only add it, or both. Run first, the first kind leaves a store that
@@ -823,33 +927,87 @@ describe('admin.import that fails partway leaves no wider allow', () => {
         'read',
         { attributes: {}, type: 'draft' },
       )
+    /**
+     * An engine over `adapter` whose `withTransaction(tx)` writes to the store `tx`, which stands for the transaction:
+     * the test reads `tx` as what a commit keeps, and `adapter` as what a rollback leaves.
+     */
+    const transactional = (
+      adapter: IamMemoryAdapter,
+      config: Partial<IamEngineTypes.IConfig<string, string, string, string, 'development'>> = {},
+    ) => {
+      Object.assign(adapter, { withClient: (client: unknown) => client })
+      return new IamEngine({ adapter, cacheTTL: 0, mode: 'development', ...config })
+    }
+    const FIRST_APPLICABLE = { mode: 'development', policyCombine: 'first-applicable' } as const
 
-    it('replace mode under first-applicable moves a stored policy to its place in the snapshot', async () => {
-      const { adapter, ids } = prod([staff, denyDrafts])
+    it('replace mode under first-applicable moves a stored policy to its place in the snapshot, in a transaction', async () => {
+      const { adapter } = prod([staff, denyDrafts])
       expect(await readsDraft(adapter)).toBe(true)
-      const engine = new IamEngine({ adapter, cacheTTL: 0, mode: 'development', policyCombine: 'first-applicable' })
-      const result = await engine.admin.import(staging([denyDrafts, staff]), { mode: 'replace' })
-      expect([await ids(), await readsDraft(adapter), result.policiesDeleted]).toEqual([
+      const tx = prod([staff, denyDrafts])
+      const result = await transactional(adapter, FIRST_APPLICABLE)
+        .withTransaction(tx.adapter)
+        .admin.import(staging([denyDrafts, staff]), { mode: 'replace' })
+      expect([await tx.ids(), await readsDraft(tx.adapter), result.policiesDeleted]).toEqual([
         ['deny-drafts', 'staff'],
         false,
         0,
       ])
     })
 
+    it('replace mode under first-applicable refuses the move outside a transaction, before any write', async () => {
+      const { adapter, ids } = prod([staff, denyDrafts])
+      const writes = [vi.spyOn(adapter, 'deletePolicy'), vi.spyOn(adapter, 'savePolicy'), vi.spyOn(adapter, 'saveRole')]
+      const engine = new IamEngine({ adapter, cacheTTL: 0, ...FIRST_APPLICABLE })
+      const err = await engine.admin.import(staging([denyDrafts, staff]), { mode: 'replace' }).then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      expect(hasIamErrorCode(err, 'IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION') && err.meta).toEqual({
+        place: 'policies[1]',
+        policyId: 'staff',
+      })
+      for (const write of writes) expect(write).not.toHaveBeenCalled()
+      expect([await ids(), await readsDraft(adapter)]).toEqual([['staff', 'deny-drafts'], true])
+      // CONTROL: one that keeps the stored order and adds a policy after it needs no move, and runs.
+      const added = policy('added', [rule('deny', ['delete'], ['*'])])
+      await engine.admin.import(staging([staff, denyDrafts, added]), { mode: 'replace' })
+      expect(await ids()).toEqual(['staff', 'deny-drafts', 'added'])
+    })
+
+    // The rollback puts a moved policy back in its place, which no save after the delete could.
+    it('in a transaction, a failure after a move passes the error on unchanged and leaves the store to the rollback', async () => {
+      const { adapter, ids } = prod([staff, denyDrafts])
+      const tx = prod([staff, denyDrafts])
+      vi.spyOn(tx.adapter, 'savePolicy').mockRejectedValueOnce(new Error('connection lost'))
+      const err = await transactional(adapter, FIRST_APPLICABLE)
+        .withTransaction(tx.adapter)
+        .admin.import(staging([denyDrafts, staff]), { mode: 'replace' })
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+      expect([err instanceof Error && err.message, await ids(), await readsDraft(adapter)]).toEqual([
+        'connection lost',
+        ['staff', 'deny-drafts'],
+        true,
+      ])
+    })
+
     it('moves only what is out of place, and reports a move as a save', async () => {
       const a = policy('a', [rule('deny', ['delete'], ['*'])])
-      const { adapter, ids } = prod([a, staff, denyDrafts])
-      const deletes = vi.spyOn(adapter, 'deletePolicy')
+      const { adapter } = prod([a, staff, denyDrafts])
+      const tx = prod([a, staff, denyDrafts])
+      const deletes = vi.spyOn(tx.adapter, 'deletePolicy')
       const events: string[] = []
-      const engine = new IamEngine({
-        adapter,
-        cacheTTL: 0,
+      const engine = transactional(adapter, {
         hooks: { onMutation: (e) => void events.push(`${e.type} ${'policyId' in e ? e.policyId : ''}`) },
-        mode: 'development',
-        policyCombine: 'first-applicable',
+        ...FIRST_APPLICABLE,
       })
-      await engine.admin.import(staging([a, denyDrafts, staff]), { mode: 'replace' })
-      expect(await ids()).toEqual(['a', 'deny-drafts', 'staff'])
+      const bound = engine.withTransaction(tx.adapter)
+      await bound.admin.import(staging([a, denyDrafts, staff]), { mode: 'replace' })
+      // The events wait for the commit.
+      await bound.pending.flush()
+      expect(await tx.ids()).toEqual(['a', 'deny-drafts', 'staff'])
       expect(deletes.mock.calls.map(([id]) => id)).toEqual(['staff'])
       expect(events.filter((e) => e.startsWith('policy.'))).toEqual([
         'policy.saved a',
@@ -859,16 +1017,70 @@ describe('admin.import that fails partway leaves no wider allow', () => {
     })
 
     // Under the default combine the import writes what only denies first. A first-applicable engine reading the same
-    // store then decides by that order, not the snapshot's.
-    it('keepOrder writes the snapshot order under the default combine, and replace mode moves stored policies', async () => {
-      const { adapter, ids } = prod([staff, denyDrafts])
-      const engine = new IamEngine({ adapter, cacheTTL: 0 })
-      await engine.admin.import(staging([denyDrafts, staff]), { keepOrder: true, mode: 'replace' })
-      expect([await ids(), await readsDraft(adapter)]).toEqual([['deny-drafts', 'staff'], false])
+    // store then decides by that order, not the snapshot's. Under the default combine a move can let through what both
+    // sides deny while the moved deny is gone, as `[deny, allow]` to `[allow, deny]` does, so it needs a transaction.
+    it('keepOrder refuses a replace import that must move a policy, outside a transaction, before any write', async () => {
+      const { adapter, ids } = prod([denyDrafts, staff])
+      const writes = [vi.spyOn(adapter, 'deletePolicy'), vi.spyOn(adapter, 'savePolicy'), vi.spyOn(adapter, 'saveRole')]
+      const err = await new IamEngine({ adapter, cacheTTL: 0 }).admin
+        .import(staging([staff, denyDrafts]), { keepOrder: true, mode: 'replace' })
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+      expect(hasIamErrorCode(err, 'IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION') && err.meta).toEqual({
+        place: 'policies[1]',
+        policyId: 'deny-drafts',
+      })
+      for (const write of writes) expect(write).not.toHaveBeenCalled()
+      expect(await ids()).toEqual(['deny-drafts', 'staff'])
+    })
+
+    // SECURITY: the safe order writes a new deny before a new allow. Listed the other way round, keepOrder would save
+    // the allow first, and a failure between the two would let through what the snapshot denies.
+    it('keepOrder refuses, outside a transaction, a new allow listed before a new deny, and keeps a list the safe order keeps', async () => {
       const fresh = prod([])
-      await new IamEngine({ adapter: fresh.adapter, cacheTTL: 0 }).admin.import(staging([staff, denyDrafts]), {
+      const saves = vi.spyOn(fresh.adapter, 'savePolicy')
+      const err = await new IamEngine({ adapter: fresh.adapter, cacheTTL: 0 }).admin
+        .import(staging([staff, denyDrafts]), { keepOrder: true })
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+      expect(hasIamErrorCode(err, 'IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION') && err.meta).toEqual({
+        place: 'policies[1]',
+        policyId: 'deny-drafts',
+      })
+      expect(saves).not.toHaveBeenCalled()
+      await new IamEngine({ adapter: fresh.adapter, cacheTTL: 0 }).admin.import(staging([denyDrafts, staff]), {
         keepOrder: true,
       })
+      expect(await fresh.ids()).toEqual(['deny-drafts', 'staff'])
+    })
+
+    it('keepOrder moves stored policies inside withTransaction, and a failure there leaves the store to the rollback', async () => {
+      const { adapter, ids } = prod([staff, denyDrafts])
+      // A transaction of its own: the writes go to `tx`, which the store takes only when the import succeeds.
+      const tx = prod([staff, denyDrafts])
+      const engine = transactional(adapter)
+      const failing = vi.spyOn(tx.adapter, 'savePolicy').mockRejectedValueOnce(new Error('connection lost'))
+      const failed = await engine
+        .withTransaction(tx.adapter)
+        .admin.import(staging([denyDrafts, staff]), { keepOrder: true, mode: 'replace' })
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+      expect(failed).toBeInstanceOf(Error)
+      expect([await ids(), await readsDraft(adapter)]).toEqual([['staff', 'deny-drafts'], true])
+      failing.mockRestore()
+      const done = prod([staff, denyDrafts])
+      await engine
+        .withTransaction(done.adapter)
+        .admin.import(staging([denyDrafts, staff]), { keepOrder: true, mode: 'replace' })
+      expect([await done.ids(), await readsDraft(done.adapter)]).toEqual([['deny-drafts', 'staff'], false])
+      const fresh = prod([])
+      await engine.withTransaction(fresh.adapter).admin.import(staging([staff, denyDrafts]), { keepOrder: true })
       expect(await fresh.ids()).toEqual(['staff', 'deny-drafts'])
     })
 

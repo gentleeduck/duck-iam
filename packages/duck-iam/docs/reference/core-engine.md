@@ -2009,11 +2009,20 @@ Points where the admin layer is load-bearing for the engine's own guarantees:
   `policyCombine: 'first-applicable'` the engine passes `orderedPolicies`, and
   every policy save goes in the snapshot's order at one step, since there the
   order of the policy list decides and an adapter like memory lists rows in the
-  order they were written. `keepOrder: true` asks for the same under any
-  combine. In `replace` mode such an import deletes each stored policy that
-  stands out of the snapshot's order just before it saves it again
-  (`outOfPlace`), since a save keeps a stored row's place. The longest start of
-  the snapshot already stored in order stays put.
+  order they were written. In `replace` mode a stored policy that stands out of
+  the snapshot's order is deleted just before it is saved again
+  (`outOfPlace`), since a save keeps a stored row's place; the longest start of
+  the snapshot already stored in order stays put. Between the two the policy is
+  missing, and the policies after it and the synthetic RBAC policy decide what
+  it denied, which no order of the writes avoids. So the move runs only in the
+  admin of `withTransaction` (`transactional`), whose rollback puts the row
+  back in its place; outside one `assertOrderKept` throws
+  `IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION` before any write, naming the
+  first policy it would move by its place. `keepOrder: true` asks for the
+  snapshot's order under any combine. Outside a transaction it keeps the safe
+  steps, and refuses a snapshot they cannot keep: a move, or a new policy
+  listed before one with a lower step, such as an allow before a deny. In a
+  transaction it writes the snapshot's order, moves included.
 - **Text that is not well-formed is refused where a store would keep it as other
   text.** `assignRole`, `assignRoles`, `updateAssignmentScope` and
   `moveRoleScopes` refuse such a subject id, role id or scope to grant, and

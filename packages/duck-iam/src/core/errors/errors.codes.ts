@@ -78,6 +78,12 @@ export const IAM_ERRORS = {
   }>(400),
   IAM_ENGINE_SNAPSHOT_VERSION_UNSUPPORTED: detail<{ got: string }>(400),
   IAM_ENGINE_SNAPSHOT_FIELD_INVALID: detail<{ field: 'policies' | 'roles' }>(400),
+  /**
+   * An import can put the policy at `place` in the snapshot's order only by steps a failure could stop at with access
+   * wider than either side allows: a stored policy it must delete to move, or a save the safe order would put first.
+   * Nothing is written. Run the import in `withTransaction`, whose rollback undoes a failed one.
+   */
+  IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION: detail<{ policyId: string; place: string }>(409),
   IAM_ENGINE_PRELOAD_VALIDATION_FAILED: detail<{ count: number; problems: readonly string[] }>(500),
   IAM_ENGINE_ROW_CAP_EXCEEDED: detail<{ noun: string; count: number; cap: number; capField: string }>(500),
   IAM_ENGINE_SUBJECT_LOAD_SHED: detail<{ subjectId: string; inFlight: number; cap: number }>(503),

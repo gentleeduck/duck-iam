@@ -154,6 +154,7 @@ export function buildBoundEngine<
     mutations,
     orderedPolicies: config.policyCombine === 'first-applicable',
     rowCaps: rowCapsOf(config),
+    transactional: true,
   })
   // `local.admin` would write through the transaction but invalidate and emit outside `pending`.
   Object.defineProperty(local, 'admin', { value: admin })
