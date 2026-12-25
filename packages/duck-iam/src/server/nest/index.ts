@@ -254,8 +254,13 @@ export function IamAuthorize<
   return (_target, propertyKey, descriptor) => {
     // SECURITY: TypeScript applies stacked decorators to the one descriptor, and each wrote over the last, so only the
     // top `@IamAuthorize` was checked and the other requirement was dropped without a word. The second is refused here,
-    // when the class is defined, so the app does not start with it.
-    if (descriptor.value != null && Object.hasOwn(descriptor.value, '__accessMeta')) {
+    // when the class is defined, so the app does not start with it. It reads what the guard reads, so a wrapping
+    // decorator between the two, which copies the Reflect entry onto a new function, does not hide the first.
+    const value: unknown = descriptor.value
+    if (
+      (typeof value === 'function' || (typeof value === 'object' && value !== null)) &&
+      rawHandlerMeta(value) !== undefined
+    ) {
       throwIamError('IAM_SERVER_OPTION_INVALID', {
         detail:
           `${String(propertyKey)} carries @IamAuthorize already: a handler takes one. Ask for the other permission ` +
@@ -276,14 +281,18 @@ export function IamAuthorize<
   }
 }
 
+/**
+ * What a handler carries as authorize metadata, as the guard reads it: `__accessMeta`, else the Reflect entry. Also
+ * what {@link IamAuthorize} reads to refuse a second decorator, so the two cannot disagree on what is there.
+ */
+function rawHandlerMeta(handler: object): unknown {
+  if ('__accessMeta' in handler) return Reflect.get(handler, '__accessMeta')
+  return Reflect?.getMetadata ? Reflect.getMetadata(IAM_ACCESS_METADATA_KEY, handler) : undefined
+}
+
 /** Reads a handler's authorize metadata, reporting presence separately from readability. */
 function getHandlerMeta(handler: object): IHandlerMeta {
-  const raw: unknown =
-    '__accessMeta' in handler
-      ? Reflect.get(handler, '__accessMeta')
-      : Reflect?.getMetadata
-        ? Reflect.getMetadata(IAM_ACCESS_METADATA_KEY, handler)
-        : undefined
+  const raw = rawHandlerMeta(handler)
   // Only `undefined` (what an unset reflect key answers) means "no decorator"; `null`, `0`, `''` or an array means
   // something was attached.
   if (raw === undefined) return { meta: undefined, present: false }

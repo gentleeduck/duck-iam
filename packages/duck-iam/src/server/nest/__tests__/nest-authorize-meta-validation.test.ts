@@ -204,6 +204,25 @@ describe('a handler takes one @IamAuthorize', () => {
     }).toThrow(expect.objectContaining({ code: 'IAM_SERVER_OPTION_INVALID' }))
   })
 
+  // SECURITY: a logging or caching decorator between the two hands on a new function that carries the Reflect entry
+  // but no own `__accessMeta`, so the second was taken and only it was checked.
+  it('refuses a second one when a decorator between them wrapped the method and copied its Reflect metadata', () => {
+    const original = () => null
+    const descriptor: PropertyDescriptor = { configurable: true, value: original, writable: true }
+    IamAuthorize({ action: 'read', resource: 'post' })({}, 'route', descriptor)
+    const wrapper = () => original()
+    for (const key of Reflect.getMetadataKeys(original)) {
+      Reflect.defineMetadata(key, Reflect.getMetadata(key, original), wrapper)
+    }
+    descriptor.value = wrapper
+    expect(() => IamAuthorize({ action: 'delete', resource: 'post' })({}, 'route', descriptor)).toThrow(
+      expect.objectContaining({
+        code: 'IAM_SERVER_OPTION_INVALID',
+        meta: expect.objectContaining({ reason: 'decorated-twice' }),
+      }),
+    )
+  })
+
   it('control: one on each of two handlers, and one on an override, are each kept', async () => {
     class Base {
       route() {

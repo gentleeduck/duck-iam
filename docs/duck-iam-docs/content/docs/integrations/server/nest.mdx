@@ -125,7 +125,7 @@ if (meta === undefined) return onError(new Error('...not readable...; denying.')
 
 Up to 6.0.0 an array passed as an object: `[]` was checked as `read` on `unknown` and denied without `onError`, and an array carrying `action` and `resource` fields was checked as that object.
 
-- **One `@IamAuthorize` per handler.** A second on the same method throws `IAM_SERVER_OPTION_INVALID` (`reason: 'decorated-twice'`) when the class is defined, so the app does not start. Up to 6.0.0 the top one wrote over the other, and only it was checked. To ask for two permissions, keep one decorator and call `engine.can` for the other in the handler.
+- **One `@IamAuthorize` per handler.** A second on the same method throws `IAM_SERVER_OPTION_INVALID` (`reason: 'decorated-twice'`) when the class is defined, so the app does not start, also when a decorator between the two wraps the method and copies its metadata. Up to 6.0.0 the top one wrote over the other, and only it was checked. To ask for two permissions, keep one decorator and call `engine.can` for the other in the handler.
 
 The validator is deliberately permissive about *extra* keys (your own annotation alongside these four is not refused) and strict about the four the guard reads.
 
