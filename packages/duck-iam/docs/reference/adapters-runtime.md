@@ -710,6 +710,15 @@ copy with the same prototype, code and transient mark, so `onError` and
 before it is copied. An unparseable `baseUrl` is quoted in `meta.baseUrl` with
 everything from `//` to its last `@` taken out.
 
+`assignRole` also refuses, before any request, a scope over 1024 units and a
+grant whose revoke URL, `baseUrl` included, would pass `MAX_REVOKE_URL_BYTES =
+8192` (`reason: 'url-too-long'`). The revoke carries the subject, the role and
+the scope in its URL, and a BMP character outside ASCII takes 9 bytes there,
+so a 1024-unit CJK subject and scope made an 18 KB URL that Node's server
+answers with 431, and the grant could not be revoked by its scope. A cap in
+`segment()` would have broken reads of ids already stored, and would not bound
+the sum of three. `revokeRole` measures nothing.
+
 `segment()` (`src/adapters/http/index.ts`) refuses an empty id, a `/` or
 `\`, an all-dots segment, and anything over `MAX_ID_LENGTH = 1024` before
 encoding. Encoding alone is not enough: `encodeURIComponent` leaves `.` alone,

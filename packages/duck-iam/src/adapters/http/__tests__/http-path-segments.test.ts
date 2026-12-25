@@ -175,3 +175,69 @@ describe('http adapter assertWritableId refuses what its writes refuse', () => {
     expect(() => adapter.assertWritableId('role', id)).not.toThrow()
   })
 })
+
+// A grant whose revoke URL is too long for a server or proxy to take could be given and never taken back: a 1024-unit
+// CJK subject and scope made an 18 KB revoke URL, which Node's own server answers with 431, and the grant stayed.
+describe('http adapter refuses a grant it could not revoke', () => {
+  const cjk = (n: number): string => '\u4e2d'.repeat(n)
+  const baseUrl = 'https://api.test/access'
+  // `https://api.test/access/subjects/` + subject + `/roles/` + role + `?scope=` + scope, every CJK unit 9 bytes.
+  const revokeUrlLength = (subject: number, role: string, scope: number): number =>
+    `${baseUrl}/subjects/`.length +
+    9 * subject +
+    `/roles/${role}`.length +
+    (scope > 0 ? '?scope='.length + 9 * scope : 0)
+
+  it('refuses a scoped grant whose revoke URL would pass 8 KiB, and sends nothing', async () => {
+    const { adapter, fetchSpy } = adapterWithSpy()
+    const err = await adapter.assignRole(cjk(1024), 'org-admin', cjk(1024)).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(hasIamErrorCode(err, 'IAM_HTTP_ID_INVALID') && err.meta).toEqual({
+      field: 'revoke url',
+      length: revokeUrlLength(1024, 'org-admin', 1024),
+      limit: 8192,
+      reason: 'url-too-long',
+    })
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('takes a grant whose revoke URL is 8 KiB, and refuses one a byte longer', async () => {
+    const { adapter, fetchSpy } = adapterWithSpy()
+    // 47 bytes of base and path, 677 CJK units of subject (6093 bytes), a 1024-byte role: 1028 bytes are left.
+    const subject = cjk(677)
+    const role = 'r'.repeat(1024)
+    expect(revokeUrlLength(677, role, 0) + '?scope='.length).toBe(8192 - 1028)
+    await adapter.assignRole(subject, role, `${cjk(1)}${'s'.repeat(1019)}`)
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    const over = await adapter.assignRole(subject, role, `${cjk(1)}${'s'.repeat(1020)}`).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(hasIamErrorCode(over, 'IAM_HTTP_ID_INVALID') && over.meta.length).toBe(8193)
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses an unscoped grant whose revoke URL would pass 8 KiB', async () => {
+    const { adapter, fetchSpy } = adapterWithSpy()
+    const err = await adapter.assignRole(cjk(1000), 'r'.repeat(1000)).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(hasIamErrorCode(err, 'IAM_HTTP_ID_INVALID') && err.meta.reason).toBe('url-too-long')
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('refuses a scope longer than 1024 units, as an id', async () => {
+    const { adapter, fetchSpy } = adapterWithSpy()
+    expect(await rejectsWithIdInvalid(adapter.assignRole('u', 'r', 's'.repeat(1025)), 'too-long', 'scope')).toBe(true)
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('still revokes a grant of any length, so one stored before 6.0.1 can be taken back', async () => {
+    const { adapter, fetchSpy } = adapterWithSpy()
+    await adapter.revokeRole(cjk(1024), 'org-admin', cjk(1024))
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+})

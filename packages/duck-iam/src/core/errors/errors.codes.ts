@@ -144,9 +144,10 @@ export const IAM_ERRORS = {
   IAM_FILE_ASSIGNMENTS_CORRUPT: detail<{ subjectId: string }>(500),
   IAM_HTTP_ID_INVALID: detail<{
     field: string
-    reason: 'empty' | 'separator' | 'dot-segment' | 'too-long' | 'not-well-formed'
+    reason: 'empty' | 'separator' | 'dot-segment' | 'too-long' | 'not-well-formed' | 'url-too-long'
     value?: string
     length?: number
+    limit?: number
   }>(400),
   IAM_HTTP_OPTION_INVALID: detail<{ field: string; got: string; constraint: string }>(500),
   IAM_HTTP_BASE_URL_INVALID: detail<{

@@ -93,6 +93,11 @@ function withoutUserinfo(text: string): string {
   return start !== -1 && at > start ? `${text.slice(0, start + 2)}${text.slice(at + 1)}` : text
 }
 
+/** Bytes of `text` in UTF-8. */
+function utf8Length(text: string): number {
+  return new TextEncoder().encode(text).length
+}
+
 /** `text` decoded as a URL component, or `text` itself when it is not one. */
 function decoded(text: string): string {
   try {
@@ -394,6 +399,12 @@ function _normaliseHostForAllowlist(host: string): string {
 const MAX_ID_LENGTH = 1024
 
 /**
+ * Longest revoke URL, in bytes, a grant may need. Node's server takes 16 KiB of request line and headers, and nginx's
+ * default header buffers 8 KiB, so a longer URL is refused there with a 431 or a 414.
+ */
+const MAX_REVOKE_URL_BYTES = 8192
+
+/**
  * One URL path segment from an id; reads and writes share it, so a write cannot store an id no read can fetch.
  * SECURITY: separators and all-dot segments are refused, not encoded, since some servers decode `%2F` before routing.
  */
@@ -487,6 +498,8 @@ export class IamHttpAdapter<
    * production guide sends to Sentry, and `lastError`, that the `/healthz` samples answer.
    */
   private _redact: ((text: string) => string) | null
+  /** Bytes of `baseUrl` in UTF-8, counted on the first grant. */
+  private _baseUrlBytes: number | undefined
   private _fetch: typeof globalThis.fetch
   private _headers: IamHttp.IConfig['headers']
   private _timeoutMs: number
@@ -963,10 +976,34 @@ export class IamHttpAdapter<
     assertReadableId(roleId, 'role id')
     // The scope travels in the query on revoke, so it meets the same rule here.
     if (scope !== undefined) inUrl(scope, 'scope')
+    this._assertRevocable(subjectId, roleId, scope)
     await this._request(`/subjects/${segment(subjectId, 'subject id')}/roles`, {
       method: 'POST',
       body: JSON.stringify({ roleId, scope }),
     })
+  }
+  /**
+   * Refuses a grant whose revoke URL a server could not take, before anything is sent.
+   * SECURITY: a 1024-unit CJK subject and scope make an 18 KB revoke URL, which Node's server answers with 431, so the
+   * grant could be given and never taken back by its scope. `revokeRole` measures nothing, so a grant stored before
+   * 6.0.1 can still be tried.
+   */
+  private _assertRevocable(subjectId: string, roleId: string, scope: string | undefined): void {
+    if (scope !== undefined && scope.length > MAX_ID_LENGTH) {
+      throwIamError('IAM_HTTP_ID_INVALID', { field: 'scope', reason: 'too-long', length: scope.length })
+    }
+    const query = scope !== undefined ? `?scope=${inUrl(scope, 'scope')}` : ''
+    const path = `/subjects/${segment(subjectId, 'subject id')}/roles/${segment(roleId, 'role id')}${query}`
+    // Everything after the base is percent-encoded, so it is one byte a character.
+    const length = (this._baseUrlBytes ??= utf8Length(this._baseUrl)) + path.length
+    if (length > MAX_REVOKE_URL_BYTES) {
+      throwIamError('IAM_HTTP_ID_INVALID', {
+        field: 'revoke url',
+        length,
+        limit: MAX_REVOKE_URL_BYTES,
+        reason: 'url-too-long',
+      })
+    }
   }
   /** Removes a role assignment from a subject; `scope`, when given, is sent as a query param. */
   async revokeRole(subjectId: string, roleId: TRole, scope?: TScope): Promise<void> {
