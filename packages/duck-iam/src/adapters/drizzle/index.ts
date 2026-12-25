@@ -22,7 +22,12 @@ import {
   iamUnreadableRole,
 } from '../../shared/rows'
 import { iamAssertAssignableScope } from '../../shared/scope'
-import { iamAssertMysqlJsonDepth, iamAssertPgKeyFits } from '../../shared/store-limits'
+import {
+  iamAssertAttributeNumbersKept,
+  iamAssertJsonNumbersKept,
+  iamAssertMysqlJsonDepth,
+  iamAssertPgKeyFits,
+} from '../../shared/store-limits'
 import { iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
 import { asKeptAsUtf8, assertWellFormedId } from '../../shared/well-formed'
 import type { Mysql } from './mysql/mysql.types'
@@ -704,10 +709,14 @@ export class IamDrizzleAdapter<
     }
     this._assertActorFits(table, opts?.actor)
     if (this._dialect !== 'mysql') return
-    for (const field of kind === 'policy' ? POLICY_JSON_FIELDS : ROLE_JSON_FIELDS) {
+    const fields = (kind === 'policy' ? POLICY_JSON_FIELDS : ROLE_JSON_FIELDS).filter((field) =>
+      isJsonColumn(Reflect.get(table, field)),
+    )
+    for (const field of fields) {
       const value: unknown = Reflect.get(row, field)
-      if (value !== undefined && isJsonColumn(Reflect.get(table, field))) iamAssertMysqlJsonDepth(kind, field, value)
+      if (value !== undefined) iamAssertMysqlJsonDepth(kind, field, value)
     }
+    iamAssertJsonNumbersKept(kind, row, fields, "MySQL's JSON")
   }
 
   /** {@link IamDrizzleAdapter._assertFits} for an actor, which goes to `created_by` or `updated_by`. */
@@ -736,7 +745,15 @@ export class IamDrizzleAdapter<
     this._assertFits(t.roleId, 'roleId', roleId)
     this._assertFits(t.scope, 'scope', scope)
     this._assertActorFits(t, opts?.actor)
-    if (opts?.attributes != null) iamAssertAttributesParam('drizzle', subjectId, opts.attributes)
+    if (opts?.attributes != null) {
+      iamAssertAttributesParam('drizzle', subjectId, opts.attributes)
+      if (this._keepsMysqlJson(t.attributes)) iamAssertAttributeNumbersKept('drizzle', subjectId, opts.attributes)
+    }
+  }
+
+  /** Whether `column` is a MySQL `JSON` one, whose parser keeps some long numbers as others; see `store-limits.ts`. */
+  private _keepsMysqlJson(column: unknown): boolean {
+    return this._dialect === 'mysql' && isJsonColumn(column)
   }
 
   /**
@@ -1630,6 +1647,7 @@ export class IamDrizzleAdapter<
   ): Promise<void> {
     // Refuse a non-object `attrs`, which would spread into per-character keys.
     iamAssertAttributesParam('drizzle', subjectId, attrs)
+    if (this._keepsMysqlJson(this._t.attrs.data)) iamAssertAttributeNumbersKept('drizzle', subjectId, attrs)
     this._assertFits(this._t.attrs.subjectId, 'subjectId', subjectId)
     this._assertActorFits(this._t.attrs, opts?.actor)
     // Only a corrupt bag is overwritten; a failed read propagates instead of replacing the bag.

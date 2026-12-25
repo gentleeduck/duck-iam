@@ -1548,3 +1548,68 @@ describe('assertWritableId and assertWritableRow, on the provider the client nam
     ])
   })
 })
+
+// SECURITY: Prisma's query engine parses a Json value's numbers and keeps some that need 16 or 17 digits as a
+// neighbour, on every provider. A `lt 0.1 + 0.2` was stored as `lt 0.3`.
+describe('a Json number the query engine would keep as another is refused before the write', () => {
+  const inexact = 0.1 + 0.2
+  const policy = (value: number): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id: 'p1',
+    name: 'P1',
+    rules: [
+      {
+        actions: ['read'],
+        conditions: { all: [{ field: 'subject.attributes.risk', operator: 'gt', value }] },
+        effect: 'deny',
+        id: 'r1',
+        priority: 1,
+        resources: ['*'],
+      },
+    ],
+  })
+  const MESSAGE =
+    'INVALID_TYPE at "rules[0].conditions.all[0].value": "rules[0].conditions.all[0].value" has more than 15 ' +
+    "significant digits, which Prisma's query engine keeps as another number"
+
+  it.each(['postgresql', 'sqlite', 'mysql', undefined])(
+    'on %s, in savePolicy, saveRole, setSubjectAttributes and assertWritableRow',
+    async (provider) => {
+      const mock = Object.assign(makePrismaMock(), provider === undefined ? {} : { _activeProvider: provider })
+      const adapter = new IamPrismaAdapter(mock)
+      const outcome = (write: Promise<unknown> | (() => void)) =>
+        Promise.resolve()
+          .then(() => (typeof write === 'function' ? write() : write))
+          .then(
+            () => 'ok',
+            (err: unknown) =>
+              hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')
+                ? err.meta.issues
+                : hasIamErrorCode(err, 'IAM_ATTRIBUTES_INVALID')
+                  ? err.meta
+                  : String(err),
+          )
+      const role: AccessControl.IRole = { id: 'r', metadata: { weight: inexact }, name: 'R', permissions: [] }
+      expect({
+        attrs: await outcome(adapter.setSubjectAttributes('alice', { risk: inexact })),
+        fits: await outcome(adapter.savePolicy(policy(0.3))),
+        policy: await outcome(adapter.savePolicy(policy(inexact))),
+        role: await outcome(adapter.saveRole(role)),
+        row: await outcome(() => adapter.assertWritableRow('policy', policy(inexact))),
+        stored: [
+          (await mock.accessPolicy.findMany()).length,
+          await mock.accessSubjectAttr.findUnique({ where: { subjectId: 'alice' } }),
+        ],
+      }).toEqual({
+        attrs: { adapter: 'prisma', key: 'risk', reason: 'not-storable', subjectId: 'alice' },
+        fits: 'ok',
+        policy: [MESSAGE],
+        role: [
+          'INVALID_TYPE at "metadata.weight": "metadata.weight" has more than 15 significant digits, which Prisma\'s query engine keeps as another number',
+        ],
+        row: [MESSAGE],
+        stored: [1, null],
+      })
+    },
+  )
+})

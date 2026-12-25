@@ -2022,3 +2022,100 @@ describe('assertWritableId and assertWritableRow refuse what the writes would', 
     })
   })
 })
+
+// SECURITY: MySQL's JSON parser keeps some numbers of 16 and 17 significant digits as a neighbour. A deny on
+// `score lt 1` read back `lt 1` over a score of 0.9999999999999999 stored as 1, and let the subject through.
+describe('on MySQL, a JSON number its parser would keep as another is refused before the write', () => {
+  const inexact = 0.1 + 0.2
+  const tables = { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles }
+  const over = (dialect: 'mysql' | 'pg') => {
+    const log: string[] = []
+    const db =
+      dialect === 'mysql'
+        ? mysqlProxy(async (sql) => {
+            log.push(sql)
+            return { rows: sql.includes('@@character_set_client') ? [UTF8MB4_ROW] : [] }
+          })
+        : ({} as IamDrizzle.AnyDrizzleDb)
+    const adapter = new IamDrizzleAdapter({
+      db,
+      dialect,
+      ops: { and, eq, isNull, or },
+      tables:
+        dialect === 'mysql'
+          ? tables
+          : {
+              assignments: pgTables.iamAssignments,
+              attrs: pgTables.iamSubjectAttrs,
+              policies: pgTables.iamPolicies,
+              roles: pgTables.iamRoles,
+            },
+    } as never) as IamDrizzleAdapter<string, string, string, string, IamDrizzle.AnyDrizzleDb, 'mysql'>
+    return { adapter, writes: () => log.filter((sql) => !/^select/i.test(sql)) }
+  }
+  const lt = (value: number): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id: 'p1',
+    name: 'P1',
+    rules: [
+      {
+        actions: ['delete'],
+        conditions: { all: [{ field: 'subject.attributes.score', operator: 'lt', value }] },
+        effect: 'deny',
+        id: 'r1',
+        priority: 1,
+        resources: ['*'],
+      },
+    ],
+  })
+  const issues = (check: () => unknown) => {
+    try {
+      check()
+      return 'ok'
+    } catch (err) {
+      return hasIamErrorCode(err, 'IAM_VALIDATION_FAILED') ? err.meta.issues : String(err)
+    }
+  }
+  const MESSAGE =
+    'INVALID_TYPE at "rules[0].conditions.all[0].value": "rules[0].conditions.all[0].value" has more than 15 ' +
+    "significant digits, which MySQL's JSON keeps as another number"
+
+  it('in a condition of a policy, and keeps a number of 15 digits and a whole number', () => {
+    const { adapter } = over('mysql')
+    // A whole number below 2^63 is kept as a 64-bit integer; from 2^63 MySQL parses it as a double.
+    expect({
+      fifteen: issues(() => adapter.assertWritableRow('policy', lt(0.123456789012345))),
+      inexact: issues(() => adapter.assertWritableRow('policy', lt(inexact))),
+      over64: issues(() => adapter.assertWritableRow('policy', lt(2 ** 63))),
+      tiny: issues(() => adapter.assertWritableRow('policy', lt(1.5e-300))),
+      whole: issues(() => adapter.assertWritableRow('policy', lt(2 ** 53 + 2))),
+    }).toEqual({ fifteen: 'ok', inexact: [MESSAGE], over64: [MESSAGE], tiny: 'ok', whole: 'ok' })
+  })
+
+  it('CONTROL: Postgres jsonb keeps every double, so nothing is refused there', () => {
+    expect(issues(() => over('pg').adapter.assertWritableRow('policy', lt(inexact)))).toBe('ok')
+  })
+
+  it('savePolicy, setSubjectAttributes and a grant with attributes send no write', async () => {
+    const { adapter, writes } = over('mysql')
+    const refused = [
+      await outcomeOf(adapter.savePolicy(lt(1 - 2 ** -53))),
+      await outcomeOf(adapter.setSubjectAttributes('alice', { score: 1 - 2 ** -53 })),
+      await outcomeOf(adapter.assignRole('alice', 'editor', undefined, { attributes: { score: inexact } })),
+    ].map((err) =>
+      hasIamErrorCode(err, 'IAM_ATTRIBUTES_INVALID')
+        ? err.meta
+        : hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')
+          ? err.meta.issues.length
+          : err,
+    )
+    expect({ refused, writes: writes() }).toEqual({
+      refused: [
+        1,
+        { adapter: 'drizzle', key: 'score', reason: 'not-storable', subjectId: 'alice' },
+        { adapter: 'drizzle', key: 'score', reason: 'not-storable', subjectId: 'alice' },
+      ],
+      writes: [],
+    })
+  })
+})

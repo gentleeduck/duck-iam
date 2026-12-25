@@ -14,7 +14,12 @@ import {
   iamUnreadableRole,
 } from '../../shared/rows'
 import { iamAssertAssignableScope } from '../../shared/scope'
-import { iamAssertMysqlJsonDepth, iamAssertPgKeyFits } from '../../shared/store-limits'
+import {
+  iamAssertAttributeNumbersKept,
+  iamAssertJsonNumbersKept,
+  iamAssertMysqlJsonDepth,
+  iamAssertPgKeyFits,
+} from '../../shared/store-limits'
 import { iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
 import { asKeptAsUtf8 } from '../../shared/well-formed'
 
@@ -107,6 +112,19 @@ export namespace IamPrisma {
  * Is this Prisma's `P2002` (unique constraint failed)?
  * NOTE: `assignRole` reads then writes, so a concurrent identical grant can win; its `P2002` means the row exists.
  */
+/** The fields of a policy or a role that go to a `Json` column, on MySQL `inherits` too. */
+function jsonFieldsOf(kind: 'policy' | 'role'): readonly string[] {
+  return kind === 'policy' ? ['rules', 'targets'] : ['permissions', 'inherits', 'metadata']
+}
+
+/**
+ * Refuses a number in a row's `Json` fields that Prisma's query engine would write as another, on every provider: it
+ * parses the request before any database. See `iamAssertJsonNumbersKept`.
+ */
+function assertJsonNumbersKept(kind: 'policy' | 'role', row: object): void {
+  iamAssertJsonNumbersKept(kind, row, jsonFieldsOf(kind), "Prisma's query engine")
+}
+
 function isUniqueConstraintViolation(err: unknown): boolean {
   if (err === null || typeof err !== 'object') return false
   return Reflect.get(err, 'code') === 'P2002'
@@ -301,8 +319,9 @@ export class IamPrismaAdapter<
     const scope: unknown = kind === 'role' ? Reflect.get(row, 'scope') : undefined
     if (typeof scope === 'string') this._assertFits('scope', scope, true)
     if (opts?.actor !== undefined) this._assertFits('actor', opts.actor, false)
+    assertJsonNumbersKept(kind, row)
     if (!this._hasMysqlLimits()) return
-    for (const field of kind === 'policy' ? ['rules', 'targets'] : ['permissions', 'inherits', 'metadata']) {
+    for (const field of jsonFieldsOf(kind)) {
       const value: unknown = Reflect.get(row, field)
       if (value !== undefined) iamAssertMysqlJsonDepth(kind, field, value)
     }
@@ -410,6 +429,7 @@ export class IamPrismaAdapter<
     opts?: IamAdapter.IActorOptions,
   ): Promise<void> {
     const row = iamSavablePolicyCopy('prisma', p)
+    assertJsonNumbersKept('policy', row)
     await this._upsertRow(this._prisma.accessPolicy, row.id, fromPolicy(row), opts?.actor)
   }
 
@@ -458,6 +478,7 @@ export class IamPrismaAdapter<
     opts?: IamAdapter.IActorOptions,
   ): Promise<void> {
     const row = iamSavableRoleCopy('prisma', r)
+    assertJsonNumbersKept('role', row)
     await this._upsertRow(this._prisma.accessRole, row.id, fromRole(row), opts?.actor)
   }
 
@@ -763,6 +784,7 @@ export class IamPrismaAdapter<
   ): Promise<void> {
     // Refuse a non-object `attrs`, which would spread into per-character keys.
     iamAssertAttributesParam('prisma', subjectId, attrs)
+    iamAssertAttributeNumbersKept('prisma', subjectId, attrs)
     // Only a corrupt bag is overwritten; a failed read propagates instead of replacing the bag.
     const stored = await this._readStoredAttributes(subjectId)
     if (!stored.ok) {

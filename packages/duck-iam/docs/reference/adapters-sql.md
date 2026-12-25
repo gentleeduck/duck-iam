@@ -789,7 +789,12 @@ than its column, 191 characters on MySQL and 1,024 for a description, with
 `reason: 'too-long'` before a save, a grant, a scope move or
 `setSubjectAttributes` writes. On MySQL a save also refuses a `JSON` column
 nested deeper than the 100 levels MySQL keeps, with `LIMIT_EXCEEDED` at the
-column. Prisma refuses the same on MySQL, or on a provider its client does not
+column, and a save, a grant's `attributes` and `setSubjectAttributes` refuse a
+number with more than 15 significant digits that is not a whole number below
+2^63 (`iamKeepsJsonNumber`, `shared/store-limits.ts`): MySQL's JSON parser kept
+1 - 2^-53 as 1, so a deny on `lt 1` let the subject through. Prisma refuses the
+same numbers on every provider, since its query engine parses `Json` before the
+database and rounds some 17-digit doubles to a neighbour. Prisma refuses the same on MySQL, or on a provider its client does not
 name, with 191 characters for every text value, in `assertWritableRow`, which
 `import` asks before its first write with the import's actor; its own saves
 leave that to MySQL.
