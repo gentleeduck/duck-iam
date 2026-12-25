@@ -62,3 +62,11 @@ which Next redirects `/admin/` to. The rule that matched `/admin` before
 still runs on it too, and both must allow. If your app fails to start after the upgrade,
 write the pattern as a prefix such as `'/admin'`, or as a RegExp. A literal `:` followed by a letter, as in
 `'/v1/things:batchGet'`, needs a RegExp too.
+
+**An admin write the store refuses as the caller's mistake answers its 4xx.** A grant of a role the store does not
+hold answered 500 on every admin router, and so did the scope `*` on a grant and every other `IamError` the error
+registry files under a 4xx. A 500 invites a retry that can never succeed. Such a write now answers the registry's
+status with `{ error, code }`, such as `404 { error: 'Not found', code: 'IAM_ROLE_NOT_FOUND' }`; on Nest the thrown
+error carries that `statusCode` and `code`. It skips `onError`, as a validation failure does, and the audit event
+still records it. A read keeps `onError` for every error. If you watched `onError` for these codes, read the audit
+event or the response instead.

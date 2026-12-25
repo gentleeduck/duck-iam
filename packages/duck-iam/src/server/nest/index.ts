@@ -30,6 +30,7 @@ import {
   iamWithAdminAudit,
 } from '../generic'
 import { iamSettledAdminActorOptions } from '../generic/admin-actor'
+import { iamAdminClientErrorOf } from '../generic/admin-client-error'
 
 // Reflect.defineMetadata/getMetadata come from reflect-metadata (used by NestJS)
 declare namespace Reflect {
@@ -715,11 +716,19 @@ export function createIamAdminOperations<
 
   /**
    * A validation failure becomes a 400 carrying `issues`, which describe the caller's own document and are safe to
-   * return; anything else goes through `onError`.
+   * return; on a write, any other code the registry files under a 4xx becomes that status, carrying the code; anything
+   * else goes through `onError`. A read takes nothing from the caller, so a 4xx code there is the store's fault.
    */
-  const asThrowable = async (err: unknown, req: NestRequest): Promise<Error> => {
+  const asThrowable = async (err: unknown, req: NestRequest, write: boolean): Promise<Error> => {
     if (hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')) {
       return Object.assign(adminHttpError(`Invalid ${err.meta.kind}`, 400), { cause: err, issues: err.meta.issues })
+    }
+    const refused = write ? iamAdminClientErrorOf(err) : undefined
+    if (refused) {
+      return Object.assign(adminHttpError(`${refused.error}: ${refused.code}`, refused.status), {
+        cause: err,
+        code: refused.code,
+      })
     }
     return await onError(toError(err), req)
   }
@@ -777,7 +786,7 @@ export function createIamAdminOperations<
       )
     } catch (err) {
       // The wrapper has already audited the failure; `asThrowable` only decides what the framework sees.
-      throw await asThrowable(err, req)
+      throw await asThrowable(err, req, true)
     }
   }
 
@@ -787,7 +796,7 @@ export function createIamAdminOperations<
     try {
       return await read()
     } catch (err) {
-      throw await asThrowable(err, req)
+      throw await asThrowable(err, req, false)
     }
   }
 

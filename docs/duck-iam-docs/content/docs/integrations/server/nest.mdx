@@ -509,7 +509,7 @@ On Express, `authorize`, `csrfCheck` and `getMutationActor` get Express's reques
 
 `onError` covers the reads and the mutations alike. Its default keeps the original error out of the response, because a driver's message can carry a host name or a credential, and `includeErrorMessage` governs only the *audit* string. Returning the original from a custom `onError` is a deliberate choice.
 
-A document that fails the engine validator is the exception: it throws with `status`/`statusCode` `400` and the validator's `issues` attached, because a malformed document is the caller's mistake and a 500 tells a client to retry a request that can never succeed.
+A document that fails the engine validator is the exception: it throws with `status`/`statusCode` `400` and the validator's `issues` attached, because a malformed document is the caller's mistake and a 500 tells a client to retry a request that can never succeed. A write the store refuses with an `IamError` whose code the error registry files under a 4xx is the caller's mistake as well: a grant of a role the store does not hold throws with `statusCode` `404`, the message `Not found: IAM_ROLE_NOT_FOUND` and `code` attached, and the scope `*` on a grant throws a `400` with `IAM_SCOPE_INVALID`. Up to 6.0.0 both were a 500. Such an error skips `onError`, as a validation failure does. A read keeps `onError` for every error, since it takes nothing from the caller.
 
 `csrfCheck`, `redactPath`, `onAuditHookError` and `includeErrorMessage` are the shared `IamAdminAudit.IOptions`, documented once on the [generic helpers page](/duck-iam/integrations/server/generic).
 

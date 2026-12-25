@@ -31,6 +31,7 @@ import {
   iamWithAdminAudit,
 } from '../generic'
 import { iamSettledAdminActorOptions } from '../generic/admin-actor'
+import { iamAdminClientErrorOf } from '../generic/admin-client-error'
 
 /** Minimal Express request shape. */
 export interface Req {
@@ -875,6 +876,9 @@ export function iamAdminRouter<
         if (answeredAlready(res, ADMIN_ANSWERED)) return
         // A rejected body is the caller's mistake: answer 400, since a 500 invites retrying what can never succeed.
         if (hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')) return onBadRequest(res, err)
+        // Any other code the registry files under a 4xx, such as a role the store does not hold, is the caller's too.
+        const refused = iamAdminClientErrorOf(err)
+        if (refused) return res.status(refused.status).json({ code: refused.code, error: refused.error })
         await answerError(toError(err), req, res, onError)
       }
     }

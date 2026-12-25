@@ -439,6 +439,8 @@ Mutations write `c.req.method` and `c.req.path` into the audit event, and `targe
 
 The refusal happens inside the audited handler, so `onAdminMutation` fires with `success: false`.
 
+A write the store refuses with an `IamError` whose code the error registry files under a 4xx answers that status with `{ error, code }`, and skips `onError`, as a validation failure does. A grant of a role the store does not hold answers `404 { error: 'Not found', code: 'IAM_ROLE_NOT_FOUND' }`, and the scope `*` on a grant `400 { error: 'Bad request', code: 'IAM_SCOPE_INVALID' }`. Up to 6.0.0 both answered 500, which invites a retry that can never succeed. The status comes from the registry by code, so any other error, one that only claims a 4xx included, is still a 500 through `onError`. A read keeps `onError` for every error, since it takes nothing from the caller.
+
 ### Options
 
 | Option | Type | Default | Meaning |

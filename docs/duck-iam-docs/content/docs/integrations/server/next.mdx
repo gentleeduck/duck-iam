@@ -605,6 +605,8 @@ All six handlers (the two reads included) run `iamDefaultCsrfCheck` **before** `
 Next and Hono are the two adapters that parse the admin body themselves, inside the audited handler, so `iamReadJsonBody` answers `400 { error: 'Invalid request', issues: ['MALFORMED_JSON'] }` for a truncated upload or a form post carrying `Content-Type: application/json`. Before that, the `SyntaxError` escaped into the generic catch and became a 500, telling a client to retry a request that can never succeed. The parser's own message is deliberately not repeated: it quotes the offending bytes, which is caller-controlled content on its way into an operator's log.
 </Callout>
 
+A write the store refuses with an `IamError` whose code the error registry files under a 4xx answers that status with `{ error, code }`, and skips `onError`, as a validation failure does. A grant of a role the store does not hold answers `404 { error: 'Not found', code: 'IAM_ROLE_NOT_FOUND' }`, and the scope `*` on a grant `400 { error: 'Bad request', code: 'IAM_SCOPE_INVALID' }`. Up to 6.0.0 both answered 500. Any other error, one that only claims a 4xx included, is still a 500 through `onError`, and a read keeps `onError` for every error, since it takes nothing from the caller.
+
 Rate limiting is out of scope; put it in `middleware.ts` in front of `/api/admin/`.
 
 ## API reference

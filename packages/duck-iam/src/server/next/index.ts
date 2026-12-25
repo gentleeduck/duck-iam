@@ -30,6 +30,7 @@ import {
   iamWithAdminAudit,
 } from '../generic'
 import { iamSettledAdminActorOptions } from '../generic/admin-actor'
+import { iamAdminClientErrorOf } from '../generic/admin-client-error'
 
 /** Next.js route handler context with params. */
 export type RouteContext = { params: Promise<Record<string, string>> | Record<string, string> }
@@ -720,6 +721,9 @@ export function createIamAdminHandlers<
         if (hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')) {
           return Response.json({ error: `Invalid ${err.meta.kind}`, issues: err.meta.issues }, { status: 400 })
         }
+        // Any other code the registry files under a 4xx, such as a role the store does not hold, is the caller's too.
+        const refused = iamAdminClientErrorOf(err)
+        if (refused) return Response.json({ code: refused.code, error: refused.error }, { status: refused.status })
         return onError(toError(err), req)
       }
     }

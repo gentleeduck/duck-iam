@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../adapters/memory'
 import { IamEngine } from '../../core/engine'
+import { fail } from '../../core/errors'
 import { iamAdminRouter } from '../express'
 import type { IamAdminAudit } from '../generic'
 import { iamBindAdminRouter } from '../hono'
@@ -18,6 +19,8 @@ interface IOutcome {
   readonly assigned: readonly unknown[][]
   /** Audit events the adapter fired. */
   readonly events: readonly IamAdminAudit.IEvent[]
+  /** The answered body, where the runner reads one. */
+  readonly body?: unknown
 }
 
 interface IAdminRunner {
@@ -33,6 +36,8 @@ interface IRunOpts {
   csrfCheck?: ((req: never) => boolean) | false
   getMutationActor?: (actor: object) => string | undefined
   allowStringActor?: boolean
+  /** What `engine.admin.assignRole` does once called: nothing (the default), the memory store's own work, or throw. */
+  store?: 'real' | Error
 }
 
 const POLICY = { algorithm: 'deny-overrides', id: 'p-audit', name: 'P', rules: [] }
@@ -49,8 +54,11 @@ function makeEngine() {
 function makeHarness(opts: IRunOpts) {
   const engine = makeEngine()
   const assigned: unknown[][] = []
+  const original = engine.admin.assignRole.bind(engine.admin)
   vi.spyOn(engine.admin, 'assignRole').mockImplementation(async (...args: unknown[]) => {
     assigned.push(args)
+    if (opts.store instanceof Error) throw opts.store
+    if (opts.store === 'real') await (original as (...a: unknown[]) => Promise<void>)(...args)
   })
   const events: IamAdminAudit.IEvent[] = []
   const adminOpts = {
@@ -67,14 +75,16 @@ function makeHarness(opts: IRunOpts) {
 
 /** Runs `fn`, turning a throw into part of the outcome rather than a failure. */
 async function capture(
-  fn: () => Promise<number | undefined>,
+  fn: () => Promise<number | undefined | { status: number | undefined; body: unknown }>,
   assigned: unknown[][],
   events: IamAdminAudit.IEvent[],
 ): Promise<IOutcome> {
   try {
-    const status = await fn()
+    const answer = await fn()
     await new Promise((r) => setTimeout(r, 0))
-    return { assigned, events, status, thrown: undefined }
+    if (typeof answer === 'object')
+      return { assigned, body: answer.body, events, status: answer.status, thrown: undefined }
+    return { assigned, events, status: answer, thrown: undefined }
   } catch (err) {
     await new Promise((r) => setTimeout(r, 0))
     return { assigned, events, status: undefined, thrown: err }
@@ -89,7 +99,7 @@ const expressRunner: IAdminRunner = {
     return capture(
       async () => {
         await call('POST /subjects/:id/roles', { body, method: 'POST', params })
-        return res.statusCode
+        return { body: res.body, status: res.statusCode }
       },
       assigned,
       events,
@@ -142,9 +152,17 @@ const honoRunner: IAdminRunner = {
   name: 'hono',
   async assignRole(opts, params, body) {
     const { adminOpts, assigned, engine, events } = makeHarness(opts)
-    const { call } = mountHono(engine, adminOpts)
+    const { answered } = mountHono(engine, adminOpts)
     return capture(
-      () => call('POST /subjects/:id/roles', { body, method: 'POST', params, path: '/subjects/x/roles' }),
+      async () => {
+        const status = await answered('POST /subjects/:id/roles', {
+          body,
+          method: 'POST',
+          params,
+          path: '/subjects/x/roles',
+        })
+        return status
+      },
       assigned,
       events,
     )
@@ -186,7 +204,25 @@ function mountHono(engine: ReturnType<typeof makeEngine>, adminOpts: object) {
     const out = await handlers[key]?.(ctx as never)
     return (out as unknown as { status: number }).status
   }
-  return { call }
+  /** As `call`, with the body the handler answered. */
+  const answered = async (
+    key: string,
+    o: { params?: Record<string, string>; body?: unknown; method: string; path: string },
+  ): Promise<{ status: number; body: unknown }> => {
+    const ctx = {
+      json: (data: unknown, status?: number) => ({ data, status: status ?? 200 }),
+      req: {
+        header: () => undefined,
+        json: async () => o.body,
+        method: o.method,
+        param: (n: string) => o.params?.[n],
+        path: o.path,
+      },
+    }
+    const out = (await handlers[key]?.(ctx as never)) as unknown as { status: number; data: unknown }
+    return { body: out.data, status: out.status }
+  }
+  return { answered, call }
 }
 
 const nextRunner: IAdminRunner = {
@@ -199,7 +235,14 @@ const nextRunner: IAdminRunner = {
       headers: { 'content-type': 'application/json' },
       method: 'POST',
     })
-    return capture(async () => (await h.assignRole(req, { params } as never)).status, assigned, events)
+    return capture(
+      async () => {
+        const res = await h.assignRole(req, { params } as never)
+        return { body: await res.json().catch(() => undefined), status: res.status }
+      },
+      assigned,
+      events,
+    )
   },
   async savePolicy(opts, body) {
     const { adminOpts, assigned, engine, events } = makeHarness(opts)
@@ -291,6 +334,48 @@ describe.each(RUNNERS.map((r) => [r.name, r] as const))('admin parity: %s', (_na
     it('a well-formed grant with no scope reaches the engine unscoped', async () => {
       const out = await runner.assignRole({}, { id: 'user-1' }, { roleId: 'editor' })
       expect(out.assigned).toEqual([['user-1', 'editor', undefined, {}]])
+    })
+  })
+
+  // SECURITY: a grant the store refuses as the caller's mistake answers the registry's 4xx for its code. Up to 6.0.0
+  // only IAM_VALIDATION_FAILED did, and a role the store does not hold answered 500, which invites a retry.
+  describe("a write the store refuses as the caller's mistake answers its 4xx", () => {
+    /** The code the caller is told: the JSON body's `code`, or on Nest the thrown error's. */
+    const codeOf = (out: IOutcome): unknown =>
+      (out.body as { code?: unknown } | undefined)?.code ?? (out.thrown as { code?: unknown } | undefined)?.code
+
+    it('a role the store does not hold answers 404 IAM_ROLE_NOT_FOUND', async () => {
+      const out = await runner.assignRole({ store: 'real' }, { id: 'user-1' }, { roleId: 'no-such-role' })
+      expect(statusOf(out)).toBe(404)
+      expect(codeOf(out)).toBe('IAM_ROLE_NOT_FOUND')
+      expect(out.events.map((e) => e.success)).toEqual([false])
+    })
+
+    it('a wildcard scope on a grant answers 400 IAM_SCOPE_INVALID', async () => {
+      const out = await runner.assignRole({ store: 'real' }, { id: 'user-1' }, { roleId: 'editor', scope: '*' })
+      expect(statusOf(out)).toBe(400)
+      expect(codeOf(out)).toBe('IAM_SCOPE_INVALID')
+    })
+
+    it.each([
+      ['a plain Error', new Error('db down')],
+      ['an IamError of a 5xx code', fail('IAM_UNREADABLE_ROLE', { adapter: 'x', detail: 'd', roleId: 'r' })],
+      [
+        'an error that only claims a 404',
+        Object.assign(new Error('nope'), { code: 'IAM_ROLE_NOT_FOUND', expose: true, status: 404, statusCode: 404 }),
+      ],
+      [
+        'an IamError-named error with a code the registry does not hold',
+        Object.assign(new Error('nope'), { code: 'IAM_MADE_UP', name: 'IamError', status: 404 }),
+      ],
+    ])('control: %s still answers 500', async (_label, err) => {
+      const out = await runner.assignRole({ store: err }, { id: 'user-1' }, { roleId: 'editor' })
+      expect(statusOf(out)).toBe(500)
+    })
+
+    it('control: a grant the store takes still answers 2xx', async () => {
+      const out = await runner.assignRole({ store: 'real' }, { id: 'user-1' }, { roleId: 'editor', scope: 'org-1' })
+      expect(statusOf(out)).toBeLessThan(300)
     })
   })
 

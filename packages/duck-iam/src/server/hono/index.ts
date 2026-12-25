@@ -33,6 +33,7 @@ import {
   iamWithAdminAudit,
 } from '../generic'
 import { iamSettledAdminActorOptions } from '../generic/admin-actor'
+import { iamAdminClientErrorOf } from '../generic/admin-client-error'
 
 /** Minimal Hono context shape. */
 export interface HonoContext {
@@ -645,6 +646,9 @@ export function iamBindAdminRouter<
         if (hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')) {
           return c.json({ error: `Invalid ${err.meta.kind}`, issues: err.meta.issues }, 400)
         }
+        // Any other code the registry files under a 4xx, such as a role the store does not hold, is the caller's too.
+        const refused = iamAdminClientErrorOf(err)
+        if (refused) return c.json({ code: refused.code, error: refused.error }, refused.status)
         return onError(toError(err), c)
       }
     }
