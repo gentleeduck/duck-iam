@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { IamEngine } from '../../../core/engine'
 import { hasIamErrorCode } from '../../../core/errors'
 import type { AccessControl, IamAdapter } from '../../../core/types'
 import { IamHttpAdapter, iamHttpAdapter } from '../index'
@@ -885,6 +886,85 @@ describe('IamHttpAdapter', () => {
       const out2 = await adapter.listPolicies() // closed, normal traffic
       expect(out2).toEqual([])
     })
+  })
+})
+
+/** Every text an error carries: its message, stack, own fields, meta and causes, as a logger or Sentry would send. */
+function everyText(value: unknown, depth = 0): string {
+  if (depth > 5 || value === null || value === undefined) return ''
+  if (typeof value !== 'object') return String(value)
+  const parts: string[] = []
+  if (value instanceof Error) parts.push(value.name, value.message, value.stack ?? '')
+  for (const key of Object.getOwnPropertyNames(value)) {
+    const field: unknown = Reflect.get(value, key)
+    if (key !== 'stack' && key !== 'message') parts.push(key, everyText(field, depth + 1))
+  }
+  return parts.join(' ')
+}
+
+// Node's fetch refuses a URL with a user and a password in it, and quotes the whole URL in its TypeError. That error
+// reached onError, which the production guide sends to Sentry, and lastError, which the /healthz samples answer.
+describe('a user and password in baseUrl', () => {
+  const baseUrl = 'https://svc:S3cr3t-pw@api.example.com/iam'
+  const nodeFetch = vi.fn(async (url: string) => {
+    throw new TypeError(`Request cannot be constructed from a URL that includes credentials: ${url}`)
+  }) as unknown as typeof globalThis.fetch
+
+  it('are quoted in no error, onError report or lastError a failed request gives', async () => {
+    const adapter = new IamHttpAdapter({ allowedHosts: ['api.example.com'], baseUrl, fetch: nodeFetch, retries: 0 })
+    const direct = await toErr(adapter.listPolicies())
+    expect(direct).toBeInstanceOf(TypeError)
+    expect((direct as Error).message).toBe(
+      'Request cannot be constructed from a URL that includes credentials: https://api.example.com/iam/policies',
+    )
+    const reported: unknown[] = []
+    const engine = new IamEngine({ adapter, hooks: { onError: (err) => void reported.push(err) } })
+    expect(await engine.can('alice', 'read', 'post')).toBe(false)
+    const health = await engine.healthCheck()
+    expect(reported.length).toBeGreaterThan(0)
+    for (const text of [everyText(direct), ...reported.map((e) => everyText(e)), String(health.lastError)]) {
+      expect(text).not.toContain('S3cr3t-pw')
+      expect(text).not.toContain('svc:')
+    }
+  })
+
+  it('are quoted in no cause, and the codes a retry reads are kept', async () => {
+    const url = 'https://svc:S3cr3t-pw@api.example.com/iam/subjects/alice/roles'
+    let calls = 0
+    const fetch = vi.fn(async () => {
+      calls++
+      const cause = Object.assign(new Error(`connect ECONNREFUSED ${url}`), { code: 'ECONNREFUSED' })
+      throw new TypeError('fetch failed', { cause })
+    }) as unknown as typeof globalThis.fetch
+    const adapter = new IamHttpAdapter({ allowedHosts: ['api.example.com'], backoffMs: 1, baseUrl, fetch, retries: 1 })
+    const err = await toErr(adapter.assignRole('alice', 'editor'))
+    // A refused connection never reached the server, so the write was sent again, as without a password.
+    expect(calls).toBe(2)
+    expect(Reflect.get(Reflect.get(err as object, 'cause') as object, 'code')).toBe('ECONNREFUSED')
+    expect(everyText(err)).not.toContain('S3cr3t-pw')
+  })
+
+  it('leave the code of an adapter error as it was, a short password inside it too', async () => {
+    const fetch = vi.fn(async () => new Response('nope', { status: 418 })) as unknown as typeof globalThis.fetch
+    const adapter = new IamHttpAdapter({
+      allowedHosts: ['api.example.com'],
+      baseUrl: 'https://u:IAM@api.example.com',
+      fetch,
+    })
+    const err = await toErr(adapter.listPolicies())
+    expect(hasIamErrorCode(err, 'IAM_HTTP_RESPONSE_ERROR') && err.meta.status).toBe(418)
+  })
+
+  it('are not quoted when baseUrl cannot be parsed', () => {
+    let meta: unknown
+    try {
+      new IamHttpAdapter({ baseUrl: 'https://svc:S3cr3t-pw@exa mple.com/iam' })
+    } catch (err) {
+      expect(hasIamErrorCode(err, 'IAM_HTTP_BASE_URL_INVALID') && err.meta.reason).toBe('unparseable')
+      meta = (err as { meta: unknown }).meta
+    }
+    expect(JSON.stringify(meta)).not.toContain('S3cr3t-pw')
+    expect(JSON.stringify(meta)).toContain('exa mple.com')
   })
 })
 

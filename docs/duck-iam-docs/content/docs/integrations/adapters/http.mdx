@@ -198,13 +198,15 @@ Every row throws `IAM_HTTP_BASE_URL_INVALID`, distinguished only by `meta.reason
 
 | Condition | `meta.reason` | Other `meta` fields |
 | --- | --- | --- |
-| Not parseable as a URL | `'unparseable'` | `baseUrl` |
+| Not parseable as a URL | `'unparseable'` | `baseUrl`, with any user and password taken out |
 | Scheme is not `http:` or `https:` | `'bad-scheme'` | `scheme` |
 | Contains a query string or fragment | `'has-query-or-fragment'` | — |
 | Host not in a non-empty `allowedHosts` | `'host-not-allowed'` | `host` |
 | An IP literal outside the public internet without `allowPrivateHosts` | `'private-host'` | `host` |
 
 `allowedHosts` matching is deliberate about its edges. Comparison is case-insensitive on both sides, a trailing FQDN dot is stripped, and internationalised names are punycoded through `new URL` before comparing. An entry may be a bare hostname or a `host:port` pair: a bare entry matches the hostname at any port, so `['example.com']` accepts `example.com`, `example.com:80`, and `example.com:8443`; a `host:port` entry matches only that exact port, so `example.com:8080` rejects both `example.com` and `example.com:9090`. Write the bare host for a scheme's default port: the URL parser drops it, so `example.com:443` never matches an `https:` URL.
+
+Pass credentials in `headers`, such as `Authorization: Basic ...`, not as a user and password in `baseUrl`. Node and workerd refuse to fetch a URL that holds them, so every request fails there, and the adapter warns once when it sees one. It leaves them out of every error it throws, the cause included, so `onError` and `healthCheck().lastError` do not quote them. Up to 6.0.0 Node's `TypeError` reached both with the password in it.
 
 The private-host check refuses these IPv4 ranges: `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10` (CGNAT), `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `224.0.0.0/4` and `240.0.0.0/4`. In IPv6 it refuses `::`, `::1`, `fc00::/7`, `fe80::/10`, `fec0::/10`, `ff00::/8`, `100::/64`, `2001:2::/48`, `2001:db8::/32`, `3fff::/20` and `5f00::/16`, and every form that carries an IPv4 address inside an IPv6 literal, whichever address it carries: IPv4-mapped (`::ffff:7f00:1`), IPv4-compatible (`::7f00:1`), SIIT (`::ffff:0:7f00:1`), 6to4 (`2002::/16`), NAT64 (`64:ff9b::/32`) and Teredo (`2001::/32`). DNS names are never resolved, because that would need synchronous I/O at construction, so `localhost` and every other name pass it; constrain those with `allowedHosts`.
 

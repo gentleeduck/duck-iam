@@ -702,6 +702,14 @@ matches only that port. Omitting `allowedHosts` warns once per
 process. DNS names are not resolved (that would need sync I/O at init), so a
 name pointing at a private address is constrained only by `allowedHosts`.
 
+A user or password in `baseUrl` is sent as given, and warned about once: Node
+and workerd refuse such a URL, so every request fails there. `_safe` takes both
+out of every error the adapter throws, its message, own fields and causes, as a
+copy with the same prototype, code and transient mark, so `onError` and
+`healthCheck().lastError` never quote them. The retry rules read the error
+before it is copied. An unparseable `baseUrl` is quoted in `meta.baseUrl` with
+everything from `//` to its last `@` taken out.
+
 `segment()` (`src/adapters/http/index.ts`) refuses an empty id, a `/` or
 `\`, an all-dots segment, and anything over `MAX_ID_LENGTH = 1024` before
 encoding. Encoding alone is not enough: `encodeURIComponent` leaves `.` alone,

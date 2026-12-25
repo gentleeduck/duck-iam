@@ -86,6 +86,84 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined, disc
   })
 }
 
+/** `text`, a URL that cannot be parsed, with everything from `//` to its last `@` taken out, a user and password too. */
+function withoutUserinfo(text: string): string {
+  const start = text.indexOf('//')
+  const at = text.lastIndexOf('@')
+  return start !== -1 && at > start ? `${text.slice(0, start + 2)}${text.slice(at + 1)}` : text
+}
+
+/** `text` decoded as a URL component, or `text` itself when it is not one. */
+function decoded(text: string): string {
+  try {
+    return decodeURIComponent(text)
+  } catch {
+    return text
+  }
+}
+
+/**
+ * Takes the user and password of `baseUrl` out of a text: `user:password@` and `user@`, as written and decoded, then any
+ * other place a password of 8 characters or more is, which becomes `***`. A shorter one would turn ordinary words into
+ * `***` too. `null` when `baseUrl` holds neither.
+ */
+function userinfoRedactor(baseUrl: string): ((text: string) => string) | null {
+  const parsed = new URL(baseUrl)
+  if (parsed.username === '' && parsed.password === '') return null
+  const start = baseUrl.indexOf('//') + 2
+  const authorityEnd = baseUrl.slice(start).search(/[/?#\\]/)
+  const authority = authorityEnd === -1 ? baseUrl.slice(start) : baseUrl.slice(start, start + authorityEnd)
+  const written = authority.slice(0, authority.lastIndexOf('@'))
+  const user = parsed.username
+  const password = parsed.password
+  const forms = [written, `${user}:${password}`, `${decoded(user)}:${decoded(password)}`, user, decoded(user)]
+    .filter((form, i, all) => form !== '' && form !== ':' && all.indexOf(form) === i)
+    .sort((a, b) => b.length - a.length)
+    .map((form) => `${form}@`)
+  const secrets = [password, decoded(password)].filter(
+    (secret, i, all) => secret.length >= 8 && all.indexOf(secret) === i,
+  )
+  return (text) => {
+    let out = text
+    for (const form of forms) out = out.split(form).join('')
+    for (const secret of secrets) out = out.split(secret).join('***')
+    return out
+  }
+}
+
+/**
+ * `value` with `redact` run over every text it carries, own fields, symbol-keyed ones and causes included, as a copy
+ * with the same prototype; `value` itself when nothing changes. A `code` and a `name` stay as they are, since callers
+ * and the engine tell errors apart by them.
+ */
+function scrubbed(value: unknown, redact: (text: string) => string, depth: number): unknown {
+  if (typeof value === 'string') return redact(value)
+  if (typeof value !== 'object' || value === null || depth > 4) return value
+  let changed = false
+  const fields: Array<[PropertyKey, PropertyDescriptor]> = []
+  for (const key of Reflect.ownKeys(value)) {
+    const field = Object.getOwnPropertyDescriptor(value, key)
+    if (field === undefined) continue
+    if (key === 'code' || key === 'name') {
+      fields.push([key, field])
+      continue
+    }
+    let given: unknown
+    try {
+      given = 'value' in field ? field.value : Reflect.get(value, key)
+    } catch {
+      given = undefined
+    }
+    const kept = scrubbed(given, redact, depth + 1)
+    if (kept !== given) changed = true
+    fields.push([key, { configurable: true, enumerable: field.enumerable ?? false, value: kept, writable: true }])
+  }
+  if (!changed) return value
+  const copy: object = Object.create(Object.getPrototypeOf(value))
+  for (const [key, field] of fields) Object.defineProperty(copy, key, field)
+  return copy
+}
+
 /**
  * Whether `res` is a redirect, which the adapter refuses: a 3xx, as Node, Bun and workerd give one under
  * `redirect: 'manual'`, or the `opaqueredirect` with status 0 a browser gives instead.
@@ -189,6 +267,9 @@ export namespace IamHttp {
 
 /** One-time latch for the omitted-`allowedHosts` warning; module-level so repeated constructions do not spam. */
 const _ALLOWED_HOSTS_WARNED = { fired: false }
+
+/** One-time latch for the warning about a user or password in `baseUrl`. */
+const _USERINFO_WARNED = { fired: false }
 
 /** RFC 1918, RFC 6598, RFC 5735 and the ranges that are not routable on the public internet. */
 const V4_BLOCKED: Array<{ mask: number; net: number }> = [
@@ -400,6 +481,12 @@ export class IamHttpAdapter<
 > implements IamAdapter.IAdapter<TAction, TResource, TRole, TScope>
 {
   private _baseUrl: string
+  /**
+   * Takes the user and password of `baseUrl` out of a text, or `null` when it has none.
+   * SECURITY: Node's fetch refuses such a URL and quotes it whole in its `TypeError`, which reached `onError`, that the
+   * production guide sends to Sentry, and `lastError`, that the `/healthz` samples answer.
+   */
+  private _redact: ((text: string) => string) | null
   private _fetch: typeof globalThis.fetch
   private _headers: IamHttp.IConfig['headers']
   private _timeoutMs: number
@@ -430,6 +517,13 @@ export class IamHttpAdapter<
     }
     this.storesGrantWindows = windows !== false
     this._baseUrl = IamHttpAdapter._validateBaseUrl(config)
+    this._redact = userinfoRedactor(this._baseUrl)
+    if (this._redact !== null && !_USERINFO_WARNED.fired) {
+      _USERINFO_WARNED.fired = true
+      console.warn(
+        '[@gentleduck/iam:http] `baseUrl` holds a user or a password. Node and workerd refuse to fetch such a URL, so every request fails there. Pass credentials in `headers`, such as `Authorization: Basic ...`. Errors from this adapter leave them out.',
+      )
+    }
     this._fetch = config.fetch ?? globalThis.fetch.bind(globalThis)
     this._headers = config.headers
     // SECURITY: past what `setTimeout` takes, the timer runs after 1 ms and every request times out at once.
@@ -486,7 +580,7 @@ export class IamHttpAdapter<
     try {
       parsed = new URL(config.baseUrl)
     } catch {
-      throwIamError('IAM_HTTP_BASE_URL_INVALID', { reason: 'unparseable', baseUrl: config.baseUrl })
+      throwIamError('IAM_HTTP_BASE_URL_INVALID', { reason: 'unparseable', baseUrl: withoutUserinfo(config.baseUrl) })
     }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       throwIamError('IAM_HTTP_BASE_URL_INVALID', { reason: 'bad-scheme', scheme: parsed.protocol })
@@ -645,7 +739,7 @@ export class IamHttpAdapter<
         const again = isTransientError(err) && (!isWrite || neverSent(err))
         if (!again || attempt === this._retries || callerGaveUp()) {
           this._onCircuitFailure()
-          throw err
+          throw this._safe(err)
         }
         await this._backoff(attempt++)
         continue
@@ -656,7 +750,7 @@ export class IamHttpAdapter<
         lastError = answer.error
         if (attempt === this._retries) {
           this._onCircuitFailure()
-          throw answer.error
+          throw this._safe(answer.error)
         }
         await this._backoff(attempt++)
         continue
@@ -664,12 +758,20 @@ export class IamHttpAdapter<
       // The server answered, so the circuit closes even when the answer is an error.
       this._onCircuitSuccess()
       if (answer.kind === 'value') return answer.value
-      throw answer.error
+      throw this._safe(answer.error)
     }
     this._onCircuitFailure()
     // Reachable only if the loop never ran, which `_number` prevents; still never throw an unassigned `lastError`.
-    if (lastError instanceof Error) throw lastError
+    if (lastError instanceof Error) throw this._safe(lastError)
     throwIamError('IAM_HTTP_RETRY_EXHAUSTED', { path })
+  }
+
+  /**
+   * `err` as it leaves the adapter: itself, or, when a text it carries holds the user or password of `baseUrl`, a copy
+   * with them taken out of every text, its causes included. The retry rules read the error before this.
+   */
+  private _safe(err: unknown): unknown {
+    return this._redact === null ? err : scrubbed(err, this._redact, 0)
   }
 
   /** Waits before retry `attempt + 1`, counting from zero. */
