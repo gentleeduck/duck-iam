@@ -49,6 +49,17 @@ function publishQuietly<TRole extends string>(
   }
 }
 
+const REPORTED = Symbol.for('@gentleduck/iam:publish-failure-reported')
+
+/**
+ * Marks `err` as already reported by the invalidator that rejected with it, so the engine does not warn again.
+ * @internal For the shipped invalidators, which report through their own hooks and coalesce their warnings.
+ */
+export function iamMarkPublishFailureReported(err: Error): Error {
+  Object.defineProperty(err, REPORTED, { value: true })
+  return err
+}
+
 /** One publish as a promise, a synchronous throw included, so its caller decides what a failure means. */
 async function publishOrReject<TRole extends string>(
   bag: IEngineCacheBag<TRole>,
@@ -59,6 +70,8 @@ async function publishOrReject<TRole extends string>(
 
 /** Never silent: every peer that missed the event serves the old answer until its own TTL expires. */
 function reportPublishFailure(event: { kind: string }, err: unknown): void {
+  // The invalidator said so already, through its own hook or its coalesced warning.
+  if (typeof err === 'object' && err !== null && (err as { [REPORTED]?: unknown })[REPORTED] === true) return
   try {
     console.warn(
       `[@gentleduck/iam:engine] invalidator.publish(${JSON.stringify(event.kind)}) failed; this instance is ` +

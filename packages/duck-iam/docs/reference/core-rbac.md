@@ -930,9 +930,11 @@ happened.
    triggered *during* the drain lands in the next batch rather than appending to
    this one — otherwise a re-entrant target either loses the entry or loops
    forever.
-2. Each entry is applied to `target` in record order, and the flush waits for its
-   broadcast. An entry whose broadcast throws or rejects is collected, not
-   abandoned: the loop continues. Before 6.0.1 the engine swallowed a failed
+2. Each entry is applied to `target` in record order, which clears this engine at
+   once, and only then does the flush wait for the broadcasts, together, each
+   bounded by `adapterTimeoutMs`. Waiting on one broadcast before sending the next
+   entry left a later revoke still allowed here while it hung. An entry whose
+   broadcast throws, rejects or times out is collected, not abandoned. Before 6.0.1 the engine swallowed a failed
    broadcast, so the flush resolved and kept nothing to retry. The target fans out
    to the fleet invalidator, so a failure is a network failure, and the entries
    belong to a

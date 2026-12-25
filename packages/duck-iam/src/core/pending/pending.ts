@@ -9,8 +9,8 @@ function sameEntry<TRole extends string>(a: Pending.Invalidation<TRole>, b: Pend
 }
 
 /**
- * Where `flush()` sends each entry. A call may return the broadcast: a rejection, as a throw, keeps the entry for the
- * next flush.
+ * Where `flush()` sends each entry. A call clears at once and may return the broadcast: a rejection, as a throw, keeps
+ * the entry for the next flush. A broadcast that may hang should be bounded by the target, as the engine's is.
  */
 export interface IFlushTarget<TRole extends string = string> {
   invalidatePolicies(): unknown
@@ -94,17 +94,25 @@ export function createPending<TRole extends string = string, TScope extends stri
         // Swap the buffer out first, so an invalidation recorded during the drain lands in the next batch.
         const draining = buffer
         buffer = []
-        const failed: Pending.Invalidation<TRole>[] = []
-        const errors: unknown[] = []
+        // SECURITY: every entry is sent before any broadcast is awaited. Each send clears this engine at once, and
+        // awaiting one broadcast first left every later entry, a revoke say, still allowed here while it hung.
+        const sending: Promise<unknown>[] = []
         for (const entry of draining) {
           try {
-            await sendTo(target, entry)
+            sending.push(Promise.resolve(sendTo(target, entry)))
           } catch (err) {
-            // SECURITY: the transaction already committed, so a dropped entry leaves every node's cache on
-            // pre-commit state. Keep it and apply the rest. A broadcast that failed lands here too.
-            failed.push(entry)
-            errors.push(err)
+            sending.push(Promise.reject(err))
           }
+        }
+        const failed: Pending.Invalidation<TRole>[] = []
+        const errors: unknown[] = []
+        const outcomes = await Promise.allSettled(sending)
+        for (const [i, outcome] of outcomes.entries()) {
+          // SECURITY: the transaction already committed, so a dropped entry leaves every node's cache on
+          // pre-commit state. Keep it and apply the rest. A broadcast that failed or timed out lands here too.
+          if (outcome.status === 'fulfilled') continue
+          failed.push(draining[i] as Pending.Invalidation<TRole>)
+          errors.push(outcome.reason)
         }
         // Events drain after invalidations so consumers read fresh caches, and drain even if one failed: the
         // transaction committed.

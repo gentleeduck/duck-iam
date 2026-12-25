@@ -601,6 +601,12 @@ value is wrapped before it reaches the hook. Both are fail-soft: a throwing hook
 is swallowed. When no hook is wired, each warns instead — the failure is never
 silent (`redis-invalidator-publish-failure.test.ts`).
 
+`publish()` then returns a promise that rejects with the reported error, with a
+no-op handler already attached, so a caller that drops it does not end Node. The
+error carries a mark the engine reads, so the engine does not warn again outside a
+transaction; a transaction's `pending.flush()` waits for it and keeps the event
+for a retry (`a-transaction-and-the-shared-engine.test.ts`).
+
 `onPublishError` catches both a synchronous throw **and a rejected promise**.
 Only the first used to be caught, and a real client does not fail that way:
 ioredis publishes asynchronously and rejects against a dead broker

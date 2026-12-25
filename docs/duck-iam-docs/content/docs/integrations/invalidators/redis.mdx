@@ -441,6 +441,8 @@ Two invalidators on one channel in one process, such as one per engine, each rep
 
 `engine.admin.*` calls `publish()` synchronously and never awaits it. A failing `client.publish` is non-fatal for the local engine, which has already applied the invalidation - but the broadcast is lost, and remote nodes will only converge on TTL expiry. Wire `onPublishError` so a long-lived Redis outage does not silently desync the fleet.
 
+Since 6.0.1, `publish()` also returns a promise that rejects when `client.publish` throws or rejects, after it has reported the failure. The rejection is already handled, so a caller that drops the promise does not end Node. A transaction's `pending.flush()` waits for it, rejects, and keeps the event for a retry; before, the invalidator resolved either way, so `flush()` resolved and nothing was retried. The engine adds no warning of its own for a failure the invalidator reported.
+
 ```ts
 createIamRedisInvalidator({
   client,
@@ -462,7 +464,7 @@ Behaviour pinned by `redis-invalidator-publish-failure.test.ts`:
 
 - The hook receives the **effective** channel, including the tenant suffix - `onPublishError` on a `tenantId: 'acme'` invalidator reports `...:tenant:acme`, so an alert names the tenant that lost its broadcast.
 - A non-`Error` throw (a string, an object) is wrapped in a real `Error` before the hook sees it, so `err.message` is always safe to read.
-- `publish()` never throws to its caller. A lost broadcast must not fail the local mutation that already succeeded.
+- `publish()` never throws to its caller. A lost broadcast must not fail the local mutation that already succeeded. It returns a promise that rejects instead, already handled, which only `pending.flush()` waits for.
 - If the hook throws, the throw is swallowed.
 - With no hook configured, the failure falls back to the rate-limited `console.warn`, so it is never fully silent. With a hook configured the warn is suppressed - no double reporting.
 

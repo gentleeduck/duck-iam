@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
+import { createIamRedisInvalidator, type IamRedisInvalidator } from '../../../invalidators/redis'
 import type { AccessControl } from '../../types'
 import { IamEngine } from '../engine'
 import type { IamEngineTypes } from '../engine.types'
@@ -171,5 +172,113 @@ describe.each(['reject', 'throw'] as const)('a flush whose broadcast fails (%s)'
     await perms.pending.flush()
     expect(published).toEqual([{ kind: 'roles' }])
     expect(perms.pending.size).toBe(0)
+  })
+})
+
+describe('a flush whose first broadcast never settles', () => {
+  const OPEN_POLICY: AccessControl.IPolicy = { algorithm: 'deny-overrides', id: 'p-open', name: 'p', rules: [] }
+
+  it('clears every entry here at once, and rejects within adapterTimeoutMs, keeping the stuck entry', async () => {
+    const store = new IamMemoryAdapter({ assignments: { alice: ['editor'] }, roles: [EDITOR] })
+    const engine = new IamEngine({
+      adapter: bindable(store),
+      adapterTimeoutMs: 50,
+      cacheTTL: 600,
+      invalidator: {
+        publish: (event) => (event.kind === 'policies' ? new Promise<void>(() => {}) : undefined),
+        subscribe: () => () => {},
+      },
+      mode: 'production',
+    })
+    expect(await engine.can('alice', 'edit', POST)).toBe(true)
+    const perms = engine.withTransaction({})
+    await perms.admin.savePolicy(OPEN_POLICY)
+    await perms.admin.revokeRole('alice', 'editor')
+    expect(perms.pending.peek()).toEqual([{ kind: 'policies' }, { kind: 'roles' }])
+
+    const startedAt = Date.now()
+    const flushing = perms.pending.flush()
+    flushing.catch(() => {})
+    expect(await engine.can('alice', 'edit', POST)).toBe(false)
+
+    await expect(flushing).rejects.toThrow('remain buffered')
+    expect(Date.now() - startedAt).toBeLessThan(1_000)
+    expect(perms.pending.peek()).toEqual([{ kind: 'policies' }])
+  })
+})
+
+describe('a flush through the Redis invalidator whose publish fails', () => {
+  /** A client whose `publish` fails while `failing` says so, and counts the messages it took. */
+  function bus(failure: 'reject' | 'throw') {
+    const state = { failing: true, sent: 0 }
+    const client: IamRedisInvalidator.IPubSubLike = {
+      publish() {
+        if (!state.failing) {
+          state.sent++
+          return Promise.resolve(1)
+        }
+        if (failure === 'throw') throw new Error('connection lost')
+        return Promise.reject(new Error('connection lost'))
+      },
+      subscribe() {},
+      unsubscribe() {},
+    }
+    return { client, state }
+  }
+
+  it.each(['reject', 'throw'] as const)('rejects and keeps the entry for a retry (%s)', async (failure) => {
+    const { client, state } = bus(failure)
+    const reported: string[] = []
+    const store = new IamMemoryAdapter({ assignments: { alice: ['editor'] }, roles: [EDITOR] })
+    const engine = new IamEngine({
+      adapter: bindable(store),
+      cacheTTL: 600,
+      invalidator: createIamRedisInvalidator({
+        channel: `t-flush-${failure}`,
+        client,
+        onPublishError: (err) => void reported.push(err.message),
+        secret: 'shared-secret',
+      }),
+      mode: 'production',
+    })
+    const perms = engine.withTransaction({})
+    await perms.admin.revokeRole('alice', 'editor')
+
+    await expect(perms.pending.flush()).rejects.toThrow('remain buffered')
+    expect(perms.pending.peek()).toEqual([{ kind: 'roles' }])
+    expect(reported).toEqual(['connection lost'])
+
+    state.failing = false
+    await perms.pending.flush()
+    expect(state.sent).toBe(1)
+    expect(perms.pending.size).toBe(0)
+  })
+
+  it('stays quiet outside a transaction: no rejection escapes, and only the invalidator reports', async () => {
+    const { client } = bus('reject')
+    const reported: string[] = []
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => void unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const engine = new IamEngine({
+        adapter: new IamMemoryAdapter({ assignments: { alice: ['editor'] }, roles: [EDITOR] }),
+        invalidator: createIamRedisInvalidator({
+          channel: 't-flush-quiet',
+          client,
+          onPublishError: (err) => void reported.push(err.message),
+          secret: 'shared-secret',
+        }),
+        mode: 'production',
+      })
+      await engine.admin.revokeRole('alice', 'editor')
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+    expect(unhandled).toEqual([])
+    expect(reported).toEqual(['connection lost'])
+    expect(warn).not.toHaveBeenCalled()
   })
 })

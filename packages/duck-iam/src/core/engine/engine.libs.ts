@@ -440,6 +440,23 @@ export function joinInFlight<T>(p: Promise<T>, withinMs: number, label: string):
 }
 
 /**
+ * `p`, rejected once `withinMs` passes before it settles. `withinMs` of `0` waits as long as `p` takes.
+ * NOTE: the timer is cleared when `p` settles, so a fast answer leaves nothing running.
+ */
+export function withinTimeout(p: Promise<unknown>, withinMs: number, label: string): Promise<void> {
+  const done = p.then(() => undefined)
+  if (withinMs <= 0) return done
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`[@gentleduck/iam:engine] ${label} timed out after ${withinMs}ms`)),
+      withinMs,
+    )
+  })
+  return Promise.race([done, timeout]).finally(() => clearTimeout(timer))
+}
+
+/**
  * Drops the loads in `map` that began `withinMs` ago or more, which {@link joinInFlight} would start again anyway.
  * NOTE: so that loads that will never settle stop counting against a cap on the loads in flight.
  */

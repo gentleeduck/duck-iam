@@ -465,7 +465,11 @@ export namespace IamEngineTypes {
    * @template TRole - Union of valid role IDs.
    */
   export interface IInvalidator<TRole extends string = string> {
-    /** Publish an invalidation event. Engine calls this after a local admin write. */
+    /**
+     * Publish an invalidation event. Engine calls this after a local admin write.
+     * Reject when the event did not leave, so a transaction's `pending.flush()` keeps it for a retry. Outside a
+     * transaction the engine waits for nothing and only warns.
+     */
     publish(event: IInvalidateEvent<TRole>): void | Promise<void>
     /** Subscribe to invalidation events. Returns a teardown function. */
     subscribe(handler: (event: IInvalidateEvent<TRole>) => void): () => void

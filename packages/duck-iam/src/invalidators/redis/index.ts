@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
-import { isApplicableEvent } from '../../core/engine/engine.invalidation'
+import { iamMarkPublishFailureReported, isApplicableEvent } from '../../core/engine/engine.invalidation'
 import type { IamEngineTypes } from '../../core/engine/engine.types'
 import { throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
@@ -489,12 +489,17 @@ export function createIamRedisInvalidator<TRole extends string = string>(
         payload = JSON.stringify({ event, instanceId })
       }
       // Non-fatal, but reported so a long outage does not desync nodes unnoticed.
-      const reportPublishFailure = (err: unknown): void => {
+      // SECURITY: and rejected, so a transaction's `flush()` keeps the event for a retry. The rejection is handled
+      // here as well, so a caller that drops the promise does not end Node under `--unhandled-rejections=throw`.
+      const publishFailed = (err: unknown): Promise<void> => {
         const error = toError(err)
         if (!tryHook(config.onPublishError, error, channel)) {
           // Separate budget from inbound drops; see `reportDrop`.
           reportDrop('publish', channel, `publish failed (${error.message})`)
         }
+        const failed = Promise.reject(iamMarkPublishFailureReported(error))
+        failed.then(undefined, () => {})
+        return failed
       }
       // Retry a failed subscribe here; a no-op unless one was already attempted and failed.
       ensureSubscribed(true)
@@ -502,9 +507,12 @@ export function createIamRedisInvalidator<TRole extends string = string>(
         const result = config.client.publish(channel, payload)
         // NOTE: ioredis rejects rather than throws; left unhandled, that crashes Node under
         // `--unhandled-rejections=throw`.
-        if (isThenable(result)) result.then(undefined, reportPublishFailure)
+        if (!isThenable(result)) return undefined
+        const sent = Promise.resolve(result).then(() => undefined, publishFailed)
+        sent.then(undefined, () => {})
+        return sent
       } catch (err) {
-        reportPublishFailure(err)
+        return publishFailed(err)
       }
     },
     status() {

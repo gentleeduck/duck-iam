@@ -54,6 +54,7 @@ import {
   VALID_MODES,
   VALID_SCOPE_COMBINES,
   VALID_SCOPE_MODES,
+  withinTimeout,
   withRoles,
   withSubject,
 } from './engine.libs'
@@ -1850,7 +1851,9 @@ export class IamEngine<
     const sent = (clear: (opts: IInvalidateOptions) => void): Promise<void> | undefined => {
       const publishes: Promise<unknown>[] = []
       clear({ sent: publishes })
-      return publishes.length === 0 ? undefined : Promise.all(publishes).then(() => undefined)
+      if (publishes.length === 0) return undefined
+      // SECURITY: bounded, so a publish that never settles fails the entry, which `flush()` then keeps for a retry.
+      return withinTimeout(Promise.all(publishes), this._adapterTimeoutMs, 'invalidator.publish')
     }
     const here = { broadcast: false }
     return {
