@@ -1471,3 +1471,24 @@ describe('the course index lists only what each chapter teaches', () => {
     }
   })
 })
+
+// SECURITY: the adapter migration recipe replayed grants from getSubjectRoles and getSubjectScopedRoles, which return
+// only the grants active now and no window. From Drizzle to Drizzle, a grant on probation lost the attribute a deny
+// read, a grant that should end became permanent, and one that had not started was lost.
+describe('the adapter migration recipe keeps each grant window and attributes', () => {
+  it('reads Drizzle grants from iam_assignments and replays them with their terms', () => {
+    const page = read('docs/duck-iam-docs/content/docs/integrations/adapters/comparison.mdx')
+    const recipe = sectionOf(page, '## Migrating between adapters')
+    expect(recipe).not.toContain('When you leave Drizzle')
+    expect(recipe).not.toContain('only the constructor line and the data move')
+    expect(recipe).toContain('On Drizzle, read them from `iam_assignments` instead')
+    expect(recipe).toContain('`IAM_ASSIGN_GRANT_HELD`')
+    expect(recipe).toContain('`IAM_ASSIGN_OPTIONS_UNSUPPORTED`')
+    const loop = codeBlocks(recipe).find((c) => c.includes('.from(iamAssignments)')) ?? ''
+    expect(loop).toMatch(
+      /assignRole\(row\.subjectId, row\.roleId, row\.scope \?\? undefined, \{\s*startsAt,\s*expiresAt,/,
+    )
+    expect(loop).toContain('attributes: attributes ?? undefined')
+    expect(loop).toContain('if (expiresAt !== undefined && expiresAt.getTime() <= now) continue')
+  })
+})

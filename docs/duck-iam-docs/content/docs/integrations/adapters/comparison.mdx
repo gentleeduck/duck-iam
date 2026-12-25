@@ -71,31 +71,63 @@ The first branch that matters is **how many processes use the store**. Since 6.0
 
 ## Migrating between adapters
 
-Engine, builder, server middleware, and client code are unchanged - only the constructor line and the data move.
+Engine, builder, server middleware, and client code are unchanged. The constructor line and the data move, and a move away from Drizzle can change the policies too, since only Drizzle keeps a grant's window and attributes.
 
 <Steps>
   <Step>
     **Export from the old adapter**
 
-    Read everything through the adapter interface itself: `listPolicies()`, `listRoles()`, and, per subject,
-    `getSubjectRoles()`, `getSubjectScopedRoles()`, and `getSubjectAttributes()`. There is no `listSubjects` on the
-    interface, so you need your own list of subject ids - usually a query against your users table.
+    Read the policies, roles and attributes through the adapter interface itself: `listPolicies()`, `listRoles()`, and,
+    per subject, `getSubjectAttributes()`. There is no `listSubjects` on the interface, so you need your own list of
+    subject ids - usually a query against your users table.
 
-    No read returns a grant's `startsAt` or `expiresAt`. When you leave Drizzle, read the time-boxed grants from
-    `iam_assignments` yourself, or a grant that should end becomes permanent.
+    On any adapter but Drizzle, read the grants the same way, with `getSubjectRoles()` and `getSubjectScopedRoles()`
+    per subject. On Drizzle, read them from `iam_assignments` instead. The adapter's reads return only the grants active
+    now, and without their `startsAt` and `expiresAt`, so a grant that has not started yet is left out and one that
+    should end becomes permanent. `getSubjectScopedRoles()` returns a scoped grant's `attributes`, and no read returns
+    those of a global grant.
   </Step>
   <Step>
     **Import into the new adapter**
 
-    Replay the same calls as writes: `savePolicy`, `saveRole`, one `assignRole(subjectId, roleId, scope?)` per grant,
-    and `setSubjectAttributes`. Save the roles before the grants - every adapter refuses an assignment naming a role it
-    does not hold. Saves are upserts and assigns are idempotent everywhere, so the import can be re-run safely.
+    Replay the same calls as writes: `savePolicy`, `saveRole`, one `assignRole` per grant, and `setSubjectAttributes`.
+    Save the roles before the grants - every adapter refuses an assignment naming a role it does not hold. Saves are
+    upserts, and a grant repeated with the same terms changes nothing, so the import can be re-run.
+
+    From Drizzle to Drizzle, as from SQLite to Postgres, pass each grant's window and attributes along, and leave out
+    a grant that has already ended:
+
+    ```ts
+    import { iamAssignments } from '@gentleduck/iam/adapters/drizzle/sqlite' // the table the old adapter was given
+
+    const now = Date.now()
+    for (const row of await oldDb.select().from(iamAssignments)) {
+      // Postgres reads an open bound as Infinity, which is no bound.
+      const startsAt = row.startsAt instanceof Date ? row.startsAt : undefined
+      const expiresAt = row.expiresAt instanceof Date ? row.expiresAt : undefined
+      if (expiresAt !== undefined && expiresAt.getTime() <= now) continue
+      const attributes = typeof row.attributes === 'string' ? JSON.parse(row.attributes) : row.attributes
+      await newAdapter.assignRole(row.subjectId, row.roleId, row.scope ?? undefined, {
+        startsAt,
+        expiresAt,
+        attributes: attributes ?? undefined,
+      })
+    }
+    ```
+
+    The target refuses a grant it already holds with another window or other attributes, with
+    `IAM_ASSIGN_GRANT_HELD`, and writes nothing. Revoke the grant there first if the old store is right.
+
+    The other five adapters refuse a window or attributes with `IAM_ASSIGN_OPTIONS_UNSUPPORTED`. Before you move to
+    one, rewrite every policy that reads `subject.scopedRoles.N.attributes`, since no grant will carry them there. A
+    time-boxed grant has no place there either: replayed without its window it never ends, and one that has not started
+    would start now. Leave such grants out, and grant them again when they start, or keep them on Drizzle.
   </Step>
   <Step>
     **Verify with the same decisions**
 
     Run your authorization tests against both adapters and assert identical results. Adapters that disagree are
-    usually adapters where one broke the scoped/unscoped split.
+    usually adapters where one broke the scoped/unscoped split, or lost a grant's window or attributes.
   </Step>
   <Step>
     **Swap the constructor and warm the cache**
