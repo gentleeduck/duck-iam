@@ -34,3 +34,11 @@ the new `allowStringActor: true` on the router, if `authorize` returns the subje
 After the upgrade, check your admin `authorize`. If it returns a string, return `{ id }` or set `allowStringActor`. If
 it returns a user entity of a class, such as an ORM row, or an object whose id sits in another field, set
 `getMutationActor` to pick the id, or return `{ id }`.
+
+**The Express middleware applies a deny on a literal id in any case.** This is a security weakness that 6.0.0 has.
+Express serves a literal route such as `/users/export` in any case, so `/users/EXPORT` ran it, but the check read the
+id `EXPORT`, and a deny on `export` did not apply. With the default `getResource`, an id that holds an upper-case
+letter is now checked as sent and again in lower case, and both must allow. Write a rule on a literal id in lower
+case. An allow tied to one mixed-case id, such as `resource.id` equal to a Clerk user id, is now denied under the
+default middleware: supply `getResource` for those routes, or use `iamGuard`. Hono, Next and Nest are not affected,
+since they route by case or never read a literal segment as the id.

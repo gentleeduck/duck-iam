@@ -143,3 +143,63 @@ describe('iamAccessMiddleware refuses a resource in a case Express may route els
     expect(await runAs('/admin/1', app)).toEqual({ called: false, status: 403 })
   })
 })
+
+// SECURITY: Express serves a literal route in any case, so `/users/EXPORT` runs the `/users/export` handler. The id
+// the check read kept the case the client sent, so a deny on the id `export` never fired. The check now asks the
+// engine about the id in lower case as well, and both must allow.
+async function denyExportEngine() {
+  const adapter = new IamMemoryAdapter<string, string, string, string>()
+  await adapter.saveRole(defineRole<'viewer', string, string>('viewer').name('Viewer').grant('read', '*').build())
+  await adapter.assignRole('u1', 'viewer')
+  await adapter.savePolicy(
+    definePolicy<string, string>('guarded')
+      .name('Everyone reads users, but not the export of every row')
+      .addRule(defineRule<string, string>('reader').allow().on('read').of('*').build())
+      .addRule(
+        defineRule<string, string>('no-export')
+          .deny()
+          .on('read')
+          .of('users')
+          .when((w) => w.eq('resource.id', 'export'))
+          .build(),
+      )
+      .build(),
+  )
+  return new IamEngine<string, string, string, string>({ adapter, cacheTTL: 0 })
+}
+
+async function runExport(path: string, opts: Parameters<typeof iamAccessMiddleware>[1] = {}) {
+  const engine = await denyExportEngine()
+  const can = vi.spyOn(engine, 'can')
+  const mw = iamAccessMiddleware(engine, { getUserId: () => 'u1', ...opts })
+  const res = makeRes()
+  const next = vi.fn()
+  await mw({ method: 'GET', path } as never, res as never, next)
+  return { called: next.mock.calls.length > 0, ids: can.mock.calls.map((c) => c[2]?.id), status: res.statusCode }
+}
+
+describe('iamAccessMiddleware applies a deny on a literal id in whatever case the client sends it', () => {
+  it.each([['/users/EXPORT'], ['/users/Export'], ['/users/eXpOrT']])(
+    'denies %s, which Express serves from the /users/export route',
+    async (path) => {
+      expect(await runExport(path)).toMatchObject({ called: false, status: 403 })
+    },
+  )
+
+  it('control: the lower-case path is denied too, with one check', async () => {
+    expect(await runExport('/users/export')).toEqual({ called: false, ids: ['export'], status: 403 })
+  })
+
+  it('control: another id in mixed case is allowed, after a check in each case', async () => {
+    expect(await runExport('/users/AbC')).toEqual({ called: true, ids: ['AbC', 'abc'], status: 0 })
+  })
+
+  it('control: a lower-case id costs one check', async () => {
+    expect(await runExport('/users/42')).toEqual({ called: true, ids: ['42'], status: 0 })
+  })
+
+  it('control: a getResource of the app is checked as it answers, once', async () => {
+    const getResource = () => ({ attributes: {}, id: 'Export', type: 'users' })
+    expect(await runExport('/users/EXPORT', { getResource })).toEqual({ called: true, ids: ['Export'], status: 0 })
+  })
+})

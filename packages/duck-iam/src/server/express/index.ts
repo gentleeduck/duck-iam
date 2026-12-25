@@ -486,12 +486,39 @@ async function respondToRefusal(
  * SECURITY: Express matches routes regardless of case, so `/ADMIN/1` runs the `/admin/:id` handler, and a deny on
  * `admin` would miss the check on `ADMIN`. Lower-casing the type is no fix: an app whose resources are named `Posts`
  * would lose every deny on them. Nor is the app's `case sensitive routing`: a router made with `express.Router()` ignores
- * case inside an app that sets it. The id keeps its case, since the handler gets it as it was sent.
+ * case inside an app that sets it. The id keeps its case, since a `:id` handler gets it as it was sent; a literal
+ * segment, which Express serves in any case, is checked in lower case as well, by {@link canInEitherCase}.
  */
 function routedResource(req: Req): ReturnType<typeof iamDefaultResource> {
   const resource = iamDefaultResource(req.path)
   if (resource.type === resource.type.toLowerCase()) return resource
   return { attributes: {}, id: undefined, type: IAM_UNKNOWN_RESOURCE }
+}
+
+/**
+ * `engine.can` for the resource {@link routedResource} read, asked once more with the id in lower case when the id holds
+ * an upper-case letter. Both must allow.
+ * SECURITY: Express serves a literal route in any case, so `/users/EXPORT` runs the `/users/export` handler, and a deny
+ * on the id `export` has to apply there. The middleware runs before the route is matched, so it cannot tell a literal
+ * segment from a `:id` one: it checks both spellings, which only adds denies. A rule on a literal id must be written in
+ * lower case, as a resource type is.
+ */
+async function canInEitherCase<
+  TAction extends string,
+  TResource extends string,
+  TRole extends string,
+  TScope extends string,
+>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  userId: string,
+  action: TAction,
+  resource: IamRequest.IResource<TResource>,
+  id: string,
+  environment: IamRequest.IEnvironment | undefined,
+  scope: TScope | undefined,
+): Promise<boolean> {
+  if (!(await engine.can(userId, action, resource, environment, scope))) return false
+  return engine.can(userId, action, { ...resource, id: id.toLowerCase() }, environment, scope)
 }
 
 /**
@@ -532,6 +559,9 @@ export function iamAccessMiddleware<
     onDenied = (_, res) => forbidden(res),
     onError = defaultOnError,
   } = opts
+  // Only the resource this module reads from the path is checked in either case; one the app's `getResource` answers
+  // is checked as it answers.
+  const foldsCase = opts.getResource === undefined
 
   return async (req, res, next) => {
     // INFO: `getUserId` runs inside the shared check because it may do I/O, and Express 4 answers nothing for a
@@ -552,6 +582,10 @@ export function iamAccessMiddleware<
         scope = getScope?.(req)
         if (isThenable(action) || isThenable(resource) || isThenable(environment) || isThenable(scope)) {
           return canOnceSettled(engine, userId, action, resource, environment, scope)
+        }
+        const id = resource.id
+        if (foldsCase && typeof id === 'string' && id !== id.toLowerCase()) {
+          return canInEitherCase(engine, userId, action, resource, id, environment, scope)
         }
         return engine.can(userId, action, resource, environment, scope)
       } catch (err) {
