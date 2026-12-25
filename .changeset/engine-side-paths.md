@@ -16,19 +16,19 @@ role scoped elsewhere. Under `scopeCombine: 'override'` an inherited role held a
 confers it displaces that grant there, as in `can()`, so a deny that targets the conferring role no longer applies there
 in `authorize()` either. The roles you gave keep their places and the inherited ones come after them, and
 `beforeEvaluate` sees them. Roles that are not a list of text are still left for `beforeEvaluate` to repair, and what it
-returns gets the inherited roles too. A subject whose roles inherit nothing is passed on as it was. Check your allow
-policies too: one that targets an inherited role applies now, as it does in `can()`. A subject holding a role more than
-32 levels below another is denied, and `onError` gets `IAM_INHERITANCE_TOO_DEEP`. If you closed the roles yourself with
-`resolveEffectiveRoles`, you may stop. A production check still allocates no more than in 6.0.0, and most allocate less,
-as the engine no longer calls the step that fires `afterEvaluate`, `onDeny` and `onMetrics` when none of them is wired.
-The exceptions are in `authorize()`. It reads the cached role list on each call, which costs a clock read when one of
-those hooks is wired, and a subject whose roles inherit others gets a new role list, and with a scope new scoped roles.
-For a scoped role that inherits another, a production `authorize()` allocates about as much as in 6.0.0, 3,430 bytes
-against 3,380, and takes about a fifth longer, as it holds the inherited role that 6.0.0 dropped. With nothing cached,
-as at `cacheTTL: 0`, `authorize()` reads the role list once, as 6.0.0 did, and closes the subject over it. It then
-allocates about as much as in 6.0.0 and takes about a tenth longer. With `beforeEvaluate` wired too, it reads the list
-again after the hook, so a write that lands while the hook runs applies to the check. It then allocates about a fifth
-more than in 6.0.0 and takes about two fifths longer.
+returns gets the inherited roles too. With no `beforeEvaluate`, a subject whose roles inherit nothing is passed on as it
+was. Check your allow policies too: one that targets an inherited role applies now, as it does in `can()`. A subject
+holding a role more than 32 levels below another is denied, and `onError` gets `IAM_INHERITANCE_TOO_DEEP`. If you closed
+the roles yourself with `resolveEffectiveRoles`, you may stop. A production check still allocates no more than in 6.0.0,
+and most allocate less, as the engine no longer calls the step that fires `afterEvaluate`, `onDeny` and `onMetrics` when
+none of them is wired. In `authorize()` a subject whose roles inherit others gets a new role list, and with a scope new
+scoped roles. For a scoped role that inherits another, a production `authorize()` still allocates a little less than in
+6.0.0, 3,690 bytes against 3,850, and takes about a sixth longer, as it holds the inherited role that 6.0.0 dropped.
+With nothing cached, as at `cacheTTL: 0`, `authorize()` reads the role list once, as 6.0.0 did, and closes the subject
+over it. It then allocates about an eighth more than in 6.0.0 and takes about a tenth longer, as it checks the lists it
+loads and works out every place an inherited role is held. With `beforeEvaluate` wired too, it reads the list before the
+hook, to close the roles the hook sees, and again after it, so a write that lands while the hook runs applies to the
+check. It then allocates about three fifths more than in 6.0.0 and takes about seven tenths longer.
 
 **`explain()` and `policyCombine: 'first-applicable'` refuse a role and policy set too large for the table.** Past a
 million action and resource pairs, building the compiled table throws `IAM_TABLE_TOO_LARGE` and every check is
