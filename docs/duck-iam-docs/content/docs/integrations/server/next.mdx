@@ -247,10 +247,12 @@ A server component has no `Request` to derive an environment from, so the last t
 
 ```tsx
 // app/posts/[id]/page.tsx
+import { Suspense } from 'react'
 import { checkIamAccess } from '@gentleduck/iam/server/next'
 import { engine } from '@/lib/engine'
 
-export default async function PostPage({ params }: { params: Promise<{ id: string }> }) {
+// Reads the session and checks on each request, so under Cache Components it sits inside <Suspense>.
+async function PostActions({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
   const userId = (await auth())?.user?.id ?? ''
   const [canEdit, canDelete] = await Promise.all([
@@ -265,7 +267,17 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
     </article>
   )
 }
+
+export default function PostPage({ params }: { params: Promise<{ id: string }> }) {
+  return (
+    <Suspense fallback={null}>
+      <PostActions params={params} />
+    </Suspense>
+  )
+}
 ```
+
+**Under Cache Components** (`cacheComponents: true` in `next.config`), a component that reads the session's cookies has to sit inside `<Suspense>`, or the build fails with "uncached or runtime data during prerendering". The check reads the session, so it goes in there too, as above; without Cache Components the `<Suspense>` changes nothing. Next's error also offers `"use cache"`. Do not take that way for the session or the check: `"use cache"` and `unstable_cache` keep the answer for their cache life, so after a revoke the page keeps showing the buttons until it ends, whatever the engine answers. Up to 6.0.1 these samples did not build under Cache Components.
 
 When a rule reads the request or the record, pass both:
 
@@ -301,12 +313,14 @@ export async function getIamPermissions<
 
 ```tsx
 // app/layout.tsx
+import { Suspense } from 'react'
 import { getIamPermissions } from '@gentleduck/iam/server/next'
 import { engine } from '@/lib/engine'
 // export const { AccessProvider } = createIamAccessControl(React): see client/react
 import { AccessProvider } from '@/lib/access-client'
 
-export default async function RootLayout({ children }: { children: React.ReactNode }) {
+// Reads the session and builds the map on each request, so under Cache Components it sits inside <Suspense>.
+async function WithPermissions({ children }: { children: React.ReactNode }) {
   const userId = (await auth())?.user?.id
   const permissions = userId
     ? await getIamPermissions(engine, userId, [
@@ -316,15 +330,23 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       ])
     : {}
 
+  return <AccessProvider permissions={permissions}>{children}</AccessProvider>
+}
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
       <body>
-        <AccessProvider permissions={permissions}>{children}</AccessProvider>
+        <Suspense fallback={null}>
+          <WithPermissions>{children}</WithPermissions>
+        </Suspense>
       </body>
     </html>
   )
 }
 ```
+
+The `<Suspense>` is there for [Cache Components](#checkiamaccess), as in the page above: the pages under it render once the map is built. Build the map on each request, never inside `"use cache"` or `unstable_cache`, which would keep a revoked grant in it for their cache life.
 
 The result holds only the keys you asked for, so consume it as `IamClient.PartialPermissionMap` on the client. A rule on `environment.*` needs the `environment` argument, and a rule on `resource.attributes.*` needs `attributes` on the check itself; without them such a rule cannot fire, and the map can differ from what `can()` answers in the handler. `engine.permissions()` throws when `subjectId` is empty or longer than 1024 characters or when the batch exceeds 1024 checks. Key format, escaping, and staleness are on the [PermissionMap reference](/duck-iam/integrations/client/permission-map); the consuming side is [client/react](/duck-iam/integrations/client/react).
 
