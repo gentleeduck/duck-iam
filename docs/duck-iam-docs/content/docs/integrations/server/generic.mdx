@@ -394,7 +394,7 @@ export namespace IamAdminAudit {
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `csrfCheck` | `((req) => boolean \| Promise<boolean>) \| false` | `iamDefaultCsrfCheck` | Run before `authorize` on **every** admin request, reads included. `false` disables the phase; a function replaces it and may be async. A predicate that throws or rejects is a refusal, not a 500. |
+| `csrfCheck` | `((req) => boolean \| Promise<boolean>) \| false` | `iamDefaultCsrfCheck` | Run before `authorize` on **every** admin request, reads included. `false` disables the phase; a function replaces it and may be async. A predicate that throws or rejects is a refusal, not a 500. Only `false` turns it off: any other value that is neither a function nor a boolean, such as `''`, `0` or `null`, throws `IAM_SERVER_OPTION_INVALID` when the router is built, and `true` is the default check. Up to 6.0.0 `''`, `0` and `NaN` turned it off. |
 | `redactPath` | `(path: string) => string` | identity | Rewrites `event.path` before the hook sees it. The raw path includes expanded route parameters (subject IDs, role IDs, tenant IDs). |
 | `onAuditHookError` | `(err, event) => void` | `console.error` | Sink for a throwing or rejecting `onAdminMutation`. Errors the sink itself throws or rejects with are last-resort logged and never propagate. |
 | `includeErrorMessage` | `boolean` | `false` | When `true`, `event.error` is `err.message`. Default is the error class name only, because driver errors can carry SQL or credentials. |

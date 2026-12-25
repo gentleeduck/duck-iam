@@ -806,7 +806,7 @@ export function iamAdminRouter<
   const onForbidden = (res: Res) => res.status(403).json({ error: 'Forbidden (CSRF check failed)' })
   const onBadRequest = (res: Res, err: Error & { meta: IamError.Meta<'IAM_VALIDATION_FAILED'> }) =>
     res.status(400).json({ error: `Invalid ${err.meta.kind}`, issues: err.meta.issues })
-  const effectiveCsrfCheck = iamResolveCsrfCheck(csrfCheck)
+  const effectiveCsrfCheck = iamResolveCsrfCheck(csrfCheck, { fn: 'iamAdminRouter', framework: 'express' })
   const authzOptions = { allowStringActor: allowStringActor === true, getMutationActor }
 
   /**

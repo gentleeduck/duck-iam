@@ -117,13 +117,34 @@ export function iamNoticeCsrfDefaultIfNeeded(csrfCheckPassed: boolean): void {
 
 /**
  * Resolves an options `csrfCheck` to the effective checker (or `null` to disable), firing the once-per-process
- * default notice. Every admin router calls this once at construction, so the four adapters share one rule.
+ * default notice. Every admin router calls this once at construction, so the four adapters share one rule: a function
+ * is the check, `false` turns it off, and `undefined` or `true` is the default check.
+ * SECURITY: `''`, `0` or `NaN` turned the check off with no notice, since the routers ran it only when it was truthy,
+ * and `true` refused every request, since it was called as a function. Only `false` turns it off now, and any other
+ * value that is neither a boolean nor a function throws, so the app does not start with it.
+ * @param where - The router building it, named in the error.
+ * @throws `IAM_SERVER_OPTION_INVALID` (`option: 'csrfCheck'`, `reason: 'not-a-function'`) for any other value.
  */
 export function iamResolveCsrfCheck(
-  csrfCheck: ((req: unknown) => boolean | Promise<boolean>) | false | undefined,
+  csrfCheck: ((req: unknown) => boolean | Promise<boolean>) | boolean | undefined,
+  where: { framework: 'next' | 'express' | 'hono' | 'nest' | 'generic'; fn: string } = {
+    fn: 'iamResolveCsrfCheck',
+    framework: 'generic',
+  },
 ): ((req: unknown) => boolean | Promise<boolean>) | null {
+  const given: unknown = csrfCheck
+  if (given !== undefined && typeof given !== 'boolean' && typeof given !== 'function') {
+    const shown = given === null ? 'null' : typeof given === 'string' ? JSON.stringify(given) : `a ${typeof given}`
+    throwIamError('IAM_SERVER_OPTION_INVALID', {
+      ...where,
+      detail: `csrfCheck ${shown}: pass a function, false to turn the check off, or leave it out for the default`,
+      option: 'csrfCheck',
+      reason: 'not-a-function',
+    })
+  }
   iamNoticeCsrfDefaultIfNeeded(csrfCheck !== undefined)
-  return csrfCheck === false ? null : (csrfCheck ?? iamDefaultCsrfCheck)
+  if (csrfCheck === false) return null
+  return typeof csrfCheck === 'function' ? csrfCheck : iamDefaultCsrfCheck
 }
 
 /** The header the default CSRF predicate reads, lowercased for comparison. */
@@ -400,7 +421,10 @@ export async function iamRunAdminAuthz<TReq>(
   authorize: (req: TReq) => IamAdminAuthzAnswer | Promise<IamAdminAuthzAnswer>,
   options?: IamIAdminAuthzOptions,
 ): Promise<IamIAdminAuthzResult> {
-  if (csrfCheck) {
+  // SECURITY: only `null` (or `undefined`, from plain JavaScript) skips the check. Anything else that is no function,
+  // such as `''` or `0` from a caller that skipped `iamResolveCsrfCheck`, refuses rather than turning it off.
+  if (csrfCheck !== null && csrfCheck !== undefined) {
+    if (typeof csrfCheck !== 'function') return { phase: 'forbidden' }
     // SECURITY: a predicate that throws (sync or async) has not said yes, so it refuses. Awaited, not just
     // called: an unawaited Promise is truthy, which would pass CSRF regardless of what it resolves to.
     let passed: boolean

@@ -737,7 +737,7 @@ export function createIamAdminOperations<
     includeErrorMessage,
     csrfCheck,
   } = opts
-  const effectiveCsrfCheck = iamResolveCsrfCheck(csrfCheck)
+  const effectiveCsrfCheck = iamResolveCsrfCheck(csrfCheck, { fn: 'createIamAdminOperations', framework: 'nest' })
   const authzOptions = { allowStringActor: allowStringActor === true, getMutationActor }
 
   const onUnauthorized = opts.onUnauthorized ?? (() => adminHttpError('Unauthorized', 401))

@@ -189,6 +189,18 @@ describe('iamDefaultCsrfCheck', () => {
 })
 
 describe('iamRunAdminAuthz', () => {
+  // SECURITY: a caller that skips iamResolveCsrfCheck and passes `''` or `0` must not turn the check off.
+  it.each([
+    ['an empty string', ''],
+    ['zero', 0],
+    ['NaN', Number.NaN],
+    ['true', true],
+  ])('refuses as CSRF when the check is %s, which is no function', async (_label, check) => {
+    const authorize = vi.fn(() => ({ id: 'admin' }))
+    expect(await iamRunAdminAuthz({}, check as never, authorize)).toEqual({ phase: 'forbidden' })
+    expect(authorize).not.toHaveBeenCalled()
+  })
+
   it('returns phase:forbidden and never calls authorize when the CSRF check fails', async () => {
     const authorize = vi.fn(() => true)
     const res = await iamRunAdminAuthz({}, () => false, authorize)

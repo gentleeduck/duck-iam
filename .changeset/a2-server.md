@@ -87,3 +87,9 @@ so the app does not start. Keep one decorator, and check the other permission wi
 **Every `getScope` comment warns that a scope the request names is only a claim.** The release notes for the trust
 boundaries said they all did, but the Express and Hono middleware and the Nest guard kept a one-line comment. Your
 editor now shows the warning on those three too. No code changes.
+
+**Only `csrfCheck: false` turns the admin CSRF check off.** In plain JavaScript, `csrfCheck: ''`, `0` or `NaN` turned
+it off with no notice, and `true` refused every request. Now a function is the check, `false` turns it off, and
+leaving it out or passing `true` gives the default. Any other value throws `IAM_SERVER_OPTION_INVALID` when the
+router is built, so the app does not start with it. If your app fails to start after the upgrade, pass a function or
+`false`.

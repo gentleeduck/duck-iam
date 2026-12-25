@@ -571,7 +571,7 @@ export function iamBindAdminRouter<
     includeErrorMessage,
     csrfCheck,
   } = opts
-  const effectiveCsrfCheck = iamResolveCsrfCheck(csrfCheck)
+  const effectiveCsrfCheck = iamResolveCsrfCheck(csrfCheck, { fn: 'iamBindAdminRouter', framework: 'hono' })
   const authzOptions = { allowStringActor: allowStringActor === true, getMutationActor }
   // SECURITY: see iamHookOr. A hook that answers nothing gets the default response.
   const onUnauthorized = iamHookOr(opts.onUnauthorized ?? unauthorized, unauthorized)

@@ -3,7 +3,7 @@ import { IamMemoryAdapter } from '../../adapters/memory'
 import { IamEngine } from '../../core/engine'
 import { fail } from '../../core/errors'
 import { iamAdminRouter } from '../express'
-import type { IamAdminAudit } from '../generic'
+import { type IamAdminAudit, iamDefaultCsrfCheck } from '../generic'
 import { iamBindAdminRouter } from '../hono'
 import { createIamAdminOperations } from '../nest'
 import { createIamAdminHandlers } from '../next'
@@ -714,4 +714,82 @@ describe.each(CALLERS)('admin parity on the other routes: %s', (_name, request) 
       expect(await engine.getEffectiveRoles('user-1')).toEqual(['editor'])
     })
   })
+})
+
+// SECURITY: `csrfCheck: ''`, `0` or `NaN` turned the check off with no notice, since the routers ran it only when the
+// option was truthy. Only `false` turns it off now; any other value that is neither a boolean nor a function is refused
+// when the router is built.
+describe('a csrfCheck that is neither a function nor a boolean is refused at setup', () => {
+  const BUILDERS: [string, string, string, (csrfCheck: unknown) => unknown][] = [
+    [
+      'express',
+      'express',
+      'iamAdminRouter',
+      (csrfCheck) => iamAdminRouter(makeEngine(), { authorize: () => true, csrfCheck } as never),
+    ],
+    [
+      'hono',
+      'hono',
+      'iamBindAdminRouter',
+      (csrfCheck) =>
+        iamBindAdminRouter({ delete: () => {}, get: () => {}, post: () => {}, put: () => {} } as never, makeEngine(), {
+          authorize: () => true,
+          csrfCheck,
+        } as never),
+    ],
+    [
+      'next',
+      'next',
+      'createIamAdminHandlers',
+      (csrfCheck) => createIamAdminHandlers(makeEngine(), { authorize: () => true, csrfCheck } as never),
+    ],
+    [
+      'nest',
+      'nest',
+      'createIamAdminOperations',
+      (csrfCheck) => createIamAdminOperations(makeEngine(), { authorize: () => true, csrfCheck } as never),
+    ],
+  ]
+  const REFUSED: [string, unknown][] = [
+    ['an empty string', ''],
+    ['zero', 0],
+    ['NaN', Number.NaN],
+    ['null', null],
+    ['the string false', 'false'],
+    ['an object', {}],
+    ['a promise', Promise.resolve(true)],
+  ]
+
+  describe.each(BUILDERS)('%s', (_name, framework, fn, build) => {
+    it.each(REFUSED)('refuses %s, naming the option', (_label, csrfCheck) => {
+      let thrown: unknown
+      try {
+        build(csrfCheck)
+      } catch (err) {
+        thrown = err
+      }
+      expect(thrown).toMatchObject({
+        code: 'IAM_SERVER_OPTION_INVALID',
+        meta: { fn, framework, option: 'csrfCheck', reason: 'not-a-function' },
+      })
+    })
+
+    it.each([
+      ['false', false],
+      ['true', true],
+      ['a function', () => true],
+      ['nothing', undefined],
+    ])('control: takes %s', (_label, csrfCheck) => {
+      expect(() => build(csrfCheck)).not.toThrow()
+    })
+  })
+
+  // `true` is the default check: up to 6.0.0 it was called as a function, which threw, and every request was refused.
+  it.each(RUNNERS.map((r) => [r.name, r] as const))(
+    '%s: csrfCheck true answers as the default check does',
+    async (_n, runner) => {
+      const asDefault = statusOf(await runner.savePolicy({ csrfCheck: iamDefaultCsrfCheck as never }, POLICY))
+      expect(statusOf(await runner.savePolicy({ csrfCheck: true as never }, POLICY))).toBe(asDefault)
+    },
+  )
 })
