@@ -280,17 +280,61 @@ Do not cache across requests. The session's `aal`, `fresh`, and `actingAs` field
 
 ## Impersonation
 
-`auth.flows.impersonate()` asks an `authorize` callback you supply whether the operator may act as someone else. That is a question for the engine:
+`auth.flows.impersonate()` asks an `authorize` callback you supply whether the operator may act as someone else. That is a question for the engine, and it needs to know who the target is. The engine never loads a resource's roles, so pass them: with `attributes: {}` a policy can tell targets apart only by id, and support staff could act as an admin.
 
 ```ts
+// Every role the target holds, wherever it is kept: an admin of one org is still an admin.
+async function rolesHeldBy(identityId: string, tenantId: string | null): Promise<string[]> {
+  const ctx = tenantId === null ? {} : { tenantId }
+  const orgs = await auth.orgs.listForIdentity(identityId, ctx)
+  const memberships = await Promise.all(
+    orgs.map((org) => auth.orgs.resolveMembership(org.id, identityId, ctx).orNull()),
+  )
+  // The iam adapter's assignments too, global and in every scope: `iamAdapter` is the one the engine reads.
+  const scoped = (await iamAdapter.getSubjectScopedRoles?.(identityId)) ?? []
+  return [
+    ...memberships.flatMap((m) => m?.roles ?? []),
+    ...(await iamAdapter.getSubjectRoles(identityId)),
+    ...scoped.map((s) => s.role),
+  ]
+}
+
 const acting = await auth.flows.impersonate({
   realSid: operatorSid,
   targetIdentityId: user.id,
   reason: 'ticket 4412',
-  authorize: (operator, targetId) =>
-    engine.can(operator.identityId ?? '', 'impersonate', { type: 'user', id: targetId, attributes: {} }),
+  authorize: async (operator, targetId) =>
+    engine.can(operator.identityId ?? '', 'impersonate', {
+      type: 'user',
+      id: targetId,
+      attributes: { roles: await rolesHeldBy(targetId, operator.tenantId) },
+    }),
 })
 ```
+
+Then name the roles nobody may act as. Write it as the condition that lets the operator in, so a check that does not pass `roles` is refused:
+
+```ts title="src/lib/policies.ts"
+export const impersonationPolicy = access
+  .definePolicy('impersonation')
+  .name('Nobody acts as an admin or an owner')
+  .rule('impersonate-members', (r) =>
+    r
+      .allow()
+      .on('impersonate')
+      .of('user')
+      .when((w) =>
+        w
+          .exists('resource.attributes.roles')
+          .check('resource.attributes.roles', 'not_contains', 'platform-admin')
+          .check('resource.attributes.roles', 'not_contains', 'owner')
+          .check('resource.attributes.roles', 'not_contains', 'admin'),
+      ),
+  )
+  .build()
+```
+
+Name each role that grants what support must not do, and each role that inherits one, since `rolesHeldBy` reads the roles as assigned. A list of the roles support may act as, checked with `subset_of`, also refuses a privileged role added later. Do not read the target's roles with `engine.getEffectiveRoles(targetId)` alone: with no scope it leaves the scoped ones out.
 
 The new session carries `actingAs: { realIdentityId, startedAt, reason, expiresAt }`, which the projection above surfaces as `subject.attributes.impersonating`. It opens at AAL 1 with no factors, so the policy above already refuses it a delete. For anything else support staff must not do as someone else, say so in a rule:
 
@@ -299,6 +343,8 @@ The new session carries `actingAs: { realIdentityId, startedAt, reason, expiresA
   r.allow().on('update').of('billing').when((w) => w.attr('impersonating', 'eq', false)),
 )
 ```
+
+A gate that is not a rule sees none of this. The admin router's `authorize`, or any check of the session's role, reads the role of the target, so an operator acting as an admin passes it. Refuse a session with `actingAs` set in such a gate yourself, as the [admin router samples](/duck-iam/integrations/server/express#admin-router) do.
 
 `impersonate()` also takes an `iamDecisionId`: your own id for the decision, kept on the `identity.impersonated` event so an audit can find it.
 

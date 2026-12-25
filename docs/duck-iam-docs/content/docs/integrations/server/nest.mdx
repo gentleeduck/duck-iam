@@ -428,7 +428,8 @@ export class IamAdminController {
   constructor(@Inject(IAM_ACCESS_ENGINE_TOKEN) engine) {
     this.h = createIamAdminOperations(engine, {
       // Return who it is, not `true`: `{ id }` names the caller in the audit event and on the write itself.
-      authorize: (req) => (req.user?.role === 'platform-admin' ? { id: req.user.id } : false),
+      // An impersonated session belongs to the target, so refuse it: support acting as an admin is not an admin.
+      authorize: (req) => (req.user?.role === 'platform-admin' && !req.user.actingAs ? { id: req.user.id } : false),
       onAdminMutation: (event) => auditLog.write(event),
       redactPath: (p) => p.replace(/(\/subjects\/)[^/]+/, '$1:id'),
     })

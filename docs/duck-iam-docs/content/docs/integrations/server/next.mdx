@@ -549,8 +549,9 @@ import { engine } from '@/lib/engine'
 export const h = createIamAdminHandlers(engine, {
   // Return who it is, not `true`: `{ id }` names the caller in the audit event and on the write itself.
   authorize: async (req) => {
-    const user = (await getSession(req))?.user
-    return user?.role === 'platform-admin' ? { id: user.id } : false
+    const session = await getSession(req)
+    // An impersonated session belongs to the target, so refuse it: support acting as an admin is not an admin.
+    return session?.user?.role === 'platform-admin' && !session.actingAs ? { id: session.user.id } : false
   },
   onAdminMutation: (event) => auditLog.write(event),
   redactPath: (p) => p.replace(/(\/subjects\/)[^/]+/, '$1:id'),
@@ -642,8 +643,8 @@ const opts: IamNext.IWithAccessOptions = {
 }
 
 const adminAuth: IamNext.IAdminAuthorize = async (req) => {
-  const user = (await getSession(req))?.user
-  return user?.role === 'platform-admin' ? { id: user.id } : false
+  const session = await getSession(req)
+  return session?.user?.role === 'platform-admin' && !session.actingAs ? { id: session.user.id } : false
 }
 ```
 

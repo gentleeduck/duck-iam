@@ -804,3 +804,30 @@ describe('the SSR samples write the permission map escaped for HTML', () => {
     )
   })
 })
+
+// The impersonation sample asked the engine with attributes {}, so no policy could tell an admin target from any
+// other, and the admin samples checked only the session's role, which under impersonation is the target's.
+describe('impersonation samples name the target and refuse an acting session at the admin gate', () => {
+  it('passes the target roles and allows only when they hold no admin role', () => {
+    const page = read('docs/duck-iam-docs/content/docs/guides/auth-bridge.mdx')
+    const call = codeBlocks(page).find((code) => code.includes('auth.flows.impersonate({')) ?? ''
+    expect(call).toContain('attributes: { roles: await rolesHeldBy(targetId, operator.tenantId) }')
+    expect(call).not.toContain('attributes: {} }')
+    const policy = codeBlocks(page).find((code) => code.includes("definePolicy('impersonation')")) ?? ''
+    expect(policy).toContain(".exists('resource.attributes.roles')")
+    expect(policy).toContain(".check('resource.attributes.roles', 'not_contains', 'platform-admin')")
+    expect(page).toContain('A gate that is not a rule sees none of this.')
+  })
+
+  it('every role-checking admin authorize refuses a session with actingAs', () => {
+    const bad: string[] = []
+    for (const page of ['express', 'nest', 'next']) {
+      const text = read(`docs/duck-iam-docs/content/docs/integrations/server/${page}.mdx`)
+      for (const line of text.split('\n')) {
+        if (line.includes("role === 'platform-admin'") && !line.includes('actingAs'))
+          bad.push(`${page}: ${line.trim()}`)
+      }
+    }
+    expect(bad).toEqual([])
+  })
+})

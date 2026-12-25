@@ -71,7 +71,7 @@ app.delete('/posts/:id', iamGuard(engine, 'delete', 'post') as unknown as Reques
 
 // The admin router takes it twice: for the router it fills, and for the one it returns.
 const createAdmin = iamAdminRouter(engine, {
-  authorize: (req) => (req.user?.role === 'platform-admin' ? { id: req.user.id } : false),
+  authorize: (req) => (req.user?.role === 'platform-admin' && !req.user.actingAs ? { id: req.user.id } : false),
 })
 app.use('/api/access-admin', createAdmin(() => express.Router() as unknown as ExpressRouterLike) as unknown as Router)
 ```
@@ -340,12 +340,15 @@ app.use(
   adminLimiter,
   iamAdminRouter(engine, {
     // Return who it is, not `true`: `{ id }` names the caller in the audit event and on the write itself.
-    authorize: (req) => (req.user?.role === 'platform-admin' ? { id: req.user.id } : false),
+    // An impersonated session belongs to the target, so refuse it: support acting as an admin is not an admin.
+    authorize: (req) => (req.user?.role === 'platform-admin' && !req.user.actingAs ? { id: req.user.id } : false),
     onAdminMutation: (event) => auditLog.write(event),
     redactPath: (p) => p.replace(/(\/subjects\/)[^/]+/, '$1:id'),
   })(Router),
 )
 ```
+
+`req.user.actingAs` stands for what your session layer sets while one person acts as another, such as duck-auth's `session.actingAs`. That session belongs to the target, so a check of its role alone lets support staff who act as an admin call these routes. No policy rule runs before `authorize`, so it has to refuse such a session itself.
 
 | Endpoint | Engine call | Audit `action` / `target` | `targetId` |
 | --- | --- | --- | --- |
@@ -419,7 +422,7 @@ const opts: IamExpress.IOptions<'org-acme' | 'org-globex'> = {
 }
 
 const adminAuth: IamExpress.IAdminAuthorize = (req) =>
-  req.user?.role === 'platform-admin' ? { id: req.user.id } : false
+  req.user?.role === 'platform-admin' && !req.user.actingAs ? { id: req.user.id } : false
 ```
 
 The namespace is type-only and costs nothing at runtime.
