@@ -878,3 +878,22 @@ describe("server.md's Next billing rule checks the method and the org the path n
     expect(text).toContain("A rule's fixed `action` is used for every method under its pattern.")
   })
 })
+
+// A gate in front of another server checks the path as its own framework reads it. Behind the Hono proxy sample an
+// Express upstream served /api/Admin/1 and a Fastify one /api/admin;x, both past a deny on admin, and a Next rewrite
+// to an outside Express server let /api/Admin/1 past an /api/admin rule.
+describe('a gate in front of another server says the server behind must read the path the same way', () => {
+  it('the Hono page refuses a type or id the upstream could read apart', () => {
+    const page = read('docs/duck-iam-docs/content/docs/integrations/server/hono.mdx')
+    expect(page).toContain('**The server behind the proxy.**')
+    const sample = codeBlocks(page).find((code) => code.includes('The server behind may ignore case')) ?? ''
+    expect(sample).toContain("/[A-Z;]/.test(`${resource.type}/${resource.id ?? ''}`)")
+    expect(sample).toContain('{ type: IAM_UNKNOWN_RESOURCE, attributes: {} }')
+  })
+
+  it('the Next page says a rewrite to an outside server needs the check there', () => {
+    const page = read('docs/duck-iam-docs/content/docs/integrations/server/next.mdx')
+    expect(page).toContain('A rewrite to an outside server')
+    expect(page).toContain('Guard the route where the backend serves it.')
+  })
+})

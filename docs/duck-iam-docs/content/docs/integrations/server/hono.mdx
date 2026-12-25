@@ -53,7 +53,7 @@ app.use('/api/*', iamAccessMiddleware(engine))
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), deletePostHandler)
 ```
 
-Under `/api/*` the middleware reads the path below `/api`, so `/api/posts/42` is checked as the type `posts` with the id `42`, as under Express's `app.use('/api', ...)`. See [The path the middleware reads](#the-path-the-middleware-reads). In front of a proxy that is not so: when only routes for every method on `/api/*`, such as `app.all('/api/*', proxy)`, follow it on a request, `/api/posts/42` is checked as the type `api`. Mount it there with `app.route('/api', new Hono().use('*', iamAccessMiddleware(engine)))`, as [Shapes Hono registers alike](#shapes-hono-registers-alike) explains.
+Under `/api/*` the middleware reads the path below `/api`, so `/api/posts/42` is checked as the type `posts` with the id `42`, as under Express's `app.use('/api', ...)`. See [The path the middleware reads](#the-path-the-middleware-reads). In front of a proxy that is not so: when only routes for every method on `/api/*`, such as `app.all('/api/*', proxy)`, follow it on a request, `/api/posts/42` is checked as the type `api`. Mount it there with `app.route('/api', new Hono().use('*', iamAccessMiddleware(engine)))`, as [Shapes Hono registers alike](#shapes-hono-registers-alike) explains. It checks the path as Hono reads it, so the server behind the proxy must read it the same way: see [The server behind the proxy](#shapes-hono-registers-alike).
 </Steps>
 
 ## One guarded request
@@ -209,6 +209,28 @@ app.use(
     // `/api` is a mount point here, though only the proxy follows it. An ambiguous path is refused as a whole.
     getResource: (c) =>
       iamDefaultResource(iamPathIsAmbiguous(c.req.path) ? c.req.path : c.req.path.slice('/api'.length)),
+  }),
+)
+app.all('/api/*', proxy)
+```
+
+**The server behind the proxy.** A gate in front of another server checks the path the way Hono reads it: with case, and with a `;` kept inside its segment. The server behind may route the same bytes another way. Express matches routes in any case, so `/api/Admin/1` is checked as the type `Admin`, which no deny names, and Express serves it as `/api/admin/1`. A Fastify that cuts the path at `;` serves `/api/admin;x` as `/api/admin`. Put the guard in the server that serves the route where you can. Otherwise the server behind must route these bytes as Hono does, or check again itself, and the gate should refuse a path the two could read apart:
+
+```ts
+import { IAM_UNKNOWN_RESOURCE, iamDefaultResource, iamPathIsAmbiguous } from '@gentleduck/iam/server/generic'
+
+app.use(
+  '/api/*',
+  iamAccessMiddleware(engine, {
+    getResource: (c) => {
+      const resource = iamDefaultResource(
+        iamPathIsAmbiguous(c.req.path) ? c.req.path : c.req.path.slice('/api'.length),
+      )
+      // The server behind may ignore case or end the path at `;`. Refuse both, so the two read the same type and id.
+      return /[A-Z;]/.test(`${resource.type}/${resource.id ?? ''}`)
+        ? { type: IAM_UNKNOWN_RESOURCE, attributes: {} }
+        : resource
+    },
   }),
 )
 app.all('/api/*', proxy)
