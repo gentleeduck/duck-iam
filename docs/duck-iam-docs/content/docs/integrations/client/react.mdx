@@ -307,9 +307,10 @@ function App({ userId }: { userId: string }) {
 Notes on its exact behaviour:
 
 - **Every load starts by resetting.** `permissions` goes back to the empty map and `error` is cleared at the **start** of each run, before the fetch is awaited. So during any reload everything is denied, and after a failed reload everything is denied with `error` populated. A refetch is treated as a different subject until proven otherwise, because the sign-out and account-switch cases are exactly the ones where holding the old map serves another user's grants.
+- **A `deps` change denies from the first render.** The reload starts in an effect, after React commits, so the hook remembers which `deps` its state was loaded for. A render whose `deps` differ returns the empty map with `loading: true` and `error: null` until the new load starts. The commit made for the new user never shows the previous user's map, and no child effect runs with it.
 - **Consumers that want the old UI to persist across a refresh must gate on `loading`, not on the permissions.**
 - **Supersession is a monotonic run id, not a boolean.** `refetch` makes overlapping loads reachable with no effect teardown between them, so a `cancelled` flag cannot express the case where two loads are in flight and the *earlier* one resolves last. The id is captured per call and compared on settle; a separate `unmounted` flag, set by the effect cleanup, covers teardown. Neither covers the other.
-- **`deps` decides when a reload happens by itself, not what is fetched.** `refetch` always runs the `fetchFn` of the latest render. With `deps` left at `[]`, an inline fetcher does not reload when its state changes, but a `refetch()` call loads the current state. List whatever the fetcher closes over.
+- **`deps` decides when a reload happens by itself, not what is fetched.** `refetch` always runs the `fetchFn` of the latest committed render. The hook stores the fetcher and its `deps` together at commit, so a render React throws away, such as an account switch in a transition that is still suspended, cannot hand the old screen's `refetch()` the next account's fetcher. With `deps` left at `[]`, an inline fetcher does not reload when its state changes, but a `refetch()` call loads the current state. List whatever the fetcher closes over.
 - **It does not abort** the in-flight request; it only ignores the late result. For real cancellation, thread an `AbortController` through your own `fetchFn` and key it on `deps`.
 - **`error` is normalised** to `err instanceof Error ? err : new Error(String(err))`, or to an `Error` that reads `a value that cannot be turned into text` when that throws, as `String()` does for an object with no prototype. A rejected fetch chain can carry a string or a `Response`, and the state is declared `Error | null`.
 
@@ -452,7 +453,7 @@ function useAuditedAccess(): IamReactClient.IContextValue<Action, Resource, Scop
 - **A check outside a provider throws in development and denies elsewhere.** A production-build screen that renders empty is a wiring bug that looks like a permissions problem.
 - **A new map object on every render defeats the memo.** Stabilise the reference, and pass a new object to change the grants.
 - **`usePermissions` denies for the whole of every reload.** Gate on `loading`, not on the permissions, if the old UI should persist.
-- **`deps` says when to reload, not what to fetch.** `refetch` runs the latest `fetchFn`, but nothing reloads by itself when a value missing from `deps` changes.
+- **`deps` says when to reload, not what to fetch.** `refetch` runs the `fetchFn` of the latest committed render, but nothing reloads by itself when a value missing from `deps` changes.
 - **`usePermissions` does not abort.** Late responses are ignored, not cancelled.
 - **The check shape must match the key shape.** `<Can action="manage" resource="team" />` will not match a key the server built with a `scope`.
 

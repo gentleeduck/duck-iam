@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { act, cleanup, render } from '@testing-library/react'
+import * as RealReact from 'react'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { IamClient } from '../../../core/types'
 import { createIamAccessControl } from '../index'
 
@@ -261,5 +264,110 @@ describe('usePermissions can be refetched the way vue can', () => {
     const failed = usePermissions(rejecting, ['x'])
     expect(failed.error).toBeInstanceOf(Error)
     expect(failed.error?.message).toBe('gateway said no')
+  })
+})
+
+// The fake React above runs no commit, so these two use React itself: what reaches the screen is a commit.
+describe("usePermissions with React itself: a commit never shows another subject's map", () => {
+  afterEach(cleanup)
+  const h = RealReact.createElement
+  const settle = () => act(async () => await new Promise((r) => setTimeout(r, 0)))
+
+  it('the first commit after the deps change is loading and grants nothing', async () => {
+    const { usePermissions } = createIamAccessControl<A, R, S>(RealReact)
+    let releaseBob = (): void => {}
+    const fetchFor = (user: string) => (): Promise<IamClient.PermissionMap<A, R, S>> =>
+      user === 'bob'
+        ? new Promise((r) => {
+            releaseBob = () => r(perms({}))
+          })
+        : Promise.resolve(perms({ 'delete:post': true }))
+    const commits: string[] = []
+    function Page({ user }: { user: string }) {
+      const { can, loading } = usePermissions(fetchFor(user), [user])
+      // A layout effect runs for every commit, before any passive effect, so this sees what each commit showed.
+      RealReact.useLayoutEffect(() => {
+        commits.push(`${user}: loading=${loading} delete=${can('delete', 'post')}`)
+      })
+      return null
+    }
+
+    const { rerender } = render(h(Page, { user: 'alice' }))
+    await settle()
+    expect(commits.at(-1)).toBe('alice: loading=false delete=true')
+
+    commits.length = 0
+    await act(async () => rerender(h(Page, { user: 'bob' })))
+    expect(commits, "no commit made for bob may show alice's grant").toEqual([
+      'bob: loading=true delete=false',
+      'bob: loading=true delete=false',
+    ])
+    await act(async () => releaseBob())
+    expect(commits.at(-1)).toBe('bob: loading=false delete=false')
+  })
+
+  it("a refetch() during a pending account switch reloads the committed account's map", async () => {
+    const { usePermissions } = createIamAccessControl<A, R, S>(RealReact)
+    const served: Record<string, Record<string, boolean>> = {
+      alice: { 'read:post': true },
+      bob: { 'delete:post': true, 'read:post': true },
+    }
+    const fetches: string[] = []
+    const fetchFor = (user: string) => async () => {
+      fetches.push(user)
+      return perms(served[user] ?? {})
+    }
+    let screenRefetch: () => Promise<void> = async () => undefined
+    let screen = ''
+    function Toolbar({ user }: { user: string }) {
+      const { can, loading, refetch } = usePermissions(fetchFor(user), [user])
+      RealReact.useLayoutEffect(() => {
+        screenRefetch = refetch
+        screen = `${user}: ${loading ? 'loading' : `delete=${can('delete', 'post')}`}`
+      })
+      return null
+    }
+    // The new account's page suspends, so React keeps the switch pending and alice's screen committed.
+    let bobPage = false
+    let releasePage = (): void => {}
+    const page = new Promise<void>((r) => {
+      releasePage = () => {
+        bobPage = true
+        r()
+      }
+    })
+    function Page({ user }: { user: string }) {
+      if (user === 'bob' && !bobPage) throw page
+      return null
+    }
+    let switchTo = (_user: string): void => {}
+    function App() {
+      const [user, setUser] = RealReact.useState('alice')
+      const [, startTransition] = RealReact.useTransition()
+      switchTo = (next) => startTransition(() => setUser(next))
+      return h(
+        RealReact.Fragment,
+        null,
+        h(Toolbar, { user }),
+        h(RealReact.Suspense, { fallback: null }, h(Page, { user })),
+      )
+    }
+
+    render(h(App))
+    await settle()
+    expect(screen).toBe('alice: delete=false')
+
+    await act(async () => switchTo('bob'))
+    await settle()
+    expect(screen, 'the switch is still pending').toBe('alice: delete=false')
+
+    await act(async () => await screenRefetch())
+    await settle()
+    expect(fetches, "the refetch ran alice's fetcher, not the pending render's").toEqual(['alice', 'alice'])
+    expect(screen, "alice's screen never shows bob's grant").toBe('alice: delete=false')
+
+    await act(async () => releasePage())
+    await settle()
+    expect(screen).toBe('bob: delete=true')
   })
 })

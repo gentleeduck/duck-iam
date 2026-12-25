@@ -123,6 +123,15 @@ function isDevelopment(): boolean {
   return Reflect.get(env, 'NODE_ENV') === 'development'
 }
 
+/** Whether two deps lists hold the same values, compared as React compares an effect's deps. */
+function sameDeps(a: readonly unknown[] | undefined, b: readonly unknown[]): boolean {
+  if (a === undefined || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (!Object.is(a[i], b[i])) return false
+  }
+  return true
+}
+
 /**
  * Builds the React access control surface (Provider, hooks, components).
  * Call once at app init and export the result so the whole app shares one context.
@@ -252,13 +261,28 @@ export function createIamAccessControl<
 
     // Run bookkeeping in a `useState` box, since adding `useRef` to `ReactLike` would break hand-built shims.
     // NOTE: `latest` is a run id so a slow earlier load cannot overwrite a newer one; `unmounted` covers teardown.
-    const [run] = React.useState(() => ({ fn: fetchFn, latest: 0, unmounted: false }))
+    // `fn` and `deps` are the committed render's; `loadedFor` is the `deps` the state above was last reset for.
+    const [run] = React.useState(() => ({
+      deps,
+      fn: fetchFn,
+      latest: 0,
+      loadedFor: undefined as readonly unknown[] | undefined,
+      unmounted: false,
+    }))
+    // SECURITY: the fetcher and its deps are stored together at commit, never in render. A render React throws away,
+    // such as an account switch in a transition that suspends, must not hand the committed screen's `refetch()` the
+    // next account's fetcher. Declared before the load effect, so a deps change loads the fetcher that changed them.
+    React.useEffect(() => {
+      run.fn = fetchFn
+      run.deps = deps
+      return undefined
+    })
+
     // NOTE: `load` is memoised on `deps`, which exclude `fetchFn`, so it reads `fetchFn` from the box.
     // A captured one would make `refetch()` reload the first render's subject.
-    run.fn = fetchFn
-
     const load = useCallback((): Promise<void> => {
       const id = ++run.latest
+      run.loadedFor = run.deps
       // NOTE: clear the map and error first, so `can()` never serves the previous subject's grants while
       // a refetch is in flight or after it fails. Gate the old UI on `loading` instead.
       setPermissions(EMPTY_PERMISSIONS)
@@ -289,21 +313,27 @@ export function createIamAccessControl<
       }
     }, deps)
 
+    // SECURITY: the state belongs to the deps its last load was started for, and a load starts only after commit. So
+    // the render after a deps change still holds the previous subject's map: answer it as loading with no grant, or
+    // that commit shows one user's controls to the next. The same holds for a map a stale load wrote meanwhile.
+    const current = sameDeps(run.loadedFor, deps)
+    const map = current ? permissions : EMPTY_PERMISSIONS
+
     const can = useCallback(
       (action: TAction, resource: TResource, resourceId?: string, scope?: TScope) =>
-        iamCan(permissions, action, resource, resourceId, scope),
-      [permissions],
+        iamCan(map, action, resource, resourceId, scope),
+      [map],
     )
 
     return {
-      permissions,
+      permissions: map,
       can,
       cannot: (action: TAction, resource: TResource, resourceId?: string, scope?: TScope) =>
         !can(action, resource, resourceId, scope),
-      allowedActions: (resource: TResource) => iamAllowedActions(permissions, resource),
-      hasAnyOn: (resource: TResource) => iamHasAnyOn(permissions, resource),
-      loading,
-      error,
+      allowedActions: (resource: TResource) => iamAllowedActions(map, resource),
+      hasAnyOn: (resource: TResource) => iamHasAnyOn(map, resource),
+      loading: current ? loading : true,
+      error: current ? error : null,
       // Manual reload, matching Vue; needed when a sign-out or account switch does not change `deps`.
       refetch: load,
     }

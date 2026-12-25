@@ -135,11 +135,12 @@ describe('refetch uses the caller’s current fetchFn', () => {
     beginRender()
     expect(usePermissions(alice, []).can('delete', 'post')).toBe(true)
 
-    // The component re-renders with bob's fetcher and calls refetch.
+    // The component re-renders with bob's fetcher, React commits it, and then a handler calls refetch. The fetcher is
+    // stored at commit, so a render that never commits cannot hand refetch another subject's fetcher.
     beginRender()
     const withBob = usePermissions(bob, [])
-    await withBob.refetch()
     await flush()
+    await withBob.refetch()
 
     beginRender()
     expect(usePermissions(bob, []).can('delete', 'post')).toBe(false)

@@ -511,6 +511,12 @@ user's grants. So:
 
 - **During any reload, everything is denied.** Consumers that want the old UI to
   persist across a refresh must gate on `loading`, not on the permissions.
+- **In React, a `deps` change denies from the first render.** The reload starts
+  in an effect, after the commit, so the hook keeps the `deps` its state was
+  loaded for and answers a render whose `deps` differ with the empty map and
+  `loading: true`. It also stores the fetcher with its `deps` at commit, so a
+  render React throws away cannot swap the fetcher the old screen's
+  `refetch()` runs.
 - **After a failed reload, everything is denied**, and `error` is populated
   (`src/client/react/__tests__/react-use-permissions-stale.test.ts`,
   `src/client/__tests__/client-parity.test.ts`).
