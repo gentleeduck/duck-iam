@@ -196,38 +196,42 @@ export function createIamVueAccess<
       const value = typeof source === 'function' ? source() : source
       return isVueRef(value) ? value.value : value
     }
-    // A map that is not an object, such as a JSON `null`, reads as the empty map, as every client reads it. Vue does
-    // not cache a computed while it renders on the server, so this runs on every read there: while the source yields
-    // the same object with the same entries, it keeps the copy it made, so `update()` can tell nothing changed.
+    // A map that is not an object, such as a JSON `null`, reads as the empty map, as every client reads it. Each run
+    // of the source is numbered, and the number lives in a new object, so `current` reruns after every run of the
+    // source even when it yields the same map. Vue does not cache a computed while it renders on the server, so this
+    // runs on every read there; while the source yields the same object with the same entries, the copy is reused.
+    let runs = 0
     let lastRaw: object | undefined
     let lastCopy: Readonly<Map> = Object.freeze({})
-    const fromSource = vue.computed((): Readonly<Map> => {
+    const fromSource = vue.computed((): { readonly map: Readonly<Map>; readonly run: number } => {
       const raw = read()
       const map = typeof raw === 'object' && raw !== null ? raw : undefined
-      if (map !== undefined && map === lastRaw && sameEntries(lastCopy, map)) return lastCopy
-      lastRaw = map
-      lastCopy = Object.freeze(map === undefined ? {} : { ...map })
-      return lastCopy
+      if (map === undefined || map !== lastRaw || !sameEntries(lastCopy, map)) {
+        lastRaw = map
+        lastCopy = Object.freeze(map === undefined ? {} : { ...map })
+      }
+      runs++
+      return { map: lastCopy, run: runs }
     })
-    // `update()` answers while the source yields the copy it yielded then. Once the source yields other entries, the
-    // source answers and the update is dropped.
-    // SECURITY: another object with the same entries is either a getter that builds its map on every read or a
-    // subject whose map is equal to the last one, and the two cannot be told apart. Only what both the update and
-    // the source grant is granted then, so neither a revoke made through `update()` nor a grant made for the last
-    // subject reaches the screen by mistake.
-    let held: { readonly map: Readonly<Map>; readonly over: Readonly<Map> } | null = null
+    // SECURITY: `update()` answers in full only until the source runs again. From then on a key is granted only
+    // when both the update and the source grant it, until the next `update()`. The same map object, or one with the
+    // same entries, is no proof the subject is the same: a store can hand two subjects one record. So a grant made
+    // for one subject never reaches the next, and a revoke made through `update()` holds through a server render.
+    let held: { readonly map: Readonly<Map>; readonly run: number } | null = null
+    let both: { readonly a: object; readonly b: object; readonly map: Readonly<Map> } | null = null
     const updates = ref(0)
     const current = vue.computed((): Readonly<Map> => {
       void updates.value
-      const map = fromSource.value
-      if (held === null) return map
-      if (held.over === map) return held.map
-      if (sameEntries(held.over, map)) return bothGrant(held.map, map)
-      held = null
-      return map
+      const source = fromSource.value
+      if (held === null) return source.map
+      if (held.run === source.run) return held.map
+      if (both === null || both.a !== held.map || both.b !== source.map) {
+        both = { a: held.map, b: source.map, map: bothGrant(held.map, source.map) }
+      }
+      return both.map
     })
     const update = (newPerms: Map): void => {
-      held = { map: Object.freeze({ ...newPerms }), over: fromSource.value }
+      held = { map: Object.freeze({ ...newPerms }), run: fromSource.value.run }
       updates.value++
     }
     // Vue's own computed ref, so a template unwraps it as it does the ref `createAccessState` holds. It is read-only:

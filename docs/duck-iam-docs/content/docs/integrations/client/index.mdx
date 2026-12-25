@@ -146,6 +146,7 @@ access.update(next)
 
 ```ts
 // Vue - update() writes through the reactive ref, so templates re-render.
+// Under provideAccess(() => props.permissions), refresh the prop instead: there update() only revokes for good.
 const { update } = useAccess()
 update(await fetch('/api/me/permissions').then((r) => r.json()))
 ```

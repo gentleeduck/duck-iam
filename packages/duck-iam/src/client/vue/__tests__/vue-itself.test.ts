@@ -150,14 +150,32 @@ describe('provideAccess follows the source it is given', () => {
     expect(state.can('delete', 'post')).toBe(false)
   })
 
-  it('update() answers until the source gives another map, and then the source wins', () => {
+  it('once the source reruns, update() only narrows: its deny still wins, and a new update() lifts it', () => {
     const source = shallowRef<Record<string, boolean>>(ALICE)
     const state = provided(source)
     const allowed = computed(() => state.can('manage', 'team'))
     state.update({ 'manage:team': false })
     expect(allowed.value).toBe(false)
     source.value = { 'manage:team': true }
+    expect(allowed.value).toBe(false)
+    state.update({ 'manage:team': true })
     expect(allowed.value).toBe(true)
+  })
+
+  it('a grant update() added for one subject is gone when the getter returns the same map object for the next', () => {
+    // A store that reuses one record, or a shared mutable map: both subjects get the very same object.
+    const shared: Record<string, boolean> = { 'read:post': true }
+    const subject = ref('alice')
+    const state = provided(() => {
+      void subject.value
+      return shared
+    })
+    const create = computed(() => state.can('create', 'post'))
+    const read = computed(() => state.can('read', 'post'))
+    state.update({ 'create:post': true, 'read:post': true })
+    expect([create.value, read.value]).toEqual([true, true])
+    subject.value = 'bob'
+    expect([create.value, read.value]).toEqual([false, true])
   })
 
   // Vue does not cache a computed during SSR, so each read after a write builds the source's map again.
@@ -204,7 +222,7 @@ describe('provideAccess follows the source it is given', () => {
     expect([shimmed.can('delete', 'post'), shimmed.can('delete', 'post')]).toEqual([false, false])
   })
 
-  it('after update(), an equal map from another object keeps only what both grant, and other entries win', () => {
+  it('after update(), every later map from the source is granted only where the update grants too', () => {
     const first = { 'manage:team': true, 'read:post': true }
     const source = shallowRef<Record<string, boolean>>(first)
     const state = provided(source)
@@ -214,14 +232,11 @@ describe('provideAccess follows the source it is given', () => {
     const create = can('create', 'post')
     state.update({ 'read:post': true, 'create:post': true })
     expect([manage.value, read.value, create.value]).toEqual([false, true, true])
-    // A rebuild, or another subject with an equal map: the grant the update added for the last one does not carry.
+    // The grant the update added beyond the source lasts only until the source reruns.
     source.value = { ...first }
     expect([manage.value, read.value, create.value]).toEqual([false, true, false])
-    // Other entries: the source answers, and the update is gone for good.
-    source.value = { 'manage:team': true }
-    expect([manage.value, read.value, create.value]).toEqual([true, false, false])
-    source.value = { ...first }
-    expect([manage.value, read.value, create.value]).toEqual([true, true, false])
+    source.value = { 'create:post': true, 'manage:team': true }
+    expect([manage.value, read.value, create.value]).toEqual([false, false, true])
 
     const live = reactive<Record<string, boolean>>({ 'manage:team': true })
     const followed = provided(live)
@@ -229,7 +244,7 @@ describe('provideAccess follows the source it is given', () => {
     followed.update({})
     expect(liveAllowed.value).toBe(false)
     live['read:post'] = true
-    expect(liveAllowed.value).toBe(true)
+    expect(liveAllowed.value).toBe(false)
   })
 
   it('a plain map is still read once, as before', () => {
