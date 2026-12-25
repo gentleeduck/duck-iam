@@ -40,7 +40,16 @@ Modern ABAC/RBAC access control engine. Framework-agnostic core with integration
 Use `createIam` with `as const` arrays for full type safety. Every builder method constrains actions, resources, roles, and scopes at compile time.
 
 ```ts
-import { createIam } from '@gentleduck/iam'
+import { createIam, type DotPath } from '@gentleduck/iam'
+
+// The fields your conditions read. It types every dot-path below.
+interface AppContext extends DotPath.IDefaultContext {
+  subject: { id: string; roles: string[]; attributes: { department: string; status: 'active' | 'banned' } }
+  resource: { type: 'post' | 'comment' | 'user'; id?: string; attributes: { ownerId: string } }
+  // The engine sets neither field. Pass them in, on the business's clock: dayOfWeek is 0 (Sunday) to 6.
+  environment: { hour: number; dayOfWeek: number }
+  scope: string
+}
 
 const access = createIam({
   actions: ['create', 'read', 'update', 'delete', 'publish'] as const,
@@ -91,14 +100,16 @@ const admin = access.defineRole('admin')
 ### 3. Define Policies (ABAC)
 
 ```ts
-const weekendDeny = access.definePolicy('deny-weekends')
-  .name('Deny on Weekends')
-  .algorithm('deny-overrides')
-  .rule('r-deny-weekends', r => r
-    .deny()
+// No writes on weekends. Written as an allow on weekdays: a policy that covers a write and allows nothing denies it,
+// so this denies the weekend and a check that carries no dayOfWeek. A deny on [0, 6] alone would deny every write,
+// every day, and a deny with an allow for the rest would let a check with no dayOfWeek through.
+const weekdayWrites = access.definePolicy('weekday-writes')
+  .name('Writes on weekdays only')
+  .rule('allow-weekday-writes', r => r
+    .allow()
     .on('create', 'update', 'delete')
-    .of('*')
-    .when(w => w.env('dayOfWeek', 'in', [0, 6]))
+    .of('post', 'comment', 'user')
+    .when(w => w.in('environment.dayOfWeek', [1, 2, 3, 4, 5]))
   )
   .build()
 
@@ -199,7 +210,7 @@ The `When` builder is used inside `.when()`, `.whenAny()`, and `.grantWhen()` ca
 import { IamMemoryAdapter } from '@gentleduck/iam/adapters/memory'
 
 const adapter = new IamMemoryAdapter({
-  policies: [weekendDeny, ownerPolicy],
+  policies: [weekdayWrites, ownerPolicy],
   roles: [viewer, editor, admin],
   assignments: { 'user-1': ['editor'], 'user-2': ['viewer'] },
   attributes: { 'user-1': { department: 'engineering' } },

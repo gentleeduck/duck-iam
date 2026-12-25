@@ -5,7 +5,11 @@ import { describe, expect, it } from 'vitest'
 import { OPTIONAL_METHODS } from '../adapters/__compliance__/optional-support'
 import { IamMemoryAdapter } from '../adapters/memory'
 import { createIam, definePolicy, defineRole, defineRule, IamEngine } from '../core'
+import type { AccessControl } from '../core/types'
 import { validatePolicy } from '../core/validate'
+
+type AccessPolicy = AccessControl.IPolicy<string, string, string>
+
 import { IAM_UNKNOWN_ACTION, IAM_UNKNOWN_RESOURCE, iamDefaultCsrfCheck } from '../server/generic'
 
 // Pins doc prose to the code it describes, so drift fails a test instead of shipping.
@@ -1490,5 +1494,36 @@ describe('the adapter migration recipe keeps each grant window and attributes', 
     )
     expect(loop).toContain('attributes: attributes ?? undefined')
     expect(loop).toContain('if (expiresAt !== undefined && expiresAt.getTime() <= now) continue')
+  })
+})
+
+// The skill's weekend policy was a deny on [0, 6] alone. A policy that covers a write and allows nothing denies it, so
+// it denied every create, update and delete for everyone, every day.
+describe("the skill's weekend policy denies only the weekend", () => {
+  it('allows a weekday write, and denies a weekend one and one with no dayOfWeek', async () => {
+    const skill = read('skills/duck-iam/SKILL.md')
+    const code = codeBlocks(skill).find((c) => c.includes("access.definePolicy('owner-access')")) ?? ''
+    const access = createIam({
+      actions: ['create', 'read', 'update', 'delete', 'publish'],
+      resources: ['post', 'comment', 'user'],
+      roles: ['editor'],
+    })
+    const [writes] = new Function('access', `${code}\nreturn [weekdayWrites]`)(access) as [AccessPolicy]
+    const engine = access.createEngine({
+      adapter: new IamMemoryAdapter({
+        roles: [access.defineRole('editor').grant('create', 'post').build()],
+        policies: [writes],
+        assignments: { 'user-1': ['editor'] },
+      }),
+    })
+    const create = (environment: Record<string, unknown>) =>
+      engine.can('user-1', 'create', { type: 'post', attributes: {} }, environment)
+    expect(await create({ dayOfWeek: 1 })).toBe(true)
+    expect(await create({ dayOfWeek: 5 })).toBe(true)
+    expect(await create({ dayOfWeek: 6 })).toBe(false)
+    expect(await create({ dayOfWeek: 0 })).toBe(false)
+    expect(await create({})).toBe(false)
+    expect(skill).toContain('policies: [weekdayWrites, ownerPolicy]')
+    expect(skill).toMatch(/interface AppContext extends DotPath\.IDefaultContext/)
   })
 })
