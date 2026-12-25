@@ -226,7 +226,7 @@ app.post('/teams/:team/documents', async (req, res) => {
 })
 ```
 
-`createIamSubjectCan(engine, subjectId, environment?)` returns `(action, resourceType, resourceId?, scope?, attributes?) => Promise<boolean>` - the terse form for handler-level checks. `generateIamPermissionMap(engine, subjectId, checks, environment?)` is the other generic helper; it is a thin pass-through to `engine.permissions()`.
+`createIamSubjectCan(engine, subjectId, environment?)` returns `(action, resourceType, resourceId?, scope?, attributes?) => Promise<boolean>` - the terse form for handler-level checks. `generateIamPermissionMap(engine, subjectId, checks, environment?)` is the other generic helper; it is a thin pass-through to `engine.permissions()`. Both refuse an environment that holds a `scope` with `IAM_VALIDATION_FAILED`: pass the scope as its own argument, or a check made with it runs unscoped.
 
 ## The permissions endpoint
 
