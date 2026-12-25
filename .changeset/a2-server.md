@@ -126,3 +126,10 @@ rule, now throws `IAM_SERVER_OPTION_INVALID` (`reason: 'unknown-option'`) when i
 it was likely meant as. Options that are not an object are refused too. `@IamAuthorize` still keeps keys of your own,
 but refuses a near miss of the four it reads, such as `actions` or `type`, which read as no action and let the method's
 own action apply. If your app fails to start after the upgrade, rename the key the error names.
+
+**`checkIamAccess` takes its tail by name.** This is a weakness that 6.0.0 has. Its tail was four positional
+arguments, so attributes moved one place left landed in the environment, and a scope written in the id's place was
+taken as the id. Both compiled, and the deny they carried was lost. Pass `{ resourceId, scope, environment,
+attributes }` as the fifth argument; the positional form still works and is deprecated. A scope inside the
+environment no longer compiles, and the Next integration refuses one at run time with `IAM_VALIDATION_FAILED`, since
+no grant and no rule on `scope` read it there. If a call starts to fail, move the scope out of the environment.

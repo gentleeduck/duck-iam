@@ -19,7 +19,8 @@ interface IWhere {
 
 /**
  * Refuses options that are not an object, and an option key the setup does not read, naming the nearest one it does.
- * It runs once, when the guard, the middleware or the router is built, never per request.
+ * It runs once, when the guard, the middleware or the router is built, and on each `checkIamAccess` call with a named
+ * tail, where it allocates nothing unless it refuses.
  * SECURITY: a misspelt key, such as `getAttributes` for `getResourceAttributes`, or one borrowed from the sister gate,
  * was ignored, and the default it left in place could allow: with no attributes, a deny that reads them never fires.
  * TypeScript catches such a key only in an object literal written at the call, and JavaScript never.
@@ -39,8 +40,10 @@ export function iamAssertKnownOptions(opts: unknown, known: object, where: IWher
       reason: 'not-an-object',
     })
   }
-  for (const key of Object.keys(opts)) {
-    if (Object.hasOwn(known, key)) continue
+  // A `for...in` with an own-key test, not `Object.keys`, so a call that passes allocates nothing: `checkIamAccess` runs
+  // this on every call.
+  for (const key in opts) {
+    if (!Object.hasOwn(opts, key) || Object.hasOwn(known, key)) continue
     const nearest = nearestKey(key, Object.keys(known))
     throwIamError('IAM_SERVER_OPTION_INVALID', {
       detail: `${path} has no option ${JSON.stringify(key)}${nearest === undefined ? '' : `; did you mean ${JSON.stringify(nearest)}?`}`,

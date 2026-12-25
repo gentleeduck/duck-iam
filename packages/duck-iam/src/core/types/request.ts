@@ -65,6 +65,12 @@ export namespace IamRequest {
      * Set it in tests or a `beforeEvaluate` hook to pin the clock.
      */
     readonly now?: number
+    /**
+     * Not an environment key: the scope is its own argument, as in `engine.can(subject, action, resource, environment,
+     * scope)`. SECURITY: a scope put here is read by no grant and no rule on `scope`, so the check runs unscoped and a
+     * deny the scope carried is lost. The server integrations refuse one at run time too.
+     */
+    readonly scope?: never
     readonly [key: string]: IamPrimitives.AttributeValue | undefined
   }
 

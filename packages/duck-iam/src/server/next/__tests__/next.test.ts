@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamEngine } from '../../../core/engine'
 import { hasIamErrorCode } from '../../../core/errors'
-import type { AccessControl } from '../../../core/types'
+import type { AccessControl, IamRequest } from '../../../core/types'
 import type { IamAdminAudit } from '../../generic'
 import { iamExtractEnvironment } from '../../generic'
 import {
@@ -195,6 +195,85 @@ describe('checkIamAccess', () => {
       'org-1',
     )
     can.mockRestore()
+  })
+
+  // SECURITY: the tail was eight positional arguments, so attributes dropped one place into the environment, and a
+  // scope into the id, compiled and lost the deny they carried. The tail can now be named.
+  it('takes its tail by name, and hands each part to the engine where it belongs', async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can').mockResolvedValue(true)
+    const result = await checkIamAccess(engine, 'user-1', 'update', 'post', {
+      attributes: { ownerId: 'user-2' },
+      environment: { ip: '10.0.0.1' },
+      resourceId: 'res-id',
+      scope: 'org-1' as Scope,
+    })
+    expect(result).toBe(true)
+    expect(can).toHaveBeenCalledWith(
+      'user-1',
+      'update',
+      { type: 'post', id: 'res-id', attributes: { ownerId: 'user-2' } },
+      { ip: '10.0.0.1' },
+      'org-1',
+    )
+    can.mockRestore()
+  })
+
+  it.each([
+    ['a tail key it does not read', { attrs: { ownerId: 'user-2' } }, [], 'IAM_SERVER_OPTION_INVALID'],
+    ['a named tail beside positional arguments', { resourceId: 'res-id' }, ['org-1'], 'IAM_SERVER_OPTION_INVALID'],
+  ])('refuses %s', async (_label, tail, rest, code) => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    const call = Reflect.apply(checkIamAccess, undefined, [engine, 'user-1', 'read', 'post', tail, ...rest])
+    await expect(call).rejects.toMatchObject({ code })
+    expect(can).not.toHaveBeenCalled()
+  })
+
+  // SECURITY: a scope put in the environment is read by no grant and no rule on `scope`, so the check ran unscoped.
+  it.each([
+    [
+      'positional',
+      (engine: IamEngine) =>
+        checkIamAccess(engine, 'user-1', 'read', 'post', undefined, undefined, { scope: 'org-1' } as never),
+    ],
+    [
+      'named',
+      (engine: IamEngine) =>
+        checkIamAccess(engine, 'user-1', 'read', 'post', { environment: { scope: 'org-1' } as never }),
+    ],
+  ])('refuses a scope inside the environment, %s', async (_label, check) => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    await expect(check(engine as never)).rejects.toMatchObject({ code: 'IAM_VALIDATION_FAILED' })
+    expect(can).not.toHaveBeenCalled()
+  })
+
+  it('refuses a scope inside the environment when the handler and the middleware read it', async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    const getEnvironment = () => ({ scope: 'org-1' }) as never
+    const wrapped = withIamAccess(engine, 'read', 'post', async () => Response.json({}), {
+      getEnvironment,
+      getUserId: () => 'user-1',
+    })
+    expect((await wrapped(makeRequest(), { params: {} })).status).toBe(500)
+    const mw = createIamNextMiddleware(engine, {
+      getEnvironment,
+      getUserId: () => 'user-1',
+      rules: [{ action: 'read', pattern: '/', resource: 'post' }],
+    })
+    expect((await mw(makeRequest()))?.status).toBe(500)
+    await expect(
+      getIamPermissions(engine, 'user-1', [{ action: 'read', resource: 'post' }], getEnvironment()),
+    ).rejects.toMatchObject({ code: 'IAM_VALIDATION_FAILED' })
+    expect(can).not.toHaveBeenCalled()
+  })
+
+  it('types a scope inside the environment as an error', () => {
+    // @ts-expect-error: the scope is its own argument, not an environment key.
+    const environment: IamRequest.IEnvironment = { scope: 'org-1' }
+    expect(environment).toBeDefined()
   })
 })
 

@@ -178,6 +178,21 @@ export namespace IamNext {
   }
 
   /** Describes options for {@link createIamAdminHandlers}. `authorize` is required. */
+  /**
+   * The optional tail of {@link checkIamAccess}, by name: `checkIamAccess(engine, subjectId, action, resourceType,
+   * { resourceId, scope, environment, attributes })`.
+   */
+  export interface ICheckOptions<TScope extends string = string> {
+    /** The instance the check is about. */
+    readonly resourceId?: string
+    /** The scope the check runs under. */
+    readonly scope?: TScope
+    /** Request-level context, for rules on `environment.*`. */
+    readonly environment?: IamRequest.IEnvironment
+    /** The resource's own attributes, for rules on `resource.attributes.*`. */
+    readonly attributes?: Readonly<IamPrimitives.Attributes>
+  }
+
   export interface IAdminOptions extends IamAdminAudit.IOptions {
     /** Required. Runs before every admin handler (read or write). */
     authorize: IAdminAuthorize
@@ -289,6 +304,7 @@ export function withIamAccess<
         : {}
       let environment = getEnvironment(req)
       if (isThenable(environment)) environment = await environment
+      refuseScopeInEnvironment(environment)
       return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, environment, scope)
     })
     if (result.phase === 'unauthorized') {
@@ -306,15 +322,37 @@ export function withIamAccess<
 }
 
 /**
- * Whether `subjectId` can perform `(action, resourceType)`, for Server Components and server actions.
+ * Whether `subjectId` can perform `(action, resourceType)`, for Server Components and server actions. Name the
+ * optional tail: `checkIamAccess(engine, subjectId, 'update', 'post', { resourceId, environment, attributes })`.
  *
  * SECURITY: `environment` and `attributes` default to absent, so a rule reading `environment.*` or
- * `resource.attributes.*` cannot fire unless this call passes them.
+ * `resource.attributes.*` cannot fire unless this call passes them. A tail key it does not read, and a scope inside
+ * the environment, are refused, since each lost the deny it carried.
  *
  * @template TAction - Constrains valid action strings.
  * @template TResource - Constrains valid resource strings.
  * @template TRole - Constrains valid role strings.
  * @template TScope - Constrains valid scope strings.
+ * @throws `IAM_SERVER_OPTION_INVALID` (`reason: 'unknown-option'`) for a tail key it does not read, or a named tail
+ *   beside positional arguments; `IAM_VALIDATION_FAILED` for a scope inside the environment. The promise rejects.
+ */
+export async function checkIamAccess<
+  TAction extends string = string,
+  TResource extends string = string,
+  TRole extends string = string,
+  TScope extends string = string,
+>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  subjectId: string,
+  action: TAction,
+  resourceType: TResource,
+  options?: IamNext.ICheckOptions<NoInfer<TScope>>,
+): Promise<boolean>
+/**
+ * The positional form, kept for 6.0.0 callers.
+ * @deprecated Name the tail: `checkIamAccess(engine, subjectId, action, resourceType, { resourceId, scope,
+ * environment, attributes })`. Positionally, attributes dropped one place into the environment, or a scope put in the
+ * id, compile, and the deny they carried is lost.
  */
 export async function checkIamAccess<
   TAction extends string = string,
@@ -330,18 +368,69 @@ export async function checkIamAccess<
   scope?: TScope,
   environment?: IamRequest.IEnvironment,
   attributes?: Readonly<IamPrimitives.Attributes>,
+): Promise<boolean>
+export async function checkIamAccess<
+  TAction extends string = string,
+  TResource extends string = string,
+  TRole extends string = string,
+  TScope extends string = string,
+>(
+  engine: IamEngine<TAction, TResource, TRole, TScope, AccessControl.Mode>,
+  subjectId: string,
+  action: TAction,
+  resourceType: TResource,
+  tail?: string | IamNext.ICheckOptions<TScope>,
+  scopeArg?: TScope,
+  environmentArg?: IamRequest.IEnvironment,
+  attributesArg?: Readonly<IamPrimitives.Attributes>,
 ): Promise<boolean> {
+  let resourceId: unknown = tail
+  let scope = scopeArg
+  let environment = environmentArg
+  let attributes = attributesArg
+  if (typeof tail === 'object' && tail !== null) {
+    if (scopeArg !== undefined || environmentArg !== undefined || attributesArg !== undefined) {
+      throwIamError('IAM_SERVER_OPTION_INVALID', {
+        detail: 'checkIamAccess takes its tail by name or by place, not both: put every part in the object',
+        fn: 'checkIamAccess',
+        framework: 'next',
+        option: 'options',
+        reason: 'named-and-positional',
+      })
+    }
+    iamAssertKnownOptions(tail, CHECK_OPTIONS, { fn: 'checkIamAccess', framework: 'next', path: 'options' })
+    resourceId = tail.resourceId
+    scope = tail.scope
+    environment = tail.environment
+    attributes = tail.attributes
+  }
+  refuseScopeInEnvironment(environment)
   return engine.can(
     subjectId,
     action,
     {
       type: resourceType,
-      id: resourceId,
+      id: resourceId as string | undefined,
       attributes: attributes ?? {},
     },
     environment,
     scope,
   )
+}
+
+/**
+ * Refuses an environment that names a scope.
+ * SECURITY: the scope is its own argument. One put in the environment is read by no grant and no rule on `scope`, so
+ * the check ran unscoped, and a deny the scope carried was lost. The type refuses `{ scope }` as an environment too.
+ * @throws `IAM_VALIDATION_FAILED`.
+ */
+function refuseScopeInEnvironment(environment: unknown): void {
+  if (typeof environment === 'object' && environment !== null && Reflect.get(environment, 'scope') !== undefined) {
+    throwIamError('IAM_VALIDATION_FAILED', {
+      kind: 'request',
+      issues: ['environment.scope: the scope is its own argument, not an environment key; pass it as scope'],
+    })
+  }
 }
 
 /**
@@ -366,6 +455,7 @@ export async function getIamPermissions<
   checks: readonly IamClient.IPermissionCheck<TAction, TResource, TScope>[],
   environment?: IamRequest.IEnvironment,
 ): Promise<AccessControl.ModePermissionMap<TMode, TAction, TResource, TScope>> {
+  refuseScopeInEnvironment(environment)
   return generateIamPermissionMap(engine, subjectId, checks, environment)
 }
 
@@ -586,6 +676,7 @@ export function createIamNextMiddleware<
         const attributes = getResourceAttributes ? await getResourceAttributes(req, { ...ruleCtx, resourceId }) : {}
         let environment = getEnvironment(req)
         if (isThenable(environment)) environment = await environment
+        refuseScopeInEnvironment(environment)
         const allowed = await engine.can(
           userId,
           action,
@@ -899,4 +990,10 @@ const ADMIN_OPTIONS: IamKnownOptions<IamNext.IAdminOptions> = {
   onError: true,
   onUnauthorized: true,
   redactPath: true,
+}
+const CHECK_OPTIONS: IamKnownOptions<IamNext.ICheckOptions> = {
+  attributes: true,
+  environment: true,
+  resourceId: true,
+  scope: true,
 }

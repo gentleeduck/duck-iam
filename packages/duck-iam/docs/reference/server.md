@@ -556,11 +556,11 @@ export const DELETE = withIamAccess(
 ### 6.2 Server Components — `checkIamAccess` and `getIamPermissions`
 
 ```ts
-const canEdit = await checkIamAccess(engine, session.userId, 'update', 'post', post.id)
+const canEdit = await checkIamAccess(engine, session.userId, 'update', 'post', { resourceId: post.id })
 const perms   = await getIamPermissions(engine, session.userId, [{ action: 'update', resource: 'post' }])
 ```
 
-Both take the environment: `checkIamAccess(engine, subjectId, action, resource, resourceId?, scope?, environment?, attributes?)` and `getIamPermissions(engine, subjectId, checks, environment?)`. A Server Component has no `Request` to derive one from, so build it from `headers()` yourself. Omit it and only `environment.now`, injected by the engine, is available, so a rule keyed on `environment.userAgent`, `environment.ip` or a custom key reads as a non-match — a deny on the environment is inert here while the same policy fires in middleware. `attributes` is the same story for the row; see §2.6.
+Both take the environment: `checkIamAccess(engine, subjectId, action, resource, { resourceId?, scope?, environment?, attributes? }?)` and `getIamPermissions(engine, subjectId, checks, environment?)`. The positional tail, `resourceId?, scope?, environment?, attributes?`, is a deprecated overload: attributes moved one place left land in the environment, and a scope in the id, without an error. The named tail is checked by `iamAssertKnownOptions` (`CHECK_OPTIONS`), and mixing it with positional arguments throws `IAM_SERVER_OPTION_INVALID` (`reason: 'named-and-positional'`). `IamRequest.IEnvironment` types `scope` as `never`, and `refuseScopeInEnvironment` throws `IAM_VALIDATION_FAILED` for an environment that holds one, in `checkIamAccess`, `getIamPermissions`, `withIamAccess` and `createIamNextMiddleware`. A Server Component has no `Request` to derive one from, so build it from `headers()` yourself. Omit it and only `environment.now`, injected by the engine, is available, so a rule keyed on `environment.userAgent`, `environment.ip` or a custom key reads as a non-match — a deny on the environment is inert here while the same policy fires in middleware. `attributes` is the same story for the row; see §2.6.
 
 ### 6.3 Edge Middleware — `createIamNextMiddleware`
 

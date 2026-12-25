@@ -258,6 +258,7 @@ export interface IEnvironment {
   readonly userAgent?: string
   readonly timestamp?: number
   readonly now?: number
+  readonly scope?: never
   readonly [key: string]: IamPrimitives.AttributeValue | undefined
 }
 
@@ -277,6 +278,7 @@ export interface IAccessRequest<TAction, TResource, TScope> {
 | `IScopedRole.attributes` | yes | Per-*assignment* attributes, distinct from `ISubject.attributes` which describe the subject globally. Undefined when the store carries none |
 | `IResource.id` | yes | The check is about the resource *type*, not one instance |
 | `IEnvironment.now` | yes | **Auto-injected by the engine as `Date.now()` when absent** (`ensureEnvNow`, `engine.libs.ts`), so `before` / `after` and `$environment.now` always resolve. An explicit `now` is never overwritten — pin it in tests or a `beforeEvaluate` hook |
+| `IEnvironment.scope` | — | Typed `never`, so `{ scope }` as an environment does not compile. The scope is `IAccessRequest.scope`, its own argument to `engine.can`; one put in the environment is read by no grant and no rule on `scope`. The Next integration also refuses one at run time |
 | `IAccessRequest.scope` | yes | An unscoped request. Only globally-scoped grants and role-declared-`'*'` grants answer it |
 | `IAccessRequest.environment` | yes | Only `now` is injected; every other environment path resolves to `null` |
 

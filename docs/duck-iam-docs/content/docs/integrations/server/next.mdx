@@ -256,8 +256,8 @@ async function PostActions({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
   const userId = (await auth())?.user?.id ?? ''
   const [canEdit, canDelete] = await Promise.all([
-    checkIamAccess(engine, userId, 'update', 'post', id),
-    checkIamAccess(engine, userId, 'delete', 'post', id),
+    checkIamAccess(engine, userId, 'update', 'post', { resourceId: id }),
+    checkIamAccess(engine, userId, 'delete', 'post', { resourceId: id }),
   ])
 
   return (
@@ -285,10 +285,16 @@ When a rule reads the request or the record, pass both:
 import { headers } from 'next/headers'
 
 const environment = { userAgent: (await headers()).get('user-agent') ?? undefined }
-const canEdit = await checkIamAccess(engine, userId, 'update', 'post', post.id, undefined, environment, {
-  ownerId: post.ownerId,
+const canEdit = await checkIamAccess(engine, userId, 'update', 'post', {
+  attributes: { ownerId: post.ownerId },
+  environment,
+  resourceId: post.id,
 })
 ```
+
+Name the tail, `{ resourceId, scope, environment, attributes }`, rather than passing it by place. The positional form, `checkIamAccess(engine, userId, 'update', 'post', post.id, undefined, environment, attributes)`, still works but is deprecated: a page with no environment that moves the attributes one place left puts them in the environment, and a scope written where the id goes is taken as the id. Both compile, and the deny they carried is lost. A key the named tail does not read, such as `attrs`, and a named tail beside positional arguments throw `IAM_SERVER_OPTION_INVALID`.
+
+The scope is never an environment key. `{ scope: 'org-1' }` as an environment no longer compiles, and `checkIamAccess`, `getIamPermissions`, `withIamAccess` and `createIamNextMiddleware` refuse an environment that holds a `scope` with `IAM_VALIDATION_FAILED`: up to 6.0.0 such a scope was read by no grant and no rule on `scope`, so the check ran unscoped.
 
 An empty `userId` returns `false` rather than throwing, because `engine.can()` rejects a subject id that is not a string, is empty, or exceeds 1024 characters.
 
@@ -616,7 +622,7 @@ Rate limiting is out of scope; put it in `middleware.ts` in front of `/api/admin
 | Export | Kind | Purpose |
 | --- | --- | --- |
 | `withIamAccess(engine, action, resourceType, handler, opts?)` | function | Route-handler wrapper; `getUserId` required |
-| `checkIamAccess(engine, subjectId, action, resourceType, resourceId?, scope?, environment?, attributes?)` | function | Boolean check for server components and actions |
+| `checkIamAccess(engine, subjectId, action, resourceType, { resourceId?, scope?, environment?, attributes? }?)` | function | Boolean check for server components and actions |
 | `getIamPermissions(engine, subjectId, checks, environment?)` | function | Permission map for client hydration |
 | `createIamNextMiddleware(engine, opts)` | function | `(req) => Response \| null` for `middleware.ts` |
 | `createIamAdminHandlers(engine, opts)` | function | Six pre-bound admin route handlers |
