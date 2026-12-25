@@ -1297,7 +1297,7 @@ exists. `setInvalidator(invalidator | null)` (`engine.ts`) closes that gap:
 const engine = new IamEngine({ adapter })   // at import time
 // …later, once the client exists
 engine.setInvalidator(
-  createIamRedisInvalidator({ client: redis, secret: process.env.IAM_INVALIDATOR_SECRET }),
+  createIamRedisInvalidator({ client: redis, secret: process.env.IAM_INVALIDATE_SECRET }),
 )
 ```
 

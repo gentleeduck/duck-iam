@@ -933,3 +933,20 @@ describe("core-evaluate.md's worked example A keeps the tenant guard", () => {
     expect(text).toContain('so `*`/`*` here would allow every request inside a tenant')
   })
 })
+
+// A replica wired from core-engine.md's setInvalidator sample read IAM_INVALIDATOR_SECRET, which the fleet never
+// sets, so it signed nothing and its peers dropped its revokes until cacheTTL.
+describe('every doc reads the invalidator secret from one variable', () => {
+  it('names IAM_INVALIDATE_SECRET, never IAM_INVALIDATOR_SECRET', async () => {
+    const stale: string[] = []
+    for (const dir of ['packages/duck-iam/docs', 'docs/duck-iam-docs/content/docs', 'skills']) {
+      for await (const f of glob('**/*.{md,mdx}', { cwd: join(REPO, dir) })) {
+        if (read(dir, f).includes('IAM_INVALIDATOR_SECRET')) stale.push(`${dir}/${f}`)
+      }
+    }
+    expect(stale).toEqual([])
+    expect(read('packages/duck-iam/docs/reference/core-engine.md')).toContain(
+      'createIamRedisInvalidator({ client: redis, secret: process.env.IAM_INVALIDATE_SECRET })',
+    )
+  })
+})
