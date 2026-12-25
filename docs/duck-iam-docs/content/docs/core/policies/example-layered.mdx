@@ -134,9 +134,18 @@ const businessHours = access
       .priority(50)
       .when((w) => w.or((o) => o.env('hour', 'lt', 9).env('hour', 'gte', 17))),
   )
-  .rule('allow-in-hours', (r) => r.allow().on('*').of('*').priority(10))
+  .rule('allow-in-hours', (r) =>
+    r
+      .allow()
+      .on('*')
+      .of('*')
+      .priority(10)
+      .when((w) => w.env('hour', 'gte', 9).env('hour', 'lt', 17)),
+  )
   .build()
 ```
+
+`allow-in-hours` carries the hours too, so a write whose check has no `hour` matches no rule and the policy votes `defaultEffect`, a deny. Without that condition, `deny-off-hours` would not fire on it, since `hour lt 9` and `hour gte 17` are both false when there is no `hour`, and the catch-all would allow it. The server integrations send no `hour`: add it in `getEnvironment` or the [`beforeEvaluate` hook](/duck-iam/advanced/engine/hooks#beforeevaluate), on the business's clock.
 
 `target({ actions })` makes the whole policy NotApplicable for `read`, so reads never consult it - the explain trace below shows that as `not applicable to this request`. The three priorities are explicit and distinct, which is what makes `first-match` read top-to-bottom. See [targets](/duck-iam/core/policies/targets) and [combining algorithms](/duck-iam/core/policies/combining-algorithms#first-match).
 
@@ -222,6 +231,7 @@ Every request below carries scope `org-alpha` unless the row says otherwise, and
 | 7 | `u-ed` | `delete` its own post, `hour: 14` | **allow** | `isOwner()` held, so the guardrail did not fire |
 | 8 | `u-sus` (suspended editor) | `read` post, `hour: 14` | **deny** | `content-guardrails` / `block-suspended` |
 | 9 | `u-ed` | `update` a post with `locked: true` | **deny** | `content-guardrails` / `cross-department-edit` |
+| 10 | `u-ed` | `update` post, no `hour`, `org-alpha` | **deny** | `business-hours`: no rule matched, `defaultEffect` |
 
 Row 4 is the payoff of `target({ actions })` on `business-hours`: reads are untouched by the hours policy even at 22:00. Row 9 shows the nested `and()` doing its work - the subject is in the right department but the resource is locked, so the second alternative inside the `not()` group fails and the deny fires.
 
@@ -259,7 +269,7 @@ DENIED: "u-ed" attempting update on post [scope: org-alpha]
   Roles: [editor, viewer]
   __rbac__ [allow-overrides]: Allowed by rule "__rbac__#6" (1/17 rules matched)
   content-guardrails [deny-overrides]: Allowed by rule "allow-otherwise" (1/4 rules matched)
-  business-hours [first-match]: First match: rule "deny-off-hours" (deny) (2/3 rules matched)
+  business-hours [first-match]: First match: rule "deny-off-hours" (deny) (1/3 rules matched)
   tenant-isolation [highest-priority]: Highest priority: rule "same-tenant" (p=10) (1/2 rules matched)
   Result: First match: rule "deny-off-hours" (deny)
 ```

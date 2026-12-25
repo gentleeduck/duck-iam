@@ -3,6 +3,8 @@ import { glob } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { OPTIONAL_METHODS } from '../adapters/__compliance__/optional-support'
+import { IamMemoryAdapter } from '../adapters/memory'
+import { createIam, definePolicy } from '../core'
 import { IAM_UNKNOWN_ACTION, IAM_UNKNOWN_RESOURCE, iamDefaultCsrfCheck } from '../server/generic'
 
 // Pins doc prose to the code it describes, so drift fails a test instead of shipping.
@@ -1059,5 +1061,103 @@ describe("the course's suspension exercise reaches every write", () => {
     expect(exercise).toContain("r.deny().on('create', 'update', 'delete', 'share', 'archive').of('document')")
     expect(exercise).toMatch(/to `document-lifecycle`/)
     expect(exercise).toMatch(/nor create one/)
+  })
+})
+
+// SECURITY: the cross-policy page's layering samples ended in `r.allow().on('*').of('*')`. The roles vote only on a pair
+// some role grants, so on any other pair that allow was the only vote, and a subject with no role read the billing. The
+// hours samples, there and on the targets and layered pages, denied the night and allowed the rest, so a check with no
+// `hour`, which is every check the server integrations make, was allowed at any time.
+describe('the layering samples grant nothing the roles do not, and refuse a check with no hour', () => {
+  // The quick start's access config and roles (guides/index.mdx, steps 2 and 3), which the cross-policy page names.
+  const access = createIam({
+    actions: ['create', 'read', 'update', 'delete', 'manage'],
+    resources: ['post', 'comment', 'user', 'team', 'billing'],
+    roles: ['viewer', 'editor', 'moderator', 'admin'],
+  })
+  const viewer = access.defineRole('viewer').grantRead('post', 'comment').build()
+  const editor = access
+    .defineRole('editor')
+    .inherits('viewer')
+    .grant('create', 'post')
+    .grant('update', 'post')
+    .grant('create', 'comment')
+    .grant('update', 'comment')
+    .build()
+  const moderator = access.defineRole('moderator').inherits('editor').grant('delete', 'post').grant('delete', 'comment')
+  const admin = access
+    .defineRole('admin')
+    .inherits('moderator')
+    .grantCRUD('user')
+    .grant('manage', 'team')
+    .grant('manage', 'billing')
+    .build()
+  const roles = [viewer, editor, moderator.build(), admin]
+
+  /** The sample that holds `marker`, run as printed: the policies it declares under `names`. */
+  function sample(page: string, marker: string, names: string[], scope: Record<string, unknown>): unknown[] {
+    const code = codeBlocks(read('docs/duck-iam-docs/content/docs', page)).find((c) => c.includes(marker))
+    expect(code, `${page}: no sample holds ${marker}`).toBeDefined()
+    const body = (code ?? '').replace(/^import .*$/gm, '')
+    return new Function(...Object.keys(scope), `${body}\nreturn [${names.join(', ')}]`)(...Object.values(scope))
+  }
+  const engineOf = (policies: unknown[]) =>
+    access.createEngine({
+      adapter: new IamMemoryAdapter({
+        roles,
+        policies: policies as never,
+        assignments: { 'user-bob': ['editor'] },
+      }),
+    })
+  const post = { type: 'post' as const, attributes: {} }
+
+  it('cross-policy.mdx: the two layers allow no pair the roles leave out, and no write without an hour', async () => {
+    const engine = engineOf(
+      sample('core/cross-policy.mdx', "definePolicy('business-hours')", ['businessHours', 'contentSafety'], {
+        definePolicy,
+      }),
+    )
+    expect(await engine.can('user-bob', 'update', post, { hour: 12 })).toBe(true)
+    expect(await engine.can('user-bob', 'update', post, { hour: 3 })).toBe(false)
+    expect(await engine.can('user-bob', 'update', post)).toBe(false)
+    expect(await engine.can('nobody', 'read', { type: 'billing', attributes: {} })).toBe(false)
+    expect(await engine.can('nobody', 'delete', { type: 'team', attributes: {} }, { hour: 12 })).toBe(false)
+    const section = sectionOf(
+      read('docs/duck-iam-docs/content/docs/core/cross-policy.mdx'),
+      '## Strict AND in practice',
+    )
+    expect(section).toContain('title="A catch-all allow is a real grant"')
+    expect(section).not.toContain('That is what makes layering safe')
+    expect(section).toMatch(/getEnvironment: \(req\) => \(\{ \.\.\.iamExtractEnvironment\(req\), hour: /)
+  })
+
+  it('targets.mdx: write-restrictions refuses a write without an hour', async () => {
+    const engine = engineOf(
+      sample('core/policies/targets.mdx', "definePolicy('write-restrictions')", ['writePolicy'], { definePolicy }),
+    )
+    expect(await engine.can('user-bob', 'update', post, { hour: 12 })).toBe(true)
+    expect(await engine.can('user-bob', 'update', post, { hour: 22 })).toBe(false)
+    expect(await engine.can('user-bob', 'update', post)).toBe(false)
+  })
+
+  it('example-layered.mdx: business-hours refuses a write without an hour', async () => {
+    const layered = createIam({
+      actions: ['create', 'read', 'update', 'delete', 'publish'],
+      resources: ['post', 'comment'],
+      roles: ['editor'],
+    })
+    const [hours] = sample('core/policies/example-layered.mdx', "definePolicy('business-hours')", ['businessHours'], {
+      access: layered,
+    })
+    const engine = layered.createEngine({
+      adapter: new IamMemoryAdapter({
+        roles: [layered.defineRole('editor').grantCRUD('post').build()],
+        policies: [hours as never],
+        assignments: { 'u-ed': ['editor'] },
+      }),
+    })
+    expect(await engine.can('u-ed', 'update', post, { hour: 14 })).toBe(true)
+    expect(await engine.can('u-ed', 'update', post, { hour: 22 })).toBe(false)
+    expect(await engine.can('u-ed', 'update', post)).toBe(false)
   })
 })

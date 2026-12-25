@@ -100,23 +100,28 @@ With the default, a request must satisfy every policy that has an opinion about 
     AND --> W["From 9:00: allowed"]
     AND --> E["Before 9:00: denied by business-hours"]`} />
 
-The `admin-only` policy targets `actions: ['admin:*']`, so it never applies to this request and never votes. That is what makes layering safe: adding a policy scoped to a different concern cannot accidentally deny everything else.
+The `admin-only` policy targets `actions: ['admin:*']`, so it never applies to this request and never votes. That is what lets layers sit side by side: a policy scoped to a different concern cannot deny everything else. A layer with an allow rule can still grant, as the callout below says.
+
+The two samples assume the [quick start's roles](/duck-iam/guides#step-3-define-roles), which grant every read and write on posts and comments, and nothing else on them:
 
 ```ts
 import { definePolicy } from '@gentleduck/iam'
 
 const businessHours = definePolicy('business-hours')
   .name('Business hours')
-  .target({ actions: ['create', 'update', 'delete'] })
-  .algorithm('first-match')
-  .rule('deny-off-hours', (r) =>
-    r.deny().on('create', 'update', 'delete').of('*').when((w) => w.env('hour', 'lt', 9)),
+  .target({ actions: ['create', 'update', 'delete'], resources: ['post', 'comment'] })
+  .rule('allow-in-hours', (r) =>
+    r
+      .allow()
+      .on('create', 'update', 'delete')
+      .of('post', 'comment')
+      .when((w) => w.env('hour', 'gte', 9).env('hour', 'lt', 18)),
   )
-  .rule('allow-in-hours', (r) => r.allow().on('*').of('*'))
   .build()
 
 const contentSafety = definePolicy('content-safety')
   .name('Content safety')
+  .target({ actions: ['read', 'create', 'update', 'delete'], resources: ['post', 'comment'] })
   .algorithm('deny-overrides')
   .rule('block-banned', (r) =>
     r.deny().on('*').of('*').when((w) => w.attr('banned', 'eq', true)),
@@ -124,11 +129,33 @@ const contentSafety = definePolicy('content-safety')
   .rule('owner-delete-only', (r) =>
     r.deny().on('delete').of('post').when((w) => w.not((n) => n.isOwner())),
   )
-  .rule('allow-rest', (r) => r.allow().on('*').of('*'))
+  .rule('allow-rest', (r) => r.allow().on('read', 'create', 'update', 'delete').of('post', 'comment'))
   .build()
 ```
 
-`allow-rest` is what makes `content-safety` say ALLOW. `block-banned` covers every action and resource, so the policy applies to every request, and without a rule that allows the rest it would vote `defaultEffect`: a deny for everybody.
+`business-hours` allows a write from 9:00 to 18:00 and has no deny rule. A write it covers outside those hours matches no rule, so the policy votes `defaultEffect`, a deny. So does a check that carries no `hour`. A deny rule for the night with an allow for the rest would let that check through, because `hour lt 9` is false when there is no `hour`.
+
+`allow-rest` is what makes `content-safety` say ALLOW. `block-banned` covers every action and resource the target admits, and without a rule that allows the rest the policy would vote `defaultEffect` there: a deny for everybody.
+
+<Callout tone="warning" title="A catch-all allow is a real grant">
+  The roles vote only on an action and resource that at least one role grants. On any other pair, a policy's allow is the only vote, so it allows everyone, including a subject with no role. Both samples name only pairs the quick start's roles grant, and the targets keep them off every other pair. With `on('*').of('*')` in place of those pairs and no resources in the targets, a subject with no role could read the billing through `content-safety`, and delete a team through `business-hours` from 9:00. See [when no rule matched](/duck-iam/core/policies/combining-algorithms#when-no-rule-matched).
+</Callout>
+
+The server integrations send no `hour`, so every check they make is outside the hours until you add it. Add it in `getEnvironment`, on the business's clock, since the engine knows no time zone:
+
+```ts
+import { iamAccessMiddleware } from '@gentleduck/iam/server/express'
+import { iamExtractEnvironment } from '@gentleduck/iam/server/generic'
+
+const businessHour = (timeZone: string, at = new Date()): number =>
+  Number(new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', hourCycle: 'h23' }).format(at))
+
+app.use('/api', iamAccessMiddleware(engine, {
+  getEnvironment: (req) => ({ ...iamExtractEnvironment(req), hour: businessHour('Europe/Berlin') }),
+}))
+```
+
+A check your own code makes with `engine.can()` passes the `environment` itself. The [`beforeEvaluate` hook](/duck-iam/advanced/engine/hooks#beforeevaluate) adds `hour` to every check, whoever makes it.
 
 Both policies join the merged array alongside `__rbac__`. Order does not matter under `'and'` - the operator is commutative - but it does matter under `'first-applicable'`.
 
