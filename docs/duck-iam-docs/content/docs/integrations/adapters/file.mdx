@@ -89,12 +89,21 @@ The minimal `node:fs/promises` surface the adapter uses. `realpath` is optional;
 ```ts
 export interface IFS {
   readFile(path: string, encoding: 'utf8'): Promise<string>
-  /** Gets `{ encoding: 'utf8', mode }` when it creates a file and the driver has `stat` and `chmod`, and plain 'utf8' otherwise. */
-  writeFile(path: string, data: string, options: 'utf8' | { encoding: 'utf8'; mode: number }): Promise<void>
+  /**
+   * Gets `{ encoding: 'utf8', mode }` when it creates a file and the driver has `stat` and `chmod`, and plain 'utf8'
+   * otherwise. With `flag: 'wx'` it must fail with EEXIST when anything is at `path`, a link included.
+   */
+  writeFile(
+    path: string,
+    data: string,
+    options: 'utf8' | { encoding: 'utf8'; mode?: number; flag?: 'wx' },
+  ): Promise<void>
   /** Always called WITHOUT options, so it creates the store's own folder and nothing above it. */
   mkdir(path: string, options?: { recursive?: boolean }): Promise<unknown>
   /** Optional. Used for the rootDir symlink check when available. */
   realpath?(path: string): Promise<string>
+  /** Optional, used with realpath. Tells a link whose target is not there yet from nothing at all. */
+  lstat?(path: string): Promise<{ isSymbolicLink(): boolean }>
   /** Optional. Its absence turns the tmp-file-plus-rename write into an in-place overwrite. */
   rename?(from: string, to: string): Promise<void>
   /** Optional, used with chmod. Without both, a write gives the store the driver's default mode. */
@@ -114,6 +123,8 @@ A driver that adds `stat` and `chmod` takes on a few things with them:
 - **Errors fail the write.** An error from `stat` other than `ENOENT`, or from `chmod`, rejects the admin call, and the adapter discards its cache as for any failed write. A refused `chown` does not: the store loses its group bits instead.
 - **The temp file is only as narrow as the driver makes it.** The adapter creates it with the owner's bits alone and widens it to the store's mode after `chown`, but a `writeFile` that ignores `mode` leaves it at the driver's default until the `chmod`.
 - **`stat` should report `uid` and `gid`.** Without `gid` the adapter cannot tell whether the temp file is in the store's group, so the store loses its group bits at every write.
+
+`realpath` answers `ENOENT` for a link whose target is not there yet, the same as for nothing at all. So with `rootDir` set, the adapter asks `lstat` about each part of the path that `realpath` reports missing, and refuses one that is a link, with `meta.reason: 'dangling-symlink'`. A driver without `lstat` and without `rename` creates a new store with `flag: 'wx'`, which fails on such a link rather than follow it, and the adapter refuses the write the same way. Up to 6.0.1 neither happened, and a link inside `rootDir` that pointed out of it took the first write.
 
 An in-memory driver, the shape the package's own tests use:
 
@@ -319,6 +330,8 @@ The constructor rejects a bad `path` before any I/O happens. Every row below thr
 | A relative path | `'not-absolute'` | `path` |
 | A `rootDir` that is not absolute | `'rootdir-not-absolute'` | `rootDir` |
 | A `path` outside `rootDir` | `'escapes-rootdir'` | `path` (resolved), `rootDir` (resolved) |
+| At read or write time: the path resolves outside `rootDir` | `'symlink-escapes-rootdir'` | `path` (canonical), `rootDir` (canonical) |
+| At read or write time: a part of the path is a link whose target is not there yet | `'dangling-symlink'` | `path` (that part) |
 
 `..` is checked textually *before* `path.resolve`, because `resolve` would collapse it and hide the intent. At read and write time `_assertWithinRoot` canonicalises through `realpath` (falling back to the parent directory when the file does not exist yet, and to the folder above when the parent is missing too) and throws the same `IAM_FILE_PATH_INVALID` with `meta.reason: 'symlink-escapes-rootdir'` if the canonical path is outside. A write that makes the parent directory checks again before it writes into it. Up to 6.0.1 a missing parent skipped the check, so a link inside `rootDir` that pointed out of it took the first write outside the root. Only a whole `..` segment leaves the root: since 6.0.1 a folder named `..data` inside it is accepted. A non-`ENOENT` `realpath` failure - `ELOOP`, `EACCES` - propagates rather than falling through to the parent, so a hostile link cannot bypass the check by failing.
 

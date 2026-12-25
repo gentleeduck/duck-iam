@@ -409,8 +409,12 @@ const adapter = new IamFileAdapter({
 | `onPolicyError` | no | `(err, { adapter: 'file', rowId }) => void`. Called for every malformed row. Without it the row is named through `console.warn`. |
 
 `IamFile.IFS` (`src/adapters/file/index.ts`) needs `readFile`, `writeFile`
-and `mkdir`; `realpath`, `rename`, `stat`, `chmod` and `chown` are optional and
-each disables a protection when absent. `stat` and `chmod` work as a pair: with
+and `mkdir`; `realpath`, `lstat`, `rename`, `stat`, `chmod` and `chown` are optional and
+each disables a protection when absent. With `realpath` and `rootDir`, `lstat`
+tells a link whose target is not there yet from nothing at all, and the adapter
+refuses such a link with `IAM_FILE_PATH_INVALID` `reason: 'dangling-symlink'`;
+a driver without `lstat` and without `rename` creates a new store with
+`flag: 'wx'`, which refuses it the same way. `stat` and `chmod` work as a pair: with
 both, a write keeps the store's file mode, and its group when `stat` reports
 `gid`. `chown` lets it keep a group the temp file did not get. `mkdir` is always called **without options**, so only the immediate
 parent is created — a typo in `path` cannot silently build a deep tree, and a

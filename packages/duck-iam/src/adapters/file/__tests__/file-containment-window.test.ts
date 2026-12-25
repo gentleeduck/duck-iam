@@ -101,8 +101,12 @@ describe('file adapter containment is checked on a cache miss and on every write
   })
 })
 
-/** A driver over folders and files whose `realpath` follows the links in `links`, as a real one follows symlinks. */
-function linkedFs(links: Record<string, string>, dirs: string[]) {
+/**
+ * A driver over folders and files whose `realpath` follows the links in `links`, as a real one follows symlinks. A link
+ * whose target is not there is dangling: `realpath` answers ENOENT for it, `lstat` finds it, `mkdir` on it answers
+ * EEXIST, and a write through it lands at the target when the target's folder is there.
+ */
+function linkedFs(links: Record<string, string>, dirs: string[], opts: { lstat?: boolean; rename?: boolean } = {}) {
   const files = new Map<string, string>()
   const folders = new Set<string>(dirs)
   const made: string[] = []
@@ -119,8 +123,19 @@ function linkedFs(links: Record<string, string>, dirs: string[]) {
     err.code = 'ENOENT'
     throw err
   }
+  const exists = (): never => {
+    const err: NodeJS.ErrnoException = new Error('EEXIST')
+    err.code = 'EEXIST'
+    throw err
+  }
+  /** The entry itself, not followed when it is the last part, as `lstat` and `rename` see it. */
+  const entry = (path: string): string => {
+    const parent = path.slice(0, path.lastIndexOf('/')) || '/'
+    return `${parent === '/' ? '' : resolve(parent)}/${path.slice(path.lastIndexOf('/') + 1)}`
+  }
   const fs: IamFile.IFS = {
     async mkdir(path: string) {
+      if (Object.hasOwn(links, entry(path)) || folders.has(resolve(path))) exists()
       made.push(path)
       folders.add(resolve(path))
     },
@@ -131,15 +146,31 @@ function linkedFs(links: Record<string, string>, dirs: string[]) {
       const real = resolve(path)
       return folders.has(real) || files.has(real) ? real : missing()
     },
-    async rename(from: string, to: string) {
-      const data = files.get(resolve(from)) ?? missing()
-      files.delete(resolve(from))
-      files.set(resolve(to), data)
+    async writeFile(path: string, data: string, options: unknown) {
+      if (typeof options === 'object' && Reflect.get(Object(options), 'flag') === 'wx') {
+        if (Object.hasOwn(links, entry(path)) || files.has(resolve(path))) exists()
+      }
+      const real = resolve(path)
+      if (!folders.has(real.slice(0, real.lastIndexOf('/')) || '/')) missing()
+      written.push(real)
+      files.set(real, data)
     },
-    async writeFile(path: string, data: string) {
-      written.push(resolve(path))
-      files.set(resolve(path), data)
-    },
+    ...(opts.rename !== false && {
+      async rename(from: string, to: string) {
+        const data = files.get(resolve(from)) ?? missing()
+        files.delete(resolve(from))
+        // A rename replaces a link at `to` with the file, as POSIX rename does.
+        delete links[entry(to)]
+        files.set(entry(to), data)
+      },
+    }),
+    ...(opts.lstat !== false && {
+      async lstat(path: string) {
+        const at = entry(path)
+        if (Object.hasOwn(links, at)) return { isSymbolicLink: () => true }
+        return folders.has(at) || files.has(at) ? { isSymbolicLink: () => false } : missing()
+      },
+    }),
   }
   return { files, folders, fs, links, made, written }
 }
@@ -203,5 +234,65 @@ describe('a name that starts with two dots is inside the root', () => {
     const disk = linkedFs({}, ['/root'])
     expect(() => new IamFileAdapter({ fs: disk.fs, path: '/rooted/store.json', rootDir: '/root' })).toThrow()
     expect(() => new IamFileAdapter({ fs: disk.fs, path: '/store.json', rootDir: '/root' })).toThrow()
+  })
+})
+
+describe('a dangling link on the way to the store', () => {
+  /** What a refused write left: the reason, and whatever it made or wrote. */
+  async function refused(disk: ReturnType<typeof linkedFs>, path: string) {
+    const adapter = new IamFileAdapter({ fs: disk.fs, path, rootDir: '/root' })
+    const err = await adapter.savePolicy(P1).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    return {
+      made: disk.made,
+      outside: [...disk.files.keys(), ...disk.folders].filter((p) => p.startsWith('/outside/')),
+      reason: hasIamErrorCode(err, 'IAM_FILE_PATH_INVALID') && Reflect.get(Object(err).meta ?? {}, 'reason'),
+      written: disk.written,
+    }
+  }
+
+  it('refuses a store that is a link to a file outside the root that is not there yet', async () => {
+    const disk = linkedFs({ '/root/store.json': '/outside/store.json' }, ['/root', '/outside'])
+    expect(await refused(disk, '/root/store.json')).toEqual({
+      made: [],
+      outside: [],
+      reason: 'dangling-symlink',
+      written: [],
+    })
+  })
+
+  it('refuses a missing folder that is a link to a folder outside the root that is not there yet', async () => {
+    const disk = linkedFs({ '/root/sub': '/outside/sub' }, ['/root', '/outside'])
+    expect(await refused(disk, '/root/sub/store.json')).toEqual({
+      made: [],
+      outside: [],
+      reason: 'dangling-symlink',
+      written: [],
+    })
+  })
+
+  it('refuses it with a driver that has no lstat and writes in place, by creating the store exclusively', async () => {
+    const disk = linkedFs({ '/root/store.json': '/outside/store.json' }, ['/root', '/outside'], {
+      lstat: false,
+      rename: false,
+    })
+    expect(await refused(disk, '/root/store.json')).toEqual({
+      made: [],
+      outside: [],
+      reason: 'dangling-symlink',
+      written: [],
+    })
+  })
+
+  it('control: a link to a store inside the root that is there is followed as before', async () => {
+    const disk = linkedFs({ '/root/store.json': '/root/real.json' }, ['/root'], { rename: false })
+    disk.files.set('/root/real.json', JSON.stringify({ policies: {} }))
+    const adapter = new IamFileAdapter({ fs: disk.fs, path: '/root/store.json', rootDir: '/root' })
+
+    await adapter.savePolicy(P1)
+
+    expect(Object.keys(JSON.parse(disk.files.get('/root/real.json') ?? '{}').policies)).toEqual(['p1'])
   })
 })

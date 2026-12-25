@@ -132,6 +132,7 @@ export const IAM_ERRORS = {
       | 'rootdir-not-absolute'
       | 'escapes-rootdir'
       | 'symlink-escapes-rootdir'
+      | 'dangling-symlink'
     path?: string
     rootDir?: string
   }>(500),

@@ -254,8 +254,10 @@ read is caught by the next write, not by the reads in between. When the
 store's folder is not there yet, the check resolves the folder above it,
 and runs again once the write has made the folder; up to 6.0.1 it was
 skipped then, so a link in `rootDir` that leaves it took the first write
-outside. Omitting `rootDir` warns once per process and accepts any
-absolute path.
+outside. A part of the path that is a link whose target is not there yet
+is refused, through `lstat` when the driver has it, and through creating
+a new store with `flag: 'wx'` when the driver writes in place. Omitting
+`rootDir` warns once per process and accepts any absolute path.
 
 ### HTTP adapter `allowedHosts`
 

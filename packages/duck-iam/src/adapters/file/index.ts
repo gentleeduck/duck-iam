@@ -49,8 +49,14 @@ export namespace IamFile {
      * Writes a file as UTF-8 text. With a `mode`, a file it creates gets that mode, less the bits the umask clears.
      * The adapter passes a `mode` only for a file it creates, and only to a driver that has `stat` and `chmod`; it
      * passes plain `'utf8'` otherwise.
+     * With `flag: 'wx'` it must create the file and fail with EEXIST when anything is at `path`, a link included, as
+     * Node's does. The adapter passes it only to a driver without `rename`, for a store it creates under a `rootDir`.
      */
-    writeFile(path: string, data: string, options: 'utf8' | { encoding: 'utf8'; mode: number }): Promise<void>
+    writeFile(
+      path: string,
+      data: string,
+      options: 'utf8' | { encoding: 'utf8'; mode?: number; flag?: 'wx' },
+    ): Promise<void>
     /**
      * Creates a directory. The adapter never passes `options`, so it creates the store's own folder and nothing above.
      * NOTE: non-recursive so a typo in `init.path` cannot build a deep tree.
@@ -61,6 +67,13 @@ export namespace IamFile {
      * when absent (typical for test fakes), that symlink check is skipped.
      */
     realpath?(path: string): Promise<string>
+    /**
+     * Optional: tells a link from a regular entry without following it. With `realpath` and a `rootDir`, the adapter
+     * asks it about each part of the path that `realpath` reports missing, and refuses one that is a link.
+     * SECURITY: `realpath` answers ENOENT for a link whose target is not there yet, the same as for nothing at all, so
+     * without `lstat` such a link inside `rootDir` that points out of it passed the check, and a write followed it.
+     */
+    lstat?(path: string): Promise<{ isSymbolicLink(): boolean }>
     /**
      * Optional: atomically moves `oldPath` over `newPath`, used to write a temp file and rename it over the store.
      * WARN: without it the adapter writes in place, and a crash mid-write can leave a truncated store.
@@ -293,11 +306,50 @@ export class IamFileAdapter<
       } catch (err) {
         const code = errorCode(err)
         if (code && code !== 'ENOENT') throw err
+        await this._assertNotDanglingLink(at, err)
         missing.unshift(nodePath.basename(at))
         at = nodePath.dirname(at)
       }
     }
     return null
+  }
+
+  /**
+   * Refuses `at`, which `realpath` reported missing, when it is a link: one whose target is not there yet.
+   * SECURITY: where such a link leads cannot be checked, so a write through it could land outside `rootDir`.
+   * NOTE: an entry `lstat` finds that is not a link appeared after `realpath` looked; `realpathErr` is thrown then, so the
+   * check runs again on the next call rather than pass on a stale answer.
+   */
+  private async _assertNotDanglingLink(at: string, realpathErr: unknown): Promise<void> {
+    const lstat = this._fs.lstat
+    if (!lstat) return
+    let isLink: boolean
+    try {
+      isLink = (await lstat.call(this._fs, at)).isSymbolicLink()
+    } catch (err) {
+      const code = errorCode(err)
+      if (code && code !== 'ENOENT') throw err
+      return
+    }
+    if (isLink) throwIamError('IAM_FILE_PATH_INVALID', { reason: 'dangling-symlink', path: at })
+    throw realpathErr
+  }
+
+  /**
+   * Whether the in-place write must create the store with `flag: 'wx'`: under a checked `rootDir`, when the store does
+   * not resolve. Then nothing is there, or a link whose target is not; `'wx'` fails on the link rather than follow it.
+   */
+  private async _mustCreateExclusively(): Promise<boolean> {
+    const realpath = this._fs.realpath
+    if (this._rootDir === null || !realpath) return false
+    try {
+      await realpath.call(this._fs, this._path)
+      return false
+    } catch (err) {
+      const code = errorCode(err)
+      if (code && code !== 'ENOENT') throw err
+      return true
+    }
   }
 
   /**
@@ -500,6 +552,23 @@ export class IamFileAdapter<
     if (!this._fs.rename) {
       // WARN: no rename (test fake, browser shim) means an in-place write, which a crash can truncate. A write in place
       // keeps the mode, owner and group of a store that is there; only a new one is given its mode.
+      if (await this._mustCreateExclusively()) {
+        try {
+          await this._fs.writeFile(this._path, data, {
+            encoding: 'utf8',
+            flag: 'wx',
+            ...(keepsOwnership && { mode: 0o600 }),
+          })
+        } catch (err) {
+          // SECURITY: something is there that does not resolve, so a link whose target is not there yet.
+          if (errorCode(err) === 'EEXIST') {
+            throwIamError('IAM_FILE_PATH_INVALID', { reason: 'dangling-symlink', path: this._path })
+          }
+          throw err
+        }
+        if (keepsOwnership) await chmod.call(this._fs, this._path, 0o600)
+        return
+      }
       if (keepsOwnership && (await this._storeOwnership()) === null) {
         await this._fs.writeFile(this._path, data, { encoding: 'utf8', mode: 0o600 })
         await chmod.call(this._fs, this._path, 0o600)
