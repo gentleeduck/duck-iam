@@ -13,7 +13,9 @@ import type { IEngineInFlightBag, ISingleFlightSlot } from './engine.invalidatio
 import {
   deepFreezePolicy,
   detachedConditions,
+  dropOverdueLoads,
   enrichSubjectWithScopedRoles,
+  joinInFlight,
   runSingleFlight,
   runSingleFlightKeyed,
   withHeldRoles,
@@ -69,6 +71,11 @@ export interface IIamLoaderDeps<
     roles: readonly AccessControl.IRole[],
   ) => void
   withTimeout: <T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, label: string) => Promise<T>
+  /**
+   * `IConfig.adapterTimeoutMs`: how long a caller that joins a load in flight waits for it, from when the load began.
+   * A load older than that is started again. `0` or absent waits as long as the load takes.
+   */
+  joinWithinMs?: number
 }
 
 /** When each cached value lapses, in epoch ms and on {@link iamSteadyNow}. See {@link expiryOf}. */
@@ -108,12 +115,18 @@ async function cacheOrBuild<T extends object>(opts: {
   cache: IamLRUCache<T>
   key: string
   slot: ISingleFlightSlot<T>
+  /** See {@link IIamLoaderDeps.joinWithinMs}, and what a joiner that runs out of it is told. */
+  joinWithinMs: number | undefined
+  label: string
   /** `keep: false` hands the value to the callers waiting for it and caches nothing. */
   build: () => Promise<{ value: T; notAfter?: number; lapsesBy?: number; keep?: boolean }>
 }): Promise<T> {
   const cached = opts.cache.get(opts.key)
   if (cached) return cached
-  if (opts.slot.value) return opts.slot.value
+  if (opts.slot.value) {
+    const joined = joinInFlight(opts.slot.value, opts.joinWithinMs ?? 0, opts.label)
+    if (joined) return joined
+  }
   let notAfter: number | undefined
   let lapsesBy: number | undefined
   let keep = true
@@ -129,9 +142,9 @@ async function cacheOrBuild<T extends object>(opts: {
       keep = built.keep !== false
       return built.value
     },
-    (value) => {
+    (value, startedAt) => {
       if (!keep) return
-      opts.cache.setLoaded(opts.key, value, notAfter, lapsesBy)
+      opts.cache.setLoaded(opts.key, value, notAfter, lapsesBy, startedAt)
       noteLapse(opts.cache, opts.key, value)
     },
   )
@@ -148,6 +161,7 @@ async function cacheOrBuild<T extends object>(opts: {
 async function loadAllCapped<T>(opts: {
   cache: IamLRUCache<T[]>
   slot: ISingleFlightSlot<T[]>
+  joinWithinMs: number | undefined
   fetch: () => Promise<T[]>
   cap: number
   capField: string
@@ -159,15 +173,17 @@ async function loadAllCapped<T>(opts: {
   /** Hands on a list the checks refuse, for `preload()` to name every row it cannot read. */
   raw: boolean
 }): Promise<T[]> {
+  const method = opts.noun === 'policies' ? 'listPolicies' : 'listRoles'
   const items = await cacheOrBuild({
     cache: opts.cache,
     key: 'all',
     slot: opts.slot,
+    joinWithinMs: opts.joinWithinMs,
+    label: method,
     build: async () => {
       const answer: unknown = await opts.fetch()
       // SECURITY: text spread into its characters, and `''` read as an empty store.
       if (!Array.isArray(answer)) {
-        const method = opts.noun === 'policies' ? 'listPolicies' : 'listRoles'
         throwIamError('IAM_VALIDATION_FAILED', {
           issues: [`\`${method}()\` answered ${answer === null ? 'null' : typeof answer}, not a list`],
           kind: opts.noun === 'policies' ? 'policy' : 'role',
@@ -224,6 +240,7 @@ export async function loadPolicies<
   return loadAllCapped({
     cache: deps.policyCache,
     slot: deps.inFlight.policies,
+    joinWithinMs: deps.joinWithinMs,
     fetch: () => deps.withTimeout((opts) => deps.adapter.listPolicies(opts), 'listPolicies'),
     cap: deps.maxPolicies,
     capField: 'maxPolicies',
@@ -271,6 +288,7 @@ export async function loadRoles<
   return loadAllCapped({
     cache: deps.roleCache,
     slot: deps.inFlight.roles,
+    joinWithinMs: deps.joinWithinMs,
     fetch: () => deps.withTimeout((opts) => deps.adapter.listRoles(opts), 'listRoles'),
     cap: deps.maxRoles,
     capField: 'maxRoles',
@@ -935,12 +953,21 @@ export async function resolveSubject<
 >(deps: IIamLoaderDeps<TAction, TResource, TRole, TScope>, subjectId: string): Promise<IamRequest.ISubject> {
   const cached = deps.subjectCache.get(subjectId)
   if (cached) return cached
+  // A load reads twice in a row, the grants and then the scoped grants, each under `adapterTimeoutMs`.
+  const withinMs = 2 * (deps.joinWithinMs ?? 0)
   const inFlight = deps.inFlight.subjects.get(subjectId)
-  if (inFlight) return inFlight
+  if (inFlight) {
+    const joined = joinInFlight(inFlight, withinMs, `the load of subject "${subjectId}"`)
+    if (joined) return joined
+  }
   // SECURITY: the store keeps the id as UTF-8, where `x\uD800`, `x\uDBFF` and `x\uFFFD` are one text, so each read
   // the grants and attributes of the others. Refused before the adapter is asked, so the check denies and says why.
   // PERF: only on a miss; such an id is never cached, so a cached check does not test it.
   assertWellFormedId('subjectId', subjectId)
+  if (deps.maxConcurrentSubjectLoads > 0 && deps.inFlight.subjects.size >= deps.maxConcurrentSubjectLoads) {
+    // PERF: only at the cap. A load that will never settle stops counting once it is past its time.
+    dropOverdueLoads(deps.inFlight.subjects, withinMs)
+  }
   if (deps.maxConcurrentSubjectLoads > 0 && deps.inFlight.subjects.size >= deps.maxConcurrentSubjectLoads) {
     throwIamError('IAM_ENGINE_SUBJECT_LOAD_SHED', {
       subjectId,
@@ -1008,7 +1035,7 @@ export async function resolveSubject<
       closureInputs.set(subject, { over: allRoles, roles: given, scopedRoles: grants })
       return subject
     },
-    (subject) => deps.subjectCache.setLoaded(subjectId, subject, notAfter, lapsesBy),
+    (subject, startedAt) => deps.subjectCache.setLoaded(subjectId, subject, notAfter, lapsesBy, startedAt),
   )
 }
 
@@ -1078,6 +1105,8 @@ export async function loadAllPolicies<
     cache: deps.mergedPolicyCache,
     key: 'merged',
     slot: deps.inFlight.merged,
+    joinWithinMs: deps.joinWithinMs,
+    label: 'the merged policies',
     build: async () => {
       const [policies, roles] = await Promise.all([loadPolicies(deps), loadRoles(deps)])
       await deps.refuseUnusableRows(policies, roles)

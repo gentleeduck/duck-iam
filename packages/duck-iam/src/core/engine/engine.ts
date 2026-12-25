@@ -40,6 +40,7 @@ import {
   detachedTrace,
   enrichSubjectWithScopedRoles,
   ensureEnvNow,
+  joinInFlight,
   plainRequest,
   reportableSubject,
   reportDeadConditionPaths,
@@ -682,6 +683,7 @@ export class IamEngine<
       adapter: this._adapter,
       ...this._cachesForStats(),
       inFlight: this._inFlight,
+      joinWithinMs: this._adapterTimeoutMs,
       maxPolicies: this._maxPolicies,
       maxRoles: this._maxRoles,
       maxConcurrentSubjectLoads: this._maxConcurrentSubjectLoads,
@@ -951,7 +953,10 @@ export class IamEngine<
 
   /** Builds the table from roles and raw policies (not the RBAC-merged view, which would double-count `__rbac__`). */
   private _rebuildCompiledTable(): Promise<IBuiltTable> {
-    if (this._compiledTableBuild) return this._compiledTableBuild
+    if (this._compiledTableBuild) {
+      const joined = joinInFlight(this._compiledTableBuild, this._adapterTimeoutMs, 'the table build')
+      if (joined) return joined
+    }
     return runSingleFlight(
       () => this._compiledTableBuild,
       (build) => {

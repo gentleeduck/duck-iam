@@ -315,7 +315,7 @@ app.get('/healthz', async (_req, res) => {
 })
 ```
 
-The probe goes through the same `adapterTimeoutMs` budget as every other read, so a hung adapter reports `fail` after that window rather than hanging the probe.
+The probe goes through the same `adapterTimeoutMs` budget as every other read, so a hung adapter reports `fail` after that window rather than hanging the probe. That holds when it joins a table build already in flight, too.
 
 ### setInvalidator
 

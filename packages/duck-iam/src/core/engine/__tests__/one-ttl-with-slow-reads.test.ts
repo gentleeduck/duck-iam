@@ -135,3 +135,45 @@ describe.each([
     expect(errors).toEqual([])
   })
 })
+
+// A frozen instance, or a store that answers late, kept an old answer one `cacheTTL` from when the answer came, not from
+// when it was read: the bound was stretched by up to `adapterTimeoutMs`. Each entry now lapses one `cacheTTL` after its
+// load began.
+class TimedAdapter extends SlowAdapter {
+  /** When the first read of each list began. */
+  readonly began: { policies?: number; roles?: number } = {}
+  override listPolicies() {
+    this.began.policies ??= Date.now()
+    return super.listPolicies()
+  }
+  override listRoles() {
+    this.began.roles ??= Date.now()
+    return super.listRoles()
+  }
+}
+
+/** The list each change is made in. */
+const CHANGED_IN: Record<string, 'policies' | 'roles'> = {
+  'a policy now denies it': 'policies',
+  'the role is no longer inherited': 'roles',
+  'the role lost it': 'roles',
+}
+
+describe.each(['production', 'development'] as const)('an answer that comes late: %s', (mode) => {
+  it.each(Object.keys(CHANGES))('lapses one cacheTTL after the read began: %s', async (change) => {
+    const late = TTL / 4
+    const adapter = new TimedAdapter({ policies: late, roles: late, subject: late })
+    const engine = new IamEngine({ adapter, adapterTimeoutMs: 2 * late, cacheTTL: TTL / 1000, mode }) as IamEngine
+    const first = ASK.can(engine)
+    // The subject and the role list, then the policies.
+    await vi.advanceTimersByTimeAsync(2 * late)
+    expect(await first).toBe(true)
+    adapter.stored = CHANGES[change] as Rows
+    expect(await ASK.can(engine)).toBe(true)
+    const began = adapter.began[CHANGED_IN[change] ?? 'roles'] ?? Number.NaN
+    await vi.advanceTimersByTimeAsync(began + TTL - Date.now())
+    const after = ASK.can(engine)
+    await vi.advanceTimersByTimeAsync(4 * late)
+    expect(await after).toBe(false)
+  })
+})

@@ -1,4 +1,5 @@
 import { iamAttributesProblem } from '../../shared/attributes'
+import { iamSteadyNow } from '../../shared/cache'
 import { iamCopyLossIssue, iamCopyRow, iamUnwritableAsJson } from '../../shared/row-copy'
 import { iamAssertAssignableScope } from '../../shared/scope'
 import { assertStorableRow } from '../../shared/storable'
@@ -383,9 +384,14 @@ async function _getValidate() {
   return _validateBindings
 }
 
+/** When each load {@link runSingleFlight} runs began, on `iamSteadyNow()`. */
+const loadStarts = new WeakMap<Promise<unknown>, number>()
+
 /**
  * Runs `produce` once for a single in-flight slot and stores the pending promise there until it settles.
- * NOTE: `onResolve` runs only if the slot still holds this promise, so a load an invalidation cleared caches nothing.
+ * NOTE: `onResolve` runs only if the slot still holds this promise, so a load an invalidation cleared caches nothing. It
+ * is handed when the load began, on `iamSteadyNow()`, so what it caches lapses one TTL after that, however late the
+ * answer came.
  *
  * @template T - Resolved value type.
  */
@@ -393,20 +399,57 @@ export function runSingleFlight<T>(
   getSlot: () => Promise<T> | null,
   setSlot: (p: Promise<T> | null) => void,
   produce: () => Promise<T>,
-  onResolve: (value: T) => void,
+  onResolve: (value: T, startedAt: number) => void,
 ): Promise<T> {
+  const startedAt = iamSteadyNow()
   let pending!: Promise<T>
   pending = (async () => {
     try {
       const value = await produce()
-      if (getSlot() === pending) onResolve(value)
+      if (getSlot() === pending) onResolve(value, startedAt)
       return value
     } finally {
       if (getSlot() === pending) setSlot(null)
     }
   })()
+  loadStarts.set(pending, startedAt)
   setSlot(pending)
   return pending
+}
+
+/**
+ * The load in flight `p` for a caller that joins it, or `null` when `p` began `withinMs` ago or more and the caller has to
+ * start the load again. The caller waits no longer than what is left of `withinMs`, and is then rejected. `withinMs` of
+ * `0` waits as long as `p` takes.
+ * SECURITY: only the call that starts a load arms its timeout. On Workers that timer goes with the request that set it,
+ * so a load that request left behind never settled, and every check that joined it hung.
+ * PERF: on the join path alone. A check that finds its value cached never comes here.
+ */
+export function joinInFlight<T>(p: Promise<T>, withinMs: number, label: string): Promise<T> | null {
+  if (withinMs <= 0) return p
+  const startedAt = loadStarts.get(p)
+  const left = startedAt === undefined ? withinMs : startedAt + withinMs - iamSteadyNow()
+  if (left <= 0) return null
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`[@gentleduck/iam:engine] ${label} timed out after ${withinMs}ms, joined while in flight`))
+    }, left)
+  })
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer))
+}
+
+/**
+ * Drops the loads in `map` that began `withinMs` ago or more, which {@link joinInFlight} would start again anyway.
+ * NOTE: so that loads that will never settle stop counting against a cap on the loads in flight.
+ */
+export function dropOverdueLoads<K>(map: Map<K, Promise<unknown>>, withinMs: number): void {
+  if (withinMs <= 0) return
+  const now = iamSteadyNow()
+  for (const [key, p] of map) {
+    const startedAt = loadStarts.get(p)
+    if (startedAt !== undefined && now - startedAt >= withinMs) map.delete(key)
+  }
 }
 
 /** {@link runSingleFlight} keyed on a map entry, compared by promise identity. */
@@ -414,7 +457,7 @@ export function runSingleFlightKeyed<K, T>(
   map: Map<K, Promise<T>>,
   key: K,
   produce: () => Promise<T>,
-  onResolve: (value: T) => void,
+  onResolve: (value: T, startedAt: number) => void,
 ): Promise<T> {
   return runSingleFlight(
     () => map.get(key) ?? null,

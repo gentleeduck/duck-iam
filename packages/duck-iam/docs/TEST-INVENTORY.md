@@ -69,7 +69,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/file/__tests__/file-rootdir-warn.test.ts` | 5 | the missing-rootDir warning, against a module whose latch has not fired |
 | `adapters/file/__tests__/file.test.ts` | 118 | IamFileAdapter |
 | `adapters/http/__tests__/http-compliance.test.ts` | 76 |  |
-| `adapters/http/__tests__/http-config-numbers.test.ts` | 13 | a numeric option that would disable what it configures is refused |
+| `adapters/http/__tests__/http-config-numbers.test.ts` | 15 | a numeric option that would disable what it configures is refused |
 | `adapters/http/__tests__/http-empty-body.test.ts` | 9 | a bodiless success is not a parse error |
 | `adapters/http/__tests__/http-error-body-cap.test.ts` | 6 | IamHttpAdapter error body cap |
 | `adapters/http/__tests__/http-input-shape.test.ts` | 1 | IamHttpAdapter direct-call input shape |
@@ -98,7 +98,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `adapters/redis/__tests__/redis-legacy-migration-optin.test.ts` | 10 | redis legacy assignment migration is opt-in |
 | `adapters/redis/__tests__/redis-mutation-survivors.test.ts` | 18 | M-1: the legacy-encoding heuristic |
 | `adapters/redis/__tests__/redis.test.ts` | 231 | IamRedisAdapter |
-| **Subtotal** | **2751** | |
+| **Subtotal** | **2753** | |
 
 ---
 
@@ -158,6 +158,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/conditions/regex/__tests__/regex.steps.test.ts` | 4 | countSteps |
 | `core/config/__tests__/config.test.ts` | 18 | createIam() |
 | `core/config/__tests__/declared-surface.test.ts` | 17 | createIam().validateRoles checks grants against the declared vocabulary |
+| `core/engine/__tests__/a-load-left-hanging.test.ts` | 9 | a load joined while it is still on time |
 | `core/engine/__tests__/a-zero-that-turns-a-guard-off.test.ts` | 6 | a zero that turns a guard off |
 | `core/engine/__tests__/adapter-interchangeability.test.ts` | 5 | the memory and file adapters |
 | `core/engine/__tests__/admin-actor-provenance.test.ts` | 9 | every admin write tells the adapter who made it |
@@ -181,8 +182,8 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine-admin-input-validation.test.ts` | 107 | engine.admin input validation |
 | `core/engine/__tests__/engine-admin-reads.test.ts` | 8 | engine.admin readers return what was written |
 | `core/engine/__tests__/engine-check-invalid-subject.test.ts` | 13 | engine.check() with an invalid subjectId |
-| `core/engine/__tests__/engine-compiled-table-ttl.test.ts` | 17 | how often the table is built |
-| `core/engine/__tests__/engine-config-guards.test.ts` | 14 | single-field config guards throw IAM_ENGINE_INVALID_CONFIG |
+| `core/engine/__tests__/engine-compiled-table-ttl.test.ts` | 19 | how often the table is built |
+| `core/engine/__tests__/engine-config-guards.test.ts` | 18 | single-field config guards throw IAM_ENGINE_INVALID_CONFIG |
 | `core/engine/__tests__/engine-cross-scope-inheritance.test.ts` | 89 | Engine.can() - cross-scope role inheritance |
 | `core/engine/__tests__/engine-eval-error-fails-closed.test.ts` | 10 |  |
 | `core/engine/__tests__/engine-hook-timeout.test.ts` | 17 | a hook whose promise never settles does not hold the call open |
@@ -214,7 +215,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/mode-config-guard.test.ts` | 17 | mode is checked at boot, like policyCombine |
 | `core/engine/__tests__/mode-type-argument-does-not-set-mode.test.ts` | 3 | the mode type argument does not set the mode |
 | `core/engine/__tests__/odd-callers.test.ts` | 19 | a subject id that is not one |
-| `core/engine/__tests__/one-ttl-with-slow-reads.test.ts` | 32 |  |
+| `core/engine/__tests__/one-ttl-with-slow-reads.test.ts` | 38 |  |
 | `core/engine/__tests__/partial-batch-invalidation.test.ts` | 6 | a batch that fails part-way still settles the rows that landed |
 | `core/engine/__tests__/permission-map-resource-attributes.test.ts` | 5 | a permission check and the instance it names |
 | `core/engine/__tests__/policy-combine-validation.test.ts` | 11 | policyCombine validation |
@@ -242,7 +243,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/unified-verdict-path.test.ts` | 12 | development keeps the rich decision while the table supplies the verdict |
 | `core/engine/__tests__/unvalidated-policy-operand.test.ts` | 16 | a policy that never passed the validator still cannot over-grant |
 | `core/engine/__tests__/verdict-differential.test.ts` | 4 | E2E verdict parity: compiled table vs interpreter over generated catalogs |
-| `core/engine/__tests__/write-that-lands-after-its-timeout.test.ts` | 24 | a write that lands after its own timeout |
+| `core/engine/__tests__/write-that-lands-after-its-timeout.test.ts` | 31 | a write that lands after its own timeout |
 | `core/errors/__tests__/errors.codes.test.ts` | 4 | IAM_ERRORS |
 | `core/errors/__tests__/errors.kit-wiring.test.ts` | 1 | IamError is both the class and a code-parameterized type |
 | `core/errors/__tests__/errors.test.ts` | 23 | IamError construction |
@@ -321,7 +322,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 13 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 85 | validateRoles() |
-| **Subtotal** | **4747** | |
+| **Subtotal** | **4922** | |
 
 ---
 
@@ -427,13 +428,13 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 |---|---|---|
 | `shared/__tests__/assignment-target.test.ts` | 12 | iamIsForeignKeyViolation recognises every dialect its docblock claims |
 | `shared/__tests__/attribute-narrowing.test.ts` | 24 | iamIsAttributeValue |
-| `shared/__tests__/cache.test.ts` | 41 | IamLRUCache |
+| `shared/__tests__/cache.test.ts` | 43 | IamLRUCache |
 | `shared/__tests__/keys-canonical-image.test.ts` | 17 | iamParsePermissionKey rejects anything outside the builder image |
 | `shared/__tests__/keys.test.ts` | 28 | iamBuildPermissionKey() |
 | `shared/__tests__/permission-map-scope-blindness.test.ts` | 7 | allowedActions and hasAnyOn ignore scope and record id; can() does not |
 | `shared/__tests__/row-error-reporter.test.ts` | 4 | iamRowErrorReporter |
 | `shared/__tests__/shared-errors.test.ts` | 15 | iamAssertAssignableScope |
-| **Subtotal** | **148** | |
+| **Subtotal** | **150** | |
 
 ---
 
@@ -472,14 +473,14 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Area | Files | Tests |
 |---|---|---|
 | Core / compiled engine | 13 | 282 |
-| Adapters | 58 | 2751 |
+| Adapters | 58 | 2753 |
 | Clients | 12 | 149 |
-| Core | 195 | 4894 |
+| Core | 196 | 4922 |
 | Devtools | 16 | 329 |
 | Invalidators | 14 | 183 |
 | Observability | 3 | 24 |
 | Server | 31 | 1547 |
-| Shared | 8 | 148 |
+| Shared | 8 | 150 |
 | Package surface | 13 | 174 |
 | Other | 1 | 4 |
-| **Total** | **364** | **10485** |
+| **Total** | **365** | **10517** |

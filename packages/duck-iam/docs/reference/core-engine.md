@@ -1324,6 +1324,25 @@ before writing the cache, so an `invalidate*()` that nulls the slot mid-await
 prevents the late resolver from repopulating what was just cleared — and does
 not clobber a *newer* in-flight promise for the same key.
 
+`runSingleFlight` notes when each load began, on `iamSteadyNow()`, and hands that
+to the cache write, so the entry lapses one TTL after the load began, however late
+the answer came. Up to 6.0.0 the TTL ran from the answer, so a store that answered
+late, or a process frozen while it waited, kept an old answer for up to
+`adapterTimeoutMs` past the promised `cacheTTL`.
+
+Only the call that starts a load arms `adapterTimeoutMs`. A caller that finds a
+load in flight joins it through `joinInFlight`, which waits no longer than what is
+left of `adapterTimeoutMs` from when the load began, then rejects with `... timed
+out after ...ms, joined while in flight`, and the check denies. A load that began
+`adapterTimeoutMs` ago or more is not joined: the caller starts it again, and the
+old one, no longer in the slot, caches nothing when it settles. A subject's load
+gets twice `adapterTimeoutMs`, as it reads twice in a row, and a subject load past
+that stops counting against `maxConcurrentSubjectLoads` once the cap is reached.
+With `adapterTimeoutMs: 0` a joiner waits as long as the load takes. Up to 6.0.0 a
+joiner waited on the shared promise alone. On Cloudflare Workers the starter's
+timer goes with the request that set it, so a read that request left behind never
+settled, and every later check and `healthCheck()` in the isolate hung on it.
+
 ### 6.8 `iamFlushSharedCaches()`
 
 ```ts
@@ -1354,8 +1373,9 @@ check), from `preload()`, and from `healthCheck()`.
 ```ts
 private async _getCompiledTable(): Promise<IBuiltTable | null> {
   if (this._policyCombine === 'first-applicable') return null
+  if (this._lateClears.length !== 0) this._clearIfLate()
   const built = this._compiledTable
-  if (built !== null && Date.now() < built.expiresAt) return built
+  if (built !== null && Date.now() < built.expiresAt && iamSteadyNow() < built.lapsesAt) return built
   return this._rebuildCompiledTable()
 }
 ```
@@ -1379,7 +1399,7 @@ a bug, and answering it with a slower correct path would hide it.
 | Trigger | Mechanism |
 | --- | --- |
 | First request / `preload()` / `healthCheck()` | `_compiledTable === null` |
-| The first of the lists it was built from lapses | `Date.now() >= expiresAt` |
+| The first of the lists it was built from lapses | `Date.now() >= expiresAt` or `iamSteadyNow() >= lapsesAt` |
 | `cache.invalidate()` / `invalidatePolicies()` / `invalidateRoles()` | `_dropCompiledTable()`: the table and the build in flight are both nulled |
 | An inbound `{kind:'all'\|'policies'\|'roles'}` invalidator event | `_applyInvalidateEvent` does the same |
 | An inbound event the engine cannot apply | applied as `all`, so the table is dropped too |
@@ -1389,7 +1409,8 @@ a bug, and answering it with a slower correct path would hide it.
 
 The rebuild is single-flighted (`_rebuildCompiledTable`), with the same
 `runSingleFlight` and the same identity check as the loaders (§6.7). Callers that
-arrive during a build share it. An invalidation clears the slot, so a build it
+arrive during a build share it, each for no longer than `adapterTimeoutMs` from
+when the build began, and one that arrives later starts another. An invalidation clears the slot, so a build it
 overtakes still answers the callers already waiting on it but is not kept, and the
 next caller starts a fresh one. An invalidation that lands mid-build wins.
 
@@ -1742,7 +1763,8 @@ the engine itself does.
 
 ### 9.1 `resolveSubject`
 
-`engine.loaders.ts`. Cache → in-flight join → load-shed check → keyed
+`engine.loaders.ts`. Cache → in-flight join, for at most twice
+`adapterTimeoutMs` from when the load began → load-shed check → keyed
 single-flight. The load issues four reads concurrently: `getSubjectRoles`,
 `getSubjectAttributes`, `loadRoles` (for the inheritance graph, which cannot be
 expanded from a subject's directly assigned ids alone), and the optional

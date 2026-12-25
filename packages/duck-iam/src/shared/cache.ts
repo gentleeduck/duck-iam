@@ -172,15 +172,25 @@ export class IamLRUCache<V> {
 
   /**
    * {@link IamLRUCache.set}, also capped by `lapsesBy`, an {@link iamSteadyNow} instant, for a value built from other
-   * cached values that lapses with the first of them.
+   * cached values that lapses with the first of them. The TTL runs from `startedAt`, the {@link iamSteadyNow} instant
+   * the load began, when it is given.
+   * SECURITY: timed from when the answer came, a value a store gave late, or that waited out a freeze of the process,
+   * was kept a TTL from then, and so older than the TTL promises.
    * @internal
    */
-  setLoaded(key: string, value: V, notAfter: number | undefined, lapsesBy: number | undefined): void {
+  setLoaded(
+    key: string,
+    value: V,
+    notAfter: number | undefined,
+    lapsesBy: number | undefined,
+    startedAt?: number,
+  ): void {
     this.delete(key)
     const now = Date.now()
     const steady = iamSteadyNow()
-    let expiresAt = now + this._ttl
-    let lapsesAt = steady + this._ttl
+    const age = startedAt === undefined || !(startedAt < steady) ? 0 : steady - startedAt
+    let expiresAt = now + this._ttl - age
+    let lapsesAt = steady + this._ttl - age
     if (notAfter !== undefined && Number.isFinite(notAfter) && notAfter < expiresAt) {
       if (notAfter <= now) return
       expiresAt = notAfter
