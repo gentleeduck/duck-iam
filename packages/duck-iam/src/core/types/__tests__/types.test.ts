@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { When } from '../../builder/when'
 import type { AccessControl, DotPath, IamClient } from '..'
 import { iamCreateEvalCaches } from '../caches'
 
@@ -46,6 +47,44 @@ type _EnvAttrsOpenBagWidensToString = Expect<Equal<DotPath.EnvAttrs<{ environmen
 type _AttrValue = Expect<
   Equal<DotPath.AttrValue<{ profile: { tier: 'gold' | 'silver' } }, 'profile.tier'>, 'gold' | 'silver'>
 >
+
+// Attribute bags written as interfaces, which have no implicit index signature, type their keys as type literals do.
+interface IProfile {
+  tier: 'gold' | 'silver'
+}
+interface ISubjectBag {
+  orgId: string
+  profile: IProfile
+}
+interface IPostBag {
+  status: 'draft' | 'live'
+}
+interface IEnvBag {
+  hour: number
+}
+interface IInterfaceCtx {
+  subject: { id: string; attributes: ISubjectBag }
+  resource: { type: string; attributes: IPostBag }
+  environment: IEnvBag
+}
+type _InterfaceSubjectAttrs = Expect<Equal<DotPath.SubjectAttrs<IInterfaceCtx>, 'orgId' | 'profile' | 'profile.tier'>>
+type _InterfaceResourceAttrs = Expect<Equal<DotPath.ResourceAttrs<IInterfaceCtx>, 'status'>>
+type _InterfaceEnvAttrs = Expect<Equal<DotPath.EnvAttrs<IInterfaceCtx>, 'hour'>>
+type _InterfaceAttrValue = Expect<Equal<DotPath.AttrValue<ISubjectBag, 'profile.tier'>, 'gold' | 'silver'>>
+type _InterfacePerResource = Expect<
+  Equal<DotPath.ResolvedResourceAttrPaths<{ resourceAttributes: { post: IPostBag } }, 'post'>, 'status'>
+>
+// A context with no bag still offers no key.
+type _NoBagNoKeys = Expect<Equal<DotPath.SubjectAttrs<{ subject: { id: string } }>, never>>
+type _NoEnvNoKeys = Expect<Equal<DotPath.EnvAttrs<{ subject: { id: string } }>, never>>
+function _interfaceContextBuilder(w: When<string, string, string, string, IInterfaceCtx>): void {
+  w.attr('profile.tier', 'eq', 'gold').resourceAttr('status', 'eq', 'draft').env('hour', 'gte', 9)
+  // @ts-expect-error - an unknown key is still refused
+  w.attr('tierr', 'eq', 'gold')
+  // @ts-expect-error - a wrong-typed operand is refused
+  w.env('hour', 'gte', true)
+}
+void _interfaceContextBuilder
 
 // Per-resource narrowing: `'*'` merges every declared resource's attributes.
 type ResCtx = { resourceAttributes: { post: { ownerId: string }; comment: { flagged: boolean } } }

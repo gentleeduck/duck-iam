@@ -226,12 +226,13 @@ export namespace DotPath {
    * type V = DotPath.AttrValue<Bag, 'profile.tier'>     // = 'gold' | 'silver'
    * ```
    */
-  export type AttrValue<T, P extends string> =
-    T extends Record<string, unknown>
+  export type AttrValue<T, P extends string> = T extends object
+    ? IsPlainObject<T> extends true
       ? AttrValueAt<T, P> extends IamPrimitives.AttributeValue
         ? Exclude<AttrValueAt<T, P>, undefined>
         : IamPrimitives.AttributeValue
       : IamPrimitives.AttributeValue
+    : IamPrimitives.AttributeValue
 
   // Default attribute bag + context shapes
 
@@ -283,15 +284,21 @@ export namespace DotPath {
 
   // Internal helpers
 
-  /** Dot-path union into attribute bag `T`; widens to `string` for open bags. */
-  type AttrPaths<T> =
-    T extends Record<string, unknown>
+  /**
+   * Dot-path union into attribute bag `T`; widens to `string` for open bags.
+   * NOTE: a bag is tested with {@link IsPlainObject}, not `Record<string, unknown>`, which an interface never
+   * matches for want of an implicit index signature. `T extends object` comes first so the test distributes, and a
+   * context with no bag (`never`) still offers no key.
+   */
+  type AttrPaths<T> = T extends object
+    ? IsPlainObject<T> extends true
       ? string extends keyof T
         ? string
         : {
             [K in keyof T & string]: IsPlainObject<T[K]> extends true ? K | `${K}.${AttrPaths<T[K]>}` : K
           }[keyof T & string]
       : never
+    : never
 
   /** Whether `T` is a plain object worth recursing into; arrays, functions, `Date`, `Map` and `Set` are leaves. */
   type IsPlainObject<T> = T extends object

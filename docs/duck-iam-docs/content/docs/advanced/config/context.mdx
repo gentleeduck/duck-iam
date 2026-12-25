@@ -134,6 +134,7 @@ The compile-time assertions in `src/core/types/__tests__/types.test.ts` pin ever
 
 - `AttrPaths` widens to `string` for an open bag instead of collapsing to `never`. `DotPath.EnvAttrs<{ environment: DotPath.IAnyAttributes }>` is `string`.
 - `AttrPaths` recurses only into *plain* objects. Arrays, functions, `Date`, `Map`, and `Set` are leaves. `DotPath.SubjectAttrs<{ subject: { attributes: { profile: { tier: string } } } }>` is `'profile' | 'profile.tier'`.
+- A bag declared as an `interface` gives the same keys and value types as one declared as a type literal. Before 6.0.1 an interface bag, which has no implicit index signature, typed every `attr()`, `resourceAttr()` and `env()` key as `never`.
 
 The value side uses `DotPath.AttrValue`. It narrows a required attribute to its declared type. An optional one, `yearsExperience?: number`, falls back to `AttributeValue`, so any value compiles there.
 
