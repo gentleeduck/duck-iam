@@ -1457,3 +1457,17 @@ describe('the number advice keeps NULL missing and refuses an int8 a number cann
     }
   })
 })
+
+// The course index listed createIam typing for chapter 8, which never uses createIam.
+describe('the course index lists only what each chapter teaches', () => {
+  it('names createIam for chapter 8 only if chapter 8 uses it', () => {
+    const index = read('docs/duck-iam-docs/content/docs/course/index.mdx')
+    const row = index.split('\n').find((line) => line.startsWith('| [8](/duck-iam/course/chapter-8)')) ?? ''
+    expect(row).not.toBe('')
+    const chapter = read('docs/duck-iam-docs/content/docs/course/chapter-8.mdx')
+    if (row.includes('createIam')) expect(chapter).toMatch(/\bcreateIam\(/)
+    for (const step of ['adapter', 'production mode', 'invalidation', 'monitoring', 'validation']) {
+      expect(row.toLowerCase()).toContain(step)
+    }
+  })
+})
