@@ -864,3 +864,17 @@ describe('the skill matches the 6.0.1 engine and server API', () => {
     )
   })
 })
+
+// server.md's billing rule fixed `action: 'read'`, so a reader passed with POST and DELETE, server actions included,
+// and fixed `scope: 'org'`, one scope for every org, so a per-org grant never applied.
+describe("server.md's Next billing rule checks the method and the org the path names", () => {
+  it('has no fixed action or scope and takes the org with getScope', () => {
+    const text = read('packages/duck-iam/docs/reference/server.md')
+    const block = codeBlocks(text).find((code) => code.includes('const mw = createIamNextMiddleware(engine, {')) ?? ''
+    const rule = block.split('\n').find((line) => line.includes("resource: 'billing'")) ?? ''
+    expect(rule).not.toContain('action:')
+    expect(rule).not.toContain('scope:')
+    expect(block).toContain('getScope: (req) =>')
+    expect(text).toContain("A rule's fixed `action` is used for every method under its pattern.")
+  })
+})

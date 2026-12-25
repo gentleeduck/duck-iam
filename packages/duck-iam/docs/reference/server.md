@@ -576,13 +576,18 @@ import { createIamNextMiddleware } from '@gentleduck/iam/server/next'
 const mw = createIamNextMiddleware(engine, {
   rules: [
     { pattern: '/admin', resource: 'admin' },              // action inferred from the method
-    { pattern: /^\/orgs\/[^/]+\/billing/, action: 'read', resource: 'billing', scope: 'org' },
+    { pattern: /^\/orgs\/[^/]+\/billing/, resource: 'billing' }, // the same, so a POST is checked as create
   ],
+  // The org the path names, such as `acme` in `/orgs/acme/billing`. It is only a claim: the record the
+  // page shows must belong to it (section 2.8).
+  getScope: (req) => /^\/orgs\/([^/]+)\/billing(?:\/|$)/.exec(new URL(req.url).pathname)?.[1],
   getUserId: async (req) => (await getServerSession(req))?.user?.id ?? null,
 })
 
 export const middleware = async (req: Request) => (await mw(req)) ?? NextResponse.next()
 ```
+
+A rule's fixed `action` is used for every method under its pattern. A server action posts to the page's own path, so with `action: 'read'` a reader could run the billing page's actions. Leave `action` out unless the paths only read. A fixed `scope` is one scope for every org: write the one the grants use, or take it from the path with `getScope` as above.
 
 It returns `Response | null` — `null` means "no opinion, carry on". Order inside (`src/server/next/index.ts`):
 
