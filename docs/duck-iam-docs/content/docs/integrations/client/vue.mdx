@@ -387,7 +387,7 @@ Call `generateIamPermissionMap(engine, subjectId, checks, environment)` from `@g
 
 <Step>Serialise it into the page payload</Step>
 
-The map is a flat `Record` of strings to booleans, so it needs no custom serialiser. Put it in your app's state payload alongside everything else you hydrate.
+The map is a flat `Record` of strings to booleans. Put it in your app's state payload alongside everything else you hydrate, through a serialiser that escapes `<`, such as devalue or the `htmlSafeJson` on the [vanilla page](/duck-iam/integrations/client/vanilla#ssr-and-non-browser-runtimes). The keys carry ids and scopes your users may choose, and with a bare `JSON.stringify` a key holding `</script>` ends the tag and runs script in another user's page.
 
 <Step>Provide it inside setup, not at module scope</Step>
 

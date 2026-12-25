@@ -120,10 +120,11 @@ The map is JSON-safe by construction: string keys, boolean values, no nesting.
 }
 ```
 
-Two consequences worth knowing:
+Three consequences worth knowing:
 
 - **Key order and identity are irrelevant.** The client never iterates for a `can` check, so re-serialising through a framework payload changes nothing.
 - **Escapes survive JSON.** A segment containing `:` is stored escaped (`read:doc\:42`), which appears in a JSON document as `"read:doc\\:42"`. Both `JSON.stringify` and `JSON.parse` round-trip it, and `can('read', 'doc:42')` rebuilds the same escaped key. The full rules are on the [PermissionMap reference](/duck-iam/integrations/client/permission-map).
+- **JSON-safe is not HTML-safe.** Keys carry ids and scopes, which can be text your users choose. `JSON.stringify` leaves a `</script>` in a key as it is, so a map written into a `<script>` tag with it can run script in another user's page. Write it with a serialiser that escapes `<`, as on the [vanilla page](/duck-iam/integrations/client/vanilla#ssr-and-non-browser-runtimes).
 
 Do not hand-write map keys in application code. Build them with `iamBuildPermissionKey` or, better, let `can()` build them.
 

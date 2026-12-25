@@ -784,3 +784,23 @@ describe('a negated condition fires on a missing attribute', () => {
     )
   })
 })
+
+// The SSR pages said the map needs no special transport or serialiser. Its keys carry ids and scopes users may
+// choose, and JSON.stringify leaves `</script>` in them, so a map written into a script tag ran script.
+describe('the SSR samples write the permission map escaped for HTML', () => {
+  it('shows an escaping serialiser and drops the no-serialiser claim', () => {
+    const vanilla = read('docs/duck-iam-docs/content/docs/integrations/client/vanilla.mdx')
+    const writer = codeBlocks(vanilla).find((code) => code.includes('const htmlSafeJson')) ?? ''
+    for (const escape of ["replace(/</g, '\\\\u003c')", "replace(/>/g, '\\\\u003e')", "replace(/&/g, '\\\\u0026')"]) {
+      expect(writer).toContain(escape)
+    }
+    expect(writer).toContain('${htmlSafeJson(map)}</script>')
+    expect(vanilla).not.toContain('needs no special transport')
+    expect(read('docs/duck-iam-docs/content/docs/integrations/client/vue.mdx')).not.toContain(
+      'needs no custom serialiser',
+    )
+    expect(read('docs/duck-iam-docs/content/docs/integrations/client/index.mdx')).toContain(
+      'JSON-safe is not HTML-safe.',
+    )
+  })
+})

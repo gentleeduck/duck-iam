@@ -154,7 +154,22 @@ The class is plain JavaScript and runs anywhere, which makes the module-scope tr
 `export const access = new IamAccessClient(map)` in a module imported by a server request handler creates one instance per process, shared by every request. The first user's permissions then answer every other user's checks. Build one client per request, or build it only in code that runs in the browser.
 </Callout>
 
-For server-rendered apps, serialise the map into the HTML payload and construct the client during client-side boot. The map is plain JSON, so it needs no special transport. If your framework hydrates from a global, read it once:
+For server-rendered apps, serialise the map into the HTML payload and construct the client during client-side boot. The keys carry ids and scopes, which can be text your users choose, such as a file name or an org slug. `JSON.stringify` does not escape `<`, so a key holding `</script>` would end the tag and run what follows in another user's page. Escape the map on the server:
+
+```ts
+// JSON that cannot end the <script> tag it is written into. JSON.parse reads it back unchanged.
+const htmlSafeJson = (value: unknown): string =>
+  JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')
+
+const html = `<script id="perms" type="application/json">${htmlSafeJson(map)}</script>`
+```
+
+Then read it once during client-side boot:
 
 ```ts
 const initial = JSON.parse(document.getElementById('perms')?.textContent ?? '{}')
