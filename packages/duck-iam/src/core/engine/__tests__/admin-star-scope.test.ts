@@ -83,8 +83,9 @@ describe('admin refuses a scoped grant the adapter cannot read back', () => {
     async listRoles(): Promise<AccessControl.IRole[]> {
       return [{ id: 'reader', name: 'Reader', permissions: [{ action: 'read', resource: 'post' }] }]
     }
-    async getRole(): Promise<AccessControl.IRole | null> {
-      return null
+    // A batch grant asks for each role before its first write, so this answers as `listRoles` does.
+    async getRole(id: string): Promise<AccessControl.IRole | null> {
+      return (await this.listRoles()).find((r) => r.id === id) ?? null
     }
     async saveRole(): Promise<void> {}
     async deleteRole(): Promise<void> {}

@@ -157,8 +157,13 @@ interface IMoveRow<TRole, TScope>   { subjectId: string; roleId: TRole; fromScop
 ```
 
 ```ts
+// Both roles must be saved first: a role no store defines stops the batch before any row is written.
+await engine.admin.saveRole({ id: 'editor', name: 'Editor', permissions: [{ action: 'update', resource: 'post' }] })
+await engine.admin.saveRole({ id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] })
+
 const result = await engine.admin.assignRoles([
   { subjectId: 'user-1', roleId: 'editor', scope: 'org-1' },
+  // `expiresAt` needs the Drizzle adapter. The others refuse it.
   { subjectId: 'user-2', roleId: 'viewer', scope: 'org-1', opts: { expiresAt: new Date('2030-01-01') } },
 ])
 // result.applied === 2
@@ -173,9 +178,9 @@ Every row comes back `ok`: the grant is in place afterwards whether or not this 
 
 Three behaviours worth knowing:
 
-- **Every row is validated before any is written.** A malformed row aborts the whole batch rather than half-applying it - a caller who fixes that row and retries would otherwise double-apply every row that had already landed.
+- **Every row is validated before any is written.** A malformed row aborts the whole batch rather than half-applying it - a caller who fixes that row and retries would otherwise double-apply every row that had already landed. So does a role no store defines, with `IAM_ROLE_NOT_FOUND`, on every adapter: where the engine writes row by row, it first asks `getRole` once for each role of the batch. On an adapter that declares `storesGrantWindows: false`, as memory and Redis do, a `startsAt` or `expiresAt` is refused before any row too. What an adapter refuses only at its own write still stops the batch at that row, with the rows before it written: a window on Prisma or the file adapter, another spelling of a subject on Prisma, or a role deleted between the check and the write. Until 6.0.1 a role no store defined did that on every adapter but Drizzle.
 - **A batch that throws part-way still settles.** The engine invalidates *every requested* subject, not just the ones known to have landed: the set-based adapters cannot say how far they got, and dropping a cache entry that did not need it costs one reload where keeping a stale one costs a wrong answer. Events are emitted only for rows known to have landed. `moveRoleScopes` settles row by row instead, so after a throw only the rows it reached are invalidated.
-- **One statement where the adapter offers one.** `assignRoles` uses `adapter.assignRoleMany` when present, otherwise one call per row. `moveRoleScopes` delegates to `updateAssignmentScope` per row.
+- **One statement where the adapter offers one.** `assignRoles` uses `adapter.assignRoleMany` when present, otherwise one `getRole` per distinct role and then one call per row. `moveRoleScopes` delegates to `updateAssignmentScope` per row.
 
 `invalidateSubjects(ids)` drops several subject cache entries in one call, collapsing duplicate ids. Use it after writing to the store outside `engine.admin`.
 

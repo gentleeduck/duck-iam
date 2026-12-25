@@ -1051,7 +1051,7 @@ The answer does not depend on the order the driver returned its rows in.
 
 | Guarantee | Holds? |
 | --- | --- |
-| every row validated before any is written | yes — a pre-pass |
+| every row validated before any is written | yes — a pre-pass, which on the per-row path also asks `getRole` once per distinct role and, where `storesGrantWindows` is `false`, refuses a window |
 | all rows land or none, standalone | **no**, except where the adapter has a set-based form |
 | all rows land or none, inside your transaction | yes — a throw aborts your transaction |
 | the subject caches cleared once | yes: every cached subject, once a batch, however many rows it has |

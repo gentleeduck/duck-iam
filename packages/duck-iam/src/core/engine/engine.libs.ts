@@ -1,3 +1,4 @@
+import { iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAttributesProblem } from '../../shared/attributes'
 import { iamSteadyNow } from '../../shared/cache'
 import { iamCopyLossIssue, iamCopyRow, iamUnwritableAsJson } from '../../shared/row-copy'
@@ -1468,6 +1469,9 @@ async function assertWritableRows(
   }
 }
 
+/** The grant options that need a store which keeps a validity window. */
+const WINDOW_FIELDS = ['startsAt', 'expiresAt'] as const
+
 /** An actor as an event spread, so an unattributed event has no `actor` key rather than `undefined`. */
 function actorOf(opts?: { readonly actor?: string }): { actor?: string } {
   return opts?.actor === undefined ? {} : { actor: opts.actor }
@@ -1834,6 +1838,31 @@ export function createAdmin<
    * a per-row loop, then invalidate every requested row and emit per-row events. Only the adapter calls and the
    * event type differ between the two callers.
    */
+  /**
+   * Refuses, before the first write of a grant batch the engine writes row by row, what the adapter would refuse at a
+   * later row: a role nothing defines, asked once per distinct id, and on an adapter that says it keeps no window, a
+   * `startsAt` or `expiresAt`.
+   * SECURITY: the rows before such a row landed, and the error said nothing of them. The same batch left bob an admin on
+   * four adapters and not on drizzle, whose `assignRoleMany` checks every role first. A role deleted meanwhile is still
+   * refused at its own row.
+   */
+  const assertLoopGrantsWritable = async (rows: readonly IActorRow<TRole, TScope>[]): Promise<void> => {
+    if (adapter.storesGrantWindows === false) {
+      for (const r of rows) {
+        const opts = (r as { opts?: IamAdapter.IAssignOptions }).opts
+        const fields = WINDOW_FIELDS.filter((field) => opts?.[field] !== undefined)
+        if (fields.length > 0) throwIamError('IAM_ASSIGN_OPTIONS_UNSUPPORTED', { adapter: 'engine', fields })
+      }
+    }
+    const asked = new Set<string>()
+    for (const r of rows) {
+      if (asked.has(r.roleId)) continue
+      asked.add(r.roleId)
+      const role = await run((o) => adapter.getRole(r.roleId, o), 'admin.getRole')
+      if (role === null) throw iamUnknownRoleError('engine')
+    }
+  }
+
   const runRoleBatch = async <TRow extends IActorRow<TRole, TScope>>(
     rows: readonly TRow[],
     validateIntent: 'grant' | 'lookup',
@@ -1849,6 +1878,7 @@ export function createAdmin<
       assertOptionalNonEmptyStringParam('actor', r.opts?.actor)
       if (validateIntent === 'grant') assertGrantAttributes(r.opts)
     }
+    if (!many && validateIntent === 'grant') await assertLoopGrantsWritable(rows)
     // `null` means written, but which rows changed is unknown, as on the loop path (the single write returns void).
     let changed: readonly number[] | null = null
     const landed: TRow[] = []

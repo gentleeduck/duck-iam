@@ -63,6 +63,37 @@ describe('IAdmin batch writes', () => {
     expect(await engine.getEffectiveRoles('u1')).not.toContain('admin')
   })
 
+  // The memory adapter declares it keeps no window, and refuses one at its write, after the rows before it landed.
+  it('refuses a window before writing any row, on an adapter that says it keeps none', async () => {
+    const adapter = new IamMemoryAdapter({ roles: GRANTABLE })
+    const write = vi.spyOn(adapter, 'assignRole')
+    const refused = await new IamEngine({ adapter }).admin
+      .assignRoles([
+        { roleId: 'admin', subjectId: 'u1' },
+        { opts: { expiresAt: new Date(Date.now() + 60_000) }, roleId: 'editor', subjectId: 'u2' },
+      ])
+      .then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+    expect(refused).toMatchObject({
+      code: 'IAM_ASSIGN_OPTIONS_UNSUPPORTED',
+      meta: { adapter: 'engine', fields: ['expiresAt'] },
+    })
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('asks for each role of the batch once, before the first write', async () => {
+    const adapter = new IamMemoryAdapter({ roles: GRANTABLE })
+    const asked = vi.spyOn(adapter, 'getRole')
+    await new IamEngine({ adapter }).admin.assignRoles([
+      { roleId: 'admin', subjectId: 'u1' },
+      { roleId: 'admin', subjectId: 'u2' },
+      { roleId: 'editor', subjectId: 'u1' },
+    ])
+    expect(asked.mock.calls.map(([id]) => id)).toEqual(['admin', 'editor'])
+  })
+
   it('invalidateSubjects invalidates each distinct id once', () => {
     const spy = vi.spyOn(engine.cache, 'invalidateSubject')
 

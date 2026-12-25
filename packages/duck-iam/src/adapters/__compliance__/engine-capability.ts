@@ -302,6 +302,30 @@ export function runEngineCapabilityCompliance(
 
         expect(await scopedRows(adapter, 'user-1')).toEqual([{ role: 'editor', scope: 'org-1' }])
       })
+
+      // SECURITY: on an adapter with no assignRoleMany the engine writes row by row. The rows before an unknown role
+      // landed, and the same error left bob an admin on four adapters and not on drizzle.
+      it('a row whose role nothing defines stops the batch before its first write', async () => {
+        const { adapter, engine, events } = await harness(factory)
+
+        const refused = await engine.admin
+          .assignRoles([
+            { roleId: 'editor', subjectId: 'user-1' },
+            { roleId: 'ghost', subjectId: 'user-2' },
+            { roleId: 'viewer', scope: 'org-1', subjectId: 'user-3' },
+          ])
+          .then(
+            () => undefined,
+            (e: unknown) => e,
+          )
+
+        expect((refused as { code?: unknown } | undefined)?.code).toBe('IAM_ROLE_NOT_FOUND')
+        expect([await holdings(adapter, 'user-1'), await holdings(adapter, 'user-3')]).toEqual([
+          { global: [], scoped: [] },
+          { global: [], scoped: [] },
+        ])
+        expect(events).toEqual([])
+      })
     })
 
     describe('admin.revokeRoles', () => {
