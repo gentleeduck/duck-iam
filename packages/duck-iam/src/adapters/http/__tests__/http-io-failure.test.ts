@@ -761,5 +761,83 @@ describe('IamHttpAdapter I/O failure handling', () => {
       release?.()
       expect(await probe).toEqual([])
     })
+
+    // The probe waited on `headers()` before its timeout and the caller's signal were set up, so a token source that
+    // never answered kept the slot taken, and every check was refused as half-open-busy long after the server was back.
+    it('ends a probe whose headers() never settles at timeoutMs, and frees the slot for the next probe', async () => {
+      let headerCalls = 0
+      let fetches = 0
+      const fetch = vi.fn(async () => {
+        fetches++
+        if (fetches === 1) throw Object.assign(new Error('down'), { code: 'ECONNREFUSED' })
+        return { json: async () => [], ok: true, status: 200, text: async () => '[]' } as unknown as Response
+      }) as unknown as typeof globalThis.fetch
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        circuitBreakerCooldownMs: 0,
+        circuitBreakerThreshold: 1,
+        fetch,
+        headers: () => {
+          headerCalls++
+          // The probe's token fetch hangs; every other call answers at once.
+          return headerCalls === 2 ? new Promise<Record<string, string>>(() => {}) : {}
+        },
+        retries: 0,
+        timeoutMs: 30,
+      })
+      await expect(adapter.listPolicies()).rejects.toThrow(/down/)
+      await expect(adapter.listPolicies()).rejects.toThrow('timed out after 30ms')
+      expect(fetches).toBe(1)
+      // The slot is free again: the next call is the next probe, and the server answers it.
+      expect(await adapter.listPolicies()).toEqual([])
+    })
+
+    it('ends a call at once when the caller gives up while headers() is pending, and sends nothing', async () => {
+      let fetches = 0
+      const fetch = vi.fn(async () => {
+        fetches++
+        return { json: async () => [], ok: true, status: 200, text: async () => '[]' } as unknown as Response
+      }) as unknown as typeof globalThis.fetch
+      let answerHeaders: ((h: Record<string, string>) => void) | undefined
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        fetch,
+        headers: () =>
+          new Promise<Record<string, string>>((resolve) => {
+            answerHeaders = resolve
+          }),
+        retries: 0,
+        timeoutMs: 60_000,
+      })
+      const caller = new AbortController()
+      const read = adapter.listPolicies({ signal: caller.signal })
+      caller.abort(new Error('the engine gave up'))
+      await expect(read).rejects.toThrow('the engine gave up')
+      // The token arrives later: the request it was for is not sent.
+      answerHeaders?.({})
+      await new Promise((r) => setTimeout(r, 5))
+      expect(fetches).toBe(0)
+    })
+
+    it('refuses a call whose signal had aborted before it started, without asking headers()', async () => {
+      let headerCalls = 0
+      const fetch = vi.fn(async () => jsonOk()) as unknown as typeof globalThis.fetch
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({
+        ...BASE,
+        fetch,
+        headers: () => {
+          headerCalls++
+          return {}
+        },
+        retries: 0,
+      })
+      await expect(adapter.listPolicies({ signal: AbortSignal.abort(new Error('gone')) })).rejects.toThrow('gone')
+      expect(headerCalls).toBe(0)
+      expect(fetch).not.toHaveBeenCalled()
+    })
   })
 })
+
+function jsonOk(): Response {
+  return { json: async () => [], ok: true, status: 200, text: async () => '[]' } as unknown as Response
+}

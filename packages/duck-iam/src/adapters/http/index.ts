@@ -669,18 +669,24 @@ export class IamHttpAdapter<
     readOpts: IamAdapter.IReadOptions | undefined,
     read: IReader<T>,
   ): Promise<IAnswer<T>> {
-    let own: Record<string, string>
-    try {
-      own = typeof this._headers === 'function' ? await this._headers() : (this._headers ?? {})
-    } catch (err) {
-      // Nothing has gone out yet, so even a write may be tried again.
-      throw notSent(err)
-    }
-    const headers: Record<string, string> = { 'Content-Type': 'application/json', ...own }
+    // SECURITY: the timeout and the caller's signal come before `headers()`. Set up after it, a token source that never
+    // answered held the half-open probe, and the breaker refused every check as `half-open-busy` until it did, long
+    // after the server was back. A call whose signal ends first is refused, and nothing is sent.
     const timeout = this._timeout()
     const controllers = [readOpts?.signal, timeout.signal].filter((s): s is AbortSignal => !!s)
     const signal = anySignal(controllers)
     try {
+      let own: Record<string, string>
+      try {
+        if (signal?.aborted) throw signal.reason
+        const given = typeof this._headers === 'function' ? this._headers() : (this._headers ?? {})
+        own = await untilAborted(Promise.resolve(given), signal)
+        if (signal?.aborted) throw signal.reason
+      } catch (err) {
+        // Nothing has gone out yet, so even a write may be tried again.
+        throw notSent(err)
+      }
+      const headers: Record<string, string> = { 'Content-Type': 'application/json', ...own }
       // SECURITY: `redirect: 'error'` keeps requests on the validated base URL (SSRF).
       const sent = this._fetch(`${this._baseUrl}${path}`, { ...init, headers, signal, redirect: 'error' })
       const res = await untilAborted(sent, signal, discardResponse)

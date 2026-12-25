@@ -776,6 +776,11 @@ once it aborts, rather than relying on `fetch` to end the request: Node's own
 `fetch`, given `redirect: 'error'`, drops the signal of a request whose body is
 being read once a garbage collection runs, and the read then outlived both
 timeouts. A response that arrives after the abort has its body cancelled too.
+The timer and the signal are set up before `headers()` is awaited, and that wait
+is raced against them as well, so a token source that never answers ends at
+`timeoutMs`, a half-open probe always has an outcome, and a call whose signal
+ends first sends nothing. Up to 6.0.0 they came after it, and a hung token
+source held the probe's slot, so every check was refused as `half-open-busy`.
 
 ---
 
