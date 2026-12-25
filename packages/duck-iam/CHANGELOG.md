@@ -78,8 +78,10 @@ true` for a `locked` of `1`. A `Date` read as no field at all, so an allow on `d
   goes for `eq` and `neq` too, for a number that is `NaN`, and for a list that holds none of the type it is compared with.
   A value that a `$`-reference reads from the request is held to the same rule, so `deny if environment.now after
 $resource.attributes.expiresAt` no longer passes over an `expiresAt` of `''`. A missing field answers as before, and a
-  `Date` is there for `exists` and `not_exists`. **Convert what your database returns before the check**: numbers with
-  `Number()`, ids as text, as `subject.id` is, and a `Date` with `getTime()` or `toISOString()`. A rule that compared
+  `Date` is there for `exists` and `not_exists`. **Convert what your database returns before the check**: numbers to
+  numbers, keeping a `NULL` as `null` and refusing one past `Number.MAX_SAFE_INTEGER`, since a bare `Number()` makes
+  `NULL` into `0` and rounds a larger `bigint`; ids as text, as `subject.id` is; and a `Date` with `getTime()` or
+  `toISOString()`. A rule that compared
   another type by chance, an allow too, now makes its policy deny, or vote its `defaultEffect` if it holds no deny rule,
   and `onPolicyError` shows where.
 

@@ -172,11 +172,26 @@ A literal `value: null` is an author explicitly testing for null and still works
 
 ### Operand narrowing summary
 
-- **Numeric operators** (`gt`, `gte`, `lt`, `lte`) require `typeof 'number'` on both sides, and a finite operand. Numeric strings do not coerce; a non-number on either side throws rather than returning `false`. Convert a value your database hands over as text, such as a Postgres `numeric` or `bigint`, with `Number()` before the check.
+- **Numeric operators** (`gt`, `gte`, `lt`, `lte`) require `typeof 'number'` on both sides, and a finite operand. Numeric strings do not coerce; a non-number on either side throws rather than returning `false`. Convert a value your database hands over as text, such as a Postgres `numeric` or `bigint`, before the check, as `dbNumber` below does. A bare `Number()` is not enough: it turns `NULL` and `''` into `0`, which a rule then compares as a real amount, and it rounds an integer past `Number.MAX_SAFE_INTEGER` to a neighbour, so two `bigint` values can compare equal. Ids stay text, as `subject.id` is.
 - **String operators** (`starts_with`, `ends_with`, `matches`) require strings on both sides.
 - **A `Date` is not compared.** Pass a timestamp to `before` and `after` as `getTime()` or `toISOString()`.
 - **Set operators** (`in`, `nin`, `contains`, `not_contains`, `subset_of`, `superset_of`) only see `IamPrimitives.Scalar` elements (`string | number | boolean | null`); object elements never match. An operand list may hold no hole and no number that is not finite.
 - **Missing fields** resolve to `null`. Use `exists` / `not_exists` to test presence rather than `eq`/`neq` against `null`.
+
+```ts
+// A number from the database, for a numeric condition. NULL stays null, which the check reads as missing, and a value
+// a number cannot hold exactly is refused rather than rounded.
+function dbNumber(value: string | number | null): number | null {
+  if (value === null) return null
+  const n = typeof value === 'number' ? value : value.trim() === '' ? Number.NaN : Number(value)
+  if (!Number.isFinite(n) || (Number.isInteger(n) && !Number.isSafeInteger(n))) {
+    throw new Error(`not a number a condition can compare: ${String(value)}`)
+  }
+  return n
+}
+```
+
+A missing amount fails an allow such as `amount lte 1000`, and does not fire a deny such as `amount gt 1000`. Write the gate as the allow when a row may have no amount.
 
 ## Regex safety (`matches`)
 

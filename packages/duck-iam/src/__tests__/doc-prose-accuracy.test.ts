@@ -1436,3 +1436,24 @@ describe('the reference index counts the validation codes the code has', () => {
     expect(index).toContain(`the ${codes} validation codes`)
   })
 })
+
+// The docs said to convert a Postgres numeric or bigint with Number() before a numeric check. Number(null) is 0, so a
+// NULL amount passed `amount lte 10000`, and an int8 past 2^53 rounds onto its neighbour, so two accounts' ids compared
+// equal and one read the other's invoice.
+describe('the number advice keeps NULL missing and refuses an int8 a number cannot hold', () => {
+  it('on the conditions page, in the course and in both changelogs', () => {
+    const conditions = read('docs/duck-iam-docs/content/docs/core/policies/conditions.mdx')
+    expect(conditions).not.toContain('with `Number()` before the check.')
+    const helper = codeBlocks(conditions).find((c) => c.includes('function dbNumber(')) ?? ''
+    expect(helper).toContain('if (value === null) return null')
+    expect(helper).toContain('!Number.isSafeInteger(n)')
+    const course = read('docs/duck-iam-docs/content/docs/course/chapter-3.mdx')
+    expect(course).not.toContain('convert it with `Number()` first')
+    expect(course).toContain('Keep a `NULL` as `null`, since `Number(null)` is `0`')
+    for (const file of ['docs/duck-iam-docs/content/docs/changelog.mdx', 'packages/duck-iam/CHANGELOG.md']) {
+      const text = read(file)
+      expect(text, file).not.toMatch(/numbers with\n\s*`Number\(\)`, ids as text/)
+      expect(text, file).toMatch(/keeping a `NULL` as `null` and refusing one past `Number\.MAX_SAFE_INTEGER`/)
+    }
+  })
+})
