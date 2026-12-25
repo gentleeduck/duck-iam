@@ -1351,3 +1351,46 @@ describe('the explain page says validatePolicy checks the root of a path, not it
     expect(section).toMatch(/It does not check a\s+name below the root/)
   })
 })
+
+// SECURITY: the typed-config pages said an action or resource typo is a silent deny. That holds in an allow. In a deny,
+// or in its policy's target, the deny never matches and the request is allowed, so the promise took away the reason to
+// test each deny.
+describe('the typed-config pages say a typo in a deny allows', () => {
+  it('in the comparison table and prose, and in the overview callout', async () => {
+    const comparison = read('docs/duck-iam-docs/content/docs/advanced/config/comparison.mdx')
+    const overview = read('docs/duck-iam-docs/content/docs/advanced/config/index.mdx')
+    expect(comparison).not.toMatch(/\| Action typo \(`'raed'` for `'read'`\) \| Silent runtime deny \|/)
+    expect(comparison).not.toMatch(/\| Unknown resource type \| Silent runtime deny \|/)
+    expect(comparison).toContain('In a deny, the deny never fires and the request is **allowed**')
+    expect(comparison).toContain('`access.validatePolicy` answers `UNREACHABLE_TARGET`')
+    expect(overview).not.toContain('title="A typo in an untyped permission is a silent deny"')
+    expect(overview).toContain('fails open: the deny never matches and the request is allowed')
+
+    // What the pages now say: the deny with a typo stops nothing, and the typed validator reports it.
+    const editor = defineRole('editor').grant('delete', 'post').build()
+    const policy = definePolicy('owner-only')
+      .name('Owner Only')
+      .rule('owner-changes', (r) =>
+        r
+          .allow()
+          .on('delete')
+          .of('post')
+          .when((w) => w.isOwner()),
+      )
+      .rule('keep-published', (r) =>
+        r
+          .deny()
+          .on('delte')
+          .of('post')
+          .when((w) => w.resourceAttr('status', 'eq', 'published')),
+      )
+      .build()
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({ roles: [editor], policies: [policy], assignments: { u: ['editor'] } }),
+    })
+    const published = { type: 'post', attributes: { ownerId: 'u', status: 'published' } }
+    expect(await engine.can('u', 'delete', published)).toBe(true)
+    const access = createIam({ actions: ['delete'], resources: ['post'] })
+    expect(access.validatePolicy(policy).issues.map((i) => i.code)).toEqual(['UNREACHABLE_TARGET'])
+  })
+})
