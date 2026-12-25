@@ -89,7 +89,7 @@ No wrapper reads a scope by default. `getScope`, or a fixed `scope`, names the o
 
 So the record must belong to the scope it is checked in. The wrappers name a record by its id and never load it, so they cannot see which org it is in: someone with a role in one org passes the check for a record of another. Do one of these:
 
-- Look the row up inside the scope, in `getResourceAttributes` and in the handler, and answer 404 when it is not there.
+- Look the row up inside the scope, in `getResourceAttributes` and in the handler, then compare the row's own org with the scope exactly, as text. Answer 404 when the row is not there or its org differs. The lookup alone proves nothing: a column can find the row for another spelling of the org. One that ignores case (`COLLATE NOCASE`, `citext`, MySQL's `_ci` collations) finds `acme` for `ACME`, and a Postgres `uuid` column finds an org id written in upper case. The engine compares the scope as written, so a ban held in `acme` does not apply to `ACME`.
 - Return the row's own org from `getResourceAttributes`, and deny in a policy when it differs from `$scope`, as the tenant isolation policy of [chapter 5](/duck-iam/course/chapter-5#using-scope-in-conditions) does. A missing row has no org, so it is denied too.
 - Check in the handler once the row is loaded, with the row's own org as the scope.
 

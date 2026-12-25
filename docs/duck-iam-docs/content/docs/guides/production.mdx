@@ -176,7 +176,7 @@ one `curl`. Since 2.1.0:
 
 Where the subject ID comes from when you pair with duck-auth: [auth bridge](/duck-iam/guides/auth-bridge). Per-framework extractor options: [express](/duck-iam/integrations/server/express), [hono](/duck-iam/integrations/server/hono), [nest](/duck-iam/integrations/server/nest), [next](/duck-iam/integrations/server/next).
 
-The scope is input of the same kind. A scope the request names, in a header such as `x-org-id`, the path, the query or the body, is only a claim, and the record must belong to the scope it is checked in. Take the scope from the session or from the record, and look the row up inside it: see [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
+The scope is input of the same kind. A scope the request names, in a header such as `x-org-id`, the path, the query or the body, is only a claim, and the record must belong to the scope it is checked in. Take the scope from the session or from the record. A row looked up inside a scope the request names must then have that org exactly, since a column can find it for another spelling of the org: see [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
 
 ## Admin router hardening
 

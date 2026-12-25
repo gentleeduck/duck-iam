@@ -68,7 +68,8 @@ export namespace IamNext {
      * The scope this check runs under, when the route names it (`/orgs/[orgId]/...`). Consulted only when the static
      * `scope` is absent; without either, a scoped grant does not apply and a rule reading `scope` sees none.
      * SECURITY: a scope the request names is only a claim, and the wrapper never loads the record. Look the record up
-     * inside this scope, or deny in a policy when its own scope differs from `$scope` (`SECURITY.md`, Scope sourcing).
+     * inside this scope and compare its own scope with it exactly, or deny in a policy when its own scope differs from
+     * `$scope` (`SECURITY.md`, Scope sourcing).
      */
     getScope?: (req: Request, params: Record<string, string> | undefined) => TScope | undefined
     /**
@@ -137,7 +138,8 @@ export namespace IamNext {
      * The scope a matched rule runs under, when the URL names it (`/orgs/[orgId]/...`). Consulted only when the rule
      * declares no `scope`; without either, a scoped grant does not apply and a rule reading `scope` sees none.
      * SECURITY: a scope the request names is only a claim, and the middleware loads no record. Look the record up
-     * inside this scope, or deny in a policy when its own scope differs from `$scope` (`SECURITY.md`, Scope sourcing).
+     * inside this scope and compare its own scope with it exactly, or deny in a policy when its own scope differs from
+     * `$scope` (`SECURITY.md`, Scope sourcing).
      */
     getScope?: (req: Request, ctx: { action: TAction; resource: TResource }) => TScope | undefined
     /** The resource's own attributes for the check; receives the request and the resolved tuple. */

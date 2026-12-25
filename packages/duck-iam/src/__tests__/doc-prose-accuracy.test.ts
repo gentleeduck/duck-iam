@@ -897,3 +897,25 @@ describe('a gate in front of another server says the server behind must read the
     expect(page).toContain('Guard the route where the backend serves it.')
   })
 })
+
+// A lookup inside the scope the path names found acme's post for ACME under a case-insensitive org column, so a ban
+// held in acme did not apply. The samples now compare the row's own org with the scope exactly.
+describe('a row looked up inside a claimed scope must have that org exactly', () => {
+  it('the nested samples compare post.orgId with the scope, in getResourceAttributes and in the handler', () => {
+    for (const page of ['express', 'hono', 'next']) {
+      const text = read(`docs/duck-iam-docs/content/docs/integrations/server/${page}.mdx`)
+      expect(text, page).toContain('const post = found?.orgId === scope ? found : null')
+      expect(text, page).toMatch(/if \(!post \|\| post\.orgId !== /)
+    }
+  })
+
+  it('the advice says the lookup alone proves nothing, and the auth bridge checks in the row org', () => {
+    expect(read('docs/duck-iam-docs/content/docs/integrations/server/index.mdx')).toContain(
+      'The lookup alone proves nothing: a column can find the row for another spelling of the org.',
+    )
+    expect(read('packages/duck-iam/SECURITY.md')).toContain('The lookup alone is not enough')
+    const bridge = read('docs/duck-iam-docs/content/docs/guides/auth-bridge.mdx')
+    expect(bridge).toContain('resolveMembership(post.orgId, identity.id, {})')
+    expect(bridge).not.toContain('    scope: orgId,\n')
+  })
+})

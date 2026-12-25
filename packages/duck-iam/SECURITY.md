@@ -118,9 +118,12 @@ it. A scope the request names, in a header such as `x-org-id`, the path, the
 query or the body, is only a claim: the client picks one where it holds a
 role. So the record must belong to the scope it is checked in. The guards
 name the record by its id and never load it, so look the row up inside the
-scope, in `getResourceAttributes` and in the handler, or deny in a policy when
-the row's own tenant differs from `$scope`. Taking the scope from the session
-keeps the client from naming it, and the record must still be in it.
+scope, in `getResourceAttributes` and in the handler, and compare the row's own
+tenant with the scope exactly, or deny in a policy when the row's own tenant
+differs from `$scope`. The lookup alone is not enough: a column that ignores
+case, or a `uuid` column, finds the row for another spelling of the tenant,
+while the engine compares the scope as written. Taking the scope from the session keeps the client from naming it,
+and the record must still be in it.
 
 ### Admin router CSRF
 

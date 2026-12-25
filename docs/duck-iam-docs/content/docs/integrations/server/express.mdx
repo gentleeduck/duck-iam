@@ -244,16 +244,18 @@ app.delete(
   iamGuard(engine, 'delete', 'post', {
     getResourceId: (req) => iamResourceIdOf(req.params?.postId),
     getScope: (req) => req.params?.orgId,
-    // The org in the path is the client's claim, so the post is looked up inside it, here and in the handler.
+    // The org in the path is the client's claim, so the post is looked up inside it, here and in the handler, and
+    // its own org must be that text exactly: a column may find it for another spelling of the org, such as `ACME`.
     getResourceAttributes: async (_req, { resourceId, scope }) => {
-      const post = resourceId && scope ? await posts.find({ orgId: scope, id: resourceId }) : null
+      const found = resourceId && scope ? await posts.find({ orgId: scope, id: resourceId }) : null
+      const post = found?.orgId === scope ? found : null
       return { ownerId: post?.ownerId ?? null, status: post?.status ?? null }
     },
   }),
   async (req, res) => {
     // With no rule on its attributes, the guard allows a post it did not find, so this lookup keeps another org's out.
     const post = await posts.find({ orgId: req.params.orgId, id: req.params.postId })
-    if (!post) return res.status(404).end()
+    if (!post || post.orgId !== req.params.orgId) return res.status(404).end()
     await posts.delete(post.id)
     res.status(204).end()
   },

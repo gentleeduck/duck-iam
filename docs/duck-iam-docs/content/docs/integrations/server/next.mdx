@@ -192,7 +192,8 @@ async function deleteOrgPost(_req: Request, ctx: RouteContext) {
   const { orgId, postId } = await ctx.params
   // With no rule on its attributes, the wrapper allows a post it did not find, so this lookup keeps another org's out.
   const post = orgId && postId ? await posts.find({ orgId, id: postId }) : null
-  if (!post) return Response.json({ error: 'Not found' }, { status: 404 })
+  // Its own org must be that text exactly: a column may find it for another spelling of the org, such as `ACME`.
+  if (!post || post.orgId !== orgId) return Response.json({ error: 'Not found' }, { status: 404 })
   await posts.delete(post.id)
   return Response.json({ deleted: post.id })
 }
@@ -204,14 +205,15 @@ export const DELETE = withIamAccess(engine, 'delete', 'post', deleteOrgPost, {
   getScope: (_req, params) => params?.orgId,
   // The org in the path is the client's claim, so the post is looked up inside it, here and in the handler.
   getResourceAttributes: async (_req, { resourceId, scope }) => {
-    const post = resourceId && scope ? await posts.find({ orgId: scope, id: resourceId }) : null
+    const found = resourceId && scope ? await posts.find({ orgId: scope, id: resourceId }) : null
+    const post = found?.orgId === scope ? found : null
     return { ownerId: post?.ownerId ?? null, status: post?.status ?? null }
   },
 })
 ```
 
 <Callout tone="warning" title="A scope the request names is only a claim">
-The client writes the `[orgId]` in the path, as it writes every header, the query and the body. Wherever the scope comes from, the record must belong to it. The wrapper names the record by its id and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope, in `getResourceAttributes` and in the handler as above, and answer 404 when it is not there. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
+The client writes the `[orgId]` in the path, as it writes every header, the query and the body. Wherever the scope comes from, the record must belong to it. The wrapper names the record by its id and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope, in `getResourceAttributes` and in the handler as above, and answer 404 when it is not there or its own org is not the scope exactly. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
 </Callout>
 
 <Callout tone="warning" title="GetUserId is required and identity never comes from headers">

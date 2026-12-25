@@ -133,17 +133,18 @@ app.delete('/api/orgs/:orgId/posts/:id', async (req, res) => {
   if (!resolved?.identity) return res.status(401).end()
   const { identity, session } = resolved
 
-  // Looked up inside the org from the URL, so a role in one org never reaches a post of another.
+  // Looked up inside the org from the URL, so a role in one org never reaches a post of another. The check then
+  // runs in the post's own org: a column may find the post for another spelling of the org, such as `ACME`.
   const { orgId, id } = req.params
   const post = await findPost({ orgId, id })
   if (!post) return res.status(404).end()
 
-  const membership = await auth.orgs.resolveMembership(orgId, identity.id, {}).orNull()
+  const membership = await auth.orgs.resolveMembership(post.orgId, identity.id, {}).orNull()
   const decision = await engine.authorize({
     subject: projectToSubject(identity, session, membership),
     action: 'delete',
     resource: { type: 'post', id: post.id, attributes: { ownerId: post.ownerId, status: post.status } },
-    scope: orgId,
+    scope: post.orgId,
   })
   const allowed = typeof decision === 'boolean' ? decision : decision.allowed
   if (!allowed) return res.status(403).json({ error: 'Forbidden' })
@@ -243,7 +244,7 @@ await engine.authorize({ subject, action: 'delete', resource, scope: post.orgId 
 
 One identity being `admin` in `org-1` and `viewer` in `org-2` is the native shape - the engine merges only the scoped entries whose scope matches the request. Under the engine's `scopeMode: 'hierarchical'`, a grant on `'org-1'` also applies to `'org-1.team-2'`. See [scoped roles](/duck-iam/core/roles/scoped).
 
-The engine knows only the scope you pass. Take it from the row you are about to touch, or look the row up inside the org from the URL as the handler above does.
+The engine knows only the scope you pass. Take it from the row you are about to touch, as both handlers above do. Looking the row up inside the org from the URL is not enough on its own: a column that ignores case finds the row of `acme` for `ACME`, and a ban held in `acme` would not apply to a check run in `ACME`.
 
 <Callout tone="warning" title="A mistyped org role grants nothing, silently">
 `auth.orgs.addMember()` and `setRoles()` store any name. They also drop entries that are empty or over 128 characters, and keep at most 64. Nothing tells you when a role is dropped or is not in your iam catalog; the person just has no access. Check the names against `access.roles` before you write them.
