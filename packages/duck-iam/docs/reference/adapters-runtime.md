@@ -896,24 +896,32 @@ With `p` = `keyPrefix ?? ''`:
 
 **Policy order.** A hash keeps no order: ioredis builds the `HGETALL` reply as
 an object, whole-number fields first, and a server answers a hash too large for
-a listpack in hash-table order. So `savePolicy` reads the stored ids (`HKEYS`,
-from the master on a replica-reading `Cluster`); when the policy is not among
-them it drops any place left for its id, so a save that fails after the row
-lists the policy last and one sent again places it there. Then it writes the
-row and places it. With `eval` that is one script on
-`${p}policy-order` alone, so it runs on a Cluster: every stored policy without
-a place, saved by 6.0.0, gets the next one in the order `HGETALL` lists them,
-the order 6.0.0 listed them in; then the policy takes the next place when it is
-new or has none, and keeps its place when saved again. A place left behind by a
-delete is not kept for a policy created again. Without `eval`, or when the
-server refuses it, the same steps run as separate commands, serialised in this
-process only, so two processes saving at once can share a place.
-`deletePolicy` removes the row, then the place, in that order: a failure
-between them leaves a place that `listPolicies` passes over, where the other
-order would list the policy last, a deny after the allows. `listPolicies`
-reads both hashes together and sorts by place, policies without one after, in
-`HGETALL`'s order; a place that is not a whole number from 1 throws
-`IAM_UNREADABLE_POLICY`.
+a listpack in hash-table order. So each policy has a place in
+`${p}policy-order`, and `listPolicies` reads both hashes together and sorts by
+it, policies without one after, in `HGETALL`'s order; a place that is not a
+whole number from 1 throws `IAM_UNREADABLE_POLICY`.
+
+With `eval`, `savePolicy` is one script over both hashes (`_SAVE_POLICY`): a
+policy not stored loses any place a delete left for its id, every stored policy
+without a place gets the next one in the order an object lists the fields
+(whole-number ids ascending, then the rest as `HKEYS` answers, which is how
+6.0.0 listed them), then the row is written and a new policy takes the next
+place. Redis does not undo a script that fails part way, so the older policies
+are placed before the row is written. `deletePolicy` is one script too. On an
+ioredis `Cluster` the adapter sends them only when both keys, with the client's
+`keyPrefix` in front, hash the same text, which takes a hash tag in the prefix
+such as `{iam}:`; a server that answers `CROSSSLOT`, `NOPERM` or an unknown
+command has run nothing, and the adapter takes the slow way.
+
+The slow way, without `eval`, runs the same steps as separate commands,
+serialised in this process on the order key, reads from the master: it places
+the older policies, then writes the row, and places it last when `HSET` created
+it, or when it reports the row there and finds no place for it. A failure part
+way leaves at most the new policy unplaced, listed last. Another process can
+land between the commands, so two processes saving at once can share a place;
+under `first-applicable` with several writers, give the client `eval`. A delete
+the slow way removes the row first, so a failure leaves a place that
+`listPolicies` passes over, where the other order would list a deny last.
 
 **No key is ever given a TTL.** The adapter issues no `EXPIRE`, `PEXPIRE` or
 `SETEX`; everything it writes is permanent until revoked or deleted. Cache

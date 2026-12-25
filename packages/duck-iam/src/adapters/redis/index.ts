@@ -40,8 +40,8 @@ export namespace IamRedis {
     /**
      * Optional Lua EVAL (ioredis positional shape), used to migrate legacy assignments atomically across processes,
      * by `deleteRole` to write a role that inherits the deleted one back only while it holds what was read, and by
-     * `savePolicy` to give a policy its place in the saved order in one step; without it two processes saving at once
-     * can give two policies one place.
+     * `savePolicy` and `deletePolicy` to write a policy and its place in the saved order in one step, which on a Cluster
+     * takes a hash tag in `keyPrefix`; without it two processes saving at once can give two policies one place.
      * On an ioredis `Cluster` whose `scaleReads` is not `'master'`, the reads a write depends on go through it too, so
      * that the master answers them and not a replica.
      */
@@ -264,60 +264,108 @@ export class IamRedisAdapter<
   }
 
   /**
-   * Places a policy just saved: first every stored policy in `listed` that has no place, in that order, then `id`,
-   * which takes the next place when `created`, or when it has none. On the order hash alone, so a Cluster runs it.
-   * Places are whole numbers from 1; one that is not is passed over, and `listPolicies` refuses it.
+   * Saves a policy and gives it its place, in one step: KEYS[1] the policies hash, KEYS[2] the order hash, ARGV[1] the
+   * id, ARGV[2] the row. A policy not stored yet loses any place a delete left for its id. Then every stored policy
+   * without a place, saved by 6.0.0 and this one included, gets the next one, in the order an object lists the fields (whole-number ids
+   * first, ascending, then the rest as HKEYS answers), which is how 6.0.0 listed them. Then the row is written, and a
+   * new policy takes the next place; one saved again keeps its own. Places are whole numbers from 1; one that is not is
+   * passed over, and `listPolicies` refuses it.
+   * NOTE: Redis does not undo a script that fails part way, so the writes go in the order that leaves the least wrong:
+   * the older policies are placed before the new row is written, and the new row is placed last.
    */
-  private static readonly _PLACE = `local key = KEYS[1]
-local nextPlace = 1
-for _, held in ipairs(redis.call('HVALS', key)) do
+  private static readonly _SAVE_POLICY = `local policies, order, id = KEYS[1], KEYS[2], ARGV[1]
+local function placeOf(held)
   local at = tonumber(held)
-  if at ~= nil and at == math.floor(at) and at >= nextPlace and at < 9007199254740991 then nextPlace = at + 1 end
+  if at ~= nil and at == math.floor(at) and at >= 1 and at < 9007199254740991 then return at end
+  return nil
 end
-for i = 3, #ARGV do
-  if redis.call('HEXISTS', key, ARGV[i]) == 0 then
-    redis.call('HSET', key, ARGV[i], string.format('%d', nextPlace))
+if redis.call('HEXISTS', policies, id) == 0 then redis.call('HDEL', order, id) end
+local nextPlace = 1
+for _, held in ipairs(redis.call('HVALS', order)) do
+  local at = placeOf(held)
+  if at ~= nil and at >= nextPlace then nextPlace = at + 1 end
+end
+local indices, rest = {}, {}
+for _, field in ipairs(redis.call('HKEYS', policies)) do
+  if redis.call('HEXISTS', order, field) == 0 then
+    if (field == '0' or string.match(field, '^[1-9]%d*$')) and #field <= 10 and tonumber(field) <= 4294967294 then
+      table.insert(indices, field)
+    else
+      table.insert(rest, field)
+    end
+  end
+end
+table.sort(indices, function(a, b) return tonumber(a) < tonumber(b) end)
+for _, list in ipairs({ indices, rest }) do
+  for _, field in ipairs(list) do
+    redis.call('HSET', order, field, string.format('%d', nextPlace))
     nextPlace = nextPlace + 1
   end
 end
-if ARGV[2] == '1' or redis.call('HEXISTS', key, ARGV[1]) == 0 then
-  redis.call('HSET', key, ARGV[1], string.format('%d', nextPlace))
-end
+redis.call('HSET', policies, id, ARGV[2])
+if redis.call('HEXISTS', order, id) == 0 then redis.call('HSET', order, id, string.format('%d', nextPlace)) end
+return 1`
+
+  /** Deletes a policy and its place in one step: KEYS[1] the policies hash, KEYS[2] the order hash, ARGV[1] the id. */
+  private static readonly _DELETE_POLICY = `redis.call('HDEL', KEYS[1], ARGV[1])
+redis.call('HDEL', KEYS[2], ARGV[1])
 return 1`
 
   /**
-   * Gives a policy just saved its place. `listed` is every policy stored before the save, in the order HGETALL lists
-   * them, as 6.0.0 listed them; those without a place, saved by 6.0.0, get one first, in that order. Then `id` takes the
-   * next place when `created`, or when it has none; a policy saved again keeps its place.
-   * SECURITY: the place decides under first-applicable. Read from a replica that was behind, or computed by two writers
-   * at once, two policies took one place, or a policy took a place again, and an allow saved after a deny could list
-   * before it. A place left behind by a delete gave a policy saved again under that id its old, earlier place. So with
-   * `eval` it is one script on the master; without, the steps run one at a time in this process.
+   * Runs one of the policy scripts over the policies and order hashes; `false` when it could not run, so nothing was
+   * written and the caller takes the slow way. That is a client without `eval`, a server that refuses `EVAL`, and a
+   * Cluster where the two hashes are in different slots: put a hash tag in `keyPrefix`, such as `{iam}:`, to keep them
+   * in one.
    */
-  private async _placePolicy(id: string, created: boolean, listed: readonly string[]): Promise<void> {
-    const orderKey = this._policyOrderKey()
+  private async _policyScript(script: string, ...args: string[]): Promise<boolean> {
     const evalFn = this._client.eval
-    if (evalFn !== undefined) {
-      try {
-        await evalFn.call(this._client, IamRedisAdapter._PLACE, 1, orderKey, id, created ? '1' : '0', ...listed)
-        return
-      } catch (error) {
-        if (!isEvalRefused(error)) throw error
-      }
+    if (evalFn === undefined) return false
+    const policies = this._policiesKey()
+    const order = this._policyOrderKey()
+    const ioredis = asIoredis(this._client)
+    if (ioredis?.isCluster) {
+      const clientPrefix = ioredis.options.keyPrefix ?? ''
+      if (typeof clientPrefix !== 'string' || !sameSlot(clientPrefix + policies, clientPrefix + order)) return false
     }
-    await this._runSerialised(orderKey, async () => {
+    try {
+      await evalFn.call(this._client, script, 2, policies, order, ...args)
+      return true
+    } catch (error) {
+      if (isEvalRefused(error) || isCrossSlot(error)) return false
+      throw error
+    }
+  }
+
+  /**
+   * {@link _SAVE_POLICY} as separate commands, one save at a time in this process, for a client that cannot run it.
+   * WARN: another process can land between the commands, so two saves at once from two processes can give two
+   * policies one place, or move a policy both create to the end. Under first-applicable with more than one writer,
+   * give the client `eval`.
+   */
+  private _savePolicySlowly(id: string, raw: string): Promise<void> {
+    const orderKey = this._policyOrderKey()
+    return this._runSerialised(orderKey, async () => {
+      const stored = await this._latestHashKeys(this._policiesKey())
       const places = new Map(await this._latestHashEntries(orderKey))
+      if (!stored.includes(id) && places.has(id)) {
+        await this._client.hdel(orderKey, id)
+        places.delete(id)
+      }
       let next = 1
       for (const place of places.values()) {
         const at = Number(place)
         if (Number.isSafeInteger(at) && at >= next) next = at + 1
       }
-      for (const legacy of listed) {
+      // The order HGETALL lists them in, which builds an object from the server's order, as 6.0.0 listed them.
+      for (const legacy of Object.keys(Object.fromEntries(stored.map((field) => [field, 0])))) {
         if (places.has(legacy)) continue
         places.set(legacy, String(next))
         await this._client.hset(orderKey, legacy, String(next++))
       }
-      if (created || !places.has(id)) await this._client.hset(orderKey, id, String(next))
+      const created = (await this._client.hset(this._policiesKey(), id, raw)) > 0
+      // Created by this write, it goes last, over any place. Reported as there already, it keeps a place it has.
+      if (!created && (places.has(id) || (await this._latestField(orderKey, id)) !== null)) return
+      await this._client.hset(orderKey, id, String(next))
     })
   }
 
@@ -594,26 +642,24 @@ return 1`
   /** Stores or overwrites a policy under its id. Refuses text that is not well-formed, which Redis cannot keep. */
   async savePolicy(p: AccessControl.IPolicy<TAction, TResource, TRole>): Promise<void> {
     const row = iamSavablePolicyCopy('redis', p)
-    // Read before the row is written, from the master, so a client that cannot read there is refused before any write.
-    const stored = await this._latestHashKeys(this._policiesKey())
-    const created = !stored.includes(row.id)
-    // SECURITY: a policy created under an id whose place a delete left behind would take that earlier place. Taken
-    // away before the row is written, a save that fails after the row lists the policy last, and one sent again
-    // places it there. Told apart by HSET's reply instead, the save sent again kept the old place.
-    if (created) await this._client.hdel(this._policyOrderKey(), row.id)
-    await this._client.hset(this._policiesKey(), row.id, JSON.stringify(row))
-    // The order HGETALL lists them in, which builds an object from the server's order, as 6.0.0 listed them.
-    const listed = Object.keys(Object.fromEntries(stored.map((field) => [field, 0])))
-    await this._placePolicy(row.id, created, listed)
+    const raw = JSON.stringify(row)
+    // SECURITY: the place decides under first-applicable. Given in steps, a replica that was behind or two writers at
+    // once gave two policies one place, a failure part way left older policies with none, and a place a delete left
+    // behind put a policy created again ahead of those saved after it. So it is one script with the row.
+    if (await this._policyScript(IamRedisAdapter._SAVE_POLICY, row.id, raw)) return
+    await this._savePolicySlowly(row.id, raw)
   }
 
   /** Removes a policy by id. */
   async deletePolicy(id: string): Promise<void> {
-    await this._client.hdel(this._policiesKey(), id)
-    // NOTE: the row goes first. A place left behind, when this fails between the two, is passed over by `listPolicies`,
-    // and a policy saved again under the id goes last all the same. Its place gone first, a failure left the policy
-    // listed after the others, a deny after the allows.
-    await this._client.hdel(this._policyOrderKey(), id)
+    if (await this._policyScript(IamRedisAdapter._DELETE_POLICY, id)) return
+    await this._runSerialised(this._policyOrderKey(), async () => {
+      await this._client.hdel(this._policiesKey(), id)
+      // NOTE: the row goes first. A place left behind, when this fails between the two, is passed over by
+      // `listPolicies`, and a policy saved again under the id goes last all the same. Its place gone first, a failure
+      // left the policy listed after the others, a deny after the allows.
+      await this._client.hdel(this._policyOrderKey(), id)
+    })
   }
 
   /** Lists every stored role; throws if any row is unreadable. */
@@ -1378,6 +1424,24 @@ function serverWords(error: unknown): string {
 function isEvalRefused(error: unknown): boolean {
   const message = toErrorMessage(error)
   return message.startsWith('NOPERM') || /^ERR unknown command\b/i.test(message)
+}
+
+/** What Redis hashes for a key's slot: the text in its first `{...}` when that is not empty, else the whole key. */
+function slotText(key: string): string {
+  const open = key.indexOf('{')
+  if (open === -1) return key
+  const close = key.indexOf('}', open + 1)
+  return close <= open + 1 ? key : key.slice(open + 1, close)
+}
+
+/** Whether two keys are in one Cluster slot for certain: they hash the same text. */
+function sameSlot(a: string, b: string): boolean {
+  return slotText(a) === slotText(b)
+}
+
+/** A script refused because its keys are in different slots, before it ran. */
+function isCrossSlot(error: unknown): boolean {
+  return toErrorMessage(error).startsWith('CROSSSLOT')
 }
 
 /** `[cursor, names]`, as ioredis answers `SCAN`. */

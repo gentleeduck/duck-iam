@@ -111,14 +111,18 @@ class ScriptedRedis extends PlainRedis {
   reply: (moved: number) => unknown = (moved) => moved
   async eval(script: string, _numkeys: number, key: string, target: string, ...sources: string[]): Promise<unknown> {
     this.scripts.push(script)
-    if (script.includes("redis.call('HEXISTS', key, ARGV[1])")) {
-      // The policy place, as the script gives it: ARGV[3..] without a place first, then ARGV[1], new or unplaced.
-      const [created, ...listed] = sources
-      const places = this.hashes.get(key) ?? new Map<string, string>()
-      this.hashes.set(key, places)
+    if (script.includes("redis.call('HSET', policies, id, ARGV[2])")) {
+      // The policy save, as the script gives it: KEYS[1] the policies, KEYS[2] the order, then the id and the row.
+      const [orderKey, id, raw] = [target, ...sources] as [string, string, string]
+      const rows = this.hashes.get(key) ?? new Map<string, string>()
+      const places = this.hashes.get(orderKey) ?? new Map<string, string>()
+      this.hashes.set(key, rows)
+      this.hashes.set(orderKey, places)
+      if (!rows.has(id)) places.delete(id)
       let next = places.size + 1
-      for (const legacy of listed) if (!places.has(legacy)) places.set(legacy, String(next++))
-      if (created === '1' || !places.has(target)) places.set(target, String(next))
+      for (const field of rows.keys()) if (!places.has(field)) places.set(field, String(next++))
+      rows.set(id, raw)
+      if (!places.has(id)) places.set(id, String(next))
       return 1
     }
     if (!script.includes("redis.call('SADD', KEYS[1], ARGV[1])")) throw new Error(`not the move script: ${script}`)
@@ -258,7 +262,7 @@ describe('a Redis scope move with eval', () => {
     await engine.admin.updateAssignmentScope('alice', 'banned', 'org-1', 'org-2')
 
     // The scripts before it gave the policy its place.
-    const script = redis.scripts.find((sent) => !sent.includes("'HEXISTS'")) as string
+    const script = redis.scripts.find((sent) => !sent.includes('KEYS[2]')) as string
     expect(script.indexOf("'SADD'")).toBeGreaterThan(-1)
     expect(script.indexOf("'SADD'")).toBeLessThan(script.indexOf("'SREM'"))
   })

@@ -152,48 +152,66 @@ describe('the file adapter lists policies in the order they were saved', () => {
   )
 })
 
+/** The Redis Cluster slot of `key`: CRC16 (XMODEM) of the text Redis hashes, its first `{...}` when not empty. */
+function slotOf(key: string): number {
+  const open = key.indexOf('{')
+  const close = open === -1 ? -1 : key.indexOf('}', open + 1)
+  const hashed = close > open + 1 ? key.slice(open + 1, close) : key
+  let crc = 0
+  for (const byte of new TextEncoder().encode(hashed)) {
+    crc ^= byte << 8
+    for (let bit = 0; bit < 8; bit++) crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff
+  }
+  return crc % 16384
+}
+
+/** The fields in the order an object lists them: whole-number ids first, ascending, then the rest as given. */
+const objectOrder = (fields: string[]): string[] => Object.keys(Object.fromEntries(fields.map((f) => [f, 0])))
+
 /**
  * The hash commands of a Redis double. `hashTable` answers HGETALL, HKEYS and HVALS in an order of its own, as a real
  * server does for a hash too large for a listpack; the reply always becomes a plain object, as ioredis makes it.
- * `scripting` gives it `eval`, which runs the adapter's scripts in one step, as Redis runs a script. `replicas` makes
- * it an ioredis `Cluster` whose `scaleReads` sends read-only commands to a replica, which answers from the state of
- * `lag()` until `sync()`; `eval` goes to the master.
+ * `scripting` gives it `eval`, which runs the adapter's scripts in one step, as Redis runs a script, and refuses one
+ * whose keys are in two slots when `cluster` is set, as a Cluster does; `cluster` also makes it an ioredis `Cluster`.
+ * `replicas` sends read-only commands to a replica, which answers from the state of `lag()` until `sync()`; `eval`
+ * goes to the master.
+ * NOTE: the scripts are run as their Lua reads, not by Lua; a probe ran the Lua itself in LuaJIT.
  */
-function redisDouble(opts: { hashTable?: boolean; scripting?: boolean; replicas?: boolean } = {}) {
+function redisDouble(opts: { hashTable?: boolean; scripting?: boolean; replicas?: boolean; cluster?: boolean } = {}) {
   type Hashes = Map<string, Map<string, string>>
   const hashes: Hashes = new Map()
   let behind: Hashes | null = null
-  let failPlace = false
-  const placeFails = () => {
-    if (!failPlace) return
-    failPlace = false
-    throw new Error('connection lost')
-  }
   const reads = (): Hashes => behind ?? hashes
+  /** The scripts sent. */
+  const evals: string[] = []
+  let orderWritesUntilFailure = Number.POSITIVE_INFINITY
   const order = (h: Map<string, string>) => {
     const fields = [...h.keys()]
     return opts.hashTable
       ? fields.sort((a, b) => (a.split('').reverse().join('') < b.split('').reverse().join('') ? -1 : 1))
       : fields
   }
-  const write = (key: string, field: string, value: string): number => {
+  const hash = (key: string): Map<string, string> => {
     const h = hashes.get(key) ?? new Map<string, string>()
     hashes.set(key, h)
-    const created = !h.has(field)
-    h.set(field, value)
-    return created ? 1 : 0
+    return h
   }
-  /** The place script as its Lua reads: ARGV[1] the id, ARGV[2] '1' when the row is new, ARGV[3..] stored ids. */
-  const place = (key: string, [id, created, ...listed]: string[]): number => {
-    placeFails()
-    const h = hashes.get(key) ?? new Map<string, string>()
-    let next = 1
-    for (const held of h.values()) {
-      const at = Number(held)
-      if (Number.isSafeInteger(at) && at >= next) next = at + 1
+  const orderWrite = () => {
+    if (--orderWritesUntilFailure < 0) {
+      orderWritesUntilFailure = Number.POSITIVE_INFINITY
+      throw new Error('connection lost')
     }
-    for (const legacy of listed) if (!h.has(legacy)) write(key, legacy, String(next++))
-    if (created === '1' || !hashes.get(key)?.has(id ?? '')) write(key, id ?? '', String(next))
+  }
+  /** The save script, as its Lua reads. */
+  const savePolicy = (policies: string, orderKey: string, id: string, raw: string): number => {
+    const rows = hash(policies)
+    const places = hash(orderKey)
+    if (!rows.has(id)) places.delete(id)
+    let next = 1
+    for (const held of places.values()) if (Number.isSafeInteger(Number(held))) next = Math.max(next, Number(held) + 1)
+    for (const field of objectOrder(order(rows))) if (!places.has(field)) places.set(field, String(next++))
+    rows.set(id, raw)
+    if (!places.has(id)) places.set(id, String(next))
     return 1
   }
   const client: IamRedis.ILike & { isCluster?: boolean; options?: object } = {
@@ -223,8 +241,11 @@ function redisDouble(opts: { hashTable?: boolean; scripting?: boolean; replicas?
       return order(reads().get(key) ?? new Map())
     },
     async hset(key: string, field: string, value: string) {
-      if (key === 'policy-order') placeFails()
-      return write(key, field, value)
+      if (key.endsWith('policy-order')) orderWrite()
+      const h = hash(key)
+      const created = !h.has(field)
+      h.set(field, value)
+      return created ? 1 : 0
     },
     async hvals(key: string) {
       const h = reads().get(key) ?? new Map<string, string>()
@@ -244,19 +265,34 @@ function redisDouble(opts: { hashTable?: boolean; scripting?: boolean; replicas?
     },
   }
   if (opts.scripting) {
-    client.eval = async (script: string, numkeys: number, key: string, ...args: string[]) => {
-      if (numkeys !== 1) throw new Error(`this double runs one-key scripts only: ${script}`)
-      if (script.includes("'HEXISTS'")) return place(key, args)
+    client.eval = async (script: string, numkeys: number, ...keysAndArgs: string[]) => {
+      evals.push(script)
+      const keys = keysAndArgs.slice(0, numkeys)
+      const [a = '', b = ''] = keysAndArgs.slice(numkeys)
+      if (opts.cluster && new Set(keys.map(slotOf)).size > 1) {
+        throw new Error("CROSSSLOT Keys in request don't hash to the same slot")
+      }
+      const [key = '', other = ''] = keys
+      if (script.includes("redis.call('HSET', policies, id, ARGV[2])")) {
+        // Here a script fails as a whole, before it writes.
+        orderWrite()
+        return savePolicy(key, other, a, b)
+      }
+      if (script.includes("redis.call('HDEL', KEYS[2], ARGV[1])")) {
+        hash(key).delete(a)
+        hash(other).delete(a)
+        return 1
+      }
       const h = hashes.get(key) ?? new Map<string, string>()
       if (script.includes("'HKEYS'")) return order(h)
       if (script.includes("'HGETALL'")) return order(h).flatMap((f) => [f, h.get(f) ?? ''])
-      if (script.includes("'HGET'")) return h.get(args[0] ?? '') ?? null
+      if (script.includes("'HGET'")) return h.get(a) ?? null
       throw new Error(`this double does not run ${script}`)
     }
   }
-  if (opts.replicas) {
+  if (opts.replicas || opts.cluster) {
     client.isCluster = true
-    client.options = { scaleReads: 'slave' }
+    client.options = opts.replicas ? { scaleReads: 'slave' } : {}
   }
   const lag = () => {
     behind = new Map([...hashes].map(([k, h]) => [k, new Map(h)]))
@@ -264,11 +300,11 @@ function redisDouble(opts: { hashTable?: boolean; scripting?: boolean; replicas?
   const sync = () => {
     behind = null
   }
-  /** The next write of a place fails, as when the connection drops after the row was written. */
-  const failPlaceOnce = () => {
-    failPlace = true
+  /** The write to the order hash `n` writes from now fails, as when the connection drops; with `eval`, the script. */
+  const failOrderWrite = (n = 1) => {
+    orderWritesUntilFailure = n - 1
   }
-  return { client, failPlaceOnce, hashes, lag, sync }
+  return { client, evals, failOrderWrite, hashes, lag, sync }
 }
 
 describe('the Redis adapter lists policies in the order they were saved', () => {
@@ -346,21 +382,94 @@ describe('the Redis adapter lists policies in the order they were saved', () => 
     ['with eval', true],
     ['without eval', false],
   ])(
-    'puts a policy re-created over a place left behind last, when its first save failed at the place, %s',
+    'puts a policy created over a place left behind last, after a save that failed at the place, %s',
     async (_how, scripting) => {
       const redis = redisDouble({ scripting })
       const adapter = new IamRedisAdapter({ client: redis.client })
       await adapter.savePolicy(allowFor('a'))
       await adapter.savePolicy(allowFor('b'))
       await redis.client.hdel('policies', 'a')
-      redis.failPlaceOnce()
+      redis.failOrderWrite()
       await expect(adapter.savePolicy(allowFor('a'))).rejects.toThrow('connection lost')
-      // Written and not placed, it lists last; the save sent again places it there.
-      expect(await ids(adapter)).toEqual(['b', 'a'])
+      // Without eval it is written and not placed, so it lists last; the save sent again places it there.
+      expect((await ids(adapter))[0]).toBe('b')
       await adapter.savePolicy(allowFor('a'))
       expect(await ids(adapter)).toEqual(['b', 'a'])
     },
   )
+
+  it.each([
+    ['with eval', true],
+    ['without eval', false],
+  ])(
+    'keeps a 6.0.0 deny with no place ahead of a whole-number allow when its save fails part way, %s',
+    async (_how, scripting) => {
+      const redis = redisDouble({ scripting })
+      const adapter = new IamRedisAdapter({ client: redis.client })
+      // A policy on comments, which does not apply to the post.
+      await adapter.savePolicy({ ...allowFor('b'), targets: { actions: ['read'], resources: ['comment'] } })
+      // A 6.0.0 node saves the deny and gives it no place.
+      await redis.client.hset('policies', 'deny-drafts', JSON.stringify(deny))
+      // Without eval the first place written fails, the deny's; with eval the script fails.
+      redis.failOrderWrite()
+      await expect(adapter.savePolicy(allowFor('2024'))).rejects.toThrow('connection lost')
+      expect(await readsDraft(new IamRedisAdapter({ client: redis.client }))).toBe(false)
+      await adapter.savePolicy(allowFor('2024'))
+      expect(await ids(adapter)).toEqual(['b', 'deny-drafts', '2024'])
+      expect(await readsDraft(new IamRedisAdapter({ client: redis.client }))).toBe(false)
+    },
+  )
+
+  it.each([
+    ['two adapters with eval', true],
+    ['one adapter without eval', false],
+  ])('places a policy two writers save at once under one id once, last, through %s', async (_how, scripting) => {
+    const redis = redisDouble({ scripting })
+    const one = new IamRedisAdapter({ client: redis.client })
+    const two = scripting ? new IamRedisAdapter({ client: redis.client }) : one
+    await one.savePolicy(deny)
+    await one.savePolicy(allowFor('b'))
+    await Promise.all([one.savePolicy(allowFor('7')), two.savePolicy({ ...allowFor('7'), name: 'Other' })])
+    expect(await ids(one)).toEqual(['deny-drafts', 'b', '7'])
+    expect(Object.fromEntries(redis.hashes.get('policy-order') ?? [])).toEqual({ '7': '3', b: '2', 'deny-drafts': '1' })
+  })
+
+  it('gives two new policies two writers save at once a place each', async () => {
+    const redis = redisDouble({ scripting: true })
+    const one = new IamRedisAdapter({ client: redis.client })
+    const two = new IamRedisAdapter({ client: redis.client })
+    await one.savePolicy(deny)
+    await Promise.all([one.savePolicy(allowFor('b')), two.savePolicy(allowFor('7'))])
+    expect(new Set(redis.hashes.get('policy-order')?.values()).size).toBe(3)
+    expect((await ids(one))[0]).toBe('deny-drafts')
+  })
+
+  it('saves and deletes in one script on a Cluster whose keyPrefix has a hash tag', async () => {
+    const redis = redisDouble({ cluster: true, scripting: true })
+    const adapter = new IamRedisAdapter({ client: redis.client, keyPrefix: '{iam}:' })
+    await adapter.savePolicy(deny)
+    await adapter.savePolicy(allowFor('2024'))
+    await adapter.deletePolicy('2024')
+    await adapter.savePolicy(allowFor('2024'))
+    expect(await ids(adapter)).toEqual(['deny-drafts', '2024'])
+    expect(redis.evals.filter((sent) => sent.includes('KEYS[2]'))).toHaveLength(4)
+  })
+
+  it.each([
+    ['an ioredis Cluster whose keyPrefix has no hash tag', true],
+    ['a client whose server answers CROSSSLOT', false],
+  ])('takes the slow way on %s, and still keeps the order', async (_how, ioredisCluster) => {
+    const redis = redisDouble({ cluster: true, scripting: true })
+    if (!ioredisCluster) delete redis.client.isCluster
+    const adapter = new IamRedisAdapter({ client: redis.client, keyPrefix: 'iam:' })
+    await adapter.savePolicy(deny)
+    await adapter.savePolicy(allowFor('2024'))
+    await adapter.deletePolicy('2024')
+    await adapter.savePolicy(allowFor('2024'))
+    expect(await ids(adapter)).toEqual(['deny-drafts', '2024'])
+    // The ioredis Cluster is not sent a script its keys' slots would refuse.
+    expect(redis.evals.some((sent) => sent.includes('KEYS[2]'))).toBe(!ioredisCluster)
+  })
 
   it.each([
     ['with eval', true],
@@ -374,25 +483,6 @@ describe('the Redis adapter lists policies in the order they were saved', () => 
     await adapter.savePolicy(allowFor('c'))
     expect(await ids(adapter)).toEqual(['b', '1', 'c'])
     expect(redis.hashes.get('policy-order')?.has('1')).toBe(true)
-  })
-
-  it('gives two policies saved at once by two writers a place each', async () => {
-    const redis = redisDouble({ scripting: true })
-    const one = new IamRedisAdapter({ client: redis.client })
-    const two = new IamRedisAdapter({ client: redis.client })
-    await one.savePolicy(deny)
-    await Promise.all([one.savePolicy(allowFor('b')), two.savePolicy(allowFor('7'))])
-    const places = [...(redis.hashes.get('policy-order')?.values() ?? [])]
-    expect(new Set(places).size).toBe(3)
-    expect((await ids(one))[0]).toBe('deny-drafts')
-  })
-
-  it('gives two policies saved at once through one adapter without eval a place each', async () => {
-    const redis = redisDouble()
-    const adapter = new IamRedisAdapter({ client: redis.client })
-    await adapter.savePolicy(deny)
-    await Promise.all([adapter.savePolicy(allowFor('b')), adapter.savePolicy(allowFor('7'))])
-    expect(await ids(adapter)).toEqual(['deny-drafts', 'b', '7'])
   })
 
   it('places a policy from the master, not from a replica that is behind', async () => {

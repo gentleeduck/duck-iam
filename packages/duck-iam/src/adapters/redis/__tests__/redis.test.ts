@@ -271,17 +271,29 @@ async function runScript(
     if (others.length > 0) await server.srem(k, ...others)
     return 1
   }
-  // The policy place: each of ARGV[3..] without a place gets the next one, then ARGV[1] when ARGV[2] is '1' or it has
-  // none.
-  if (numkeys === 1 && script.includes("redis.call('HEXISTS', key, ARGV[1])")) {
-    const [id, created, ...listed] = args as [string, string, ...string[]]
-    const places = await server.hgetall(k)
+  // The policy save, KEYS[1] the policies and ARGV[1] (here `args[0]`) the order: a policy not stored loses a place
+  // left for its id, every stored policy without a place gets the next one in the order an object lists them, then the
+  // row is written and placed when it has no place.
+  if (numkeys === 2 && script.includes("redis.call('HSET', policies, id, ARGV[2])")) {
+    const [orderKey, id, raw] = args as [string, string, string]
+    if ((await server.hget(k, id)) === null) await server.hdel(orderKey, id)
+    const places = await server.hgetall(orderKey)
     let next = 1
-    for (const held of Object.values(places))
+    for (const held of Object.values(places)) {
       if (Number.isSafeInteger(Number(held))) next = Math.max(next, Number(held) + 1)
-    for (const legacy of listed) if (!(legacy in places)) places[legacy] = String(next++)
-    if (created === '1' || !(id in places)) places[id] = String(next)
-    for (const [field, place] of Object.entries(places)) await server.hset(k, field, place)
+    }
+    for (const field of Object.keys(await server.hgetall(k))) {
+      if (!(field in places)) await server.hset(orderKey, field, String(next++))
+    }
+    await server.hset(k, id, raw)
+    if ((await server.hget(orderKey, id)) === null) await server.hset(orderKey, id, String(next))
+    return 1
+  }
+  // The policy delete: the row, then its place.
+  if (numkeys === 2 && script.includes("redis.call('HDEL', KEYS[2], ARGV[1])")) {
+    const [orderKey, id] = args as [string, string]
+    await server.hdel(k, id)
+    await server.hdel(orderKey, id)
     return 1
   }
   const call = /^\s*return redis\.call\('(\w+)', KEYS\[1\](, ARGV\[1\])?\)\s*$/.exec(script)
@@ -362,7 +374,13 @@ class FakeCluster implements IamRedis.ILike {
   async eval(script: string, numkeys: number, ...keysAndArgs: string[]): Promise<unknown> {
     this.evals.push(script)
     const { server, k } = this.at(keysAndArgs[0]!)
-    return runScript(server, script, numkeys, k, keysAndArgs.slice(1))
+    const rest = keysAndArgs.slice(1)
+    if (numkeys === 2) {
+      const other = this.at(rest[0]!)
+      if (other.server !== server) throw new Error("CROSSSLOT Keys in request don't hash to the same slot")
+      rest[0] = other.k
+    }
+    return runScript(server, script, numkeys, k, rest)
   }
   get(key: string) {
     const { server, k } = this.readAt(key)
