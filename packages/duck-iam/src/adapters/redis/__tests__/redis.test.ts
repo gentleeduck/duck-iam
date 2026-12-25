@@ -271,11 +271,25 @@ async function runScript(
     if (others.length > 0) await server.srem(k, ...others)
     return 1
   }
+  // The policy place: each of ARGV[3..] without a place gets the next one, then ARGV[1] when ARGV[2] is '1' or it has
+  // none.
+  if (numkeys === 1 && script.includes("redis.call('HEXISTS', key, ARGV[1])")) {
+    const [id, created, ...listed] = args as [string, string, ...string[]]
+    const places = await server.hgetall(k)
+    let next = 1
+    for (const held of Object.values(places))
+      if (Number.isSafeInteger(Number(held))) next = Math.max(next, Number(held) + 1)
+    for (const legacy of listed) if (!(legacy in places)) places[legacy] = String(next++)
+    if (created === '1' || !(id in places)) places[id] = String(next)
+    for (const [field, place] of Object.entries(places)) await server.hset(k, field, place)
+    return 1
+  }
   const call = /^\s*return redis\.call\('(\w+)', KEYS\[1\](, ARGV\[1\])?\)\s*$/.exec(script)
   if (call === null || numkeys !== 1) throw new Error(`this fake runs one-call scripts only: ${script}`)
   if (call[1] === 'GET') return server.get(k)
   if (call[1] === 'HGET') return server.hget(k, args[0]!)
   if (call[1] === 'HGETALL') return Object.entries(await server.hgetall(k)).flat()
+  if (call[1] === 'HKEYS') return server.hkeys(k)
   if (call[1] === 'SMEMBERS') return server.smembers(k)
   throw new Error(`this fake does not run ${call[1]}`)
 }

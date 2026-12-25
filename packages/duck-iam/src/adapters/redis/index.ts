@@ -39,7 +39,9 @@ export namespace IamRedis {
     smembers(key: string): Promise<string[]>
     /**
      * Optional Lua EVAL (ioredis positional shape), used to migrate legacy assignments atomically across processes,
-     * and by `deleteRole` to write a role that inherits the deleted one back only while it holds what was read.
+     * by `deleteRole` to write a role that inherits the deleted one back only while it holds what was read, and by
+     * `savePolicy` to give a policy its place in the saved order in one step; without it two processes saving at once
+     * can give two policies one place.
      * On an ioredis `Cluster` whose `scaleReads` is not `'master'`, the reads a write depends on go through it too, so
      * that the master answers them and not a replica.
      */
@@ -262,30 +264,63 @@ export class IamRedisAdapter<
   }
 
   /**
-   * Gives a policy just saved its place: the next one, unless it has one. The first save over policies that have none,
-   * saved before 6.0.1, first places those in the order they list in, so they keep it; `created` says whether the
-   * policy is new, which goes last, or one of them, which keeps its place.
+   * Places a policy just saved: first every stored policy in `listed` that has no place, in that order, then `id`,
+   * which takes the next place when `created`, or when it has none. On the order hash alone, so a Cluster runs it.
+   * Places are whole numbers from 1; one that is not is passed over, and `listPolicies` refuses it.
    */
-  private async _placePolicy(id: string, created: boolean): Promise<void> {
+  private static readonly _PLACE = `local key = KEYS[1]
+local nextPlace = 1
+for _, held in ipairs(redis.call('HVALS', key)) do
+  local at = tonumber(held)
+  if at ~= nil and at == math.floor(at) and at >= nextPlace and at < 9007199254740991 then nextPlace = at + 1 end
+end
+for i = 3, #ARGV do
+  if redis.call('HEXISTS', key, ARGV[i]) == 0 then
+    redis.call('HSET', key, ARGV[i], string.format('%d', nextPlace))
+    nextPlace = nextPlace + 1
+  end
+end
+if ARGV[2] == '1' or redis.call('HEXISTS', key, ARGV[1]) == 0 then
+  redis.call('HSET', key, ARGV[1], string.format('%d', nextPlace))
+end
+return 1`
+
+  /**
+   * Gives a policy just saved its place. `listed` is every policy stored before the save, in the order HGETALL lists
+   * them, as 6.0.0 listed them; those without a place, saved by 6.0.0, get one first, in that order. Then `id` takes the
+   * next place when `created`, or when it has none; a policy saved again keeps its place.
+   * SECURITY: the place decides under first-applicable. Read from a replica that was behind, or computed by two writers
+   * at once, two policies took one place, or a policy took a place again, and an allow saved after a deny could list
+   * before it. A place left behind by a delete gave a policy saved again under that id its old, earlier place. So with
+   * `eval` it is one script on the master; without, the steps run one at a time in this process.
+   */
+  private async _placePolicy(id: string, created: boolean, listed: readonly string[]): Promise<void> {
     const orderKey = this._policyOrderKey()
-    if ((await this._client.hget(orderKey, id)) !== null) return
-    const places = await this._client.hgetall(orderKey)
-    let next = 1
-    for (const place of Object.values(places)) {
-      const at = Number(place)
-      if (Number.isSafeInteger(at) && at >= next) next = at + 1
+    const evalFn = this._client.eval
+    if (evalFn !== undefined) {
+      try {
+        await evalFn.call(this._client, IamRedisAdapter._PLACE, 1, orderKey, id, created ? '1' : '0', ...listed)
+        return
+      } catch (error) {
+        if (!isEvalRefused(error)) throw error
+      }
     }
-    if (Object.keys(places).length === 0) {
-      // The order HGETALL lists them in, which builds an object from the server's order, as 6.0.0 listed them.
-      const listed = Object.keys(Object.fromEntries((await this._client.hkeys(this._policiesKey())).map((f) => [f, 0])))
+    await this._runSerialised(orderKey, async () => {
+      const places = new Map(await this._latestHashEntries(orderKey))
+      let next = 1
+      for (const place of places.values()) {
+        const at = Number(place)
+        if (Number.isSafeInteger(at) && at >= next) next = at + 1
+      }
       for (const legacy of listed) {
-        if (created && legacy === id) continue
+        if (places.has(legacy)) continue
+        places.set(legacy, String(next))
         await this._client.hset(orderKey, legacy, String(next++))
       }
-      if (!created) return
-    }
-    await this._client.hset(orderKey, id, String(next))
+      if (created || !places.has(id)) await this._client.hset(orderKey, id, String(next))
+    })
   }
+
   private _rolesKey(): string {
     return `${this._prefix}roles`
   }
@@ -379,6 +414,7 @@ export class IamRedisAdapter<
    */
   private static readonly _LATEST = {
     field: `return redis.call('HGET', KEYS[1], ARGV[1])`,
+    fields: `return redis.call('HKEYS', KEYS[1])`,
     hash: `return redis.call('HGETALL', KEYS[1])`,
     members: `return redis.call('SMEMBERS', KEYS[1])`,
     value: `return redis.call('GET', KEYS[1])`,
@@ -419,6 +455,13 @@ export class IamRedisAdapter<
     if (!readsFromReplicas(this._client)) return this._client.hget(key, field)
     const reply = await this._onMaster(IamRedisAdapter._LATEST.field, key, field)
     if (reply !== null && typeof reply !== 'string') throw unreadableReply('HGET')
+    return reply
+  }
+
+  private async _latestHashKeys(key: string): Promise<string[]> {
+    if (!readsFromReplicas(this._client)) return this._client.hkeys(key)
+    const reply = await this._onMaster(IamRedisAdapter._LATEST.fields, key)
+    if (!isStringList(reply)) throw unreadableReply('HKEYS')
     return reply
   }
 
@@ -551,14 +594,20 @@ export class IamRedisAdapter<
   /** Stores or overwrites a policy under its id. Refuses text that is not well-formed, which Redis cannot keep. */
   async savePolicy(p: AccessControl.IPolicy<TAction, TResource, TRole>): Promise<void> {
     const row = iamSavablePolicyCopy('redis', p)
+    // Read before the row is written, from the master, so a client that cannot read there is refused before any write.
+    const stored = await this._latestHashKeys(this._policiesKey())
     const created = (await this._client.hset(this._policiesKey(), row.id, JSON.stringify(row))) > 0
-    await this._placePolicy(row.id, created)
+    // The order HGETALL lists them in, which builds an object from the server's order, as 6.0.0 listed them.
+    const listed = Object.keys(Object.fromEntries(stored.map((field) => [field, 0])))
+    await this._placePolicy(row.id, created, created ? listed.filter((field) => field !== row.id) : listed)
   }
 
   /** Removes a policy by id. */
   async deletePolicy(id: string): Promise<void> {
     await this._client.hdel(this._policiesKey(), id)
-    // Saved again, it goes last.
+    // NOTE: the row goes first. A place left behind, when this fails between the two, is passed over by `listPolicies`,
+    // and a policy saved again under the id goes last all the same. Its place gone first, a failure left the policy
+    // listed after the others, a deny after the allows.
     await this._client.hdel(this._policyOrderKey(), id)
   }
 

@@ -896,16 +896,22 @@ With `p` = `keyPrefix ?? ''`:
 
 **Policy order.** A hash keeps no order: ioredis builds the `HGETALL` reply as
 an object, whole-number fields first, and a server answers a hash too large for
-a listpack in hash-table order. So `savePolicy` writes the row, then gives a
-policy with no place the next one (`HSET` answering 1 says the row is new); the
-first save over 6.0.0 data, which has no places, first places those policies in
-the order `HGETALL` lists them, the order 6.0.0 listed them in. `deletePolicy`
-drops the place with the row, so a policy saved again goes last.
-`listPolicies` reads both hashes together and sorts by place, policies without
-one (saved by a 6.0.0 node) after, in `HGETALL`'s order; a place that is not a
-whole number from 1 throws `IAM_UNREADABLE_POLICY`. Two new policies
-saved at once from two processes can share a place, and then keep `HGETALL`'s
-order between them.
+a listpack in hash-table order. So `savePolicy` reads the stored ids (`HKEYS`,
+from the master on a replica-reading `Cluster`), writes the row (`HSET`
+answering 1 says it is new), then places it. With `eval` that is one script on
+`${p}policy-order` alone, so it runs on a Cluster: every stored policy without
+a place, saved by 6.0.0, gets the next one in the order `HGETALL` lists them,
+the order 6.0.0 listed them in; then the policy takes the next place when it is
+new or has none, and keeps its place when saved again. A place left behind by a
+delete is not kept for a policy created again. Without `eval`, or when the
+server refuses it, the same steps run as separate commands, serialised in this
+process only, so two processes saving at once can share a place.
+`deletePolicy` removes the row, then the place, in that order: a failure
+between them leaves a place that `listPolicies` passes over, where the other
+order would list the policy last, a deny after the allows. `listPolicies`
+reads both hashes together and sorts by place, policies without one after, in
+`HGETALL`'s order; a place that is not a whole number from 1 throws
+`IAM_UNREADABLE_POLICY`.
 
 **No key is ever given a TTL.** The adapter issues no `EXPIRE`, `PEXPIRE` or
 `SETEX`; everything it writes is permanent until revoked or deleted. Cache
