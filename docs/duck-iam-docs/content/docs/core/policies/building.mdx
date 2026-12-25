@@ -85,18 +85,20 @@ const contentPolicy = definePolicy('content-policy')
     r
       .allow()
       .on('update', 'delete')
-      .of('post')
+      .of('post', 'comment')
       .when((w) => w.isOwner()),
   )
   .rule('block-banned', (r) =>
     r
       .deny()
-      .on('*')
-      .of('*')
+      .on('read', 'update', 'delete')
+      .of('post', 'comment')
       .when((w) => w.attr('status', 'eq', 'banned')),
   )
   .build()
 ```
+
+Each rule names the pairs the policy is about: reading, editing and deleting posts and comments. On anything else, such as creating a post, no rule covers the request and the policy abstains. A `block-banned` rule on `'*'` of `'*'` would make it cover every request, and one that no allow rule matches would be denied for everyone.
 
 Rules keep insertion order (pinned by the builder test "rule() preserves insertion order"). Order is the tie-breaker for `first-match`; see [combining algorithms](/duck-iam/core/policies/combining-algorithms).
 
@@ -125,11 +127,14 @@ const maintenanceDeny = defineRule('maintenance-deny')
 
 const myPolicy = definePolicy('my-policy')
   .name('My Policy')
+  .target({ actions: ['update', 'delete'], resources: ['post'] })
   .algorithm('highest-priority')
   .addRule(ownerOnly)
   .addRule(maintenanceDeny)
   .build()
 ```
+
+`maintenance-deny` names every resource so that other policies can take it too. The target keeps this policy to the edits `owner-only` is about. Without it, the policy would cover every create, update and delete, and one that no allow rule matches, such as creating a post, would be denied for everyone.
 
 `RuleBuilder.build()` validates the rule shape itself and throws, so a rule handed straight to an adapter fails where the bug was introduced. It also refuses a rule that configured nothing at all - the defaults are `allow * on *` unconditional, the broadest possible grant, so returning one silently is not an option. Cross-rule and policy-level checks still only run in `PolicyBuilder.build()`. See [rules](/duck-iam/core/policies/rules) for every rule method.
 

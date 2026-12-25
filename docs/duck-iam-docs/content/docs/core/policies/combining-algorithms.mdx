@@ -204,13 +204,15 @@ const tiered = definePolicy('classified-docs')
   .rule('break-glass', (r) =>
     r
       .allow()
-      .on('*')
-      .of('*')
+      .on('read')
+      .of('document')
       .priority(100)
       .when((w) => w.role('incident-commander').env('breakGlass', 'eq', true)),
   )
   .build()
 ```
+
+Every rule names `read` on `document`, so the policy covers that pair alone and abstains on the rest. A `break-glass` rule on `'*'` of `'*'` would make it cover every request: an editor creating a post would match no rule and be denied, and an incident commander with `breakGlass` would be allowed whatever no role grants.
 
 | Request | Matched rules | Winner | Result |
 | --- | --- | --- | --- |

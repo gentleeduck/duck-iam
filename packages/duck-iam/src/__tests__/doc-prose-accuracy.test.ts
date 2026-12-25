@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { OPTIONAL_METHODS } from '../adapters/__compliance__/optional-support'
 import { IamMemoryAdapter } from '../adapters/memory'
-import { createIam, definePolicy } from '../core'
+import { createIam, definePolicy, defineRole, defineRule, IamEngine } from '../core'
 import { IAM_UNKNOWN_ACTION, IAM_UNKNOWN_RESOURCE, iamDefaultCsrfCheck } from '../server/generic'
 
 // Pins doc prose to the code it describes, so drift fails a test instead of shipping.
@@ -1064,6 +1064,14 @@ describe("the course's suspension exercise reaches every write", () => {
   })
 })
 
+/** The sample that holds `marker`, run as printed: the policies it declares under `names`. */
+function sample(page: string, marker: string, names: string[], scope: Record<string, unknown>): unknown[] {
+  const code = codeBlocks(read('docs/duck-iam-docs/content/docs', page)).find((c) => c.includes(marker))
+  expect(code, `${page}: no sample holds ${marker}`).toBeDefined()
+  const body = (code ?? '').replace(/^import .*$/gm, '')
+  return new Function(...Object.keys(scope), `${body}\nreturn [${names.join(', ')}]`)(...Object.values(scope))
+}
+
 // SECURITY: the cross-policy page's layering samples ended in `r.allow().on('*').of('*')`. The roles vote only on a pair
 // some role grants, so on any other pair that allow was the only vote, and a subject with no role read the billing. The
 // hours samples, there and on the targets and layered pages, denied the night and allowed the rest, so a check with no
@@ -1094,13 +1102,6 @@ describe('the layering samples grant nothing the roles do not, and refuse a chec
     .build()
   const roles = [viewer, editor, moderator.build(), admin]
 
-  /** The sample that holds `marker`, run as printed: the policies it declares under `names`. */
-  function sample(page: string, marker: string, names: string[], scope: Record<string, unknown>): unknown[] {
-    const code = codeBlocks(read('docs/duck-iam-docs/content/docs', page)).find((c) => c.includes(marker))
-    expect(code, `${page}: no sample holds ${marker}`).toBeDefined()
-    const body = (code ?? '').replace(/^import .*$/gm, '')
-    return new Function(...Object.keys(scope), `${body}\nreturn [${names.join(', ')}]`)(...Object.values(scope))
-  }
   const engineOf = (policies: unknown[]) =>
     access.createEngine({
       adapter: new IamMemoryAdapter({
@@ -1160,4 +1161,39 @@ describe('the layering samples grant nothing the roles do not, and refuse a chec
     expect(await engine.can('u-ed', 'update', post, { hour: 22 })).toBe(false)
     expect(await engine.can('u-ed', 'update', post)).toBe(false)
   })
+})
+
+// Three samples put a rule on '*' of '*' (or on every resource) in a policy with no target. The policy then covered
+// every request, and one no allow rule matched voted the default deny: an editor could create no post. The
+// classified-docs break-glass allow also granted an incident commander every pair no role grants.
+describe('the ranked and deny samples abstain on requests they are not about', () => {
+  const editor = defineRole('editor').grant('create', 'post').grant('update', 'post').grant('read', 'post').build()
+  const commander = defineRole('incident-commander').grant('read', 'document').build()
+  const [tiered, contentPolicy, myPolicy] = [
+    ...sample('core/policies/combining-algorithms.mdx', "definePolicy('classified-docs')", ['tiered'], {
+      definePolicy,
+    }),
+    ...sample('core/policies/building.mdx', "definePolicy('content-policy')", ['contentPolicy'], { definePolicy }),
+    ...sample('core/policies/building.mdx', "defineRule('maintenance-deny')", ['myPolicy'], {
+      definePolicy,
+      defineRule,
+    }),
+  ]
+  for (const [name, policy] of [
+    ['classified-docs', tiered],
+    ['content-policy', contentPolicy],
+    ['my-policy', myPolicy],
+  ]) {
+    it(`${name}: an editor still creates a post`, async () => {
+      const engine = new IamEngine({
+        adapter: new IamMemoryAdapter({
+          roles: [editor, commander],
+          policies: [policy as never],
+          assignments: { e: ['editor'], ic: ['incident-commander'] },
+        }),
+      })
+      expect(await engine.can('e', 'create', { type: 'post', attributes: {} }, { maintenanceMode: false })).toBe(true)
+      expect(await engine.can('ic', 'delete', { type: 'post', attributes: {} }, { breakGlass: true })).toBe(false)
+    })
+  }
 })
