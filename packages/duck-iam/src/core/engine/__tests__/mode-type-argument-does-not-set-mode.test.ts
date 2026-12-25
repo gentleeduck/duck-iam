@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import type { AccessControl } from '../../types'
 import { IamEngine, iamEngine } from '../engine'
+import type { IamEngineTypes } from '../engine.types'
 
 // Naming `TMode` does not set the optional `IConfig.mode`: the engine runs in production, `check()` returns a
 // boolean, and `.allowed` is `undefined`, so a `toBeFalsy()` assertion checks nothing.
@@ -69,5 +70,42 @@ describe('the published types keep the mode', () => {
     const source = readFileSync(new URL('../engine.ts', import.meta.url), 'utf8')
     const header = /export class IamEngine<([^>]*?)>\s*\{/.exec(source)?.[1] ?? ''
     expect(header).toMatch(/\n\s*out TMode extends AccessControl\.Mode = 'production',/)
+  })
+})
+
+// The `IConfig` JSDoc example, compiled by `bun run check-types` exactly as the comment prints it; the test below
+// keeps the two in step.
+function _iconfigExample(): void {
+  // <iconfig-example>
+  const config: IamEngineTypes.IConfig<string, string, string, string, 'development'> = {
+    adapter: new IamMemoryAdapter(),
+    defaultEffect: 'deny',
+    mode: 'development',
+  }
+  // </iconfig-example>
+  void config
+}
+void _iconfigExample
+
+describe('the IConfig JSDoc example', () => {
+  it('is the code compiled above', () => {
+    const dedent = (lines: readonly string[]): string => {
+      const indent = Math.min(...lines.filter((l) => l.trim() !== '').map((l) => l.length - l.trimStart().length))
+      return lines
+        .map((l) => l.slice(indent))
+        .join('\n')
+        .trim()
+    }
+    const types = readFileSync(new URL('../engine.types.ts', import.meta.url), 'utf8')
+    const doc = /Configuration for creating an `IamEngine` instance\.[\s\S]*?```ts\n([\s\S]*?)\n\s*\*\s*```/.exec(
+      types,
+    )?.[1]
+    const self = readFileSync(new URL(import.meta.url), 'utf8')
+    const compiled = /\/\/ <iconfig-example>\n([\s\S]*?)\n\s*\/\/ <\/iconfig-example>/.exec(self)?.[1]
+    expect(doc, 'the JSDoc block').toBeDefined()
+    expect(compiled, 'the compiled copy').toBeDefined()
+    expect(dedent((doc ?? '').split('\n').map((l) => l.replace(/^\s*\* ?/, '')))).toBe(
+      dedent((compiled ?? '').split('\n')),
+    )
   })
 })

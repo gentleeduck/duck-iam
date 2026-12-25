@@ -386,7 +386,7 @@ export namespace IamEngineTypes {
    * @template TMode     - Engine mode (`'development'` or `'production'`).
    * @example
    * ```ts
-   * const config: IamEngineTypes.IConfig = {
+   * const config: IamEngineTypes.IConfig<string, string, string, string, 'development'> = {
    *   adapter: new IamMemoryAdapter(),
    *   defaultEffect: 'deny',
    *   mode: 'development',
