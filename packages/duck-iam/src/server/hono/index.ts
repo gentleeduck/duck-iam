@@ -449,14 +449,21 @@ function readHonoWildcard(routePath: string): HonoWildcard {
   const labels = honoLabelsOf(routePath)
   for (let i = 0; i < labels.length; i++) {
     const label = labels[i] as string
+    // Only a `?` that ends the route makes its last parameter optional; Hono registers the route with and without it.
+    const optional = i === labels.length - 1 && label.endsWith('?')
     // Hono's own reading of a label: the pattern runs from the first `{` to the last `}`, so `{[a-z]{2}.+}` is whole.
-    const param = /^:([^{}]+)(?:\{(.+)\})?$/.exec(label)
+    const param = /^:([^{}]+)(?:\{(.+)\})?$/.exec(optional ? label.slice(0, -1) : label)
     if (param !== null) {
+      const name = param[1] as string
+      // SECURITY: the routers disagree on a `*` or `?` in a name: the default one takes `:path*` as a one-segment
+      // parameter named `path*`, and `hono/tiny` matches more than one segment with it.
+      if (name.includes('*') || name.includes('?')) return false
       if (param[2] !== undefined && iamPatternMayMatchSlash(param[2])) {
         spans++
-        spanning = param[1] as string
+        spanning = name
       }
-      labels[i] = `:${param[1]}`
+      // An optional parameter covers no segment or one, so a `*` after it cannot be laid over the path.
+      labels[i] = optional ? `:${name}?` : `:${name}`
     } else if (label.includes('{') || label.includes('}')) {
       return false
     } else {

@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { Hono as TinyHono } from 'hono/tiny'
 import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../adapters/memory'
 import { IamEngine } from '../../core/engine'
@@ -187,11 +188,12 @@ describe('the Express guard reads the id a wildcard route matched', () => {
 async function viaHono(
   build: (app: Hono, guard: ReturnType<typeof honoGuard>) => Hono,
   path: string,
+  App: typeof Hono = Hono,
 ): Promise<{ status: number; ids: unknown[] }> {
   const engine = secretEngine()
   const can = vi.spyOn(engine, 'can')
   const guard = honoGuard(engine, 'read', 'file', { getUserId: () => 'u' })
-  const res = await build(new Hono(), guard).request(path)
+  const res = await build(new App(), guard).request(path)
   return { ids: can.mock.calls.map((c) => c[2]?.id), status: res.status }
 }
 
@@ -276,8 +278,29 @@ describe('the Hono guard reads the id a wildcard route matched, as Hono gives `*
     expect(await viaHono(oneSegment, '/files/ab')).toEqual({ ids: [undefined], status: 200 })
   })
 
+  // SECURITY: the routers disagree on `:path*`: the default one takes `path*` as the name of a one-segment parameter,
+  // and `hono/tiny` matches `/files/x/secret.txt` with it too. Read as a one-segment parameter, it was checked with no id.
+  it.each([
+    ['the default router', Hono, '/files/secret.txt'],
+    ['`hono/tiny`', TinyHono as typeof Hono, '/files/secret.txt'],
+    ['`hono/tiny`, past one segment', TinyHono as typeof Hono, '/files/x/secret.txt'],
+  ])(
+    'refuses a parameter name with a `*` in it under %s, and never checks it with no id',
+    async (_label, App, path) => {
+      expect(await viaHono((app, g) => app.get('/files/:path*', g, ok), path, App)).toEqual({ ids: [], status: 500 })
+    },
+  )
+
+  it('an optional parameter at the end whose pattern spans segments is read, and names no file when absent', async () => {
+    const build = (app: Hono, g: ReturnType<typeof honoGuard>) => app.get('/files/:path{.+}?', g, ok)
+    expect(await viaHono(build, '/files/docs/secret.txt')).toEqual({ ids: ['docs/secret.txt'], status: 200 })
+    expect(await viaHono(build, '/files/secret.txt')).toEqual({ ids: ['secret.txt'], status: 403 })
+    expect(await viaHono(build, '/files')).toEqual({ ids: [undefined], status: 200 })
+  })
+
   it.each([
     ['two parameters whose patterns span segments', '/two/:a{.+}/v/:b{.+}', '/two/x/v/secret.txt'],
+    ['a parameter with a `?` in its name before a wildcard', '/files/:dir?/*', '/files/a/secret.txt'],
     ['a wildcard with text before it', '/files/report-*', '/files/report-secret.txt'],
     ['a wildcard beside a parameter whose pattern spans segments', '/files/:dir{.+}/*', '/files/a/secret.txt'],
   ])('refuses %s, and never checks it with no id', async (_label, route, path) => {
