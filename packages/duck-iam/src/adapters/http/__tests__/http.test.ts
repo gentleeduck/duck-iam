@@ -1045,6 +1045,139 @@ describe('a user and password in baseUrl', () => {
   })
 })
 
+// The engine moved a grant over HTTP as a DELETE and then a POST. Between the two the subject held neither grant, so a
+// ban was lifted, and a POST that failed after the DELETE had landed left it lifted.
+describe('updateAssignmentScope over HTTP', () => {
+  const BANNED: AccessControl.IRole = { id: 'banned', name: 'B', permissions: [] }
+  const BAN: AccessControl.IPolicy = {
+    algorithm: 'deny-overrides',
+    id: 'p-ban',
+    name: 'p-ban',
+    rules: [
+      {
+        actions: ['*'],
+        conditions: { all: [{ field: 'action', operator: 'eq', value: 'read' }] },
+        effect: 'deny',
+        id: 'ban',
+        priority: 100,
+        resources: ['*'],
+      },
+    ],
+    targets: { roles: ['banned'] },
+  }
+  const GRANT_ALL: AccessControl.IRole = { id: 'member', name: 'M', permissions: [{ action: '*', resource: '*' }] }
+
+  /** A server holding `alice`'s grants, and every request that was not a read. */
+  function server(answerMove: (body: unknown) => Response | undefined = () => undefined) {
+    const held = [
+      { role: 'banned', scope: 'org-1' },
+      { role: 'member', scope: 'org-1' },
+    ]
+    const writes: Array<{ method: string; path: string; body?: unknown }> = []
+    const fetch = vi.fn(async (input: string, init?: RequestInit) => {
+      const { pathname } = new URL(input)
+      const method = init?.method ?? 'GET'
+      const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
+      if (method !== 'GET') writes.push({ method, path: pathname, ...(body !== undefined && { body }) })
+      if (method === 'PATCH' && pathname.startsWith('/subjects/')) {
+        const given = answerMove(body)
+        if (given) return given
+        const { fromScope, toScope } = body as { fromScope: string | null; toScope: string | null }
+        const roleId = decodeURIComponent(pathname.split('/')[4] ?? '')
+        const at = held.findIndex((g) => g.role === roleId && (g.scope ?? null) === fromScope)
+        if (at === -1) return jsonResponse({ moved: false })
+        held.splice(at, 1)
+        if (!held.some((g) => g.role === roleId && (g.scope ?? null) === toScope)) {
+          held.push({ role: roleId, ...(toScope !== null && { scope: toScope }) } as { role: string; scope: string })
+        }
+        return jsonResponse({ moved: true })
+      }
+      if (method !== 'GET') return jsonResponse({})
+      if (pathname === '/subjects/alice/scoped-roles') return jsonResponse(held.filter((g) => g.scope !== undefined))
+      if (pathname === '/subjects/alice/roles') return jsonResponse([])
+      if (pathname === '/subjects/alice/attributes') return jsonResponse({})
+      if (pathname === '/roles') return jsonResponse([BANNED, GRANT_ALL])
+      if (pathname === '/policies') return jsonResponse([BAN])
+      return jsonResponse({ error: 'not found' }, false, 404)
+    }) as unknown as typeof globalThis.fetch
+    const adapter = new IamHttpAdapter({ allowedHosts: ['iam.example.com'], baseUrl: 'https://iam.example.com', fetch })
+    return { adapter, held, writes }
+  }
+
+  it('moves a grant in one PATCH, and never as a DELETE and a POST', async () => {
+    const { adapter, writes } = server()
+    const engine = new IamEngine({ adapter })
+    await engine.admin.updateAssignmentScope('alice', 'banned', 'org-1', 'org-2')
+    expect(writes).toEqual([
+      { body: { fromScope: 'org-1', toScope: 'org-2' }, method: 'PATCH', path: '/subjects/alice/roles/banned' },
+    ])
+    expect(await engine.can('alice', 'read', { attributes: {}, type: 'post' }, undefined, 'org-2')).toBe(false)
+  })
+
+  it('answers what the server says it did, and sends null for no scope', async () => {
+    const { adapter, writes } = server()
+    expect(await adapter.updateAssignmentScope('alice', 'member', 'org-1', undefined)).toBe(true)
+    expect(await adapter.updateAssignmentScope('alice', 'member', 'org-9', 'org-2')).toBe(false)
+    expect(writes.map((w) => w.body)).toEqual([
+      { fromScope: 'org-1', toScope: null },
+      { fromScope: 'org-9', toScope: 'org-2' },
+    ])
+  })
+
+  it.each([
+    ['an empty body', () => new Response(null, { status: 204 })],
+    ['a moved that is not a boolean', () => jsonResponse({ moved: 'yes' })],
+    ['an array', () => jsonResponse([true])],
+  ])('throws when the server answers %s, since the subject holds the old grant or the new one', async (_n, answer) => {
+    const { adapter } = server(answer)
+    const err = await toErr(adapter.updateAssignmentScope('alice', 'banned', 'org-1', 'org-2'))
+    expect(hasIamErrorCode(err, 'IAM_ENGINE_SCOPE_MOVE_FAILED') && err.meta.reason).toBe('unread')
+  })
+
+  it('throws, and sends nothing more, when the server has no move', async () => {
+    const { adapter, held, writes } = server(() => jsonResponse({ error: 'no route' }, false, 404))
+    const engine = new IamEngine({ adapter })
+    expect(
+      await rejectsWithResponseStatus(engine.admin.updateAssignmentScope('alice', 'banned', 'org-1', 'org-2'), 404),
+    ).toBe(true)
+    expect(writes.map((w) => w.method)).toEqual(['PATCH'])
+    expect(held).toContainEqual({ role: 'banned', scope: 'org-1' })
+  })
+
+  // Review: a grant stored before 6.0.1 whose revoke URL is too long for the new limit. The move must not revoke it and
+  // then fail to grant the new one, and must not leave a grant it could not revoke either.
+  it('refuses a move to a grant it could not revoke, and sends nothing', async () => {
+    const { adapter, writes } = server()
+    const engine = new IamEngine({ adapter })
+    const cjk = '\u4e2d'.repeat(1000)
+    const err = await toErr(engine.admin.updateAssignmentScope('alice', 'banned', 'org-1', cjk))
+    expect(hasIamErrorCode(err, 'IAM_HTTP_ID_INVALID') && err.meta.reason).toBe('url-too-long')
+    expect(writes).toEqual([])
+    expect(await engine.can('alice', 'read', { attributes: {}, type: 'post' }, undefined, 'org-1')).toBe(false)
+  })
+
+  it('moves a grant whose revoke URL is too long to one it can revoke, in one PATCH', async () => {
+    const { adapter, held, writes } = server()
+    const cjk = '\u4e2d'.repeat(1000)
+    held.push({ role: 'member', scope: cjk })
+    expect(await adapter.updateAssignmentScope('alice', 'member', cjk, 'org-3')).toBe(true)
+    expect(writes.map((w) => w.method)).toEqual(['PATCH'])
+    expect(held).toContainEqual({ role: 'member', scope: 'org-3' })
+  })
+
+  it.each([
+    ['an empty to-scope', 'org-1', '', 'IAM_SCOPE_INVALID'],
+    ['a to-scope of *', 'org-1', '*', 'IAM_SCOPE_INVALID'],
+    ['an empty from-scope', '', 'org-2', 'IAM_SCOPE_INVALID'],
+    ['half of a surrogate pair in the from-scope', 'org\uD800', 'org-2', 'IAM_HTTP_ID_INVALID'],
+  ])('refuses %s before sending', async (_n, from, to, code) => {
+    const { adapter, writes } = server()
+    const err = await toErr(adapter.updateAssignmentScope('alice', 'banned', from, to))
+    expect((err as { code?: string }).code).toBe(code)
+    expect(writes).toEqual([])
+  })
+})
+
 describe('iamHttpAdapter factory', () => {
   it('returns a working IamHttpAdapter bound to the configured baseUrl', async () => {
     const { fetch, calls } = makeFetch(() => jsonResponse([]))

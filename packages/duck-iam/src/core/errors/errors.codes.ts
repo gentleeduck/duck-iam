@@ -109,7 +109,8 @@ export const IAM_ERRORS = {
    * may still land, so the old one was not put back. The subject may hold neither until it does.
    * The Redis adapter moves a grant itself, in one Lua script. `'no-eval'`: refused, nothing written, as the client has
    * no `eval` or the server refuses it. `'unread'`: the script's reply could not be read; the subject holds the old
-   * grant or the new one.
+   * grant or the new one. The HTTP adapter moves one in a `PATCH` and throws `'unread'` for an answer with no boolean
+   * `moved`.
    */
   IAM_ENGINE_SCOPE_MOVE_FAILED: detail<{
     reason: 'time-boxed' | 'window-unknown' | 'unscoped' | 'restored' | 'lost' | 'unsettled' | 'no-eval' | 'unread'

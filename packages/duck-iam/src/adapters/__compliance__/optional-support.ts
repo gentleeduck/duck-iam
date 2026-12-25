@@ -11,6 +11,7 @@ export const OPTIONAL_METHODS = [
   'withClient',
   'assertWritableId',
   'assertWritableRow',
+  'assertWritableGrant',
   'idsKeptAsOne',
 ] as const
 
@@ -29,6 +30,7 @@ export const OPTIONAL_SUPPORT = {
   IamDrizzleAdapter: {
     assertWritableId: true,
     assertWritableRow: true,
+    assertWritableGrant: false,
     assignRoleMany: true,
     getSubjectGrantBoundary: true,
     getSubjectScopedRoles: true,
@@ -40,6 +42,7 @@ export const OPTIONAL_SUPPORT = {
   IamFileAdapter: {
     assertWritableId: false,
     assertWritableRow: false,
+    assertWritableGrant: false,
     assignRoleMany: false,
     getSubjectGrantBoundary: false,
     getSubjectScopedRoles: true,
@@ -48,23 +51,26 @@ export const OPTIONAL_SUPPORT = {
     updateAssignmentScope: true,
     withClient: false,
   },
-  // http has no `updateAssignmentScope`; the engine falls back to revoke-then-assign. http, drizzle and prisma refuse
+  // http moves a grant in one PATCH since 6.0.1, so the engine no longer revokes and assigns, and refuses a grant it
+  // could not send the revoke for, which the engine asks `assertWritableGrant` about. http, drizzle and prisma refuse
   // ids the validator takes, and drizzle and prisma rows too (a MySQL name over 191 characters), which `import` asks
   // `assertWritableId` and `assertWritableRow` about before its first write.
   IamHttpAdapter: {
     assertWritableId: true,
     assertWritableRow: false,
+    assertWritableGrant: true,
     assignRoleMany: false,
     getSubjectGrantBoundary: false,
     getSubjectScopedRoles: true,
     idsKeptAsOne: false,
     revokeRoleMany: false,
-    updateAssignmentScope: false,
+    updateAssignmentScope: true,
     withClient: false,
   },
   IamMemoryAdapter: {
     assertWritableId: false,
     assertWritableRow: false,
+    assertWritableGrant: false,
     assignRoleMany: false,
     getSubjectGrantBoundary: false,
     getSubjectScopedRoles: true,
@@ -76,6 +82,7 @@ export const OPTIONAL_SUPPORT = {
   IamPrismaAdapter: {
     assertWritableId: true,
     assertWritableRow: true,
+    assertWritableGrant: false,
     assignRoleMany: true,
     getSubjectGrantBoundary: false,
     getSubjectScopedRoles: true,
@@ -87,6 +94,7 @@ export const OPTIONAL_SUPPORT = {
   IamRedisAdapter: {
     assertWritableId: false,
     assertWritableRow: false,
+    assertWritableGrant: false,
     assignRoleMany: false,
     getSubjectGrantBoundary: false,
     getSubjectScopedRoles: true,

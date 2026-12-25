@@ -224,6 +224,14 @@ export namespace IamAdapter {
       opts?: IActorOptions,
     ): void | Promise<void>
     /**
+     * Throws, as `assignRole` would, for a grant this adapter cannot write, such as one the HTTP adapter could not send
+     * the revoke for. The engine asks it, and awaits it, of every row of a grant batch it writes one `assignRole` at a
+     * time, and of both ends of a scope move it makes as a revoke and a grant, before the first write.
+     * SECURITY: refused after the move's revoke, the grant was gone, a ban with it, and a refused old grant could not be
+     * put back. An adapter that can write every grant the engine takes omits it.
+     */
+    assertWritableGrant?(subjectId: string, roleId: TRole, scope?: TScope, opts?: IAssignOptions): void | Promise<void>
+    /**
      * Of `ids`, the policy or role ids an import writes, each once, the first the store keeps as one with another, as
      * `admin` and `ADMIN` on a column that ignores case: an earlier one of `ids`, or a row stored under another spelling.
      * `undefined` when it keeps each apart. A save refuses such an id, so the import stopped there with the rows before

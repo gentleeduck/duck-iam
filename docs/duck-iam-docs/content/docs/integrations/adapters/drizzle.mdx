@@ -4,7 +4,7 @@ description: Store policies, roles, assignments, and subject attributes in Postg
 section: Integrations
 ---
 
-`IamDrizzleAdapter` maps the adapter interface onto four SQL tables through a Drizzle `db` handle. It is the only one of the six that implements all eight optional methods. Two of them, `assertWritableId` and `assertWritableRow`, let `import` refuse a row longer than its column before its first write. The package ships a ready schema for each of the three dialects Drizzle supports, so the usual setup is: re-export one schema file, run `drizzle-kit generate`, hand the adapter your `db` and the `eq`/`and` operators.
+`IamDrizzleAdapter` maps the adapter interface onto four SQL tables through a Drizzle `db` handle. It is the only one of the six that implements nine of the ten optional methods, all but `assertWritableGrant`, which it does not need. Two of them, `assertWritableId` and `assertWritableRow`, let `import` refuse a row longer than its column before its first write. The package ships a ready schema for each of the three dialects Drizzle supports, so the usual setup is: re-export one schema file, run `drizzle-kit generate`, hand the adapter your `db` and the `eq`/`and` operators.
 
 ## Install
 

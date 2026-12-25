@@ -139,7 +139,7 @@ function overHttp(config: { storesGrantWindows?: boolean } = {}) {
     const { pathname } = new URL(input)
     if ((init?.method ?? 'GET') !== 'GET') {
       writes.push(`${init?.method} ${pathname}`)
-      return json({})
+      return json(init?.method === 'PATCH' ? { moved: true } : {})
     }
     if (pathname === '/subjects/alice/scoped-roles') return json([{ role: 'editor', scope: 'org-1' }])
     if (pathname === '/roles') return json([EDITOR])
@@ -351,24 +351,78 @@ describe.each(moves)('%s, done as a revoke and a grant', (_name, move) => {
   })
 })
 
-describe.each(moves)('%s over a shipped adapter with no in-place update', (_name, move) => {
-  // The HTTP adapter reads no grant window, and the server behind it may keep them.
-  it('is refused over HTTP unless the adapter is told the server keeps no grant windows', async () => {
-    const { adapter, writes } = overHttp()
-
-    await expect(move(new IamEngine({ adapter }), 'org-1', 'org-2')).rejects.toMatchObject({
-      code: 'IAM_ENGINE_SCOPE_MOVE_FAILED',
-      meta: { reason: 'window-unknown' },
+// An adapter that refuses some grants at write time, as the HTTP adapter refuses one whose revoke URL is too long,
+// says so through `assertWritableGrant`. The engine asks it of both ends of a move before the revoke: refused after the
+// revoke, the grant was gone, a ban with it, and a refusal of the old grant left nothing to put back.
+describe.each(moves)('%s, over an adapter that refuses some grants', (_name, move) => {
+  /** A WindowedStore that refuses every grant at `refused`, and records each write it was asked for. */
+  function refusing(refused: string) {
+    const store = new WindowedStore({ roles: [EDITOR, BANNED], policies: [BAN] })
+    const writes: string[] = []
+    const revoke = store.revokeRole.bind(store)
+    store.revokeRole = async (id: string, roleId: string, scope?: string) => {
+      writes.push(`revoke ${roleId}@${scope}`)
+      await revoke(id, roleId, scope)
+    }
+    Object.assign(store, {
+      assertWritableGrant(_subjectId: string, _roleId: string, scope?: string) {
+        if (scope === refused) throw fail('IAM_HTTP_ID_INVALID', { field: 'revoke url', reason: 'url-too-long' })
+      },
     })
+    store.failAssign = (scope) => (scope === refused ? 'refuse' : 'none')
+    return { store, writes }
+  }
+
+  it('refuses before the revoke a move to a grant the adapter would refuse, and keeps the ban', async () => {
+    const { store, writes } = refusing('org-2')
+    const { engine, events } = engineOver(store)
+    await store.assignRole('alice', 'banned', 'org-1')
+    await expect(move(engine, 'org-1', 'org-2', 'banned')).rejects.toMatchObject({ code: 'IAM_HTTP_ID_INVALID' })
     expect(writes).toEqual([])
+    expect(events).toEqual([])
+    expect(await store.getSubjectScopedRoles('alice')).toEqual([{ role: 'banned', scope: 'org-1' }])
   })
 
-  it('moves over HTTP when the adapter is told the server keeps no grant windows', async () => {
-    const { adapter, writes } = overHttp({ storesGrantWindows: false })
+  it('refuses before the revoke a move whose old grant could not be put back', async () => {
+    const { store, writes } = refusing('legacy')
+    const { engine } = engineOver(store)
+    await IamMemoryAdapter.prototype.assignRole.call(store, 'alice', 'banned', 'legacy')
+    await expect(move(engine, 'legacy', 'org-2', 'banned')).rejects.toMatchObject({ code: 'IAM_HTTP_ID_INVALID' })
+    expect(writes).toEqual([])
+    expect(await store.getSubjectScopedRoles('alice')).toEqual([{ role: 'banned', scope: 'legacy' }])
+  })
+})
+
+describe('admin.assignRoles over an adapter that refuses some grants', () => {
+  it('asks the adapter of every row before the first grant, so none lands', async () => {
+    const store = new WindowedStore()
+    const asked: string[] = []
+    Object.assign(store, {
+      assertWritableGrant(subjectId: string, roleId: string, scope?: string) {
+        asked.push(`${subjectId}:${roleId}@${scope}`)
+        if (scope === 'org-2') throw fail('IAM_HTTP_ID_INVALID', { field: 'revoke url', reason: 'url-too-long' })
+      },
+    })
+    const { engine } = engineOver(store)
+    await expect(
+      engine.admin.assignRoles([
+        { roleId: 'editor', scope: 'org-1', subjectId: 'alice' },
+        { roleId: 'editor', scope: 'org-2', subjectId: 'alice' },
+      ]),
+    ).rejects.toMatchObject({ code: 'IAM_HTTP_ID_INVALID' })
+    expect(asked).toEqual(['alice:editor@org-1', 'alice:editor@org-2'])
+    expect(await store.getSubjectScopedRoles('alice')).toEqual([])
+  })
+})
+
+describe.each(moves)('%s over a shipped adapter with no in-place update', (_name, move) => {
+  // Since 6.0.1 the HTTP adapter moves a grant itself, in one PATCH the server applies whole, windows or not.
+  it.each([undefined, false])('moves over HTTP in one PATCH, storesGrantWindows %s', async (storesGrantWindows) => {
+    const { adapter, writes } = overHttp(storesGrantWindows === undefined ? {} : { storesGrantWindows })
 
     await move(new IamEngine({ adapter }), 'org-1', 'org-2')
 
-    expect(writes).toEqual(['DELETE /subjects/alice/roles/editor', 'POST /subjects/alice/roles'])
+    expect(writes).toEqual(['PATCH /subjects/alice/roles/editor'])
   })
 
   it('moves over the memory adapter, which keeps no grant windows', async () => {

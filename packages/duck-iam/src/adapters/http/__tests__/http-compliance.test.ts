@@ -99,6 +99,19 @@ function makeReferenceServer(): typeof globalThis.fetch {
           return json({})
         }
       }
+      // The scope move: exactly the grant at `fromScope` goes to `toScope`, in one step, or nothing is written.
+      if (segments[2] === 'roles' && segments[3] !== undefined && method === 'PATCH') {
+        const roleId = decodeURIComponent(segments[3])
+        const move = body as { fromScope: string | null; toScope: string | null }
+        const from = move.fromScope ?? undefined
+        const to = move.toScope ?? undefined
+        const at = entries.findIndex((e) => e.role === roleId && e.scope === from)
+        if (at === -1) return json({ moved: false })
+        entries.splice(at, 1)
+        if (!entries.some((e) => e.role === roleId && e.scope === to)) entries.push({ role: roleId, scope: to })
+        assignments.set(subjectId, entries)
+        return json({ moved: true })
+      }
       if (segments[2] === 'roles' && segments[3] !== undefined && method === 'DELETE') {
         const roleId = decodeURIComponent(segments[3])
         const scope = url.searchParams.get('scope')
@@ -139,9 +152,7 @@ runAdapterCompliance(
   { delegatesRoleExistence: true, supports: OPTIONAL_SUPPORT.IamHttpAdapter },
 )
 
-// No optional writes, so every clause runs the engine's fallback over the mandatory interface only. The reference
-// server keeps no grant windows, and says so, or the engine refuses every move. A `DELETE` with no scope takes the role
-// at every scope, so the engine refuses to move an unscoped grant here.
+// The adapter moves a grant in one PATCH, so the engine never revokes and assigns here, an unscoped grant included.
 runEngineCapabilityCompliance(
   'IamHttpAdapter',
   () =>
@@ -149,8 +160,6 @@ runEngineCapabilityCompliance(
       allowedHosts: ['iam.example.com'],
       baseUrl: 'https://iam.example.com/access',
       fetch: makeReferenceServer(),
-      storesGrantWindows: false,
       timeoutMs: 0,
     }),
-  { movesUnscopedGrants: false },
 )

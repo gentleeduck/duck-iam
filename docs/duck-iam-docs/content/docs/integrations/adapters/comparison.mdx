@@ -29,20 +29,21 @@ This table is `src/adapters/__compliance__/optional-support.ts`, which is declar
 | Optional method | Memory | File | Prisma | Drizzle | Redis | HTTP |
 |---|---|---|---|---|---|---|
 | `getSubjectScopedRoles` | yes | yes | yes | yes | yes | yes |
-| `updateAssignmentScope` | yes | yes | yes | yes | no | no |
+| `updateAssignmentScope` | yes | yes | yes | yes | yes | yes |
 | `getSubjectGrantBoundary` | no | no | no | yes | no | no |
 | `assignRoleMany` | no | no | yes | yes | no | no |
 | `revokeRoleMany` | no | no | no | yes | no | no |
 | `withClient` | no | no | yes | yes | no | no |
 | `assertWritableId` | no | no | yes | yes | no | yes |
 | `assertWritableRow` | no | no | yes | yes | no | no |
+| `assertWritableGrant` | no | no | no | no | no | yes |
 | `idsKeptAsOne` | no | no | yes | yes | no | no |
 
 Two exist on Drizzle alone: `getSubjectGrantBoundary`, because only its schema carries `starts_at` / `expires_at`, and `revokeRoleMany`, since only it revokes a batch as one statement.
 
 Notes on the sharp bits:
 
-- **One missing method changes a result.** Without `updateAssignmentScope` (HTTP) the engine moves a grant by revoking and assigning it. It refuses to move an unscoped grant, and it refuses every move unless the config sets `storesGrantWindows: false`. Redis has its own `updateAssignmentScope` since 6.0.1, which needs `eval` and refuses the move without it. `assignRoleMany` and `revokeRoleMany` only cost speed: the engine loops per row.
+- **One missing method changes a result.** Without `updateAssignmentScope` the engine moves a grant by revoking and assigning it. It refuses to move an unscoped grant, and it refuses every move unless the adapter says no window would be dropped. Every shipped adapter has its own since 6.0.1: Redis's needs `eval` and refuses the move without it, and HTTP's is one `PATCH` your server must answer. `assignRoleMany` and `revokeRoleMany` only cost speed: the engine loops per row.
 - **Without `withClient` there is no transaction to join.** `engine.withTransaction` throws the coded `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL` rather than writing outside yours, so only Drizzle and Prisma can join one.
 - **`IAssignOptions` is refused, not dropped.** Only Drizzle stores `startsAt` / `expiresAt` / `attributes`. The other five throw and name the option rather than accepting the grant and discarding the expiry, which used to make a break-glass grant permanent while the batch API still reported `applied: 1`.
 - **Memory and Prisma have no `onPolicyError` hook.** Memory checks only that every seeded assignment names a seeded role. Prisma has no options object to wire a handler into, so it reports an unreadable row with `console.warn`, and then the read throws.
@@ -119,7 +120,7 @@ Engine, builder, server middleware, and client code are unchanged - only the con
   <AccordionItem value="how-many-methods">
     <AccordionTrigger>How many methods does an adapter have to implement?</AccordionTrigger>
     <AccordionContent className="text-muted-foreground">
-      Twenty-two exist; thirteen are required. The nine optional ones are
+      Twenty-three exist; thirteen are required. The ten optional ones are
       <code className="rounded bg-muted px-2 py-1">getSubjectScopedRoles</code>,
       <code className="rounded bg-muted px-2 py-1">updateAssignmentScope</code>,
       <code className="rounded bg-muted px-2 py-1">getSubjectGrantBoundary</code>,
@@ -127,7 +128,8 @@ Engine, builder, server middleware, and client code are unchanged - only the con
       <code className="rounded bg-muted px-2 py-1">revokeRoleMany</code>,
       <code className="rounded bg-muted px-2 py-1">withClient</code>,
       <code className="rounded bg-muted px-2 py-1">assertWritableId</code>,
-      <code className="rounded bg-muted px-2 py-1">assertWritableRow</code> and
+      <code className="rounded bg-muted px-2 py-1">assertWritableRow</code>,
+      <code className="rounded bg-muted px-2 py-1">assertWritableGrant</code> and
       <code className="rounded bg-muted px-2 py-1">idsKeptAsOne</code>.
     </AccordionContent>
   </AccordionItem>

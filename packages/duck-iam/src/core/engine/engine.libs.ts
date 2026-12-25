@@ -1884,6 +1884,10 @@ export function createAdmin<
         ...(actor !== undefined && { actor }),
         ...(held.attributes !== undefined && { attributes: held.attributes }),
       }
+      // SECURITY: both grants are asked about before the revoke. Refused after it, the new grant left the subject with
+      // neither, a ban lifted, and a refused old grant could not be put back.
+      await adapter.assertWritableGrant?.(subjectId, roleId, toScope, grant)
+      await adapter.assertWritableGrant?.(subjectId, roleId, fromScope, grant)
       await writeThenInvalidate(
         () => run(() => adapter.revokeRole(subjectId, roleId, fromScope, { actor }), 'admin.revokeRole'),
         dropEverySubject,
@@ -1942,8 +1946,8 @@ export function createAdmin<
    */
   /**
    * Refuses, before the first write of a grant batch the engine writes row by row, what the adapter would refuse at a
-   * later row: a role nothing defines, asked once per distinct id, and on an adapter that says it keeps no window, a
-   * `startsAt` or `expiresAt`.
+   * later row: a role nothing defines, asked once per distinct id, on an adapter that says it keeps no window, a
+   * `startsAt` or `expiresAt`, and any grant the adapter's `assertWritableGrant` refuses.
    * SECURITY: the rows before such a row landed, and the error said nothing of them. The same batch left bob an admin on
    * four adapters and not on drizzle, whose `assignRoleMany` checks every role first. A role deleted meanwhile is still
    * refused at its own row.
@@ -1955,6 +1959,14 @@ export function createAdmin<
         const fields = WINDOW_FIELDS.filter((field) => opts?.[field] !== undefined)
         if (fields.length > 0) throwIamError('IAM_ASSIGN_OPTIONS_UNSUPPORTED', { adapter: 'engine', fields })
       }
+    }
+    for (const r of rows) {
+      await adapter.assertWritableGrant?.(
+        r.subjectId,
+        r.roleId,
+        r.scope,
+        (r as { opts?: IamAdapter.IAssignOptions }).opts,
+      )
     }
     const asked = new Set<string>()
     for (const r of rows) {

@@ -1051,7 +1051,7 @@ The answer does not depend on the order the driver returned its rows in.
 
 | Guarantee | Holds? |
 | --- | --- |
-| every row validated before any is written | yes — a pre-pass, which on the per-row path also asks `getRole` once per distinct role and, where `storesGrantWindows` is `false`, refuses a window |
+| every row validated before any is written | yes — a pre-pass, which on the per-row path also asks `getRole` once per distinct role, where `storesGrantWindows` is `false` refuses a window, and asks the adapter's `assertWritableGrant` of every row |
 | all rows land or none, standalone | **no**, except where the adapter has a set-based form |
 | all rows land or none, inside your transaction | yes — a throw aborts your transaction |
 | the subject caches cleared once | yes: every cached subject, once a batch, however many rows it has |
@@ -1119,7 +1119,8 @@ the grant's attributes from `getSubjectScopedRoles`; and refuses with
 no read answers which grant has it; `'window-unknown'` with no such method unless
 the adapter declares `storesGrantWindows: false`; `'unscoped'` for any unscoped grant,
 as the revoke with no scope would take the role at every scope, and no read can
-show there is no scoped grant to lose. A failed re-grant throws the same code with the failure as `cause` after a
+show there is no scoped grant to lose. It then asks the adapter's `assertWritableGrant`, where it has one, of the
+new grant and of the old one it would put back, and throws that refusal with nothing written. A failed re-grant throws the same code with the failure as `cause` after a
 `role.revoked` event. A refusal raised before any write (`refusedWrite`, a list
 of codes and of HTTP statuses) gets the old grant put back (`'restored'`, or
 `'lost'`). Any other failure may still land, so nothing is put back

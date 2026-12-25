@@ -164,7 +164,7 @@ Returns a `IamMemoryAdapter` with the default `string` generics. Reach for the c
 
 ## Behaviour
 
-The adapter implements the thirteen required methods plus two of the eight optional ones - `getSubjectScopedRoles` and `updateAssignmentScope`. It has no `withClient`, so `engine.withTransaction` throws the coded `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL` against it. Specifics worth knowing:
+The adapter implements the thirteen required methods plus two of the ten optional ones - `getSubjectScopedRoles` and `updateAssignmentScope`. It has no `withClient`, so `engine.withTransaction` throws the coded `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL` against it. Specifics worth knowing:
 
 | Behaviour | Detail |
 |---|---|

@@ -18,7 +18,7 @@ Redis adapter and shares no code with it.
 ## 1. The contract
 
 `IamAdapter.IAdapter` (`src/core/types/adapter.ts`) is three interfaces
-merged, plus three optional methods:
+merged, plus five optional methods:
 
 ```ts
 export interface IAdapter<TAction, TResource, TRole, TScope>
@@ -28,6 +28,7 @@ export interface IAdapter<TAction, TResource, TRole, TScope>
   withClient?(client: unknown): IAdapter<TAction, TResource, TRole, TScope>
   assertWritableId?(kind: 'policy' | 'role', id: string): void | Promise<void>
   assertWritableRow?(kind: 'policy' | 'role', row: IPolicy | IRole, opts?: IActorOptions): void | Promise<void>
+  assertWritableGrant?(subjectId: string, roleId: TRole, scope?: TScope, opts?: IAssignOptions): void | Promise<void>
   idsKeptAsOne?(kind: 'policy' | 'role', ids: readonly string[]): Promise<IIdsKeptAsOne | undefined>
 }
 ```
@@ -62,6 +63,7 @@ compatibility and name the parameter `_opts` to say so.
 | `withClient` | `(client: unknown) => IAdapter` | optional | Re-binds to a driver handle, typically a transaction. Absent means `IamEngine.withTransaction` throws rather than silently writing outside the caller's transaction. |
 | `assertWritableId` | `(kind: 'policy' \| 'role', id: string) => void \| Promise<void>` | optional | Throws, as the writes would, for an id the adapter cannot write. `engine.admin.import` asks it of every id it would save or delete before its first write, and awaits it (`assertWritableRows`), so such an id cannot stop an import halfway. `IamHttpAdapter` refuses what `segment` refuses; drizzle and prisma refuse an id longer than its column, or on Postgres over the 2,692 bytes a btree key holds (`shared/store-limits.ts`). |
 | `assertWritableRow` | `(kind: 'policy' \| 'role', row, opts?: IActorOptions) => void \| Promise<void>` | optional | Throws, as the save would with `opts`, for a row the adapter cannot keep as it is. `import` asks it of every row it would save, before its first write, with the import's actor, and awaits it. drizzle runs `_assertFits` on the id, name, description, role scope and actor, the Postgres key limit on a role scope (`idx_iam_roles_scope`), and on MySQL the 100-level `JSON` depth (`shared/store-limits.ts`); prisma refuses on MySQL, or a provider the client does not name, any of those text values over 191 characters and the same depth, and on Postgres the key limit on an id or a role scope. |
+| `assertWritableGrant` | `(subjectId, roleId, scope?, opts?: IAssignOptions) => void \| Promise<void>` | optional | Throws, as `assignRole` would, for a grant the adapter cannot write. The engine asks it, and awaits it, of every row of a grant batch it writes one `assignRole` at a time (`assertLoopGrantsWritable`), and of both ends of a scope move it makes as a revoke and a grant (`moveOne`), before the first write: refused after the move's revoke, the grant was gone, a ban with it. `IamHttpAdapter` refuses what its `assignRole` refuses, a grant whose revoke URL would pass 8 KiB included. Since 6.0.1. |
 | `idsKeptAsOne` | `(kind: 'policy' \| 'role', ids: readonly string[]) => Promise<IIdsKeptAsOne \| undefined>` | optional | The first of the ids an import writes that the store keeps as one with an earlier one (`with`: its index) or with a row of another spelling (`with: 'stored'`). `engine.admin.import` asks it before its first write and refuses with `IAM_ENGINE_PARAM_INVALID`, `reason: 'collides'`, naming both rows. |
 
 Indices rather than rows from `assignRoleMany` so two rows asking for the same
@@ -77,13 +79,14 @@ matrix. It is *declared*, not derived from the instances:
 | Optional method | memory | file | http | redis | drizzle | prisma |
 | --- | :-: | :-: | :-: | :-: | :-: | :-: |
 | `getSubjectScopedRoles` | yes | yes | yes | yes | yes | yes |
-| `updateAssignmentScope` | yes | yes | — | yes | yes | yes |
+| `updateAssignmentScope` | yes | yes | yes | yes | yes | yes |
 | `getSubjectGrantBoundary` | — | — | — | — | yes | — |
 | `assignRoleMany` | — | — | — | — | yes | yes |
 | `revokeRoleMany` | — | — | — | — | yes | — |
 | `withClient` | — | — | — | — | yes | yes |
 | `assertWritableId` | — | — | yes | — | yes | yes |
 | `assertWritableRow` | — | — | — | — | yes | yes |
+| `assertWritableGrant` | — | — | yes | — | — | — |
 | `idsKeptAsOne` | — | — | — | — | yes | yes |
 
 Two exist on drizzle alone: `getSubjectGrantBoundary`, because only its schema
@@ -230,10 +233,13 @@ read-back does run, `requireScoped(a)` throws loudly if a declared
 the same drift, one level down.
 
 `getSubjectGrantBoundary`, `withClient`, `assertWritableId`,
-`assertWritableRow` and `idsKeptAsOne` are in `OPTIONAL_METHODS` but gated by no
-clause in either suite; the matrix test asserts that exclusion explicitly. The
-last three are covered by `import-validates-before-write`, `http-path-segments`
-and the drizzle and prisma suites.
+`assertWritableRow`, `assertWritableGrant` and `idsKeptAsOne` are in
+`OPTIONAL_METHODS` but gated by no clause in either suite; the matrix test
+asserts that exclusion explicitly. `assertWritableId`, `assertWritableRow` and
+`idsKeptAsOne` are covered by `import-validates-before-write`,
+`http-path-segments` and the drizzle and prisma suites, and
+`assertWritableGrant` by `a-scope-move-without-an-update` and
+`http-path-segments`.
 They are covered elsewhere — `grant-expiry-vs-cache` and the drizzle suites for
 the boundary, `drizzle/__tests__/with-client` and
 `prisma/__tests__/prisma-with-client` for the client re-bind.
@@ -255,7 +261,8 @@ adapter in an `IamEngine` with an `onMutation` hook and asserts
 every clause runs on every adapter. One thing differs: with no
 `updateAssignmentScope` the engine refuses to move an unscoped grant, so an adapter
 like that passes `{ movesUnscopedGrants: false }`, and those clauses assert the
-refusal and that nothing was written. Only http does. It requires
+refusal and that nothing was written. No shipped adapter does since 6.0.1, when
+http got its own move. It requires
 `getSubjectScopedRoles`; all six shipped adapters have it.
 
 That layer is also where a bug lived that no adapter-level clause could see:
@@ -599,6 +606,7 @@ its reads and a revoke never reached the checks.
 | `getSubjectScopedRoles` | `GET /subjects/{id}/scoped-roles` | JSON array of `{ role, scope }`, both non-empty strings — every element, or the read throws |
 | `assignRole` | `POST /subjects/{id}/roles`, body `{"roleId":"...","scope":"..."}` | 2xx — **and a 4xx when the role is not stored** |
 | `revokeRole` | `DELETE /subjects/{id}/roles/{roleId}` plus `?scope=<encoded>` when scoped | 2xx. No `scope` param means remove the role in every scope. |
+| `updateAssignmentScope` | `PATCH /subjects/{id}/roles/{roleId}`, body `{"fromScope":"..."\|null,"toScope":"..."\|null}` | `{"moved":true}`, or `{"moved":false}` with nothing written when no such grant is held. The server moves exactly that grant in one transaction, keeping its window and attributes. Any answer with no boolean `moved` throws `IAM_ENGINE_SCOPE_MOVE_FAILED`, `reason: 'unread'`; a 404 or 405 from a server without the route throws `IAM_HTTP_RESPONSE_ERROR`. Since 6.0.1; up to 6.0.0 the engine sent a `DELETE` and then a `POST`, which lifted a ban between them. |
 | `getSubjectAttributes` | `GET /subjects/{id}/attributes` | JSON object whose values are scalars, arrays of scalars or flat records of scalars |
 | `setSubjectAttributes` | `PATCH /subjects/{id}/attributes`, body = the partial bag | 2xx — the server **merges**, it does not replace |
 
@@ -664,9 +672,9 @@ next tick, so every request aborts before it can answer — and
 | `circuitBreakerCooldownMs` | `30_000` | `>= 0` | no |
 
 `storesGrantWindows` is the one boolean option: `false` tells the engine the
-server keeps no grant windows, so the revoke-then-assign scope move may run.
-Unset, the engine refuses that move, since this adapter reads no window. A value
-that is not a boolean throws the same `IAM_HTTP_OPTION_INVALID`.
+server keeps no grant windows. It changes no move, since the adapter moves a
+grant itself, in one `PATCH`. A value that is not a boolean throws the same
+`IAM_HTTP_OPTION_INVALID`.
 
 `undefined` takes the default; anything else must be a number the adapter can
 act on. The throw is at construction, beside the base-URL validation, because

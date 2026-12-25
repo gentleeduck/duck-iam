@@ -295,9 +295,8 @@ export namespace IamHttp {
      */
     allowPrivateHosts?: boolean
     /**
-     * `false` tells the engine that the server's store keeps no grant windows. This adapter reads no window, and with
-     * no in-place scope update the engine moves a grant as a `DELETE` and a `POST`, which would drop one.
-     * SECURITY: unset, `engine.admin.updateAssignmentScope` and `moveRoleScopes` refuse to move a grant here.
+     * `false` tells the engine that the server's store keeps no grant windows. It changes no scope move: since 6.0.1 the
+     * adapter moves a grant itself, in one `PATCH`, where the engine sent a `DELETE` and a `POST`.
      */
     storesGrantWindows?: boolean
   }
@@ -1002,6 +1001,17 @@ export class IamHttpAdapter<
    * NOTE: the server decides whether the role exists; its non-2xx refusal surfaces as a throw.
    */
   async assignRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IAssignOptions): Promise<void> {
+    this.assertWritableGrant(subjectId, roleId, scope, opts)
+    await this._request(`/subjects/${segment(subjectId, 'subject id')}/roles`, {
+      method: 'POST',
+      body: JSON.stringify({ roleId, scope }),
+    })
+  }
+  /**
+   * Throws, as `assignRole` would, for a grant this adapter cannot write. The engine asks it of both ends of a scope
+   * move it makes as a revoke and a grant, and of every row of a grant batch, before its first write.
+   */
+  assertWritableGrant(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IAssignOptions): void {
     iamAssertAssignableScope('http', scope)
     iamAssertNoAssignOptions('http', opts)
     // The id travels in the body here and in the path on revoke, so only `segment` used to see it: an id
@@ -1010,10 +1020,35 @@ export class IamHttpAdapter<
     // The scope travels in the query on revoke, so it meets the same rule here.
     if (scope !== undefined) inUrl(scope, 'scope')
     this._assertRevocable(subjectId, roleId, scope)
-    await this._request(`/subjects/${segment(subjectId, 'subject id')}/roles`, {
-      method: 'POST',
-      body: JSON.stringify({ roleId, scope }),
-    })
+  }
+  /**
+   * Moves the subject's grant of `roleId` at `fromScope` to `toScope`, and only that grant, in one
+   * `PATCH /subjects/{id}/roles/{roleId}` with `{ fromScope, toScope }`, `null` for no scope. The server answers
+   * `{ "moved": true }` or, holding no such grant and writing nothing, `{ "moved": false }`.
+   * SECURITY: the engine moved a grant here as a `DELETE` and then a `POST`. Between them the subject held neither, so
+   * a ban was lifted, and a `POST` that failed after the `DELETE` left it lifted. A server with no such route answers
+   * 404, which throws with nothing written.
+   * SECURITY: an answer with no boolean `moved` throws `IAM_ENGINE_SCOPE_MOVE_FAILED` with `reason: 'unread'`: the
+   * subject holds the old grant or the new one, and `false` would tell the engine nothing was written.
+   */
+  async updateAssignmentScope(
+    subjectId: string,
+    roleId: TRole,
+    fromScope: TScope | undefined,
+    toScope: TScope | undefined,
+  ): Promise<boolean> {
+    iamAssertAssignableScope('http', fromScope, 'lookup')
+    if (fromScope !== undefined) inUrl(fromScope, 'scope')
+    // The moved grant must be one this adapter can revoke later, as a grant `assignRole` writes.
+    this.assertWritableGrant(subjectId, roleId, toScope)
+    const answer: unknown = await this._request(
+      `/subjects/${segment(subjectId, 'subject id')}/roles/${segment(roleId, 'role id')}`,
+      { body: JSON.stringify({ fromScope: fromScope ?? null, toScope: toScope ?? null }), method: 'PATCH' },
+    )
+    const moved: unknown =
+      typeof answer === 'object' && answer !== null && !Array.isArray(answer) ? Reflect.get(answer, 'moved') : undefined
+    if (typeof moved === 'boolean') return moved
+    throw fail('IAM_ENGINE_SCOPE_MOVE_FAILED', { reason: 'unread' })
   }
   /**
    * Refuses a grant whose revoke URL a server could not take, before anything is sent.

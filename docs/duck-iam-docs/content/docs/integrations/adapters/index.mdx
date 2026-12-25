@@ -4,7 +4,7 @@ description: The storage layer for duck-iam - the IamAdapter.IAdapter contract m
 section: Integrations
 ---
 
-An adapter is the only thing `IamEngine` requires. It is a plain object implementing `IamAdapter.IAdapter`: twenty-one methods, thirteen required and eight optional, that read and write policies, roles, role assignments, and subject attributes. Evaluation, caching, role inheritance, scope resolution, explain traces, and timeouts all live in the engine, so an adapter never decides anything - it only stores and returns rows.
+An adapter is the only thing `IamEngine` requires. It is a plain object implementing `IamAdapter.IAdapter`: twenty-three methods, thirteen required and ten optional, that read and write policies, roles, role assignments, and subject attributes. Evaluation, caching, role inheritance, scope resolution, explain traces, and timeouts all live in the engine, so an adapter never decides anything - it only stores and returns rows.
 
 ## The three stores
 
@@ -64,6 +64,7 @@ export interface IAdapter<
     row: AccessControl.IPolicy | AccessControl.IRole,
     opts?: IActorOptions,
   ): void | Promise<void>
+  assertWritableGrant?(subjectId: string, roleId: TRole, scope?: TScope, opts?: IAssignOptions): void | Promise<void>
   idsKeptAsOne?(kind: 'policy' | 'role', ids: readonly string[]): Promise<IIdsKeptAsOne | undefined>
 }
 ```
@@ -93,6 +94,7 @@ Every read method takes an optional `IamAdapter.IReadOptions` - currently just `
 | `withClient?(client)` | optional | `IAdapter` | Re-bind to a driver handle, typically a transaction. Returns a **new** adapter; the original keeps writing to its own client. |
 | `assertWritableId?(kind, id)` | optional | `void`, or a promise of it | Throws for a policy or role id the adapter cannot write. `import` asks it of every id before its first write, and awaits it. The HTTP, Drizzle and Prisma adapters have one. |
 | `assertWritableRow?(kind, row, opts?)` | optional | `void`, or a promise of it | Throws for a policy or role the adapter cannot keep as it is, such as a MySQL name or actor over 191 characters. `import` asks it of every row before its first write, with the import's actor, and awaits it. The Drizzle and Prisma adapters have one. |
+| `assertWritableGrant?(subjectId, roleId, scope?, opts?)` | optional | `void`, or a promise of it | Throws, as `assignRole` would, for a grant the adapter cannot write. The engine asks it, before the first write, of every row of a grant batch it writes one `assignRole` at a time, and of both ends of a scope move it makes as a revoke and a grant. The HTTP adapter has one, for a grant whose revoke URL would be too long. Since 6.0.1. |
 | `idsKeptAsOne?(kind, ids)` | optional | `{ index, with }`, or `undefined` | The first of the ids an import writes that the store keeps as one with an earlier one or with a row of another spelling, as `admin` and `ADMIN` on a column that ignores case. `import` asks it before its first write. The Drizzle and Prisma adapters have one. |
 | `getSubjectAttributes(subjectId, opts?)` | yes | `IamPrimitives.Attributes` | `{}` for an unknown subject. Throw on a corrupt stored blob rather than returning `{}`. |
 | `setSubjectAttributes(subjectId, attrs, opts?)` | yes | `void` | **Merge**, never replace. Keys absent from `attrs` survive. |
@@ -102,7 +104,7 @@ Every read method takes an optional `IamAdapter.IReadOptions` - currently just `
 What the engine does when an optional method is missing:
 
 - **`getSubjectScopedRoles` absent** - the engine has no scoped grants to merge. There is no error and no warning, so scope-aware evaluation degrades silently. All six shipped adapters implement it.
-- **`updateAssignmentScope` absent** - the engine checks that the subject holds the grant, then calls `revokeRole` + `assignRole`. You lose row identity (`id`, `createdAt`) and atomicity, and there is a window where the subject holds neither. The engine refuses the move while `getSubjectGrantBoundary` reports a grant with a window ahead, as it would drop the window, and with no such method unless the adapter declares `storesGrantWindows: false`. It throws `IAM_ENGINE_SCOPE_MOVE_FAILED` when the assign half fails; see [the admin page](/docs/advanced/engine/admin). A revoke without a scope removes the role at every scope, so moving an unscoped grant this way is refused. When the method exists, `false` means there is no such grant, and nothing is written.
+- **`updateAssignmentScope` absent** - the engine checks that the subject holds the grant, then calls `revokeRole` + `assignRole`. You lose row identity (`id`, `createdAt`) and atomicity, and there is a window where the subject holds neither. The engine refuses the move while `getSubjectGrantBoundary` reports a grant with a window ahead, as it would drop the window, and with no such method unless the adapter declares `storesGrantWindows: false`. It asks `assertWritableGrant`, where the adapter has one, of both grants before the revoke, so a grant the adapter refuses cannot leave the subject with neither. It throws `IAM_ENGINE_SCOPE_MOVE_FAILED` when the assign half fails; see [the admin page](/docs/advanced/engine/admin). A revoke without a scope removes the role at every scope, so moving an unscoped grant this way is refused. When the method exists, `false` means there is no such grant, and nothing is written.
 - **`assignRoleMany` / `revokeRoleMany` absent** - the engine loops per row instead of issuing one statement.
 - **`getSubjectGrantBoundary` absent** - the engine caches the subject for the full `cacheTTL` instead of capping the entry at the next grant transition.
 - **`withClient` absent** - `engine.withTransaction(tx)` **throws** the coded `IAM_ENGINE_ADAPTER_NOT_TRANSACTIONAL`, rather than silently writing outside the caller's transaction.

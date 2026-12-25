@@ -235,6 +235,19 @@ describe('http adapter refuses a grant it could not revoke', () => {
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
+  it('refuses the same grants through assertWritableGrant, which the engine asks before a batch or a move writes', () => {
+    const { adapter, fetchSpy } = adapterWithSpy()
+    let err: unknown
+    try {
+      adapter.assertWritableGrant(cjk(1024), 'org-admin', cjk(1024))
+    } catch (e) {
+      err = e
+    }
+    expect(hasIamErrorCode(err, 'IAM_HTTP_ID_INVALID') && err.meta.reason).toBe('url-too-long')
+    expect(() => adapter.assertWritableGrant('u', 'r', 'org-1')).not.toThrow()
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
   it('still revokes a grant of any length, so one stored before 6.0.1 can be taken back', async () => {
     const { adapter, fetchSpy } = adapterWithSpy()
     await adapter.revokeRole(cjk(1024), 'org-admin', cjk(1024))
