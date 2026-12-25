@@ -838,7 +838,9 @@ grant stop granting at 30 seconds instead of 90. And `expiresAt(key)` lets a
 be rebuilt from a nearly-expired role cache and then declared fresh, so an
 out-of-band revocation took up to two full `cacheTTL`s to converge. `get` and
 `entries()` both treat `expiresAt` as an exclusive bound (`>=`), so the iterator
-never yields an entry `get` would refuse. `stats` gives `{hits, misses, size}`;
+never yields an entry `get` would refuse. An entry also lapses on
+`performance.now()`, a clock that only moves forward, so setting the wall clock
+back does not keep it past its TTL. `stats` gives `{hits, misses, size}`;
 `expiresAt()` deliberately moves neither the counters nor LRU order.
 
 **Permission keys** are escaped, not naively joined. Inside a segment, `:` and

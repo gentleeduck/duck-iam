@@ -39,6 +39,20 @@ describe.each(['production', 'development'] as const)('%s engine, out-of-band re
     expect(await engine.can('u1', 'read', post, undefined)).toBe(false)
   })
 
+  // A wall clock set back, by NTP or a VM's time sync, kept the table and the subject for the step plus cacheTTL.
+  it('converges once cacheTTL elapses after the wall clock is set back', async () => {
+    const adapter = new IamMemoryAdapter({ assignments: { u1: ['reader'] }, roles: [granting] })
+    const engine = new IamEngine({ adapter, cacheTTL: 60, mode })
+
+    expect(await engine.can('u1', 'read', post, undefined)).toBe(true)
+    await adapter.saveRole(revoked)
+    vi.setSystemTime(Date.now() - 5 * 60_000)
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(await engine.can('u1', 'read', post, undefined)).toBe(true)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(await engine.can('u1', 'read', post, undefined)).toBe(false)
+  })
+
   // Control: explicit invalidation converges at once, so the test above is not passing because everything expires.
   it('converges immediately through the engine write API', async () => {
     const adapter = new IamMemoryAdapter({ assignments: { u1: ['reader'] }, roles: [granting] })

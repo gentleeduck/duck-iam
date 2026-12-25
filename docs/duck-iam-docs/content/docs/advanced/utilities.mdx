@@ -579,7 +579,7 @@ subject caches. `iamLRUCache` is the factory form for callers who prefer functio
 | `get` | Makes the entry the most recently used. A miss or an expired entry returns `undefined` and increments `misses`; an expired entry is also deleted. Costs the same however many entries are held. |
 | `peek` | The value without touching recency or the counters. |
 | `expiresAt` | When the entry lapses, in epoch milliseconds, or `undefined`. Touches neither recency nor the counters. |
-| `set` | Stores the value as the most recently used, with a fresh TTL. Evicts the least recently used entry at capacity. `notAfter` can only shorten the TTL, and a moment already past stores nothing. |
+| `set` | Stores the value as the most recently used, with a fresh TTL. Evicts the least recently used entry at capacity. `notAfter` can only shorten the TTL, and a moment already past stores nothing. The TTL runs on a clock that only moves forward as well as on the wall clock, so setting the wall clock back does not lengthen it. |
 | `clear` | Drops entries but keeps the hit/miss counters. |
 | `resetStats` | Zeroes the counters but keeps the entries. |
 | `entries` | Yields non-expired entries in the order they were stored, and does **not** refresh recency. |

@@ -989,22 +989,39 @@ This is the invariant that five separate fixes converge on. `IamLRUCache.set`
 takes an optional `notAfter`:
 
 ```ts
-set(key: string, value: V, notAfter?: number): void {
+setLoaded(key: string, value: V, notAfter: number | undefined, lapsesBy: number | undefined): void {
   this.delete(key)
   const now = Date.now()
+  const steady = iamSteadyNow()
   let expiresAt = now + this._ttl
+  let lapsesAt = steady + this._ttl
   if (notAfter !== undefined && Number.isFinite(notAfter) && notAfter < expiresAt) {
     if (notAfter <= now) return      // already past — store nothing at all
     expiresAt = notAfter
+    lapsesAt = steady + (notAfter - now)
+  }
+  if (lapsesBy !== undefined && lapsesBy < lapsesAt) {
+    if (lapsesBy <= steady) return
+    lapsesAt = lapsesBy
   }
   …
 }
 ```
 
-`notAfter` only ever *shortens* an entry. A non-finite value is ignored; a value
-already in the past stores nothing. `expiresAt(key)` reads a live entry's expiry
-without touching LRU order or the hit/miss counters: it is bookkeeping about an
-entry, not a read of it, and counting it would make the stats lie.
+`set(key, value, notAfter?)` is `setLoaded` with no `lapsesBy`. `notAfter` only
+ever *shortens* an entry. A non-finite value is ignored; a value already in the
+past stores nothing. `expiresAt(key)` reads a live entry's expiry without touching
+LRU order or the hit/miss counters: it is bookkeeping about an entry, not a read of
+it, and counting it would make the stats lie.
+
+**Two clocks.** An entry lapses at `expiresAt` on the wall clock or at `lapsesAt`
+on `iamSteadyNow()`, which is `performance.now()` and only moves forward, whichever
+comes first. A wall clock that NTP or a VM's time sync sets back therefore cannot
+keep an entry past its TTL, and a test that moves only `Date.now()` still ends one.
+Up to 6.0.0 only the wall clock counted, so a step back of five minutes kept every
+entry, and the table, five minutes longer. What is built from cached values carries
+both numbers: `expiryOf` gives the wall one and `lapseOf` the steady one, and
+`lapsesBy` caps a derived entry with it.
 
 Whatever is built from a cached value asks `expiryOf` (`engine.loaders.ts`) when
 that value lapses, and passes the answer on:
@@ -1019,7 +1036,8 @@ export function expiryOf(...sources: readonly object[]): number {
 ```
 
 The compiled table is a plain field and not a cache entry, so it keeps the same
-number as `expiresAt` and `_getCompiledTable` compares it with the clock. The case
+two numbers as `expiresAt` and `lapsesAt`, and `_getCompiledTable` compares each with
+its clock. The case
 that shows why: `savePolicy`, `deletePolicy` and an inbound `{kind: 'policies'}`
 event drop the table and leave `roleCache` alone, so the next table is built from a
 role list that is already old. Dated from its own build, a table served a revoke

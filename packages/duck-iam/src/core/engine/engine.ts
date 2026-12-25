@@ -1,4 +1,4 @@
-import { IamLRUCache } from '../../shared/cache'
+import { IamLRUCache, iamSteadyNow } from '../../shared/cache'
 import { iamBuildPermissionKey } from '../../shared/keys'
 import { IAM_RESERVED_REFUSAL_REASON, iamIsReservedRefusal } from '../../shared/reserved'
 import { iamAsActionLiteral, iamAsResourceLiteral, iamAsRoleLiteral } from '../../shared/tenant-literals'
@@ -62,6 +62,7 @@ import {
   expiryOf,
   type IHandedRoles,
   type IIamLoaderDeps,
+  lapseOf,
   loadAllPolicies,
   loadPolicies,
   loadRoles,
@@ -93,6 +94,8 @@ interface IBuiltTable {
   readonly drops: number
   /** Epoch ms at which the first of the two cached lists lapses, and all of this with it. */
   readonly expiresAt: number
+  /** The same on `iamSteadyNow()`. The table lapses at whichever comes first, so a wall clock set back cannot keep it. */
+  readonly lapsesAt: number
 }
 
 /**
@@ -767,7 +770,7 @@ export class IamEngine<
     // so the interpreter takes the whole combine.
     if (this._policyCombine === 'first-applicable') return null
     const built = this._compiledTable
-    if (built !== null && Date.now() < built.expiresAt) return built
+    if (built !== null && Date.now() < built.expiresAt && iamSteadyNow() < built.lapsesAt) return built
     return this._rebuildCompiledTable()
   }
 
@@ -937,6 +940,7 @@ export class IamEngine<
         return {
           drops,
           expiresAt: expiryOf(roles, policies),
+          lapsesAt: lapseOf(roles, policies),
           // PERF: production never runs the interpreter.
           policies: this._mode === 'production' ? [] : mergePolicies(rbacPolicyOf(roles, this._scopeMode), policies),
           roles,

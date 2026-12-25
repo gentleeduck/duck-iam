@@ -71,8 +71,9 @@ export interface IIamLoaderDeps<
   withTimeout: <T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, label: string) => Promise<T>
 }
 
-/** When each cached value lapses. See {@link expiryOf}. */
+/** When each cached value lapses, in epoch ms and on {@link iamSteadyNow}. See {@link expiryOf}. */
 const expiries = new WeakMap<object, number>()
+const lapses = new WeakMap<object, number>()
 
 /**
  * Epoch ms at which the first of `sources` lapses; `0` when one was never cached. What is built from them lapses then.
@@ -81,6 +82,20 @@ const expiries = new WeakMap<object, number>()
  */
 export function expiryOf(...sources: readonly object[]): number {
   return Math.min(...sources.map((source) => expiries.get(source) ?? 0))
+}
+
+/**
+ * {@link expiryOf} on {@link iamSteadyNow}, which a wall clock set back does not move; `-Infinity` when one of
+ * `sources` was never cached. What is built from them lapses at the first of the two.
+ */
+export function lapseOf(...sources: readonly object[]): number {
+  return Math.min(...sources.map((source) => lapses.get(source) ?? Number.NEGATIVE_INFINITY))
+}
+
+/** Records when `value`, just cached under `key`, lapses, for {@link expiryOf} and {@link lapseOf}. */
+function noteLapse(cache: IamLRUCache<object>, key: string, value: object): void {
+  expiries.set(value, cache.expiresAt(key) ?? 0)
+  lapses.set(value, cache.lapsesAt(key) ?? Number.NEGATIVE_INFINITY)
 }
 
 /**
@@ -94,12 +109,13 @@ async function cacheOrBuild<T extends object>(opts: {
   key: string
   slot: ISingleFlightSlot<T>
   /** `keep: false` hands the value to the callers waiting for it and caches nothing. */
-  build: () => Promise<{ value: T; notAfter?: number; keep?: boolean }>
+  build: () => Promise<{ value: T; notAfter?: number; lapsesBy?: number; keep?: boolean }>
 }): Promise<T> {
   const cached = opts.cache.get(opts.key)
   if (cached) return cached
   if (opts.slot.value) return opts.slot.value
   let notAfter: number | undefined
+  let lapsesBy: number | undefined
   let keep = true
   return runSingleFlight(
     () => opts.slot.value,
@@ -109,13 +125,14 @@ async function cacheOrBuild<T extends object>(opts: {
     async () => {
       const built = await opts.build()
       notAfter = built.notAfter
+      lapsesBy = built.lapsesBy
       keep = built.keep !== false
       return built.value
     },
     (value) => {
       if (!keep) return
-      opts.cache.set(opts.key, value, notAfter)
-      expiries.set(value, opts.cache.expiresAt(opts.key) ?? 0)
+      opts.cache.setLoaded(opts.key, value, notAfter, lapsesBy)
+      noteLapse(opts.cache, opts.key, value)
     },
   )
 }
@@ -933,6 +950,7 @@ export async function resolveSubject<
   }
   // Set by the load and read by the cache write below, not returned, so waiters still get a plain `Promise<ISubject>`.
   let notAfter = 0
+  let lapsesBy = Number.NEGATIVE_INFINITY
   return runSingleFlightKeyed(
     deps.inFlight.subjects,
     subjectId,
@@ -984,12 +1002,13 @@ export async function resolveSubject<
       const nextChange = Math.min(grantBoundary ?? Number.POSITIVE_INFINITY, rolesLapse)
       // A boundary that is no moment, such as `NaN`, is ignored; the role list still lapses when it does.
       notAfter = Number.isFinite(nextChange) ? nextChange : rolesLapse
+      lapsesBy = lapseOf(allRoles)
       const subject: IamRequest.ISubject = { id: subjectId, roles, scopedRoles, attributes }
       const given = new Set(assignedRoles).size === assignedRoles.length ? assignedRoles : [...new Set(assignedRoles)]
       closureInputs.set(subject, { over: allRoles, roles: given, scopedRoles: grants })
       return subject
     },
-    (subject) => deps.subjectCache.set(subjectId, subject, notAfter),
+    (subject) => deps.subjectCache.setLoaded(subjectId, subject, notAfter, lapsesBy),
   )
 }
 
@@ -1032,7 +1051,7 @@ export function loadRbacPolicy<
   const cached = deps.rbacPolicyCache.get('rbac')
   if (cached) return cached
   const policy = rbacPolicyOf(roles, deps.scopeMode)
-  deps.rbacPolicyCache.set('rbac', policy, expiryOf(roles))
+  deps.rbacPolicyCache.setLoaded('rbac', policy, expiryOf(roles), lapseOf(roles))
   return policy
 }
 
@@ -1065,7 +1084,7 @@ export async function loadAllPolicies<
       deps.reportPolicyTargetProblems(policies, roles)
       const value = mergePolicies(loadRbacPolicy(deps, roles), policies)
       mergedFrom.set(value, roles)
-      return { notAfter: expiryOf(policies, roles), value }
+      return { lapsesBy: lapseOf(policies, roles), notAfter: expiryOf(policies, roles), value }
     },
   })
 }

@@ -228,6 +228,25 @@ describe('IamLRUCache', () => {
         expect(cache.size).toBe(0)
       }
     })
+
+    // A wall clock set back, by NTP or a VM's time sync, must not stretch what the TTL promises.
+    it('ends an entry with its TTL when the wall clock is set back', () => {
+      const cache = new IamLRUCache<string>(10, 100)
+      cache.set('a', '1')
+      vi.setSystemTime(Date.now() - 5 * 60_000)
+      vi.advanceTimersByTime(99)
+      expect(cache.get('a')).toBe('1')
+      vi.advanceTimersByTime(1)
+      expect(cache.get('a')).toBeUndefined()
+    })
+
+    it('ends an entry at its `notAfter` when the wall clock is set back', () => {
+      const cache = new IamLRUCache<string>(10, 100)
+      cache.set('a', '1', Date.now() + 40)
+      vi.setSystemTime(Date.now() - 5 * 60_000)
+      vi.advanceTimersByTime(40)
+      expect([cache.get('a'), [...cache.entries()]]).toEqual([undefined, []])
+    })
   })
 
   describe('peek() and expiresAt()', () => {

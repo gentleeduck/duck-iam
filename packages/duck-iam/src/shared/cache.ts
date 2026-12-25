@@ -1,11 +1,29 @@
 import type { IamEngine } from '../core'
 import { throwIamError } from '../core/errors'
 
+/** Whether this runtime has a clock that only moves forward. */
+const hasSteadyClock = typeof performance === 'object' && typeof performance?.now === 'function'
+
+/**
+ * Milliseconds on a clock that only moves forward, from an origin of its own. Measures how long a cached value has been
+ * held. `Date.now()` where the runtime has no `performance.now()`.
+ * SECURITY: `Date.now()` follows the wall clock, which NTP or a VM's time sync may set back. An entry timed on it alone
+ * lived for that step on top of `cacheTTL`, so a revoked grant kept answering.
+ * NOTE: `performance` is read on each call, not kept, so a test's fake clock replaces it.
+ * @internal
+ */
+export function iamSteadyNow(): number {
+  return hasSteadyClock ? performance.now() : Date.now()
+}
+
 /** A cached value, linked to the entries used just before and just after it. */
 interface ICacheEntry<V> {
   readonly key: string
   readonly value: V
+  /** Epoch ms, exclusive. */
   readonly expiresAt: number
+  /** {@link iamSteadyNow} ms, exclusive. The entry lapses at whichever of the two comes first. */
+  readonly lapsesAt: number
   older: ICacheEntry<V> | undefined
   newer: ICacheEntry<V> | undefined
 }
@@ -43,12 +61,18 @@ export class IamLRUCache<V> {
   }
 
   /**
-   * Whether `entry` has not yet lapsed as of `now` (defaulting to the current instant).
+   * Whether `entry` has not yet lapsed as of `now` and `steady` (defaulting to the current instant).
    * NOTE: `>=`, not `>`: `expiresAt` is exclusive, as it is for grants, so a `notAfter` cap holds to the millisecond.
    * Shared by every reader below, so none can drift from this on when an entry counts as expired.
+   * SECURITY: both clocks, so a wall clock set back cannot keep an entry, and a test that moves only `Date.now()` still
+   * ends one.
    */
-  private _isLive(entry: { expiresAt: number }, now: number = Date.now()): boolean {
-    return now < entry.expiresAt
+  private _isLive(
+    entry: { expiresAt: number; lapsesAt: number },
+    now: number = Date.now(),
+    steady: number = iamSteadyNow(),
+  ): boolean {
+    return now < entry.expiresAt && steady < entry.lapsesAt
   }
 
   /** Puts an entry that is not in the list at its newest end. */
@@ -107,7 +131,21 @@ export class IamLRUCache<V> {
   expiresAt(key: string): number | undefined {
     const entry = this._map.get(key)
     if (!entry) return undefined
-    return this._isLive(entry) ? entry.expiresAt : undefined
+    const now = Date.now()
+    const steady = iamSteadyNow()
+    if (!this._isLive(entry, now, steady)) return undefined
+    return Math.min(entry.expiresAt, now + (entry.lapsesAt - steady))
+  }
+
+  /**
+   * {@link iamSteadyNow} ms the entry under `key` lapses at, or `undefined` when absent or lapsed.
+   * NOTE: for a derived cache's `lapsesBy`, as {@link IamLRUCache.expiresAt} is for its `notAfter`.
+   * @internal
+   */
+  lapsesAt(key: string): number | undefined {
+    const entry = this._map.get(key)
+    if (!entry || !this._isLive(entry)) return undefined
+    return entry.lapsesAt
   }
 
   /** Hit/miss counters + current size. */
@@ -129,15 +167,31 @@ export class IamLRUCache<V> {
    * @param notAfter - Epoch ms the value stops being true; caps the TTL, and a past instant stores nothing.
    */
   set(key: string, value: V, notAfter?: number): void {
+    this.setLoaded(key, value, notAfter, undefined)
+  }
+
+  /**
+   * {@link IamLRUCache.set}, also capped by `lapsesBy`, an {@link iamSteadyNow} instant, for a value built from other
+   * cached values that lapses with the first of them.
+   * @internal
+   */
+  setLoaded(key: string, value: V, notAfter: number | undefined, lapsesBy: number | undefined): void {
     this.delete(key)
     const now = Date.now()
+    const steady = iamSteadyNow()
     let expiresAt = now + this._ttl
+    let lapsesAt = steady + this._ttl
     if (notAfter !== undefined && Number.isFinite(notAfter) && notAfter < expiresAt) {
       if (notAfter <= now) return
       expiresAt = notAfter
+      lapsesAt = steady + (notAfter - now)
+    }
+    if (lapsesBy !== undefined && lapsesBy < lapsesAt) {
+      if (lapsesBy <= steady) return
+      lapsesAt = lapsesBy
     }
     if (this._oldest && this._map.size >= this._maxSize) this._remove(this._oldest)
-    const entry: ICacheEntry<V> = { key, value, expiresAt, older: undefined, newer: undefined }
+    const entry: ICacheEntry<V> = { key, value, expiresAt, lapsesAt, older: undefined, newer: undefined }
     this._map.set(key, entry)
     this._append(entry)
   }
@@ -163,8 +217,9 @@ export class IamLRUCache<V> {
   /** Iterates non-expired entries without refreshing LRU order, all judged against one snapshot instant. */
   *entries(): IterableIterator<[string, V]> {
     const now = Date.now()
+    const steady = iamSteadyNow()
     for (const [key, entry] of this._map) {
-      if (this._isLive(entry, now)) yield [key, entry.value]
+      if (this._isLive(entry, now, steady)) yield [key, entry.value]
     }
   }
 }

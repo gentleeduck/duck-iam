@@ -36,6 +36,7 @@ The engine remembers the expiry of each list by the list itself, not by asking t
 - `expiresAt(key)` reads a live entry's expiry without touching LRU order or the hit/miss counters; that is bookkeeping about an entry, not a read of it, and counting it would make the stats lie.
 - `entries()` yields the entries in the order they were stored, not the order they were last read.
 - `entries()` and `get()` agree at the expiry millisecond: both use `>=`, so a grant is inactive at the exact millisecond it expires. Under `>` the iterator yielded an entry the reader could not then fetch.
+- An entry lapses on two clocks, whichever comes first: the wall clock (`Date.now()`) and one that only moves forward (`performance.now()`). So a wall clock that NTP or a VM's time sync sets back cannot keep an entry past its `cacheTTL`. The compiled table, and what is built from a cached list, lapse on both clocks too. Up to 6.0.0 only the wall clock counted, and an entry lasted for the step on top of its `cacheTTL`.
 
 ### State that is not an LRU cache
 
