@@ -1141,7 +1141,7 @@ The `cache` facet (`engine.ts`) is the public surface. Every method takes
 | --- | --- | --- | --- |
 | `cache.invalidate()` | every cache + every in-flight slot | yes | `{kind:'all'}` |
 | `cache.invalidatePolicies()` | `policyCache`, `mergedPolicyCache`, their slots | yes | `{kind:'policies'}` |
-| `cache.invalidateRoles(roleId?)` | `roleCache`, `rbacPolicyCache`, `mergedPolicyCache`, their slots, **all** subject in-flight slots, and either the whole `subjectCache` or just the subjects whose roles reach `roleId` | yes | `{kind:'roles', roleId}` |
+| `cache.invalidateRoles(roleId?)` | `roleCache`, `rbacPolicyCache`, `mergedPolicyCache`, the `roles` and `merged` slots, **all** subject in-flight slots, and either the whole `subjectCache` or just the subjects whose roles reach `roleId` | yes | `{kind:'roles', roleId}` |
 | `cache.invalidateSubject(id)` | that subject's cache entry and in-flight slot | **no** | `{kind:'subject', subjectId}` |
 
 Nulling the table also forgets the build in flight (§7.2). `invalidateSubject`
@@ -1335,8 +1335,9 @@ was already released.
 
 ### 6.7 Single-flight
 
-Four single-slot flights (`policies`, `roles`, `rbac`, `merged`) plus a keyed map
-for subjects. `runSingleFlight` / `runSingleFlightKeyed` (`engine.libs.ts`)
+Three single-slot flights (`policies`, `roles`, `merged`) plus a keyed map
+for subjects. The RBAC policy has no slot: it is built from the role list, whose
+load is the one in flight. `runSingleFlight` / `runSingleFlightKeyed` (`engine.libs.ts`)
 share one pattern: identity-compare the slot against the pending promise
 before writing the cache, so an `invalidate*()` that nulls the slot mid-await
 prevents the late resolver from repopulating what was just cleared — and does

@@ -42,7 +42,7 @@ The engine remembers the expiry of each list by the list itself, not by asking t
 
 | Structure | Scope | Cleared by |
 | --- | --- | --- |
-| Single-flight slots (`policies`, `roles`, `rbac`, `merged`) | Per engine, one promise each | The matching `invalidate*` call |
+| Single-flight slots (`policies`, `roles`, `merged`) | Per engine, one promise each | The matching `invalidate*` call |
 | Single-flight subject map | Per engine, keyed by subject ID | `invalidateSubject`, `invalidateRoles`, `invalidate` |
 | Compiled table, and the build in flight | Per engine, **both** modes | Every `invalidate*` except `invalidateSubject` |
 | Regex + dot-path `Map`s | **Per engine instance** | Nothing; they hold at most 256 patterns and 10,000 paths, and drop the oldest first |
@@ -129,7 +129,7 @@ Read the diagram as an intersection, not a union: `invalidatePolicies` does **no
 **`engine.cache.invalidate(opts?)`**
 
 1. Policy cache, role cache, RBAC policy cache, subject cache - all cleared.
-2. All four single-slot in-flight promises nulled.
+2. All three single-slot in-flight promises nulled.
 3. Merged cache cleared.
 4. In-flight subject map cleared.
 5. Publishes `{ kind: 'all' }` unless `broadcast: false`.
@@ -152,7 +152,7 @@ Read the diagram as an intersection, not a union: `invalidatePolicies` does **no
 **`engine.cache.invalidateRoles(roleId?, opts?)`**
 
 1. If `roleId` is present but not a valid 1-to-1024-character string, it is treated as absent - the call degrades to the safe clear-everything path rather than silently matching nothing.
-2. Role cache and RBAC policy cache cleared; their in-flight slots nulled.
+2. Role cache and RBAC policy cache cleared; the role in-flight slot nulled. The RBAC policy is built from the role list, with no slot of its own.
 3. Merged in-flight slot nulled, merged cache cleared.
 4. **Every** subject in-flight slot is cleared, unconditionally. Then, without a `roleId`, the whole subject cache is cleared. With one, only the subjects holding that role, or a role whose `inherits` chain reaches it, are evicted. The chains come from the cached role list, and with none cached every subject goes.
 5. Publishes `{ kind: 'roles', roleId }` unless `broadcast: false` - carrying the *normalised* `roleId`, so a peer that receives the event performs the same clear-all the local engine did.
