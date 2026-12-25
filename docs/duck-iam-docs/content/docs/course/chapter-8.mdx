@@ -106,7 +106,7 @@ const invalidator = createIamRedisInvalidator({
   client: {
     publish: (ch, msg) => pub.publish(ch, msg),
     subscribe: (ch, h) => sub.subscribe(ch, h),
-    unsubscribe: (ch) => sub.unsubscribe(ch),
+    unsubscribe: (ch, h) => sub.unsubscribe(ch, h),
   },
   secret: process.env.IAM_INVALIDATE_SECRET,
   tenantId: process.env.TENANT_SLUG,

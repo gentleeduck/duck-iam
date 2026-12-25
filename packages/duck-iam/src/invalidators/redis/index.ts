@@ -14,10 +14,26 @@ export namespace IamRedisInvalidator {
   export interface IPubSubLike {
     /** Publishes `message` on `channel`. A returned promise's rejection goes to `onPublishError`. */
     publish(channel: string, message: string): unknown
-    /** Subscribes `handler` to raw messages on `channel`. A throw or rejection goes to `onSubscribeError`. */
+    /**
+     * Subscribes `handler` to raw messages on `channel`. A throw or rejection goes to `onSubscribeError`.
+     * WARN: on a rejection, remove what this call attached. The invalidator ignores a handler of an earlier attempt, but
+     * a listener left behind still costs a parse of every message.
+     */
     subscribe(channel: string, handler: (message: string) => void): void | Promise<void>
-    /** Detaches from `channel` once the last handler leaves (e.g. on engine `dispose()`). Optional. */
-    unsubscribe?(channel: string): void | Promise<void>
+    /**
+     * Detaches `handler`, the one `subscribe` was given, once the invalidator's last engine leaves (e.g. on engine
+     * `dispose()`). Optional.
+     * SECURITY: remove only `handler`, and send UNSUBSCRIBE only once nothing else on the connection listens to
+     * `channel`. Redis keeps one set of channels per connection, so an UNSUBSCRIBE for one invalidator deafened every
+     * other on the same connection, and they still reported themselves subscribed.
+     */
+    unsubscribe?(channel: string, handler?: (message: string) => void): void | Promise<void>
+    /**
+     * Whether the connection still hears `channel` right now; `healthCheck()` reports `subscribed: false` while it
+     * answers `false` or throws. Optional: without it the invalidator knows only that its own subscribe resolved, not
+     * that the connection dropped later.
+     */
+    isSubscribed?(channel: string): boolean
   }
 
   /** Configures {@link createIamRedisInvalidator}. */
@@ -157,6 +173,19 @@ const _UNBOUND_WARNED = new Set<string>()
  * NOTE: keyed per channel so each tenant's invalidator warns once; a process-wide latch would hide all but the first.
  */
 const _UNSIGNED_WARNED = new Set<string>()
+
+/** Channels already warned about not subscribing on Cloudflare Workers. */
+const _WORKERS_WARNED = new Set<string>()
+
+/**
+ * Whether this runs on Cloudflare Workers: `navigator.userAgent` says so from compat date 2024-09-23, and workerd has
+ * `WebSocketPair` at every compat date.
+ */
+function onCloudflareWorkers(): boolean {
+  const nav: unknown = Reflect.get(globalThis, 'navigator')
+  if (typeof nav === 'object' && nav !== null && Reflect.get(nav, 'userAgent') === 'Cloudflare-Workers') return true
+  return typeof Reflect.get(globalThis, 'WebSocketPair') === 'function'
+}
 
 /** Emits `message` once per `channel`, tracked in `warned`; a no-op on every later call for the same channel. */
 function warnOncePerChannel(warned: Set<string>, channel: string, message: string): void {
@@ -431,14 +460,55 @@ export function createIamRedisInvalidator<TRole extends string = string>(
     }
   }
 
+  /**
+   * SECURITY: on Cloudflare Workers no subscription outlives the request that opened it, so a subscription there is
+   * deaf from the next request on, and up to 6.0.0 the invalidator still reported itself subscribed. It does not
+   * subscribe there, reports `subscribed: false`, and still publishes.
+   */
+  const onWorkers = onCloudflareWorkers()
+
+  /** Removes `handler` from the client, reporting a failure; see {@link IamRedisInvalidator.IPubSubLike.unsubscribe}. */
+  const release = (handler: (message: string) => void): void => {
+    // Catch an async rejection, as in `publish`. A failed teardown only warns; there is no hook for it.
+    let unsubscribed: unknown
+    try {
+      unsubscribed = config.client.unsubscribe?.(channel, handler)
+    } catch (err) {
+      unsubscribed = Promise.reject(err)
+    }
+    if (isThenable(unsubscribed)) {
+      unsubscribed.then(undefined, (err: unknown) => {
+        console.warn(
+          `[@gentleduck/iam:invalidator:redis] unsubscribe from ${JSON.stringify(redactChannel(channel))} failed`,
+          err,
+        )
+      })
+    }
+  }
+
   // NOTE: `subscribed` latches only once `subscribe()` resolves, so a failed attempt stays retryable.
   // A publish-driven (`opportunistic`) retry is floored and never initiates: a subscribed client cannot publish.
   let subscribed = false
   let subscribing = false
   let lastAttemptAt = 0
-  /** Bumped by every teardown, so a subscribe still in flight cannot latch state onto the torn-down subscription. */
+  /**
+   * Bumped by every attempt and every teardown. A subscribe still in flight cannot latch state onto a torn-down
+   * subscription, and a handler of an earlier attempt goes quiet.
+   * SECURITY: a wrapper that kept the listener of a refused attempt, or of a torn-down subscription, made every
+   * envelope reach the engines twice after a retry, and the copy was reported as a replayed envelope.
+   */
   let subscribeGen = 0
+  /** The handler of the current attempt, which the teardown releases. */
+  let current: ((message: string) => void) | undefined
   const ensureSubscribed = (opportunistic: boolean) => {
+    if (onWorkers) {
+      warnOncePerChannel(
+        _WORKERS_WARNED,
+        channel,
+        `[@gentleduck/iam:invalidator:redis] on Cloudflare Workers no subscription outlives the request that opened it, so this invalidator does not subscribe to ${JSON.stringify(redactChannel(channel))}, and engine.healthCheck() reports \`invalidator: { subscribed: false }\`. It still publishes, so a Node fleet on the channel hears this Worker's writes. Keep \`cacheTTL\` short here, so a revoke made elsewhere reaches every isolate within it.`,
+      )
+      return
+    }
     if (subscribed || subscribing) return
     const now = Date.now()
     if (opportunistic) {
@@ -448,24 +518,20 @@ export function createIamRedisInvalidator<TRole extends string = string>(
     lastAttemptAt = now
     subscribing = true
     const gen = ++subscribeGen
+    const handler = (message: string): void => {
+      if (gen !== subscribeGen) return
+      const parsed = parseIncoming<TRole>(message, secret, channel, warnDropOnce, acceptLegacyUnbound, seenEnvelopes)
+      // NOTE: skip our own messages by instance id; `publish` already handed them to every engine here.
+      if (!parsed || parsed.instanceId === ownId()) return
+      deliver(parsed.event)
+    }
+    current = handler
     try {
-      void Promise.resolve(
-        config.client.subscribe(channel, (message) => {
-          const parsed = parseIncoming<TRole>(
-            message,
-            secret,
-            channel,
-            warnDropOnce,
-            acceptLegacyUnbound,
-            seenEnvelopes,
-          )
-          // NOTE: skip our own messages by instance id; `publish` already handed them to every engine here.
-          if (!parsed || parsed.instanceId === ownId()) return
-          deliver(parsed.event)
-        }),
-      )
+      void Promise.resolve(config.client.subscribe(channel, handler))
         .then(() => {
           if (gen === subscribeGen) subscribed = true
+          // Torn down while it was in flight: release what landed late, or the connection keeps it.
+          else if (current !== handler) release(handler)
         })
         .catch(reportSubscribeFailure)
         .finally(() => {
@@ -475,6 +541,18 @@ export function createIamRedisInvalidator<TRole extends string = string>(
       // A client that throws synchronously never produces a promise.
       subscribing = false
       reportSubscribeFailure(err)
+    }
+  }
+
+  /** Whether this node hears the channel now: its own subscribe resolved, and the client, when it can say, agrees. */
+  const hearing = (): boolean => {
+    if (onWorkers || !subscribed) return false
+    const ask = config.client.isSubscribed
+    if (ask === undefined) return true
+    try {
+      return ask.call(config.client, channel) === true
+    } catch {
+      return false
     }
   }
 
@@ -525,29 +603,22 @@ export function createIamRedisInvalidator<TRole extends string = string>(
       }
     },
     status() {
-      return { subscribed }
+      return { subscribed: hearing() }
     },
     subscribe(handler) {
       ensureSubscribed(false)
       handlers.add(handler)
       return () => {
         handlers.delete(handler)
-        if (handlers.size === 0) {
+        if (handlers.size === 0 && !onWorkers) {
           subscribed = false
           // A subscribe still in flight would otherwise latch `subscribed` back on and leave `subscribing` set,
           // so the next `subscribe()` returns early and never re-registers with the client.
           subscribing = false
           subscribeGen++
-          // Catch an async rejection, as in `publish`. A failed teardown only warns; there is no hook for it.
-          const unsubscribed = config.client.unsubscribe?.(channel)
-          if (isThenable(unsubscribed)) {
-            unsubscribed.then(undefined, (err: unknown) => {
-              console.warn(
-                `[@gentleduck/iam:invalidator:redis] unsubscribe from ${JSON.stringify(redactChannel(channel))} failed`,
-                err,
-              )
-            })
-          }
+          const leaving = current
+          current = undefined
+          if (leaving !== undefined) release(leaving)
         }
       }
     },

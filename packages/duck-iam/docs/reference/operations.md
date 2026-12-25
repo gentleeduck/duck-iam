@@ -232,7 +232,7 @@ re-published, or fleet traffic would grow with the square of the fleet
 
 | Option | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `client` | `IPubSubLike` | required | `publish`, `subscribe`, optional `unsubscribe`. node-redis v4+ satisfies it. ioredis needs the wrapper in [§8](#8-setinvalidator--attaching-after-construction), because its `subscribe` takes no message handler. |
+| `client` | `IPubSubLike` | required | `publish`, `subscribe`, optional `unsubscribe(channel, handler)` and `isSubscribed(channel)`. node-redis v4+ satisfies it in a few lines. ioredis needs the wrapper the invalidator page shows, because its `subscribe` takes no message handler. |
 | `channel` | `string` | `'duck-iam:invalidate'` | Base channel. One channel = one broadcast group. |
 | `tenantId` | `string` | — | Appends `:tenant:<id>`. Validated against `/^[A-Za-z0-9_-]{1,64}$/`. |
 | `secret` | `string \| null` | `null` | HMAC-SHA256 signing key. **Set this in production.** |
@@ -762,20 +762,11 @@ import { createIamRedisInvalidator, type IamRedisInvalidator } from '@gentleduck
 export const engine = new IamEngine({ adapter, mode: 'production' })
 
 // Startup, once this replica's own connections exist. Two clients: Redis will
-// not accept other commands on a subscribed connection.
+// not accept other commands on a subscribed connection. `ioredisPubSub` is the
+// wrapper the invalidator page shows: it counts each channel's handlers on
+// `sub` and removes only the handler it is given.
 export function wireInvalidation(pub: Redis, sub: Redis) {
-  const client: IamRedisInvalidator.IPubSubLike = {
-    publish: (channel, message) => pub.publish(channel, message),
-    subscribe: async (channel, handler) => {
-      sub.on('message', (received, message) => {
-        if (received === channel) handler(message)
-      })
-      await sub.subscribe(channel)
-    },
-    unsubscribe: async (channel) => {
-      await sub.unsubscribe(channel)
-    },
-  }
+  const client: IamRedisInvalidator.IPubSubLike = ioredisPubSub(pub, sub)
 
   engine.setInvalidator(
     createIamRedisInvalidator({
@@ -792,6 +783,17 @@ export function wireInvalidation(pub: Redis, sub: Redis) {
 `subscribe` may return a promise, and the invalidator awaits it: the `subscribed`
 latch is only set once it resolves, so `await sub.subscribe(channel)` is what
 makes a NOAUTH or a bad ACL reach `onSubscribeError` instead of vanishing.
+
+The teardown calls `unsubscribe(channel, handler)` with the handler it gave
+`subscribe`, and a handler of an earlier attempt goes quiet (`subscribeGen`).
+Redis keeps one set of channels per connection, so a wrapper that sent
+UNSUBSCRIBE when one engine was disposed deafened every other invalidator on
+the same `sub`, and one that kept a listener per attempt made every envelope
+arrive twice after a retried subscribe, the copy reported as a replay. Up to
+6.0.1 the docs' own ioredis wrapper did both. `status()` answers
+`subscribed: false` while the client's optional `isSubscribed(channel)` answers
+`false` or throws, and always on Cloudflare Workers, where the invalidator does
+not subscribe at all, since no subscription outlives its request there.
 
 Contract:
 

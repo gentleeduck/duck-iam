@@ -371,12 +371,13 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `invalidators/redis/__tests__/redis-invalidator-event-shape.test.ts` | 8 | Redis invalidator event-shape validation |
 | `invalidators/redis/__tests__/redis-invalidator-handler-isolation.test.ts` | 9 | redis invalidator isolates a throwing handler |
 | `invalidators/redis/__tests__/redis-invalidator-publish-failure.test.ts` | 7 | createIamRedisInvalidator publish failure |
+| `invalidators/redis/__tests__/redis-invalidator-shared-connection.test.ts` | 8 | invalidators that share one subscriber connection |
 | `invalidators/redis/__tests__/redis-invalidator-signed-preimage.test.ts` | 4 | signed Redis invalidator pre-image |
 | `invalidators/redis/__tests__/redis-invalidator-subscribe-failure.test.ts` | 6 | a rejected client.subscribe() |
 | `invalidators/redis/__tests__/redis-invalidator.test.ts` | 21 | createIamRedisInvalidator |
 | `invalidators/redis/__tests__/redis-signed-path.test.ts` | 32 | a signed round-trip carries every event kind |
 | `invalidators/redis/__tests__/subscribe-failure-visibility.test.ts` | 10 | a redis invalidator that cannot subscribe |
-| **Subtotal** | **183** | |
+| **Subtotal** | **191** | |
 
 ---
 
@@ -486,10 +487,10 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Clients | 12 | 149 |
 | Core | 203 | 5018 |
 | Devtools | 16 | 329 |
-| Invalidators | 14 | 183 |
+| Invalidators | 15 | 191 |
 | Observability | 3 | 24 |
 | Server | 31 | 1547 |
 | Shared | 8 | 150 |
 | Package surface | 14 | 177 |
 | Other | 1 | 4 |
-| **Total** | **374** | **10715** |
+| **Total** | **375** | **10723** |

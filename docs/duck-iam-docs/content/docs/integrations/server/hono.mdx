@@ -480,7 +480,7 @@ The module touches no Node built-in (no `process`, no `Buffer`, no `crypto` impo
 
 A Worker can build the engine, its adapter and the Redis invalidator at its top level, outside the `fetch` handler, since 6.0.1. Workers refuse an `AbortController`, a timer or a random value while that code runs, and up to 6.0.0 the engine made an `AbortController` when it was imported and the invalidator drew its id when it was built, so such a Worker did not start.
 
-An isolate is short-lived and may be recycled between requests, so the engine's in-process caches warm per isolate. Pair a shared backend with the [Redis invalidator](/duck-iam/integrations/invalidators/redis) so a policy change reaches every isolate.
+An isolate is short-lived and may be recycled between requests, so the engine's in-process caches warm per isolate. No invalidator keeps a subscription across requests on Workers, so a policy change made elsewhere reaches an isolate only when its cache entry expires. Keep `cacheTTL` short there, such as 5 seconds, and for a decision that must see a revoke at once, read the grant from the store in that request. The [Redis invalidator](/duck-iam/integrations/invalidators/redis) still publishes from a Worker, so a Node fleet on the channel hears the Worker's writes, and on Workers it reports `invalidator: { subscribed: false }` in `healthCheck()` rather than claim a subscription it does not have. Up to 6.0.0 it said it was subscribed.
 
 ## API reference
 
