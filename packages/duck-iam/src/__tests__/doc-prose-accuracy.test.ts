@@ -1424,3 +1424,15 @@ describe('the mixing sample saves the policy it validated and refuses a field th
     expect(typo.issues.map((i) => `${i.type} ${i.code}`)).toEqual(['warning UNRESOLVABLE_FIELD'])
   })
 })
+
+// The reference index said core-schema.md documents 24 validation codes. The union has 25.
+describe('the reference index counts the validation codes the code has', () => {
+  it('matches the ValidationCode union', () => {
+    const types = readFileSync(join(PKG, 'src/core/validate/validate.types.ts'), 'utf8')
+    const union = /export type ValidationCode =([\s\S]*?)\n\n/.exec(types)?.[1] ?? ''
+    const codes = [...union.matchAll(/\|\s*'([A-Z_]+)'/g)].length
+    expect(codes).toBeGreaterThan(20)
+    const index = read('packages/duck-iam/docs/reference/README.md')
+    expect(index).toContain(`the ${codes} validation codes`)
+  })
+})

@@ -14,7 +14,7 @@ off the engine's lifecycle.
 | [`core-engine.md`](./core-engine.md) | `src/core/engine`, `engine/compiled` | Constructing an engine, choosing config, understanding caches, compile triggers and every deny-vs-throw path |
 | [`core-evaluate.md`](./core-evaluate.md) | `src/core/evaluate`, `conditions` | Writing conditions. Has the exhaustive 19-operator table with mismatched-type and absent-field columns |
 | [`core-rbac.md`](./core-rbac.md) | `src/core/rbac`, `resolve`, `pending`, `batch` | Roles, inheritance, the two scope mechanisms, subject resolution, batch writes |
-| [`core-schema.md`](./core-schema.md) | `src/core/schema`, `validate`, `types`, `config` | The type model, the 24 validation codes, and **where validation actually runs** |
+| [`core-schema.md`](./core-schema.md) | `src/core/schema`, `validate`, `types`, `config` | The type model, the 25 validation codes, and **where validation actually runs** |
 | [`core-builder.md`](./core-builder.md) | `src/core/builder`, `explain` | Authoring policies with the DSL, and reading a decision trace |
 
 ## Integration
