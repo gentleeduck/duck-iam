@@ -831,3 +831,36 @@ describe('impersonation samples name the target and refuse an acting session at 
     expect(bad).toEqual([])
   })
 })
+
+// SKILL.md mounted the admin router with no authorize (it throws at mount), named cache calls the engine does not
+// have, said check() returns a Decision on its production engines, and stacked a path-typed global middleware on
+// guards for singular types, so the documented roles got 403. server.md's Hono sample stacked them the same way.
+describe('the skill matches the 6.0.1 engine and server API', () => {
+  const skill = read('skills/duck-iam/SKILL.md')
+
+  it('mounts the admin router with an authorize that names the caller and refuses an acting session', () => {
+    expect(skill).not.toContain('iamAdminRouter(engine)(')
+    expect(skill).toContain('? { id: req.user.id }')
+    expect(skill).toContain('!req.user.actingAs')
+  })
+
+  it('names the cache calls on engine.cache', () => {
+    expect(skill).not.toMatch(/`engine\.invalidate(Subject|Policies|Roles)?\(/)
+    expect(skill).toContain('`engine.cache.invalidateSubject(id)`')
+  })
+
+  it('says check() is a boolean in production and gives the testing engine development mode for explain()', () => {
+    expect(skill).not.toContain('-- returns `Decision` (includes')
+    expect(skill).toContain('returns `boolean` in production mode (the default)')
+    const testing = codeBlocks(skill).find((code) => code.includes("describe('authorization'")) ?? ''
+    expect(testing).toContain("mode: 'development'")
+  })
+
+  it('does not stack a whole-app middleware on guards that name a singular type', () => {
+    expect(skill).not.toMatch(/app\.use\(iamAccessMiddleware\(|app\.use\('\*', iamAccessMiddleware\(/)
+    // server.md's Express sample labels its two gates A) and B) Or; its Hono sample mounted both on every path.
+    expect(read('packages/duck-iam/docs/reference/server.md')).not.toContain(
+      "app.use('*', iamAccessMiddleware(engine))",
+    )
+  })
+})

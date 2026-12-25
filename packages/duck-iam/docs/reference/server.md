@@ -262,7 +262,8 @@ app.post('/admin/users', iamGuard(engine, 'manage', 'user', { scope: 'admin' }),
 
 // C) The admin API. `authorize` is mandatory; construction throws without it.
 app.use('/api/access-admin', iamAdminRouter(engine, {
-  authorize: (req) => (req.user?.role === 'admin' ? { id: req.user.id } : false),
+  // An impersonated session belongs to the target: refuse it, since no policy runs before `authorize`.
+  authorize: (req) => (req.user?.role === 'admin' && !req.user.actingAs ? { id: req.user.id } : false),
   onAdminMutation: (e) => auditLog.write(e),
 })(Router))
 ```
@@ -309,8 +310,11 @@ app.use('*', async (c, next) => {
   await next()
 })
 
-app.use('*', iamAccessMiddleware(engine))
+// Either one middleware for a mount. It reads `/api/posts/1` as the type `posts`, so name resources as the
+// paths name them, or pass `getResource`, or every request is refused.
+app.use('/api/*', iamAccessMiddleware(engine))
 
+// Or a guard per route, which names the type itself. On a route under both, each must allow.
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), deletePost)
 
 const admin = new Hono()

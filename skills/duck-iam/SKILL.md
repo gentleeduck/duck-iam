@@ -207,6 +207,7 @@ const adapter = new IamMemoryAdapter({
 
 const engine = access.createEngine({
   adapter,
+  mode: 'production',        // default. 'development' makes check() return a Decision and enables explain()
   defaultEffect: 'deny',     // deny when no rule matches (default)
   cacheTTL: 60,               // seconds (default: 60)
   maxCacheSize: 1000,         // LRU cache entries (default: 1000)
@@ -219,30 +220,41 @@ const engine = access.createEngine({
 })
 ```
 
-**Engine API** (all async except invalidation):
-- `engine.can(subjectId, action, resource, environment?, scope?)` -- returns `boolean`. `resource` is a `Resource` object: `{ type: string, id?: string, attributes: Record<string, unknown> }`.
-- `engine.check(subjectId, action, resource, environment?, scope?)` -- returns `Decision` (includes `allowed`, `effect`, `reason`, `duration`, `timestamp`)
-- `engine.authorize(request)` -- full `AccessRequest` evaluation
-- `engine.explain(subjectId, action, resource, environment?, scope?)` -- returns `ExplainResult` trace (debug only, has overhead)
+**Engine API** (all async except the cache calls):
+- `engine.can(subjectId, action, resource, environment?, scope?)` -- returns `boolean` in both modes; use it for gates. `resource` is a `Resource` object: `{ type: string, id?: string, attributes: Record<string, unknown> }`.
+- `engine.check(subjectId, action, resource, environment?, scope?)` -- returns `boolean` in production mode (the default), and a `Decision` (`allowed`, `effect`, `reason`, `duration`, `timestamp`) only in development mode. Do not read `.allowed` off a production result: it is `undefined`.
+- `engine.authorize(request)` -- full `AccessRequest` evaluation; `boolean` in production, `Decision` in development
+- `engine.explain(subjectId, action, resource, environment?, scope?)` -- returns `ExplainResult` trace. Development mode only: a production engine throws `IAM_ENGINE_EXPLAIN_UNAVAILABLE`
 - `engine.permissions(subjectId, checks, environment?)` -- batch check, returns an `IamClient.PartialPermissionMap` keyed by `"action:resource"`, `"action:resource:resourceId"`, `"@scope:action:resource"` or `"@scope:action:resource:resourceId"`. The `@` marks the leading segment as a scope, which is what makes a three-segment key unambiguous; build keys with `iamBuildPermissionKey` rather than by hand
 - `engine.admin` -- CRUD interface for policies, roles, subjects (lazy-created)
-- `engine.invalidate()` / `engine.invalidateSubject(id)` / `engine.invalidatePolicies()` / `engine.invalidateRoles()`
+- `engine.cache.invalidate()` / `engine.cache.invalidateSubject(id)` / `engine.cache.invalidatePolicies()` / `engine.cache.invalidateRoles(roleId?)` -- drop cached data. `engine.admin` writes do this themselves; call these after writing to the adapter or the database directly
 
 ### 7. Server Integrations
 
 #### Express
 
 ```ts
+import express from 'express'
 import { iamAccessMiddleware, iamAdminRouter, iamGuard } from '@gentleduck/iam/server/express'
 
-// Global middleware
-app.use(iamAccessMiddleware(engine, { getUserId: req => req.user?.id }))
+// Either one middleware for a whole mount. It reads the resource from the path below the mount point:
+// `/api/posts/1` is the type `posts` with the id `1`. Name resources as the paths name them, or pass
+// `getResource`, or every request is refused.
+app.use('/api', iamAccessMiddleware(engine, { getUserId: req => req.user?.id ?? null }))
 
-// Per-route guard
+// Or a guard per route, which names the type itself. On a route under both, each must allow.
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), handler)
 
-// Admin API
-app.use('/api/access-admin', iamAdminRouter(engine)(() => express.Router()))
+// Admin API. `authorize` is required: without it the router throws when mounted. Return `{ id }` to name
+// the caller; a bare string is refused with 401 unless `allowStringActor: true`, and so is anything else.
+// No policy runs before `authorize`, so refuse an impersonated session here too. Mount it outside the
+// middleware's path, or the middleware checks these requests as the type `access-admin` first.
+app.use('/access-admin', iamAdminRouter(engine, {
+  authorize: async req =>
+    req.user && !req.user.actingAs && (await engine.getEffectiveRoles(req.user.id)).includes('admin')
+      ? { id: req.user.id }
+      : false,
+})(() => express.Router()))
 ```
 
 #### Hono
@@ -252,7 +264,9 @@ import { iamAccessMiddleware, iamGuard } from '@gentleduck/iam/server/hono'
 
 // Identity comes from what your auth middleware set on the context. The
 // shipped default reads `c.get('userId')` and never a client-settable header.
-app.use('*', iamAccessMiddleware(engine, { getUserId: c => c.get('userId') ?? null }))
+// Either one middleware for a mount, which reads `/api/posts/1` as the type `posts`...
+app.use('/api/*', iamAccessMiddleware(engine, { getUserId: c => c.get('userId') ?? null }))
+// ...or a guard per route, which names the type itself.
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), handler)
 ```
 
@@ -335,6 +349,7 @@ describe('authorization', () => {
   const admin = access.defineRole('admin').grantAll('*').build()
 
   const engine = access.createEngine({
+    mode: 'development', // for explain() and check() decisions; production engines answer booleans only
     adapter: new IamMemoryAdapter({
       roles: [viewer, admin],
       assignments: { 'u1': ['viewer'], 'u2': ['admin'] },
@@ -355,7 +370,7 @@ describe('authorization', () => {
 })
 ```
 
-Use `engine.explain()` to debug failing assertions -- it returns the full evaluation trace.
+Use `engine.explain()` to debug failing assertions -- it returns the full evaluation trace. It needs `mode: 'development'`, as above; a production engine throws `IAM_ENGINE_EXPLAIN_UNAVAILABLE`.
 
 ## Coding Conventions
 
@@ -365,9 +380,9 @@ Use `engine.explain()` to debug failing assertions -- it returns the full evalua
 - A deny from any policy is final when using `deny-overrides`.
 - Adapters are async interfaces. Use `IamMemoryAdapter` for tests, implement `IamAdapter.IAdapter` for production.
 - The engine caches roles, policies, subjects, and RBAC-to-policy conversions with configurable TTL.
-- Use `engine.explain()` for debugging -- it returns a full trace of why a decision was made.
+- Use `engine.explain()` for debugging, on a development-mode engine -- it returns a full trace of why a decision was made.
 - Use `engine.permissions()` for batch checks -- it loads data once and evaluates many.
-- Server integrations follow a consistent pattern: `iamAccessMiddleware` for global checks, `iamGuard` for per-route.
+- Server integrations follow a consistent pattern: `iamAccessMiddleware` for global checks, `iamGuard` for per-route. The middleware takes the resource type from the path (`posts`), the guard from its argument (`post`); with both on one route, each must allow.
 
 ## Do Not
 
@@ -377,4 +392,4 @@ Use `engine.explain()` to debug failing assertions -- it returns the full evalua
 - Do NOT hardcode role checks in application code -- use the engine or permission maps instead.
 - Do NOT mutate `Role`/`Policy`/`Rule` objects after building -- treat them as immutable.
 - Do NOT call `engine.explain()` in production hot paths -- it is a debug tool with extra overhead.
-- Do NOT forget to invalidate caches after CRUD operations on roles/policies/subjects.
+- Do NOT write roles, policies or assignments straight to the adapter or database without calling `engine.cache.invalidate()` (or `invalidateSubject(id)`, `invalidatePolicies()`, `invalidateRoles()`) afterwards. `engine.admin` writes invalidate by themselves.
