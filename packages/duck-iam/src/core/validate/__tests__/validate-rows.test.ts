@@ -228,23 +228,30 @@ describe('a stored row that holds only what this release newly refuses is still 
     ],
   })
 
+  // A group of one branch too, which 6.0.0 and the first fix of the misreading accepted.
+  const oneBranch = String.raw`^(?i:admin)$`
+
   it('validatePolicy and validateRole refuse it, naming the rewrite', () => {
-    for (const result of [validatePolicy(holding(misread)), validateRole(roleHolding(misread))]) {
-      expect(result.valid).toBe(false)
-      expect(result.issues).toEqual([
-        expect.objectContaining({
-          code: 'ERR_REGEX_CATASTROPHIC',
-          message: expect.stringContaining('(?:(?i:admin)|(?i:[a-z]+-ops))'),
-        }),
-      ])
+    for (const value of [misread, oneBranch]) {
+      for (const result of [validatePolicy(holding(value)), validateRole(roleHolding(value))]) {
+        expect(result.valid).toBe(false)
+        expect(result.issues).toEqual([
+          expect.objectContaining({
+            code: 'ERR_REGEX_CATASTROPHIC',
+            message: expect.stringContaining('write both cases out, as `^[Aa][Dd][Mm][Ii][Nn]$`'),
+          }),
+        ])
+      }
     }
   })
 
   it('parsePolicyRow and parseRoleRow read it', () => {
-    const policy = holding(misread)
-    const role = roleHolding(misread)
-    expect(parsePolicyRow(policy)).toBe(policy)
-    expect(parseRoleRow(role)).toBe(role)
+    for (const value of [misread, oneBranch]) {
+      const policy = holding(value)
+      const role = roleHolding(value)
+      expect(parsePolicyRow(policy)).toBe(policy)
+      expect(parseRoleRow(role)).toBe(role)
+    }
   })
 
   it('CONTROL: a row that also holds what 6.0.0 refused is still not read', () => {

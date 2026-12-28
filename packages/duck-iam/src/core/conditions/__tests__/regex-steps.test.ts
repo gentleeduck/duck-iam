@@ -153,12 +153,12 @@ const FINE: Record<string, readonly string[]> = {
     raw`(?<=x(a+)(b+)(c+))d`,
   ],
   'long texts of one kind': [raw`^.{1,255}$`, raw`a{1,1000}`, raw`a{100000000}`, raw`^[\w-]{1,64}$`, raw`^\s*\S+\s*$`],
-  'parts that ignore case': [
-    raw`(?i:^admin-)`,
-    // One group per branch: V8 before 15.0 misreads `^(?i:admin|editor)$`, which is refused for that.
-    raw`^(?:(?i:admin)|(?i:editor))$`,
-    raw`(?i:^.*admin.*$)`,
-    raw`^(?i:[a-z0-9._%+-]+)@example\.com$`,
+  // A modifier group that names `i` is refused on its own, since runtimes read it differently.
+  'both cases written out': [
+    raw`^[Aa][Dd][Mm][Ii][Nn]-`,
+    raw`^(?:[Aa]dmin|[Ee]ditor)$`,
+    raw`^.*[Aa][Dd][Mm][Ii][Nn].*$`,
+    raw`^[a-zA-Z0-9._%+-]+@example\.com$`,
   ],
   'a start in a group': [raw`(^admin|^editor)-\w+$`, raw`(^.*-prod)$`, raw`(?:^|,)admin(?:,|$)`, raw`\b^admin`],
   'a start in a lookbehind': [raw`(?<=^|,)admin`, raw`x(?<=^x)y`, raw`(?<=^a\w*)b`],

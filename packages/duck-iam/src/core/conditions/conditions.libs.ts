@@ -217,23 +217,22 @@ export function detectCatastrophicRegex(pattern: string): { safe: boolean; reaso
 
 /** What {@link detectCatastrophicRegex} answers for a pattern {@link findMisreadModifier} refuses. */
 export const MISREAD_MODIFIER_REASON =
-  'a modifier group that names `i` holds a `|` (e.g. `^(?i:admin|[a-z]+-ops)$`) - V8 before 15.0, as on Node 24 and ' +
-  '25 and Cloudflare Workers, reads some of its branches with the case told apart; write one group per branch, as ' +
-  '`^(?:(?i:admin)|(?i:[a-z]+-ops))$`'
+  'a modifier group that names `i` (e.g. `^(?i:admin)$`) - V8 before 15.0, as on Node 24 and 25, Deno and Cloudflare ' +
+  'Workers, does not always apply it, and each runtime folds letters past ASCII by its own Unicode tables; write both ' +
+  'cases out, as `^[Aa][Dd][Mm][Ii][Nn]$`'
 
 /**
- * Finds a modifier group that names `i`, as `(?i:`, `(?is:` or `(?-i:` do, and holds a `|` at any depth.
- * SECURITY: the modifiers proposal applies the flag to every branch, and JavaScriptCore and V8 15 do. V8 14.8 and
- * older read a class in a later branch with the case told apart, and older V8 more than that, so `^(?i:admin|[a-z]+-ops)$`
- * missed `DEV-OPS` on Node 25 and Workers and skipped the deny on it, and `^(?i:x|[^A-Z])$` matched `q`. A pattern
- * must decide the same on every runtime. One modifier group per branch reads right on all of them.
+ * Finds a modifier group that names `i`, as `(?i:`, `(?is:` or `(?-i:` do, at any depth.
+ * SECURITY: a pattern must decide the same on every runtime, and such a group does not. V8 14.8 and older read a class
+ * in a later branch with the case told apart, so `^(?i:admin|[a-z]+-ops)$` missed `DEV-OPS` on Node 25 and Workers and
+ * skipped the deny on it. Deno, and Node 25 once it has compiled about 17,000 patterns, read a group of one branch with
+ * the case told apart too. And past ASCII each runtime folds case by its own Unicode tables: Bun 1.4 lacks five pairs
+ * of Unicode 16, so `(?i:[\u0180-\u024f])` skipped `\ua7dc` there, and Deno, Workers and Bun lack the pairs of Unicode 17
+ * that Node 25 has. Both cases written out read the same on all of them.
  */
 function findMisreadModifier(branches: Branches): string | null {
   for (const part of partsOf(branches)) {
-    if (part.kind !== 'group' || !/^\(\?[a-z-]*i[a-z-]*:/.test(part.source)) continue
-    if (part.branches.length > 1 || partsOf(part.branches).some((inner) => inner.branches.length > 1)) {
-      return MISREAD_MODIFIER_REASON
-    }
+    if (part.kind === 'group' && /^\(\?[a-z-]*i[a-z-]*:/.test(part.source)) return MISREAD_MODIFIER_REASON
   }
   return null
 }

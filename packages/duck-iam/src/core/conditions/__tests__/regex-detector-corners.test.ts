@@ -219,3 +219,22 @@ describe('the pattern screen on a pattern that does not compile', () => {
     expect(time(getCachedRegex(pattern, new Map()))).toBeLessThan(interpreted / 3)
   })
 })
+
+// SECURITY: `(?i:` folds letters past ASCII by each runtime's own Unicode tables. Bun 1.4 lacks five pairs added in
+// Unicode 16, so a deny on `(?i:[\u0180-\u024f])` skipped `\ua7dc` there and fired on Node. Deno, Workers and Bun lack
+// the pairs of Unicode 17 that Node 25 has. A pattern must decide the same on every runtime.
+describe('the pattern screen refuses a case-insensitive group that holds letters past ASCII', () => {
+  it.each([
+    String.raw`(?i:[\u0180-\u024f])`,
+    String.raw`^(?i:\u019b)$`,
+    String.raw`^(?i:[\u0264\u019b\u1c8a\ua7cd\ua7db])$`,
+    '^(?i:ƛ)$',
+  ])('%s', (pattern) => {
+    expect(refused(pattern)).toMatch(/^a modifier group that names `i`/)
+  })
+
+  it('CONTROL: both cases written out are accepted', () => {
+    expect(detectCatastrophicRegex(String.raw`^[\u019b\ua7dc]$`)).toEqual(SAFE)
+    expect(detectCatastrophicRegex(String.raw`[\u0180-\u024f\ua7cb\ua7dc]`)).toEqual(SAFE)
+  })
+})
