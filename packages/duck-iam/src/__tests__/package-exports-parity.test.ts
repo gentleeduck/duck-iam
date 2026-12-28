@@ -185,3 +185,20 @@ describe('every runtime dependency loads with require() on the oldest Node that 
     expect(notCommonJs).toEqual([])
   })
 })
+
+// `$onUpdate` first ships in drizzle-orm 0.30.5. Under it, importing any of the three dialect schemas throws, so an
+// app on a release the range admits never starts.
+describe('the drizzle-orm peer range admits only releases the shipped schemas load on', () => {
+  const SCHEMAS = ['mysql/mysql.schema.ts', 'pg/pg.schema.ts', 'sqlite/sqlite.schema.ts']
+
+  it('starts at 0.30.5 while a schema calls $onUpdate', () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
+      peerDependencies: Record<string, string>
+    }
+    const usesOnUpdate = SCHEMAS.some((file) =>
+      readFileSync(join(ROOT, 'src/adapters/drizzle', file), 'utf8').includes('.$onUpdate('),
+    )
+    expect(usesOnUpdate).toBe(true)
+    expect(pkg.peerDependencies['drizzle-orm']).toBe('>=0.30.5')
+  })
+})
