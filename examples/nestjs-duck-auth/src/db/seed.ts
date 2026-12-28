@@ -18,12 +18,19 @@ const adapter = new IamDrizzleAdapter({
 
 const engine = access.createEngine({ adapter: adapter as never })
 
-console.log('Syncing IAM roles...')
-await engine.admin.import(
-  { exportedAt: new Date().toISOString(), policies: [], roles: allRoles, schemaVersion: 1 },
-  { mode: 'replace' },
-)
-console.log(`  synced ${allRoles.length} roles: ${allRoles.map((r) => r.id).join(', ')}`)
+// SECURITY: a second run must not undo what an admin did through /iam/admin since the first. So the seed adds only
+// the roles the store lacks, never touches a policy, and gives a demo user a role only when it creates them. A
+// replace import here deleted every policy, bans included, put each edited role back, and a per-user assign gave a
+// demoted demo user their role again.
+console.log('Adding the IAM roles the store lacks...')
+for (const role of allRoles) {
+  if (await engine.admin.getRole(role.id)) {
+    console.log(`  [skip] role ${role.id} is stored already`)
+    continue
+  }
+  await engine.admin.saveRole(role)
+  console.log(`  [added] role ${role.id}`)
+}
 
 /** The identity with this email, or null. `find` throws `AUTH_IDENTITY_NOT_FOUND` for a missing row; other errors
  *  are real failures and stop the seed. */
@@ -39,8 +46,7 @@ async function findByEmail(email: string) {
 async function upsertUser(email: string, password: string, roleId: 'viewer' | 'editor' | 'admin') {
   const existing = await findByEmail(email)
   if (existing) {
-    console.log(`  [skip] ${email} already exists`)
-    await engine.admin.assignRole(existing.id, roleId)
+    console.log(`  [skip] ${email} already exists, with the roles it holds now`)
     return existing.id
   }
 
