@@ -129,6 +129,14 @@ part 4 "IAM"), scaled down to something a reader can hold in their head in one s
   whether you may manage roles at all. A database seeded before this policy existed needs
   `bun run db:seed` again to load it. Until then no role can change: without the stored policy
   nothing would stop a manager, so `setRole` refuses to decide.
+- **Policies allow only what a role grants:** under the engine's default `policyCombine: 'and'`,
+  the roles' own policy has nothing to say about a pair no role grants, and a policy's allow then
+  decides alone. So the allow rule in each policy above names the roles that grant its pair
+  (`rolesGranting` reads them from the roles in `iam.ts`), and `policiesFor` leaves the allow rule
+  out when no role grants the pair. Take `delete` on `users` away from `admin` and rerun
+  `db:seed`, and nobody can delete a user. An unconditional allow would have let every member
+  delete every other member, the admin included. A role changed at runtime with
+  `engine.admin.saveRole` does not rebuild the stored policies, so rerun `db:seed` after one.
 - **Anonymous subject:** an unauthenticated request resolves to subject id `anonymous`, seeded
   with zero role assignments anywhere — fail-closed, never `null`.
 - **Derived permission batch:** `GET /me/permissions` calls `engine.permissions()` once per

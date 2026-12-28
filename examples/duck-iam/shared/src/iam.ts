@@ -68,65 +68,128 @@ export function rankOf(role: string): number {
   return rank === -1 ? access.roles.length : rank
 }
 
+/** The shape of a role `rolesGranting` reads: what it grants and whom it inherits from. */
+type GrantingRole = {
+  readonly id: string
+  readonly permissions: readonly { readonly action: string; readonly resource: string }[]
+  readonly inherits?: readonly string[]
+}
+
+/**
+ * The roles in `roles` that grant `action` on `resource`, themselves or through a role they inherit, as the roles'
+ * policy reads them. A policy's allow rule names these, so it allows nothing that no role grants.
+ */
+export function rolesGranting(roles: readonly GrantingRole[], action: AppAction, resource: AppResource): AppRole[] {
+  const byId = new Map(roles.map((role) => [role.id, role]))
+  const grants = (id: string, seen: Set<string>): boolean => {
+    const role = byId.get(id)
+    if (!role || seen.has(id)) return false
+    seen.add(id)
+    const own = role.permissions.some(
+      (p) => (p.action === action || p.action === '*') && (p.resource === resource || p.resource === '*'),
+    )
+    return own || (role.inherits ?? []).some((parent) => grants(parent, seen))
+  }
+  return roles.map((role) => role.id).filter((id): id is AppRole => isAppRole(id) && grants(id, new Set()))
+}
+
+// SECURITY: under the engine's default `policyCombine: 'and'`, a policy with no rule for a pair is skipped, and so is
+// the roles' own policy when no role grants the pair. A policy's allow then decides alone. An unconditional allow rule
+// here would let every member delete users, or change roles, as soon as an edit to the roles above left no role
+// granting it. So each allow rule below names the roles that grant its pair, read from `roles`, and a policy built
+// from roles that grant the pair to nobody has no allow rule: it refuses the pair to everyone.
+
 // Role changes have a ceiling: you may grant or take away only roles ranked below your own, so
 // nobody can promote themselves or change the role of someone ranked at or above them. setRole()
 // puts `rank` on the resource, the higher of the role it grants and the target's current role.
 // Each deny rule names the roles that outrank one rank, and nobody outranks admin. The route
 // guards and GET /me/permissions check without a `rank`, so to them only the allow rule applies:
 // may this user manage roles at all.
-export const roleCeilingPolicy = access
-  .definePolicy('role-ceiling')
-  .name('Change only roles ranked below your own')
-  .algorithm('deny-overrides')
-  .rule('allow-manage-roles', (r) => r.allow().on('manageRoles').of('users'))
-  .rule('viewer-needs-staff-or-above', (r) =>
-    r
-      .deny()
-      .on('manageRoles')
-      .of('users')
-      .when((w) =>
-        w.gte('resource.attributes.rank', rankOf('viewer')).not((n) => n.roles('staff', 'manager', 'admin')),
-      ),
-  )
-  .rule('staff-needs-manager-or-above', (r) =>
-    r
-      .deny()
-      .on('manageRoles')
-      .of('users')
-      .when((w) => w.gte('resource.attributes.rank', rankOf('staff')).not((n) => n.roles('manager', 'admin'))),
-  )
-  .rule('manager-needs-admin', (r) =>
-    r
-      .deny()
-      .on('manageRoles')
-      .of('users')
-      .when((w) => w.gte('resource.attributes.rank', rankOf('manager')).not((n) => n.role('admin'))),
-  )
-  .rule('nobody-outranks-admin', (r) =>
-    r
-      .deny()
-      .on('manageRoles')
-      .of('users')
-      .when((w) => w.gte('resource.attributes.rank', rankOf('admin'))),
-  )
-  .build()
+function buildRoleCeilingPolicy(roles: readonly GrantingRole[]) {
+  const managers = rolesGranting(roles, 'manageRoles', 'users')
+  const policy = access
+    .definePolicy('role-ceiling')
+    .name('Change only roles ranked below your own')
+    .algorithm('deny-overrides')
+  if (managers.length > 0) {
+    policy.rule('allow-manage-roles', (r) =>
+      r
+        .allow()
+        .on('manageRoles')
+        .of('users')
+        .when((w) => w.roles(...managers)),
+    )
+  }
+  return policy
+    .rule('viewer-needs-staff-or-above', (r) =>
+      r
+        .deny()
+        .on('manageRoles')
+        .of('users')
+        .when((w) =>
+          w.gte('resource.attributes.rank', rankOf('viewer')).not((n) => n.roles('staff', 'manager', 'admin')),
+        ),
+    )
+    .rule('staff-needs-manager-or-above', (r) =>
+      r
+        .deny()
+        .on('manageRoles')
+        .of('users')
+        .when((w) => w.gte('resource.attributes.rank', rankOf('staff')).not((n) => n.roles('manager', 'admin'))),
+    )
+    .rule('manager-needs-admin', (r) =>
+      r
+        .deny()
+        .on('manageRoles')
+        .of('users')
+        .when((w) => w.gte('resource.attributes.rank', rankOf('manager')).not((n) => n.role('admin'))),
+    )
+    .rule('nobody-outranks-admin', (r) =>
+      r
+        .deny()
+        .on('manageRoles')
+        .of('users')
+        .when((w) => w.gte('resource.attributes.rank', rankOf('admin'))),
+    )
+    .build()
+}
 
-// The engine's default `policyCombine: 'and'` requires every policy to independently allow, so
-// this needs its own unconditional allow rule — a deny-only policy would reject every request,
-// firing or not. `deny-overrides` then lets `deny-self-delete` win when both rules match.
-export const denySelfAccountDeletePolicy = access
-  .definePolicy('deny-self-account-delete')
-  .name('Deny deleting your own user row')
-  .algorithm('deny-overrides')
-  .rule('allow-delete-others', (r) => r.allow().on('delete').of('users'))
-  .rule('deny-self-delete', (r) =>
-    r
-      .deny()
-      .on('delete')
-      .of('users')
-      .when((w) => w.isOwner('resource.attributes.id')),
-  )
-  .build()
+// A deny-only policy would refuse every delete, firing or not, since under `'and'` every policy that has a rule for
+// the pair must allow it. So this one allows the roles that grant `delete` on `users`, and `deny-overrides` then lets
+// `deny-self-delete` win when both rules match.
+function buildDenySelfAccountDeletePolicy(roles: readonly GrantingRole[]) {
+  const deleters = rolesGranting(roles, 'delete', 'users')
+  const policy = access
+    .definePolicy('deny-self-account-delete')
+    .name('Deny deleting your own user row')
+    .algorithm('deny-overrides')
+  if (deleters.length > 0) {
+    policy.rule('allow-delete-others', (r) =>
+      r
+        .allow()
+        .on('delete')
+        .of('users')
+        .when((w) => w.roles(...deleters)),
+    )
+  }
+  return policy
+    .rule('deny-self-delete', (r) =>
+      r
+        .deny()
+        .on('delete')
+        .of('users')
+        .when((w) => w.isOwner('resource.attributes.id')),
+    )
+    .build()
+}
+
+/** The policies db:seed stores beside `roles`. Each allows only what one of `roles` grants. */
+export function policiesFor(roles: readonly GrantingRole[]) {
+  return [buildDenySelfAccountDeletePolicy(roles), buildRoleCeilingPolicy(roles)]
+}
+
+export const roleCeilingPolicy = buildRoleCeilingPolicy(allRoles)
+export const denySelfAccountDeletePolicy = buildDenySelfAccountDeletePolicy(allRoles)
 
 export const allPolicies = [denySelfAccountDeletePolicy, roleCeilingPolicy]
 
