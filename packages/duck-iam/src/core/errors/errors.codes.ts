@@ -92,7 +92,9 @@ export const IAM_ERRORS = {
   /**
    * An import can put the policy at `place` in the snapshot's order only by steps a failure could stop at with access
    * wider than either side allows: a stored policy it must delete to move, or a save the safe order would put first.
-   * Nothing is written. Run the import in `withTransaction`, whose rollback undoes a failed one.
+   * Nothing is written. Run the import in `withTransaction`, whose rollback undoes a failed one, on a driver whose
+   * transaction holds. Not on better-sqlite3 or `bun:sqlite`, Prisma's D1 adapter, or a drizzle sqlite-proxy that keeps
+   * no connection per transaction: there a rollback undoes nothing, and a failed move leaves the policy missing.
    */
   IAM_ENGINE_IMPORT_ORDER_NEEDS_TRANSACTION: detail<{ policyId: string; place: string }>(409),
   IAM_ENGINE_PRELOAD_VALIDATION_FAILED: detail<{ count: number; problems: readonly string[] }>(500),
@@ -114,7 +116,9 @@ export const IAM_ERRORS = {
    * and the old grant was put back. `'lost'`: putting it back failed too. `'unsettled'`: the grant failed in a way that
    * may still land, so the old one was not put back. The subject may hold neither until it does.
    * The Redis adapter moves a grant itself, in one Lua script. `'no-eval'`: refused, nothing written, as the client has
-   * no `eval` or the server refuses it. `'unread'`: the script's reply could not be read; the subject holds the old
+   * no `eval` or the server refuses it. Give the client `eval` and its Redis user `+eval`. Failing that, revoke the grant
+   * with its scope named, never with none, which takes the role at every scope, then grant it at the new one; the moved
+   * grant then comes last in `scopedRoles`. `'unread'`: the script's reply could not be read; the subject holds the old
    * grant or the new one. The HTTP adapter moves one in a `PATCH` and throws `'unread'` for an answer with no boolean
    * `moved`.
    */

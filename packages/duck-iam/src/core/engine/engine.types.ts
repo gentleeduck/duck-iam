@@ -71,12 +71,15 @@ export namespace IamEngineTypes {
     deleteRole(id: string, opts?: IActorOptions): Promise<void>
 
     /**
-     * Grants a role; invalidates the subject and emits `role.assigned`.
+     * Grants a role; clears every cached subject, here and on the peers, and emits `role.assigned`.
      * `opts` holds temporal bounds, attributes and `actor`, which reaches a provenance column (drizzle `created_by`).
+     * NOTE: every subject, not only `subjectId`, after any write to a subject's grants or attributes: a store whose id
+     * column ignores case may apply the write to another spelling of the id.
      */
     assignRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IAssignOptions): Promise<void>
     /**
-     * Revokes a role; invalidates the subject and emits `role.revoked`.
+     * Revokes a role; clears every cached subject, as {@link IamEngineTypes.IAdmin.assignRole} does, and emits
+     * `role.revoked`.
      * NOTE: the row is hard-deleted, so without {@link IHooks.onMutation} a revocation leaves no record.
      */
     revokeRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IRevokeOptions): Promise<void>
@@ -110,7 +113,10 @@ export namespace IamEngineTypes {
     /** Invalidate several subjects at once. Duplicate ids are collapsed. */
     invalidateSubjects(subjectIds: readonly string[]): void
 
-    /** Merges into the subject's attributes; invalidates the subject and emits `attributes.set` (keys only). */
+    /**
+     * Merges into the subject's attributes; clears every cached subject, as {@link IamEngineTypes.IAdmin.assignRole}
+     * does, and emits `attributes.set` (keys only).
+     */
     setAttributes(subjectId: string, attrs: IamPrimitives.Attributes, opts?: IActorOptions): Promise<void>
     getAttributes(subjectId: string): Promise<IamPrimitives.Attributes>
 
