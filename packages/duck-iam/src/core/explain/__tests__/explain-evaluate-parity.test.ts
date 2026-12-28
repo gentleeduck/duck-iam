@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { IamMemoryAdapter } from '../../../adapters/memory'
+import { IamEngine } from '../../engine'
 import { evaluate } from '../../evaluate/evaluate'
+import { iamEvaluate } from '../../evaluate/evaluate.public'
 import type { AccessControl, IamRequest } from '../../types'
 import { explainEvaluation } from '../explain'
 import type { Explain } from '../explain.types'
@@ -116,5 +119,73 @@ describe('explain and evaluate name the same rule', () => {
     const { decision } = explainEvaluation([policy], request, 'deny', subjectInfo)
     expect(decision.rule).toBe(rule)
     expect(evaluate([policy], request, 'deny').rule).toBe(rule)
+  })
+})
+
+// A list built by index with a slot never filled. Every path reads it the same way, as no list of values: a hole
+// holds none. `can()` used to skip the hole and allow, while `explain()`, and the same engine with a beforeEvaluate
+// hook, read the copy, which holds `undefined` there, and denied.
+describe('a list with a hole gets one answer on every path', () => {
+  const policies: AccessControl.IPolicy[] = [
+    {
+      algorithm: 'deny-overrides',
+      id: 'public-only',
+      name: 'public-only',
+      rules: [
+        {
+          actions: ['read'],
+          conditions: { all: [{ field: 'resource.attributes.labels', operator: 'subset_of', value: ['public'] }] },
+          effect: 'allow',
+          id: 'read-public',
+          priority: 0,
+          resources: ['doc'],
+        },
+      ],
+    },
+    {
+      algorithm: 'deny-overrides',
+      id: 'deny-unless-public',
+      name: 'deny-unless-public',
+      rules: [
+        {
+          actions: ['read'],
+          conditions: { none: [{ field: 'resource.attributes.labels', operator: 'subset_of', value: ['public'] }] },
+          effect: 'deny',
+          id: 'deny',
+          priority: 0,
+          resources: ['file'],
+        },
+        { actions: ['read'], conditions: { all: [] }, effect: 'allow', id: 'allow', priority: 0, resources: ['file'] },
+      ],
+    },
+  ]
+  const seed = () =>
+    new IamMemoryAdapter({
+      assignments: { u1: ['member'] },
+      policies,
+      roles: [{ id: 'member', name: 'Member', permissions: [] }],
+    })
+
+  it.each(['doc', 'file'])('on a %s', async (type) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const labels: string[] = []
+    labels[1] = 'public'
+    const resource = () => ({ attributes: { labels }, id: 'x', type })
+    const prod = new IamEngine({ adapter: seed(), mode: 'production' })
+    const hooked = new IamEngine({ adapter: seed(), hooks: { beforeEvaluate: (req) => req }, mode: 'production' })
+    const dev = new IamEngine({ adapter: seed(), mode: 'development' })
+    const answers = {
+      can: await prod.can('u1', 'read', resource()),
+      devCan: await dev.can('u1', 'read', resource()),
+      explain: (await dev.explain('u1', 'read', resource())).decision.allowed,
+      hooked: await hooked.can('u1', 'read', resource()),
+      iamEvaluate: iamEvaluate(policies, {
+        action: 'read',
+        resource: resource(),
+        subject: { attributes: {}, id: 'u1', roles: ['member'] },
+      }).allowed,
+    }
+    expect(answers).toEqual({ can: false, devCan: false, explain: false, hooked: false, iamEvaluate: false })
+    vi.restoreAllMocks()
   })
 })

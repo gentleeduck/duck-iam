@@ -24,10 +24,19 @@ export function iamIsScalar(value: unknown): value is IamPrimitives.Scalar {
   return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
 }
 
-/** Whether `value` is storable as an {@link IamPrimitives.AttributeValue}: a scalar, an array of scalars, or a flat record of scalars. */
+/**
+ * Whether `value` is storable as an {@link IamPrimitives.AttributeValue}: a scalar, an array of scalars, or a flat
+ * record of scalars. A list with a hole is none: a hole holds no scalar.
+ * SECURITY: read by index, as `every` skips a hole. `can()` read `[ , 'public']` as a list of public labels and allowed,
+ * while `explain()`, and an engine with a `beforeEvaluate` hook, read their copy of it, `[undefined, 'public']`, and
+ * denied, so one request got two answers.
+ */
 export function iamIsAttributeValue(value: unknown): value is IamPrimitives.AttributeValue {
   if (iamIsScalar(value)) return true
-  if (Array.isArray(value)) return value.every(iamIsScalar)
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) if (!iamIsScalar(value[i])) return false
+    return true
+  }
   if (typeof value !== 'object') return false
   // NOTE: plain objects only. A `Date` has no own enumerable keys, so the record check below would pass it vacuously.
   const proto = Object.getPrototypeOf(value)
