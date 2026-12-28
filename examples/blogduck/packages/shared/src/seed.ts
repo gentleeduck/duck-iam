@@ -16,38 +16,76 @@ sqlite.exec(`
     body TEXT NOT NULL,
     author_id TEXT NOT NULL
   );
-  CREATE TABLE IF NOT EXISTS access_roles (
-    id TEXT PRIMARY KEY,
+  -- duck-iam's tables, as @gentleduck/iam/adapters/drizzle/sqlite defines them.
+  CREATE TABLE IF NOT EXISTS iam_roles (
+    id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
     description TEXT,
     permissions TEXT NOT NULL,
-    inherits TEXT NOT NULL DEFAULT '[]',
+    inherits TEXT DEFAULT '[]' NOT NULL,
     scope TEXT,
-    metadata TEXT
+    metadata TEXT,
+    created_by TEXT,
+    updated_by TEXT,
+    created_at INTEGER DEFAULT (unixepoch() * 1000) NOT NULL,
+    updated_at INTEGER DEFAULT (unixepoch() * 1000) NOT NULL,
+    CONSTRAINT ch_iam_roles_name_not_blank CHECK(trim(name, char(32) || char(9) || char(10) || char(11) || char(12) || char(13)) <> ''),
+    CONSTRAINT ch_iam_roles_scope_not_blank CHECK(scope IS NULL OR trim(scope, char(32) || char(9) || char(10) || char(11) || char(12) || char(13)) <> '')
   );
-  CREATE TABLE IF NOT EXISTS access_policies (
-    id TEXT PRIMARY KEY,
+  CREATE INDEX IF NOT EXISTS idx_iam_roles_scope ON iam_roles (scope) WHERE scope IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS iam_policies (
+    id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
     description TEXT,
-    version INTEGER NOT NULL DEFAULT 1,
-    algorithm TEXT NOT NULL,
+    version INTEGER DEFAULT 1 NOT NULL,
+    algorithm TEXT DEFAULT 'deny-overrides' NOT NULL,
     rules TEXT NOT NULL,
-    targets TEXT
+    targets TEXT,
+    created_by TEXT,
+    updated_by TEXT,
+    created_at INTEGER DEFAULT (unixepoch() * 1000) NOT NULL,
+    updated_at INTEGER DEFAULT (unixepoch() * 1000) NOT NULL,
+    CONSTRAINT ch_iam_policies_algorithm_valid CHECK(algorithm IN ('deny-overrides','allow-overrides','first-match','highest-priority')),
+    CONSTRAINT ch_iam_policies_name_not_blank CHECK(trim(name, char(32) || char(9) || char(10) || char(11) || char(12) || char(13)) <> ''),
+    CONSTRAINT ch_iam_policies_version_positive CHECK(version >= 1)
   );
-  CREATE TABLE IF NOT EXISTS access_assignments (
+  CREATE TABLE IF NOT EXISTS iam_assignments (
+    id TEXT PRIMARY KEY NOT NULL,
     subject_id TEXT NOT NULL,
     role_id TEXT NOT NULL,
-    scope TEXT
+    scope TEXT,
+    starts_at INTEGER,
+    expires_at INTEGER,
+    attributes TEXT,
+    created_by TEXT,
+    updated_by TEXT,
+    created_at INTEGER DEFAULT (unixepoch() * 1000) NOT NULL,
+    updated_at INTEGER DEFAULT (unixepoch() * 1000) NOT NULL,
+    FOREIGN KEY (role_id) REFERENCES iam_roles(id) ON UPDATE NO ACTION ON DELETE CASCADE,
+    CONSTRAINT ch_iam_assignments_subject_not_blank CHECK(trim(subject_id, char(32) || char(9) || char(10) || char(11) || char(12) || char(13)) <> ''),
+    CONSTRAINT ch_iam_assignments_scope_not_blank CHECK(scope IS NULL OR trim(scope, char(32) || char(9) || char(10) || char(11) || char(12) || char(13)) <> ''),
+    CONSTRAINT ch_iam_assignments_starts_before_expires CHECK(starts_at IS NULL OR expires_at IS NULL OR starts_at < expires_at)
   );
-  CREATE TABLE IF NOT EXISTS access_subject_attrs (
-    subject_id TEXT PRIMARY KEY,
-    data TEXT NOT NULL
+  CREATE UNIQUE INDEX IF NOT EXISTS uq_iam_assignments_subject_role_scope ON iam_assignments (subject_id, role_id, scope) WHERE scope IS NOT NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS uq_iam_assignments_subject_role_global ON iam_assignments (subject_id, role_id) WHERE scope IS NULL;
+  CREATE INDEX IF NOT EXISTS idx_iam_assignments_subject ON iam_assignments (subject_id);
+  CREATE INDEX IF NOT EXISTS idx_iam_assignments_role ON iam_assignments (role_id);
+  CREATE INDEX IF NOT EXISTS idx_iam_assignments_subject_scope ON iam_assignments (subject_id, scope) WHERE scope IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_iam_assignments_expires_at ON iam_assignments (expires_at) WHERE expires_at IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS iam_subject_attrs (
+    subject_id TEXT PRIMARY KEY NOT NULL,
+    data TEXT NOT NULL,
+    created_by TEXT,
+    updated_by TEXT,
+    created_at INTEGER DEFAULT (unixepoch() * 1000) NOT NULL,
+    updated_at INTEGER DEFAULT (unixepoch() * 1000) NOT NULL,
+    CONSTRAINT ch_iam_subject_attrs_subject_not_blank CHECK(trim(subject_id, char(32) || char(9) || char(10) || char(11) || char(12) || char(13)) <> '')
   );
 `)
 
 sqlite.exec(`
-  DELETE FROM access_assignments;
-  DELETE FROM access_roles;
+  DELETE FROM iam_assignments;
+  DELETE FROM iam_roles;
   DELETE FROM posts;
   DELETE FROM users;
 `)

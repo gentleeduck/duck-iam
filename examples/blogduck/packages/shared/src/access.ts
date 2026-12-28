@@ -1,5 +1,5 @@
-import { createIam, type IamAdapter } from '@gentleduck/iam'
-import { type IamDrizzle, IamDrizzleAdapter } from '@gentleduck/iam/adapters/drizzle'
+import { createIam } from '@gentleduck/iam'
+import { IamDrizzleAdapter } from '@gentleduck/iam/adapters/drizzle'
 import { and, eq, isNull, or } from 'drizzle-orm'
 import { db, iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs } from './db'
 
@@ -43,8 +43,13 @@ export const allRoles = [viewer, editor, admin]
 
 // ── Adapter ─────────────────────────────────────────────────────
 
-const adapter = new IamDrizzleAdapter({
+// `dialect: 'sqlite'` and `json: 'string'` say what the database is: SQLite, with the JSON columns stored as text.
+// Without them the adapter writes as it would to Postgres, so saveRole and savePolicy throw and deleteRole stops half
+// way.
+const adapter = new IamDrizzleAdapter<AppAction, AppResource, string, never, typeof db, 'sqlite'>({
   db,
+  dialect: 'sqlite',
+  json: 'string',
   tables: {
     policies: iamPolicies,
     roles: iamRoles,
@@ -52,12 +57,7 @@ const adapter = new IamDrizzleAdapter({
     attrs: iamSubjectAttrs,
   },
   ops: { and, eq, isNull, or },
-} as unknown as IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg'>) as unknown as IamAdapter.IAdapter<
-  AppAction,
-  AppResource,
-  string,
-  never
->
+})
 
 // ── Engine ──────────────────────────────────────────────────────
 

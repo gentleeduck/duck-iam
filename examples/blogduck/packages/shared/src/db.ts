@@ -17,37 +17,14 @@ export const posts = sqliteTable('posts', {
   authorId: text('author_id').notNull(),
 })
 
-// duck-iam tables
-export const iamRoles = sqliteTable('access_roles', {
-  id: text('id').primaryKey(),
-  name: text('name').notNull(),
-  description: text('description'),
-  permissions: text('permissions').notNull(),
-  inherits: text('inherits').notNull().default('[]'),
-  scope: text('scope'),
-  metadata: text('metadata'),
-})
-
-export const iamPolicies = sqliteTable('access_policies', {
-  id: text('id').primaryKey(),
-  name: text('name').notNull(),
-  description: text('description'),
-  version: integer('version').notNull().default(1),
-  algorithm: text('algorithm').notNull(),
-  rules: text('rules').notNull(),
-  targets: text('targets'),
-})
-
-export const iamAssignments = sqliteTable('access_assignments', {
-  subjectId: text('subject_id').notNull(),
-  roleId: text('role_id').notNull(),
-  scope: text('scope'),
-})
-
-export const iamSubjectAttrs = sqliteTable('access_subject_attrs', {
-  subjectId: text('subject_id').primaryKey(),
-  data: text('data').notNull(),
-})
+// duck-iam tables: the ones the package ships for SQLite, with the columns the adapter writes (time windows and
+// per-grant attributes included). `seed.ts` creates them.
+export {
+  iamAssignments,
+  iamPolicies,
+  iamRoles,
+  iamSubjectAttrs,
+} from '@gentleduck/iam/adapters/drizzle/sqlite'
 
 // ── Database connection ─────────────────────────────────────────
 

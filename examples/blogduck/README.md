@@ -118,21 +118,22 @@ The `as const` on the config input is what makes everything type-safe. If you wr
 
 ### 2. Store roles in your database
 
-The `IamDrizzleAdapter` reads and writes roles, policies, and assignments from your database. You define the tables alongside your app's tables:
+The `IamDrizzleAdapter` reads and writes roles, policies, and assignments from your database. The package ships the tables for each dialect, and `packages/shared/src/db.ts` re-exports the SQLite ones next to the app's own tables:
 
 ```ts
-// duck-iam tables - live next to your app tables
-const iamRoles        = sqliteTable('access_roles', { ... })
-const iamPolicies     = sqliteTable('access_policies', { ... })
-const iamAssignments  = sqliteTable('access_assignments', { ... })
-const iamSubjectAttrs = sqliteTable('access_subject_attrs', { ... })
+// duck-iam's tables, as the package ships them for SQLite
+import { iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs } from '@gentleduck/iam/adapters/drizzle/sqlite'
 
 const adapter = new IamDrizzleAdapter({
   db,
+  dialect: 'sqlite', // the default is 'pg'
+  json: 'string',    // SQLite keeps the JSON columns as text
   tables: { policies: iamPolicies, roles: iamRoles, assignments: iamAssignments, attrs: iamSubjectAttrs },
   ops: { and, eq, isNull, or },
 })
 ```
+
+Leave out `dialect` or `json` on SQLite and the adapter writes as it would to Postgres: `saveRole` and `savePolicy` throw, and `deleteRole` stops half way. Tables of your own that lack the shipped columns lose more: a grant given with `startsAt` or `expiresAt` is stored with no window, so "admin for one hour" stays admin. `seed.ts` creates the shipped tables, so a `data.db` made before this change needs `bun run db:seed` again.
 
 The seed script inserts roles and assigns them to users. In production, you'd do this through an admin UI or migration.
 
