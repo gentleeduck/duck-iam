@@ -20,6 +20,7 @@ import type { AccessControl, IamAdapter, IamClient, IamRequest } from '../types'
 import { lookup } from './compiled/compiled.lookup'
 import type { CompiledTable } from './compiled/compiled.types'
 import { type Bound, buildBoundEngine, type ISharedTarget } from './engine.bound'
+import { readEngineConfig } from './engine.config'
 import { DEFAULT_HOOK_TIMEOUT_MS, emitMetrics, isThenable, safeHookCall } from './engine.hooks'
 import {
   applyInvalidateEvent,
@@ -454,19 +455,25 @@ export class IamEngine<
     reset: (): void => this._resetStats(),
   }
 
-  /** Throws on an invalid config, such as an unknown `policyCombine` or `defaultEffect: 'allow'` without opt-in. */
+  /**
+   * Throws on an invalid config, such as a key the engine does not read, an unknown `policyCombine`, a hook that is no
+   * function, or `defaultEffect: 'allow'` without opt-in.
+   */
   constructor(input: IamEngineTypes.IConfig<TAction, TResource, TRole, TScope, TMode>) {
-    // SECURITY: read once. `withTransaction` built each transaction's engine from the caller's object as it stood
-    // then, so a field changed after construction, `mode: 'development'` say, reached those engines and not this one.
-    // The hooks object stays shared, as this engine reads it in place, so the two agree.
-    const config = { ...input }
+    // SECURITY: read once, by name, wherever `input` holds each option; see readEngineConfig. `withTransaction` built
+    // each transaction's engine from the caller's object as it stood then, so a field changed after construction,
+    // `mode: 'development'` say, reached those engines and not this one. The hooks object stays shared, as this
+    // engine reads it in place, so the two agree.
+    const config = readEngineConfig(input)
     this._config = config
     this._adapter = config.adapter
     this._defaultEffect = config.defaultEffect ?? 'deny'
     this._mode = config.mode ?? 'production'
     this._policyCombine = config.policyCombine ?? 'and'
-    this._scopeMode = config.scopeMode ?? 'flat'
-    this._scopeCombine = config.scopeCombine ?? 'union'
+    // SECURITY: `null` is refused below, not read as unset: each default is the wider choice somewhere. `'flat'` drops
+    // a ban granted at a parent scope, and `'union'` hands a subject every ancestor scope's roles.
+    this._scopeMode = config.scopeMode === undefined ? 'flat' : config.scopeMode
+    this._scopeCombine = config.scopeCombine === undefined ? 'union' : config.scopeCombine
     this._hooks = config.hooks ?? {}
 
     // SECURITY: unvalidated, a typo fell through to the default. `'prodution'` selected development, where

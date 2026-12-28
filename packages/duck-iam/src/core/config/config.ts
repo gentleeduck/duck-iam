@@ -1,9 +1,43 @@
 import { PolicyBuilder, RoleBuilder, RuleBuilder, When } from '../builder'
 import type { IamEngineTypes } from '../engine'
 import { IamEngine } from '../engine'
+import { isEngineOption } from '../engine/engine.config'
+import { throwIamError } from '../errors'
 import type { AccessControl, DotPath, IamClient } from '../types'
 import { validatePolicy, validateRoles } from '../validate'
 import type { IamConfig } from './config.types'
+import { type IamKnownOptions, type IamOptionsProblem, iamReadOptions } from './read-options'
+
+/** Every key of {@link IamConfig.IAccessConfigInput}. */
+const INPUT_KEYS: IamKnownOptions<IamConfig.IAccessConfigInput<readonly string[], readonly string[]>> = {
+  actions: true,
+  context: true,
+  resources: true,
+  roles: true,
+  scopes: true,
+}
+
+/**
+ * SECURITY: an engine option written here, such as `scopeCombine: 'override'`, was ignored, and the engine kept the
+ * default, which hands a subject every ancestor scope's roles. A misspelt key was ignored the same way.
+ */
+function refuseInput(problem: IamOptionsProblem): never {
+  if (problem.reason === 'not-an-object') {
+    return throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+      constraint: 'an object with actions and resources',
+      field: 'createIam',
+      got: problem.got,
+    })
+  }
+  return throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+    constraint: isEngineOption(problem.key)
+      ? 'an engine option, which goes to createEngine, not createIam'
+      : 'a key createIam reads: actions, resources, scopes, roles or context',
+    field: problem.key,
+    got: 'unknown option',
+    ...(problem.nearest !== undefined && { nearest: problem.nearest }),
+  })
+}
 
 /**
  * Creates a type-safe access configuration: the primary entry point for duck-iam.
@@ -16,6 +50,9 @@ import type { IamConfig } from './config.types'
  *
  * @param input - Your permission schema: actions, resources, and optionally scopes, roles, and context.
  * @returns A typed {@link IamConfig.IAccessConfig} with constrained builder methods.
+ * @throws `IAM_ENGINE_INVALID_CONFIG` when `input` is not an object, or holds a key other than those five, such as an
+ *   engine option, which goes to `createEngine`. `field` names the key, and `nearest` the one it was most likely
+ *   meant as.
  *
  * @example
  * ```ts
@@ -38,8 +75,14 @@ export function createIam<
   const TScopes extends readonly string[] = readonly string[],
   TContext extends object = DotPath.IDefaultContext,
 >(
-  input: IamConfig.IAccessConfigInput<TActions, TResources, TRoles, TScopes, TContext>,
+  given: IamConfig.IAccessConfigInput<TActions, TResources, TRoles, TScopes, TContext>,
 ): IamConfig.IAccessConfig<TActions[number], TResources[number], TRoles[number], TScopes[number], TContext> {
+  // Read once, by name, so a getter is read as it was here and a later change to `given` reaches nothing.
+  const input = iamReadOptions<IamConfig.IAccessConfigInput<TActions, TResources, TRoles, TScopes, TContext>>(
+    given,
+    INPUT_KEYS,
+    refuseInput,
+  )
   type TAction = TActions[number]
   type TResource = TResources[number]
   type TRole = TRoles[number]

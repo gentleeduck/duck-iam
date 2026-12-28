@@ -385,6 +385,9 @@ export namespace IamEngineTypes {
 
   /**
    * Configuration for creating an `IamEngine` instance.
+   * The constructor reads each option once, by name, wherever the config holds it: an own key, a getter a class
+   * defines, or one inherited from `Object.create(defaults)`. It refuses, with `IAM_ENGINE_INVALID_CONFIG`, a key it
+   * does not read, such as a misspelt one or a hook outside `hooks`, naming the key it was most likely meant as.
    *
    * @template TAction   - Union of valid action strings.
    * @template TResource - Union of valid resource strings.
@@ -415,7 +418,11 @@ export namespace IamEngineTypes {
     readonly cacheTTL?: number
     /** Maximum number of entries in the subject cache. Defaults to `1000`. */
     readonly maxCacheSize?: number
-    /** Lifecycle hooks for observing or transforming requests and decisions. */
+    /**
+     * Lifecycle hooks for observing or transforming requests and decisions, read from this object at each call.
+     * The constructor refuses a hook name the engine does not call and a hook that is neither a function nor
+     * `undefined`. On a class, every method is taken as a hook, so keep a helper method off it.
+     */
     readonly hooks?: IHooks<TAction, TResource, TScope, TRole>
     /**
      * `'production'` (default) returns booleans; `'development'` returns `IDecision` and enables `explain()`.
@@ -464,12 +471,15 @@ export namespace IamEngineTypes {
     /**
      * `'flat'` (default) matches scopes exactly; `'hierarchical'` also lets `'org-1'` cover `'org-1.team-2'`.
      * Applies to assignment scopes and to scopes a role or permission declares. See `scopeCombine`.
+     * SECURITY: the constructor refuses any other value, `null` included: under `'flat'` a ban granted at a parent
+     * scope does not reach its children.
      */
     readonly scopeMode?: 'flat' | 'hierarchical'
     /**
      * Under `'hierarchical'`, how matching levels combine: `'union'` (default) adds them all;
      * `'override'` keeps only the most specific. Ignored under `'flat'`.
-     * SECURITY: the constructor refuses any other value; the default is the wider branch, so a typo used to widen.
+     * SECURITY: the constructor refuses any other value, `null` included; the default is the wider branch, so a typo
+     * used to widen.
      */
     readonly scopeCombine?: 'union' | 'override'
   }

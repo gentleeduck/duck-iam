@@ -44,11 +44,17 @@ export const IAM_ERRORS = {
     index?: number
   }>(409),
   IAM_ATTRIBUTES_CORRUPT: fault<{ adapter: string; subjectId: string; reason: 'parse-failed' | 'not-object' }>(500),
+  /**
+   * The engine config cannot be used. `field` names the option, as `'hooks.onDeny'` for a hook, or `'config'` for a
+   * config that is no object. For an option or a hook the engine does not read, `got` is `'unknown option'` or
+   * `'unknown hook'`, and `nearest` the one it was most likely meant as: `'hooks'` for a hook given at the top level.
+   */
   IAM_ENGINE_INVALID_CONFIG: detail<{
     field: string
     got: string | number
     allowed?: readonly string[]
     constraint?: string
+    nearest?: string
   }>(500),
   IAM_ENGINE_POLICY_COMBINE_INCOMPATIBLE: detail<{ mode: string; policyCombine: string }>(500),
   IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED: 500,
