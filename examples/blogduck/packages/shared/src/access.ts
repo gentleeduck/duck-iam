@@ -61,9 +61,13 @@ const adapter = new IamDrizzleAdapter<AppAction, AppResource, string, never, typ
 
 // ── Engine ──────────────────────────────────────────────────────
 
+// SECURITY: no cache. BlogDuck's roles change from processes other than the API: the seed, a migration, an admin
+// script. Their `engine.admin` and `engine.cache` calls clear only their own engine, so with a cache the API would
+// keep honouring a revoked role until the entry lapsed. Reading SQLite on each check costs little here. An app that
+// caches must change roles through the serving process, or wire an invalidator so every engine hears of the change.
 export const engine = access.createEngine({
   adapter,
-  cacheTTL: 30,
+  cacheTTL: 0,
 })
 
 // ── Permission checks for the frontend ──────────────────────────

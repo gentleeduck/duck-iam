@@ -135,7 +135,7 @@ const adapter = new IamDrizzleAdapter({
 
 Leave out `dialect` or `json` on SQLite and the adapter writes as it would to Postgres: `saveRole` and `savePolicy` throw, and `deleteRole` stops half way. Tables of your own that lack the shipped columns lose more: a grant given with `startsAt` or `expiresAt` is stored with no window, so "admin for one hour" stays admin. `seed.ts` creates the shipped tables, so a `data.db` made before this change needs `bun run db:seed` again.
 
-The seed script inserts roles and assigns them to users. In production, you'd do this through an admin UI or migration.
+The seed script inserts roles and assigns them to users. In production, you'd do this through an admin UI or migration. Either one runs in a process of its own, so see [Caching](#caching-and-where-a-revoke-runs) for when the API sees the change.
 
 ### 3. Protect API routes with a decorator
 
@@ -263,7 +263,7 @@ export const { AccessProvider, useAccess, Can, Cannot } =
 Roles, policies, and assignments live in your database, not in code. The `IamDrizzleAdapter` reads them at runtime. This means:
 
 - You can add new roles without redeploying
-- You can assign and revoke roles through an admin API (`engine.admin.assignRole()`, `engine.admin.revokeRole()`)
+- You can assign and revoke roles through an admin API (`engine.admin.assignRole()`, `engine.admin.revokeRole()`). Those calls clear the cache of the engine that makes them, and no other, so with a cache only a revoke made by the serving process takes effect at once
 - You can change what a role can do at runtime (`engine.admin.saveRole()`)
 
 The seed script inserts roles from code, but that's just for bootstrapping. In production, roles evolve independently of deploys.
@@ -303,20 +303,20 @@ Each integration is a thin layer:
 
 None of these are magic. `iamNestAccessGuard` is one function (`src/server/nest/index.ts`) that validates the decorator metadata, resolves the action and resource, and calls `engine.can`. `createIamAccessControl` is a React context with a `can()` function. You can read the source and understand exactly what happens.
 
-### Caching built in
+### Caching and where a revoke runs
 
-The engine caches role lookups and policy evaluations with an LRU cache (configurable TTL). In this example it's 30 seconds. In production, you'd tune this based on how often roles change.
+The engine can cache role lookups and policy evaluations with an LRU cache (`cacheTTL`, in seconds). BlogDuck turns it off:
 
 ```ts
 const engine = access.createEngine({
   adapter,
-  cacheTTL: 30,  // seconds
+  cacheTTL: 0, // no cache: every check reads the database
 })
-
-// Manually bust cache when you change roles
-engine.cache.invalidate()
-engine.cache.invalidateSubject('alice')
 ```
+
+`engine.admin.*` and `engine.cache.invalidate()` / `engine.cache.invalidateSubject('alice')` clear only the engine that runs them. BlogDuck's roles change from other processes: the seed, a migration, an admin script. With `cacheTTL: 30` the API would keep honouring a role revoked that way for up to 30 seconds, and a cache-bust call in the script would change nothing for it. With no cache the API reads the change on the next request.
+
+To cache in your own app, make every role change through the process that serves the checks, so its own `engine.admin` call clears its cache, or wire an invalidator (`@gentleduck/iam/invalidators/redis`) so every engine hears of the change. Otherwise a revoke is honoured for up to `cacheTTL`.
 
 ## Users and Permissions
 

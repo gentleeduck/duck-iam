@@ -17,6 +17,8 @@ const WEB_ORIGIN = 'http://localhost:3003'
 
 interface IApi {
   readonly url: string
+  /** The database file the seed made and the API reads. */
+  readonly dbPath: string
   /** The address main.ts asked to listen on; `null` when it named none. */
   readonly askedHost: string | null
   /** What the seed and then the API wrote to stderr, whole once `stop()` has returned. */
@@ -31,7 +33,8 @@ async function startApi(env: Record<string, string> = {}): Promise<IApi> {
   const inherited = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => name !== 'API_HOST' && name !== 'WEB_ORIGIN'),
   )
-  const base = { ...inherited, BLOGDUCK_DB: join(dir, 'test.db') }
+  const dbPath = join(dir, 'test.db')
+  const base = { ...inherited, BLOGDUCK_DB: dbPath }
 
   const seed = Bun.spawnSync([process.execPath, 'src/seed.ts'], { cwd: SHARED_DIR, env: base })
   if (seed.exitCode !== 0) throw new Error(`the seed failed:\n${seed.stderr.toString()}`)
@@ -63,6 +66,7 @@ async function startApi(env: Record<string, string> = {}): Promise<IApi> {
   const seedStderr = seed.stderr.toString()
   return {
     askedHost: listened.askedHost,
+    dbPath,
     stderr: stderr.then((apiStderr) => seedStderr + apiStderr),
     stop,
     url: `http://127.0.0.1:${listened.port}`,
@@ -235,6 +239,37 @@ describe('the API with API_HOST and WEB_ORIGIN set', () => {
     const fallback = await preflight(api, WEB_ORIGIN)
     expect(fallback.headers.get('access-control-allow-origin')).toBeNull()
   })
+})
+
+// The README's ways to take a role away, a migration, an admin script or another server, all write from a process of
+// their own, whose engine is not the API's.
+test('honours a revoke made by another process on the next request', async () => {
+  const api = await startApi()
+  try {
+    const asCharlie = sessionOf('charlie')
+    expect(await (await fetch(`${api.url}/permissions`, { headers: asCharlie })).json()).toMatchObject({
+      'delete:post': true,
+    })
+    expect((await fetch(`${api.url}/posts/3`, { headers: asCharlie, method: 'DELETE' })).status).toBe(200)
+
+    const revoke = Bun.spawnSync(
+      [
+        process.execPath,
+        '-e',
+        "const { engine } = await import('./src/access.ts'); await engine.admin.revokeRole('charlie', 'admin')",
+      ],
+      { cwd: SHARED_DIR, env: { ...process.env, BLOGDUCK_DB: api.dbPath } },
+    )
+    expect(revoke.exitCode).toBe(0)
+
+    expect(await (await fetch(`${api.url}/permissions`, { headers: asCharlie })).json()).toMatchObject({
+      'delete:post': false,
+    })
+    expect((await fetch(`${api.url}/posts/2`, { headers: asCharlie, method: 'DELETE' })).status).toBe(403)
+    expect(await postIds(api)).toContain(2)
+  } finally {
+    await api.stop()
+  }
 })
 
 // The Drizzle adapter warns when it is built if its `ops` lack an operator it uses, so a seed and a start that print
