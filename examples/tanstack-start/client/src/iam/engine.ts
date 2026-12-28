@@ -57,34 +57,26 @@ export const engine = new IamEngine<
 		}),
 		onMetrics: (event) => {
 			metrics.record(event);
-			flow.record({
-				subjectId: event.subjectId,
-				action: event.action,
-				resource: event.resource,
-				allowed: event.allowed,
-				durationMs: event.durationMs,
-			});
 		},
+		/**
+		 * The devtools flow entry, made whole from this check's own request and decision. The engine calls
+		 * afterEvaluate before onDeny and onMetrics, so an entry recorded in onMetrics and filled in here
+		 * took the detail of the check before it.
+		 */
 		afterEvaluate: (req, decision) => {
-			const list = flow.list();
-			const latest = list[0];
-			if (
-				latest &&
-				latest.subjectId === (req.subject?.id ?? "") &&
-				latest.action === req.action &&
-				latest.resource === req.resource.type &&
-				latest.reason === undefined
-			) {
-				// Enrich the entry just recorded by onMetrics with decision detail.
-				(latest as { reason?: string }).reason = decision.reason;
-				(latest as { decidingPolicy?: string }).decidingPolicy =
-					decision.policy;
-				(latest as { decidingRule?: string }).decidingRule = decision.rule?.id;
-				(latest as { resourceId?: string }).resourceId = req.resource.id;
-				(latest as { scope?: string }).scope = req.scope;
-				(latest as { environment?: Record<string, unknown> }).environment =
-					req.environment;
-			}
+			flow.record({
+				subjectId: req.subject?.id ?? "",
+				action: req.action,
+				resource: req.resource.type,
+				resourceId: req.resource.id,
+				scope: req.scope,
+				allowed: decision.allowed,
+				durationMs: decision.duration,
+				reason: decision.reason,
+				decidingPolicy: decision.policy,
+				decidingRule: decision.rule?.id,
+				environment: req.environment,
+			});
 		},
 		onDeny: (req, decision) => {
 			// eslint-disable-next-line no-console
