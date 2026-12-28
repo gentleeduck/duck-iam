@@ -8,7 +8,7 @@ import { access } from "./config";
  * The rules of this policy are allows under `deny-overrides`, so any one that
  * matches allows on its own. A rule that left out the workspace would let a
  * user act on another workspace's posts. So every rule here, publishing and
- * deleting a comment too, checks the workspace itself, and a request no rule
+ * writing a comment too, checks the workspace itself, and a request no rule
  * allows is denied. Creating a post, reading a comment and the user resource
  * have no rule here, so only the roles decide them.
  */
@@ -82,12 +82,31 @@ const commentDelete = access
 	)
 	.build();
 
+/**
+ * Creating or updating a comment of the requester's own workspace. Without a
+ * rule for these pairs the policy had nothing to say about them, so the roles
+ * alone decided, and an admin, whose role holds in every workspace, could
+ * write comments in another workspace. The roles decide too: only author and
+ * up comment on a post, and only admin grants creating or updating a comment
+ * itself.
+ */
+const commentWrite = access
+	.defineRule("comment.write")
+	.allow()
+	.on("create", "update")
+	.of("comment")
+	.when((w) =>
+		w.resourceAttr("workspaceId", "eq", "$subject.attributes.workspaceId"),
+	)
+	.build();
+
 export const blogPolicy = access
 	.definePolicy("blog")
 	.addRule(workspaceGate)
 	.addRule(denyDraftRead)
 	.addRule(publishWindow)
 	.addRule(commentDelete)
+	.addRule(commentWrite)
 	.build();
 
 export const POLICIES = [blogPolicy];

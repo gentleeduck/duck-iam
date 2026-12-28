@@ -23,6 +23,10 @@ and persists nothing across reloads.
   - **Comment delete** — names the owner, editors and admins, for a comment
     of the subject's own workspace. Only the editor and admin roles grant
     deleting a comment, though, so an owner below editor cannot.
+  - **Comment write** — allows creating and updating a comment of the
+    subject's own workspace. Only the admin role grants either, and its role
+    holds in every workspace, so without this rule an admin could write
+    comments in another workspace.
 - TanStack Query hooks that cache decisions per
   `(subjectId, action, resource, scope)`.
 - `<Authorize>` component for declarative UI gating, plus `useCan` and
