@@ -239,7 +239,8 @@ function findMisreadModifier(branches: Branches): string | null {
 
 /**
  * Finds a `^` after a part that can read a character, as in `a?^b`. It can only match where all of those read nothing,
- * so writing it first means the same.
+ * so the pattern means what it does with them left out: `a?^b` is `^b`. Moving the `^` to the front, as `^a?b`, lets the
+ * part read, and matches more.
  * SECURITY: V8 then takes every part before it to read 255 characters. With a count such as `a{4}` and a capture among
  * optional parts, a pattern of 117 characters took 0.4 seconds to compile on Node 22 to 25. A lookbehind reads
  * backwards and is not slowed, nor is a `$`. A `(?m:^)` is judged too: Node 24 and 25 do not always apply a modifier
@@ -372,7 +373,9 @@ const TOO_MANY_STEPS =
   'too many ways to split a value between its parts (e.g. `.*foo.*$` or `(\\d+)(\\d+)x`) - backtracking risk'
 const SLOW_TO_COMPILE = 'too many ways to read 8 characters in a row (e.g. 30 optional letters) - slow to compile'
 const NO_READ_LOOP = 'a repeated part that reads no character (e.g. `(?:\\b)+`) - write it once; slow on Bun'
-const LATE_START = '`^` after a part that can read a character (e.g. `a?^b`) - write it first; slow to compile'
+const LATE_START =
+  '`^` after a part that can read a character (e.g. `a?^b`) - slow to compile; it matches only where that part reads ' +
+  'nothing, so `a?^b` means `^b`: leave the part out, or write `^a?b` if it was meant to read'
 
 /** Judges the pattern as a whole. The rules above name the usual mistakes; this one knows what any other costs. */
 function findTooManySteps(branches: Branches, charsOf: CharsOf): string | null {

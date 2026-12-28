@@ -197,9 +197,30 @@ describe('a pattern that can take too many steps is refused', () => {
       `${OPTIONAL.slice(0, 72)}xyzXYZ_-`,
       'too many ways to read 8 characters in a row (e.g. 30 optional letters) - slow to compile',
     ],
-    [raw`a?^b`, '`^` after a part that can read a character (e.g. `a?^b`) - write it first; slow to compile'],
+    [
+      raw`a?^b`,
+      '`^` after a part that can read a character (e.g. `a?^b`) - slow to compile; it matches only where that part ' +
+        'reads nothing, so `a?^b` means `^b`: leave the part out, or write `^a?b` if it was meant to read',
+    ],
   ])('names what makes %s slow', (pattern, reason) => {
     expect(detectCatastrophicRegex(pattern)).toEqual({ reason, safe: false })
+  })
+
+  // SECURITY: the reason said "write it first", which turns `a?^b` into `^a?b`. That also matches `ab`, so an allow on
+  // `(?:www\.)?^example\.com$` rewritten as told let `www.example.com` in, and one on `(?:/api)?^/admin` let in
+  // `/api/admin/users`. What the reason gives instead must match what the pattern does.
+  it.each([
+    [raw`a?^b`, raw`^b`, ['b', 'ab', 'bb', 'xb', 'aab']],
+    [raw`(?:www\.)?^example\.com$`, raw`^example\.com$`, ['example.com', 'www.example.com', 'evil.com']],
+    [raw`(?:/api)?^/admin`, raw`^/admin`, ['/admin/users', '/api/admin/users', '/public']],
+  ])('the rewrite the reason gives for %s matches what it does', (pattern, rewrite, values) => {
+    const { reason } = detectCatastrophicRegex(pattern)
+    expect(reason).toContain('`a?^b` means `^b`')
+    expect(reason).not.toContain('write it first')
+    expect(detectCatastrophicRegex(rewrite)).toEqual({ safe: true })
+    const refused = new RegExp(pattern)
+    const written = new RegExp(rewrite)
+    expect(values.map((value) => written.test(value))).toEqual(values.map((value) => refused.test(value)))
   })
 
   // It would need to know where Node 24 and 25 apply a `(?m:`. A line start after a part is rare, and `(?<=\n)` says it.
