@@ -66,6 +66,8 @@ function UsersPage() {
 				</ul>
 			</Authorize>
 
+			{/* SECURITY: the UI gate below is a convenience. The role change it allows writes to the store from the
+			    browser, safe only over this example's mock store (README, "Swap the mock backend"). */}
 			{selected && (
 				<Authorize
 					action="update"

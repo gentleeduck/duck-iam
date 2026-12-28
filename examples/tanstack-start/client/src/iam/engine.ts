@@ -17,6 +17,8 @@ const ASSIGNMENTS: Record<string, AppRole[]> = {
 	"u-dan": ["reader"],
 };
 
+// SECURITY: the engine, its store and its admin writes run in the browser only because this backend is a mock in
+// the page. A real store belongs in server code: see "Swap the mock backend" in the README.
 export const adapter = new IamMemoryAdapter<
 	AppAction,
 	AppResource,
@@ -96,6 +98,7 @@ export const engine = new IamEngine<
 /**
  * Seed user attributes into the engine on startup so condition `.attr('tier', ...)`
  * has data to evaluate against. Runs once per page load.
+ * SECURITY: it writes every user's attributes from the browser, safe only over the mock store in the page.
  */
 let seedPromise: Promise<void> | null = null;
 export function seedSubjectAttributes(): Promise<void> {

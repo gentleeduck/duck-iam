@@ -117,13 +117,30 @@ src/
 
 ## Swap the mock backend
 
-Replace `IamMemoryAdapter` in `src/iam/engine.ts` with any other adapter
-shipped by `@gentleduck/iam`:
+This example builds the engine, its store and its admin writes in the
+browser (`src/iam/engine.ts`) only because its backend is a mock that lives
+in the page and guards nothing. Do not swap a real store in there. Whatever
+the browser holds, a visitor can read and change. An engine over
+`@gentleduck/iam/adapters/http` in the browser puts the role store, and the
+credential that writes to it, in every visitor's hands: anyone could make
+themselves admin with `engine.admin.assignRole`, as `useAssignRole` in
+`src/iam/queries.ts` does, and read or overwrite every subject's attributes,
+as `seedSubjectAttributes` does on each page load.
 
-- `@gentleduck/iam/adapters/http` for a network-backed policy/role store
-- `@gentleduck/iam/adapters/prisma`, `/drizzle`, `/redis`, `/file`
+To use a real store (`@gentleduck/iam/adapters/prisma`, `/drizzle`,
+`/redis`, `/file` or `/http`):
 
-The rest of the app — components, hooks, devtools — does not change.
+- Build the engine and its adapter in server code that authenticates each
+  request and takes the subject from the session, never from the client.
+- Keep any store credential, such as the HTTP adapter's token, in a
+  server-only environment variable.
+- Send the browser a permission map (`generateIamPermissionMap` from
+  `@gentleduck/iam/server/generic`) and gate the UI on it, and make role and
+  attribute changes through server endpoints that check the caller first.
+- Mount the devtools panel only in development, over that server engine.
+
+So the hooks, the users page and the devtools page change too: they ask the
+server instead of an engine in the page.
 
 ## Workspace tracking
 

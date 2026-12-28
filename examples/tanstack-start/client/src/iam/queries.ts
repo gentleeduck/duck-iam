@@ -98,6 +98,8 @@ export function useDeleteComment() {
 	});
 }
 
+// SECURITY: role changes write to the store from the browser, safe only over the mock store in the page. With a real
+// store, send them to a server endpoint that checks the caller first (README, "Swap the mock backend").
 export function useAssignRole() {
 	const qc = useQueryClient();
 	return useMutation({
