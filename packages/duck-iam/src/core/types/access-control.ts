@@ -30,7 +30,7 @@ export namespace AccessControl {
    * | `matches` | String matches a regex pattern |
    * | `exists` / `not_exists` | Field is / is not defined |
    * | `subset_of` / `superset_of` | Array subset / superset check |
-   * | `before` / `after` | Temporal compare; operands coerced to epoch ms (number or ISO-8601 string) |
+   * | `before` / `after` | Temporal compare of a finite number (epoch ms) or date text: `YYYY-MM-DD`, or a date and time with `Z` or an offset |
    */
   export type Operator =
     | 'eq'
@@ -103,7 +103,7 @@ export namespace AccessControl {
 
   /**
    * Atomic unit of an ABAC policy. Declares an {@link Effect}, the actions /
-   * resources it covers, an optional priority, and a condition tree that must
+   * resources it covers, a required finite priority (the builder defaults it to 10), and a condition tree that must
    * hold for the rule to fire.
    *
    * @template TAction   - Union of valid action strings.
@@ -114,7 +114,10 @@ export namespace AccessControl {
     readonly effect: Effect
     /** Human-readable description for audit logs and explain output. */
     readonly description?: string
-    /** Higher values evaluated first under `highest-priority` and `first-match`. */
+    /**
+     * Required, and finite: a rule without one is refused when it is saved or read. The builder defaults it to 10.
+     * Higher values evaluated first under `highest-priority` and `first-match`.
+     */
     readonly priority: number
     /** Actions this rule applies to. `'*'` matches all actions. */
     readonly actions: readonly (TAction | '*')[]
@@ -144,9 +147,13 @@ export namespace AccessControl {
    *
    * | Mode | Behavior |
    * |---|---|
-   * | `and` | Every policy must allow. Any deny is final. Default. |
+   * | `and` | Every applicable policy must allow; any deny is final. Default. A policy with no rule for the pair, the roles' policy included, does not vote, so where no role grants a pair a policy's allow decides alone. |
    * | `allow-overrides` | Any policy that allows wins. |
    * | `first-applicable` | First policy that is not NotApplicable wins, including one that votes its default. |
+   *
+   * WARN: under `and`, deleting a role, or removing its last grant of a pair a policy allows, leaves that policy's
+   * allow to decide alone: it then grants every subject it matches, one with no role included. To take access away in
+   * an incident, save a deny policy rather than edit the role.
    */
   export type PolicyCombine = 'and' | 'allow-overrides' | 'first-applicable'
 
@@ -268,6 +275,9 @@ export namespace AccessControl {
 
   /**
    * Permission map by mode: production -> `Record<string, boolean>`, development -> {@link IamClient.PermissionMap}.
+   * Either way the map holds only the keys checked, so a key that is missing was not checked: no answer, not a grant.
+   * SECURITY: read a key with `=== true`, or through a client's `can()`, which denies a missing one. `map[key] !== false`
+   * reads a key that was not checked as a grant, and `key in map` reads a checked deny as one.
    *
    * @template M         - The engine {@link Mode}.
    * @template TAction   - Union of valid action strings.
