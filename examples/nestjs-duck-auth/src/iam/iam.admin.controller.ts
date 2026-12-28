@@ -40,36 +40,46 @@ class AdminErrorFilter implements ExceptionFilter {
 @UseFilters(NestExceptionFilter, AdminErrorFilter)
 @Controller('iam/admin')
 export class IamAdminController {
-  private readonly h: AdminOps
+  /** The two list operations, for a caller who may read settings. */
+  private readonly reads: AdminOps
+  /** The operations that write the IAM store, for a caller who may read and update settings. */
+  private readonly writes: AdminOps
 
   constructor(@Inject(IAM_ACCESS_ENGINE_TOKEN) engine: Engine) {
-    this.h = createIamAdminOperations(engine, {
-      authorize: async (req) => {
-        const userId = req.identity?.id
-        if (!userId) return false
-        return engine.can(userId, 'read', { type: 'settings', attributes: {} })
-      },
-    })
+    // SECURITY: a write to the IAM store can grant any role, so it asks for `update` on settings as well as `read`.
+    // One gate for every operation, on `read` alone, let a role meant only to look at the setup make itself admin
+    // and revoke the real admin. Each gate answers with the caller's id, so the audit event and the admin write name
+    // who made the change.
+    const allowedTo = (actions: readonly ('read' | 'update')[]) => async (req: NestRequest) => {
+      const userId = req.identity?.id
+      if (!userId) return false
+      for (const action of actions) {
+        if (!(await engine.can(userId, action, { type: 'settings', attributes: {} }))) return false
+      }
+      return { id: userId }
+    }
+    this.reads = createIamAdminOperations(engine, { authorize: allowedTo(['read']) })
+    this.writes = createIamAdminOperations(engine, { authorize: allowedTo(['read', 'update']) })
   }
 
   @Get('roles')
   listRoles(@Req() req: NestRequest) {
-    return this.h.listRoles(req)
+    return this.reads.listRoles(req)
   }
 
   @Get('policies')
   listPolicies(@Req() req: NestRequest) {
-    return this.h.listPolicies(req)
+    return this.reads.listPolicies(req)
   }
 
   @Put('roles')
   saveRole(@Req() req: NestRequest, @Body() body: Parameters<AdminOps['saveRole']>[1]) {
-    return this.h.saveRole(req, body)
+    return this.writes.saveRole(req, body)
   }
 
   @Put('policies')
   savePolicy(@Req() req: NestRequest, @Body() body: Parameters<AdminOps['savePolicy']>[1]) {
-    return this.h.savePolicy(req, body)
+    return this.writes.savePolicy(req, body)
   }
 
   @Post('subjects/:subjectId/roles')
@@ -78,11 +88,11 @@ export class IamAdminController {
     @Param('subjectId') subjectId: string,
     @Body() body: Parameters<AdminOps['assignRole']>[2],
   ) {
-    return this.h.assignRole(req, subjectId, body)
+    return this.writes.assignRole(req, subjectId, body)
   }
 
   @Delete('subjects/:subjectId/roles/:roleId')
   revokeRole(@Req() req: NestRequest, @Param('subjectId') subjectId: string, @Param('roleId') roleId: AppRole) {
-    return this.h.revokeRole(req, subjectId, roleId)
+    return this.writes.revokeRole(req, subjectId, roleId)
   }
 }
