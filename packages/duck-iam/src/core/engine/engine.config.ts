@@ -137,3 +137,24 @@ function describe(value: unknown): string {
   if (Array.isArray(value)) return 'an array'
   return typeof value === 'object' ? 'an object' : `a ${typeof value}`
 }
+
+/** Latched per process, as the development-mode warning is: every `withTransaction` builds an engine of its own. */
+let failOpenWarned = false
+
+/**
+ * Announces `defaultEffect: 'allow'` once per process, even with the opt-in, so a log search for fail-open configs
+ * finds it, and not once per transaction, which buried other warnings.
+ */
+export function warnFailOpenOnce(): void {
+  if (failOpenWarned) return
+  failOpenWarned = true
+  console.warn(
+    "[@gentleduck/iam:engine] engine configured with defaultEffect: 'allow' (fail-open). Every request with no " +
+      'applicable policy will be allowed. Reported once per process.',
+  )
+}
+
+/** @internal Test seam: the fail-open warning is latched for the process. */
+export function _resetFailOpenWarning(): void {
+  failOpenWarned = false
+}

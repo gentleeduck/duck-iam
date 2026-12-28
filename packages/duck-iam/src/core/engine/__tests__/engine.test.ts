@@ -4,6 +4,7 @@ import { withoutInPlaceUpdate } from '../../../test/adapter-capabilities'
 import { hasIamErrorCode } from '../../errors'
 import type { AccessControl, IamClient, IamRequest } from '../../types'
 import { IamEngine, iamFlushSharedCaches } from '../engine'
+import { _resetFailOpenWarning } from '../engine.config'
 
 // -- Test setup --
 
@@ -1082,6 +1083,8 @@ describe('Engine - construction guards', () => {
   })
 
   it("warns at construction when defaultEffect: 'allow' is opted in", () => {
+    // Latched per process; the tests above built fail-open engines too.
+    _resetFailOpenWarning()
     const adapter = new IamMemoryAdapter<Action, ResourceType, RoleId, Scope>({})
     const warnings: string[] = []
     const originalWarn = console.warn

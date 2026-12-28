@@ -20,7 +20,7 @@ import type { AccessControl, IamAdapter, IamClient, IamRequest } from '../types'
 import { lookup } from './compiled/compiled.lookup'
 import type { CompiledTable } from './compiled/compiled.types'
 import { type Bound, buildBoundEngine, type ISharedTarget } from './engine.bound'
-import { readEngineConfig } from './engine.config'
+import { readEngineConfig, warnFailOpenOnce } from './engine.config'
 import { DEFAULT_HOOK_TIMEOUT_MS, emitMetrics, isThenable, safeHookCall } from './engine.hooks'
 import {
   applyInvalidateEvent,
@@ -525,12 +525,9 @@ export class IamEngine<
 
     // `defaultEffect: 'allow'` is a fail-open footgun; require explicit opt-in, as the boolean `true`.
     assertFailOpenOptIn(this._defaultEffect, config.allowFailOpen)
-    // Warn even with the opt-in, so a log search for fail-open configs finds it.
-    if (this._defaultEffect === 'allow') {
-      console.warn(
-        "[@gentleduck/iam:engine] engine configured with defaultEffect: 'allow' (fail-open). Every request with no applicable policy will be allowed.",
-      )
-    }
+    // Warn even with the opt-in, so a log search for fail-open configs finds it; once per process, as each
+    // transaction builds an engine of its own.
+    if (this._defaultEffect === 'allow') warnFailOpenOnce()
 
     const { maxPolicies, maxRoles } = rowCapsOf(config)
     this._maxPolicies = maxPolicies

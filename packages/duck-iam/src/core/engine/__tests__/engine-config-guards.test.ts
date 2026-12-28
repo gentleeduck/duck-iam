@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../../adapters/memory'
 import { IamError, metaOf } from '../../errors'
 import type { IamRequest } from '../../types'
 import { IamEngine } from '../engine'
+import { _resetFailOpenWarning } from '../engine.config'
 
 // Matches the empty-adapter fixture pattern from compiled.boundary.test.ts: roles/policies live on the
 // adapter, never on the engine config, so `base` only needs a working adapter plus the fields under test.
@@ -385,5 +386,32 @@ describe('the engine refuses hooks it cannot call', () => {
 
   it('takes a hook set to undefined', () => {
     expect(() => new IamEngine({ ...base, hooks: { onDeny: undefined } })).not.toThrow()
+  })
+})
+
+describe('the fail-open warning is reported once per process', () => {
+  function warningsOf(make: () => void): string[] {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      make()
+      return warn.mock.calls.map((args) => args.map(String).join(' ')).filter((w) => w.includes('fail-open'))
+    } finally {
+      warn.mockRestore()
+    }
+  }
+
+  it('by the first engine configured so, and not by the engines its transactions build', () => {
+    _resetFailOpenWarning()
+    const failOpen = { ...base, allowFailOpen: true, defaultEffect: 'allow' as const }
+    const txAdapter = new IamMemoryAdapter({})
+    Object.assign(txAdapter, { withClient: () => txAdapter })
+    const warnings = warningsOf(() => {
+      const engine = new IamEngine({ ...failOpen, adapter: txAdapter })
+      engine.withTransaction({})
+      engine.withTransaction({})
+      new IamEngine(failOpen)
+    })
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('Reported once per process')
   })
 })
