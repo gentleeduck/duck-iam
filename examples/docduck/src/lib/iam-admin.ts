@@ -30,9 +30,9 @@ import { auth } from './auth'
 /**
  * Whether the IAM devtools may be mounted and its routes may answer.
  *
- * Read at module load, which is when Next inlines `process.env.NODE_ENV`, so
- * the production build drops the mount entirely rather than shipping a
- * component that decides at runtime.
+ * False in a production build, so every route refuses there. It keeps no code
+ * out of a client bundle: the layout imports the panel statically, so a
+ * production build may still ship it (see `app/layout.tsx`).
  */
 export const IAM_DEVTOOLS_ENABLED = process.env.NODE_ENV !== 'production'
 

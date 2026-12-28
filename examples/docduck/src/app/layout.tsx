@@ -38,12 +38,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className={jetbrainsMono.className}>
         {children}
         <Toaster position="top-center" closeButton />
-        {/* Written against `process.env.NODE_ENV` literally rather than
-            through the `IAM_DEVTOOLS_ENABLED` constant the routes share:
-            the bundler inlines this one and drops the panel from the
-            production build, where an imported flag would keep it. The
-            `/api/iam` routes refuse in production either way, and that is
-            the check that actually protects anything. */}
+        {/* In a production build this renders nothing. It does not keep the
+            panel out of that build: the import above is static, and under
+            Turbopack the production build ships the panel's client code and
+            the page loads it whatever this check says. The panel holds no
+            data of its own, and the `/api/iam` routes it reads refuse in
+            production, which is the check that protects anything. */}
         {process.env.NODE_ENV !== 'production' && <IamDevtools />}
       </body>
     </html>
