@@ -205,7 +205,13 @@ Before debugging conditions, confirm the grant is even present:
 list after inheritance and scope merging. If the role you expect is missing,
 the problem is assignment or scope, not the policy. Remember that a role
 assigned with a scope only applies when the check passes that same scope, and
-that `scopeMode` defaults to `'flat'` - exact match, no ancestor walk.
+that `scopeMode` defaults to `'flat'` - exact match, no ancestor walk. The one
+exception is a role it inherits that declares a scope of its own: the holder
+holds that role at its scope too. See
+[scope and inheritance](/duck-iam/core/roles/scoped#scope-and-inheritance).
+`getEffectiveRoles()` at that scope lists only the inherited role, but since
+6.0.1 a deny aimed at the assigned role, or at a role between it and the one
+that declares the scope, counts there too.
 </Callout>
 
 ## Checks are slower than expected
