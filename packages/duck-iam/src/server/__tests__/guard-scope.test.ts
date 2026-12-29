@@ -81,7 +81,7 @@ const GUARDS: { name: string; run: (engine: IamEngine, d: Drive) => Promise<bool
     name: 'express iamGuard',
     run: async (engine, d) => {
       let nexted = false
-      await expressGuard(engine, 'read', 'post', {
+      const guard = expressGuard(engine, 'read', 'post', {
         getResourceAttributes: (_req, ctx) => {
           d.record?.(ctx.scope)
           return {}
@@ -89,7 +89,10 @@ const GUARDS: { name: string; run: (engine: IamEngine, d: Drive) => Promise<bool
         getScope: d.dynamic ? (req) => req.params?.orgId : undefined,
         getUserId: () => 'u1',
         scope: d.staticScope,
-      })({ headers: {}, params: PARAMS } as never, res() as never, () => {
+      })
+      // On the route that holds the guard, as Express hands it over: the guard reads the id from no other route.
+      const route = { path: '/orgs/:orgId/posts/:id', stack: [{ handle: guard }] }
+      await guard({ headers: {}, params: PARAMS, route } as never, res() as never, () => {
         nexted = true
       })
       return nexted

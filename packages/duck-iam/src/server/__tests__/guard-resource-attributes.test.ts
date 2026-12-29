@@ -91,10 +91,13 @@ const SURFACES: { name: string; run: (engine: IamEngine, attrs?: IamPrimitives.A
     run: async (engine, attrs) => {
       let nexted = false
       const { res } = expressRes()
-      await expressGuard(engine, 'read', 'post', {
+      const guard = expressGuard(engine, 'read', 'post', {
         getUserId: () => 'u1',
         ...(attrs ? { getResourceAttributes: () => attrs } : {}),
-      })({ headers: {}, params: { id: '42' } } as never, res as never, () => {
+      })
+      // On the route that holds the guard, as Express hands it over: the guard reads the id from no other route.
+      const route = { path: '/posts/:id', stack: [{ handle: guard }] }
+      await guard({ headers: {}, params: { id: '42' }, route } as never, res as never, () => {
         nexted = true
       })
       return nexted

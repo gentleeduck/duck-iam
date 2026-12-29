@@ -35,6 +35,19 @@ const editorRole: AccessControl.IRole<Action, ResourceType, RoleId, Scope> = {
   ],
 }
 
+/**
+ * `req` as Express hands it to a guard on `app.get('/post/:id', gate)`: on the route that holds the gate in its stack.
+ * A guard reads the id from the route only when it runs on one of its own.
+ */
+function onRoute<T extends object>(gate: unknown, req: T, path = '/post/:id'): T & { route: unknown } {
+  return { ...req, route: { path, stack: [{ handle: gate }] } }
+}
+
+/** Runs `gate` on `req` as a route of its own holds it. See {@link onRoute}. */
+function callOnRoute<R>(gate: (req: never, res: never, next: never) => R, req: object, res: unknown, next: unknown): R {
+  return gate(onRoute(gate, req) as never, res as never, next as never)
+}
+
 function makeEngine() {
   const adapter = new IamMemoryAdapter<Action, ResourceType, RoleId, Scope>({
     roles: [viewerRole, editorRole],
@@ -216,7 +229,7 @@ describe('iamGuard (express)', () => {
     const mw = iamGuard(engine, 'delete', 'post', { getUserId: () => 'user-editor' })
     const next = vi.fn()
     await mw(
-      { method: 'DELETE', path: '/post/1', params: { id: '1' } } as Parameters<typeof mw>[0],
+      onRoute(mw, { method: 'DELETE', path: '/post/1', params: { id: '1' } }) as Parameters<typeof mw>[0],
       makeRes() as Parameters<typeof mw>[1],
       next,
     )
@@ -228,7 +241,7 @@ describe('iamGuard (express)', () => {
     const res = makeRes()
     const next = vi.fn()
     await mw(
-      { method: 'DELETE', path: '/post/1', params: { id: '1' } } as Parameters<typeof mw>[0],
+      onRoute(mw, { method: 'DELETE', path: '/post/1', params: { id: '1' } }) as Parameters<typeof mw>[0],
       res as Parameters<typeof mw>[1],
       next,
     )
@@ -243,7 +256,7 @@ describe('iamGuard (express)', () => {
       scope: 'org-1',
     })
     await mw(
-      { method: 'PUT', path: '/post/42', params: { id: '42' } } as Parameters<typeof mw>[0],
+      onRoute(mw, { method: 'PUT', path: '/post/42', params: { id: '42' } }) as Parameters<typeof mw>[0],
       makeRes() as Parameters<typeof mw>[1],
       vi.fn(),
     )
@@ -1008,7 +1021,7 @@ describe('a failing Express hook neither stops the process nor leaves the reques
   ]
 
   const run = (gate: Gate, res: ReturnType<typeof makeNodeRes>, next = vi.fn()) =>
-    settle(() => gate(DENIED_REQUEST as never, res as never, next))
+    settle(() => callOnRoute(gate, DENIED_REQUEST, res as never, next))
 
   describe.each(GATES)('%s', (_name, make) => {
     it.each(FAILING_HOOKS)('%s onDenied that fails gets the default 500', async (_kind, onDenied) => {
@@ -1381,7 +1394,7 @@ describe('an Express hook that answers nothing still answers the request', () =>
 
   async function answer(gate: Gate, res: { statusCode: number } = makeNodeRes()) {
     const next = vi.fn()
-    const done = gate(DENIED_REQUEST as never, res as never, next)
+    const done = callOnRoute(gate, DENIED_REQUEST, res as never, next)
     await untilChecked(done)
     await vi.advanceTimersByTimeAsync(GRACE_MS)
     await done
@@ -1660,7 +1673,7 @@ const LATE_GATES: [string, Refuse, { body: string; status: number }][] = [
     (hook) => async (res) => {
       const next = vi.fn()
       const gate = iamAccessMiddleware(makeEngine(), { getUserId: () => 'user-viewer', onDenied: hook as never })
-      await gate(DENIED_POST as never, res as never, next)
+      await callOnRoute(gate, DENIED_POST, res as never, next)
       expect(next).not.toHaveBeenCalled()
     },
     { body: '{"error":"Forbidden"}', status: 403 },
@@ -1670,7 +1683,7 @@ const LATE_GATES: [string, Refuse, { body: string; status: number }][] = [
     (hook) => async (res) => {
       const next = vi.fn()
       const gate = iamGuard(makeEngine(), 'delete', 'post', { getUserId: () => 'user-viewer', onDenied: hook as never })
-      await gate(DENIED_POST as never, res as never, next)
+      await callOnRoute(gate, DENIED_POST, res as never, next)
       expect(next).not.toHaveBeenCalled()
     },
     { body: '{"error":"Forbidden"}', status: 403 },
@@ -1713,7 +1726,7 @@ describe('an Express hook that answers late keeps its answer, and never stops th
         r.render('slow1500')
       }) as never,
     })
-    const done = gate(DENIED_POST as never, res as never, vi.fn())
+    const done = callOnRoute(gate, DENIED_POST, res as never, vi.fn())
     await untilChecked(done)
     await vi.advanceTimersByTimeAsync(1500)
     await done
@@ -2053,7 +2066,7 @@ describe('an Express hook that fails halfway through its answer has the response
         },
         onError: ((_err: Error, _req: unknown, r: ExpressLikeResponse) => failHalfway(r)) as never,
       })
-      await gate(DENIED_POST as never, res as never, vi.fn())
+      await callOnRoute(gate, DENIED_POST, res as never, vi.fn())
       expect(res.destroyed).toBe(true)
       expect(String(logged.mock.calls[0]?.[0])).toContain('cut off')
     } finally {
@@ -2160,7 +2173,7 @@ describe('an Express extractor that is async in plain JavaScript is awaited', ()
     const can = vi.spyOn(engine, 'can')
     const next = vi.fn()
     const res = makeRes()
-    await gate({ engine, [key]: resolving(value) })(VIEWER_READ as never, res as never, next)
+    await callOnRoute(gate({ engine, [key]: resolving(value) }), VIEWER_READ, res as never, next)
     expect(can).toHaveBeenCalledOnce()
     expect(arg(can.mock.calls[0] ?? [])).toEqual(value)
   })
@@ -2169,7 +2182,7 @@ describe('an Express extractor that is async in plain JavaScript is awaited', ()
     '%s that resolves lets an allowed request through',
     async (_name, gate, key, value) => {
       const next = vi.fn()
-      await gate({ engine: makeEngine(), [key]: resolving(value) })(VIEWER_READ as never, makeRes() as never, next)
+      await callOnRoute(gate({ engine: makeEngine(), [key]: resolving(value) }), VIEWER_READ, makeRes() as never, next)
       expect(next).toHaveBeenCalledOnce()
     },
   )
@@ -2180,7 +2193,7 @@ describe('an Express extractor that is async in plain JavaScript is awaited', ()
     const res = makeRes()
     expect(
       await settle(() =>
-        gate({ engine: makeEngine(), [key]: rejecting, onError })(VIEWER_READ as never, res as never, next),
+        callOnRoute(gate({ engine: makeEngine(), [key]: rejecting, onError }), VIEWER_READ, res as never, next),
       ),
     ).toEqual(CLEAN)
     expect(onError).toHaveBeenCalledOnce()
@@ -2198,7 +2211,7 @@ describe('an Express extractor that is async in plain JavaScript is awaited', ()
       },
       onError: onError as never,
     })
-    expect(await settle(() => gate(VIEWER_READ as never, makeRes() as never, vi.fn()))).toEqual(CLEAN)
+    expect(await settle(() => callOnRoute(gate, VIEWER_READ, makeRes() as never, vi.fn()))).toEqual(CLEAN)
     expect(onError.mock.calls[0]?.[0]?.message).toBe('no resource')
   })
 
@@ -2216,7 +2229,7 @@ describe('an Express extractor that is async in plain JavaScript is awaited', ()
       getScope: rejecting as never,
       onError: onError as never,
     })
-    expect(await settle(() => gate(VIEWER_READ as never, makeRes() as never, vi.fn()))).toEqual(CLEAN)
+    expect(await settle(() => callOnRoute(gate, VIEWER_READ, makeRes() as never, vi.fn()))).toEqual(CLEAN)
     expect(onError.mock.calls[0]?.[0]?.message).toBe('no then')
   })
 
@@ -2233,7 +2246,7 @@ describe('an Express extractor that is async in plain JavaScript is awaited', ()
       })
       const engine = makeEngine()
       const can = vi.spyOn(engine, 'can')
-      await gate({ engine, [key]: () => answer })(VIEWER_READ as never, makeRes() as never, vi.fn())
+      await callOnRoute(gate({ engine, [key]: () => answer }), VIEWER_READ, makeRes() as never, vi.fn())
       expect(reads).toBe(1)
       expect(arg(can.mock.calls[0] ?? [])).toEqual(value)
     },
@@ -2277,7 +2290,7 @@ describe('an Express request the app already answered gets no second answer, and
         answerFirst(req.res)
         return null
       })
-      expect(await settle(() => gate(request(res) as never, res as never, vi.fn()))).toEqual(CLEAN)
+      expect(await settle(() => callOnRoute(gate, request(res), res as never, vi.fn()))).toEqual(CLEAN)
       expect([res.statusCode, res.body]).toEqual([302, { moved: true }])
     })
 
@@ -2288,7 +2301,7 @@ describe('an Express request the app already answered gets no second answer, and
         answerFirst(req.res)
         return 'user-viewer'
       })
-      expect(await settle(() => gate(request(res) as never, res as never, next))).toEqual(CLEAN)
+      expect(await settle(() => callOnRoute(gate, request(res), res as never, next))).toEqual(CLEAN)
       expect(next).not.toHaveBeenCalled()
       expect([res.statusCode, res.body]).toEqual([302, { moved: true }])
     })
@@ -2296,7 +2309,12 @@ describe('an Express request the app already answered gets no second answer, and
     it('control: a client that left before an allowed check still reaches next()', async () => {
       const res = Object.assign(makeNodeRes(), { destroyed: true })
       const next = vi.fn()
-      await make(() => 'user-viewer')(request(res) as never, res as never, next)
+      await callOnRoute(
+        make(() => 'user-viewer'),
+        request(res),
+        res,
+        next,
+      )
       expect(next).toHaveBeenCalledOnce()
     })
   })

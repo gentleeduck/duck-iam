@@ -282,8 +282,12 @@ describe('every integration refuses a scope inside the environment', () => {
       async (engine, getEnvironment) => {
         const res = expressRes()
         let passed = false
-        await expressGuard(engine, 'read', 'posts', { getEnvironment: getEnvironment as never, getUserId: () => USER })(
-          { method: 'GET', params: {}, path: '/posts', route: { path: '/posts' } } as never,
+        const guard = expressGuard(engine, 'read', 'posts', {
+          getEnvironment: getEnvironment as never,
+          getUserId: () => USER,
+        })
+        await guard(
+          { method: 'GET', params: {}, path: '/posts', route: { path: '/posts', stack: [{ handle: guard }] } } as never,
           res as never,
           () => {
             passed = true
@@ -572,13 +576,12 @@ describe('no integration lets a blank or non-string subject id reach the engine'
     ],
     [
       'express guard',
-      (e, g) =>
-        expressGuard(e, 'read', 'posts', { getUserId: g })(
-          // On a route of its own: a guard that matched none reads the path as the id and checks it with no id too.
-          { method: 'GET', params: {}, path: '/posts/42', route: { path: '/posts/42' } },
-          expressRes(),
-          vi.fn(),
-        ),
+      (e, g) => {
+        const guard = expressGuard(e, 'read', 'posts', { getUserId: g })
+        // On a route of its own: a guard on none reads the path as the id and checks it with no id too.
+        const route = { path: '/posts/42', stack: [{ handle: guard }] }
+        return guard({ method: 'GET', params: {}, path: '/posts/42', route }, expressRes(), vi.fn())
+      },
     ],
     [
       'hono middleware',

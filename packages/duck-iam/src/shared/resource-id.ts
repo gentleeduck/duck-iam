@@ -316,59 +316,99 @@ function templateNamesId(template: unknown): boolean {
 const NAMES_ID = /[:*]"?id(?![\w$])/
 
 /**
- * The id of an Express route whose parameters hold `id`. A route of the guard's own that names it reads it, and so does
- * a request that matched no route, as `app.use('/posts/:id', guard)` gives.
- * SECURITY: under `Router({ mergeParams: true })` the `id` may be a parent's, merged into a route that names a part of
- * the path of its own, as `router.get('/*rest')` under `/orgs/:id/files`. Read first, the org id was checked as the file
- * id, and the client picks it. The guard cannot tell which of the two names the resource, so it refuses.
- * @param template - The matched route's template: `undefined` when no route matched.
+ * The id of the Express route running the guard, whose parameters hold `id`. A route that names `:id` or `*id` reads
+ * it, and so does one under a parent's `:id` that names no part of the path spanning segments, as `router.get('/meta')`
+ * under `/posts/:id`.
+ * SECURITY: the handler may open another part of the path than the `id`, and the guard cannot tell which names the
+ * resource, so it refuses. Under `Router({ mergeParams: true })` the `id` may be a parent's, merged into a route that
+ * names a part of its own, as `router.get('/*rest')` under `/orgs/:id/files`: read first, the org id was checked as the
+ * file id, and the client picks it. A route that names `:id` beside a part that spans segments, as `/:id/*rest`, is
+ * refused too, and so is a RegExp route with another group beside its `id`.
  * @throws `IAM_VALIDATION_FAILED` for such a route, or for a path {@link resourceIdOf} refuses.
  */
 export function routeParamIdOf(template: unknown, params: Readonly<Record<string, unknown>>): string | undefined {
   const id = params.id as string | string[] | undefined
-  if (template === undefined || templateNamesId(template)) return resourceIdOf(id)
-  const reading = readingOfTemplate(template)
+  const namesId = template !== undefined && templateNamesId(template)
+  if (namesId && !holdsParams(params, 'id')) return resourceIdOf(id)
+  const reading = template === undefined ? false : readingOfTemplate(template)
   if (reading === false) {
-    unreadable(`the route ${describeTemplate(template)} matches a path the guard cannot read the id from; ${HINT}`)
-  }
-  if (reading.key !== null) {
     unreadable(
-      `the route ${describeTemplate(template)} names a part of the path beside an id it does not name, as a parent's ` +
-        `:id merged by mergeParams, and the guard cannot tell which names the resource; ${PLACE_HINT}`,
+      `the route ${describeTemplate(template)} matches a path the guard cannot read the id from; ` +
+        (namesId ? PLACE_HINT : HINT),
     )
   }
-  return resourceIdOf(id)
+  if (reading.key === null || (namesId && reading.key === 'id')) return resourceIdOf(id)
+  return unreadable(
+    namesId
+      ? `the route ${describeTemplate(template)} names :id beside a part of the path that spans segments, and the ` +
+          `guard cannot tell which names the resource; ${PLACE_HINT}`
+      : `the route ${describeTemplate(template)} names a part of the path beside an id it does not name, as a ` +
+          `parent's :id merged by mergeParams, and the guard cannot tell which names the resource; ${PLACE_HINT}`,
+  )
+}
+
+/** Whether `params` holds a parameter that is set, other than `except`. Nothing is copied. */
+export function holdsParams(params: Readonly<Record<string, unknown>> | undefined, except?: string): boolean {
+  if (params === undefined) return false
+  for (const key in params) if (key !== except && Object.hasOwn(params, key) && params[key] !== undefined) return true
+  return false
 }
 
 /**
- * Whether the request matched no route and holds no parameter, as a guard mounted with `app.use('/files', guard)` in
- * front of `express.static` sees it.
+ * The `id` a mount hands over, as `app.use('/posts/:id', guard)` does, for a guard that runs on no route of its own.
+ * SECURITY: read only for the mount itself, and only when the mount names nothing else. Below it, as
+ * `/posts/42/comments`, or beside another part of the mount, as `app.use('/files/:id/*rest')`, the handler may open
+ * another resource than the one the `id` names, so the request is refused.
+ * @param path - Express's `req.path`, the path below the mount.
+ * @throws `IAM_VALIDATION_FAILED` for such a mount or path, or for an id {@link resourceIdOf} refuses.
  */
-export function matchesNoRoute(route: unknown, params: Readonly<Record<string, unknown>> | undefined): boolean {
-  if (route !== undefined) return false
-  if (params === undefined) return true
-  for (const key in params) if (Object.hasOwn(params, key) && params[key] !== undefined) return false
-  return true
+export function mountParamIdOf(params: Readonly<Record<string, unknown>>, path: unknown): string | undefined {
+  if (holdsParams(params, 'id')) {
+    unreadable(
+      `the mount names :id beside another part of the path, and the guard cannot tell which names the resource; ${PLACE_HINT}`,
+    )
+  }
+  if (path !== '/' && path !== '') {
+    unreadable(`the guard is mounted below :id, and the path below the mount may name another resource; ${PLACE_HINT}`)
+  }
+  return resourceIdOf(params.id as string | string[] | undefined)
 }
 
 /**
- * The id the path below a mount names, for a guard on a request that matched no route: `/docs/plan.txt` under
- * `app.use('/files')` names `docs/plan.txt`, and the mount itself names none.
+ * The id the path below a mount names, for a guard that runs on no route of its own and gets no parameter:
+ * `/docs/plan.txt` under `app.use('/files')` names `docs/plan.txt`, `/docs/` names `docs`, and the mount itself none.
+ * See {@link mountIndexIdOf} for a path that ends in `/`.
  * SECURITY: such a guard checked the file type with no id, so a deny on one file never applied. A path still encoded,
- * which `express.static` decodes into another file, is refused, as is one {@link resourceIdOf} refuses.
+ * which `express.static` decodes into another file, is refused, as is one {@link resourceIdOf} refuses, and a request
+ * with no path to read.
  * @param path - Express's `req.path`, the path below the mount.
  * @throws `IAM_VALIDATION_FAILED` for such a path.
  */
 export function mountPathIdOf(path: unknown): string | undefined {
-  if (typeof path !== 'string') return undefined
-  let rest = path.startsWith('/') ? path.slice(1) : path
-  if (rest.endsWith('/')) rest = rest.slice(0, -1)
-  if (rest === '') return undefined
-  if (rest.includes('%'))
+  if (typeof path !== 'string') return unreadable(`the guard cannot read the path below its mount; ${PLACE_HINT}`)
+  const start = path.startsWith('/') ? 1 : 0
+  const stop = path.length > start && path.endsWith('/') ? path.length - 1 : path.length
+  if (stop <= start) return undefined
+  const rest = path.slice(start, stop)
+  if (rest.includes('%')) {
     unreadable(
       `the path below the mount is still encoded, and a handler may decode it into another file; ${PLACE_HINT}`,
     )
+  }
   return resourceIdOf(rest)
+}
+
+/**
+ * The index file a path that ends in `/` names, as `express.static` serves it: `docs/index.html` for `/docs/`, and
+ * `index.html` for the mount itself. `undefined` for any other path.
+ * SECURITY: checked as the directory alone, a deny on the file the handler sends was skipped. A handler that serves
+ * another index file, or adds an extension to the path, as `express.static`'s `index` and `extensions` options do,
+ * needs `getResourceId`.
+ * @param id - The {@link mountPathIdOf} of the same path.
+ */
+export function mountIndexIdOf(path: unknown, id: string | undefined): string | undefined {
+  if (typeof path !== 'string' || !path.endsWith('/')) return undefined
+  return id === undefined ? 'index.html' : `${id}/index.html`
 }
 
 /**
