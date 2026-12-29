@@ -294,8 +294,11 @@ const STORES: Record<(typeof ADAPTERS)[number], () => Store> = {
     const db = {
       insert: () => ({
         values: (row: unknown) => ({
-          onConflictDoUpdate: async () => {
+          onConflictDoUpdate: () => {
             sent.push(JSON.stringify(row))
+            // The row written, as `RETURNING` names it; a policy or role upsert asks for it.
+            const done = Promise.resolve()
+            return { returning: async () => [{ id: 'written' }], then: done.then.bind(done) }
           },
         }),
       }),

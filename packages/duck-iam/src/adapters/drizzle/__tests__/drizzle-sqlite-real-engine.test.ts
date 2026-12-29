@@ -2233,3 +2233,308 @@ describe('rows bun:sqlite wrote with half a surrogate pair, against a real SQLit
     expect(raw.prepare('select count(*) as n from iam_assignments').get()?.n).toBe(0)
   })
 })
+
+describe('a grant whose start is still ahead, against a real SQLite engine', () => {
+  const stored = (raw: DatabaseSync) =>
+    raw.prepare('select subject_id, role_id, scope, starts_at, expires_at from iam_assignments order by rowid').all()
+  const code = (call: Promise<unknown>) =>
+    call.then(
+      () => 'resolved',
+      (err: unknown) => (err as IamError).code,
+    )
+
+  // SECURITY: a ban booked for a week from Monday is a grant that is not active yet. Taken for an elapsed one, it was
+  // deleted and written again with whatever window the next call named, so a one-second ban lifted it.
+  it.each([
+    ['another end', { expiresAt: new Date(Date.now() + 2 * HOUR), startsAt: new Date(Date.now() + HOUR) }],
+    ['no window at all', {}],
+    ['a start now and an end a second away', { expiresAt: new Date(Date.now() + 1000) }],
+  ])('assignRole refuses %s and keeps the booked grant', async (_label, again) => {
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('banned', 'Banned'))
+    const booked = { expiresAt: new Date(Date.now() + 9 * HOUR), startsAt: new Date(Date.now() + HOUR) }
+    await adapter.assignRole('alice', 'banned', 'org-1', booked)
+    const before = stored(raw)
+
+    expect(await code(adapter.assignRole('alice', 'banned', 'org-1', again))).toBe('IAM_ASSIGN_GRANT_HELD')
+    expect(
+      await code(adapter.assignRoleMany([{ opts: again, roleId: 'banned', scope: 'org-1', subjectId: 'alice' }])),
+    ).toBe('IAM_ASSIGN_GRANT_HELD')
+    expect(stored(raw)).toEqual(before)
+  })
+
+  it('takes an exact repeat of the booked grant as done, and writes nothing', async () => {
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('banned', 'Banned'))
+    const booked = { expiresAt: new Date(Date.now() + 9 * HOUR), startsAt: new Date(Date.now() + HOUR) }
+    await adapter.assignRole('alice', 'banned', 'org-1', booked)
+    const before = stored(raw)
+
+    await adapter.assignRole('alice', 'banned', 'org-1', booked)
+    const written = await adapter.assignRoleMany([
+      { opts: booked, roleId: 'banned', scope: 'org-1', subjectId: 'alice' },
+    ])
+
+    expect({ rows: stored(raw), written }).toEqual({ rows: before, written: [] })
+  })
+
+  it('CONTROL: still writes a grant again once its end has passed', async () => {
+    const { db, raw } = makeEngine([])
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('banned', 'Banned'))
+    raw.exec(
+      `insert into iam_assignments (id, subject_id, role_id, scope, expires_at) values ('a1', 'alice', 'banned', 'org-1', ${Date.now() - 1000})`,
+    )
+    await adapter.assignRole('alice', 'banned', 'org-1')
+    expect(stored(raw)).toEqual([
+      { expires_at: null, role_id: 'banned', scope: 'org-1', starts_at: null, subject_id: 'alice' },
+    ])
+  })
+})
+
+describe('id columns that fold case, on the sqlite dialect, against a real SQLite engine', () => {
+  const NOCASE_ROLE_IDS_DDL = DDL.replace(
+    'create table iam_roles (\n  id text primary key not null,',
+    'create table iam_roles (\n  id text primary key not null collate nocase,',
+  ).replace('role_id text not null,', 'role_id text not null collate nocase,')
+  const NOCASE_POLICY_IDS_DDL = DDL.replace(
+    'create table iam_policies (\n  id text primary key not null,',
+    'create table iam_policies (\n  id text primary key not null collate nocase,',
+  )
+  const meta = (call: Promise<unknown>) =>
+    call.then(
+      () => 'resolved',
+      (err: unknown) => (hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') ? err.meta : (err as IamError).code),
+    )
+  const rows = (raw: DatabaseSync, table: string) => raw.prepare(`select * from ${table} order by rowid`).all()
+  const deny = (id: string): AccessControl.IPolicy<string, string, string> => ({
+    algorithm: 'deny-overrides',
+    id,
+    name: id,
+    rules: [{ actions: ['*'], conditions: { all: [] }, effect: 'deny', id: 'r1', priority: 0, resources: ['*'] }],
+  })
+  const allow = (id: string): AccessControl.IPolicy<string, string, string> => ({
+    algorithm: 'deny-overrides',
+    id,
+    name: id,
+    rules: [{ actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'r1', priority: 0, resources: ['*'] }],
+  })
+  const snapshot = (policies: unknown[], roles: unknown[]) => ({ policies, roles, schemaVersion: 1 }) as never
+
+  it('each DDL differs from the shipped one', () => {
+    expect([NOCASE_ROLE_IDS_DDL, NOCASE_POLICY_IDS_DDL].map((ddl) => ddl === DDL)).toEqual([false, false])
+  })
+
+  // SECURITY: the engine reads role ids exactly. A grant of SUSPENDED stored for the role kept as suspended was a grant
+  // of a role the engine does not have, so the deny on suspended never reached its holder.
+  it('refuses a grant of a role stored only under another case, and writes nothing', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_ROLE_IDS_DDL })
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('suspended', 'Suspended'))
+
+    expect({
+      batch: await meta(adapter.assignRoleMany([{ roleId: 'SUSPENDED', subjectId: 'alice' }])),
+      one: await meta(adapter.assignRole('alice', 'SUSPENDED')),
+      read: await adapter.getRole('SUSPENDED'),
+    }).toEqual({ batch: 'IAM_ROLE_NOT_FOUND', one: 'IAM_ROLE_NOT_FOUND', read: null })
+    expect(rows(raw, 'iam_assignments')).toEqual([])
+  })
+
+  it('refuses to save or delete a role under another case of a stored one, and keeps its inherits edges', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_ROLE_IDS_DDL })
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('billing', 'Billing'))
+    await adapter.saveRole({ ...role('admin', 'Admin'), inherits: ['billing'] })
+    const before = { grants: rows(raw, 'iam_assignments'), roles: rows(raw, 'iam_roles') }
+
+    expect({
+      deleted: await meta(adapter.deleteRole('BILLING')),
+      saved: await meta(adapter.saveRole(role('BILLING', 'Billing'))),
+    }).toEqual({
+      deleted: { name: 'id', reason: 'collides' },
+      saved: { name: 'id', reason: 'collides' },
+    })
+    expect({ grants: rows(raw, 'iam_assignments'), roles: rows(raw, 'iam_roles') }).toEqual(before)
+  })
+
+  // SECURITY: a replace import deleted the deny kept as p1 to save one as P1, and a merge of P1 and p1 kept whichever
+  // came last, the allow over the deny.
+  it.each(['merge', 'replace'] as const)(
+    'in %s mode, refuses two policy ids the column takes for one, or one and a stored id, before any write',
+    async (mode) => {
+      const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_POLICY_IDS_DDL })
+      const adapter = adapterFor('sqlite', db)
+      await adapter.savePolicy(deny('p1'))
+      const engine = new IamEngine({ adapter })
+      const before = rows(raw, 'iam_policies')
+
+      expect({
+        inSnapshot: await meta(engine.admin.import(snapshot([deny('p2'), allow('P2')], []), { mode })),
+        stored: await meta(engine.admin.import(snapshot([allow('P1')], []), { mode })),
+      }).toEqual({
+        inSnapshot: { name: 'policies[1].id', reason: 'collides', with: 'policies[0].id' },
+        stored: { name: 'policies[0].id', reason: 'collides', with: 'stored' },
+      })
+      expect(rows(raw, 'iam_policies')).toEqual(before)
+    },
+  )
+
+  it('refuses to save or delete a policy under another case of a stored one', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_POLICY_IDS_DDL })
+    const adapter = adapterFor('sqlite', db)
+    await adapter.savePolicy(deny('p1'))
+    const before = rows(raw, 'iam_policies')
+
+    expect({
+      deleted: await meta(adapter.deletePolicy('P1')),
+      read: await adapter.getPolicy('P1'),
+      saved: await meta(adapter.savePolicy(allow('P1'))),
+    }).toEqual({ deleted: { name: 'id', reason: 'collides' }, read: null, saved: { name: 'id', reason: 'collides' } })
+    expect(rows(raw, 'iam_policies')).toEqual(before)
+  })
+
+  // SECURITY: the engine matches a grant's scope to the request's exactly. A ban at ORG-1 the insert skipped for the
+  // grant kept at org-1 was reported done, and the check at ORG-1 never saw it.
+  it('refuses a grant at another case of a scope the subject already holds the role at, and writes nothing', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_SCOPE_DDL })
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('banned', 'Banned'))
+    await adapter.assignRole('alice', 'banned', 'org-1')
+    const before = rows(raw, 'iam_assignments')
+
+    expect({
+      batch: await meta(adapter.assignRoleMany([{ roleId: 'banned', scope: 'ORG-1', subjectId: 'alice' }])),
+      one: await meta(adapter.assignRole('alice', 'banned', 'ORG-1')),
+    }).toEqual({
+      batch: { name: 'scope', reason: 'collides' },
+      one: { name: 'scope', reason: 'collides' },
+    })
+    expect(rows(raw, 'iam_assignments')).toEqual(before)
+  })
+
+  // A column that folds the subject takes ALICE for alice on every read and write, so the two rows are one grant.
+  it('refuses a batch whose two spellings of one subject ask for different windows, before any write', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_SUBJECTS_DDL })
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+    await adapter.saveRole(role('viewer', 'Viewer'))
+
+    const err = await adapter
+      .assignRoleMany([
+        { roleId: 'viewer', subjectId: 'bob' },
+        { opts: { expiresAt: new Date(Date.now() + HOUR) }, roleId: 'editor', subjectId: 'alice' },
+        { roleId: 'editor', subjectId: 'ALICE' },
+      ])
+      .catch((e: unknown) => e)
+
+    expect({
+      code: (err as IamError).code,
+      meta: metaOf(err as IamError<'IAM_ASSIGN_GRANT_HELD'>, 'IAM_ASSIGN_GRANT_HELD'),
+    }).toEqual({ code: 'IAM_ASSIGN_GRANT_HELD', meta: { adapter: 'drizzle', fields: ['expiresAt'], index: 2 } })
+    expect(rows(raw, 'iam_assignments')).toEqual([])
+  })
+
+  it('takes two spellings of one subject with the same terms as one grant, and credits the first', async () => {
+    const { db, raw } = makeEngine([], undefined, { ddl: NOCASE_SUBJECTS_DDL })
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+
+    const written = await adapter.assignRoleMany([
+      { roleId: 'editor', subjectId: 'alice' },
+      { roleId: 'editor', subjectId: 'ALICE' },
+    ])
+
+    expect({ count: rows(raw, 'iam_assignments').length, written }).toEqual({ count: 1, written: [0] })
+  })
+
+  // SECURITY: an audit log that follows `changed` recorded nothing for a revoke the column matched in another case.
+  it('credits a revoke by another case of the subject with the grant it removed', async () => {
+    const { db } = makeEngine([], undefined, { ddl: NOCASE_SUBJECTS_DDL })
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+    await adapter.assignRole('alice', 'editor', 'org-1')
+
+    expect(await adapter.revokeRoleMany([{ roleId: 'editor', scope: 'org-1', subjectId: 'ALICE' }])).toEqual([0])
+  })
+})
+
+describe('a batch grant whose role is deleted while it writes, on SQLite without foreign keys', () => {
+  it('rejects with IAM_ROLE_NOT_FOUND and keeps no row of the batch, of the other roles either', async () => {
+    let armed = false
+    const { db, raw } = makeEngine(
+      [],
+      {
+        after: (sql) => {
+          if (!armed || !/^insert into "iam_assignments"/i.test(sql)) return
+          armed = false
+          raw.exec(`delete from iam_roles where id = 'viewer'`)
+        },
+      },
+      { foreignKeys: false },
+    )
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+    await adapter.saveRole(role('viewer', 'Viewer'))
+    await adapter.assignRole('carol', 'editor')
+    armed = true
+
+    const err = await adapter
+      .assignRoleMany([
+        { roleId: 'editor', subjectId: 'alice' },
+        { roleId: 'viewer', subjectId: 'alice' },
+        { roleId: 'editor', subjectId: 'bob' },
+      ])
+      .catch((e: unknown) => e)
+
+    expect((err as IamError).code).toBe('IAM_ROLE_NOT_FOUND')
+    expect(raw.prepare('select subject_id, role_id from iam_assignments order by rowid').all()).toEqual([
+      { role_id: 'editor', subject_id: 'carol' },
+    ])
+  })
+})
+
+describe('a batch larger than the bound parameters one SQLite statement takes, against a real SQLite engine', () => {
+  // node:sqlite takes 250,000 bound parameters; better-sqlite3 and bun:sqlite take SQLite's default, 32,766.
+  const DEFAULT_LIMIT: IGates = {
+    before: (_sql, params) => {
+      if (params.length > 32_766) throw new Error('too many SQL variables')
+    },
+  }
+
+  it('grants and revokes every row, and credits each', async () => {
+    const { db, raw } = makeEngine([], DEFAULT_LIMIT)
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+    const many = Array.from({ length: 5000 }, (_, i) => ({ roleId: 'editor', subjectId: `user-${i}` }))
+
+    const granted = await adapter.assignRoleMany(many)
+    const count = () => raw.prepare('select count(*) as n from iam_assignments').get()?.n
+    const afterGrant = count()
+    const revoked = await adapter.revokeRoleMany([...many, ...many, ...many])
+
+    expect({ afterGrant, granted: granted?.length, left: count(), revoked: revoked?.length }).toEqual({
+      afterGrant: 5000,
+      granted: 5000,
+      left: 0,
+      revoked: 5000,
+    })
+  }, 30_000)
+})
+
+describe('a batch revoke that holds a row with no scope and a narrower one, against a real SQLite engine', () => {
+  it('credits the row with no scope, which covers the narrower one, whichever comes first', async () => {
+    const { db } = makeEngine([])
+    const adapter = adapterFor('sqlite', db)
+    await adapter.saveRole(role('editor', 'Editor'))
+    await adapter.assignRole('alice', 'editor', 'org-1')
+
+    expect(
+      await adapter.revokeRoleMany([
+        { roleId: 'editor', scope: 'org-1', subjectId: 'alice' },
+        { roleId: 'editor', subjectId: 'alice' },
+      ]),
+    ).toEqual([1])
+  })
+})

@@ -3,7 +3,7 @@
 import { and, eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pg-proxy'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { IamError, metaOf } from '../../../core/errors'
+import { hasIamErrorCode, IamError, metaOf } from '../../../core/errors'
 import { type IamDrizzle, IamDrizzleAdapter } from '../index'
 import { iamAssignments, iamPolicies, iamRoles, iamSubjectAttrs } from '../pg'
 import { fakeSql } from './fake-sql'
@@ -31,7 +31,15 @@ function makeMock(json: 'native' | 'string' = 'native') {
   const colName = (c: unknown): string => (c as { __col: string }).__col
 
   const tableRefs = {
-    assignments: { id: col('id'), subjectId: col('subjectId'), roleId: col('roleId'), scope: col('scope') },
+    assignments: {
+      attributes: col('attributes'),
+      expiresAt: col('expiresAt'),
+      id: col('id'),
+      roleId: col('roleId'),
+      scope: col('scope'),
+      startsAt: col('startsAt'),
+      subjectId: col('subjectId'),
+    },
     roles: { id: col('id') },
   } as unknown as IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg'>['tables']
 
@@ -58,14 +66,28 @@ function makeMock(json: 'native' | 'string' = 'native') {
       select: () => ({
         from: (table: unknown) =>
           table === tableRefs.roles
-            ? { where: (c: { val?: unknown }) => ({ limit: () => Promise.resolve([{ id: c.val }]) }) }
+            ? {
+                where: (c: { val?: unknown }) => {
+                  const roles = Promise.resolve([{ id: c.val }])
+                  return { limit: () => roles, then: (ok: (v: unknown) => unknown) => roles.then(ok) }
+                },
+              }
             : buildSelect(),
       }),
       insert: () => ({
-        values: (data: Record<string, unknown>) => ({
+        values: (data: Record<string, unknown> | Record<string, unknown>[]) => ({
           onConflictDoNothing: () => {
-            assignments.push({ id: `a${assignments.length + 1}`, ...data })
-            return Promise.resolve()
+            const written: Row[] = []
+            for (const row of Array.isArray(data) ? data : [data]) {
+              const held = assignments.some(
+                (r) => r.subjectId === row.subjectId && r.roleId === row.roleId && (r.scope ?? null) === row.scope,
+              )
+              if (held) continue
+              const stored = { id: `a${assignments.length + 1}`, ...row }
+              assignments.push(stored)
+              written.push(stored)
+            }
+            return { returning: () => Promise.resolve(written), then: (ok: (v: unknown) => unknown) => ok(undefined) }
           },
         }),
       }),
@@ -209,6 +231,101 @@ describe('IamDrizzleAdapter assignment expiry', () => {
     const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
     await adapter.assignRole('sub-1', 'editor')
     expect(mock.assignments[0]).toMatchObject({ startsAt: null, expiresAt: null, attributes: null })
+  })
+})
+
+describe('IamDrizzleAdapter refuses grant options it cannot keep, before any write', () => {
+  const refusal = (call: Promise<unknown>) =>
+    call.then(
+      () => 'resolved',
+      (err: unknown) => {
+        const e = err as IamError
+        return { code: e.code, meta: e.meta }
+      },
+    )
+
+  // SECURITY: a table made before 5.6.0 has no window or bag columns. drizzle leaves out a value for a column the
+  // table lacks, so "admin for one hour" was stored as admin for good.
+  it.each([
+    ['an end', { expiresAt: new Date(Date.now() + HOUR) }, ['expiresAt']],
+    ['a start', { startsAt: new Date(Date.now() + HOUR) }, ['startsAt']],
+    ['a bag', { attributes: { risk: 1 } }, ['attributes']],
+  ])('refuses %s on a table without that column', async (_label, opts, fields) => {
+    const mock = makeMock()
+    const t = mock.config.tables.assignments as unknown as Record<string, unknown>
+    delete t.startsAt
+    delete t.expiresAt
+    delete t.attributes
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+    const expected = { code: 'IAM_ASSIGN_OPTIONS_UNSUPPORTED', meta: { adapter: 'drizzle', fields } }
+    expect(await refusal(adapter.assignRole('sub-1', 'editor', 'org-1', opts))).toEqual(expected)
+    expect(
+      await refusal(adapter.assignRoleMany([{ opts, roleId: 'editor', scope: 'org-1', subjectId: 'sub-1' }])),
+    ).toEqual(expected)
+    expect(mock.assignments).toEqual([])
+    // Without options the grant still works on such a table.
+    await adapter.assignRole('sub-1', 'editor')
+    expect(mock.assignments).toHaveLength(1)
+  })
+
+  // A grant's bag reaches conditions through scopedRoles only, so on a grant with no scope no read ever returned it.
+  it('refuses a bag on a grant with no scope', async () => {
+    const mock = makeMock()
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+    const opts = { attributes: { department: 'sales' } }
+    const expected = { code: 'IAM_ASSIGN_OPTIONS_UNSUPPORTED', meta: { adapter: 'drizzle', fields: ['attributes'] } }
+    expect(await refusal(adapter.assignRole('sub-1', 'editor', undefined, opts))).toEqual(expected)
+    expect(await refusal(adapter.assignRoleMany([{ opts, roleId: 'editor', subjectId: 'sub-1' }]))).toEqual(expected)
+    expect(mock.assignments).toEqual([])
+  })
+
+  // Postgres refused a bound past 9999 with "time zone displacement out of range", MySQL with "Incorrect datetime
+  // value", and under a permissive sql_mode MySQL stored a zero date.
+  it.each([
+    ['an end past year 9999', { expiresAt: new Date('+010000-01-01T00:00:00.000Z') }, 'expiresAt'],
+    ['a start before year 1', { startsAt: new Date('-000001-12-31T00:00:00.000Z') }, 'startsAt'],
+  ])('refuses %s with the field named', async (_label, opts, field) => {
+    const mock = makeMock()
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+    expect(await refusal(adapter.assignRole('sub-1', 'editor', 'org-1', opts))).toEqual({
+      code: 'IAM_ASSIGN_WINDOW_INVALID_DATE',
+      meta: { adapter: 'drizzle', field },
+    })
+    expect(mock.assignments).toEqual([])
+  })
+
+  it('CONTROL: takes the last millisecond of year 9999', async () => {
+    const mock = makeMock()
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+    await adapter.assignRole('sub-1', 'editor', 'org-1', { expiresAt: new Date('9999-12-31T23:59:59.999Z') })
+    expect(mock.assignments).toHaveLength(1)
+  })
+
+  // A column of your own that keeps whole seconds moves a bound to its second, and a SQLite ban lifted up to 999 ms early.
+  it('refuses a bound a column that keeps whole seconds would move, and takes a whole second', async () => {
+    const mock = makeMock()
+    const t = mock.config.tables.assignments as unknown as Record<string, unknown>
+    t.expiresAt = { __col: 'expiresAt', mode: 'timestamp' }
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+    const whole = Math.floor(Date.now() / 1000) * 1000 + HOUR
+    expect(await refusal(adapter.assignRole('sub-1', 'editor', 'org-1', { expiresAt: new Date(whole + 1) }))).toEqual({
+      code: 'IAM_ASSIGN_WINDOW_INVALID_DATE',
+      meta: { adapter: 'drizzle', field: 'expiresAt' },
+    })
+    expect(mock.assignments).toEqual([])
+    await adapter.assignRole('sub-1', 'editor', 'org-1', { expiresAt: new Date(whole) })
+    expect(mock.assignments).toHaveLength(1)
+  })
+
+  // A JSON body or plain JS caller can send `attributes: null`. It wrote the grant, then threw, and every retry threw.
+  it('takes attributes: null as no bag, and a repeat as done', async () => {
+    const mock = makeMock()
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+    const opts = { attributes: null } as never
+    await adapter.assignRole('sub-1', 'editor', 'org-1', opts)
+    await adapter.assignRole('sub-1', 'editor', 'org-1', opts)
+    expect(await adapter.assignRoleMany([{ opts, roleId: 'editor', scope: 'org-1', subjectId: 'sub-1' }])).toEqual([])
+    expect(mock.assignments).toMatchObject([{ attributes: null, roleId: 'editor', scope: 'org-1' }])
   })
 })
 
@@ -830,6 +947,85 @@ describe('the Postgres schema reads a grant bound as the instant it holds', () =
       const adapter = adapterReading('05/01/2027 00:00:00 UTC')
       await expect(adapter.getSubjectRoles('alice')).rejects.toThrow('IAM_DRIZZLE_TIMESTAMP_UNREADABLE')
       await expect(adapter.getSubjectGrantBoundary('alice')).rejects.toThrow('IAM_DRIZZLE_TIMESTAMP_UNREADABLE')
+    })
+
+    // A write that landed and then failed on reading a bound back told the admin a revoke or a grant failed, with no
+    // event, though the row was gone or stored.
+    it('lands a revoke and a grant under a DateStyle it cannot read, and reports each as done', async () => {
+      const german = '05.01.2027 00:00:00 UTC'
+      /** The grant as the session prints it, by column name. */
+      const grant: Record<string, unknown> = {
+        attributes: null,
+        created_at: german,
+        created_by: null,
+        expires_at: german,
+        id: 'a1',
+        role_id: 'editor',
+        scope: null,
+        starts_at: german,
+        subject_id: 'alice',
+        updated_at: german,
+        updated_by: null,
+      }
+      const columnsOf = (list: string) => list.split(', ').map((c) => c.replace(/^.*"(\w+)"$/, '$1'))
+      let readsOfGrants = 0
+      const db = drizzle(async (query) => {
+        if (/^select .* from "iam_roles"/.test(query)) {
+          return { rows: [['editor', 'Editor', null, '[]', '[]', null, null, null, null, 'x', 'x']] }
+        }
+        if (/^select .* from "iam_assignments"/.test(query)) {
+          // No grant before the insert; any read after it finds the grant, with its bounds as the session prints them.
+          readsOfGrants++
+          const list = /^select (.*) from "iam_assignments"/.exec(query)?.[1] ?? ''
+          return { rows: readsOfGrants === 1 ? [] : [columnsOf(list).map((c) => grant[c])] }
+        }
+        const returning = / returning (.*)$/.exec(query)?.[1]
+        if (returning !== undefined) return { rows: [columnsOf(returning).map((c) => grant[c])] }
+        return { rows: [] }
+      })
+      const adapter = new IamDrizzleAdapter({
+        db,
+        dialect: 'pg',
+        ops: { and, eq },
+        tables: { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles },
+      })
+
+      expect(await adapter.revokeRoleMany([{ roleId: 'editor', subjectId: 'alice' }])).toEqual([0])
+      await expect(adapter.assignRole('alice', 'editor')).resolves.toBeUndefined()
+    })
+
+    // SECURITY: a `uuid` scope column of your own keeps a scope in lower case, and the engine matches scopes exactly, so
+    // a ban granted at the scope as the app spells it was stored, reported done, and never applied.
+    it('deletes and refuses a grant RETURNING names at another spelling of its scope', async () => {
+      const asked = '0190E4F2-0000-7000-8000-00000000000A'
+      const statements: string[] = []
+      const db = drizzle(async (query, params) => {
+        statements.push(query)
+        if (/^select .* from "iam_roles"/.test(query)) {
+          return { rows: [['editor', 'Editor', null, '[]', '[]', null, null, null, null, 'x', 'x']] }
+        }
+        if (/^insert into "iam_assignments"/.test(query)) {
+          expect(params).toContain(asked)
+          return { rows: [['a1', 'editor', asked.toLowerCase(), 'alice']] }
+        }
+        return { rows: [] }
+      })
+      const adapter = new IamDrizzleAdapter({
+        db,
+        dialect: 'pg',
+        ops: { and, eq },
+        tables: { assignments: iamAssignments, attrs: iamSubjectAttrs, policies: iamPolicies, roles: iamRoles },
+      })
+
+      const err = await adapter.assignRole('alice', 'editor', asked).catch((e: unknown) => e)
+
+      expect(hasIamErrorCode(err, 'IAM_ENGINE_PARAM_INVALID') && err.meta).toEqual({
+        name: 'scope',
+        reason: 'collides',
+      })
+      expect(statements.filter((q) => q.startsWith('delete'))).toEqual([
+        'delete from "iam_assignments" where "iam_assignments"."id" = $1',
+      ])
     })
 
     it('reads a grant that never ends as live on bun-sql', async () => {

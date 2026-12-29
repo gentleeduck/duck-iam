@@ -15,17 +15,20 @@ function makeDb(): { db: IamDrizzle.AnyDrizzleDb; rows: Row[] } {
     delete: () => ({ where: () => Promise.resolve() }),
     insert: () => ({
       values: (data: Row) => ({
-        onConflictDoNothing: () => {
-          rows.push(data)
-          return Promise.resolve()
-        },
+        // The insert lands and names the grant, as `RETURNING` does on Postgres and SQLite.
+        onConflictDoNothing: () => ({
+          returning: () => {
+            rows.push(data)
+            return Promise.resolve([data])
+          },
+        }),
       }),
     }),
     // Every role is stored, under the id asked for, since `assignRole` refuses a grant of one that is not.
     select: () => ({
       from: (table: unknown) => ({
         where: (cond: { val?: unknown }) =>
-          table === TABLES.roles ? { limit: () => Promise.resolve([{ id: cond.val }]) } : Promise.resolve([]),
+          table === TABLES.roles ? Promise.resolve([{ id: cond.val }]) : Promise.resolve([]),
       }),
     }),
     update: () => ({ set: () => ({ where: () => Promise.resolve() }) }),
@@ -34,7 +37,12 @@ function makeDb(): { db: IamDrizzle.AnyDrizzleDb; rows: Row[] } {
 }
 
 const TABLES = {
-  assignments: { roleId: { __col: 'roleId' }, scope: { __col: 'scope' }, subjectId: { __col: 'subjectId' } },
+  assignments: {
+    attributes: { __col: 'attributes' },
+    roleId: { __col: 'roleId' },
+    scope: { __col: 'scope' },
+    subjectId: { __col: 'subjectId' },
+  },
   attrs: {},
   policies: {},
   roles: {},

@@ -20,7 +20,14 @@ function makeMock(ops?: Partial<IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg'
   }
 
   const tableRefs = {
-    assignments: { id: col('id'), roleId: col('roleId'), scope: col('scope'), subjectId: col('subjectId') },
+    assignments: {
+      expiresAt: col('expiresAt'),
+      id: col('id'),
+      roleId: col('roleId'),
+      scope: col('scope'),
+      startsAt: col('startsAt'),
+      subjectId: col('subjectId'),
+    },
     attrs: { data: col('data'), subjectId: col('subjectId') },
     policies: { id: col('id') },
     roles: { id: col('id') },
@@ -33,13 +40,16 @@ function makeMock(ops?: Partial<IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg'
         values: (data: Record<string, unknown> | Record<string, unknown>[]) => {
           inserted.push(data)
           return {
+            // The insert lands and names each grant, as `RETURNING` does on Postgres and SQLite.
             onConflictDoNothing: () => ({
-              returning: () => Promise.resolve([]),
+              returning: () => Promise.resolve(Array.isArray(data) ? data : [data]),
               then: (onFulfilled: (v: unknown) => unknown) => Promise.resolve(undefined).then(onFulfilled),
             }),
             onConflictDoUpdate: ({ set }: { set: Record<string, unknown> }) => {
               updated.push(set)
-              return Promise.resolve()
+              // The row written, as `RETURNING` names it; a policy or role upsert asks for it.
+              const done = Promise.resolve()
+              return { returning: () => Promise.resolve([{ id: 'written' }]), then: done.then.bind(done) }
             },
           }
         },
@@ -51,7 +61,8 @@ function makeMock(ops?: Partial<IamDrizzle.IConfig<IamDrizzle.AnyDrizzleDb, 'pg'
         from: (table: unknown) => ({
           where: (cond: { val?: unknown } | undefined) => ({
             limit: () => Promise.resolve(table === tableRefs.roles ? [{ id: cond?.val }] : []),
-            then: (onFulfilled: (v: unknown[]) => unknown) => Promise.resolve([]).then(onFulfilled),
+            then: (onFulfilled: (v: unknown[]) => unknown) =>
+              Promise.resolve(table === tableRefs.roles ? [{ id: cond?.val }] : []).then(onFulfilled),
           }),
         }),
       }),

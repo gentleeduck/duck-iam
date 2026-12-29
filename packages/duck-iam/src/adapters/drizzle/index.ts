@@ -203,6 +203,40 @@ function boundMs(value: Date | string | number | null | undefined): number | nul
  */
 const BOUNDARY_SLACK_MS = 1000
 
+/**
+ * The first instant a grant bound may name, 0001-01-01T00:00:00Z, and the first one past the last, 10000-01-01T00:00:00Z.
+ * Postgres, MySQL and every SQLite text form keep years 1 to 9999 only: Postgres refused a later bound with "time zone
+ * displacement out of range", MySQL with "Incorrect datetime value" or, outside strict mode, stored a zero date.
+ */
+const FIRST_BOUND_MS = -62_135_596_800_000
+const PAST_LAST_BOUND_MS = 253_402_300_800_000
+
+/**
+ * Bound parameters one statement may carry: SQLite's default `SQLITE_MAX_VARIABLE_NUMBER`, which better-sqlite3 and
+ * bun:sqlite keep, and the 65,535 of the Postgres and MySQL protocols.
+ */
+const PARAMS_PER_STATEMENT: Readonly<Record<'pg' | 'mysql' | 'sqlite', number>> = {
+  mysql: 65_535,
+  pg: 65_535,
+  sqlite: 32_766,
+}
+
+/**
+ * Grants one batch `DELETE` names. SQLite parses `a or b or ...` as a tree as deep as its terms, and refuses one deeper
+ * than 1,000 with "Expression tree is too large".
+ */
+const GRANTS_PER_DELETE = 250
+
+/** Ids one statement that compares them as a column does carries: see `IamDrizzleAdapter._foldedTogether`. */
+const IDS_PER_FOLD = 15_000
+
+/** `items` in runs of at most `size`, in order. */
+function chunksOf<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = []
+  for (let at = 0; at < items.length; at += size) out.push(items.slice(at, at + size))
+  return out
+}
+
 /** A JSON column's value: parsed when the driver returned it as a string (SQLite, or `'string'` mode); passed through when it arrived native (`jsonb`/`json`). */
 function readJsonColumn(value: unknown): unknown {
   return typeof value === 'string' ? JSON.parse(value) : value
@@ -278,16 +312,6 @@ function longerThan(value: string, limit: number): boolean {
   return value.length > limit && [...value].length > limit
 }
 
-/** Whether an assignment row is exactly `(subjectId, roleId, scope)`, an `undefined` scope being the unscoped grant. */
-function isGrantAt(
-  row: IamDrizzle.AssignmentRow,
-  subjectId: string,
-  roleId: string,
-  scope: string | undefined,
-): boolean {
-  return grantSpelledOtherIn(row, subjectId, roleId, scope, 'scope') === undefined
-}
-
 /**
  * How a grant row's ids are matched to the asked ones. `'exact'`, for a read and a grant, wants the very ids.
  * `'as-kept'`, for a scope move, also takes them as a store that keeps text as UTF-8 keeps them, since the move's
@@ -344,7 +368,7 @@ function unchangedOnDuplicate(table: IamDrizzle.DrizzleTable): Record<string, SQ
 }
 
 /** One assignment row as read back from a `RETURNING` clause. `null` is the unscoped row, as the column stores it. */
-type ReturnedTriple = { roleId: string; scope: string | null; subjectId: string }
+type ReturnedTriple = { id?: unknown; roleId: string; scope: string | null; subjectId: string }
 
 /**
  * Reads the identifying columns out of untyped `RETURNING` rows.
@@ -370,7 +394,8 @@ function returnedTriples(returned: unknown): ReturnedTriple[] {
     if (!('subjectId' in row) || !('roleId' in row)) continue
     const { roleId, subjectId } = row
     if (typeof subjectId !== 'string' || typeof roleId !== 'string') continue
-    triples.push({ roleId, scope: 'scope' in row && typeof row.scope === 'string' ? row.scope : null, subjectId })
+    const scope = 'scope' in row && typeof row.scope === 'string' ? row.scope : null
+    triples.push({ ...('id' in row && { id: row.id }), roleId, scope, subjectId })
   }
   return triples
 }
@@ -425,10 +450,13 @@ export class IamDrizzleAdapter<
   private readonly _json: 'native' | 'string'
   private readonly _dialect: 'pg' | 'mysql' | 'sqlite'
   /**
-   * Whether the ids of a row read back are compared again in JavaScript: on MySQL only.
+   * Whether the subject id of a row read back is compared again in JavaScript: on MySQL only.
    * SECURITY: MySQL's default collations fold case and accents, and tables made before 6.0.1 still have one. Postgres
-   * and SQLite compare as the column does: the shipped `text` exactly, and a type of your own such as `citext` or
-   * `collate nocase` the same way for reads, writes and deletes, so its rows are taken as the database answers them.
+   * and SQLite compare a subject as the column does: the shipped `text` exactly, and a type of your own such as
+   * `citext` or `collate nocase` the same way for reads, writes and deletes, so its rows are taken as the database
+   * answers them. Policy and role ids and grant scopes are compared again on every dialect: the engine matches a grant's
+   * role and scope to its roles and to the request exactly, so a grant stored under another spelling of either never
+   * applied.
    */
   private readonly _exactIds: boolean
   private readonly _reportPolicyError: (err: Error, rowId: string, kind?: IamRowReportKind) => void
@@ -468,7 +496,10 @@ export class IamDrizzleAdapter<
    * NOTE: MySQL reads first instead of `onDuplicateKeyUpdate`, which fires on any unique index and could overwrite
    * another row.
    * SECURITY: on MySQL only a row holding exactly that id is updated. A table that still folds case answers `ADMIN`
-   * with the row of `admin`, and the write is refused rather than saved over it or stored next to it.
+   * with the row of `admin`, and the write is refused rather than saved over it or stored next to it. A policy or role
+   * id is refused so on Postgres and SQLite too, in the same statement: `ON CONFLICT` on a `citext` or `collate nocase`
+   * key saved `P1` over the deny kept as `p1`. The update there holds only while the stored id is the very text
+   * written, and an upsert that wrote no row is refused.
    */
   private async _upsert(
     table: IamDrizzle.DrizzleTable,
@@ -479,7 +510,13 @@ export class IamDrizzleAdapter<
   ) {
     const target: SQLWrapper = table[key]
     if (this._dialect !== 'mysql') {
-      await this._db.insert(table).values(values).onConflictDoUpdate({ target, set })
+      const upsert = this._db.insert(table).values(values)
+      if (key !== 'id') return void (await upsert.onConflictDoUpdate({ target, set }))
+      // `where`, not `setWhere`: the peer range starts before drizzle named it so.
+      const kept: unknown[] = await upsert
+        .onConflictDoUpdate({ set, target, where: this._isExcludedText(table.id) })
+        .returning({ id: table.id })
+      if (kept.length === 0) iamRefuseOtherSpelling('id')
       return
     }
     if ((await this._selectExact(table, key, id, 'refuse')) !== undefined) {
@@ -487,6 +524,16 @@ export class IamDrizzleAdapter<
     } else {
       await this._db.insert(table).values(values)
     }
+  }
+
+  /**
+   * Holds, in an `ON CONFLICT DO UPDATE`, while `column` of the stored row is the very text of the row the insert
+   * proposed: Postgres compares the two as text under `"C"`, SQLite under `binary`.
+   */
+  private _isExcludedText(column: SQLWrapper & { name: string }): SQL {
+    const proposed = sql`excluded.${sql.identifier(column.name)}`
+    if (this._dialect === 'pg') return sql`${column}::text collate "C" = ${proposed}::text collate "C"`
+    return sql`${column} = ${proposed} collate binary`
   }
 
   /**
@@ -509,8 +556,9 @@ export class IamDrizzleAdapter<
   }
   /**
    * The row whose `key` column, the table's primary key, holds `value`.
-   * SECURITY: on MySQL it must hold exactly `value`. A table that still folds case and accents answers `ALICE` with the
-   * row of `alice`, so the rows are compared again. A row of another spelling, by `otherSpelling`:
+   * SECURITY: it must hold exactly `value` on MySQL, and for a policy or role id on every dialect. A column that folds
+   * case, as MySQL's default collations, `citext` or `collate nocase` do, answers `ALICE` with the row of `alice`, so the
+   * rows are compared again. A row of another spelling, by `otherSpelling`:
    * - `'skip'`: is left out, for a read where no row means no role or policy.
    * - `'refuse-alone'`: throws when no exact row is stored, for the attribute read. As no row, the bag would lose the
    *   attribute a deny tests.
@@ -526,7 +574,7 @@ export class IamDrizzleAdapter<
     otherSpelling: 'skip' | 'refuse-alone' | 'refuse',
   ): Promise<T | undefined> {
     const query = this._db.select().from(table).where(this._eq(table[key], value))
-    if (!this._exactIds) {
+    if (!this._exactIds && key === 'subjectId') {
       const first: T[] = await query.limit(1)
       return first[0]
     }
@@ -665,11 +713,15 @@ export class IamDrizzleAdapter<
    * SECURITY: a save refuses an id while another spelling of it is stored, so an import that brought `p1` and `P1`, or
    * `EDITOR` where `editor` was stored, stopped at that save with the rows before it written. `engine.admin.import`
    * asks it before its first write.
-   * PERF: two statements a kind, only on MySQL. Postgres and SQLite compare ids as their column does, exactly in the
-   * shipped schema.
+   * On Postgres and SQLite the database compares them with the column's own `=`, as its writes do: a `citext` or
+   * `collate nocase` id column of your own keeps `p1` and `P1` as one. A replace import deleted the deny kept as `p1`
+   * to save an allow as `P1`, and a merge of both kept the last.
+   * PERF: two statements a kind, for every `IDS_PER_FOLD` ids, at an import only.
    */
   async idsKeptAsOne(kind: 'policy' | 'role', ids: readonly string[]): Promise<IamAdapter.IIdsKeptAsOne | undefined> {
-    if (!this._exactIds || ids.length === 0) return undefined
+    if (ids.length === 0) return undefined
+    if (!this._exactIds)
+      return await this._idsKeptAsOneByColumn(kind === 'policy' ? this._t.policies : this._t.roles, ids)
     if (!this._charsetOk) await this._assertCharset()
     const table = kind === 'policy' ? this._t.policies : this._t.roles
     const column = await this._readCollation(table, 'id')
@@ -700,6 +752,91 @@ export class IamDrizzleAdapter<
     return first === undefined ? undefined : { index: first, with: 'stored' }
   }
 
+  /** {@link IamDrizzleAdapter.idsKeptAsOne} on Postgres and SQLite, with the id column's own comparison. */
+  private async _idsKeptAsOneByColumn(
+    table: IamDrizzle.DrizzleTable,
+    ids: readonly string[],
+  ): Promise<IamAdapter.IIdsKeptAsOne | undefined> {
+    const groups = await this._foldedTogether(table, table.id, ids)
+    for (const [index, first] of groups.entries()) if (first !== index) return { index, with: first }
+    let first: number | undefined
+    for (const part of chunksOf([...ids.entries()], IDS_PER_FOLD)) {
+      const stored: { i: unknown; id: unknown }[] = await this._db
+        .select({ i: sql`t.i`, id: table.id })
+        .from(sql`(${this._asColumnRows(table, table.id, part)}) as t`)
+        .innerJoin(table, sql`${table.id} = t.v`)
+      for (const row of stored) {
+        const index = Number(row.i)
+        const asked = ids[index]
+        if (asked === undefined || iamIsSameStoredId(row.id, asked)) continue
+        if (first === undefined || index < first) first = index
+      }
+    }
+    return first === undefined ? undefined : { index: first, with: 'stored' }
+  }
+
+  /**
+   * `entries`, each an index and a text, as a derived table of `v`, the text, and `i`, its index, where `v` has the type
+   * and collation of `column`: the first branch selects `column` and no row. Postgres and SQLite then compare `v` as
+   * they compare the column, a `citext`, `collate nocase` or `uuid` one included.
+   * NOTE: SQLite takes at most 500 terms in a compound `SELECT`, and any number of `VALUES` rows.
+   */
+  private _asColumnRows(
+    table: IamDrizzle.DrizzleTable,
+    column: SQLWrapper,
+    entries: readonly (readonly [index: number, text: string])[],
+  ): SQL {
+    const head = sql`select ${column} as v, -1 as i from ${table} where 1 = 0`
+    if (this._dialect === 'sqlite') {
+      const rows = entries.map(([index, text]) => sql`(${text}, ${sql.raw(String(index))})`)
+      return sql`${head} union all values ${sql.join(rows, sql`, `)}`
+    }
+    const rows = entries.map(([index, text]) => sql`select ${text}, ${sql.raw(String(index))}`)
+    return sql`${head} union all ${sql.join(rows, sql` union all `)}`
+  }
+
+  /**
+   * For each of `texts`, the first index of a text `column` of `table` takes for the same value, its own when none, as
+   * Postgres and SQLite compare under the column's type and collation.
+   * PERF: one statement for up to `IDS_PER_FOLD` texts; past that, one for each pair of runs of that many.
+   */
+  private async _foldedTogether(
+    table: IamDrizzle.DrizzleTable,
+    column: SQLWrapper,
+    texts: readonly string[],
+  ): Promise<number[]> {
+    const parent = texts.map((_, i) => i)
+    const root = (i: number): number => {
+      let at = i
+      while (parent[at] !== at) at = parent[at] ?? at
+      return at
+    }
+    const runs = chunksOf([...texts.entries()], IDS_PER_FOLD)
+    const pairs: [number, number][] = runs.length === 1 ? [[0, 0]] : []
+    for (let a = 0; a < runs.length; a++) for (let b = a + 1; b < runs.length; b++) pairs.push([a, b])
+    for (const [a, b] of pairs) {
+      const entries = a === b ? (runs[a] ?? []) : [...(runs[a] ?? []), ...(runs[b] ?? [])]
+      const found: { g: unknown; i: unknown }[] = await this._db
+        .select({ g: sql`g`, i: sql`i` })
+        .from(
+          sql`(select i, dense_rank() over (order by v) as g, count(*) over (partition by v) as n from (${this._asColumnRows(table, column, entries)}) as t) as w`,
+        )
+        .where(sql`n > 1`)
+      const firstOf = new Map<string, number>()
+      for (const row of found) {
+        const i = Number(row.i)
+        const first = firstOf.get(String(row.g))
+        if (first === undefined) {
+          firstOf.set(String(row.g), i)
+          continue
+        }
+        const [x, y] = [root(first), root(i)]
+        if (x !== y) parent[Math.max(x, y)] = Math.min(x, y)
+      }
+    }
+    return texts.map((_, i) => root(i))
+  }
+
   /**
    * On MySQL, refuses a batch that grants to two subject ids the subject column takes for one, as `alice` and `ALICE`,
    * before anything is written. The database compares them, under the column's own collation.
@@ -726,8 +863,10 @@ export class IamDrizzleAdapter<
   }
 
   /**
-   * After an insert, checks the grant it was to store. On MySQL a grant missing then was skipped for another spelling
-   * of it at the same key, as `ORG-1` for `org-1`, and is refused with the id spelled otherwise.
+   * After an insert that skipped the grant, checks the grant stored at its key. One missing then was skipped for
+   * another spelling of it at the same key, as `ORG-1` for `org-1`, and is refused with the id spelled otherwise.
+   * SECURITY: on every dialect. The engine matches a grant's role and scope exactly, so a ban at `ORG-1` the insert
+   * skipped for the grant at `org-1` was reported done, and a check at `ORG-1` never saw it.
    */
   private async _checkStoredGrant(
     subjectId: string,
@@ -737,19 +876,9 @@ export class IamDrizzleAdapter<
     now: number,
     index?: number,
   ): Promise<void> {
-    const rows: IamDrizzle.AssignmentRow[] = await this._db
-      .select()
-      .from(this._t.assignments)
-      .where(
-        this._and(this._eq(this._t.assignments.subjectId, subjectId), this._eq(this._t.assignments.roleId, roleId)),
-      )
-    const stored = rows.find((r) =>
-      this._exactIds ? isGrantAt(r, subjectId, roleId, scope) : (r.scope ?? undefined) === scope,
-    )
-    if (stored) return this._refuseHeldOtherwise(stored, opts, now, index)
-    if (!this._exactIds) return
-    const spelled = rows.map((r) => grantSpelledOtherIn(r, subjectId, roleId, scope, 'scope'))
-    iamRefuseOtherSpelling(spelled.find((name) => name !== 'scope') ?? spelled[0] ?? 'subjectId')
+    const found = await this._findAssignment(subjectId, roleId, scope)
+    if (found.row) return this._refuseHeldOtherwise(found.row, opts, now, index)
+    iamRefuseOtherSpelling(found.otherSpelling ?? 'subjectId')
   }
 
   /**
@@ -841,9 +970,37 @@ export class IamDrizzleAdapter<
     this._assertFits(t.roleId, 'roleId', roleId)
     this._assertFits(t.scope, 'scope', scope)
     this._assertActorFits(t, opts?.actor)
+    this._assertTermsKept(scope, opts)
     if (opts?.attributes != null) {
       iamAssertAttributesParam('drizzle', subjectId, opts.attributes)
       if (this._keepsMysqlJson(t.attributes)) iamAssertAttributeNumbersKept('drizzle', subjectId, opts.attributes)
+    }
+  }
+
+  /**
+   * Refuses, before any write, a window or a bag the assignments table cannot keep as asked:
+   * - `IAM_ASSIGN_OPTIONS_UNSUPPORTED` for a bound or a bag whose column the table lacks, and for a bag on a grant with
+   *   no scope.
+   * - `IAM_ASSIGN_WINDOW_INVALID_DATE` for a bound outside years 1 to 9999, or between two instants a column of your own
+   *   keeps, as whole seconds: see {@link boundUnitMs}.
+   * SECURITY: drizzle leaves out a value for a column the table lacks, so on a table made before 5.6.0 "admin for one
+   * hour" was stored as admin for good. A column that keeps whole seconds moved a ban's end up to 999 ms earlier. A
+   * grant's bag reaches conditions through `scopedRoles` only, so on a grant with no scope no read ever returned it.
+   */
+  private _assertTermsKept(scope: string | undefined, opts: IamAdapter.IAssignOptions | undefined): void {
+    if (opts === undefined) return
+    const t = this._t.assignments
+    const fields: ('startsAt' | 'expiresAt' | 'attributes')[] = []
+    if (opts.startsAt != null && t.startsAt === undefined) fields.push('startsAt')
+    if (opts.expiresAt != null && t.expiresAt === undefined) fields.push('expiresAt')
+    if (opts.attributes != null && (t.attributes === undefined || scope === undefined)) fields.push('attributes')
+    if (fields.length > 0) throwIamError('IAM_ASSIGN_OPTIONS_UNSUPPORTED', { adapter: 'drizzle', fields })
+    for (const field of ['startsAt', 'expiresAt'] as const) {
+      const at = opts[field]?.getTime()
+      if (at === undefined) continue
+      if (at < FIRST_BOUND_MS || at >= PAST_LAST_BOUND_MS || at % boundUnitMs(t[field], this._dialect) !== 0) {
+        throwIamError('IAM_ASSIGN_WINDOW_INVALID_DATE', { adapter: 'drizzle', field })
+      }
     }
   }
 
@@ -962,25 +1119,56 @@ export class IamDrizzleAdapter<
   }
 
   /**
-   * The one assignment row at `(subjectId, roleId, scope)`, or `undefined`.
-   * NOTE: scoped in JS, not SQL: without `ops.isNull` no query can match an unscoped row, and an assignment must
-   * work without that op. On MySQL the ids are compared again, for the reason {@link IamDrizzleAdapter._selectExact}
-   * gives.
+   * The one assignment row at `(subjectId, roleId, scope)` in `row`, and in `otherSpelling` the parameter another row
+   * at that key spells otherwise, as the columns compare: a role or a scope, and on MySQL a subject.
+   * NOTE: an unscoped row is told apart in JS, not SQL: without `ops.isNull` no query can match one, and an assignment
+   * must work without that op. A scope is compared in SQL too, so the rows are those the grant's key takes for it.
+   * SECURITY: the role and the scope must be exact on every dialect, and the subject on MySQL, for the reasons
+   * {@link IamDrizzleAdapter._exactIds} gives. An insert skips a grant whose key holds another spelling of it.
    */
   private async _findAssignment(
     subjectId: string,
     roleId: string,
     scope: string | undefined,
-  ): Promise<IamDrizzle.AssignmentRow | undefined> {
+  ): Promise<{ readonly row?: IamDrizzle.AssignmentRow; readonly otherSpelling?: string }> {
+    const t = this._t.assignments
+    const keys = [this._eq(t.subjectId, subjectId), this._eq(t.roleId, roleId)]
+    if (scope !== undefined) keys.push(this._eq(t.scope, scope))
     const rows: IamDrizzle.AssignmentRow[] = await this._db
       .select()
-      .from(this._t.assignments)
-      .where(
-        this._and(this._eq(this._t.assignments.subjectId, subjectId), this._eq(this._t.assignments.roleId, roleId)),
-      )
-    return rows.find((r) =>
-      this._exactIds ? isGrantAt(r, subjectId, roleId, scope) : (r.scope ?? undefined) === scope,
-    )
+      .from(t)
+      .where(this._and(...keys))
+    let otherSpelling: string | undefined
+    for (const row of rows) {
+      if (scope === undefined && row.scope != null) continue
+      const spelled = this._grantSpelledOtherIn(row, subjectId, roleId, scope)
+      if (spelled === undefined) return { row }
+      if (otherSpelling === undefined || otherSpelling === 'scope') otherSpelling = spelled
+    }
+    return { otherSpelling }
+  }
+
+  /** {@link grantSpelledOtherIn} with the subject left to the column on Postgres and SQLite, as `_exactIds` says. */
+  private _grantSpelledOtherIn(
+    row: IamDrizzle.AssignmentRow,
+    subjectId: string,
+    roleId: string,
+    scope: string | undefined,
+  ): string | undefined {
+    if (this._exactIds) return grantSpelledOtherIn(row, subjectId, roleId, scope, 'scope')
+    if (!iamIsExactId(row.roleId, roleId)) return 'roleId'
+    return (row.scope ?? undefined) === scope ? undefined : 'scope'
+  }
+
+  /**
+   * Whether a grant's end has passed at `now`. A grant whose start is still ahead has not ended: it is held, as an
+   * active one is.
+   * SECURITY: taken for an elapsed one, a ban booked from next Monday was deleted and written again with whatever
+   * window the next call named, so a one-second ban replaced it.
+   */
+  private _hasEnded(row: IamDrizzle.AssignmentRow, now: number): boolean {
+    const expiresAt = boundMs(row.expiresAt)
+    return expiresAt !== null && now >= expiresAt
   }
 
   /**
@@ -1044,13 +1232,13 @@ export class IamDrizzleAdapter<
 
   /**
    * Removes a policy by ID.
-   * SECURITY: on MySQL the delete is refused while a policy of another spelling is stored, even next to this one. Its
-   * `WHERE` compares as the column does, so it would remove that policy too, and it may be the deny. See
+   * SECURITY: the delete is refused while a policy of another spelling is stored, even next to this one. Its `WHERE`
+   * compares as the column does, so it would remove that policy too, and it may be the deny. See
    * {@link IamDrizzleAdapter._selectExact}.
    */
   async deletePolicy(id: string): Promise<void> {
     if (!this._charsetOk) await this._assertCharset()
-    if (this._exactIds) await this._selectExact(this._t.policies, 'id', id, 'refuse')
+    await this._selectExact(this._t.policies, 'id', id, 'refuse')
     const policy = await this._asListed(this._t.policies, 'id', id)
     if (policy.loose) await this._assertOneForm(this._t.policies, policy.where, [['id', 'id']])
     await this._db.delete(this._t.policies).where(policy.where)
@@ -1155,13 +1343,13 @@ export class IamDrizzleAdapter<
    * the role, so a grant stored meanwhile goes as well. One stored later finds the role gone: see `_refuseIfRoleGone`.
    * WARN: inside a transaction of yours, another connection sees the role until it commits, so without the key a grant
    * stored meanwhile can outlive it. Delete roles outside one there.
-   * SECURITY: on MySQL the delete is refused while a role of another spelling is stored, even next to this one. Its
-   * `WHERE` would take that role and its grants too, while the sweep below, which compares ids exactly, would leave the
-   * edges that name it.
+   * SECURITY: the delete is refused while a role of another spelling is stored, even next to this one. Its `WHERE`
+   * would take that role and its grants too, while the sweep below, which compares ids exactly, would leave the edges
+   * that name it.
    */
   async deleteRole(id: string): Promise<void> {
     if (!this._charsetOk) await this._assertCharset()
-    if (this._exactIds) await this._selectExact(this._t.roles, 'id', id, 'refuse')
+    await this._selectExact(this._t.roles, 'id', id, 'refuse')
     const role = await this._asListed(this._t.roles, 'id', id)
     const grants = await this._asListed(this._t.assignments, 'roleId', id)
     if (role.loose) await this._assertOneForm(this._t.roles, role.where, [['id', 'id']])
@@ -1294,8 +1482,8 @@ export class IamDrizzleAdapter<
 
   /**
    * Every role row, or the row of `id`, each with the text its `inherits` column holds, read in the same statement.
-   * SECURITY: on MySQL the row of `id` must hold exactly `id`, as `_selectExact` keeps it with `'skip'`. A table that
-   * still folds case answers `STAFF` too.
+   * SECURITY: the row of `id` must hold exactly `id`, as `_selectExact` keeps it with `'skip'`. A column that folds
+   * case answers `STAFF` too.
    * NOTE: the text has a name of its own, so a driver that keys a row by column name keeps the column too.
    */
   private async _readRolesForRewrite(id?: string): Promise<IRoleRead[]> {
@@ -1303,7 +1491,7 @@ export class IamDrizzleAdapter<
     const query = this._db.select({ row: roles, text: this._inheritsText().as('iam_inherits_text') }).from(roles)
     if (id === undefined) return await query
     const rows: IRoleRead[] = await query.where(this._eq(roles.id, id))
-    return rows.filter((read) => !this._exactIds || iamIsExactId(read.row.id, id)).slice(0, 1)
+    return rows.filter((read) => iamIsExactId(read.row.id, id)).slice(0, 1)
   }
 
   /**
@@ -1373,7 +1561,8 @@ export class IamDrizzleAdapter<
   /** The terms of the grant a call asks for, at `now`. */
   private _askedTerms(opts: IamAdapter.IAssignOptions | undefined, now: number): IGrantTerms {
     const startsAt = opts?.startsAt?.getTime() ?? null
-    const attributes = opts?.attributes === undefined ? {} : JSON.parse(JSON.stringify(opts.attributes))
+    // `null` is no bag, as the insert writes it: a JSON body or a plain JS caller can send it.
+    const attributes = opts?.attributes == null ? {} : JSON.parse(JSON.stringify(opts.attributes))
     return { attributes, expiresAt: opts?.expiresAt?.getTime() ?? null, startsAt: this._startAt(startsAt, now) }
   }
 
@@ -1430,9 +1619,13 @@ export class IamDrizzleAdapter<
   }
 
   /**
-   * Grants a role, optionally scoped, time-bounded and attributed. An exact repeat of an active grant is a no-op; one
-   * that asks for another window or other attributes throws `IAM_ASSIGN_GRANT_HELD` and writes nothing. An elapsed grant
-   * is cleared first, so the grant is not silently blocked by its own expired predecessor.
+   * Grants a role, optionally scoped, time-bounded and attributed. An exact repeat of a held grant, active or with its
+   * start still ahead, is a no-op; one that asks for another window or other attributes throws `IAM_ASSIGN_GRANT_HELD`
+   * and writes nothing. A grant whose end has passed is cleared first, so the grant is not silently blocked by its own
+   * expired predecessor.
+   * SECURITY: a grant the column stores under another spelling of its role or scope, as `citext` or `uuid` do, is
+   * refused with `IAM_ENGINE_PARAM_INVALID` (`reason: 'collides'`): the engine would never match it. One the call wrote
+   * is deleted first.
    */
   async assignRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IAssignOptions): Promise<void> {
     iamAssertAssignableScope('drizzle', scope)
@@ -1443,15 +1636,17 @@ export class IamDrizzleAdapter<
       iamAssertRoleExists('drizzle', await this._roleIsStored(roleId))
       await this._refuseOtherSpellingOfSubject(subjectId)
       const now = Date.now()
-      const existing = await this._findAssignment(subjectId, roleId, scope)
-      if (existing && this._isActive(existing, now)) {
+      const found = await this._findAssignment(subjectId, roleId, scope)
+      if (found.otherSpelling !== undefined) iamRefuseOtherSpelling(found.otherSpelling)
+      const existing = found.row
+      if (existing && !this._hasEnded(existing, now)) {
         this._refuseHeldOtherwise(existing, opts, now)
         return
       }
       if (existing) {
         await this._db.delete(this._t.assignments).where(this._eq(this._t.assignments.id, existing.id))
       }
-      await this._insertOrSkip(this._t.assignments, {
+      const statement = this._insertOrSkip(this._t.assignments, {
         subjectId,
         roleId,
         scope: scope ?? null,
@@ -1461,10 +1656,58 @@ export class IamDrizzleAdapter<
         // Spread rather than written as null, so a table without the column is untouched unless an actor is named.
         ...(opts?.actor !== undefined && { createdBy: opts.actor }),
       })
+      // INFO: MySQL has no `RETURNING`. Elsewhere only the ids come back: a time column the driver hands over as text
+      // this schema cannot read would fail the call after the write landed.
+      const written = this._dialect === 'mysql' ? [] : returnedTriples(await statement.returning(this._keyColumns()))
+      if (this._dialect === 'mysql') await statement
+      await this._refuseWrittenOtherwise([{ roleId, scope: scope ?? null }], written)
       // SECURITY: a writer that stored this grant after the read above made the insert skip. Read once more.
-      await this._checkStoredGrant(subjectId, roleId, scope, opts, now)
+      if (written.length === 0) await this._checkStoredGrant(subjectId, roleId, scope, opts, now)
     })
     await this._refuseIfRoleGone([roleId])
+  }
+
+  /** The columns a grant's `RETURNING` names: its id, where the table has one, and its key. */
+  private _keyColumns(): Record<string, unknown> {
+    const { id, roleId, scope, subjectId } = this._t.assignments
+    return id === undefined ? { roleId, scope, subjectId } : { id, roleId, scope, subjectId }
+  }
+
+  /**
+   * Deletes each grant in `written` that no row of `asked` names with its very role and scope, and then refuses the call
+   * with the parameter the store spelled otherwise.
+   * SECURITY: a `uuid` column keeps `ORG-1-UUID` in lower case, and the engine, which matches scopes exactly, never
+   * applied the grant so stored.
+   */
+  private async _refuseWrittenOtherwise(
+    asked: readonly { readonly roleId: string; readonly scope: string | null }[],
+    written: readonly ReturnedTriple[],
+  ): Promise<void> {
+    const named = new Set(asked.map((a) => JSON.stringify([a.roleId, a.scope])))
+    const other = written.filter((w) => !named.has(JSON.stringify([w.roleId, w.scope])))
+    if (other.length === 0) return
+    await this._deleteWritten(other)
+    const spelledRole = other.some((w) => !asked.some((a) => a.roleId === w.roleId))
+    iamRefuseOtherSpelling(spelledRole ? 'roleId' : 'scope')
+  }
+
+  /**
+   * Deletes the grants in `written`, which this call stored, by their ids where the table has them, else by their key.
+   * A grant with no scope and no id is left without `ops.isNull`, which alone tells it from the scoped grants.
+   */
+  private async _deleteWritten(written: readonly ReturnedTriple[]): Promise<void> {
+    const t = this._t.assignments
+    for (const w of written) {
+      if (w.id !== undefined && t.id !== undefined) {
+        await this._db.delete(t).where(this._eq(t.id, w.id))
+        continue
+      }
+      const scoped = w.scope === null ? this._isNull?.(t.scope) : this._eq(t.scope, w.scope)
+      if (scoped === undefined) continue
+      await this._db
+        .delete(t)
+        .where(this._and(this._eq(t.subjectId, w.subjectId), this._eq(t.roleId, w.roleId), scoped))
+    }
   }
 
   /** Whether a role is stored under exactly `id`. */
@@ -1478,18 +1721,21 @@ export class IamDrizzleAdapter<
   }
 
   /**
-   * Reads the roles of grants just stored once more, and refuses the write if one is gone, with the grants of it.
+   * Reads the roles of grants just stored once more, and refuses the write if one is gone, with the grants of it and
+   * the grants in `written`, the rest this call stored.
    * SECURITY: a role deleted between the read before the write and the write itself leaves a grant without a role where
    * no foreign key refuses it, and the grant goes to its holder again with a role created later under that id. Read
    * after the write, the role is either still stored, so its delete takes the grant with it, or gone, so it goes here.
+   * A refused batch keeps none of its grants: they were stored with no event, by a call that failed.
    */
-  private async _refuseIfRoleGone(roleIds: Iterable<string>): Promise<void> {
+  private async _refuseIfRoleGone(roleIds: Iterable<string>, written: readonly ReturnedTriple[] = []): Promise<void> {
     let gone = false
     for (const roleId of roleIds) {
       if (await this._roleIsStored(roleId)) continue
       await this._dropGrantsOf(roleId)
       gone = true
     }
+    if (gone) await this._deleteWritten(written)
     iamAssertRoleExists('drizzle', !gone)
   }
 
@@ -1545,9 +1791,12 @@ export class IamDrizzleAdapter<
   }
 
   /**
-   * Grants every row in one multi-row insert; an exact repeat of an active grant is skipped and an elapsed one is
-   * cleared first, like {@link IamDrizzleAdapter.assignRole}. A row that asks for another window or other attributes
-   * than its held grant, or than an earlier row of the same grant, throws `IAM_ASSIGN_GRANT_HELD` before any write.
+   * Grants every row in multi-row inserts, as many rows to each as its bound parameters allow; an exact repeat of a
+   * held grant is skipped and an elapsed one is cleared first, like {@link IamDrizzleAdapter.assignRole}. A row that
+   * asks for another window or other attributes than its held grant, or than an earlier row of the same grant, throws
+   * `IAM_ASSIGN_GRANT_HELD` before any write. On Postgres and SQLite two rows are the same grant when the subject column
+   * takes their subjects for one, as a `citext` or `collate nocase` column of your own does.
+   * A batch refused after its inserts, as for a role deleted meanwhile, deletes the grants it stored.
    * @returns Indices of rows this call inserted (read via `RETURNING`), or `null` on MySQL.
    */
   async assignRoleMany(rows: readonly IamAdapter.IAssignRow<TRole, TScope>[]): Promise<readonly number[] | null> {
@@ -1565,10 +1814,13 @@ export class IamDrizzleAdapter<
     const subjectIds = [...new Set(rows.map((r) => r.subjectId))]
     for (const subjectId of subjectIds) await this._refuseOtherSpellingOfSubject(subjectId)
     await this._refuseFoldedTogether(subjectIds)
+    // SECURITY: an exact key let `alice` with a one-hour window and `ALICE` with none through to the insert, on a column
+    // that takes them for one subject, and the second was refused after the first was stored.
+    const subjectAs = await this._asColumnCompares(this._t.assignments.subjectId, subjectIds)
     const now = Date.now()
     const firstOf = new Map<string, IamAdapter.IAssignRow<TRole, TScope>>()
     for (const [index, r] of rows.entries()) {
-      const key = JSON.stringify([r.subjectId, r.roleId, r.scope ?? null])
+      const key = JSON.stringify([subjectAs(r.subjectId), r.roleId, r.scope ?? null])
       const first = firstOf.get(key)
       if (first === undefined) firstOf.set(key, r)
       else {
@@ -1579,57 +1831,106 @@ export class IamDrizzleAdapter<
     // Every row is read and checked before the first write, so a refusal leaves the batch unwritten.
     const existing: (IamDrizzle.AssignmentRow | undefined)[] = []
     for (const [index, r] of rows.entries()) {
-      const row = await this._findAssignment(r.subjectId, r.roleId, r.scope)
-      if (row && this._isActive(row, now)) this._refuseHeldOtherwise(row, r.opts, now, index)
-      existing.push(row)
+      const found = await this._findAssignment(r.subjectId, r.roleId, r.scope)
+      if (found.otherSpelling !== undefined) iamRefuseOtherSpelling(found.otherSpelling)
+      if (found.row && !this._hasEnded(found.row, now)) this._refuseHeldOtherwise(found.row, r.opts, now, index)
+      existing.push(found.row)
     }
     const cleared = new Set<unknown>()
     for (const row of existing) {
-      if (!row || this._isActive(row, now) || cleared.has(row.id)) continue
+      if (!row || !this._hasEnded(row, now) || cleared.has(row.id)) continue
       cleared.add(row.id)
       await this._db.delete(this._t.assignments).where(this._eq(this._t.assignments.id, row.id))
     }
     // A multi-row insert takes its column list from the value objects, so if any row names an actor, every row
     // carries `createdBy` (null where it has none).
     const anyActor = rows.some((r) => r.opts?.actor !== undefined)
-    const statement = this._insertOrSkip(
-      this._t.assignments,
-      rows.map((r) => ({
-        subjectId: r.subjectId,
-        roleId: r.roleId,
-        scope: r.scope ?? null,
-        startsAt: r.opts?.startsAt ?? null,
-        expiresAt: r.opts?.expiresAt ?? null,
-        attributes: r.opts?.attributes ? encodeJson(r.opts.attributes, this._json) : null,
-        ...(anyActor && { createdBy: r.opts?.actor ?? null }),
-      })),
+    const values = rows.map((r) => ({
+      subjectId: r.subjectId,
+      roleId: r.roleId,
+      scope: r.scope ?? null,
+      startsAt: r.opts?.startsAt ?? null,
+      expiresAt: r.opts?.expiresAt ?? null,
+      attributes: r.opts?.attributes ? encodeJson(r.opts.attributes, this._json) : null,
+      ...(anyActor && { createdBy: r.opts?.actor ?? null }),
+    }))
+    // SECURITY: one statement over SQLite's 32,766 bound parameters, or the 65,535 of Postgres and MySQL, failed with
+    // the driver's error after the elapsed grants above were cleared. Every column of the table may take one.
+    const perInsert = Math.max(
+      1,
+      Math.floor(PARAMS_PER_STATEMENT[this._dialect] / Object.keys(this._t.assignments).length),
     )
     // INFO: MySQL has no `RETURNING`; `null` tells the engine to leave `changed` unset.
     if (this._dialect === 'mysql') {
-      await this._refusingUnknownRole(() => Promise.resolve(statement))
+      for (const part of chunksOf(values, perInsert)) {
+        await this._refusingUnknownRole(() => Promise.resolve(this._insertOrSkip(this._t.assignments, part)))
+      }
       await this._refuseIfRoleGone(roleIds)
       await this._refuseRacedGrants(rows, existing, null, now)
       return null
     }
     // Only the ids: a time column the driver hands over as text this schema cannot read would fail the call after
     // the write landed.
-    const { roleId, scope, subjectId } = this._t.assignments
-    const returning = await this._refusingUnknownRole(() => statement.returning({ roleId, scope, subjectId }))
-    const returned = returnedTriples(returning)
-    // NOTE: a refusal here leaves the rows of the other roles stored, as a failed batch may; the engine invalidates all.
-    await this._refuseIfRoleGone(roleIds)
-    // `r.scope ?? null` matches the stored column, keeping an unscoped row distinct from the `''` scope.
-    const written = creditWrites(
-      rows,
-      returned,
-      (r, t) => r.subjectId === t.subjectId && r.roleId === t.roleId && (r.scope ?? null) === t.scope,
-    )
-    await this._refuseRacedGrants(rows, existing, written, now)
+    const written: number[] = []
+    const stored: ReturnedTriple[] = []
+    try {
+      for (let at = 0; at < values.length; at += perInsert) {
+        const statement = this._insertOrSkip(this._t.assignments, values.slice(at, at + perInsert))
+        const returned = returnedTriples(await this._refusingUnknownRole(() => statement.returning(this._keyColumns())))
+        stored.push(...returned)
+        for (const k of await this._creditGrants(rows.slice(at, at + perInsert), returned)) written.push(at + k)
+      }
+      await this._refuseIfRoleGone(roleIds)
+      await this._refuseWrittenOtherwise(
+        rows.map((r) => ({ roleId: r.roleId, scope: r.scope ?? null })),
+        stored,
+      )
+      await this._refuseRacedGrants(rows, existing, written, now)
+    } catch (err) {
+      await this._deleteWritten(stored).catch(() => undefined)
+      throw err
+    }
     return written
   }
 
   /**
-   * Reads once more each row the insert skipped where no active grant was held before it, and refuses one now held
+   * Indices into `asked` of the rows `returned`, the grants one insert stored, account for. A grant is credited to the
+   * first row of its subject, role and scope; `r.scope ?? null` matches the stored column, keeping an unscoped row
+   * distinct from the `''` scope.
+   * SECURITY: a grant `RETURNING` names in another spelling of its subject, as a `uuid` column keeps `ABC` in lower
+   * case, is credited by the column's own comparison, else an audit log that follows `changed` recorded nothing.
+   */
+  private async _creditGrants(
+    asked: readonly IamAdapter.IAssignRow<TRole, TScope>[],
+    returned: readonly ReturnedTriple[],
+  ): Promise<number[]> {
+    const same = (as: (id: string) => string) => (r: IamAdapter.IAssignRow<TRole, TScope>, t: ReturnedTriple) =>
+      as(r.subjectId) === as(t.subjectId) && r.roleId === t.roleId && (r.scope ?? null) === t.scope
+    const credited = creditWrites(
+      asked,
+      returned,
+      same((id) => id),
+    )
+    if (credited.length === returned.length) return credited
+    const subjects = [...new Set([...asked.map((r) => r.subjectId), ...returned.map((t) => t.subjectId)])]
+    return creditWrites(asked, returned, same(await this._asColumnCompares(this._t.assignments.subjectId, subjects)))
+  }
+
+  /**
+   * How `column` of the assignments table compares `texts`: each maps to the first of them it takes for the same
+   * value. Identity on MySQL, which compares ids in JavaScript, and for fewer than two texts.
+   * PERF: one statement on Postgres and SQLite for two or more texts: see {@link IamDrizzleAdapter._foldedTogether}.
+   */
+  private async _asColumnCompares(column: SQLWrapper, texts: readonly string[]): Promise<(text: string) => string> {
+    const distinct = [...new Set(texts)]
+    if (this._exactIds || distinct.length < 2) return (text) => text
+    const groups = await this._foldedTogether(this._t.assignments, column, distinct)
+    const as = new Map(distinct.map((text, i) => [text, distinct[groups[i] ?? i] ?? text]))
+    return (text) => as.get(text) ?? text
+  }
+
+  /**
+   * Reads once more each row the insert skipped where no grant was held before it, and refuses one now held
    * otherwise. `written` are the rows `RETURNING` named; `null`, as on MySQL, reads every such row.
    * SECURITY: a writer that stored the grant after the reads before the insert made the insert skip it.
    */
@@ -1642,14 +1943,14 @@ export class IamDrizzleAdapter<
     const landed = new Set(written)
     for (const [index, r] of rows.entries()) {
       const before = existing[index]
-      if (landed.has(index) || (before && this._isActive(before, now))) continue
+      if (landed.has(index) || (before && !this._hasEnded(before, now))) continue
       await this._checkStoredGrant(r.subjectId, r.roleId, r.scope, r.opts, now, index)
     }
   }
 
   /**
-   * Revokes every row with one `DELETE ... WHERE a OR b`, or one delete per row without `ops.or`.
-   * A row with no `scope` revokes the role in every scope.
+   * Revokes every row with `DELETE ... WHERE a OR b`, for each run of `GRANTS_PER_DELETE` rows, or one delete per row
+   * without `ops.or`. A row with no `scope` revokes the role in every scope.
    * @returns Indices of rows that removed a grant (read via `RETURNING`), or `null` on MySQL.
    */
   async revokeRoleMany(rows: readonly IamAdapter.ITripleRow<TRole, TScope>[]): Promise<readonly number[] | null> {
@@ -1659,26 +1960,66 @@ export class IamDrizzleAdapter<
     const conditions: SQLWrapper[] = []
     for (const r of rows) conditions.push(await this._grantAsListed(r.subjectId, r.roleId, r.scope))
     const or = this._or
-    const wheres = or ? [or(...conditions)] : conditions
+    // SECURITY: SQLite refused an `OR` of more than about 1,000 grants, and Postgres one over its parameter limit, with
+    // the driver's error. Crediting is per statement, as before.
+    const runs = chunksOf([...rows.keys()], or ? GRANTS_PER_DELETE : 1)
+    const whereOf = (run: readonly number[]): SQLWrapper => {
+      const parts = run.map((i) => conditions[i]).filter((c) => c !== undefined)
+      return or && parts.length > 1 ? (or(...parts) as SQLWrapper) : (parts[0] as SQLWrapper)
+    }
 
     // INFO: MySQL has no `RETURNING` on `DELETE`.
     if (this._dialect === 'mysql') {
-      for (const where of wheres) await this._db.delete(this._t.assignments).where(where)
+      for (const run of runs) await this._db.delete(this._t.assignments).where(whereOf(run))
       return null
     }
 
-    const gone: ReturnedTriple[] = []
-    for (const where of wheres) {
-      gone.push(...returnedTriples(await this._db.delete(this._t.assignments).where(where).returning()))
+    const credited: number[] = []
+    for (const run of runs) {
+      // Only the ids, for the reason `assignRoleMany` gives.
+      const gone = returnedTriples(
+        await this._db.delete(this._t.assignments).where(whereOf(run)).returning(this._keyColumns()),
+      )
+      const asked = run.map((i) => rows[i]).filter((r) => r !== undefined)
+      for (const k of await this._creditRevokes(asked, gone)) credited.push(run[k] ?? k)
     }
-    // An unscoped request is credited with any removed scope; a scoped one only with its own (`''` is not `null`).
-    return creditWrites(
-      rows,
-      gone,
-      (r, t) =>
-        readsBackAs(t.subjectId, r.subjectId) &&
-        readsBackAs(t.roleId, r.roleId) &&
-        (r.scope === undefined || (t.scope !== null && readsBackAs(t.scope, r.scope))),
+    return credited.sort((a, b) => a - b)
+  }
+
+  /**
+   * Indices into `asked` of the rows that account for `gone`, the grants one delete removed. A row with no scope is
+   * credited before the scoped ones, since it covers them; a scoped one only with its own (`''` is not `null`).
+   * SECURITY: a grant the delete matched in another spelling of its subject, role or scope, as a `citext`,
+   * `collate nocase` or `uuid` column does, is credited by that column's own comparison, else an audit log that
+   * follows `changed` recorded nothing for it.
+   */
+  private async _creditRevokes(
+    asked: readonly IamAdapter.ITripleRow<TRole, TScope>[],
+    gone: readonly ReturnedTriple[],
+  ): Promise<number[]> {
+    const order = [...asked.keys()].sort(
+      (a, b) => Number(asked[a]?.scope !== undefined) - Number(asked[b]?.scope !== undefined),
+    )
+    const ordered = order.map((i) => asked[i]).filter((r) => r !== undefined)
+    type As = (text: string) => string
+    const credit = (subject?: As, role?: As, scope?: As): number[] =>
+      creditWrites(ordered, gone, (r, t) => {
+        const same = (got: string, want: string, as?: As) =>
+          readsBackAs(got, want) || (as !== undefined && as(got) === as(want))
+        return (
+          same(t.subjectId, r.subjectId, subject) &&
+          same(t.roleId, r.roleId, role) &&
+          (r.scope === undefined || (t.scope !== null && same(t.scope, r.scope, scope)))
+        )
+      }).map((k) => order[k] ?? k)
+    const credited = credit()
+    if (credited.length === gone.length) return credited
+    const t = this._t.assignments
+    const scopes = [...asked.map((r) => r.scope), ...gone.map((g) => g.scope)].filter((x) => typeof x === 'string')
+    return credit(
+      await this._asColumnCompares(t.subjectId, [...asked.map((r) => r.subjectId), ...gone.map((g) => g.subjectId)]),
+      await this._asColumnCompares(t.roleId, [...asked.map((r) => r.roleId), ...gone.map((g) => g.roleId)]),
+      await this._asColumnCompares(t.scope, scopes),
     )
   }
 

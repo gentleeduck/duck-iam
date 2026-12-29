@@ -164,6 +164,9 @@ function makeDrizzleMock(): {
       return rows.map((r) => selected(r, fields, ref))
     }
     const chain = {
+      innerJoin() {
+        return chain
+      },
       where(c: unknown) {
         where = c
         return chain
@@ -188,12 +191,14 @@ function makeDrizzleMock(): {
   const config: TestConfig = {
     db: {
       select: vi.fn((fields?: Record<string, unknown>) => ({
+        // A derived table of ids, as the adapter builds to compare them as a column does, answers no row: this
+        // mock's columns compare exactly, so no two ids are kept as one.
         from: (tableRef: unknown) =>
-          buildSelect(tableForRef(tableRef), fields, tableRef) as unknown as ReturnType<
-            TestConfig['db']['select']
-          >['from'] extends (...a: any) => infer X
-            ? X
-            : never,
+          buildSelect(
+            Object.values(tableRefs).includes(tableRef as never) ? tableForRef(tableRef) : [],
+            fields,
+            tableRef,
+          ) as unknown as ReturnType<TestConfig['db']['select']>['from'] extends (...a: any) => infer X ? X : never,
       })) as unknown as TestConfig['db']['select'],
       insert: vi.fn((tableRef: unknown) => {
         const table = tableForRef(tableRef)
@@ -228,7 +233,9 @@ function makeDrizzleMock(): {
                 const idx = table.findIndex((r) => r[idKey] === idCol)
                 if (idx >= 0) table[idx] = { ...table[idx], ...set }
                 else table.push({ ...data })
-                return Promise.resolve(undefined)
+                // The row written, as `RETURNING` names it; a policy or role upsert asks for it.
+                const done = Promise.resolve(undefined)
+                return { returning: () => Promise.resolve([{ id: idCol }]), then: done.then.bind(done) }
               },
               onConflictDoNothing() {
                 return statement(insertNew(data))
@@ -345,10 +352,13 @@ function makeMysqlMock({ collation = 'exact' }: { collation?: 'exact' | 'folding
   const tables = { assignments: [] as Row[], attrs: [] as Row[], policies: [] as Row[], roles: [] as Row[] }
   const tableRefs = {
     assignments: {
+      attributes: { name: 'attributes' },
       createdBy: varchar191('createdBy'),
+      expiresAt: { name: 'expiresAt' },
       id: varchar191('id'),
       roleId: varchar191('roleId'),
       scope: varchar191('scope'),
+      startsAt: { name: 'startsAt' },
       subjectId: varchar191('subjectId'),
       updatedBy: varchar191('updatedBy'),
     },
@@ -2181,7 +2191,7 @@ describe('on MySQL, a JSON number its parser would keep as another is refused be
     const refused = [
       await outcomeOf(adapter.savePolicy(lt(1 - 2 ** -53))),
       await outcomeOf(adapter.setSubjectAttributes('alice', { score: 1 - 2 ** -53 })),
-      await outcomeOf(adapter.assignRole('alice', 'editor', undefined, { attributes: { score: inexact } })),
+      await outcomeOf(adapter.assignRole('alice', 'editor', 'org-1', { attributes: { score: inexact } })),
     ].map((err) =>
       hasIamErrorCode(err, 'IAM_ATTRIBUTES_INVALID')
         ? err.meta
