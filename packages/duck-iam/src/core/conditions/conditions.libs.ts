@@ -419,7 +419,11 @@ const TOO_MANY_STEPS =
   'too many ways to split a value between its parts (e.g. `.*foo.*$` or `(\\d+)(\\d+)x`) - backtracking risk'
 const SLOW_TO_COMPILE = 'too many ways to read 8 characters in a row (e.g. 30 optional letters) - slow to compile'
 const NO_READ_LOOP = 'a repeated part that reads no character (e.g. `(?:\\b)+`) - write it once; slow on Bun'
-const EMPTY_ROUND =
+/**
+ * What {@link detectCatastrophicRegex} answers for a pattern that only the weight of {@link stepWeight} takes past
+ * {@link MAX_REGEX_STEPS}. 6.0.0 accepted every such pattern, as it did those {@link MISREAD_MODIFIER_REASON} names.
+ */
+export const EMPTY_ROUND_REASON =
   'a repeated group a round of which can read nothing (e.g. `(?:a?){6}`), with many ways to split a value - slow on ' +
   'Bun; write `a{0,6}`, or spell the rounds out as `a?a?a?a?a?a?`'
 const LATE_START =
@@ -431,13 +435,13 @@ function findTooManySteps(branches: Branches, charsOf: CharsOf): string | null {
   const steps = countSteps(branches, charsOf, MAX_REGEX_INPUT_LENGTH)
   // SECURITY: asked this way round because a pattern without a useful limit counts `Infinity` or `NaN`.
   if (!(steps <= MAX_REGEX_STEPS)) return TOO_MANY_STEPS
-  // SECURITY: Bun takes each step of such a pattern about 8 times as long as V8, so `(?:a?){6}[a-z]+[a-z]$`, which the
-  // count let through, took 1.2 seconds a check there on a value of 2,048 characters.
-  if (!(steps * stepWeight(branches) <= MAX_REGEX_STEPS)) return EMPTY_ROUND
   // Only now, since this writes the pattern out once more, without the limits of the count.
   const compiling = LOOKAHEAD_STEPS * countWaysAhead(branches, charsOf)
-  if (steps + compiling <= MAX_REGEX_STEPS) return null
-  return compiling > steps ? SLOW_TO_COMPILE : TOO_MANY_STEPS
+  if (!(steps + compiling <= MAX_REGEX_STEPS)) return compiling > steps ? SLOW_TO_COMPILE : TOO_MANY_STEPS
+  // SECURITY: Bun takes each step of such a pattern about 8 times as long as V8, so `(?:a?){6}[a-z]+[a-z]$`, which the
+  // count let through, took 1.2 seconds a check there on a value of 2,048 characters. Asked last, so a pattern refused
+  // for this alone is one 6.0.0 accepted; see `EMPTY_ROUND_REASON`.
+  return steps * stepWeight(branches) <= MAX_REGEX_STEPS ? null : EMPTY_ROUND_REASON
 }
 
 /**

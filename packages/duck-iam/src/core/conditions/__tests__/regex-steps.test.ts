@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { detectCatastrophicRegex } from '../conditions.libs'
+import { detectCatastrophicRegex, EMPTY_ROUND_REASON } from '../conditions.libs'
 
 // A matcher that backtracks tries every way to read a value before it answers no. Two parts that can read the same
 // characters give it a way for every place to split them, so a short pattern can keep it busy for seconds, or for good.
@@ -226,6 +226,17 @@ describe('a pattern that can take too many steps is refused', () => {
     ],
   ])('names what makes %s slow', (pattern, reason) => {
     expect(detectCatastrophicRegex(pattern)).toEqual({ reason, safe: false })
+  })
+
+  // SECURITY: a stored row that holds a pattern refused for this alone is read, and only its rule is Indeterminate,
+  // since 6.0.0 accepted such a pattern. So this is asked after every check 6.0.0 made, and a pattern 6.0.0 refused for
+  // its cost keeps the reason it had.
+  it('a pattern that is also slow to compile keeps the reason 6.0.0 gave it', () => {
+    const optional = 'b?c?d?e?f?g?h?i?j?k?l?m?n?o?p?q?r?s?t?u?v?w?'
+    expect(detectCatastrophicRegex(raw`(?:a?){4}[a-z]+[a-z]$${optional}`).reason).toBe(
+      'too many ways to read 8 characters in a row (e.g. 30 optional letters) - slow to compile',
+    )
+    expect(detectCatastrophicRegex(raw`(?:a?){4}[a-z]+[a-z]$`).reason).toBe(EMPTY_ROUND_REASON)
   })
 
   // SECURITY: the reason said "write it first", which turns `a?^b` into `^a?b`. That also matches `ab`, so an allow on
