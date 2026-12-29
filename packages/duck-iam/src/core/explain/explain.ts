@@ -21,6 +21,8 @@ import type { Explain } from './explain.types'
  * @param subjectInfo   Subject metadata (id, roles, scoped roles applied).
  * @param combine       Cross-policy combine strategy (defaults to `'and'`).
  * @param allowFailOpen The engine's opt-in to `defaultEffect: 'allow'`, the boolean `true`; the engine passes its own.
+ * @param caches        The engine's regex and path caches, so a trace compiles no pattern its checks have compiled;
+ *                      left out, the process-wide ones.
  * @returns A full {@link Explain.IResult} describing every policy trace and the final decision.
  * @throws `IAM_ENGINE_FAIL_OPEN_NOT_CONFIRMED` for `defaultEffect: 'allow'` without the opt-in, as the engine and
  *   `iamEvaluate` throw, `IAM_ENGINE_INVALID_CONFIG` for an opt-in that is no boolean, another `defaultEffect` or a
@@ -35,6 +37,7 @@ export function explainEvaluation(
   subjectInfo: Explain.ISubjectInfo,
   combine: AccessControl.PolicyCombine = 'and',
   allowFailOpen = false,
+  caches?: { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> },
 ): Explain.IResult {
   assertFailOpenOptIn(defaultEffect, allowFailOpen)
   assertPolicyCombine(combine)
@@ -44,7 +47,7 @@ export function explainEvaluation(
 
   // As the engine and `iamEvaluate` read it: a request with no clock gets the current time.
   const evaluated = ensureEnvNow(request)
-  const policyTraces = policies.map((p) => tracePolicy(p, evaluated, defaultEffect))
+  const policyTraces = policies.map((p) => tracePolicy(p, evaluated, defaultEffect, caches))
 
   let finalEffect: AccessControl.Effect = defaultEffect
   let finalReason = 'No policies configured'
@@ -104,10 +107,11 @@ export function explainEvaluation(
 
 /**
  * Whether a traced policy takes part in the cross-policy combine.
- * NOTE: mirrors both of `evaluate`'s NotApplicable tests; on one alone the explanation contradicts the decision.
+ * NOTE: `tracePolicy` marks it by both of `evaluate`'s NotApplicable tests; on one alone the explanation contradicts the
+ * decision.
  */
 function traceIsApplicable(trace: Explain.IPolicyTrace): boolean {
-  return trace.targetMatch && trace.rules.some((rule) => rule.actionMatch && rule.resourceMatch)
+  return trace.applicable !== false
 }
 
 /** Resolve the final decision across all policy traces under the given combine mode. */

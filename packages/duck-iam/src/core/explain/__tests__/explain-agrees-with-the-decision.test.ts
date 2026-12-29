@@ -116,7 +116,10 @@ describe('explain() agrees with the decision path', () => {
       })
       // Nothing about it is refused either: the engine never got to its algorithm.
       const { policies } = await dev.explain('u1', 'read' as never, RESOURCE)
-      expect(policies.find((trace) => trace.policyId === 'p1')?.reason).toBe('No matching rules. Defaulted to allow')
+      expect(policies.find((trace) => trace.policyId === 'p1')).toMatchObject({
+        applicable: false,
+        reason: 'Policy "p1" has no rule for this action/resource. Not applicable.',
+      })
       const r = await ask(adapter)
       expect(r.explained).toBe(r.can)
     })

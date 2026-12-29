@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { IAM_RBAC_POLICY_ID, rolesToPolicy } from '../../rbac/rbac'
 import type { AccessControl, IamRequest } from '../../types'
 import { explainEvaluation } from '../explain'
 
@@ -41,6 +42,8 @@ function policy(algorithm: AccessControl.CombiningAlgorithm, rules: AccessContro
 const traceOf = (p: AccessControl.IPolicy, req = makeReq()) =>
   explainEvaluation([p], req, 'deny', subjectInfo).policies[0]!
 
+const unmet: AccessControl.ICondition = { field: 'subject.attributes.department', operator: 'eq', value: 'sales' }
+
 describe('tracePolicy() combining algorithms', () => {
   it('deny-overrides picks the deny even when an allow also matched', () => {
     const trace = traceOf(policy('deny-overrides', [rule('r-allow', 'allow', 10), rule('r-deny', 'deny', 1)]))
@@ -81,13 +84,24 @@ describe('tracePolicy() combining algorithms', () => {
   })
 
   it.each(['deny-overrides', 'allow-overrides', 'first-match', 'highest-priority'] as const)(
-    '%s falls back to the default effect with no matched rule',
+    '%s falls back to the default effect when no rule about the request matched',
     (algorithm) => {
-      const trace = traceOf(policy(algorithm, [rule('r', 'allow', 10, { actions: ['write'] })]))
+      const trace = traceOf(policy(algorithm, [rule('r', 'allow', 10, { conditions: { all: [unmet] } })]))
       expect(trace.result).toBe('deny')
+      expect(trace.applicable).toBeUndefined()
       expect(trace.decidingRuleId).toBeUndefined()
       expect(trace.decidingRule).toBeUndefined()
       expect(trace.reason).toContain('No matching rules')
+    },
+  )
+
+  it.each(['deny-overrides', 'allow-overrides', 'first-match', 'highest-priority'] as const)(
+    '%s has no say when no rule is about the request',
+    (algorithm) => {
+      const trace = traceOf(policy(algorithm, [rule('r', 'allow', 10, { actions: ['write'] })]))
+      expect(trace.applicable).toBe(false)
+      expect(trace.decidingRuleId).toBeUndefined()
+      expect(trace.reason).toBe('Policy "p" has no rule for this action/resource. Not applicable.')
     },
   )
 })
@@ -98,8 +112,9 @@ describe('tracePolicy() records what it saw, whole', () => {
     expect(traceOf(p)).toStrictEqual({
       algorithm: 'deny-overrides',
       policyId: 'p',
+      applicable: false,
       policyName: 'P',
-      reason: 'Policy "p" targets do not match. Defaulted to deny',
+      reason: 'Policy "p" targets do not match. Not applicable.',
       result: 'deny',
       rules: [],
       targetMatch: false,
@@ -109,7 +124,11 @@ describe('tracePolicy() records what it saw, whole', () => {
   it('a rule about something else', () => {
     const p = policy('deny-overrides', [rule('r', 'deny', 2, { actions: ['write'], description: 'No writes' })])
     const trace = traceOf(p)
-    expect(trace).toMatchObject({ reason: 'No matching rules. Defaulted to deny', result: 'deny', targetMatch: true })
+    expect(trace).toMatchObject({
+      applicable: false,
+      reason: 'Policy "p" has no rule for this action/resource. Not applicable.',
+      targetMatch: true,
+    })
     expect(trace.rules).toStrictEqual([
       {
         actionMatch: false,
@@ -247,5 +266,78 @@ describe('traceGroup() logic', () => {
 
     const failing = policy('deny-overrides', [rule('r', 'allow', 1, { conditions: { none: [eqDept('engineering')] } })])
     expect(traceOf(failing).rules[0]!.conditions.result).toBe(false)
+  })
+})
+
+describe('a policy with no say in the request is traced as not applicable', () => {
+  // The roles grant no `update` on `doc`; a policy of the operator allows it, so the request is allowed.
+  const roles = rolesToPolicy([{ id: 'editor', name: 'Editor', permissions: [{ action: 'read', resource: 'doc' }] }])
+  const open: AccessControl.IPolicy = {
+    algorithm: 'deny-overrides',
+    id: 'open',
+    name: 'Open',
+    rules: [rule('a', 'allow', 1, { actions: ['update'], resources: ['doc'] })],
+  }
+  const req = makeReq({ action: 'update', resource: { attributes: {}, id: 'd1', type: 'doc' } })
+
+  it('the roles policy, beside the allow that decides', () => {
+    const result = explainEvaluation([roles, open], req, 'deny', subjectInfo)
+    expect(result.decision.allowed).toBe(true)
+    expect(result.policies.find((trace) => trace.policyId === IAM_RBAC_POLICY_ID)).toMatchObject({
+      applicable: false,
+      reason: `Policy "${IAM_RBAC_POLICY_ID}" has no rule for this action/resource. Not applicable.`,
+    })
+    expect(result.summary).toContain(`${IAM_RBAC_POLICY_ID}: not applicable to this request`)
+    expect(result.summary).not.toContain('Defaulted to deny')
+  })
+
+  it('a policy that applies carries no applicable flag', () => {
+    expect(explainEvaluation([open], req, 'deny', subjectInfo).policies[0]?.applicable).toBeUndefined()
+  })
+})
+
+describe('traceLeaf() names a value the request holds that no condition compares', () => {
+  class Decimal {
+    constructor(readonly digits: string) {}
+  }
+  const HELD: [string, unknown, string][] = [
+    ['a Date', new Date(0), 'Date'],
+    ['a bigint', 10n, 'bigint'],
+    ['a record that holds a record', { a: { b: 1 } }, 'an object'],
+    ['a list of records', [{ a: 1 }], 'a list'],
+    ['a Decimal', new Decimal('1.5'), 'Decimal'],
+  ]
+  const leafOf = (attributes: Record<string, unknown>) => {
+    const p = policy('deny-overrides', [
+      rule('r', 'allow', 1, { conditions: { all: [{ field: 'resource.attributes.at', operator: 'exists' }] } }),
+    ])
+    const req = makeReq({ resource: { attributes: attributes as never, id: 'post-1', type: 'post' } })
+    return traceOf(p, req).rules[0]?.conditions.children[0]
+  }
+
+  it.each(HELD)('%s', (_, value, kind) => {
+    expect(leafOf({ at: value })).toMatchObject({ actual: null, actualKind: kind, result: true })
+  })
+
+  it('names nothing for a path that holds nothing, or a value it shows', () => {
+    expect(leafOf({})).toMatchObject({ actual: null, result: false })
+    expect(leafOf({})).not.toHaveProperty('actualKind')
+    expect(leafOf({ at: null })).not.toHaveProperty('actualKind')
+    expect(leafOf({ at: 'x' })).toMatchObject({ actual: 'x' })
+    expect(leafOf({ at: 'x' })).not.toHaveProperty('actualKind')
+  })
+})
+
+describe('explainEvaluation() checks with the caches it is given', () => {
+  it('compiles a pattern into the regex cache passed, as the checks do', () => {
+    const regex = new Map<string, RegExp>()
+    const p = policy('deny-overrides', [
+      rule('r', 'allow', 1, {
+        conditions: { all: [{ field: 'subject.attributes.department', operator: 'matches', value: '^eng' }] },
+      }),
+    ])
+    const result = explainEvaluation([p], makeReq(), 'deny', subjectInfo, 'and', false, { regex })
+    expect(result.decision.allowed).toBe(true)
+    expect([...regex.keys()]).toEqual(['^eng'])
   })
 })

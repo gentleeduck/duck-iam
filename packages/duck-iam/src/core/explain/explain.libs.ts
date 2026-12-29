@@ -12,19 +12,58 @@ import {
 } from '../evaluate/evaluate.libs'
 import { IAM_RBAC_POLICY_ID } from '../rbac/rbac'
 import { matchesAction, matchesResource, resolve } from '../resolve'
+import { resolveHeld } from '../resolve/resolve'
 import type { AccessControl, IamRequest } from '../types'
 import type { Explain } from './explain.types'
+
+/** The regex and path caches the engine checks with, so a trace compiles and splits nothing it has not already. */
+type Caches = { regex?: Map<string, RegExp>; path?: Map<string, string[] | null> }
 
 /**
  * Trace a single leaf condition, capturing actual vs expected values and the result.
  * NOTE: `result` comes from `evalCondition`, the function the engine decides with, never the raw operator table,
  * which skips refusals. `actual` and `expected` are resolved again only because they are display values.
  */
-function traceLeaf(req: IamRequest.IAccessRequest, cond: AccessControl.ICondition): Explain.ILeafTrace {
-  const actual = resolve(req, cond.field)
-  const expected = operandOf(req, cond)
-  const result = evalCondition(req, cond)
-  return { type: 'condition', field: cond.field, operator: cond.operator, expected, actual, result }
+function traceLeaf(
+  req: IamRequest.IAccessRequest,
+  cond: AccessControl.ICondition,
+  caches?: Caches,
+): Explain.ILeafTrace {
+  const actual = resolve(req, cond.field, caches)
+  const expected = operandOf(req, cond, caches)
+  const result = evalCondition(req, cond, caches)
+  const leaf: Explain.ILeafTrace = {
+    type: 'condition',
+    field: cond.field,
+    operator: cond.operator,
+    expected,
+    actual,
+    result,
+  }
+  if (actual !== null) return leaf
+  const kind = heldKind(resolveHeld(req, cond.field, caches))
+  return kind === undefined ? leaf : { ...leaf, actualKind: kind }
+}
+
+/**
+ * What a value the request holds is, when it is none a condition compares, so `actual` shows `null` for it: `'Date'`,
+ * `'bigint'`, `'an object'` for a record that holds more than plain values, `'a list'`, or the class of an object such
+ * as `'Decimal'` or `'Map'`. `undefined` for nothing at all.
+ * SECURITY: `actual: null` reads as "the path does not resolve", while the field is there and a condition on it may
+ * have thrown or held.
+ * NOTE: the class name is read from property descriptors, so no getter of the app runs for it.
+ */
+function heldKind(value: unknown): string | undefined {
+  if (value == null) return undefined
+  if (typeof value !== 'object') return typeof value
+  if (Array.isArray(value)) return 'a list'
+  const tag: string = Object.prototype.toString.call(value)
+  if (tag !== '[object Object]') return tag.slice(8, -1)
+  const proto: unknown = Object.getPrototypeOf(value)
+  if (proto === null || proto === Object.prototype) return 'an object'
+  const ctor: unknown = Object.getOwnPropertyDescriptor(proto, 'constructor')?.value
+  const name: unknown = typeof ctor === 'function' ? Object.getOwnPropertyDescriptor(ctor, 'name')?.value : undefined
+  return typeof name === 'string' && name !== '' ? name : 'an object'
 }
 
 /**
@@ -50,8 +89,9 @@ function traceGroup(
   req: IamRequest.IAccessRequest,
   group: AccessControl.IConditionGroup,
   depth = 0,
+  caches?: Caches,
 ): Explain.IGroupTrace {
-  const result = evalConditionGroup(req, group, depth)
+  const result = evalConditionGroup(req, group, depth, caches)
   const [logic, items] = itemsOf(group)
   const children: Explain.Trace[] = []
   // By index, as `evalConditionGroup` reads the list, so a hole is refused here as it is there.
@@ -60,7 +100,7 @@ function traceGroup(
     try {
       // SECURITY: refused as `evalConditionGroup` refuses it; `isCondition` throws a bare `TypeError` on a non-object.
       if (item === null || typeof item !== 'object') refuseConditionItem(item)
-      children.push(isCondition(item) ? traceLeaf(req, item) : traceGroup(req, item, depth + 1))
+      children.push(isCondition(item) ? traceLeaf(req, item, caches) : traceGroup(req, item, depth + 1, caches))
     } catch {
       // Left out: see the NOTE above.
     }
@@ -69,7 +109,7 @@ function traceGroup(
 }
 
 /** Trace a single rule evaluation: action match, resource match, and condition tree. */
-function traceRule(rule: AccessControl.IRule, req: IamRequest.IAccessRequest): Explain.IRuleTrace {
+function traceRule(rule: AccessControl.IRule, req: IamRequest.IAccessRequest, caches?: Caches): Explain.IRuleTrace {
   const actionMatch = rule.actions.some((a) => matchesAction(a, req.action))
 
   const resourceMatch = rule.resources.some((r) => matchesResource(r, req.resource.type))
@@ -79,7 +119,7 @@ function traceRule(rule: AccessControl.IRule, req: IamRequest.IAccessRequest): E
   let conditions: Explain.IGroupTrace
   let conditionError: string | undefined
   try {
-    conditions = traceGroup(req, rule.conditions)
+    conditions = traceGroup(req, rule.conditions, 0, caches)
   } catch (err) {
     conditionError = toErrorMessage(err)
     conditions = { type: 'group', logic: 'all', result: false, children: [] }
@@ -128,34 +168,40 @@ function policyTraceHeader(
  * Trace a full policy evaluation: target matching, rule traces, and the combining algorithm's result.
  *
  * @param defaultEffect - Effect to record when no rule fires.
+ * @param caches - The engine's regex and path caches; left out, the process-wide ones.
  * @returns An {@link Explain.IPolicyTrace} describing the policy's outcome.
  */
 export function tracePolicy(
   policy: AccessControl.IPolicy,
   req: IamRequest.IAccessRequest,
   defaultEffect: AccessControl.Effect,
+  caches?: Caches,
 ): Explain.IPolicyTrace {
   const targetMatch = policyApplies(policy, req)
 
+  // SECURITY: NotApplicable, with `evaluatePolicy`'s own reasons. Reported as a vote of the default effect, the roles'
+  // policy read "deny" on a request it let another policy allow.
   if (!targetMatch) {
     return {
       ...policyTraceHeader(policy),
       targetMatch: false,
+      applicable: false,
       rules: [],
       result: defaultEffect,
-      reason: `Policy "${policy.id}" targets do not match. Defaulted to ${defaultEffect}`,
+      reason: `Policy "${policy.id}" targets do not match. Not applicable.`,
     }
   }
 
-  const ruleTraces = policy.rules.map((rule) => traceRule(rule, req))
+  const ruleTraces = policy.rules.map((rule) => traceRule(rule, req, caches))
   // No rule is about this request, so the policy has no say in it, and nothing else about it is looked at.
   if (!ruleTraces.some((r) => r.actionMatch && r.resourceMatch)) {
     return {
       ...policyTraceHeader(policy),
       targetMatch: true,
+      applicable: false,
       rules: ruleTraces,
       result: defaultEffect,
-      reason: `No matching rules. Defaulted to ${defaultEffect}`,
+      reason: `Policy "${policy.id}" has no rule for this action/resource. Not applicable.`,
     }
   }
   const matched = policy.rules.filter((_, i) => ruleTraces[i]?.matched)

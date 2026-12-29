@@ -25,8 +25,18 @@ export namespace Explain {
     readonly operator: AccessControl.Operator
     /** The right-hand side value the condition expected. */
     readonly expected: IamPrimitives.AttributeValue
-    /** The left-hand side value resolved from the request. */
+    /**
+     * The left-hand side value resolved from the request. `null` both when the path holds nothing and when it holds a
+     * value no condition compares, such as a `Date`, a `bigint` or a record of records; {@link ILeafTrace.actualKind}
+     * tells them apart.
+     */
     readonly actual: IamPrimitives.AttributeValue
+    /**
+     * Set when `actual` is `null` while the request holds a value there that no condition compares: what it is, as
+     * `'Date'`, `'bigint'`, `'an object'` for a record that holds more than plain values, `'a list'`, or the class of
+     * an object such as `'Decimal'`.
+     */
+    readonly actualKind?: string
     readonly result: boolean
   }
 
@@ -118,6 +128,11 @@ export namespace Explain {
     readonly policyName: string
     readonly algorithm: AccessControl.CombiningAlgorithm
     readonly targetMatch: boolean
+    /**
+     * `false` when the policy has no say in the request (NotApplicable), as on the decision: its targets missed, or no
+     * rule is about the action and resource. The combine passes over it, and its `result` is no vote.
+     */
+    readonly applicable?: boolean
     readonly rules: readonly IRuleTrace[]
     readonly result: AccessControl.Effect
     readonly reason: string
