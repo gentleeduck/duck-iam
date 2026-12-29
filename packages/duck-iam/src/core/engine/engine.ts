@@ -21,7 +21,7 @@ import { lookup } from './compiled/compiled.lookup'
 import type { CompiledTable } from './compiled/compiled.types'
 import { type Bound, buildBoundEngine, type ISharedTarget } from './engine.bound'
 import { readEngineConfig, warnFailOpenOnce } from './engine.config'
-import { DEFAULT_HOOK_TIMEOUT_MS, emitMetrics, isThenable, safeHookCall } from './engine.hooks'
+import { DEFAULT_HOOK_TIMEOUT_MS, emitMetrics, isThenable, reportToPolicyHook, safeHookCall } from './engine.hooks'
 import {
   applyInvalidateEvent,
   type IEngineCacheBag,
@@ -907,11 +907,10 @@ export class IamEngine<
         'stored role defines. The id still matches a rule naming it, but its `inherits` cannot be walked, so every ' +
         'role it confers is absent - including one a deny targets. Restore the role or revoke the grant.',
     )
-    const hook = this._hooks.onPolicyError
     // Advisory: it decides nothing, so a throwing hook must not become the verdict.
+    if (reportToPolicyHook(this._hooks, err, roleId)) return
     try {
-      if (hook) hook(err, roleId)
-      else console.warn(err.message)
+      console.warn(err.message)
     } catch {}
   }
 
@@ -932,12 +931,11 @@ export class IamEngine<
     policies: readonly AccessControl.IPolicy[],
     roles: readonly AccessControl.IRole[],
   ): void {
-    const hook = this._hooks.onPolicyError
     // Advisory: they decide nothing, so a throwing hook must not become the verdict.
     const report = (err: Error, policyId: string): void => {
+      if (reportToPolicyHook(this._hooks, err, policyId)) return
       try {
-        if (hook) hook(err, policyId)
-        else console.warn(err.message)
+        console.warn(err.message)
       } catch {}
     }
     reportUnreachableRoleTargets(policies, roles, this._reportedRoleTargets, report)
@@ -1115,13 +1113,8 @@ export class IamEngine<
       let why = toErrorMessage(err)
       if (hasIamErrorCode(err, 'IAM_POLICY_COMPILE_FAILED')) {
         const { detail, policyId } = err.meta
-        if (this._hooks.onPolicyError) {
-          // Sync, so not `_safeHookCall`; a throwing hook must not replace the compile error.
-          try {
-            this._hooks.onPolicyError(err, policyId)
-          } catch {}
-          throw err
-        }
+        // Sync, so not `_safeHookCall`; a throwing hook must not replace the compile error.
+        if (reportToPolicyHook(this._hooks, err, policyId)) throw err
         why = `Policy ${JSON.stringify(policyId)}: ${detail}`
       }
       if (!this._unusableRowsReported) {
@@ -1561,10 +1554,12 @@ export class IamEngine<
    * is remembered by.
    */
   private _onPolicyErrorAdapter(): ((err: Error, policy: AccessControl.IPolicy) => void) | undefined {
-    const hook = this._hooks.onPolicyError
+    const hooks = this._hooks
+    const hook = hooks.onPolicyError
     if (!hook) return undefined
     if (this._policyErrorReporter?.hook !== hook) {
-      this._policyErrorReporter = { hook, report: (err, policy) => hook(err, policy.id) }
+      // As a method of the hooks, so a hook of a class instance keeps `this`.
+      this._policyErrorReporter = { hook, report: (err, policy) => Reflect.apply(hook, hooks, [err, policy.id]) }
     }
     return this._policyErrorReporter.report
   }

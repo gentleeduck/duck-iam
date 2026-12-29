@@ -67,6 +67,39 @@ function logHookTimeout(hookName: string, timeoutMs: number): void {
   }
 }
 
+/** The `onPolicyError` hooks that threw at a report site of the engine, so each is logged once. */
+const policyHooksThatThrew = new WeakSet<object>()
+
+/**
+ * Reports `err` to `onPolicyError`, called as a method of `hooks`, so a hook of a class instance keeps `this`. A hook
+ * that throws is logged once, as the evaluator logs one, and the throw goes no further: the report decides nothing.
+ * @returns Whether a hook was wired, so the caller can log `err` itself when none is.
+ */
+export function reportToPolicyHook(
+  hooks: Pick<IamEngineTypes.IHooks, 'onPolicyError'>,
+  err: Error,
+  id: string,
+): boolean {
+  const hook = hooks.onPolicyError
+  if (typeof hook !== 'function') return false
+  try {
+    Reflect.apply(hook, hooks, [err, id])
+  } catch (hookErr) {
+    if (policyHooksThatThrew.has(hook)) return true
+    policyHooksThatThrew.add(hook)
+    try {
+      console.error(
+        '[@gentleduck/iam:engine] onPolicyError hook threw - swallowed to preserve the decision. This is reported ' +
+          'once per hook; the hook is still broken.',
+        hookErr,
+      )
+    } catch {
+      /* last-resort: give up logging */
+    }
+  }
+  return true
+}
+
 /**
  * Reports one evaluation to `onMetrics`, if set; `t0` is `iamSteadyNow()` from before evaluation began.
  * NOTE: `failOpen` is separate from `allowed` so an allow from an unreachable adapter is never read as a policy allow.
@@ -86,15 +119,18 @@ export function emitMetrics<TAction extends string, TResource extends string, TS
     // reads as `''`.
     const resource: unknown = req.resource
     const type = resource !== null && typeof resource === 'object' ? (resource as { type?: unknown }).type : undefined
-    hook({
-      subjectId: req.subject.id,
-      action: req.action,
-      resource: (typeof type === 'string' ? type : '') as TResource,
-      allowed,
-      durationMs: iamSteadyNow() - t0,
-      mode,
-      failOpen,
-    })
+    // As a method of `hooks`, so a hook of a class instance keeps `this`.
+    Reflect.apply(hook, hooks, [
+      {
+        subjectId: req.subject.id,
+        action: req.action,
+        resource: (typeof type === 'string' ? type : '') as TResource,
+        allowed,
+        durationMs: iamSteadyNow() - t0,
+        mode,
+        failOpen,
+      },
+    ])
   } catch (err) {
     logHookThrow('onMetrics', err)
   }

@@ -93,3 +93,9 @@ condition is now reported to `onPolicyError`, or logged, once per policy, rule a
 The report for a target that names no stored role no longer says to drop it: a policy whose targets name no role
 applies to every subject, so it says to fix the id, and to drop the entry only from a deny or beside one that names a
 stored role. No app needs to change; an app that reads the old message must read the new one.
+
+**`onPolicyError` and `onMetrics` given as methods of a class instance keep `this`, and an `onPolicyError` that throws
+is logged.** This is a weakness that 6.0.0 has. The engine took these hooks off the hooks object and called them bare,
+so a method that read its own fields threw, and at the engine's own report sites the throw was swallowed with no log.
+They are now called as methods of the hooks object, and a throwing `onPolicyError` is logged once per hook, as
+`hooks.mdx` says. No app needs to change.

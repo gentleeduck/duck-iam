@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { IamRequest } from '../../types'
+import { IamMemoryAdapter } from '../../../adapters/memory'
+import type { AccessControl, IamRequest } from '../../types'
+import { IamEngine } from '../engine'
 import { emitMetrics, safeHookCall } from '../engine.hooks'
+import type { IamEngineTypes } from '../engine.types'
 
 describe('safeHookCall', () => {
   it('awaits + returns void on normal completion', async () => {
@@ -75,3 +78,72 @@ function fakeReq(subjectId = 's', action = 'a', resourceType = 'r'): IamRequest.
     resource: { type: resourceType, attributes: {} },
   }
 }
+
+// A hook given as a method of a class instance reads its own fields through `this`. Taken off the hooks object and
+// called bare, `this` was undefined, so `onPolicyError` and `onMetrics` threw, and the throw was swallowed with no log.
+describe('hooks of a class instance keep `this`, and a throwing onPolicyError is logged once', () => {
+  // Its fields are private, as the engine refuses a hooks object with a key that names no hook.
+  class Tracker {
+    readonly #seen: { policyErrors: string[]; metrics: string[] }
+    constructor(seen: { policyErrors: string[]; metrics: string[] }) {
+      this.#seen = seen
+    }
+    onPolicyError(err: Error, policyId: string): void {
+      this.#seen.policyErrors.push(`${policyId}|${err.message.slice(0, 40)}`)
+    }
+    onMetrics(m: { action: string }): void {
+      this.#seen.metrics.push(m.action)
+    }
+  }
+
+  const policies = (): AccessControl.IPolicy[] => [
+    {
+      algorithm: 'deny-overrides',
+      id: 'guard',
+      name: 'Guard',
+      rules: [{ actions: ['*'], conditions: { all: [] }, effect: 'deny', id: 'd', priority: 0, resources: ['*'] }],
+      targets: { roles: ['ghost'] },
+    },
+  ]
+
+  it.each(['production', 'development'] as const)('%s', async (mode) => {
+    const seen = { metrics: [] as string[], policyErrors: [] as string[] }
+    const hooks = new Tracker(seen)
+    const engine = new IamEngine({
+      adapter: new IamMemoryAdapter({
+        assignments: { u1: ['viewer'] },
+        policies: policies(),
+        roles: [{ id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] }],
+      }),
+      hooks: hooks as unknown as IamEngineTypes.IHooks,
+      mode,
+    })
+    await engine.can('u1', 'read', { attributes: {}, type: 'post' })
+    expect(seen.policyErrors.length).toBe(1)
+    expect(seen.policyErrors[0]).toContain('guard|')
+    expect(seen.metrics).toEqual(['read'])
+  })
+
+  it('logs an onPolicyError that throws, once per hook', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const engine = new IamEngine({
+        adapter: new IamMemoryAdapter({
+          assignments: { u1: ['viewer'] },
+          policies: [...policies(), { ...(policies()[0] as AccessControl.IPolicy), id: 'guard-2' }],
+          roles: [{ id: 'viewer', name: 'Viewer', permissions: [{ action: 'read', resource: 'post' }] }],
+        }),
+        hooks: {
+          onPolicyError: () => {
+            throw new Error('tracker down')
+          },
+        },
+      })
+      expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(true)
+      const logged = error.mock.calls.filter((call) => String(call[0]).includes('onPolicyError'))
+      expect(logged.length).toBe(1)
+    } finally {
+      error.mockRestore()
+    }
+  })
+})
