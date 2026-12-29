@@ -1190,8 +1190,10 @@ return 1`
    * SECURITY: without `eval`, or when the server refuses it, the move is refused with nothing written
    * (`IAM_ENGINE_SCOPE_MOVE_FAILED`, `reason: 'no-eval'`). In separate commands no order is safe: removed first, a
    * failed add lifted a ban with nothing to say so; added first, taking the add back once the old grant had gone could
-   * remove the same grant another writer made meanwhile, and leaving it widens an allow. The caller revokes and grants
-   * instead, and sees each step.
+   * remove the same grant another writer made meanwhile, and leaving it widens an allow. Give the client `eval` and its
+   * Redis user `+eval`. Failing that, revoke the grant with its scope named, never with none, which takes the role at
+   * every scope, a scoped ban included, and then grant it at the new scope; the moved grant then comes last in
+   * `scopedRoles`.
    */
   async updateAssignmentScope(
     subjectId: string,
