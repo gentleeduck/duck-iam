@@ -188,7 +188,8 @@ export const engine = new IamEngine({
   adapter,
   mode: process.env.NODE_ENV === 'development' ? 'development' : 'production',
   scopeMode: 'hierarchical',
-  // ...the rest of the step 2 config
+  invalidator,
+  // ...the rest of the step 2 and step 3 config
   hooks: {
     ...hooks, // beforeEvaluate stays: drop it and every ownership rule reads an empty attribute bag
     onMetrics: metrics.record,
