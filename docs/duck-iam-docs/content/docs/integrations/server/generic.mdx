@@ -405,16 +405,18 @@ Every string arriving from an admin body or a path parameter goes through one of
 | required field | not whitespace-only | `BLANK_FIELD` |
 | any field | at most `IAM_MAX_ADMIN_FIELD_LENGTH` (1024) | `FIELD_TOO_LONG` |
 | optional field (`scope`) | absent is fine; explicit `null` is refused | `INVALID_FIELD` |
+| assign body (`POST /subjects/:id/roles`) | only `roleId` and `scope`, each the body's own key; any other key, such as `expiresAt`, `startsAt` or `attributes`, is refused | `INVALID_FIELD` |
 | path parameter | present, non-empty, not blank, at most 1024 | `MISSING_PARAM` / `BLANK_PARAM` / `PARAM_TOO_LONG` |
 | request body bytes | parse as JSON | `MALFORMED_JSON` |
 
-Three of those encode a real incident:
+Four of those encode a real incident:
 
 - **Blank is refused, not trimmed.** All four adapters once took `length === 0` as the emptiness test, so `{"roleId": "   "}` wrote a real grant to a role nobody can name - not `""`, so nothing downstream refused it, and it renders as nothing at all in an admin UI. Trimming instead would be worse: the caller would get back a grant on an id they did not send.
 - **1024 is the engine's own cap.** Hono once capped `roleId` and `scope` at 128 inline while the others let the engine's 1024 decide, so the same 200-character request was a 400 on one adapter and a 500 on two. Nothing the engine would accept is now refused at the edge.
 - **`scope: null` is a 400; an absent `scope` means unscoped.** Reading `null` as absent made Express the one adapter that turned a client's `null` into a global role assignment. A client written against Hono that spells "unset" as `null` would widen every grant it makes the day the deployment moves. The refusal message carries the fix verbatim - omit the field entirely - and reaches the client in `issues`, because the message alone goes to `onError`, which a client never sees.
+- **A key the route does not read is refused.** Up to 6.0.0 the routers read `roleId` and `scope` and dropped the rest, so a client that sent `expiresAt` to grant for a window got `200` and a grant that never ends. Grant a window or attributes through `engine.admin.assignRole`. `iamAssertOnlyFields(body, ['roleId', 'scope'])` is the check, for a route of your own.
 
-`iamReadJsonBody` is called by Hono and Next only. They are the two adapters that parse the body themselves, *inside* the audited handler, so a truncated upload or a form post carrying `Content-Type: application/json` used to raise a `SyntaxError` out of the handler and answer 500. Express and Nest never see it, because their hosts parse the body first.
+`iamReadJsonBody` is called by Hono and Next only. They are the two adapters that parse the body themselves, *inside* the audited handler, so a truncated upload or a form post carrying `Content-Type: application/json` used to raise a `SyntaxError` out of the handler and answer 500. Express and Nest never see it: there the app adds a body parser, such as `express.json()`, which parses the body before the router. Without one the router finds no body, and every write answers 400.
 
 ## Admin audit pipeline
 
@@ -454,7 +456,7 @@ export namespace IamAdminAudit {
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `csrfCheck` | `((req) => boolean \| Promise<boolean>) \| false` | `iamDefaultCsrfCheck` | Run before `authorize` on **every** admin request, reads included. `false` disables the phase; a function replaces it and may be async. A predicate that throws or rejects is a refusal, not a 500. Only `false` turns it off: any other value that is neither a function nor a boolean, such as `''`, `0` or `null`, throws `IAM_SERVER_OPTION_INVALID` when the router is built, and `true` is the default check. Up to 6.0.0 `''`, `0` and `NaN` turned it off. |
+| `csrfCheck` | `((req) => boolean \| Promise<boolean>) \| false` | `iamDefaultCsrfCheck` | Run before `authorize` on **every** admin request, reads included. `false` disables the phase; a function replaces it and may be async. A predicate that throws or rejects is a refusal, not a 500, and so is one that answers anything but `true`, such as the request or a string; the first such answer is logged. Up to 6.0.0 any truthy answer passed. Only `false` turns it off: any other value that is neither a function nor a boolean, such as `''`, `0` or `null`, throws `IAM_SERVER_OPTION_INVALID` when the router is built, and `true` is the default check. Up to 6.0.0 `''`, `0` and `NaN` turned it off. |
 | `redactPath` | `(path: string) => string` | identity | Rewrites `event.path` before the hook sees it. The raw path includes expanded route parameters (subject IDs, role IDs, tenant IDs). |
 | `onAuditHookError` | `(err, event) => void` | `console.error` | Sink for a throwing or rejecting `onAdminMutation`. Errors the sink itself throws or rejects with are last-resort logged and never propagate. |
 | `includeErrorMessage` | `boolean` | `false` | When `true`, `event.error` is `err.message`. Default is the error class name only, because driver errors can carry SQL or credentials. |
@@ -467,6 +469,7 @@ Values of `IEvent` per endpoint:
 | `PUT /roles` | `replace` | `role` | the document's `id` |
 | `POST /subjects/:id/roles` | `create` | `role-assignment` | subject `id` param |
 | `DELETE /subjects/:id/roles/:roleId` | `delete` | `role-assignment` | subject `id` param |
+| `DELETE /subjects/:id/roles/:roleId/scopes/:scope` | `delete` | `role-assignment` | subject `id` param |
 
 `ts` is `Date.now()`. GET handlers never fire the hook at all.
 
@@ -486,20 +489,24 @@ Reads the request in three shapes: a record headers bag (Express, Nest; first el
 
 - when `Sec-Fetch-Site` is anything but `same-origin` or `none`. A page on a sibling subdomain sends `same-site`, and it is refused.
 - when there is no `Sec-Fetch-Site` and the `Origin` does not name the host the request went to: `Host`, the first `X-Forwarded-Host`, or the host of the request URL. `Origin: null` is refused.
-- for a `POST`, `PUT` or `PATCH`, or a request whose method it cannot read, whose `Content-Type` is not `application/json` or a `+json` type. An HTML form or `navigator.sendBeacon` sends a body to another site with no CORS preflight, but never as JSON.
+- for a `POST`, `PUT` or `PATCH`, or a request whose method it cannot read, whose `Content-Type` is not `application/json`, parameters such as `; charset=utf-8` allowed. An HTML form or `navigator.sendBeacon` sends a body to another site with no CORS preflight, but never as JSON. A `+json` type, such as `application/merge-patch+json`, no longer passes: Express's and Nest's default body parsers read `application/json` alone, so up to 6.0.0 such a write was taken on Hono and Next and refused 400 on Express and Nest.
+- for a `DELETE`, or any other method that is neither `GET`, `HEAD`, `OPTIONS` nor a body method, that carries neither header and does not say `Content-Type: application/json`. A method override, such as Hono's `methodOverride` in query mode, replays a no-cors `HEAD` from a page as a `DELETE`, and a `HEAD` carries no `Origin`. No page can send `application/json` without a preflight. Up to 6.0.0 such a request passed and revoked the role.
 
-A request with neither header (curl, server-to-server, native apps) passes. `admin-shared.test.ts` covers each shape.
+A request with neither header (curl, server-to-server, native apps) passes a `GET`, `HEAD` or `OPTIONS`, and a write that says `Content-Type: application/json`. The package's HTTP adapter sends it; a `curl -X DELETE` must add `-H 'Content-Type: application/json'`. `admin-shared.test.ts` covers each shape.
 
 ```ts
-import { iamDefaultCsrfCheck } from '@gentleduck/iam/server/generic'
+import { iamDefaultCsrfCheck, iamRequestHeader } from '@gentleduck/iam/server/generic'
 
 // The admin UI on admin.example.com, the API on api.example.com: same site, another origin.
 const ADMIN_ORIGINS = new Set(['https://admin.example.com'])
-const csrfCheck = (req: Request) =>
-  iamDefaultCsrfCheck(req) || ADMIN_ORIGINS.has(req.headers.get('origin') ?? '')
+// The check is handed an Express, Nest or node request, a fetch Request or a Hono context. iamRequestHeader reads each.
+const csrfCheck = (req: unknown) =>
+  iamDefaultCsrfCheck(req) || ADMIN_ORIGINS.has(iamRequestHeader(req, 'origin') ?? '')
 ```
 
-Non-browser callers send neither header and pass; they must be gated by bearer or mTLS auth in `authorize`, and send their writes as JSON.
+Read the header through `iamRequestHeader`, which takes all three shapes. Up to 6.0.0 this sample called `req.headers.get('origin')`, which only a fetch `Request` has, so on Express, Nest and Hono the check threw, and the admin UI it was meant to let in got 403.
+
+Non-browser callers send neither header and pass; they must be gated by bearer or mTLS auth in `authorize`, and send their writes, a `DELETE` included, as JSON.
 
 ### `iamNoticeCsrfDefaultIfNeeded`
 
@@ -548,7 +555,7 @@ Whatever it holds, an answer is refused when it is an array, an `Error` (Nest's 
 
 `iamIsNameableActor(value, { allowStringActor })` runs the same rule without `getMutationActor`, which may be async. Up to 6.0.0 any truthy answer authorized, so `'false'`, `'denied'`, a role id, `{ error: 'forbidden' }`, a `pg` result with no rows, a `Map` and a `Set` let the caller in.
 
-The cost is that an answer which named the caller in another way is refused now. A bare subject id, as the 6.0.0 samples returned, needs `allowStringActor: true`, or return `{ id }`. A user object whose id sits in another field needs `getMutationActor`, and so does a user entity of a class. A user object of your own with an `allowed`, `ok`, `success` or `decision` field is refused too: return `{ id }`. `getMutationActor` now runs on reads as well, at the gate. The first truthy refusal logs a one-time `console.warn` naming the shape, never the value, and the fix: return `engine.can(...)`, which is a boolean in both modes, or the decision's `.allowed`. A throw is wrapped into `{ phase: 'error' }` with a real `Error` even when a non-Error was thrown; a *CSRF predicate* that throws is `forbidden` instead, because a predicate that cannot answer has not said yes.
+The cost is that an answer which named the caller in another way is refused now. A bare subject id, as the 6.0.0 samples returned, needs `allowStringActor: true`, or return `{ id }`. A user object whose id sits in another field needs `getMutationActor`, and so does a user entity of a class. A user object of your own with an `allowed`, `ok`, `success` or `decision` field is refused too: return `{ id }`. `getMutationActor` now runs on reads as well, at the gate. A router of your own built on these helpers needs the same options: pass `{ allowStringActor: true }` or `{ getMutationActor }` as the fourth argument of `iamRunAdminAuthz`, and `{ allowStringActor: true }` as the second of `iamIsNameableActor`, or have `authorize` return `{ id }`. Without them a bare subject id or a user entity of a class is refused, and every admin request gets 401. The first truthy refusal logs a one-time `console.warn` naming the shape, never the value, and the fix: return `engine.can(...)`, which is a boolean in both modes, or the decision's `.allowed`. A throw is wrapped into `{ phase: 'error' }` with a real `Error` even when a non-Error was thrown; a *CSRF predicate* that throws is `forbidden` instead, because a predicate that cannot answer has not said yes.
 
 Express, Hono and Next write 403, 401 and 500 for the three phases. Nest throws instead, and the error has `status`, `statusCode` and a boolean `expose`, the shape of an `http-errors` error. Nest's base filter reads `statusCode` alone up to Nest 11 and all three from Nest 12; an error without them is answered with a 500.
 
