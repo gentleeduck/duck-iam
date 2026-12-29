@@ -180,3 +180,55 @@ describe('validatePolicy() - unreachable targets', () => {
     expect(issues[0]?.message).toContain('1050')
   })
 })
+
+// A target covered only by a rule pattern was refused, and one such stored row made the store unreadable.
+describe('validatePolicy() reads a rule pattern as the engine matches it', () => {
+  it.each([
+    ['a resource pattern', { resources: ['posts:comments'] }, rule('r', 'allow', ['read'], ['posts:*'])],
+    ['an action pattern', { actions: ['posts:read'] }, rule('r', 'allow', ['posts:*'], ['post'])],
+  ])('%s covers what it matches', (_, targets, allow) => {
+    expect(unreachable({ algorithm: 'deny-overrides', id: 'p', name: 'p', rules: [allow], targets })).toEqual([])
+  })
+
+  it('still reports a pair the pattern does not match', () => {
+    const issues = unreachable({
+      algorithm: 'deny-overrides',
+      id: 'p',
+      name: 'p',
+      rules: [rule('r', 'allow', ['read'], ['posts:*'])],
+      targets: { resources: ['billing:invoice'] },
+    })
+    expect(issues).toHaveLength(1)
+  })
+})
+
+describe('the hints of UNREACHABLE_TARGET', () => {
+  it('say an allow on a pair no role grants admits everyone', () => {
+    const [issue] = unreachable({
+      algorithm: 'deny-overrides',
+      id: 'p',
+      name: 'p',
+      rules: [rule('r1', 'allow', ['create'], ['post'])],
+      targets: { actions: ['create', 'update'], resources: ['post'] },
+    })
+    expect(issue?.message).toContain('only if a role grants it')
+    expect(issue?.message).toContain('a subject with no roles included')
+    expect(issue?.message).not.toContain('Add a rule that allows it')
+  })
+
+  it('say the check was skipped, and do not suggest narrowing the target itself', () => {
+    const actions = Array.from({ length: 40 }, (_, i) => `a${i}`)
+    const resources = Array.from({ length: 40 }, (_, i) => `r${i}`)
+    const [issue] = unreachable({
+      algorithm: 'deny-overrides',
+      id: 'freeze',
+      name: 'freeze',
+      rules: [rule('r1', 'allow', ['a0'], ['r0'])],
+      targets: { actions, resources },
+    })
+    expect(issue).toMatchObject({ type: 'warning' })
+    expect(issue?.message).toContain('the check was skipped')
+    expect(issue?.message).toContain('validate a copy')
+    expect(issue?.message).not.toContain('Narrow the target')
+  })
+})

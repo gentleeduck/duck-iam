@@ -276,9 +276,10 @@ function checkTargetIsReachable(p: Record<string, unknown>, issues: IamValidate.
   )
   if (allows.length === 0) return
 
-  // An absent, empty, or non-string list covers everything, so an already-reported row adds no second issue.
-  const covers = (list: unknown, value: string) =>
-    !isStringArray(list) || list.length === 0 || list.includes('*') || list.includes(value)
+  // An absent, empty, or non-string list covers everything, so an already-reported row adds no second issue. A rule's
+  // pattern covers what the engine's own matchers say it does, so `posts:*` covers a target of `posts:comments`.
+  const covers = (list: unknown, value: string, match: (pattern: string, value: string) => boolean) =>
+    !isStringArray(list) || list.length === 0 || list.some((pattern) => match(pattern, value))
 
   // An omitted dimension is left to the rules, not expanded to `'*'`. A non-array list already errored as
   // `INVALID_TYPE`; treat it as unconstrained, or the string `'read'` yields one issue per character.
@@ -296,7 +297,9 @@ function checkTargetIsReachable(p: Record<string, unknown>, issues: IamValidate.
     issues.push({
       type: 'warning',
       code: 'UNREACHABLE_TARGET',
-      message: `Target has ${pairCount} (action, resource) pairs, over the ${POLICY_LIMITS.cartesianPerRule} checked for unreachable coverage - skipping the check. Narrow the target to validate it.`,
+      // SECURITY: no hint to narrow the target itself. A pair dropped from it is one the policy no longer applies to, so
+      // a change freeze narrowed that way stopped holding for it.
+      message: `Target has ${pairCount} (action, resource) pairs, over the ${POLICY_LIMITS.cartesianPerRule} checked for unreachable coverage, so the check was skipped. To run it, validate a copy with fewer pairs; the policy's own target is what it applies to.`,
       path: 'targets',
     })
     return
@@ -305,7 +308,9 @@ function checkTargetIsReachable(p: Record<string, unknown>, issues: IamValidate.
   for (const action of actions ?? [null]) {
     for (const resource of resources ?? [null]) {
       const reachable = allows.some(
-        (r) => (action === null || covers(r.actions, action)) && (resource === null || covers(r.resources, resource)),
+        (r) =>
+          (action === null || covers(r.actions, action, matchesAction)) &&
+          (resource === null || covers(r.resources, resource, matchesResource)),
       )
       if (reachable) continue
 
@@ -316,7 +321,9 @@ function checkTargetIsReachable(p: Record<string, unknown>, issues: IamValidate.
         code: 'UNREACHABLE_TARGET',
         message:
           `Target admits ${pair} but no allow rule covers it, so this policy can never allow it. ` +
-          'Add a rule that allows it, or narrow the target.',
+          'Add an allow for it only if a role grants it: where no role grants a pair, the allow of this policy is ' +
+          'the only vote, and it admits everyone its conditions hold for, a subject with no roles included. ' +
+          'Otherwise narrow the target to drop it.',
         path: 'targets',
       })
     }
