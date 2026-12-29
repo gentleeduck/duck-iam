@@ -232,6 +232,13 @@ interface ISharedStore {
   /** Bumped whenever `state` is replaced. */
   gen: number
   /**
+   * Whether the file has been read or written in this realm. Once it has, a file that is not there is refused
+   * (`IAM_FILE_READ_FAILED`, code `ENOENT`) rather than read as an empty store.
+   * SECURITY: a store replaced by removing it and copying the new one in was gone for a moment, and read in that gap
+   * as empty: a policy-list refresh then cached "no policies" beside cached roles, and a suspended user was let in.
+   */
+  seen: boolean
+  /**
    * Every read of the file and every write, one at a time, in the order they came. A read answered from `state`
    * without reading the file does not wait in it.
    * SECURITY: reads and writes that overlapped published out of order. An older read that finished after a newer one,
@@ -247,7 +254,7 @@ interface ISharedStore {
  * ESM and the CommonJS build) finds the same one.
  * WARN: versioned, since another release may share the realm; change the suffix whenever {@link ISharedStore} changes.
  */
-const SHARED_STORES = Symbol.for('@gentleduck/iam/file-store/v1')
+const SHARED_STORES = Symbol.for('@gentleduck/iam/file-store/v2')
 
 /**
  * A shared store as the registry holds it: weakly where the runtime can, so a store no adapter uses any more, such as
@@ -312,7 +319,7 @@ function sharedStoreFor(fs: object, path: string): ISharedStore {
   }
   const kept = byPath.get(path)?.deref()
   if (kept !== undefined) return kept
-  const store: ISharedStore = { gen: 0, queue: Promise.resolve(), stamp: null, state: null }
+  const store: ISharedStore = { gen: 0, queue: Promise.resolve(), seen: false, stamp: null, state: null }
   byPath.set(path, refTo(store))
   _forgetStore?.register(store, { byPath, path })
   return store
@@ -590,6 +597,7 @@ export class IamFileAdapter<
           if (attempt < MAX_WRITE_ATTEMPTS) continue
           throwIamError('IAM_FILE_STORE_CHANGED', { attempts: attempt, path: this._path })
         }
+        this._shared.seen = true
         this._publish(draft, stamp)
         return true
       }
@@ -711,7 +719,6 @@ export class IamFileAdapter<
     throwIamError('IAM_FILE_STORE_FIELD_INVALID', { field: name, got: Array.isArray(v) ? 'array' : typeof v })
   }
 
-  /** Reads and parses the store file; a missing file is an empty store. */
   /**
    * The top-level `policyOrder`: missing is none, anything but a list of strings throws.
    * SECURITY: under first-applicable the order decides, so an order that cannot be read is not guessed at.
@@ -726,17 +733,27 @@ export class IamFileAdapter<
     })
   }
 
+  /**
+   * Reads and parses the store file. A missing file is an empty store, unless this realm has read or written it
+   * before: see {@link ISharedStore.seen}.
+   */
   private async _readState(): Promise<IAnyState> {
     let raw: string
     try {
       raw = await this._fs.readFile(this._path, 'utf8')
     } catch (err) {
-      // Only ENOENT is recoverable; anything else must surface.
+      // Only ENOENT for a file this realm never saw is an empty store; anything else must surface.
       const code = errorCode(err)
       if (code !== 'ENOENT') {
         throwIamError('IAM_FILE_READ_FAILED', {
           code: typeof code === 'string' ? code : 'unknown',
           detail: toErrorMessage(err),
+        })
+      }
+      if (this._shared.seen) {
+        throwIamError('IAM_FILE_READ_FAILED', {
+          code: 'ENOENT',
+          detail: 'the store file was there before and is gone; replace it by a rename, never by removing it first',
         })
       }
       // SECURITY: null-prototype dicts, so ids like `__proto__` cannot read or pollute the prototype chain.
@@ -748,6 +765,7 @@ export class IamFileAdapter<
         roles: Object.create(null),
       }
     }
+    this._shared.seen = true
     let parsedRaw: unknown
     try {
       // One byte-order mark, as a Windows editor saves UTF-8 with, is not part of the JSON; up to 6.0.0 it failed the

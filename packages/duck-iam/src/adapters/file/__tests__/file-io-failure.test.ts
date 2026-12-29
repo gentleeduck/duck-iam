@@ -134,3 +134,69 @@ describe('IamFileAdapter I/O failure handling', () => {
     expect(reads).toBe(1)
   })
 })
+
+// A store replaced by removing it and copying the new one in was gone for a moment, and read in that gap as an empty
+// store: a policy-list refresh then cached "no policies" beside cached roles, and a suspended user was let in.
+describe('IamFileAdapter store that is gone after it was read', () => {
+  const seed = JSON.stringify({ policies: { p1: policy }, roles: {} })
+  /** A disk whose driver reports stamps, so each call looks at the file. */
+  const disk = () => {
+    const files = new Map<string, { data: string; mtimeMs: number }>()
+    let clock = 1
+    const missing = (): never => {
+      throw errno('ENOENT')
+    }
+    const fs: IamFile.IFS = {
+      async mkdir() {
+        throw errno('EEXIST')
+      },
+      async readFile(path: string) {
+        return (files.get(path) ?? missing()).data
+      },
+      async stat(path: string) {
+        const file = files.get(path) ?? missing()
+        return { ino: 1, mode: 0o600, mtimeMs: file.mtimeMs, size: file.data.length }
+      },
+      async writeFile(path: string, data: string) {
+        files.set(path, { data, mtimeMs: clock++ })
+      },
+    }
+    return { files, fs, put: (data: string) => files.set(STORE, { data, mtimeMs: clock++ }) }
+  }
+
+  it('refuses to read it as empty, says ENOENT, and reads it again once it is back', async () => {
+    const d = disk()
+    d.put(seed)
+    const adapter = new IamFileAdapter<A, R, Ro, S>({ fs: d.fs, path: STORE })
+    expect((await adapter.listPolicies()).map((p) => p.id)).toEqual(['p1'])
+    d.files.delete(STORE)
+    const err = await adapter.listPolicies().then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    expect(hasIamErrorCode(err, 'IAM_FILE_READ_FAILED') && err.meta.code).toBe('ENOENT')
+    // Another adapter over the same file in this realm refuses it too, and nothing is written in the gap.
+    const other = new IamFileAdapter<A, R, Ro, S>({ fs: d.fs, path: STORE })
+    expect(await rejectsWithCode(other.listRoles(), 'IAM_FILE_READ_FAILED')).toBe(true)
+    expect(await rejectsWithCode(other.savePolicy({ ...policy, id: 'p2' }), 'IAM_FILE_READ_FAILED')).toBe(true)
+    expect(d.files.has(STORE)).toBe(false)
+    d.put(seed)
+    expect((await adapter.listPolicies()).map((p) => p.id)).toEqual(['p1'])
+  })
+
+  it('refuses it once this realm wrote it, too', async () => {
+    const d = disk()
+    const adapter = new IamFileAdapter<A, R, Ro, S>({ fs: d.fs, path: STORE })
+    await adapter.savePolicy(policy)
+    d.files.delete(STORE)
+    expect(await rejectsWithCode(adapter.listPolicies(), 'IAM_FILE_READ_FAILED')).toBe(true)
+  })
+
+  it('CONTROL: still reads a file this realm never saw as an empty store, and creates it', async () => {
+    const d = disk()
+    const adapter = new IamFileAdapter<A, R, Ro, S>({ fs: d.fs, path: STORE })
+    expect(await adapter.listPolicies()).toEqual([])
+    await adapter.savePolicy(policy)
+    expect(d.files.has(STORE)).toBe(true)
+  })
+})
