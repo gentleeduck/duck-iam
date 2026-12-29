@@ -92,6 +92,8 @@ Three batch-specific behaviours:
 - A check that throws on its own denies only itself: `onError`, then `afterEvaluate`, `onDeny` and `onMetrics` with `failure: 'evaluation'`, or `'input'` for a request it cannot read. The rest of the batch goes on.
 - `{ telemetry: false }` suppresses the per-check `onMetrics` emission and the `performance.now()` calls behind it. Every other hook still fires.
 
+So `onDeny` sees every check of a batch that failed, each with `decision.failure` set. An audit log fed by it should write that field, or skip a deny that carries it, so an outage does not read as a run of refusals.
+
 ### In explain()
 
 Only `beforeEvaluate` runs. `afterEvaluate`, `onDeny`, `onError` and `onMetrics` do **not** fire, and `onPolicyError` fires only for a broken row found while loading - an explain trace is read-only diagnostics and is deliberately invisible to your telemetry.
