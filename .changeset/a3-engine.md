@@ -144,3 +144,13 @@ in force while a rule names the id, to restore the role or move its grants, and 
 For a scoped grant a custom adapter answered without its scope, it said such a grant belongs in `getSubjectRoles()`,
 which would make it global; it now says a scoped grant needs its scope back. No app needs to change; an app that reads
 the old text must read the new one.
+
+**A subject load the engine gave up on counts against `maxConcurrentSubjectLoads` until the store answers it.** This is
+a weakness that 6.0.0 does not have. A load whose reads ran past `adapterTimeoutMs` stopped counting, so when the store
+stopped answering, each window of that timeout started as many new loads again. An adapter that does not heed the
+abort signal holds each such read, as a socket or a place in its queue, and those grew until the process ran out of
+memory. Now such a load holds its place until the store answers its reads, so a frozen store holds at most
+`maxConcurrentSubjectLoads` of them, and a new load past that is shed and denied, as at the cap. A load past its time
+whose timeout never ran, as on Cloudflare Workers, where a timer goes with the request that set it, still stops
+counting, as it will never settle. An invalidation that drops the loads in flight no longer lets more start either. No
+app needs to change.

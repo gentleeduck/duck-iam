@@ -828,19 +828,6 @@ export function withinTimeout(p: Promise<unknown>, withinMs: number, label: stri
   return Promise.race([done, timeout]).finally(() => clearTimeout(timer))
 }
 
-/**
- * Drops the loads in `map` that began `withinMs` ago or more, which {@link joinInFlight} would start again anyway.
- * NOTE: so that loads that will never settle stop counting against a cap on the loads in flight.
- */
-export function dropOverdueLoads<K>(map: Map<K, Promise<unknown>>, withinMs: number): void {
-  if (withinMs <= 0) return
-  const now = iamSteadyNow()
-  for (const [key, p] of map) {
-    const startedAt = loadStarts.get(p)
-    if (startedAt !== undefined && now - startedAt >= withinMs) map.delete(key)
-  }
-}
-
 /** {@link runSingleFlight} keyed on a map entry, compared by promise identity. */
 export function runSingleFlightKeyed<K, T>(
   map: Map<K, Promise<T>>,

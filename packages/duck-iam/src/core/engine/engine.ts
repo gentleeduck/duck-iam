@@ -82,8 +82,10 @@ import {
   closedSubject,
   closureInputsOf,
   expiryOf,
+  type IAdapterReads,
   type IHandedRoles,
   type IIamLoaderDeps,
+  type ISubjectLoad,
   lapseOf,
   loadAllPolicies,
   loadPolicies,
@@ -795,6 +797,8 @@ export class IamEngine<
     merged: { value: null },
     subjects: new Map(),
   }
+  /** The subject loads that count against `maxConcurrentSubjectLoads`; see ISubjectLoad. */
+  private _subjectLoads = new Set<ISubjectLoad>()
   /** SECURITY: per-instance regex and path caches, so one tenant's engine cannot flood another's. */
   private _caches: { regex: Map<string, RegExp>; path: Map<string, string[] | null> } = {
     regex: new Map(),
@@ -981,18 +985,23 @@ export class IamEngine<
     fn: (opts: { signal: AbortSignal }) => Promise<T>,
     label: string,
     late?: LateSettle,
+    reads?: IAdapterReads,
   ): Promise<T> {
     if (this._adapterTimeoutMs <= 0) {
-      return callAdapter(fn, new AbortController().signal)
+      const call = callAdapter(fn, new AbortController().signal)
+      reads?.started(call)
+      return call
     }
     const ctrl = new AbortController()
     // SECURITY: called before the timer is set, and a throw comes back as a rejection. An adapter method that throws
     // before it returns a promise left the timer running, and when it ran out it rejected a promise nobody held, which
     // ends the process by default. See callAdapter for the calls beside it.
     const call = callAdapter(fn, ctrl.signal)
+    reads?.started(call)
     let timer: ReturnType<typeof setTimeout> | null = null
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
+        reads?.gaveUp()
         ctrl.abort()
         reject(new Error(`[@gentleduck/iam:engine] ${label} timed out after ${this._adapterTimeoutMs}ms`))
       }, this._adapterTimeoutMs)
@@ -1097,7 +1106,8 @@ export class IamEngine<
       reportPolicyTargetProblems: (policies, roles) => this._reportPolicyTargetProblems(policies, roles),
       scopeCombine: this._scopeCombine,
       scopeMode: this._scopeMode,
-      withTimeout: (fn, label) => this._withTimeout(fn, label),
+      subjectLoads: this._subjectLoads,
+      withTimeout: (fn, label, reads) => this._withTimeout(fn, label, undefined, reads),
     }
     return this._deps
   }

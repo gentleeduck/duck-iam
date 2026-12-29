@@ -169,3 +169,61 @@ describe('subject loads that never settle', () => {
     expect(third.value).toBe(true)
   })
 })
+
+// SECURITY: a store that stops answering leaves every read the engine gave up on pending, as an adapter that does not
+// heed the abort signal holds its socket or its place in a queue. Those loads stopped counting once past their time, so
+// each window of `adapterTimeoutMs` started `maxConcurrentSubjectLoads` more, and the reads held grew until the process
+// ran out of memory. A load whose timeout ran counts until the store answers its reads.
+describe('subject loads the engine gave up on', () => {
+  it('count against maxConcurrentSubjectLoads until the store answers them', async () => {
+    const inner = new IamMemoryAdapter({ assignments: { u0: ['reader'] }, roles: [READER] })
+    const held: ((roles: string[]) => void)[] = []
+    const adapter = new Proxy(inner, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver)
+        if (prop !== 'getSubjectRoles' || typeof value !== 'function') return value
+        // A frozen store: the read is held until the test answers it, whatever the signal says.
+        return () => new Promise<string[]>((resolve) => held.push(resolve))
+      },
+    })
+    const engine = new IamEngine({ adapter, adapterTimeoutMs: T, maxConcurrentSubjectLoads: 2, mode: 'production' })
+    for (let window = 0; window < 5; window++) {
+      for (let i = 0; i < 4; i++) void engine.can(`u${window}-${i}`, 'read', POST)
+      await vi.advanceTimersByTimeAsync(2 * T + 1)
+    }
+    expect(held.length).toBe(2)
+    // Once the store answers, the loads settle and stop counting.
+    for (const answer of held.splice(0)) answer(['reader'])
+    await vi.advanceTimersByTimeAsync(0)
+    const next = watched(engine.can('u0', 'read', POST))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(held.length).toBe(1)
+    held[0]?.(['reader'])
+    await vi.advanceTimersByTimeAsync(T)
+    expect(next.value).toBe(true)
+  })
+})
+
+describe('subject loads an invalidation drops', () => {
+  it('still count against maxConcurrentSubjectLoads while the store reads them', async () => {
+    const inner = new IamMemoryAdapter({ assignments: { u1: ['reader'], u2: ['reader'] }, roles: [READER] })
+    const held: ((roles: string[]) => void)[] = []
+    const adapter = new Proxy(inner, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver)
+        if (prop !== 'getSubjectRoles' || typeof value !== 'function') return value
+        return () => new Promise<string[]>((resolve) => held.push(resolve))
+      },
+    })
+    const engine = new IamEngine({ adapter, adapterTimeoutMs: 0, maxConcurrentSubjectLoads: 1, mode: 'production' })
+    const first = watched(engine.can('u1', 'read', POST))
+    await vi.advanceTimersByTimeAsync(0)
+    engine.cache.invalidate()
+    const second = watched(engine.can('u2', 'read', POST))
+    await vi.advanceTimersByTimeAsync(0)
+    expect({ held: held.length, second: second.value }).toEqual({ held: 1, second: false })
+    held[0]?.(['reader'])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(first.done).toBe(true)
+  })
+})

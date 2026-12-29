@@ -58,6 +58,7 @@ function makeDeps(overrides: Partial<IIamLoaderDeps<A, R, Ro, S>> = {}): IIamLoa
     maxPolicies: 1000,
     maxRoles: 1000,
     maxConcurrentSubjectLoads: 0,
+    subjectLoads: new Set(),
     withTimeout: (fn) => fn({ signal: new AbortController().signal }),
     ...overrides,
   }

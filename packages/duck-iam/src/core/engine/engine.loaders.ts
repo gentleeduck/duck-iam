@@ -1,6 +1,6 @@
 // Cache-fronted loaders, kept out of the engine class so single-flight, timeouts and row caps test in isolation.
 
-import type { IamLRUCache } from '../../shared/cache'
+import { type IamLRUCache, iamSteadyNow } from '../../shared/cache'
 import { textListProblem } from '../../shared/text-list'
 import { assertWellFormedId, illFormedGrantProblem } from '../../shared/well-formed'
 import { hasIamErrorCode, throwIamError } from '../errors'
@@ -13,7 +13,6 @@ import type { IEngineInFlightBag, ISingleFlightSlot } from './engine.invalidatio
 import {
   deepFreezePolicy,
   detachedConditions,
-  dropOverdueLoads,
   enrichSubjectWithScopedRoles,
   joinInFlight,
   quoted,
@@ -40,6 +39,11 @@ export interface IIamLoaderDeps<
    * NOTE: stops a cold-cache burst of new subjects from issuing one adapter call each with no back-pressure.
    */
   maxConcurrentSubjectLoads: number
+  /**
+   * The subject loads of this engine that count against `maxConcurrentSubjectLoads`, the engine's own set; see
+   * {@link ISubjectLoad}. Kept apart from `inFlight.subjects`, which an invalidation clears while its loads still run.
+   */
+  subjectLoads: Set<ISubjectLoad>
   /** `IConfig.scopeMode`; decides how `rolesToPolicy` gates a role-declared scope. */
   scopeMode: 'flat' | 'hierarchical'
   /** `IConfig.scopeCombine`; decides at which scope a role held through `inherits` is held, see `inheritedPlaces`. */
@@ -71,7 +75,12 @@ export interface IIamLoaderDeps<
     policies: readonly AccessControl.IPolicy[],
     roles: readonly AccessControl.IRole[],
   ) => void
-  withTimeout: <T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, label: string) => Promise<T>
+  /** One adapter call under `adapterTimeoutMs`, told to `reads` when it starts and when its time runs out. */
+  withTimeout: <T>(
+    fn: (opts: { signal: AbortSignal }) => Promise<T>,
+    label: string,
+    reads?: IAdapterReads,
+  ) => Promise<T>
   /**
    * `IConfig.adapterTimeoutMs`: how long a caller that joins a load in flight waits for it, from when the load began.
    * A load older than that is started again. `0` or absent waits as long as the load takes.
@@ -1037,6 +1046,58 @@ export function cachedRoles(
   return deps.roleCache.peek('all')
 }
 
+/** What an adapter call is told about the call it makes; see `IIamLoaderDeps.withTimeout`. */
+export interface IAdapterReads {
+  /** The adapter's answer as the engine reads it, a promise that settles when the store answers, however late. */
+  started(call: Promise<unknown>): void
+  /** The call's time ran out before the store answered: the engine gave up on it and aborted its signal. */
+  gaveUp(): void
+}
+
+/**
+ * A subject load that counts against `maxConcurrentSubjectLoads`: from when it starts until it has settled and the
+ * store has answered every read it made. One the engine gave up on, as the store did not answer within
+ * `adapterTimeoutMs`, counts until the store answers. One past its time whose timeout never ran, as on Workers, where a
+ * timer goes with the request that set it, will never settle, and stops counting.
+ * SECURITY: a store that stops answering leaves every read the engine gave up on pending, as an adapter that does not
+ * heed the abort signal holds a socket or a place in a queue. Such loads stopped counting once past their time, so each
+ * window of `adapterTimeoutMs` started `maxConcurrentSubjectLoads` more, and the reads held grew until the process ran
+ * out of memory. They no longer stop: once as many are held, a new load is shed until the store answers.
+ */
+export interface ISubjectLoad {
+  readonly startedAt: number
+  /** The load itself, while it runs, and each of its reads the store has not answered. */
+  pending: number
+  /** Whether the engine gave up on one of its reads, which then holds its place until the store answers. */
+  gaveUp: boolean
+}
+
+/** Drops from `loads` each load past `withinMs` that the engine never gave up on, which will never settle. */
+function dropDroppedLoads(loads: Set<ISubjectLoad>, withinMs: number): void {
+  if (withinMs <= 0) return
+  const now = iamSteadyNow()
+  for (const load of loads) if (!load.gaveUp && now - load.startedAt >= withinMs) loads.delete(load)
+}
+
+/** A new {@link ISubjectLoad} in `loads`, and what its adapter calls tell it, as `IIamLoaderDeps.withTimeout` tells. */
+function countedLoad(loads: Set<ISubjectLoad>): { load: ISubjectLoad; reads: IAdapterReads; end: () => void } {
+  const load: ISubjectLoad = { gaveUp: false, pending: 1, startedAt: iamSteadyNow() }
+  loads.add(load)
+  const end = (): void => {
+    if (--load.pending === 0) loads.delete(load)
+  }
+  const reads: IAdapterReads = {
+    started(call) {
+      load.pending++
+      call.then(end, end)
+    },
+    gaveUp() {
+      load.gaveUp = true
+    },
+  }
+  return { end, load, reads }
+}
+
 /**
  * One subject's effective roles, scoped roles and attributes, single-flighted per id.
  * Throws past `maxConcurrentSubjectLoads`, and caches only until the role list it was resolved against lapses or, when
@@ -1061,33 +1122,34 @@ export async function resolveSubject<
   // the grants and attributes of the others. Refused before the adapter is asked, so the check denies and says why.
   // PERF: only on a miss; such an id is never cached, so a cached check does not test it.
   assertWellFormedId('subjectId', subjectId)
-  if (deps.maxConcurrentSubjectLoads > 0 && deps.inFlight.subjects.size >= deps.maxConcurrentSubjectLoads) {
-    // PERF: only at the cap. A load that will never settle stops counting once it is past its time.
-    dropOverdueLoads(deps.inFlight.subjects, withinMs)
+  const loads = deps.subjectLoads
+  const cap = deps.maxConcurrentSubjectLoads
+  if (cap > 0 && loads.size >= cap) {
+    // PERF: only at the cap. See ISubjectLoad: a load that will never settle stops counting once it is past its time.
+    dropDroppedLoads(loads, withinMs)
   }
-  if (deps.maxConcurrentSubjectLoads > 0 && deps.inFlight.subjects.size >= deps.maxConcurrentSubjectLoads) {
-    throwIamError('IAM_ENGINE_SUBJECT_LOAD_SHED', {
-      subjectId,
-      inFlight: deps.inFlight.subjects.size,
-      cap: deps.maxConcurrentSubjectLoads,
-    })
+  if (cap > 0 && loads.size >= cap) {
+    throwIamError('IAM_ENGINE_SUBJECT_LOAD_SHED', { subjectId, inFlight: loads.size, cap })
   }
+  // Counted only under a cap, so an engine with none keeps nothing per load.
+  const counted = cap > 0 ? countedLoad(loads) : undefined
+  const reads = counted?.reads
   // Set by the load and read by the cache write below, not returned, so waiters still get a plain `Promise<ISubject>`.
   let notAfter = 0
   let lapsesBy = Number.NEGATIVE_INFINITY
-  return runSingleFlightKeyed(
+  const loaded = runSingleFlightKeyed(
     deps.inFlight.subjects,
     subjectId,
     async () => {
       // PERF: the boundary joins the same `Promise.all` as the reads it describes, adding no round trip.
       const boundaryFn = deps.adapter.getSubjectGrantBoundary
       const [assignedRoles, attributes, allRoles, grantBoundary] = await Promise.all([
-        deps.withTimeout((opts) => deps.adapter.getSubjectRoles(subjectId, opts), 'getSubjectRoles'),
-        deps.withTimeout((opts) => deps.adapter.getSubjectAttributes(subjectId, opts), 'getSubjectAttributes'),
+        deps.withTimeout((opts) => deps.adapter.getSubjectRoles(subjectId, opts), 'getSubjectRoles', reads),
+        deps.withTimeout((opts) => deps.adapter.getSubjectAttributes(subjectId, opts), 'getSubjectAttributes', reads),
         loadRoles(deps),
         boundaryFn
           ? deps
-              .withTimeout((opts) => boundaryFn.call(deps.adapter, subjectId, opts), 'getSubjectGrantBoundary')
+              .withTimeout((opts) => boundaryFn.call(deps.adapter, subjectId, opts), 'getSubjectGrantBoundary', reads)
               .then(
                 (answer: unknown) => grantBoundaryOf(answer, subjectId),
                 (err: unknown) =>
@@ -1106,7 +1168,11 @@ export async function resolveSubject<
       )
       const scopedRolesFn = deps.adapter.getSubjectScopedRoles
       const assignedScopedRoles = scopedRolesFn
-        ? await deps.withTimeout((opts) => scopedRolesFn.call(deps.adapter, subjectId, opts), 'getSubjectScopedRoles')
+        ? await deps.withTimeout(
+            (opts) => scopedRolesFn.call(deps.adapter, subjectId, opts),
+            'getSubjectScopedRoles',
+            reads,
+          )
         : undefined
       const grants = scopedRolesFn === undefined ? undefined : storedScopedGrants(assignedScopedRoles)
       // SECURITY: a grant 6.0.0 stored in text that is not well-formed refuses its holder on every path alike.
@@ -1130,6 +1196,9 @@ export async function resolveSubject<
     },
     (subject, startedAt) => deps.subjectCache.setLoaded(subjectId, subject, notAfter, lapsesBy, startedAt),
   )
+  // Handled both ways, so it rejects nothing nobody holds.
+  if (counted !== undefined) loaded.then(counted.end, counted.end)
+  return loaded
 }
 
 /**
