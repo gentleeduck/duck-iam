@@ -1777,6 +1777,8 @@ export class IamEngine<
         { subjectId, originalRoles, scopedRolesApplied },
         this._policyCombine,
         this._config.allowFailOpen === true,
+        // PERF: the checks' own caches, so neither compiles a pattern the other kept.
+        this._caches,
       ),
     )
   }

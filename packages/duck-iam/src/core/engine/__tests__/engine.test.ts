@@ -1538,6 +1538,39 @@ describe('Engine - cache invalidation', () => {
     expect(b.path.size).toBeGreaterThan(0)
   })
 
+  // PERF: explain() read with no caches of its own compiled every `matches` pattern again on each call, and so did the
+  // checks between, as the compiled pattern is kept for one cache at a time.
+  it('explain() reads the matches and path caches of its engine', async () => {
+    const policy: AccessControl.IPolicy = {
+      algorithm: 'deny-overrides',
+      id: 'p',
+      name: 'P',
+      rules: [
+        {
+          actions: ['read'],
+          conditions: { all: [{ field: 'resource.attributes.slug', operator: 'matches', value: '^draft-' }] },
+          effect: 'deny',
+          id: 'r',
+          priority: 0,
+          resources: ['post'],
+        },
+      ],
+    }
+    const adapter = new IamMemoryAdapter<Action, ResourceType, RoleId, Scope>({
+      assignments: { 'user-1': ['viewer'] as RoleId[] },
+      policies: [policy],
+      roles: [viewerRole],
+    })
+    const engine = new IamEngine<Action, ResourceType, RoleId, Scope, 'development'>({ adapter, mode: 'development' })
+    const caches = (
+      engine as unknown as { _caches: { regex: Map<string, RegExp>; path: Map<string, string[] | null> } }
+    )._caches
+    const explained = await engine.explain('user-1', 'read', { attributes: { slug: 'draft-1' }, type: 'post' })
+    expect(explained.decision.allowed).toBe(false)
+    expect(caches.regex.size).toBeGreaterThan(0)
+    expect(caches.path.size).toBeGreaterThan(0)
+  })
+
   it('module-level iamFlushSharedCaches drops process-wide regex + path caches', async () => {
     const adapter = new IamMemoryAdapter<Action, ResourceType, RoleId, Scope>({
       roles: [viewerRole],

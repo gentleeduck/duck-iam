@@ -64,3 +64,7 @@ whose own chain is too deep. An app with such a catalog must shorten the chain.
 for every grant it loaded, so a subject with many grants of a large layered catalog took most of a second to load, or
 seconds, on each cold load and on each `authorize()` of a subject the caller built. That walk is now kept per role list.
 No app needs to change.
+
+**`explain()` reads the `matches` patterns its engine compiled for the checks.** This is a weakness that 6.0.0 has. It
+compiled each pattern again on every call, and the checks between compiled them again after it, so in development a
+policy of many patterns cost a large part of a second on each call. No app needs to change.
