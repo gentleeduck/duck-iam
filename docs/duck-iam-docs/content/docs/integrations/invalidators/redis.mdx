@@ -186,7 +186,7 @@ Roll the secret out to every replica at once. A fleet where half the nodes sign 
 
 ## Channels
 
-One channel is one invalidation broadcast group. Every engine subscribed to it shares invalidations; engines on different channels are fully isolated.
+One channel is one invalidation broadcast group. Every engine subscribed to it shares invalidations; engines on different channels are fully isolated, in one process too.
 
 | Config | Effective channel |
 | --- | --- |
@@ -214,6 +214,15 @@ createIamRedisInvalidator({
 The validation exists because tenant slugs are frequently attacker-influenced. An unvalidated slug could inject pub/sub glob characters or whitespace and cause a subscriber to match channels it was never meant to see. `redis-invalidator.test.ts` pins both halves: `tenantId: 'acme'` produces `duck-iam:invalidate:tenant:acme` on both the subscribe and publish paths, and `'with space'`, `'wild*card'`, and `''` all throw.
 
 Building the channel name yourself with `channel` still works for existing deployments, but `tenantId` is the path for new code - it is the option that makes the isolation a checked invariant rather than a convention.
+
+<Callout tone="warning" title="Tenant engines over one store do not hear each other">
+Engines with a channel per tenant hear only their own tenant's writes, even when they read one shared store, and even in
+one process. Some writes change what another tenant's engine answers: an unscoped grant or ban, an edit of a role two
+tenants share, and any policy. After such a write through one tenant's engine, run the matching
+`cache.invalidateSubject()`, `cache.invalidateRoles()` or `cache.invalidatePolicies()` on every other tenant's engine.
+Each call also publishes on that tenant's channel, so every node hears it. Otherwise the other tenants keep the old
+answer, a new ban or a revoked admin included, for up to `cacheTTL`.
+</Callout>
 
 Everywhere this module *logs* a channel it replaces the tenant segment with the first eight hex digits of its SHA-256, so stderr does not become a directory of which tenants exist and which are being probed - the drop warning in particular is written on a path any outsider with PUBLISH rights can drive. The base channel stays readable, and the digest is unsalted so the same tenant reads identically across replicas. The three hooks receive the **raw** channel, tenant id included; they are your code, so you decide what reaches a shared sink.
 
