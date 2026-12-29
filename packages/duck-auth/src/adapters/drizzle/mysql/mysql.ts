@@ -2,7 +2,7 @@
  *  WARN: no `RETURNING`, and `affectedRows` cannot tell a miss from a no-op, so a guarded write takes a lock. */
 
 import { createRequire } from 'node:module'
-import { and, desc, eq, getTableColumns, gte, inArray, isNull, lt, or, type SQL, sql } from 'drizzle-orm'
+import { and, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, lt, or, type SQL, sql } from 'drizzle-orm'
 import { alias, type MySqlUpdateSetSource } from 'drizzle-orm/mysql-core'
 import type { MySql2Database } from 'drizzle-orm/mysql2'
 import { type Adapter, AdapterStore } from '~/adapters/adapter'
@@ -671,6 +671,18 @@ export class DrizzleMysqlAdapter<
           .from(authSessions)
           .where(and(eq(authSessions.identityId, identityId), inTenant(authSessions.tenantId, ctx))),
       ),
+
+    /** The rows that hold an `actingAs`, narrowed to `realIdentityId` once read, since each dialect keeps the column
+     *  as JSON its own way. PERF: no index reaches inside it, so the database reads every session row, but only a
+     *  sign-out of an identity asks this, never a check, and few rows hold an `actingAs` to send back. */
+    listActingBy: (realIdentityId, ctx?) =>
+      this.run(async () => {
+        const rows = await this._db
+          .select(sessionColumns)
+          .from(authSessions)
+          .where(and(isNotNull(authSessions.actingAs), inTenant(authSessions.tenantId, ctx)))
+        return rows.filter((row) => row.actingAs?.realIdentityId === realIdentityId)
+      }),
 
     update: (id, patch, expectedUpdatedAt) =>
       this.run(async () => {

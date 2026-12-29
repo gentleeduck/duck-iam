@@ -417,9 +417,11 @@ describe('impersonation attributes the operator, not the account acted on', () =
    */
   it('binds actingAs.realIdentityId as the actor', async () => {
     const { auth } = buildAuth()
+    // A real identity: a session acted in by an operator who is gone resolves to nobody.
+    const operator = await auth.identities.create({ profile: { email: 'operator-7@x.com', username: 'operator-7' } })
     const { identityId, sid } = await signIn(auth, {
       expiresAt: new Date(Date.now() + 600_000),
-      realIdentityId: 'operator-7',
+      realIdentityId: operator.id,
       reason: 'support',
       startedAt: new Date(),
     })
@@ -430,10 +432,10 @@ describe('impersonation attributes the operator, not the account acted on', () =
       seen = actorId()
       envelope = currentAuditEnvelope()?.actingAs?.realIdentityId
     })
-    expect(seen).toBe('operator-7')
+    expect(seen).toBe(operator.id)
     expect(seen).not.toBe(identityId)
     // The audit envelope rides along, so an event emitted here names both.
-    expect(envelope).toBe('operator-7')
+    expect(envelope).toBe(operator.id)
   })
 })
 

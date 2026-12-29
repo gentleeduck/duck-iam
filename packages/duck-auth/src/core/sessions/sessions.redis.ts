@@ -17,6 +17,7 @@ export namespace RedisSession {
      * Default `auth`. Final keys:
      *   `${prefix}:sess:{sessionId}`
      *   `${prefix}:idx:identity:{identityId}` (Set of sessionId hashes)
+     *   `${prefix}:idx:acting:{realIdentityId}` (Set of the sessionId hashes of the rows that identity acts in)
      *   `${prefix}:exp` (ZSet of `sessionId:identityId`, scored by expiry)
      *   `${prefix}:gc:lease`
      */
@@ -81,6 +82,12 @@ export class RedisSessionImpl<TRedis extends RedisLike.Client = RedisLike.Client
 
   private _idxKey(identityId: string): string {
     return `${this._prefix}:idx:identity:${identityId}`
+  }
+
+  /** The rows `realIdentityId` acts in, which belong to the person acted as and so sit in that person's index.
+   *  A superset: a row gone or acted in by someone else since is dropped by {@link RedisSessionImpl.listActingBy}. */
+  private _actingKey(realIdentityId: string): string {
+    return `${this._prefix}:idx:acting:${realIdentityId}`
   }
 
   /** Where the last "revoke everything for this identity" instant is recorded. */
@@ -162,12 +169,20 @@ export class RedisSessionImpl<TRedis extends RedisLike.Client = RedisLike.Client
     return Math.max(1, Math.min(this._maxTtlSec, remainingSec))
   }
 
-  /** Undoes the entry a failed `create` added, and only that one: `sadd` reports whether it actually
+  /** Undoes the entries a failed `create` added, and only those: `sadd` reports whether it actually
    *  added, so a collision cannot remove the entry that was there first. */
-  private async _unindex(identityId: string | null, sessionId: string, added: number): Promise<void> {
+  private async _unindex(
+    identityId: string | null,
+    sessionId: string,
+    added: number,
+    acting?: { realIdentityId: string; added: number },
+  ): Promise<void> {
     // Best effort: the record write has already failed, and an entry naming nothing is skipped by
     // every reader and taken by the index key's own TTL.
     await this._redis.zrem(this._expKey(), this._expMember(sessionId, identityId)).catch(() => 0)
+    if (acting && acting.added > 0) {
+      await this._redis.srem(this._actingKey(acting.realIdentityId), sessionId).catch(() => 0)
+    }
     if (!identityId || added === 0) return
     await this._redis.srem(this._idxKey(identityId), sessionId).catch(() => 0)
   }
@@ -206,8 +221,10 @@ export class RedisSessionImpl<TRedis extends RedisLike.Client = RedisLike.Client
     }
     const ttl = this._ttlFor(s)
     // SECURITY: index BEFORE the record. A record the index does not name survives
-    // `deleteAllForIdentity` forever; a dangling entry is compensated below and swept anyway.
+    // `deleteAllForIdentity` forever; a dangling entry is compensated below and swept anyway. The same holds
+    // for the operator's index of a row they act in, or signing them out would leave it live.
     let indexed = 0
+    const acting = s.actingAs ? { added: 0, realIdentityId: s.actingAs.realIdentityId } : undefined
     let stored: 'OK' | null
     try {
       if (s.identityId) {
@@ -215,11 +232,15 @@ export class RedisSessionImpl<TRedis extends RedisLike.Client = RedisLike.Client
         // Bounded before the record write, so a crash between them cannot leave a key with no expiry.
         await this._redis.expire(this._idxKey(s.identityId), this._maxTtlSec)
       }
+      if (acting) {
+        acting.added = await this._redis.sadd(this._actingKey(acting.realIdentityId), s.id)
+        await this._redis.expire(this._actingKey(acting.realIdentityId), this._maxTtlSec)
+      }
       // `nx`, because a session id is a primary key: a plain `SET` would destroy a live session on a
       // reused id instead of reporting the collision every SQL dialect raises.
       stored = await this._redis.set(this._sessKey(s.id), JSON.stringify(s), { ex: ttl, nx: true })
     } catch (err) {
-      await this._unindex(s.identityId, s.id, indexed)
+      await this._unindex(s.identityId, s.id, indexed, acting)
       throw err
     }
     if (stored === null) {
@@ -235,7 +256,7 @@ export class RedisSessionImpl<TRedis extends RedisLike.Client = RedisLike.Client
       // A session nothing will ever sweep is not one worth storing, and `nx` proved the record is
       // this call's to remove.
       await this._redis.del(this._sessKey(s.id)).catch(() => 0)
-      await this._unindex(s.identityId, s.id, indexed)
+      await this._unindex(s.identityId, s.id, indexed, acting)
       throw err
     }
   }
@@ -312,6 +333,12 @@ export class RedisSessionImpl<TRedis extends RedisLike.Client = RedisLike.Client
       if (next.identityId) {
         await this._redis.expire(this._idxKey(next.identityId), this._maxTtlSec)
       }
+      // Each write, so a row that now names another operator is found under that one, and a row written before this
+      // index was is found once it is touched. An entry left under an old operator is dropped by its reader.
+      if (next.actingAs) {
+        await this._redis.sadd(this._actingKey(next.actingAs.realIdentityId), current.id)
+        await this._redis.expire(this._actingKey(next.actingAs.realIdentityId), this._maxTtlSec)
+      }
       return next
     }
   }
@@ -324,6 +351,7 @@ export class RedisSessionImpl<TRedis extends RedisLike.Client = RedisLike.Client
     if (session?.identityId) {
       await this._redis.srem(this._idxKey(session.identityId), id)
     }
+    if (session?.actingAs) await this._redis.srem(this._actingKey(session.actingAs.realIdentityId), id)
     // The expiry member is keyed by identity too, so an unreadable row leaves an entry only `gc` can
     // retire, naming a record already gone.
     await this._redis.zrem(this._expKey(), this._expMember(id, session?.identityId ?? null))
@@ -335,6 +363,15 @@ export class RedisSessionImpl<TRedis extends RedisLike.Client = RedisLike.Client
     // The index is keyed by identity, not identity+tenant, so the filter falls on the rows rather than
     // the read. A tenant asking for its device list must not see the same person in another tenant.
     return (await this._readMany(ids)).filter((row) => inTenant(row, ctx))
+  }
+
+  /** Every row `realIdentityId` acts in, read through its own index and confirmed on the row, since the index may
+   *  still name a row that is gone or now names another operator. */
+  async listActingBy(realIdentityId: string, ctx?: TenantContext): Promise<Sessions.Me[]> {
+    const ids = await this._redis.smembers(this._actingKey(realIdentityId))
+    return (await this._readMany(ids)).filter(
+      (row) => row.actingAs?.realIdentityId === realIdentityId && inTenant(row, ctx),
+    )
   }
 
   /** Removes every session for this identity, and the index itself. */
@@ -410,10 +447,13 @@ export class RedisSessionImpl<TRedis extends RedisLike.Client = RedisLike.Client
     // Presence is the key existing, not the row parsing: a corrupted record is still a record, and
     // leaving it behind would make `deleteMany` the one delete that cannot clear one.
     const present: { id: string; identityId: string | null }[] = []
+    const acting: { id: string; realIdentityId: string }[] = []
     ids.forEach((id, i) => {
       const raw = raws[i]
       if (!raw) return
-      present.push({ id, identityId: parseStoredSession(raw, id)?.identityId ?? null })
+      const row = parseStoredSession(raw, id)
+      present.push({ id, identityId: row?.identityId ?? null })
+      if (row?.actingAs) acting.push({ id, realIdentityId: row.actingAs.realIdentityId })
     })
     if (present.length === 0) return []
 
@@ -427,6 +467,7 @@ export class RedisSessionImpl<TRedis extends RedisLike.Client = RedisLike.Client
       else byIdentity.set(p.identityId, [p.id])
     }
     await Promise.all([...byIdentity].map(([identityId, sids]) => this._redis.srem(this._idxKey(identityId), ...sids)))
+    await Promise.all(acting.map((a) => this._redis.srem(this._actingKey(a.realIdentityId), a.id)))
 
     return present
   }

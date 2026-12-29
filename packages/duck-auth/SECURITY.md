@@ -259,6 +259,18 @@ control: pass the shortest `ttlMs` the task needs, capped at 60min. The
 row's own expiry is shortened to match, so it dies with the window rather
 than lingering in the target's device list. Nesting is refused.
 
+The window belongs to the operator, though its row is the target's. Signing
+the operator out ends it: `sessions.revokeAllForIdentity`,
+`revokeAllForIdentities` and `revokeAllExcept` of the operator end every
+impersonation they hold, and so does a change of their credentials, which
+the session store finds through `listActingBy`. `resolveSession` refuses one
+whose operator is soft-deleted or erased, and deletes its row, and
+`impersonate` refuses an operator who is gone. A session store without
+`listActingBy` cannot open an impersonation: `impersonate` throws
+`AUTH_MISCONFIGURED`, so add it to a store of your own before you upgrade.
+A ban that leaves the operator signed in, such as an IAM role, is the
+host's to check on each request while `actingAs` is set.
+
 Wire both events to the audit sink; the pair is what an incident review
 needs, not just the start: `identity.impersonated`, whose `audit.actorId`
 names the operator, and `identity.impersonation.ended`, whose `endedBy` is

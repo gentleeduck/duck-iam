@@ -4,6 +4,7 @@ import { AuthError, asAuthError } from '../errors'
 import type { Identities } from '../identities'
 import type { Sessions } from '../sessions'
 import { resolveBySid } from '../sessions'
+import { refuseActingWithoutOperator } from '../sessions/sessions'
 import { DEFAULT_SESSION_CONFIG } from '../sessions/sessions.constants'
 import type { AuthEngine } from './engine'
 import type { Engine } from './engine.types'
@@ -69,6 +70,10 @@ export async function resolveSession<Profile extends Identities.ProfileMetadataB
       const identity = session.identityId
         ? await orNull(engine.cfg.stores.identities.find({ id: session.identityId }))
         : null
+      // A token is read without its row, so the operator of an impersonation is asked here as `resolveBySid` asks.
+      if (!session.identityId || identity) {
+        await refuseActingWithoutOperator(session, engine.cfg.stores.sessions, engine.cfg.stores.identities)
+      }
       const result = await finalize(session, identity)
       return scope ? { ...result, scope } : result
     }

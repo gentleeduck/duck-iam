@@ -105,6 +105,15 @@ export class SessionsImpl {
           detail: 'sessions.create: actingAs must open before it closes, and close in the future',
         })
       }
+      // SECURITY: the row belongs to the person acted as, so only `listActingBy` finds it under the operator. On a
+      // store without it, signing the operator out everywhere would leave the impersonation live.
+      if (typeof this._store.listActingBy !== 'function') {
+        throw new AuthError('AUTH_MISCONFIGURED', {
+          detail:
+            'sessions.create: the session store has no listActingBy, so signing an operator out could not end ' +
+            'an impersonation; add it to the store',
+        })
+      }
     }
     // Both only ever shorten, so one that cannot be read is refused rather than dropped for the full TTL.
     if (input.ttlMs !== undefined && !(isFiniteNumber(input.ttlMs) && input.ttlMs > 0)) {
@@ -216,6 +225,8 @@ export class SessionsImpl {
       if (input.identityId) {
         const identityId = input.identityId
         const doomed = await this._store.listByIdentity(identityId, ALL_TENANTS)
+        // What the old credential opened includes the impersonations started from it.
+        await this._endActing(await this._actingBy(identityId, ALL_TENANTS))
         await this._store.deleteAllForIdentity(identityId, ALL_TENANTS)
         await Promise.all(doomed.map((s) => this._events.emit('session.revoked', { sessionId: s.id, identityId })))
       }
@@ -299,14 +310,43 @@ export class SessionsImpl {
     return s
   }
 
-  /** Removes every row `ctx` reaches, as {@link Sessions.Store.listByIdentity} does, and answers the ones that were
-   *  live, so "signed out of 4 devices" needs no second query. */
+  /** Removes every row `ctx` reaches, as {@link Sessions.Store.listByIdentity} does, and every row the identity acts
+   *  in as someone else there, and answers the ones that were live, so "signed out of 4 devices" needs no second
+   *  query.
+   *  SECURITY: an impersonation's row belongs to the person acted as, so an operator signed out everywhere, banned
+   *  or deleted that way kept acting as the customer until the window closed. */
   async revokeAllForIdentity(identityId: string, ctx?: TenantContext): Promise<Sessions.Me[]> {
     const all = await this._store.listByIdentity(identityId, ctx)
+    const acting = await this._endActing(await this._actingBy(identityId, ctx))
     await this._store.deleteAllForIdentity(identityId, ctx)
     await Promise.all(all.map((s) => this._events.emit('session.revoked', { sessionId: s.id, identityId })))
     const now = Date.now()
-    return all.filter((s) => !isSessionExpired(s, now))
+    return [...all, ...acting].filter((s) => !isSessionExpired(s, now))
+  }
+
+  /** The rows `identityId` acts in as someone else, held to `ctx`. None on a store without
+   *  {@link Sessions.Store.listActingBy}, which `create` refuses to open an impersonation on. */
+  private async _actingBy(identityId: string, ctx: TenantContext | undefined): Promise<Sessions.Me[]> {
+    return (await this._store.listActingBy?.(identityId, ctx)) ?? []
+  }
+
+  /** Ends the impersonations behind `rows` as a revoke does, and answers the rows the store removed. */
+  private async _endActing(rows: Sessions.Me[]): Promise<Sessions.Me[]> {
+    if (rows.length === 0) return []
+    const gone = new Set((await this._store.deleteMany(rows.map((s) => s.id))).map((s) => s.id))
+    const ended = rows.filter((s) => gone.has(s.id))
+    for (const s of ended) {
+      await this._events.emit('session.revoked', { identityId: s.identityId, sessionId: s.id })
+      if (s.actingAs) {
+        await this._events.emit('identity.impersonation.ended', {
+          endedBy: 'revoke',
+          realIdentityId: s.actingAs.realIdentityId,
+          sessionId: s.id,
+          targetIdentityId: s.identityId,
+        })
+      }
+    }
+    return ended
   }
 
   /**
@@ -480,18 +520,22 @@ export class SessionsImpl {
     })
   }
 
-  /** One statement for the set. An identity that had none is simply absent from the answer. */
+  /** One statement for the set, and the impersonations the set holds, as {@link SessionsImpl.revokeAllForIdentity}
+   *  ends them. An identity that had none is simply absent from the answer. */
   async revokeAllForIdentities(identityIds: string[]): Promise<Sessions.Revoked[]> {
     if (identityIds.length === 0) return []
+    const acting = (await Promise.all(identityIds.map((id) => this._actingBy(id, ALL_TENANTS)))).flat()
+    const ended = await this._endActing(acting)
     const gone = await this._store.deleteAllForIdentities(identityIds)
 
     for (const s of gone) await this._events.emit('session.revoked', { identityId: s.identityId, sessionId: s.id })
 
-    return gone
+    return [...ended.map(({ id, identityId }) => ({ id, identityId })), ...gone]
   }
 
   /**
-   * Every session for the identity except the one `keepSid` names - "log out all other devices".
+   * Every session for the identity except the one `keepSid` names - "log out all other devices" - and every
+   * impersonation it holds but that one, as {@link SessionsImpl.revokeAllForIdentity} ends them.
    *
    * SECURITY: an unrecognised `keepSid` revokes everything. Failing closed, because the alternative is
    * silently keeping a session the caller did not mean to keep, and a typo would then read as success.
@@ -506,10 +550,13 @@ export class SessionsImpl {
     const now = Date.now()
     // The live devices only: an expired row signs nothing in, and sweeping it stays `gc`'s job.
     const others = all.filter((s) => s.id !== keepHash && !isSessionExpired(s, now))
+    // An impersonation the identity holds is another of its devices, as `revokeAllForIdentity` reads it.
+    const acting = (await this._actingBy(identityId, ctx)).filter((s) => s.id !== keepHash)
+    const ended = await this._endActing(acting)
     const gone = await this.revokeByHashes(others.map((s) => s.id))
     // What the store actually removed, not what was asked for: a row swept in between was not
     // revoked by this call and should not be counted as though it were.
-    return { revoked: gone.length }
+    return { revoked: gone.length + ended.length }
   }
 
   /** {@link SessionsImpl.revokeAllForIdentities} keyed by session id rather than identity. */
@@ -658,10 +705,29 @@ export async function resolveBySid<Profile extends Identities.ProfileMetadataBas
     // Erased while the session was live: surface it as missing rather than as a misleading "expired".
     throw new AuthError('AUTH_SESSION_IDENTITY_ERASED')
   }
+  await refuseActingWithoutOperator(session, sessions, identities)
   // SECURITY: recomputed, never read off the row, as in `getBySid`. Callers gate re-auth on this, so a
   // stale `true` is a hole and a stale `false` a spurious prompt.
   const freshnessMs = isFiniteNumber(opts.freshnessMs) ? opts.freshnessMs : DEFAULT_SESSION_CONFIG.freshnessMs
   return { identity, session: { ...session, fresh: isSessionFresh(session, now, freshnessMs) } }
+}
+
+/**
+ * Throws `AUTH_SESSION_REVOKED` for an impersonation whose operator is gone, soft-deleted or erased, and deletes its
+ * row on the way, so an operator restored later does not get it back. A session acted in by nobody passes.
+ * SECURITY: the row belongs to the person acted as, who is still there, so the identity check above it passes. An
+ * operator deleted while acting kept the customer's session until the window closed.
+ */
+export async function refuseActingWithoutOperator<Profile extends Identities.ProfileMetadataBase>(
+  session: Pick<Sessions.Me, 'id' | 'actingAs'>,
+  sessions: Pick<Sessions.Store, 'delete'>,
+  identities: Pick<Identities.Store<Profile>, 'find'>,
+): Promise<void> {
+  if (!session.actingAs) return
+  if (await orNull(identities.find({ id: session.actingAs.realIdentityId }))) return
+  // Cleanup, not the gate, as in `getBySid`.
+  await sessions.delete(session.id).catch(() => {})
+  throw new AuthError('AUTH_SESSION_REVOKED', { reason: 'the operator acting in this session is gone' })
 }
 
 export function sessions(store: Sessions.Store, events: Events.IBus, cfg?: Partial<Sessions.Cfg>): SessionsImpl {

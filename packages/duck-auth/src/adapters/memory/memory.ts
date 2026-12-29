@@ -523,6 +523,13 @@ export class MemoryAdapter<
         [...this._sessions.values()].filter((s) => s.identityId === identityId && this._inTenant(s, ctx)).map(copy),
       ),
 
+    listActingBy: (realIdentityId, ctx?) =>
+      this.run(async () =>
+        [...this._sessions.values()]
+          .filter((s) => s.actingAs?.realIdentityId === realIdentityId && this._inTenant(s, ctx))
+          .map(copy),
+      ),
+
     update: (id, patch, expectedUpdatedAt) =>
       this.run(async () => {
         const cur = this._sessions.get(id)

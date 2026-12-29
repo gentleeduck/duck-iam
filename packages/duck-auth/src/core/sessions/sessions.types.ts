@@ -140,6 +140,15 @@ export namespace Sessions {
      *  are global, so an unfiltered read hands one tenant the IP, user-agent and existence of every session
      *  another issued; `ALL_TENANTS` is that read, for the engine's own work. */
     listByIdentity(identityId: string, ctx?: TenantContext): Promise<Me[]>
+    /**
+     * Every session in which `realIdentityId` acts as someone else: the rows whose `actingAs.realIdentityId` is it,
+     * held to a tenant as {@link Sessions.Store.listByIdentity} is. Such a row belongs to the person acted as, so
+     * `listByIdentity` of the operator never finds it.
+     *
+     * SECURITY: what lets signing an operator out end the impersonations they hold. Optional, so a store written for
+     * an earlier release still builds, but `SessionsImpl` refuses to open an impersonation on a store without it.
+     */
+    listActingBy?(realIdentityId: string, ctx?: TenantContext): Promise<Me[]>
     /** Sign an identity out, held to a tenant as {@link Sessions.Store.listByIdentity} is. */
     deleteAllForIdentity(identityId: string, ctx?: TenantContext): Promise<void>
     /** Periodic GC, scheduled by the caller, counting each row it reconciled once. An implementation that can

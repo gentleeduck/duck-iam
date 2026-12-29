@@ -10,6 +10,7 @@ import type { Identities } from '~/core/identities/identities.types'
 import { SESSION_COLUMN_CAPS } from '~/core/sessions/sessions.constants'
 import type { Sessions } from '~/core/sessions/sessions.types'
 import { ALL_TENANTS } from '~/core/tenant'
+import type { TenantContext } from '~/core/tenant/tenant.types'
 import { credentialInput, identityInput, sessionInput } from '~/test/store-inputs'
 import {
   CREDENTIAL_FIELDS,
@@ -1485,6 +1486,49 @@ export function runSessionStoreCompliance(factory: () => Sessions.Store, ids: Co
       const b = await store.listByIdentity(OWNER, { tenantId: 'tenant-b' })
       expect(b.map((r) => r.id)).toEqual([sid('t-b')])
       expect(await store.listByIdentity(OWNER, { tenantId: 'tenant-none' })).toEqual([])
+    })
+
+    // SECURITY: a row an operator acts in belongs to the person acted as, so `listByIdentity` of the operator never
+    // finds it, and signing the operator out everywhere left their impersonations live.
+    it('listActingBy answers the rows an identity acts in, held to a tenant as listByIdentity is', async () => {
+      const store = factory()
+      const listActingBy = store.listActingBy?.bind(store)
+      if (!listActingBy) throw new Error('a session store without listActingBy cannot hold an impersonation')
+      const now = new Date()
+      const exp = new Date(now.getTime() + 60_000)
+      const base = {
+        kind: 'user' as const,
+        aal: 1 as const,
+        factors: [],
+        createdAt: now,
+        rotatedAt: now,
+        expiresAt: exp,
+        absoluteExpiresAt: exp,
+        fresh: true,
+      }
+      const by = (realIdentityId: string) => ({ actingAs: { expiresAt: exp, realIdentityId, reason: 'support', startedAt: now } })
+      await store.create(sessionInput({ id: sid('act-g'), identityId: OWNER, ...by(OTHER), ...base }))
+      await store.create(sessionInput({ id: sid('act-a'), identityId: OWNER, tenantId: 'tenant-a', ...by(OTHER), ...base }))
+      await store.create(sessionInput({ id: sid('act-x'), identityId: OWNER, ...by('someone-else'), ...base }))
+      await store.create(sessionInput({ id: sid('own'), identityId: OTHER, ...base }))
+      await store.create(sessionInput({ id: sid('plain'), identityId: OWNER, ...base }))
+      const ids = async (ctx?: TenantContext) => (await listActingBy(OTHER, ctx)).map((r) => r.id).sort()
+
+      expect(await ids()).toEqual([sid('act-g')])
+      expect(await ids({})).toEqual([sid('act-g')])
+      expect(await ids({ tenantId: 'tenant-a' })).toEqual([sid('act-a')])
+      expect(await ids(ALL_TENANTS)).toEqual([sid('act-g'), sid('act-a')].sort())
+      for (const row of await listActingBy(OTHER, ALL_TENANTS)) {
+        expectRow(row, SESSION_FIELDS, SESSION_KEYS, 'listActingBy')
+        expect(row.identityId).toBe(OWNER)
+      }
+      expect(await listActingBy(OWNER, ALL_TENANTS)).toEqual([])
+
+      // A row that went is not answered again, whichever delete took it.
+      await store.delete(sid('act-g'))
+      expect(await ids(ALL_TENANTS)).toEqual([sid('act-a')])
+      await store.deleteMany([sid('act-a')])
+      expect(await ids(ALL_TENANTS)).toEqual([])
     })
 
     it('deleteAllForIdentity scoped to a tenant leaves the identity signed in elsewhere', async () => {

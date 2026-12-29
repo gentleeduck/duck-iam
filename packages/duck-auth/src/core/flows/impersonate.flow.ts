@@ -43,6 +43,11 @@ export async function impersonate<Profile extends Identities.ProfileMetadataBase
   if (real.identityId === opts.targetIdentityId) {
     throw new AuthError('AUTH_IMPERSONATE_FORBIDDEN', { reason: 'cannot impersonate self' })
   }
+  // SECURITY: a session outlives a soft delete, and the impersonation would outlive the operator; `resolveSession`
+  // refuses one whose operator is gone, so none is started for them.
+  if (!(await deps.identities.getById(real.identityId).orNull())) {
+    throw new AuthError('AUTH_UNAUTHENTICATED')
+  }
   const allowed = await opts.authorize(real, opts.targetIdentityId)
   if (!allowed) {
     throw new AuthError('AUTH_IMPERSONATE_FORBIDDEN', { reason: 'authorize() returned false' })
