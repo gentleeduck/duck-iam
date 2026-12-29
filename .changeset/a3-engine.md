@@ -32,3 +32,9 @@ roles, yet a condition on a grant, as `subject.scopedRoles.0.attributes.suspende
 `attributes` lifted a deny on a field of them. Now each of these is the one the hook was handed; set it to `undefined`
 to drop it. A hook that returns nothing, or a request without a subject, is refused with `IAM_VALIDATION_FAILED` that
 names the hook, where it threw a bare `TypeError`.
+
+**A `beforeEvaluate` hook that takes a scoped grant's role out of `subject.roles`, but leaves the grant in place, is
+refused.** This is a security weakness that 6.0.0 has. A hook that set the roles from elsewhere, as from a session,
+dropped a ban the engine merged from a grant at the scope, while the grant it left in place still held it, so the
+banned user was allowed. Such a check is now denied with `IAM_VALIDATION_FAILED`, which names the role. Start from
+`req.subject.roles`, or return `subject.scopedRoles` without the grant to drop it.

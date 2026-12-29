@@ -124,3 +124,36 @@ describe.each(MODES)('%s: a request `beforeEvaluate` returns', (mode) => {
     }
   })
 })
+
+describe.each(MODES)('%s: a hook that sets the roles from elsewhere', (mode) => {
+  // A session holds the global roles, and knows nothing of the grant at org-1 that holds the ban.
+  const fromSession = (req: IamRequest.IAccessRequest) => {
+    const { attributes, id } = req.subject
+    return { ...req, subject: { attributes, id, roles: ['viewer'] } }
+  }
+
+  it('and leaves out the grant that holds a ban is refused, so the ban is not lifted', async () => {
+    const { engine, errors } = await build(mode, 'action', 'none', fromSession)
+    expect(await engine.can('u1', 'read', post, undefined, 'org-1')).toBe(false)
+    expect(errors).toMatchObject([{ code: 'IAM_VALIDATION_FAILED', meta: { kind: 'request' } }])
+    expect(String((errors[0] as { meta: { issues: string[] } }).meta.issues[0])).toContain('"banned"')
+    // Where no grant applies there is nothing to take out.
+    expect(await engine.can('u1', 'read', post, undefined, 'org-2')).toBe(true)
+  })
+
+  it('and drops the grant too is read as written', async () => {
+    const hook = (req: IamRequest.IAccessRequest) => {
+      const next = fromSession(req)
+      return { ...next, subject: { ...next.subject, scopedRoles: [] } }
+    }
+    const { engine, errors } = await build(mode, 'action', 'none', hook)
+    expect(await engine.can('u1', 'read', post, undefined, 'org-1')).toBe(true)
+    expect(errors).toEqual([])
+  })
+
+  it('and keeps the roles it was handed keeps the ban', async () => {
+    const { engine, errors } = await build(mode, 'action', 'none', (req) => ({ ...req }))
+    expect(await engine.can('u1', 'read', post, undefined, 'org-1')).toBe(false)
+    expect(errors).toEqual([])
+  })
+})

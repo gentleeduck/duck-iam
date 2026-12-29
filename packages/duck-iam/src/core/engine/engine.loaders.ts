@@ -16,6 +16,7 @@ import {
   dropOverdueLoads,
   enrichSubjectWithScopedRoles,
   joinInFlight,
+  quoted,
   runSingleFlight,
   runSingleFlightKeyed,
   withHeldRoles,
@@ -825,7 +826,8 @@ export interface IHandedRoles {
  * roles merged at `scope`: from `given` and `givenScoped`, as the engine closes them before `beforeEvaluate`.
  * With `hooked`, what the hook returned is read against what it was handed, and what it leaves out is not taken away:
  * - The roles in `subject.roles` are its own, a role it added included, each with the roles it inherits. A role it
- *   took away stays away, unless a role still held inherits it.
+ *   took away stays away, unless a role still held inherits it. One it took away that a scoped grant it left out of
+ *   its result holds at the scope is refused, as it says two things: see refuseTakenGrantRole.
  * - The scoped roles given are merged unless it returns a `subject.scopedRoles` list without them. One that list
  *   leaves out is merged still while its role is in `subject.roles` and the scope is the one it was merged at. A
  *   `subject.scopedRoles` that is neither a list nor left out is refused. Left out, the conditions read the grants
@@ -896,6 +898,13 @@ export function rederivedSubject(
       deps.scopeCombine,
     ).roles
   }
+  // SECURITY: a hook that sets `subject.roles` from elsewhere, as from a session, took out a role a scoped grant merges
+  // here, a ban included, while the grant it left in place still holds it. Read as written, the ban was lifted. The
+  // hook says it two ways, so the check is refused: it must keep the role, or return `subject.scopedRoles` without the
+  // grant.
+  if (hooked && removed !== undefined && subject.scopedRoles === undefined && scope === inputs.scope) {
+    if (merged !== roles) refuseTakenGrantRole(roles, merged, removed)
+  }
   const final = removed === undefined ? merged : withoutRemoved(deps, allRoles, byId, merged, removed)
   // SECURITY: a list the hook left out is the grants it was handed, as for the roles merged above. Read as none, a deny
   // on a field of a grant, as `subject.scopedRoles.0.attributes.suspended`, no longer applied.
@@ -929,6 +938,23 @@ function grantsStillHeld(
 }
 
 /** `roles` without those in `removed`, but for each that a role kept inherits; see {@link rederivedSubject}. */
+/**
+ * Throws `IAM_VALIDATION_FAILED` when `merged`, the roles `held` with what a scoped grant merges, holds a role the hook
+ * took out of `subject.roles`, in `removed`, that only a grant holds; see rederivedSubject.
+ */
+function refuseTakenGrantRole(held: readonly string[], merged: readonly string[], removed: ReadonlySet<unknown>): void {
+  const own = new Set(held)
+  for (const role of merged) {
+    if (!removed.has(role) || own.has(role)) continue
+    throwIamError('IAM_VALIDATION_FAILED', {
+      kind: 'request',
+      issues: [
+        `\`beforeEvaluate\` took ${quoted(role)} out of \`subject.roles\`, but left the scoped grant that holds it; keep the role, or return \`subject.scopedRoles\` without the grant`,
+      ],
+    })
+  }
+}
+
 function withoutRemoved(
   deps: IClosingDeps,
   allRoles: readonly AccessControl.IRole[],
