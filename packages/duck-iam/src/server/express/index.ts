@@ -249,6 +249,24 @@ const ADMIN_ANSWERED =
   'the request was answered by csrfCheck, authorize or getMutationActor, so the admin operation did not run. ' +
   'Refuse by returning false from authorize, and answer the refusal in onUnauthorized.'
 
+/** What the admin router logs when the request was answered while its write ran, and the write was done. */
+const WRITE_RAN_ANSWERED =
+  'the request was answered while the admin write ran, as a request timeout answers it, so the write was done and ' +
+  'its answer was not sent'
+
+/** What the admin router logs when the request was answered while its write ran, and the write failed. */
+const WRITE_FAILED_ANSWERED =
+  'the request was answered while the admin write ran, and the write failed: it may have landed. onError gets the ' +
+  'error, and nothing more is sent'
+
+/**
+ * Thrown by the admin router before its operation when the request was answered already, so nothing ran.
+ * NOTE: a class of its own, so the router tells it from a failure of the write itself, which may have landed.
+ */
+class AnsweredBeforeWrite extends Error {
+  override readonly name = 'AnsweredBeforeWrite'
+}
+
 /**
  * Makes an answer that comes after the request was answered harmless: a call Node or Express would refuse is dropped,
  * and the first one is logged. Every other call goes through as before.
@@ -453,6 +471,8 @@ async function answerError(err: Error, req: Req, res: Res, onError: IamExpress.O
  * Next log a hook that throws: otherwise a broken hook is a 500 nobody can explain. The gate's own errors are not.
  */
 function defaultOnError(_err: Error, _req: Req, res: Res): void {
+  // Once the request was answered, as a timeout answers it, there is nothing left to send.
+  if (headersSent(res)) return
   internalError(res)
 }
 
@@ -897,13 +917,16 @@ export function iamAdminRouter<
       action: IamAdminAudit.Action,
       target: IamAdminAudit.Target,
       getTargetId: ((req: Req) => string | undefined) | undefined,
-      handler: (req: Req, res: Res, who: { actor?: string }) => Promise<void>,
+      handler: (req: Req, who: { actor?: string }) => Promise<unknown>,
     ) =>
     async (req: Req, res: Res) => {
       const authz = await authorizeOrRespond(req, res)
       if (!authz) return
+      // NOTE: the handler gives the answer, and it is sent once the write is audited, so a request answered while the
+      // write ran, as a timeout answers it, is audited as the write went and gets no second answer.
+      let answer: unknown
       try {
-        await iamWithAdminAudit(
+        answer = await iamWithAdminAudit(
           {
             actor: authz.actor,
             action,
@@ -919,19 +942,29 @@ export function iamAdminRouter<
           async () => {
             const who = await iamSettledAdminActorOptions(authz.actor, getMutationActor)
             // SECURITY: `getMutationActor` is the app's own as well; see `authorizeOrRespond`. Audited as a failure.
-            if (headersSent(res)) throw new Error('the request was answered before the admin write')
-            return handler(req, res, who)
+            if (headersSent(res)) throw new AnsweredBeforeWrite('the request was answered before the admin write')
+            return handler(req, who)
           },
         )
       } catch (err) {
-        if (answeredAlready(res, ADMIN_ANSWERED)) return
+        if (err instanceof AnsweredBeforeWrite) {
+          answeredAlready(res, ADMIN_ANSWERED)
+          return
+        }
+        if (answeredAlready(res, WRITE_FAILED_ANSWERED)) {
+          await answerError(toError(err), req, res, onError)
+          return
+        }
         // A rejected body is the caller's mistake: answer 400, since a 500 invites retrying what can never succeed.
         if (hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')) return onBadRequest(res, err)
         // Any other code the registry files under a 4xx, such as a role the store does not hold, is the caller's too.
         const refused = iamAdminClientErrorOf(err)
         if (refused) return res.status(refused.status).json({ code: refused.code, error: refused.error })
         await answerError(toError(err), req, res, onError)
+        return
       }
+      if (answeredAlready(res, WRITE_RAN_ANSWERED)) return
+      res.json(answer)
     }
 
   return (Router: () => ExpressRouterLike) => {
@@ -962,10 +995,10 @@ export function iamAdminRouter<
         'policy',
         // NOTE: not a cast on `body.id`: the event fires even for a refused policy, so the id needs its own check.
         (req) => iamAuditIdOf(req.body),
-        async (req, res, who) => {
+        async (req, who) => {
           // The document is not checked here: `savePolicy` validates it before writing.
           await engine.admin.savePolicy(req.body as AccessControl.IPolicy<TAction, TResource, TRole>, who)
-          res.json({ ok: true })
+          return { ok: true }
         },
       ),
     )
@@ -977,9 +1010,9 @@ export function iamAdminRouter<
         'role',
         // See the note on `PUT /policies` above.
         (req) => iamAuditIdOf(req.body),
-        async (req, res, who) => {
+        async (req, who) => {
           await engine.admin.saveRole(req.body as AccessControl.IRole<TAction, TResource, TRole, TScope>, who)
-          res.json({ ok: true })
+          return { ok: true }
         },
       ),
     )
@@ -990,7 +1023,7 @@ export function iamAdminRouter<
         'create',
         'role-assignment',
         (req) => req.params?.id,
-        async (req, res, who) => {
+        async (req, who) => {
           iamAssertOnlyFields(req.body, ASSIGN_BODY_FIELDS)
           const scope = iamOptionalStringField(req.body, 'scope')
           await engine.admin.assignRole(
@@ -999,7 +1032,7 @@ export function iamAdminRouter<
             scope === undefined ? undefined : iamAsScopeLiteral<TScope>(scope),
             who,
           )
-          res.json({ ok: true })
+          return { ok: true }
         },
       ),
     )
@@ -1010,14 +1043,14 @@ export function iamAdminRouter<
         'delete',
         'role-assignment',
         (req) => req.params?.id,
-        async (req, res, who) => {
+        async (req, who) => {
           await engine.admin.revokeRole(
             iamRequirePathParam(req.params?.id, 'id'),
             iamAsRoleLiteral<TRole>(iamRequirePathParam(req.params?.roleId, 'roleId')),
             undefined,
             who,
           )
-          res.json({ ok: true })
+          return { ok: true }
         },
       ),
     )
@@ -1030,14 +1063,14 @@ export function iamAdminRouter<
         'delete',
         'role-assignment',
         (req) => req.params?.id,
-        async (req, res, who) => {
+        async (req, who) => {
           await engine.admin.revokeRole(
             iamRequirePathParam(req.params?.id, 'id'),
             iamAsRoleLiteral<TRole>(iamRequirePathParam(req.params?.roleId, 'roleId')),
             iamAsScopeLiteral<TScope>(iamRequirePathParam(req.params?.scope, 'scope')),
             who,
           )
-          res.json({ ok: true })
+          return { ok: true }
         },
       ),
     )

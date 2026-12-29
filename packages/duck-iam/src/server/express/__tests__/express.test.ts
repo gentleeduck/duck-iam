@@ -2381,3 +2381,103 @@ describe('an Express request the app already answered gets no second answer, and
     })
   })
 })
+
+// A request timeout in front of the router answers while the write is in flight. The write lands, so its audit event
+// said success: false and the log said the operation "did not run", and a failed write skipped onError.
+describe('an admin write the request was answered during', () => {
+  type Handler = (req: never, res: never) => Promise<void>
+
+  function mounted(opts: { onError?: (err: Error) => void; assign?: () => Promise<void> } = {}) {
+    const engine = makeEngine()
+    const handlers: Record<string, Handler> = {}
+    const record = (verb: string) => (path: string, h: Handler) => {
+      handlers[`${verb} ${path}`] = h
+    }
+    const events: { success: boolean }[] = []
+    iamAdminRouter(engine, {
+      authorize: () => true,
+      onAdminMutation: (e) => {
+        events.push(e)
+      },
+      ...(opts.onError && { onError: opts.onError }),
+    })(() => ({ delete: record('DELETE'), get: record('GET'), post: record('POST'), put: record('PUT') }) as never)
+    const res = makeNodeRes()
+    vi.spyOn(engine.admin, 'assignRole').mockImplementation(async () => {
+      // The timeout middleware answers while the store works.
+      res.json({ error: 'timeout' })
+      await opts.assign?.()
+    })
+    const call = () =>
+      handlers['POST /subjects/:id/roles']!(
+        {
+          body: { roleId: 'editor' },
+          headers: JSON_TYPE,
+          method: 'POST',
+          params: { id: 'user-1' },
+          path: '/subjects/user-1/roles',
+        } as never,
+        res as never,
+      )
+    return { call, events, res }
+  }
+
+  it('is audited as done, and logs that it ran', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const { call, events, res } = mounted()
+      expect(await settle(call)).toEqual({ rejected: undefined, unhandled: [] })
+      await new Promise((r) => setTimeout(r, 0))
+      expect(events.map((e) => e.success)).toEqual([true])
+      expect(res.body).toEqual({ error: 'timeout' })
+      const logged = [...warn.mock.calls, ...error.mock.calls].map((c) => String(c[0])).join('\n')
+      expect(logged).not.toContain('did not run')
+      expect(logged).toContain('the write was done')
+    } finally {
+      warn.mockRestore()
+      error.mockRestore()
+    }
+  })
+
+  it('that fails reaches onError, and the log says the write may have landed', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const onError = vi.fn()
+      const { call, events } = mounted({
+        assign: async () => {
+          throw new Error('connection reset')
+        },
+        onError,
+      })
+      expect(await settle(call)).toEqual({ rejected: undefined, unhandled: [] })
+      await new Promise((r) => setTimeout(r, 0))
+      expect(onError).toHaveBeenCalledTimes(1)
+      expect(events.map((e) => e.success)).toEqual([false])
+      const logged = [...warn.mock.calls, ...error.mock.calls].map((c) => String(c[0])).join('\n')
+      expect(logged).not.toContain('did not run')
+      expect(logged).toContain('may have landed')
+    } finally {
+      warn.mockRestore()
+      error.mockRestore()
+    }
+  })
+
+  it('with the default onError, sends nothing more and logs no onError failure', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const { call } = mounted({
+        assign: async () => {
+          throw new Error('connection reset')
+        },
+      })
+      expect(await settle(call)).toEqual({ rejected: undefined, unhandled: [] })
+      const logged = [...warn.mock.calls, ...error.mock.calls].map((c) => String(c[0])).join('\n')
+      expect(logged).not.toContain('onError hook threw')
+    } finally {
+      warn.mockRestore()
+      error.mockRestore()
+    }
+  })
+})
