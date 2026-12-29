@@ -94,7 +94,8 @@ export function withFields<T extends object>(value: T, fields: Partial<T>, path:
 /**
  * A copy of `value`, a plain object, with `fields` over its own: every own text key, one that is not enumerable too, read
  * once. A copy of one without a prototype has none either.
- * SECURITY: `...` leaves out a key that is not enumerable, and a deny that reads one missed.
+ * SECURITY: `...` leaves out a key that is not enumerable, and a deny that reads one missed. A `then` getter is not
+ * read; see {@link copiedField}.
  * PERF: for an object the engine did not make. The engine's own copies hold no key `...` leaves out, so they spread.
  */
 export function plainWith<T extends object>(value: T, fields: Partial<T>): T {
@@ -102,9 +103,36 @@ export function plainWith<T extends object>(value: T, fields: Partial<T>): T {
   const keys = Object.getOwnPropertyNames(value)
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i] as string
-    if (!Object.hasOwn(fields, key)) put(copy, key, (value as Record<string, unknown>)[key])
+    if (!Object.hasOwn(fields, key)) copiedField(value, copy, key, (item) => item)
   }
   return Object.assign(copy, fields) as T
+}
+
+/**
+ * Sets the own field `key` of `from` on `to`, its copy, as `copy` makes it of the value read once. An own `then` that is
+ * a getter or a setter is not read: the copy holds a `then` that refuses the check that reads it, with
+ * `IAM_VALIDATION_FAILED`.
+ * SECURITY: `await`, a gate of the server integrations and the engine's hook wrapper read `then` to tell a promise from
+ * a value, each once. Read once more by the copy, a getter there could answer another, which is the double read the
+ * copy exists to keep out. Left out of the copy, a deny on `then` would miss, so it is refused rather than dropped.
+ */
+function copiedField(from: object, to: Record<string, unknown>, key: string, copy: (item: unknown) => unknown): void {
+  if (key === 'then') {
+    const field = Object.getOwnPropertyDescriptor(from, key)
+    if (field !== undefined && !('value' in field)) {
+      Object.defineProperty(to, key, { configurable: true, enumerable: field.enumerable === true, get: refusedThen })
+      return
+    }
+  }
+  put(to, key, copy((from as Record<string, unknown>)[key]))
+}
+
+/** The `then` of a copy whose original holds a `then` getter or setter; see {@link copiedField}. */
+function refusedThen(): never {
+  throwIamError('IAM_VALIDATION_FAILED', {
+    issues: ['a value of the request has a `then` that is a getter, which the engine does not read'],
+    kind: 'request',
+  })
 }
 
 /**
@@ -142,6 +170,38 @@ export function withHeldRoles(
  */
 export function detachedSubject(subject: IamRequest.ISubject): IamRequest.ISubject {
   return copyRoot(subject) as IamRequest.ISubject
+}
+
+/**
+ * {@link detachedSubject} of a subject the engine made: one it loaded, the cached one, or one it made of that, such as
+ * by merging the scoped roles held at a scope. Its role list and its list of grants are the engine's own, which hold no
+ * field but their items, so they are copied item by item, each item as detachedSubject copies it. The attributes, and
+ * each grant, are copied as detachedSubject copies them, as they hold what the adapter answered.
+ * PERF: to find every field of a list, as a list of the caller's may hold one, costs more than the copy of its items on
+ * Node. A list that is not as the engine makes one is copied as detachedSubject copies it.
+ */
+export function detachedLoaded(subject: IamRequest.ISubject): IamRequest.ISubject {
+  if (!isPlain(subject)) return detachedSubject(subject)
+  const { attributes, roles, scopedRoles } = subject
+  const copy: { -readonly [K in keyof IamRequest.ISubject]: IamRequest.ISubject[K] } = { ...subject }
+  copy.roles = (ownList(roles) ? itemsCopied(roles) : copyRoot(roles)) as string[]
+  if (scopedRoles !== undefined) {
+    copy.scopedRoles = (ownList(scopedRoles) ? itemsCopied(scopedRoles) : copyRoot(scopedRoles)) as typeof scopedRoles
+  }
+  copy.attributes = copyRoot(attributes) as IamRequest.ISubject['attributes']
+  return copy
+}
+
+/** A new list of the items of `list`, a list the engine made, each copied as {@link detachedSubject} copies a value. */
+function itemsCopied(list: readonly unknown[]): unknown[] {
+  const items: unknown[] = []
+  for (let i = 0; i < list.length; i++) items.push(copyRoot(list[i]))
+  return items
+}
+
+/** Whether `list` is a list of this realm's `Array`, as the engine makes one. */
+function ownList(list: unknown): list is readonly unknown[] {
+  return Array.isArray(list) && Object.getPrototypeOf(list) === Array.prototype
 }
 
 /**
@@ -421,10 +481,13 @@ function copyRoot(value: unknown): unknown {
   if (COPY_PATH.length !== 0) return copyPlain(value, [], [])
   try {
     return copyPlain(value, COPY_PATH, COPY_COPIES)
-  } finally {
-    // Emptied also when the copy throws, which leaves it where it stopped.
+  } catch (error) {
+    // A copy that ends leaves it empty, as each level takes off what it put on. One that throws leaves it where it
+    // stopped, so it is emptied here.
+    // PERF: here alone, as setting the length of a list costs more than the copy of a small object.
     COPY_PATH.length = 0
     COPY_COPIES.length = 0
+    throw error
   }
 }
 
@@ -462,6 +525,10 @@ function copyPlain(value: unknown, path: object[], copies: unknown[]): unknown {
   const keys = Object.getOwnPropertyNames(value)
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i] as string
+    if (key === 'then') {
+      copiedField(value, copy, key, (item) => copyPlain(item, path, copies))
+      continue
+    }
     const item = copyPlain((value as Record<string, unknown>)[key], path, copies)
     // NOTE: an own `__proto__` key is defined, so it stays a key and does not set the copy's prototype.
     if (key === '__proto__' && proto !== null) {
@@ -500,7 +567,7 @@ function copyList(value: unknown[], proto: object | null, path: object[], copies
   } else {
     for (let i = 0; i < keys.length; i++) {
       const key = keys[i] as string
-      if (key !== 'length') put(to, key, copyPlain(Reflect.get(value, key), path, copies))
+      if (key !== 'length') copiedField(value, to, key, (item) => copyPlain(item, path, copies))
     }
     list.length = length
   }
@@ -509,7 +576,10 @@ function copyList(value: unknown[], proto: object | null, path: object[], copies
     for (const key of Object.getOwnPropertyNames(from)) {
       if (BLOCKED_SEGMENTS.has(key) || Object.hasOwn(to, key)) continue
       const field = Object.getOwnPropertyDescriptor(from, key)
-      if (field?.get !== undefined) {
+      if (field?.get !== undefined && key === 'then') {
+        // See copiedField: a `then` getter of the class is not read either.
+        Object.defineProperty(to, key, { configurable: true, enumerable: false, get: refusedThen })
+      } else if (field?.get !== undefined) {
         put(to, key, copyPlain(Reflect.get(value, key), path, copies))
       } else if (field !== undefined && field.value != null && typeof field.value !== 'function') {
         throwIamError('IAM_VALIDATION_FAILED', {
@@ -537,12 +607,22 @@ export function ensureEnvNow<TAction extends string, TResource extends string, T
 ): IamRequest.IAccessRequest<TAction, TResource, TScope> {
   const given = req.environment
   if (given?.now != null) return req
-  const now = Date.now()
-  // SECURITY: see plainWith. The caller's request and environment, where `...` left out a key that is not enumerable:
-  // a deny on such a key of the environment missed, and one on the scope saw none.
-  const environment =
-    given == null ? { now } : isPlain(given) ? plainWith(given, { now }) : copyWith(given, { now }, 'environment.')
+  const environment = environmentWithNow(given)
+  // SECURITY: see plainWith. The caller's request, where `...` left out a key that is not enumerable, so a deny on the
+  // scope saw none.
   return isPlain(req) ? plainWith(req, { environment }) : copyWith(req, { environment })
+}
+
+/**
+ * `given`, an environment, with `now` set to the current epoch ms when it holds none, as {@link ensureEnvNow} sets it:
+ * `given` itself when it holds one, else a copy, so the caller's own is never written to.
+ * SECURITY: see plainWith. The caller's environment, where `...` left out a key that is not enumerable, so a deny on
+ * such a key missed.
+ */
+export function environmentWithNow(given: IamRequest.IEnvironment | undefined): IamRequest.IEnvironment {
+  if (given != null && given.now != null) return given
+  const now = Date.now()
+  return given == null ? { now } : isPlain(given) ? plainWith(given, { now }) : copyWith(given, { now }, 'environment.')
 }
 
 /**

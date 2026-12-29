@@ -46,10 +46,11 @@ import {
   callAdapter,
   createAdmin,
   detachedDecision,
+  detachedLoaded,
   detachedSubject,
   detachedTrace,
   enrichSubjectWithScopedRoles,
-  ensureEnvNow,
+  environmentWithNow,
   joinInFlight,
   plainCopy,
   plainParts,
@@ -259,16 +260,105 @@ function ownLevel<T>(value: T, handed: unknown): T {
 type Own<T> = { -readonly [K in keyof T]: T[K] }
 
 /**
+ * What a hook that is handed the request gets a copy of, when it runs: nothing when the request holds the engine's
+ * copies alone, `'subject'` when it holds the cached subject, and `'request'` when it holds the caller's own objects, as
+ * no hook that is handed the request was wired at the call. `'loaded'` is `'request'` with a subject the engine made, which it copies
+ * as {@link detachedLoaded} does. See {@link handedRequest}.
+ */
+type Detach = 'none' | 'subject' | 'request' | 'loaded'
+
+/**
+ * `req` as a hook is handed it: a copy, by `detach`, of what it holds that is not the engine's own copy. `reporting`
+ * for `onError`'s report of a failure, whose copy never throws; see reportableSubject.
+ * SECURITY: a hook that redacts in place wrote to the cached subject, which every later check of that person read, or
+ * to the caller's objects, which the caller hands to its next check.
+ */
+function handedRequest<TAction extends string, TResource extends string, TScope extends string>(
+  req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+  detach: Detach,
+  reporting: boolean,
+): IamRequest.IAccessRequest<TAction, TResource, TScope> {
+  if (detach === 'none') return req
+  if (detach === 'subject') {
+    return withSubject(req, reporting ? reportableSubject(req.subject) : detachedLoaded(req.subject))
+  }
+  if (reporting) return reportableRequest(req)
+  return plainRequest(req, detach === 'loaded' ? detachedLoaded(req.subject) : detachedSubject(req.subject))
+}
+
+/**
+ * `request`, the caller's, read into a request of the engine's own, each field once, as {@link readField} reads it
+ * once assertOwnRequest has passed it. Its objects are the caller's.
+ * SECURITY: read again after an await, a scope the caller set again while the check ran, or a getter that answered
+ * another each time, was read once for the merge of the scoped roles and again for the evaluation.
+ */
+function requestRead<TAction extends string, TResource extends string, TScope extends string>(
+  request: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+): IamRequest.IAccessRequest<TAction, TResource, TScope> {
+  const { action, environment, resource, scope, subject } = request
+  return { action, environment, resource: resourceRead(resource), scope, subject: subjectRead(subject) }
+}
+
+/**
+ * `resource`, the caller's, with its fields read once into one of the engine's own, one level deep, when it is plain:
+ * the type and the id the check is looked up by, and the attributes the conditions read, the caller's object.
+ * SECURITY: read again after an await, a resource the caller reused for its next check while this one ran, its id and
+ * its attributes set again, was checked as that one. Every own key is kept, also one that is not enumerable, as the
+ * evaluation reads them; see plainWith. One of a class, or with no prototype, is read through, as 6.0.0 read it.
+ * PERF: a resource that holds no key besides these three, the usual one, is read into an object of one shape.
+ */
+function resourceRead<TResource extends string>(
+  resource: IamRequest.IResource<TResource>,
+): IamRequest.IResource<TResource> {
+  if (typeof resource !== 'object' || resource === null || !isPlain(resource)) return resource
+  // Read only where it is the resource's own, as readField reads it: a key it lacks is not read off Object.prototype.
+  const keys = Object.getOwnPropertyNames(resource)
+  let held = 0
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]
+    if (key === 'type' || key === 'attributes') held++
+    else if (key !== 'id') return plainWith(resource, {})
+  }
+  if (held !== 2) return plainWith(resource, {})
+  const { attributes, type } = resource
+  return keys.length === 3 ? { attributes, id: resource.id, type } : { attributes, type }
+}
+
+/**
+ * `subject`, one `authorize()` was handed, read as {@link resourceRead} reads a resource: its id, its roles and its
+ * scoped roles, which decide what it holds, and its attributes, read once. The lists and the attributes are the
+ * caller's own.
+ * SECURITY: read again after an await, a subject the caller filled in again for its next check while this one ran was
+ * checked with that one's id and roles.
+ */
+function subjectRead(subject: IamRequest.ISubject): IamRequest.ISubject {
+  if (typeof subject !== 'object' || subject === null || !isPlain(subject)) return subject
+  const keys = Object.getOwnPropertyNames(subject)
+  let held = 0
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]
+    if (key === 'id' || key === 'roles' || key === 'attributes') held++
+    else if (key !== 'scopedRoles') return plainWith(subject, {})
+  }
+  if (held !== 3) return plainWith(subject, {})
+  const { attributes, id, roles } = subject
+  return keys.length === 4 ? { attributes, id, roles, scopedRoles: subject.scopedRoles } : { attributes, id, roles }
+}
+
+/**
  * `req`, a request the engine made, with `environment.now` set to the current epoch ms when it holds none, as
  * {@link ensureEnvNow} sets it, on `req` itself.
- * NOTE: every request this is handed is the engine's own: its copy at the call, one `pinnedRequest` made, or one check
- * of `permissions()`. So is every environment of one that is plain or has no prototype, as each of those copied it,
- * and the clock goes on it in place. One of a class is kept and read through, and one a hook froze or gave a `now` key
- * of its own cannot be added to, so those are copied as `ensureEnvNow` copies them.
- * PERF: so a check allocates nothing here but the environment it had none of.
+ * NOTE: every request this is handed is the engine's own: its copy at the call, the one it read the fields of the
+ * caller's into, one `pinnedRequest` made, or one check of `permissions()`. So is every environment of one that is
+ * plain or has no prototype, when `owned`, as each of those copied it, and the clock goes on it in place. Not `owned`,
+ * the environment is the caller's, as no hook was handed the request, and it is copied as `ensureEnvNow` copies it. One
+ * of a class is kept and read through, and one a hook froze or gave a `now` key of its own cannot be added to, so those
+ * are copied too.
+ * PERF: so a check allocates nothing here but the environment it had none of, or the caller's copy.
  */
 function withNow<TAction extends string, TResource extends string, TScope extends string>(
   req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
+  owned: boolean,
 ): IamRequest.IAccessRequest<TAction, TResource, TScope> {
   const given = req.environment
   if (given == null) {
@@ -276,7 +366,10 @@ function withNow<TAction extends string, TResource extends string, TScope extend
     return req
   }
   if (given.now != null) return req
-  if (!ownedEnvironment(given)) return ensureEnvNow(req)
+  if (!owned || !ownedEnvironment(given)) {
+    ;(req as Own<typeof req>).environment = environmentWithNow(given)
+    return req
+  }
   ;(given as Own<IamRequest.IEnvironment>).now = Date.now()
   return req
 }
@@ -285,9 +378,12 @@ function withNow<TAction extends string, TResource extends string, TScope extend
 interface IBatch<TAction extends string, TResource extends string, TScope extends string> {
   /** Each check read once, with a copy of its attributes, or the attributes it was given where `refused` says why. */
   readonly reads: IamClient.IPermissionCheck<TAction, TResource, TScope>[]
-  /** A copy of the environment, undefined for none or one that could not be copied. */
+  /**
+   * The environment the checks read: a copy, or the caller's own where {@link batchRead} read the batch. Undefined for
+   * none or one that could not be copied.
+   */
   readonly environment: IamRequest.IEnvironment | undefined
-  /** The environment a report of the batch is handed: the copy, or an empty one in place of one not copied. */
+  /** The environment a report of the batch is handed: the one above, or an empty one in place of one not copied. */
   readonly reported: IamRequest.IEnvironment | undefined
   /** Per check, why it is denied unevaluated: what could not be copied. Undefined when every copy was made. */
   readonly refused: ({ error: unknown } | undefined)[] | undefined
@@ -329,6 +425,26 @@ function batchOf<TAction extends string, TResource extends string, TScope extend
     reads.push({ action, attributes: copy, resource, resourceId, scope })
   }
   return { environment: copied, refused, reads, reported }
+}
+
+/**
+ * {@link batchOf} with nothing copied, as no hook is handed the requests: each check read once, with the attributes and
+ * the environment it was given.
+ */
+function batchRead<TAction extends string, TResource extends string, TScope extends string>(
+  checks: readonly IamClient.IPermissionCheck<TAction, TResource, TScope>[],
+  environment: IamRequest.IEnvironment | undefined,
+): IBatch<TAction, TResource, TScope> {
+  const reads: IamClient.IPermissionCheck<TAction, TResource, TScope>[] = []
+  for (let i = 0; i < checks.length; i++) {
+    const { action, attributes, resource, resourceId, scope } = checks[i] as IamClient.IPermissionCheck<
+      TAction,
+      TResource,
+      TScope
+    >
+    reads.push({ action, attributes, resource, resourceId, scope })
+  }
+  return { environment, refused: undefined, reads, reported: environment }
 }
 
 /**
@@ -1189,42 +1305,57 @@ export class IamEngine<
    */
   authorize(request: IamRequest.IAccessRequest<TAction, TResource, TScope>): Promise<AccessControl.ModeResult<TMode>> {
     // PERF: production answers with a `boolean`, so it gets the promise as it is. A closure here would cost every call.
-    return this._authorize(request, 'authorize')
+    return this._authorize(request, 'authorize', this._hooksGetRequests())
   }
 
   /**
    * {@link authorize}, for `caller`. `can()` and `check()` pass a subject this engine loaded, whose roles are known to
    * be text. `can()` reads the verdict alone. Any other caller gets the decision, and in development a copy of its own.
+   * `copied` when the caller read a hook that is handed the request as wired, at the call: `can()` and `check()` copied
+   * the request then, and `authorize()` copies it here.
    * PERF: one argument says both, as each argument makes the frame of every check bigger. It is always text, so the
    * optimizer sees one type.
    */
   private async _authorize(
     request: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     caller: 'authorize' | 'can' | 'check',
+    copied: boolean,
   ): Promise<AccessControl.ModeResult<TMode>> {
-    // SECURITY: the check reads one plain copy of the request, made at the call, before the first await: `can()` and
-    // `check()` made theirs before they loaded the subject, and `authorize()` makes it below. Each field is read once,
-    // and every list and plain object of the subject, the resource and the environment is new, also when no hook is
-    // wired. A caller that hands the same objects to the next check, or changes them while this one runs, changes
-    // neither, and what a hook writes to them reaches neither the caller nor the cache. See plainRequest.
+    // SECURITY: with a hook wired that is handed the request, the check reads one plain copy of it, made at the call,
+    // before the first await: `can()` and `check()` made theirs before they loaded the subject, and `authorize()` makes
+    // it below. Every field is read once, every own key is kept, and every list and plain object of the subject, the
+    // resource and the environment is new, so what a hook writes to them reaches neither the caller nor the cache, and
+    // what the caller changes in them while the check runs does not reach the check. With none, the check reads the
+    // caller's objects, as 6.0.0 read them, each field of the request once: `authorize()` reads them into a request of
+    // its own here, and `can()` and `check()` were handed them one by one. Nothing writes to the caller's: the clock
+    // goes on a copy of its environment. A hook wired since the call is handed a copy made when it runs; see Detach.
     // PERF: a subject this engine loaded, the cached one, is copied only for a hook that is handed it: here for
     // `beforeEvaluate`, and for another when it runs, so a check that runs none, such as an allow with only `onError`
-    // wired, copies nothing of it. The hooks are read once here, so the copy made is the one the hook that runs needs.
+    // wired, copies nothing of it.
     const hooked = this._hooks.beforeEvaluate !== undefined
-    const late = caller !== 'authorize' && !hooked
     // Also for `afterEvaluate`/`onDeny`, whose production decision needs a real `duration`.
     const t0 = this._observerT0()
 
     const signals = checkSignals<TAction, TResource, TScope>(caller === 'authorize' ? undefined : request.subject)
+    // What a hook that runs after the hooks were read is handed a copy of.
+    let detach: Detach = copied ? 'none' : 'request'
     // NOTE: for a subject this engine loaded, made before the `try`, so a copy that fails is reported by `can()` and
     // `check()` as for a subject that could not be loaded, with its id alone, and the cached one is handed to no hook.
-    if (hooked && caller !== 'authorize') (request as Own<typeof request>).subject = detachedSubject(request.subject)
+    if (caller !== 'authorize') {
+      if (!hooked) detach = copied ? 'subject' : 'loaded'
+      else if (copied) (request as Own<typeof request>).subject = detachedLoaded(request.subject)
+      else {
+        // A `beforeEvaluate` wired since the call: copied now, so it is handed no object of the caller's.
+        request = plainRequest(request, detachedLoaded(request.subject))
+        detach = 'none'
+      }
+    }
     let req = request
     let verdict: IVerdict
     try {
       if (caller === 'authorize') {
         assertOwnRequest(request)
-        req = plainRequest(request, detachedSubject(request.subject))
+        req = copied ? plainRequest(request, detachedSubject(request.subject)) : requestRead(request)
       }
       if (req.subject.roles == null) req = withSubject(req, withRoles(req.subject, []))
       // SECURITY: see closedSubject. One this engine loaded is closed already. The roles are closed over the rows the
@@ -1235,7 +1366,7 @@ export class IamEngine<
         const enriched = enrichSubjectWithScopedRoles(req.subject, req.scope, this._scopeMode, this._scopeCombine)
         if (enriched !== req.subject) req = withSubject(req, enriched)
       }
-      req = await this._prepare(req, caller !== 'authorize', hooked)
+      req = await this._prepare(req, caller !== 'authorize', hooked, copied || hooked)
       verdict = await this._evaluateOnce(req, this._onPolicyErrorAdapter(), signals)
       // SECURITY: see detachedDecision. A development decision names the rule the cached policies hold. Copied in this
       // try, so a rule that cannot be copied, such as one with a getter that throws, is an evaluation error like any
@@ -1245,12 +1376,13 @@ export class IamEngine<
       }
     } catch (error) {
       const err = readableRejection(error)
-      // A request `authorize()` could not copy is reported as `reportableRequest` makes it, so no hook is handed the
+      // A request `authorize()` could not read is reported as `reportableRequest` makes it, so no hook is handed the
       // caller's own objects.
-      const reported = req === request && caller === 'authorize' ? reportableRequest(request) : req
+      const unread = req === request && caller === 'authorize'
+      const reported = unread ? reportableRequest(request) : req
       // Wrapped, so a throwing `onError` cannot escape the fail-closed deny.
       await this._safeHookCall(
-        () => this._hooks.onError?.(err, late ? withSubject(reported, reportableSubject(reported.subject)) : reported),
+        () => this._hooks.onError?.(err, unread ? reported : handedRequest(reported, detach, true)),
         'onError',
       )
       this._emitMetrics(reported, false, t0, false)
@@ -1271,7 +1403,7 @@ export class IamEngine<
         t0,
         signals.failOpen === true,
         true,
-        late,
+        detach,
       )
     }
     // NOTE: the caller's own copy, except for `can()`, which gets the decision the engine holds and does not return it.
@@ -1533,12 +1665,14 @@ export class IamEngine<
    * comes first: it may repair the request, and a `now` it pins wins. Shared by `authorize()`, `explain()` and
    * `permissions()`'s per-check loop. `loaded` when this engine loaded the subject, as its roles are known to be text
    * then; a hook may have changed them since. `hooked` as the caller read the hooks when it made its copy, so a hook
-   * wired while the check runs is not handed what was not copied for it.
+   * wired while the check runs is not handed what was not copied for it. `copied` when the caller copied the request,
+   * so its environment is the engine's own; see withNow.
    */
   private async _prepare(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
     loaded: boolean,
     hooked: boolean,
+    copied: boolean,
   ): Promise<IamRequest.IAccessRequest<TAction, TResource, TScope>> {
     if (hooked) {
       req = pinnedRequest(
@@ -1554,7 +1688,9 @@ export class IamEngine<
       }
     }
     assertReadableRequest(req, loaded && !hooked)
-    return withNow(req)
+    // What `beforeEvaluate` returned is the engine's own too: pinnedRequest copies an environment other than the one the
+    // hook was handed, and the one it was handed is a copy, as a hook is wired.
+    return withNow(req, copied || hooked)
   }
 
   /** The last `onPolicyError` seen and its wrapper. */
@@ -1612,7 +1748,8 @@ export class IamEngine<
   /**
    * Fires `afterEvaluate`/`onDeny` (if either is wired) and `onMetrics` (if `telemetry`) for one evaluated request.
    * Shared by `authorize()` and `permissions()`'s per-check loop, so the two can never drift on when a hook fires.
-   * `detach` when `req` holds the cached subject: the two hooks then share one copy, made when a hook is to run.
+   * `detach` says what `req` holds that is not the engine's copy: the two hooks then share one copy of it, made when a
+   * hook is to run.
    */
   private async _fireTrailingHooks(
     req: IamRequest.IAccessRequest<TAction, TResource, TScope>,
@@ -1621,7 +1758,7 @@ export class IamEngine<
     t0: number,
     failOpen: boolean,
     telemetry: boolean,
-    detach: boolean,
+    detach: Detach,
   ): Promise<void> {
     // PERF: an allow with only `onDeny` wired runs no hook, so it copies and builds nothing.
     if (this._hooks.afterEvaluate || (!allowed && this._hooks.onDeny)) {
@@ -1633,13 +1770,10 @@ export class IamEngine<
       // reports a copy it cannot make. The verdict stands: the check itself was evaluated.
       try {
         if (this._mode !== 'production') d = detachedDecision(d)
-        copy = detach ? withSubject(req, detachedSubject(req.subject)) : req
+        copy = handedRequest(req, detach, false)
       } catch (error) {
         const err = readableRejection(error)
-        await this._safeHookCall(
-          () => this._hooks.onError?.(err, detach ? withSubject(req, reportableSubject(req.subject)) : req),
-          'onError',
-        )
+        await this._safeHookCall(() => this._hooks.onError?.(err, handedRequest(req, detach, true)), 'onError')
         if (telemetry) this._emitMetrics(req, allowed, t0, failOpen)
         return
       }
@@ -1668,16 +1802,22 @@ export class IamEngine<
       await this._emitUnevaluatedDeny(this._stubRequest(subjectId, action, resource, environment, scope), 'input', t0)
       return false
     }
+    // SECURITY: see _authorize. The copy it reads, made before the subject is loaded, the first await, when a hook is
+    // wired that is handed the request. Else the request it reads, of the parts as they were handed, the resource's
+    // fields read once.
+    const copied = this._hooksGetRequests()
     let req: IamRequest.IAccessRequest<TAction, TResource, TScope> | undefined
     try {
-      // SECURITY: the copy `_authorize` reads, made before the subject is loaded, the first await.
-      req = plainParts(action, resource, environment, scope, NO_SUBJECT)
+      req = copied
+        ? plainParts(action, resource, environment, scope, NO_SUBJECT)
+        : { action, environment, resource: resourceRead(resource), scope, subject: NO_SUBJECT }
       ;(req as Own<typeof req>).subject = await this._resolveSubject(subjectId)
-      const result = await this._authorize(req, 'can')
+      const result = await this._authorize(req, 'can', copied)
       return typeof result === 'boolean' ? result : result.allowed
     } catch (error) {
       // Subject resolution runs outside authorize()'s catch, so deny here too.
-      await this._denyUnresolved(error, this._stubRequest(subjectId, action, resource, environment, scope, req), t0)
+      const stub = this._stubRequest(subjectId, action, resource, environment, scope, copied ? req : undefined)
+      await this._denyUnresolved(error, stub, t0)
       return false
     }
   }
@@ -1717,14 +1857,17 @@ export class IamEngine<
       if (this._mode === 'production') return this._asResult(false)
       return this._asResult(this._syntheticDenyDecision('input', 'invalid subjectId'))
     }
+    // SECURITY: see can().
+    const copied = this._hooksGetRequests()
     let req: IamRequest.IAccessRequest<TAction, TResource, TScope> | undefined
     try {
-      // SECURITY: see can().
-      req = plainParts(action, resource, environment, scope, NO_SUBJECT)
+      req = copied
+        ? plainParts(action, resource, environment, scope, NO_SUBJECT)
+        : { action, environment, resource: resourceRead(resource), scope, subject: NO_SUBJECT }
       ;(req as Own<typeof req>).subject = await this._resolveSubject(subjectId)
-      return await this._authorize(req, 'check')
+      return await this._authorize(req, 'check', copied)
     } catch (error) {
-      const stub = this._stubRequest(subjectId, action, resource, environment, scope, req)
+      const stub = this._stubRequest(subjectId, action, resource, environment, scope, copied ? req : undefined)
       const failure = await this._denyUnresolved(error, stub, t0)
       if (this._mode === 'production') return this._asResult(false)
       return this._asResult(this._syntheticDenyDecision(failure, UNEVALUATED_DENY_REASON[failure]))
@@ -1757,12 +1900,12 @@ export class IamEngine<
     const early = this._hooks.beforeEvaluate !== undefined
     const loaded = await this._resolveSubject(subjectId)
     // SECURITY: the trace hands the subject's attributes to the caller, and `beforeEvaluate` gets them too.
-    let req = withSubject(parts, detachedSubject(loaded))
+    let req = withSubject(parts, detachedLoaded(loaded))
     const signals = checkSignals<TAction, TResource, TScope>(loaded)
     if (early) req = await this._handOver(req, signals)
     else if (scope != null)
       req = withSubject(req, enrichSubjectWithScopedRoles(req.subject, scope, this._scopeMode, this._scopeCombine))
-    req = await this._prepare(req, true, early)
+    req = await this._prepare(req, true, early, true)
 
     const allPolicies = await this._loadAllPolicies()
     // SECURITY: the roles the decision used, closed over the rows it reads and after `beforeEvaluate`, as a check
@@ -1825,11 +1968,14 @@ export class IamEngine<
     // here, so a hook wired while the batch runs is not handed what was not copied for it.
     const early = this._hooks.beforeEvaluate !== undefined
     const detach = this._hooksGetRequests()
-    // SECURITY: the batch reads one plain copy of what it was given, made here before the first await, as authorize()
-    // reads one of its request: each check read once, with a copy of its attributes, and a copy of the environment. A
-    // caller that changes them while the batch runs changes no check of it. A check whose attributes cannot be copied,
-    // or every check when the environment cannot be, is denied and reported on its own, as an evaluation error.
-    const batch = batchOf(checks, environment)
+    // SECURITY: with such a hook wired, the batch reads one plain copy of what it was given, made here before the first
+    // await, as authorize() reads one of its request: each check read once, with a copy of its attributes, and a copy of
+    // the environment. A caller that changes them while the batch runs changes no check of it. A check whose attributes
+    // cannot be copied, or every check when the environment cannot be, is denied and reported on its own, as an
+    // evaluation error. With none, each check is read once here too, and the caller's attributes and environment are
+    // read as 6.0.0 read them; the clock goes on a copy of the environment, made once for the batch, and a hook wired
+    // while the batch runs is handed a copy of its check when it runs.
+    const batch = detach ? batchOf(checks, environment) : batchRead(checks, environment)
     const reads = batch.reads
     // The checks as read, so what is keyed is what was checked.
     assertReadableChecks(reads)
@@ -1849,7 +1995,9 @@ export class IamEngine<
       const stub = (): IamRequest.ISubject => ({ attributes: {}, id: subjectId, roles: [] })
       const action = reads[0]?.action ?? iamAsActionLiteral<TAction>('')
       const resource = reads[0]?.resource ?? iamAsResourceLiteral<TResource>('')
-      const errReq = this._reportedCheck(stub(), { action, attributes: {}, resource }, batch.reported, detach)
+      // Read now, so a hook wired since the batch began is handed a copy too.
+      const copy = this._hooksGetRequests()
+      const errReq = this._reportedCheck(stub(), { action, attributes: {}, resource }, batch.reported, copy)
       await this._safeHookCall(() => this._hooks.onError?.(err, errReq), 'onError')
       const failure = failureOf(err, subjectId)
       // One observed deny per map entry, as the evaluated path emits, so a batch under an outage is countable.
@@ -1857,12 +2005,13 @@ export class IamEngine<
       for (let i = 0; i < reads.length; i++) {
         const read = reads[i] as IamClient.IPermissionCheck<TAction, TResource, TScope>
         const c = batch.refused?.[i] === undefined ? read : { ...read, attributes: {} }
-        await this._emitUnevaluatedDeny(this._reportedCheck(stub(), c, batch.reported, detach), failure, t0, telemetry)
+        await this._emitUnevaluatedDeny(this._reportedCheck(stub(), c, batch.reported, copy), failure, t0, telemetry)
       }
       return this._asPermissionMap(failClosed)
     }
-    // NOTE: after the load, as each check's clock was read after it. Every check of the batch reads this one.
-    const environmentCopy = clocked(batch.environment)
+    // NOTE: after the load, as each check's clock was read after it. Every check of the batch reads this one: the copy
+    // with its clock set, or a copy of the caller's with one; see withNow.
+    const environmentCopy = detach ? clocked(batch.environment) : environmentWithNow(batch.environment)
 
     const map: Record<string, boolean> = {}
     // Memo per scope: N checks sharing a scope must not rebuild the merged role list N times.
@@ -1896,19 +2045,25 @@ export class IamEngine<
           }
         }
 
-        req = this._checkRequest(early ? detachedSubject(enrichedSubject) : enrichedSubject, read, environmentCopy)
-        if (detach) req = plainRequest(req, req.subject)
+        // With a hook that is handed the request, the check's own copy of the environment, which every check shares. Its
+        // resource is new, and holds the batch's copy of its attributes, which no other check reads.
+        req = this._checkRequest(
+          early ? detachedLoaded(enrichedSubject) : enrichedSubject,
+          read,
+          detach ? plainCopy(environmentCopy) : environmentCopy,
+        )
         if (early) {
           const list = req.subject.roles
           signals.handed = { ...this._givenOf(subject), handed: [...list], id: subject.id, list, scope }
         }
-        req = await this._prepare(req, true, early)
+        req = await this._prepare(req, true, early, detach)
         verdict = await this._evaluateOnce(req, onPolicyError, signals)
       } catch (error) {
         // First, so nothing the report does can leave this check allowed.
         map[key] = false
         const err = readableRejection(error)
-        const errReq = this._reportedCheck(subject, read, batch.refused?.[i] ? batch.reported : environmentCopy, detach)
+        const environmentRead = batch.refused?.[i] ? batch.reported : environmentCopy
+        const errReq = this._reportedCheck(subject, read, environmentRead, this._hooksGetRequests())
         await this._safeHookCall(() => this._hooks.onError?.(err, errReq), 'onError')
         await this._emitUnevaluatedDeny(errReq, 'evaluation', t0, telemetry)
         continue
@@ -1926,7 +2081,7 @@ export class IamEngine<
         t0,
         signals.failOpen === true,
         telemetry,
-        !early,
+        early ? 'none' : detach ? 'subject' : 'loaded',
       )
     }
 

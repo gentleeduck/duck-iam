@@ -456,3 +456,176 @@ describe.each(MODES)('%s: permissions()', (mode) => {
     expect(new Set(clocks).size).toBe(1)
   })
 })
+
+/** `fields`, with a `then` that is a getter, counting its reads in `reads.count`, as an extractor answer may hold one. */
+function withThenGetter<T extends object>(fields: T, reads: { count: number }): T {
+  return Object.defineProperty(fields, 'then', {
+    configurable: true,
+    get() {
+      reads.count++
+      return undefined
+    },
+  })
+}
+
+describe.each(MODES)('%s: a value of the request whose then is a getter', (mode) => {
+  const HOOKS: [what: string, hooks: IamEngineTypes.IHooks<string, string, string> | undefined][] = [
+    ['no hook', undefined],
+    ['`afterEvaluate`', { afterEvaluate: () => undefined }],
+    ['`beforeEvaluate`', { beforeEvaluate: identity }],
+  ]
+
+  // A gate reads `then` once to tell a promise from a value. Read once more by the engine, a getter there could answer
+  // otherwise, which is the double read the copy is there to keep out.
+  it.each(HOOKS)('is not read by the engine, with %s', async (what, hooks) => {
+    const reads = { count: 0 }
+    const { adapter } = build(mode, 'action', 'none')
+    const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({ adapter, hooks, mode })
+    const resource = () => withThenGetter({ attributes: {}, id: 'p1', type: 'post' }, reads)
+    const environment = () => withThenGetter({ ip: '10.0.0.1' }, reads)
+    const subject = { attributes: {}, id: 'u1', roles: ['viewer'] }
+    const answers = [
+      await engine.can('u1', 'read', resource(), environment()),
+      allowedOf(await engine.check('u1', 'read', resource(), environment())),
+      allowedOf(await engine.authorize({ action: 'read', environment: environment(), resource: resource(), subject })),
+      Object.values(await engine.permissions('u1', [{ action: 'read', resource: 'post' }], environment()))[0],
+    ]
+    expect([what, answers, reads.count]).toEqual([what, [true, true, true, true], 0])
+  })
+
+  it('in the copy a hook is handed, denies a condition that reads it', async () => {
+    const reads = { count: 0 }
+    const refused: unknown[] = []
+    const { engine } = build(mode, 'resource.then', 'x', {
+      afterEvaluate: () => undefined,
+      onPolicyError: (err) => void refused.push(err),
+    })
+    expect(await engine.can('u1', 'read', withThenGetter({ attributes: {}, type: 'post' }, reads))).toBe(false)
+    expect(reads.count).toBe(0)
+    expect(refused).toMatchObject([{ code: 'IAM_VALIDATION_FAILED' }])
+    // Control: the deny reads nothing where the resource holds no `then`.
+    expect(await engine.can('u1', 'read', { attributes: {}, type: 'post' })).toBe(true)
+  })
+})
+
+// SECURITY: with no hook wired the check reads the caller's objects, as 6.0.0 read them, but the fields that say who
+// asks for what are read once, at the call. An app that fills in one subject or one resource for each request, and
+// checks two at once, had the first checked with the second's roles or attributes.
+describe.each(MODES)('%s: with no hook, a field the caller sets again while the check runs', (mode) => {
+  const engineOf = () => {
+    const { adapter } = build(mode, 'resource.attributes.locked', true)
+    vi.spyOn(adapter, 'getSubjectRoles').mockImplementation(async (id) => (id === 'admin-1' ? ['admin'] : ['viewer']))
+    return new IamEngine<string, string, string, string, AccessControl.Mode>({ adapter, mode })
+  }
+
+  it('is read as it was at the call: the subject of authorize()', async () => {
+    const engine = engineOf()
+    const subject = { attributes: {}, id: '', roles: [] as string[] }
+    const check = (id: string, roles: string[]) => {
+      subject.id = id
+      subject.roles = roles
+      return engine.authorize({ action: 'delete', resource: { attributes: {}, type: 'post' }, subject })
+    }
+    const [viewer, admin] = await Promise.all([check('viewer-1', ['viewer']), check('admin-1', ['admin'])])
+    expect([allowedOf(viewer), allowedOf(admin)]).toEqual([false, true])
+  })
+
+  it.each([
+    [
+      'can()',
+      (engine: ReturnType<typeof engineOf>, resource: IamRequest.IResource) =>
+        engine.can('admin-1', 'delete', resource),
+    ],
+    [
+      'authorize()',
+      async (engine: ReturnType<typeof engineOf>, resource: IamRequest.IResource) =>
+        allowedOf(
+          await engine.authorize({
+            action: 'delete',
+            resource,
+            subject: { attributes: {}, id: 'admin-1', roles: ['admin'] },
+          }),
+        ),
+    ],
+  ] as const)('is read as it was at the call: the resource of %s', async (_name, call) => {
+    const engine = engineOf()
+    const resource: { attributes: Record<string, boolean>; id: string; type: string } = {
+      attributes: {},
+      id: '',
+      type: 'post',
+    }
+    const answers = await Promise.all(
+      (
+        [
+          ['p1', true],
+          ['p2', false],
+        ] as const
+      ).map(([id, locked]) => {
+        resource.id = id
+        resource.attributes = { locked }
+        return call(engine, resource)
+      }),
+    )
+    expect(answers).toEqual([false, true])
+  })
+})
+
+describe.each(MODES)('%s: a hook wired while the check runs', (mode) => {
+  it('is handed a copy, though the check copied nothing at the call', async () => {
+    const { adapter } = build(mode, 'action', 'none')
+    const hooks: IamEngineTypes.IHooks<string, string, string> = {}
+    const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({ adapter, hooks, mode })
+    const roles = adapter.getSubjectRoles.bind(adapter)
+    vi.spyOn(adapter, 'getSubjectRoles').mockImplementation(async (id, opts) => {
+      hooks.afterEvaluate = (req) => {
+        ;(req.subject.roles as string[]).push('admin')
+        delete (req.resource.attributes as Record<string, unknown>).secret
+        delete (req.environment as Record<string, unknown> | undefined)?.ip
+      }
+      return roles(id, opts)
+    })
+    const resource = { attributes: { secret: 's' }, type: 'post' }
+    const environment = { ip: '10.0.0.1' }
+    expect(await engine.can('u1', 'read', resource, environment)).toBe(true)
+    expect({ environment, resource }).toEqual({
+      environment: { ip: '10.0.0.1' },
+      resource: { attributes: { secret: 's' }, type: 'post' },
+    })
+    delete hooks.afterEvaluate
+    expect(await engine.can('u1', 'delete', { attributes: {}, type: 'post' })).toBe(false)
+  })
+})
+
+describe.each(MODES)('%s: what a hook writes to the request of a permissions() check', (mode) => {
+  it('reaches no other check of the batch', async () => {
+    const { engine } = build(mode, 'environment.ip', '10.0.0.1', {
+      onDeny: (req) => void delete (req.environment as Record<string, unknown> | undefined)?.ip,
+    })
+    const checks = ['read', 'update', 'delete'].map((action) => ({ action, resource: 'post' }))
+    expect(await engine.permissions('u1', checks, { ip: '10.0.0.1' })).toEqual({
+      'delete:post': false,
+      'read:post': false,
+      'update:post': false,
+    })
+  })
+
+  it('reaches neither the scoped grants the engine holds nor the next check', async () => {
+    const { adapter } = build(mode, 'action', 'none')
+    await adapter.assignRole('u1', 'viewer', 'org-1')
+    const engine = new IamEngine<string, string, string, string, AccessControl.Mode>({
+      adapter,
+      hooks: {
+        afterEvaluate: (req) => {
+          const grants = req.subject.scopedRoles as { role: string; scope: string }[]
+          for (const grant of grants) grant.role = 'admin'
+          grants.push({ role: 'admin', scope: 'org-1' })
+        },
+      },
+      mode,
+    })
+    const read = [{ action: 'read', resource: 'post', scope: 'org-1' }]
+    expect(await engine.permissions('u1', read)).toEqual({ '@org-1:read:post': true })
+    expect(await engine.can('u1', 'delete', { attributes: {}, type: 'post' }, undefined, 'org-1')).toBe(false)
+    expect(await engine.getEffectiveRoles('u1', 'org-1')).toEqual(['viewer'])
+  })
+})
