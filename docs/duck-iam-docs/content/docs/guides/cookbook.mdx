@@ -187,7 +187,7 @@ await engine.can('user-erin', 'delete', { type: 'post', attributes: {} }, undefi
 // -> true: the org-1 grant covers every descendant scope
 ```
 
-`scopeMode: 'hierarchical'` treats a dot-delimited scope as a path and matches a grant at any ancestor level. `scopeCombine: 'union'` (default) ORs in every matching level; `'override'` keeps only the most specific match, so a narrower grant shadows a broader one instead of adding to it. A scope with no dots degrades to exact match, so enabling it is safe for apps that never use dotted scopes.
+`scopeMode: 'hierarchical'` treats a dot-delimited scope as a path and matches a grant at any ancestor level. `scopeCombine: 'union'` (default) ORs in every matching level; `'override'` keeps only the most specific match, so a narrower grant shadows a broader one instead of adding to it. A scope with no dots degrades to exact match, so enabling it is safe for apps that never use dotted scopes. A rule pinned with `.forScope('org-1')` still matches `org-1` alone, so a hold written that way does not reach `org-1.team-2`, though the grant does. Write such a hold so it also matches below: `.whenAny((w) => w.check('scope', 'eq', 'org-1').check('scope', 'starts_with', 'org-1.'))`.
 
 Nested scopes are rarely a fixed list. Leave `scopes` out of `createIam()` for this recipe and every string is accepted; with the config above, TypeScript refuses `'org-1.team-2.repo-3'`.
 
