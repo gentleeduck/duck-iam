@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { IamEngine } from '../../core/engine/engine'
 import type { IamEngineTypes } from '../../core/engine/engine.types'
-import type { AccessControl, IamAdapter } from '../../core/types'
+import { IamError } from '../../core/errors'
+import type { AccessControl, IamAdapter, IamPrimitives } from '../../core/types'
+import { WINDOWS_NOT_LIVE, wholeSecondFromNow } from './compliance'
 
 // Pins scope moves and batch writes through `engine.admin`, where the engine's fallbacks for optional adapter
 // methods make them universal, so every clause runs on every adapter.
@@ -46,6 +48,65 @@ async function scopedRows(a: AnyAdapter, subjectId: string): Promise<Array<{ rol
 async function holdings(a: AnyAdapter, subjectId: string) {
   return { global: (await a.getSubjectRoles(subjectId)).slice().sort(), scoped: await scopedRows(a, subjectId) }
 }
+
+/** What a subject holds, scoped grants whole. */
+interface IHeld {
+  readonly global: readonly string[]
+  readonly scoped: readonly { role: string; scope?: string; attributes?: IamPrimitives.Attributes }[]
+}
+
+/** Nothing held. */
+const NONE: IHeld = { global: [], scoped: [] }
+
+/** The subject's scoped grants whole, attributes included, sorted. */
+async function scopedGrants(
+  a: AnyAdapter,
+  subjectId: string,
+): Promise<Array<{ role: string; scope?: string; attributes?: IamPrimitives.Attributes }>> {
+  const read = a.getSubjectScopedRoles
+  if (!read) throw new Error('runEngineCapabilityCompliance requires an adapter that implements getSubjectScopedRoles')
+  return [...(await read.call(a, subjectId))].sort(
+    (x, y) => x.role.localeCompare(y.role) || (x.scope ?? '').localeCompare(y.scope ?? ''),
+  )
+}
+
+/** Both halves of a subject's holdings, the scoped grants whole. */
+async function heldWhole(a: AnyAdapter, subjectId: string): Promise<IHeld> {
+  return { global: (await a.getSubjectRoles(subjectId)).slice().sort(), scoped: await scopedGrants(a, subjectId) }
+}
+
+/** Whether `assignRole` took the grant. The adapter suite checks that a refusal names the option it refused. */
+async function granted(
+  a: AnyAdapter,
+  subjectId: string,
+  roleId: string,
+  scope: string | undefined,
+  opts: IamAdapter.IAssignOptions,
+): Promise<boolean> {
+  return a.assignRole(subjectId, roleId, scope, opts).then(
+    () => true,
+    () => false,
+  )
+}
+
+/** The batch rows with options: what each grants with, the field naming it, its scope, and what is then held. */
+const OPTION_ROWS: ReadonlyArray<
+  readonly [string, string, string | undefined, () => IamAdapter.IAssignOptions, IHeld]
+> = [
+  ...[undefined, 'org-1'].flatMap((scope) =>
+    WINDOWS_NOT_LIVE.map(
+      ([window, field, options]) =>
+        [`${window} ${scope === undefined ? 'with no scope' : 'at a scope'}`, field, scope, options, NONE] as const,
+    ),
+  ),
+  [
+    'attributes at a scope',
+    'attributes',
+    'org-1',
+    () => ({ attributes: { tier: 'gold' } }),
+    { global: [], scoped: [{ attributes: { tier: 'gold' }, role: 'editor', scope: 'org-1' }] },
+  ],
+]
 
 /** What the engine can do over an adapter, where that differs between them. */
 export interface IEngineCapabilityOptions {
@@ -326,6 +387,84 @@ export function runEngineCapabilityCompliance(
         ])
         expect(events).toEqual([])
       })
+    })
+
+    // SECURITY: a grant keeps its window and its attributes through every write the engine makes, or the write is
+    // refused. Dropped, an ended grant came back live, one not yet begun was live at once, and the attributes a deny
+    // reads were gone. A move clause goes on only where the adapter took the grant it moves; the adapter suite checks
+    // that a refusal names the option.
+    describe('grant windows and attributes', () => {
+      it.each(WINDOWS_NOT_LIVE)(
+        'admin.updateAssignmentScope keeps %s, or does not move the grant',
+        async (_window, _field, options) => {
+          const { adapter, engine } = await harness(factory)
+          if (!(await granted(adapter, 'user-1', 'editor', 'org-1', options()))) return
+
+          await engine.admin.updateAssignmentScope('user-1', 'editor', 'org-1', 'org-2').catch((err: unknown) => {
+            expect(err).toBeInstanceOf(IamError)
+          })
+
+          expect(await holdings(adapter, 'user-1')).toEqual(NONE)
+        },
+      )
+
+      it('admin.updateAssignmentScope keeps the end and the attributes of the grant, or does not move it', async () => {
+        const { adapter, engine } = await harness(factory)
+        const expiresAt = wholeSecondFromNow(3_600_000)
+        const attributes = { tier: 'gold' }
+        if (!(await granted(adapter, 'user-1', 'editor', 'org-1', { attributes, expiresAt }))) return
+
+        const moved = await engine.admin.updateAssignmentScope('user-1', 'editor', 'org-1', 'org-2').then(
+          () => true,
+          (err: unknown) => {
+            expect(err).toBeInstanceOf(IamError)
+            return false
+          },
+        )
+
+        expect(await scopedGrants(adapter, 'user-1')).toEqual([
+          { attributes, role: 'editor', scope: moved ? 'org-2' : 'org-1' },
+        ])
+        if (adapter.getSubjectGrantBoundary) {
+          expect(await adapter.getSubjectGrantBoundary('user-1')).toBe(expiresAt.getTime())
+        }
+      })
+
+      // The row with options comes first: on the engine's row-by-row path, a refusal at a later row leaves the rows
+      // before it written, and their events sent, and this clause is about the options alone.
+      it.each(OPTION_ROWS)(
+        'admin.assignRoles honours %s on a row, or refuses the batch by name',
+        async (_label, field, scope, options, held) => {
+          const { adapter, engine, events } = await harness(factory)
+
+          const refused = await engine.admin
+            .assignRoles([
+              { opts: options(), roleId: 'editor', scope, subjectId: 'user-1' },
+              { roleId: 'viewer', subjectId: 'user-2' },
+            ])
+            .then(
+              () => undefined,
+              (e: unknown) => e,
+            )
+
+          if (refused !== undefined) {
+            expect(refused).toMatchObject({
+              code: 'IAM_ASSIGN_OPTIONS_UNSUPPORTED',
+              meta: { fields: expect.arrayContaining([field]) },
+            })
+            expect([await holdings(adapter, 'user-1'), await holdings(adapter, 'user-2'), events]).toEqual([
+              NONE,
+              NONE,
+              [],
+            ])
+            return
+          }
+          expect([await heldWhole(adapter, 'user-1'), await holdings(adapter, 'user-2')]).toEqual([
+            held,
+            { global: ['viewer'], scoped: [] },
+          ])
+        },
+      )
     })
 
     describe('admin.revokeRoles', () => {

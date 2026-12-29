@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { IamError, metaOf } from '../../core/errors'
 import { resolveEffectiveRoles } from '../../core/rbac'
-import type { AccessControl, IamAdapter } from '../../core/types'
+import type { AccessControl, IamAdapter, IamPrimitives } from '../../core/types'
 import type { OptionalSupport } from './optional-support'
 
 // Adapter compliance suite: every adapter, shipped or third-party, must give the same results for these scenarios.
@@ -38,6 +38,27 @@ const PREFIXED = { scope: 'org-10', subject: 'user-10' } as const
 
 /** One row past the first page of a driver that answers 1,000 rows at a time, as PostgREST does by default. */
 const PAST_ONE_PAGE = 1_001
+
+/**
+ * A moment `offsetMs` from now, on a whole second, so a store whose column keeps whole seconds holds it as it is.
+ * Read at each call, so a clause never sees a moment that was ahead when the suite loaded and has passed since.
+ */
+export function wholeSecondFromNow(offsetMs: number): Date {
+  return new Date(Math.floor(Date.now() / 1000) * 1000 + offsetMs)
+}
+
+/**
+ * The windows the window clauses grant with: one that has ended and one not yet begun, so a grant that kept either is
+ * not live, and one that lost it is. Each names the option an adapter that keeps no window refuses.
+ */
+export const WINDOWS_NOT_LIVE: readonly (readonly [
+  string,
+  'expiresAt' | 'startsAt',
+  () => IamAdapter.IAssignOptions,
+])[] = [
+  ['an end that has passed', 'expiresAt', () => ({ expiresAt: wholeSecondFromNow(-60_000) })],
+  ['a start still ahead', 'startsAt', () => ({ startsAt: wholeSecondFromNow(3_600_000) })],
+]
 
 /** Parses a row as one arrives at runtime (HTTP body, config file), so tests can pass shapes the types forbid. */
 function fromJson(json: string) {
@@ -115,6 +136,35 @@ export function runAdapterCompliance(
     if (!move) throw new Error(`${adapterName} is recorded as implementing updateAssignmentScope`)
     return (subjectId, roleId, fromScope, toScope) => move.call(a, subjectId, roleId, fromScope, toScope)
   }
+  /**
+   * Where the window and grant-attribute clauses grant: with no scope, and at a scope where the adapter reads scoped
+   * grants. SECURITY: an adapter that filtered windows on its unscoped read alone kept an ended scoped grant granting.
+   */
+  const places: Array<[string, string | undefined]> = supports.getSubjectScopedRoles
+    ? [
+        ['with no scope', undefined],
+        ['at a scope', 'org-1'],
+      ]
+    : [['with no scope', undefined]]
+  /** What `subjectId` holds where a grant at `scope` is read: its unscoped role ids, or its scoped grants whole. */
+  const heldWhere = async (a: AnyAdapter, subjectId: string, scope: string | undefined): Promise<readonly unknown[]> =>
+    scope === undefined ? await a.getSubjectRoles(subjectId) : await requireScoped(a)(subjectId)
+  /** What {@link heldWhere} answers when the subject holds `editor` at `scope`, with the grant's `attributes`. */
+  const editorAt = (scope: string | undefined, attributes?: IamPrimitives.Attributes): readonly unknown[] =>
+    scope === undefined ? ['editor'] : [{ role: 'editor', scope, ...(attributes !== undefined && { attributes }) }]
+  /** A batch row's options: a label, the field that names them, where the row grants, the options, what is then held. */
+  type OptionRow = [string, string, string | undefined, () => IamAdapter.IAssignOptions, readonly unknown[]]
+  const windowRows = places.flatMap(([place, scope]) =>
+    WINDOWS_NOT_LIVE.map(([window, field, options]): OptionRow => [`${window} ${place}`, field, scope, options, []]),
+  )
+  const attributesRow: OptionRow = [
+    'attributes at a scope',
+    'attributes',
+    'org-1',
+    () => ({ attributes: { tier: 'gold' } }),
+    editorAt('org-1', { tier: 'gold' }),
+  ]
+  const optionRows: OptionRow[] = supports.getSubjectScopedRoles ? [...windowRows, attributesRow] : windowRows
   describe(`IamAdapter compliance: ${adapterName}`, () => {
     describe('IPolicyStore', () => {
       it('listPolicies returns [] on empty store', async () => {
@@ -560,62 +610,54 @@ export function runAdapterCompliance(
         expect(({} as Record<string, unknown>).polluted).toBeUndefined()
       })
 
-      // Only drizzle stores a validity window. Honour or refuse, never accept and drop: an elapsed grant is not live.
-      it('either honours an expiresAt or refuses it by name', async () => {
+      // Only drizzle stores a validity window. Honour or refuse, never accept and drop: an elapsed grant is not live,
+      // and neither is one not yet begun. At a scope too, which the scoped read answers.
+      it.each(
+        places.flatMap(([place, scope]) =>
+          WINDOWS_NOT_LIVE.map(([window, field, options]) => [window, place, scope, field, options] as const),
+        ),
+      )('either honours %s or refuses it by name, %s', async (_window, _place, scope, field, options) => {
         const a = await seeded(factory)
-        const past = new Date(Date.now() - 60_000)
-        const refusal = await a.assignRole('user-1', 'editor', undefined, { expiresAt: past }).then(
+        const refusal = await a.assignRole('user-1', 'editor', scope, options()).then(
           () => null,
           (err: unknown) => err,
         )
-        if (refusal !== null) {
-          expect(assignOptionFields(refusal)).toContain('expiresAt')
-          expect(await a.getSubjectRoles('user-1')).toEqual([])
-          return
-        }
-        expect(await a.getSubjectRoles('user-1')).toEqual([])
+        if (refusal !== null) expect(assignOptionFields(refusal)).toContain(field)
+        expect(await heldWhere(a, 'user-1', scope)).toEqual([])
       })
 
-      it('either honours a future startsAt or refuses it by name', async () => {
+      it.each(places)('either stores assignment attributes or refuses them by name, %s', async (_place, scope) => {
         const a = await seeded(factory)
-        const future = new Date(Date.now() + 3_600_000)
-        const refusal = await a.assignRole('user-1', 'editor', undefined, { startsAt: future }).then(
-          () => null,
-          (err: unknown) => err,
-        )
-        if (refusal !== null) {
-          expect(assignOptionFields(refusal)).toContain('startsAt')
-        }
-        expect(await a.getSubjectRoles('user-1')).toEqual([])
-      })
-
-      it('either stores assignment attributes or refuses them by name', async () => {
-        const a = await seeded(factory)
-        const refusal = await a.assignRole('user-1', 'editor', undefined, { attributes: { tier: 'gold' } }).then(
+        const attributes = { tier: 'gold' }
+        const refusal = await a.assignRole('user-1', 'editor', scope, { attributes }).then(
           () => null,
           (err: unknown) => err,
         )
         if (refusal !== null) {
           expect(assignOptionFields(refusal)).toContain('attributes')
-          expect(await a.getSubjectRoles('user-1')).toEqual([])
+          expect(await heldWhere(a, 'user-1', scope)).toEqual([])
           return
         }
-        // Accepted: the grant itself must still be live and readable.
-        expect(await a.getSubjectRoles('user-1')).toEqual(['editor'])
+        // Accepted: the grant is live, and the scoped read answers the attributes it was given.
+        expect(await heldWhere(a, 'user-1', scope)).toEqual(editorAt(scope, attributes))
       })
 
       // SECURITY: a re-assign that asks for another window or other attributes is refused or applied, never accepted
       // and dropped. Drizzle kept the old grant and reported success, so a grant cut short kept granting.
-      it('re-assigning a held grant with another end is refused, or the grant ends then', async () => {
-        const a = await seeded(factory)
-        await a.assignRole('user-1', 'editor')
-        const past = new Date(Date.now() - 60_000)
-        const refused = await a.assignRole('user-1', 'editor', undefined, { expiresAt: past }).then(
-          () => false,
-          (err: unknown) => err instanceof IamError,
-        )
-        expect(await a.getSubjectRoles('user-1')).toEqual(refused ? ['editor'] : [])
-      })
+      it.each(places)(
+        're-assigning a held grant with another end is refused, or the grant ends then, %s',
+        async (_place, scope) => {
+          const a = await seeded(factory)
+          await a.assignRole('user-1', 'editor', scope)
+          const refused = await a
+            .assignRole('user-1', 'editor', scope, { expiresAt: wholeSecondFromNow(-60_000) })
+            .then(
+              () => false,
+              (err: unknown) => err instanceof IamError,
+            )
+          expect(await heldWhere(a, 'user-1', scope)).toEqual(refused ? editorAt(scope) : [])
+        },
+      )
 
       it('re-assigning a held grant with other attributes is refused, or the grant takes them', async () => {
         if (!supports.getSubjectScopedRoles) return
@@ -633,17 +675,20 @@ export function runAdapterCompliance(
         ])
       })
 
-      it('re-assigning a held grant exactly as it was is no write and no refusal, so a retry is safe', async () => {
-        const a = await seeded(factory)
-        const expiresAt = new Date(Date.now() + 3_600_000)
-        const stored = await a.assignRole('user-1', 'editor', undefined, { expiresAt }).then(
-          () => true,
-          () => false,
-        )
-        if (!stored) return
-        await a.assignRole('user-1', 'editor', undefined, { expiresAt: new Date(expiresAt.getTime()) })
-        expect(await a.getSubjectRoles('user-1')).toEqual(['editor'])
-      })
+      it.each(places)(
+        're-assigning a held grant exactly as it was is no write and no refusal, so a retry is safe, %s',
+        async (_place, scope) => {
+          const a = await seeded(factory)
+          const expiresAt = wholeSecondFromNow(3_600_000)
+          const stored = await a.assignRole('user-1', 'editor', scope, { expiresAt }).then(
+            () => true,
+            () => false,
+          )
+          if (!stored) return
+          await a.assignRole('user-1', 'editor', scope, { expiresAt: new Date(expiresAt.getTime()) })
+          expect(await heldWhere(a, 'user-1', scope)).toEqual(editorAt(scope))
+        },
+      )
 
       // A non-object `attrs` is refused everywhere, never spread into per-character keys.
       it.each([
@@ -912,6 +957,48 @@ export function runAdapterCompliance(
             expect(await requireScoped(a)('user-1')).toEqual([{ role: 'editor', scope: 'ORG-1' }])
           }
         })
+
+        // SECURITY: a move keeps the grant's window and attributes. A move written as a delete and an insert of the bare
+        // triple made an ended grant live again at its new scope, and a ban not yet begun live at once.
+        it.each(WINDOWS_NOT_LIVE)(
+          'updateAssignmentScope keeps %s, so the moved grant is still not live',
+          async (_window, field, options) => {
+            const a = await seeded(factory)
+            const refusal = await a.assignRole('user-1', 'editor', 'org-1', options()).then(
+              () => null,
+              (err: unknown) => err,
+            )
+            if (refusal !== null) {
+              expect(assignOptionFields(refusal)).toContain(field)
+              return
+            }
+            await requireMove(a)('user-1', 'editor', 'org-1', 'org-2')
+            expect(await a.getSubjectRoles('user-1')).toEqual([])
+            if (supports.getSubjectScopedRoles) expect(await requireScoped(a)('user-1')).toEqual([])
+          },
+        )
+
+        it('updateAssignmentScope keeps the end and the attributes of the grant it moves', async () => {
+          const a = await seeded(factory)
+          const expiresAt = wholeSecondFromNow(3_600_000)
+          const attributes = { tier: 'gold' }
+          const refusal = await a.assignRole('user-1', 'editor', 'org-1', { attributes, expiresAt }).then(
+            () => null,
+            (err: unknown) => err,
+          )
+          if (refusal !== null) {
+            expect(assignOptionFields(refusal)?.some((f) => f === 'attributes' || f === 'expiresAt')).toBe(true)
+            return
+          }
+          expect(await requireMove(a)('user-1', 'editor', 'org-1', 'org-2')).toBe(true)
+          if (supports.getSubjectScopedRoles) {
+            expect(await requireScoped(a)('user-1')).toEqual([{ attributes, role: 'editor', scope: 'org-2' }])
+          }
+          // The moved grant still ends when it did, where the adapter answers its bounds.
+          if (supports.getSubjectGrantBoundary) {
+            expect(await a.getSubjectGrantBoundary?.('user-1')).toBe(expiresAt.getTime())
+          }
+        })
       }
 
       // Batch writes only optimise the per-row loop, so the engine suite pins the behaviour where they are absent.
@@ -962,6 +1049,33 @@ export function runAdapterCompliance(
           await expect(assignMany.call(a, batch)).rejects.toThrow('IAM_ROLE_NOT_FOUND')
           expect(await a.getSubjectRoles('user-1')).toEqual([])
         })
+
+        // SECURITY: each row's options are honoured, or the batch refused by name, as `assignRole`'s are. A set-based
+        // insert of the bare triple made an ended grant live, and a grant not yet begun live at once, on a store that
+        // keeps windows and on one that refuses them alike.
+        it.each(optionRows)(
+          'assignRoleMany honours %s on a row, or refuses the batch by name',
+          async (_label, field, scope, options, held) => {
+            const a = await seeded(factory)
+            const assignMany = a.assignRoleMany
+            if (!assignMany) throw new Error(`${adapterName} is recorded as implementing assignRoleMany`)
+
+            const refusal = await assignMany
+              .call(a, [
+                { roleId: 'viewer', subjectId: 'user-2' },
+                { opts: options(), roleId: 'editor', scope, subjectId: 'user-1' },
+              ])
+              .then(
+                () => null,
+                (err: unknown) => err,
+              )
+            if (refusal !== null) expect(assignOptionFields(refusal)).toContain(field)
+            // Refused, the whole batch is: the plain row too.
+            expect([await a.getSubjectRoles('user-2'), await heldWhere(a, 'user-1', scope)]).toEqual(
+              refusal !== null ? [[], []] : [['viewer'], held],
+            )
+          },
+        )
 
         it('assignRoleMany credits a duplicated row once, not twice', async () => {
           // Two rows, one write: at most one index may name it (`creditWrites` credits the first).
