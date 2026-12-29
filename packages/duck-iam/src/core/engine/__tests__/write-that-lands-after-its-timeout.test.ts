@@ -218,12 +218,14 @@ describe('a write that lands after its own timeout', () => {
     const { engine } = engineOver(adapter)
     expect(await engine.can('u1', 'delete', POST, undefined, 'org-1')).toBe(true)
 
-    // The revoke's fate is unknown and the assign never runs, so the subject is left holding nothing at all.
-    expect(await timeOutOn(() => engine.admin.updateAssignmentScope('u1', 'writer', 'org-1', 'org-2'))).toContain(
-      'timed out',
+    // The revoke timed out, so the grant is read again. It is gone, which only a revoke that landed explains, so the
+    // move goes on. Stopped there, the subject held neither grant, and the error said nothing of the revoke.
+    expect(await timeOutOn(() => engine.admin.updateAssignmentScope('u1', 'writer', 'org-1', 'org-2'))).toBe(
+      '<resolved>',
     )
-    expect(await adapter.getSubjectScopedRoles?.('u1')).toEqual([])
+    expect(await adapter.getSubjectScopedRoles?.('u1')).toEqual([{ role: 'writer', scope: 'org-2' }])
     expect(await engine.can('u1', 'delete', POST, undefined, 'org-1')).toBe(false)
+    expect(await engine.can('u1', 'delete', POST, undefined, 'org-2')).toBe(true)
   })
 
   it('reflects the store when the emulated move revokes, then times out on the assign', async () => {

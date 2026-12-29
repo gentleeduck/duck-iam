@@ -1041,6 +1041,16 @@ function assertGrantAttributes(opts: IamAdapter.IAssignOptions | undefined): voi
 }
 
 /** The fields of a grant's options, of a grant batch row and of a move batch row. */
+/**
+ * Whether a role, as `getRole` answers it, grants nothing of its own: none stored, or one with no permissions and no
+ * roles it inherits. Its only effect is what policies make of holding it, which is how a ban is written.
+ */
+function grantsNothingOfItsOwn(role: unknown): boolean {
+  if (typeof role !== 'object' || role === null) return true
+  const { inherits, permissions } = role as { inherits?: unknown; permissions?: unknown }
+  return !(Array.isArray(permissions) && permissions.length > 0) && !(Array.isArray(inherits) && inherits.length > 0)
+}
+
 const GRANT_OPTION_FIELDS: IamKnownOptions<IamAdapter.IAssignOptions> = {
   actor: true,
   attributes: true,
@@ -2373,6 +2383,113 @@ export function createAdmin<
     if (cause !== undefined) error.cause = cause
     throw error
   }
+  /** One mutation event for a grant of `roleId` to `subjectId` at `scope`, by `actor`. */
+  const grantEvent = (
+    type: 'role.assigned' | 'role.revoked',
+    subjectId: string,
+    roleId: TRole,
+    scope: TScope | undefined,
+    actor: string | undefined,
+  ): IamEngineTypes.IMutationEvent<TRole, TScope> => ({
+    type,
+    at: Date.now(),
+    subjectId,
+    roleId,
+    ...(scope !== undefined && { scope }),
+    ...(actor !== undefined && { actor }),
+  })
+  /** The emulated move's two writes, each invalidating every subject: a check between them cached the subject. */
+  const assignAt = (subjectId: string, roleId: TRole, scope: TScope | undefined, grant: IamAdapter.IAssignOptions) =>
+    writeThenInvalidate(
+      () => run(() => adapter.assignRole(subjectId, roleId, scope, grant), 'admin.assignRole'),
+      dropEverySubject,
+    )
+  const revokeAt = (subjectId: string, roleId: TRole, scope: TScope | undefined, actor: string | undefined) =>
+    writeThenInvalidate(
+      () => run(() => adapter.revokeRole(subjectId, roleId, scope, { actor }), 'admin.revokeRole'),
+      dropEverySubject,
+    )
+  /**
+   * After a revoke at `fromScope` failed with no refusal: whether the grant now reads as gone, which only a revoke that
+   * landed explains. A read that fails, or no scoped read, proves nothing.
+   */
+  const revokeLanded = async (subjectId: string, roleId: TRole, fromScope: TScope): Promise<boolean> => {
+    if (!adapter.getSubjectScopedRoles) return false
+    try {
+      return (await heldGrant(subjectId, roleId, fromScope)) === null
+    } catch {
+      return false
+    }
+  }
+  /**
+   * Moves a grant of a role that grants nothing of its own, as a ban, by granting it at `toScope` and then revoking it
+   * at `fromScope`, so it holds at one scope or both throughout.
+   * SECURITY: revoked first, a ban held at neither scope for the moment between the writes, so checks at both allowed,
+   * and a revoke that landed before the grant failed lifted it. Held at both is the state that denies more. When the old
+   * grant cannot be taken away, the new one stays: taken back, it could be a grant the subject held before the move.
+   */
+  const moveBanFirst = async (
+    subjectId: string,
+    roleId: TRole,
+    fromScope: TScope,
+    toScope: TScope | undefined,
+    actor: string | undefined,
+    grant: IamAdapter.IAssignOptions,
+  ): Promise<void> => {
+    try {
+      await assignAt(subjectId, roleId, toScope, grant)
+    } catch (err) {
+      // Refused, nothing was written. Otherwise the grant may still land, next to the old one.
+      if (refusedWrite(err)) throw err
+      moveFailed('unsettled', err)
+    }
+    try {
+      await revokeAt(subjectId, roleId, fromScope, actor)
+    } catch (err) {
+      if (!refusedWrite(err) && (await revokeLanded(subjectId, roleId, fromScope))) return
+      await emit?.(grantEvent('role.assigned', subjectId, roleId, toScope, actor))
+      moveFailed('unsettled', err)
+    }
+  }
+  /**
+   * Moves a grant of a role that grants something, by revoking it at `fromScope` and then granting it at `toScope`, so
+   * the subject never holds it at both.
+   * SECURITY: a revoke that failed with no refusal may have landed. Thrown as it was, the subject held neither grant
+   * and the error said nothing of it. The grant is read again: gone, the move goes on; otherwise it is unsettled.
+   */
+  const moveGrantLast = async (
+    subjectId: string,
+    roleId: TRole,
+    fromScope: TScope,
+    toScope: TScope | undefined,
+    actor: string | undefined,
+    grant: IamAdapter.IAssignOptions,
+  ): Promise<void> => {
+    try {
+      await revokeAt(subjectId, roleId, fromScope, actor)
+    } catch (err) {
+      if (refusedWrite(err)) throw err
+      if (!(await revokeLanded(subjectId, roleId, fromScope))) moveFailed('unsettled', err)
+    }
+    try {
+      await assignAt(subjectId, roleId, toScope, grant)
+    } catch (err) {
+      // SECURITY: the revoke landed. Put the grant back as it was, and say what happened, so the caller is not left
+      // believing in a grant that is gone, nor the history missing the revoke. Only after a refusal, though: a grant
+      // that failed with none may still land, and the old grant next to it would leave access at both scopes.
+      await emit?.(grantEvent('role.revoked', subjectId, roleId, fromScope, actor))
+      if (!refusedWrite(err)) moveFailed('unsettled', err)
+      let restored = false
+      try {
+        await assignAt(subjectId, roleId, fromScope, grant)
+        restored = true
+      } catch {
+        // Reported through the reason: the subject holds neither grant.
+      }
+      if (restored) await emit?.(grantEvent('role.assigned', subjectId, roleId, fromScope, actor))
+      moveFailed(restored ? 'restored' : 'lost', err)
+    }
+  }
   /** The single-row scope move, hoisted so `moveRoleScopes` reuses it without `this`. */
   const moveOne = async (
     subjectId: string,
@@ -2380,6 +2497,7 @@ export function createAdmin<
     fromScope?: TScope,
     toScope?: TScope,
     actor?: string,
+    known?: ReadonlyMap<string, unknown>,
   ): Promise<void> => {
     const update = adapter.updateAssignmentScope
     if (update) {
@@ -2404,7 +2522,7 @@ export function createAdmin<
       // SECURITY: a revoke with no scope takes the role at every scope, and only the unscoped grant is granted again,
       // so a ban held at a scope too would be gone. No read can rule that out: one from a replica that is behind
       // misses a ban granted a moment ago, and one granted after the read goes all the same.
-      if (fromScope === undefined) moveFailed('unscoped')
+      if (fromScope === undefined) return moveFailed('unscoped')
       if (windowAhead === true) moveFailed('time-boxed')
       // SECURITY: with no boundary to read, only an adapter that declares it keeps no windows says there is none.
       if (windowAhead === undefined && adapter.storesGrantWindows !== false) moveFailed('window-unknown')
@@ -2412,49 +2530,19 @@ export function createAdmin<
         ...(actor !== undefined && { actor }),
         ...(held.attributes !== undefined && { attributes: held.attributes }),
       }
-      // SECURITY: both grants are asked about before the revoke. Refused after it, the new grant left the subject with
-      // neither, a ban lifted, and a refused old grant could not be put back.
+      // SECURITY: both grants are asked about before the first write. Refused after it, the new grant left the subject
+      // with neither, a ban lifted, and a refused old grant could not be put back.
       const writableGrant = adapter.assertWritableGrant
       if (writableGrant) {
         await ask(() => writableGrant.call(adapter, subjectId, roleId, toScope, grant), 'admin.assertWritableGrant')
         await ask(() => writableGrant.call(adapter, subjectId, roleId, fromScope, grant), 'admin.assertWritableGrant')
       }
-      await writeThenInvalidate(
-        () => run(() => adapter.revokeRole(subjectId, roleId, fromScope, { actor }), 'admin.revokeRole'),
-        dropEverySubject,
-      )
-      try {
-        // SECURITY: every subject again. A check between the two writes cached the subject with neither grant.
-        await writeThenInvalidate(
-          () => run(() => adapter.assignRole(subjectId, roleId, toScope, grant), 'admin.assignRole'),
-          dropEverySubject,
-        )
-      } catch (err) {
-        // SECURITY: the revoke landed. Put the grant back as it was, and say what happened, so the caller is not left
-        // believing in a grant that is gone, nor the history missing the revoke. Only after a refusal, though: a grant
-        // that failed with none may still land, and the old grant next to it would leave access at both scopes.
-        const at = (type: 'role.assigned' | 'role.revoked') => ({
-          type,
-          at: Date.now(),
-          subjectId,
-          roleId,
-          ...(fromScope !== undefined && { scope: fromScope }),
-          ...(actor !== undefined && { actor }),
-        })
-        await emit?.(at('role.revoked'))
-        if (!refusedWrite(err)) moveFailed('unsettled', err)
-        let restored = false
-        try {
-          await writeThenInvalidate(
-            () => run(() => adapter.assignRole(subjectId, roleId, fromScope, grant), 'admin.assignRole'),
-            dropEverySubject,
-          )
-          restored = true
-        } catch {
-          // Reported through the reason: the subject holds neither grant.
-        }
-        if (restored) await emit?.(at('role.assigned'))
-        moveFailed(restored ? 'restored' : 'lost', err)
+      if (fromScope !== toScope) {
+        const role = known?.has(roleId)
+          ? known.get(roleId)
+          : await run((o) => adapter.getRole(roleId, o), 'admin.getRole')
+        if (grantsNothingOfItsOwn(role)) await moveBanFirst(subjectId, roleId, fromScope, toScope, actor, grant)
+        else await moveGrantLast(subjectId, roleId, fromScope, toScope, actor, grant)
       }
     }
     // One `role.scope-changed` on either path, reached only when a row moved.
@@ -2483,7 +2571,9 @@ export function createAdmin<
    * four adapters and not on drizzle, whose `assignRoleMany` checks every role first. A role deleted meanwhile is still
    * refused at its own row.
    */
-  const assertLoopGrantsWritable = async (rows: readonly IActorRow<TRole, TScope>[]): Promise<void> => {
+  const assertLoopGrantsWritable = async (
+    rows: readonly IActorRow<TRole, TScope>[],
+  ): Promise<ReadonlyMap<string, unknown>> => {
     if (adapter.storesGrantWindows === false) {
       for (const r of rows) {
         const opts = (r as { opts?: IamAdapter.IAssignOptions }).opts
@@ -2498,13 +2588,47 @@ export function createAdmin<
         await ask(() => writableGrant.call(adapter, r.subjectId, r.roleId, r.scope, opts), 'admin.assertWritableGrant')
       }
     }
-    const asked = new Set<string>()
+    return storedRolesOf(rows)
+  }
+  /** Each distinct role of `rows`, read once, refused with `IAM_ROLE_NOT_FOUND` where none is stored. */
+  const storedRolesOf = async (rows: readonly { roleId: string }[]): Promise<ReadonlyMap<string, unknown>> => {
+    const roles = new Map<string, unknown>()
     for (const r of rows) {
-      if (asked.has(r.roleId)) continue
-      asked.add(r.roleId)
+      if (roles.has(r.roleId)) continue
       const role = await run((o) => adapter.getRole(r.roleId, o), 'admin.getRole')
       if (role === null) throw iamUnknownRoleError('engine')
+      roles.set(r.roleId, role)
     }
+    return roles
+  }
+  /**
+   * The order the engine writes a batch in, row by row: the rows of a role that grants nothing of its own, as a ban,
+   * first in a grant batch and last in a revoke batch. Rows of one role keep their order. `known` holds the roles
+   * already read; otherwise each is read once, and a read that fails leaves the order as given, as a revoke is never
+   * held up by a read.
+   * SECURITY: a check between two rows saw the batch half done. A grant written before the ban beside it, or a ban
+   * revoked before the grant beside it, allowed what neither end of the batch allows.
+   */
+  const writeOrder = async <TRow extends IActorRow<TRole, TScope>>(
+    rows: readonly TRow[],
+    intent: 'grant' | 'lookup',
+    known?: ReadonlyMap<string, unknown>,
+  ): Promise<readonly TRow[]> => {
+    const ids = new Set(rows.map((r) => r.roleId))
+    if (ids.size < 2) return rows
+    let roles = known
+    if (roles === undefined) {
+      const read = new Map<string, unknown>()
+      try {
+        for (const id of ids) read.set(id, await run((o) => adapter.getRole(id, o), 'admin.getRole'))
+      } catch {
+        return rows
+      }
+      roles = read
+    }
+    const first = intent === 'grant'
+    const banLike = (r: TRow): boolean => grantsNothingOfItsOwn(roles.get(r.roleId))
+    return [...rows.filter((r) => banLike(r) === first), ...rows.filter((r) => banLike(r) !== first)]
   }
 
   const runRoleBatch = async <TRow extends IActorRow<TRole, TScope>>(
@@ -2530,14 +2654,15 @@ export function createAdmin<
       assertOptionalNonEmptyStringParam('actor', r.opts?.actor)
       if (validateIntent === 'grant') assertGrantAttributes(r.opts)
     }
-    if (!many && validateIntent === 'grant') await assertLoopGrantsWritable(rows)
+    const known = !many && validateIntent === 'grant' ? await assertLoopGrantsWritable(rows) : undefined
+    const ordered = many ? rows : await writeOrder(rows, validateIntent, known)
     // `null` means written, but which rows changed is unknown, as on the loop path (the single write returns void).
     let changed: readonly number[] | null = null
     const landed: TRow[] = []
     try {
       if (many) changed = await run(many, manyLabel)
       else
-        for (const r of rows) {
+        for (const r of ordered) {
           await run(() => single(r), singleLabel)
           landed.push(r)
         }
@@ -2707,8 +2832,11 @@ export function createAdmin<
         assertAssignableScope(r.toScope, 'grant')
         assertWellFormedMove(r.subjectId, r.roleId, r.toScope)
       }
+      // SECURITY: a role no store defines stops the batch before any row moves. An adapter that checks it at each
+      // move, as Redis does, threw at that row with the rows before it moved.
+      const roles = await storedRolesOf(rows)
       // No set-based move exists, so this per-row loop is the only path, not a fallback.
-      return loopFallback(rows, (r) => moveOne(r.subjectId, r.roleId, r.fromScope, r.toScope, r.actor))
+      return loopFallback(rows, (r) => moveOne(r.subjectId, r.roleId, r.fromScope, r.toScope, r.actor, roles))
     },
     invalidateSubjects(subjectIds: readonly string[]) {
       // SECURITY: every id is checked before any is cleared. A bare string was walked as its characters, so `'alice'`

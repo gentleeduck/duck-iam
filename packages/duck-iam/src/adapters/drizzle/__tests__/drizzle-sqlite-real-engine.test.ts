@@ -2387,11 +2387,13 @@ describe('a grant whose start is still ahead, against a real SQLite engine', () 
 
   // SECURITY: a ban booked for a week from Monday is a grant that is not active yet. Taken for an elapsed one, it was
   // deleted and written again with whatever window the next call named, so a one-second ban lifted it.
+  // Windows are made when the case runs: an end a second away, made when the file is read, has passed by then.
   it.each([
-    ['another end', { expiresAt: new Date(Date.now() + 2 * HOUR), startsAt: new Date(Date.now() + HOUR) }],
-    ['no window at all', {}],
-    ['a start now and an end a second away', { expiresAt: new Date(Date.now() + 1000) }],
-  ])('assignRole refuses %s and keeps the booked grant', async (_label, again) => {
+    ['another end', () => ({ expiresAt: new Date(Date.now() + 2 * HOUR), startsAt: new Date(Date.now() + HOUR) })],
+    ['no window at all', () => ({})],
+    ['a start now and an end a second away', () => ({ expiresAt: new Date(Date.now() + 1000) })],
+  ])('assignRole refuses %s and keeps the booked grant', async (_label, window) => {
+    const again = window()
     const { db, raw } = makeEngine([])
     const adapter = adapterFor('sqlite', db)
     await adapter.saveRole(role('banned', 'Banned'))
