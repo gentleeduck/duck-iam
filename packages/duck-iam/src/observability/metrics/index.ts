@@ -62,6 +62,9 @@ export namespace IamMetrics {
 /**
  * Creates an in-process metrics aggregator: a fixed-size ring buffer for latency percentiles and running allow/deny
  * counters. Bind `.record` to {@link IamEngineTypes.IHooks.onMetrics} and read `.snapshot()` on demand.
+ * SECURITY: a snapshot shows the shape of the authorization traffic: volume, deny ratio, latency, and in `failOpen`
+ * whether the policy set is broken right now. Serve it only behind the gate of the rest of the admin surface, never on
+ * a public route.
  *
  * @param config - Optionally overrides the sample size; see {@link IamMetrics.IConfig}.
  * @returns A new {@link IamMetrics.IAggregator} instance with zeroed counters.
@@ -69,7 +72,8 @@ export namespace IamMetrics {
  * ```ts
  * const metrics = iamCreateMetricsAggregator({ sampleSize: 2000 })
  * const engine = new IamEngine({ adapter, hooks: { onMetrics: metrics.record } })
- * app.get('/metrics', (_, res) => res.json(metrics.snapshot()))
+ * // `requireAdmin`: the gate in front of the rest of your admin surface.
+ * app.get('/metrics', requireAdmin, (_, res) => res.json(metrics.snapshot()))
  * ```
  */
 export function iamCreateMetricsAggregator(config: IamMetrics.IConfig = {}): IamMetrics.IAggregator {

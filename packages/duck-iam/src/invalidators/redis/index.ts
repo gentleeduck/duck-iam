@@ -442,7 +442,11 @@ function safeHexEqual(a: string, b: string): boolean {
 }
 
 /**
- * Cross-instance cache invalidation over Redis pub/sub. Delivery is at-least-once; invalidation is idempotent.
+ * Cross-instance cache invalidation over Redis pub/sub. Delivery is at-least-once while the subscriber is connected,
+ * and invalidation is idempotent.
+ * WARN: Redis keeps no message for a subscriber that is away, so one published while this node reconnects never
+ * arrives. Clear the caches when the subscriber connection is ready again (ioredis and node-redis emit `ready`), as
+ * the invalidator page shows, or a revoke made meanwhile is honored here until `cacheTTL` ends.
  * SECURITY: set `secret` in production; signed envelopes are held to a 30s replay window, and each is applied once
  * while this node remembers its signature, at most 5,000 at a time. Past that the oldest goes, and a copy of it still
  * inside its window is applied again, which only clears the caches once more.
