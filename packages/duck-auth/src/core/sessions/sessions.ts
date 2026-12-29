@@ -194,6 +194,11 @@ export class SessionsImpl {
         ? sha256(previousSid)
         : null
     const prev = prevHash === null ? null : await orNull(this._store.getByHash(prevHash))
+    // SECURITY: an impersonation starts from a live session of the operator's. One the caller names that is gone was
+    // signed out, and listing what the operator acts in has already run or is about to find nothing.
+    if (input.purpose === 'impersonate-start' && input.previousSid !== undefined && !prev) {
+      throw new AuthError('AUTH_UNAUTHENTICATED')
+    }
     // SECURITY: an impersonation stays at the level it opened with. A step-up raised it on a factor the operator
     // enrolled on the customer's account, and kept the row it replaced live beside it.
     if (input.purpose === 'step-up' && (prev?.actingAs || input.actingAs)) {
@@ -232,10 +237,11 @@ export class SessionsImpl {
       if (input.identityId) {
         const identityId = input.identityId
         const doomed = await this._store.listByIdentity(identityId, ALL_TENANTS)
-        // What the old credential opened includes the impersonations started from it.
-        await this._endActing(await this._actingBy(identityId, ALL_TENANTS))
         await this._store.deleteAllForIdentity(identityId, ALL_TENANTS)
         await Promise.all(doomed.map((s) => this._events.emit('session.revoked', { sessionId: s.id, identityId })))
+        // What the old credential opened includes the impersonations started from it, listed only now, as
+        // `revokeAllForIdentity` explains.
+        await this._endActingBy(identityId, ALL_TENANTS)
       }
       // A guest has no identity to sweep; it still mints and rotates.
       const fresh = await this.create(minted)
@@ -249,6 +255,7 @@ export class SessionsImpl {
     // The cap is enforced once `prev` is settled: counted while it still stood, the row being replaced cost
     // the person another device, and a step-up whose `prev` it evicted failed with no session left.
     const fresh = await this._mint(minted)
+    if (input.purpose === 'impersonate-start' && prev) await this._refuseIfSignedOut(prev, fresh.session)
     // Only a row that exists: a stale cookie names none, and its revoke would be an audit event for nothing.
     if (prev) {
       switch (input.purpose) {
@@ -284,6 +291,17 @@ export class SessionsImpl {
     await this._events.emit('session.rotated', { session: fresh.session })
     await this._enforceCap(fresh.session)
     return fresh
+  }
+
+  /** Deletes `started` and throws `AUTH_UNAUTHENTICATED` when the operator session it started from is gone.
+   *  SECURITY: a sign-out of the operator that ran between this start reading `prev` and writing `started` listed
+   *  what the operator acts in before `started` was there, and a SQL store keeps no revoke mark to refuse the write.
+   *  Looked at once `started` is written, either the sign-out deletes `prev` after this and then finds `started`,
+   *  or this finds `prev` gone. */
+  private async _refuseIfSignedOut(prev: Sessions.Me, started: Sessions.Me): Promise<void> {
+    if (await orNull(this._store.getByHash(prev.id))) return
+    await this._store.delete(started.id)
+    throw new AuthError('AUTH_UNAUTHENTICATED')
   }
 
   /** Answers the row that went, so a caller can name the device. A session already gone throws, so
@@ -324,17 +342,27 @@ export class SessionsImpl {
    *  or deleted that way kept acting as the customer until the window closed. */
   async revokeAllForIdentity(identityId: string, ctx?: TenantContext): Promise<Sessions.Me[]> {
     const all = await this._store.listByIdentity(identityId, ctx)
-    const acting = await this._endActing(await this._actingBy(identityId, ctx))
+    // SECURITY: the identity's own sessions go first and its impersonations are listed after. Listed first, one
+    // started from a session that was still live between the list and the delete outlived the sign-out. Started
+    // after the delete it has no session to start from, and `rotateOrCreate` looks again once it is written. A
+    // store that cannot list the impersonations still signs the identity out before the failure is thrown.
     await this._store.deleteAllForIdentity(identityId, ctx)
     await Promise.all(all.map((s) => this._events.emit('session.revoked', { sessionId: s.id, identityId })))
+    const acting = await this._endActingBy(identityId, ctx)
     const now = Date.now()
     return [...all, ...acting].filter((s) => !isSessionExpired(s, now))
   }
 
-  /** The rows `identityId` acts in as someone else, held to `ctx`. None on a store without
-   *  {@link Sessions.Store.listActingBy}, which `create` refuses to open an impersonation on. */
-  private async _actingBy(identityId: string, ctx: TenantContext | undefined): Promise<Sessions.Me[]> {
-    return (await this._store.listActingBy?.(identityId, ctx)) ?? []
+  /** Ends every row `identityId` acts in as someone else, held to `ctx`, and answers the ones the store removed.
+   *  None on a store without {@link Sessions.Store.listActingBy}, which `create` refuses to open an impersonation
+   *  on. Called only once the identity's own sessions are gone, as `revokeAllForIdentity` explains. */
+  private async _endActingBy(
+    identityId: string,
+    ctx: TenantContext | undefined,
+    keep?: string,
+  ): Promise<Sessions.Me[]> {
+    const rows = ((await this._store.listActingBy?.(identityId, ctx)) ?? []).filter((s) => s.id !== keep)
+    return this._endActing(rows)
   }
 
   /** Ends the impersonations behind `rows` as a revoke does, and answers the rows the store removed. */
@@ -531,13 +559,14 @@ export class SessionsImpl {
    *  ends them. An identity that had none is simply absent from the answer. */
   async revokeAllForIdentities(identityIds: string[]): Promise<Sessions.Revoked[]> {
     if (identityIds.length === 0) return []
-    const acting = (await Promise.all(identityIds.map((id) => this._actingBy(id, ALL_TENANTS)))).flat()
-    const ended = await this._endActing(acting)
+    // Their own sessions first, then what they act in, as `revokeAllForIdentity` explains.
     const gone = await this._store.deleteAllForIdentities(identityIds)
 
     for (const s of gone) await this._events.emit('session.revoked', { identityId: s.identityId, sessionId: s.id })
 
-    return [...ended.map(({ id, identityId }) => ({ id, identityId })), ...gone]
+    const ended: Sessions.Me[] = []
+    for (const id of identityIds) ended.push(...(await this._endActingBy(id, ALL_TENANTS)))
+    return [...gone, ...ended.map(({ id, identityId }) => ({ id, identityId }))]
   }
 
   /**
@@ -557,10 +586,10 @@ export class SessionsImpl {
     const now = Date.now()
     // The live devices only: an expired row signs nothing in, and sweeping it stays `gc`'s job.
     const others = all.filter((s) => s.id !== keepHash && !isSessionExpired(s, now))
-    // An impersonation the identity holds is another of its devices, as `revokeAllForIdentity` reads it.
-    const acting = (await this._actingBy(identityId, ctx)).filter((s) => s.id !== keepHash)
-    const ended = await this._endActing(acting)
     const gone = await this.revokeByHashes(others.map((s) => s.id))
+    // An impersonation the identity holds is another of its devices, as `revokeAllForIdentity` reads it, and is
+    // listed only once the others are gone, for the reason given there.
+    const ended = await this._endActingBy(identityId, ctx, keepHash ?? undefined)
     // What the store actually removed, not what was asked for: a row swept in between was not
     // revoked by this call and should not be counted as though it were.
     return { revoked: gone.length + ended.length }
