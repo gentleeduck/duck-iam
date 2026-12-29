@@ -134,7 +134,7 @@ The engine treats any rejection from an adapter as a hard failure and routes it 
 The shape guard on `setSubjectAttributes` is shared: every built-in adapter calls the same `iamAssertAttributesParam` helper, so a string like `'admin=true'` cannot spread into per-character attribute keys. It also refuses a bag that is not plain data, such as a class instance whose fields are getters, and a value the store would give back as another: one nested deeper than a flat record of scalars, `undefined`, a `Date`, a list with a hole, and `NaN` or `Infinity`, which JSON keeps as `null`. So a bag a write takes reads back as it was written, and the next write cannot find it corrupt and merge over it. A rejected call leaves existing attributes untouched.
 
 <Callout tone="warning" title="Corruption is not emptiness">
-  An adapter that returns `{}` for a corrupt attributes row silently strips ABAC from every decision about that subject, which usually widens access. Every built-in adapter throws instead. Do the same in a custom adapter.
+  An adapter that returns `{}` for a corrupt attributes row silently strips ABAC from every decision about that subject, which usually widens access. Every built-in adapter throws instead. Do the same in a custom adapter. One value is handled differently: Drizzle drops a corrupt per-grant `attributes` value, reports it through `onPolicyError`, and keeps the grant, since the grant itself still reads.
 </Callout>
 
 ### Concurrency expectations
