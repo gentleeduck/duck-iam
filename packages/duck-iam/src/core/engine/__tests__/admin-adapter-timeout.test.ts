@@ -276,3 +276,48 @@ describe('an adapter method that throws at once, beside calls that do not', () =
     },
   )
 })
+
+// The adapter's own write checks were awaited outside adapterTimeoutMs, so one that never answered hung the write.
+describe('adapterTimeoutMs bounds the adapter checks an admin write asks before writing', () => {
+  const never = (): Promise<never> => new Promise<never>(() => {})
+  const MOVE_ROW = { fromScope: 's1', roleId: 'r1', subjectId: 'u1', toScope: 's2' }
+  const CHECKS: { name: string; check: string; call: (admin: Admin) => Promise<unknown> }[] = [
+    {
+      call: (a) => a.import({ exportedAt: '', policies: [POLICY], roles: [], schemaVersion: 1 }),
+      check: 'assertWritableId',
+      name: 'import',
+    },
+    {
+      call: (a) => a.import({ exportedAt: '', policies: [POLICY], roles: [], schemaVersion: 1 }),
+      check: 'assertWritableRow',
+      name: 'import',
+    },
+    {
+      call: (a) => a.import({ exportedAt: '', policies: [POLICY], roles: [], schemaVersion: 1 }),
+      check: 'idsKeptAsOne',
+      name: 'import',
+    },
+    {
+      call: (a) => a.assignRoles([{ roleId: 'r1', subjectId: 'u2' }]),
+      check: 'assertWritableGrant',
+      name: 'assignRoles',
+    },
+    { call: (a) => a.moveRoleScopes([MOVE_ROW]), check: 'assertWritableGrant', name: 'moveRoleScopes' },
+  ]
+
+  it.each(CHECKS)('$name rejects when $check never answers', async ({ call, check }) => {
+    const adapter = new Hung()
+    await adapter.savePolicy(POLICY)
+    await adapter.saveRole(ROLE)
+    await adapter.assignRole('u1', 'r1', 's1')
+    // The engine moves a grant itself only for an adapter with no in-place move, which says it keeps no window.
+    const asking = Object.assign(adapter, {
+      [check]: never,
+      storesGrantWindows: false as const,
+      updateAssignmentScope: undefined,
+    })
+    const engine = new IamEngine({ adapter: asking, adapterTimeoutMs: 40, cacheTTL: 0, mode: 'production' })
+    expect(await settle(call(engine.admin))).toMatch(new RegExp(`admin\\.${check} timed out after 40ms`))
+    expect(await adapter.getSubjectScopedRoles('u1')).toEqual([{ role: 'r1', scope: 's1' }])
+  })
+})

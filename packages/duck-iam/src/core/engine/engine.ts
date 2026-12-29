@@ -2502,7 +2502,10 @@ export class IamEngine<
    * did, so the engine sees no settling it can wait for. A read changes nothing in the store, so it gets neither.
    */
   private _adminCall<T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, label: string): Promise<T> {
-    if (adminReadOnly(label)) return this._withTimeout(fn, label)
+    // The adapter's write checks, `admin.assertWritable...` and `admin.idsKeptAsOne`, change nothing either.
+    if (adminReadOnly(label) || label.startsWith('admin.assert') || label === 'admin.idsKeptAsOne') {
+      return this._withTimeout(fn, label)
+    }
     const raced = this._withTimeout(fn, label, (failed, error) => {
       this._invalidateAll({})
       if (failed) this._clearAgainLater(error)

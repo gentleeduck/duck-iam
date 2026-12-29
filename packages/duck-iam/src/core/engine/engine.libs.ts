@@ -2012,28 +2012,40 @@ function checkedAt<T>(place: string, check: () => T): T {
 }
 
 /**
+ * Runs one of the adapter's checks under `adapterTimeoutMs`, as each of its other calls runs; `label` names it in a
+ * timeout. See `createAdmin`'s `run`.
+ */
+type AskAdapter = <T>(check: () => T | Promise<T>, label: string) => Promise<T>
+
+/**
  * Asks the adapter, before the first write of an import, whether it can write each row: its id, by
  * {@link IamAdapter.IAdapter.assertWritableId}, and the row with the import's actor, by
- * {@link IamAdapter.IAdapter.assertWritableRow}. Both are awaited. `list` names the rows for a refusal; the stored rows
- * an import deletes are asked about their ids only.
- * SECURITY: unawaited, an async refusal came after the writes it was to stop.
+ * {@link IamAdapter.IAdapter.assertWritableRow}. Both are awaited, each under `adapterTimeoutMs`. `list` names the rows
+ * for a refusal; the stored rows an import deletes are asked about their ids only.
+ * SECURITY: unawaited, an async refusal came after the writes it was to stop. Unbounded, a check that never answered
+ * hung the import.
  */
 async function assertWritableRows(
   adapter: IamAdapter.IAdapter,
+  ask: AskAdapter,
   policies: readonly AccessControl.IPolicy[],
   roles: readonly AccessControl.IRole[],
   list: 'snapshot' | 'stored',
   opts?: IamAdapter.IActorOptions,
 ): Promise<void> {
-  if (adapter.assertWritableId === undefined && adapter.assertWritableRow === undefined) return
+  const writableId = adapter.assertWritableId
+  const writableRow = adapter.assertWritableRow
+  if (writableId === undefined && writableRow === undefined) return
   const rows = [
     ...policies.map((row, i) => ({ kind: 'policy' as const, place: `policies[${i}]`, row })),
     ...roles.map((row, i) => ({ kind: 'role' as const, place: `roles[${i}]`, row })),
   ]
   for (const { kind, place, row } of rows) {
     try {
-      await adapter.assertWritableId?.(kind, row.id)
-      if (list === 'snapshot') await adapter.assertWritableRow?.(kind, row, opts)
+      if (writableId) await ask(() => writableId.call(adapter, kind, row.id), 'admin.assertWritableId')
+      if (list === 'snapshot' && writableRow) {
+        await ask(() => writableRow.call(adapter, kind, row, opts), 'admin.assertWritableRow')
+      }
     } catch (err) {
       throw list === 'snapshot' ? namedAt(place, err) : err
     }
@@ -2050,10 +2062,12 @@ async function assertWritableRows(
  */
 async function assertIdsApart(
   adapter: IamAdapter.IAdapter,
+  ask: AskAdapter,
   policies: readonly AccessControl.IPolicy[],
   roles: readonly AccessControl.IRole[],
 ): Promise<void> {
-  if (adapter.idsKeptAsOne === undefined) return
+  const keptAsOne = adapter.idsKeptAsOne
+  if (keptAsOne === undefined) return
   const lists = [
     ['policy', 'policies', policies],
     ['role', 'roles', roles],
@@ -2063,7 +2077,11 @@ async function assertIdsApart(
     for (const [i, row] of rows.entries()) lastAt.set(row.id, i)
     if (lastAt.size === 0) continue
     const places = [...lastAt.values()]
-    const found = await adapter.idsKeptAsOne(kind, [...lastAt.keys()])
+    const ids = [...lastAt.keys()]
+    const found = await ask(
+      (): Promise<IamAdapter.IIdsKeptAsOne | undefined> => keptAsOne.call(adapter, kind, ids),
+      'admin.idsKeptAsOne',
+    )
     if (found === undefined) continue
     const place = (index: number): string => `${list}[${places[index] ?? index}].id`
     throwIamError('IAM_ENGINE_PARAM_INVALID', {
@@ -2168,6 +2186,8 @@ export function createAdmin<
   /** Runs one adapter call under `adapterTimeoutMs`; unbounded when the caller wired no `withTimeout`. */
   const run = <T>(fn: (opts: { signal: AbortSignal }) => Promise<T>, label: string): Promise<T> =>
     engine.withTimeout ? engine.withTimeout(fn, label) : callAdapter(fn, neverAbortedSignal())
+  /** One of the adapter's checks, which may answer at once, under `adapterTimeoutMs` as `run` is. */
+  const ask: AskAdapter = (check, label) => run(async () => check(), label)
   const listStored = () =>
     [
       run((o) => adapter.listPolicies(o), 'admin.listPolicies'),
@@ -2394,8 +2414,11 @@ export function createAdmin<
       }
       // SECURITY: both grants are asked about before the revoke. Refused after it, the new grant left the subject with
       // neither, a ban lifted, and a refused old grant could not be put back.
-      await adapter.assertWritableGrant?.(subjectId, roleId, toScope, grant)
-      await adapter.assertWritableGrant?.(subjectId, roleId, fromScope, grant)
+      const writableGrant = adapter.assertWritableGrant
+      if (writableGrant) {
+        await ask(() => writableGrant.call(adapter, subjectId, roleId, toScope, grant), 'admin.assertWritableGrant')
+        await ask(() => writableGrant.call(adapter, subjectId, roleId, fromScope, grant), 'admin.assertWritableGrant')
+      }
       await writeThenInvalidate(
         () => run(() => adapter.revokeRole(subjectId, roleId, fromScope, { actor }), 'admin.revokeRole'),
         dropEverySubject,
@@ -2468,13 +2491,12 @@ export function createAdmin<
         if (fields.length > 0) throwIamError('IAM_ASSIGN_OPTIONS_UNSUPPORTED', { adapter: 'engine', fields })
       }
     }
-    for (const r of rows) {
-      await adapter.assertWritableGrant?.(
-        r.subjectId,
-        r.roleId,
-        r.scope,
-        (r as { opts?: IamAdapter.IAssignOptions }).opts,
-      )
+    const writableGrant = adapter.assertWritableGrant
+    if (writableGrant) {
+      for (const r of rows) {
+        const opts = (r as { opts?: IamAdapter.IAssignOptions }).opts
+        await ask(() => writableGrant.call(adapter, r.subjectId, r.roleId, r.scope, opts), 'admin.assertWritableGrant')
+      }
     }
     const asked = new Set<string>()
     for (const r of rows) {
@@ -2758,9 +2780,9 @@ export function createAdmin<
       for (const [i, r] of incomingRoles.entries()) checkedAt(`roles[${i}]`, () => assertStorableRow('role', r))
       // SECURITY: and every id and row the adapter cannot write, such as `team/a` in a URL or a name longer than its
       // MySQL column. In replace mode the import had deleted a deny by the time it reached such a row.
-      await assertWritableRows(adapter, incomingPolicies, incomingRoles, 'snapshot', opts)
+      await assertWritableRows(adapter, ask, incomingPolicies, incomingRoles, 'snapshot', opts)
       // SECURITY: and ids the store keeps as one, which a save refuses as another spelling of a stored id.
-      await assertIdsApart(adapter, incomingPolicies, incomingRoles)
+      await assertIdsApart(adapter, ask, incomingPolicies, incomingRoles)
       // SECURITY: 6.0.0 wrote the rows in the snapshot's order, so of two rows with one id the last one stayed. The
       // writes below are reordered, so each id is written once, as its last row; a deny after an allow is not lost.
       const policies = lastOfEachId(incomingPolicies)
@@ -2781,7 +2803,7 @@ export function createAdmin<
       const incomingRoleIds = new Set(roles.map((r) => r.id))
       const stalePolicies = mode === 'replace' ? existingPolicies.filter((p) => !incomingPolicyIds.has(p.id)) : []
       const staleRoles = mode === 'replace' ? existingRoles.filter((r) => !incomingRoleIds.has(r.id)) : []
-      await assertWritableRows(adapter, stalePolicies, staleRoles, 'stored')
+      await assertWritableRows(adapter, ask, stalePolicies, staleRoles, 'stored')
       let policiesDeleted = 0
       let rolesDeleted = 0
       // Emitted only after every write lands, so a failed import records no partial history.
