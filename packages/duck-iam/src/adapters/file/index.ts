@@ -743,10 +743,16 @@ export class IamFileAdapter<
     }
     let parsedRaw: unknown
     try {
-      parsedRaw = JSON.parse(raw)
+      // One byte-order mark, as a Windows editor saves UTF-8 with, is not part of the JSON; up to 6.0.0 it failed the
+      // whole store. The next write leaves it out.
+      parsedRaw = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw)
     } catch (err) {
       // WARN: throw, never answer an empty store; a later write would erase a recoverable file.
-      this._reportPolicyError(toError(err), this._path)
+      const detail = toError(err)
+      this._reportPolicyError(
+        new Error(`store is not JSON (a BOM or UTF-16 can be the cause): ${detail.message}`, { cause: detail }),
+        this._path,
+      )
       throwIamError('IAM_FILE_STORE_CORRUPT', { path: this._path, reason: 'parse-failed' })
     }
 

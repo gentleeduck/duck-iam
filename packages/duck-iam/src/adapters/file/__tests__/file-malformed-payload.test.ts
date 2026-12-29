@@ -232,3 +232,31 @@ describe('IamFileAdapter malformed assignments/attributes', () => {
     })
   })
 })
+
+// A Windows editor saves UTF-8 with a byte-order mark, which JSON.parse refuses, so the store failed every check.
+describe('IamFileAdapter store saved with a byte-order mark', () => {
+  const store = { roles: { viewer: { id: 'viewer', name: 'Viewer', permissions: [] } } }
+
+  it('reads a store that starts with one U+FEFF', async () => {
+    const adapter = new IamFileAdapter({
+      fs: makeFs(`\ufeff${JSON.stringify(store)}`),
+      path: '/store.json',
+      rootDir: '/',
+    })
+    expect((await adapter.listRoles()).map((r) => r.id)).toEqual(['viewer'])
+  })
+
+  it('still refuses a store with two, and says a BOM or UTF-16 may be the cause', async () => {
+    const errors: string[] = []
+    const adapter = new IamFileAdapter({
+      fs: makeFs(`\ufeff\ufeff${JSON.stringify(store)}`),
+      onPolicyError: (err) => {
+        errors.push(err.message)
+      },
+      path: '/store.json',
+      rootDir: '/',
+    })
+    expect(await rejectsWithCode(adapter.listRoles(), 'IAM_FILE_STORE_CORRUPT')).toBe(true)
+    expect(errors.join('\n')).toMatch(/a BOM or UTF-16/)
+  })
+})
