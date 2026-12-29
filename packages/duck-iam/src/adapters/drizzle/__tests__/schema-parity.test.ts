@@ -205,6 +205,22 @@ describe('drizzle-kit writes a first MySQL migration that MySQL takes', () => {
     expect(names.filter((n) => n.includes('('))).toEqual([])
   })
 
+  // A `datetime` default of CURRENT_TIMESTAMP(3) is the session's local time, where drizzle writes and reads UTC: on a
+  // host not on UTC, a grant's created_at was off by the zone, and its updated_at, which drizzle sets, was not.
+  it('fills created_at and updated_at in UTC, as drizzle writes and reads them', async () => {
+    const kit = await drizzleKit()
+    const statements = await kit.generateMySQLMigration(
+      await kit.generateMySQLDrizzleJson({}),
+      await kit.generateMySQLDrizzleJson(mysql),
+    )
+    const lines = statements.flatMap((s) => s.split('\n').map((l) => l.trim()))
+    const defaults = lines.filter((l) => /^`(created|updated)_at`/.test(l))
+    expect({ count: defaults.length, distinct: [...new Set(defaults.map((l) => l.replace(/^`\w+`/, '')))] }).toEqual({
+      count: 8,
+      distinct: [' datetime(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)),'],
+    })
+  })
+
   it('leaves that index alone in a migration generated over a 6.0.0 snapshot', async () => {
     const kit = await drizzleKit()
     const current = await kit.generateMySQLDrizzleJson(mysql)

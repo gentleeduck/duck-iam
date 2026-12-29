@@ -30,8 +30,12 @@ const IAM_COMBINE_ALGORITHMS = [
   'highest-priority',
 ] as const satisfies readonly AccessControl.CombiningAlgorithm[]
 
-/** Per-row current timestamp with millisecond precision. */
-const nowMs = sql`CURRENT_TIMESTAMP(3)`
+/**
+ * Per-row current time in UTC with millisecond precision, an expression default (MySQL 8.0.13+).
+ * NOTE: drizzle writes and reads a `datetime` as UTC. `CURRENT_TIMESTAMP(3)` is the session's local time, so on a host
+ * not on UTC a row's `created_at` was off by the zone, while the `updated_at` drizzle sets was not.
+ */
+const nowMs = sql`(UTC_TIMESTAMP(3))`
 
 /**
  * A `varchar(191)` compared byte for byte, for every column that holds an id or a scope.
