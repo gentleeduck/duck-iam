@@ -163,9 +163,11 @@ that failed, a connection killed and never restored, or a `secret` rolled to
 only part of the fleet. `ok` in `healthCheck()` never reflects this, because it
 probes the adapter. When the subscribe itself failed, the result has
 `invalidator: { subscribed: false }`, and the node serves pre-revocation
-decisions for up to one `cacheTTL`. The field is absent on a healthy node, but
-also when an invalidator of your own has no `status()`, and after a connection
-that was subscribed has died. So check `PUBSUB NUMSUB <channel>` against the
+decisions for up to one `cacheTTL`. A disposed engine reports it too. The field
+is absent on a healthy node, but also when an invalidator of your own has no
+`status()`, and after a connection that was subscribed has died, unless the
+client has an `isSubscribed`, as the
+[invalidator page's wrappers](/duck-iam/integrations/invalidators/redis#setup) do. So check `PUBSUB NUMSUB <channel>` against the
 replica count before reading a trace. The mirror case is a fresh grant that
 denies on the other pods.
 </Callout>
