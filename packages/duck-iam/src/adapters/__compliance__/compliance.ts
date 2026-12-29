@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { IamError, metaOf } from '../../core/errors'
 import { resolveEffectiveRoles } from '../../core/rbac'
 import type { AccessControl, IamAdapter, IamPrimitives } from '../../core/types'
-import type { OptionalSupport } from './optional-support'
+import type { OptionalMethod, OptionalSupport } from './optional-support'
 
 // Adapter compliance suite: every adapter, shipped or third-party, must give the same results for these scenarios.
 
@@ -79,6 +79,73 @@ function assignOptionFields(refusal: unknown): readonly string[] | undefined {
   return metaOf(refusal as IamError<'IAM_ASSIGN_OPTIONS_UNSUPPORTED'>, 'IAM_ASSIGN_OPTIONS_UNSUPPORTED').fields
 }
 
+/** The writes {@link IComplianceOptions.failingStore} makes the store fail, one at a time. */
+export const STORE_WRITES = [
+  'savePolicy',
+  'deletePolicy',
+  'saveRole',
+  'deleteRole',
+  'assignRole',
+  'revokeRole',
+  'setSubjectAttributes',
+  'updateAssignmentScope',
+  'assignRoleMany',
+  'revokeRoleMany',
+] as const
+
+/** One of {@link STORE_WRITES}: the adapter method whose call to the store fails. */
+export type StoreWrite = (typeof STORE_WRITES)[number]
+
+/** For each write, the calls that set it up, then the write itself, on an adapter that implements it. */
+const WRITE_CALLS: Readonly<
+  Record<
+    StoreWrite,
+    { readonly setUp: (a: AnyAdapter) => Promise<unknown>; readonly write: (a: AnyAdapter) => unknown }
+  >
+> = {
+  assignRole: { setUp: (a) => a.saveRole(sampleRole), write: (a) => a.assignRole('user-1', 'editor') },
+  assignRoleMany: {
+    setUp: (a) => a.saveRole(sampleRole),
+    write: (a) => a.assignRoleMany?.([{ roleId: 'editor', subjectId: 'user-1' }]),
+  },
+  deletePolicy: { setUp: (a) => a.savePolicy(samplePolicy), write: (a) => a.deletePolicy(samplePolicy.id) },
+  deleteRole: { setUp: (a) => a.saveRole(sampleRole), write: (a) => a.deleteRole(sampleRole.id) },
+  revokeRole: {
+    setUp: async (a) => {
+      await a.saveRole(sampleRole)
+      await a.assignRole('user-1', 'editor')
+    },
+    write: (a) => a.revokeRole('user-1', 'editor'),
+  },
+  revokeRoleMany: {
+    setUp: async (a) => {
+      await a.saveRole(sampleRole)
+      await a.assignRole('user-1', 'editor')
+    },
+    write: (a) => a.revokeRoleMany?.([{ roleId: 'editor', subjectId: 'user-1' }]),
+  },
+  savePolicy: { setUp: async () => undefined, write: (a) => a.savePolicy(samplePolicy) },
+  saveRole: { setUp: async () => undefined, write: (a) => a.saveRole(sampleRole) },
+  setSubjectAttributes: {
+    setUp: async () => undefined,
+    write: (a) => a.setSubjectAttributes('user-1', { suspended: true }),
+  },
+  updateAssignmentScope: {
+    setUp: async (a) => {
+      await a.saveRole(sampleRole)
+      await a.assignRole('user-1', 'editor', 'org-1')
+    },
+    write: (a) => a.updateAssignmentScope?.('user-1', 'editor', 'org-1', 'org-2'),
+  },
+}
+
+/** The writes optional to implement, each with the `supports` key that declares it; a clause runs one where declared. */
+const OPTIONAL_WRITES: Readonly<Partial<Record<StoreWrite, OptionalMethod>>> = {
+  assignRoleMany: 'assignRoleMany',
+  revokeRoleMany: 'revokeRoleMany',
+  updateAssignmentScope: 'updateAssignmentScope',
+}
+
 /**
  * Declared support and waivers for adapters that cannot meet a clause for a structural reason.
  * NOTE: a waiver covers the wording of a refusal, never the refusal itself.
@@ -95,6 +162,16 @@ export interface IComplianceOptions {
    * The assign must still reject; only the wording clauses are waived.
    */
   readonly delegatesRoleExistence?: boolean
+
+  /**
+   * Returns a fresh, empty adapter over a store that fails the call `write` makes to it, as a dropped connection
+   * would; the calls a clause makes first, to set the write up, work. When given, the suite checks that each write
+   * rejects then, and resolves on a store from `factory`.
+   * SECURITY: an adapter that caught the store's error and resolved passed every other clause. `admin.revokeRole` then
+   * reported the grant revoked and sent `role.revoked`, while the grant kept granting. A store the suite cannot make
+   * fail is the author's to test.
+   */
+  readonly failingStore?: (write: StoreWrite) => AnyAdapter | Promise<AnyAdapter>
 }
 
 /**
@@ -1176,5 +1253,32 @@ export function runAdapterCompliance(
         expect(await a.getSubjectAttributes(PREFIXED.subject)).toEqual({ plan: 'pro', team: 'B' })
       })
     })
+
+    const { failingStore } = opts
+    if (failingStore) {
+      describe('a store that fails', () => {
+        const writes = STORE_WRITES.filter((w) => {
+          const declared = OPTIONAL_WRITES[w]
+          return declared === undefined || supports[declared]
+        })
+        it.each(writes)('%s rejects when the store fails it, and resolves when it does not', async (write) => {
+          const { setUp, write: call } = WRITE_CALLS[write]
+          const outcome = async (a: AnyAdapter): Promise<'resolved' | 'rejected'> => {
+            if (typeof a[write] !== 'function') throw new Error(`${adapterName} is recorded as implementing ${write}`)
+            await setUp(a)
+            return Promise.resolve()
+              .then(() => call(a))
+              .then(
+                () => 'resolved',
+                () => 'rejected',
+              )
+          }
+          expect([await outcome(await factory()), await outcome(await failingStore(write))]).toEqual([
+            'resolved',
+            'rejected',
+          ])
+        })
+      })
+    }
   })
 }

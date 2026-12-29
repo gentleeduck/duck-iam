@@ -1,15 +1,29 @@
 import type { AccessControl, IamPrimitives } from '../../../core/types'
 import { iamRoleWithoutInherit } from '../../../shared/rows'
-import { runAdapterCompliance } from '../../__compliance__/compliance'
+import { runAdapterCompliance, type StoreWrite } from '../../__compliance__/compliance'
 import { runEngineCapabilityCompliance } from '../../__compliance__/engine-capability'
 import { OPTIONAL_SUPPORT } from '../../__compliance__/optional-support'
 import { IamHttpAdapter } from '../index'
 
+/** The adapter write a request to the reference server sends, or `undefined` for a read. */
+function writeOf(method: string, segments: readonly string[]): StoreWrite | undefined {
+  const [collection, , part, roleId] = segments
+  if (collection === 'policies')
+    return method === 'PUT' ? 'savePolicy' : method === 'DELETE' ? 'deletePolicy' : undefined
+  if (collection === 'roles') return method === 'PUT' ? 'saveRole' : method === 'DELETE' ? 'deleteRole' : undefined
+  if (collection !== 'subjects') return undefined
+  if (part === 'attributes') return method === 'PATCH' ? 'setSubjectAttributes' : undefined
+  if (part !== 'roles') return undefined
+  if (roleId === undefined) return method === 'POST' ? 'assignRole' : undefined
+  return method === 'DELETE' ? 'revokeRole' : method === 'PATCH' ? 'updateAssignmentScope' : undefined
+}
+
 /**
  * Reference server for the REST contract `IamHttpAdapter` speaks, so compliance holds it to the shared semantics.
- * Notably, `GET /subjects/:id/roles` returns unscoped roles only.
+ * Notably, `GET /subjects/:id/roles` returns unscoped roles only. With `fails`, it answers that write with a 503, as a
+ * server whose database is down does, and writes nothing.
  */
-function makeReferenceServer(): typeof globalThis.fetch {
+function makeReferenceServer(fails?: StoreWrite): typeof globalThis.fetch {
   const policies = new Map<string, AccessControl.IPolicy>()
   const roles = new Map<string, AccessControl.IRole>()
   const assignments = new Map<string, Array<{ role: string; scope?: string }>>()
@@ -30,6 +44,7 @@ function makeReferenceServer(): typeof globalThis.fetch {
     const segments = url.pathname.split('/').filter((s) => s.length > 0)
     if (segments[0] === 'access') segments.shift()
     const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
+    if (fails !== undefined && writeOf(method, segments) === fails) return json({ error: 'database unavailable' }, 503)
 
     // /policies and /policies/:id
     if (segments[0] === 'policies') {
@@ -149,7 +164,17 @@ runAdapterCompliance(
       timeoutMs: 0,
     }),
   // The server owns the role catalog, so the unknown-role refusal clause still applies but its wording is waived.
-  { delegatesRoleExistence: true, supports: OPTIONAL_SUPPORT.IamHttpAdapter },
+  {
+    delegatesRoleExistence: true,
+    failingStore: (write) =>
+      new IamHttpAdapter({
+        allowedHosts: ['iam.example.com'],
+        baseUrl: 'https://iam.example.com/access',
+        fetch: makeReferenceServer(write),
+        timeoutMs: 0,
+      }),
+    supports: OPTIONAL_SUPPORT.IamHttpAdapter,
+  },
 )
 
 // The adapter moves a grant in one PATCH, so the engine never revokes and assigns here, an unscoped grant included.
