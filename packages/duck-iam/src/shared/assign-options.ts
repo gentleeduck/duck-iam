@@ -19,16 +19,21 @@ export function iamAssertNoAssignOptions(adapter: string, opts?: IamAdapter.IAss
 }
 
 /**
- * Adapter-boundary guard for a `[startsAt, expiresAt)` window: refuses an unusable Date or an empty window.
- * NOTE: the shipped schemas CHECK this too, but the table is caller-configurable. Messages name fields, never values.
+ * Adapter-boundary guard for a `[startsAt, expiresAt)` window: refuses an unusable Date, an empty window
+ * (`IAM_ASSIGN_WINDOW_EMPTY`), and an end that is not ahead of the clock (`IAM_ASSIGN_OPTIONS_UNSUPPORTED` naming
+ * `expiresAt`, as a store that keeps no window refuses one, and as the compliance suite reads a refused window).
+ * NOTE: the shipped schemas CHECK the empty window too, but the table is caller-configurable. Messages name fields,
+ * never values.
+ * SECURITY: a grant whose end had passed was stored and reported assigned (`changed: true`), and granted nothing, so a
+ * ban given with a past `expiresAt` silently did nothing.
  */
 export function iamAssertValidAssignWindow(adapter: string, opts?: IamAdapter.IAssignOptions): void {
   if (opts === undefined) return
   const startsAt = readInstant(adapter, 'startsAt', opts.startsAt)
   const expiresAt = readInstant(adapter, 'expiresAt', opts.expiresAt)
-  if (startsAt === null || expiresAt === null) return
-  if (startsAt < expiresAt) return
-  throwIamError('IAM_ASSIGN_WINDOW_EMPTY', { adapter })
+  if (expiresAt === null) return
+  if (startsAt !== null && startsAt >= expiresAt) throwIamError('IAM_ASSIGN_WINDOW_EMPTY', { adapter })
+  if (expiresAt <= Date.now()) throwIamError('IAM_ASSIGN_OPTIONS_UNSUPPORTED', { adapter, fields: ['expiresAt'] })
 }
 
 /**

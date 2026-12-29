@@ -223,12 +223,33 @@ describe('drizzle sqlite dialect, against a real SQLite engine', () => {
 
 const HOUR = 60 * 60 * 1000
 
+/**
+ * Grants `roleId` to `subjectId` with no scope and an end one second ago, written while the clock read two seconds
+ * earlier: a grant whose end has already passed is refused.
+ */
+async function assignEnded(
+  adapter: {
+    assignRole(subjectId: string, roleId: string, scope?: string, opts?: { expiresAt?: Date }): Promise<void>
+  },
+  subjectId: string,
+  roleId: string,
+): Promise<void> {
+  const expiresAt = new Date(Date.now() - 1000)
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    vi.setSystemTime(expiresAt.getTime() - 1000)
+    await adapter.assignRole(subjectId, roleId, undefined, { expiresAt })
+  } finally {
+    vi.useRealTimers()
+  }
+}
+
 describe('drizzle sqlite dialect: an elapsed assignment does not block its own re-grant', () => {
   it('assignRole revives an elapsed unscoped assignment instead of leaving it blocked forever', async () => {
     const { db } = makeEngine([])
     const adapter = adapterFor('sqlite', db)
     await adapter.saveRole(role('editor', 'Editor'))
-    await adapter.assignRole('sub-1', 'editor', undefined, { expiresAt: new Date(Date.now() - 1000) })
+    await assignEnded(adapter, 'sub-1', 'editor')
 
     await adapter.assignRole('sub-1', 'editor')
 
@@ -259,7 +280,7 @@ describe('drizzle sqlite dialect: an elapsed assignment does not block its own r
     const adapter = adapterFor('sqlite', db)
     await adapter.saveRole(role('editor', 'Editor'))
     await adapter.saveRole(role('viewer', 'Viewer'))
-    await adapter.assignRole('sub-1', 'editor', undefined, { expiresAt: new Date(Date.now() - 1000) })
+    await assignEnded(adapter, 'sub-1', 'editor')
     const viewerEnds = new Date(Date.now() + HOUR)
     await adapter.assignRole('sub-1', 'viewer', undefined, { expiresAt: viewerEnds })
 
@@ -1877,7 +1898,7 @@ describe('re-assigning a held grant with another window or other attributes, aga
     await adapter.saveRole(role('editor', 'Editor'))
     await adapter.saveRole(role('viewer', 'Viewer'))
     await adapter.assignRole('bob', 'editor')
-    await adapter.assignRole('carol', 'editor', undefined, { expiresAt: new Date(Date.now() - 1000) })
+    await assignEnded(adapter, 'carol', 'editor')
     const before = stored(raw)
 
     const err = await adapter
@@ -1968,7 +1989,7 @@ describe('re-assigning a held grant with another window or other attributes, aga
     const engine = new IamEngine({ adapter, cacheTTL: 0 })
 
     await engine.admin.revokeRole('bob', 'editor')
-    await engine.admin.assignRole('bob', 'editor', undefined, { expiresAt: new Date(Date.now() - 1000) })
+    await engine.admin.assignRole('bob', 'editor', undefined, { startsAt: new Date(Date.now() + HOUR) })
 
     expect(await adapter.getSubjectRoles('bob')).toEqual([])
   })

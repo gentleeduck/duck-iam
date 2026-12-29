@@ -329,6 +329,61 @@ describe('IamDrizzleAdapter refuses grant options it cannot keep, before any wri
   })
 })
 
+// A grant whose end had passed was stored and reported assigned, and granted nothing, so a ban given with a past
+// expiresAt silently did nothing.
+describe('IamDrizzleAdapter refuses a grant whose end has passed', () => {
+  const refusal = (call: Promise<unknown>) =>
+    call.then(
+      () => 'resolved',
+      (err: unknown) => {
+        const e = err as IamError
+        return { code: e.code, meta: e.meta }
+      },
+    )
+  const expected = { code: 'IAM_ASSIGN_OPTIONS_UNSUPPORTED', meta: { adapter: 'drizzle', fields: ['expiresAt'] } }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2027-03-01T00:00:00.000Z'))
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it.each([
+    ['an end an hour ago', { expiresAt: new Date('2027-02-28T23:00:00.000Z') }],
+    ['an end at this very moment', { expiresAt: new Date('2027-03-01T00:00:00.000Z') }],
+    [
+      'a window that ended',
+      { expiresAt: new Date('2027-02-01T00:00:00.000Z'), startsAt: new Date('2027-01-01T00:00:00.000Z') },
+    ],
+  ])('refuses %s, and writes nothing', async (_label, opts) => {
+    const mock = makeMock()
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+    expect(await refusal(adapter.assignRole('sub-1', 'editor', 'org-1', opts))).toEqual(expected)
+    expect(
+      await refusal(
+        adapter.assignRoleMany([
+          { roleId: 'viewer', subjectId: 'sub-2' },
+          { opts, roleId: 'editor', scope: 'org-1', subjectId: 'sub-1' },
+        ]),
+      ),
+    ).toEqual(expected)
+    expect(mock.assignments).toEqual([])
+  })
+
+  it('CONTROL: takes an end one millisecond ahead, and a start already past', async () => {
+    const mock = makeMock()
+    const adapter = new IamDrizzleAdapter<A, R, Ro, S>(mock.config)
+    await adapter.assignRole('sub-1', 'editor', 'org-1', {
+      expiresAt: new Date('2027-03-01T00:00:00.001Z'),
+      startsAt: new Date('2027-02-01T00:00:00.000Z'),
+    })
+    expect(mock.assignments).toHaveLength(1)
+  })
+})
+
 describe('IamDrizzleAdapter assignment expiry, exact boundary (fake clock)', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -739,6 +794,15 @@ describe('IamDrizzleAdapter.getSubjectGrantBoundary', () => {
 // schemas CHECK it, but callers can bring their own table, so the code refuses it too.
 describe('IamDrizzleAdapter refuses a window it could never honour', () => {
   const NOW = Date.UTC(2026, 5, 1, 9, 0, 0)
+
+  // An hour before NOW, so an end at NOW is still ahead: an end already past is refused on its own.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW - HOUR)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
 
   it('refuses a window that ends before it starts, and stores nothing', async () => {
     const mock = makeMock()

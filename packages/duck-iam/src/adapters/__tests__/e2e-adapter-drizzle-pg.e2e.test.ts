@@ -768,10 +768,10 @@ suite('IamDrizzleAdapter against rows only a real driver returns', () => {
     it('does not report a bound the server has already passed', async () => {
       await reset()
       await seedReader()
-      await adapter.assignRole('u1', 'reader', undefined, {
-        expiresAt: new Date(Date.now() - 1_000),
-        startsAt: new Date(Date.now() - 3_600_000),
-      })
+      // Written by hand: a grant whose end has already passed is refused.
+      await pool.query(
+        `INSERT INTO iam_assignments (id, subject_id, role_id, starts_at, expires_at) VALUES ('a1','u1','reader', now() - interval '1 hour', now() - interval '1 second')`,
+      )
       expect(await adapter.getSubjectRoles('u1')).toEqual([])
       expect(await adapter.getSubjectGrantBoundary('u1')).toBeNull()
     })
