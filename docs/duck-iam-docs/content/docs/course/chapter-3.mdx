@@ -304,7 +304,7 @@ Before evaluation the engine defaults `environment.now` to the current epoch mil
 | `.resourceAttr(path, op, value?)` | `resource.attributes.<path>` |
 | `.env(path, op, value?)` | `environment.<path>` |
 | `.isOwner(field?)` | `<field> eq '$subject.id'`, defaulting to `resource.attributes.ownerId` |
-| `.role(id)` | `subject.roles contains id` |
+| `.role(id)` | `subject.roles contains id`; an id that starts with `$` as `subject.roles in [id]`, since a `$` value would read the request |
 | `.roles(...ids)` | `subject.roles in ids` |
 | `.scope(id)` / `.scopes(...ids)` | `scope eq id` / `scope in ids` |
 | `.resourceType(...types)` | `resource.type in types` |
