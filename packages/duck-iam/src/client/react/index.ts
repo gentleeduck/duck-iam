@@ -169,7 +169,9 @@ export function createIamAccessControl<
     throwIamError('IAM_CLIENT_PROVIDER_MISSING', { framework: 'react', detail: MISSING_PROVIDER })
   }
   const AccessContext = createContext<IamReactClient.IContextValue<TAction, TResource, TScope>>({
-    permissions: {},
+    // SECURITY: frozen. Every render outside a provider, each server request's included, reads this one value, so a
+    // key written into a plain `{}` read as granted in every later request, by whatever reads the map itself.
+    permissions: NO_PERMISSIONS as IamClient.PartialPermissionMap<TAction, TResource, TScope>,
     can: () => (isDevelopment() ? outsideProvider() : false),
     cannot: () => (isDevelopment() ? outsideProvider() : true),
     allowedActions: () => (isDevelopment() ? outsideProvider() : []),

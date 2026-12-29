@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { IamClient } from '../../../core/types'
-import { createIamAccessControl } from '../index'
+import { createIamAccessControl, createIamPermissionChecker } from '../index'
 
 type A = 'read' | 'delete'
 type R = 'post'
@@ -175,5 +175,23 @@ describe('the provider does not hold the caller’s map', () => {
     expect(Reflect.set(exposed, 'delete:post', true)).toBe(false)
     expect(useAccess().can('delete', 'post')).toBe(false)
     expect(useAccess().allowedActions('post')).toEqual([])
+  })
+})
+
+// SECURITY: outside an AccessProvider every server render reads the context's default value, one object for the whole
+// process. Its map was a plain `{}`, so a key written into it in one request read as granted in every later one, by
+// whatever reads the map itself, as createIamPermissionChecker does.
+describe('the map outside a provider is not shared writable state', () => {
+  it('refuses a write, so a later render sees no grant', () => {
+    const { React, beginRender } = makeReact()
+    const { useAccess } = createIamAccessControl<A, R, S>(React as never)
+    beginRender()
+    const first = useAccess().permissions
+    expect(Object.isFrozen(first)).toBe(true)
+    expect(Reflect.set(first, 'delete:post', true)).toBe(false)
+    beginRender()
+    const later = useAccess().permissions
+    expect(Reflect.get(later, 'delete:post')).toBeUndefined()
+    expect(createIamPermissionChecker(later).can('delete', 'post')).toBe(false)
   })
 })
