@@ -2481,3 +2481,53 @@ describe('an admin write the request was answered during', () => {
     }
   })
 })
+
+// SECURITY: a write that failed after a timeout answered went to onError on a response already sent, with no guard on
+// a late answer. An onError that answers from a timer then wrote to the sent response, and Node's throw reached no
+// one, which can stop the process. The late answer is dropped and logged, as a hook's is.
+describe('an onError that answers late, after the request was answered during a failed write', () => {
+  it('is dropped and logged, and nothing throws', async () => {
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const engine = makeEngine()
+      const handlers: Record<string, (req: never, res: never) => Promise<void>> = {}
+      const record = (verb: string) => (path: string, h: (req: never, res: never) => Promise<void>) => {
+        handlers[`${verb} ${path}`] = h
+      }
+      const res = new ExpressLikeResponse()
+      let answeredLate!: () => void
+      const late = new Promise<void>((resolve) => {
+        answeredLate = resolve
+      })
+      iamAdminRouter(engine, {
+        authorize: () => true,
+        onError: (_err, _req, r) => {
+          setTimeout(() => {
+            ;(r as unknown as ExpressLikeResponse).late(() => r.status(500).json({ error: 'late' }))
+            answeredLate()
+          }, 5)
+        },
+      })(() => ({ delete: record('DELETE'), get: record('GET'), post: record('POST'), put: record('PUT') }) as never)
+      vi.spyOn(engine.admin, 'assignRole').mockImplementation(async () => {
+        res.status(503).json({ error: 'timeout' })
+        throw new Error('connection reset')
+      })
+      await handlers['POST /subjects/:id/roles']!(
+        {
+          body: { roleId: 'editor' },
+          headers: JSON_TYPE,
+          method: 'POST',
+          params: { id: 'user-1' },
+          path: '/subjects/user-1/roles',
+        } as never,
+        res as never,
+      )
+      await late
+      expect(res.refused).toEqual([])
+      expect(await res.sent()).toEqual({ body: '{"error":"timeout"}', status: 503 })
+      expect(warned.mock.calls.map((c) => String(c[0])).join('\n')).toContain('dropped a late')
+    } finally {
+      warned.mockRestore()
+    }
+  })
+})

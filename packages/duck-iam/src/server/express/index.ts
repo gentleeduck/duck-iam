@@ -457,6 +457,9 @@ function answeredBeforeFailing(res: Res, hook: string, err: Error): void {
  */
 async function answerError(err: Error, req: Req, res: Res, onError: IamExpress.OnErrorHandler): Promise<void> {
   noteDeferredAnswers(res)
+  // SECURITY: an answer already sent, as a request timeout sends it, leaves `onError` nothing to answer. One that
+  // answers from a timer would write to the sent response, and Node's throw would reach no one, which stops the process.
+  if (headersSent(res)) dropLateAnswers(res, 'onError')
   const failed = await hookFailure(() => onError(err, req, res))
   if (failed === undefined) return answerIfSilent(res, internalError, 'onError')
   // The failed hook may still answer from a timer it set, after the 500 below.
