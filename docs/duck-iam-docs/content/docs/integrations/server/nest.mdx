@@ -47,6 +47,10 @@ export class AccessModule {}
 
 `iamNestAccessGuard` returns a `canActivate` body that is a guard itself as well: it carries a `canActivate` that is itself. Assign it to a guard class's `canActivate`, or register it as it is, with `APP_GUARD`, `app.useGlobalGuards` or `@UseGuards`. Up to 6.0.0 it had no `canActivate`, and Nest drops a guard with neither a `name` nor a `canActivate` without a word, so `useFactory: (engine) => iamNestAccessGuard(engine)`, `useValue: iamNestAccessGuard(engine)` and `useGlobalGuards(iamNestAccessGuard(engine))` let every `@IamAuthorize` route run unchecked. A first argument that is not an engine throws `IAM_SERVER_OPTION_INVALID` (`option: 'engine'`): a class that writes `canActivate = iamNestAccessGuard`, without the call, now answers every request with a 500 instead of letting it through.
 
+The guard can be constructed as well, and an instance Nest builds of it is a guard too, so `@UseGuards(guard)` and `{ provide: APP_GUARD, useClass: guard }` take `const guard = iamNestAccessGuard(engine)` with no cast.
+
+The guard is for HTTP routes. A decorated handler that another transport reaches, a microservice message, a WebSocket gateway or a GraphQL resolver, is denied whatever `onError` answers, and `onError` hears of it. There the guard's request would be the message's own data, the socket or the parent row, so the sender would pick its own subject. Check such a handler inside it with `engine.can`. Up to 6.0.0 the guard read every context as HTTP.
+
 ```ts
 import { APP_GUARD } from '@nestjs/core'
 import { iamNestAccessGuard, IAM_ACCESS_ENGINE_TOKEN } from '@gentleduck/iam/server/nest'
@@ -93,7 +97,7 @@ This sequence diagram traces `DELETE /posts/42` through a Nest request pipeline.
         G->>H: return true, handler runs unchecked
     else present but unreadable
         M-->>G: null, a string, a number, a bad field type
-        G-->>C: onError(Error), default false
+        G-->>C: deny whatever onError answers
     else metadata found
         M-->>G: action, resource, scope, infer
         G->>G: getUserId(request)
@@ -117,17 +121,18 @@ Absent metadata and unreadable metadata are two different answers, and conflatin
 ```ts
 const { meta, present } = getHandlerMeta(handler)
 if (!present) return true            // No @IamAuthorize decorator: allow.
-if (meta === undefined) return onError(new Error('...not readable...; denying.'), request)
+// `refuses` tells onError, then answers false whatever onError said.
+if (meta === undefined) return refuses(new Error('...not readable...; denying.'), request)
 ```
 
 - **No decorator → the guard returns `true`.** An undecorated controller method is not this package's business, and `undefined` counts as absent: that is what an unset reflect key answers, and it is indistinguishable from no decorator.
-- **Present but unreadable → deny, through `onError`.** `null`, `false`, `0`, `''`, a string, a number, an array, `{action: 1}`, `{resource: {}}`, `{scope: 7}`, `{infer: 'true'}` and `{infer: 1}` are all refused and the engine is never consulted. The guard's old `if (!meta) return true` could not tell "no decorator" from "decorator carrying `null`", so a broken decorator opened the route instead of closing it, and a `scope` arriving as a number went straight into `engine.can` as the tenant to answer for. The refusal routes through `onError` so an operator sees which handler is broken rather than hunting a silent 403; the message contains `@gentleduck/iam:nest`.
+- **Present but unreadable → deny, and tell `onError`.** `null`, `false`, `0`, `''`, a string, a number, an array, `{action: 1}`, `{resource: {}}`, `{scope: 7}`, `{infer: 'true'}` and `{infer: 1}` are all refused and the engine is never consulted. The guard's old `if (!meta) return true` could not tell "no decorator" from "decorator carrying `null`", so a broken decorator opened the route instead of closing it, and a `scope` arriving as a number went straight into `engine.can` as the tenant to answer for. `onError` hears of the refusal so an operator sees which handler is broken rather than hunting a silent 403; the message contains `@gentleduck/iam:nest`. Its answer is not taken: the request is denied even when `onError` answers `true`. Up to 6.0.0 an `onError` that answered `true` let every request to such a route through, signed-out ones included. `@IamAuthorize` itself throws `IAM_SERVER_OPTION_INVALID` (`reason: 'not-readable'`) for such a value when the class is defined, so this reaches only metadata set by hand.
 
 Up to 6.0.0 an array passed as an object: `[]` was checked as `read` on `unknown` and denied without `onError`, and an array carrying `action` and `resource` fields was checked as that object.
 
 - **One `@IamAuthorize` per handler.** A second on the same method throws `IAM_SERVER_OPTION_INVALID` (`reason: 'decorated-twice'`) when the class is defined, so the app does not start, also when a decorator between the two wraps the method and copies its metadata. Up to 6.0.0 the top one wrote over the other, and only it was checked. To ask for two permissions, keep one decorator and call `engine.can` for the other in the handler.
 
-The validator is deliberately permissive about *extra* keys (your own annotation alongside these four is not refused) and strict about the four the guard reads. A key one letter away from one of the four, in any case, such as `actions`, `Action` or `acton`, and `type` or `resourceType`, is not your own annotation but a slip: `@IamAuthorize` throws `IAM_SERVER_OPTION_INVALID` (`reason: 'unknown-option'`) for it when the class is defined, and the guard denies such metadata set by hand through `onError`. Up to 6.0.0 `{ actions: 'approve', resource: 'invoice' }` read as no action, so the method's own action applied, and a user who may create an invoice approved one.
+The validator is deliberately permissive about *extra* keys (your own annotation alongside these four is not refused) and strict about the four the guard reads. A key one letter away from one of the four, or with two letters swapped, in any case, such as `actions`, `Action`, `acton` or `actoin`, and `type` or `resourceType`, is not your own annotation but a slip: `@IamAuthorize` throws `IAM_SERVER_OPTION_INVALID` (`reason: 'unknown-option'`) for it when the class is defined, and the guard denies such metadata set by hand, whatever `onError` answers. Up to 6.0.0 `{ actions: 'approve', resource: 'invoice' }` read as no action, so the method's own action applied, and a user who may create an invoice approved one.
 
 <Callout tone="warning" title="A handler with no decorator is allowed">
 Registering `iamNestAccessGuard` as `APP_GUARD` does **not** protect anything; it protects exactly the handlers carrying `@IamAuthorize`. A handler that loses its decorator in a refactor becomes public with no error, no log, and no failing test unless one is written for that route specifically. Pair it with an authentication guard that covers the whole app, and audit new controllers for a missing `@IamAuthorize`.
@@ -159,6 +164,10 @@ export function IamAuthorize<
 Omitting the argument entirely gives `{ infer: true }`, which the test `default meta has infer:true` pins. Passing `{ infer: true, action: 'publish' }` still infers; `infer` is checked first and wins for both fields.
 
 The decorator writes the metadata twice: through `Reflect.defineMetadata(IAM_ACCESS_METADATA_KEY, meta, descriptor.value)` when `reflect-metadata` is loaded, and as an own `__accessMeta` property on the handler function so the guard also works without that package.
+
+`@IamAuthorize` also records the requirement by controller class and method name. A decorator above it that wraps the method in a new function without copying its metadata leaves a handler that carries none, and the guard reads the requirement from that record instead. Up to 6.0.0 such a handler read as undecorated and ran unchecked.
+
+`IAM_ACCESS_METADATA_KEY` is for reading the requirement, not for setting one. Set on a controller class through `@SetMetadata`, on the class itself or a base class, it denies every request to that controller's decorated and undecorated routes alike, whatever `onError` answers: up to 6.0.0 the guard read nothing from the class, so the routes ran unchecked. A `Reflect` entry that differs from the handler's `__accessMeta`, as one `@SetMetadata` above `@IamAuthorize` writes, is two requirements, and is denied the same way.
 
 The guard's reading order is `'__accessMeta' in handler` first, then `Reflect.getMetadata`. That `in` test walks the prototype chain of the handler function, so a function whose own prototype carries `__accessMeta` is decided by it, and the reflect entry is not read. It does not reach a base class. A subclass method that overrides a decorated one is a new function with no metadata, so it runs unchecked unless it carries its own `@IamAuthorize`. Nest registers a route for an override only when it repeats the route decorator, so that is when it matters: repeat `@IamAuthorize` with it.
 
@@ -271,10 +280,11 @@ export function iamNestAccessGuard<
   opts?: IamNest.IGuardOptions<TScope, TAction, TResource>,
 ): IamNest.AccessGuard
 
-// The body, which is a Nest `CanActivate` as well.
-type AccessGuard = ((context: NestExecutionContext) => Promise<boolean>) & {
-  readonly canActivate: (context: NestExecutionContext) => Promise<boolean>
-}
+// The body, which is a Nest `CanActivate` as well, and a class whose instances are.
+type AccessGuard = ((context: NestExecutionContext) => Promise<boolean>) &
+  (new () => { readonly canActivate: (context: NestExecutionContext) => Promise<boolean> }) & {
+    readonly canActivate: (context: NestExecutionContext) => Promise<boolean>
+  }
 ```
 
 | Option | Type | Default | Meaning |
@@ -284,7 +294,7 @@ type AccessGuard = ((context: NestExecutionContext) => Promise<boolean>) & {
 | `getResourceId` | `(req: NestRequest) => string \| undefined` | `req.params?.id`, else the path a wildcard route matched | Which instance the check is about. On `/orgs/:id/posts/:postId` the default names the org, not the post. By default the list that a wildcard such as `files/*id` gives is joined with `/`. When the route names no `:id`, the default reads the path a wildcard route such as `@Get('files/*')` matched: on Fastify the text `params['*']`, and on Express the list `params.path`, since Nest renames that wildcard `{*path}` there, joined with `/`. `/files/` itself names no file. A wildcard of another name, such as `files/*rest`, is read too, and so is one mid-path, such as `files/*/raw`, which Nest renames `files/*path9/raw`. A route with two wildcards, and `:id` beside a wildcard that matched something, as `files/:id/*`, are refused, denied whatever `onError` answers. An id with an upper-case letter is checked as sent and in lower case, both must allow, and an id some file systems fold further than lower case is refused. A path with an empty, `.` or `..` segment, or with a `\`, is refused. Read your own through `iamResourceIdOf` from `@gentleduck/iam/server/generic` to keep that refusal. What you return yourself has to be text, see [My route matches a whole path](/duck-iam/integrations/server#my-route-matches-a-whole-path). |
 | `getScope` | `(req: NestRequest) => TScope \| undefined` | none | Used only when the decorator carries no `scope`. Without either, a scoped grant does not apply and a rule reading `scope` sees none. `undefined` asks for no scope; it does not refuse, so a ban held in the org does not apply either. |
 | `getResourceAttributes` | `(req, { action, resource, resourceId, scope }) => Attributes \| Promise<Attributes>` | none: attributes stay `{}` | Since 5.2.0. Computes `resource.attributes` before the check. |
-| `onUnauthorized` | `(req: NestRequest) => Error` | an `Error` with `status`/`statusCode` `401`, message `Unauthorized` | Builds the error thrown when `getUserId` names no subject. An async one is awaited, and if it fails its own error is thrown. |
+| `onUnauthorized` | `(req: NestRequest) => Error` | a Nest `HttpException` with `status`/`statusCode` `401`, message `Unauthorized`; a plain `Error` with those fields where `@nestjs/common` cannot be loaded | Builds the error thrown when `getUserId` names no subject. An async one is awaited, and if it fails its own error is thrown. |
 | `onError` | `(err: Error, req: NestRequest) => boolean \| Promise<boolean>` | `() => false` | The decision when the check throws. Only `true` allows, which fails open; any other answer denies. |
 
 ```ts
@@ -298,9 +308,11 @@ const canActivate = iamNestAccessGuard(engine, {
     if (typeof orgId !== 'string' || orgId === '') throw new Error('the session names no org')
     return orgId
   },
-  // One guard reads every route, so read the parameter each route names: `postId` on the nested routes, `id` on
-  // the rest. `iamResourceIdOf` (`@gentleduck/iam/server/generic`) keeps the checks the guard makes on its own `id`.
-  getResourceId: (req) => iamResourceIdOf(req.params?.postId ?? req.params?.id),
+  // One guard reads every route, so read the innermost id the route names: `id` where it has one, as on
+  // `posts/:postId/comments/:id`, else `postId`, as on `posts/:postId/publish`. Read `postId` first and a comment is
+  // checked, and its attributes loaded, as its parent post.
+  // `iamResourceIdOf` (`@gentleduck/iam/server/generic`) keeps the checks the guard makes on its own `id`.
+  getResourceId: (req) => iamResourceIdOf(req.params?.id ?? req.params?.postId),
   onError: (err, req) => {
     logger.error({ err, path: req.path }, 'access check failed')
     return false
@@ -308,7 +320,7 @@ const canActivate = iamNestAccessGuard(engine, {
 })
 ```
 
-These options apply to every route the guard checks. Registered with `APP_GUARD`, a `getResourceId` that reads only `postId` checks every `/posts/:id` route with no id, so a deny on one post, or on the attributes `getResourceAttributes` loads for it, never fires. A `getResourceId` of your own also replaces the default's reading of a wildcard route. Where routes name their id in ways one function cannot follow, give those controllers a guard of their own with `@UseGuards`, and keep the global one on the default.
+These options apply to every route the guard checks. Read the innermost id first: on `posts/:postId/comments/:id`, `postId ?? id` names the post, so a deny on the comment, or on the attributes `getResourceAttributes` loads for it, never fires. Registered with `APP_GUARD`, a `getResourceId` that reads only `postId` checks every `/posts/:id` route with no id, so a deny on one post, or on the attributes `getResourceAttributes` loads for it, never fires. A `getResourceId` of your own also replaces the default's reading of a wildcard route. Where routes name their id in ways one function cannot follow, give those controllers a guard of their own with `@UseGuards`, and keep the global one on the default.
 
 <Callout tone="warning" title="A scope the request names is only a claim">
 A header such as `x-org-id` is the client's to choose, and so are the path, the query and the body, so the scope above is the org on the session. Wherever the scope comes from, the record must belong to it. The guard names the record by its id and loads nothing, so on its own a role in one org reaches a post of another. Look the row up inside the scope, in `getResourceAttributes` through its `ctx.scope` and in your handler, compare the row's own org with the scope exactly, as text, and answer 404 when the row is not there or its org differs: a column that ignores case finds `acme`'s row for `ACME`, and a ban held in `acme` does not apply to `ACME`. See [Where the scope comes from](/duck-iam/integrations/server#where-the-scope-comes-from).
@@ -317,11 +329,11 @@ A header such as `x-org-id` is the client's to choose, and so are the path, the 
 The exported `NestRequest` interface is the shape the guard touches: `user`, `params`, `method`, `path`, `route`, `headers`, `ip`, plus `session` and `identity` slots for auth middleware (duck-auth's guard fills `identity`), and a string index signature for everything else.
 
 <Callout tone="warning" title="Identity never comes from request headers">
-The default `getUserId` reads `req.user.id` then `req.user.sub`, both populated by your authentication layer. No header is consulted. With no subject the guard throws its 401 before `engine.can()` runs, so an unauthenticated request is refused rather than checked. If a trusted ingress injects a verified identity header, read it in an explicit `getUserId` and validate it there.
+The default `getUserId` reads `req.user.id` then `req.user.sub`, both populated by your authentication layer. No header is consulted. With no subject the guard throws its 401 before `engine.can()` runs, so an unauthenticated request is refused rather than checked. If a trusted ingress injects a verified identity header, read it in an explicit `getUserId` and validate it there. The guard reads an HTTP request only: on a microservice message, a gateway or a GraphQL resolver a decorated handler is denied, since `req.user` there would be the sender's own data or the parent row.
 </Callout>
 
 <Callout tone="warning" title="onError decides the verdict">
-`onError` returns a boolean that becomes the guard's answer, not a response. The default `() => false` denies, which is the fail-closed posture the rest of the engine takes. Returning `true` turns an adapter outage into blanket access; the test `custom onError can override result` exists to document that it is possible, not that it is advisable. Only `true` allows: a hook that returns what its logger returned, such as `logger.error(err)` on winston, which returns the logger, denies.
+`onError` returns a boolean that becomes the guard's answer, not a response. The default `() => false` denies, which is the fail-closed posture the rest of the engine takes. Returning `true` allows a request whose check threw in the guard's own extractors, `getUserId`, `getScope`, `getResourceId`, `getResourceAttributes` or `getEnvironment`, so a database outage behind one of them becomes blanket access; the test `custom onError can override result` exists to document that it is possible, not that it is advisable. An outage of the IAM store itself still denies: the engine fails closed and answers `false` before the guard sees an error. The guard's own refusals are denied whatever `onError` answers, and it still hears of them: unreadable or misplaced metadata, a decorated handler outside HTTP, and a request it refuses on reading, such as a route id it cannot check (`IAM_VALIDATION_FAILED` for the request, from the default reader, your `iamResourceIdOf` or the engine). Only `true` allows: a hook that returns what its logger returned, such as `logger.error(err)` on winston, which returns the logger, denies.
 </Callout>
 
 ### `getResourceAttributes`
@@ -391,12 +403,14 @@ A condition on `environment.ip` without that opt-in reads as a **non-match**, no
 | --- | --- | --- |
 | handler has no `@IamAuthorize` | returns `true` | the handler runs |
 | `getUserId` returns a non-string, `''`, or a blank string | throws `onUnauthorized(req)` | `401 Unauthorized` |
-| handler metadata is present but unreadable | `onError(err, req)`, default `false` | `403 Forbidden` from Nest, plus the `onError` report |
+| handler metadata is present but unreadable, two requirements, or a requirement on the controller class | `false` whatever `onError(err, req)` answers | `403 Forbidden` from Nest, plus the `onError` report |
+| a decorated handler outside HTTP | `false` whatever `onError(err, req)` answers | the transport's own refusal |
+| a route id the guard refuses, or any `IAM_VALIDATION_FAILED` for the request | `false` whatever `onError(err, req)` answers | `403 Forbidden` from Nest |
 | `engine.can()` returns `false` | returns `false` | `403 Forbidden` from Nest |
 | `getEnvironment`, `getResourceAttributes`, or `engine.can()` throws | `onError(err, req)`, default `false` | `403 Forbidden` from Nest |
 | `getUserId` throws or rejects | inside the guard's `try` | `onError(err, req)`, default `false` |
 
-So a client can tell "not logged in" from "not allowed", as on the other adapters. The error `onUnauthorized` returns goes to Nest's exception filter. Return an `UnauthorizedException`, or any `HttpException`: from Nest 12 the base filter answers every other `Error` with a 500 unless it has `status`, `statusCode` and a boolean `expose`, which the default error has.
+So a client can tell "not logged in" from "not allowed", as on the other adapters. The error `onUnauthorized` returns goes to Nest's exception filter. Return an `UnauthorizedException`, or any `HttpException`: from Nest 12 the base filter answers every other `Error` with a 500 unless it has `status`, `statusCode` and a boolean `expose`, which the default error has. The default is an `HttpException` itself when the package can load `@nestjs/common`, which every Nest app has, so Nest answers it and does not log it. Up to 6.0.0 it was a plain `Error`, which the filter logs as an unhandled error with its stack, so every signed-out request wrote one to the log.
 
 `engine.can()` does not throw on an authorisation failure: it validates the subject id, catches adapter and policy errors, routes them to the engine's `onError` hook, and returns `false`. See [engine methods](/duck-iam/advanced/engine/methods).
 
@@ -560,7 +574,7 @@ A document that fails the engine validator is the exception: it throws with `sta
 | `IAM_ACCESS_METADATA_KEY` | `string`: `'duck-iam:authorize'` | `reflect-metadata` key for the decorator |
 | `NestRequest` | interface | The request shape the guard reads |
 | `IamNest.IAuthorizeMeta<TAction, TResource, TScope>` | interface | `action`, `resource`, `scope`, `infer` |
-| `IamNest.AccessGuard` | type | What `iamNestAccessGuard` returns: the body, with a `canActivate` that is itself |
+| `IamNest.AccessGuard` | type | What `iamNestAccessGuard` returns: the body, with a `canActivate` that is itself, and constructible into a guard |
 | `IamNest.IGuardOptions<TScope, TAction, TResource>` | interface | Guard extractors, `onUnauthorized` and `onError` |
 | `IamNest.IAdminAuthorize` | type | `(req) => IamAdminAuthzAnswer \| Promise<IamAdminAuthzAnswer>`: an actor, a boolean, or nothing |
 | `IamNest.IAdminOptions` | interface | `authorize` plus `onUnauthorized`, `onForbidden`, `onError`, `onAdminMutation`, `getMutationActor`, and `IamAdminAudit.IOptions` |
