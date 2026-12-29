@@ -105,7 +105,8 @@ app.delete('/posts/:id', iamGuard(engine, 'delete', 'post', { getScope: orgOf })
   const orgId = orgOf(req)
   // Looked up inside that org, so a post of another org is not found. With no org on the session, none is.
   const post = orgId ? await posts.find({ orgId, id: req.params.id }) : null
-  if (!post) return res.status(404).end()
+  // Its own org must be that text exactly: a column may find it for another spelling of the org.
+  if (!post || post.orgId !== orgId) return res.status(404).end()
   await posts.delete(post.id)
   res.status(204).end()
 })
