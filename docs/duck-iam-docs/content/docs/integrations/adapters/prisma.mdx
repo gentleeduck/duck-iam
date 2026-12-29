@@ -369,6 +369,12 @@ A role row the adapter cannot read is reported, the other roles are still writte
 
 Up to 6.0.0 `deleteRole` upserted each of those roles whole, as it had read them. A `saveRole` that landed meanwhile was undone in every field: the permissions with their scopes and conditions, the role's scope, its inherits, name and metadata. So a save that scoped the role or a permission, or made a permission owner-only, was rolled back, and the wider grant held again. A role another admin deleted meanwhile was stored again. Any error stopped the rewrite, a row it could not read included, so the roles after that row kept their edge. To find edges left that way, fix or delete any role row the adapter cannot read, since `listRoles` throws on one, then run `validateRoles(await adapter.listRoles())` from `@gentleduck/iam/core/validate` and look for `DANGLING_INHERIT`. Call `deleteRole` with the missing id to take them away. If a role has been created under that id since, the edges no longer dangle and `deleteRole` would delete the new role: look at each role that inherits that id instead, and save the ones that should not inherit the new role without it.
 
+### Reading from replicas
+
+The adapter sends every call to the client you give it, and routes nothing itself. A client that sends reads to a replica, as Prisma's read replicas extension does with each read outside a transaction, can read rows the primary has already changed. Several writes here read first, outside a transaction: `setSubjectAttributes` reads the bag it merges into, `assignRole` reads the subject's grants and the role, and a scope move and `deleteRole` read the rows they change. On a replica that has not caught up, an attribute write can merge onto a bag that lacks the suspension written the moment before, and drop it for good. Checks read the replica too, and the engine caches what a check read for up to `cacheTTL`, also after the replica has the write.
+
+So give the adapter the primary, such as the extension's `prisma.$primary()`, unless all of that is acceptable, and keep the replicas for your own reads.
+
 ## Scope
 
 `scope` is a nullable column. NULL is a global grant, a non-NULL string is a scoped one, and the unique index keeps one row per combination.
