@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { IamClient } from '../../core/types'
 import { iamBuildPermissionKey, iamParsePermissionKey, iamSplitPermissionKey } from '../keys'
 
@@ -186,5 +186,30 @@ describe('iamBuildPermissionKey() output matches IamClient.PermissionKey', () =>
       'read:doc': false,
     }
     expect(Object.keys(map)).toContain(iamBuildPermissionKey('read', 'doc', undefined, 'org'))
+  })
+})
+
+// PERF: permissions() builds a key for each of up to 1,024 checks, and a batch shares one scope, so a scope holding a
+// `:` or a `\` was escaped again for every check, a copy as long as the scope each time.
+describe('a scope shared by many keys is escaped once', () => {
+  it('escapes the same scope once across a batch of keys', () => {
+    const scope = `org:${'x'.repeat(1000)}\\tail`
+    const replace = vi.spyOn(String.prototype, 'replace')
+    try {
+      const keys: string[] = []
+      for (let i = 0; i < 100; i++) keys.push(iamBuildPermissionKey('read', 'doc', String(i), scope))
+      expect(replace.mock.calls.length).toBeLessThanOrEqual(2)
+      expect(new Set(keys).size).toBe(100)
+    } finally {
+      replace.mockRestore()
+    }
+  })
+
+  it('control: another scope gets its own escape, and each key parses back to what built it', () => {
+    const scopes = ['a:b', 'c\\d', 'a:b', '@lead', 'plain', 'a:b']
+    for (const scope of scopes) {
+      const key = iamBuildPermissionKey('read', 'doc', '1', scope)
+      expect(iamParsePermissionKey(key)).toEqual({ action: 'read', resource: 'doc', resourceId: '1', scope })
+    }
   })
 })

@@ -13,7 +13,27 @@ export function iamBuildPermissionKey(action: string, resource: string, resource
   const tail = resourceId != null ? `${e(action)}:${e(resource)}:${e(resourceId)}` : `${e(action)}:${e(resource)}`
   // Not truthiness: an empty scope or resourceId is a distinct segment, not the shorter key. `null` is none, as in a
   // request.
-  return scope != null ? `${SCOPE_PREFIX}${e(scope)}:${tail}` : tail
+  return scope != null ? `${SCOPE_PREFIX}${escapeScope(scope)}:${tail}` : tail
+}
+
+/** The last scope {@link escapeScope} had to change, and what it changed it to. */
+let lastScope: string | undefined
+let lastEscapedScope = ''
+
+/**
+ * {@link escapeSegment} of a scope, kept for the next call when escaping changed it.
+ * PERF: `permissions()` builds a key for each of up to 1,024 checks, and a batch shares one scope, so a scope holding
+ * a `:` or a `\` was escaped again for every check, a copy as long as the scope each time. One such scope is kept, so
+ * nothing grows; a scope escaping leaves as it is costs one comparison more than before.
+ */
+function escapeScope(scope: string): string {
+  if (scope === lastScope) return lastEscapedScope
+  const escaped = escapeSegment(scope)
+  if (escaped !== scope) {
+    lastScope = scope
+    lastEscapedScope = escaped
+  }
+  return escaped
 }
 
 /**
