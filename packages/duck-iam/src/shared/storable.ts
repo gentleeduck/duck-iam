@@ -18,11 +18,20 @@ const BLANK = /^[\s\u0085]*$/u
 /** The largest `version` a Postgres or MySQL `integer` column keeps. */
 const MAX_VERSION = 2_147_483_647
 
+/**
+ * The most levels of objects and lists a row may nest, the row itself the first: MySQL refuses JSON nested deeper than
+ * 100. A policy's deepest condition the evaluator reads sits about 25 levels down.
+ * SECURITY: the bound is this package's, the same on every runtime. Left to the runtime's copy and JSON, which go about
+ * 40,000 levels deep on Bun, a role with metadata nested 30,000 deep was saved, and the file store's indented JSON grew
+ * to 1.8 GB.
+ */
+export const MAX_STORABLE_DEPTH = 100
+
 /** What a store cannot keep, and where it is. For a key, `path` is the object that holds it. */
 interface IUnkeepable {
   readonly path: string
   readonly key: boolean
-  readonly what: 'half of a surrogate pair' | 'U+0000' | 'a number JSON has not'
+  readonly what: 'half of a surrogate pair' | 'U+0000' | 'a number JSON has not' | 'nested too deep'
 }
 
 /**
@@ -31,8 +40,8 @@ interface IUnkeepable {
  * SECURITY: `import` writes row by row. A row the store refused stopped it there, with the allows before it written and
  * the denies after it not, and a store that keeps another value, such as `null` for `Infinity` in a condition, can make
  * a deny that applied one that never does.
- * NOTE: it does not know the column sizes of a schema. MySQL refuses an id or a name over 191 characters, a description
- * over 1,024, and JSON nested deeper than 100.
+ * NOTE: it does not know the column sizes of a schema. MySQL refuses an id or a name over 191 characters and a
+ * description over 1,024. It refuses a row nested deeper than {@link MAX_STORABLE_DEPTH} levels, as MySQL does.
  */
 export function assertStorableRow(kind: 'policy' | 'role', row: unknown): void {
   if (typeof row !== 'object' || row === null) return
@@ -41,7 +50,11 @@ export function assertStorableRow(kind: 'policy' | 'role', row: unknown): void {
   throwIamValidationFailed(kind, [{ type: 'error', ...problem }])
 }
 
-type IProblem = { readonly code: 'INVALID_TYPE' | 'MISSING_FIELD'; readonly message: string; readonly path: string }
+type IProblem = {
+  readonly code: 'INVALID_TYPE' | 'LIMIT_EXCEEDED' | 'MISSING_FIELD'
+  readonly message: string
+  readonly path: string
+}
 
 /** The fields a SQL schema keeps in a column of their own, with a type or a check of its own. */
 function fieldProblem(kind: 'policy' | 'role', row: Record<string, unknown>): IProblem | undefined {
@@ -99,6 +112,13 @@ function textProblem(row: object): IProblem | undefined {
   const found = firstUnkeepable(row)
   if (found === undefined) return undefined
   const where = found.path === '' ? 'the row' : `"${found.path}"`
+  if (found.what === 'nested too deep') {
+    return {
+      code: 'LIMIT_EXCEEDED',
+      message: `${where} is nested more than ${MAX_STORABLE_DEPTH} levels deep, which MySQL refuses; keep free-form data such as metadata a few levels deep`,
+      path: found.path,
+    }
+  }
   const named = found.key ? `a key of ${where}` : where
   const why =
     found.what === 'half of a surrogate pair'
@@ -112,13 +132,14 @@ function textProblem(row: object): IProblem | undefined {
 
 /**
  * A walk over every value and key of `value`.
- * NOTE: a stack, not recursion, so a deep row cannot overflow it; each object is entered once, so a cycle ends.
+ * NOTE: a stack, not recursion, so a deep row cannot overflow it; each object is entered once, so a cycle ends. It stops
+ * at the first object past {@link MAX_STORABLE_DEPTH} levels, before its path grows longer.
  */
 function firstUnkeepable(value: object): IUnkeepable | undefined {
   const seen = new Set<object>()
-  const stack: [unknown, string][] = [[value, '']]
+  const stack: [unknown, string, number][] = [[value, '', 1]]
   while (stack.length > 0) {
-    const [node, path] = stack.pop() as [unknown, string]
+    const [node, path, depth] = stack.pop() as [unknown, string, number]
     if (typeof node === 'string') {
       if (isUnkeepable(node)) return { key: false, path, what: whatIn(node) }
       continue
@@ -128,16 +149,17 @@ function firstUnkeepable(value: object): IUnkeepable | undefined {
       continue
     }
     if (typeof node !== 'object' || node === null || seen.has(node)) continue
+    if (depth > MAX_STORABLE_DEPTH) return { key: false, path, what: 'nested too deep' }
     seen.add(node)
     if (Array.isArray(node)) {
-      for (let i = node.length - 1; i >= 0; i--) stack.push([node[i], `${path}[${i}]`])
+      for (let i = node.length - 1; i >= 0; i--) stack.push([node[i], `${path}[${i}]`, depth + 1])
       continue
     }
     const keys = Object.keys(node)
     for (const key of keys) if (isUnkeepable(key)) return { key: true, path, what: whatIn(key) }
     for (let i = keys.length - 1; i >= 0; i--) {
       const key = keys[i] as string
-      stack.push([(node as Record<string, unknown>)[key], path === '' ? key : `${path}.${key}`])
+      stack.push([(node as Record<string, unknown>)[key], path === '' ? key : `${path}.${key}`, depth + 1])
     }
   }
   return undefined

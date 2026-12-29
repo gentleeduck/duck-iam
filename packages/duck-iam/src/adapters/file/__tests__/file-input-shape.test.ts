@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { IamPrimitives } from '../../../core/types'
+import { hasIamErrorCode, type IamError, metaOf } from '../../../core/errors'
+import type { AccessControl, IamPrimitives } from '../../../core/types'
+import { MAX_STORABLE_DEPTH } from '../../../shared/storable'
 import { IamFile, IamFileAdapter } from '../index'
 
 function makeFs(): IamFile.IFS {
@@ -41,5 +43,62 @@ describe('IamFileAdapter direct-call input shape', () => {
       adapter.setSubjectAttributes('user-1', 'attack' as unknown as IamPrimitives.Attributes),
     ).rejects.toThrow()
     expect(await adapter.getSubjectAttributes('user-1')).toEqual({ tier: 'gold' })
+  })
+})
+
+// The depth was left to the runtime's copy and JSON. On Bun, which go about 40,000 levels deep, a role with metadata
+// nested 30,000 deep was saved, and the indented file grew to 1.8 GB.
+describe('IamFileAdapter and a row nested past MAX_STORABLE_DEPTH', () => {
+  /** `levels` objects, each inside the one before. */
+  function nested(levels: number): Record<string, unknown> {
+    let value: Record<string, unknown> = {}
+    for (let i = 1; i < levels; i++) value = { a: value }
+    return value
+  }
+  /** The issues an `IAM_VALIDATION_FAILED` carries. */
+  const issuesOf = (err: unknown) => metaOf(err as IamError<'IAM_VALIDATION_FAILED'>, 'IAM_VALIDATION_FAILED')?.issues
+  const roleWith = (metadata: Record<string, unknown>) =>
+    ({ id: 'r', metadata, name: 'r', permissions: [{ action: 'read', resource: 'post' }] }) as AccessControl.IRole
+
+  it('refuses a role with metadata nested 30,000 deep, before it copies or writes it', async () => {
+    const adapter = makeAdapter()
+    const err = await adapter.saveRole(roleWith(nested(30_000))).catch((e: unknown) => e)
+    expect(hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')).toBe(true)
+    expect(issuesOf(err)).toEqual([expect.stringMatching(/^LIMIT_EXCEEDED at /)])
+    expect(await adapter.listRoles()).toEqual([])
+  })
+
+  it('refuses one level past the limit, and keeps a row at it', async () => {
+    const adapter = makeAdapter()
+    // The row is the first level and its metadata the second.
+    await expect(adapter.saveRole(roleWith(nested(MAX_STORABLE_DEPTH)))).rejects.toThrow('IAM_VALIDATION_FAILED')
+    await adapter.saveRole(roleWith(nested(MAX_STORABLE_DEPTH - 1)))
+    expect(await adapter.listRoles()).toHaveLength(1)
+  })
+
+  it('refuses a policy nested past it the same way', async () => {
+    // The rule list is the second level and the rule the third.
+    const policyWith = (metadata: Record<string, unknown>) =>
+      ({
+        algorithm: 'deny-overrides',
+        id: 'p',
+        name: 'p',
+        rules: [
+          {
+            actions: ['read'],
+            conditions: { all: [] },
+            effect: 'allow',
+            id: 'r',
+            metadata,
+            priority: 1,
+            resources: ['post'],
+          },
+        ],
+      }) as AccessControl.IPolicy
+    const adapter = makeAdapter()
+    const err = await adapter.savePolicy(policyWith(nested(MAX_STORABLE_DEPTH - 2))).catch((e: unknown) => e)
+    expect(issuesOf(err)).toEqual([expect.stringMatching(/^LIMIT_EXCEEDED at /)])
+    await adapter.savePolicy(policyWith(nested(MAX_STORABLE_DEPTH - 3)))
+    expect(await adapter.listPolicies()).toHaveLength(1)
   })
 })
