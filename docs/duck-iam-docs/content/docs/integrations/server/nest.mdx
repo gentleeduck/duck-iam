@@ -416,7 +416,7 @@ So a client can tell "not logged in" from "not allowed", as on the other adapter
 
 ## Admin operations
 
-Nest routes through controllers, so this wrapper ships gated **operations** rather than a router. `createIamAdminOperations` returns six pre-gated functions to call from your own controller methods.
+Nest routes through controllers, so this wrapper ships gated **operations** rather than a router. `createIamAdminOperations` returns seven pre-gated functions to call from your own controller methods.
 
 ```ts
 export function createIamAdminOperations<
@@ -434,11 +434,12 @@ export function createIamAdminOperations<
   saveRole(req: NestRequest, body: AccessControl.IRole<TAction, TResource, TRole, TScope>): Promise<{ ok: true }>
   assignRole(req: NestRequest, subjectId: string, body: { roleId: TRole; scope?: TScope }): Promise<{ ok: true }>
   revokeRole(req: NestRequest, subjectId: string, roleId: TRole): Promise<{ ok: true }>
+  revokeScopedRole(req: NestRequest, subjectId: string, roleId: TRole, scope: TScope): Promise<{ ok: true }>
 }
 ```
 
 ```ts
-import { Body, Controller, Delete, Get, Inject, Param, Post, Put, Req, UseGuards } from '@nestjs/common'
+import { Body, Controller, Delete, Get, Header, Inject, Param, Post, Put, Req, UseGuards } from '@nestjs/common'
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler'
 import { IAM_ACCESS_ENGINE_TOKEN, createIamAdminOperations } from '@gentleduck/iam/server/nest'
 
@@ -450,16 +451,21 @@ export class IamAdminController {
 
   constructor(@Inject(IAM_ACCESS_ENGINE_TOKEN) engine) {
     this.h = createIamAdminOperations(engine, {
-      // Return who it is, not `true`: `{ id }` names the caller in the audit event and on the write itself.
+      // Ask the engine, with no scope, so a suspension or a ban on the admin applies and an org admin is refused.
       // An impersonated session belongs to the target, so refuse it: support acting as an admin is not an admin.
-      authorize: (req) => (req.user?.role === 'platform-admin' && !req.user.actingAs ? { id: req.user.id } : false),
+      // Return who it is, not `true`: `{ id }` names the caller in the audit event and on the write itself.
+      authorize: async (req) =>
+        req.user && !req.user.actingAs && (await engine.can(req.user.id, 'manage', { type: 'access-admin', attributes: {} }))
+          ? { id: req.user.id }
+          : false,
       onAdminMutation: (event) => auditLog.write(event),
       redactPath: (p) => p.replace(/(\/subjects\/)[^/]+/, '$1:id'),
     })
   }
 
-  @Get('policies') listPolicies(@Req() req) { return this.h.listPolicies(req) }
-  @Get('roles') listRoles(@Req() req) { return this.h.listRoles(req) }
+  // On Express the two reads say Cache-Control: no-store themselves. Fastify hands them no reply, so the header is here.
+  @Get('policies') @Header('Cache-Control', 'no-store') listPolicies(@Req() req) { return this.h.listPolicies(req) }
+  @Get('roles') @Header('Cache-Control', 'no-store') listRoles(@Req() req) { return this.h.listRoles(req) }
   @Put('policies') savePolicy(@Req() req, @Body() body) { return this.h.savePolicy(req, body) }
   @Put('roles') saveRole(@Req() req, @Body() body) { return this.h.saveRole(req, body) }
 
@@ -472,17 +478,27 @@ export class IamAdminController {
   revokeRole(@Req() req, @Param('id') id: string, @Param('roleId') roleId: string) {
     return this.h.revokeRole(req, id, roleId)
   }
+
+  @Delete('subjects/:id/roles/:roleId/scopes/:scope')
+  revokeScopedRole(@Req() req, @Param('id') id: string, @Param('roleId') roleId: string, @Param('scope') scope: string) {
+    return this.h.revokeScopedRole(req, id, roleId, scope)
+  }
 }
 ```
 
+`authorize` asks the engine rather than reading a role off the session, so a suspension or a ban on the admin applies. Asked with no scope, it passes only a grant held outside every org. The operations read and write the whole store, every tenant's roles and policies included, so admit platform admins only, and give an org admin page controller methods of its own with the scope fixed to the org.
+
+The operations read the body Nest parsed: Nest's default body parser reads `application/json`, and the CSRF check takes nothing else for a write.
+
 | Operation | Engine call | Audit `action` / `target` | `targetId` |
 | --- | --- | --- | --- |
-| `listPolicies` | `admin.listPolicies()` | none (reads never audit) | — |
-| `listRoles` | `admin.listRoles()` | none | — |
+| `listPolicies` | `admin.listPolicies()`, with `Cache-Control: no-store` on Express | none (reads never audit) | — |
+| `listRoles` | `admin.listRoles()`, with `Cache-Control: no-store` on Express | none | — |
 | `savePolicy` | `admin.savePolicy(body)` | `replace` / `policy` | `body.id` |
-| `saveRole` | `admin.saveRole(body)` | `replace` / `role` | `body.id` |
-| `assignRole` | `admin.assignRole(subjectId, body.roleId, body.scope)` | `create` / `role-assignment` | the `subjectId` argument |
-| `revokeRole` | `admin.revokeRole(subjectId, roleId)` | `delete` / `role-assignment` | the `subjectId` argument |
+| `saveRole` | `admin.saveRole(body)`; a role or permission with a key it does not read throws a 400 with `UNKNOWN_FIELD` | `replace` / `role` | `body.id` |
+| `assignRole` | `admin.assignRole(subjectId, body.roleId, body.scope)`; any other body key, such as `expiresAt`, throws a 400 with `INVALID_FIELD` | `create` / `role-assignment` | the `subjectId` argument |
+| `revokeRole` | `admin.revokeRole(subjectId, roleId)`, in every scope | `delete` / `role-assignment` | the `subjectId` argument |
+| `revokeScopedRole` | `admin.revokeRole(subjectId, roleId, scope)` | `delete` / `role-assignment` | the `subjectId` argument |
 
 `event.method` is `req.method` and `event.path` is `req.route?.path ?? req.path ?? ''`, the **route pattern** when Nest supplies it, so identifiers are usually already absent from the audit path and `redactPath` will be operating on a template. All four adapters fill `targetId` from the document's `id` for policy and role writes.
 
@@ -492,11 +508,11 @@ Every operation runs the CSRF check and `authorize` first, and throws instead of
 
 | Condition | Thrown value |
 | --- | --- |
-| `csrfCheck` returns `false`, or throws | `Error` with `status` and `statusCode` `403`, message `Forbidden (CSRF check failed)` |
-| `authorize` returns anything but `true` or an actor | `Error` with `status` and `statusCode` `401`, message `Unauthorized` |
+| `csrfCheck` answers anything but `true`, or throws | `HttpException` with `status` and `statusCode` `403`, message `Forbidden (CSRF check failed)` |
+| `authorize` returns anything but `true` or an actor | `HttpException` with `status` and `statusCode` `401`, message `Unauthorized` |
 | `authorize` throws | `Error` with `status`/`statusCode` `500`, message `Internal server error`, the original attached as `cause` |
 
-Nest's own filter answers these with the status they carry, so you need nothing more. Write a filter only for a different body, and never print the message of an error that carries no status: that one is not from this package and may hold anything.
+Every 4xx answer, 401, 403 and 400 included, is a Nest `HttpException` when the package can load `@nestjs/common`, so Nest answers them and does not log them as unhandled errors; where it cannot, they are plain `Error`s with the same fields. A 500 stays a plain `Error`, which Nest logs with its cause. Nest's own filter answers these with the status they carry, so you need nothing more. Write a filter only for a different body, and never print the message of an error that carries no status: that one is not from this package and may hold anything.
 
 ```ts
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException } from '@nestjs/common'
@@ -528,14 +544,14 @@ A gate failure happens **before** `iamWithAdminAudit`, so a rejected mutation fi
 | `allowStringActor` | `boolean` | `false` | Lets `authorize` answer a bare string, taken as the caller's subject id. Only `true` turns it on. Off, every string is refused, since `'denied'`, a role id and a claim sent as text look like a subject id. Text that reads as a claim, such as `'false'` or `'0'`, is refused even when it is on. |
 | `redactPath` | `(path: string) => string` | identity | Rewrites `event.path` before the hook. |
 | `onAuditHookError` | `(err, event) => void` | `console.error` | Sink for a throwing hook. |
-| `includeErrorMessage` | `boolean` | `false` | `event.error` becomes `err.message` instead of the class name. |
+| `includeErrorMessage` | `boolean` | `false` | `event.error` becomes `err.message` instead of the class name. Only a boolean: any other value throws `IAM_SERVER_OPTION_INVALID` when the operations are built. |
 
 Because Nest owns the response, these three hooks return an **error to throw** rather than write one:
 
 | Option | Default |
 | --- | --- |
-| `onUnauthorized` | `(req) => Error` with `status`/`statusCode` `401`, message `Unauthorized` |
-| `onForbidden` | `(req) => Error` with `status`/`statusCode` `403`, message `Forbidden (CSRF check failed)` |
+| `onUnauthorized` | `(req) => HttpException` with `status`/`statusCode` `401`, message `Unauthorized` |
+| `onForbidden` | `(req) => HttpException` with `status`/`statusCode` `403`, message `Forbidden (CSRF check failed)` |
 | `onError` | `(err, req) => Error` with `status`/`statusCode` `500`, message `Internal server error`, the original as `cause` |
 
 The default errors have `status`, `statusCode` and a boolean `expose`, the shape of an `http-errors` error. Nest's base filter reads `statusCode` alone up to Nest 11 and all three from Nest 12; an error without them is answered with a 500. In your own hook, return an `HttpException`.
@@ -555,11 +571,11 @@ A document that fails the engine validator is the exception: it throws with `sta
 </Callout>
 
 <Callout tone="warning" title="CSRF check is on by default, including on reads">
-`iamDefaultCsrfCheck` runs before `authorize`, refusing a browser request from another origin, a sibling subdomain included, and a `POST`, `PUT` or `PATCH` whose body is not JSON. It throws an error carrying `status`/`statusCode` `403`, and no audit event fires. It applies to `listPolicies` and `listRoles` as well as to the four mutations, as on the other three adapters. A predicate that throws is also a refusal. Requests with neither `Sec-Fetch-Site` nor `Origin` (curl, service-to-service) pass and must be gated by bearer or mTLS auth inside `authorize`; their writes must still be sent as JSON. A one-time `console.info` names the change when you did not pass `csrfCheck` explicitly.
+`iamDefaultCsrfCheck` runs before `authorize`, refusing a browser request from another origin, a sibling subdomain included, and a `POST`, `PUT` or `PATCH` whose `Content-Type` is not `application/json`, a `+json` type included. It throws an error carrying `status`/`statusCode` `403`, and no audit event fires. It applies to `listPolicies` and `listRoles` as well as to the five mutations, as on the other three adapters. A predicate that throws is also a refusal. Requests with neither `Sec-Fetch-Site` nor `Origin` (curl, service-to-service) pass and must be gated by bearer or mTLS auth inside `authorize`; their writes must still say `Content-Type: application/json`, a `DELETE` included. A `csrfCheck` of your own must answer `true`; an admin UI on another subdomain needs one that allows its origin, read with `iamRequestHeader`, as the [generic helpers page](/duck-iam/integrations/server/generic#iamdefaultcsrfcheck) shows. A one-time `console.info` names the change when you did not pass `csrfCheck` explicitly.
 </Callout>
 
-<Callout tone="info" title="Scoped revoke is not on the operations">
-`assignRole` accepts `scope` in its body; `revokeRole` does not. It calls `admin.revokeRole(subjectId, roleId)` with no third argument, and the adapter contract for an omitted scope is **remove every assignment for that role, across every scope**. One call against a subject holding that role in five tenants removes all five. To drop a single scoped assignment, add a controller method calling `engine.admin.revokeRole(subjectId, roleId, scope)`. See [scoped roles](/duck-iam/core/roles/scoped).
+<Callout tone="info" title="revokeRole is unscoped">
+`assignRole` accepts `scope` in its body; `revokeRole` does not. It calls `admin.revokeRole(subjectId, roleId)` with no third argument, and the adapter contract for an omitted scope is **remove every assignment for that role, across every scope**. One call against a subject holding that role in five tenants removes all five. To drop a single scoped assignment, call `revokeScopedRole(req, subjectId, roleId, scope)`, which runs the CSRF check, `authorize` and the audit event as the other writes do. Up to 6.0.0 there was no such operation and this page said to add a controller method calling `engine.admin.revokeRole` yourself, which ran with none of the three; remove such a method. See [scoped roles](/duck-iam/core/roles/scoped).
 </Callout>
 
 ## API reference
@@ -569,9 +585,9 @@ A document that fails the engine validator is the exception: it throws with `sta
 | `IamAuthorize(meta?)` | function | `MethodDecorator` stamping the access requirement |
 | `iamNestAccessGuard(engine, opts?)` | function | `(context) => Promise<boolean>` for `canActivate`, and a guard itself through its own `canActivate` |
 | `createIamEngineProvider(factory)` | function | `{ provide: IAM_ACCESS_ENGINE_TOKEN, useFactory }` |
-| `createIamAdminOperations(engine, opts)` | function | Six gated admin operations |
+| `createIamAdminOperations(engine, opts)` | function | Seven gated admin operations |
 | `IAM_ACCESS_ENGINE_TOKEN` | `string`: `'ACCESS_ENGINE'` | DI token for the engine |
-| `IAM_ACCESS_METADATA_KEY` | `string`: `'duck-iam:authorize'` | `reflect-metadata` key for the decorator |
+| `IAM_ACCESS_METADATA_KEY` | `string`: `'duck-iam:authorize'` | `reflect-metadata` key the decorator writes, for reading. Set by hand on a class, or differing from the decorator's own, it denies |
 | `NestRequest` | interface | The request shape the guard reads |
 | `IamNest.IAuthorizeMeta<TAction, TResource, TScope>` | interface | `action`, `resource`, `scope`, `infer` |
 | `IamNest.AccessGuard` | type | What `iamNestAccessGuard` returns: the body, with a `canActivate` that is itself, and constructible into a guard |
@@ -597,18 +613,18 @@ The namespace is type-only and costs nothing at runtime.
 - `infer: true` overrides an explicit `action` and `resource` in the same decorator; do not combine them.
 - `infer: true` reads the route's own path, not the URL. Under `app.setGlobalPrefix('api')`, `/api/posts/42` on `@Controller('posts')` is the type `posts`, not `api`.
 - Without `infer`, an omitted `resource` becomes the literal `'unknown'`: the engine's reserved refusal token, which `authorize` refuses before consulting any policy. The route is dead-denied, not merely unmatched. An omitted `action` comes from the HTTP method, so a `DELETE` route is checked for `delete`.
-- A `@IamAuthorize` carrying a bad value (`null`, a string, `{scope: 7}`) denies through `onError` rather than allowing. Only a genuinely absent decorator allows.
+- A `@IamAuthorize` carrying a bad value (`null`, a string, `{scope: 7}`) throws when the class is defined, and such metadata set by hand denies whatever `onError` answers. Only a genuinely absent decorator allows.
 - An override of a decorated handler is not checked by the base class's `@IamAuthorize`. It is a new function, and without a decorator of its own it is allowed. Give every override that repeats `@Get`, `@Delete` or another route decorator its own `@IamAuthorize`.
 - The one 404 this module answers comes from an admin write the store refuses with a 4xx code: a grant of a role the store does not hold answers `404` with `IAM_ROLE_NOT_FOUND`, the scope `*` on a grant `400` with `IAM_SCOPE_INVALID`, and a conflict code, such as `IAM_ASSIGN_GRANT_HELD`, `409`. Every other refusal it produces is 400, 401, 403 or 500, and any other 404 comes from your host's routing.
 - `getUserId` here is typed synchronous, unlike the Next.js wrapper's. An async one is awaited; up to 6.0.0 the guard read the promise it returned as no subject, so every request got a 401, and a rejection went unhandled. `getScope`, `getResourceId` and `getEnvironment` are awaited the same way when they answer a promise; up to 6.0.0 the engine took the promise for the value, and a rejection stopped the process. Resolving the session in an earlier guard or middleware, and putting the id on `req.user`, `req.session`, or `req.identity`, keeps the type honest.
-- `reflect-metadata` is optional but recommended: load it once at the application entry point so the metadata is visible to Nest's own tooling as well as to this guard.
-- Admin operations throw instead of returning. Nest's base filter answers with the status the error carries; a filter of your own has to read `err.statusCode` itself.
+- `reflect-metadata` is optional but recommended: load it once at the application entry point so the metadata can be read through `Reflect.getMetadata` as well as through the guard. Read it only: the guard reads nothing from a controller class, and a requirement set there with `@SetMetadata` denies the controller's routes.
+- Admin operations throw instead of returning. Nest's base filter answers with the status the error carries; a filter of your own has to check for an `HttpException` first, then read `err.statusCode`.
 
 ## See also
 
 - [Server integrations overview](/duck-iam/integrations/server) for the shared pipeline and the cross-framework comparison
 - [Generic helpers](/duck-iam/integrations/server/generic) for `iamExtractEnvironment`, the CSRF predicate, and the audit pipeline
 - [Express](/duck-iam/integrations/server/express) for the router-shaped equivalent under the same Node platform
-- [Admin API](/duck-iam/advanced/engine/admin) for what the six operations call
+- [Admin API](/duck-iam/advanced/engine/admin) for what the seven operations call
 - [Engine methods](/duck-iam/advanced/engine/methods) for `can`, `check`, and `permissions`
 - [Auth bridge guide](/duck-iam/guides/auth-bridge) for populating `req.identity` from duck-auth
