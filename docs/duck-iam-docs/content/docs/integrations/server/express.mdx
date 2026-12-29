@@ -48,6 +48,8 @@ app.use('/api', iamAccessMiddleware(engine))
 app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), deletePostHandler)
 ```
 
+A method override, such as the `method-override` package, goes in front of the middleware, so the gate checks the method the route runs. Mounted after it, the gate checks the `POST` the client sent while the route runs the `DELETE` it asked for. See [the method map](/duck-iam/integrations/server#resource-action-environment-scope).
+
 <Step>Optionally replace the 500 body</Step>
 
 Both gates answer a fixed `500 { error: 'Internal server error' }` when an extractor or the engine throws. Pass `onError` if you want a different body or your own logging.

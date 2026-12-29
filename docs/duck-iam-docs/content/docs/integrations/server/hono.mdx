@@ -54,6 +54,8 @@ app.delete('/posts/:id', iamGuard(engine, 'delete', 'post'), deletePostHandler)
 ```
 
 Under `/api/*` the middleware reads the path below `/api`, so `/api/posts/42` is checked as the type `posts` with the id `42`, as under Express's `app.use('/api', ...)`. See [The path the middleware reads](#the-path-the-middleware-reads). In front of a proxy that is not so: when only routes for every method on `/api/*`, such as `app.all('/api/*', proxy)`, follow it on a request, `/api/posts/42` is checked as the type `api`. Mount it there with `app.route('/api', new Hono().use('*', iamAccessMiddleware(engine)))`, as [Shapes Hono registers alike](#shapes-hono-registers-alike) explains. It checks the path as Hono reads it, so the server behind the proxy must read it the same way: see [The server behind the proxy](#shapes-hono-registers-alike).
+
+Hono's `methodOverride` replays the request into the app you hand it, running only that app's middleware and routes. Hand it the app that carries this gate, or the gate checks the method the client sent while the replay runs the one it asked for: a viewer's `HEAD` with `X-HTTP-Method-Override: DELETE` runs the `DELETE` handler. See [the method map](/duck-iam/integrations/server#resource-action-environment-scope).
 </Steps>
 
 ## One guarded request
