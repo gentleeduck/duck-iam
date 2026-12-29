@@ -261,6 +261,9 @@ export class DynamoAdapter<TAction extends string, TResource extends string, TRo
     private readonly table: string,
   ) {}
 
+  /** No grant here has a window, since `assignRole` refuses `startsAt` and `expiresAt`, so the engine may move one. */
+  readonly storesGrantWindows = false
+
   /** Every item of `pk` whose `sk` starts with `prefix`. One query answers at most 1 MB, so read all the pages. */
   private async items(pk: string, prefix = ''): Promise<Record<string, unknown>[]> {
     const pages = paginateQuery(
@@ -448,10 +451,13 @@ runAdapterCompliance('DynamoAdapter', () => new DynamoAdapter(makeLocalDoc(), 'i
   },
 })
 
-runEngineCapabilityCompliance('DynamoAdapter', () => new DynamoAdapter(makeLocalDoc(), 'iam-test'))
+runEngineCapabilityCompliance('DynamoAdapter', () => new DynamoAdapter(makeLocalDoc(), 'iam-test'), {
+  // No updateAssignmentScope: the engine refuses to move an unscoped grant, and these clauses assert the refusal.
+  movesUnscopedGrants: false,
+})
 ```
 
-`supports` decides which clauses are *registered*, and it is declared rather than probed. Declaring `true` for a method you do not implement fails in that method's clauses; declaring `false` for one you do implement leaves it untested. No clause covers `getSubjectGrantBoundary`, `withClient`, `assertWritableId`, `assertWritableRow`, `assertWritableGrant` or `idsKeptAsOne`, so test those six yourself. The second suite wraps your adapter in an `IamEngine` and asserts `admin.updateAssignmentScope`, `moveRoleScopes`, `assignRoles` and `revokeRoles` - every clause runs on every adapter, because the engine falls back for the three optional writes. Without `updateAssignmentScope` the engine refuses to move an unscoped grant, so pass `{ movesUnscopedGrants: false }` as its third argument, and those clauses assert the refusal.
+`supports` decides which clauses are *registered*, and it is declared rather than probed. Declaring `true` for a method you do not implement fails in that method's clauses; declaring `false` for one you do implement leaves it untested. No clause covers `getSubjectGrantBoundary`, `withClient`, `assertWritableId`, `assertWritableRow`, `assertWritableGrant` or `idsKeptAsOne`, so test those six yourself. The second suite wraps your adapter in an `IamEngine` and asserts `admin.updateAssignmentScope`, `moveRoleScopes`, `assignRoles` and `revokeRoles` - every clause runs on every adapter, because the engine falls back for the three optional writes. Two things in the sample come from the sketch having no `updateAssignmentScope`. The engine refuses to move an unscoped grant there, so the second suite takes `{ movesUnscopedGrants: false }` as its third argument, and those clauses assert the refusal. And the engine moves a scoped grant as a revoke and a grant only when no window would be dropped, which an adapter with no `getSubjectGrantBoundary` declares with `storesGrantWindows = false`, as the sketch does. Without it every scoped move in that suite fails with `IAM_ENGINE_SCOPE_MOVE_FAILED` (`reason: 'window-unknown'`).
 
 The suite asserts the contracts above with a real sequence of calls:
 
