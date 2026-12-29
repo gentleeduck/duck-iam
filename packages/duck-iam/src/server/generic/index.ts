@@ -1173,8 +1173,9 @@ export function iamPathIsAmbiguous(raw: string): boolean {
 }
 
 /**
- * Default `{ type, id }` for a request path, shared by the framework adapters.
- * SECURITY: an ambiguous or still-encoded path gets {@link IAM_UNKNOWN_RESOURCE}, which the engine refuses outright.
+ * Default `{ type, id }` for a request path, shared by the framework adapters. `/` is the type `root`.
+ * SECURITY: an ambiguous or still-encoded path gets {@link IAM_UNKNOWN_RESOURCE}, which the engine refuses outright,
+ * and so does a request with no path, which was read as `/`.
  */
 export function iamDefaultResource(pathname: string | undefined): {
   type: string

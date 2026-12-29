@@ -163,9 +163,30 @@ export namespace IamExpress {
   }
 }
 
-const forbidden = (res: Res): void => res.status(403).json({ error: 'Forbidden' })
-const unauthorized = (res: Res): void => res.status(401).json({ error: 'Unauthorized' })
-const internalError = (res: Res): void => res.status(500).json({ error: 'Internal server error' })
+/**
+ * Answers `body` as JSON with `status`: through Express's `res.status().json()`, or, on a plain `node:http` response,
+ * which has neither, through `statusCode`, `setHeader` and `end`.
+ * SECURITY: called on a response without them, the default answer threw inside the gate, and the request was never
+ * answered.
+ */
+function answerJson(res: Res, status: number, body: object): void {
+  if (typeof Reflect.get(res, 'status') === 'function' && typeof Reflect.get(res, 'json') === 'function') {
+    res.status(status).json(body)
+    return
+  }
+  Reflect.set(res, 'statusCode', status)
+  const setHeader: unknown = Reflect.get(res, 'setHeader')
+  if (typeof setHeader === 'function') Reflect.apply(setHeader, res, ['content-type', 'application/json'])
+  const end: unknown = Reflect.get(res, 'end')
+  if (typeof end === 'function') Reflect.apply(end, res, [JSON.stringify(body)])
+}
+
+const FORBIDDEN_BODY = { error: 'Forbidden' }
+const UNAUTHORIZED_BODY = { error: 'Unauthorized' }
+const INTERNAL_ERROR_BODY = { error: 'Internal server error' }
+const forbidden = (res: Res): void => answerJson(res, 403, FORBIDDEN_BODY)
+const unauthorized = (res: Res): void => answerJson(res, 401, UNAUTHORIZED_BODY)
+const internalError = (res: Res): void => answerJson(res, 500, INTERNAL_ERROR_BODY)
 
 /**
  * How long a hook that returned with nothing sent is given to answer late, before the gate sends the default answer.
@@ -584,7 +605,10 @@ async function respondToRefusal(
  */
 function routedResource(req: Req): ReturnType<typeof iamDefaultResource> {
   const resource = iamDefaultResource(req.path)
-  if (resource.type === resource.type.toLowerCase()) return resource
+  // SECURITY: `/admin` under `app.use('/admin', mw)` has the path `/` below the mount: the mount's own index page, not
+  // the home page, whose type `root` a grant for one area's index would open for every other area's.
+  const belowMount = typeof req.baseUrl === 'string' && req.baseUrl !== '' && req.baseUrl !== '/'
+  if (resource.type === resource.type.toLowerCase() && !(belowMount && resource.type === 'root')) return resource
   return { attributes: {}, id: undefined, type: IAM_UNKNOWN_RESOURCE }
 }
 

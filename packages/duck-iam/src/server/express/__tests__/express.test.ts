@@ -2686,3 +2686,68 @@ describe('an onError on an admin write that failed', () => {
     expect(res.writableEnded).toBe(true)
   })
 })
+
+// SECURITY: a request with no `req.path` was read as `/`, the type `root`, so a user who may read the home page passed
+// the middleware for whatever the request named. It is refused.
+describe('iamAccessMiddleware (express) on a request with no path', () => {
+  it('refuses it, rather than checking the type root', async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    const res = makeRes()
+    const next = vi.fn()
+    await iamAccessMiddleware(engine, { getUserId: () => 'user-editor' })(
+      { method: 'GET' } as never,
+      res as never,
+      next,
+    )
+    expect(next).not.toHaveBeenCalled()
+    expect(can.mock.calls.map((c) => c[2]?.type)).not.toContain('root')
+  })
+})
+
+// The default answers called `res.status(...).json(...)`, which a plain `node:http` response lacks, so a denied request
+// threw inside the gate and was never answered.
+describe('the Express gates on a plain node:http response', () => {
+  it.each([
+    ['a 401 with no user', null, 401, 'Unauthorized'],
+    ['a 403 on a deny', 'user-viewer', 403, 'Forbidden'],
+  ])('answer %s with a JSON body', async (_label, user, status, error) => {
+    const res = new ExpressLikeResponse()
+    Reflect.set(res, 'status', undefined)
+    Reflect.set(res, 'json', undefined)
+    const next = vi.fn()
+    const guard = iamGuard(makeEngine(), 'delete', 'post', { getUserId: () => user })
+    await callOnRoute(guard, { method: 'DELETE', params: { id: '1' }, path: '/post/1' }, res, next)
+    expect(next).not.toHaveBeenCalled()
+    expect(res.refused).toEqual([])
+    expect(await res.sent()).toEqual({ body: JSON.stringify({ error }), status })
+  })
+})
+
+// SECURITY: under `app.use('/admin', mw)` a request for `/admin` itself has the path `/` below the mount, read as the
+// type `root`, the home page's, so a grant on one area's index page opened every other area's.
+describe('iamAccessMiddleware (express) on the index page of a mount', () => {
+  it('refuses it, rather than checking the type root', async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    const next = vi.fn()
+    await iamAccessMiddleware(engine, { getUserId: () => 'user-editor' })(
+      { baseUrl: '/admin', method: 'GET', path: '/' } as never,
+      makeRes() as never,
+      next,
+    )
+    expect(next).not.toHaveBeenCalled()
+    expect(can.mock.calls.map((c) => c[2]?.type)).not.toContain('root')
+  })
+
+  it('control: the app root is still the type root', async () => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    await iamAccessMiddleware(engine, { getUserId: () => 'user-editor' })(
+      { baseUrl: '', method: 'GET', path: '/' } as never,
+      makeRes() as never,
+      vi.fn(),
+    )
+    expect(can.mock.calls.map((c) => c[2]?.type)).toEqual(['root'])
+  })
+})

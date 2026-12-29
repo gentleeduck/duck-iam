@@ -68,7 +68,10 @@ export interface IPathResource {
  * segments.
  */
 export function resourceOfPath(pathname: string | undefined, skip: number): IPathResource {
-  const raw = typeof pathname === 'string' ? pathname : '/'
+  // SECURITY: a request with no path to read is refused. Read as `/`, it was the type `root`, so a user who may read
+  // the home page passed for whatever the request named.
+  if (typeof pathname !== 'string') return { attributes: {}, id: undefined, type: IAM_RESERVED_REFUSAL }
+  const raw = pathname
   if (pathIsAmbiguous(raw)) {
     return { attributes: {}, id: undefined, type: IAM_RESERVED_REFUSAL }
   }
@@ -76,5 +79,7 @@ export function resourceOfPath(pathname: string | undefined, skip: number): IPat
   if (parts.some((segment) => segment.includes('%'))) {
     return { attributes: {}, id: undefined, type: IAM_RESERVED_REFUSAL }
   }
-  return { attributes: {}, id: parts[skip + 1], type: parts[skip] ?? 'root' }
+  // SECURITY: the empty path below a mount point is the mount's own index page, as `/admin` under `app.use('/admin/*')`.
+  // Read as `root`, the home page's type, a grant on one area's index opened every other area's, so it is refused.
+  return { attributes: {}, id: parts[skip + 1], type: parts[skip] ?? (skip === 0 ? 'root' : IAM_RESERVED_REFUSAL) }
 }

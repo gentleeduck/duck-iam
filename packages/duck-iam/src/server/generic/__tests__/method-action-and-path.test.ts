@@ -67,7 +67,11 @@ describe('iamDefaultResource', () => {
 
   it('an empty path is the root resource', () => {
     expect(iamDefaultResource('/').type).toBe('root')
-    expect(iamDefaultResource(undefined).type).toBe('root')
+  })
+
+  // SECURITY: read as `/`, a request with no path was the type `root`, the home page's.
+  it('a request with no path is refused, not read as the root', () => {
+    expect(iamDefaultResource(undefined).type).toBe(IAM_UNKNOWN_RESOURCE)
   })
 
   it('a traversal is refused rather than resolved', () => {

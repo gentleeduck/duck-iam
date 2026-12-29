@@ -496,8 +496,11 @@ describe('iamAccessMiddleware under a mount point (hono)', () => {
     expect(await checked(on, '/api/admin/1')).toBe('api/admin')
   })
 
-  it('the mount point itself is the root, as `/api` is below app.use("/api") in Express', async () => {
-    expect(await checked((mw) => new Hono().use('/api/*', mw).get('/api', ok), '/api')).toBe('root/undefined')
+  // SECURITY: read as `root`, the home page's type, a grant on one area's index page opened every other area's.
+  it('the mount point itself is refused, not read as the root', async () => {
+    expect(await checked((mw) => new Hono().use('/api/*', mw).get('/api', ok), '/api')).toBe(
+      `${IAM_UNKNOWN_RESOURCE}/undefined`,
+    )
   })
 
   it('a middleware the app wraps in its own function keeps the mount point', async () => {
