@@ -1001,7 +1001,12 @@ describe("the production guide's hook set sends ids only", () => {
     const block = text.slice(text.indexOf('```ts', i), text.indexOf('```\n', text.indexOf('```ts', i) + 5))
     expect(block).not.toMatch(/extra: \{ req \}|kind: 'deny', req,/)
     expect(block).toContain('subjectId: req.subject.id,')
-    expect(block).toContain('tags: { action: req.action, resource: req.resource.type },')
+    expect(block).toContain('tags: { action: req.action, resource: req.resource?.type },')
+    // A check with no resource reaches the hooks, an acting session is logged with its operator, and a deny the
+    // engine made without evaluating, which a permissions() batch reports to onDeny, says so.
+    expect(block).toContain('resource: { type: req.resource?.type, id: req.resource?.id },')
+    expect(block).toContain('operatorId: req.subject.attributes.operatorId ?? null,')
+    expect(block).toContain('failure: decision.failure,')
     expect(text).toContain(
       'It holds the subject with its stored attributes, the resource with its attributes, and the\nenvironment',
     )

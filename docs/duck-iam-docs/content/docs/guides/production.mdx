@@ -252,17 +252,21 @@ const engine = new IamEngine({
     onError: (err, req) =>
       sentry.captureException(err, {
         user: { id: req.subject.id },
-        tags: { action: req.action, resource: req.resource.type },
+        tags: { action: req.action, resource: req.resource?.type },
       }),
     onPolicyError: (err, policyId) => sentry.captureException(err, { extra: { policyId } }),
     onDeny: (req, decision) =>
       auditLog.write({
         kind: 'deny',
         subjectId: req.subject.id,
+        // The operator behind an impersonation, as the auth bridge projects it.
+        operatorId: req.subject.attributes.operatorId ?? null,
         action: req.action,
-        resource: { type: req.resource.type, id: req.resource.id },
+        resource: { type: req.resource?.type, id: req.resource?.id },
         scope: req.scope,
         reason: decision.reason,
+        // Set when nothing was evaluated, such as an adapter outage.
+        failure: decision.failure,
       }),
     onMetrics: (event) => metrics.record(event),
     afterEvaluate: (req, decision) => {
@@ -293,8 +297,13 @@ subject id, `'resolution'` for a person who could not be loaded. The request its
 It holds the subject with its stored attributes, the resource with its attributes, and the
 environment, which carries the IP address and the user agent. Copy out the ids you need, as the
 hook set above does, rather than writing the whole request to a log or an error tracker. `onError` is
-needed for the checks denied because the policies could not be loaded or a `beforeEvaluate` hook
-threw: those never reach `onDeny`. Add `onMetrics` if you also want
+needed for the checks of `can()`, `check()` and `authorize()` denied because the policies could not
+be loaded or a `beforeEvaluate` hook threw: those never reach `onDeny`. A `permissions()` batch
+reports each such check to `afterEvaluate` and `onDeny` as well, with `failure` set, and so do the
+three methods when the subject could not be loaded. The hook set above writes `failure` into the
+row, so an outage does not read as a run of refusals. A request with no resource reaches the hooks
+too, which is why it reads `req.resource?.type`. `operatorId` is the operator behind an
+impersonation, which the [auth bridge](/duck-iam/guides/auth-bridge#impersonation) projects. Add `onMetrics` if you also want
 `durationMs`/`mode`/`failOpen` on the same event, or run the audited surface in development mode
 deliberately if policy/rule attribution is required.
 </Callout>
