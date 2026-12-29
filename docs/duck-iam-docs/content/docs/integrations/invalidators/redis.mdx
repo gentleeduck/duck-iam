@@ -265,6 +265,8 @@ Signature comparison goes through `timingSafeEqual` from `node:crypto`, with a l
 
 The same shape without `payload.channel`. Refused by default. `acceptLegacyUnboundEnvelopes: true` accepts it, and re-opens exactly the cross-tenant hole described above - knowingly, for the middle of a rolling upgrade, where a v1 node's invalidations would otherwise be dropped and a dropped invalidation is a cache honouring a revoked grant until its TTL. It warns once per channel at construction while it is on, and the warning is gated on a `secret` being set: with no secret there is no signature to unbind and the flag changes nothing. Turn it off once every node publishes v2.
 
+The flag lets new nodes hear old ones, not the other way round. With a `secret`, 5.10 and later publish only v2, and a node on 5.0 to 5.9 reads only v1, so an old node drops every envelope a new node sends, reporting `unsigned message with secret configured`. It misses each revoke made on a new node, up to its `cacheTTL` each, for as long as it runs. A stop at 5.10 on the way does not help, since 5.10 publishes only v2 too. Give the old nodes a short `cacheTTL` for the rollout, or replace them all at once.
+
 ### Legacy unsigned envelope (`secret` omitted or `null`)
 
 ```json
@@ -470,8 +472,8 @@ The hook replaces the console warning rather than doubling it. Read the reason, 
 
 | Reason class | Action |
 | --- | --- |
-| Either `without secret configured`, or `unsigned message with secret configured` | The fleet is split mid-rollout. Finish it now - every node is serving up to one `cacheTTL` of stale allow. |
-| `v:1 envelope is not channel-bound` | Old nodes remain. Finish the upgrade, or set `acceptLegacyUnboundEnvelopes: true` on the new nodes for the duration and remove it after. |
+| Either `without secret configured`, or `unsigned message with secret configured` | The fleet is split mid-rollout of a secret, or, for `unsigned message with secret configured`, nodes on 5.0 to 5.9 remain, which cannot read what a newer node sends. Finish the rollout now - every node is serving up to one `cacheTTL` of stale allow. |
+| `v:1 envelope is not channel-bound` | Old nodes remain. Finish the upgrade, or set `acceptLegacyUnboundEnvelopes: true` on the new nodes for the duration and remove it after. That lets the new nodes hear the old ones, but the old nodes still miss every revoke a new node makes: give them a short `cacheTTL` until they are gone. |
 | `replay window exceeded` | Check clock skew across replicas before suspecting the network. |
 | `replayed envelope (this signature was already applied)` | Somebody repeats captured messages, or something between the nodes delivers each one twice. Nothing is applied twice. A node on 6.0.0 or older also causes it when it publishes one event twice in the same millisecond, and then the second one was real: upgrade that node. So does a 6.0.0 node whose `client` keeps a listener per subscribe attempt, as this page's ioredis wrapper did, after a retried subscribe: use the wrapper above. |
 | `signature mismatch` in volume | A half-applied secret rotation, or somebody is publishing to your channel. |
@@ -591,7 +593,7 @@ Returns an invalidator bound to the resolved channel. For an engine whose roles 
 | `onPublishError` | `(err: Error, channel: string) => void` | rate-limited `console.warn` | Called when `client.publish` throws **or rejects**. Receives the effective channel |
 | `onSubscribeError` | `(err: Error, channel: string) => void` | `console.warn` on every failed attempt | Called when `client.subscribe` throws or rejects. Page on this |
 | `onMessageDropped` | `(reason: string, channel: string, suppressed: number) => void` | rate-limited `console.warn` | An inbound message was refused. Coalesced to one call per 60 s per invalidator and kind |
-| `acceptLegacyUnboundEnvelopes` | `boolean` | `false` | Accept pre-v2, channel-unbound envelopes during a rolling upgrade. Turn it off after |
+| `acceptLegacyUnboundEnvelopes` | `boolean` | `false` | Accept pre-v2, channel-unbound envelopes during a rolling upgrade. It lets this node hear nodes on 5.0 to 5.9, not them hear it. Turn it off after |
 
 ### `IamRedisInvalidator.IPubSubLike`
 
