@@ -205,3 +205,56 @@ describe('malformed input is reported, never thrown', () => {
     ).not.toThrow()
   })
 })
+
+// When.role and When.roles write `subject.roles` `contains` and `in` leaves. One on a role nothing declares never holds,
+// so a deny on a banned role, mistyped, let the banned user through.
+describe('a condition on a role outside the declared vocabulary', () => {
+  const denyWhen = (conditions: unknown) => ({
+    algorithm: 'deny-overrides',
+    id: 'p-bans',
+    name: 'bans',
+    rules: [
+      { actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'r-allow', priority: 0, resources: ['post'] },
+      { actions: ['*'], conditions, effect: 'deny', id: 'r-deny', priority: 10, resources: ['post'] },
+    ],
+  })
+
+  it.each([
+    ['When.role', { all: [{ field: 'subject.roles', operator: 'contains', value: 'editor ' }] }, 'all[0]'],
+    ['When.roles', { all: [{ field: 'subject.roles', operator: 'in', value: ['viewer', 'Editor'] }] }, 'all[0]'],
+    [
+      'a nested group',
+      {
+        any: [
+          { field: 'subject.id', operator: 'eq', value: 'x' },
+          { all: [{ field: 'subject.roles', operator: 'contains', value: 'banned' }] },
+        ],
+      },
+      'any[1].all[0]',
+    ],
+  ])('is reported in %s', (_, conditions, at) => {
+    const result = access.validatePolicy(denyWhen(conditions) as never)
+    expect({ paths: vocabularyIssues(result), valid: result.valid }).toEqual({
+      paths: [`rules[1].conditions.${at}.value`],
+      valid: false,
+    })
+  })
+
+  it('CONTROL: declared roles and a role read from the request are clean', () => {
+    for (const conditions of [
+      { all: [{ field: 'subject.roles', operator: 'contains', value: 'editor' }] },
+      { all: [{ field: 'subject.roles', operator: 'in', value: ['viewer', 'editor'] }] },
+      { all: [{ field: 'subject.roles', operator: 'contains', value: '$resource.attributes.role' }] },
+    ]) {
+      const result = access.validatePolicy(denyWhen(conditions) as never)
+      expect({ paths: vocabularyIssues(result), valid: result.valid }).toEqual({ paths: [], valid: true })
+    }
+  })
+
+  it('CONTROL: without a declared vocabulary nothing is reported', () => {
+    const result = validatePolicy(
+      denyWhen({ all: [{ field: 'subject.roles', operator: 'contains', value: 'banned' }] }),
+    )
+    expect(result.valid).toBe(true)
+  })
+})

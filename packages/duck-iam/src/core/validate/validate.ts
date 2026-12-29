@@ -1,4 +1,5 @@
 import { textListProblem } from '../../shared/text-list'
+import { MAX_CONDITION_DEPTH } from '../conditions/conditions.libs'
 import { toErrorText } from '../errors/normalize'
 import { IAM_RBAC_CONDITION_DEPTH, MAX_INHERITANCE_DEPTH } from '../rbac'
 import { IAM_RBAC_POLICY_ID, roleProblem } from '../rbac/rbac.libs'
@@ -367,16 +368,63 @@ function checkDeclaredVocabulary(
     check(rule.resources, 'resource', declared.resources, `rules[${i}]`)
   }
 
+  // Roles are matched by equality, never by pattern: `policyApplies` tests `targets.roles.includes`, and a condition
+  // compares text. A condition on a role nothing declares, as `w.role('banned ')` writes, never holds, so a deny
+  // written with it never fires.
+  const roles = declared.roles
+  if (roles !== undefined && roles.length > 0) {
+    for (const [i, rule] of (Array.isArray(p.rules) ? p.rules : []).entries()) {
+      if (!isPlainObject(rule)) continue
+      checkConditionRoles(rule.conditions, `rules[${i}].conditions`, roles, issues, 0)
+    }
+  }
+
   const targets = p.targets
   if (!isPlainObject(targets)) return
   check(targets.actions, 'action', declared.actions, 'targets')
   check(targets.resources, 'resource', declared.resources, 'targets')
-  // Roles are matched by equality, never by pattern: `policyApplies` tests `targets.roles.includes`.
-  const roles = declared.roles
   if (roles === undefined || roles.length === 0 || !isStringArray(targets.roles)) return
   for (const [i, role] of targets.roles.entries()) {
     if (roles.includes(role)) continue
     unreachable(role, 'role', roles, `targets.roles[${i}]`)
+  }
+}
+
+/**
+ * Flags a `subject.roles` `contains` or `in` condition, as `When.role` and `When.roles` write them, on a role outside
+ * the config vocabulary. A `$` value of `contains` is read from the request, so it is left alone.
+ */
+function checkConditionRoles(
+  item: unknown,
+  path: string,
+  roles: readonly string[],
+  issues: IamValidate.IIssue[],
+  depth: number,
+): void {
+  // A group past the depth limit is refused by the shape check already.
+  if (!isPlainObject(item) || depth >= MAX_CONDITION_DEPTH) return
+  if (item.field === 'subject.roles') {
+    const named =
+      item.operator === 'contains' && typeof item.value === 'string' && !item.value.startsWith('$')
+        ? [item.value]
+        : item.operator === 'in' && isStringArray(item.value)
+          ? item.value
+          : []
+    const outside = named.find((role) => !roles.includes(role))
+    if (outside === undefined) return
+    issues.push({
+      type: 'error',
+      code: 'UNREACHABLE_TARGET',
+      message: `Condition role "${outside}" is outside the config vocabulary, so the condition never holds for it. Declared roles: ${roles.map((r) => `"${r}"`).join(', ')}.`,
+      path: `${path}.value`,
+    })
+    return
+  }
+  for (const key of ['all', 'any', 'none'] as const) {
+    const list = item[key]
+    if (!Array.isArray(list)) continue
+    for (const [i, child] of list.entries())
+      checkConditionRoles(child, `${path}.${key}[${i}]`, roles, issues, depth + 1)
   }
 }
 
