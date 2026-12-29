@@ -482,7 +482,24 @@ A `__proto__` key inside a stored bag is refused rather than read past, and a ro
   `getSubjectAttributes` throws `IAM_ATTRIBUTES_CORRUPT` (`meta: { adapter: 'redis', subjectId, reason: 'parse-failed' | 'not-object' }`) when the stored string will not parse or parses to a non-object - including a stored `__proto__`-keyed object, which `iamNarrowAttributes` also refuses. Returning `{}` would silently strip every ABAC condition and flip decisions with no operator signal. The engine routes the throw through `onError`, fails closed with a deny, and records it on `onMetrics`. A missing key is still an ordinary `{}`. Since 2.1.0.
 </Callout>
 
-`setSubjectAttributes` is the one path that tolerates a corrupt blob: it reports it through `onPolicyError` and merges onto `{}`, so an operator can always overwrite a broken key. It tolerates nothing else. When the `GET` fails for another reason, such as a dropped connection, the call rejects with the driver's error and nothing is written, because merging onto `{}` would delete every key the patch does not name.
+`setSubjectAttributes` repairs a corrupt blob only when it can keep what still reads. The blob must parse, with no key given twice, and hold an object, and the write must name each key that does not read; the keys that do are kept, a `suspended` among them. Any other write onto a corrupt blob throws `IAM_ATTRIBUTES_CORRUPT` and writes nothing. The blob is reported through `onPolicyError` either way. Repair such a row by hand, with a `SET` of the whole bag on `${p}attrs:<id>`, then call `engine.cache.invalidateSubject(id)`. Up to 6.0.0 a write merged onto `{}`, so the next write of any key dropped a `suspended` beside the broken key, and the subject was let in. A store 6.0.0 wrote to can hold such blobs, since 6.0.0 stored a value nested deeper than an attribute may go when untyped code passed one. To find them, read every subject's attributes through the adapter and note the ones that throw:
+
+```ts
+import { Redis } from 'ioredis'
+import { IamRedisAdapter } from '@gentleduck/iam/adapters/redis'
+
+const redis = new Redis()
+const prefix = 'iam:' // your keyPrefix
+const adapter = new IamRedisAdapter({ client: redis, keyPrefix: prefix, onPolicyError: () => {} })
+for await (const keys of redis.scanStream({ match: `${prefix}attrs:*` })) {
+  for (const key of keys as string[]) {
+    const subjectId = key.slice(`${prefix}attrs:`.length)
+    await adapter.getSubjectAttributes(subjectId).catch((err) => console.log(JSON.stringify(subjectId), err.code))
+  }
+}
+```
+
+A blob that cannot be read is not a corrupt one. When the `GET` fails for another reason, such as a dropped connection, the call rejects with the driver's error and nothing is written, because merging onto `{}` would delete every key the patch does not name.
 
 It also guards its own argument: a non-object `attrs`, one carrying a `__proto__` own key, or one holding a value JSON would give back as another, throws `IAM_ATTRIBUTES_INVALID` (`meta: { adapter: 'redis', subjectId, reason: 'not-object' | 'not-plain' | 'forbidden-key' | 'not-storable' | 'not-finite', got?, key? }`) rather than spreading a string into per-character keys or storing `null` for `Infinity`.
 
