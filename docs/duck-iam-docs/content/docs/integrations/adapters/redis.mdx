@@ -357,12 +357,14 @@ Redis commands are individually atomic; the adapter groups nothing into `MULTI`.
 | `updateAssignmentScope` | `HGET` on the role, one `EVAL`, then `HGET` again, and `SREM` when the role went meanwhile; refused without `eval` | yes |
 | `deleteRole` | `HDEL`, then `HGETALL` + one `EVAL` per role that inherited it (`HGET` + `HSET` without `eval`, or after an `EVAL` the server refuses, and `HGET` + `HDEL` when that `HSET` created the row), then `SCAN` on each master (or the client's `keys`) + per-key `SMEMBERS`/`SREM` | no: the role goes first, then the `inherits` edges, then the grants. With `+eval` each edge goes by compare-and-set |
 | `getSubjectAttributes` | one `GET` | yes |
-| `setSubjectAttributes` | `GET`, merge in JavaScript, `SET` | **no**: read-modify-write |
+| `setSubjectAttributes` | with `eval`, `GET`, merge in JavaScript, then one `EVAL` that sets the merge only while the key holds what was read, all again when it does not, five times at most; without, `GET`, merge, `SET` | yes with `eval`, a compare-and-set; without, **no**: read-modify-write |
 
 On an ioredis `Cluster` that reads from replicas, the `HGET`, `HGETALL`, `SMEMBERS` and `GET` in the `assignRole`, `revokeRole`, `deleteRole` and `setSubjectAttributes` rows go to the master, as `EVAL` of a one-line script. See [Reading from replicas](#reading-from-replicas).
 
 <Callout tone="warning" title="`setSubjectAttributes` can lose a concurrent write">
-  The merge is `{ ...existing, ...attrs }` computed between a `GET` and a `SET`, so two concurrent patches to the same subject can leave only one of them. Use a Lua script or `WATCH`/`MULTI`/`EXEC` against `${p}attrs:${subjectId}` if you patch attributes under contention.
+  With `eval`, the merge is a compare-and-set. The adapter reads the bag, merges `{ ...existing, ...attrs }` in JavaScript, and a script writes the merge only while the key still holds what was read. When another write landed in between, the merge is built again from the new bag, five times at most, and then the call throws a plain `Error` with nothing written. Without `eval`, or once the server has refused `EVAL`, the merge is a `GET` and a `SET`, with the bag read again just before the `SET`: a write that lands between the two is overwritten, a suspension set by another writer included. The adapter warns once through `console.warn` when the server refuses `EVAL`, and keeps to `GET` and `SET` until the process restarts, so grant the Redis user `+eval` and restart. A Lua script or `WATCH`/`MULTI`/`EXEC` of your own against `${p}attrs:${subjectId}` does not close that race, since the adapter's own merge does not take part in it. Up to 6.0.0 the merge was always a `GET` and a `SET`.
+
+  A write to the store made outside `engine.admin`, such as your own script, needs `engine.cache.invalidateSubject(id)` after it, or the engine answers from the bag it cached until `cacheTTL`.
 </Callout>
 
 Connection failures surface on every read and on every write: they reject with the driver's error rather than degrading to `[]`, `null` or a reported success.
