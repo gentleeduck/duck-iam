@@ -309,6 +309,22 @@ export function runAdapterCompliance(
         if (supports.getSubjectScopedRoles) expect(await requireScoped(a)('user-2')).toEqual([])
       })
 
+      // SECURITY: the grants are deleted, not only hidden. An adapter that kept them and left them out of its reads with
+      // a join on the roles table passed the clause above, and saving the role id again gave it back to every holder.
+      it('a role saved again after its delete is held by nobody it was granted to', async () => {
+        const a = await seeded(factory)
+        await a.assignRole('user-1', 'editor')
+        await a.assignRole('user-1', 'editor', 'org-1')
+        await a.assignRole('user-2', 'editor', 'org-1')
+        await a.deleteRole('editor')
+        await a.saveRole(sampleRole)
+        expect(await a.getSubjectRoles('user-1')).toEqual([])
+        if (supports.getSubjectScopedRoles) {
+          expect(await requireScoped(a)('user-1')).toEqual([])
+          expect(await requireScoped(a)('user-2')).toEqual([])
+        }
+      })
+
       // The other thing that names a role id. An edge left behind is `DANGLING_INHERIT`, which `validateRoles`
       // calls an error, and it re-attaches every holder of the child to whatever is recreated under the id.
       it('deleting a role drops the inherits edges that named it', async () => {
