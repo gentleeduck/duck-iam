@@ -615,7 +615,8 @@ describe('IamHttpAdapter I/O failure handling', () => {
       ["fetch's name that does not resolve for now", () => fetchFailed(withCode('EAI_AGAIN'))],
     ])('%s: the write is sent again, up to the budget', async (_what, err) => {
       const { count, fetch } = failingFetch(err)
-      const adapter = new IamHttpAdapter<A, R, Ro, S>({ ...BASE, backoffMs: 1, fetch, retries: 2, timeoutMs: 0 })
+      // A write is tried again only within its `timeoutMs`; with `0` it is tried once.
+      const adapter = new IamHttpAdapter<A, R, Ro, S>({ ...BASE, backoffMs: 1, fetch, retries: 2, timeoutMs: 5_000 })
       await expect(adapter.revokeRole('alice', 'viewer')).rejects.toBeInstanceOf(Error)
       expect(count()).toBe(3)
     })
@@ -634,7 +635,7 @@ describe('IamHttpAdapter I/O failure handling', () => {
         fetch,
         headers,
         retries: 2,
-        timeoutMs: 0,
+        timeoutMs: 5_000,
       })
       await adapter.saveRole(role)
       expect({ asked, sent: (fetch as unknown as { mock: { calls: unknown[] } }).mock.calls.length }).toEqual({

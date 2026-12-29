@@ -482,9 +482,10 @@ export namespace IamHttp {
      * Retry attempts on transient failures (5xx, network errors, timeouts); 4xx is never retried. Defaults to `2`.
      * SECURITY: a write is sent again only when it cannot have reached the server: a refused connection, or a name that
      * does not resolve. Once any status has come back, a 5xx included, or after a cut connection or a timeout, it is
-     * not, since a second copy could land after a later write. Nor is one tried again once `timeoutMs` has passed
-     * since the call began, as admin writes carry no signal and the engine has most likely reported it failed by then.
-     * A read stops trying, its backoff included, once the caller's signal aborts.
+     * not, since a second copy could land after a later write. A write has one `timeoutMs` for all its tries, from
+     * the call's start, and nothing goes out past it, as admin writes carry no signal and the engine has most likely
+     * reported it failed by then; with `timeoutMs: 0` a write is tried once. A read stops trying, its backoff
+     * included, once the caller's signal aborts.
      */
     retries?: number
     /** Base backoff in ms: retry N waits `backoffMs * 2^(N-1)` (capped at 60 s) plus jitter. Defaults to `100`. */
@@ -1062,12 +1063,14 @@ export class IamHttpAdapter<
     // The caller's own signal ended the call, such as the engine's `adapterTimeoutMs`: trying again cannot help, since
     // the signal stays aborted.
     const callerGaveUp = (): boolean => readOpts?.signal?.aborted === true
-    // SECURITY: admin writes carry no signal, so a write is not tried again once `timeoutMs` has passed since the call
-    // began: by then the engine, whose `adapterTimeoutMs` is 5 s too by default, has most likely reported it failed. A
-    // write whose `headers()` hung past `timeoutMs` was tried again after the backoff, went out after that report, and
-    // could land after the caller's revoke.
-    const started = isWrite && this._timeoutMs > 0 ? iamSteadyNow() : 0
-    const pastDeadline = (): boolean => isWrite && this._timeoutMs > 0 && iamSteadyNow() - started >= this._timeoutMs
+    // SECURITY: admin writes carry no signal, so a write has one deadline, `timeoutMs` from the call's start, across all
+    // its tries: by then the engine, whose `adapterTimeoutMs` is 5 s too by default, has most likely reported it failed.
+    // A write whose `headers()` hung past `timeoutMs` was tried again after the backoff with a whole `timeoutMs` of its
+    // own, went out after that report, and could land after the caller's revoke. With `timeoutMs: 0` nothing bounds a
+    // write, so it is tried once.
+    const deadline = isWrite && this._timeoutMs > 0 ? iamSteadyNow() + this._timeoutMs : undefined
+    const tries = isWrite && deadline === undefined ? 0 : this._retries
+    const pastDeadline = (): boolean => deadline !== undefined && iamSteadyNow() >= deadline
     const giveUp = (err: unknown): never => {
       this._onCircuitFailure(probe)
       throw this._safe(err)
@@ -1075,15 +1078,15 @@ export class IamHttpAdapter<
 
     let attempt = 0
     let lastError: unknown
-    while (attempt <= this._retries) {
+    while (attempt <= tries) {
       let answer: IAnswer<T>
       try {
-        answer = await this._fetchOnce(path, init, readOpts, read)
+        answer = await this._fetchOnce(path, init, readOpts, read, deadline)
       } catch (err) {
         // No status below 500 came back in time, so this counts against the server, whoever gave up.
         lastError = err
         const again = isTransientError(err) && (!isWrite || neverSent(err))
-        if (!again || attempt === this._retries || callerGaveUp() || pastDeadline()) giveUp(err)
+        if (!again || attempt === tries || callerGaveUp() || pastDeadline()) giveUp(err)
         await this._backoff(attempt++, readOpts?.signal)
         // A backoff that ends after the caller gave up, or past a write's deadline, sends nothing more.
         if (callerGaveUp() || pastDeadline()) giveUp(err)
@@ -1093,7 +1096,7 @@ export class IamHttpAdapter<
       // up, the status counts as the server's answer, as it did before the body was part of the attempt.
       if (answer.kind === 'cut' && !isWrite && !callerGaveUp()) {
         lastError = answer.error
-        if (attempt === this._retries) giveUp(answer.error)
+        if (attempt === tries) giveUp(answer.error)
         await this._backoff(attempt++, readOpts?.signal)
         if (callerGaveUp()) giveUp(answer.error)
         continue
@@ -1138,8 +1141,9 @@ export class IamHttpAdapter<
   }
 
   /**
-   * One attempt: the request and the read of its answer, both inside `timeoutMs`. A failure before the server sends a
-   * status below 500 throws; anything after it is returned, a body cut off by the timeout or the network included.
+   * One attempt: the request and the read of its answer, both inside `timeoutMs`, or, for a write, inside what is left
+   * of it at `deadline` on the steady clock. A failure before the server sends a status below 500 throws; anything
+   * after it is returned, a body cut off by the timeout or the network included.
    * NOTE: the timer stays armed until `read` is done, so a server that sends its headers and then stalls is aborted at
    * `timeoutMs` and retried, rather than held until the engine's `adapterTimeoutMs`. Each step is raced against the
    * signal, so this holds when `fetch` does not end the request on an abort; see {@link untilAborted}.
@@ -1149,11 +1153,12 @@ export class IamHttpAdapter<
     init: IHttpInit | undefined,
     readOpts: IamAdapter.IReadOptions | undefined,
     read: IReader<T>,
+    deadline?: number,
   ): Promise<IAnswer<T>> {
     // SECURITY: the timeout and the caller's signal come before `headers()`. Set up after it, a token source that never
     // answered held the half-open probe, and the breaker refused every check as `half-open-busy` until it did, long
     // after the server was back. A call whose signal ends first is refused, and nothing is sent.
-    const timeout = this._timeout()
+    const timeout = this._timeout(deadline)
     const controllers = [readOpts?.signal, timeout.signal].filter((s): s is AbortSignal => !!s)
     const signal = anySignal(controllers)
     try {
@@ -1163,6 +1168,8 @@ export class IamHttpAdapter<
         const given = typeof this._headers === 'function' ? this._headers() : (this._headers ?? {})
         own = sendableHeaders(await untilAborted(Promise.resolve(given), signal))
         if (signal?.aborted) throw signal.reason
+        // Once more on the clock, for a timer that has not run yet, as when `headers()` held the event loop.
+        if (deadline !== undefined && iamSteadyNow() >= deadline) throw this._timedOut()
       } catch (err) {
         // Nothing has gone out yet, so even a write may be tried again.
         throw notSent(err)
@@ -1223,14 +1230,17 @@ export class IamHttpAdapter<
   }
 
   /** Per-request timeout signal; `clear` must run once the request and the read of its body settle. */
-  private _timeout(): { signal?: AbortSignal; clear: () => void } {
+  private _timeout(deadline: number | undefined): { signal?: AbortSignal; clear: () => void } {
     if (this._timeoutMs <= 0) return { clear: () => {} }
     const ctrl = new AbortController()
-    const timer = setTimeout(
-      () => ctrl.abort(makeTransient(new Error(`IamHttpAdapter request timed out after ${this._timeoutMs}ms`))),
-      this._timeoutMs,
-    )
+    const ms = deadline === undefined ? this._timeoutMs : Math.max(0, deadline - iamSteadyNow())
+    const timer = setTimeout(() => ctrl.abort(this._timedOut()), ms)
     return { signal: ctrl.signal, clear: () => clearTimeout(timer) }
+  }
+
+  /** The error a request that ran out of `timeoutMs` ends with: transient, so a read is tried again. */
+  private _timedOut(): Error {
+    return makeTransient(new Error(`IamHttpAdapter request timed out after ${this._timeoutMs}ms`))
   }
 
   /** Lists every policy via `GET /policies`. */

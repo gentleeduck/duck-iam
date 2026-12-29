@@ -132,6 +132,94 @@ describe('IamHttpAdapter write retries and the time a caller waits', () => {
     expect(fetch).toHaveBeenCalledTimes(2)
   })
 
+  const refused = () => Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })
+
+  // Each try had a whole timeoutMs of its own, so a second try whose headers() answered past the call's deadline
+  // still went out.
+  it('does not send a second try whose headers() answers after the deadline of the whole call', async () => {
+    let headerCalls = 0
+    const fetch = vi.fn(async () => {
+      // Refused, but only after 30 ms of the call's 60.
+      await new Promise((r) => setTimeout(r, 30))
+      throw refused()
+    })
+    const adapter = new IamHttpAdapter({
+      backoffMs: 1,
+      baseUrl: 'https://api.example.com',
+      fetch,
+      headers: async () => {
+        headerCalls++
+        // The second try's token comes 40 ms on: within a timeoutMs of its own, past the call's.
+        if (headerCalls === 2) await new Promise((r) => setTimeout(r, 40))
+        return {}
+      },
+      retries: 2,
+      timeoutMs: 60,
+    })
+    await expect(adapter.assignRole('u', 'admin')).rejects.toThrow()
+    await new Promise((r) => setTimeout(r, 60))
+    expect(headerCalls).toBe(2)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not send a try whose headers() held the event loop past the deadline', async () => {
+    let headerCalls = 0
+    const fetch = vi.fn(async () => {
+      throw refused()
+    })
+    const adapter = new IamHttpAdapter({
+      backoffMs: 1,
+      baseUrl: 'https://api.example.com',
+      fetch,
+      headers: () => {
+        headerCalls++
+        if (headerCalls === 2) {
+          // No timer runs while this spins, so only the clock can tell the deadline has passed.
+          const until = performance.now() + 40
+          while (performance.now() < until) {}
+        }
+        return {}
+      },
+      retries: 2,
+      timeoutMs: 30,
+    })
+    await expect(adapter.assignRole('u', 'admin')).rejects.toThrow('timed out after 30ms')
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('tries a write once with timeoutMs 0, since nothing bounds it', async () => {
+    const fetch = vi.fn(async () => {
+      throw refused()
+    })
+    const adapter = new IamHttpAdapter({
+      backoffMs: 1,
+      baseUrl: 'https://api.example.com',
+      fetch,
+      retries: 2,
+      timeoutMs: 0,
+    })
+    await expect(adapter.assignRole('u', 'admin')).rejects.toThrow('fetch failed')
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('CONTROL: still tries a read again with timeoutMs 0', async () => {
+    let calls = 0
+    const fetch = vi.fn(async () => {
+      calls++
+      if (calls === 1) throw refused()
+      return Response.json([])
+    })
+    const adapter = new IamHttpAdapter({
+      backoffMs: 1,
+      baseUrl: 'https://api.example.com',
+      fetch,
+      retries: 2,
+      timeoutMs: 0,
+    })
+    expect(await adapter.listPolicies()).toEqual([])
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
   it('ends the backoff when the caller gives up, and sends nothing more', async () => {
     let calls = 0
     const fetch = vi.fn(async () => {
