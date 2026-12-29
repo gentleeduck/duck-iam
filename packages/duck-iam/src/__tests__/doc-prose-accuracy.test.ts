@@ -1090,7 +1090,20 @@ describe('the course samples check the status a body sets', () => {
     }
     const create = writers.find((code) => code.includes("app.post('/teams/:team/documents'")) ?? ''
     expect(create).toContain("bodyStatus(req.body, ['draft', 'published'])")
-    expect(create.indexOf('bodyStatus(req.body')).toBeLessThan(create.indexOf("can('create'"))
+    expect(create.indexOf("can.with('create'")).toBeGreaterThan(-1)
+    expect(create.indexOf('bodyStatus(req.body')).toBeLessThan(create.indexOf("can.with('create'"))
+  })
+
+  // A scope written in the positional id's place was taken as the id, and the check ran unscoped. With `!`, a check
+  // whose await was dropped compiled and let everyone through.
+  it('names the scope through can.with, and denies on anything but true', () => {
+    const checked = writers.filter((code) => code.includes('createIamSubjectCan('))
+    expect(checked.length).toBe(2)
+    for (const code of checked) {
+      expect(code).not.toMatch(/\bcan\('/)
+      expect(code).not.toMatch(/!\(await can/)
+      expect(code).toMatch(/\(await can\.with\([^)]*\)\) !== true/)
+    }
   })
 
   it('answers 400 to a body that is not JSON on Hono and Next', () => {

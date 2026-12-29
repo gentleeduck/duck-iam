@@ -248,7 +248,8 @@ app.post('/teams/:team/documents', async (req, res) => {
     return
   }
   const can = createIamSubjectCan(engine, req.user.id)
-  if (!(await can('create', 'document', undefined, req.params.team))) {
+  // `!== true` rather than `!`: with the await dropped, tsc refuses the comparison, and a promise would still deny.
+  if ((await can.with('create', 'document', { scope: req.params.team })) !== true) {
     res.status(403).json({ error: 'Forbidden' })
     return
   }
@@ -268,7 +269,8 @@ async function updateDocument(req: Request<{ team: string; id: string }>, res: R
     return
   }
   const can = createIamSubjectCan(engine, req.user.id)
-  if (status === 'archived' && !(await can('archive', 'document', req.params.id, req.params.team))) {
+  const target = { resourceId: req.params.id, scope: req.params.team }
+  if (status === 'archived' && (await can.with('archive', 'document', target)) !== true) {
     res.status(403).json({ error: 'Forbidden' })
     return
   }
@@ -278,7 +280,7 @@ async function updateDocument(req: Request<{ team: string; id: string }>, res: R
 
 Bob may update his own `doc-1`, so the guard lets his PATCH through, and the handler refuses `{ "status": "archived" }` with 403. Carol's passes. There is no way back through the app: the update guard refuses every PATCH to an archived document, as `deny-archived-writes` says.
 
-`createIamSubjectCan(engine, subjectId, environment?)` returns `(action, resourceType, resourceId?, scope?, attributes?) => Promise<boolean>` - the terse form for handler-level checks. `generateIamPermissionMap(engine, subjectId, checks, environment?)` is the other generic helper; it is a thin pass-through to `engine.permissions()`. Both refuse an environment that holds a `scope` with `IAM_VALIDATION_FAILED`: pass the scope as its own argument, or a check made with it runs unscoped.
+`createIamSubjectCan(engine, subjectId, environment?)` returns `can(action, resourceType, resourceId?)`, and `can.with(action, resourceType, { resourceId, scope, attributes })` past the id - the terse form for handler-level checks. The positional tail, `can(action, resourceType, resourceId, scope)`, still works but is deprecated: a scope written in the id's place is taken as the id, the check runs unscoped, and it compiles. `generateIamPermissionMap(engine, subjectId, checks, environment?)` is the other generic helper; it is a thin pass-through to `engine.permissions()`. Both refuse an environment that holds a `scope` with `IAM_VALIDATION_FAILED`: pass the scope as its own argument, or a check made with it runs unscoped.
 
 ## The permissions endpoint
 
@@ -402,7 +404,7 @@ app.patch(
     if (!status) return c.json({ error: 'Bad request' }, 400)
     const { team, id } = c.req.param()
     const can = createIamSubjectCan(engine, c.get('userId'))
-    if (status === 'archived' && !(await can('archive', 'document', id, team))) {
+    if (status === 'archived' && (await can.with('archive', 'document', { resourceId: id, scope: team })) !== true) {
       return c.json({ error: 'Forbidden' }, 403)
     }
     return c.json(await setDocumentStatus(id, status))
@@ -442,7 +444,8 @@ export const PATCH = withIamAccess(engine, 'update', 'document',
     if (status === 'archived') {
       const userId = await userIdOf(req)
       const scope = params.team
-      if (!userId || !(await checkIamAccessWith(engine, userId, 'archive', 'document', { resourceId: params.id, scope }))) {
+      const allowed = userId && (await checkIamAccessWith(engine, userId, 'archive', 'document', { resourceId: params.id, scope }))
+      if (allowed !== true) {
         return Response.json({ error: 'Forbidden' }, { status: 403 })
       }
     }
