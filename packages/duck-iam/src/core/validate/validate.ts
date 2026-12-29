@@ -38,6 +38,11 @@ export function validateRoles(
   const roleIds = new Set<string>()
 
   // Input is untrusted (adapter row, config entry, form body), so a malformed entry is an issue, never a `TypeError`.
+  // So is a list that is none: `roles.entries()` threw on text, `null` or `{ roles: [...] }`.
+  if (!Array.isArray(roles)) {
+    issues.push({ type: 'error', code: 'INVALID_TYPE', message: 'Roles must be an array', path: '' })
+    return { valid: false, issues }
+  }
   const wellFormed: AccessControl.IRole[] = []
   for (const [index, role] of roles.entries()) {
     // The question the engine asks of each stored role. Whoever holds one that it cannot read is denied everything.

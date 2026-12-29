@@ -114,3 +114,19 @@ describe('validateRoles on input it does not trust', () => {
     expect(result.issues.filter((i) => i.code === 'DANGLING_INHERIT')).toEqual([])
   })
 })
+
+// `roles.entries()` threw a bare TypeError on anything that is not an array, though the validators never throw.
+describe('validateRoles() given something that is not a list', () => {
+  it.each([
+    ['text', 'admin'],
+    ['null', null],
+    ['nothing', undefined],
+    ['a number', 5],
+    ['an object', { roles: [] }],
+  ])('%s', (_, roles) => {
+    expect(validateRoles(roles as never)).toEqual({
+      issues: [expect.objectContaining({ code: 'INVALID_TYPE', path: '', type: 'error' })],
+      valid: false,
+    })
+  })
+})
