@@ -66,10 +66,13 @@ export namespace IamFile {
       options: 'utf8' | { encoding: 'utf8'; mode?: number; flag?: 'wx' },
     ): Promise<void>
     /**
-     * Creates a directory. The adapter never passes `options`, so it creates the store's own folder and nothing above.
+     * Creates a directory. The adapter passes only `mode: 0o700`, never `recursive`, so it creates the store's own
+     * folder and nothing above.
      * NOTE: non-recursive so a typo in `init.path` cannot build a deep tree.
+     * SECURITY: up to 6.0.0 the folder was made with no mode, so under umask 0 it was 0777 with no sticky bit, and
+     * another local user could replace the store in it. A driver that ignores `mode` makes it as it would.
      */
-    mkdir(path: string, options?: { recursive?: boolean }): Promise<unknown>
+    mkdir(path: string, options?: { recursive?: boolean; mode?: number }): Promise<unknown>
     /**
      * Optional: resolves symlinks. When present, the `rootDir` check rejects symlinks escaping the root;
      * when absent (typical for test fakes), that symlink check is skipped.
@@ -901,7 +904,7 @@ export class IamFileAdapter<
     await this._assertWithinRoot()
     // NOTE: non-recursive mkdir of the immediate parent only, so a typo'd `init.path` cannot build a deep tree.
     try {
-      await this._fs.mkdir(this._parentDir)
+      await this._fs.mkdir(this._parentDir, { mode: 0o700 })
     } catch (err) {
       // EEXIST is the happy path; anything else surfaces.
       const code = errorCode(err)

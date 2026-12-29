@@ -611,3 +611,50 @@ describe('iamFileAdapter factory', () => {
     expect(hasIamErrorCode(err, 'IAM_FILE_PATH_INVALID')).toBe(true)
   })
 })
+
+// The folder a first write makes was created with no mode, so under umask 0 it was 0777 with no sticky bit, and
+// another local user could replace the store in it.
+describe('IamFileAdapter folder its first write makes', () => {
+  it('asks for mode 0700', async () => {
+    const calls: unknown[][] = []
+    const files = new Map<string, string>()
+    const fs: IamFile.IFS = {
+      async mkdir(...args: unknown[]) {
+        calls.push(args)
+      },
+      async readFile(path: string) {
+        const v = files.get(path)
+        if (v === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+        return v
+      },
+      async writeFile(path: string, data: string) {
+        files.set(path, data)
+      },
+    }
+    const adapter = new IamFileAdapter({ fs, path: '/srv/iam/store.json', rootDir: '/srv' })
+    await adapter.saveRole({ id: 'viewer', name: 'Viewer', permissions: [] })
+    expect(calls).toEqual([['/srv/iam', { mode: 0o700 }]])
+  })
+
+  it('makes a folder that is 0700 on disk under umask 0', async () => {
+    const nodeFs = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const dir = await nodeFs.mkdtemp(join(tmpdir(), 'duck-iam-folder-mode-'))
+    let before: number | undefined
+    try {
+      try {
+        before = process.umask(0)
+      } catch {
+        // A worker thread cannot set the umask; the call the test above checks is then what holds.
+        return
+      }
+      const adapter = new IamFileAdapter({ fs: nodeFs, path: join(dir, 'iam', 'store.json'), rootDir: dir })
+      await adapter.saveRole({ id: 'viewer', name: 'Viewer', permissions: [] })
+      expect((await nodeFs.stat(join(dir, 'iam'))).mode & 0o777).toBe(0o700)
+    } finally {
+      if (before !== undefined) process.umask(before)
+      await nodeFs.rm(dir, { force: true, recursive: true })
+    }
+  })
+})
