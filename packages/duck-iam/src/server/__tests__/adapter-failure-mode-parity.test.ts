@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { IamMemoryAdapter } from '../../adapters/memory'
 import { IamEngine } from '../../core/engine'
 import { iamGuard as expressGuard, iamAccessMiddleware as expressMiddleware } from '../express'
-import { iamExtractEnvironment } from '../generic'
+import { iamExtractEnvironment, iamResourceIdOf } from '../generic'
 import { iamGuard as honoGuard, iamAccessMiddleware as honoMiddleware, iamBindAdminRouter } from '../hono'
 import { createIamAdminOperations, IamAuthorize, iamNestAccessGuard } from '../nest'
 import { createIamAdminHandlers, createIamNextMiddleware, withIamAccess } from '../next'
@@ -416,5 +416,144 @@ describe('a throwing onUnauthorized in the Hono and Next admin routers goes to o
     const res = await h.listRoles(new Request('https://example.com/roles'))
     expect(res.status).toBe(503)
     expect(onError).toHaveBeenCalledTimes(1)
+  })
+})
+
+// SECURITY: `iamResourceIdOf`, the helper the docs give for an id of the app's own, refuses a path it cannot read one way
+// with `IAM_VALIDATION_FAILED`. On Nest, whose `onError` may answer `true` to allow, that refusal went to `onError` and
+// took its answer, so an app that lets requests through while the store is down let any client through unchecked.
+// The other integrations' `onError` answers the response, and the handler never runs.
+describe("a request refusal from the app's own extractor denies whatever onError answers", () => {
+  /** A list id, as a catch-all route hands one over, that holds a `..` segment. */
+  const LIST_ID = ['x', '..', 'secret']
+  const allows = (() => true) as never
+
+  function nestCtx(handlerMeta: object) {
+    const handler = function route() {
+      return null
+    }
+    IamAuthorize(handlerMeta as never)({}, 'route', { configurable: true, value: handler, writable: true })
+    return {
+      getHandler: () => handler,
+      switchToHttp: () => ({
+        getRequest: () => ({ headers: {}, method: 'GET', params: { postId: LIST_ID }, user: { id: 'u1' } }),
+      }),
+    }
+  }
+
+  it.each([
+    [
+      'getResourceId',
+      { getResourceId: (req: { params?: { postId?: unknown } }) => iamResourceIdOf(req.params?.postId as never) },
+    ],
+    [
+      'getResourceAttributes',
+      {
+        getResourceAttributes: (req: { params?: { postId?: unknown } }) => ({
+          id: iamResourceIdOf(req.params?.postId as never) ?? null,
+        }),
+        getResourceId: () => '42',
+      },
+    ],
+    [
+      'getScope',
+      { getScope: (req: { params?: { postId?: unknown } }) => iamResourceIdOf(req.params?.postId as never) },
+    ],
+  ])('nest, from %s', async (_label, opts) => {
+    const e = engine()
+    const can = vi.spyOn(e, 'can')
+    const onError = vi.fn(() => true)
+    const guard = iamNestAccessGuard(e, { ...(opts as object), onError })
+    expect(await guard(nestCtx({ action: 'read', resource: 'post' }) as never)).toBe(false)
+    expect(onError).toHaveBeenCalledOnce()
+    expect(can).not.toHaveBeenCalled()
+  })
+
+  it('control: nest, a failure of the same extractor is still decided by onError', async () => {
+    const guard = iamNestAccessGuard(engine(), { getResourceId: boom, onError: () => true })
+    expect(await guard(nestCtx({ action: 'read', resource: 'post' }) as never)).toBe(true)
+  })
+
+  it('express iamGuard', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const guard = expressGuard(engine(), 'read', 'post', {
+        getResourceId: (req) => iamResourceIdOf(req.params?.postId as never),
+        getUserId: () => 'u1',
+        onError: allows,
+      })
+      // A response that reports nothing sent, so a silent onError gets the default answer once its time is up.
+      const res = Object.assign(expressRes(), { headersSent: false })
+      const next = vi.fn()
+      const done = guard({ headers: {}, params: { postId: LIST_ID } } as never, res as never, next)
+      await vi.advanceTimersByTimeAsync(2000)
+      await done
+      expect(next).not.toHaveBeenCalled()
+      expect(res.statusCode).toBe(500)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('express iamAccessMiddleware', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const mw = expressMiddleware(engine(), {
+        getResource: (req) => ({ attributes: {}, id: iamResourceIdOf(req.params?.postId as never), type: 'post' }),
+        getUserId: () => 'u1',
+        onError: allows,
+      })
+      const res = Object.assign(expressRes(), { headersSent: false })
+      const next = vi.fn()
+      const done = mw(
+        { headers: {}, method: 'GET', params: { postId: LIST_ID }, path: '/post' } as never,
+        res as never,
+        next,
+      )
+      await vi.advanceTimersByTimeAsync(2000)
+      await done
+      expect(next).not.toHaveBeenCalled()
+      expect(res.statusCode).toBe(500)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('hono iamGuard and iamAccessMiddleware', async () => {
+    for (const gate of [
+      honoGuard(engine(), 'read', 'post', {
+        getResourceId: () => iamResourceIdOf(LIST_ID),
+        getUserId: () => 'u1',
+        onError: allows,
+      }),
+      honoMiddleware(engine(), {
+        getResource: () => ({ attributes: {}, id: iamResourceIdOf(LIST_ID), type: 'post' }),
+        getUserId: () => 'u1',
+        onError: allows,
+      }),
+    ]) {
+      const next = vi.fn(async () => {})
+      const response = await gate(honoContext() as never, next)
+      expect(next).not.toHaveBeenCalled()
+      expect(response?.status).toBe(500)
+    }
+  })
+
+  it('next withIamAccess and createIamNextMiddleware', async () => {
+    const handler = vi.fn(async () => Response.json({ ok: true }))
+    const wrapped = withIamAccess(engine(), 'read', 'post', handler, {
+      getResourceId: () => iamResourceIdOf(LIST_ID),
+      getUserId: () => 'u1',
+      onError: allows,
+    })
+    expect((await wrapped(new Request('https://x.test/post'), { params: {} })).status).toBe(500)
+    expect(handler).not.toHaveBeenCalled()
+    const mw = createIamNextMiddleware(engine(), {
+      getResourceId: () => iamResourceIdOf(LIST_ID),
+      getUserId: () => 'u1',
+      onError: allows,
+      rules: [{ action: 'read', pattern: '/post', resource: 'post' }],
+    })
+    expect((await mw(new Request('https://x.test/post')))?.status).toBe(500)
   })
 })

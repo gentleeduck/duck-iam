@@ -1193,7 +1193,8 @@ export function iamDefaultResource(pathname: string | undefined): {
  * `secret` does not see `x/../secret`, which `path.join` opens as `secret`. It is refused.
  *
  * @param param - The route parameter, as the framework hands it over.
- * @throws `IAM_VALIDATION_FAILED` for such a path; the guards answer it through `onError`.
+ * @throws `IAM_VALIDATION_FAILED` for such a path; the guards answer it through `onError`, and never run the handler.
+ *   Nest's guard denies it whatever its `onError` answers.
  */
 export function iamResourceIdOf(param: string | string[] | undefined): string | undefined {
   return resourceIdOf(param)
