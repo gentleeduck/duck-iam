@@ -105,7 +105,8 @@ Write `deny when environment.ip in BLOCKLIST` on a default wiring and it never f
     // What your auth layer puts on the request.
     declare global {
       namespace Express {
-        interface Request { user?: { id: string; isPlatformAdmin?: boolean } }
+        // `actingAs` is set while support acts as this user.
+        interface Request { user?: { id: string; actingAs?: string } }
       }
     }
 
@@ -355,7 +356,11 @@ If the subject or the policies fail to load, the whole map comes back all-`false
 import { type ExpressRouterLike, iamAdminRouter } from '@gentleduck/iam/server/express'
 
 const createAdmin = iamAdminRouter(engine, {
-  authorize: (req) => (req.user?.isPlatformAdmin === true ? { id: req.user.id } : false),
+  // The engine decides who is an admin, so a suspension or a ban applies here too. An acting session never gets in.
+  authorize: async (req) =>
+    req.user && !req.user.actingAs && (await engine.can(req.user.id, 'manage', { type: 'access-admin', attributes: {} }))
+      ? { id: req.user.id }
+      : false,
   onAdminMutation: (event) => auditLog.write(event),
   redactPath: (path) => path.replace(/(\/subjects\/)[^/]+/, '$1:id'),
 })
@@ -375,7 +380,7 @@ app.use('/api/iam-admin', createAdmin(() => express.Router() as unknown as Expre
 
 Behaviour worth knowing:
 
-- **`authorize` runs on every route**, reads included. Returning anything but `true` or the caller replies 401, an engine decision included; throwing replies 500. Return the caller's id rather than `true`: it names the actor in the audit event and on the write itself.
+- **`authorize` runs on every route**, reads included. No DocDuck role grants `manage` on `access-admin`, so the router refuses everyone until you give that pair to a platform role of your own, held with no scope. Asking the engine, rather than reading a flag off the session, lets a suspension or a ban apply here too, and a session in which support acts as someone else never reaches the admin routes. Returning anything but `true` or the caller replies 401, an engine decision included; throwing replies 500. Return the caller's id rather than `true`: it names the actor in the audit event and on the write itself.
 - **CSRF is on by default, and it applies to reads as well as mutations.** The built-in check refuses a browser request from another origin with 403, before `authorize` runs and without emitting an audit event. It reads `Sec-Fetch-Site`, which must be `same-origin`, or `none` for a request the user started from the address bar or a bookmark, which no page sent. So a page on a sibling subdomain is refused too, and a browser that does not send it must send an `Origin` that names the host. Page script cannot forge either header. A write must also be sent as JSON, which an HTML form cannot do. Requests carrying neither header - curl, server-to-server, native apps - pass, so bearer-token callers are unaffected as long as they send JSON. Pass `csrfCheck: false` to disable, or a predicate to let an admin UI on another origin in; a predicate that throws is a 403, not a 500. The first construction without an explicit `csrfCheck` logs a one-time notice.
 - **`onAdminMutation` fires after every mutation**, success or failure, and never on a `GET`. It is fire-and-forget: the router does not await it, and a throw inside it is caught. `event.path` carries expanded route parameters, such as the subject ID, so pass `redactPath` when your audit sink sits outside your trust boundary. `event.targetId` names the subject too. `event.error` is the error's **class name** by default, because driver messages can carry credentials; `includeErrorMessage: true` opts into the full message.
 - **Rate limiting is out of scope.** Compose your own limiter at the mount point.
@@ -393,12 +398,15 @@ import { createIamSubjectCan } from '@gentleduck/iam/server/generic'
 import { iamBindAdminRouter, iamGuard } from '@gentleduck/iam/server/hono'
 import { bodyStatus } from './documents'
 
-const app = new Hono<{ Variables: { userId: string } }>()
+const app = new Hono<{ Variables: { userId: string; actingAs?: string } }>()
 
-// Your auth middleware sets the id the guards read.
+// Your auth middleware sets the id the guards read, and who acts as that user, if anyone.
 app.use('*', async (c, next) => {
   const session = await verifySession(c.req.header('cookie'))
-  if (session) c.set('userId', session.userId)
+  if (session) {
+    c.set('userId', session.userId)
+    c.set('actingAs', session.actingAs)
+  }
   await next()
 })
 
@@ -420,9 +428,11 @@ app.patch(
 
 const admin = new Hono()
 iamBindAdminRouter(admin, engine, {
-  authorize: (c) => {
-    const id = platformAdminId(c)
-    return id ? { id } : false
+  // As on Express: the engine decides, and an acting session never gets in.
+  authorize: async (c) => {
+    const id = c.get('userId')
+    if (!id || c.get('actingAs')) return false
+    return (await engine.can(id, 'manage', { type: 'access-admin', attributes: {} })) ? { id } : false
   },
 })
 app.route('/api/iam-admin', admin)
