@@ -260,10 +260,11 @@ describe('under a global prefix, a version or a module path (a real Nest app)', 
     expect(await checked({ imports }, '/mod/users/5')).toEqual(['200 users/5'])
   })
 
-  it('a route at the root of its controller and of the app is the root, under a prefix too', async () => {
+  // SECURITY: `/api` is not the home page. Checked as `root`, a user who may read the home page read it.
+  it('a route at the root of its controller is refused under a prefix', async () => {
     const home = controller(undefined, undefined)
     expect(await checked({ controllers: [home], setup: (app) => app.setGlobalPrefix('api') }, '/api')).toEqual([
-      '200 root/undefined',
+      `200 ${IAM_UNKNOWN_RESOURCE}/undefined`,
     ])
   })
 
@@ -306,11 +307,18 @@ describe('under a global prefix, a version or a module path (a real Nest app)', 
 })
 
 /** A context as Nest builds it: the controller class from `getClass`, decorated as `paths` and `handlerPaths` say. */
-function makeDecoratedCtx(opts: { paths: unknown; handlerPaths: unknown; routePath?: string; path?: string }) {
+function makeDecoratedCtx(opts: {
+  paths: unknown
+  handlerPaths: unknown
+  routePath?: string
+  path?: string
+  host?: string
+}) {
   class Routes {}
   const handler = function show() {}
   IamAuthorize()({}, 'show', { configurable: true, value: handler, writable: true })
   Reflect.defineMetadata('path', opts.paths, Routes)
+  if (opts.host !== undefined) Reflect.defineMetadata('host', opts.host, Routes)
   Reflect.defineMetadata('path', opts.handlerPaths, handler)
   return {
     getClass: () => Routes,
@@ -340,7 +348,6 @@ describe("the route's own paths", () => {
     ['admin', ':id', 'admin'],
     ['/admin/', '/:id', 'admin'],
     [':tenant', 'posts/:id', 'posts'],
-    ['/', '/', 'root'],
     ['files', '*', 'files'],
     ['/', '*', IAM_UNKNOWN_RESOURCE],
     ['%61dmin', ':id', IAM_UNKNOWN_RESOURCE],
@@ -351,6 +358,31 @@ describe("the route's own paths", () => {
     ['posts', 'ab?cd', 'posts'],
   ])('@Controller(%j) @Get(%j) is %s, whatever the prefix', async (paths, handlerPaths, expected) => {
     expect(await inferredDecoratedResource({ handlerPaths, paths, routePath: '/api/v1/x/y' })).toBe(expected)
+  })
+
+  // SECURITY: a controller with no literal path of its own was the type `root` under a RouterModule path, a global
+  // prefix, a URI version or a host, so a user who may read the home page read those routes, `:id` routes included.
+  it.each([
+    ['a global prefix', '/', '/api'],
+    ['a URI version', '/', '/v1'],
+    ['a RouterModule path', '/', '/mod'],
+    ['a RouterModule path that is a parameter', '/', '/:tenant'],
+    ['a prefix, for an :id route', ':id', '/api/:id'],
+  ])('a route with no literal path of its own is refused under %s', async (_label, handlerPaths, routePath) => {
+    expect(await inferredDecoratedResource({ handlerPaths, paths: '/', routePath })).toBe(IAM_UNKNOWN_RESOURCE)
+  })
+
+  it('a route with no literal path of its own is refused on a host-bound controller', async () => {
+    expect(
+      await inferredDecoratedResource({ handlerPaths: '/', host: 'admin.example.com', paths: '/', routePath: '/' }),
+    ).toBe(IAM_UNKNOWN_RESOURCE)
+  })
+
+  it.each([
+    ['the home page', '/', '/'],
+    ['an :id route at the root', ':id', '/:id'],
+  ])('control: %s, at the root of the app, is still the root', async (_label, handlerPaths, routePath) => {
+    expect(await inferredDecoratedResource({ handlerPaths, paths: '/', routePath })).toBe('root')
   })
 
   it('several paths of one type need no template', async () => {

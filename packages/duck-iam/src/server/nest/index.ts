@@ -654,6 +654,9 @@ function typeOfSegments(segments: readonly string[]): string {
 /** Nest's metadata key for the paths `@Controller()` and `@Get()` record: `PATH_METADATA` in `@nestjs/common`. */
 const NEST_PATH_METADATA = 'path'
 
+/** Nest's metadata key for the host `@Controller({ host })` records: `HOST_METADATA` in `@nestjs/common`. */
+const NEST_HOST_METADATA = 'host'
+
 /** One path Nest registers a handler at, from the controller's path and the handler's, and the type it names. */
 interface IOwnPath {
   readonly segments: readonly string[]
@@ -704,16 +707,22 @@ function ownRouteOf(controller: object, handler: object): IOwnRoute {
   } else if (controllerPaths === null || handlerPaths === null) {
     route = UNREADABLE
   } else {
+    // SECURITY: a controller bound to a host serves its routes on that host alone, so none of them is the home page.
+    const hosted = Reflect?.getMetadata ? Reflect.getMetadata(NEST_HOST_METADATA, controller) !== undefined : false
     const paths = controllerPaths.flatMap((controllerPath) =>
       handlerPaths.map((handlerPath) => {
         const segments = [...segmentsOf(controllerPath), ...segmentsOf(handlerPath)]
-        return { segments, type: typeOfSegments(segments) }
+        const type = typeOfSegments(segments)
+        return { segments, type: hosted && type === 'root' ? IAM_UNKNOWN_RESOURCE : type }
       }),
     )
     const type = paths[0]?.type ?? IAM_UNKNOWN_RESOURCE
-    route = paths.every((path) => path.type === type)
-      ? { kind: 'type', type }
-      : { byTemplate: new Map(), kind: 'paths', paths }
+    // A route that is `root` by its own paths is the home page only where nothing sits in front of them, which the
+    // template says, so it is left to the template.
+    route =
+      type !== 'root' && paths.every((path) => path.type === type)
+        ? { kind: 'type', type }
+        : { byTemplate: new Map(), kind: 'paths', paths }
   }
   if (byController === undefined) {
     byController = new WeakMap()
@@ -735,11 +744,14 @@ function typeByTemplate(route: { paths: readonly IOwnPath[]; byTemplate: Map<str
   for (const path of route.paths) {
     const offset = segments.length - path.segments.length
     if (offset < 0 || !path.segments.every((segment, i) => segments[offset + i] === segment)) continue
-    if (type !== undefined && type !== path.type) {
+    // SECURITY: a path with no literal segment is `root` only at the root of the app. Under a RouterModule path, a
+    // global prefix or a URI version, which the template starts with, a user who may read the home page read it.
+    const matched = path.type === 'root' && offset !== 0 ? IAM_UNKNOWN_RESOURCE : path.type
+    if (type !== undefined && type !== matched) {
       type = IAM_UNKNOWN_RESOURCE
       break
     }
-    type = path.type
+    type = matched
   }
   type ??= IAM_UNKNOWN_RESOURCE
   if (route.byTemplate.size < MAX_TEMPLATES) route.byTemplate.set(template, type)
@@ -750,6 +762,9 @@ function typeByTemplate(route: { paths: readonly IOwnPath[]; byTemplate: Map<str
  * Resource type from the route's own path: the first literal segment of the controller's path and the handler's.
  * SECURITY: the matched template starts with the global prefix, the URI version and the RouterModule path. Read from
  * it, every route under `app.setGlobalPrefix('api')` was the type `api`, and a deny on `admin` never fired.
+ * SECURITY: a route with no literal segment of its own is `root`, the home page's type, only at the root of the app:
+ * under a RouterModule path, a global prefix, a URI version or a host it is refused, and needs
+ * `@IamAuthorize({ resource })`.
  * A context with no paths to read, which Nest's router never runs, falls back to the template's first literal segment,
  * else to {@link iamDefaultResource} on the raw path.
  */
