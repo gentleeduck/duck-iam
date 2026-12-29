@@ -342,7 +342,8 @@ Engine, builder, server middleware, and client code are unchanged. The construct
       on <code>/policies/:id</code> and <code>/roles/:id</code>), <code>GET /subjects/:id/roles</code>,
       <code>GET /subjects/:id/scoped-roles</code>, and <code>GET</code> and <code>PATCH</code> on
       <code>/subjects/:id/attributes</code>. The router's revoke also ignores <code>?scope=</code> and removes the role in
-      every scope. Treat the router as a starting point and add the remaining endpoints yourself. The same applies to
+      every scope. It serves a scoped revoke at <code>DELETE /subjects/:id/roles/:roleId/scopes/:scope</code> instead,
+      which the adapter does not call. Treat the router as a starting point and add the remaining endpoints yourself. The same applies to
       Hono's <code>iamBindAdminRouter</code>, Next.js's <code>createIamAdminHandlers</code>, and NestJS's
       <code>createIamAdminOperations</code>.
     </AccordionContent>
