@@ -181,6 +181,8 @@ Adapters are behind two cache layers, which is why a warm process barely touches
 
 Both the subject LRU (`maxCacheSize`, default `1000` entries) and the policy/role caches expire after `cacheTTL` seconds (default `60`; `0` disables caching entirely and makes every call hit the adapter). Writes through `engine.admin` invalidate the matching cache immediately, so an adapter never has to publish anything itself - unless you run more than one process, in which case wire the [Redis invalidator](/duck-iam/integrations/invalidators/redis).
 
+That reaches only the engine's own caches. No admin write, invalidator or `engine.cache.*` call reaches a cache inside the adapter or in front of it, such as a read cache in a custom adapter or a proxy before an HTTP store. Such a cache must be cleared on every node by every write, a write outside `engine.admin` included, or a revoke keeps granting for its TTL plus `cacheTTL`. A write made outside `engine.admin` also reaches the engine's caches only through an `engine.cache` call, such as `engine.cache.invalidate()`, or when `cacheTTL` runs out.
+
 ## Swapping adapters
 
 Adapters are interchangeable by construction: engine, builder, server middleware, and client code do not know which one is underneath. Migration is data movement only.
