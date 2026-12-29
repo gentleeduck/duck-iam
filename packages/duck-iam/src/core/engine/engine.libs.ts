@@ -14,6 +14,7 @@ import { MAX_CONDITION_DEPTH } from '../conditions/conditions.libs'
 import { fail, hasIamErrorCode, throwIamError, throwIamValidationFailed } from '../errors'
 import { MAX_REQUEST_TEXT_LENGTH } from '../evaluate/evaluate.libs'
 import type { Explain } from '../explain/explain.types'
+import { IAM_RBAC_POLICY_ID } from '../rbac/rbac.libs'
 import { BLOCKED_SEGMENTS, hasEmptySegment, isPlain, matchesScope, readField } from '../resolve/resolve'
 import type { AccessControl, IamAdapter, IamClient, IamPrimitives, IamRequest } from '../types'
 import { isResolvablePath } from '../validate/validate.libs'
@@ -1363,10 +1364,55 @@ export function reportDeadPolicyTargets(
   }
 }
 
+/** The operators of a condition on `subject.roles` that name roles, as `When.role()` and `When.roles()` build them. */
+const ROLE_NAMING_OPERATORS: ReadonlySet<string> = new Set(['contains', 'not_contains', 'in', 'nin'])
+
+/**
+ * Each role a condition of `rule` names on `subject.roles` that `stored` does not define, with the operator that names
+ * it. A `$` value is a reference to the request, which names no role here.
+ * NOTE: a report: it reads what the row checks let through and never throws. A row it cannot read names nothing.
+ */
+function unknownRolesIn(
+  rule: AccessControl.IRule,
+  stored: ReadonlySet<string>,
+): readonly (readonly [roleId: string, operator: string])[] {
+  const found: (readonly [roleId: string, operator: string])[] = []
+  try {
+    const next: [node: unknown, depth: number][] = [[rule.conditions, 0]]
+    for (let item = next.pop(); item !== undefined; item = next.pop()) {
+      const [node, depth] = item
+      if (node === null || typeof node !== 'object' || depth > MAX_CONDITION_DEPTH) continue
+      const leaf = node as Partial<AccessControl.ICondition>
+      if (leaf.field === 'subject.roles' && typeof leaf.operator === 'string') {
+        if (!ROLE_NAMING_OPERATORS.has(leaf.operator)) continue
+        const named: unknown[] = Array.isArray(leaf.value) ? leaf.value : [leaf.value]
+        for (const roleId of named) {
+          if (typeof roleId === 'string' && !roleId.startsWith('$') && !stored.has(roleId)) {
+            found.push([roleId, leaf.operator])
+          }
+        }
+        continue
+      }
+      const group = node as { all?: unknown; any?: unknown; none?: unknown }
+      for (const children of [group.all, group.any, group.none]) {
+        if (!Array.isArray(children)) continue
+        for (let i = children.length - 1; i >= 0; i--) next.push([children[i], depth + 1])
+      }
+    }
+  } catch {
+    // A getter that throws belongs to a row the checks refuse; this report adds nothing to that.
+  }
+  return found
+}
+
 /**
  * Reports each `targets.roles` entry naming no stored role, once per pair. `policyApplies` matches that list by
  * equality, so the entry reaches only a subject assigned that very id: a deny written that way misses everyone it was
  * meant for, and nothing else reports it.
+ * SECURITY: and each role a condition on `subject.roles` names that no stored role defines, as `When.role('banned ')`
+ * builds one. Roles are compared by equality there too, so a ban written that way let every banned user through.
+ * NOTE: a policy whose targets name no role applies to every subject, so the message says to fix the id, and not to
+ * drop the entry unless it is from a deny or another entry names a stored role.
  */
 export function reportUnreachableRoleTargets(
   policies: readonly AccessControl.IPolicy[],
@@ -1376,26 +1422,44 @@ export function reportUnreachableRoleTargets(
 ): void {
   const stored = new Set(roles.map((r) => r.id))
   for (const policy of policies) {
-    const targeted = policy.targets?.roles
-    if (!Array.isArray(targeted)) continue
+    // The roles policy is built from the stored roles, so each role it names is one.
+    if (policy.id === IAM_RBAC_POLICY_ID) continue
     const findings: IFinding[] = []
-    for (const roleId of targeted) {
-      if (typeof roleId !== 'string' || stored.has(roleId)) continue
-      findings.push({
-        key: `${policy.id}\u0000${roleId}`,
-        message: () =>
-          `[@gentleduck/iam:engine] policy ${quoted(policy.id)} targets role ${quoted(roleId)}, ` +
-          'which no stored role defines. Targets are matched by equality, so the entry reaches only a subject ' +
-          'assigned that very id, and a policy that targets nothing else is skipped for everyone else. ' +
-          'Fix the id or drop the target.',
-      })
+    const targeted = policy.targets?.roles
+    if (Array.isArray(targeted)) {
+      for (const roleId of targeted) {
+        if (typeof roleId !== 'string' || stored.has(roleId)) continue
+        findings.push({
+          key: `${policy.id}\u0000${roleId}`,
+          message: () =>
+            `[@gentleduck/iam:engine] policy ${quoted(policy.id)} targets role ${quoted(roleId)}, ` +
+            'which no stored role defines. Targets are matched by equality, so the entry reaches only a subject ' +
+            'assigned that very id, and a policy that targets nothing else is skipped for everyone else. ' +
+            'Fix the id. Drop the entry only from a deny, or where another entry names a stored role: a policy ' +
+            'whose targets name no role applies to every subject.',
+        })
+      }
+    }
+    // With no role stored, the roles come from elsewhere, as `authorize()` is handed them, so none is a typo of one.
+    const rules = stored.size !== 0 && Array.isArray(policy.rules) ? policy.rules : []
+    for (const rule of rules) {
+      for (const [roleId, operator] of unknownRolesIn(rule, stored)) {
+        findings.push({
+          key: `${policy.id}\u0000${String(rule.id)}\u0000${operator}\u0000${roleId}`,
+          message: () =>
+            `[@gentleduck/iam:engine] policy ${quoted(policy.id)} rule ${quoted(String(rule.id))} reads ` +
+            `\`subject.roles\` ${operator} role ${quoted(roleId)}, which no stored role defines. Roles are compared ` +
+            'by equality, so the condition never holds for that role, or always does when it says the role is ' +
+            'absent. Fix the id.',
+        })
+      }
     }
     reportFew(
       seen,
       policy.id,
       findings,
       (count) =>
-        `[@gentleduck/iam:engine] policy ${quoted(policy.id)} targets ${count} more roles no stored role defines, ` +
+        `[@gentleduck/iam:engine] policy ${quoted(policy.id)} names ${count} more roles no stored role defines, ` +
         'not listed.',
       report,
     )

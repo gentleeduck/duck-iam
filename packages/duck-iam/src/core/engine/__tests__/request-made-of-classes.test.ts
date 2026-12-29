@@ -89,7 +89,8 @@ function build(config: object, field: string, value: string | number, hooks: Iam
         rules: [rule('a', 'allow', { all: [] }), rule('d', 'deny', { all: [{ field, operator, value }] })],
       },
     ],
-    roles: ['staff', 'helper'].map((id) => ({ id, name: id, permissions: [] })),
+    // `another` is stored too, so a condition naming it is not reported as naming a role nothing defines.
+    roles: ['staff', 'helper', 'another'].map((id) => ({ id, name: id, permissions: [] })),
   })
   const errors: unknown[] = []
   const engine = new IamEngine<string, string, string, string, 'development'>({

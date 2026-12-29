@@ -162,3 +162,78 @@ describe('a policy targeting a role nothing defines is reported, not silent', ()
     expect(reported.join('\n')).toContain('"phantom"')
   })
 })
+
+// `targets.roles` is not the only place a policy names a role: `When.role()` and `When.roles()` build a condition on
+// `subject.roles`. One that names a role nothing defines, as `'banned '` or `'Banned'`, never holds, so a ban written
+// that way let every banned user through, and nothing said so.
+describe('a condition on a role nothing defines is reported, not silent', () => {
+  const ban = (leaf: AccessControl.ICondition): AccessControl.IPolicy => ({
+    algorithm: 'deny-overrides',
+    id: 'ban',
+    name: 'Ban',
+    rules: [{ actions: ['*'], conditions: { all: [leaf] }, effect: 'deny', id: 'no', priority: 0, resources: ['*'] }],
+  })
+  it.each([
+    ['contains', { field: 'subject.roles', operator: 'contains', value: 'contractor ' }, 'contractor '],
+    ['in', { field: 'subject.roles', operator: 'in', value: ['Contractor'] }, 'Contractor'],
+    ['not_contains', { field: 'subject.roles', operator: 'not_contains', value: 'ghost' }, 'ghost'],
+  ] as const)('%s', async (_name, leaf, named) => {
+    for (const mode of ['production', 'development'] as const) {
+      const { engine, reported } = build(ban(leaf as AccessControl.ICondition), mode)
+      await engine.can('u1', 'delete', POST)
+      expect(reported).toHaveLength(1)
+      expect(reported[0]).toContain('ban|')
+      expect(reported[0]).toContain(`"${named}"`)
+      expect(reported[0]).toContain('rule "no"')
+    }
+  })
+
+  it.each([
+    ['a stored role', { field: 'subject.roles', operator: 'contains', value: 'contractor' }],
+    ['a reference to the request', { field: 'subject.roles', operator: 'contains', value: '$resource.id' }],
+    ['another field', { field: 'subject.attributes.tags', operator: 'contains', value: 'ghost' }],
+  ] as const)('stays silent for %s', async (_name, leaf) => {
+    const { engine, reported } = build(ban(leaf as AccessControl.ICondition), 'production')
+    await engine.can('u1', 'delete', POST)
+    expect(reported).toEqual([])
+  })
+})
+
+// Dropping the entry is not always safe: a policy whose targets name no role applies to every subject.
+it('says what dropping the last target does', async () => {
+  const { engine, reported } = build(guard('contarctor'), 'production')
+  await engine.can('u1', 'delete', POST)
+  expect(reported[0]).toContain('Fix the id.')
+  expect(reported[0]).toContain('applies to every subject')
+  expect(reported[0]).not.toContain('Fix the id or drop the target.')
+})
+
+it('says nothing of a role condition when no role is stored, as the roles then come from elsewhere', async () => {
+  const reported: string[] = []
+  const engine = new IamEngine({
+    adapter: new IamMemoryAdapter({
+      policies: [
+        {
+          algorithm: 'deny-overrides',
+          id: 'ban',
+          name: 'Ban',
+          rules: [
+            {
+              actions: ['*'],
+              conditions: { all: [{ field: 'subject.roles', operator: 'contains', value: 'banned' }] },
+              effect: 'deny',
+              id: 'no',
+              priority: 0,
+              resources: ['*'],
+            },
+          ],
+        },
+      ],
+    }),
+    hooks: { onPolicyError: (e: Error, id: string) => reported.push(`${id}|${e.message}`) },
+  }) as unknown as IamEngine<string, string, string, string>
+  const subject = { attributes: {}, id: 'u1', roles: ['banned'] }
+  expect(await engine.authorize({ action: 'read', resource: POST, subject })).toBe(false)
+  // The held role is reported on its own, as a role nothing defines; the condition is not.
+  expect(reported.filter((line) => line.includes('rule "no"'))).toEqual([])
+})

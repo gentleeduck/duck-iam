@@ -85,3 +85,11 @@ key in one hash bucket, so one request of about 500 checks with a long scope cos
 other request. Such a batch now throws `IAM_VALIDATION_FAILED`, which names the check, as a request's scope and id are
 held to 1,024 characters. Each check is read once, so the text keyed is the text checked. An app that passes longer
 text must shorten it.
+
+**The engine reports a condition on `subject.roles` that names a role no stored role defines.** This is a security
+weakness that 6.0.0 has. `When.role('banned ')` or `When.roles('Banned')` builds a condition that never holds, so a
+ban written that way let every banned user through, and the load-time report read `targets.roles` alone. Such a
+condition is now reported to `onPolicyError`, or logged, once per policy, rule and role, when the store holds roles.
+The report for a target that names no stored role no longer says to drop it: a policy whose targets name no role
+applies to every subject, so it says to fix the id, and to drop the entry only from a deny or beside one that names a
+stored role. No app needs to change; an app that reads the old message must read the new one.
