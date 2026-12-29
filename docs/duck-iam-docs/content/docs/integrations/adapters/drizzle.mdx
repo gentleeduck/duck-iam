@@ -471,7 +471,22 @@ Subject attributes follow the same rule.
   `getSubjectAttributes` throws `IAM_ATTRIBUTES_CORRUPT` (`meta: { adapter: 'drizzle', subjectId, reason: 'parse-failed' | 'not-object' }`) when the stored `data` will not parse or is not a plain object. Returning `{}` would silently strip every ABAC condition and flip decisions without any operator signal. The engine routes the throw through `onError`, fails closed with a deny, and records it on `onMetrics`. Since 2.1.0.
 </Callout>
 
-`setSubjectAttributes` is the one path that recovers instead: it reports a corrupt bag and merges onto `{}`, so an operator can always overwrite a broken row rather than being locked out of fixing it. It refuses a bag that would read back as corrupt or as other values, a nested value, `undefined`, `NaN` or `Infinity` among them, so the library's own writes no longer make one. Up to 6.0.0 a nested value was stored, the next write found the bag corrupt and merged onto `{}`, and a deny attribute such as `suspended` written before it was gone. A query that fails is not corruption: the call rejects and nothing is written.
+`setSubjectAttributes` on a bag the read refuses reports it through `onPolicyError` and throws the same `IAM_ATTRIBUTES_CORRUPT`, so a write of other keys cannot drop the deny keys the bag holds. A write that names every key the read refuses repairs the bag: the keys that still read are kept, and the named ones take the values it gives. So `setSubjectAttributes('u1', { profile: null })` repairs a bag whose only bad key is a nested `profile`, and keeps its `suspended`. A bag that does not parse, or is not an object, has nothing to keep: fix that row in SQL. The adapter refuses a bag that would read back as corrupt or as other values, a nested value, `undefined`, `NaN` or `Infinity` among them, so the library's own writes no longer make one. Up to 6.0.0 a nested value was stored, and the next write of any key found the bag corrupt and merged onto `{}`, so a deny attribute such as `suspended` written before it was gone. A query that fails is not corruption: the call rejects and nothing is written.
+
+A store 6.0.0 wrote can hold such bags. Each still holds its deny keys, but the app's next write to it is refused, so find and repair them when you upgrade. Every read of such a bag throws, so ask the adapter for each one:
+
+```ts
+import { hasIamErrorCode } from '@gentleduck/iam'
+
+for (const { subjectId } of await db.select({ subjectId: iamSubjectAttrs.subjectId }).from(iamSubjectAttrs)) {
+  try {
+    await adapter.getSubjectAttributes(subjectId)
+  } catch (err) {
+    if (!hasIamErrorCode(err, 'IAM_ATTRIBUTES_CORRUPT')) throw err
+    console.log(subjectId) // read its data column, then write null to each nested key, or fix the row in SQL
+  }
+}
+```
 
 ## Text that is not well-formed
 
