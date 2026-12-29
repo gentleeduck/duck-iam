@@ -526,7 +526,7 @@ SELECT id FROM iam_roles WHERE inherits LIKE '%\ud%' OR permissions LIKE '%\ud%'
 Two SQLite drivers hand back another text than the one they were given:
 
 - Node's `node:sqlite` binds a text whole, but reads a text column back only up to its first U+0000. In 6.0.0 a grant at `acme\u0000x`, a scope a user could choose such as an org slug, read back as a grant at `acme`, and every check honored it there. A revoke at `acme` missed it, with no error.
-- `bun:sqlite` drops a U+FEFF or U+FFFE at the start of a text it binds, and for U+FFFE swaps the bytes of the rest. So a check for `\uFEFFbob` read the grants and attributes of `bob`, with no write at all. It keeps one past the start, as every driver does.
+- `bun:sqlite`, measured on Bun 1.4.3, drops a U+FEFF at the start of a text it binds, so `\uFEFFbob` is stored and looked up as `bob`. It drops a U+FFFE at the start too, and swaps the two bytes of each character after it, so `\uFFFEbob` is stored and looked up as `\u6200\u6F00\u6200`. So a check for `\uFEFFbob` read the grants and attributes of `bob`, with no write at all. It keeps either one past the start, as every driver does.
 
 better-sqlite3 keeps all of them, and so does `node:sqlite` under Bun, which is Bun's own. Postgres refuses U+0000 in text. No real id or scope holds any of them.
 
