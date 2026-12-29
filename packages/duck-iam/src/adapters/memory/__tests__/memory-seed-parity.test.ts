@@ -285,3 +285,85 @@ describe('the memory adapter seed agrees with the equivalent write', () => {
     })
   })
 })
+
+// SECURITY: the seed walked the attributes record and each bag with Object.entries, so a ban in a bag that was not plain
+// own data was dropped with no error, while setAttributes refused the same bag.
+describe('a seeded attributes record or bag that is not plain data', () => {
+  const policies = [
+    {
+      algorithm: 'deny-overrides',
+      id: 'suspension',
+      name: 'Suspension',
+      rules: [
+        {
+          actions: ['*'],
+          conditions: { all: [{ field: 'subject.attributes.suspended', operator: 'eq', value: true }] },
+          effect: 'deny',
+          id: 'banned',
+          priority: 0,
+          resources: ['*'],
+        },
+        { actions: ['*'], conditions: { all: [] }, effect: 'allow', id: 'rest', priority: 0, resources: ['*'] },
+      ],
+    },
+  ] as never
+  const roles = [{ id: 'editor', name: 'Editor', permissions: [{ action: 'update', resource: 'post' }] }]
+  const post = { attributes: {}, id: 'p1', type: 'post' } as const
+  const seeded = (attributes: unknown) =>
+    new IamMemoryAdapter({ assignments: { u: ['editor'] }, attributes: attributes as never, policies, roles })
+  class Flags {
+    get suspended(): boolean {
+      return true
+    }
+  }
+  class OwnFlags {
+    suspended = true
+  }
+
+  it.each([
+    ['a Map', () => new Map([['u', { suspended: true }]])],
+    ['Object.create(record)', () => Object.create({ u: { suspended: true } })],
+  ])('refuses a record that is %s', (_label, make) => {
+    expect(() => seeded(make())).toThrow(
+      expect.objectContaining({
+        code: 'IAM_ENGINE_INVALID_CONFIG',
+        meta: expect.objectContaining({ field: 'attributes' }),
+      }),
+    )
+  })
+
+  it.each([
+    ['a class with a getter', () => new Flags(), 'not-plain'],
+    ['a class with its own field', () => new OwnFlags(), 'not-plain'],
+    ['Object.create(bag)', () => Object.create({ suspended: true }), 'not-plain'],
+    ['a key that is not enumerable', () => Object.defineProperty({}, 'suspended', { value: true }), 'not-plain'],
+    ['a nested value', () => ({ suspended: { since: { year: 2026 } } }), 'not-storable'],
+  ])('refuses a bag that is %s, as setAttributes does', async (_label, make, reason) => {
+    expect(() => seeded({ u: make() })).toThrow(
+      expect.objectContaining({ code: 'IAM_ATTRIBUTES_INVALID', meta: expect.objectContaining({ reason }) }),
+    )
+    const adapter = new IamMemoryAdapter({ roles })
+    await expect(adapter.setSubjectAttributes('u', make() as never)).rejects.toThrow(
+      expect.objectContaining({ code: 'IAM_ATTRIBUTES_INVALID', meta: expect.objectContaining({ reason }) }),
+    )
+  })
+
+  it('refuses an assignments record that is a Map', () => {
+    expect(() => new IamMemoryAdapter({ assignments: new Map([['u', ['editor']]]) as never, roles })).toThrow(
+      expect.objectContaining({
+        code: 'IAM_ENGINE_INVALID_CONFIG',
+        meta: expect.objectContaining({ field: 'assignments' }),
+      }),
+    )
+  })
+
+  it.each([
+    ['a literal', () => ({ u: { suspended: true } })],
+    ['JSON.parse', () => JSON.parse('{"u":{"suspended":true}}')],
+    ['Object.fromEntries', () => Object.fromEntries([['u', { suspended: true }]])],
+    ['a null-prototype record', () => Object.assign(Object.create(null), { u: { suspended: true } })],
+  ])('CONTROL: keeps the ban of a record built as %s', async (_label, make) => {
+    const engine = new IamEngine({ adapter: seeded(make()), mode: 'production' })
+    expect(await engine.can('u', 'update', post)).toBe(false)
+  })
+})

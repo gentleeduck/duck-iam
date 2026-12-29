@@ -1,3 +1,5 @@
+import { type IamKnownOptions, type IamOptionsProblem, iamReadOptions } from '../../core/config/read-options'
+import { throwIamError } from '../../core/errors'
 import type { AccessControl, IamAdapter, IamPrimitives, IamRequest } from '../../core/types'
 import { iamAssertNoAssignOptions } from '../../shared/assign-options'
 import {
@@ -80,26 +82,37 @@ export class IamMemoryAdapter<
   /** No grant here has a window: `assignRole` refuses `startsAt` and `expiresAt`. */
   readonly storesGrantWindows: boolean = false
 
-  /** Creates a new in-memory adapter, optionally seeded with initial data. */
+  /**
+   * Creates a new in-memory adapter, optionally seeded with initial data.
+   * SECURITY: each seed key is read by name, a getter of a class or a key `Object.create` inherits included, and a key
+   * the seed does not know is refused (`IAM_ENGINE_INVALID_CONFIG`, with `nearest`). Up to 6.0.0 a misspelt key was
+   * ignored, so a deny policy under `polices` or a ban under `attribute` was never stored. The `assignments` and
+   * `attributes` records must be plain objects, and each bag passes the check `setSubjectAttributes` runs: Object.entries
+   * saw nothing in a `Map` or a class, so a seeded ban was dropped with no error.
+   */
   constructor(init?: IamMemory.IInit<TAction, TResource, TRole, TScope>) {
+    const seed =
+      init === undefined
+        ? {}
+        : iamReadOptions<IamMemory.IInit<TAction, TResource, TRole, TScope>>(init, SEED_OPTIONS, refuseSeed)
     // NOTE: seeds use the same normaliser as `savePolicy`, so a seeded and a saved policy read back identically.
     // They deliberately skip the validator: seeding a shape the write path refuses is how the suite reaches "a row
     // that got into the store another way" and pins the read path on it.
     // SECURITY: a copy that lost a key its seed shows is still refused. A condition written with getters would come
     // out as `{}`, which reads as no condition, and this store never reads a row back through the validator.
-    for (const p of init?.policies ?? []) {
+    for (const p of seed.policies ?? []) {
       const row = iamNormalizePolicy(p)
       iamAssertCopyKept('policy', p, row)
       this._policies.set(row.id, row)
     }
-    for (const r of init?.roles ?? []) {
+    for (const r of seed.roles ?? []) {
       const row = iamRoleCopy(r)
       iamAssertCopyKept('role', r, row)
       this._roles.set(row.id, row)
     }
     // NOTE: seeds get the same unknown-role refusal as `assignRole`, so a fixture cannot reach a state the
     // product forbids. Roles are seeded first, so an init naming its own roles passes.
-    for (const [uid, roles] of Object.entries(init?.assignments ?? {})) {
+    for (const [uid, roles] of Object.entries(seedRecord('assignments', seed.assignments))) {
       for (const r of roles) iamAssertRoleExists('memory', this._roles.has(r))
       this._assignments.set(
         uid,
@@ -107,7 +120,8 @@ export class IamMemoryAdapter<
       )
     }
     // NOTE: copied one level deep (a spread would alias nested arrays), matching the read and write paths.
-    for (const [uid, attrs] of Object.entries(init?.attributes ?? {})) {
+    for (const [uid, attrs] of Object.entries(seedRecord('attributes', seed.attributes))) {
+      iamAssertAttributesParam('memory', uid, attrs)
       this._attributes.set(uid, iamCopyAttributes(attrs))
     }
   }
@@ -249,6 +263,62 @@ export class IamMemoryAdapter<
     // NOTE: copy the patch too, so mutating the caller's arrays after the write cannot change the store.
     this._attributes.set(id, { ...(this._attributes.get(id) ?? {}), ...iamCopyAttributes(attrs) })
   }
+}
+
+/** Every key of {@link IamMemory.IInit}, which the seed reads by name. */
+const SEED_OPTIONS: IamKnownOptions<IamMemory.IInit> = {
+  assignments: true,
+  attributes: true,
+  policies: true,
+  roles: true,
+}
+
+/** Throws for a seed `iamReadOptions` refuses: no object, or a key the seed does not know. */
+function refuseSeed(problem: IamOptionsProblem): never {
+  if (problem.reason === 'not-an-object') {
+    return throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+      constraint: 'an object of IamMemoryAdapter seed data',
+      field: 'init',
+      got: problem.got,
+    })
+  }
+  return throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+    constraint: 'a seed key of IamMemoryAdapter',
+    field: problem.key,
+    got: 'unknown option',
+    ...(problem.nearest !== undefined && { nearest: problem.nearest }),
+  })
+}
+
+/**
+ * The seed record `field` holds, keyed by subject id: `{}` when it holds none, else a plain object (of prototype
+ * `Object.prototype` or none, every key enumerable text), or it throws `IAM_ENGINE_INVALID_CONFIG`.
+ */
+function seedRecord<T>(field: 'assignments' | 'attributes', record: Record<string, T> | undefined): Record<string, T> {
+  if (record === undefined) return {}
+  if (typeof record === 'object' && record !== null && !Array.isArray(record)) {
+    const proto: unknown = Object.getPrototypeOf(record)
+    if (
+      (proto === Object.prototype || proto === null) &&
+      Reflect.ownKeys(record).length === Object.keys(record).length
+    ) {
+      return record
+    }
+  }
+  return throwIamError('IAM_ENGINE_INVALID_CONFIG', {
+    constraint: 'a plain object keyed by subject id',
+    field,
+    got: describeRecord(record),
+  })
+}
+
+/** What a seed record that is no plain object is, as a refusal names it. */
+function describeRecord(value: unknown): string {
+  if (value === null) return 'null'
+  if (Array.isArray(value)) return 'an array'
+  if (typeof value !== 'object') return `a ${typeof value}`
+  if (value instanceof Map) return 'a Map'
+  return 'an object that is not plain'
 }
 
 /** Factory around {@link IamMemoryAdapter}, for callers who prefer functions to `new`. */
