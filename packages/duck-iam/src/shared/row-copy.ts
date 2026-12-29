@@ -17,7 +17,7 @@ export function iamCopyRow<T>(row: T, refuse: (issue: IamValidate.IIssue) => nev
   try {
     return structuredClone(row)
   } catch (error) {
-    if (error instanceof RangeError) return refuse(tooDeepIssue(failingAt(row, overflowsCopy, false, true)))
+    if (isErrorNamed(error, 'RangeError')) return refuse(tooDeepIssue(failingAt(row, overflowsCopy, false, true)))
     if (!isDataCloneError(error)) throw error
     return refuse({
       type: 'error',
@@ -39,8 +39,8 @@ export function iamUnwritableAsJson(copy: unknown): IamValidate.IIssue | null {
     JSON.stringify(copy)
     return null
   } catch (error) {
-    if (error instanceof RangeError) return tooDeepIssue(failingAt(copy, overflowsJson, false, true))
-    if (!(error instanceof TypeError)) throw error
+    if (isErrorNamed(error, 'RangeError')) return tooDeepIssue(failingAt(copy, overflowsJson, false, true))
+    if (!isErrorNamed(error, 'TypeError')) throw error
     return {
       type: 'error',
       code: 'INVALID_TYPE',
@@ -66,7 +66,21 @@ function tooDeepIssue(path: string): IamValidate.IIssue {
 
 /** Whether `error` is what `structuredClone` throws for a value it cannot copy. */
 function isDataCloneError(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && Reflect.get(error, 'name') === 'DataCloneError'
+  return isErrorNamed(error, 'DataCloneError')
+}
+
+/**
+ * Whether `error` is an error named `name`, read without trusting it: a `name` that cannot be read is no match.
+ * SECURITY: by name, not `instanceof`. On the edge runtime the error a copy or JSON throws can come from another realm,
+ * so `instanceof RangeError` failed, and an admin route answered 500, not the coded 400, for a row nested too deep.
+ */
+function isErrorNamed(error: unknown, name: 'RangeError' | 'TypeError' | 'DataCloneError'): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  try {
+    return Reflect.get(error, 'name') === name
+  } catch {
+    return false
+  }
 }
 
 /** Whether a copy of `value` overflows the stack. */
@@ -75,7 +89,7 @@ function overflowsCopy(value: unknown): boolean {
     structuredClone(value)
     return false
   } catch (error) {
-    return error instanceof RangeError
+    return isErrorNamed(error, 'RangeError')
   }
 }
 
@@ -85,7 +99,7 @@ function overflowsJson(value: unknown): boolean {
     JSON.stringify(value)
     return false
   } catch (error) {
-    return error instanceof RangeError
+    return isErrorNamed(error, 'RangeError')
   }
 }
 
@@ -105,7 +119,7 @@ function cannotWriteAsJson(value: unknown): boolean {
     JSON.stringify(value)
     return false
   } catch (error) {
-    return error instanceof TypeError
+    return isErrorNamed(error, 'TypeError')
   }
 }
 
