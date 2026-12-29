@@ -17,6 +17,8 @@ Prefer scoped assignments whenever the permission shape is identical across tena
 
 There are really two mechanisms, and the first two rows above are both spellings of one of them. A **declared** scope is catalog data answering "where does this permission apply?"; an **assignment** scope is subject data answering "where does this subject hold this role?". They compose by intersection, so a role declaring `org-a` and assigned at `org-b` grants in neither: at `org-b` the role is held but its permission is declared for `org-a`, and at `org-a` the permission applies but the role is not held there.
 
+The intersection holds for the role you assign. A role it inherits that declares a scope of its own is held at that scope, so a grant in one tenant can reach another through it. See [scope and inheritance](#scope-and-inheritance).
+
 | | declared scope | assignment scope |
 | --- | --- | --- |
 | Lives in | the role catalog | the assignments table |
@@ -36,7 +38,7 @@ const orgEditor = defineRole('org-editor')
   .build()
 ```
 
-Every permission in the role inherits the scope. `rolesToPolicy()` appends one extra condition to each generated rule:
+Every permission the role grants itself takes the scope. The permissions it inherits keep the scope of the role that grants them, so a scoped role held globally still grants those in every tenant and on an unscoped request. A scoped assignment confines both. See [scope and inheritance](#scope-and-inheritance). `rolesToPolicy()` appends one extra condition to each rule generated from the role's own permissions:
 
 ```json
 {
