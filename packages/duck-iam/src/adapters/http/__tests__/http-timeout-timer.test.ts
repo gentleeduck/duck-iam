@@ -94,3 +94,57 @@ describe('IamHttpAdapter half-open probe with timeoutMs 0', () => {
     expect(await codeOf(adapter.listPolicies())).toBe('half-open-busy')
   })
 })
+
+// A write whose headers() hung past timeoutMs was marked unsent and tried again after the backoff, so it went out
+// after the engine had reported it timed out, and could land after the caller's revoke. Admin writes carry no signal,
+// so the adapter bounds a write's tries by timeoutMs from the call's start.
+describe('IamHttpAdapter write retries and the time a caller waits', () => {
+  const ok = () => new Response(null, { status: 204 })
+
+  it('does not send a write again once its first try took timeoutMs', async () => {
+    let headerCalls = 0
+    const fetch = vi.fn(async () => ok())
+    const adapter = new IamHttpAdapter({
+      backoffMs: 1,
+      baseUrl: 'https://api.example.com',
+      fetch,
+      headers: () => {
+        headerCalls++
+        return headerCalls === 1 ? new Promise<Record<string, string>>(() => {}) : {}
+      },
+      retries: 2,
+      timeoutMs: 30,
+    })
+    await expect(adapter.assignRole('u', 'admin')).rejects.toThrow('timed out after 30ms')
+    await new Promise((r) => setTimeout(r, 60))
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('CONTROL: still sends a write again after a refused connection', async () => {
+    let calls = 0
+    const fetch = vi.fn(async () => {
+      calls++
+      if (calls === 1) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })
+      return ok()
+    })
+    const adapter = new IamHttpAdapter({ backoffMs: 1, baseUrl: 'https://api.example.com', fetch, retries: 2 })
+    await adapter.assignRole('u', 'admin')
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('ends the backoff when the caller gives up, and sends nothing more', async () => {
+    let calls = 0
+    const fetch = vi.fn(async () => {
+      calls++
+      if (calls === 1) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })
+      return Response.json([])
+    })
+    const adapter = new IamHttpAdapter({ backoffMs: 5_000, baseUrl: 'https://api.example.com', fetch, retries: 2 })
+    const ctrl = new AbortController()
+    setTimeout(() => ctrl.abort(new Error('caller gave up')), 20)
+    const started = Date.now()
+    await expect(adapter.listPolicies({ signal: ctrl.signal })).rejects.toThrow('fetch failed')
+    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+})

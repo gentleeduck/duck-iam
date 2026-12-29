@@ -482,7 +482,9 @@ export namespace IamHttp {
      * Retry attempts on transient failures (5xx, network errors, timeouts); 4xx is never retried. Defaults to `2`.
      * SECURITY: a write is sent again only when it cannot have reached the server: a refused connection, or a name that
      * does not resolve. Once any status has come back, a 5xx included, or after a cut connection or a timeout, it is
-     * not, since a second copy could land after a later write.
+     * not, since a second copy could land after a later write. Nor is one tried again once `timeoutMs` has passed
+     * since the call began, as admin writes carry no signal and the engine has most likely reported it failed by then.
+     * A read stops trying, its backoff included, once the caller's signal aborts.
      */
     retries?: number
     /** Base backoff in ms: retry N waits `backoffMs * 2^(N-1)` (capped at 60 s) plus jitter. Defaults to `100`. */
@@ -1060,6 +1062,16 @@ export class IamHttpAdapter<
     // The caller's own signal ended the call, such as the engine's `adapterTimeoutMs`: trying again cannot help, since
     // the signal stays aborted.
     const callerGaveUp = (): boolean => readOpts?.signal?.aborted === true
+    // SECURITY: admin writes carry no signal, so a write is not tried again once `timeoutMs` has passed since the call
+    // began: by then the engine, whose `adapterTimeoutMs` is 5 s too by default, has most likely reported it failed. A
+    // write whose `headers()` hung past `timeoutMs` was tried again after the backoff, went out after that report, and
+    // could land after the caller's revoke.
+    const started = isWrite && this._timeoutMs > 0 ? iamSteadyNow() : 0
+    const pastDeadline = (): boolean => isWrite && this._timeoutMs > 0 && iamSteadyNow() - started >= this._timeoutMs
+    const giveUp = (err: unknown): never => {
+      this._onCircuitFailure(probe)
+      throw this._safe(err)
+    }
 
     let attempt = 0
     let lastError: unknown
@@ -1071,22 +1083,19 @@ export class IamHttpAdapter<
         // No status below 500 came back in time, so this counts against the server, whoever gave up.
         lastError = err
         const again = isTransientError(err) && (!isWrite || neverSent(err))
-        if (!again || attempt === this._retries || callerGaveUp()) {
-          this._onCircuitFailure(probe)
-          throw this._safe(err)
-        }
-        await this._backoff(attempt++)
+        if (!again || attempt === this._retries || callerGaveUp() || pastDeadline()) giveUp(err)
+        await this._backoff(attempt++, readOpts?.signal)
+        // A backoff that ends after the caller gave up, or past a write's deadline, sends nothing more.
+        if (callerGaveUp() || pastDeadline()) giveUp(err)
         continue
       }
       // A read whose body was cut off after the status is retried like one that got no answer. When the caller gave
       // up, the status counts as the server's answer, as it did before the body was part of the attempt.
       if (answer.kind === 'cut' && !isWrite && !callerGaveUp()) {
         lastError = answer.error
-        if (attempt === this._retries) {
-          this._onCircuitFailure(probe)
-          throw this._safe(answer.error)
-        }
-        await this._backoff(attempt++)
+        if (attempt === this._retries) giveUp(answer.error)
+        await this._backoff(attempt++, readOpts?.signal)
+        if (callerGaveUp()) giveUp(answer.error)
         continue
       }
       // The server answered, so the circuit closes even when the answer is an error.
@@ -1111,12 +1120,21 @@ export class IamHttpAdapter<
     return this._redact === null ? out : scrubbed(out, this._redact, 0)
   }
 
-  /** Waits before retry `attempt + 1`, counting from zero. */
-  private async _backoff(attempt: number): Promise<void> {
+  /** Waits before retry `attempt + 1`, counting from zero, or until `signal` aborts, whichever comes first. */
+  private async _backoff(attempt: number, signal: AbortSignal | undefined): Promise<void> {
     // Cap the backoff so a large `_retries` cannot push the delay past setTimeout's 2^31 ms limit.
     const exp = Math.min(this._backoffMs * 2 ** attempt, 60_000)
     const delay = exp + Math.floor(Math.random() * Math.min(this._backoffMs, 5000))
-    await new Promise((r) => setTimeout(r, delay))
+    if (signal?.aborted) return
+    await new Promise<void>((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', done)
+        resolve()
+      }
+      const timer = setTimeout(done, delay)
+      signal?.addEventListener('abort', done, { once: true })
+    })
   }
 
   /**
