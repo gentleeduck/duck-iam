@@ -209,7 +209,7 @@ createIamRedisInvalidator({
 })
 ```
 
-`tenantId` is shape-validated against `/^[A-Za-z0-9_-]{1,64}$/`. A slug containing a space, a `*`, or an empty string throws `IAM_REDIS_INVALIDATOR_TENANT_ID_INVALID` (`meta: { got: 'wild*card' }`) at construction.
+`tenantId` is shape-validated against `/^[A-Za-z0-9_-]{1,64}$/`. A slug containing a space, a `*`, or an empty string throws `IAM_REDIS_INVALIDATOR_TENANT_ID_INVALID` (`meta: { got: 'wild*card' }`) at construction. So does a `tenantId` that is not text, `null` included, with `got` naming its type, such as `'null'`.
 
 The validation exists because tenant slugs are frequently attacker-influenced. An unvalidated slug could inject pub/sub glob characters or whitespace and cause a subscriber to match channels it was never meant to see. `redis-invalidator.test.ts` pins both halves: `tenantId: 'acme'` produces `duck-iam:invalidate:tenant:acme` on both the subscribe and publish paths, and `'with space'`, `'wild*card'`, and `''` all throw.
 
@@ -580,20 +580,20 @@ Behaviour pinned by `redis-invalidator-publish-failure.test.ts`:
 
 ```ts
 function createIamRedisInvalidator<TRole extends string = string>(
-  config: IamRedisInvalidator.IConfig,
+  options: IamRedisInvalidator.IConfig,
 ): IamEngineTypes.IInvalidator<TRole>
 ```
 
-Returns an invalidator bound to the resolved channel. For an engine whose roles are typed by `createIam()`, pass the role type when you build the invalidator in its own variable: `createIamRedisInvalidator<RoleId>({ ... })`. Written inside the engine config, it is inferred. Throws the coded `IamError` `IAM_REDIS_INVALIDATOR_TENANT_ID_INVALID` (`meta: { got }`) when `tenantId` is present and fails `/^[A-Za-z0-9_-]{1,64}$/`, and `IAM_REDIS_INVALIDATOR_SECRET_EMPTY` when `secret` is an empty string. Emits one `console.warn` per channel when `secret` is not set.
+Returns an invalidator bound to the resolved channel. For an engine whose roles are typed by `createIam()`, pass the role type when you build the invalidator in its own variable: `createIamRedisInvalidator<RoleId>({ ... })`. Written inside the engine config, it is inferred. Each option is read once, a getter a class defines included. Throws the coded `IamError` `IAM_REDIS_INVALIDATOR_TENANT_ID_INVALID` (`meta: { got }`) when `tenantId` is present and fails `/^[A-Za-z0-9_-]{1,64}$/` or is not text, and `IAM_REDIS_INVALIDATOR_SECRET_EMPTY` when `secret` is an empty string. It throws `IAM_ENGINE_INVALID_CONFIG` (`meta: { field, constraint, got }`) for options that are not an object, for a key that is no option, with the nearest one, so `tenantID` names `tenantId`, for a `channel` that is not a non-empty string, a `secret` that is neither text nor `null`, and a hook that is not a function. Each of those used to be ignored or taken as given, and a node given `tenantID` or `chanel` sat on a channel where it heard no peer's revoke while `healthCheck()` said ok. Emits one `console.warn` per channel when `secret` is not set.
 
 #### Options
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `client` | `IamRedisInvalidator.IPubSubLike` | required | Pub/sub adapter: `publish`, `subscribe`, optional `unsubscribe` |
-| `channel` | `string` | `'duck-iam:invalidate'` | Base channel name; one channel is one broadcast group |
-| `tenantId` | `string` | none | Appends `:tenant:<id>` to the channel. Validated against `/^[A-Za-z0-9_-]{1,64}$/`; throws on a bad slug |
-| `secret` | `string \| null` | `null` | Shared HMAC-SHA256 secret. When set, publishes `v:2` channel-bound signed envelopes and drops anything that does not verify. Required in production. An empty string is refused at construction with `IAM_REDIS_INVALIDATOR_SECRET_EMPTY`, so a variable that is set but empty does not pass for a secret |
+| `channel` | `string` | `'duck-iam:invalidate'` | Base channel name; one channel is one broadcast group. Anything but a non-empty string is refused |
+| `tenantId` | `string` | none | Appends `:tenant:<id>` to the channel. Validated against `/^[A-Za-z0-9_-]{1,64}$/`; throws on a bad slug, and on `null` or any value that is not text |
+| `secret` | `string \| null` | `null` | Shared HMAC-SHA256 secret. When set, publishes `v:2` channel-bound signed envelopes and drops anything that does not verify. Required in production. An empty string is refused at construction with `IAM_REDIS_INVALIDATOR_SECRET_EMPTY`, so a variable that is set but empty does not pass for a secret. A value that is neither text nor `null` is refused with `IAM_ENGINE_INVALID_CONFIG` |
 | `onPublishError` | `(err: Error, channel: string) => void` | rate-limited `console.warn` | Called when `client.publish` throws **or rejects**. Receives the effective channel |
 | `onSubscribeError` | `(err: Error, channel: string) => void` | `console.warn` on every failed attempt | Called when `client.subscribe` throws or rejects. Page on this |
 | `onMessageDropped` | `(reason: string, channel: string, suppressed: number) => void` | rate-limited `console.warn` | An inbound message was refused. Coalesced per invalidator, kind and reason: the first drop at once, the rest of 60 s in one call. `1 + suppressed` counts every drop |
