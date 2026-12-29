@@ -3,7 +3,7 @@ import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
-import { iamCanRouteId, iamFoldsToOther } from '../../shared/guard-check'
+import { iamCanRouteId, iamCaseFoldOf, iamFoldsToOther, iamRefuseFurtherFolding } from '../../shared/guard-check'
 import { isThenable } from '../../shared/hook-answer'
 import { resourceIdOf, routeParamIdOf, wildcardIdOf } from '../../shared/resource-id'
 import {
@@ -162,6 +162,9 @@ export namespace IamNest {
     /**
      * Handles thrown errors during evaluation; return `true` to allow. Anything else denies, so a hook that only logs
      * and returns what the logger returned denies too. May be async.
+     * SECURITY: what the guard refuses on its own reading is reported here too, and denied whatever this answers:
+     * `@IamAuthorize` metadata it cannot read, and a path the default id reader refuses. `true` decides only a failure,
+     * such as a throwing extractor or a store that is down.
      */
     onError?: (err: Error, request: NestRequest) => boolean | Promise<boolean>
   }
@@ -478,6 +481,17 @@ export function iamNestAccessGuard<
    */
   const allowsOnError = async (err: Error, request: NestRequest): Promise<boolean> =>
     (await onError(err, request)) === true
+  /**
+   * Denies a request the guard refuses on its own reading of the setup or of the request, after `onError` has heard
+   * of it, so the operator sees why instead of a silent 403.
+   * SECURITY: `onError`'s answer is not taken here. One that answers `true`, to let requests through while the store
+   * is down, let every request to a route with a broken decorator through unchecked, signed-out ones included, and
+   * any client that sent a path the id reader refuses.
+   */
+  const refuses = async (err: Error, request: NestRequest): Promise<false> => {
+    await onError(err, request)
+    return false
+  }
 
   const guard = async (context: NestExecutionContext): Promise<boolean> => {
     const request = context.switchToHttp().getRequest()
@@ -486,17 +500,8 @@ export function iamNestAccessGuard<
     const { meta, present } = getHandlerMeta(handler)
 
     if (!present) return true // No @IamAuthorize decorator: allow.
-    if (meta === undefined) {
-      // SECURITY: decorated but unreadable is a check that cannot run. It goes to `onError` (deny by default), so the
-      // operator sees why instead of a silent 403.
-      return allowsOnError(
-        new Error(
-          '[@gentleduck/iam:nest] handler carries @IamAuthorize metadata that is not readable ' +
-            '(expected an object with optional string action/resource/scope and boolean infer); denying.',
-        ),
-        request,
-      )
-    }
+    // SECURITY: decorated but unreadable is a check that cannot run, so it is refused, whatever `onError` answers.
+    if (meta === undefined) return refuses(new Error(UNREADABLE_META), request)
 
     let userId: unknown
     try {
@@ -533,13 +538,19 @@ export function iamNestAccessGuard<
       let scope = (meta.scope === undefined ? undefined : iamAsScopeLiteral<TScope>(meta.scope)) ?? getScope?.(request)
       if (isThenable(scope)) scope = await scope
 
-      let resourceId =
-        getResourceId !== undefined
-          ? getResourceId(request)
-          : request.params?.id !== undefined
-            ? paramIdOf(request)
-            : wildcardOf(request)
-      if (isThenable(resourceId)) resourceId = await resourceId
+      let resourceId: string | undefined
+      if (getResourceId !== undefined) {
+        resourceId = getResourceId(request)
+        if (isThenable(resourceId)) resourceId = await resourceId
+      } else {
+        // SECURITY: a path the default reader refuses is the guard's own refusal, not a failure, so `onError` hears of
+        // it and does not decide it. See `refuses`.
+        try {
+          resourceId = defaultResourceIdOf(request)
+        } catch (err) {
+          return refuses(toError(err), request)
+        }
+      }
       const attributes = getResourceAttributes
         ? await getResourceAttributes(request, { action, resource, resourceId, scope })
         : {}
@@ -574,6 +585,23 @@ export function iamNestAccessGuard<
   // `@IamAuthorize` route ran unchecked. With a `canActivate` that is itself, it is a guard in every one of those places,
   // and still the body a guard class assigns to its own `canActivate`.
   return Object.assign(guard, { canActivate: guard })
+}
+
+/** What the guard reports for a handler whose `@IamAuthorize` metadata it cannot read. */
+const UNREADABLE_META =
+  '[@gentleduck/iam:nest] handler carries @IamAuthorize metadata that is not readable ' +
+  '(expected an object with optional string action/resource/scope and boolean infer); denying.'
+
+/**
+ * The guard's default id: the route's `:id`, else its wildcard. An id a file system may fold further than lower case
+ * does is refused here, so the refusal is the reader's, as every other one it makes.
+ * @throws `IAM_VALIDATION_FAILED` for a path it refuses; see {@link paramIdOf}, {@link wildcardOf} and
+ * `iamCaseFoldOf`.
+ */
+function defaultResourceIdOf(request: NestRequest): string | undefined {
+  const id = request.params?.id !== undefined ? paramIdOf(request) : wildcardOf(request)
+  if (id !== undefined && iamCaseFoldOf(id) === 'refuse') iamRefuseFurtherFolding()
+  return id
 }
 
 /**

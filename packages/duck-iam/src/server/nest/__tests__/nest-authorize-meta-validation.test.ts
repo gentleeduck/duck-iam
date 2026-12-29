@@ -78,10 +78,22 @@ describe('a handler decorated with unreadable metadata is denied, not allowed', 
     expect(can).not.toHaveBeenCalled()
   })
 
-  it('onError cannot be used to turn the refusal back into a pass by accident', async () => {
-    // Passing is the operator's explicit choice via `onError`, not the default.
-    const guard = iamNestAccessGuard(makeEngine(), { onError: () => true })
-    expect(await guard(makeCtx(handlerWith(null)))).toBe(true)
+  // SECURITY: an `onError` that answers `true`, to let requests through while the store is down, also let every
+  // request to a route with a broken decorator through unchecked, signed-out ones included.
+  it.each(UNREADABLE)(
+    '%s is refused whatever onError answers, and onError still hears of it',
+    async (_label, value) => {
+      const onError = vi.fn((_err: Error, _request: unknown) => true)
+      const guard = iamNestAccessGuard(makeEngine(), { onError })
+      expect(await guard(makeCtx(handlerWith(value)))).toBe(false)
+      expect(onError).toHaveBeenCalledOnce()
+      expect(String(onError.mock.calls[0]?.[0])).toContain('not readable')
+    },
+  )
+
+  it('a signed-out request to such a route is refused whatever onError answers', async () => {
+    const guard = iamNestAccessGuard(makeEngine(), { getUserId: () => null, onError: () => true })
+    expect(await guard(makeCtx(handlerWith(null)))).toBe(false)
   })
 
   it('the engine is never consulted for an unreadable handler', async () => {
@@ -329,5 +341,39 @@ describe('a near miss of a key the guard reads is refused', () => {
     const meta = { action: 'read', audit: true, mine: 1, notes: 'x', resource: 'post' }
     expect(() => IamAuthorize(meta as never)({}, 'read', descriptorOf())).not.toThrow()
     expect(await iamNestAccessGuard(makeEngine())(makeCtx(handlerWith(meta)))).toBe(true)
+  })
+})
+
+// SECURITY: the default id reader refuses a path it cannot read one way, and an `onError` that answers `true` turned
+// that refusal into a pass with no check at all, for any client that sent such a path.
+describe('a request the guard refuses on its own reading is refused whatever onError answers', () => {
+  function ctxWith(request: Record<string, unknown>) {
+    return {
+      getHandler: () => handlerWith({ action: 'read', resource: 'post' }),
+      switchToHttp: () => ({
+        getRequest: () => ({ headers: {}, method: 'GET', user: { id: 'u1' }, ...request }),
+      }),
+    }
+  }
+
+  it.each([
+    ['an id with a dot segment', { params: { id: 'a/../b' }, path: '/posts/a/../b' }],
+    ['an id a file system folds further than lower case', { params: { id: 'ſecret' }, path: '/posts/ſecret' }],
+    ['an id beside a wildcard that matched something', { params: { '*': 'rest', id: '42' }, url: '/posts/42/rest' }],
+  ])('%s', async (_label, request) => {
+    const engine = makeEngine()
+    const can = vi.spyOn(engine, 'can')
+    const onError = vi.fn((_err: Error, _request: unknown) => true)
+    expect(await iamNestAccessGuard(engine, { onError })(ctxWith(request))).toBe(false)
+    expect(onError).toHaveBeenCalledOnce()
+    expect(can).not.toHaveBeenCalled()
+  })
+
+  it('control: the same id read by the app’s own getResourceId is checked, and onError still decides a failure', async () => {
+    const engine = makeEngine()
+    const guard = iamNestAccessGuard(engine, { getResourceId: () => '42', onError: () => true })
+    expect(await guard(ctxWith({ params: { id: 'a/../b' } }))).toBe(true)
+    vi.spyOn(engine, 'can').mockRejectedValue(new Error('the store is down'))
+    expect(await guard(ctxWith({ params: { id: '42' } }))).toBe(true)
   })
 })
