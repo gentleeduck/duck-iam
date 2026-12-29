@@ -99,27 +99,31 @@ export namespace IamEngineTypes {
     /**
      * Grants many triples: one statement via {@link IamAdapter.ISubjectStore.assignRoleMany}, else one call each.
      * All rows are validated before any write. Every row is `ok`; `value.changed` says whether it was new.
-     * NOTE: a batch is whole to a check only in one statement or inside one `withTransaction`. Written one row after
-     * another, the rows of a role with no permissions and no inherited roles, as a ban is written, go first, so a check
-     * between two rows never sees a grant without the ban beside it.
+     * NOTE: a batch is whole to a check only in one statement or inside one `withTransaction`. Otherwise a check in
+     * between may see part of it, and where a subject gets more than one role the engine writes, first, roles with no
+     * permissions and no inherited roles, as a ban is written, then roles a stored deny names, directly or through a
+     * role they inherit, and roles it cannot read, then the rest. That keeps the gap small, not closed: a role that
+     * grants and carries a deny the policies do not name, through a fallback effect say, is written with the rest.
      */
     assignRoles(
       rows: readonly IAssignRow<TRole, TScope>[],
     ): Promise<Batch.Result<IAssignRow<TRole, TScope>, Batch.Change>>
     /**
      * Revokes many triples, each with an optional `opts.actor`. See {@link IamEngineTypes.IAdmin.assignRoles}.
-     * Written one row after another, the rows of a ban-shaped role go last, and a role it cannot read goes first.
+     * Written one row after another, in the reverse of the order a grant batch is written in.
      */
     revokeRoles(
       rows: readonly IRevokeRow<TRole, TScope>[],
     ): Promise<Batch.Result<IRevokeRow<TRole, TScope>, Batch.Change>>
     /**
      * Moves many assignments, as {@link IamEngineTypes.IAdmin.updateAssignmentScope} does each, refusing the batch
-     * before any write when a role is not stored. Moved as two writes, every new grant is written first, bans before
-     * grants, then every old one is taken, grants before bans, so a check in between sees, at each scope, what the
-     * subject held before and after together; an add that fails takes back the ones before it. Over an adapter that
-     * moves each row itself, a batch that moves a ban-shaped and another role of one subject is refused outside a
-     * transaction. A row fails only by throwing; every row that returns is reported applied.
+     * before any write when a role is not stored. Moved as two writes, every new grant is written first, then every old
+     * one is taken, each stage in the order {@link IamEngineTypes.IAdmin.assignRoles} and
+     * {@link IamEngineTypes.IAdmin.revokeRoles} write in, so a check in between sees, at each scope, what the subject
+     * held before and after together; an add that fails takes back the ones before it. Over an adapter that moves each
+     * row itself, rows move one after another as given, and a ban and a grant of one subject leave a gap at one scope
+     * between their two moves outside a transaction. A row fails only by throwing; every row that returns is reported
+     * applied.
      */
     moveRoleScopes(rows: readonly IMoveRow<TRole, TScope>[]): Promise<Batch.Result<IMoveRow<TRole, TScope>>>
     /** Invalidate several subjects at once. Duplicate ids are collapsed. */

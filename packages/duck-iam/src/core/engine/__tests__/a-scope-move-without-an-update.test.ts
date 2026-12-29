@@ -841,19 +841,13 @@ describe('moveRoleScopes of a ban and a grant of one subject', () => {
     },
   )
 
-  it('refuses such a batch over an adapter that moves each row itself, outside a transaction, and moves nothing', async () => {
+  // No order of one move after another closes the gap there; the batch is whole to a check only in a transaction.
+  it('moves such a batch over an adapter that moves each row itself, one row after another', async () => {
     const adapter = new IamMemoryAdapter({ policies: [BAN], roles: [EDITOR, BANNED] })
-    Object.assign(adapter, { withClient: () => adapter })
     await holding(adapter, ['editor', 'org-1'], ['banned', 'org-1'])
     const engine = new IamEngine({ adapter, mode: 'production' })
 
-    await expect(engine.admin.moveRoleScopes(rowsIn('ban last'))).rejects.toMatchObject(notAtomic)
-    expect(await adapter.getSubjectScopedRoles('alice')).toEqual([
-      { role: 'editor', scope: 'org-1' },
-      { role: 'banned', scope: 'org-1' },
-    ])
-
-    await engine.withTransaction(adapter).admin.moveRoleScopes(rowsIn('ban last'))
+    await engine.admin.moveRoleScopes(rowsIn('ban last'))
     expect(await adapter.getSubjectScopedRoles('alice')).toEqual([
       { role: 'editor', scope: 'org-2' },
       { role: 'banned', scope: 'org-2' },
@@ -870,6 +864,24 @@ describe('moveRoleScopes of a ban and a grant of one subject', () => {
       { fromScope: 'org-1', roleId: 'contractor', subjectId: 'alice', toScope: 'org-2' },
     ])
     expect((await adapter.getSubjectScopedRoles('alice')).map((r) => r.scope)).toEqual(['org-2', 'org-2'])
+  })
+})
+
+// Within each stage a role that grants and carries a deny goes before a plain grant: added first, removed last.
+describe('moveRoleScopes of a plain grant and a role that carries a deny, of one subject', () => {
+  it('adds the role that carries a deny first and removes it last, so no write allows an edit', async () => {
+    const store = transactionalStore({ policies: [NO_EDIT_FOR_CONTRACTORS], roles: [EDITOR, CONTRACTOR] })
+    await holding(store, ['editor', 'org-1'], ['contractor', 'org-1'])
+    const { now, seen } = watching(store)
+    const { engine } = engineOver(store)
+    expect(await now()).toBe('dd')
+
+    await engine.admin.moveRoleScopes([
+      { fromScope: 'org-1', roleId: 'editor', subjectId: 'alice', toScope: 'org-2' },
+      { fromScope: 'org-1', roleId: 'contractor', subjectId: 'alice', toScope: 'org-2' },
+    ])
+
+    expect(seen).toEqual(['+contractor@org-2 dd', '+editor@org-2 dd', '-editor@org-1 dd', '-contractor@org-1 dd'])
   })
 })
 

@@ -115,8 +115,7 @@ export const IAM_ERRORS = {
    * would take the role at every scope too. The engine writes every grant at its new scope first and takes every grant
    * from its old one second, so between the two a check at each scope sees what the subject held before and after
    * together. `'not-atomic'`: refused, nothing written, outside `withTransaction`, as the two scopes may be one row to
-   * the store (they differ only in case, accents or trailing spaces), or a batch moves a role shaped as a ban and one
-   * shaped as a grant of one subject over an adapter that moves each row itself. `'restored'`: the store refused a new
+   * the store (they differ only in case, accents or trailing spaces). `'restored'`: the store refused a new
    * grant, and the ones written before it were taken back, so the subject holds what it held. `'unsettled'`: a write
    * failed in a way that may still land, a take-back failed, a grant at its old scope could not be taken, or one at its
    * new scope could not be written again after the store took the two scopes for one. The subject may hold the role at
