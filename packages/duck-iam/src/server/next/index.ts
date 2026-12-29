@@ -7,7 +7,7 @@ import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamClient, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
-import { iamHookOr, isThenable } from '../../shared/hook-answer'
+import { iamErrorHookOr, iamRefusalHookOr, isThenable } from '../../shared/hook-answer'
 import { catchAllIdOf, resourceIdOf } from '../../shared/resource-id'
 import { iamAsActionLiteral, iamAsRoleLiteral, iamAsScopeLiteral } from '../../shared/tenant-literals'
 import {
@@ -285,8 +285,8 @@ export function withIamAccess<
     getResourceId = (_req: Request, params: Record<string, string> | undefined) =>
       params?.id !== undefined ? resourceIdOf(params.id) : catchAllIdOf(params),
   } = opts
-  // SECURITY: see iamHookOr. A hook that answers nothing gets the default response.
-  const answerError = iamHookOr(onError, internalError)
+  // SECURITY: see iamHookOr. A hook that answers nothing gets the default response, and one that throws the fixed 500.
+  const answerError = iamErrorHookOr('next', onError, internalError)
 
   return async (req, ctx) => {
     // INFO: `getUserId` runs inside the shared check, like every other extractor, so a throwing `getUserId`
@@ -597,10 +597,24 @@ export function createIamNextMiddleware<
     getScope,
   } = opts
   // SECURITY: the caller goes on to the page when this answers `null`, as the docs' `?? NextResponse.next()` does, so a
-  // hook that answered nothing let a refused request through. See iamHookOr.
-  const answerDenied = iamHookOr(onDenied, forbidden)
-  const answerUnauthorized = iamHookOr(onUnauthorized, unauthorized)
-  const answerError = iamHookOr(onError, internalError)
+  // hook that answered nothing let a refused request through. See iamHookOr. A throwing `onDenied` or
+  // `onUnauthorized` goes to `onError`, and a throwing `onError` gets the fixed 500; see iamRefusalHookOr.
+  const answerError = iamErrorHookOr('next', onError, internalError)
+  const errorIsDefault = onError === internalError
+  const answerDenied = iamRefusalHookOr(
+    { framework: 'next', name: 'onDenied' },
+    onDenied,
+    forbidden,
+    answerError,
+    errorIsDefault,
+  )
+  const answerUnauthorized = iamRefusalHookOr(
+    { framework: 'next', name: 'onUnauthorized' },
+    onUnauthorized,
+    unauthorized,
+    answerError,
+    errorIsDefault,
+  )
 
   assertRulePatterns(opts.rules)
   // SECURITY: a caller's /g or /y RegExp keeps `lastIndex` between calls, so every second request would match no
@@ -770,9 +784,16 @@ export function createIamAdminHandlers<
     framework: 'next',
   })
   const authzOptions = { allowStringActor: allowStringActor === true, getMutationActor }
-  // SECURITY: see iamHookOr. A hook that answers nothing gets the default response.
-  const onUnauthorized = iamHookOr(opts.onUnauthorized ?? unauthorized, unauthorized)
-  const onError = iamHookOr(opts.onError ?? internalError, internalError)
+  // SECURITY: see iamHookOr. A hook that answers nothing gets the default response, a throwing `onUnauthorized` goes to
+  // `onError`, and a throwing `onError` gets the fixed 500.
+  const onError = iamErrorHookOr('next', opts.onError ?? internalError, internalError)
+  const onUnauthorized = iamRefusalHookOr(
+    { framework: 'next', name: 'onUnauthorized' },
+    opts.onUnauthorized ?? unauthorized,
+    unauthorized,
+    onError,
+    opts.onError === undefined,
+  )
 
   /**
    * CSRF + authorize phase shared by {@link gate} and {@link mutate}.

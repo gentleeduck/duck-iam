@@ -20,6 +20,66 @@ export function iamHookOr<TArgs extends unknown[]>(
 }
 
 /**
+ * `onError`, answering as `fallback` does when it gives no response, or when it throws or rejects. Its own failure is
+ * logged, since nothing is left to report it to.
+ * SECURITY: an `onError` that threw reached the framework's error handler, which an app's own may echo to the client.
+ *
+ * @param framework - The integration, named in the log line.
+ */
+export function iamErrorHookOr<TArgs extends unknown[]>(
+  framework: string,
+  hook: (err: Error, ...args: TArgs) => Response,
+  fallback: (err: Error, ...args: TArgs) => Response,
+): (err: Error, ...args: TArgs) => Promise<Response> {
+  const answer = iamHookOr(hook, fallback)
+  return async (err, ...args) => {
+    try {
+      return await answer(err, ...args)
+    } catch (thrown) {
+      logHookFailure(framework, 'onError hook threw - answered with the default 500', thrown)
+      return fallback(err, ...args)
+    }
+  }
+}
+
+/**
+ * A refusal hook, such as `onDenied` or `onUnauthorized`, answering as `fallback` does when it gives no response. A
+ * throw or a rejection goes to `answerError`, as Express's gates send it, and is logged when `answerError` is the
+ * package's default, which says nothing of it.
+ * SECURITY: a throwing `onDenied` or `onUnauthorized` skipped the package's `onError`, so its message went to the app's
+ * own error handler, which may echo it to the client.
+ *
+ * @param site - The integration and the hook, named in the log line.
+ * @param errorIsDefault - Whether `answerError` is the package's default 500.
+ */
+export function iamRefusalHookOr<TArgs extends unknown[]>(
+  site: { readonly framework: string; readonly name: string },
+  hook: (...args: TArgs) => Response,
+  fallback: (...args: TArgs) => Response,
+  answerError: (err: Error, ...args: TArgs) => Promise<Response>,
+  errorIsDefault: boolean,
+): (...args: TArgs) => Promise<Response> {
+  const answer = iamHookOr(hook, fallback)
+  return async (...args) => {
+    try {
+      return await answer(...args)
+    } catch (thrown) {
+      const err = thrown instanceof Error ? thrown : new Error(String(thrown))
+      if (errorIsDefault) logHookFailure(site.framework, `${site.name} hook threw - answered with the default 500`, err)
+      return answerError(err, ...args)
+    }
+  }
+}
+
+function logHookFailure(framework: string, message: string, err: unknown): void {
+  try {
+    console.error(`[@gentleduck/iam:${framework}] ${message}`, err)
+  } catch {
+    // Nothing is left to report to.
+  }
+}
+
+/**
  * True for anything `await` treats as a promise, so a hook's answer is awaited only when it is one.
  * NOTE: a copy of the engine's, so the server integrations do not import the engine. Reading `then` can throw, so call
  * it inside a `try`. Generic, so `isThenable(x) ? await x : x` keeps the type of a callback typed as synchronous.

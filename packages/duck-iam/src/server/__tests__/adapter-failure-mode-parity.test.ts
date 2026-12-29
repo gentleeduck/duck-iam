@@ -5,9 +5,9 @@ import { IamMemoryAdapter } from '../../adapters/memory'
 import { IamEngine } from '../../core/engine'
 import { iamGuard as expressGuard, iamAccessMiddleware as expressMiddleware } from '../express'
 import { iamExtractEnvironment } from '../generic'
-import { iamGuard as honoGuard, iamAccessMiddleware as honoMiddleware } from '../hono'
+import { iamGuard as honoGuard, iamAccessMiddleware as honoMiddleware, iamBindAdminRouter } from '../hono'
 import { createIamAdminOperations, IamAuthorize, iamNestAccessGuard } from '../nest'
-import { createIamNextMiddleware, withIamAccess } from '../next'
+import { createIamAdminHandlers, createIamNextMiddleware, withIamAccess } from '../next'
 
 // `getUserId` often does I/O, so its failure must reach each adapter's own `onError`.
 // INFO: Express 4 does not catch a rejected middleware promise, so the client would hang.
@@ -317,5 +317,104 @@ describe('nest maps a failed admin read like the other adapters', () => {
     const request = { method: 'GET' }
     await expect(ops[read](request)).rejects.toThrow('mapped')
     expect(onError).toHaveBeenCalledExactlyOnceWith(failure, request)
+  })
+})
+
+// SECURITY: on Hono and Next a throwing onDenied or onUnauthorized skipped the package's onError, so the hook's message
+// went to the app's own error handler, which may echo it to the client. It reaches onError now, as on Express, and an
+// onError that throws as well gets the fixed 500.
+describe('a throwing onDenied or onUnauthorized goes to onError on Hono and Next', () => {
+  const leak = () => {
+    throw new Error('db password=hunter2')
+  }
+  const deniedFor = (userId: string) => ({ getUserId: () => userId })
+  const nextReq = () => new Request('https://example.com/post', { method: 'DELETE' })
+
+  const cases: [string, (onError: (err: Error) => Response) => () => Promise<Response | null | undefined>][] = [
+    [
+      'hono middleware onDenied',
+      (onError) => () =>
+        honoMiddleware(engine(), { ...deniedFor('u1'), onDenied: leak, onError })(
+          { ...honoContext(), req: { ...honoContext().req, method: 'DELETE' } },
+          async () => undefined,
+        ),
+    ],
+    [
+      'hono guard onDenied',
+      (onError) => () =>
+        honoGuard(engine(), 'delete', 'post', { ...deniedFor('u1'), onDenied: leak, onError })(
+          honoContext(),
+          async () => undefined,
+        ),
+    ],
+    [
+      'next middleware onDenied',
+      (onError) => () =>
+        createIamNextMiddleware(engine(), {
+          ...deniedFor('u1'),
+          onDenied: leak,
+          onError,
+          rules: [{ action: 'delete', pattern: '/post', resource: 'post' }],
+        })(nextReq()),
+    ],
+    [
+      'next middleware onUnauthorized',
+      (onError) => () =>
+        createIamNextMiddleware(engine(), {
+          getUserId: () => null,
+          onError,
+          onUnauthorized: leak,
+          rules: [{ action: 'delete', pattern: '/post', resource: 'post' }],
+        })(nextReq()),
+    ],
+  ]
+
+  it.each(cases)('%s reaches onError with the error', async (_name, run) => {
+    const onError = vi.fn((_err: Error) => new Response(null, { status: 503 }))
+    const res = await run(onError)()
+    expect(res?.status).toBe(503)
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(Error)
+  })
+
+  it.each(cases)('%s with an onError that throws too answers the fixed 500, and logs', async (_name, run) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const res = await run(() => {
+        throw new Error('onError down')
+      })()
+      expect(res?.status).toBe(500)
+      expect(await res?.text()).not.toContain('hunter2')
+      expect(error).toHaveBeenCalled()
+    } finally {
+      error.mockRestore()
+    }
+  })
+})
+
+describe('a throwing onUnauthorized in the Hono and Next admin routers goes to onError', () => {
+  const leak = () => {
+    throw new Error('db password=hunter2')
+  }
+
+  it('hono', async () => {
+    const handlers: Record<string, (c: never) => Promise<Response>> = {}
+    const record = (method: string) => (path: string, h: (c: never) => Promise<Response>) => {
+      handlers[`${method} ${path}`] = h
+    }
+    const router = { delete: record('DELETE'), get: record('GET'), post: record('POST'), put: record('PUT') }
+    const onError = vi.fn((_err: Error) => new Response(null, { status: 503 }))
+    iamBindAdminRouter(router as never, engine(), { authorize: () => false, onError, onUnauthorized: leak })
+    const res = await handlers['GET /roles']!(honoContext() as never)
+    expect(res.status).toBe(503)
+    expect(onError).toHaveBeenCalledTimes(1)
+  })
+
+  it('next', async () => {
+    const onError = vi.fn((_err: Error) => new Response(null, { status: 503 }))
+    const h = createIamAdminHandlers(engine(), { authorize: () => false, onError, onUnauthorized: leak })
+    const res = await h.listRoles(new Request('https://example.com/roles'))
+    expect(res.status).toBe(503)
+    expect(onError).toHaveBeenCalledTimes(1)
   })
 })

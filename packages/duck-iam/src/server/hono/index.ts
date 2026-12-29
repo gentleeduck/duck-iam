@@ -3,7 +3,7 @@ import { hasIamErrorCode, throwIamError } from '../../core/errors'
 import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
-import { canOnceSettled, iamHookOr, ignoreRejection, isThenable } from '../../shared/hook-answer'
+import { canOnceSettled, iamErrorHookOr, iamRefusalHookOr, ignoreRejection, isThenable } from '../../shared/hook-answer'
 import { resourceOfPath } from '../../shared/request-path'
 import { iamPatternMayMatchSlash, resourceIdOf } from '../../shared/resource-id'
 import {
@@ -160,6 +160,28 @@ const forbidden = (c: HonoContext): Response => c.json({ error: 'Forbidden' }, 4
 const unauthorized = (c: HonoContext): Response => c.json({ error: 'Unauthorized' }, 401)
 const internalError = (_err: Error, c: HonoContext): Response => c.json({ error: 'Internal server error' }, 500)
 
+/** The answers a gate sends, built once from its hooks. See {@link gateAnswers}. */
+interface IGateAnswers {
+  readonly denied: (c: HonoContext) => Promise<Response>
+  readonly error: (err: Error, c: HonoContext) => Promise<Response>
+}
+
+/**
+ * The gate's `onDenied` and `onError`, each answering the default response when it answers nothing. A throwing
+ * `onDenied` goes to `onError`, and a throwing `onError` gets the fixed 500. See {@link iamRefusalHookOr}.
+ */
+function gateAnswers(onDenied: IamHono.OnRequestHandler, onError: IamHono.OnErrorHandler): IGateAnswers {
+  const error = iamErrorHookOr('hono', onError, internalError)
+  const denied = iamRefusalHookOr(
+    { framework: 'hono', name: 'onDenied' },
+    onDenied,
+    forbidden,
+    error,
+    onError === internalError,
+  )
+  return { denied, error }
+}
+
 /**
  * Maps the three failure phases from {@link iamRunAccessCheck} to the `Response` to send, or `undefined` when the
  * check allowed and the caller should go on to `next()`. Shared by {@link iamAccessMiddleware} and {@link iamGuard}.
@@ -168,12 +190,11 @@ const internalError = (_err: Error, c: HonoContext): Response => c.json({ error:
 async function respondToAccessResult(
   result: IamAccessCheckResult,
   c: HonoContext,
-  onDenied: IamHono.OnRequestHandler,
-  onError: IamHono.OnErrorHandler,
+  answers: IGateAnswers,
 ): Promise<Response | undefined> {
   if (result.phase === 'unauthorized') return unauthorized(c)
-  if (result.phase === 'denied') return iamHookOr(onDenied, forbidden)(c)
-  if (result.phase === 'error') return iamHookOr(onError, internalError)(result.error, c)
+  if (result.phase === 'denied') return answers.denied(c)
+  if (result.phase === 'error') return answers.error(result.error, c)
   return undefined
 }
 
@@ -637,6 +658,7 @@ export function iamAccessMiddleware<
     onDenied = forbidden,
     onError = internalError,
   } = opts
+  const answers = gateAnswers(onDenied, onError)
 
   return async (c, next) => {
     // INFO: `getUserId` runs inside the shared check, like every other extractor, so a throwing `getUserId`
@@ -668,7 +690,7 @@ export function iamAccessMiddleware<
         throw err
       }
     })
-    const response = await respondToAccessResult(result, c, onDenied, onError)
+    const response = await respondToAccessResult(result, c, answers)
     if (response !== undefined) return response
     // NOTE: outside the check, so a route's own error reaches the app's `app.onError`, not this `onError`.
     await next()
@@ -732,9 +754,16 @@ export function iamBindAdminRouter<
   const effectiveCsrfCheck = iamResolveCsrfCheck(csrfCheck, { fn: 'iamBindAdminRouter', framework: 'hono' })
   iamAssertBooleanOption(includeErrorMessage, 'includeErrorMessage', { fn: 'iamBindAdminRouter', framework: 'hono' })
   const authzOptions = { allowStringActor: allowStringActor === true, getMutationActor }
-  // SECURITY: see iamHookOr. A hook that answers nothing gets the default response.
-  const onUnauthorized = iamHookOr(opts.onUnauthorized ?? unauthorized, unauthorized)
-  const onError = iamHookOr(opts.onError ?? internalError, internalError)
+  // SECURITY: see iamHookOr. A hook that answers nothing gets the default response, a throwing `onUnauthorized` goes to
+  // `onError`, and a throwing `onError` gets the fixed 500.
+  const onError = iamErrorHookOr('hono', opts.onError ?? internalError, internalError)
+  const onUnauthorized = iamRefusalHookOr(
+    { framework: 'hono', name: 'onUnauthorized' },
+    opts.onUnauthorized ?? unauthorized,
+    unauthorized,
+    onError,
+    opts.onError === undefined,
+  )
 
   /**
    * CSRF + authorize phase shared by {@link gate} and {@link mutate}.
@@ -963,6 +992,7 @@ export function iamGuard<
     getScope,
     scope: staticScope,
   } = opts
+  const answers = gateAnswers(onDenied, onError)
 
   return async (c, next) => {
     const result = await iamRunAccessCheck(c, getUserId, async (userId) => {
@@ -981,7 +1011,7 @@ export function iamGuard<
       refuseScopeInEnvironment(environment)
       return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, environment, scope)
     })
-    const response = await respondToAccessResult(result, c, onDenied, onError)
+    const response = await respondToAccessResult(result, c, answers)
     if (response !== undefined) return response
     // NOTE: outside the check, so a route's own error reaches the app's `app.onError`, not this `onError`.
     await next()
