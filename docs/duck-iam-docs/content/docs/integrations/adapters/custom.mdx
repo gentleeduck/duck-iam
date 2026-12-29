@@ -278,6 +278,7 @@ export class DynamoAdapter<TAction extends string, TResource extends string, TRo
     return out
   }
 
+  // In sort-key order, which is id order, not the order the policies were saved in.
   async listPolicies(): Promise<AccessControl.IPolicy<TAction, TResource, TRole>[]> {
     return (await this.items('POLICY')).map((i) => i.data as AccessControl.IPolicy<TAction, TResource, TRole>)
   }
@@ -363,6 +364,8 @@ export class DynamoAdapter<TAction extends string, TResource extends string, TRo
 ```
 
 A grant's sort key joins the role id and the scope with `#`, so the sketch escapes `#` inside each part. Unescaped, a grant of `ops` at scope `oncall#` and a global grant of role `ops#oncall` share one key, so either replaces the other, and revoking `ops` with no scope takes `ops#oncall` too.
+
+A query answers in sort-key order, so the sketch lists policies by id, not in the order they were saved. That changes no decision under the default combine, but it does not fit `policyCombine: 'first-applicable'`, where a policy saved later can decide first. For that, keep a sequence number on each policy item, the same one when the policy is saved again, and sort by it.
 
 DynamoDB reads are eventually consistent unless the request sets `ConsistentRead: true`, so the sketch sets it on the query and on both `get` calls. Without it, a check right after a revoke or a suspension can read the old row and cache it, and an unscoped revoke made moments after the grant can miss the grant and leave it in place for good.
 
