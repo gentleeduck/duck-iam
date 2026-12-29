@@ -311,14 +311,21 @@ So on MySQL the adapter reads `@@character_set_client`, `@@character_set_connect
 The adapter opens one transaction of its own, for a scope move on Postgres and MySQL: see [Moving an assignment between scopes](#moving-an-assignment-between-scopes). Every other method is a few statements on the `db` handle you passed. To join a transaction you own, use `withClient` through the engine:
 
 ```ts
-const pending = await db.transaction(async (tx) => {
-  const perms = engine.withTransaction(tx)
-  await perms.admin.assignRole(userId, 'admin', orgId)
-  await tx.insert(members).values({ userId, orgId })
-  return perms.pending
-})
-await pending.flush()   // invalidate and broadcast only after the commit
+try {
+  const pending = await db.transaction(async (tx) => {
+    const perms = engine.withTransaction(tx)
+    await perms.admin.assignRole(userId, 'admin', orgId)
+    await tx.insert(members).values({ userId, orgId })
+    return perms.pending
+  })
+  await pending.flush()   // invalidate and broadcast only after the commit
+} catch (err) {
+  engine.cache.invalidate()   // the COMMIT may have landed: clear every cache, here and on the peers
+  throw err
+}
 ```
+
+A `COMMIT` that fails, as when the database fails over, is an unknown outcome, not a rollback: the writes may have landed, and the callback never hands back `pending`. Without the `catch`, a revoke that landed stays allowed on every engine that cached the grant, for up to `cacheTTL`. `engine.cache.invalidate()` clears every cache here and, through the invalidator, on every peer, so the next checks read the store. After a real rollback that costs only a reload. No `onMutation` event is sent for those writes.
 
 better-sqlite3 and `bun:sqlite` run a transaction synchronously, so they cannot hold an async callback like the one above. On `bun:sqlite` each write commits at once, and a throw after it rolls nothing back. better-sqlite3 throws `Transaction function cannot return a promise`, and the writes go on outside the transaction. Either way the callback that throws never hands back `pending`, so the shared engine is not told of the writes that landed, and once its cached entry lapses it allows a grant you think was rolled back. On those drivers write through `engine.admin` without a transaction, so each write clears the caches itself, and make each step safe on its own.
 
@@ -417,13 +424,18 @@ A grant the subject holds keeps its window and its attributes. `assignRole` with
 To change a window, revoke the grant and assign it again. On a driver that holds a transaction, do both in one, so no check runs between them:
 
 ```ts
-const pending = await db.transaction(async (tx) => {
-  const perms = engine.withTransaction(tx)
-  await perms.admin.revokeRole('alice', 'editor', 'org-1')
-  await perms.admin.assignRole('alice', 'editor', 'org-1', { expiresAt: new Date('2026-04-01T00:00:00Z') })
-  return perms.pending
-})
-await pending.flush()
+try {
+  const pending = await db.transaction(async (tx) => {
+    const perms = engine.withTransaction(tx)
+    await perms.admin.revokeRole('alice', 'editor', 'org-1')
+    await perms.admin.assignRole('alice', 'editor', 'org-1', { expiresAt: new Date('2026-04-01T00:00:00Z') })
+    return perms.pending
+  })
+  await pending.flush()
+} catch (err) {
+  engine.cache.invalidate()   // the COMMIT may have landed, as above
+  throw err
+}
 ```
 
 better-sqlite3 and `bun:sqlite` cannot hold that transaction (see [transactions and consistency](#transactions-and-consistency)). There a check between the two writes sees no grant. For a role that grants access, that denies. For a role that bans, it lets the subject in, so assign the ban's new window under a second ban role first, then revoke the first one.
