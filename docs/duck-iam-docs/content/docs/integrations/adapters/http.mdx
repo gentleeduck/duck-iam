@@ -53,7 +53,7 @@ Keep the adapter and its token on a server. The token can write to the store, so
 | `retries` | integer `>= 0` | `2` | Retries on a transient failure, so 3 attempts total. A write is sent again only when it cannot have reached the server: a refused connection, or a name that does not resolve. Once any status has come back, a 5xx included, or after a cut connection or a timeout, it is not. A write is also not sent again once its `timeoutMs` from the call's start has passed, and with `timeoutMs: 0` it is tried once. |
 | `backoffMs` | `number >= 0` | `100` | Base for exponential backoff: attempt N waits `backoffMs * 2^(N-1)` plus jitter. |
 | `circuitBreakerThreshold` | integer `>= 1` | `5` | Consecutive failures before the circuit opens. It cannot be disabled through configuration; set a high threshold instead. |
-| `circuitBreakerCooldownMs` | `number >= 0` | `30_000` | How long the circuit stays open before allowing a half-open probe. |
+| `circuitBreakerCooldownMs` | `number >= 0` | `30_000` | How long the circuit stays open before allowing a half-open probe, timed on a steady clock, so a wall clock that steps does not change it. A probe with no answer one cooldown later counts as failed. |
 | `onPolicyError` | `(err, ctx: { adapter: 'http'; rowId: string }) => void` | `console.warn` | Called for the first policy or role row of a read that fails shape validation, and for a list endpoint that answers a non-array. |
 
 ### The numeric options are validated at construction
@@ -274,7 +274,9 @@ Backoff for attempt N is `min(backoffMs * 2^(N-1), 60_000)` plus a random jitter
 
 **Open** rejects immediately with `IAM_HTTP_CIRCUIT_OPEN` (`meta: { state: 'open' }`), without a fetch attempt, for `circuitBreakerCooldownMs`.
 
-**Half-open** begins when the cooldown elapses. Exactly one probe is allowed through; concurrent callers reject fast with the same `IAM_HTTP_CIRCUIT_OPEN` code (`meta: { state: 'half-open-busy' }`) so a recovering upstream is not flooded the instant it comes back. The probe's outcome closes the circuit or re-opens it for another cooldown. A probe always has one: `timeoutMs` and the caller's signal cover its wait for `headers` too.
+**Half-open** begins when the cooldown elapses. Exactly one probe is allowed through; concurrent callers reject fast with the same `IAM_HTTP_CIRCUIT_OPEN` code (`meta: { state: 'half-open-busy' }`) so a recovering upstream is not flooded the instant it comes back. The probe's outcome closes the circuit or re-opens it for another cooldown. `timeoutMs` and the caller's signal cover its wait for `headers` too. A write carries no signal, so with `timeoutMs: 0` nothing bounds it. A probe that still has no answer one cooldown after it went out counts as failed when the next call comes: the circuit opens again for another cooldown, that call is refused as `open`, and the probe's late answer changes nothing. Up to 6.0.0 such a probe held its place until it answered, and every check was refused as `half-open-busy` until then.
+
+The cooldown is timed on a steady clock. Up to 6.0.0 it used the wall clock, so a clock stepped back kept the circuit open, and one stepped forward half-opened it early.
 
 Breaker state is per adapter instance, not per process. It cannot be disabled by configuration - `0` is rejected at construction - so raise the threshold above any burst you expect instead.
 
