@@ -1172,6 +1172,39 @@ describe('deleteRole takes an inherits edge away without undoing a write made me
     expect((await adapter.getRole('staff'))?.inherits).toEqual(['view\uFFFDer'])
   })
 
+  // A saveRole that changed staff just before the write and changed it back just after left the text read, so the
+  // rewrite took the row for one it cannot compare, gave up, and left staff's edge to the deleted role.
+  it('writes again a row changed and changed back around its write, and takes the edge away', async () => {
+    let stage = 0
+    const saved = (inherits: string, at: number) =>
+      raw.prepare("update iam_roles set inherits = ?, updated_at = ? where id = 'staff'").run(inherits, at)
+    const { db, raw } = makeEngine([], {
+      after: (sql, params) => {
+        if (isRewrite(sql) && params.includes('staff') && stage === 1) {
+          stage = 2
+          saved('["editor","viewer"]', 3_000)
+        }
+      },
+      before: (sql, params) => {
+        if (isRewrite(sql) && params.includes('staff') && stage === 0) {
+          stage = 1
+          saved('["viewer","editor"]', 2_000)
+        }
+      },
+    })
+    const adapter = adapterFor('sqlite', db)
+    for (const r of [role('viewer', 'Viewer'), role('editor', 'Editor'), staff]) await adapter.saveRole(r)
+    raw.exec("update iam_roles set updated_at = 1000 where id = 'staff'")
+
+    const run = await warnedWhile(() => adapter.deleteRole('editor'))
+    expect({ ...run, inherits: (await adapter.getRole('staff'))?.inherits, stage }).toEqual({
+      inherits: ['viewer'],
+      outcome: 'resolved',
+      stage: 2,
+      warned: [],
+    })
+  })
+
   // SECURITY: a role that keeps the edge gives its holders a role saved again under the deleted id.
   it('goes on past a role row it cannot read, and rejects with IAM_UNREADABLE_ROLE once the others lost the edge', async () => {
     const { db, raw } = makeEngine([])

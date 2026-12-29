@@ -1480,20 +1480,24 @@ export class IamDrizzleAdapter<
    * the text read with the row, and the row is read again after each write. One that still inherits `deletedId` is
    * written from what it holds now, {@link REWRITE_TRIES} times at most. An `UPDATE` creates no row, so a role deleted
    * meanwhile stays deleted.
-   * NOTE: a row read again with the text the `UPDATE` compared with has not changed, so that text cannot compare equal
-   * to what the row holds. A SQLite text holding a byte that is not UTF-8 does that: the driver reads U+FFFD in its
-   * place. Writing again cannot help, so the row is reported at once.
+   * NOTE: a row read again with the text the `UPDATE` compared with, and the same `updatedAt`, has not changed, so that
+   * text cannot compare equal to what the row holds. A SQLite text holding a byte that is not UTF-8 does that: the
+   * driver reads U+FFFD in its place. Writing again cannot help, so the row is reported at once. A row whose
+   * `updatedAt` moved was saved meanwhile, as a `saveRole` that changed it just before the write and back just after
+   * does, and is written again: that edge stayed, with the call refused.
    */
   private async _disinherit(read: IRoleRead, deletedId: string, keptAs: (id: string) => string): Promise<void> {
     const roles = this._t.roles
     let current: IRoleRead | undefined = read
     let compared: unknown
+    let comparedAt: unknown
     for (let tries = 0; current !== undefined; tries++) {
       const { row, text }: IRoleRead = current
       // The store found the role by the form it keeps, so an edge in either form names it.
       const stripped = iamRoleWithoutInherit(this._safeParseRole(row), deletedId, keptAs)
       if (stripped === null) return
-      if (tries > 0 && isSameText(text, compared)) {
+      const at: unknown = Reflect.get(row, 'updatedAt')
+      if (tries > 0 && isSameText(text, compared) && isSameStamp(at, comparedAt)) {
         this._reportPolicyError(
           new Error(
             `the role was deleted but role "${row.id}" may still inherit it: that row does not compare equal to what ` +
@@ -1526,6 +1530,7 @@ export class IamDrizzleAdapter<
         .set({ inherits: this._encodeJson(roles.inherits, stripped.inherits ?? []) })
         .where(this._and(this._eq(roles.id, row.id), this._inheritsTextIs(text)))
       compared = text
+      comparedAt = at
       current = (await this._readRolesForRewrite(row.id))[0]
     }
   }
@@ -2475,6 +2480,12 @@ function refuseConfig(problem: IamOptionsProblem): never {
     got: 'unknown option',
     ...(problem.nearest !== undefined && { nearest: problem.nearest }),
   })
+}
+
+/** Whether two `updatedAt` values a read handed back are one time: a `Date` by its time, else by value. */
+function isSameStamp(a: unknown, b: unknown): boolean {
+  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime()
+  return Object.is(a, b)
 }
 
 /** Whether a Drizzle column is a `jsonb` one. */
