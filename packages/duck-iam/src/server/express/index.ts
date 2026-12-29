@@ -4,7 +4,7 @@ import { toError } from '../../core/errors/normalize'
 import type { AccessControl, IamPrimitives, IamRequest } from '../../core/types'
 import { refuseScopeInEnvironment } from '../../shared/environment-scope'
 import { ignoreRejection, isThenable } from '../../shared/hook-answer'
-import { resourceIdOf, wildcardIdOf } from '../../shared/resource-id'
+import { matchesNoRoute, mountPathIdOf, routeParamIdOf, wildcardIdOf } from '../../shared/resource-id'
 import {
   iamAsActionLiteral,
   iamAsRoleLiteral,
@@ -628,6 +628,17 @@ function canFoldingOnceSettled<
  * The template of the route that matched, as Express sets `req.route.path`: text, a list or a RegExp. `undefined`
  * outside a route, as `app.use` gives, and `null` for a route whose template cannot be read, which refuses the request.
  */
+/**
+ * The guard's default id: the route's `:id`, its wildcard, or, on a request that matched no route, the path below the
+ * mount. See {@link routeParamIdOf}, {@link wildcardIdOf} and {@link mountPathIdOf}.
+ */
+function defaultGuardResourceId(req: Req): string | undefined {
+  const params = req.params
+  if (params?.id !== undefined) return routeParamIdOf(routeTemplateOf(req), params)
+  if (matchesNoRoute(req.route, params)) return mountPathIdOf(req.path)
+  return wildcardIdOf(routeTemplateOf(req), params)
+}
+
 function routeTemplateOf(req: Req): unknown {
   const route: unknown = req.route
   if (route === undefined) return undefined
@@ -762,7 +773,10 @@ export function iamGuard<
     getScope?: (req: Req) => TScope | undefined
     /**
      * The instance this check is about. The default reads the `:id` path param, which names the wrong row on a route
-     * whose own id sits under another name (`/orgs/:id/posts/:postId`).
+     * whose own id sits under another name (`/orgs/:id/posts/:postId`). On a route with no `:id` it reads the part of
+     * the path that spans segments (`/files/*rest`), and on a request that matched no route, as a guard mounted with
+     * `app.use('/files', guard)` in front of `express.static` sees, the path below the mount, checked with no id as
+     * well. A route that names a part of the path beside a parent's `:id` merged by `mergeParams` is refused.
      */
     getResourceId?: (req: Req) => string | undefined
     /**
@@ -784,12 +798,13 @@ export function iamGuard<
     // `err.stack` into the response outside production.
     onError = defaultOnError,
     getResourceAttributes,
-    // SECURITY: a route that matches a whole path names the file in its wildcard. See `wildcardIdOf`.
-    getResourceId = (req: Req) =>
-      req.params?.id !== undefined ? resourceIdOf(req.params.id) : wildcardIdOf(routeTemplateOf(req), req.params),
+    // SECURITY: a route that matches a whole path names the file in its wildcard, and a request that matched no route
+    // names it in the path below the mount. See `wildcardIdOf`, `routeParamIdOf` and `mountPathIdOf`.
+    getResourceId = defaultGuardResourceId,
     getScope,
     scope: staticScope,
   } = opts
+  const readsMountPath = getResourceId === defaultGuardResourceId
 
   return async (req, res, next) => {
     const result = await iamRunAccessCheck(req, getUserId, async (userId) => {
@@ -806,7 +821,19 @@ export function iamGuard<
       let environment = getEnvironment(req)
       if (isThenable(environment)) environment = await environment
       refuseScopeInEnvironment(environment)
-      return engine.can(userId, action, { type: resourceType, id: resourceId, attributes }, environment, scope)
+      const allowed = await engine.can(
+        userId,
+        action,
+        { type: resourceType, id: resourceId, attributes },
+        environment,
+        scope,
+      )
+      // SECURITY: an id read from the path below the mount is checked with no id as well, as such a request was before,
+      // so reading it denies more and never allows more: an allow that holds only for that id is not met.
+      if (!allowed || !readsMountPath || resourceId === undefined || !matchesNoRoute(req.route, req.params)) {
+        return allowed
+      }
+      return engine.can(userId, action, { type: resourceType, attributes }, environment, scope)
     })
     if (result.phase !== 'ok') return respondToRefusal(result, req, res, onDenied, onError)
     // SECURITY: as in the middleware above.

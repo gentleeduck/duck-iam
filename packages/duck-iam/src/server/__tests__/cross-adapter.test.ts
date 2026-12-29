@@ -574,7 +574,8 @@ describe('no integration lets a blank or non-string subject id reach the engine'
       'express guard',
       (e, g) =>
         expressGuard(e, 'read', 'posts', { getUserId: g })(
-          { method: 'GET', params: {}, path: '/posts/42' },
+          // On a route of its own: a guard that matched none reads the path as the id and checks it with no id too.
+          { method: 'GET', params: {}, path: '/posts/42', route: { path: '/posts/42' } },
           expressRes(),
           vi.fn(),
         ),

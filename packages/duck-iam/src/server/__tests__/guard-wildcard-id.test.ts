@@ -184,6 +184,110 @@ describe('the Express guard reads the id a wildcard route matched', () => {
   })
 })
 
+// SECURITY: a guard mounted with `app.use` in front of `express.static` matches no route and gets no parameter, so it
+// checked the file type with no id, and a deny on one file never applied. It now reads the path below the mount, as
+// Hono's guard reads past its `/*`. Checked with no id as well, as before, so reading it can only deny more.
+describe('the Express guard in front of a handler with no route reads the path below the mount', () => {
+  it.each([
+    ['`app.use(/files, guard, express.static(dir))`', '/secret.txt', '/files'],
+    ['a guard used on the whole app', '/secret.txt', ''],
+    ['a trailing slash', '/secret.txt/', '/files'],
+  ])('%s meets a deny on the file', async (_label, path, baseUrl) => {
+    expect(await viaExpress({ baseUrl, params: {}, path })).toEqual({ ids: ['secret.txt'], status: 403 })
+  })
+
+  it('control: another file is allowed, and checked as itself and with no id', async () => {
+    expect(await viaExpress({ baseUrl: '/files', params: {}, path: '/docs/plan.txt' })).toEqual({
+      ids: ['docs/plan.txt', undefined],
+      status: 200,
+    })
+  })
+
+  it('names no file for the mount itself', async () => {
+    expect(await viaExpress({ baseUrl: '/files', params: {}, path: '/' })).toEqual({ ids: [undefined], status: 200 })
+  })
+
+  it.each([
+    ['a path still encoded, which express.static decodes into another file', '/a%2Fsecret.txt'],
+    ['a path with a `..` segment', '/a/../secret.txt'],
+  ])('refuses %s, and never checks it with no id', async (_label, path) => {
+    expect(await viaExpress({ baseUrl: '/files', params: {}, path })).toEqual({ ids: [], status: 500 })
+  })
+
+  // An id-keyed allow, such as one for public files alone, was never met with no id, and is not met now either.
+  it('allows nothing the check with no id refused', async () => {
+    const adapter = new IamMemoryAdapter({
+      assignments: { u: ['reader'] },
+      policies: [
+        {
+          algorithm: 'deny-overrides',
+          id: 'public-only',
+          name: 'public only',
+          rules: [
+            {
+              actions: ['read'],
+              conditions: { all: [{ field: 'resource.id', operator: 'neq', value: 'public.txt' }] },
+              effect: 'deny',
+              id: 'only-public',
+              priority: 10,
+              resources: ['file'],
+            },
+          ],
+        },
+      ],
+      roles: [{ id: 'reader', name: 'Reader', permissions: [{ action: 'read', resource: 'file' }] }],
+    })
+    const engine = new IamEngine({ adapter, cacheTTL: 0 })
+    const res = { headersSent: false, json() {}, status: () => res, statusCode: 200 }
+    let passed = false
+    await expressGuard(engine, 'read', 'file', { getUserId: () => 'u' })(
+      { baseUrl: '/files', method: 'GET', params: {}, path: '/public.txt' } as Req,
+      res as never,
+      () => {
+        passed = true
+      },
+    )
+    expect(passed).toBe(false)
+  })
+})
+
+// SECURITY: under `Router({ mergeParams: true })` a parent's `:id` was read before the child route's own wildcard, so
+// on `/orgs/:id/files` with `router.get('/*rest')` the org id was checked as the file id, which the client picks. With
+// both, the guard cannot tell which names the resource, and refuses.
+describe('the Express guard on a route of its own under a parent :id', () => {
+  it.each([
+    ['Express 5 `/*rest`', { id: 'acme', rest: ['secret.txt'] }, '/*rest'],
+    ['Express 4 `/*`', { 0: 'secret.txt', id: 'acme' }, '/*'],
+  ])('refuses %s beside a merged id, and never checks the parent id', async (_label, params, path) => {
+    expect(await viaExpress({ params: params as never, route: { path } })).toEqual({ ids: [], status: 500 })
+  })
+
+  it.each([
+    ['a child route with no wildcard', { id: 'secret.txt' }, '/meta'],
+    ['a route that names `:id` itself', { id: 'secret.txt', rest: ['x'] }, '/:id/*rest'],
+    ['a route that names `*id` itself', { id: ['secret.txt'] }, '/files/*id'],
+  ])('control: %s reads the id', async (_label, params, path) => {
+    expect(await viaExpress({ params: params as never, route: { path } })).toEqual({ ids: ['secret.txt'], status: 403 })
+  })
+})
+
+// The hint "name the parameter id" on a mount parameter made the guard check the org id as the file id.
+describe('the Express guard hint for a parameter it cannot place', () => {
+  it('says to pass getResourceId, not to name the parameter id', async () => {
+    const engine = secretEngine()
+    const onError = vi.fn()
+    const res = { headersSent: false, json() {}, status: () => res, statusCode: 200 }
+    await expressGuard(engine, 'read', 'file', { getUserId: () => 'u', onError })(
+      { method: 'GET', params: { org: 'acme', rest: ['secret.txt'] } } as never,
+      res as never,
+      () => undefined,
+    )
+    const message = String(onError.mock.calls[0]?.[0]?.meta?.issues ?? onError.mock.calls[0]?.[0])
+    expect(message).toContain('pass getResourceId')
+    expect(message).not.toContain('name the parameter id')
+  })
+})
+
 /** The status a Hono app answers for `path`, and the ids its guard checked. */
 async function viaHono(
   build: (app: Hono, guard: ReturnType<typeof honoGuard>) => Hono,

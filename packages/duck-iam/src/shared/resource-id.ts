@@ -282,7 +282,7 @@ export function wildcardIdOf(
     for (const key in params) {
       if (!Object.hasOwn(params, key) || key === reading?.key || params[key] === undefined) continue
       if (!placeable(reading, key, Array.isArray(params[key]), list)) {
-        unreadable(`the route hands over ${JSON.stringify(key)}, which the guard cannot place; ${HINT}`)
+        unreadable(`the route hands over ${JSON.stringify(key)}, which the guard cannot place; ${PLACE_HINT}`)
       }
       if (Array.isArray(params[key])) list = key
     }
@@ -294,6 +294,82 @@ export function wildcardIdOf(
 }
 
 const HINT = 'name the parameter id, or pass getResourceId'
+
+/**
+ * The hint for a parameter the guard cannot place.
+ * SECURITY: not "name the parameter id": on a mount parameter, as `app.use('/orgs/:orgId/files')`, that made the guard
+ * check the org id as the file id.
+ */
+const PLACE_HINT = 'pass getResourceId'
+
+/**
+ * Whether the route's own template names the `id` parameter: `:id` or `*id` in a path, every path of a list, or an
+ * `(?<id>` group in a RegExp.
+ */
+function templateNamesId(template: unknown): boolean {
+  if (typeof template === 'string') return NAMES_ID.test(template)
+  if (template instanceof RegExp) return template.source.includes('(?<id>')
+  return Array.isArray(template) && template.length > 0 && template.every(templateNamesId)
+}
+
+/** `:id`, `*id` or `:"id"`, not part of a longer name such as `:identity`. */
+const NAMES_ID = /[:*]"?id(?![\w$])/
+
+/**
+ * The id of an Express route whose parameters hold `id`. A route of the guard's own that names it reads it, and so does
+ * a request that matched no route, as `app.use('/posts/:id', guard)` gives.
+ * SECURITY: under `Router({ mergeParams: true })` the `id` may be a parent's, merged into a route that names a part of
+ * the path of its own, as `router.get('/*rest')` under `/orgs/:id/files`. Read first, the org id was checked as the file
+ * id, and the client picks it. The guard cannot tell which of the two names the resource, so it refuses.
+ * @param template - The matched route's template: `undefined` when no route matched.
+ * @throws `IAM_VALIDATION_FAILED` for such a route, or for a path {@link resourceIdOf} refuses.
+ */
+export function routeParamIdOf(template: unknown, params: Readonly<Record<string, unknown>>): string | undefined {
+  const id = params.id as string | string[] | undefined
+  if (template === undefined || templateNamesId(template)) return resourceIdOf(id)
+  const reading = readingOfTemplate(template)
+  if (reading === false) {
+    unreadable(`the route ${describeTemplate(template)} matches a path the guard cannot read the id from; ${HINT}`)
+  }
+  if (reading.key !== null) {
+    unreadable(
+      `the route ${describeTemplate(template)} names a part of the path beside an id it does not name, as a parent's ` +
+        `:id merged by mergeParams, and the guard cannot tell which names the resource; ${PLACE_HINT}`,
+    )
+  }
+  return resourceIdOf(id)
+}
+
+/**
+ * Whether the request matched no route and holds no parameter, as a guard mounted with `app.use('/files', guard)` in
+ * front of `express.static` sees it.
+ */
+export function matchesNoRoute(route: unknown, params: Readonly<Record<string, unknown>> | undefined): boolean {
+  if (route !== undefined) return false
+  if (params === undefined) return true
+  for (const key in params) if (Object.hasOwn(params, key) && params[key] !== undefined) return false
+  return true
+}
+
+/**
+ * The id the path below a mount names, for a guard on a request that matched no route: `/docs/plan.txt` under
+ * `app.use('/files')` names `docs/plan.txt`, and the mount itself names none.
+ * SECURITY: such a guard checked the file type with no id, so a deny on one file never applied. A path still encoded,
+ * which `express.static` decodes into another file, is refused, as is one {@link resourceIdOf} refuses.
+ * @param path - Express's `req.path`, the path below the mount.
+ * @throws `IAM_VALIDATION_FAILED` for such a path.
+ */
+export function mountPathIdOf(path: unknown): string | undefined {
+  if (typeof path !== 'string') return undefined
+  let rest = path.startsWith('/') ? path.slice(1) : path
+  if (rest.endsWith('/')) rest = rest.slice(0, -1)
+  if (rest === '') return undefined
+  if (rest.includes('%'))
+    unreadable(
+      `the path below the mount is still encoded, and a handler may decode it into another file; ${PLACE_HINT}`,
+    )
+  return resourceIdOf(rest)
+}
 
 /**
  * Whether a parameter other than the one the reading names can be left unread. On a route, a named parameter that is
