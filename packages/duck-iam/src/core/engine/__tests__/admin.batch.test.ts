@@ -253,3 +253,138 @@ describe('IAdmin batch writes', () => {
     expect(published).toEqual(['roles'])
   })
 })
+
+describe('IAdmin batch rows the engine cannot read as written', () => {
+  const later = () => new Date(Date.now() + 60_000)
+  const refusal = (p: Promise<unknown>) =>
+    p.then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+
+  // A row read from a grants table holds its window beside the triple, where no adapter reads it.
+  it.each([
+    ['startsAt', { startsAt: later() }],
+    ['expiresAt', { expiresAt: later() }],
+    ['attributes', { attributes: { tier: 'gold' } }],
+  ])('refuses a grant row with %s beside the triple, before any write', async (key, extra) => {
+    const adapter = new IamMemoryAdapter({ roles: GRANTABLE })
+    const write = vi.spyOn(adapter, 'assignRole')
+    const refused = await refusal(
+      new IamEngine({ adapter }).admin.assignRoles([
+        { roleId: 'admin', subjectId: 'u1' },
+        { roleId: 'editor', subjectId: 'u2', ...extra } as never,
+      ]),
+    )
+    expect(refused).toMatchObject({ code: 'IAM_VALIDATION_FAILED', meta: { kind: 'request' } })
+    expect((refused as { meta: { issues: string[] } }).meta.issues[0]).toContain(`rows[1].${key}`)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  // A misspelt window was dropped, so the grant never ended.
+  it.each(['expireAt', 'expires_at', 'startAt'])('refuses the grant option %s, naming the nearest', async (key) => {
+    const adapter = new IamMemoryAdapter({ roles: GRANTABLE })
+    const write = vi.spyOn(adapter, 'assignRole')
+    const engine = new IamEngine({ adapter })
+    const batch = await refusal(
+      engine.admin.assignRoles([
+        { roleId: 'admin', subjectId: 'u1' },
+        { opts: { [key]: later() } as never, roleId: 'editor', subjectId: 'u2' },
+      ]),
+    )
+    const single = await refusal(engine.admin.assignRole('u2', 'editor', undefined, { [key]: later() } as never))
+    for (const [refused, path] of [
+      [batch, `rows[1].opts.${key}`],
+      [single, `opts.${key}`],
+    ] as const) {
+      expect(refused).toMatchObject({ code: 'IAM_VALIDATION_FAILED', meta: { kind: 'request' } })
+      const issue = (refused as { meta: { issues: string[] } }).meta.issues[0]
+      expect(issue).toContain(`"${path}"`)
+      expect(issue).toMatch(/nearest: (expiresAt|startsAt)/)
+    }
+    expect(write).not.toHaveBeenCalled()
+    expect(await adapter.getSubjectRoles('u2')).toEqual([])
+  })
+
+  it.each([
+    ['null', null],
+    ['a string', 'u1'],
+    ['a list', ['u1']],
+  ])('refuses grant options that are %s', async (_name, opts) => {
+    const adapter = new IamMemoryAdapter({ roles: GRANTABLE })
+    const engine = new IamEngine({ adapter })
+    await expect(engine.admin.assignRole('u1', 'admin', undefined, opts as never)).rejects.toMatchObject({
+      code: 'IAM_VALIDATION_FAILED',
+    })
+    await expect(
+      engine.admin.assignRoles([{ opts: opts as never, roleId: 'admin', subjectId: 'u1' }]),
+    ).rejects.toMatchObject({ code: 'IAM_VALIDATION_FAILED' })
+    expect(await adapter.getSubjectRoles('u1')).toEqual([])
+  })
+
+  it('takes every grant option it knows, and the row fields it knows', async () => {
+    const adapter = new IamMemoryAdapter({ roles: GRANTABLE })
+    const engine = new IamEngine({ adapter })
+    await engine.admin.assignRoles([{ opts: { actor: 'ops' }, roleId: 'admin', scope: 'org-1', subjectId: 'u1' }])
+    await engine.admin.assignRole('u1', 'editor', undefined, { actor: 'ops', attributes: undefined })
+    expect(await adapter.getSubjectRoles('u1')).toEqual(['editor'])
+    expect(await adapter.getSubjectScopedRoles('u1')).toEqual([{ role: 'admin', scope: 'org-1' }])
+  })
+
+  // A misspelt `toScope` read as none moved a scoped grant to no scope, where it holds everywhere.
+  it('refuses a move row with a field it does not know, before any move', async () => {
+    const adapter = new IamMemoryAdapter({ roles: GRANTABLE })
+    await adapter.assignRole('u1', 'admin', 'org-1')
+    await adapter.assignRole('u2', 'admin', 'org-1')
+    const refused = await refusal(
+      new IamEngine({ adapter }).admin.moveRoleScopes([
+        { fromScope: 'org-1', roleId: 'admin', subjectId: 'u1', toScope: 'org-2' },
+        { fromScope: 'org-1', roleId: 'admin', subjectId: 'u2', toscope: 'org-2' } as never,
+      ]),
+    )
+    expect(refused).toMatchObject({ code: 'IAM_VALIDATION_FAILED', meta: { kind: 'request' } })
+    expect((refused as { meta: { issues: string[] } }).meta.issues[0]).toMatch(/rows\[1\]\.toscope.*nearest: toScope/)
+    expect(await adapter.getSubjectScopedRoles('u1')).toEqual([{ role: 'admin', scope: 'org-1' }])
+    expect(await adapter.getSubjectRoles('u2')).toEqual([])
+  })
+
+  it.each(['assignRoles', 'revokeRoles', 'moveRoleScopes'] as const)(
+    '%s refuses a row that is null or undefined with a coded error, before any write',
+    async (name) => {
+      const adapter = new IamMemoryAdapter({ roles: GRANTABLE })
+      await adapter.assignRole('u1', 'admin', 'org-1')
+      const engine = new IamEngine({ adapter })
+      const first =
+        name === 'moveRoleScopes'
+          ? { fromScope: 'org-1', roleId: 'admin', subjectId: 'u1', toScope: 'org-2' }
+          : { roleId: 'admin', scope: 'org-1', subjectId: 'u1' }
+      for (const row of [null, undefined]) {
+        await expect(engine.admin[name]([first, row] as never)).rejects.toMatchObject({
+          code: 'IAM_ENGINE_PARAM_INVALID',
+          meta: { name: 'rows[1]' },
+        })
+      }
+      await expect(engine.admin[name]('u1' as never)).rejects.toMatchObject({
+        code: 'IAM_ENGINE_PARAM_INVALID',
+        meta: { name: 'rows' },
+      })
+      expect(await adapter.getSubjectScopedRoles('u1')).toEqual([{ role: 'admin', scope: 'org-1' }])
+    },
+  )
+
+  // A bare string was walked as its characters, so `alice` stayed cached.
+  it.each([
+    ['a bare string', 'alice'],
+    ['null', null],
+    ['undefined', undefined],
+    ['a list with an empty id', ['alice', '']],
+    ['a list with a number', ['alice', 7]],
+  ])('invalidateSubjects refuses %s', (_name, ids) => {
+    const engine = new IamEngine({ adapter: new IamMemoryAdapter({ roles: GRANTABLE }) })
+    const cleared = vi.spyOn(engine.cache, 'invalidateSubject')
+    expect(() => engine.admin.invalidateSubjects(ids as never)).toThrow(
+      expect.objectContaining({ code: 'IAM_ENGINE_PARAM_INVALID' }),
+    )
+    expect(cleared).not.toHaveBeenCalled()
+  })
+})

@@ -11,6 +11,7 @@ import type { Batch } from '../batch'
 import { appliedRows, batchResult, loopFallback } from '../batch'
 import { leafAlwaysHolds, leafNeverHolds, matchesUnconditionally } from '../conditions/conditions'
 import { MAX_CONDITION_DEPTH } from '../conditions/conditions.libs'
+import { type IamKnownOptions, iamOptionsProblem } from '../config/read-options'
 import { fail, hasIamErrorCode, throwIamError, throwIamValidationFailed } from '../errors'
 import { MAX_REQUEST_TEXT_LENGTH } from '../evaluate/evaluate.libs'
 import type { Explain } from '../explain/explain.types'
@@ -1037,6 +1038,85 @@ function assertAttributesParam(value: unknown): asserts value is IamPrimitives.A
 function assertGrantAttributes(opts: IamAdapter.IAssignOptions | undefined): void {
   const attributes: unknown = opts?.attributes
   if (attributes != null) assertAttributesParam(attributes)
+}
+
+/** The fields of a grant's options, of a grant batch row and of a move batch row. */
+const GRANT_OPTION_FIELDS: IamKnownOptions<IamAdapter.IAssignOptions> = {
+  actor: true,
+  attributes: true,
+  expiresAt: true,
+  startsAt: true,
+}
+const GRANT_ROW_FIELDS: IamKnownOptions<IamEngineTypes.IAssignRow> = {
+  opts: true,
+  roleId: true,
+  scope: true,
+  subjectId: true,
+}
+const MOVE_ROW_FIELDS: IamKnownOptions<IamEngineTypes.IMoveRow> = {
+  actor: true,
+  fromScope: true,
+  roleId: true,
+  subjectId: true,
+  toScope: true,
+}
+
+/** What each kind of object {@link assertKnownFields} checks holds, for its refusal. */
+const FIELDS_HELD = {
+  grantOptions: 'a grant takes startsAt, expiresAt, attributes and actor',
+  grantRow: 'a grant row holds subjectId, roleId, scope and opts; a window, attributes and an actor go under opts',
+  moveRow: 'a move row holds subjectId, roleId, fromScope, toScope and actor',
+} as const
+
+/**
+ * Refuses `value`, a grant's options or a batch row at `place`, when it is no object or holds a field `known` does not
+ * name, with `IAM_VALIDATION_FAILED` (`kind: 'request'`): `UNKNOWN_FIELD` at the field, with the one it was most likely
+ * meant as, or `INVALID_TYPE` at `place`. A field is checked where {@link iamOptionsProblem} finds one, a getter of a
+ * class too.
+ * SECURITY: a field no adapter reads was dropped. A window misspelt, as `expireAt`, or written beside the triple, as a row
+ * read from a grants table holds it, made the grant permanent, and a misspelt `toScope` moved a scoped grant to no
+ * scope, where it holds everywhere.
+ * NOTE: the path names the field only when it is a plain name, so the refusal never echoes other text a request sent.
+ */
+function assertKnownFields(place: string, value: unknown, known: object, held: keyof typeof FIELDS_HELD): void {
+  const problem = iamOptionsProblem(value, known)
+  if (problem === undefined) return
+  if (problem.reason === 'not-an-object') {
+    throwIamValidationFailed('request', [
+      { code: 'INVALID_TYPE', message: `not an object: ${FIELDS_HELD[held]}`, path: place, type: 'error' },
+    ])
+  }
+  const named = /^[A-Za-z_$][\w$]{0,63}$/.test(problem.key) ? `${place}.${problem.key}` : place
+  const nearest = problem.nearest === undefined ? '' : `; nearest: ${problem.nearest}`
+  throwIamValidationFailed('request', [
+    { code: 'UNKNOWN_FIELD', message: `${FIELDS_HELD[held]}${nearest}`, path: named, type: 'error' },
+  ])
+}
+
+/** Refuses grant options at `place` with a field no grant takes; see {@link assertKnownFields}. */
+function assertGrantOptions(place: string, opts: unknown): void {
+  if (opts !== undefined) assertKnownFields(place, opts, GRANT_OPTION_FIELDS, 'grantOptions')
+}
+
+/**
+ * Refuses `rows`, a batch, when it is no list, and a row of it that is no object, with `IAM_ENGINE_PARAM_INVALID`
+ * naming it, as `rows[3]`, before any row is read.
+ * SECURITY: a `null` row threw a `TypeError` with no code where its fields were read.
+ */
+function assertBatchRows(rows: unknown): asserts rows is readonly object[] {
+  if (!Array.isArray(rows))
+    throwIamError('IAM_ENGINE_PARAM_INVALID', { name: 'rows', reason: 'empty', got: kindOf(rows) })
+  for (const [i, row] of rows.entries()) {
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+      throwIamError('IAM_ENGINE_PARAM_INVALID', { name: `rows[${i}]`, reason: 'empty', got: kindOf(row) })
+    }
+  }
+}
+
+/** `value`'s kind as a refusal names it, never its text: `'null'`, `'array'` or its `typeof`. */
+function kindOf(value: unknown): string {
+  if (value === null) return 'null'
+  return Array.isArray(value) ? 'array' : typeof value
 }
 
 function formatErrInterp(value: unknown, maxLen = 64): string {
@@ -2400,8 +2480,13 @@ export function createAdmin<
     singleLabel: string,
     eventType: 'role.assigned' | 'role.revoked',
   ): Promise<Batch.Result<TRow, Batch.Change>> => {
+    assertBatchRows(rows)
     if (rows.length === 0) return batchResult([])
-    for (const r of rows) {
+    for (const [i, r] of rows.entries()) {
+      if (validateIntent === 'grant') {
+        assertKnownFields(`rows[${i}]`, r, GRANT_ROW_FIELDS, 'grantRow')
+        assertGrantOptions(`rows[${i}].opts`, r.opts)
+      }
       assertTriple(r.subjectId, r.roleId, r.scope, validateIntent)
       assertOptionalNonEmptyStringParam('actor', r.opts?.actor)
       if (validateIntent === 'grant') assertGrantAttributes(r.opts)
@@ -2492,6 +2577,7 @@ export function createAdmin<
     },
     async assignRole(subjectId: string, roleId: TRole, scope?: TScope, opts?: IamAdapter.IAssignOptions) {
       assertTriple(subjectId, roleId, scope)
+      assertGrantOptions('opts', opts)
       assertOptionalNonEmptyStringParam('actor', opts?.actor)
       assertGrantAttributes(opts)
       await writeThenInvalidate(
@@ -2568,8 +2654,10 @@ export function createAdmin<
       )
     },
     async moveRoleScopes(rows: readonly IamEngineTypes.IMoveRow<TRole, TScope>[]) {
+      assertBatchRows(rows)
       if (rows.length === 0) return batchResult([])
-      for (const r of rows) {
+      for (const [i, r] of rows.entries()) {
+        assertKnownFields(`rows[${i}]`, r, MOVE_ROW_FIELDS, 'moveRow')
         assertNonEmptyStringParam('subjectId', r.subjectId)
         assertNonEmptyStringParam('roleId', r.roleId)
         assertOptionalNonEmptyStringParam('fromScope', r.fromScope)
@@ -2583,6 +2671,12 @@ export function createAdmin<
       return loopFallback(rows, (r) => moveOne(r.subjectId, r.roleId, r.fromScope, r.toScope, r.actor))
     },
     invalidateSubjects(subjectIds: readonly string[]) {
+      // SECURITY: every id is checked before any is cleared. A bare string was walked as its characters, so `'alice'`
+      // cleared the subjects a, l, i, c and e, and alice's cached grants stayed.
+      if (!Array.isArray(subjectIds)) {
+        throwIamError('IAM_ENGINE_PARAM_INVALID', { name: 'subjectIds', reason: 'empty', got: kindOf(subjectIds) })
+      }
+      for (const [i, id] of subjectIds.entries()) assertNonEmptyStringParam(`subjectIds[${i}]`, id)
       for (const id of new Set(subjectIds)) engine.cache.invalidateSubject(id)
     },
     async setAttributes(subjectId: string, attrs: IamPrimitives.Attributes, opts?: IamEngineTypes.IActorOptions) {
