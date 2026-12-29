@@ -108,7 +108,7 @@ Then, when the request carries a `scope` and the subject has scoped roles, `enri
 
 | Option | Values | Default | Meaning |
 | --- | --- | --- | --- |
-| `scopeMode` | `'flat'`, `'hierarchical'` | `'flat'` | `'flat'` requires an exact scope match. `'hierarchical'` treats a dotted scope as a path, so a grant at `org-1` applies to `org-1.team-2.repo-3`. Safe to enable for undotted scopes, which degrade to exact match. |
+| `scopeMode` | `'flat'`, `'hierarchical'` | `'flat'` | `'flat'` requires an exact scope match. `'hierarchical'` treats a dotted scope as a path, so a grant at `org-1` applies to `org-1.team-2.repo-3`. Safe to enable only while no scope holds a dot, as undotted scopes degrade to exact match. A scope built from a name people choose, such as an org slug, must then refuse dots: `acme.x` sits under `acme`, so `acme`'s grants reach it. |
 | `scopeCombine` | `'union'`, `'override'` | `'union'` | Only read under `'hierarchical'`. `'union'` ORs in every matching level; `'override'` applies only the most specific matching level, so a narrower grant shadows a broader one instead of adding to it. |
 
 `scopeAncestors('org-1.team-2.repo-3')` yields `['org-1.team-2.repo-3', 'org-1.team-2', 'org-1']`. Hierarchical union is additive only: there is no per-level revoke.
