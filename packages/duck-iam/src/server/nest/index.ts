@@ -998,6 +998,18 @@ export function createIamAdminOperations<
         return { ok: true as const }
       })
     },
+    // SECURITY: here, so a scoped revoke runs the CSRF check, `authorize` and audit, as every other write does.
+    async revokeScopedRole(req: NestRequest, subjectId: string, roleId: TRole, scope: TScope) {
+      return runMutation(req, 'delete', 'role-assignment', subjectId, async (who) => {
+        await engine.admin.revokeRole(
+          iamRequirePathParam(subjectId, 'id'),
+          iamAsRoleLiteral<TRole>(iamRequirePathParam(roleId, 'roleId')),
+          iamAsScopeLiteral<TScope>(iamRequirePathParam(scope, 'scope')),
+          who,
+        )
+        return { ok: true as const }
+      })
+    },
   }
 }
 

@@ -173,7 +173,14 @@ export namespace IamNext {
   /** What an admin handler is about to do, for {@link IAdminAuthorize}. */
   export interface IAdminAuthorizeContext {
     /** The handler `authorize` runs for. */
-    readonly operation: 'listPolicies' | 'listRoles' | 'savePolicy' | 'saveRole' | 'assignRole' | 'revokeRole'
+    readonly operation:
+      | 'listPolicies'
+      | 'listRoles'
+      | 'savePolicy'
+      | 'saveRole'
+      | 'assignRole'
+      | 'revokeRole'
+      | 'revokeScopedRole'
     /**
      * The route params the handler acts on, as Next decoded them, such as `{ id, roleId }`. A frozen copy: changing it
      * changes nothing the handler does.
@@ -734,7 +741,8 @@ export function createIamNextMiddleware<
  * @template TScope - Constrains valid scope strings.
  * @param engine - Provides the access engine whose `admin` operations are exposed.
  * @param opts - Must include `authorize`.
- * @returns Object with `listPolicies`, `listRoles`, `savePolicy`, `saveRole`, `assignRole`, `revokeRole`.
+ * @returns Object with `listPolicies`, `listRoles`, `savePolicy`, `saveRole`, `assignRole`, `revokeRole` and
+ * `revokeScopedRole`, for `DELETE /subjects/[id]/roles/[roleId]/scopes/[scope]`.
  * @throws Error when `opts.authorize` is not a function.
  * @example
  * ```ts
@@ -980,6 +988,23 @@ export function createIamAdminHandlers<
           iamRequirePathParam(params?.id, 'id'),
           iamAsRoleLiteral<TRole>(iamRequirePathParam(params?.roleId, 'roleId')),
           undefined,
+          who,
+        )
+        return Response.json({ ok: true })
+      },
+    ),
+    // SECURITY: shipped here, so a scoped revoke runs the CSRF check, `authorize` and audit. One an app wrote beside
+    // these handlers, as the pages said to, ran none of them, and a signed-out caller lifted a scoped ban.
+    revokeScopedRole: mutate<{ id: string; roleId: string; scope: string }>(
+      'revokeScopedRole',
+      'delete',
+      'role-assignment',
+      (_req, params) => params.id,
+      async (_req, params, _setTargetId, who) => {
+        await engine.admin.revokeRole(
+          iamRequirePathParam(params?.id, 'id'),
+          iamAsRoleLiteral<TRole>(iamRequirePathParam(params?.roleId, 'roleId')),
+          iamAsScopeLiteral<TScope>(iamRequirePathParam(params?.scope, 'scope')),
           who,
         )
         return Response.json({ ok: true })

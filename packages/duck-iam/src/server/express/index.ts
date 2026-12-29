@@ -1022,6 +1022,26 @@ export function iamAdminRouter<
       ),
     )
 
+    // SECURITY: shipped here, so a scoped revoke runs the router's CSRF check, `authorize` and audit. One an app added
+    // beside the router, as the pages said to, ran none of them, and a signed-out caller lifted a scoped ban.
+    router.delete(
+      '/subjects/:id/roles/:roleId/scopes/:scope',
+      mutate(
+        'delete',
+        'role-assignment',
+        (req) => req.params?.id,
+        async (req, res, who) => {
+          await engine.admin.revokeRole(
+            iamRequirePathParam(req.params?.id, 'id'),
+            iamAsRoleLiteral<TRole>(iamRequirePathParam(req.params?.roleId, 'roleId')),
+            iamAsScopeLiteral<TScope>(iamRequirePathParam(req.params?.scope, 'scope')),
+            who,
+          )
+          res.json({ ok: true })
+        },
+      ),
+    )
+
     return router
   }
 }

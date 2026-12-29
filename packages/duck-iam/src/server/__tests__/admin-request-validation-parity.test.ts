@@ -378,3 +378,134 @@ describe('the four admin routers answer their reads with Cache-Control: no-store
     expect(headers['cache-control']).toBe('no-store')
   })
 })
+
+// SECURITY: the routers had no scoped revoke, and the server pages told readers to add their own beside the router,
+// where the router's CSRF check, authorize and audit never ran, so a signed-out caller lifted a scoped ban. Each router
+// now ships `DELETE /subjects/:id/roles/:roleId/scopes/:scope`, gated as every other write.
+describe('the four admin routers revoke a scoped role through their own gate', () => {
+  const SCOPED_ROUTE = 'DELETE /subjects/:id/roles/:roleId/scopes/:scope'
+  interface IScopedRun {
+    authorize?: () => boolean
+    headers?: Readonly<Record<string, string>>
+    onAdminMutation?: (event: unknown) => void
+  }
+
+  async function seeded() {
+    const made = makeEngine()
+    await made.adapter.assignRole('u1', 'editor')
+    await made.adapter.assignRole('u1', 'editor', 'org-1')
+    return made
+  }
+
+  const runs: Record<string, (opts: IScopedRun) => Promise<{ status: number; scoped: number; unscoped: number }>> = {
+    async express(opts) {
+      const { adapter, engine } = await seeded()
+      const { handlers, router } = recordingRouter()
+      iamAdminRouter(engine, { authorize: opts.authorize ?? (() => true), onAdminMutation: opts.onAdminMutation })(
+        () => router as never,
+      )
+      const res = {
+        statusCode: 200,
+        json() {
+          return this
+        },
+        status(code: number) {
+          this.statusCode = code
+          return this
+        },
+      }
+      await handlers[SCOPED_ROUTE]!(
+        {
+          headers: opts.headers ?? JSON_HEADERS,
+          method: 'DELETE',
+          params: { id: 'u1', roleId: 'editor', scope: 'org-1' },
+        } as never,
+        res as never,
+      )
+      return { ...(await counts(adapter)), status: res.statusCode }
+    },
+    async hono(opts) {
+      const { adapter, engine } = await seeded()
+      const { handlers, router } = recordingRouter()
+      iamBindAdminRouter(router as never, engine, {
+        authorize: opts.authorize ?? (() => true),
+        onAdminMutation: opts.onAdminMutation,
+      })
+      const headers = opts.headers ?? JSON_HEADERS
+      const params: Record<string, string> = { id: 'u1', roleId: 'editor', scope: 'org-1' }
+      const ctx = {
+        json: (data: unknown, status = 200) => new Response(JSON.stringify(data), { status }),
+        req: {
+          header: (name: string) => headers[name],
+          method: 'DELETE',
+          param: (name: string) => params[name],
+          path: '/subjects/u1/roles/editor/scopes/org-1',
+          url: 'https://example.com/subjects/u1/roles/editor/scopes/org-1',
+        },
+      }
+      const res = (await handlers[SCOPED_ROUTE]!(ctx as never)) as Response
+      return { ...(await counts(adapter)), status: res.status }
+    },
+    async next(opts) {
+      const { adapter, engine } = await seeded()
+      const h = createIamAdminHandlers<Action, ResourceType, RoleId, Scope>(engine, {
+        authorize: opts.authorize ?? (() => true),
+        onAdminMutation: opts.onAdminMutation,
+      })
+      const req = new Request('https://example.com/api/admin/subjects/u1/roles/editor/scopes/org-1', {
+        headers: opts.headers ?? JSON_HEADERS,
+        method: 'DELETE',
+      })
+      const res = await h.revokeScopedRole(req, { params: { id: 'u1', roleId: 'editor', scope: 'org-1' } })
+      return { ...(await counts(adapter)), status: res.status }
+    },
+    async nest(opts) {
+      const { adapter, engine } = await seeded()
+      const ops = createIamAdminOperations<Action, ResourceType, RoleId, Scope>(engine, {
+        authorize: opts.authorize ?? (() => true),
+        onAdminMutation: opts.onAdminMutation,
+      })
+      const req = {
+        headers: opts.headers ?? JSON_HEADERS,
+        method: 'DELETE',
+        path: '/admin/subjects/u1/roles/editor/scopes/org-1',
+        route: { path: '/admin/subjects/:id/roles/:roleId/scopes/:scope' },
+      }
+      let status = 200
+      try {
+        await ops.revokeScopedRole(req as never, 'u1', 'editor', 'org-1')
+      } catch (err) {
+        const code: unknown = (err as { statusCode?: unknown }).statusCode
+        status = typeof code === 'number' ? code : 500
+      }
+      return { ...(await counts(adapter)), status }
+    },
+  }
+
+  async function counts(adapter: IamMemoryAdapter<Action, ResourceType, RoleId, Scope>) {
+    return {
+      scoped: (await adapter.getSubjectScopedRoles('u1')).length,
+      unscoped: (await adapter.getSubjectRoles('u1')).length,
+    }
+  }
+
+  it.each(Object.keys(runs))('%s revokes the scoped grant alone, and audits it', async (name) => {
+    const events: unknown[] = []
+    const outcome = await runs[name]!({ onAdminMutation: (e) => events.push(e) })
+    expect(outcome).toEqual({ scoped: 0, status: 200, unscoped: 1 })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(events).toEqual([
+      expect.objectContaining({ action: 'delete', success: true, target: 'role-assignment', targetId: 'u1' }),
+    ])
+  })
+
+  it.each(Object.keys(runs))('%s refuses one another site sends, and revokes nothing', async (name) => {
+    const outcome = await runs[name]!({ headers: { ...JSON_HEADERS, 'sec-fetch-site': 'cross-site' } })
+    expect(outcome).toEqual({ scoped: 1, status: 403, unscoped: 1 })
+  })
+
+  it.each(Object.keys(runs))('%s refuses a caller authorize refuses, and revokes nothing', async (name) => {
+    const outcome = await runs[name]!({ authorize: () => false })
+    expect(outcome).toEqual({ scoped: 1, status: 401, unscoped: 1 })
+  })
+})
