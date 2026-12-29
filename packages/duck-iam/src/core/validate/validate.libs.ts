@@ -229,6 +229,37 @@ export function isReadableWhenStored(issue: IamValidate.IIssue): boolean {
 }
 
 /**
+ * Warns for the first entry of an `in` or `nin` list that starts with `$` and names a root of the request, as
+ * `'$subject.id'` does.
+ * NOTE: an entry of a list is compared as the text it is, never read from the request, so the package can write a role
+ * or a scope named with a `$` as `in [id]`. A deny written as `in ['$subject.id']` never fires.
+ */
+function warnDollarListEntry(
+  operator: 'in' | 'nin',
+  list: readonly unknown[],
+  path: string,
+  issues: IamValidate.IIssue[],
+): void {
+  const i = list.findIndex((entry) => typeof entry === 'string' && entry.startsWith('$') && namesRoot(entry.slice(1)))
+  if (i === -1) return
+  issues.push({
+    type: 'warning',
+    code: 'UNRESOLVABLE_VALUE',
+    message:
+      `Condition value[${i}] "${String(list[i])}" is compared as that text: "${operator}" reads no path inside its ` +
+      'list. To compare with what the request holds there, use "eq" (or "neq") with the path as the value, or ' +
+      'isOwner()',
+    path: `${path}[${i}]`,
+  })
+}
+
+/** Whether `path` starts with a root a condition reads: `subject`, `resource`, `environment`, `action` or `scope`. */
+function namesRoot(path: string): boolean {
+  const root = path.split('.', 1)[0] ?? ''
+  return ALLOWED_ROOTS.has(root) || RESOLVABLE_SHORTHANDS.has(root)
+}
+
+/**
  * The patterns one `validatePolicy` or `validateRole` call has screened, and the steps they take on one value
  * together; `undefined` outside one, as for a rule built alone.
  * SECURITY: one check runs every pattern a policy holds on the same value, so each under the limit alone, ten near
@@ -476,6 +507,9 @@ export function validateConditionItem(input: unknown, path: string, issues: IamV
     }
     if (obj.operator === 'matches' && typeof obj.value === 'string' && !obj.value.startsWith('$')) {
       screenPattern(obj.value, `${path}.value`, issues)
+    }
+    if ((obj.operator === 'in' || obj.operator === 'nin') && Array.isArray(obj.value)) {
+      warnDollarListEntry(obj.operator, obj.value, `${path}.value`, issues)
     }
   } else {
     validateConditionGroup(input, path, issues, depth)

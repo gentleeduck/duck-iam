@@ -252,3 +252,32 @@ describe('POLICY_JSON_SCHEMA agrees with the validator', () => {
     expect(checked).toBe(11)
   })
 })
+
+// An entry of an `in` list is compared as the text it is. `in ['$subject.id']` read as a path, so a deny written that
+// way never fired, and nothing said so.
+describe('a `$` path inside an `in` or `nin` list', () => {
+  it.each([
+    ['in', '$subject.id'],
+    ['nin', '$resource.attributes.ownerId'],
+    ['in', '$environment.region'],
+  ])('warns for %s %s, pointing at eq', (operator, entry) => {
+    const result = validatePolicy(
+      policyWithCondition({ field: 'resource.attributes.ownerId', operator, value: ['alice', entry] }),
+    )
+    expect(result.valid).toBe(true)
+    expect(result.issues).toEqual([
+      expect.objectContaining({
+        code: 'UNRESOLVABLE_VALUE',
+        message: expect.stringContaining('"eq"'),
+        path: 'rules[0].conditions.all[0].value[1]',
+        type: 'warning',
+      }),
+    ])
+  })
+
+  it('says nothing for plain ids, or a `$` that names no root of the request', () => {
+    for (const value of [['alice', 'bob'], ['$admin', '$5'], []]) {
+      expect(validatePolicy(policyWithCondition({ field: 'subject.roles', operator: 'in', value })).issues).toEqual([])
+    }
+  })
+})
