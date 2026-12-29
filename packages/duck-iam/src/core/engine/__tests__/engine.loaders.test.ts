@@ -592,3 +592,12 @@ describe('a scoped grant whose attributes are no plain bag', () => {
     expect(errors.map((err) => hasIamErrorCode(err, 'IAM_VALIDATION_FAILED'))).toEqual([true])
   })
 })
+
+// A grant that lost its scope in a custom adapter is a scoped grant: moved into the global read, it held everywhere.
+it('says a scoped grant that lost its scope needs it back, not a move to the global read', async () => {
+  const subjectProblem = await resolveSubject(
+    makeDeps({ adapter: makeAdapter({ getSubjectScopedRoles: async () => [{ role: 'member' } as never] }) }),
+    'u1',
+  ).catch((err: IamError) => JSON.stringify(metaOf(err, 'IAM_VALIDATION_FAILED')))
+  expect(subjectProblem).toContain('a scoped grant needs its scope')
+})

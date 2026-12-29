@@ -81,7 +81,8 @@ describe('a subject holding a role nothing defines is reported, not silent', () 
     expect(reported).toEqual([
       'staff|[@gentleduck/iam:engine] subject "u1" holds role "staff", which no stored role defines. The id still ' +
         'matches a rule naming it, but its `inherits` cannot be walked, so every role it confers is absent - ' +
-        'including one a deny targets. Restore the role or revoke the grant.',
+        'including one a deny targets. While a rule names the id, the grant is in force: restore the role, or ' +
+        'move its grants to the role that replaced it, and revoke only a grant meant to end.',
     ])
   })
 
@@ -173,7 +174,8 @@ describe('a subject handed to authorize() that holds a role nothing defines is r
     expect(reported).toEqual([
       'staff|[@gentleduck/iam:engine] subject "u1" holds role "staff", which no stored role defines. The id still ' +
         'matches a rule naming it, but its `inherits` cannot be walked, so every role it confers is absent - ' +
-        'including one a deny targets. Restore the role or revoke the grant.',
+        'including one a deny targets. While a rule names the id, the grant is in force: restore the role, or ' +
+        'move its grants to the role that replaced it, and revoke only a grant meant to end.',
     ])
   })
 

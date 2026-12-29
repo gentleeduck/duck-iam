@@ -537,7 +537,8 @@ function lateWriteGraceMs(adapterTimeoutMs: number): number {
  *
  * @example
  * ```ts
- * const engine = new IamEngine({ adapter, defaultEffect: 'deny' })
+ * // `explain()` needs `mode: 'development'`; a production engine throws `IAM_ENGINE_EXPLAIN_UNAVAILABLE`.
+ * const engine = new IamEngine({ adapter, defaultEffect: 'deny', mode: 'development' })
  *
  * const allowed = await engine.can('user-1', 'read', { type: 'post', attributes: {} })
  * const decision = await engine.check('user-1', 'update', post)
@@ -912,7 +913,8 @@ export class IamEngine<
     const err = new Error(
       `[@gentleduck/iam:engine] subject ${quoted(subjectId)} holds role ${quoted(roleId)}, which no ` +
         'stored role defines. The id still matches a rule naming it, but its `inherits` cannot be walked, so every ' +
-        'role it confers is absent - including one a deny targets. Restore the role or revoke the grant.',
+        'role it confers is absent - including one a deny targets. While a rule names the id, the grant is in force: ' +
+        'restore the role, or move its grants to the role that replaced it, and revoke only a grant meant to end.',
     )
     // Advisory: it decides nothing, so a throwing hook must not become the verdict.
     if (reportToPolicyHook(this._hooks, err, roleId)) return

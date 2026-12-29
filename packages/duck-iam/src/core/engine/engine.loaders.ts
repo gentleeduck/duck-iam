@@ -812,7 +812,12 @@ function storedScopedGrants(scopedRoles: unknown): IamRequest.IScopedRole[] | st
     if (typeof grant !== 'object' || grant === null) return `${at}\` is not an object`
     const { attributes, role, scope } = grant as { attributes?: unknown; role?: unknown; scope?: unknown }
     if (typeof role !== 'string') return `${at}.role\` is not a string`
-    if (scope == null) return `${at}.scope\` is missing: a grant with no scope belongs in \`getSubjectRoles()\``
+    if (scope == null) {
+      return (
+        `${at}.scope\` is missing: a global grant belongs in \`getSubjectRoles()\`, and a scoped grant needs its ` +
+        'scope, so check where the adapter reads it'
+      )
+    }
     if (typeof scope !== 'string') return `${at}.scope\` is not a string`
     // SECURITY: a Map or a list holds no key a condition reads, so a per-grant deny on one stopped applying. Refused as
     // the subject's own bag is.

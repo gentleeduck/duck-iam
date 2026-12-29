@@ -123,3 +123,11 @@ error's message, so a line break in either can no longer forge a log line. A cus
 refused.** This is a security weakness that 6.0.0 has. Such a bag holds no key a condition reads, so a per-grant deny,
 as on `subject.scopedRoles.0.attributes.suspended`, stopped applying with no error. The subject's checks are now
 denied with `IAM_VALIDATION_FAILED`, as for its own attributes. A custom adapter must answer a plain object.
+
+**Two hints the engine prints no longer point at a fix that widens access.** This is a weakness that 6.0.0 has for the
+first. For a subject that holds a role no stored role defines, as after a role row was renamed in the store, it said
+"Restore the role or revoke the grant", though revoking lifts a ban the old id still applies; it now says the grant is
+in force while a rule names the id, to restore the role or move its grants, and to revoke only a grant meant to end.
+For a scoped grant a custom adapter answered without its scope, it said such a grant belongs in `getSubjectRoles()`,
+which would make it global; it now says a scoped grant needs its scope back. No app needs to change; an app that reads
+the old text must read the new one.
