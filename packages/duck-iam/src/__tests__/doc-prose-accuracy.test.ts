@@ -10,7 +10,13 @@ import { validatePolicy } from '../core/validate'
 
 type AccessPolicy = AccessControl.IPolicy<string, string, string>
 
-import { IAM_UNKNOWN_ACTION, IAM_UNKNOWN_RESOURCE, iamDefaultCsrfCheck } from '../server/generic'
+import {
+  IAM_UNKNOWN_ACTION,
+  IAM_UNKNOWN_RESOURCE,
+  iamDefaultCsrfCheck,
+  iamNormalizePathname,
+  iamPathIsAmbiguous,
+} from '../server/generic'
 
 // Pins doc prose to the code it describes, so drift fails a test instead of shipping.
 
@@ -1030,20 +1036,28 @@ describe("the metrics page's Prometheus sample labels only declared values", () 
 })
 
 // SECURITY: chapter 6's middleware compared `parts[0] === 'documents'` and checked every other segment as the team.
-// Express serves /DOCUMENTS from the documents routes, so Bob read Alice's draft in another team as `read team`.
+// Express serves /DOCUMENTS from the documents routes, so Bob read Alice's draft in another team as `read team`. It also
+// read the id from the raw path, while Express hands the route `:id` decoded, so `doc%2D3` missed a deny on `doc-3`.
 describe("the course's Express middleware reads the path as Express routes it", () => {
-  it('checks the documents segment in any case as a document, and a segment no route serves as unknown', () => {
+  it('checks the documents segment in any case, the id decoded, and a segment no route serves as unknown', () => {
     const page = read('docs/duck-iam-docs/content/docs/course/chapter-6.mdx')
     const sample = codeBlocks(page).find((code) => code.includes("app.use('/teams/:team', iamAccessMiddleware")) ?? ''
     const source = /getResource: (\(req\) => \{[\s\S]*?\n\s*\}),\n\s*getScope/.exec(sample)?.[1]
     expect(source, 'no getResource in the middleware sample').toBeDefined()
-    const getResource = new Function('IAM_UNKNOWN_RESOURCE', `return ${source}`)(IAM_UNKNOWN_RESOURCE) as (req: {
-      path: string
-    }) => { type: string; id?: string }
-    for (const path of ['/documents/doc-3', '/DOCUMENTS/doc-3', '/Documents/doc-3']) {
+    const getResource = new Function(
+      'IAM_UNKNOWN_RESOURCE',
+      'iamNormalizePathname',
+      'iamPathIsAmbiguous',
+      `return ${source}`,
+    )(IAM_UNKNOWN_RESOURCE, iamNormalizePathname, iamPathIsAmbiguous) as (req: { path: string }) => {
+      type: string
+      id?: string
+    }
+    for (const path of ['/documents/doc-3', '/DOCUMENTS/doc-3', '/Documents/doc-3', '/documents/doc%2D3']) {
       expect(getResource({ path }), path).toMatchObject({ type: 'document', id: 'doc-3' })
     }
     expect(getResource({ path: '/members' }).type).toBe(IAM_UNKNOWN_RESOURCE)
+    expect(getResource({ path: '/documents/doc%2F3' }).type).toBe(IAM_UNKNOWN_RESOURCE)
     expect(getResource({ path: '/' }).type).toBe('team')
   })
 })

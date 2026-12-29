@@ -151,12 +151,16 @@ Write `deny when environment.ip in BLOCKLIST` on a default wiring and it never f
 
     ```ts title="src/server.ts"
     import { iamAccessMiddleware } from '@gentleduck/iam/server/express'
-    import { IAM_UNKNOWN_RESOURCE } from '@gentleduck/iam/server/generic'
+    import { IAM_UNKNOWN_RESOURCE, iamNormalizePathname, iamPathIsAmbiguous } from '@gentleduck/iam/server/generic'
 
     app.use('/teams/:team', iamAccessMiddleware(engine, {
       getUserId: (req) => req.user?.id ?? null,
       getResource: (req) => {
-        const parts = (req.path ?? '/').split('/').filter(Boolean)
+        const raw = req.path ?? '/'
+        // A path a router could read another way is checked as the token the engine refuses.
+        if (iamPathIsAmbiguous(raw)) return { type: IAM_UNKNOWN_RESOURCE, attributes: {} }
+        // Decoded once, as Express decodes `:id`, so `doc%2D3` is checked as `doc-3`, the document the route serves.
+        const parts = iamNormalizePathname(raw).split('/').filter(Boolean)
         // Express matches routes in any case, so compare the segment in lower case. One no route here serves is
         // checked as the token the engine refuses, never as the team.
         const segment = parts[0]?.toLowerCase()
@@ -168,7 +172,7 @@ Write `deny when environment.ip in BLOCKLIST` on a default wiring and it never f
     }) as unknown as RequestHandler)
     ```
 
-    Express serves `/teams/acme.eng/DOCUMENTS/doc-3` from the documents routes. A `getResource` that compared the segment as written would check that request as the team, and no document policy would run: Bob would read Alice's draft. A segment the app has no route for, such as `members`, is checked as `unknown`, which the engine always refuses, so a route you add later is closed until you name it here.
+    `req.path` is the path as the client wrote it, while Express hands the route `:id` decoded. Read raw, `/documents/doc%2D3` would be checked as the document `doc%2D3`, which no deny or revoke names, and served as `doc-3`. So the reader decodes the path once and refuses one a router could read another way, as the default reader does. Express serves `/teams/acme.eng/DOCUMENTS/doc-3` from the documents routes. A `getResource` that compared the segment as written would check that request as the team, and no document policy would run: Bob would read Alice's draft. A segment the app has no route for, such as `members`, is checked as `unknown`, which the engine always refuses, so a route you add later is closed until you name it here.
   </Step>
 
   <Step>
