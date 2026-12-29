@@ -281,6 +281,74 @@ describe('nest answers a thrown refusal with the status it carries', () => {
     expect(nestAnswerTo(thrown)).toEqual({ body: { message: 'Internal server error', statusCode: 500 }, status: 500 })
   })
 
+  // SECURITY: Nest's filter logs every error that is no HttpException as an unhandled ERROR with its stack, so each
+  // signed-out request to an `@IamAuthorize` route, which anyone can send, wrote one: the logs could be filled at will.
+  it.each<[string, number, () => Promise<unknown>]>([
+    [
+      'the guard seeing no subject',
+      401,
+      () => {
+        const handler = function route() {
+          return null
+        }
+        IamAuthorize({ action: 'read', resource: 'post' })({} as never, 'route', {
+          configurable: true,
+          value: handler,
+          writable: true,
+        })
+        return iamNestAccessGuard(engine(), { getUserId: () => null })({
+          getHandler: () => handler,
+          switchToHttp: () => ({ getRequest: () => ({ method: 'GET', params: {}, path: '/post' }) }),
+        })
+      },
+    ],
+    [
+      'an admin call that is not authorized',
+      401,
+      () =>
+        createIamAdminOperations(engine(), { authorize: () => false, csrfCheck: false }).listPolicies({
+          method: 'GET',
+        }),
+    ],
+    [
+      'an admin call that fails the CSRF check',
+      403,
+      () =>
+        createIamAdminOperations(engine(), { authorize: () => ({ id: 'root' }), csrfCheck: () => false }).listPolicies({
+          method: 'GET',
+        }),
+    ],
+    [
+      'an admin call that carries a malformed document',
+      400,
+      () =>
+        createIamAdminOperations(engine(), { authorize: () => ({ id: 'root' }), csrfCheck: false }).savePolicy(
+          { method: 'PUT' },
+          { id: 'p1' } as never,
+        ),
+    ],
+  ])('%s is answered %i and not logged as an unhandled error', async (_label, status, call) => {
+    const logged = vi.spyOn((BaseExceptionFilter as unknown as { logger: Logger }).logger, 'error')
+    try {
+      const answer = nestAnswerTo(await rejection(call()))
+      expect(answer.status).toBe(status)
+      expect(logged).not.toHaveBeenCalled()
+    } finally {
+      logged.mockRestore()
+    }
+  })
+
+  it('control: a 500 is still logged, with its cause', async () => {
+    const logged = vi.spyOn((BaseExceptionFilter as unknown as { logger: Logger }).logger, 'error')
+    try {
+      const ops = createIamAdminOperations(engine(), { authorize: boom, csrfCheck: false })
+      expect(nestAnswerTo(await rejection(ops.listPolicies({ method: 'GET' }))).status).toBe(500)
+      expect(logged).toHaveBeenCalledOnce()
+    } finally {
+      logged.mockRestore()
+    }
+  })
+
   // Control: an authorized call still resolves, so the cases above do not pass because every call throws.
   it('resolves when authorize passes', async () => {
     const allowed = createIamAdminOperations(engine(), { authorize: () => ({ id: 'root' }), csrfCheck: false })

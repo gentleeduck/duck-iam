@@ -616,13 +616,14 @@ export function iamNestAccessGuard<
     })
   }
   iamAssertKnownOptions(opts, GUARD_OPTIONS, { fn: 'iamNestAccessGuard', framework: 'nest' })
+  void loadNestCommon()
   const {
     getUserId = (req: NestRequest) => (req.user?.id as string) ?? (req.user?.sub as string) ?? null,
     getEnvironment = (req: NestRequest) => iamExtractEnvironment(req),
     getResourceId,
     getResourceAttributes,
     getScope,
-    onUnauthorized = () => adminHttpError('Unauthorized', 401),
+    onUnauthorized = () => nestHttpError('Unauthorized', 401),
     onError = () => false,
   } = opts
   /**
@@ -1059,12 +1060,49 @@ function answeredAlready(request: NestRequest, notice: string): boolean {
 }
 
 /**
- * Builds an error Nest's base filter answers with `statusCode` and this message.
+ * Builds an error Nest's base filter answers with `statusCode` and this message: below 500, Nest's own
+ * `HttpException` once {@link loadNestCommon} has loaded it, else an `Error`.
+ * SECURITY: the filter logs every error that is no `HttpException` as an unhandled ERROR with its stack, so each
+ * signed-out request to an `@IamAuthorize` route, which anyone can send, wrote one, and the logs could be filled at
+ * will. An `HttpException` is answered and not logged. A 500 stays an `Error`, which is logged.
  * NOTE: up to Nest 11 the filter reads `statusCode` alone; from Nest 12 an `Error` also needs `status` and a boolean
- * `expose`, as the `http-errors` package sets them. Without all three it answers 500.
+ * `expose`, as the `http-errors` package sets them. Without all three it answers 500. The `HttpException` carries them
+ * too, so a filter of another copy of `@nestjs/common`, to which it is no `HttpException`, still answers its status.
  */
 function adminHttpError(message: string, statusCode: number): Error {
-  return Object.assign(new Error(message), { expose: statusCode < 500, status: statusCode, statusCode })
+  const fields = { expose: statusCode < 500, status: statusCode, statusCode }
+  const HttpException = statusCode < 500 ? nestHttpException : undefined
+  if (HttpException === undefined) return Object.assign(new Error(message), fields)
+  return Object.assign(new HttpException({ message, statusCode }, statusCode), fields)
+}
+
+/** Nest's `HttpException`, once {@link loadNestCommon} has loaded `@nestjs/common` from here. */
+let nestHttpException: (new (response: object, status: number) => Error) | undefined
+
+/** The one load of `@nestjs/common`, started when a guard or the admin operations are built. */
+let nestCommonLoad: Promise<void> | undefined
+
+/**
+ * Loads `@nestjs/common`, which every Nest app has, for its `HttpException`. Where it cannot be loaded from this
+ * package, as under a package manager that keeps undeclared packages out of reach, the errors stay plain `Error`s.
+ * NOTE: imported when first asked, not at the top of the module, so this entry loads without it.
+ */
+function loadNestCommon(): Promise<void> {
+  nestCommonLoad ??= import('@nestjs/common').then(
+    (common: unknown) => {
+      const HttpException: unknown =
+        typeof common === 'object' && common !== null ? Reflect.get(common, 'HttpException') : undefined
+      if (typeof HttpException === 'function') nestHttpException = HttpException as typeof nestHttpException
+    },
+    () => undefined,
+  )
+  return nestCommonLoad
+}
+
+/** {@link adminHttpError}, once {@link loadNestCommon} has settled. */
+async function nestHttpError(message: string, statusCode: number): Promise<Error> {
+  await loadNestCommon()
+  return adminHttpError(message, statusCode)
 }
 
 /**
@@ -1127,8 +1165,9 @@ export function createIamAdminOperations<
   })
   const authzOptions = { allowStringActor: allowStringActor === true, getMutationActor }
 
-  const onUnauthorized = opts.onUnauthorized ?? (() => adminHttpError('Unauthorized', 401))
-  const onForbidden = opts.onForbidden ?? (() => adminHttpError('Forbidden (CSRF check failed)', 403))
+  void loadNestCommon()
+  const onUnauthorized = opts.onUnauthorized ?? (() => nestHttpError('Unauthorized', 401))
+  const onForbidden = opts.onForbidden ?? (() => nestHttpError('Forbidden (CSRF check failed)', 403))
   // The original rides along as `cause`: kept for a logger that walks the chain, out of the response.
   const onError =
     opts.onError ?? ((err: Error) => Object.assign(adminHttpError('Internal server error', 500), { cause: err }))
@@ -1139,6 +1178,7 @@ export function createIamAdminOperations<
    * else goes through `onError`. A read takes nothing from the caller, so a 4xx code there is the store's fault.
    */
   const asThrowable = async (err: unknown, req: NestRequest, write: boolean): Promise<Error> => {
+    await loadNestCommon()
     if (hasIamErrorCode(err, 'IAM_VALIDATION_FAILED')) {
       return Object.assign(adminHttpError(`Invalid ${err.meta.kind}`, 400), { cause: err, issues: err.meta.issues })
     }
