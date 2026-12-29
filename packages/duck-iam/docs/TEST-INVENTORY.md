@@ -20,7 +20,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | File | Tests | Covers |
 |---|---|---|
 | `core/engine/compiled/__tests__/compiled-interpreter-parity.test.ts` | 74 | compiled table / interpreter parity (round 13) |
-| `core/engine/compiled/__tests__/compiled-interpreter-shape-differential.test.ts` | 4 | the compiled table and the interpreter answer every shape the same |
+| `core/engine/compiled/__tests__/compiled-interpreter-shape-differential.test.ts` | 8 | the compiled table and the interpreter answer every shape the same |
 | `core/engine/compiled/__tests__/compiled.boundary.test.ts` | 33 | boundary: no role grants anything |
 | `core/engine/compiled/__tests__/compiled.combine-invariance.test.ts` | 4 | wildcard action/resource patterns are separator-bound, not raw substring prefixes (confirmation) |
 | `core/engine/compiled/__tests__/compiled.compile.test.ts` | 59 | compileTable: basic classification |
@@ -32,7 +32,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/compiled/__tests__/compiled.patterns.test.ts` | 6 | PatternMap finds what trying every pattern would |
 | `core/engine/compiled/__tests__/compiled.property-fuzz.test.ts` | 1 | property fuzz: production (compiled table) vs development (interpreter) agree |
 | `core/engine/compiled/__tests__/compiled.votes.test.ts` | 4 |  |
-| **Subtotal** | **286** | |
+| **Subtotal** | **290** | |
 
 ---
 
@@ -162,7 +162,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/config/__tests__/config.test.ts` | 56 | createIam() |
 | `core/config/__tests__/declared-surface.test.ts` | 17 | createIam().validateRoles checks grants against the declared vocabulary |
 | `core/engine/__tests__/a-flush-across-builds.test.ts` | 3 | iamFlushSharedCaches |
-| `core/engine/__tests__/a-load-left-hanging.test.ts` | 9 | a load joined while it is still on time |
+| `core/engine/__tests__/a-load-left-hanging.test.ts` | 12 | a load joined while it is still on time |
 | `core/engine/__tests__/a-policy-that-floods-the-log.test.ts` | 9 | a policy with many findings of one kind |
 | `core/engine/__tests__/a-rejection-nobody-can-read.test.ts` | 11 |  |
 | `core/engine/__tests__/a-saved-id-delete-can-take.test.ts` | 4 | an id over 1,024 characters |
@@ -194,20 +194,20 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine-check-invalid-subject.test.ts` | 24 | engine.check() with an invalid subjectId |
 | `core/engine/__tests__/engine-compiled-table-ttl.test.ts` | 19 | how often the table is built |
 | `core/engine/__tests__/engine-config-guards.test.ts` | 57 | single-field config guards throw IAM_ENGINE_INVALID_CONFIG |
-| `core/engine/__tests__/engine-cross-scope-inheritance.test.ts` | 104 | Engine.can() - cross-scope role inheritance |
+| `core/engine/__tests__/engine-cross-scope-inheritance.test.ts` | 124 | Engine.can() - cross-scope role inheritance |
 | `core/engine/__tests__/engine-eval-error-fails-closed.test.ts` | 10 |  |
-| `core/engine/__tests__/engine-hook-timeout.test.ts` | 24 | a hook whose promise never settles does not hold the call open |
+| `core/engine/__tests__/engine-hook-timeout.test.ts` | 26 | a hook whose promise never settles does not hold the call open |
 | `core/engine/__tests__/engine-import-error-cap.test.ts` | 9 | engine.admin.import schemaVersion error interpolation cap |
 | `core/engine/__tests__/engine-permissions-key-collision.test.ts` | 3 | permissions() key collisions |
 | `core/engine/__tests__/engine-priority-nonfinite.test.ts` | 32 |  |
 | `core/engine/__tests__/engine-subject-load-shed.test.ts` | 7 | IamEngine constructor: maxConcurrentSubjectLoads validation |
 | `core/engine/__tests__/engine-subject-roles-type-confusion.test.ts` | 14 | Engine subject.roles type-confusion defense |
-| `core/engine/__tests__/engine-temporal-now.test.ts` | 4 | engine auto-injects environment.now for temporal policies |
+| `core/engine/__tests__/engine-temporal-now.test.ts` | 6 | engine auto-injects environment.now for temporal policies |
 | `core/engine/__tests__/engine.bound.test.ts` | 13 | IamEngine.withTransaction |
 | `core/engine/__tests__/engine.factory.test.ts` | 3 | iamEngine factory |
 | `core/engine/__tests__/engine.hooks.test.ts` | 10 | safeHookCall |
 | `core/engine/__tests__/engine.invalidation.test.ts` | 38 | invalidateAll |
-| `core/engine/__tests__/engine.libs.enrich-scope.test.ts` | 19 | enrichSubjectWithScopedRoles |
+| `core/engine/__tests__/engine.libs.enrich-scope.test.ts` | 31 | enrichSubjectWithScopedRoles |
 | `core/engine/__tests__/engine.libs.test.ts` | 49 | ensureEnvNow |
 | `core/engine/__tests__/engine.lifecycle.test.ts` | 12 | runHealthCheck |
 | `core/engine/__tests__/engine.loaders.test.ts` | 36 | loadPolicies |
@@ -216,7 +216,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/engine.stats.test.ts` | 5 | statsSnapshot |
 | `core/engine/__tests__/engine.test.ts` | 107 | Engine.can() - basic RBAC |
 | `core/engine/__tests__/failopen-metric-parity.test.ts` | 11 | failOpen metric: development and production agree |
-| `core/engine/__tests__/grant-expiry-vs-cache.test.ts` | 20 | a grant that expires stops granting, whatever the cache thinks |
+| `core/engine/__tests__/grant-expiry-vs-cache.test.ts` | 26 | a grant that expires stops granting, whatever the cache thinks |
 | `core/engine/__tests__/import-validates-before-write.test.ts` | 62 | admin.import validates the whole snapshot before writing |
 | `core/engine/__tests__/inbound-invalidation-that-cannot-be-applied.test.ts` | 7 | an inbound invalidation the engine cannot apply |
 | `core/engine/__tests__/invalidate-roles-inflight.test.ts` | 9 | an invalidation drops in-flight subject loads |
@@ -229,23 +229,23 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/engine/__tests__/partial-batch-invalidation.test.ts` | 6 | a batch that fails part-way still settles the rows that landed |
 | `core/engine/__tests__/permission-map-resource-attributes.test.ts` | 5 | a permission check and the instance it names |
 | `core/engine/__tests__/policy-combine-validation.test.ts` | 11 | policyCombine validation |
-| `core/engine/__tests__/policy-targets-dead-vocabulary.test.ts` | 19 | a policy whose action/resource targets no rule can match is reported |
+| `core/engine/__tests__/policy-targets-dead-vocabulary.test.ts` | 20 | a policy whose action/resource targets no rule can match is reported |
 | `core/engine/__tests__/policy-targets-unknown-role.test.ts` | 17 | a policy targeting a role nothing defines is reported, not silent |
 | `core/engine/__tests__/preload-surfaces-compile-error.test.ts` | 12 |  |
 | `core/engine/__tests__/preload-validates-storage.test.ts` | 16 | preload is the only check on rows the write path never saw |
-| `core/engine/__tests__/request-field-types.test.ts` | 240 | a request field that holds something else than text |
+| `core/engine/__tests__/request-field-types.test.ts` | 249 | a request field that holds something else than text |
 | `core/engine/__tests__/request-made-of-classes.test.ts` | 113 | what beforeEvaluate writes to the request stays in its check |
 | `core/engine/__tests__/role-chain-too-deep.test.ts` | 29 | a scoped grant whose roles reach one another past the limit |
 | `core/engine/__tests__/role-created-after-subject-cached.test.ts` | 5 | a role created after a subject was cached |
 | `core/engine/__tests__/rule-excluded-by-its-own-policy.test.ts` | 10 | a rule its own policy’s targets never admit is reported |
 | `core/engine/__tests__/rule-unreachable-from-its-own-contents.test.ts` | 14 | a rule no request can reach, for reasons wholly inside the rule |
 | `core/engine/__tests__/scope-config-guards.test.ts` | 14 | scopeMode and scopeCombine are checked at boot, like policyCombine |
-| `core/engine/__tests__/scope-covers-contract.test.ts` | 48 | scopeCovers agrees with matchesScope on the flat axis |
+| `core/engine/__tests__/scope-covers-contract.test.ts` | 54 | scopeCovers agrees with matchesScope on the flat axis |
 | `core/engine/__tests__/scope-deny-follows-no-hierarchy.test.ts` | 6 | a scope condition does not inherit the hierarchy a grant has |
 | `core/engine/__tests__/subject-cache-vs-role-snapshot.test.ts` | 7 | a subject entry does not outlive the role snapshot it was resolved against |
-| `core/engine/__tests__/subject-holds-undefined-role.test.ts` | 13 | a subject holding a role nothing defines is reported, not silent |
+| `core/engine/__tests__/subject-holds-undefined-role.test.ts` | 14 | a subject holding a role nothing defines is reported, not silent |
 | `core/engine/__tests__/surface-parity.test.ts` | 4 | every way of asking for a verdict |
-| `core/engine/__tests__/the-request-copied-at-the-call.test.ts` | 54 | development: a key that is not enumerable |
+| `core/engine/__tests__/the-request-copied-at-the-call.test.ts` | 104 | development: a key that is not enumerable |
 | `core/engine/__tests__/transaction.pg.e2e.test.ts` | 17 |  |
 | `core/engine/__tests__/two-node-convergence.test.ts` | 4 | two nodes on one store |
 | `core/engine/__tests__/unevaluable-condition-group.test.ts` | 61 | a condition group nobody can evaluate does not retire the deny holding it |
@@ -338,7 +338,7 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | `core/validate/__tests__/validate-unreachable-target.test.ts` | 18 | validatePolicy() - unreachable targets |
 | `core/validate/__tests__/validate-value-length.test.ts` | 8 | validatePolicy condition value length cap |
 | `core/validate/__tests__/validate.test.ts` | 91 | validateRoles() |
-| **Subtotal** | **5936** | |
+| **Subtotal** | **6048** | |
 
 ---
 
@@ -497,10 +497,10 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 
 | Area | Files | Tests |
 |---|---|---|
-| Core / compiled engine | 13 | 286 |
+| Core / compiled engine | 13 | 290 |
 | Adapters | 61 | 3504 |
 | Clients | 12 | 186 |
-| Core | 209 | 5936 |
+| Core | 209 | 6048 |
 | Devtools | 16 | 337 |
 | Invalidators | 15 | 191 |
 | Observability | 3 | 24 |
@@ -508,4 +508,4 @@ is stale (`src/__tests__/test-inventory-freshness.test.ts`).
 | Shared | 12 | 209 |
 | Package surface | 14 | 233 |
 | Other | 1 | 4 |
-| **Total** | **390** | **13312** |
+| **Total** | **390** | **13428** |
