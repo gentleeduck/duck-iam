@@ -797,7 +797,12 @@ describe.each(moves)('%s of a ban, to a scope the store may take for the old one
       code: 'IAM_ENGINE_SCOPE_MOVE_FAILED',
       meta: { reason: 'unsettled' },
     })
-    expect(events).toMatchObject([{ roleId: 'banned', scope: 'org-1', type: 'role.revoked' }])
+    // The grant and the revoke both returned; the events say so, in the order they were written.
+    expect(events).toMatchObject([
+      { roleId: 'banned', scope: 'org_1', type: 'role.assigned' },
+      { roleId: 'banned', scope: 'org-1', type: 'role.revoked' },
+    ])
+    expect(events).toHaveLength(2)
   })
 
   it('moves between scopes that differ only in case inside a transaction', async () => {
@@ -882,6 +887,36 @@ describe('moveRoleScopes of a plain grant and a role that carries a deny, of one
     ])
 
     expect(seen).toEqual(['+contractor@org-2 dd', '+editor@org-2 dd', '-editor@org-1 dd', '-contractor@org-1 dd'])
+  })
+})
+
+// A move whose removal failed after others were removed reported those as revoked, with no word of the grant written
+// at their new scope, though the store held it.
+describe('moveRoleScopes when a removal fails after others landed', () => {
+  it('reads the grants already removed at their new scopes, and the events match the store', async () => {
+    const store = new WindowedStore({ roles: [EDITOR] })
+    await holding(store, ['editor', 'org-1'])
+    await IamMemoryAdapter.prototype.assignRole.call(store, 'bob', 'editor', 'org-3')
+    const revoke = store.revokeRole.bind(store)
+    const refusal = fail('IAM_SCOPE_INVALID', { adapter: 'windowed', reason: 'empty' })
+    store.revokeRole = async (id, roleId, scope) => {
+      if (id === 'bob') throw refusal
+      await revoke(id, roleId, scope)
+    }
+    const { engine, events } = engineOver(store)
+
+    await expect(
+      engine.admin.moveRoleScopes([
+        { fromScope: 'org-1', roleId: 'editor', subjectId: 'alice', toScope: 'org-2' },
+        { fromScope: 'org-3', roleId: 'editor', subjectId: 'bob', toScope: 'org-4' },
+      ]),
+    ).rejects.toMatchObject({ cause: refusal, meta: { reason: 'unsettled' } })
+    expect(await store.getSubjectScopedRoles('alice')).toEqual([{ role: 'editor', scope: 'org-2' }])
+    expect(events).toMatchObject([
+      { fromScope: 'org-1', subjectId: 'alice', toScope: 'org-2', type: 'role.scope-changed' },
+      { scope: 'org-4', subjectId: 'bob', type: 'role.assigned' },
+    ])
+    expect(events).toHaveLength(2)
   })
 })
 

@@ -2819,20 +2819,28 @@ export function createAdmin<
     }
     plan.state = 'moved'
   }
-  /** The events a move's progress says: a move done, a grant added at its new scope, or one taken from its old one. */
+  /**
+   * The events a move's progress says: a move done, a grant added at its new scope, or one added and the old one
+   * taken, in the order they were written. A grant the subject held at its new scope before is no new grant.
+   * SECURITY: a move stopped after its removal said only that the old grant was revoked, though the grant written at
+   * the new scope was live.
+   */
   const emitProgress = async (plan: IMovePlan<TRole, TScope>): Promise<void> => {
     const { actor, fromScope, roleId, subjectId, toScope } = plan
-    if (plan.state === 'moved') await emitter()?.(movedEvent(subjectId, roleId, fromScope, toScope, actor))
-    else if (plan.state === 'added' && !plan.heldAtTarget) {
-      await emitter()?.(grantEvent('role.assigned', subjectId, roleId, toScope, actor))
-    } else if (plan.state === 'removed') {
-      await emitter()?.(grantEvent('role.revoked', subjectId, roleId, fromScope, actor))
+    if (plan.state === 'moved') {
+      await emitter()?.(movedEvent(subjectId, roleId, fromScope, toScope, actor))
+      return
     }
+    if ((plan.state === 'added' || plan.state === 'removed') && !plan.heldAtTarget) {
+      await emitter()?.(grantEvent('role.assigned', subjectId, roleId, toScope, actor))
+    }
+    if (plan.state === 'removed') await emitter()?.(grantEvent('role.revoked', subjectId, roleId, fromScope, actor))
   }
   /**
    * Writes moves the engine makes as two writes in two stages: every grant added at its new scope, then every grant
-   * removed from its old one, each stage in {@link inWriteOrder} by `rankOf`. Then each new grant is read again; see
-   * {@link confirmNew}. Events follow, for what was done, also when a write throws.
+   * removed from its old one, each stage in {@link inWriteOrder} by `rankOf`. Then each grant removed is read again at
+   * its new scope, also when a later removal failed; see {@link confirmNew}. Events follow, for what was done, also when
+   * a write throws.
    * SECURITY: removed first, a ban held at neither scope for a moment, so a check at either allowed, and in a batch a
    * ban and a grant of one subject left a scope with the grant and no ban, in either row order. Between the stages the
    * subject holds each role at both scopes, at each scope what it held before and after together. When an add fails,
@@ -2859,8 +2867,26 @@ export function createAdmin<
         added.push(plan)
       }
       const removing = inWriteOrder(moving, 'remove', rankOf)
-      for (const plan of removing) await removeOld(plan)
-      for (const plan of removing) await confirmNew(plan)
+      let failure: { readonly error: unknown } | undefined
+      for (const plan of removing) {
+        try {
+          await removeOld(plan)
+        } catch (error) {
+          failure = { error }
+          break
+        }
+      }
+      // So the error and the events say what the store holds, a removal that failed still lets the grants removed
+      // before it be read again at their new scopes.
+      for (const plan of removing) {
+        if (plan.state !== 'removed') continue
+        try {
+          await confirmNew(plan)
+        } catch (error) {
+          failure ??= { error }
+        }
+      }
+      if (failure !== undefined) throw failure.error
     } finally {
       for (const plan of plans) await emitProgress(plan)
     }
