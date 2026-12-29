@@ -492,8 +492,9 @@ Each middleware rule is `{ pattern, resource, action?, scope? }`, where `pattern
 
 ```ts title="src/access.guard.ts"
 import { Injectable, type CanActivate } from '@nestjs/common'
-import { IamAuthorize, iamNestAccessGuard } from '@gentleduck/iam/server/nest'
+import { iamNestAccessGuard } from '@gentleduck/iam/server/nest'
 import { engine } from './access'
+import { findDocument } from './documents'
 
 @Injectable()
 export class AccessGuard implements CanActivate {
@@ -505,12 +506,24 @@ export class AccessGuard implements CanActivate {
         : {},
   })
 }
-
-// In a controller:
-@IamAuthorize({ action: 'delete', resource: 'document' })
-@Delete(':id')
-remove(@Param('id') id: string) { /* ... */ }
 ```
+
+```ts title="src/documents.controller.ts"
+import { Controller, Delete, Param, UseGuards } from '@nestjs/common'
+import { IamAuthorize } from '@gentleduck/iam/server/nest'
+import { AccessGuard } from './access.guard'
+
+// The guard bound to the controller. Without it no route here is checked.
+@UseGuards(AccessGuard)
+@Controller('teams/:team/documents')
+export class DocumentsController {
+  @IamAuthorize({ action: 'delete', resource: 'document' })
+  @Delete(':id')
+  remove(@Param('id') id: string) { /* ... */ }
+}
+```
+
+`@IamAuthorize` only records what to check: nothing checks it until the guard is bound, by `@UseGuards(AccessGuard)` on the controller or the route, or for the whole app by `{ provide: APP_GUARD, useClass: AccessGuard }` in a module's `providers`. Left unbound, the decorated delete runs for every caller, signed-out ones included, with no compile error and no warning from Nest.
 
 A handler with **no** `@IamAuthorize` decorator is allowed through untouched - the guard only enforces what you annotate. `@IamAuthorize({ infer: true })` derives the action from the HTTP method and the resource from the first non-parameter segment of the route's own path, the controller's and the handler's, so `/teams/:team/documents/:id` is checked as `teams`. A global prefix, a URI version or a `RouterModule` path in front of it does not count. Name the resource yourself on nested routes. `getResourceAttributes` receives the resolved `{ action, resource, resourceId, scope }` so you can load the right row; return `null` for an absent value, never `undefined`.
 
