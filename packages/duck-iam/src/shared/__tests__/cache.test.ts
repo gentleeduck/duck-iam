@@ -276,6 +276,60 @@ describe('IamLRUCache', () => {
     })
   })
 
+  // A host that sleeps, a laptop's lid or a paused VM, stops the steady clock on some platforms (Bun on macOS, Node on
+  // Linux) while the wall clock goes on. A load begun before the sleep and answered after it was timed on the steady
+  // clock alone, so it was cached a full TTL from the wake, and a revoke a peer made during the sleep was honored past
+  // the TTL. Each clock can only shorten an entry: a wall clock set back still lengthens nothing.
+  describe('a value loaded across a sleep of the host', () => {
+    const TTL = 1_000
+    let wall: number
+    let steady: number
+    beforeEach(() => {
+      wall = 1_800_000_000_000
+      steady = 5_000
+      vi.spyOn(Date, 'now').mockImplementation(() => wall)
+      vi.spyOn(performance, 'now').mockImplementation(() => steady)
+    })
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
+
+    /** The moment a load began, as the engine records it, on both clocks. */
+    const began = () => ({ steady, wall })
+
+    it('is not kept once the wall clock says it began a TTL ago', () => {
+      const cache = new IamLRUCache<string>(10, TTL)
+      const started = began()
+      wall += TTL + 1
+      cache.setLoaded('a', '1', undefined, undefined, started)
+      expect([cache.get('a'), cache.size]).toEqual([undefined, 0])
+    })
+
+    it('is kept until a TTL after it began on the wall clock, though the steady clock stood still', () => {
+      const cache = new IamLRUCache<string>(10, TTL)
+      const started = began()
+      wall += 600
+      cache.setLoaded('a', '1', undefined, undefined, started)
+      expect(cache.expiresAt('a')).toBe(started.wall + TTL)
+      wall += 399
+      expect(cache.get('a')).toBe('1')
+      wall += 1
+      expect(cache.get('a')).toBeUndefined()
+    })
+
+    it('a wall clock set back during the load lengthens nothing', () => {
+      const cache = new IamLRUCache<string>(10, TTL)
+      const started = began()
+      wall -= 60_000
+      steady += 200
+      cache.setLoaded('a', '1', undefined, undefined, started)
+      steady += 799
+      expect(cache.get('a')).toBe('1')
+      steady += 1
+      expect(cache.get('a')).toBeUndefined()
+    })
+  })
+
   describe('peek() and expiresAt()', () => {
     beforeEach(() => {
       vi.useFakeTimers()

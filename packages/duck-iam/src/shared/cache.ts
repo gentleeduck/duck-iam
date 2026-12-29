@@ -16,6 +16,15 @@ export function iamSteadyNow(): number {
   return hasSteadyClock ? performance.now() : Date.now()
 }
 
+/**
+ * When a load began: `steady` on {@link iamSteadyNow}, `wall` in epoch ms. See {@link IamLRUCache.setLoaded}.
+ * @internal
+ */
+export interface IamLoadStart {
+  readonly steady: number
+  readonly wall: number
+}
+
 /** A cached value, linked to the entries used just before and just after it. */
 interface ICacheEntry<V> {
   readonly key: string
@@ -173,10 +182,13 @@ export class IamLRUCache<V> {
 
   /**
    * {@link IamLRUCache.set}, also capped by `lapsesBy`, an {@link iamSteadyNow} instant, for a value built from other
-   * cached values that lapses with the first of them. The TTL runs from `startedAt`, the {@link iamSteadyNow} instant
-   * the load began, when it is given.
+   * cached values that lapses with the first of them. The TTL runs from `startedAt`, when the load began on both clocks,
+   * when it is given: on the steady clock, and on the wall clock as well while that has not gone back since.
    * SECURITY: timed from when the answer came, a value a store gave late, or that waited out a freeze of the process,
-   * was kept a TTL from then, and so older than the TTL promises.
+   * was kept a TTL from then, and so older than the TTL promises. A host that sleeps, a laptop's lid or a paused VM,
+   * stops the steady clock on some platforms (Bun on macOS, Node on Linux) while the wall clock goes on, so a load begun
+   * before a sleep and answered after it was kept a full TTL from the wake, and a revoke made meanwhile was honored past
+   * the TTL. Each clock can only shorten the entry, so a wall clock set back lengthens nothing.
    * @internal
    */
   setLoaded(
@@ -184,14 +196,19 @@ export class IamLRUCache<V> {
     value: V,
     notAfter: number | undefined,
     lapsesBy: number | undefined,
-    startedAt?: number,
+    startedAt?: IamLoadStart,
   ): void {
     this.delete(key)
     const now = Date.now()
     const steady = iamSteadyNow()
-    const age = startedAt === undefined || !(startedAt < steady) ? 0 : steady - startedAt
+    const age = startedAt === undefined || !(startedAt.steady < steady) ? 0 : steady - startedAt.steady
     let expiresAt = now + this._ttl - age
     let lapsesAt = steady + this._ttl - age
+    if (startedAt !== undefined && startedAt.wall <= now) {
+      const wallEnd = startedAt.wall + this._ttl
+      if (wallEnd <= now) return
+      if (wallEnd < expiresAt) expiresAt = wallEnd
+    }
     // SECURITY: `NaN` and `-Infinity` name no moment the value holds until, so it is not kept. Read as no cap, as up to
     // 6.0.0, a boundary that failed to read kept the value for the full TTL.
     if (notAfter !== undefined && notAfter !== Number.POSITIVE_INFINITY) {

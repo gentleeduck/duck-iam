@@ -1,6 +1,6 @@
 import { iamUnknownRoleError } from '../../shared/assignment-target'
 import { iamAttributesProblem } from '../../shared/attributes'
-import { iamSteadyNow } from '../../shared/cache'
+import { type IamLoadStart, iamSteadyNow } from '../../shared/cache'
 import { iamCopyLossIssue, iamCopyRow, iamUnwritableAsJson } from '../../shared/row-copy'
 import { iamAssertAssignableScope } from '../../shared/scope'
 import { assertStorableRow } from '../../shared/storable'
@@ -694,13 +694,13 @@ async function _getValidate() {
 }
 
 /** When each load {@link runSingleFlight} runs began, on `iamSteadyNow()` and on the wall clock. */
-const loadStarts = new WeakMap<Promise<unknown>, { readonly steady: number; readonly wall: number }>()
+const loadStarts = new WeakMap<Promise<unknown>, IamLoadStart>()
 
 /**
  * Runs `produce` once for a single in-flight slot and stores the pending promise there until it settles.
  * NOTE: `onResolve` runs only if the slot still holds this promise, so a load an invalidation cleared caches nothing. It
- * is handed when the load began, on `iamSteadyNow()`, so what it caches lapses one TTL after that, however late the
- * answer came.
+ * is handed when the load began, on `iamSteadyNow()` and on the wall clock, so what it caches lapses one TTL after that,
+ * however late the answer came, and also when the host slept meanwhile; see `IamLRUCache.setLoaded`.
  *
  * @template T - Resolved value type.
  */
@@ -708,9 +708,9 @@ export function runSingleFlight<T>(
   getSlot: () => Promise<T> | null,
   setSlot: (p: Promise<T> | null) => void,
   produce: () => Promise<T>,
-  onResolve: (value: T, startedAt: number) => void,
+  onResolve: (value: T, startedAt: IamLoadStart) => void,
 ): Promise<T> {
-  const startedAt = iamSteadyNow()
+  const startedAt: IamLoadStart = { steady: iamSteadyNow(), wall: Date.now() }
   let pending!: Promise<T>
   pending = (async () => {
     try {
@@ -721,7 +721,7 @@ export function runSingleFlight<T>(
       if (getSlot() === pending) setSlot(null)
     }
   })()
-  loadStarts.set(pending, { steady: startedAt, wall: Date.now() })
+  loadStarts.set(pending, startedAt)
   setSlot(pending)
   return pending
 }
@@ -839,7 +839,7 @@ export function runSingleFlightKeyed<K, T>(
   map: Map<K, Promise<T>>,
   key: K,
   produce: () => Promise<T>,
-  onResolve: (value: T, startedAt: number) => void,
+  onResolve: (value: T, startedAt: IamLoadStart) => void,
 ): Promise<T> {
   return runSingleFlight(
     () => map.get(key) ?? null,

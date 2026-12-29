@@ -177,3 +177,27 @@ describe.each(['production', 'development'] as const)('an answer that comes late
     expect(await after).toBe(false)
   })
 })
+
+// A host that sleeps, a laptop's lid or a paused VM, stops the steady clock on some platforms (Bun on macOS, Node on
+// Linux) while the wall clock goes on. A role list read before the sleep and answered after it was kept a full cacheTTL
+// from the wake, so a change made during the sleep was not seen for that long. It is now kept no longer than one
+// cacheTTL after its read began on the wall clock too. The policies are read once the roles are in, after the sleep.
+describe.each(['production', 'development'] as const)('an answer that comes after the host slept: %s', (mode) => {
+  const inRoles = Object.keys(CHANGES).filter((change) => CHANGED_IN[change] === 'roles')
+
+  it.each(inRoles)('is not kept past one cacheTTL from its read on the wall clock: %s', async (change) => {
+    const late = TTL / 4
+    const adapter = new TimedAdapter({ policies: late, roles: late, subject: late })
+    const engine = new IamEngine({ adapter, cacheTTL: TTL / 1000, mode }) as IamEngine
+    const first = ASK.can(engine)
+    await vi.advanceTimersByTimeAsync(late / 2)
+    // The sleep: the wall clock moves on, the steady clock and the timers do not. The change is made meanwhile.
+    vi.setSystemTime(Date.now() + TTL)
+    adapter.stored = CHANGES[change] as Rows
+    await vi.advanceTimersByTimeAsync(2 * late)
+    await first
+    const after = ASK.can(engine)
+    await vi.advanceTimersByTimeAsync(4 * late)
+    expect(await after).toBe(false)
+  })
+})
