@@ -21,6 +21,7 @@ One guarded request, from cookie to decision.
     participant C as "Client"
     participant H as "Your handler"
     participant A as "auth (AuthEngine)"
+    participant I as "iamAdapter"
     participant P as "projectToSubject"
     participant E as "engine (IamEngine)"
     C->>H: "DELETE /api/orgs/org-1/posts/123 with session cookie"
@@ -31,9 +32,9 @@ One guarded request, from cookie to decision.
     else "resolved"
         H->>A: "auth.orgs.resolveMembership(orgId, identity.id, {}).orNull()"
         A-->>H: "Org.Membership with roles, or null"
-        H->>E: "engine.getEffectiveRoles(identity.id, orgId)"
-        E-->>H: "the roles the iam adapter holds"
-        H->>P: "projectToSubject(identity, session, membership, iamRoles)"
+        H->>I: "iamGrantsOf(identity.id)"
+        I-->>H: "the grants engine.admin gave"
+        H->>P: "projectToSubject(identity, session, membership, iamGrants)"
         P-->>H: "IamRequest.ISubject"
         H->>E: "engine.authorize({ subject, action, resource, scope })"
         E-->>H: "IDecision or boolean"
@@ -68,6 +69,8 @@ The `authorize()` lane reads nothing from the iam adapter by itself. A role give
 ```ts title="src/lib/project-to-subject.ts"
 import type { Identities, Org, Sessions } from '@gentleduck/auth/core'
 import type { IamRequest } from '@gentleduck/iam/core'
+// The adapter your engine reads.
+import { iamAdapter } from './engine'
 
 export type Profile = {
   username: string
@@ -75,22 +78,36 @@ export type Profile = {
   displayName?: string
 }
 
+// The grants engine.admin gave this identity, such as a `suspended` ban, as the iam adapter keeps them.
+export type IamGrants = {
+  roles: readonly string[]
+  scopedRoles: readonly IamRequest.IScopedRole[]
+}
+
+export async function iamGrantsOf(identityId: string): Promise<IamGrants> {
+  const [roles, scopedRoles] = await Promise.all([
+    iamAdapter.getSubjectRoles(identityId),
+    iamAdapter.getSubjectScopedRoles?.(identityId),
+  ])
+  return { roles, scopedRoles: scopedRoles ?? [] }
+}
+
 export function projectToSubject(
   identity: Identities.Me<Profile>,
   session: Sessions.Me,
   membership: Org.Membership | null,
-  // The roles the iam adapter holds for this identity in the request's scope:
-  // `await engine.getEffectiveRoles(identity.id, scope)`.
-  iamRoles: readonly string[],
+  iamGrants: IamGrants,
 ): IamRequest.ISubject {
   return {
     id: identity.id,
-    // Roles given through engine.admin, such as a `suspended` ban. They are read
-    // for the request's scope already, so they go in as they are.
-    roles: [...iamRoles],
-    // Org-scoped grants. `engine.authorize` merges the entries whose `scope`
-    // matches `request.scope` into the effective role list.
-    scopedRoles: membership ? membership.roles.map((role) => ({ role, scope: membership.orgId })) : [],
+    roles: [...iamGrants.roles],
+    // The iam adapter's scoped grants, then the membership's roles in its org.
+    // `engine.authorize` merges the entries whose `scope` matches `request.scope`
+    // into the effective role list.
+    scopedRoles: [
+      ...iamGrants.scopedRoles,
+      ...(membership ? membership.roles.map((role) => ({ role, scope: membership.orgId })) : []),
+    ],
     attributes: {
       email: identity.profile.email,
       emailVerified: identity.emailVerified,
@@ -113,8 +130,8 @@ export function projectToSubject(
 | iam `ISubject` field | duck-auth source | Note |
 |---|---|---|
 | `id` | `identity.id` | The auth identity ID doubles as the iam subject ID |
-| `roles` | the iam adapter, through `engine.getEffectiveRoles` | Identities carry **no** `roles` field. These are the roles `engine.admin` gave, read for the request's scope |
-| `scopedRoles` | `membership.roles` mapped to `{ role, scope }` | `scope` is your org ID; `IScopedRole` also accepts per-grant `attributes` |
+| `roles` | the iam adapter's global grants | Identities carry **no** `roles` field. These are the roles `engine.admin` gave with no scope |
+| `scopedRoles` | the iam adapter's scoped grants, and `membership.roles` mapped to `{ role, scope }` | `scope` is your org ID; `IScopedRole` also accepts per-grant `attributes` |
 | `attributes.email` | `identity.profile.email` | There is **no** top-level `identity.email`; email lives inside `profile` |
 | `attributes.emailVerified` | `identity.emailVerified` | This one **is** top-level |
 | `attributes.aal` | `session.aal` | `1` \| `2` \| `3`, not the string `'aal2'` |
@@ -138,7 +155,7 @@ An inherited role that declares a scope of its own is held at that scope, even w
 import { toHeaders } from '@gentleduck/auth/server/express'
 import { auth } from '~/lib/auth'
 import { engine } from '~/lib/engine'
-import { projectToSubject } from '~/lib/project-to-subject'
+import { iamGrantsOf, projectToSubject } from '~/lib/project-to-subject'
 
 app.delete('/api/orgs/:orgId/posts/:id', async (req, res) => {
   // `.orNull()` answers null when the request carries no live session. Some failures still throw, and on
@@ -162,9 +179,9 @@ app.delete('/api/orgs/:orgId/posts/:id', async (req, res) => {
   }
 
   const membership = await auth.orgs.resolveMembership(post.orgId, identity.id, {}).orNull()
-  const iamRoles = await engine.getEffectiveRoles(identity.id, post.orgId)
+  const iamGrants = await iamGrantsOf(identity.id)
   const decision = await engine.authorize({
-    subject: projectToSubject(identity, session, membership, iamRoles),
+    subject: projectToSubject(identity, session, membership, iamGrants),
     action: 'delete',
     resource: { type: 'post', id: post.id, attributes: { ownerId: post.ownerId, status: post.status } },
     scope: post.orgId,
@@ -182,7 +199,7 @@ Five things that are easy to get wrong:
 
 - **The session.** `resolveSession` wants a fetch `Headers` object, which is what `toHeaders` makes of Express's. It throws when the request carries no live session, and `.orNull()` reads that as `null`. It still throws `AUTH_SESSION_IDENTITY_ERASED` for a session whose identity was soft-deleted, which leaves the sessions in place, and so does a store that fails. On Express 4 that throw stops the process, so the sample catches it and answers 401. `identity` is `null` on a guest session, so check both.
 - **The kind of session.** An `apikey` session, which an m2m token on the same JWT transport gives too, is its owner's identity with every role the owner holds. The token's scopes come apart, as `resolved.scope`, and the projection does not carry them. Refuse such a session on routes meant for people, as the sample does. On a route meant for machines, project `resolved.scope` into the subject's attributes and write the rules that read it.
-- **The iam roles.** `engine.getEffectiveRoles(identity.id, post.orgId)` reads the roles the iam adapter holds for this identity, in the post's org and globally, through the engine's cache. Leave it out and a ban given through `engine.admin` never applies here.
+- **The iam grants.** `iamGrantsOf(identity.id)` reads the grants the iam adapter holds for this identity, as stored, the rows `can()` loads. Leave it out and a ban given through `engine.admin` never applies here. Pass them as stored, not as the list `engine.getEffectiveRoles()` gives for one scope. That list leaves out roles a deny can still be aimed at there: those between a scoped grant's role and a role it inherits that declares a scope of its own.
 - **The membership.** `resolveMembership` throws for someone who is not in the org. With `.orNull()` the projection has no membership roles and the engine denies. The last argument is duck-auth's tenant, `{}` for an app without tenants. `auth.orgs` itself throws until you pass an [`orgs` store](/duck-auth/core/orgs). A non-member who is refused gets 404, so they cannot tell a post that exists from one that does not.
 - **The verdict.** `authorize()` returns an `AccessControl.IDecision` in development mode and a plain `boolean` in production mode. Narrow before reading `.allowed`.
 
@@ -321,7 +338,7 @@ async function loadSubject(req: OrgRequest): Promise<IamRequest.ISubject | null>
   // Once per request, like the rest: see Impersonation below.
   if (session.actingAs && !(await operatorMayAct(session, identity.id, orgId))) return null
   const membership = await auth.orgs.resolveMembership(orgId, identity.id, {}).orNull()
-  return projectToSubject(identity, session, membership, await engine.getEffectiveRoles(identity.id, orgId))
+  return projectToSubject(identity, session, membership, await iamGrantsOf(identity.id))
 }
 ```
 
@@ -435,14 +452,12 @@ async function operatorMayAct(session: Sessions.Me, targetId: string, scope: str
   const operatorId = session.actingAs.realIdentityId
   const ctx = session.tenantId === null ? {} : { tenantId: session.tenantId }
   const membership = await auth.orgs.resolveMembership(scope, operatorId, ctx).orNull()
+  const grants = await iamGrantsOf(operatorId)
   const decision = await engine.authorize({
     subject: {
       id: operatorId,
-      roles: await iamAdapter.getSubjectRoles(operatorId),
-      scopedRoles: [
-        ...((await iamAdapter.getSubjectScopedRoles?.(operatorId)) ?? []),
-        ...(membership?.roles.map((role) => ({ role, scope })) ?? []),
-      ],
+      roles: [...grants.roles],
+      scopedRoles: [...grants.scopedRoles, ...(membership?.roles.map((role) => ({ role, scope })) ?? [])],
       attributes: await iamAdapter.getSubjectAttributes(operatorId),
     },
     action: 'impersonate',

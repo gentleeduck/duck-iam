@@ -839,6 +839,10 @@ describe('impersonation samples name the target and refuse an acting session at 
     const handler = codeBlocks(page).find((code) => code.includes("app.delete('/api/orgs/:orgId/posts/:id'")) ?? ''
     expect(handler).toContain('if (session.actingAs && !(await operatorMayAct(session, identity.id, post.orgId))) {')
     expect(handler).toContain('await auth.sessions.revokeByHash(session.id).orNull()')
+    // The iam grants as stored, so a ban given through engine.admin applies, and a deny aimed at a role between a
+    // scoped grant's role and one that declares another scope counts there, as it does for can().
+    expect(handler).toContain('const iamGrants = await iamGrantsOf(identity.id)')
+    expect(handler).not.toContain('getEffectiveRoles')
     const helper = codeBlocks(page).find((code) => code.includes('async function operatorMayAct(')) ?? ''
     expect(helper).toContain('auth.orgs.resolveMembership(scope, operatorId, ctx)')
     expect(helper).toMatch(/action: 'impersonate',[\s\S]*\n {4}scope,\n/)
